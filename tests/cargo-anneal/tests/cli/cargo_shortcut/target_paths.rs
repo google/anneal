@@ -201,6 +201,99 @@ fn cargo_shortcut_selects_bin_benches_lib_and_rejects_escape_and_ws_cfg() {
 }
 
 #[test]
+fn cargo_shortcut_rejects_manifest_overrides_and_collects_nested_target_mod() {
+    let proj = tempfile::tempdir().unwrap();
+    let p = proj.path();
+
+    // Package `Cargo.toml` overrides (`[profile.*]`, `[patch.*]`, `[replace]`,
+    // `[lints]`, `package.{forced,default}-target`, and `cargo-features`) are
+    // rejected fail-closed.
+    for (idx, (tail, expected)) in [
+        ("[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
+        ("[patch.crates-io]\nfoo = { path = \"../foo\" }\n", "table [patch]"),
+        ("[replace]\n\"foo:0.1.0\" = { path = \"../foo\" }\n", "table [replace]"),
+        ("[lints.rust]\nunexpected_cfgs = \"allow\"\n", "table [lints]"),
+        ("forced-target = \"x86_64-unknown-none\"\n", "key package.forced-target"),
+        ("default-target = \"x86_64-unknown-none\"\n", "key package.default-target"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pkg = mk(p, &format!("ov{idx}"), tail, &[("src/lib.rs", "")]);
+        bad(p, &pkg, &format!("ev-ov{idx}"), &[], expected);
+    }
+
+    let cf_pkg = mk(p, "ov_cf", "", &[("src/lib.rs", "")]);
+    std::fs::write(
+        cf_pkg.join("Cargo.toml"),
+        "cargo-features = [\"per-package-target\"]\n\
+         [package]\nname = \"ov_cf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    bad(p, &cf_pkg, "ev-ov-cf", &[], "key cargo-features");
+
+    // Workspace-root `Cargo.toml` `[profile.*]` and `[workspace.lints]` are
+    // also rejected when distinct from the package manifest.
+    for (idx, (ws_tail, expected)) in [
+        ("[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
+        ("[workspace.lints.rust]\nwarnings = \"deny\"\n", "table [workspace.lints]"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mem = mk(
+            p,
+            &format!("wov{idx}/mem"),
+            "workspace = \"../ws\"\n",
+            &[("src/lib.rs", "")],
+        );
+        std::fs::create_dir_all(p.join(format!("wov{idx}/ws"))).unwrap();
+        std::fs::write(
+            p.join(format!("wov{idx}/ws/Cargo.toml")),
+            format!("[workspace]\nmembers = [\"../mem\"]\n{ws_tail}"),
+        )
+        .unwrap();
+        bad(p, &mem, &format!("ev-wov{idx}"), &[], expected);
+    }
+
+    // Symlinked package `Cargo.toml` is rejected fail-closed.
+    #[cfg(unix)]
+    {
+        let real = mk(p, "sym_real", "", &[("src/lib.rs", "")]);
+        let sym_pkg = p.join("sym_pkg");
+        std::fs::create_dir_all(sym_pkg.join("src")).unwrap();
+        std::fs::create_dir_all(sym_pkg.join("proof")).unwrap();
+        std::fs::write(sym_pkg.join("src/lib.rs"), "").unwrap();
+        std::fs::write(sym_pkg.join("proof/Spec.lean"), "-- placeholder\n").unwrap();
+        std::os::unix::fs::symlink(real.join("Cargo.toml"), sym_pkg.join("Cargo.toml")).unwrap();
+        bad(p, &sym_pkg, "ev-sym-manifest", &[], "symlink");
+    }
+
+    // Nested `src/target/mod.rs` submodule is collected cleanly while
+    // top-level `<package>/target/` and nested Cargo `target/` directories
+    // (under a nested `Cargo.toml` or carrying `CACHEDIR.TAG`) remain excluded.
+    let nested_target = mk(
+        p,
+        "nested_target",
+        "",
+        &[
+            ("src/lib.rs", "pub mod target;\n"),
+            ("src/target/mod.rs", "pub fn ok() -> u32 { 1 }\n"),
+            ("target/generated.rs", "pub fn ignored() {}\n"),
+            ("sub/Cargo.toml", "[package]\nname = \"sub\"\nversion = \"0.1.0\"\n"),
+            ("sub/target/debug/build/x/out/gen.rs", "pub fn sub_ignored() {}\n"),
+            ("cache_sub/target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n"),
+            ("cache_sub/target/gen.rs", "pub fn tag_ignored() {}\n"),
+        ],
+    );
+    let r = req(p, &nested_target, "ev-nested-target", &[]);
+    assert_eq!(
+        r["compilation"]["source_files"],
+        serde_json::json!(["src/lib.rs", "src/target/mod.rs"])
+    );
+}
+
+#[test]
 fn cargo_shortcut_resolves_all_no_default_transitive_and_required_features() {
     let proj = tempfile::tempdir().unwrap();
     let p = proj.path();

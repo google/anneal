@@ -96,12 +96,38 @@ impl CargoConfigPolicy {
 /// Bounds the size of an admitted config file.
 pub const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
+/// Bounds the size of a `Cargo.toml` manifest inspected by the Cargo shortcut.
+pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+
+/// Maximum nesting depth of arrays and inline tables in a `Cargo.toml`
+/// manifest.
+const MAX_MANIFEST_DEPTH: usize = 64;
+
 /// Check the Cargo configuration file at `path` under `policy`.
 ///
 /// Returns `Ok(())` only for a regular, non-symlink, UTF-8 file of at most
 /// [`MAX_CONFIG_BYTES`] that lies entirely within `policy`'s admitted subset.
 /// Otherwise returns a short reason suitable for a failure detail.
 pub fn check_config_file(path: &Path, policy: CargoConfigPolicy) -> Result<(), String> {
+    let text = read_regular_utf8_no_follow(path, MAX_CONFIG_BYTES)?;
+    check_config_text(&text, policy)
+}
+
+/// Check a `Cargo.toml` package or workspace manifest at `path` for tables
+/// that change compilation semantics beyond what the Cargo shortcut reproduces.
+///
+/// Fails closed on symlinks, non-regular files, oversized or non-UTF-8 files,
+/// unparseable TOML, and manifests defining `[profile.*]`, `[patch.*]`,
+/// `[replace]`, `[lints]`, or `[workspace.lints]` in any TOML spelling
+/// (standard tables, array-of-tables headers, quoted/escaped keys, dotted keys,
+/// or inline tables).
+pub fn check_cargo_manifest_file(path: &Path) -> Result<(), String> {
+    let text = read_regular_utf8_no_follow(path, MAX_MANIFEST_BYTES)?;
+    check_cargo_manifest_text(&text)
+}
+
+/// Read a regular, non-symlink UTF-8 file of at most `max_bytes` bytes.
+fn read_regular_utf8_no_follow(path: &Path, max_bytes: u64) -> Result<String, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| format!("cannot inspect: {e}"))?;
     if meta.file_type().is_symlink() {
         return Err("symlink".to_owned());
@@ -109,20 +135,19 @@ pub fn check_config_file(path: &Path, policy: CargoConfigPolicy) -> Result<(), S
     if !meta.is_file() {
         return Err("not a regular file".to_owned());
     }
-    if meta.len() > MAX_CONFIG_BYTES {
-        return Err(format!("larger than {MAX_CONFIG_BYTES} bytes"));
+    if meta.len() > max_bytes {
+        return Err(format!("larger than {max_bytes} bytes"));
     }
-    let bytes = read_bounded_no_follow(path).map_err(|e| format!("cannot read: {e}"))?;
-    if bytes.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(format!("larger than {MAX_CONFIG_BYTES} bytes"));
+    let bytes = read_bounded_no_follow(path, max_bytes).map_err(|e| format!("cannot read: {e}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!("larger than {max_bytes} bytes"));
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| "not UTF-8".to_owned())?;
-    check_config_text(text, policy)
+    String::from_utf8(bytes).map_err(|_| "not UTF-8".to_owned())
 }
 
-/// Read at most `MAX_CONFIG_BYTES + 1` bytes, refusing to follow a symlink
+/// Read at most `max_bytes + 1` bytes, refusing to follow a symlink
 /// planted after the metadata check and rejecting a non-regular open handle.
-fn read_bounded_no_follow(path: &Path) -> io::Result<Vec<u8>> {
+fn read_bounded_no_follow(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -135,7 +160,7 @@ fn read_bounded_no_follow(path: &Path) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("not a regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)?;
+    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -342,6 +367,659 @@ fn scan_array<'a>(mut s: &'a str, expect_element: &mut bool) -> Result<ArrayScan
     }
 }
 
+/// Check `Cargo.toml` manifest `text` for unsupported compilation-affecting
+/// sections and keys (`[profile.*]`, `[patch.*]`, `[replace]`, `[lints]`,
+/// `[workspace.lints]`, `cargo-features`, `package.forced-target`, and
+/// `package.default-target`) using a fail-closed TOML parser.
+pub fn check_cargo_manifest_text(text: &str) -> Result<(), String> {
+    if text.starts_with('\u{feff}') {
+        return Err("byte-order mark".to_owned());
+    }
+    ManifestParser::new(text).parse_document()
+}
+
+fn forbidden_manifest_section(path: &[String]) -> Option<&'static str> {
+    match path.first().map(String::as_str) {
+        Some("profile") => Some("table [profile]"),
+        Some("patch") => Some("table [patch]"),
+        Some("replace") => Some("table [replace]"),
+        Some("lints") => Some("table [lints]"),
+        Some("workspace") if path.get(1).map(String::as_str) == Some("lints") => {
+            Some("table [workspace.lints]")
+        }
+        Some("cargo-features") => Some("key cargo-features"),
+        Some("package" | "project") if path.get(1).map(String::as_str) == Some("forced-target") => {
+            Some("key package.forced-target")
+        }
+        Some("package" | "project")
+            if path.get(1).map(String::as_str) == Some("default-target") =>
+        {
+            Some("key package.default-target")
+        }
+        _ => None,
+    }
+}
+
+struct ManifestParser<'a> {
+    src: &'a str,
+    pos: usize,
+    line: usize,
+}
+
+impl<'a> ManifestParser<'a> {
+    const fn new(src: &'a str) -> Self {
+        Self { src, pos: 0, line: 1 }
+    }
+
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += c.len_utf8();
+        if c == '\n' {
+            self.line += 1;
+        }
+        Some(c)
+    }
+
+    fn starts_with(&self, prefix: &str) -> bool {
+        self.rest().starts_with(prefix)
+    }
+
+    fn err(&self, reason: &str) -> String {
+        format!("line {}: {reason}", self.line)
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(' ' | '\t')) {
+            self.bump();
+        }
+    }
+
+    fn consume_newline(&mut self) -> Result<bool, String> {
+        match self.peek() {
+            Some('\n') => {
+                self.bump();
+                Ok(true)
+            }
+            Some('\r') => {
+                self.bump();
+                if self.peek() == Some('\n') {
+                    self.bump();
+                    Ok(true)
+                } else {
+                    Err(self.err("bare carriage return"))
+                }
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn skip_comment(&mut self) -> Result<(), String> {
+        debug_assert_eq!(self.peek(), Some('#'));
+        self.bump();
+        while let Some(c) = self.peek() {
+            if c == '\n' || c == '\r' {
+                break;
+            }
+            if c.is_control() && c != '\t' {
+                return Err(self.err("control character in comment"));
+            }
+            self.bump();
+        }
+        Ok(())
+    }
+
+    fn skip_ws_comments_newlines(&mut self) -> Result<(), String> {
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some('#') => self.skip_comment()?,
+                Some('\n' | '\r') => {
+                    self.consume_newline()?;
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    fn expect_eol(&mut self) -> Result<(), String> {
+        self.skip_ws();
+        if self.peek() == Some('#') {
+            self.skip_comment()?;
+        }
+        if self.peek().is_none() || self.consume_newline()? {
+            Ok(())
+        } else {
+            Err(self.err("unexpected trailing text"))
+        }
+    }
+
+    fn parse_document(&mut self) -> Result<(), String> {
+        let mut current_table: Vec<String> = Vec::new();
+        loop {
+            self.skip_ws_comments_newlines()?;
+            let Some(c) = self.peek() else {
+                break;
+            };
+            if c == '[' {
+                let is_array_table = self.starts_with("[[");
+                self.bump();
+                if is_array_table {
+                    self.bump();
+                }
+                self.skip_ws();
+                let segs = self.parse_dotted_key()?;
+                self.skip_ws();
+                if is_array_table {
+                    if !self.starts_with("]]") {
+                        return Err(self.err("malformed array-of-tables header"));
+                    }
+                    self.bump();
+                    self.bump();
+                } else if self.peek() == Some(']') {
+                    self.bump();
+                } else {
+                    return Err(self.err("malformed table header"));
+                }
+                self.expect_eol()?;
+                if let Some(sec) = forbidden_manifest_section(&segs) {
+                    return Err(sec.to_owned());
+                }
+                current_table = segs;
+            } else {
+                let key_segs = self.parse_dotted_key()?;
+                self.skip_ws();
+                if self.peek() != Some('=') {
+                    return Err(self.err("expected `=` after key"));
+                }
+                self.bump();
+                self.skip_ws();
+                let mut full = current_table.clone();
+                full.extend(key_segs);
+                if let Some(sec) = forbidden_manifest_section(&full) {
+                    return Err(sec.to_owned());
+                }
+                self.parse_value(&full, 0)?;
+                self.expect_eol()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_dotted_key(&mut self) -> Result<Vec<String>, String> {
+        let mut segs = vec![self.parse_key_segment()?];
+        loop {
+            self.skip_ws();
+            if self.peek() == Some('.') {
+                self.bump();
+                self.skip_ws();
+                segs.push(self.parse_key_segment()?);
+            } else {
+                break;
+            }
+        }
+        Ok(segs)
+    }
+
+    fn parse_key_segment(&mut self) -> Result<String, String> {
+        if self.starts_with("\"\"\"") || self.starts_with("'''") {
+            return Err(self.err("multi-line string key is invalid"));
+        }
+        match self.peek() {
+            Some('"') => self.parse_basic_string(),
+            Some('\'') => self.parse_literal_string(),
+            Some(_) => {
+                let start = self.pos;
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                if self.pos == start {
+                    return Err(self.err("expected key"));
+                }
+                Ok(self.src[start..self.pos].to_owned())
+            }
+            None => Err(self.err("unexpected end of file expecting key")),
+        }
+    }
+
+    fn parse_escape(&mut self) -> Result<char, String> {
+        match self.bump() {
+            Some('b') => Ok('\u{0008}'),
+            Some('t') => Ok('\t'),
+            Some('n') => Ok('\n'),
+            Some('f') => Ok('\u{000c}'),
+            Some('r') => Ok('\r'),
+            Some('e') => Ok('\u{001b}'),
+            Some('"') => Ok('"'),
+            Some('\\') => Ok('\\'),
+            Some('x') => self.parse_hex_escape(2),
+            Some('u') => self.parse_hex_escape(4),
+            Some('U') => self.parse_hex_escape(8),
+            _ => Err(self.err("invalid string escape")),
+        }
+    }
+
+    fn parse_hex_escape(&mut self, digits: usize) -> Result<char, String> {
+        let mut val = 0u32;
+        for _ in 0..digits {
+            let Some(c) = self.bump() else {
+                return Err(self.err("invalid string escape"));
+            };
+            let Some(d) = c.to_digit(16) else {
+                return Err(self.err("invalid string escape"));
+            };
+            val = (val << 4) | d;
+        }
+        char::from_u32(val).ok_or_else(|| self.err("invalid Unicode scalar escape"))
+    }
+
+    fn parse_basic_string(&mut self) -> Result<String, String> {
+        debug_assert_eq!(self.peek(), Some('"'));
+        self.bump();
+        let mut out = String::new();
+        while let Some(c) = self.bump() {
+            match c {
+                '"' => return Ok(out),
+                '\\' => out.push(self.parse_escape()?),
+                c if c.is_control() && c != '\t' => {
+                    return Err(self.err("control character in string"));
+                }
+                c => out.push(c),
+            }
+        }
+        Err(self.err("unterminated string"))
+    }
+
+    fn parse_multiline_basic_string(&mut self) -> Result<(), String> {
+        let start_line = self.line;
+        self.bump();
+        self.bump();
+        self.bump();
+        let _ = self.consume_newline()?;
+        loop {
+            match self.peek() {
+                None => return Err(format!("line {start_line}: unterminated multi-line string")),
+                Some('"') => {
+                    let mut quotes = 0usize;
+                    while self.peek() == Some('"') {
+                        self.bump();
+                        quotes += 1;
+                    }
+                    if quotes >= 6 {
+                        return Err(self.err("too many consecutive quotes in multi-line string"));
+                    }
+                    if quotes >= 3 {
+                        return Ok(());
+                    }
+                }
+                Some('\\') => {
+                    self.bump();
+                    let saved_pos = self.pos;
+                    let saved_line = self.line;
+                    self.skip_ws();
+                    if self.consume_newline()? {
+                        while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+                            if matches!(self.peek(), Some('\n' | '\r')) {
+                                self.consume_newline()?;
+                            } else {
+                                self.bump();
+                            }
+                        }
+                    } else {
+                        self.pos = saved_pos;
+                        self.line = saved_line;
+                        let _ = self.parse_escape()?;
+                    }
+                }
+                Some('\n' | '\r') => {
+                    self.consume_newline()?;
+                }
+                Some(c) if c.is_control() && c != '\t' => {
+                    return Err(self.err("control character in multi-line string"));
+                }
+                Some(_) => {
+                    self.bump();
+                }
+            }
+        }
+    }
+
+    fn parse_literal_string(&mut self) -> Result<String, String> {
+        debug_assert_eq!(self.peek(), Some('\''));
+        self.bump();
+        let mut out = String::new();
+        while let Some(c) = self.bump() {
+            match c {
+                '\'' => return Ok(out),
+                c if c.is_control() && c != '\t' => {
+                    return Err(self.err("control character in literal string"));
+                }
+                c => out.push(c),
+            }
+        }
+        Err(self.err("unterminated literal string"))
+    }
+
+    fn parse_multiline_literal_string(&mut self) -> Result<(), String> {
+        let start_line = self.line;
+        self.bump();
+        self.bump();
+        self.bump();
+        let _ = self.consume_newline()?;
+        loop {
+            match self.peek() {
+                None => {
+                    return Err(format!(
+                        "line {start_line}: unterminated multi-line literal string"
+                    ));
+                }
+                Some('\'') => {
+                    let mut quotes = 0usize;
+                    while self.peek() == Some('\'') {
+                        self.bump();
+                        quotes += 1;
+                    }
+                    if quotes >= 6 {
+                        return Err(
+                            self.err("too many consecutive quotes in multi-line literal string")
+                        );
+                    }
+                    if quotes >= 3 {
+                        return Ok(());
+                    }
+                }
+                Some('\n' | '\r') => {
+                    self.consume_newline()?;
+                }
+                Some(c) if c.is_control() && c != '\t' => {
+                    return Err(self.err("control character in multi-line literal string"));
+                }
+                Some(_) => {
+                    self.bump();
+                }
+            }
+        }
+    }
+
+    fn parse_value(&mut self, key_path: &[String], depth: usize) -> Result<(), String> {
+        if depth > MAX_MANIFEST_DEPTH {
+            return Err(self.err("nesting depth exceeded"));
+        }
+        if self.starts_with("\"\"\"") {
+            self.parse_multiline_basic_string()
+        } else if self.peek() == Some('"') {
+            let _ = self.parse_basic_string()?;
+            Ok(())
+        } else if self.starts_with("'''") {
+            self.parse_multiline_literal_string()
+        } else if self.peek() == Some('\'') {
+            let _ = self.parse_literal_string()?;
+            Ok(())
+        } else if self.peek() == Some('[') {
+            self.parse_array(key_path, depth + 1)
+        } else if self.peek() == Some('{') {
+            self.parse_inline_table(key_path, depth + 1)
+        } else {
+            self.parse_bare_scalar()
+        }
+    }
+
+    fn parse_array(&mut self, key_path: &[String], depth: usize) -> Result<(), String> {
+        let start_line = self.line;
+        self.bump();
+        loop {
+            self.skip_ws_comments_newlines()?;
+            match self.peek() {
+                None => return Err(format!("line {start_line}: unterminated array")),
+                Some(']') => {
+                    self.bump();
+                    return Ok(());
+                }
+                _ => {
+                    self.parse_value(key_path, depth)?;
+                    self.skip_ws_comments_newlines()?;
+                    match self.peek() {
+                        Some(',') => {
+                            self.bump();
+                        }
+                        Some(']') => {
+                            self.bump();
+                            return Ok(());
+                        }
+                        None => return Err(format!("line {start_line}: unterminated array")),
+                        _ => return Err(self.err("malformed array")),
+                    }
+                }
+            }
+        }
+    }
+
+    fn parse_inline_table(&mut self, parent_path: &[String], depth: usize) -> Result<(), String> {
+        let start_line = self.line;
+        self.bump();
+        loop {
+            self.skip_ws_comments_newlines()?;
+            match self.peek() {
+                None => return Err(format!("line {start_line}: unterminated inline table")),
+                Some('}') => {
+                    self.bump();
+                    return Ok(());
+                }
+                _ => {
+                    let key_segs = self.parse_dotted_key()?;
+                    self.skip_ws();
+                    if self.peek() != Some('=') {
+                        return Err(self.err("expected `=` in inline table"));
+                    }
+                    self.bump();
+                    self.skip_ws();
+                    let mut child_path = parent_path.to_vec();
+                    child_path.extend(key_segs);
+                    if let Some(sec) = forbidden_manifest_section(&child_path) {
+                        return Err(sec.to_owned());
+                    }
+                    self.parse_value(&child_path, depth)?;
+                    self.skip_ws_comments_newlines()?;
+                    match self.peek() {
+                        Some(',') => {
+                            self.bump();
+                        }
+                        Some('}') => {
+                            self.bump();
+                            return Ok(());
+                        }
+                        None => {
+                            return Err(format!("line {start_line}: unterminated inline table"));
+                        }
+                        _ => return Err(self.err("malformed inline table")),
+                    }
+                }
+            }
+        }
+    }
+
+    fn parse_bare_scalar(&mut self) -> Result<(), String> {
+        let start = self.pos;
+        while let Some(c) = self.peek() {
+            if matches!(c, ' ' | '\t' | '\n' | '\r' | ',' | ']' | '}' | '#') {
+                break;
+            }
+            if c.is_control() {
+                return Err(self.err("control character in value"));
+            }
+            self.bump();
+        }
+        let mut token = &self.src[start..self.pos];
+        if token.is_empty() {
+            return Err(self.err("missing value"));
+        }
+        if !token.is_ascii() {
+            return Err(self.err("unsupported value"));
+        }
+        // Handle RFC 3339 date-time with a single space separator
+        // (`YYYY-MM-DD HH:MM:SS`).
+        if is_toml_date(token) && self.peek() == Some(' ') {
+            let saved_pos = self.pos;
+            let saved_line = self.line;
+            self.bump();
+            let time_start = self.pos;
+            while let Some(c) = self.peek() {
+                if matches!(c, ' ' | '\t' | '\n' | '\r' | ',' | ']' | '}' | '#') {
+                    break;
+                }
+                if c.is_control() {
+                    return Err(self.err("control character in value"));
+                }
+                self.bump();
+            }
+            let time_part = &self.src[time_start..self.pos];
+            if time_part.is_ascii() && is_toml_time_with_optional_offset(time_part) {
+                token = &self.src[start..self.pos];
+            } else {
+                self.pos = saved_pos;
+                self.line = saved_line;
+            }
+        }
+        if matches!(token, "true" | "false")
+            || is_toml_integer(token)
+            || is_toml_float(token)
+            || is_toml_datetime(token)
+        {
+            Ok(())
+        } else {
+            Err(self.err("unsupported value"))
+        }
+    }
+}
+
+fn has_valid_underscores(s: &str, is_digit: impl Fn(u8) -> bool) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && bytes.iter().all(|&b| is_digit(b) || b == b'_')
+        && is_digit(bytes[0])
+        && is_digit(bytes[bytes.len() - 1])
+        && !s.contains("__")
+}
+
+fn is_toml_integer(token: &str) -> bool {
+    if let Some(hex) = token.strip_prefix("0x") {
+        return has_valid_underscores(hex, |b| b.is_ascii_hexdigit());
+    }
+    if let Some(oct) = token.strip_prefix("0o") {
+        return has_valid_underscores(oct, |b| matches!(b, b'0'..=b'7'));
+    }
+    if let Some(bin) = token.strip_prefix("0b") {
+        return has_valid_underscores(bin, |b| matches!(b, b'0' | b'1'));
+    }
+    is_decimal_integer(token)
+}
+
+fn is_toml_float(token: &str) -> bool {
+    let unsigned = token.strip_prefix(['+', '-']).unwrap_or(token);
+    if matches!(unsigned, "inf" | "nan") {
+        return true;
+    }
+    let (mantissa, exp) = match unsigned.find(['e', 'E']) {
+        Some(idx) => (&unsigned[..idx], Some(&unsigned[idx + 1..])),
+        None => (unsigned, None),
+    };
+    let has_dot = mantissa.contains('.');
+    if !has_dot && exp.is_none() {
+        return false;
+    }
+    let valid_int = |part: &str| {
+        has_valid_underscores(part, |b| b.is_ascii_digit())
+            && (!part.starts_with('0') || part.len() == 1)
+    };
+    if let Some((int_part, frac_part)) = mantissa.split_once('.') {
+        if !valid_int(int_part) || !has_valid_underscores(frac_part, |b| b.is_ascii_digit()) {
+            return false;
+        }
+    } else if !valid_int(mantissa) {
+        return false;
+    }
+    if let Some(exp_part) = exp {
+        let exp_digits = exp_part.strip_prefix(['+', '-']).unwrap_or(exp_part);
+        if !has_valid_underscores(exp_digits, |b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_toml_date(token: &str) -> bool {
+    let b = token.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn is_toml_time(token: &str) -> bool {
+    let (hms, frac) = match token.split_once('.') {
+        Some((h, f)) => (h, Some(f)),
+        None => (token, None),
+    };
+    let b = hms.as_bytes();
+    let valid_hms = b.len() == 8
+        && b[2] == b':'
+        && b[5] == b':'
+        && b[..2].iter().all(u8::is_ascii_digit)
+        && b[3..5].iter().all(u8::is_ascii_digit)
+        && b[6..8].iter().all(u8::is_ascii_digit);
+    valid_hms && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_digit()))
+}
+
+fn is_toml_time_with_optional_offset(token: &str) -> bool {
+    if !token.is_ascii() {
+        return false;
+    }
+    if let Some(t) = token.strip_suffix(['Z', 'z']) {
+        return is_toml_time(t);
+    }
+    if token.len() > 6 {
+        let (t, off) = token.split_at(token.len() - 6);
+        let ob = off.as_bytes();
+        if matches!(ob[0], b'+' | b'-')
+            && ob[3] == b':'
+            && ob[1..3].iter().all(u8::is_ascii_digit)
+            && ob[4..6].iter().all(u8::is_ascii_digit)
+        {
+            return is_toml_time(t);
+        }
+    }
+    is_toml_time(token)
+}
+
+fn is_toml_datetime(token: &str) -> bool {
+    if !token.is_ascii() {
+        return false;
+    }
+    if is_toml_date(token) || is_toml_time(token) {
+        return true;
+    }
+    if token.len() > 11 && is_toml_date(&token[..10]) {
+        let sep = token.as_bytes()[10];
+        if matches!(sep, b'T' | b't' | b' ') {
+            return is_toml_time_with_optional_offset(&token[11..]);
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,6 +1208,84 @@ mod tests {
         ] {
             let err = check_config_text(text, CargoConfigPolicy::AmbientHost).expect_err(text);
             assert!(err.contains(reason), "{text:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn cargo_manifest_validator_admits_benign_manifests_and_rejects_overrides() {
+        for text in [
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [features]\ndefault = []\nprofile = []\n\n\
+             [[bin]]\nname = \"demo\"\npath = \"src/main.rs\"\n\n\
+             [target.'cfg(unix)'.dependencies]\nlibc = { version = \"0.2\", optional = true }\n",
+            "[package]\nname = \"ml\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             description = \"\"\"\n[profile.dev]\npanic = \"abort\"\n\"\"\"\n\
+             notes = '''\n[lints.rust]\nwarnings = \"deny\"\n'''\n",
+            "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\",]\n\
+             [workspace.package]\nversion = \"0.1.0\"\n\
+             [package.metadata.lints]\nignored = 1.5e2\nwhen = 2026-12-03 12:34:56Z\n",
+            "[package.metadata.release]\n\
+             pre-release-replacements = [\n\
+               { file = \"CHANGELOG.md\", search = \"x\", replace = \"y\", \
+                 profile = \"dev\", patch = \"p\", lints = \"l\" },\n\
+             ]\n",
+        ] {
+            assert_eq!(check_cargo_manifest_text(text), Ok(()), "{text:?}");
+        }
+
+        for (text, expected) in [
+            ("[package]\nname = \"x\"\n[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
+            ("[profile.release]\noverflow-checks = true\n", "table [profile]"),
+            ("profile.dev.panic = \"abort\"\n", "table [profile]"),
+            ("[\"\\u0070rofile\".dev]\npanic = \"abort\"\n", "table [profile]"),
+            ("[patch.crates-io]\nfoo = { path = \"../foo\" }\n", "table [patch]"),
+            ("[replace]\n\"foo:0.1.0\" = { path = \"../foo\" }\n", "table [replace]"),
+            ("[lints.rust]\nunexpected_cfgs = \"allow\"\n", "table [lints]"),
+            ("lints.workspace = true\n", "table [lints]"),
+            ("[workspace.lints.rust]\nwarnings = \"deny\"\n", "table [workspace.lints]"),
+            (
+                "[workspace]\nmembers = [\"a\"]\nlints.rust.warnings = \"deny\"\n",
+                "table [workspace.lints]",
+            ),
+            (
+                "workspace = { members = [\"a\"], lints = { rust = { warnings = \"deny\" } } }\n",
+                "table [workspace.lints]",
+            ),
+            ("cargo-features = [\"per-package-target\"]\n[package]\nname = \"x\"\n", "key cargo-features"),
+            ("\"cargo-features\" = [\"edition2024\"]\n", "key cargo-features"),
+            (
+                "[package]\nname = \"x\"\nforced-target = \"x86_64-unknown-none\"\n",
+                "key package.forced-target",
+            ),
+            (
+                "[package]\nname = \"x\"\ndefault-target = \"x86_64-unknown-none\"\n",
+                "key package.default-target",
+            ),
+            (
+                "package = { name = \"x\", forced-target = \"x86_64-unknown-none\" }\n",
+                "key package.forced-target",
+            ),
+            (
+                "[project]\nname = \"x\"\ndefault-target = \"x86_64-unknown-none\"\n",
+                "key package.default-target",
+            ),
+            ("[package\nname = \"bad\"\n", "malformed table header"),
+            ("\u{feff}[package]\nname = \"bom\"\n", "byte-order mark"),
+            ("[package]\nx = 2026-01-01T12:00:00éé\n", "unsupported value"),
+        ] {
+            let err = check_cargo_manifest_text(text).expect_err(text);
+            assert!(err.contains(expected), "{text:?}: {err}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("Cargo.toml");
+        fs::write(&real, "[package]\nname = \"ok\"\nversion = \"0.1.0\"\n").unwrap();
+        assert_eq!(check_cargo_manifest_file(&real), Ok(()));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.toml");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert_eq!(check_cargo_manifest_file(&link).unwrap_err(), "symlink");
         }
     }
 }

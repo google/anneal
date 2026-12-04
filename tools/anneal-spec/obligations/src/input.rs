@@ -34,7 +34,7 @@ pub fn spec_inputs(sources: &[Source]) -> Result<Vec<LabeledInput>, String> {
         .into();
     let whole_v1 = anneal_spec_lower::lower_with(&shared, &anneal_spec_lower::Options::default())
         .ok()
-        .map(|l| binding::single_module_spec_manifest_sha256("Spec", &l.spec_lean));
+        .map(|l| binding::single_module_spec_manifest_sha256("Spec.specs", "Spec", &l.spec_lean));
     let mut by_file: BTreeMap<usize, Vec<(String, String)>> = BTreeMap::new();
     for target in targets {
         by_file.entry(target.file).or_default().push((target.target, target.claim));

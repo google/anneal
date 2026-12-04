@@ -72,9 +72,13 @@ fn sha256_hex(data: &[u8]) -> String {
     h.iter().map(|word| format!("{word:08x}")).collect()
 }
 
-fn manifest_sha256(module_name: &str, lean_source: &str) -> String {
+fn manifest_sha256(specification: &str, module_name: &str, lean_source: &str) -> String {
     let lean_sha = sha256_hex(lean_source.as_bytes());
-    let pretty = serde_json::to_vec_pretty(&json!([[module_name, lean_sha]])).unwrap();
+    let pretty = serde_json::to_vec_pretty(&json!({
+        "sources": { module_name: lean_sha },
+        "specification": specification,
+    }))
+    .unwrap();
     sha256_hex(&pretty)
 }
 
@@ -317,7 +321,8 @@ fn spec_source_targets_v2_module_digest_and_fallback() {
 
     let digest = |opts: Options| {
         let mod_name = if opts.format == Format::V2Module { "Specs.demo.core" } else { "Spec" };
-        manifest_sha256(mod_name, &lower_with(&src[..1], &opts).ok().unwrap().spec_lean)
+        let spec_decl = format!("{mod_name}.specs");
+        manifest_sha256(&spec_decl, mod_name, &lower_with(&src[..1], &opts).ok().unwrap().spec_lean)
     };
     let v2_opts = Options {
         claim: Some("core".into()),

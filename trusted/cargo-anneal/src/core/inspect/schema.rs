@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::{
-    digest::{is_sha256_hex, sha256_bytes},
+    digest::{
+        SPECIFICATION_MANIFEST_VERSION, is_sha256_hex, sha256_bytes,
+        specification_manifest_sha256 as compute_specification_manifest_sha256,
+    },
     identifiers::is_feature_name,
     inspect::{
         profile::{
@@ -534,6 +537,7 @@ pub struct SuccessReceipt {
     pub capture_shards_sha256: Option<String>,
     pub capture_binary_sha256: String,
     pub model_manifest_sha256: String,
+    pub specification_manifest_version: u64,
     pub specification_manifest_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spec_closure_sha256: Option<String>,
@@ -1083,6 +1087,22 @@ fn parse_success_receipt(
     unknown: &mut Vec<String>,
     violations: &mut Vec<String>,
 ) -> Result<SuccessReceipt, String> {
+    let specification_manifest_version = match root.opt_u64("specification_manifest_version")? {
+        Some(v) if v == SPECIFICATION_MANIFEST_VERSION => v,
+        Some(v) => {
+            return Err(format!(
+                "unsupported `specification_manifest_version` {v} \
+                 (expected {SPECIFICATION_MANIFEST_VERSION})"
+            ));
+        }
+        None => {
+            return Err(format!(
+                "legacy receipt schema: missing `specification_manifest_version` \
+                 (expected {SPECIFICATION_MANIFEST_VERSION} for declaration-bound \
+                 `specification_manifest_sha256`); re-verify with a current `cargo-anneal`"
+            ));
+        }
+    };
     let assurance_stage = parse_opt_assurance_stage(root, violations)?;
     let horizon = parse_opt_horizon(root, unknown, violations)?;
     let is_tainted_status = status.starts_with("tainted_");
@@ -1801,21 +1821,26 @@ fn parse_success_receipt(
         Some(Value::Array(arr)) => parse_audit_sources(arr, unknown, violations)?,
         Some(_) => return Err("field `/audit/sources` must be an array".into()),
     };
-    let spec_entries: Vec<(&str, &str)> = audit_sources
-        .iter()
-        .filter(|e| e.role == "specification")
-        .map(|e| (e.module.as_str(), e.source_sha256.as_str()))
-        .collect();
-    if spec_entries.is_empty() {
-        violations.push("`audit.sources` contains no `specification` module".into());
-    } else if let Ok(encoded_specs) = serde_json::to_vec_pretty(&spec_entries) {
-        let expected_manifest = sha256_bytes(&encoded_specs);
-        if !expected_manifest.eq_ignore_ascii_case(&specification_manifest_sha256) {
-            violations.push(format!(
-                "`specification_manifest_sha256` ({specification_manifest_sha256}) does \
-                 not match `audit.sources` specification hashes ({expected_manifest})"
-            ));
+    let mut spec_entries: BTreeMap<String, String> = BTreeMap::new();
+    let mut spec_entry_count = 0usize;
+    for entry in &audit_sources {
+        if entry.role == "specification" {
+            spec_entry_count += 1;
+            spec_entries.insert(entry.module.clone(), entry.source_sha256.clone());
         }
+    }
+    if spec_entry_count == 0 {
+        violations.push("`audit.sources` contains no `specification` module".into());
+    } else if spec_entries.len() == spec_entry_count
+        && let Ok(expected_manifest) =
+            compute_specification_manifest_sha256(&specification, &spec_entries)
+        && expected_manifest != specification_manifest_sha256
+    {
+        violations.push(format!(
+            "`specification_manifest_sha256` ({specification_manifest_sha256}) does \
+             not match `audit.specification` and `audit.sources` specification hashes \
+             ({expected_manifest})"
+        ));
     }
     if ndjson_comparator {
         let kernels = NdjsonKernelFacts {
@@ -2001,6 +2026,7 @@ fn parse_success_receipt(
         capture_shards_sha256,
         capture_binary_sha256,
         model_manifest_sha256,
+        specification_manifest_version,
         specification_manifest_sha256,
         spec_closure_sha256,
         sha256_locked,
@@ -3934,8 +3960,11 @@ pub(crate) mod tests {
 
     pub fn sample_success_json() -> Value {
         let h = "a".repeat(64);
-        let spec_manifest_sha =
-            sha256_bytes(&serde_json::to_vec_pretty(&[("Spec", h.as_str())]).unwrap());
+        let spec_manifest_sha = compute_specification_manifest_sha256(
+            "Spec.specs",
+            &BTreeMap::from([("Spec".to_owned(), h.clone())]),
+        )
+        .unwrap();
         json!({
             "schema_version": 3,
             "status": "crate_verified",
@@ -3951,6 +3980,7 @@ pub(crate) mod tests {
                 "unhashed": ["Rust compiler and sysroot"]
             },
             "model_manifest_sha256": h,
+            "specification_manifest_version": SPECIFICATION_MANIFEST_VERSION,
             "specification_manifest_sha256": spec_manifest_sha,
             "correspondence_provenance": {
                 "schema_version": 1,
@@ -5214,6 +5244,93 @@ pub(crate) mod tests {
             bad_src_env.invariant_violations
         );
 
+        // Swapping `audit.specification` declaration name while keeping the
+        // same `audit.sources` must invalidate `specification_manifest_sha256`.
+        let mut swapped_decl = sample_success_json();
+        swapped_decl["audit"]["specification"] = json!("Spec.trivial");
+        swapped_decl["audit"]["specificationClosure"] =
+            json!([{ "name": "Spec.trivial", "module": "Spec" }]);
+        let swapped_decl_env =
+            parse_and_validate_receipt(&serde_json::to_vec(&swapped_decl).unwrap()).unwrap();
+        assert!(
+            swapped_decl_env
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("specification_manifest_sha256")),
+            "expected spec decl swap mismatch, got {:?}",
+            swapped_decl_env.invariant_violations
+        );
+
+        // Reordering multiple `specification` modules in `audit.sources` keeps
+        // `specification_manifest_sha256` invariant.
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        let multi_spec_sha = compute_specification_manifest_sha256(
+            "Spec.specs",
+            &BTreeMap::from([
+                ("Spec".to_owned(), h1.clone()),
+                ("Spec.Helper".to_owned(), h2.clone()),
+            ]),
+        )
+        .unwrap();
+        for sources in [
+            json!([
+                { "module": "Spec", "role": "specification", "sourceSha256": h1 },
+                { "module": "Spec.Helper", "role": "specification", "sourceSha256": h2 }
+            ]),
+            json!([
+                { "module": "Spec.Helper", "role": "specification", "sourceSha256": h2 },
+                { "module": "Spec", "role": "specification", "sourceSha256": h1 }
+            ]),
+        ] {
+            let mut ordered = sample_success_json();
+            ordered["specification_manifest_sha256"] = json!(multi_spec_sha);
+            ordered["audit"]["bindings"]["specificationManifestSha256"] = json!(multi_spec_sha);
+            ordered["audit"]["sources"] = sources;
+            let env = parse_and_validate_receipt(&serde_json::to_vec(&ordered).unwrap()).unwrap();
+            assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+        }
+
+        // Uppercase SHA-256 hex digests must be rejected as invariant
+        // violations.
+        let mut upper_sha = sample_success_json();
+        let upper_h = "A".repeat(64);
+        upper_sha["request_sha256"] = json!(upper_h);
+        upper_sha["audit"]["bindings"]["requestSha256"] = json!(upper_h);
+        let upper_env =
+            parse_and_validate_receipt(&serde_json::to_vec(&upper_sha).unwrap()).unwrap();
+        assert!(
+            upper_env.invariant_violations.iter().any(|v| v.contains("request_sha256")),
+            "expected uppercase SHA-256 violation, got {:?}",
+            upper_env.invariant_violations
+        );
+
+        // Legacy Receipt v3 documents missing `specification_manifest_version`
+        // must fail explicitly as legacy schema rather than tampering, and
+        // unknown manifest versions must be rejected.
+        let mut legacy = sample_success_json();
+        legacy.as_object_mut().unwrap().remove("specification_manifest_version");
+        let InspectParseError::Operational(legacy_err) =
+            parse_and_validate_receipt(&serde_json::to_vec(&legacy).unwrap()).unwrap_err()
+        else {
+            panic!("expected Operational error for legacy receipt");
+        };
+        assert!(
+            legacy_err.contains("legacy receipt schema"),
+            "expected legacy receipt schema error, got {legacy_err}"
+        );
+        let mut bad_ver = sample_success_json();
+        bad_ver["specification_manifest_version"] = json!(1);
+        let InspectParseError::Operational(bad_ver_err) =
+            parse_and_validate_receipt(&serde_json::to_vec(&bad_ver).unwrap()).unwrap_err()
+        else {
+            panic!("expected Operational error for unsupported manifest version");
+        };
+        assert!(
+            bad_ver_err.contains("unsupported `specification_manifest_version` 1"),
+            "expected unsupported manifest version error, got {bad_ver_err}"
+        );
+
         // Blank kernel names are invariant violations and never count.
         let req_2 =
             PolicyRequirements { require_kernel_replay: Some(2), ..PolicyRequirements::default() };
@@ -5306,8 +5423,11 @@ pub(crate) mod tests {
         let h_shard0 = "3".repeat(64);
         let h_shard1 = "4".repeat(64);
         let h_spec = "5".repeat(64);
-        let spec_manifest_sha =
-            sha256_bytes(&serde_json::to_vec_pretty(&[("Spec", h_spec.as_str())]).unwrap());
+        let spec_manifest_sha = compute_specification_manifest_sha256(
+            "Spec.specs",
+            &BTreeMap::from([("Spec".to_owned(), h_spec.clone())]),
+        )
+        .unwrap();
         r["specification_manifest_sha256"] = json!(spec_manifest_sha);
         r["audit"]["bindings"]["specificationManifestSha256"] = json!(spec_manifest_sha);
         r["selected"] = json!([

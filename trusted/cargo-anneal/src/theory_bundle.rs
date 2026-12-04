@@ -50,7 +50,18 @@ pub(crate) fn is_lean_ident(s: &str) -> bool {
 }
 
 pub(crate) fn is_clean_relative_path(rel: &str) -> bool {
-    let mut comps = Path::new(rel).components();
+    if rel.is_empty()
+        || rel.contains('\\')
+        || rel.contains('\0')
+        || rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let path = Path::new(rel);
+    if path.is_absolute() {
+        return false;
+    }
+    let mut comps = path.components();
     comps.clone().next().is_some() && comps.all(|c| matches!(c, Component::Normal(_)))
 }
 

@@ -23,7 +23,10 @@ pub mod inspect;
 pub mod sanitize;
 pub mod unstable;
 
-pub use digest::{digest_to_hex, is_sha256_hex, sha256_bytes};
+pub use digest::{
+    SPECIFICATION_MANIFEST_VERSION, digest_to_hex, is_sha256_hex, sha256_bytes,
+    specification_manifest_sha256,
+};
 pub use elf::{
     Elf64PhdrTable, FORBIDDEN_LOADER_ENV_PREFIXES, decode_pt_interp_cstr, find_elf64_pt_interp,
     parse_elf64_ehdr, reject_forbidden_loader_env,

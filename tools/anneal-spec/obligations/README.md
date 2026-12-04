@@ -78,14 +78,14 @@ this list as a regression.
 
 When `--request` or `--spec` states specifications for a function, every stated
 contract on that function must be discharged by a verified receipt bound to it
-(`request_sha256` for a request, or `specification_manifest_sha256` of the
-lowered specification module for `--spec`); otherwise the function stays
-`deferred`. Within a single contract (or when no contracts are stated), a
-function selected by several receipts takes the strongest single receipt's tier
-and conditions so conditions from alternative proofs of one obligation are
-never combined; across distinct stated contracts on one function, the function
-takes the weakest contract's tier and the union of each contract's strongest
-proof's conditions.
+(`request_sha256` for a request, or `specification_manifest_sha256` binding the
+lowered specification declaration and module source hashes for `--spec`);
+otherwise the function stays `deferred`. Within a single contract (or when no
+contracts are stated), a function selected by several receipts takes the
+strongest single receipt's tier and conditions so conditions from alternative
+proofs of one obligation are never combined; across distinct stated contracts on
+one function, the function takes the weakest contract's tier and the union of
+each contract's strongest proof's conditions.
 
 ## Conditions
 

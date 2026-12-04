@@ -41,6 +41,8 @@ pub struct VerifySuccessReceipt {
     pub capture_binary_sha256: String,
     pub toolchain_identity: Value,
     pub model_manifest_sha256: String,
+    #[serde(default)]
+    pub specification_manifest_version: Option<u64>,
     pub specification_manifest_sha256: String,
     pub correspondence_provenance: Value,
     pub scope: Value,

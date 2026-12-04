@@ -146,9 +146,13 @@ download overrides while admitting `[net]`, `[registries]`, `[registry]`, and
 table (for example `[build]`, `[target]`, `[profile]`, `[env]`, `[patch]`,
 `[http]`, or `[install]`), unparseable TOML, or a symlinked or non-regular
 config file, `.cargo` directory, or `$CARGO_HOME` directory is refused as
-`unsupported`. A `rust-toolchain` or `rust-toolchain.toml` file in the resolved
-ancestry of `$TMPDIR` (the temporary working directory used to run
-`cargo metadata`) is likewise refused; clear `$TMPDIR`, point it at a clean
+`unsupported`. Package and workspace `Cargo.toml` manifests containing
+`[profile.*]`, `[patch.*]`, `[replace]`, `[lints]`, `[workspace.lints]`,
+`cargo-features`, `package.forced-target`, or `package.default-target` (or
+symlinked or unparseable manifests) are likewise refused. A `rust-toolchain`,
+`rust-toolchain.toml`, or disallowed `.cargo/config{,.toml}` file in the
+resolved ancestry of `$TMPDIR` (the temporary working directory used to run
+`cargo metadata`) is also refused; clear `$TMPDIR`, point it at a clean
 directory, or write an explicit `request.json` instead.
 
 Each `instantiations` entry, like each `--instantiate` value, names a generic

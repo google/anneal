@@ -134,15 +134,22 @@ fn zerocopy_overlapping_units_bind_receipts_to_their_own_contracts() {
         String::from_utf8(out.stdout).unwrap().split_whitespace().next().unwrap().to_owned()
     };
     let spec03_lean_sha = sha256_cmd(&spec03_lean);
-    let spec03_manifest =
-        serde_json::to_vec_pretty(&json!([["Specs.zerocopy.zc03_macros_unsafe", spec03_lean_sha]]))
-            .unwrap();
+    let spec03_manifest = serde_json::to_vec_pretty(&json!({
+        "sources": { "Specs.zerocopy.zc03_macros_unsafe": spec03_lean_sha },
+        "specification": "Specs.zerocopy.zc03_macros_unsafe.specs",
+    }))
+    .unwrap();
     let spec03_manifest_sha = sha256_cmd(&spec03_manifest);
     let spec04_lean_sha = sha256_cmd(
         &fs::read(root.join("proofs/04_substantive_and_frombytes_markers/Spec.lean")).unwrap(),
     );
-    let spec04_manifest_sha =
-        sha256_cmd(&serde_json::to_vec_pretty(&json!([["Spec", spec04_lean_sha]])).unwrap());
+    let spec04_manifest_sha = sha256_cmd(
+        &serde_json::to_vec_pretty(&json!({
+            "sources": { "Spec": spec04_lean_sha },
+            "specification": "Spec.specs",
+        }))
+        .unwrap(),
+    );
 
     let make_unit_receipt = |roots: &[String], req_sha: &str, spec_sha: &str| -> Value {
         let mut census = Vec::new();

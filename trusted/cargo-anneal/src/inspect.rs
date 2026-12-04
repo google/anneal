@@ -14,7 +14,7 @@ use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt as _;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, IsTerminal as _, Read as _, Write as _},
     path::{Component, Path, PathBuf},
@@ -1056,6 +1056,10 @@ fn verify_retained_artifacts(
                         Err(msg) => failures.push(msg),
                     }
                 }
+                let mut on_disk_spec_map: BTreeMap<String, String> = BTreeMap::new();
+                for (module, sha) in &on_disk_specs {
+                    on_disk_spec_map.insert(module.clone(), sha.clone());
+                }
                 if !has_model || !has_spec || !has_capture || !has_expected {
                     failures.push(
                         "audit.sources is missing required model/specification/capture/expected \
@@ -1063,17 +1067,18 @@ fn verify_retained_artifacts(
                             .into(),
                     );
                 } else if on_disk_specs.len() == spec_count
-                    && let Ok(encoded_specs) = serde_json::to_vec_pretty(&on_disk_specs)
+                    && on_disk_spec_map.len() == spec_count
+                    && let Ok(actual_spec_manifest) = crate::core::specification_manifest_sha256(
+                        &s.specification,
+                        &on_disk_spec_map,
+                    )
+                    && actual_spec_manifest != s.specification_manifest_sha256
                 {
-                    let actual_spec_manifest = sha256_bytes(&encoded_specs);
-                    if !actual_spec_manifest.eq_ignore_ascii_case(&s.specification_manifest_sha256)
-                    {
-                        failures.push(format!(
-                            "retained specification manifest SHA-256 mismatch: expected {}, \
-                             got {actual_spec_manifest}",
-                            s.specification_manifest_sha256
-                        ));
-                    }
+                    failures.push(format!(
+                        "retained specification manifest SHA-256 mismatch: expected {}, \
+                         got {actual_spec_manifest}",
+                        s.specification_manifest_sha256
+                    ));
                 }
                 verify_retained_spec_closure_artifacts(
                     dir,

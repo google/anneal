@@ -92,8 +92,9 @@ pub const EMBEDDED_THEORY_BUNDLE_JSON: &str = bundle::EMBEDDED_THEORY_BUNDLE_JSO
 pub use core::Failure;
 #[doc(hidden)]
 pub use core::{
-    IR_PARTS, ImportEdge, ModuleArtifacts, OLEAN_PARTS, PARTS, is_clean_relative_path,
-    is_lean_ident, is_sha256_hex, sha256_bytes, topo_sort_modules,
+    IR_PARTS, ImportEdge, ModuleArtifacts, OLEAN_PARTS, PARTS, SPECIFICATION_MANIFEST_VERSION,
+    is_clean_relative_path, is_lean_ident, is_sha256_hex, sha256_bytes,
+    specification_manifest_sha256, topo_sort_modules,
 };
 
 pub use ndjson_comparator::{

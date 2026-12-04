@@ -242,6 +242,15 @@ fn cargo_shortcut_enforces_policies_and_disallowed_cargo_home_configs() {
     run(Route::Cargo, &ch, None, Some(".cargo/config: table [net]"));
     fs::remove_dir_all(wd.join("anc/pkg/.cargo")).unwrap();
     run(Route::Direct, &ch, Some(&wd.join("tc")), Some("rust-toolchain"));
+    // `$TMPDIR` ancestors are also inspected for `.cargo/config{,.toml}` under
+    // the ambient-host policy: disallowed compilation tables fail closed while
+    // benign `[net]` tables remain admitted.
+    fs::create_dir_all(wd.join("tmp-bad/.cargo")).unwrap();
+    fs::write(wd.join("tmp-bad/.cargo/config.toml"), "[build]\nrustflags = []\n").unwrap();
+    run(Route::Direct, &ch, Some(&wd.join("tmp-bad")), Some("table [build]"));
+    fs::create_dir_all(wd.join("tmp-ok/.cargo")).unwrap();
+    fs::write(wd.join("tmp-ok/.cargo/config.toml"), "[net]\noffline = true\n").unwrap();
+    run(Route::Direct, &ch, Some(&wd.join("tmp-ok")), None);
     for (rel, body, pat) in [
         ("anc/.cargo/config.toml", b"[env]\nX=\"1\"\n" as &[u8], "table [env]"),
         ("ch/config", b"[target.'cfg(all())']\nrustflags=[]\n", "table [target]"),

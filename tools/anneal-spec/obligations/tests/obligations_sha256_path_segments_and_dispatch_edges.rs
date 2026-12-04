@@ -102,9 +102,13 @@ fn sha256_hex(data: &[u8]) -> String {
     h.iter().map(|word| format!("{word:08x}")).collect()
 }
 
-fn manifest_sha256(module_name: &str, lean_source: &str) -> String {
+fn manifest_sha256(specification: &str, module_name: &str, lean_source: &str) -> String {
     let lean_sha = sha256_hex(lean_source.as_bytes());
-    let pretty = serde_json::to_vec_pretty(&json!([[module_name, lean_sha]])).unwrap();
+    let pretty = serde_json::to_vec_pretty(&json!({
+        "sources": { module_name: lean_sha },
+        "specification": specification,
+    }))
+    .unwrap();
     sha256_hex(&pretty)
 }
 
@@ -156,7 +160,7 @@ fn sha256_remainder_and_opt_sha256_field_edges() {
     }
     let (fn_name, src, lean) = padded.expect("found >=56 remainder Lean source");
     assert!(lean.len() % 64 >= 56);
-    let digest = manifest_sha256("Spec", &lean);
+    let digest = manifest_sha256("Spec.specs", "Spec", &lean);
     let inputs = spec_inputs(&src).unwrap();
     let mut rdoc = base_receipt(
         "demo",
@@ -290,7 +294,7 @@ fn cli_dedup_and_spec_src_root_module_path_edges() {
         module: vec!["sub".into(), "mod_a".into()],
     }];
     let lean = lower_with(&src, &Options::default()).ok().unwrap().spec_lean;
-    let digest = manifest_sha256("Spec", &lean);
+    let digest = manifest_sha256("Spec.specs", "Spec", &lean);
 
     let r_path = dir.0.join("receipt.json");
     let q_path = dir.0.join("request.json");

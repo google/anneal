@@ -357,9 +357,9 @@ pub fn sha256_bytes(data: &[u8]) -> String {
     hex
 }
 
-/// Return `true` if `s` is a 64-character ASCII hex digest.
+/// Return `true` if `s` is a 64-character lowercase ASCII hex digest.
 pub fn is_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Classifies failures encountered while validating or rendering embedded

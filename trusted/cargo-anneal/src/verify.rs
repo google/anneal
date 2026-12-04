@@ -193,6 +193,14 @@ fn paths_alias_or_nest(a: &Path, b: &Path) -> bool {
     a == b || a.starts_with(b) || b.starts_with(a)
 }
 
+/// Parse JSON bytes strictly via [`StrictJsonDom::parse`] (rejecting duplicate
+/// object keys at every depth, excessive nesting, and trailing tokens) before
+/// deserializing into `T`.
+fn parse_strict_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> std::result::Result<T, String> {
+    let val = crate::core::inspect::strict_json::StrictJsonDom::parse(bytes)?;
+    serde_json::from_value(val).map_err(|e| e.to_string())
+}
+
 fn load_and_validate_batch(
     args: &VerifyArgs,
     manifest_path: &Path,
@@ -210,7 +218,7 @@ fn load_and_validate_batch(
     }
     let bytes = fs::read(&canon_manifest)
         .map_err(|e| format!("cannot read batch manifest {}: {e}", manifest_path.display()))?;
-    let manifest: BatchManifest = serde_json::from_slice(&bytes)
+    let manifest: BatchManifest = parse_strict_json(&bytes)
         .map_err(|e| format!("invalid batch manifest {}: {e}", manifest_path.display()))?;
     if manifest.schema_version != BATCH_MANIFEST_SCHEMA_VERSION {
         return Err(format!(
@@ -331,7 +339,7 @@ fn load_and_validate_batch(
             if fs::metadata(req_path).is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024 * 1024)
                 && let Ok(canon_req) = fs::canonicalize(req_path)
                 && let Ok(req_bytes) = fs::read(&canon_req)
-                && let Ok(parsed_req) = serde_json::from_slice::<Request>(&req_bytes)
+                && let Ok(parsed_req) = parse_strict_json::<Request>(&req_bytes)
             {
                 let req_dir = receipt_parent(&canon_req);
                 check_request_inputs_output_aliasing(Some(out_i), kind_i, req_dir, &parsed_req)
@@ -387,7 +395,7 @@ fn load_and_validate_batch(
             }
             if fs::metadata(&req_resolved).is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024 * 1024)
                 && let Ok(req_bytes) = fs::read(&req_resolved)
-                && let Ok(parsed_req) = serde_json::from_slice::<Request>(&req_bytes)
+                && let Ok(parsed_req) = parse_strict_json::<Request>(&req_bytes)
             {
                 let mut unit_inputs = request_input_paths(req_dir, &parsed_req);
                 if let Some(sc_rel) = parsed_req.proof.spec_closure.as_deref()
@@ -2172,7 +2180,8 @@ struct Instantiation {
 }
 
 fn parse_instantiation_arg(raw: &str) -> std::result::Result<Instantiation, String> {
-    serde_json::from_str(raw).map_err(|err| format!("invalid `--instantiate` JSON `{raw}`: {err}"))
+    parse_strict_json(raw.as_bytes())
+        .map_err(|err| format!("invalid `--instantiate` JSON `{raw}`: {err}"))
 }
 
 fn validate_assume_stub_path(raw: &str) -> std::result::Result<(), String> {
@@ -2514,12 +2523,12 @@ fn read_input_file(
 
 /// Require a declared regular file beneath an already canonical root.
 ///
-/// Relative paths cannot escape the staging namespace. Canonical equality
-/// also rejects symlink traversal; adjacent compiled Lean files are never read.
+/// Relative paths must be canonical `/`-separated paths (no empty, `.`, `..`,
+/// `\`, or NUL segments) so they cannot escape or alias inside the staging
+/// namespace. Canonical equality also rejects symlink traversal; adjacent
+/// compiled Lean files are never read.
 fn declared_file(root: &Path, relative: &Path) -> Result<PathBuf> {
-    if relative.as_os_str().is_empty()
-        || relative.components().any(|part| !matches!(part, Component::Normal(_)))
-    {
+    if !relative.to_str().is_some_and(crate::core::is_clean_relative_path) {
         return Err(error("unsupported", "inputs", "input paths must be clean relative paths"));
     }
     let path = root.join(relative);
@@ -2597,7 +2606,8 @@ fn encoded<T: Serialize>(value: &T) -> Result<Vec<u8>> {
 /// `workspace_root` and in `$CARGO_HOME`). `rust-toolchain` and
 /// `rust-toolchain.toml` files in the package or its ancestors are ignored
 /// because `cargo metadata` runs from a fresh temporary working directory whose
-/// own ancestry is checked for `rust-toolchain{,.toml}` overrides with
+/// own ancestry is checked for both `rust-toolchain{,.toml}` and
+/// `.cargo/config{,.toml}` overrides (under `AmbientHost`) with
 /// `RUSTUP_TOOLCHAIN` cleared by `env_clear()`, and capture always executes
 /// against Anneal's pinned toolchain.
 fn reject_compiler_overrides_with_policy(
@@ -2988,9 +2998,10 @@ fn resolve_cargo_package_cfg(
 
 /// Run `cargo metadata --no-deps --offline` for the package whose manifest is
 /// `manifest_path`, after refusing compiler overrides in its directory,
-/// ancestors, and `$CARGO_HOME`. Returns the canonical package root, the
+/// ancestors, `$CARGO_HOME`, and the resolved ancestry of `probe_cwd`
+/// (`$TMPDIR`). Returns the canonical package root, canonical manifest path,
 /// metadata, and the package's index in `metadata["packages"]`.
-fn cargo_package_metadata(manifest_path: &Path) -> Result<(PathBuf, Value, usize)> {
+fn cargo_package_metadata(manifest_path: &Path) -> Result<(PathBuf, PathBuf, Value, usize)> {
     let manifest = fs::canonicalize(manifest_path)
         .map_err(|e| io_with_path("cargo", "Cargo manifest", manifest_path, e))?;
     let source_root = manifest
@@ -3006,6 +3017,7 @@ fn cargo_package_metadata(manifest_path: &Path) -> Result<(PathBuf, Value, usize
     let probe_cwd_path = fs::canonicalize(probe_cwd.path()).map_err(|e| io("cargo", e))?;
     for ancestor in probe_cwd_path.ancestors() {
         reject_probe_cwd_toolchain_overrides(ancestor)?;
+        reject_ancestor_compiler_overrides(ancestor)?;
     }
     let mut cargo = Command::new("cargo");
     cargo.current_dir(&probe_cwd_path).env_clear();
@@ -3033,7 +3045,7 @@ fn cargo_package_metadata(manifest_path: &Path) -> Result<(PathBuf, Value, usize
         .ok_or_else(|| {
             error("unsupported", "cargo", "choose a package Cargo.toml, not a virtual workspace")
         })?;
-    Ok((source_root, metadata, package_index))
+    Ok((source_root, manifest, metadata, package_index))
 }
 
 /// Return the deepest common ancestor shared by two canonical paths, if any.
@@ -3092,12 +3104,52 @@ fn reject_workspace_compiler_overrides(source_root: &Path, metadata: &Value) -> 
     Ok(())
 }
 
+/// Refuse package or workspace `Cargo.toml` manifests that declare sections or
+/// keys (`[profile.*]`, `[patch.*]`, `[replace]`, `[lints]`,
+/// `[workspace.lints]`, `cargo-features`, `package.forced-target`,
+/// `package.default-target`) omitted by `cargo metadata` or that cannot be
+/// inspected as regular UTF-8 TOML files.
+fn check_cargo_manifest_override(path: &Path) -> Result<()> {
+    cargo_config::check_cargo_manifest_file(path).map_err(|reason| {
+        error(
+            "unsupported",
+            "cargo",
+            format!(
+                "Cargo manifest {} is unsupported by the Cargo shortcut ({reason}); \
+                 use an explicit compilation request (`--request`)",
+                path.display()
+            ),
+        )
+    })
+}
+
+fn reject_cargo_manifest_overrides(manifest: &Path, metadata: &Value) -> Result<()> {
+    check_cargo_manifest_override(manifest)?;
+    let raw_ws = metadata["workspace_root"]
+        .as_str()
+        .ok_or_else(|| error("tool_failed", "cargo", "missing Cargo workspace_root in metadata"))?;
+    let ws_root = fs::canonicalize(raw_ws)
+        .map_err(|e| io_with_path("cargo", "Cargo workspace root", Path::new(raw_ws), e))?;
+    let ws_manifest = match fs::symlink_metadata(ws_root.join("Cargo.toml")) {
+        Ok(_) => ws_root.join("Cargo.toml"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let lower = ws_root.join("cargo.toml");
+            if fs::symlink_metadata(&lower).is_ok() { lower } else { ws_root.join("Cargo.toml") }
+        }
+        Err(_) => ws_root.join("Cargo.toml"),
+    };
+    if ws_manifest != manifest {
+        check_cargo_manifest_override(&ws_manifest)?;
+    }
+    Ok(())
+}
+
 /// List the manifest and the root file of every target in the Cargo package
 /// at `manifest_path`, without the shortcut's other restrictions, so that
 /// `--overwrite-artifacts` can refuse a destination that holds any of them
 /// before it modifies that destination.
 fn cargo_target_paths(manifest_path: &Path) -> Result<Vec<PathBuf>> {
-    let (source_root, metadata, package_index) = cargo_package_metadata(manifest_path)?;
+    let (source_root, _, metadata, package_index) = cargo_package_metadata(manifest_path)?;
     reject_workspace_compiler_overrides(&source_root, &metadata)?;
     let package = &metadata["packages"][package_index];
     let mut paths = vec![manifest_path.to_path_buf()];
@@ -3130,7 +3182,16 @@ fn cargo_compilation(
     no_default_features: bool,
     skip_dir: Option<&Path>,
 ) -> Result<(Compilation, Scope, PathBuf)> {
-    let (source_root, metadata, package_index) = cargo_package_metadata(manifest_path)?;
+    // Validate the package manifest before invoking `cargo metadata` so
+    // symlinked, unparseable, or override-bearing manifests (including
+    // nightly-only `cargo-features` and `package.{forced,default}-target`)
+    // fail closed consistently as `unsupported` across both stable and nightly
+    // `cargo` toolchains. Missing manifests still fall through to
+    // `cargo_package_metadata`.
+    if fs::symlink_metadata(manifest_path).is_ok() {
+        check_cargo_manifest_override(manifest_path)?;
+    }
+    let (source_root, manifest, metadata, package_index) = cargo_package_metadata(manifest_path)?;
     let package = &metadata["packages"][package_index];
     let targets = package["targets"]
         .as_array()
@@ -3195,6 +3256,7 @@ fn cargo_compilation(
         }
     }
     reject_workspace_compiler_overrides(&source_root, &metadata)?;
+    reject_cargo_manifest_overrides(&manifest, &metadata)?;
     let crate_root = Path::new(target_meta["src_path"].as_str().unwrap_or_default())
         .strip_prefix(&source_root)
         .map_err(|_| error("unsupported", "cargo", "target root escapes package"))?
@@ -3212,13 +3274,15 @@ fn cargo_compilation(
         }
     }
     // This shortcut declares a namespace of .rs files for the selected primary
-    // target, excluding Cargo's top-level `tests/`, `benches/`, and `examples/`
-    // multi-target trees (and explicit non-primary target entrypoints) unless
-    // `crate_root` itself lives inside one. Other compiler inputs require an
-    // explicit request: importing every package file would stage unrelated
-    // data, proof packages, and build outputs. `skip_dir` is an existing
-    // artifact directory that `--overwrite-artifacts` will replace: its
-    // staged copies of earlier inputs are outputs, not sources.
+    // target, excluding Cargo's top-level `target/`, `tests/`, `benches/`, and
+    // `examples/` directories (and explicit non-primary target entrypoints)
+    // unless `crate_root` itself lives inside one. Nested module directories
+    // named `target/` (for example `src/target/mod.rs`) remain included. Other
+    // compiler inputs require an explicit request: importing every package
+    // file would stage unrelated data, proof packages, and build outputs.
+    // `skip_dir` is an existing artifact directory that `--overwrite-artifacts`
+    // will replace: its staged copies of earlier inputs are outputs, not
+    // sources.
     let mut source_files = Vec::new();
     for entry in
         walkdir::WalkDir::new(&source_root).follow_links(false).into_iter().filter_entry(|e| {
@@ -3229,13 +3293,28 @@ fn cargo_compilation(
                 return false;
             }
             let name = e.file_name();
-            if name.to_string_lossy().starts_with('.') || name == "target" {
+            if name.to_string_lossy().starts_with('.') {
                 return false;
             }
             if e.depth() == 1
                 && !e.file_type().is_file()
-                && matches!(name.to_str(), Some("tests" | "benches" | "examples"))
+                && matches!(name.to_str(), Some("target" | "tests" | "benches" | "examples"))
                 && !crate_root.starts_with(name)
+            {
+                return false;
+            }
+            // Skip nested Cargo build output directories (e.g. `fuzz/target/`
+            // or `tools/target/` under a nested `Cargo.toml`, or any `target/`
+            // carrying Cargo's `CACHEDIR.TAG`) while keeping normal source
+            // modules such as `src/target/mod.rs`.
+            if e.depth() > 1
+                && e.file_type().is_dir()
+                && name == "target"
+                && !e.path().strip_prefix(&source_root).is_ok_and(|rel| crate_root.starts_with(rel))
+                && (fs::symlink_metadata(e.path().join("CACHEDIR.TAG")).is_ok()
+                    || e.path()
+                        .parent()
+                        .is_some_and(|parent| fs::symlink_metadata(parent.join("Cargo.toml")).is_ok()))
             {
                 return false;
             }
@@ -3360,7 +3439,7 @@ fn load_request(args: &VerifyArgs) -> Result<(Request, PathBuf)> {
         let (bytes, _) = read_regular_file_deref(&path, "request")
             .map_err(|e| error("tool_failed", "request", e.message))?;
         let request: Request =
-            serde_json::from_slice(&bytes).map_err(|e| error("unsupported", "request", e))?;
+            parse_strict_json(&bytes).map_err(|e| error("unsupported", "request", e))?;
         Ok((request, path.parent().unwrap().to_path_buf()))
     } else {
         cargo_request(args, args.manifest_path.as_ref().unwrap())
@@ -4141,7 +4220,7 @@ fn checkout_input_dirs(args: &VerifyArgs) -> Vec<(&'static str, PathBuf)> {
     if let Some(req) = &args.request
         && let Ok(canon_req) = fs::canonicalize(req)
         && let Ok((bytes, _)) = read_regular_file_deref(&canon_req, "request")
-        && let Ok(request) = serde_json::from_slice::<Request>(&bytes)
+        && let Ok(request) = parse_strict_json::<Request>(&bytes)
     {
         for dir in request_input_paths(receipt_parent(&canon_req), &request).into_iter().take(2) {
             checkout_dirs.push(("request source root", dir));
@@ -4703,7 +4782,7 @@ fn validate_output_file_pre_stage(
         if fs::metadata(req).is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024 * 1024)
             && let Ok(canon_req) = fs::canonicalize(req)
             && let Ok(bytes) = fs::read(&canon_req)
-            && let Ok(parsed_req) = serde_json::from_slice::<Request>(&bytes)
+            && let Ok(parsed_req) = parse_strict_json::<Request>(&bytes)
         {
             let req_dir = receipt_parent(&canon_req);
             check_request_inputs_output_aliasing(Some(&validated), label, req_dir, &parsed_req)
@@ -5120,6 +5199,9 @@ fn stage_request_rust_inputs(
         write(&rust_stage.join(relative), &bytes)?;
         originals.push((original, sha256.clone()));
         sources.push(SourceIdentity { relative_path: relative.clone(), sha256 });
+    }
+    if !compilation.crate_root.to_str().is_some_and(crate::core::is_clean_relative_path) {
+        return Err(error("unsupported", "inputs", "input paths must be clean relative paths"));
     }
     if !paths.contains(&compilation.crate_root) {
         return Err(error("unsupported", "inputs", "crate_root is not a declared source"));
@@ -6286,7 +6368,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         let canon_plan = fs::canonicalize(plan_path).map_err(|e| io("shard-plan", e))?;
         let (plan_bytes, plan_sha) = read_regular_file_deref(&canon_plan, "shard-plan")
             .map_err(|e| error("tool_failed", "shard-plan", e.message))?;
-        let plan: ShardPlan = serde_json::from_slice(&plan_bytes)
+        let plan: ShardPlan = parse_strict_json(&plan_bytes)
             .map_err(|e| error("unsupported", "shard-plan", format!("invalid shard plan: {e}")))?;
         if plan.schema_version != SHARD_PLAN_SCHEMA_VERSION {
             return Err(error(
@@ -6519,7 +6601,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // runner-owned names before writing anything so authored files cannot
     // shadow the model, captured subject, or generated expectation.
     let mut module_names: BTreeSet<_> = modules.iter().map(|m| m.module.clone()).collect();
-    let mut spec_identity = Vec::new();
+    let mut spec_identity = BTreeMap::new();
     if let Some(authored) = pre_staged_lean {
         for staged in authored {
             if !identifier(&staged.module)
@@ -6534,7 +6616,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             }
             let target_role = match staged.role {
                 AuthoredRole::Specification => {
-                    spec_identity.push((staged.module.clone(), staged.sha256.clone()));
+                    spec_identity.insert(staged.module.clone(), staged.sha256.clone());
                     TargetRole::Specification
                 }
                 AuthoredRole::Proof => TargetRole::Proof,
@@ -6607,7 +6689,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             }
             let role = match input.role {
                 AuthoredRole::Specification => {
-                    spec_identity.push((input.module.clone(), sha256.clone()));
+                    spec_identity.insert(input.module.clone(), sha256.clone());
                     TargetRole::Specification
                 }
                 AuthoredRole::Proof => TargetRole::Proof,
@@ -6657,10 +6739,16 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     }
     let expected_is_module = source_starts_with_module_keyword(&captured_bytes)
         && source_starts_with_module_keyword(&spec_bytes);
-    // Keep the reviewed specification identity separate from ordinary
-    // proof edits. The auditor also checks actual compiled dependencies,
-    // so a helper that changes a specification's meaning needs its role.
-    let specification_manifest_sha256 = sha256_bytes(&encoded(&spec_identity)?);
+    // Keep the reviewed specification identity separate from ordinary proof
+    // edits. Binding both the target specification declaration name and the
+    // lexicographically sorted specification module hashes keeps `--request`
+    // receipts order-independent while detecting declaration swaps within the
+    // same specification file. The auditor also checks actual compiled
+    // dependencies, so a helper that changes a specification's meaning needs
+    // its role.
+    let specification_manifest_sha256 =
+        crate::core::specification_manifest_sha256(&request.proof.specification, &spec_identity)
+            .map_err(|e| error("tool_failed", "encoding", e))?;
     let is_envelope_request = loaded_spec_closure.is_some();
     let (root_name, crate_ctor_ty) = if is_envelope_request {
         request.scope.envelope_root_theorem()
@@ -7169,6 +7257,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         "capture_binary_sha256": capture_binary_sha256,
         "toolchain_identity": toolchain_identity,
         "model_manifest_sha256": model_manifest_sha256,
+        "specification_manifest_version": crate::core::SPECIFICATION_MANIFEST_VERSION,
         "specification_manifest_sha256": specification_manifest_sha256,
         "correspondence_provenance": correspondence_provenance,
         "scope": request.scope, "selected": manifest.selected,
@@ -8857,7 +8946,7 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
         let (bytes, _) = read_regular_file_deref(&canon, "request")
             .map_err(|e| error("tool_failed", "request", e.message))?;
         let request: Request =
-            serde_json::from_slice(&bytes).map_err(|e| error("unsupported", "request", e))?;
+            parse_strict_json(&bytes).map_err(|e| error("unsupported", "request", e))?;
         if request.schema_version != 1 {
             return Err(error("unsupported", "request", "unsupported compilation request version"));
         }
@@ -8955,7 +9044,7 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
         let canon = fs::canonicalize(check_path).map_err(|e| io("shard-plan", e))?;
         let (expected_bytes, _) = read_regular_file_deref(&canon, "shard-plan")
             .map_err(|e| error("tool_failed", "shard-plan", e.message))?;
-        let expected: ShardPlan = serde_json::from_slice(&expected_bytes)
+        let expected: ShardPlan = parse_strict_json(&expected_bytes)
             .map_err(|e| error("unsupported", "shard-plan", format!("invalid shard plan: {e}")))?;
         compare_shard_plan(&expected, &plan)
             .map_err(|msg| error("unsupported", "shard-plan", msg))?;
@@ -9291,7 +9380,7 @@ fn overwrite_protected_inputs(args: &VerifyArgs) -> Vec<PathBuf> {
     if let Some(req) = args.request.as_deref()
         && let Ok(canon_req) = fs::canonicalize(req)
         && let Ok((bytes, _)) = read_regular_file_deref(&canon_req, "request")
-        && let Ok(request) = serde_json::from_slice::<Request>(&bytes)
+        && let Ok(request) = parse_strict_json::<Request>(&bytes)
     {
         inputs.extend(request_input_paths(receipt_parent(&canon_req), &request));
     }
@@ -13718,14 +13807,12 @@ mod tests {
             "sub//spec-surface.golden.json",
             "./sub/spec-surface.golden.json",
             "sub\\spec-surface.golden.json",
+            "sub/",
         ] {
-            // Confirm `declared_file` alone passes on Unix for `.` and `//`.
-            if !unclean.starts_with("./") && !unclean.contains('\\') {
-                assert!(
-                    declared_file(&canon_root, Path::new(unclean)).is_ok(),
-                    "precondition: declared_file accepts `{unclean}`"
-                );
-            }
+            assert!(
+                declared_file(&canon_root, Path::new(unclean)).is_err(),
+                "declared_file must reject unclean path `{unclean}`"
+            );
             assert!(
                 clean_relative_path(unclean).is_err(),
                 "clean_relative_path must reject `{unclean}` before staging"

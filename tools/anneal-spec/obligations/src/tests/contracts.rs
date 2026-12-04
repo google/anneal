@@ -57,9 +57,27 @@ fn overlapping_contracts_require_matching_receipts_and_ratchet_catches_loss() {
     )
     .ok()
     .unwrap();
-    let spec_sha_03 =
-        binding::single_module_spec_manifest_sha256("Specs.demo.c_a", &lowered_v2.spec_lean);
-    let spec_sha_04 = binding::single_module_spec_manifest_sha256("Spec", "-- other spec\n");
+    // Golden vector shared with `cargo-anneal`
+    // (`core::specification_manifest_sha256` and `verify`) so any formula
+    // drift fails hermetically in both workspaces.
+    assert_eq!(
+        binding::single_module_spec_manifest_sha256("Spec.specs", "Spec", "-- spec\n"),
+        "546663c89af02b9e993aaef39b1ba77b29fb913d80b38c27b4da1d09a3fe1e78"
+    );
+
+    let spec_sha_03 = binding::single_module_spec_manifest_sha256(
+        "Specs.demo.c_a.specs",
+        "Specs.demo.c_a",
+        &lowered_v2.spec_lean,
+    );
+    let spec_sha_03_wrong_decl = binding::single_module_spec_manifest_sha256(
+        "Specs.demo.c_a.other",
+        "Specs.demo.c_a",
+        &lowered_v2.spec_lean,
+    );
+    assert_ne!(spec_sha_03, spec_sha_03_wrong_decl);
+    let spec_sha_04 =
+        binding::single_module_spec_manifest_sha256("Spec.specs", "Spec", "-- other spec\n");
 
     let q03 = Request::from_json(&req_json(
         "Specs.demo.c_a.specs",
@@ -190,6 +208,18 @@ fn overlapping_contracts_require_matching_receipts_and_ratchet_catches_loss() {
     .unwrap();
     assert_eq!(multi_ledger.items["rust-path-v1::a"].tier, Tier::ProvenConditional);
     assert_eq!(multi_ledger.items["rust-path-v1::unlowerable::b"].tier, Tier::Deferred);
+
+    // Changing only the specification declaration name for the same lowered
+    // module text must not discharge `--spec`.
+    let mut r03_wrong_decl = receipt_json(&["a"]);
+    r03_wrong_decl["specification_manifest_sha256"] = json!(spec_sha_03_wrong_decl);
+    let wrong_decl_ledger = build(
+        &[input("r03_wrong.json", Input::Receipt(parse(&r03_wrong_decl))), multi_specs[0].clone()],
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(wrong_decl_ledger.items["rust-path-v1::a"].tier, Tier::Deferred);
 
     // `canonical_request_sha256` handles arbitrary string payloads without any
     // in-band sentinel collision.

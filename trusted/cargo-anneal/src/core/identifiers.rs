@@ -145,10 +145,21 @@ pub fn is_feature_name(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Return `true` if `rel` consists exclusively of normal path components (no
-/// `/`, `.`, or `..`).
+/// Return `true` if `rel` is a canonical `/`-separated relative path with no
+/// leading, trailing, or repeated `/`, `.`, `..`, `\`, or NUL bytes.
 pub fn is_clean_relative_path(rel: &str) -> bool {
-    let mut comps = Path::new(rel).components();
+    if rel.is_empty()
+        || rel.contains('\\')
+        || rel.contains('\0')
+        || rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let path = Path::new(rel);
+    if path.is_absolute() {
+        return false;
+    }
+    let mut comps = path.components();
     comps.clone().next().is_some() && comps.all(|c| matches!(c, Component::Normal(_)))
 }
 
@@ -184,4 +195,36 @@ pub fn topo_sort_modules(
         }
     }
     Ok(order)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_relative_path_rejects_unclean_segments() {
+        for valid in ["lib.rs", "src/lib.rs", "src/target/mod.rs", ".hidden/a..b.rs"] {
+            assert!(is_clean_relative_path(valid), "expected clean path: {valid:?}");
+        }
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "/",
+            "/src/lib.rs",
+            "./src/lib.rs",
+            "src/./lib.rs",
+            "src/../lib.rs",
+            "src//lib.rs",
+            "src/",
+            "src/lib.rs/",
+            "src\\lib.rs",
+            "src\0lib.rs",
+        ] {
+            assert!(
+                !is_clean_relative_path(invalid),
+                "expected unclean path rejected: {invalid:?}"
+            );
+        }
+    }
 }

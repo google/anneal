@@ -205,6 +205,18 @@ fn shard_plan_cli_bounds_check_drift_and_write_guards() {
     chk_sp_err(Route::Direct, dp, &format!("{base} --write dir_target"), 2, "not a regular file");
     fs::write(dp.join("bad.json"), b"not json").unwrap();
     chk_sp_err(Route::Direct, dp, &format!("{base} --check bad.json"), 1, "invalid shard plan");
+    let dup_plan = r#"{"schema_version":1,"schema_version":1,"sharded":false,"scope":"crate","shard_min_bodies":10,"shard_max_bodies":20,"shard_max_ast_nodes":2500,"total_bodies":2,"total_shards":0,"id_tree_sha256":null,"shards":[]}"#;
+    fs::write(dp.join("dup-plan.json"), dup_plan).unwrap();
+    chk_sp_err(Route::Direct, dp, &format!("{base} --check dup-plan.json"), 1, "duplicate");
+    let dup_req = r#"{"schema_version":1,"compilation":{"source_root":".","crate_root":"lib.rs","crate_name":"demo","env":{"FOO":"1","FOO":"2"},"source_files":["lib.rs"]},"scope":{"kind":"crate"},"proof":{"source_root":".","sources":[]}}"#;
+    fs::write(dp.join("dup-req.json"), dup_req).unwrap();
+    chk_sp_err(
+        Route::Direct,
+        dp,
+        "shard-plan --request dup-req.json --capture ./cap --sysroot sys",
+        1,
+        "duplicate",
+    );
     let ok_plan = r#"{"schema_version":1,"sharded":false,"scope":"crate","shard_min_bodies":10,"shard_max_bodies":20,"shard_max_ast_nodes":2500,"total_bodies":2,"total_shards":0,"id_tree_sha256":null,"shards":[]}"#;
     let one_shard = r#"[{"shard_idx":0,"capture_module":"C","proof_module":"P","num_bodies":2,"has_cycle":false,"oversized_scc":false,"callee_shards":[],"global_def_id_range":[0,2],"identities":[]}]"#;
     let shard_patch = format!(r#""shards":{one_shard}"#);
@@ -230,14 +242,32 @@ fn verify_shard_plan_validation_and_receipt_out_aliases() {
     let v2_bytes = br#"{"schema_version":2,"sharded":false,"scope":"crate","shard_min_bodies":1,"shard_max_bodies":1,"shard_max_ast_nodes":1,"total_bodies":0,"total_shards":0,"id_tree_sha256":null,"shards":[]}"#;
     fs::write(dp.join("lib.rs"), b"pub fn f() {}\n").unwrap();
     fs::write(dp.join("r.json"), req_bytes).unwrap();
+    let dup_req_bytes = br#"{"schema_version":1,"compilation":{"source_root":".","crate_root":"lib.rs","crate_name":"demo","env":{"FOO":"1","FOO":"2"},"source_files":["lib.rs"]},"scope":{"kind":"crate"},"proof":{"source_root":".","sources":[]}}"#;
+    let dup_plan_bytes = br#"{"schema_version":1,"schema_version":1,"sharded":false,"scope":"crate","shard_min_bodies":1,"shard_max_bodies":1,"shard_max_ast_nodes":1,"total_bodies":0,"total_shards":0,"id_tree_sha256":null,"shards":[]}"#;
+    fs::write(dp.join("dup-req.json"), dup_req_bytes).unwrap();
+    fs::write(dp.join("dup-plan.json"), dup_plan_bytes).unwrap();
     fs::write(dp.join("bad.json"), b"not json").unwrap();
     fs::write(dp.join("v2.json"), v2_bytes).unwrap();
     fs::create_dir_all(dp.join("ro_dir")).unwrap();
     let tools =
         if cfg!(feature = "setup") { "" } else { "--capture cap --sysroot sys --lean lean" };
+    let dup_req_out =
+        run_sp(Route::Direct, dp, &format!("verify --format json --request dup-req.json {tools}"));
+    assert_result(&dup_req_out, 1, "", "");
+    let dup_req_receipt: serde_json::Value = serde_json::from_slice(&dup_req_out.stdout).unwrap();
+    assert_eq!(
+        (dup_req_receipt["status"].as_str(), dup_req_receipt["phase"].as_str()),
+        (Some("unsupported"), Some("request")),
+        "{dup_req_receipt}"
+    );
+    assert!(
+        dup_req_receipt["detail"].as_str().unwrap_or("").contains("duplicate"),
+        "{dup_req_receipt}"
+    );
     for (cargo, extra, code, phase, detail) in [
         (false, "--verify-shard-plan missing.json", 2, "shard-plan", ""),
         (false, "--verify-shard-plan bad.json", 1, "shard-plan", "invalid shard plan"),
+        (false, "--verify-shard-plan dup-plan.json", 1, "shard-plan", "duplicate"),
         (false, "--verify-shard-plan v2.json", 1, "shard-plan", "schema_version 2"),
         (false, "--receipt-out r.json", 2, "receipt-out", "aliases verification"),
         (true, "--receipt-out r.json", 2, "receipt-out", "aliases verification"),

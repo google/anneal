@@ -217,7 +217,11 @@ fn three_tier_diff_toolchain_shims_relation_and_spec_lock() {
     r["unmodeled_downstream"] = json!(["llvm", "lld"]);
     ck(&rb, &rh, 1, "model_system_relation", "tier_a");
     let hex = "d".repeat(64);
-    let sha = sha256_hex(&serde_json::to_vec_pretty(&[("Spec", &hex)]).unwrap());
+    let sha = cargo_anneal::specification_manifest_sha256(
+        "Spec.zero",
+        &std::collections::BTreeMap::from([("Spec".to_owned(), hex.clone())]),
+    )
+    .unwrap();
     let mut sp = clean.clone();
     (sp["audit"]["sources"][2]["sourceSha256"], sp["sources"][0]["sha256"]) =
         (json!(hex), json!(hex));
@@ -261,4 +265,19 @@ fn three_tier_diff_formats_ledger_and_policy_gates() {
     assert!(ri(&[&hp, "--require-containment"]).1.contains("unsandboxed elaboration"));
     assert_eq!(ri(&[&cp, "--require-kernel-replay", "2"]).0, Some(1));
     assert_eq!(ri(&[&cp, "--allowed-axioms", "propext"]).0, Some(1));
+
+    // Legacy Receipt v3 documents missing `specification_manifest_version`
+    // fail with an explicit legacy-schema error (exit 2) before artifact
+    // digest recomputation so they cannot be confused with tampering.
+    let mut legacy = clean;
+    legacy.as_object_mut().unwrap().remove("specification_manifest_version");
+    let legacy_path = wr(d, "legacy", &legacy);
+    let art_dir = d.join("art");
+    let legacy_out = run_inspect(
+        &[&legacy_path, "--verify-artifacts", art_dir.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(legacy_out.status.code(), Some(2), "{legacy_out:?}");
+    let legacy_err = String::from_utf8_lossy(&legacy_out.stderr);
+    assert!(legacy_err.contains("legacy receipt schema"), "{legacy_err}");
 }

@@ -121,18 +121,31 @@ pub(crate) fn opt_sha256_field(
 }
 
 /// Computes `specification_manifest_sha256` matching `cargo-anneal verify`:
-/// `sha256(serde_json::to_vec_pretty(&[(module, sha256(lean_bytes)), ...]))`.
-pub(crate) fn spec_manifest_sha256(entries: &[(&str, &str)]) -> String {
-    let arr: Vec<Value> = entries.iter().map(|(m, h)| json!([m, h])).collect();
-    let pretty = serde_json::to_vec_pretty(&arr).expect("JSON array serialization is infallible");
+/// `sha256(serde_json::to_vec_pretty(&{"sources": BTreeMap<module, sha>, "specification": decl}))`.
+pub(crate) fn spec_manifest_sha256(specification: &str, entries: &[(&str, &str)]) -> String {
+    let mut sources = Map::new();
+    for &(m, h) in entries {
+        sources.insert(m.to_owned(), json!(h));
+    }
+    let payload = json!({
+        "sources": Value::Object(sources),
+        "specification": specification,
+    });
+    let pretty =
+        serde_json::to_vec_pretty(&payload).expect("JSON object serialization is infallible");
     sha256_hex(&pretty)
 }
 
 /// Computes `specification_manifest_sha256` for a single lowered Lean
-/// specification module `module_name` with source text `lean_source`.
-pub(crate) fn single_module_spec_manifest_sha256(module_name: &str, lean_source: &str) -> String {
+/// specification module `module_name` whose target declaration is
+/// `specification` and whose source text is `lean_source`.
+pub(crate) fn single_module_spec_manifest_sha256(
+    specification: &str,
+    module_name: &str,
+    lean_source: &str,
+) -> String {
     let lean_sha = sha256_hex(lean_source.as_bytes());
-    spec_manifest_sha256(&[(module_name, &lean_sha)])
+    spec_manifest_sha256(specification, &[(module_name, &lean_sha)])
 }
 
 /// One target extracted from `anneal::spec` sources, carrying both its
@@ -190,7 +203,7 @@ impl SpecSource {
         let single_file = &sources[file_idx..=file_idx];
         let single_file_v1 = lower_with(single_file, &Options::default())
             .ok()
-            .map(|l| single_module_spec_manifest_sha256("Spec", &l.spec_lean));
+            .map(|l| single_module_spec_manifest_sha256("Spec.specs", "Spec", &l.spec_lean));
         let mut targets = Vec::with_capacity(file_targets.len());
         let mut bindings = BTreeMap::new();
         for (target, claim) in file_targets {
@@ -205,13 +218,21 @@ impl SpecSource {
             if let Ok(l) =
                 lower_with(sources, &claim_opts).or_else(|_| lower_with(single_file, &claim_opts))
             {
-                digests.insert(single_module_spec_manifest_sha256("Spec", &l.spec_lean));
+                digests.insert(single_module_spec_manifest_sha256(
+                    "Spec.specs",
+                    "Spec",
+                    &l.spec_lean,
+                ));
             }
             let target_opts = Options { targets: vec![target.clone()], ..Options::default() };
             if let Ok(l) =
                 lower_with(sources, &target_opts).or_else(|_| lower_with(single_file, &target_opts))
             {
-                digests.insert(single_module_spec_manifest_sha256("Spec", &l.spec_lean));
+                digests.insert(single_module_spec_manifest_sha256(
+                    "Spec.specs",
+                    "Spec",
+                    &l.spec_lean,
+                ));
             }
             targets.push(target.clone());
             bindings.insert(target, (claim, digests));
@@ -258,7 +279,12 @@ impl SpecSource {
                     .ok()
                     .map(|lowered| {
                         let module = format!("Specs.{slug}.{claim}");
-                        single_module_spec_manifest_sha256(&module, &lowered.spec_lean)
+                        let specification = format!("{module}.specs");
+                        single_module_spec_manifest_sha256(
+                            &specification,
+                            &module,
+                            &lowered.spec_lean,
+                        )
                     })
             });
             if let Some(d) = v2 {

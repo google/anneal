@@ -127,23 +127,54 @@ mod tests {
                 "is_lean_ident mismatch on {ident:?}"
             );
         }
-        for path in [
-            "",
-            "a",
-            "theory/Anneal/MirWp.lean",
-            "/abs/path",
-            "./dot",
-            "a/./b",
-            "a/../b",
-            "..",
-            ".",
-            "a//b",
-            "a/b/",
+        for (path, expected) in [
+            ("", false),
+            ("a", true),
+            ("theory/Anneal/MirWp.lean", true),
+            ("src/lib.rs", true),
+            ("/abs/path", false),
+            ("./dot", false),
+            ("a/./b", false),
+            ("src/./lib.rs", false),
+            ("a/../b", false),
+            ("..", false),
+            (".", false),
+            ("a//b", false),
+            ("src//lib.rs", false),
+            ("a/b/", false),
+            ("src/", false),
+            ("src\\lib.rs", false),
+            ("src\0lib.rs", false),
         ] {
             assert_eq!(
-                crate::theory_bundle::is_clean_relative_path(path),
                 crate::core::is_clean_relative_path(path),
-                "is_clean_relative_path mismatch on {path:?}"
+                expected,
+                "core::is_clean_relative_path mismatch on {path:?}"
+            );
+            assert_eq!(
+                crate::theory_bundle::is_clean_relative_path(path),
+                expected,
+                "theory_bundle::is_clean_relative_path mismatch on {path:?}"
+            );
+        }
+        let lower_hex = "0123456789abcdef".repeat(4);
+        let upper_hex = lower_hex.to_ascii_uppercase();
+        let mixed_hex = format!("A{}", &lower_hex[1..]);
+        for (digest, expected) in [
+            (lower_hex.as_str(), true),
+            (upper_hex.as_str(), false),
+            (mixed_hex.as_str(), false),
+            (&lower_hex[..63], false),
+        ] {
+            assert_eq!(
+                crate::core::is_sha256_hex(digest),
+                expected,
+                "core::is_sha256_hex mismatch on {digest:?}"
+            );
+            assert_eq!(
+                crate::trusted_bundle::is_sha256_hex(digest),
+                expected,
+                "trusted_bundle::is_sha256_hex mismatch on {digest:?}"
             );
         }
     }

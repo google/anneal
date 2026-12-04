@@ -90,8 +90,11 @@ fn sample_receipt_bundle(dir: &Path) -> (Value, String, String, String, String) 
     let proof_lean_sha = sha256_hex(proof_lean);
     let cap_lean_sha = sha256_hex(cap_lean);
     let exp_lean_sha = sha256_hex(exp_lean);
-    let spec_sha =
-        sha256_hex(&serde_json::to_vec_pretty(&[("Spec", spec_lean_sha.as_str())]).unwrap());
+    let spec_sha = cargo_anneal::specification_manifest_sha256(
+        "Spec.zero",
+        &std::collections::BTreeMap::from([("Spec".to_owned(), spec_lean_sha.clone())]),
+    )
+    .unwrap();
 
     fs::create_dir_all(dir.join("capture")).unwrap();
     fs::create_dir_all(dir.join("rust/src")).unwrap();
@@ -119,6 +122,7 @@ fn sample_receipt_bundle(dir: &Path) -> (Value, String, String, String, String) 
         "capture_sha256": cap_sha,
         "capture_binary_sha256": "e".repeat(64),
         "model_manifest_sha256": mod_sha,
+        "specification_manifest_version": cargo_anneal::SPECIFICATION_MANIFEST_VERSION,
         "specification_manifest_sha256": spec_sha,
         "toolchain_identity": {
             "sha256_locked": ["Trusted.MirAst"],
