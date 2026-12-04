@@ -435,18 +435,32 @@ abbrev frameAtHeadV2 (frame : FrameState) (b : BasicBlockId)
     (l : List LocalSlot) : FrameState :=
   { frame with blockIdx := b, stmtIdx := 0, locals := l }
 
+/-- `frame` moved to arbitrary statement index `stmtIdx` of block `b` with
+locals `l`. -/
+abbrev frameAtStmtV2 (frame : FrameState) (b : BasicBlockId) (stmtIdx : Nat)
+    (l : List LocalSlot) : FrameState :=
+  { frame with blockIdx := b, stmtIdx := stmtIdx, locals := l }
+
+/-- Mid-block checkpoint: the active frame is `frame` at statement index
+`stmtIdx` of block `b`, directly above the caller frames `callers`, and its
+locals together with the caller memory and memory satisfy `P`. -/
+@[expose] def StmtCheckpointV2 (callers : List FrameState) (frame : FrameState)
+    (b : BasicBlockId) (stmtIdx : Nat)
+    (P : List LocalSlot → CallerMemory → MemoryState → Prop)
+    (s : State) : Prop :=
+  ∃ l : List LocalSlot,
+    s.frames = frameAtStmtV2 frame b stmtIdx l :: callers ∧ P l s.callerMem s.mem
+
 /-- Loop-head checkpoint: the active frame is `frame` (its body `defId` and its
 return continuation `retDst?`/`retTarget?`, which stay fixed while the frame
 runs) at the first statement of block `b`, directly above the caller frames
 `callers`, and its locals together with the caller memory and the memory
 satisfy `P`. Fixing `frame` and `callers` makes every iteration between two
 loop heads return to the same frame. -/
-@[expose] def LoopHeadV2 (callers : List FrameState) (frame : FrameState)
+abbrev LoopHeadV2 (callers : List FrameState) (frame : FrameState)
     (b : BasicBlockId)
-    (P : List LocalSlot → CallerMemory → MemoryState → Prop)
-    (s : State) : Prop :=
-  ∃ l : List LocalSlot,
-    s.frames = frameAtHeadV2 frame b l :: callers ∧ P l s.callerMem s.mem
+    (P : List LocalSlot → CallerMemory → MemoryState → Prop) : State → Prop :=
+  StmtCheckpointV2 callers frame b 0 P
 
 /-- A loop head is the state its frame, caller frames, locals, and memories
 determine. -/

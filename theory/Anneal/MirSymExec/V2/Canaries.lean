@@ -34,6 +34,10 @@ Exercises:
 9. Fail-closed negative canaries for unsupported binary ops (`.offset`),
    casts (`.ptrToPtr`), core calls (`.sliceLen`), and out-of-bounds
    `.constantIndex` projections.
+10. Mid-block cutpoint (`SymCutConfigV2.cutSites := [(0, 2)]`) composed end to
+    end with a `RunsV2` continuation from `stmtIdx := 2`, plus `.zeroSized`
+    unit constant evaluation and fail-closed rejection of non-unit `.zeroSized`
+    constants (`.bool` and zero-sized `.struct_`).
 -/
 
 public section
@@ -946,6 +950,111 @@ theorem canary_neg_constIndex_oob :
     symExecTreeV2 badIndexOobBody SymCutConfigV2.empty 4 (initSymFrameV2 0 badIndexOobBody) [] =
       .error (.unsupportedStmt
         (.assign ⟨0, []⟩ (.use (.copy ⟨1, [.constantIndex 4 4 false]⟩)))) := rfl
+
+/-! ## Canary 10: Mid-Block `cutSites` and `.zeroSized` Unit Constants -/
+
+@[expose] def zstCutBody : Body :=
+  mkCanaryBody "canary::zst_cut" [u32Ty, u32Ty, .unit] 1
+    [ { statements :=
+          [ .storageLive 2
+          , .assign ⟨2, []⟩ (.use (.constant ⟨.unit, .zeroSized⟩))
+          , .assign ⟨0, []⟩ (.use (.copy ⟨1, []⟩))
+          , .storageDead 2 ]
+        terminator := .return_ } ]
+
+@[expose] def zstCutProg : Program := mkCanaryProg zstCutBody
+
+theorem canary_zst_unit_returns :
+    symExecTreeV2 zstCutBody SymCutConfigV2.empty 10 (initSymFrameV2 0 zstCutBody) [] =
+      .ok (.ret u32Ty (.arg 0)
+        [ .checkVal (.conc .unit) .unit
+        , .checkVal (.arg 0) u32Ty ]) := rfl
+
+theorem canary_cutSites_midblock :
+    symExecTreeV2 zstCutBody { cutSites := [(0, 2)] } 10 (initSymFrameV2 0 zstCutBody) [] =
+      .ok (.cutBlock 0
+        { defId := 0, blockIdx := 0, stmtIdx := 2,
+          locals := [.uninit u32Ty, .val (.arg 0), .val (.conc .unit)] }
+        [ .checkVal (.conc .unit) .unit ]) := rfl
+
+private theorem canary_cutSites_midblock_tail :
+    symExecTreeV2 zstCutBody SymCutConfigV2.empty 10
+      { defId := 0, blockIdx := 0, stmtIdx := 2,
+        locals := [.uninit u32Ty, .val (.arg 0), .val (.conc .unit)] } [] =
+      .ok (.ret u32Ty (.arg 0) [ .checkVal (.arg 0) u32Ty ]) := rfl
+
+theorem canary_cutSites_midblock_verified (q : Query)
+    (hValid : ValidEntryArgsV2 zstCutBody q) :
+    ∃ v : Val, q.args = [v] ∧
+      WellFormedV2 (entryProgForBody zstCutProg 0) q ∧
+      BehaviorV2 (entryProgForBody zstCutProg 0) q (.returned ⟨v, q.callerMem⟩) ∧
+      SatisfiesPostV2 (entryProgForBody zstCutProg 0) q
+        (fun o => o = .returned ⟨v, q.callerMem⟩) := by
+  let ⟨v, hArgs, hCheck⟩ := checkArgsMatchV2_singleton_inv hValid.2.1
+  have hArgLen : ∀ k, k < zstCutBody.argumentCount →
+      ∃ w, Trusted.MirSemantics.getElem? q.args k = some w := by
+    intro k hk
+    cases k with
+    | zero => rw [hArgs]; exact ⟨v, rfl⟩
+    | succ k' => exact False.elim (Nat.not_lt_zero k' (Nat.lt_of_succ_lt_succ hk))
+  have hEv : (SymValV2.arg 0).eval q.args = some v := by
+    dsimp only [SymValV2.eval]; rw [hArgs]; rfl
+  have hRefV : refsValidInMem (entryMemoryWithCaller q.callerMem) u32Ty v = true := by
+    have h := hValid.2.2.1; rw [hArgs] at h; exact ((Bool.and_eq_true _ _).mp h).1
+  have hDisj : spansPairwiseDisjoint
+      (valueAccessSpans (entryMemoryWithCaller q.callerMem) u32Ty v) = true := by
+    cases v <;> rfl
+  have hMidConc :
+      concretizeLocalsV2 q.args [.uninit u32Ty, .val (.arg 0), .val (.conc .unit)] =
+        some [liveUninitSlot u32Ty, .immediate (some v), .immediate (some .unit)] := by
+    dsimp only [concretizeLocalsV2, SymSlotV2.concretize, SymValV2.eval]
+    rw [hArgs]; rfl
+  have hCutCont : ∀ bb fr,
+      (bb = 0 ∧ fr = frameV2 0 0 2
+        [liveUninitSlot u32Ty, .immediate (some v), .immediate (some .unit)]) →
+      RunsV2 (entryProgForBody zstCutProg 0) (fun o => o = .returned ⟨v, q.callerMem⟩)
+        (stateV2 fr q.callerMem (entryMemoryWithCaller q.callerMem)) := by
+    intro bb fr ⟨hBb, hFr⟩
+    subst hBb; subst hFr
+    exact symExecTreeV2_sound (p := entryProgForBody zstCutProg 0)
+      (body := zstCutBody) (q := q)
+      (onCutBlock := fun _ _ => False) (onCutCall := fun _ _ _ _ _ => False)
+      hValid.1 (fun _ _ h => False.elim h) (fun _ _ _ _ _ h => False.elim h)
+      rfl hMidConc canary_cutSites_midblock_tail
+      ⟨⟨⟨v, hEv, hCheck⟩, trivial⟩, v, hEv, hRefV, hDisj, rfl⟩
+  have hFrConc :
+      ({ defId := 0, blockIdx := 0, stmtIdx := 2,
+         locals := [.uninit u32Ty, .val (.arg 0), .val (.conc .unit)] } :
+        SymFrameV2).concretize q.args =
+        some (frameV2 0 0 2
+          [liveUninitSlot u32Ty, .immediate (some v), .immediate (some .unit)]) := by
+    dsimp only [SymFrameV2.concretize]
+    rw [hMidConc]
+  have hRes := symExecV2_exact_of_tree
+    (p := zstCutProg) (defId := 0) (body := zstCutBody) (q := q)
+    (onCutBlock := fun bb fr =>
+      bb = 0 ∧ fr = frameV2 0 0 2
+        [liveUninitSlot u32Ty, .immediate (some v), .immediate (some .unit)])
+    (onCutCall := fun _ _ _ _ _ => False)
+    rfl (by decide) hValid rfl hArgLen canary_cutSites_midblock
+    hCutCont (fun _ _ _ _ _ h => False.elim h)
+    ⟨⟨⟨.unit, rfl, rfl⟩, trivial⟩,
+      frameV2 0 0 2
+        [liveUninitSlot u32Ty, .immediate (some v), .immediate (some .unit)],
+      hFrConc, rfl, rfl⟩
+  exact ⟨v, hArgs, hRes⟩
+
+theorem canary_zst_unit_eval_ok :
+    symEvalOperandV2 [.unit] [.uninit .unit] (.constant ⟨.unit, .zeroSized⟩) =
+      some (.unit, .conc .unit, [.uninit .unit], []) := rfl
+
+theorem canary_neg_zst_bool_rejected :
+    symEvalOperandV2 [.bool] [.uninit .bool] (.constant ⟨.bool, .zeroSized⟩) = none := rfl
+
+theorem canary_neg_zst_struct_rejected :
+    symEvalOperandV2 [.struct_ ⟨0, 0, 0, []⟩ []]
+      [.uninit (.struct_ ⟨0, 0, 0, []⟩ [])]
+      (.constant ⟨.struct_ ⟨0, 0, 0, []⟩ [], .zeroSized⟩) = none := rfl
 
 end Anneal.MirSymExec.V2.Canaries
 

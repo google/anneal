@@ -47,7 +47,7 @@ executor for Profile v2 MIR (`Trusted.MirSemantics.evalStepV2`), built atop
    (`.goto`, `.return_`, boolean `.switchInt`, `.assert`, and pure `.coreCall`
    byte conversions `.intToLeBytes`/`.intFromLeBytes`), stopping cleanly at
    declared modular cutpoints (`SymCutConfigV2.cutBlocks`,
-   `SymCutConfigV2.cutCalls`).
+   `SymCutConfigV2.cutSites`, `SymCutConfigV2.cutCalls`).
 3. **Stage B — Compositional Adequacy (`symExecTreeV2_sound`,
    `symExecV2_exact_of_tree`, `symExecV2_identity_verified`):**
    Lifts a verified `SymTreeV2` plus caller-supplied cutpoint continuations
@@ -1052,15 +1052,17 @@ inductive SymObligationV2 where
     (∃ v, sv.eval args = some v ∧ refValidInMem mem reqMut pt v = .ok ()) ∧
       symObligationsHoldV2 args mem rest
 
-/-- Modular cutpoint configuration: blocks or callees where `symExecTreeV2`
-pauses and emits a composable `.cutBlock` or `.cutCall` leaf. -/
+/-- Modular cutpoint configuration: block entries, mid-block `(block, stmt)`
+sites, or callees where `symExecTreeV2` pauses and emits a composable
+`.cutBlock` or `.cutCall` leaf. -/
 structure SymCutConfigV2 where
   cutBlocks : List BasicBlockId := []
   cutCalls : List DefId := []
+  cutSites : List (BasicBlockId × Nat) := []
 
 /-- Empty cutpoint configuration (avoids ambiguous `{}` notation in preflight).
 -/
-@[expose] def SymCutConfigV2.empty : SymCutConfigV2 := ⟨[], []⟩
+@[expose] def SymCutConfigV2.empty : SymCutConfigV2 := ⟨[], [], []⟩
 
 /-- Error reported fail-closed by `symExecTreeV2`. -/
 inductive SymErrV2 where
@@ -1090,6 +1092,12 @@ inductive SymTreeV2 where
 @[expose] def natElem (x : Nat) (xs : List Nat) : Bool :=
   xs.foldr (fun y acc => Nat.beq x y || acc) false
 
+@[expose] def natPairElem (b k : Nat) (xs : List (Nat × Nat)) : Bool :=
+  xs.foldr (fun y acc => (Nat.beq b y.1 && Nat.beq k y.2) || acc) false
+
+@[expose] def isCutSiteV2 (cuts : SymCutConfigV2) (b k : Nat) : Bool :=
+  (Nat.beq k 0 && natElem b cuts.cutBlocks) || natPairElem b k cuts.cutSites
+
 /-- Total list element lookup matching `Trusted.MirSemantics.getElem?`. -/
 @[expose] noncomputable def symGetElem? {α : Type} : List α → Nat → Option α
   | [], _ => none
@@ -1116,12 +1124,6 @@ private theorem symMirTyEq_mirTyBeq {a b : MirTy}
 private theorem symMirTyEq_sound {a b : MirTy} (h : symMirTyEq a b = true) :
     a = b :=
   mirTy_beq_sound a b h
-
-@[expose] def constLitScalar? : ConstLit → Option (BitVec 128)
-  | .scalar bits => some bits
-  | .zeroSized => none
-  | .rodataBytes _ => none
-  | .rodataRef _ _ _ _ => none
 
 @[expose] def isDerefProj : ProjectionElem → Bool
   | .deref => true
@@ -1714,12 +1716,16 @@ static `.field`/`.constantIndex` copy projections and single-level tuple
     (locals : List SymSlotV2) :
     Operand → Option (MirTy × SymValV2 × List SymSlotV2 × List SymObligationV2)
   | .constant c =>
-    match constLitScalar? c.lit with
-    | none => none
-    | some bits =>
+    match c.lit with
+    | .scalar bits =>
       match evalConstLit c.ty (.scalar bits) with
       | .ok v => some (c.ty, .conc v, locals, [])
       | .error _ => none
+    | .zeroSized =>
+      match evalConstLit c.ty .zeroSized with
+      | .ok v => some (c.ty, .conc v, locals, [])
+      | .error _ => none
+    | .rodataBytes _ | .rodataRef _ _ _ _ => none
   | .copy p =>
     match p.projection with
     | [] =>
@@ -2158,7 +2164,7 @@ building a first-order `SymTreeV2` with modular cutpoints (`0` `._unsafe_rec`).
     Nat → SymFrameV2 → List SymObligationV2 → Except SymErrV2 SymTreeV2
   | 0, _, _ => .error .outOfFuel
   | fuel + 1, f, accObs =>
-    if Nat.beq f.stmtIdx 0 && natElem f.blockIdx cuts.cutBlocks then
+    if isCutSiteV2 cuts f.blockIdx f.stmtIdx then
       .ok (.cutBlock f.blockIdx f accObs)
     else
       match symGetElem? body.basicBlocks f.blockIdx with
@@ -3251,7 +3257,7 @@ private theorem symEvalOperandV2_sound {bodyLocals : List MirTy}
     | mk cty clit =>
       cases clit with
       | scalar bits =>
-        dsimp only [symEvalOperandV2, constLitScalar?] at hOp
+        dsimp only [symEvalOperandV2] at hOp
         cases hLit : evalConstLit cty (.scalar bits) with
         | error _ => rw [hLit] at hOp; cases hOp
         | ok v0 =>
@@ -3259,7 +3265,18 @@ private theorem symEvalOperandV2_sound {bodyLocals : List MirTy}
           cases hEv
           refine ⟨ls, hConc, ?_⟩
           dsimp only [evalOperandToSlotV2]; rw [hLit]
-      | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => cases hOp
+      | zeroSized =>
+        dsimp only [symEvalOperandV2] at hOp
+        cases hLit : evalConstLit cty .zeroSized with
+        | error _ => rw [hLit] at hOp; cases hOp
+        | ok v0 =>
+          rw [hLit] at hOp; cases hOp
+          cases hEv
+          refine ⟨ls, hConc, ?_⟩
+          cases ty <;> first
+            | (dsimp only [evalOperandToSlotV2]; rw [hLit])
+            | (dsimp only [evalConstLit] at hLit; cases hLit)
+      | rodataBytes _ | rodataRef _ _ _ _ => cases hOp
   | copy p =>
     cases p with
     | mk lid proj =>
@@ -5032,7 +5049,7 @@ private theorem symExecTreeV2_extractObs {p : Program} {body : Body}
   | 0, _, _, _, h, _ => by cases h
   | fl' + 1, fx, ox, tx, hEx, hHo => by
     dsimp only [symExecTreeV2] at hEx
-    cases hC : (Nat.beq fx.stmtIdx 0 && natElem fx.blockIdx cuts.cutBlocks) with
+    cases hC : isCutSiteV2 cuts fx.blockIdx fx.stmtIdx with
     | true => rw [hC] at hEx; cases hEx; exact hHo.1
     | false =>
       rw [hC, ite_bool_false rfl] at hEx
@@ -5237,7 +5254,7 @@ theorem symExecTreeV2_sound {p : Program} {body : Body} {q : Query}
   | 0, _, _, _, _, _, _, hExec, _ => by cases hExec
   | fuel + 1, f, accObs, ls, tree, hBody, hConc, hExec, hHolds => by
     dsimp only [symExecTreeV2] at hExec
-    cases hCut : (Nat.beq f.stmtIdx 0 && natElem f.blockIdx cuts.cutBlocks) with
+    cases hCut : isCutSiteV2 cuts f.blockIdx f.stmtIdx with
     | true =>
       rw [hCut] at hExec; cases hExec
       let ⟨_, fr, hFrConc, hCB⟩ := hHolds
