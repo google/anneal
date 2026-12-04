@@ -401,3 +401,248 @@ class ClaimBoundUnitsCases:
                     verify_anneal_spec_zerocopy.run_negative_controls(
                         args, unit, sc_work_bad
                     )
+
+    def test_v2_specs_crate_units_and_freshness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec_root, _, src_dir, _ = make_fixture(root)
+            zc_proofs = root / "zerocopy/proofs"
+            unit = zc_proofs / "30_zc_v2"
+            unit.mkdir(parents=True)
+            (unit / "Spec.lean").write_text(
+                "prelude\ndef specs : SpecsV2 := ⟨(), ()⟩\n", encoding="utf-8"
+            )
+            (unit / "Proof.lean").write_text("prelude\n", encoding="utf-8")
+            (unit / "spec_sources.json").write_text(
+                '{"files": ["lib.rs"], "claim": "zc30"}', encoding="utf-8"
+            )
+            (unit / "spec_span_map.json").write_text(
+                '{"schema_version": 1, "entries": []}\n', encoding="utf-8"
+            )
+            request = {
+                "schema_version": 1,
+                "compilation": {
+                    "source_root": "../../src",
+                    "crate_root": "lib.rs",
+                    "crate_name": "zerocopy",
+                    "edition": "2021",
+                    "target": "x86_64-unknown-linux-gnu",
+                    "source_files": ["lib.rs"],
+                },
+                "scope": {
+                    "kind": "selected_unit",
+                    "roots": ["foo"],
+                },
+                "proof": {
+                    "source_root": ".",
+                    "specification": "Spec.specs",
+                    "theorem": "Proof.verify",
+                    "sources": [
+                        {"module": "Spec", "path": "Spec.lean", "role": "specification"},
+                        {"module": "Proof", "path": "Proof.lean", "role": "proof"},
+                    ],
+                },
+            }
+            (unit / "request.json").write_text(json.dumps(request), encoding="utf-8")
+
+            found = verify_anneal_spec_zerocopy.discover_crate_units(zc_proofs, src_dir)
+            self.assertEqual(
+                [(u.name, f, c, k) for u, _, f, c, k in found],
+                [("30_zc_v2", ["lib.rs"], "zc30", "zerocopy")],
+            )
+
+            # Missing or symlinked `spec_span_map.json`, `spec_closure`, and
+            # Profile v1 `Spec.lean` fail closed.
+            (unit / "spec_span_map.json").unlink()
+            with self.assertRaisesRegex(RuntimeError, "requires spec_span_map.json"):
+                verify_anneal_spec_zerocopy.discover_crate_units(zc_proofs, src_dir)
+            (unit / "spec_span_map.json").symlink_to(unit / "Spec.lean")
+            with self.assertRaisesRegex(RuntimeError, "symlink disallowed"):
+                verify_anneal_spec_zerocopy.discover_crate_units(zc_proofs, src_dir)
+            (unit / "spec_span_map.json").unlink()
+            (unit / "spec_span_map.json").write_text(
+                '{"schema_version": 1, "entries": []}\n', encoding="utf-8"
+            )
+            (unit / "spec-surface.golden.json").write_text("{}\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "must not carry"):
+                verify_anneal_spec_zerocopy.discover_crate_units(zc_proofs, src_dir)
+            (unit / "spec-surface.golden.json").unlink()
+            (unit / "Spec.lean").write_text(
+                "prelude\ndef specs : Specs := ⟨(), ()⟩\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(RuntimeError, "must declare SpecsV2"):
+                verify_anneal_spec_zerocopy.discover_crate_units(zc_proofs, src_dir)
+            (unit / "Spec.lean").write_text(
+                'prelude\ndef specs : MirEnvelopeSpec := {\n'
+                '  gaps := [.unbridgedSemantics "mir_profile_v2"]\n}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                verify_anneal_spec_zerocopy.expected_unit_profile(unit, request),
+                2,
+            )
+            with self.assertRaisesRegex(RuntimeError, "must declare SpecsV2"):
+                verify_anneal_spec_zerocopy.discover_crate_units(zc_proofs, src_dir)
+            (unit / "spec_span_map.json").write_text("[]\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "JSON object"):
+                verify_anneal_spec_zerocopy.discover_crate_units(zc_proofs, src_dir)
+            (unit / "spec_span_map.json").write_text(
+                '{"schema_version": 1, "entries": []}\n', encoding="utf-8"
+            )
+            (unit / "Spec.lean").write_text(
+                "prelude\ndef specs : SpecsV2 := ⟨(), ()⟩\n", encoding="utf-8"
+            )
+
+            # Duplicate claim across `v2-specs` and `v2-module` units is
+            # rejected.
+            other = zc_proofs / "31_dup"
+            (other / "Specs/zerocopy").mkdir(parents=True)
+            (other / "Specs/zerocopy/zc30.lean").write_text("", encoding="utf-8")
+            (other / "spec_sources.json").write_text(
+                '{"files": ["lib.rs"], "claim": "zc30"}', encoding="utf-8"
+            )
+            (other / "request.json").write_text(json.dumps({
+                "compilation": {"crate_name": "zerocopy", "source_files": ["lib.rs"]},
+                "proof": {
+                    "specification": "Specs.zerocopy.zc30.specs",
+                    "sources": [
+                        {"module": "Specs.zerocopy.zc30",
+                         "path": "Specs/zerocopy/zc30.lean", "role": "specification"},
+                        {"module": "Proof", "path": "Proof.lean", "role": "proof"},
+                    ],
+                },
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "already bound by 30_zc_v2"):
+                verify_anneal_spec_zerocopy.discover_crate_units(zc_proofs, src_dir)
+            shutil.rmtree(other)
+
+            # Freshness without `DefId` bindings invokes `--format v2-specs`
+            # without `--crate-slug` or `--capture-json`.
+            sysroot = root / "sysroot"
+            (sysroot / "lib").mkdir(parents=True)
+            args = SimpleNamespace(
+                src_root=spec_root,
+                src_dir=src_dir,
+                lower=root / "lower",
+                cli=root / "cargo-anneal",
+                capture=root / "capture",
+                sysroot=sysroot,
+                lean=root / "lean",
+                timeout=30,
+            )
+            cmds = []
+
+            def fake_no_defid(cmd, **_kwargs):
+                cmds.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch(
+                "verify_anneal_spec_zerocopy.subprocess.run",
+                side_effect=fake_no_defid,
+            ):
+                verify_anneal_spec_zerocopy.check_crate_unit_freshness(
+                    args, unit, ["lib.rs"], "zc30", "zerocopy", request=request
+                )
+            self.assertEqual(
+                cmds,
+                [[
+                    str(args.lower),
+                    "--src-root", str(src_dir.resolve()),
+                    "--format", "v2-specs",
+                    "--claim", "zc30",
+                    "--check", str(unit),
+                    "lib.rs",
+                ]],
+            )
+
+            # Freshness with `fn0_defId : DefId` captures first and passes
+            # `--capture-json` to `anneal-spec-lower`.
+            (unit / "Spec.lean").write_text(
+                "prelude\n"
+                "def fn0_defId : DefId := 0\n"
+                "bodyMatchesSpecSigV2 _body__anneal false [] (.int .isize false)\n"
+                "def specs : SpecsV2 := ⟨(), ()⟩\n",
+                encoding="utf-8",
+            )
+            cmds.clear()
+
+            def fake_with_defid(cmd, **_kwargs):
+                cmds.append(cmd)
+                if cmd[0] == str(args.capture):
+                    out_dir = Path(cmd[cmd.index("--out-dir") + 1])
+                    out_dir.mkdir(parents=True)
+                    (out_dir / "capture.json").write_text("{}", encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            drifted_req = json.loads(json.dumps(request))
+            drifted_req["compilation"]["source_root"] = "../../missing_src"
+            drifted_req["scope"]["assumed_stubs"] = ["stub::fn"]
+            with mock.patch(
+                "verify_anneal_spec_zerocopy.subprocess.run",
+                side_effect=fake_with_defid,
+            ):
+                verify_anneal_spec_zerocopy.check_crate_unit_freshness(
+                    args, unit, ["lib.rs"], "zc30", "zerocopy", request=drifted_req
+                )
+            self.assertEqual(len(cmds), 2)
+            self.assertEqual(cmds[0][0:2], [str(args.capture), "capture"])
+            self.assertEqual(
+                Path(cmds[0][cmds[0].index("--source-root") + 1]),
+                src_dir.resolve(),
+            )
+            self.assertIn("--select", cmds[0])
+            self.assertIn("--assume-stub=stub::fn", cmds[0])
+            self.assertEqual(cmds[1][0:6], [
+                str(args.lower), "--src-root", str(src_dir.resolve()),
+                "--format", "v2-specs", "--claim",
+            ])
+            self.assertIn("--capture-json", cmds[1])
+
+            # Negative controls support `v2-specs` inline units too.
+            (src_dir / "lib.rs").write_text(
+                '#[cfg_attr(anneal, anneal::spec(claim = "zc30", no_panic, '
+                "ensures(|count| count == 0)))]\nfn foo() -> usize { 0 }\n",
+                encoding="utf-8",
+            )
+            neg_work = root / "neg-work"
+            neg_work.mkdir()
+            neg_cmds = []
+
+            def fake_neg(cmd, **_kwargs):
+                neg_cmds.append(cmd)
+                if cmd[0] == str(args.capture):
+                    out_dir = Path(cmd[cmd.index("--out-dir") + 1])
+                    out_dir.mkdir(parents=True)
+                    (out_dir / "capture.json").write_text("{}", encoding="utf-8")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[0] == str(args.lower):
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(
+                    cmd, 1, json.dumps({"status": "proof_failed"}), ""
+                )
+
+            with mock.patch(
+                "verify_anneal_spec_zerocopy.subprocess.run",
+                side_effect=fake_neg,
+            ):
+                neg_res = verify_anneal_spec_zerocopy.run_negative_controls(
+                    args, unit, neg_work
+                )
+            self.assertEqual(
+                {k: v["status"] for k, v in neg_res.items()},
+                {"mutated_spec_rs": "proof_failed", "mismatched_signature": "proof_failed"},
+            )
+            self.assertIn("--source-root", neg_cmds[0])
+            self.assertEqual(
+                Path(neg_cmds[0][neg_cmds[0].index("--source-root") + 1]),
+                (neg_work / "neg-mutated_spec_rs-src").resolve(),
+            )
+            self.assertIn("--format", neg_cmds[1])
+            self.assertEqual(neg_cmds[1][neg_cmds[1].index("--format") + 1], "v2-specs")
+            self.assertIn("--capture-json", neg_cmds[1])
+            self.assertIn(
+                "(.int .i32 false)",
+                (neg_work / "neg-mismatched_signature/Spec.lean").read_text(
+                    encoding="utf-8"
+                ),
+            )

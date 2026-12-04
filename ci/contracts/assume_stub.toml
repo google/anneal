@@ -94,6 +94,16 @@ language = "policy"
 test_entry = "ci/test_check_contract_lockstep.py"
 
 [[consumers]]
+path_prefix = "ci/verify_anneal_spec_zerocopy.py"
+language = "python"
+test_entry = "ci/verify_anneal_spec_zerocopy_tests/claim_bound_units.py"
+
+[[consumers]]
+path_prefix = "ci/verify_anneal_spec_zerocopy_tests/claim_bound_units.py"
+language = "python"
+test_entry = "ci/verify_anneal_spec_zerocopy_tests/claim_bound_units.py"
+
+[[consumers]]
 path_prefix = "tests/contracts/assume_stub/"
 language = "data"
 test_entry = "ci/test_check_contract_lockstep.py"

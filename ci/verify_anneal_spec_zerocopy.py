@@ -29,8 +29,12 @@ if _CI_DIR not in sys.path:
 import anneal_ci_lib
 from verify_zerocopy import (
     SPEC_CLOSURE_FILE,
+    SPEC_SPAN_MAP_FILE,
+    _normalize_compilation,
     env_tool,
+    expected_unit_profile,
     is_safe_relative_filename,
+    specification_decl_kind,
     validate_receipt,
 )
 
@@ -270,6 +274,174 @@ def load_spec_binding(unit_dir, request, resolved_src):
     return list(files), claim
 
 
+DEF_ID_BINDING_RE = re.compile(r"^\s*def\s+fn\d+_defId\s*:\s*DefId\b", re.M)
+
+
+def _v2_specs_uses_def_ids(spec_path):
+    """Return True if a `--format v2-specs` `Spec.lean` binds `DefId`s."""
+    return bool(DEF_ID_BINDING_RE.search(spec_path.read_text(encoding="utf-8")))
+
+
+def _crate_unit_spec_format(unit_dir, request, crate, claim):
+    """Validate and return `'v2-module'` or `'v2-specs'` for a claim-bound unit."""
+    proof = request.get("proof")
+    sources = proof.get("sources") if isinstance(proof, dict) else None
+    if not isinstance(sources, list) or not all(isinstance(s, dict) for s in sources):
+        raise RuntimeError(f"{unit_dir.name}: request.json needs proof.sources")
+    spec_sources = [s for s in sources if s.get("role") == "specification"]
+    module = f"Specs.{crate}.{claim}"
+    expected_v2_module = {
+        "module": module,
+        "path": f"Specs/{crate}/{claim}.lean",
+        "role": "specification",
+    }
+    expected_v2_specs = {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification",
+    }
+    spec_closure_file = unit_dir / SPEC_CLOSURE_FILE
+    span_map_file = unit_dir / SPEC_SPAN_MAP_FILE
+    if (
+        spec_sources == [expected_v2_module]
+        and proof.get("specification") == f"{module}.specs"
+    ):
+        if span_map_file.exists() or span_map_file.is_symlink():
+            raise RuntimeError(
+                f"{unit_dir.name}: v2-module unit must not carry {SPEC_SPAN_MAP_FILE}"
+            )
+        if spec_closure_file.is_symlink():
+            raise RuntimeError(
+                f"symlink disallowed in proof unit: {spec_closure_file}"
+            )
+        if spec_closure_file.is_file() or "spec_closure" in proof:
+            if (
+                proof.get("spec_closure") != SPEC_CLOSURE_FILE
+                or not spec_closure_file.is_file()
+            ):
+                raise RuntimeError(
+                    f"{unit_dir.name}: claim-bound unit with {SPEC_CLOSURE_FILE} "
+                    f"must set proof.spec_closure to {SPEC_CLOSURE_FILE!r}"
+                )
+        return "v2-module"
+    if (
+        spec_sources == [expected_v2_specs]
+        and proof.get("specification", "Spec.specs") == "Spec.specs"
+    ):
+        if (
+            "spec_closure" in proof
+            or spec_closure_file.exists()
+            or spec_closure_file.is_symlink()
+        ):
+            raise RuntimeError(
+                f"{unit_dir.name}: v2-specs unit must not carry "
+                f"{SPEC_CLOSURE_FILE} or proof.spec_closure"
+            )
+        if span_map_file.is_symlink():
+            raise RuntimeError(f"symlink disallowed in proof unit: {span_map_file}")
+        if not span_map_file.is_file():
+            raise RuntimeError(
+                f"{unit_dir.name}: v2-specs unit requires {SPEC_SPAN_MAP_FILE}"
+            )
+        anneal_ci_lib.load_strict_json_object(
+            span_map_file, f"{unit_dir.name}/{SPEC_SPAN_MAP_FILE}"
+        )
+        spec_lean = unit_dir / "Spec.lean"
+        if spec_lean.is_symlink() or not spec_lean.is_file():
+            raise RuntimeError(f"{unit_dir.name}: v2-specs unit missing Spec.lean")
+        if (
+            expected_unit_profile(unit_dir, request) != 2
+            or specification_decl_kind(unit_dir, request) != "SpecsV2"
+        ):
+            raise RuntimeError(
+                f"{unit_dir.name}: v2-specs Spec.lean must declare SpecsV2"
+            )
+        return "v2-specs"
+    raise RuntimeError(
+        f"{unit_dir.name}: a unit bound to claim {claim!r} must have exactly "
+        f"the specification source {expected_v2_module} and proof.specification "
+        f"{module}.specs, or {expected_v2_specs} and proof.specification "
+        "'Spec.specs'"
+    )
+
+
+def _run_capture_for_v2_specs(
+    arguments, unit_dir, request, cap_out_dir, *, src_dir=None
+):
+    """Capture `request` into `cap_out_dir/capture.json` for DefId-bound checks."""
+    capture_bin = getattr(arguments, "capture", None)
+    sysroot = getattr(arguments, "sysroot", None)
+    if capture_bin is None or sysroot is None or request is None:
+        raise RuntimeError(
+            f"{unit_dir.name}: DefId-bound v2-specs check requires --capture, "
+            "--sysroot, and request.json"
+        )
+    comp = _normalize_compilation(request["compilation"], request_defaults=True)
+    resolved_src = Path(
+        src_dir if src_dir is not None else arguments.src_dir
+    ).resolve(strict=True)
+    resolved_sysroot = Path(sysroot).resolve(strict=True)
+    child_env = {"PATH": "/usr/bin:/bin"}
+    lib_key = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+    child_env[lib_key] = str(resolved_sysroot / "lib")
+    cmd = [
+        str(capture_bin),
+        "capture",
+        "--source-root",
+        str(resolved_src),
+        "--crate-root",
+        str(resolved_src / comp["crate_root"]),
+        "--crate-name",
+        comp["crate_name"],
+        "--crate-type",
+        comp["crate_type"],
+        "--panic",
+        comp["panic"],
+        "--edition",
+        comp["edition"],
+        "--target",
+        comp["target"],
+        "--sysroot",
+        str(resolved_sysroot),
+        "--out-dir",
+        str(cap_out_dir),
+    ]
+    if comp.get("overflow_checks"):
+        cmd.append("--overflow-checks")
+    for cfg_item in comp["cfg"]:
+        cmd.append(f"--cfg={cfg_item}")
+    for k, v in sorted(comp["env"].items()):
+        cmd.append(f"--env={k}={v}")
+    for rel in comp["source_files"]:
+        cmd.extend(["--source-file", str(resolved_src / rel)])
+    scope = request.get("scope") or {}
+    for root in scope.get("roots", []):
+        cmd.extend(["--select", root])
+    for inst in scope.get("instantiations", []):
+        cmd.extend([
+            "--instantiate",
+            json.dumps({"path": inst["path"], "args": list(inst["args"])}),
+        ])
+    for stub in scope.get("assumed_stubs", []):
+        cmd.append(f"--assume-stub={stub}")
+    proc = subprocess.run(
+        cmd,
+        cwd=resolved_src,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=arguments.timeout,
+        check=False,
+    )
+    cap_json = cap_out_dir / "capture.json"
+    if proc.returncode != 0 or not cap_json.is_file():
+        raise RuntimeError(
+            f"{unit_dir.name}: anneal-rustc-capture failed for v2-specs "
+            f"(exit {proc.returncode}): {proc.stdout}{proc.stderr}"
+        )
+    return cap_json
+
+
 def discover_crate_units(zerocopy_proofs_dir, src_dir):
     """Return `(unit_dir, request, files, claim, crate)` for each unit under
     `zerocopy/proofs` whose specification is generated from inline
@@ -303,52 +475,38 @@ def discover_crate_units(zerocopy_proofs_dir, src_dir):
         crate = request["compilation"].get("crate_name")
         if not isinstance(crate, str) or not CLAIM_RE.fullmatch(crate):
             raise RuntimeError(f"{entry.name}: invalid compilation.crate_name {crate!r}")
-        module = f"Specs.{crate}.{claim}"
-        proof = request.get("proof")
-        sources = proof.get("sources") if isinstance(proof, dict) else None
-        if not isinstance(sources, list) or not all(isinstance(s, dict) for s in sources):
-            raise RuntimeError(f"{entry.name}: request.json needs proof.sources")
-        spec_sources = [s for s in sources if s.get("role") == "specification"]
-        expected = {
-            "module": module,
-            "path": f"Specs/{crate}/{claim}.lean",
-            "role": "specification",
-        }
-        if spec_sources != [expected] or proof.get("specification") != f"{module}.specs":
-            raise RuntimeError(
-                f"{entry.name}: a unit bound to claim {claim!r} must have exactly "
-                f"the specification source {expected} and proof.specification "
-                f"{module}.specs"
-            )
-        spec_closure_file = entry / "spec-surface.golden.json"
-        if spec_closure_file.is_symlink():
-            raise RuntimeError(
-                f"symlink disallowed in proof unit: {spec_closure_file}"
-            )
-        if spec_closure_file.is_file() or "spec_closure" in proof:
-            if (
-                proof.get("spec_closure") != "spec-surface.golden.json"
-                or not spec_closure_file.is_file()
-            ):
-                raise RuntimeError(
-                    f"{entry.name}: claim-bound unit with spec-surface.golden.json "
-                    "must set proof.spec_closure to 'spec-surface.golden.json'"
-                )
+        _crate_unit_spec_format(entry, request, crate, claim)
         # One claim is one module and one proof: splitting it across units
         # would give two modules the same name.
-        if module in seen:
+        claim_key = (crate, claim)
+        if claim_key in seen:
             raise RuntimeError(
-                f"{entry.name}: claim {claim!r} is already bound by {seen[module]}"
+                f"{entry.name}: claim {claim!r} is already bound by {seen[claim_key]}"
             )
-        seen[module] = entry.name
+        seen[claim_key] = entry.name
         units.append((entry, request, files, claim, crate))
     return units
 
 
-def check_crate_unit_freshness(arguments, unit_dir, files, claim, crate):
+def check_crate_unit_freshness(
+    arguments, unit_dir, files, claim, crate, *, fmt=None, request=None
+):
     """Run `anneal-spec-lower --check` on a claim-bound `zerocopy/proofs` unit."""
-    proc = subprocess.run(
-        [
+    if request is None and (unit_dir / "request.json").is_file():
+        request = load_strict_json(
+            (unit_dir / "request.json").read_text(encoding="utf-8")
+        )
+    if fmt is None:
+        if request is not None:
+            fmt = _crate_unit_spec_format(unit_dir, request, crate, claim)
+        elif (unit_dir / "Spec.lean").is_file() and not (
+            unit_dir / f"Specs/{crate}/{claim}.lean"
+        ).is_file():
+            fmt = "v2-specs"
+        else:
+            fmt = "v2-module"
+    if fmt == "v2-module":
+        cmd = [
             str(arguments.lower),
             "--src-root",
             str(arguments.src_dir.resolve(strict=True)),
@@ -361,12 +519,50 @@ def check_crate_unit_freshness(arguments, unit_dir, files, claim, crate):
             "--check",
             str(unit_dir),
             *files,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=arguments.timeout,
-        check=False,
-    )
+        ]
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=arguments.timeout,
+            check=False,
+        )
+    elif fmt == "v2-specs":
+        def run_lower(cap_args):
+            return subprocess.run(
+                [
+                    str(arguments.lower),
+                    "--src-root",
+                    str(arguments.src_dir.resolve(strict=True)),
+                    "--format",
+                    "v2-specs",
+                    "--claim",
+                    claim,
+                    *cap_args,
+                    "--check",
+                    str(unit_dir),
+                    *files,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=arguments.timeout,
+                check=False,
+            )
+
+        if _v2_specs_uses_def_ids(unit_dir / "Spec.lean"):
+            with tempfile.TemporaryDirectory(prefix="anneal-v2specs-cap-") as tmp:
+                cap_json = _run_capture_for_v2_specs(
+                    arguments,
+                    unit_dir,
+                    request,
+                    Path(tmp) / "capture",
+                    src_dir=arguments.src_dir,
+                )
+                proc = run_lower(["--capture-json", str(cap_json)])
+        else:
+            proc = run_lower([])
+    else:
+        raise RuntimeError(f"{unit_dir.name}: unsupported spec format {fmt!r}")
     if proc.returncode != 0:
         raise RuntimeError(
             f"{unit_dir.name}: generated specification freshness check failed "
@@ -766,6 +962,7 @@ def _rewrite_source_root(unit_dir, src_dir):
     req = load_strict_json(req_path.read_text(encoding="utf-8"))
     req["compilation"]["source_root"] = os.path.relpath(src_dir, unit_dir)
     req_path.write_text(json.dumps(req, indent=2) + "\n", encoding="utf-8")
+    return req
 
 
 NEG_SPEC_NEEDLE = "ensures(|count| count == 0)"
@@ -808,17 +1005,31 @@ def _mutate_negative_spec(arguments, neg_dir, work_dir):
         [neg_src / f for f in files],
         "the negative-control inline specification",
     )
-    _rewrite_source_root(neg_dir, neg_src)
+    request = _rewrite_source_root(neg_dir, neg_src)
     claim_args = []
     if claim is not None:
-        claim_args = [
-            "--format",
-            "v2-module",
-            "--crate-slug",
-            request["compilation"]["crate_name"],
-            "--claim",
-            claim,
-        ]
+        crate = request["compilation"]["crate_name"]
+        fmt = _crate_unit_spec_format(neg_dir, request, crate, claim)
+        if fmt == "v2-specs":
+            claim_args = ["--format", "v2-specs", "--claim", claim]
+            if _v2_specs_uses_def_ids(neg_dir / "Spec.lean"):
+                cap_json = _run_capture_for_v2_specs(
+                    arguments,
+                    neg_dir,
+                    request,
+                    work_dir / f"{neg_dir.name}-cap",
+                    src_dir=neg_src,
+                )
+                claim_args.extend(["--capture-json", str(cap_json)])
+        else:
+            claim_args = [
+                "--format",
+                "v2-module",
+                "--crate-slug",
+                crate,
+                "--claim",
+                claim,
+            ]
     return [
         str(arguments.lower),
         "--src-root",
@@ -900,6 +1111,12 @@ def run_negative_controls(arguments, base_unit_dir, work_dir):
                 "ret := .int .i32 false }",
                 1,
             )
+            if mutated == lean_text and "bodyMatchesSpecSigV2" in lean_text:
+                mutated = lean_text.replace(
+                    "(.int .isize false)",
+                    "(.int .i32 false)",
+                    1,
+                )
             if mutated == lean_text:
                 raise RuntimeError(
                     f"failed to mutate MirSignature in {spec_lean.name}"
@@ -987,8 +1204,10 @@ def run_suite(arguments, work_dir):
     crate_units = discover_crate_units(
         arguments.zerocopy_proofs_dir, arguments.src_dir
     )
-    for unit_dir, _, files, claim, crate in crate_units:
-        check_crate_unit_freshness(arguments, unit_dir, files, claim, crate)
+    for unit_dir, request, files, claim, crate in crate_units:
+        check_crate_unit_freshness(
+            arguments, unit_dir, files, claim, crate, request=request
+        )
     uniqueness = check_contract_uniqueness(arguments, units, crate_units)
     workers = max(1, min(arguments.jobs, len(units)))
     started = time.monotonic()

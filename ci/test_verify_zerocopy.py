@@ -330,6 +330,69 @@ class VerifyZerocopyTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "exactly one generated"):
                 discover()
 
+    def test_discover_units_accepts_v2_specs_inline_units(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proofs_dir, src_dir, unit = make_proof_tree(Path(tmp))
+            (unit / "Spec.lean").write_text(
+                "prelude\ndef specs : SpecsV2 := ⟨(), ()⟩\n", encoding="utf-8"
+            )
+            (unit / "spec_sources.json").write_text(
+                '{"files": ["lib.rs"], "claim": "zc30"}', encoding="utf-8"
+            )
+            (unit / "spec_span_map.json").write_text(
+                '{"schema_version": 1, "entries": []}\n', encoding="utf-8"
+            )
+
+            def discover():
+                return verify_zerocopy.discover_units(proofs_dir, src_dir)
+
+            discovered = discover()
+            self.assertEqual([u.name for u, _ in discovered], ["01_unit"])
+            self.assertEqual(discovered[0][1]["_unit_expected"]["profile"], 2)
+
+            # A Profile v1 `Spec.lean` or `MirEnvelopeSpec` (even with
+            # `.unbridgedSemantics`) may not carry `spec_sources.json` +
+            # `spec_span_map.json`.
+            (unit / "Spec.lean").write_text(
+                "prelude\ndef specs : Specs := ⟨(), ()⟩\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(RuntimeError, "requires Profile v2"):
+                discover()
+            (unit / "Spec.lean").write_text(
+                'prelude\ndef specs : MirEnvelopeSpec := {\n'
+                '  gaps := [.unbridgedSemantics "mir_profile_v2"]\n}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                verify_zerocopy.expected_unit_profile(
+                    unit,
+                    json.loads((unit / "request.json").read_text(encoding="utf-8")),
+                ),
+                2,
+            )
+            with self.assertRaisesRegex(RuntimeError, "requires Profile v2"):
+                discover()
+            (unit / "Spec.lean").write_text(
+                "prelude\ndef specs : SpecsV2 := ⟨(), ()⟩\n", encoding="utf-8"
+            )
+
+            # `spec_span_map.json` without `spec_sources.json` is rejected.
+            (unit / "spec_sources.json").unlink()
+            with self.assertRaisesRegex(RuntimeError, "undeclared files"):
+                discover()
+            (unit / "spec_sources.json").write_text(
+                '{"files": ["lib.rs"], "claim": "zc30"}', encoding="utf-8"
+            )
+
+            # Combining `spec_closure` with `v2-specs` inline files fails.
+            (unit / "spec-surface.golden.json").write_text("{}\n", encoding="utf-8")
+            req_path = unit / "request.json"
+            req = json.loads(req_path.read_text(encoding="utf-8"))
+            req["proof"]["spec_closure"] = "spec-surface.golden.json"
+            req_path.write_text(json.dumps(req), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "exactly one generated"):
+                discover()
+
     def test_discover_units_rejects_bad_source_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = real_tmp_root(tmp)

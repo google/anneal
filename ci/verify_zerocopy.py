@@ -133,6 +133,7 @@ GENERATED_SPEC_PATTERN = re.compile(
 )
 GENERATED_SPEC_DIR = "Specs"
 SPEC_SOURCES_FILE = "spec_sources.json"
+SPEC_SPAN_MAP_FILE = "spec_span_map.json"
 SPEC_CLOSURE_FILE = "spec-surface.golden.json"
 _SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 # Mirrors `DECOUPLED_CORRESPONDENCE_PROVENANCE_REASON` in
@@ -287,13 +288,8 @@ def _find_specification_source(unit_dir, request):
     return candidates, spec_name, decl_name
 
 
-def expected_unit_profile(unit_dir, request):
-    """Derive the expected MIR profile (1 or 2) from the unit's `Spec.lean`.
-
-    `cargo-anneal`'s `Request` schema uses `deny_unknown_fields` with no
-    profile key; Profile v1 units annotate their specification declaration as
-    `Specs` while Profile v2 units annotate it as `SpecsV2`.
-    """
+def _specification_decl_kinds_and_profiles(unit_dir, request):
+    """Return `(found_kinds, found_profiles)` for the unit's specification."""
     candidates, spec_name, decl_name = _find_specification_source(
         unit_dir, request
     )
@@ -303,6 +299,7 @@ def expected_unit_profile(unit_dir, request):
         + r"\s*:\s*(?:(?:_root_\.)?Trusted\.(?:(?:MirSemantics|Framework)\.)?)?"
         + r"(SpecsV2|Specs|MirEnvelopeSpec)\b"
     )
+    found_kinds = set()
     found_profiles = set()
     for spec_path in candidates:
         try:
@@ -315,6 +312,7 @@ def expected_unit_profile(unit_dir, request):
         cleaned = _strip_lean_comments_and_strings(raw_spec)
         for match in pattern.finditer(cleaned):
             kind = match.group(1)
+            found_kinds.add(kind)
             if kind == "SpecsV2":
                 found_profiles.add(2)
             elif kind == "Specs":
@@ -324,6 +322,33 @@ def expected_unit_profile(unit_dir, request):
                     re.search(r"\.unbridgedSemantics\b", cleaned) is not None
                 )
                 found_profiles.add(2 if has_v2_gap else 1)
+    return candidates, spec_name, found_kinds, found_profiles
+
+
+def specification_decl_kind(unit_dir, request):
+    """Return the unique specification type (`SpecsV2`/`Specs`/`MirEnvelopeSpec`)."""
+    candidates, spec_name, found_kinds, _ = (
+        _specification_decl_kinds_and_profiles(unit_dir, request)
+    )
+    if len(found_kinds) != 1:
+        names = [p.name for p in candidates]
+        raise RuntimeError(
+            f"{unit_dir.name}: cannot uniquely determine specification kind "
+            f"for {spec_name!r} in {names!r}: found={sorted(found_kinds)!r}"
+        )
+    return next(iter(found_kinds))
+
+
+def expected_unit_profile(unit_dir, request):
+    """Derive the expected MIR profile (1 or 2) from the unit's `Spec.lean`.
+
+    `cargo-anneal`'s `Request` schema uses `deny_unknown_fields` with no
+    profile key; Profile v1 units annotate their specification declaration as
+    `Specs` while Profile v2 units annotate it as `SpecsV2`.
+    """
+    candidates, spec_name, _, found_profiles = (
+        _specification_decl_kinds_and_profiles(unit_dir, request)
+    )
     if len(found_profiles) != 1:
         names = [p.name for p in candidates]
         raise RuntimeError(
@@ -1392,13 +1417,29 @@ def _validate_request_unit(
             f"{entry_name}: a generated specification needs "
             f"{SPEC_SOURCES_FILE}"
         )
+    v2_specs_inline = False
     if SPEC_SOURCES_FILE in unit_files:
-        if len(generated_specs) != 1:
+        if len(generated_specs) == 1:
+            declared_files.add(SPEC_SOURCES_FILE)
+        elif (
+            len(spec_modules) == 1
+            and "Spec.lean" in declared_files
+            and proof.get("specification", DEFAULT_SPEC_DECL) == DEFAULT_SPEC_DECL
+            and "spec_closure" not in proof
+            and SPEC_SPAN_MAP_FILE in unit_files
+            and (entry / SPEC_SPAN_MAP_FILE).is_file()
+        ):
+            anneal_ci_lib.load_strict_json_object(
+                entry / SPEC_SPAN_MAP_FILE, f"{entry_name}/{SPEC_SPAN_MAP_FILE}"
+            )
+            v2_specs_inline = True
+            declared_files.add(SPEC_SOURCES_FILE)
+            declared_files.add(SPEC_SPAN_MAP_FILE)
+        else:
             raise RuntimeError(
                 f"{entry_name}: {SPEC_SOURCES_FILE} needs exactly one "
                 "generated specification source"
             )
-        declared_files.add(SPEC_SOURCES_FILE)
     spec_closure_sha256 = None
     if "spec_closure" in proof:
         if proof["spec_closure"] != SPEC_CLOSURE_FILE:
@@ -1449,6 +1490,14 @@ def _validate_request_unit(
         )
 
     actual_profile = expected_unit_profile(entry, request)
+    if v2_specs_inline and (
+        actual_profile != 2
+        or specification_decl_kind(entry, request) != "SpecsV2"
+    ):
+        raise RuntimeError(
+            f"{entry_name}: {SPEC_SOURCES_FILE} with Spec.lean requires "
+            "Profile v2 (SpecsV2)"
+        )
     comp_sig = (
         actual_comp["source_root"],
         actual_comp["crate_root"],
