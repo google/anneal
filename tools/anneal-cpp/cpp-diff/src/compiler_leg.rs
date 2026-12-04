@@ -34,21 +34,37 @@ pub struct CompilerLegConfig {
     pub enable_asan: bool,
 }
 
-/// Render a standalone C11 or C++20 harness that embeds `case.source`, invokes
-/// `case.entry` with `case.args`, and prints a tagged canonical scalar value.
+/// Render a standalone C11 or C++20 harness that embeds `case.source`,
+/// materializes any caller-allocated pointer/buffer arguments (using
+/// `static const` read-only storage for `is_const` objects and ASan-guarded
+/// heap allocations for mutable buffers), invokes `case.entry` with
+/// `case.args`, and prints a tagged canonical scalar value.
 pub fn render_harness(case: &CorpusCase) -> Result<String, String> {
+    let has_heap_buffers =
+        case.args.iter().any(|arg| matches!(arg, CppScalarValue::Buffer(buf) if !buf.is_const));
+
     let mut out = String::new();
     match case.language {
         Language::C11 => {
             out.push_str("#include <inttypes.h>\n");
             out.push_str("#include <stdbool.h>\n");
             out.push_str("#include <stdint.h>\n");
-            out.push_str("#include <stdio.h>\n\n");
+            out.push_str("#include <stdio.h>\n");
+            if has_heap_buffers {
+                out.push_str("#include <stdlib.h>\n");
+                out.push_str("#include <string.h>\n");
+            }
+            out.push('\n');
         }
         Language::Cpp20 => {
             out.push_str("#include <cinttypes>\n");
             out.push_str("#include <cstdint>\n");
-            out.push_str("#include <cstdio>\n\n");
+            out.push_str("#include <cstdio>\n");
+            if has_heap_buffers {
+                out.push_str("#include <cstdlib>\n");
+                out.push_str("#include <cstring>\n");
+            }
+            out.push('\n');
         }
     }
     out.push_str(&case.source);
@@ -56,10 +72,84 @@ pub fn render_harness(case: &CorpusCase) -> Result<String, String> {
         out.push('\n');
     }
 
+    let (malloc_fn, aligned_alloc_fn, memcpy_fn, free_fn, size_ty, null_lit, align_kw) =
+        match case.language {
+            Language::C11 => {
+                ("malloc", "aligned_alloc", "memcpy", "free", "size_t", "NULL", "_Alignas")
+            }
+            Language::Cpp20 => (
+                "std::malloc",
+                "std::aligned_alloc",
+                "std::memcpy",
+                "std::free",
+                "std::size_t",
+                "nullptr",
+                "alignas",
+            ),
+        };
+
+    let mut setup_lines = String::new();
+    let mut teardown_lines = String::new();
     let mut arg_exprs = Vec::with_capacity(case.args.len());
-    for arg in &case.args {
-        arg_exprs.push(arg.to_c_expr()?);
+
+    for (idx, arg) in case.args.iter().enumerate() {
+        match arg {
+            CppScalarValue::Buffer(buf) => {
+                buf.validate()?;
+                let c_ty = buf.c_type.trim();
+                let len = buf.bytes.len();
+                if buf.is_const {
+                    // Const-defined static storage lives in read-only memory,
+                    // matching Lean's `isConst := true` allocation semantics
+                    // (C11 6.7.3p6) so illegal writes trap via SIGSEGV. ASan
+                    // adds trailing global redzones for alignments <= 32 bytes
+                    // (underflow and >32-byte aligned globals are not
+                    // guaranteed to have ASan global redzones).
+                    let var = format!("anneal_buf_{idx}_const");
+                    let byte_lits: Vec<String> =
+                        buf.bytes.iter().map(|b| format!("0x{b:02x}u")).collect();
+                    let _ = writeln!(
+                        setup_lines,
+                        "  {align_kw}({}) static const uint8_t {var}[{len}] = {{ {} }};",
+                        buf.align,
+                        byte_lits.join(", ")
+                    );
+                    arg_exprs.push(format!("(({c_ty})({var} + {}u))", buf.offset));
+                } else {
+                    let var = format!("anneal_buf_{idx}");
+                    let init_var = format!("anneal_buf_{idx}_init");
+                    if buf.align > 16 {
+                        let _ = writeln!(
+                            setup_lines,
+                            "  uint8_t *{var} = (uint8_t *){aligned_alloc_fn}(({size_ty}){}u, ({size_ty}){len}u);",
+                            buf.align
+                        );
+                    } else {
+                        let _ = writeln!(
+                            setup_lines,
+                            "  uint8_t *{var} = (uint8_t *){malloc_fn}(({size_ty}){len}u);"
+                        );
+                    }
+                    let _ = writeln!(setup_lines, "  if ({var} == {null_lit}) {{ return 2; }}");
+                    let byte_lits: Vec<String> =
+                        buf.bytes.iter().map(|b| format!("0x{b:02x}u")).collect();
+                    let _ = writeln!(
+                        setup_lines,
+                        "  static const uint8_t {init_var}[{len}] = {{ {} }};",
+                        byte_lits.join(", ")
+                    );
+                    let _ = writeln!(
+                        setup_lines,
+                        "  {memcpy_fn}({var}, {init_var}, ({size_ty}){len}u);"
+                    );
+                    let _ = writeln!(teardown_lines, "  {free_fn}({var});");
+                    arg_exprs.push(format!("(({c_ty})({var} + {}u))", buf.offset));
+                }
+            }
+            _ => arg_exprs.push(arg.to_c_expr()?),
+        }
     }
+
     let call_expr = format!("{}({})", case.entry, arg_exprs.join(", "));
     let printf = match case.language {
         Language::C11 => "printf",
@@ -67,13 +157,16 @@ pub fn render_harness(case: &CorpusCase) -> Result<String, String> {
     };
 
     out.push_str("\nint main(void) {\n");
+    out.push_str(&setup_lines);
     match case.return_type {
         ReturnType::Void => {
             let _ = writeln!(out, "  {call_expr};");
+            out.push_str(&teardown_lines);
             let _ = writeln!(out, "  {printf}(\"{COMPILER_RESULT_PREFIX}void\\n\");");
         }
         ReturnType::Bool => {
             let _ = writeln!(out, "  bool ret = {call_expr};");
+            out.push_str(&teardown_lines);
             let _ = writeln!(
                 out,
                 "  {printf}(\"{COMPILER_RESULT_PREFIX}bool:%s\\n\", ret ? \"true\" : \"false\");"
@@ -81,6 +174,7 @@ pub fn render_harness(case: &CorpusCase) -> Result<String, String> {
         }
         ReturnType::I8 => {
             let _ = writeln!(out, "  int8_t ret = {call_expr};");
+            out.push_str(&teardown_lines);
             let _ = writeln!(
                 out,
                 "  {printf}(\"{COMPILER_RESULT_PREFIX}int:w8:signed:%\" PRIu8 \"\\n\", (uint8_t)ret);"
@@ -88,6 +182,7 @@ pub fn render_harness(case: &CorpusCase) -> Result<String, String> {
         }
         ReturnType::U8 => {
             let _ = writeln!(out, "  uint8_t ret = {call_expr};");
+            out.push_str(&teardown_lines);
             let _ = writeln!(
                 out,
                 "  {printf}(\"{COMPILER_RESULT_PREFIX}int:w8:unsigned:%\" PRIu8 \"\\n\", ret);"
@@ -95,6 +190,7 @@ pub fn render_harness(case: &CorpusCase) -> Result<String, String> {
         }
         ReturnType::U16 => {
             let _ = writeln!(out, "  uint16_t ret = {call_expr};");
+            out.push_str(&teardown_lines);
             let _ = writeln!(
                 out,
                 "  {printf}(\"{COMPILER_RESULT_PREFIX}int:w16:unsigned:%\" PRIu16 \"\\n\", ret);"
@@ -102,6 +198,7 @@ pub fn render_harness(case: &CorpusCase) -> Result<String, String> {
         }
         ReturnType::I32 => {
             let _ = writeln!(out, "  int32_t ret = {call_expr};");
+            out.push_str(&teardown_lines);
             let _ = writeln!(
                 out,
                 "  {printf}(\"{COMPILER_RESULT_PREFIX}int:w32:signed:%\" PRIu32 \"\\n\", (uint32_t)ret);"
@@ -109,6 +206,7 @@ pub fn render_harness(case: &CorpusCase) -> Result<String, String> {
         }
         ReturnType::U32 => {
             let _ = writeln!(out, "  uint32_t ret = {call_expr};");
+            out.push_str(&teardown_lines);
             let _ = writeln!(
                 out,
                 "  {printf}(\"{COMPILER_RESULT_PREFIX}int:w32:unsigned:%\" PRIu32 \"\\n\", ret);"
@@ -116,6 +214,7 @@ pub fn render_harness(case: &CorpusCase) -> Result<String, String> {
         }
         ReturnType::I64 => {
             let _ = writeln!(out, "  int64_t ret = {call_expr};");
+            out.push_str(&teardown_lines);
             let _ = writeln!(
                 out,
                 "  {printf}(\"{COMPILER_RESULT_PREFIX}int:w64:signed:%\" PRIu64 \"\\n\", (uint64_t)ret);"
@@ -123,6 +222,7 @@ pub fn render_harness(case: &CorpusCase) -> Result<String, String> {
         }
         ReturnType::U64 => {
             let _ = writeln!(out, "  uint64_t ret = {call_expr};");
+            out.push_str(&teardown_lines);
             let _ = writeln!(
                 out,
                 "  {printf}(\"{COMPILER_RESULT_PREFIX}int:w64:unsigned:%\" PRIu64 \"\\n\", ret);"

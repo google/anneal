@@ -284,7 +284,7 @@ fn run_suite_validation_secondary_compiler_labels_and_clang_dump_edges() {
     let sec_ok = Some(LegOutcome::Returned { value: CppScalarValue::i32(42) });
     assert_eq!(rep.cases[0].secondary_compiler_outcome, sec_ok);
     let v1 = &rep.cases[1].verdict;
-    assert!(matches!(v1, Verdict::StrictUbConfirmed { ubsan_confirmed: true, .. }));
+    assert!(matches!(v1, Verdict::StrictUbConfirmed { .. }));
     assert_leg_err(&rep.cases[2].lean_outcome, false, "anneal-clang-dump exited");
     assert_leg_err(&rep.cases[3].lean_outcome, false, "cannot read");
 }

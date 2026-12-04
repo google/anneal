@@ -14,7 +14,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::verdict::{
-    CaseExpectation, CppIntWidth, CppScalarValue, CppSign, UnsupportedStage, VerdictSpec,
+    CaseExpectation, CppBufferArg, CppIntWidth, CppScalarValue, CppSign, UnsupportedStage,
+    VerdictSpec,
 };
 
 /// Source language standard for a corpus case.
@@ -163,6 +164,11 @@ impl CorpusCase {
         }
         if self.source.trim().is_empty() {
             return Err(format!("case {:?} has empty source", self.id));
+        }
+        for (idx, arg) in self.args.iter().enumerate() {
+            if matches!(arg, CppScalarValue::NullPtr { .. } | CppScalarValue::Buffer(_)) {
+                arg.validate_arg().map_err(|e| format!("case {:?} arg {idx}: {e}", self.id))?;
+            }
         }
         if let Some(exp) = &self.expected_return {
             if self.expectation != CaseExpectation::Defined {
@@ -1157,6 +1163,92 @@ fn add_ub_witness_cases(out: &mut Vec<CorpusCase>) {
             "#include <stdint.h>\nstruct TailTable {\n  uint32_t count;\n  uint32_t data[1];\n};\nuint32_t table_tail_read(int32_t idx) {\n  struct TailTable t;\n  t.count = 1u;\n  t.data[0] = 99u;\n  return t.data[idx];\n}\n",
         )
         .args(vec![CppScalarValue::i32(1)])
+        .build(),
+    );
+
+    out.push(
+        CaseBuilder::c11(
+            "c11_buf_sum_defined",
+            Category::PointersAndBounds,
+            "sum_bytes",
+            ReturnType::I32,
+            CaseExpectation::Defined,
+            "Pointer/buffer C replay summing a caller-allocated byte slice",
+            "#include <stdint.h>\nint32_t sum_bytes(const uint8_t *buf, int32_t n) {\n  int32_t acc = 0;\n  for (int32_t i = 0; i < n; i = i + 1) {\n    acc = acc + (int32_t)buf[i];\n  }\n  return acc;\n}\n",
+        )
+        .args(vec![
+            CppScalarValue::buffer_arg(
+                CppBufferArg::new("const uint8_t *", vec![10, 20, 12]).with_const(true),
+            ),
+            CppScalarValue::i32(3),
+        ])
+        .expect_val(CppScalarValue::i32(42))
+        .build(),
+    );
+
+    out.push(
+        CaseBuilder::c11(
+            "c11_buf_mutate_i32_defined",
+            Category::PointersAndBounds,
+            "add_pair_inplace",
+            ReturnType::I32,
+            CaseExpectation::Defined,
+            "Pointer/buffer C replay mutating an aligned caller-allocated int32_t buffer",
+            "#include <stdint.h>\nint32_t add_pair_inplace(int32_t *buf) {\n  buf[0] = buf[0] + buf[1];\n  return buf[0];\n}\n",
+        )
+        .args(vec![CppScalarValue::buffer_arg(
+            CppBufferArg::new("int32_t *", vec![19, 0, 0, 0, 23, 0, 0, 0]).with_align(4),
+        )])
+        .expect_val(CppScalarValue::i32(42))
+        .build(),
+    );
+
+    out.push(
+        CaseBuilder::c11(
+            "ub_buf_oob_read_pointer_replay",
+            Category::UbWitnesses,
+            "read_byte_at",
+            ReturnType::U8,
+            CaseExpectation::StrictUb,
+            "Caller-allocated buffer out-of-bounds read trapped by ASan and Lean",
+            "#include <stdint.h>\nuint8_t read_byte_at(const uint8_t *buf, int32_t idx) {\n  return buf[idx];\n}\n",
+        )
+        .args(vec![
+            CppScalarValue::buffer_arg(
+                CppBufferArg::new("const uint8_t *", vec![1, 2, 3]).with_const(true),
+            ),
+            CppScalarValue::i32(3),
+        ])
+        .build(),
+    );
+
+    out.push(
+        CaseBuilder::c11(
+            "ub_nullptr_deref_replay",
+            Category::UbWitnesses,
+            "deref_i32",
+            ReturnType::I32,
+            CaseExpectation::StrictUb,
+            "Typed NULL pointer argument dereference trapped by UBSan/ASan and Lean",
+            "#include <stdint.h>\nint32_t deref_i32(const int32_t *p) {\n  return *p;\n}\n",
+        )
+        .args(vec![CppScalarValue::null_ptr("const int32_t *")])
+        .build(),
+    );
+
+    out.push(
+        CaseBuilder::c11(
+            "ub_buf_const_write_confirmed",
+            Category::ConstQualifiers,
+            "write_const_buf",
+            ReturnType::U8,
+            CaseExpectation::StrictUb,
+            "Writing through a cast-away-const pointer to a const-defined buffer faults in both legs",
+            "#include <stdint.h>\nuint8_t write_const_buf(const uint8_t *buf) {\n  uint8_t *p = (uint8_t *)buf;\n  p[0] = 9u;\n  return buf[0];\n}\n",
+        )
+        .args(vec![CppScalarValue::buffer_arg(
+            CppBufferArg::new("const uint8_t *", vec![1, 2]).with_const(true),
+        )])
         .build(),
     );
 }

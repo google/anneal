@@ -290,7 +290,8 @@ mod tests {
             &LegOutcome::UndefinedBehavior { detail: "runtime error: signed overflow".into() },
             None,
         );
-        assert!(matches!(confirmed, Verdict::StrictUbConfirmed { ubsan_confirmed: true, .. }));
+        assert!(matches!(confirmed, Verdict::StrictUbConfirmed { .. }));
+        assert!(confirmed.is_sanitizer_confirmed_ub());
 
         // If UBSan should have caught it but didn't, fail as UnexpectedError.
         let missed_ubsan = classify_case(
@@ -301,7 +302,8 @@ mod tests {
         );
         assert!(matches!(missed_ubsan, Verdict::UnexpectedError { .. }));
 
-        // When ubsan_detectable is false, Lean UB counts as StrictUbConfirmed.
+        // When ubsan_detectable is false and no sanitizer fires, Lean UB is
+        // honestly classified as StrictUbModelOnly (never StrictUbConfirmed).
         let beyond_spec = VerdictSpec { ubsan_detectable: false, ..ub_spec };
         let lean_stricter = classify_case(
             &beyond_spec,
@@ -309,7 +311,9 @@ mod tests {
             &LegOutcome::Returned { value: CppScalarValue::i32(0) },
             None,
         );
-        assert!(matches!(lean_stricter, Verdict::StrictUbConfirmed { ubsan_confirmed: false, .. }));
+        assert!(matches!(lean_stricter, Verdict::StrictUbModelOnly { .. }));
+        assert!(lean_stricter.is_pass());
+        assert!(!lean_stricter.is_sanitizer_confirmed_ub());
 
         // Lean returning defined when UBSan trapped fails as DefinedMismatch.
         let unsound = classify_case(

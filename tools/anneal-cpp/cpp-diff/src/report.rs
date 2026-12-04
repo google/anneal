@@ -42,9 +42,11 @@ pub struct SuiteSummary {
     pub failed: usize,
     pub defined_match: usize,
     pub defined_mismatch: usize,
+    /// Strict UB cases confirmed by both Lean and a compiler sanitizer leg.
     pub strict_ub_confirmed: usize,
-    pub strict_ub_ubsan_confirmed: usize,
-    pub strict_ub_lean_beyond_ubsan: usize,
+    /// Strict UB cases where only Lean faulted `.undefined` on an expected
+    /// sanitizer-blind case (never counted under `strict_ub_confirmed`).
+    pub strict_ub_model_only: usize,
     pub expected_unsupported: usize,
     pub unexpected_error: usize,
 }
@@ -63,14 +65,8 @@ impl SuiteSummary {
             match &c.verdict {
                 Verdict::DefinedMatch { .. } => s.defined_match += 1,
                 Verdict::DefinedMismatch { .. } => s.defined_mismatch += 1,
-                Verdict::StrictUbConfirmed { ubsan_confirmed, .. } => {
-                    s.strict_ub_confirmed += 1;
-                    if *ubsan_confirmed {
-                        s.strict_ub_ubsan_confirmed += 1;
-                    } else {
-                        s.strict_ub_lean_beyond_ubsan += 1;
-                    }
-                }
+                Verdict::StrictUbConfirmed { .. } => s.strict_ub_confirmed += 1,
+                Verdict::StrictUbModelOnly { .. } => s.strict_ub_model_only += 1,
                 Verdict::ExpectedUnsupported { .. } => s.expected_unsupported += 1,
                 Verdict::UnexpectedError { .. } => s.unexpected_error += 1,
             }
@@ -137,11 +133,10 @@ impl DiffReport {
         );
         let _ = writeln!(
             out,
-            "  verdicts: defined_match={} strict_ub_confirmed={} (ubsan={}, lean_stricter={}) expected_unsupported={} defined_mismatch={} unexpected_error={}",
+            "  verdicts: defined_match={} strict_ub_confirmed={} strict_ub_model_only={} expected_unsupported={} defined_mismatch={} unexpected_error={}",
             s.defined_match,
             s.strict_ub_confirmed,
-            s.strict_ub_ubsan_confirmed,
-            s.strict_ub_lean_beyond_ubsan,
+            s.strict_ub_model_only,
             s.expected_unsupported,
             s.defined_mismatch,
             s.unexpected_error

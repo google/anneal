@@ -24,7 +24,10 @@ use std::{
     process::Command,
 };
 
-use anneal_lower_common::digest::sha256_hex;
+use anneal_lower_common::{
+    chunk::{join_balanced, LEAF_LEN},
+    digest::sha256_hex,
+};
 use anneal_lower_cpp::{lower_bundle_json_to_lean, EmitOptions, LowerError, Options};
 
 use crate::{
@@ -88,10 +91,85 @@ pub fn classify_lower_error(err: &LowerError) -> LegOutcome {
     }
 }
 
-/// Render a deterministic Lean 4 batch driver that steps every prepared case
-/// directly through `Trusted.CppSemantics.initCppState` and
+/// Base virtual address for caller-supplied buffer allocations in Lean's
+/// `CppMemory` (matches `CppMemory.nextAddr`'s default `4096`).
+const CALLER_MEM_BASE_ADDR: usize = 4096;
+
+const fn align_up(addr: usize, align: usize) -> usize {
+    let rem = addr % align;
+    if rem == 0 {
+        addr
+    } else {
+        addr + (align - rem)
+    }
+}
+
+fn encode_lean_cpp_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return "[]".to_owned();
+    }
+    let leaves: Vec<String> = bytes
+        .chunks(LEAF_LEN)
+        .map(|chunk| {
+            let elems: Vec<String> = chunk.iter().map(|b| format!(".data 0x{b:02x}")).collect();
+            format!("[{}]", elems.join(", "))
+        })
+        .collect();
+    join_balanced(&leaves, "[]", "_root_.List.append")
+}
+
+/// Render a Lean `Trusted.CppSemantics.CppQuery` literal for `args`,
+/// materializing disjoint aligned `CppAlloc` entries in `mem` whenever any
+/// argument is [`CppScalarValue::Buffer`].
+pub fn render_lean_query(args: &[CppScalarValue]) -> Result<String, String> {
+    let mut arg_exprs = Vec::with_capacity(args.len());
+    let mut alloc_exprs = Vec::new();
+    let mut next_alloc_id = 1usize;
+    let mut next_addr = CALLER_MEM_BASE_ADDR;
+
+    for arg in args {
+        match arg {
+            CppScalarValue::Buffer(buf) => {
+                buf.validate()?;
+                let aid = next_alloc_id;
+                next_alloc_id += 1;
+                let align = buf.effective_align();
+                let base = align_up(next_addr, align);
+                let size = buf.bytes.len();
+                let ptr_addr = base
+                    .checked_add(buf.offset)
+                    .ok_or_else(|| "buffer pointer address overflow".to_owned())?;
+                let span = size.max(1);
+                next_addr = base
+                    .checked_add(span)
+                    .ok_or_else(|| "caller CppMemory address overflow".to_owned())?;
+                let bytes_lean = encode_lean_cpp_bytes(&buf.bytes);
+                alloc_exprs.push(format!(
+                    "{{ allocId := {aid}, sizeBytes := {size}, alignBytes := {align}, live := true, \
+                     isConst := {}, bytes := {bytes_lean}, baseAddr := {base} }}",
+                    buf.is_const
+                ));
+                arg_exprs.push(format!(".ptr (some {aid}) {ptr_addr} none"));
+            }
+            _ => arg_exprs.push(arg.try_to_lean_val()?),
+        }
+    }
+
+    if alloc_exprs.is_empty() {
+        Ok(format!("{{ args := [{}] }}", arg_exprs.join(", ")))
+    } else {
+        Ok(format!(
+            "{{ args := [{}], mem := {{ allocs := [{}], nextAllocId := {next_alloc_id}, nextAddr := {next_addr} }} }}",
+            arg_exprs.join(", "),
+            alloc_exprs.join(", ")
+        ))
+    }
+}
+
+/// Fallibly render a deterministic Lean 4 batch driver that steps every
+/// prepared case directly through `Trusted.CppSemantics.initCppState` and
 /// `Trusted.CppSemantics.evalStep` via `Kernel.whnf`.
-pub fn render_batch_driver(cases: &[PreparedLeanCase], fuel: usize) -> String {
+pub fn try_render_batch_driver(cases: &[PreparedLeanCase], fuel: usize) -> Result<String, String> {
     let mut out = String::new();
     out.push_str("import Lean\n");
     out.push_str("import Trusted.CppSemantics\n");
@@ -104,12 +182,8 @@ pub fn render_batch_driver(cases: &[PreparedLeanCase], fuel: usize) -> String {
     out.push('\n');
 
     for (idx, c) in cases.iter().enumerate() {
-        let args_lean: Vec<String> = c.args.iter().map(CppScalarValue::to_lean_val).collect();
-        let _ = writeln!(
-            out,
-            "private def query_{idx} : CppQuery := {{ args := [{}] }}",
-            args_lean.join(", ")
-        );
+        let query = render_lean_query(&c.args)?;
+        let _ = writeln!(out, "private def query_{idx} : CppQuery := {query}");
     }
 
     out.push_str("\n#eval show CommandElabM Unit from do\n");
@@ -121,7 +195,19 @@ pub fn render_batch_driver(cases: &[PreparedLeanCase], fuel: usize) -> String {
         );
         let _ = writeln!(out, "  IO.println s!\"{LEAN_RESULT_PREFIX}{}:{{r_{idx}}}\"", c.case_id);
     }
-    out
+    Ok(out)
+}
+
+/// Render a deterministic Lean 4 batch driver that steps every prepared case
+/// directly through `Trusted.CppSemantics.initCppState` and
+/// `Trusted.CppSemantics.evalStep` via `Kernel.whnf`.
+///
+/// # Panics
+///
+/// Panics if any prepared case contains an invalid argument (prefer
+/// [`try_render_batch_driver`] when handling unvalidated inputs).
+pub fn render_batch_driver(cases: &[PreparedLeanCase], fuel: usize) -> String {
+    try_render_batch_driver(cases, fuel).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Parse stdout emitted by the generated Lean batch driver into per-case
@@ -331,7 +417,7 @@ pub fn run_lean_leg(
     let batch_size = cfg.batch_size.max(1);
     for (batch_idx, chunk) in prepared.chunks(batch_size).enumerate() {
         let driver_path = cases_dir.join(format!("BatchDriver_{batch_idx}.lean"));
-        let driver_src = render_batch_driver(chunk, cfg.fuel);
+        let driver_src = try_render_batch_driver(chunk, cfg.fuel)?;
         fs::write(&driver_path, &driver_src)
             .map_err(|e| format!("cannot write {}: {e}", driver_path.display()))?;
 

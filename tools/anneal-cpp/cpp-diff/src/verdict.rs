@@ -6,13 +6,17 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Differential verdict algebra and canonical C11/C++20 scalar values for
-//! `anneal-cpp-diff`.
+//! Differential verdict algebra and canonical C11/C++20 scalar and pointer
+//! argument values for `anneal-cpp-diff`.
 //!
 //! Mirrors the fail-closed classification model of `tests/differential/`:
-//! every corpus case evaluates to one of five verdicts:
+//! every corpus case evaluates to one of six verdicts:
 //! - [`Verdict::DefinedMatch`] (pass),
-//! - [`Verdict::StrictUbConfirmed`] (pass),
+//! - [`Verdict::StrictUbConfirmed`] (pass; confirmed by both Lean and a
+//!   compiler sanitizer/hardware-fault leg),
+//! - [`Verdict::StrictUbModelOnly`] (pass for expected sanitizer-blind corpus
+//!   cases; Lean faulted `.undefined` without sanitizer confirmation and must
+//!   never be reported as confirmed real C/C++ UB),
 //! - [`Verdict::ExpectedUnsupported`] (pass),
 //! - [`Verdict::DefinedMismatch`] (fail), or
 //! - [`Verdict::UnexpectedError`] (fail).
@@ -120,8 +124,191 @@ mod u128_as_string {
     }
 }
 
-/// Canonical scalar return or argument value shared across Lean and compiler
-/// legs.
+/// Maximum byte length permitted for a caller-allocated replay buffer argument
+/// (4 KiB; bounded so balanced-tree Lean `CppQuery` literals elaborate well
+/// below Lean's default `maxRecDepth`).
+pub const MAX_BUFFER_BYTES: usize = 4_096;
+
+/// Maximum byte alignment permitted for a caller-allocated replay buffer
+/// argument (4 KiB page alignment; power of two and well within Lean's
+/// `validAlignBytes` bound of `2^29`).
+pub const MAX_BUFFER_ALIGN: usize = 4_096;
+
+const fn default_buffer_align() -> usize {
+    1
+}
+
+/// Validate that `c_type` is a syntactically safe C11/C++20 pointer type
+/// spelling (for example `"const uint8_t *"` or `"struct Foo *"`), rejecting
+/// injection characters and non-pointer types.
+pub fn validate_c_ptr_type(c_type: &str) -> Result<(), String> {
+    let trimmed = c_type.trim();
+    if trimmed.is_empty() {
+        return Err("pointer argument C type must not be empty".to_owned());
+    }
+    let mut saw_ident_before_star = false;
+    let mut star_count = 0usize;
+    let mut idx = 0usize;
+    let bytes = trimmed.as_bytes();
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        if b.is_ascii_whitespace() {
+            idx += 1;
+            continue;
+        }
+        if b == b'*' {
+            if !saw_ident_before_star {
+                return Err(format!(
+                    "pointer C type {c_type:?} must name a pointee type before '*'"
+                ));
+            }
+            star_count += 1;
+            idx += 1;
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = idx;
+            idx += 1;
+            while idx < bytes.len() && (bytes[idx].is_ascii_alphanumeric() || bytes[idx] == b'_') {
+                idx += 1;
+            }
+            // Allow C++ namespace qualification `foo::bar`.
+            while idx + 1 < bytes.len() && bytes[idx] == b':' && bytes[idx + 1] == b':' {
+                idx += 2;
+                if idx >= bytes.len() || !(bytes[idx].is_ascii_alphabetic() || bytes[idx] == b'_') {
+                    return Err(format!("malformed '::' qualifier in pointer C type {c_type:?}"));
+                }
+                idx += 1;
+                while idx < bytes.len()
+                    && (bytes[idx].is_ascii_alphanumeric() || bytes[idx] == b'_')
+                {
+                    idx += 1;
+                }
+            }
+            let _token = &trimmed[start..idx];
+            if star_count == 0 {
+                saw_ident_before_star = true;
+            }
+            continue;
+        }
+        return Err(format!("disallowed character {:?} in pointer C type {c_type:?}", b as char));
+    }
+    if star_count == 0 {
+        return Err(format!("pointer C type {c_type:?} must contain at least one '*'"));
+    }
+    Ok(())
+}
+
+/// Caller-allocated byte buffer passed by pointer to a C11/C++20 entry
+/// function across both the native sanitizer harness and Lean's `CppMemory`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CppBufferArg {
+    /// C11/C++20 pointer type cast applied when invoking the entry function
+    /// (for example `"const uint8_t *"` or `"int32_t *"`).
+    pub c_type: String,
+    /// Initial byte contents of the allocation.
+    pub bytes: Vec<u8>,
+    /// Byte offset into `bytes` passed as the entry pointer (`<= bytes.len()`).
+    #[serde(default)]
+    pub offset: usize,
+    /// Power-of-two byte alignment (`1 <= align <= MAX_BUFFER_ALIGN`).
+    #[serde(default = "default_buffer_align")]
+    pub align: usize,
+    /// Whether the allocation is a `const`-defined read-only object in both
+    /// Lean (`isConst := true`) and the C/C++ harness (`static const` storage).
+    ///
+    /// Note: `static const` storage traps writes via read-only memory
+    /// (`SIGSEGV`), while ASan global instrumentation only guards trailing
+    /// overflow (not left underflow) and skips globals aligned above 32 bytes;
+    /// for left-underflow or >32-byte aligned OOB sanitizer tests, prefer a
+    /// mutable heap buffer (`is_const = false`).
+    #[serde(default)]
+    pub is_const: bool,
+}
+
+impl CppBufferArg {
+    /// Construct a mutable, 1-byte-aligned buffer argument starting at offset
+    /// `0`.
+    pub fn new(c_type: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
+        Self { c_type: c_type.into(), bytes: bytes.into(), offset: 0, align: 1, is_const: false }
+    }
+
+    /// Set the initial pointer byte offset (`<= bytes.len()`).
+    pub const fn with_offset(mut self, offset: usize) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Set the required power-of-two byte alignment.
+    pub const fn with_align(mut self, align: usize) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Mark whether the allocation is a `const`-defined object in both Lean
+    /// memory (`isConst := true`) and the native C/C++ harness
+    /// (`static const`).
+    pub const fn with_const(mut self, is_const: bool) -> Self {
+        self.is_const = is_const;
+        self
+    }
+
+    /// Effective byte alignment guaranteed by both the native harness and
+    /// Lean's `CppAlloc.alignBytes`: mutable buffers use
+    /// `malloc`/`aligned_alloc` (guaranteeing at least 16-byte fundamental
+    /// alignment on LP64), whereas `const`-defined buffers use their exact
+    /// declared `align`.
+    pub const fn effective_align(&self) -> usize {
+        if !self.is_const && self.align < 16 {
+            16
+        } else {
+            self.align
+        }
+    }
+
+    /// Validate pointer type syntax, buffer length, alignment, and offset
+    /// invariants required by both C11/C++20 replay and `validCppMemory`.
+    pub fn validate(&self) -> Result<(), String> {
+        validate_c_ptr_type(&self.c_type)?;
+        if self.bytes.is_empty() {
+            return Err(
+                "buffer bytes must be non-empty (C11/C++20 has no portable zero-sized object allocation)"
+                    .to_owned(),
+            );
+        }
+        if self.bytes.len() > MAX_BUFFER_BYTES {
+            return Err(format!(
+                "buffer length {} exceeds MAX_BUFFER_BYTES ({MAX_BUFFER_BYTES})",
+                self.bytes.len()
+            ));
+        }
+        if self.align == 0 || !self.align.is_power_of_two() || self.align > MAX_BUFFER_ALIGN {
+            return Err(format!(
+                "buffer align {} must be a power of two in 1..={MAX_BUFFER_ALIGN}",
+                self.align
+            ));
+        }
+        if self.offset > self.bytes.len() {
+            return Err(format!(
+                "buffer offset {} exceeds buffer length {}",
+                self.offset,
+                self.bytes.len()
+            ));
+        }
+        if !self.is_const && self.align > 16 && !self.bytes.len().is_multiple_of(self.align) {
+            return Err(format!(
+                "mutable buffer has align={} (> 16) with non-multiple length {}; \
+                 C11/C++20 aligned_alloc requires length to be a multiple of align",
+                self.align,
+                self.bytes.len()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Canonical scalar return value or entry argument (including pointer/buffer
+/// arguments) shared across Lean and compiler legs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CppScalarValue {
@@ -136,6 +323,12 @@ pub enum CppScalarValue {
         #[serde(with = "u128_as_string")]
         unsigned_bits: u128,
     },
+    /// Typed C/C++ null pointer argument (`NULL` / `.ptr none 0 none`).
+    NullPtr {
+        c_type: String,
+    },
+    /// Caller-allocated byte buffer passed by pointer.
+    Buffer(CppBufferArg),
 }
 
 impl CppScalarValue {
@@ -191,6 +384,38 @@ impl CppScalarValue {
         Self::Bool { value }
     }
 
+    /// Construct a typed null pointer argument (`((<c_type>)0)` /
+    /// `.ptr none 0 none`).
+    pub fn null_ptr(c_type: impl Into<String>) -> Self {
+        Self::NullPtr { c_type: c_type.into() }
+    }
+
+    /// Construct a caller-allocated byte buffer argument with default offset
+    /// `0`, alignment `1`, and `is_const = false`.
+    pub fn buffer(c_type: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
+        Self::Buffer(CppBufferArg::new(c_type, bytes))
+    }
+
+    /// Construct a caller-allocated byte buffer argument from a configured
+    /// [`CppBufferArg`].
+    pub const fn buffer_arg(arg: CppBufferArg) -> Self {
+        Self::Buffer(arg)
+    }
+
+    /// Validate that this value is a well-formed C11/C++20 entry argument.
+    pub fn validate_arg(&self) -> Result<(), String> {
+        match self {
+            Self::Void => Err("void cannot be passed as a C/C++ argument".to_owned()),
+            Self::Bool { .. } => Ok(()),
+            Self::Int { width: CppIntWidth::W128, .. } => {
+                Err("128-bit C argument formatting is not supported".to_owned())
+            }
+            Self::Int { .. } => Ok(()),
+            Self::NullPtr { c_type } => validate_c_ptr_type(c_type),
+            Self::Buffer(buf) => buf.validate(),
+        }
+    }
+
     /// Interpret an integer's `unsigned_bits` as a signed `i128`.
     pub const fn signed_i128(width: CppIntWidth, unsigned_bits: u128) -> i128 {
         let masked = unsigned_bits & width.mask();
@@ -198,16 +423,40 @@ impl CppScalarValue {
         ((masked << shift) as i128) >> shift
     }
 
-    /// Render this value as a `Trusted.CppSemantics.CppVal` Lean expression.
-    pub fn to_lean_val(&self) -> String {
+    /// Fallibly render a standalone scalar or null-pointer value as a
+    /// `Trusted.CppSemantics.CppVal` Lean expression.
+    ///
+    /// Returns `Err` for [`CppScalarValue::Buffer`], which requires allocation
+    /// layout in `CppQuery.mem` via `lean_driver::render_lean_query`.
+    pub fn try_to_lean_val(&self) -> Result<String, String> {
         match self {
-            Self::Void => ".void".to_owned(),
-            Self::Bool { value } => format!(".bool {value}"),
+            Self::Void => Ok(".void".to_owned()),
+            Self::Bool { value } => Ok(format!(".bool {value}")),
             Self::Int { width, sign, unsigned_bits } => {
                 let masked = unsigned_bits & width.mask();
-                format!(".int {} {} {}", width.lean_ctor(), sign.lean_ctor(), masked)
+                Ok(format!(".int {} {} {}", width.lean_ctor(), sign.lean_ctor(), masked))
+            }
+            Self::NullPtr { c_type } => {
+                validate_c_ptr_type(c_type)?;
+                Ok(".ptr none 0 none".to_owned())
+            }
+            Self::Buffer(_) => {
+                Err("buffer arguments require CppMemory allocation via render_lean_query"
+                    .to_owned())
             }
         }
+    }
+
+    /// Render a standalone scalar or null-pointer value as a
+    /// `Trusted.CppSemantics.CppVal` Lean expression.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on [`CppScalarValue::Buffer`] (use
+    /// [`Self::try_to_lean_val`] or `lean_driver::render_lean_query` for buffer
+    /// arguments).
+    pub fn to_lean_val(&self) -> String {
+        self.try_to_lean_val().unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// Render this value as a valid C11/C++20 argument expression.
@@ -250,6 +499,13 @@ impl CppScalarValue {
                         Err("128-bit C argument formatting is not supported".to_owned())
                     }
                 }
+            }
+            Self::NullPtr { c_type } => {
+                validate_c_ptr_type(c_type)?;
+                Ok(format!("(({})0)", c_type.trim()))
+            }
+            Self::Buffer(_) => {
+                Err("buffer arguments require harness allocation via render_harness".to_owned())
             }
         }
     }
@@ -305,6 +561,16 @@ impl fmt::Display for CppScalarValue {
                     CppSign::Unsigned => write!(f, "u{bits}({})", unsigned_bits & width.mask()),
                 }
             }
+            Self::NullPtr { c_type } => write!(f, "nullptr({c_type})"),
+            Self::Buffer(buf) => write!(
+                f,
+                "buf({}, len={}, off={}, align={}, const={})",
+                buf.c_type,
+                buf.bytes.len(),
+                buf.offset,
+                buf.align,
+                buf.is_const
+            ),
         }
     }
 }
@@ -355,7 +621,79 @@ pub enum LegOutcome {
     ToolError { detail: String },
 }
 
-/// Five-state differential oracle verdict for one corpus case.
+/// Mechanical UB-witness classification computed purely from observed sanitizer
+/// and Lean model outcomes.
+///
+/// Only [`WitnessClass::Confirmed`] may be reported as real C/C++ UB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WitnessClass {
+    /// Both a compiler sanitizer or hardware-fault leg and Lean
+    /// `.fault .undefined` triggered on the same input.
+    Confirmed,
+    /// A compiler sanitizer/hardware-fault leg triggered while Lean returned a
+    /// defined value (model soundness/completeness gap).
+    ModelGap,
+    /// Lean faulted `.undefined` while the compiler leg(s) returned normally
+    /// without any sanitizer trap (unconfirmed: either model over-strictness or
+    /// a sanitizer blind spot).
+    ModelOnly,
+    /// Neither Lean nor any compiler leg observed UB, and all legs completed
+    /// cleanly with defined return values.
+    NotAWitness,
+    /// At least one leg failed to execute cleanly (compile error, tool error,
+    /// out-of-fuel, or unsupported rejection), so no UB witness conclusion can
+    /// be drawn.
+    Inconclusive,
+}
+
+impl WitnessClass {
+    /// Returns `true` iff this classification authorizes reporting real
+    /// C/C++ UB.
+    pub const fn is_reportable_ub(self) -> bool {
+        matches!(self, Self::Confirmed)
+    }
+}
+
+/// Classify a candidate UB witness from observed Lean and compiler outcomes.
+pub fn classify_witness(
+    lean: &LegOutcome,
+    primary_compiler: &LegOutcome,
+    secondary_compiler: Option<&LegOutcome>,
+) -> WitnessClass {
+    let compiler_errored = |out: &LegOutcome| {
+        !matches!(out, LegOutcome::Returned { .. } | LegOutcome::UndefinedBehavior { .. })
+    };
+    if compiler_errored(primary_compiler) || secondary_compiler.is_some_and(compiler_errored) {
+        return WitnessClass::Inconclusive;
+    }
+
+    let sanitizer_fired = matches!(primary_compiler, LegOutcome::UndefinedBehavior { .. })
+        || matches!(secondary_compiler, Some(LegOutcome::UndefinedBehavior { .. }));
+
+    match lean {
+        LegOutcome::UndefinedBehavior { .. } => {
+            if sanitizer_fired {
+                WitnessClass::Confirmed
+            } else {
+                WitnessClass::ModelOnly
+            }
+        }
+        LegOutcome::Returned { .. } => {
+            if sanitizer_fired {
+                WitnessClass::ModelGap
+            } else {
+                WitnessClass::NotAWitness
+            }
+        }
+        LegOutcome::Unsupported { .. }
+        | LegOutcome::OutOfFuel { .. }
+        | LegOutcome::CompileError { .. }
+        | LegOutcome::ToolError { .. } => WitnessClass::Inconclusive,
+    }
+}
+
+/// Six-state differential oracle verdict for one corpus case.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "verdict", rename_all = "snake_case")]
 pub enum Verdict {
@@ -367,9 +705,14 @@ pub enum Verdict {
     /// UB (Lean faulted UB on a defined case), or mismatch against a pinned
     /// expected value.
     DefinedMismatch { detail: String },
-    /// Strict UB case confirmed by Lean `.fault .undefined` (and confirmed by
-    /// compiler UBSan/ASan when `ubsan_detectable == true`).
-    StrictUbConfirmed { ubsan_confirmed: bool, detail: String },
+    /// Strict UB case confirmed by both Lean `.fault .undefined` and at least
+    /// one compiler sanitizer/hardware-fault leg.
+    StrictUbConfirmed { detail: String },
+    /// Strict UB case where Lean faulted `.undefined` on an expected
+    /// sanitizer-blind case (`ubsan_detectable == false`) without sanitizer
+    /// confirmation. Passes corpus regression checks, but is strictly
+    /// unconfirmed and must never be reported as confirmed real C/C++ UB.
+    StrictUbModelOnly { detail: String },
     /// Expected fail-closed `.unsupported` boundary confirmed at lowering,
     /// init, or step time.
     ExpectedUnsupported { stage: UnsupportedStage, detail: String },
@@ -384,8 +727,14 @@ impl Verdict {
             self,
             Self::DefinedMatch { .. }
                 | Self::StrictUbConfirmed { .. }
+                | Self::StrictUbModelOnly { .. }
                 | Self::ExpectedUnsupported { .. }
         )
+    }
+
+    /// Returns `true` iff this verdict witnesses sanitizer-confirmed C/C++ UB.
+    pub const fn is_sanitizer_confirmed_ub(&self) -> bool {
+        matches!(self, Self::StrictUbConfirmed { .. })
     }
 
     /// Short uppercase tag for human-readable reports.
@@ -394,6 +743,7 @@ impl Verdict {
             Self::DefinedMatch { .. } => "DEFINED_MATCH",
             Self::DefinedMismatch { .. } => "DEFINED_MISMATCH",
             Self::StrictUbConfirmed { .. } => "STRICT_UB_CONFIRMED",
+            Self::StrictUbModelOnly { .. } => "STRICT_UB_MODEL_ONLY",
             Self::ExpectedUnsupported { .. } => "EXPECTED_UNSUPPORTED",
             Self::UnexpectedError { .. } => "UNEXPECTED_ERROR",
         }
@@ -630,12 +980,15 @@ fn classify_strict_ub(
                     ),
                 };
             }
-            let summary = if any_compiler_ub {
-                format!("Lean UB ({detail}) confirmed by compiler sanitizer")
+            if any_compiler_ub {
+                Verdict::StrictUbConfirmed {
+                    detail: format!("Lean UB ({detail}) confirmed by compiler sanitizer"),
+                }
             } else {
-                format!("Lean strict UB ({detail}); beyond UBSan/ASan instrumentation")
-            };
-            Verdict::StrictUbConfirmed { ubsan_confirmed: any_compiler_ub, detail: summary }
+                Verdict::StrictUbModelOnly {
+                    detail: format!("Lean strict UB ({detail}); unconfirmed by compiler sanitizer"),
+                }
+            }
         }
         LegOutcome::Unsupported { stage, detail } => Verdict::UnexpectedError {
             detail: format!("unexpected {stage:?} unsupported on strict_ub case: {detail}"),

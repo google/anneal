@@ -184,18 +184,12 @@ fn suite_summary_and_diff_report_rendering_edges() {
         LegOutcome::UndefinedBehavior { detail: "primary_ub".into() };
     mismatch.secondary_compiler_outcome = Some(LegOutcome::ToolError { detail: "sec_err".into() });
 
-    let ub_hit = case_rep(
-        "c_ub_ubsan",
-        Verdict::StrictUbConfirmed { ubsan_confirmed: true, detail: "trap".into() },
-    );
+    let ub_hit = case_rep("c_ub_ubsan", Verdict::StrictUbConfirmed { detail: "trap".into() });
     let cases = vec![
         case_rep("c_match", Verdict::DefinedMatch { value: CppScalarValue::i32(7) }),
         ub_hit.clone(),
         ub_hit,
-        case_rep(
-            "c_ub_lean_only",
-            Verdict::StrictUbConfirmed { ubsan_confirmed: false, detail: "stricter".into() },
-        ),
+        case_rep("c_ub_lean_only", Verdict::StrictUbModelOnly { detail: "stricter".into() }),
         case_rep(
             "c_unsup",
             Verdict::ExpectedUnsupported {
@@ -211,8 +205,7 @@ fn suite_summary_and_diff_report_rendering_edges() {
     assert_eq!(summary.total, 7);
     assert_eq!((summary.passed, summary.failed), (5, 2));
     assert_eq!((summary.defined_match, summary.defined_mismatch), (1, 1));
-    assert_eq!(summary.strict_ub_confirmed, 3);
-    assert_eq!((summary.strict_ub_ubsan_confirmed, summary.strict_ub_lean_beyond_ubsan), (2, 1));
+    assert_eq!((summary.strict_ub_confirmed, summary.strict_ub_model_only), (2, 1));
     assert_eq!((summary.expected_unsupported, summary.unexpected_error), (1, 1));
     assert!(!summary.all_passed());
 
@@ -223,7 +216,7 @@ fn suite_summary_and_diff_report_rendering_edges() {
     let human_pass = pass_report.format_human();
     assert!(human_pass.contains("total=4 passed=4 failed=0"));
     assert!(human_pass.contains("compilers: primary=clang\n"));
-    assert!(human_pass.contains("(ubsan=2, lean_stricter=1)"));
+    assert!(human_pass.contains("strict_ub_confirmed=2 strict_ub_model_only=1"));
     assert!(!human_pass.contains("FAILURES:"), "passing report must omit FAILURES");
 
     let fail_report = DiffReport::new("clang++", Some("g++".to_string()), cases);
