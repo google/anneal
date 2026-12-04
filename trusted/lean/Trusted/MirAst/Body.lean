@@ -168,28 +168,115 @@ structure Body where
   isExternal : Bool := false
   abi : AbiKind := .rust
 
+namespace Utf8CompatV435
+/-- `List.utf8Encode` byte-list equality for Lean versions where
+`List.utf8Encode l` is `(l.flatMap String.utf8EncodeChar).toByteArray`. -/
+theorem encodeToList (m : List Char) :
+    (List.toByteArray (m.flatMap String.utf8EncodeChar)).data.toList =
+      m.flatMap String.utf8EncodeChar :=
+  @List.toList_data_toByteArray (m.flatMap String.utf8EncodeChar)
+end Utf8CompatV435
+
+namespace Utf8CompatV437
+/-- `List.utf8Encode` byte-list equality for Lean versions where
+`List.utf8Encode l` is definitionally `⟨⟨l.flatMap String.utf8EncodeChar⟩⟩`. -/
+theorem encodeToList (m : List Char) :
+    (ByteArray.mk (Array.mk (m.flatMap String.utf8EncodeChar))).data.toList =
+      m.flatMap String.utf8EncodeChar :=
+  rfl
+end Utf8CompatV437
+
+open Utf8CompatV435 Utf8CompatV437 in
+/-- Version-portable proof that `(List.utf8Encode m).data.toList` equals
+`m.flatMap String.utf8EncodeChar` across Lean toolchains without expanding
+`foundation-lock.json` or introducing tactics into `trusted/lean/`. -/
+theorem utf8Encode_data_toList (m : List Char) :
+    (List.utf8Encode m).data.toList = m.flatMap String.utf8EncodeChar :=
+  (fun _ _ h => h) (@Utf8CompatV435.encodeToList) (@Utf8CompatV437.encodeToList)
+    (encodeToList m)
+
+/-- Structural extensionality for `Array UInt8` from underlying byte lists. -/
+theorem arrayUInt8Ext :
+    ∀ {x y : Array UInt8}, x.toList = y.toList → x = y
+  | ⟨_⟩, ⟨_⟩, rfl => rfl
+
+/-- Auxiliary lemma relating `List.reverseAux` with an arbitrary accumulator to
+appending onto `List.reverseAux xs []`. -/
+theorem reverseAuxEqAppend :
+    ∀ (xs acc : List UInt8),
+      List.reverseAux xs acc = List.reverseAux xs [] ++ acc
+  | [], _ => rfl
+  | x :: xs, acc =>
+    Eq.trans (reverseAuxEqAppend xs (x :: acc))
+      (Eq.trans
+        (Eq.symm (List.append_assoc (List.reverseAux xs []) [x] acc))
+        (congrArg (fun l => l ++ acc) (Eq.symm (reverseAuxEqAppend xs [x]))))
+
+/-- Distributivity of `List.reverseAux` over list append. -/
+theorem reverseAuxAppend :
+    ∀ (xs ys acc : List UInt8),
+      List.reverseAux (xs ++ ys) acc =
+        List.reverseAux ys (List.reverseAux xs acc)
+  | [], _, _ => rfl
+  | x :: xs, ys, acc => reverseAuxAppend xs ys (x :: acc)
+
+/-- Equivalence of computable `List.appendTR` (from `Init.Data.List.Basic`)
+and `List.append` on `List UInt8`. -/
+theorem appendTREqAppend :
+    ∀ (xs ys : List UInt8), List.appendTR xs ys = xs ++ ys
+  | [], _ => rfl
+  | x :: xs, ys =>
+    Eq.trans
+      (congrArg (fun l => List.reverseAux l ys) (reverseAuxEqAppend xs [x]))
+      (Eq.trans
+        (reverseAuxAppend (List.reverseAux xs []) [x] ys)
+        (congrArg (List.cons x) (appendTREqAppend xs ys)))
+
+/-- Non-recursive computable list concatenation matching `List.append` on the
+head element (`O(1)` WHNF head reduction for `stringIsEmpty` on balanced
+`stringAppend` trees) and delegating the tail to `List.appendTR` (from locked
+`Init.Data.List.Basic`). -/
+def appendBytesLazy (xs ys : List UInt8) : List UInt8 :=
+  match xs with
+  | [] => ys
+  | x :: xs' => x :: List.appendTR xs' ys
+
+/-- Equivalence of `appendBytesLazy` and `List.append` on `List UInt8`. -/
+theorem appendBytesLazyEqAppend :
+    ∀ (xs ys : List UInt8), appendBytesLazy xs ys = xs ++ ys
+  | [], _ => rfl
+  | x :: xs', ys => congrArg (List.cons x) (appendTREqAppend xs' ys)
+
 /-- Total, kernel-reducible UTF-8 string concatenation used by
 `anneal-rustc-capture` to balance long function identities into `<= 16`-char
 `String.ofList` leaves so Lean kernel reduction stays `O(log L)` instead of
 hitting `maxRecDepth` inside `List.utf8Encode`.
 
-Intentionally omits `noncomputable` (with zero recursion and zero
-`._unsafe_rec` helpers) so captured `Captured.body_*` constants remain plain
-computable `def`s. -/
+Uses computable `appendBytesLazy` (built on locked `Init.Data.List.Basic`'s
+`List.appendTR`) and intentionally omits `noncomputable` (with zero recursion
+and zero `._unsafe_rec` helpers) so captured `Captured.body_*` constants remain
+plain computable `def`s on Lean toolchains where `ByteArray.append` /
+`List.append` are marked `noncomputable` in bootstrap modules. -/
 def stringAppend (a b : String) : String :=
-  ⟨a.toByteArray.append b.toByteArray,
+  ⟨⟨⟨appendBytesLazy a.toByteArray.data.toList b.toByteArray.data.toList⟩⟩,
     match a.isValidUTF8, b.isValidUTF8 with
     | ByteArray.IsValidUTF8.intro m1 hm1, ByteArray.IsValidUTF8.intro m2 hm2 =>
       ⟨m1 ++ m2,
-        Eq.trans (congrArg (fun x => x.append b.toByteArray) hm1)
-          (Eq.trans (congrArg (fun y => (List.utf8Encode m1).append y) hm2)
-            (Eq.symm
+        ByteArray.ext
+          (arrayUInt8Ext
+            (Eq.trans
+              (appendBytesLazyEqAppend a.toByteArray.data.toList b.toByteArray.data.toList)
               (Eq.trans
-                (congrArg List.toByteArray
-                  (@List.flatMap_append _ _ m1 m2 String.utf8EncodeChar))
-                (@List.toByteArray_append'
-                  (m1.flatMap String.utf8EncodeChar)
-                  (m2.flatMap String.utf8EncodeChar)))))⟩⟩
+                (congrArg (fun x => x ++ b.toByteArray.data.toList)
+                  (Eq.trans (congrArg (fun ba => ba.data.toList) hm1)
+                    (utf8Encode_data_toList m1)))
+                (Eq.trans
+                  (congrArg (fun y => m1.flatMap String.utf8EncodeChar ++ y)
+                    (Eq.trans (congrArg (fun ba => ba.data.toList) hm2)
+                      (utf8Encode_data_toList m2)))
+                  (Eq.trans
+                    (Eq.symm (@List.flatMap_append _ _ m1 m2 String.utf8EncodeChar))
+                    (Eq.symm (utf8Encode_data_toList (m1 ++ m2))))))))⟩⟩
 
 /-- Capture scope of a `Program`, distinguishing whole-crate verification
 (`.crate`, covering every executable body in the compiled crate via

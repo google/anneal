@@ -48,13 +48,15 @@ theorem string_mk_eq :
 theorem stringAppend_ofList (a b : List Char) :
     stringAppend (String.ofList a) (String.ofList b) =
       String.ofList (a ++ b) := by
-  refine string_mk_eq ?_
-  change (List.toByteArray (a.flatMap String.utf8EncodeChar)).append
-      (List.toByteArray (b.flatMap String.utf8EncodeChar)) =
-    List.toByteArray ((a ++ b).flatMap String.utf8EncodeChar)
-  rw [@List.flatMap_append _ _ a b String.utf8EncodeChar]
-  exact Eq.symm (@List.toByteArray_append'
-    (a.flatMap String.utf8EncodeChar) (b.flatMap String.utf8EncodeChar))
+  refine string_mk_eq (ByteArray.ext (Trusted.MirAst.arrayUInt8Ext ?_))
+  change Trusted.MirAst.appendBytesLazy (List.utf8Encode a).data.toList
+      (List.utf8Encode b).data.toList =
+    (List.utf8Encode (a ++ b)).data.toList
+  rw [Trusted.MirAst.appendBytesLazyEqAppend,
+    Trusted.MirAst.utf8Encode_data_toList a,
+    Trusted.MirAst.utf8Encode_data_toList b,
+    Trusted.MirAst.utf8Encode_data_toList (a ++ b),
+    List.flatMap_append]
 
 theorem eq_of_stringBeq {a b : String} (h : stringBeq a b = true) : a = b := by
   cases a with | ofByteArray ba ha => cases b with | ofByteArray bb hb =>

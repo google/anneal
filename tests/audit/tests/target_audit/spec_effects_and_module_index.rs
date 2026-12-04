@@ -1369,6 +1369,1010 @@ fn spec_preflight_paired_unsafe_rec_checks_header_parity() {
     );
 }
 
+/// Both `SpecPreflight` and `TrustedBoundary` admit a compiler-generated
+/// `unsafe` `T.ctorIdx._impl` auxiliary and suppress its paired
+/// `@[implemented_by T.ctorIdx._impl]` override entry ONLY when:
+/// - foundation `Init` provides `unsafe opaque getObjTagNat.{u}`;
+/// - `T` is a safe, non-`Prop` multi-constructor inductive in the same module;
+/// - parent `T.ctorIdx` is a safe, non-partial, `.regular`-hint definition in
+///   the same module with Lean's canonical `T.casesOn` constructor-index body;
+/// - `T.ctorIdx._impl` has the exact `getObjTagNat.{indSortLvl} (T ...) discr`
+///   body and lives in the same module.
+///
+/// Any violation—including missing foundation `getObjTagNat`, a target-defined
+/// `getObjTagNat`, forged `_impl` body/type/level, forged parent body/hints,
+/// a `Prop` inductive, a cross-module inductive, or a mismatched
+/// `implemented_by` target—must fail closed in both auditors.
+#[test]
+fn paired_ctor_idx_impl_end_to_end_rejects_unpaired_and_forged() {
+    let mut f = Fixture::new(
+        "import Expected\ntheorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    );
+    f.set(
+        "Model",
+        TargetRole::Model,
+        "prelude\nimport Init.Data.BitVec.Basic\n\
+         namespace Trusted.MirSemantics\n\
+         structure Crate where\n  program : BitVec 8\n  specs : BitVec 8 → Prop\n\
+         def UnitTheorem (c : Crate) : Prop := c.program.toNat = 7 ∧ c.specs c.program\n\
+         end Trusted.MirSemantics\n\
+         inductive Model.OtherTag where\n  | x\n  | y\n",
+    );
+    f.set(
+        "Spec",
+        TargetRole::Specification,
+        "prelude\nimport Model\n\
+         inductive Spec.Tag where\n  | a\n  | b\n\
+         inductive Spec.PropTag : Prop where\n  | pa\n  | pb\n\
+         def Spec.PropTag.ctorIdx (_ : Spec.PropTag) : Nat := 0\n\
+         def Spec.specs (x : BitVec 8) : Prop := BitVec.and x x = x\n",
+    );
+    let (roles, is_module) = with_spec_preflight(&f);
+    let mut checker = f.cargo_checker();
+    checker.set_allow_unpinned_lean(true);
+    checker.run_target(&f.request).unwrap();
+    let (_, base_overrides) = checker.inspect_target_consts(&roles, &is_module).unwrap();
+    assert!(base_overrides.is_empty(), "clean baseline has no overrides: {base_overrides:?}");
+
+    let spec_olean = checker.stage().join("lib/Spec.olean");
+    let orig_bytes = fs::read(&spec_olean).unwrap();
+    let restore_spec = || {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&spec_olean, fs::Permissions::from_mode(0o644));
+        }
+        fs::write(&spec_olean, &orig_bytes).unwrap();
+    };
+
+    // End-to-end `SpecPreflight` and `TrustedBoundary` checks portable across
+    // Lean 4.35 and 4.37+. Every forged `ctorIdx._impl` variant—including a
+    // target-defined `getObjTagNat`, forged parent body, or `Prop` inductive—
+    // must fail closed in both auditors, and an unpaired
+    // `Compiler.implementedByAttr` entry must surface in overrides and fail.
+    let forge_script = |mode: &str| {
+        let tmpl = r#"import Lean
+open Lean
+
+unsafe def addImplBy (data : ModuleData) (declName implName : Name) : ModuleData :=
+  let entry : EnvExtensionEntry := unsafeCast (declName, implName)
+  let extName := Compiler.implementedByAttr.ext.name
+  let entries := data.entries.filter (·.1 != extName)
+  { data with entries := entries.push (extName, #[entry]) }
+
+unsafe def main : IO Unit := do
+  let p := System.FilePath.mk __SPEC_PATH__
+  let (data, _) ← readModuleData p
+  let tagTy : Expr := .const `Spec.Tag []
+  let fnTy : Expr := .forallE `x tagTy (.const `Nat []) .default
+  let propTy : Expr := .const `Spec.PropTag []
+  let propFnTy : Expr := .forallE `x propTy (.const `Nat []) .default
+  let goodVal : Expr := .lam `x tagTy
+    (.app (.app (.const `getObjTagNat [.succ .zero]) tagTy) (.bvar 0)) .default
+  let propImplVal : Expr := .lam `x propTy
+    (.app (.app (.const `getObjTagNat [.zero]) propTy) (.bvar 0)) .default
+  let mut consts := data.constants.filter fun ci =>
+    ci.name != `Spec.Tag.ctorIdx._impl && ci.name != `Spec.PropTag.ctorIdx._impl &&
+    ci.name != `getObjTagNat
+  let mut outData := data
+  match __MODE__ with
+  | "unpaired_impl_by" =>
+    let d := { outData with constNames := consts.map ConstantInfo.name, constants := consts }
+    outData := addImplBy d `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._other
+  | "prop_inductive" =>
+    let ci : ConstantInfo := .defnInfo {
+      name := `Spec.PropTag.ctorIdx._impl
+      levelParams := []
+      type := propFnTy
+      value := propImplVal
+      hints := .opaque
+      safety := .unsafe
+      all := [`Spec.PropTag.ctorIdx._impl]
+    }
+    consts := consts.push ci
+    let d := { outData with constNames := consts.map ConstantInfo.name, constants := consts }
+    outData := addImplBy d `Spec.PropTag.ctorIdx `Spec.PropTag.ctorIdx._impl
+  | m =>
+    if m == "forged_parent" then
+      consts := consts.map fun ci =>
+        if ci.name == `Spec.Tag.ctorIdx then
+          .defnInfo {
+            name := `Spec.Tag.ctorIdx
+            levelParams := []
+            type := fnTy
+            value := .lam `x tagTy (.lit (.natVal 5)) .default
+            hints := .regular 1
+            safety := .safe
+            all := [`Spec.Tag.ctorIdx]
+          }
+        else ci
+    let implCi : ConstantInfo := .defnInfo {
+      name := `Spec.Tag.ctorIdx._impl
+      levelParams := []
+      type := fnTy
+      value := goodVal
+      hints := .opaque
+      safety := .unsafe
+      all := [`Spec.Tag.ctorIdx._impl]
+    }
+    consts := consts.push implCi
+    if m == "target_forged_get_obj_tag" then
+      let fakeTag : ConstantInfo := .opaqueInfo {
+        name := `getObjTagNat
+        levelParams := [`u]
+        type := .forallE `α (.sort (.param `u))
+          (.forallE `x (.bvar 0) (.const `Nat []) .default) .implicit
+        value := .lam `α (.sort (.param `u))
+          (.lam `x (.bvar 0) (.lit (.natVal 0)) .default) .implicit
+        isUnsafe := true
+        all := [`getObjTagNat]
+      }
+      consts := consts.push fakeTag
+    let d := { outData with constNames := consts.map ConstantInfo.name, constants := consts }
+    outData := addImplBy d `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl
+  saveModuleDataParts `Spec #[(p, outData)]
+"#;
+        tmpl.replace("__SPEC_PATH__", &format!("{:?}", spec_olean.to_string_lossy()))
+            .replace("__MODE__", &format!("{mode:?}"))
+    };
+
+    let script = checker.stage().join("ForgeCtorIdxImpl.lean");
+    for (mode, expected_const) in [
+        ("target_forged_get_obj_tag", "Spec.Tag.ctorIdx._impl"),
+        ("forged_parent", "Spec.Tag.ctorIdx._impl"),
+        ("prop_inductive", "Spec.PropTag.ctorIdx._impl"),
+    ] {
+        restore_spec();
+        fs::write(&script, forge_script(mode)).unwrap();
+        checker
+            .process(
+                &format!("forge-ctor-idx-{mode}"),
+                &["-j1".into(), "-M4096".into(), "--run".into(), script.to_string_lossy().into()],
+            )
+            .unwrap();
+        let expected_msg = format!("target module Spec declares unsafe constant {expected_const}");
+        let err = checker.inspect_target_consts(&roles, &is_module).unwrap_err();
+        let ok_sp = err.message.contains(&expected_msg)
+            || (mode == "target_forged_get_obj_tag" && err.message.contains("getObjTagNat"));
+        assert!(ok_sp, "{mode}: SpecPreflight must reject with `{expected_msg}`: {err}");
+        let ta_err = checker.inspect_target_with_consts(&f.request, &is_module).unwrap_err();
+        let ok_tb = ta_err.message.contains(&expected_msg)
+            || (mode == "target_forged_get_obj_tag" && ta_err.message.contains("getObjTagNat"));
+        assert!(ok_tb, "{mode}: TrustedBoundary must reject with `{expected_msg}`: {ta_err}");
+    }
+
+    // Unpaired `Compiler.implementedByAttr` entry (without any unsafe constant)
+    // must appear in `SpecPreflight`'s overrides inventory and fail closed in
+    // `TrustedBoundary`.
+    restore_spec();
+    fs::write(&script, forge_script("unpaired_impl_by")).unwrap();
+    checker
+        .process(
+            "forge-ctor-idx-unpaired-impl-by",
+            &["-j1".into(), "-M4096".into(), "--run".into(), script.to_string_lossy().into()],
+        )
+        .unwrap();
+    let (_, unpaired_overrides) = checker.inspect_target_consts(&roles, &is_module).unwrap();
+    assert!(
+        unpaired_overrides.contains("Spec.Tag.ctorIdx"),
+        "SpecPreflight must report unpaired implemented_by override: {unpaired_overrides:?}"
+    );
+    let ta_ov_err = checker.inspect_target_with_consts(&f.request, &is_module).unwrap_err();
+    assert!(
+        ta_ov_err.message.contains("Spec.Tag.ctorIdx"),
+        "TrustedBoundary must reject unpaired implemented_by override: {ta_ov_err}"
+    );
+    restore_spec();
+}
+
+/// Direct differential matrix exercising both `SpecPreflight` and
+/// `TrustedBoundary` (`isPairedCtorIdxImpl`, `isPairedCtorIdxImplementedBy`,
+/// `collectPartTargetOverrides`, `collectPartCompilerOverrides`, and
+/// `validateModuleDataTries`). On pinned Lean 4.35 (where `Init.Prelude` does
+/// not define `getObjTagNat`), the positive path runs against a temporary
+/// `Init.Prelude.olean` mock supplying `unsafe opaque getObjTagNat.{u}`; on
+/// Lean 4.37+ it additionally exercises forged and missing `ModuleData`
+/// `constTrie?` / `extraConstTrie?` rejections in both auditors.
+#[test]
+fn paired_ctor_idx_impl_matrix_accepts_canonical_and_rejects_forged() {
+    let mut f = Fixture::new(
+        "import Expected\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl (And.intro rfl BitVec.and_self)\n",
+    );
+    f.set(
+        "Model",
+        TargetRole::Model,
+        "prelude\nimport Init.Data.BitVec.Basic\n\
+         namespace Trusted.MirSemantics\n\
+         structure Crate where\n  program : BitVec 8\n  specs : BitVec 8 → Prop\n\
+         def UnitTheorem (c : Crate) : Prop := c.program.toNat = 7 ∧ c.specs c.program\n\
+         end Trusted.MirSemantics\n\
+         inductive Model.OtherTag where\n  | x\n  | y\n",
+    );
+    f.set(
+        "Spec",
+        TargetRole::Specification,
+        "prelude\nimport Model\n\
+         inductive Spec.Tag where\n  | a\n  | b\n\
+         inductive Spec.Vec (α : Type) : Nat → Type where\n  \
+           | nil : Spec.Vec α 0\n  \
+           | cons {n : Nat} : α → Spec.Vec α n → Spec.Vec α (Nat.succ n)\n\
+         inductive Spec.PairRes (α β : Type) where\n  \
+           | left (a : α)\n  \
+           | right (b : β)\n\
+         inductive Spec.PropTag : Prop where\n  | pa\n  | pb\n\
+         def Spec.PropTag.ctorIdx (_ : Spec.PropTag) : Nat := 0\n\
+         def Spec.specs (x : BitVec 8) : Prop := Spec.Tag.ctorIdx .a = 0 ∧ BitVec.and x x = x\n",
+    );
+    let (roles, is_module) = with_spec_preflight(&f);
+    let mut checker = f.cargo_checker();
+    checker.set_allow_unpinned_lean(true);
+    checker.run_target(&f.request).unwrap();
+    checker.inspect_target_consts(&roles, &is_module).unwrap();
+    checker.inspect_target_with_consts(&f.request, &is_module).unwrap();
+
+    let spec_olean = checker.stage().join("lib/Spec.olean");
+    let orig_bytes = fs::read(&spec_olean).unwrap();
+    let restore_spec = || {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&spec_olean, fs::Permissions::from_mode(0o644));
+        }
+        fs::write(&spec_olean, &orig_bytes).unwrap();
+    };
+
+    let sysroot =
+        PathBuf::from(checker.process("print-prefix", &["--print-prefix".into()]).unwrap().trim());
+    let sys_lean_lib = sysroot.join("lib/lean");
+    let sys_prelude_olean = sys_lean_lib.join("Init/Prelude.olean");
+    let mock_lib = checker.stage().join("mock_init_lib");
+    fs::create_dir_all(mock_lib.join("Init")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        for ent in fs::read_dir(&sys_lean_lib).unwrap() {
+            let ent = ent.unwrap();
+            let name = ent.file_name();
+            if name.to_string_lossy().starts_with("Init.") {
+                symlink(ent.path(), mock_lib.join(&name)).unwrap();
+            }
+        }
+        for ent in fs::read_dir(sys_lean_lib.join("Init")).unwrap() {
+            let ent = ent.unwrap();
+            let name = ent.file_name();
+            if !name.to_string_lossy().starts_with("Prelude.") {
+                symlink(ent.path(), mock_lib.join("Init").join(&name)).unwrap();
+            }
+        }
+    }
+    let mock_prelude_olean = mock_lib.join("Init/Prelude.olean");
+    let lean_path =
+        std::env::join_paths([checker.stage().join("control"), checker.stage().join("lib")])
+            .unwrap();
+
+    let matrix_tmpl = r#"import Lean
+import __AUDITOR__
+open Lean
+
+unsafe def mkImplByData (base : ModuleData) (declName implName : Name) : ModuleData :=
+  let entry : EnvExtensionEntry := unsafeCast (declName, implName)
+  let extName := Compiler.implementedByAttr.ext.name
+  let entries := base.entries.filter (·.1 != extName)
+  { base with entries := entries.push (extName, #[entry]) }
+
+def assertBool (label : String) (actual expected : Bool) : IO Unit := do
+  unless actual == expected do
+    throw <| IO.userError s!"{label}: expected {expected}, got {actual}"
+
+def assertFailsWith (label expectedSub : String) (act : IO Unit) : IO Unit := do
+  try
+    act
+    throw <| IO.userError s!"{label}: expected failure containing '{expectedSub}', but succeeded"
+  catch e =>
+    let msg := toString e
+    unless (msg.splitOn expectedSub).length > 1 do
+      throw <| IO.userError s!"{label}: expected '{expectedSub}', got '{msg}'"
+
+elab "checkModuleDataTrieMatrix" auditorValidate:term:max origData:term:max
+    extraCi:term:max : term => do
+  let env ← Lean.getEnv
+  if env.contains `Lean.ConstTrie then
+    let stx ← `(show IO Unit from do
+      let validate : Name → ModuleData → IO Unit := $auditorValidate
+      let md : ModuleData := $origData
+      let ci : ConstantInfo := $extraCi
+      validate `Spec md
+      assertFailsWith "none_const_trie" "missing ModuleData constTrie" <|
+        validate `Spec { md with constTrie? := none }
+      assertFailsWith "forged_const_trie" "mismatched ModuleData constTrie" <|
+        validate `Spec { md with
+          constTrie? := some (ConstTrie.ofArrays (md.constNames.push ci.name) (md.constants.push ci)) }
+      let mutatedConsts := md.constants.map fun c =>
+        if c.name == `Spec.Tag then ci else c
+      assertFailsWith "mutated_const_trie_val" "mismatched ModuleData constTrie" <|
+        validate `Spec { md with
+          constTrie? := some (ConstTrie.ofArrays md.constNames mutatedConsts) }
+      let binderMutatedConsts := md.constants.map fun c =>
+        match c with
+        | .defnInfo di =>
+          if di.name == `Spec.Tag.ctorIdx then
+            match di.type with
+            | .forallE _ dom body _ =>
+              .defnInfo { di with type := .forallE `forgedBinderName dom body .implicit }
+            | _ => c
+          else c
+        | _ => c
+      assertFailsWith "mutated_const_trie_binder" "mismatched ModuleData constTrie" <|
+        validate `Spec { md with
+          constTrie? := some (ConstTrie.ofArrays md.constNames binderMutatedConsts) }
+      assertFailsWith "none_extra_const_trie" "missing ModuleData extraConstTrie" <|
+        validate `Spec { md with extraConstTrie? := none }
+      assertFailsWith "forged_extra_const_trie" "mismatched ModuleData extraConstTrie" <|
+        validate `Spec { md with
+          extraConstTrie? := some (ConstTrie.ofNames (md.extraConstNames.push `Spec.ForgedExtra)) })
+    Lean.Elab.Term.elabTerm stx (some (mkApp (mkConst ``IO) (mkConst ``Unit)))
+  else
+    let stx ← `(show IO Unit from do
+      let validate : Name → ModuleData → IO Unit := $auditorValidate
+      let md : ModuleData := $origData
+      let _ := ($extraCi : ConstantInfo)
+      validate `Spec md)
+    Lean.Elab.Term.elabTerm stx (some (mkApp (mkConst ``IO) (mkConst ``Unit)))
+
+def wrapForallLams : Expr → Expr → Expr
+  | .forallE n dom body bi, inner => .lam n dom (wrapForallLams body inner) bi
+  | _, inner => inner
+
+unsafe def runMatrix : IO Unit := do
+  let specPath := System.FilePath.mk __SPEC_PATH__
+  let sysPreludePath := System.FilePath.mk __SYS_PRELUDE_PATH__
+  let mockPreludePath := System.FilePath.mk __MOCK_PRELUDE_PATH__
+  let mockLib := System.FilePath.mk __MOCK_LIB__
+  let stageLib := System.FilePath.mk __STAGE_LIB__
+  let baseSp ← searchPathRef.get
+  let (origSpec, _) ← readModuleData specPath
+  let (origPreludeMain, _) ← readModuleData sysPreludePath
+  let origPrelude ←
+    if origPreludeMain.isModule then
+      let parts ← readModuleDataParts #[
+        sysPreludePath,
+        OLeanLevel.server.adjustFileName sysPreludePath,
+        OLeanLevel.private.adjustFileName sysPreludePath]
+      match parts[2]? with
+      | some (priv, _) => pure priv
+      | none => pure origPreludeMain
+    else
+      pure origPreludeMain
+  let objTagCi : ConstantInfo := .opaqueInfo {
+    name := `getObjTagNat
+    levelParams := [`u]
+    type := .forallE `α (.sort (.param `u))
+      (.forallE `x (.bvar 0) (.const `Nat []) .default) .implicit
+    value := .lam `α (.sort (.param `u))
+      (.lam `x (.bvar 0) (.lit (.natVal 0)) .default) .implicit
+    isUnsafe := true
+    all := [`getObjTagNat]
+  }
+  let hasNativeObjTag := origPrelude.constants.any (·.name == `getObjTagNat)
+  let mockPreludeData : ModuleData :=
+    if hasNativeObjTag then
+      let filtered := origPrelude.constants.filter (·.name != `getObjTagNat)
+      { origPrelude with
+        isModule := false
+        constNames := filtered.map ConstantInfo.name
+        constants := filtered }
+    else
+      { origPrelude with
+        isModule := false
+        constNames := origPrelude.constNames.push `getObjTagNat
+        constants := origPrelude.constants.push objTagCi }
+  saveModuleDataParts `Init.Prelude #[(mockPreludePath, mockPreludeData)]
+  let tagTy : Expr := .const `Spec.Tag []
+  let fnTy : Expr := .forallE `x tagTy (.const `Nat []) .default
+  let propTy : Expr := .const `Spec.PropTag []
+  let propFnTy : Expr := .forallE `x propTy (.const `Nat []) .default
+  let otherTy : Expr := .const `Model.OtherTag []
+  let otherFnTy : Expr := .forallE `x otherTy (.const `Nat []) .default
+  let mkImpl (name : Name) (ty val : Expr) : ConstantInfo := .defnInfo {
+    name
+    levelParams := []
+    type := ty
+    value := val
+    hints := .opaque
+    safety := .unsafe
+    all := [name]
+  }
+  let goodVal : Expr := .lam `x tagTy
+    (.app (.app (.const `getObjTagNat [.succ .zero]) tagTy) (.bvar 0)) .default
+  let goodCi := mkImpl `Spec.Tag.ctorIdx._impl fnTy goodVal
+  -- Run `validateModuleDataTries` against the untouched compiled `origSpec`
+  -- before any `runCase` overwrites `specPath`.
+  checkModuleDataTrieMatrix __AUDITOR__.validateModuleDataTries origSpec goodCi
+  -- Strip any compiler-emitted `*.ctorIdx._impl` (present on Lean 4.37+) and
+  -- `getObjTagNat` so every synthetic case controls the exact declarations.
+  let baseSpecConsts := origSpec.constants.filter fun ci =>
+    ci.name != `Spec.Tag.ctorIdx._impl && ci.name != `Spec.Vec.ctorIdx._impl &&
+    ci.name != `Spec.PairRes.ctorIdx._impl && ci.name != `Spec.PropTag.ctorIdx._impl &&
+    ci.name != `Model.OtherTag.ctorIdx._impl && ci.name != `getObjTagNat
+  let runCase (label : String) (withPreludeObjTag : Bool) (consts : Array ConstantInfo)
+      (declName implName : Name) (ci : ConstantInfo)
+      (expImpl expImplBy expOvPresent : Bool) : IO Unit := do
+    let useMock := withPreludeObjTag != hasNativeObjTag
+    if useMock then
+      searchPathRef.set (stageLib :: mockLib :: baseSp)
+    else
+      searchPathRef.set (stageLib :: baseSp)
+    let baseData := { origSpec with
+      constNames := consts.map ConstantInfo.name
+      constants := consts
+    }
+    let modData := mkImplByData baseData declName implName
+    saveModuleDataParts `Spec #[(specPath, modData)]
+    let env ← importModules #[{ module := `Spec }] {} (trustLevel := 0) (loadExts := false)
+    let (loadedData, _) ← readModuleData specPath
+    assertBool s!"{label}/impl" (__AUDITOR__.isPairedCtorIdxImpl env `Spec ci) expImpl
+    assertBool s!"{label}/implBy" (__AUDITOR__.isPairedCtorIdxImplementedBy env `Spec declName implName) expImplBy
+    let ov := __AUDITOR__.__COLLECT_OV__ env loadedData `Spec
+    assertBool s!"{label}/ov" (ov.implementedBy.contains declName) expOvPresent
+  runCase "canonical" true (baseSpecConsts.push goodCi) `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl goodCi true true false
+  runCase "mismatched_impl_name" true (baseSpecConsts.push goodCi) `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._other goodCi true false true
+  let badBodyCi := mkImpl `Spec.Tag.ctorIdx._impl fnTy (.lam `x tagTy (.lit (.natVal 0)) .default)
+  runCase "bad_body" true (baseSpecConsts.push badBodyCi) `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl badBodyCi false false true
+  let badTyCi := mkImpl `Spec.Tag.ctorIdx._impl fnTy (.lam `x tagTy (.app (.app (.const `getObjTagNat [.succ .zero]) (.const `Nat [])) (.bvar 0)) .default)
+  runCase "bad_ty_arg" true (baseSpecConsts.push badTyCi) `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl badTyCi false false true
+  let badLvlCi := mkImpl `Spec.Tag.ctorIdx._impl fnTy (.lam `x tagTy (.app (.app (.const `getObjTagNat [.zero]) tagTy) (.bvar 0)) .default)
+  runCase "wrong_level" true (baseSpecConsts.push badLvlCi) `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl badLvlCi false false true
+  let forgedParentConsts := (baseSpecConsts.map fun c =>
+    if c.name == `Spec.Tag.ctorIdx then
+      .defnInfo {
+        name := `Spec.Tag.ctorIdx
+        levelParams := []
+        type := fnTy
+        value := .lam `x tagTy (.lit (.natVal 5)) .default
+        hints := .regular 1
+        safety := .safe
+        all := [`Spec.Tag.ctorIdx]
+      }
+    else c).push goodCi
+  runCase "forged_parent_body" true forgedParentConsts `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl goodCi false false true
+  let abbrevParentConsts := (baseSpecConsts.map fun c =>
+    match c with
+    | .defnInfo di =>
+      if di.name == `Spec.Tag.ctorIdx then .defnInfo { di with hints := .abbrev } else c
+    | _ => c).push goodCi
+  runCase "forged_parent_hints" true abbrevParentConsts `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl goodCi false false true
+  let propCi := mkImpl `Spec.PropTag.ctorIdx._impl propFnTy
+    (.lam `x propTy (.app (.app (.const `getObjTagNat [.zero]) propTy) (.bvar 0)) .default)
+  runCase "prop_inductive" true (baseSpecConsts.push propCi) `Spec.PropTag.ctorIdx `Spec.PropTag.ctorIdx._impl propCi false false true
+  let crossCi := mkImpl `Model.OtherTag.ctorIdx._impl otherFnTy
+    (.lam `x otherTy (.app (.app (.const `getObjTagNat [.succ .zero]) otherTy) (.bvar 0)) .default)
+  runCase "cross_module" true (baseSpecConsts.push crossCi) `Model.OtherTag.ctorIdx `Model.OtherTag.ctorIdx._impl crossCi false false true
+  runCase "no_foundation_obj_tag" false (baseSpecConsts.push goodCi) `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl goodCi false false true
+  runCase "non_foundation_obj_tag" false ((baseSpecConsts.push objTagCi).push goodCi) `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl goodCi false false true
+  -- Parameterized + indexed (`Spec.Vec`) and two-parameter (`Spec.PairRes`)
+  -- multi-constructor inductives exercising `isCtorIdxMotive`,
+  -- `isCtorIdxParentBody`, and `isCtorIdxImplBody` de Bruijn arithmetic.
+  let some vecParent := baseSpecConsts.find? (·.name == `Spec.Vec.ctorIdx)
+    | throw <| IO.userError "missing Spec.Vec.ctorIdx"
+  let vecGoodBody : Expr :=
+    .app (.app (.const `getObjTagNat [.succ .zero])
+      (.app (.app (.const `Spec.Vec []) (.bvar 2)) (.bvar 1))) (.bvar 0)
+  let vecGoodCi := mkImpl `Spec.Vec.ctorIdx._impl vecParent.type
+    (wrapForallLams vecParent.type vecGoodBody)
+  runCase "vec_canonical" true (baseSpecConsts.push vecGoodCi) `Spec.Vec.ctorIdx `Spec.Vec.ctorIdx._impl vecGoodCi true true false
+  let vecSwapBody : Expr :=
+    .app (.app (.const `getObjTagNat [.succ .zero])
+      (.app (.app (.const `Spec.Vec []) (.bvar 1)) (.bvar 2))) (.bvar 0)
+  let vecSwapCi := mkImpl `Spec.Vec.ctorIdx._impl vecParent.type
+    (wrapForallLams vecParent.type vecSwapBody)
+  runCase "vec_swapped_bvars" true (baseSpecConsts.push vecSwapCi) `Spec.Vec.ctorIdx `Spec.Vec.ctorIdx._impl vecSwapCi false false true
+  let some pairParent := baseSpecConsts.find? (·.name == `Spec.PairRes.ctorIdx)
+    | throw <| IO.userError "missing Spec.PairRes.ctorIdx"
+  let pairGoodBody : Expr :=
+    .app (.app (.const `getObjTagNat [.succ .zero])
+      (.app (.app (.const `Spec.PairRes []) (.bvar 2)) (.bvar 1))) (.bvar 0)
+  let pairGoodCi := mkImpl `Spec.PairRes.ctorIdx._impl pairParent.type
+    (wrapForallLams pairParent.type pairGoodBody)
+  runCase "pair_res_canonical" true (baseSpecConsts.push pairGoodCi) `Spec.PairRes.ctorIdx `Spec.PairRes.ctorIdx._impl pairGoodCi true true false
+  let pairSwapBody : Expr :=
+    .app (.app (.const `getObjTagNat [.succ .zero])
+      (.app (.app (.const `Spec.PairRes []) (.bvar 1)) (.bvar 2))) (.bvar 0)
+  let pairSwapCi := mkImpl `Spec.PairRes.ctorIdx._impl pairParent.type
+    (wrapForallLams pairParent.type pairSwapBody)
+  runCase "pair_res_swapped_bvars" true (baseSpecConsts.push pairSwapCi) `Spec.PairRes.ctorIdx `Spec.PairRes.ctorIdx._impl pairSwapCi false false true
+  IO.println "CTOR_IDX_MATRIX_OK:__AUDITOR__"
+
+#eval runMatrix
+"#;
+
+    for (auditor, collect_fn) in [
+        ("SpecPreflight", "collectPartTargetOverrides"),
+        ("TrustedBoundary", "collectPartCompilerOverrides"),
+    ] {
+        restore_spec();
+        let matrix_script = checker.stage().join(format!("TestCtorIdxMatrix_{auditor}.lean"));
+        fs::write(
+            &matrix_script,
+            matrix_tmpl
+                .replace("__AUDITOR__", auditor)
+                .replace("__COLLECT_OV__", collect_fn)
+                .replace("__SPEC_PATH__", &format!("{:?}", spec_olean.to_string_lossy()))
+                .replace(
+                    "__SYS_PRELUDE_PATH__",
+                    &format!("{:?}", sys_prelude_olean.to_string_lossy()),
+                )
+                .replace(
+                    "__MOCK_PRELUDE_PATH__",
+                    &format!("{:?}", mock_prelude_olean.to_string_lossy()),
+                )
+                .replace("__MOCK_LIB__", &format!("{:?}", mock_lib.to_string_lossy()))
+                .replace(
+                    "__STAGE_LIB__",
+                    &format!("{:?}", checker.stage().join("lib").to_string_lossy()),
+                ),
+        )
+        .unwrap();
+        let out = checker
+            .process_with_path(
+                &format!("ctor-idx-matrix-{auditor}"),
+                &["-j1".into(), "-M4096".into(), matrix_script.to_string_lossy().into()],
+                Some(lean_path.as_os_str()),
+            )
+            .unwrap();
+        assert!(
+            out.contains(&format!("CTOR_IDX_MATRIX_OK:{auditor}")),
+            "{auditor}: unexpected matrix output: {out}"
+        );
+    }
+
+    // Full-pipeline positive + negative logical-reference verification using
+    // the admitted artifact map (with `Init.Prelude` pointed at the augmented
+    // `mock_prelude_olean` on Lean 4.35, or native `Init.Prelude` on 4.37+):
+    // exercises `SpecPreflight.run` `"target-consts"`, `TrustedBoundary.run`
+    // `"target-export"` + `"target-audit"` (`includeTargetConsts: true`,
+    // `validateCompanionOleanParts` `allowCtorIdxImpl`, `pairedSpecUnsafeRecs`
+    // parent-replay), and `TrustedBoundary.collectRepoModuleConstants` on both
+    // canonical `Spec.Tag.ctorIdx._impl` acceptance and logical-reference
+    // rejection.
+    restore_spec();
+    let adm = checker.admitted().unwrap();
+    let proof_mods: BTreeSet<&str> = f
+        .request
+        .modules
+        .iter()
+        .filter(|m| m.role == TargetRole::Proof)
+        .map(|m| m.module.as_str())
+        .collect();
+    let foundation: Vec<String> = adm.foundation_graph.keys().cloned().collect();
+    let libraries: Vec<String> = adm.library_modules.iter().cloned().collect();
+    let build_arts = |include_proof: bool, mock_prelude: bool| -> Vec<serde_json::Value> {
+        adm.artifacts
+            .iter()
+            .filter(|(k, _)| include_proof || !proof_mods.contains(k.as_str()))
+            .map(|(k, parts)| {
+                if mock_prelude && k == "Init.Prelude" {
+                    serde_json::json!([k, [[mock_prelude_olean.to_string_lossy()], []]])
+                } else {
+                    serde_json::json!([k, parts.to_wire()])
+                }
+            })
+            .collect()
+    };
+    let targets: Vec<serde_json::Value> = roles
+        .keys()
+        .filter(|m| !proof_mods.contains(m.as_str()))
+        .map(|m| serde_json::json!([m, is_module.get(m).copied().unwrap_or(false)]))
+        .collect();
+    let target_roles: Vec<serde_json::Value> = roles
+        .iter()
+        .filter(|(m, _)| !proof_mods.contains(m.as_str()))
+        .map(|(m, role)| {
+            let s = match role {
+                TargetRole::Model => "model",
+                TargetRole::Capture => "capture",
+                TargetRole::Specification => "specification",
+                TargetRole::Expected => "expected",
+                TargetRole::Proof => unreachable!(),
+            };
+            serde_json::json!([m, s])
+        })
+        .collect();
+    let target_mods_json: Vec<serde_json::Value> = f
+        .request
+        .modules
+        .iter()
+        .map(|m| {
+            serde_json::json!({
+                "module": m.module,
+                "expectedSha256": m.expected_sha256,
+                "role": m.role,
+                "isModule": is_module.get(&m.module).copied().unwrap_or(false),
+                "admission": "replayed",
+            })
+        })
+        .collect();
+    let inspector_target = serde_json::json!({
+        "modules": target_mods_json,
+        "theoremModule": f.request.theorem_module,
+        "theoremName": f.request.theorem_name,
+        "expectedModule": f.request.expected_module,
+        "expectedDeclaration": f.request.expected_declaration,
+        "canonicalRoot": f.request.canonical_root,
+        "subjectDeclaration": f.request.subject_declaration,
+        "specificationDeclaration": f.request.specification_declaration,
+        "allowSorryInProof": f.request.allow_sorry_in_proof,
+        "bindings": f.request.bindings,
+    });
+    let proof_export_path = checker.stage().join("ctor_idx_e2e_proof_export.json");
+    let spec_pf_decls = serde_json::json!([]);
+    let write_req = |name: &str, val: &serde_json::Value| -> PathBuf {
+        let p = checker.stage().join(name);
+        fs::write(&p, serde_json::to_vec(val).unwrap()).unwrap();
+        p
+    };
+    let tc_graph: BTreeMap<&str, _> = adm
+        .graph
+        .iter()
+        .filter(|(k, _)| !proof_mods.contains(k.as_str()))
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    let tc_req_mock = write_req(
+        "ctor_idx_tc_mock.json",
+        &serde_json::json!({
+            "mode": "target-consts",
+            "sysroot": adm.prefix.to_string_lossy(),
+            "artifacts": build_arts(false, true),
+            "foundation": foundation,
+            "libraries": libraries,
+            "graph": tc_graph,
+            "targets": targets,
+            "targetRoles": target_roles,
+        }),
+    );
+    let tc_req_native = write_req(
+        "ctor_idx_tc_native.json",
+        &serde_json::json!({
+            "mode": "target-consts",
+            "sysroot": adm.prefix.to_string_lossy(),
+            "artifacts": build_arts(false, false),
+            "foundation": foundation,
+            "libraries": libraries,
+            "graph": tc_graph,
+            "targets": targets,
+            "targetRoles": target_roles,
+        }),
+    );
+    let exp_req_mock = write_req(
+        "ctor_idx_exp_mock.json",
+        &serde_json::json!({
+            "mode": "target-export",
+            "sysroot": adm.prefix.to_string_lossy(),
+            "artifacts": build_arts(true, true),
+            "foundation": foundation,
+            "libraries": libraries,
+            "graph": adm.graph,
+            "axioms": adm.axioms,
+            "target": inspector_target,
+        }),
+    );
+    let exp_req_native = write_req(
+        "ctor_idx_exp_native.json",
+        &serde_json::json!({
+            "mode": "target-export",
+            "sysroot": adm.prefix.to_string_lossy(),
+            "artifacts": build_arts(true, false),
+            "foundation": foundation,
+            "libraries": libraries,
+            "graph": adm.graph,
+            "axioms": adm.axioms,
+            "target": inspector_target,
+        }),
+    );
+    let ta_req_mock = write_req(
+        "ctor_idx_ta_mock.json",
+        &serde_json::json!({
+            "mode": "target-audit",
+            "sysroot": adm.prefix.to_string_lossy(),
+            "artifacts": build_arts(false, true),
+            "foundation": foundation,
+            "libraries": libraries,
+            "graph": adm.graph,
+            "axioms": adm.axioms,
+            "proofExportPath": proof_export_path.to_string_lossy(),
+            "specPreflightMods": ["Spec"],
+            "specPreflightDecls": spec_pf_decls,
+            "includeTargetConsts": true,
+            "target": inspector_target,
+        }),
+    );
+    let ta_req_native = write_req(
+        "ctor_idx_ta_native.json",
+        &serde_json::json!({
+            "mode": "target-audit",
+            "sysroot": adm.prefix.to_string_lossy(),
+            "artifacts": build_arts(false, false),
+            "foundation": foundation,
+            "libraries": libraries,
+            "graph": adm.graph,
+            "axioms": adm.axioms,
+            "proofExportPath": proof_export_path.to_string_lossy(),
+            "specPreflightMods": ["Spec"],
+            "specPreflightDecls": spec_pf_decls,
+            "includeTargetConsts": true,
+            "target": inspector_target,
+        }),
+    );
+
+    let e2e_sp_script = checker.stage().join("TestCtorIdxFullPipeline_SP.lean");
+    let e2e_sp_src = r#"import Lean
+import SpecPreflight
+open Lean
+
+unsafe def mkImplByData (base : ModuleData) (declName implName : Name) : ModuleData :=
+  let entry : EnvExtensionEntry := unsafeCast (declName, implName)
+  let extName := Compiler.implementedByAttr.ext.name
+  let entries := base.entries.filter (·.1 != extName)
+  { base with entries := entries.push (extName, #[entry]) }
+
+unsafe def runSpFull : IO Unit := do
+  let specPath := System.FilePath.mk __SPEC_PATH__
+  let sysPreludePath := System.FilePath.mk __SYS_PRELUDE_PATH__
+  let (origSpec, _) ← readModuleData specPath
+  let (origPrelude, _) ← readModuleData sysPreludePath
+  let hasNativeObjTag := origPrelude.constants.any (·.name == `getObjTagNat)
+  let tagTy : Expr := .const `Spec.Tag []
+  let fnTy : Expr := .forallE `x tagTy (.const `Nat []) .default
+  let goodCi : ConstantInfo := .defnInfo {
+    name := `Spec.Tag.ctorIdx._impl
+    levelParams := []
+    type := fnTy
+    value := .lam `x tagTy
+      (.app (.app (.const `getObjTagNat [.succ .zero]) tagTy) (.bvar 0)) .default
+    hints := .opaque
+    safety := .unsafe
+    all := [`Spec.Tag.ctorIdx._impl]
+  }
+  let baseConsts := origSpec.constants.filter (·.name != `Spec.Tag.ctorIdx._impl)
+  let consts := baseConsts.push goodCi
+  let modData := mkImplByData { origSpec with
+    constNames := consts.map ConstantInfo.name
+    constants := consts } `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl
+  saveModuleDataParts `Spec #[(specPath, modData)]
+  let reqPath := System.FilePath.mk (if hasNativeObjTag then __TC_NATIVE__ else __TC_MOCK__)
+  let j ← IO.ofExcept <| Json.parse (← IO.FS.readFile reqPath)
+  let res ← SpecPreflight.run j
+  let s := res.compress
+  unless (s.splitOn "Spec.Tag.ctorIdx._impl").length > 1 do
+    throw <| IO.userError s!"SpecPreflight target-consts missing Spec.Tag.ctorIdx._impl: {s}"
+  let entries ← IO.ofExcept <| res.getObjValAs? (Array Json) "targetConsts"
+  let mut foundSpec := false
+  for ent in entries do
+    let arr ← IO.ofExcept <| ent.getArr?
+    if arr[0]? == some (Json.str "Spec") then
+      foundSpec := true
+      let paired ← IO.ofExcept <| (arr[2]!).getArr?
+      let ovs ← IO.ofExcept <| (arr[3]!).getArr?
+      unless paired.any (· == Json.str "Spec.Tag.ctorIdx._impl") do
+        throw <| IO.userError s!"SpecPreflight paired missing ctorIdx._impl: {arr[2]!}"
+      unless ovs.isEmpty do
+        throw <| IO.userError s!"SpecPreflight overrides must suppress paired ctorIdx: {arr[3]!}"
+  unless foundSpec do
+    throw <| IO.userError "Spec entry missing from SpecPreflight targetConsts"
+  IO.println "CTOR_IDX_FULL_PIPELINE_OK:SpecPreflight"
+
+#eval runSpFull
+"#
+    .replace("__SPEC_PATH__", &format!("{:?}", spec_olean.to_string_lossy()))
+    .replace("__SYS_PRELUDE_PATH__", &format!("{:?}", sys_prelude_olean.to_string_lossy()))
+    .replace("__TC_MOCK__", &format!("{:?}", tc_req_mock.to_string_lossy()))
+    .replace("__TC_NATIVE__", &format!("{:?}", tc_req_native.to_string_lossy()));
+    fs::write(&e2e_sp_script, e2e_sp_src).unwrap();
+    let sp_out = checker
+        .process_with_path(
+            "ctor-idx-full-pipeline-sp",
+            &["-j1".into(), "-M4096".into(), e2e_sp_script.to_string_lossy().into()],
+            Some(lean_path.as_os_str()),
+        )
+        .unwrap();
+    assert!(
+        sp_out.contains("CTOR_IDX_FULL_PIPELINE_OK:SpecPreflight"),
+        "unexpected SP full-pipeline output: {sp_out}"
+    );
+
+    let model_olean = checker.stage().join("lib/Model.olean");
+    let orig_model_bytes = fs::read(&model_olean).unwrap();
+    let restore_model = || {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&model_olean, fs::Permissions::from_mode(0o644));
+        }
+        fs::write(&model_olean, &orig_model_bytes).unwrap();
+    };
+    restore_spec();
+    let e2e_tb_script = checker.stage().join("TestCtorIdxFullPipeline_TB.lean");
+    let e2e_tb_src = r#"import Lean
+import TrustedBoundary
+open Lean
+
+unsafe def mkImplByData (base : ModuleData) (declName implName : Name) : ModuleData :=
+  let entry : EnvExtensionEntry := unsafeCast (declName, implName)
+  let extName := Compiler.implementedByAttr.ext.name
+  let entries := base.entries.filter (·.1 != extName)
+  { base with entries := entries.push (extName, #[entry]) }
+
+def assertFailsWith (label expectedSub : String) (act : IO Unit) : IO Unit := do
+  try
+    act
+    throw <| IO.userError s!"{label}: expected failure containing '{expectedSub}', but succeeded"
+  catch e =>
+    let msg := toString e
+    unless (msg.splitOn expectedSub).length > 1 do
+      throw <| IO.userError s!"{label}: expected '{expectedSub}', got '{msg}'"
+
+unsafe def runTbFull : IO Unit := do
+  let specPath := System.FilePath.mk __SPEC_PATH__
+  let modelPath := System.FilePath.mk __MODEL_PATH__
+  let sysPreludePath := System.FilePath.mk __SYS_PRELUDE_PATH__
+  let proofExportPath := System.FilePath.mk __PROOF_EXPORT_PATH__
+  let (origSpec, _) ← readModuleData specPath
+  let (origModel, _) ← readModuleData modelPath
+  let (origPrelude, _) ← readModuleData sysPreludePath
+  let hasNativeObjTag := origPrelude.constants.any (·.name == `getObjTagNat)
+  let tagTy : Expr := .const `Spec.Tag []
+  let fnTy : Expr := .forallE `x tagTy (.const `Nat []) .default
+  let goodCi : ConstantInfo := .defnInfo {
+    name := `Spec.Tag.ctorIdx._impl
+    levelParams := []
+    type := fnTy
+    value := .lam `x tagTy
+      (.app (.app (.const `getObjTagNat [.succ .zero]) tagTy) (.bvar 0)) .default
+    hints := .opaque
+    safety := .unsafe
+    all := [`Spec.Tag.ctorIdx._impl]
+  }
+  let baseConsts := origSpec.constants.filter (·.name != `Spec.Tag.ctorIdx._impl)
+  let consts := baseConsts.push goodCi
+  let modData := mkImplByData { origSpec with
+    constNames := consts.map ConstantInfo.name
+    constants := consts } `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl
+  saveModuleDataParts `Spec #[(specPath, modData)]
+  let expReqPath := System.FilePath.mk (if hasNativeObjTag then __EXP_NATIVE__ else __EXP_MOCK__)
+  let taReqPath := System.FilePath.mk (if hasNativeObjTag then __TA_NATIVE__ else __TA_MOCK__)
+  let expJ ← IO.ofExcept <| Json.parse (← IO.FS.readFile expReqPath)
+  let expRes ← TrustedBoundary.run expJ
+  IO.FS.writeFile proofExportPath expRes.compress
+  let taJ ← IO.ofExcept <| Json.parse (← IO.FS.readFile taReqPath)
+  -- 1. Positive full `TrustedBoundary.run` `"target-audit"` (`includeTargetConsts: true`)
+  let taRes ← TrustedBoundary.run taJ
+  let exactTy ← IO.ofExcept <| taRes.getObjValAs? Bool "exactType"
+  unless exactTy do
+    throw <| IO.userError s!"TrustedBoundary target-audit exactType=false: {taRes.compress}"
+  let entries ← IO.ofExcept <| taRes.getObjValAs? (Array Json) "targetConsts"
+  let mut foundSpec := false
+  for ent in entries do
+    let arr ← IO.ofExcept <| ent.getArr?
+    if arr[0]? == some (Json.str "Spec") then
+      foundSpec := true
+      let paired ← IO.ofExcept <| (arr[2]!).getArr?
+      let ovs ← IO.ofExcept <| (arr[3]!).getArr?
+      unless paired.any (· == Json.str "Spec.Tag.ctorIdx._impl") do
+        throw <| IO.userError s!"TrustedBoundary paired missing ctorIdx._impl: {arr[2]!}"
+      unless ovs.isEmpty do
+        throw <| IO.userError s!"TrustedBoundary overrides must suppress paired ctorIdx: {arr[3]!}"
+  unless foundSpec do
+    throw <| IO.userError "Spec entry missing from TrustedBoundary targetConsts"
+  -- 2. Positive `validateCompanionOleanParts` on `Spec`
+  let specEnv ← TrustedBoundary.importEnv taJ #[`Spec] false
+  let some sIdx := specEnv.header.moduleNames.idxOf? `Spec
+    | throw <| IO.userError "Spec missing from imported env"
+  let specData := specEnv.header.moduleData[sIdx]!
+  let privConsts := specData.constants.foldl (init := ({} : Std.HashMap Name ConstantInfo))
+    fun acc ci => acc.insert ci.name ci
+  let (loadedSpec, loadedReg) ← readModuleData specPath
+  TrustedBoundary.validateCompanionOleanParts specEnv `Spec specData privConsts #[(loadedSpec, loadedReg)]
+  -- 3. Negative full `"target-audit"`: `Spec.specs` logically referencing `Spec.Tag.ctorIdx._impl`
+  let refSpecsConsts := consts.map fun ci =>
+    match ci with
+    | .defnInfo di =>
+      if di.name == `Spec.specs then
+        .defnInfo { di with
+          value := di.value.replace fun e =>
+            match e with
+            | .const `Spec.Tag.ctorIdx lvls => some (.const `Spec.Tag.ctorIdx._impl lvls)
+            | _ => none }
+      else ci
+    | _ => ci
+  let badSpecData := mkImplByData { origSpec with
+    constNames := refSpecsConsts.map ConstantInfo.name
+    constants := refSpecsConsts } `Spec.Tag.ctorIdx `Spec.Tag.ctorIdx._impl
+  saveModuleDataParts `Spec #[(specPath, badSpecData)]
+  assertFailsWith "target_audit_logical_ref_to_ctor_idx_impl"
+    "unsafe/partial logical dependency Spec.Tag.ctorIdx._impl" <| do
+      discard <| TrustedBoundary.run taJ
+  -- 4. Positive & negative `collectRepoModuleConstants` (repo Pass-1 path) on `Model.OtherTag`
+  let otherTy : Expr := .const `Model.OtherTag []
+  let otherFnTy : Expr := .forallE `x otherTy (.const `Nat []) .default
+  let otherImplCi : ConstantInfo := .defnInfo {
+    name := `Model.OtherTag.ctorIdx._impl
+    levelParams := []
+    type := otherFnTy
+    value := .lam `x otherTy
+      (.app (.app (.const `getObjTagNat [.succ .zero]) otherTy) (.bvar 0)) .default
+    hints := .opaque
+    safety := .unsafe
+    all := [`Model.OtherTag.ctorIdx._impl]
+  }
+  let baseModelConsts := origModel.constants.filter (·.name != `Model.OtherTag.ctorIdx._impl)
+  let okModelConsts := baseModelConsts.push otherImplCi
+  let okModelData := mkImplByData { origModel with
+    constNames := okModelConsts.map ConstantInfo.name
+    constants := okModelConsts } `Model.OtherTag.ctorIdx `Model.OtherTag.ctorIdx._impl
+  saveModuleDataParts `Model #[(modelPath, okModelData)]
+  let modelEnv ← TrustedBoundary.importEnv taJ #[`Model] false
+  let some mIdx := modelEnv.header.moduleNames.idxOf? `Model
+    | throw <| IO.userError "Model missing from imported env"
+  let modelData := modelEnv.header.moduleData[mIdx]!
+  let rolesMap : Std.HashMap Name TrustedBoundary.RepoOrigin :=
+    modelEnv.header.moduleNames.foldl (init := {}) fun acc m =>
+      acc.insert m (if m == `Model then .repo (.trusted .vetted) else .foundation)
+  let (locals, pairedMap, _, _, _) ← TrustedBoundary.collectRepoModuleConstants
+    modelEnv {} rolesMap (fun _ => true) (fun _ => true) (fun _ => false)
+    (fun _ _ _ _ _ => none) `Model (.trusted .vetted) (.repo (.trusted .vetted)) modelData {} {} {} #[] []
+  unless pairedMap.contains `Model.OtherTag.ctorIdx._impl && !locals.contains `Model.OtherTag.ctorIdx._impl do
+    throw <| IO.userError "collectRepoModuleConstants must record Model.OtherTag.ctorIdx._impl in pairedUnsafeRecs only"
+  let badUseCi : ConstantInfo := .defnInfo {
+    name := `Model.useOtherImpl
+    levelParams := []
+    type := .const `Nat []
+    value := .app (.const `Model.OtherTag.ctorIdx._impl []) (.const `Model.OtherTag.x [])
+    hints := .regular 1
+    safety := .safe
+    all := [`Model.useOtherImpl]
+  }
+  let badModelConsts := okModelConsts.push badUseCi
+  let badModelData := mkImplByData { origModel with
+    constNames := badModelConsts.map ConstantInfo.name
+    constants := badModelConsts } `Model.OtherTag.ctorIdx `Model.OtherTag.ctorIdx._impl
+  saveModuleDataParts `Model #[(modelPath, badModelData)]
+  let badModelEnv ← TrustedBoundary.importEnv taJ #[`Model] false
+  let some bmIdx := badModelEnv.header.moduleNames.idxOf? `Model
+    | throw <| IO.userError "Model missing from badModelEnv"
+  let bmData := badModelEnv.header.moduleData[bmIdx]!
+  assertFailsWith "repo_logical_ref_to_ctor_idx_impl"
+    "paired ctorIdx._impl helper Model.OtherTag.ctorIdx._impl cannot be referenced logically" <| do
+      discard <| TrustedBoundary.collectRepoModuleConstants
+        badModelEnv {} rolesMap (fun _ => true) (fun _ => true) (fun _ => false)
+        (fun _ _ _ _ _ => none) `Model (.trusted .vetted) (.repo (.trusted .vetted)) bmData {} {} {} #[] []
+  IO.println "CTOR_IDX_FULL_PIPELINE_OK:TrustedBoundary"
+
+#eval runTbFull
+"#
+    .replace("__SPEC_PATH__", &format!("{:?}", spec_olean.to_string_lossy()))
+    .replace("__MODEL_PATH__", &format!("{:?}", model_olean.to_string_lossy()))
+    .replace("__SYS_PRELUDE_PATH__", &format!("{:?}", sys_prelude_olean.to_string_lossy()))
+    .replace("__PROOF_EXPORT_PATH__", &format!("{:?}", proof_export_path.to_string_lossy()))
+    .replace("__EXP_MOCK__", &format!("{:?}", exp_req_mock.to_string_lossy()))
+    .replace("__EXP_NATIVE__", &format!("{:?}", exp_req_native.to_string_lossy()))
+    .replace("__TA_MOCK__", &format!("{:?}", ta_req_mock.to_string_lossy()))
+    .replace("__TA_NATIVE__", &format!("{:?}", ta_req_native.to_string_lossy()));
+    fs::write(&e2e_tb_script, e2e_tb_src).unwrap();
+    let tb_out = checker
+        .process_with_path(
+            "ctor-idx-full-pipeline-tb",
+            &["-j1".into(), "-M4096".into(), e2e_tb_script.to_string_lossy().into()],
+            Some(lean_path.as_os_str()),
+        )
+        .unwrap();
+    assert!(
+        tb_out.contains("CTOR_IDX_FULL_PIPELINE_OK:TrustedBoundary"),
+        "unexpected TB full-pipeline output: {tb_out}"
+    );
+    restore_model();
+    restore_spec();
+}
+
 #[test]
 fn target_audit_embedded_target_consts_matches_standalone_spec_preflight() {
     // Differential equivalence: the `targetConsts` inventory emitted inside

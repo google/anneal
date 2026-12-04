@@ -1081,7 +1081,7 @@ pub fn validate_dedicated_toolchain_lib_dir(
             Failure::operational("sandbox", format!("cannot stat {}: {e}", path.display()))
         })?;
         if meta.is_dir() {
-            if !matches!(name, "clang" | "glibc" | "cmake" | "pkgconfig") {
+            if !matches!(name, "clang" | "glibc" | "cmake" | "pkgconfig" | "lean-beam") {
                 return Err(Failure::operational(
                     "sandbox",
                     format!(

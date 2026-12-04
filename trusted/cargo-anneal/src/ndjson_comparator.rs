@@ -2673,9 +2673,10 @@ pub enum TargetOriginRole {
 pub struct TargetConstOrigin {
     pub module: String,
     pub role: TargetOriginRole,
-    /// `true` for a paired well-founded auxiliary `p._unsafe_rec` (safe but
-    /// `partial`), which is never re-exported: any export containing it is
-    /// rejected by the `partial` ban. `"target-consts"` already rejects every
+    /// `true` for a paired compiler auxiliary (`p._unsafe_rec`, safe but
+    /// `partial`, or Lean 4.37+'s verified `T.ctorIdx._impl`, `unsafe`), which
+    /// is never re-exported: any export containing it is rejected by the
+    /// `partial`/`unsafe` ban. `"target-consts"` rejects every unpaired
     /// `unsafe` target constant.
     pub paired_unsafe_rec: bool,
 }
@@ -2891,10 +2892,11 @@ pub fn plan_sysroot_pin_export(
 }
 
 /// Plan the trusted `5a` export: `expected_declaration`, every
-/// `Specification` constant except paired well-founded `_unsafe_rec`
-/// auxiliaries (which are `partial`), and roots covering every retained target
-/// constant that `proof_full` contains, so `5c` can pin each target-module
-/// constant in `proof_full` to the trusted export.
+/// `Specification` constant except paired compiler auxiliaries (`partial`
+/// `p._unsafe_rec` or Lean 4.37+'s verified `unsafe` `T.ctorIdx._impl`), and
+/// roots covering every retained target constant that `proof_full` contains, so
+/// `5c` can pin each target-module constant in `proof_full` to the trusted
+/// export.
 pub fn plan_expected_export(
     arena: &mut CanonicalArena,
     proof_full: &ExportedEnv,
@@ -3129,8 +3131,9 @@ fn check_inductive_block(
 ///    Profile v2 roots), with each canonical input declared by its required
 ///    role.
 /// 6. Apply the direct and transitive specification bans to every
-///    `Specification` constant (each, except paired `_unsafe_rec`
-///    auxiliaries, must appear in `expected_cone`).
+///    `Specification` constant (each, except paired compiler auxiliaries
+///    `partial` `p._unsafe_rec` or verified `unsafe` `T.ctorIdx._impl`, must
+///    appear in `expected_cone`).
 /// 7. Verify `theorem_name` is a proof-origin, universe-monomorphic
 ///    `.thmInfo` whose type is `expected_declaration` or its canonical body.
 /// 8. Scan both exports so that `.opaqueInfo` appears only for non-unsafe,
