@@ -14,6 +14,7 @@ public import Anneal.Backend.Core.OpenRulePack
 public import Anneal.Backend.Core.DomSubsume
 public import Anneal.Backend.Core.FreezeOracle
 public import Anneal.Backend.Core.PureLiftBridge
+public import Anneal.Backend.Core.MirCaptureBridge
 
 /-!
 # Generalized Checked Translation-Validation Core (`Anneal.Backend.Core`)
@@ -50,4 +51,10 @@ dominator-scoped context subsumption:
   `CoreFact` / `CoreCandidateFact` bridge (`CertifiedPureLiftFact`,
   `HoldsFnSpec` export combinators, `pureLift_contextual_eq_promotion`, and
   `pureLift_nondet_no_pre_makes_eq`) with zero edits to `Anneal.PureLift`.
+- `Anneal.Backend.Core.MirCaptureBridge`: fail-closed straight-line MIR-to-Core
+  lowering (`lowerMirBodyToCore`) for single-block unsigned integer
+  `Trusted.MirAst.Body` functions, lockstep simulation soundness into
+  `Anneal.MirWp.Returns` (`lowerMirBodyToCore_returns`), and two-polarity
+  capture-to-gate integration (`mir_capture_eq_gate`,
+  `mir_capture_refines_gate`).
 -/
