@@ -221,3 +221,6 @@ fn verify_accepts_equivalent_request_crate_root_spellings() {
         );
     }
 }
+
+#[path = "crate_root/request_and_manifest_binding.rs"]
+mod request_and_manifest_binding;
