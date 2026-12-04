@@ -2461,8 +2461,10 @@ end Spec
 /// `EbpfInstruction::new` static `&str` `core::panicking::panic` pattern)
 /// aborting under `--panic abort` (`CoreCallOp.panicAbort [rodataRef]`),
 /// rejection under `--panic unwind`, `EffectMaskV2.noAbort`, crate-local
-/// `#[panic_handler]`, and formatted `assert!(cond, "bad cond")`, plus
-/// Profile v1 verification of `x / 16` with its verbatim preserved
+/// `#[panic_handler]`, formatted `assert!(dst < 16, "bad reg")` (erased to
+/// `TerminatorKind.unsupported` rather than `CoreCallOp.panicAbort`), and
+/// non-panic `core::format_args!` (refused at capture), plus Profile v1
+/// verification of `x / 16` with its verbatim preserved
 /// `TerminatorKind.assert` (`AssertKind.divByZero`).
 #[test]
 fn verifies_ebpf_assert_aborts_under_panic_abort_and_const_div_stays_v1() {
@@ -3131,8 +3133,10 @@ end Proof
 
     // Check 4: `#![no_std]` binary with crate-local `#[panic_handler]` keeps
     // `assert!(dst < 16)` unlowered as `TerminatorKind.unsupported` even under
-    // `--panic abort` and fails verification, while formatted
-    // `assert!(cond, "bad cond")` is refused fail-closed at capture.
+    // `--panic abort` and fails verification; formatted
+    // `assert!(dst < 16, "bad reg")` erases its formatting tail to
+    // `TerminatorKind.unsupported` (failing verification below), while
+    // non-panic `core::format_args!` stays refused fail-closed at capture.
     let lh_rust = dir.path().join("ebpf-reg-lh-rust");
     fs::create_dir_all(&lh_rust).unwrap();
     fs::write(
@@ -3175,20 +3179,50 @@ end Proof
     run_request(dir.path(), "ebpf-reg-local-handler", &lh_request)
         .expect_proof_failed();
 
-    let fmt_rust = dir.path().join("assert-fmt-refused-rust");
+    let fmt_rust = dir.path().join("assert-fmt-unsupported-rust");
     fs::create_dir_all(&fmt_rust).unwrap();
     fs::write(
         fmt_rust.join("lib.rs"),
-        "pub fn assert_msg_refused(cond: bool, val: u8) -> u8 {\n\
-             assert!(cond, \"bad cond\");\n\
-             val\n\
+        "pub fn check_ebpf_reg(dst: u8) -> u8 {\n\
+             assert!(dst < 16, \"bad reg\");\n\
+             dst\n\
          }\n",
     )
     .unwrap();
     let mut fmt_request = abort_request.clone();
     fmt_request["compilation"]["source_root"] = json!(fmt_rust.to_str().unwrap());
-    fmt_request["compilation"]["crate_name"] = json!("assert_fmt_refused");
-    run_request(dir.path(), "assert-fmt-refused", &fmt_request)
+    fmt_request["compilation"]["crate_name"] = json!("assert_fmt_unsupported");
+    // Formatted `assert!(dst < 16, "bad reg")` uses the same `check_ebpf_reg`
+    // signature and `--panic abort` proof that passed above, but erases its
+    // diverging formatting tail to `TerminatorKind.unsupported` (not
+    // `CoreCallOp.panicAbort`), so it stays Profile v1 and cannot verify as
+    // `.aborted`.
+    run_request(dir.path(), "assert-fmt-unsupported", &fmt_request).expect_proof_failed();
+    let fmt_lean = fs::read_to_string(
+        dir.path().join("artifacts-assert-fmt-unsupported/capture/Captured.lean"),
+    )
+    .unwrap();
+    assert!(
+        fmt_lean.contains("TerminatorKind.unsupported")
+            && !fmt_lean.contains("CoreCallOp.panicAbort"),
+        "formatted assert must erase to TerminatorKind.unsupported, not panicAbort:\n{fmt_lean}"
+    );
+
+    let non_panic_fmt_rust = dir.path().join("non-panic-fmt-refused-rust");
+    fs::create_dir_all(&non_panic_fmt_rust).unwrap();
+    fs::write(
+        non_panic_fmt_rust.join("lib.rs"),
+        "pub fn non_panic_fmt_refused(val: u8) -> u8 {\n\
+             let _args = core::format_args!(\"val={val}\");\n\
+             val\n\
+         }\n",
+    )
+    .unwrap();
+    let mut non_panic_fmt_request = abort_request.clone();
+    non_panic_fmt_request["compilation"]["source_root"] =
+        json!(non_panic_fmt_rust.to_str().unwrap());
+    non_panic_fmt_request["compilation"]["crate_name"] = json!("non_panic_fmt_refused");
+    run_request(dir.path(), "non-panic-fmt-refused", &non_panic_fmt_request)
         .expect_capture_refused("Arguments");
 
     // Check 5: constant nonzero divisor `x / 16` preserves its primitive

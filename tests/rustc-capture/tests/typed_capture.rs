@@ -6651,7 +6651,7 @@ fn rejects_non_zst_integer_pointer_constant_in_profile_v2() {
 }
 
 #[test]
-fn captures_static_str_core_panicking_calls_and_refuses_panic_fmt() {
+fn captures_static_str_core_panicking_calls_and_erases_panic_fmt() {
     let positive = br#"#![no_std]
 pub fn assert_plain(c: bool) {
     assert!(c);
@@ -6772,10 +6772,12 @@ pub fn str_id<'a>(s: &'a str) -> &'a str {
         );
     }
 
-    // All `panic_fmt` / `core::fmt::Arguments` forms — custom
+    // All diverging `panic_fmt` / `core::fmt::Arguments` forms — custom
     // `assert!(c, "msg")`, Rust 2021 `panic!("boom")`, and runtime formatted
-    // `assert!(c, "x={}", x)` — must fail closed at capture without retyping
-    // locals or erasing calls.
+    // `assert!(c, "x={}", x)` — capture by erasing their unconditionally
+    // diverging formatting tails to `TerminatorKind.unsupported` (never
+    // `CoreCallOp.panicAbort`), while non-panic `format_args!` still fails
+    // closed on `core::fmt::Arguments`.
     for (label, src) in [
         ("assert_custom_msg", &b"pub fn f(c: bool) { assert!(c, \"bad cond\"); }\n"[..]),
         ("panic_2021_msg", &b"pub fn f() -> u32 { panic!(\"boom\") }\n"[..]),
@@ -6788,15 +6790,39 @@ pub fn str_id<'a>(s: &'a str) -> &'a str {
             .output()
             .unwrap();
         assert!(
-            !fmt_out.status.success(),
-            "{label} must fail closed at capture: {fmt_out:?}"
+            fmt_out.status.success(),
+            "{label} must capture cleanly with erased panic format tail:\n{}\n{}",
+            stdout(&fmt_out),
+            stderr(&fmt_out)
         );
+        let fmt_lean = fmt_fix.lean_source();
         assert!(
-            status(&fmt_out).to_string().contains("Arguments"),
-            "{label} must refuse core::fmt::Arguments local: {:?}",
-            status(&fmt_out)
+            !fmt_lean.contains("CoreCallOp.panicAbort")
+                && fmt_lean.contains("TerminatorKind.unsupported"),
+            "{label} must erase panic format tail to TerminatorKind.unsupported:\n{fmt_lean}"
         );
     }
+
+    let non_panic_fmt = br#"pub fn f(x: u32) -> bool {
+    let _args = core::format_args!("x={}", x);
+    true
+}
+"#;
+    let non_panic_fix = Capture::new(non_panic_fmt);
+    let non_panic_out = non_panic_fix
+        .command()
+        .args(["--panic=abort", "--scope=crate"])
+        .output()
+        .unwrap();
+    assert!(
+        !non_panic_out.status.success(),
+        "non-panic format_args! must fail closed at capture: {non_panic_out:?}"
+    );
+    assert!(
+        status(&non_panic_out).to_string().contains("Arguments"),
+        "non-panic format_args! must refuse core::fmt::Arguments local: {:?}",
+        status(&non_panic_out)
+    );
 
     // Local spoof of `core::panicking::panic` must never lower to
     // `CoreCallOp.panicAbort`. The spoof takes the same `&'static str`
@@ -6833,8 +6859,8 @@ pub fn call_spoof(c: bool) {
     // Under default `--panic=unwind`, `core::panicking::panic` and
     // `panic_nounwind` calls stay `TerminatorKind.unsupported` instead of
     // lowering to Profile v2 `CoreCall`, so Profile v1 programs with
-    // intra-crate calls remain Profile v1; `assert!(c, "bad cond")` still
-    // fails closed at capture.
+    // intra-crate calls remain Profile v1; `assert!(c, "bad cond")` also erases
+    // its diverging formatting tail to `TerminatorKind.unsupported`.
     let v1_unwind = br#"#![no_std]
 fn helper(x: u32) -> u32 {
     x.wrapping_add(1)
@@ -6888,13 +6914,21 @@ pub fn assert_msg(c: bool) {
         .output()
         .unwrap();
     assert!(
-        !unwind_fmt_out.status.success(),
-        "assert!(c, \"msg\") under --panic=unwind must stay refused at capture: {unwind_fmt_out:?}"
+        unwind_fmt_out.status.success(),
+        "assert!(c, \"msg\") under --panic=unwind must erase its formatting tail:\n{}\n{}",
+        stdout(&unwind_fmt_out),
+        stderr(&unwind_fmt_out)
+    );
+    let unwind_fmt_lean = unwind_fmt_fix.lean_source();
+    assert!(
+        !unwind_fmt_lean.contains("CoreCallOp.panicAbort")
+            && unwind_fmt_lean.contains("TerminatorKind.unsupported"),
+        "unwind formatted assert must stay TerminatorKind.unsupported:\n{unwind_fmt_lean}"
     );
 
     // A `#![no_std]` binary with a crate-local `#[panic_handler]` also keeps
     // `core::panicking::*` calls unlowered under `--panic=abort`, preserving
-    // Profile v1 for intra-crate calls and refusing `core::fmt::Arguments`.
+    // Profile v1 for intra-crate calls while erasing diverging panic tails.
     let lh_v1 = br#"#![no_std]
 #![no_main]
 use core::panic::PanicInfo;
@@ -6953,9 +6987,16 @@ pub fn assert_msg_lh(c: bool) {
         .output()
         .unwrap();
     assert!(
-        !lh_fmt_out.status.success(),
-        "assert!(c, \"msg\") with local #[panic_handler] must stay \
-         refused at capture: {lh_fmt_out:?}"
+        lh_fmt_out.status.success(),
+        "assert!(c, \"msg\") with local #[panic_handler] must erase its formatting tail:\n{}\n{}",
+        stdout(&lh_fmt_out),
+        stderr(&lh_fmt_out)
+    );
+    let lh_fmt_lean = lh_fmt_fix.lean_source();
+    assert!(
+        !lh_fmt_lean.contains("CoreCallOp.panicAbort")
+            && lh_fmt_lean.contains("TerminatorKind.unsupported"),
+        "local #[panic_handler] formatted assert must stay TerminatorKind.unsupported:\n{lh_fmt_lean}"
     );
 }
 
@@ -18318,4 +18359,193 @@ pub fn caller(x: crate::core::LocalTag) -> crate::core::LocalTag {
         "expected external crate shadowing refusal for generic type arg: {arg_env}",
     );
     arg_fix.assert_no_capture_artifacts();
+}
+
+/// Unconditionally diverging panic-formatting subgraphs (`panic!`, `assert!`,
+/// `assert_eq!`, `assert_ne!`, `debug_assert!`, `debug_assert_eq!`, `todo!`,
+/// `unimplemented!`, raw pointers, `&mut`, slices, dynamic widths, and
+/// arithmetic/branches in format args) erase cleanly to
+/// `TerminatorKind.unsupported` and compile in Lean, while non-panic
+/// `format_args!`, dead unsupported locals, `Location::caller()`, and foreign
+/// calls inside panic args remain refused.
+#[test]
+fn profile_v2_erases_panic_format_args_tails_and_refuses_non_panic_formatting() {
+    let positive_std = br#"
+pub fn panic_fmt_scalar(x: u32) -> ! {
+    panic!("val={x}");
+}
+pub fn assert_fmt_scalar(c: bool, x: u32) {
+    assert!(c, "x={x}");
+}
+pub fn assert_eq_plain(a: u32, b: u32) {
+    assert_eq!(a, b);
+}
+pub fn assert_eq_fmt(a: u32, b: u32) {
+    assert_eq!(a, b, "eq: {a} != {b}");
+}
+pub fn assert_ne_fmt(a: u32, b: u32) {
+    assert_ne!(a, b, "ne: {a}");
+}
+pub fn debug_assert_fmt(c: bool, x: u32) -> u32 {
+    debug_assert!(c, "dbg: {x}");
+    x
+}
+pub fn debug_assert_eq_fmt(a: u32, b: u32) -> u32 {
+    debug_assert_eq!(a, b, "dbg eq: {a} != {b}");
+    a
+}
+pub fn unimpl_fmt(x: u32) -> ! {
+    unimplemented!("unimpl: {x}");
+}
+pub fn todo_fmt(x: u32) -> ! {
+    todo!("todo: {x}");
+}
+pub fn mut_ref_fmt(r: &mut u32) {
+    assert!(*r > 0, "r={r}");
+}
+pub fn str_and_slice_fmt(s: &str, xs: &[u8]) {
+    assert!(!xs.is_empty(), "s={s}, xs={xs:?}");
+}
+pub fn dyn_width_and_array_fmt(x: u32, w: usize, arr: [u8; 2]) {
+    assert!(x > 0, "{x:0w$} {}", arr[0]);
+}
+pub fn arith_branch_fmt(x: u32, b: bool) {
+    assert!(x > 10, "{} {}", x.wrapping_add(1), if b { 1u8 } else { 2u8 });
+}
+pub fn raw_ptr_fmt(p: *const u8, c: bool) {
+    assert!(c, "ptr={p:p}");
+}
+"#;
+    let fix = Capture::new(positive_std);
+    let out = fix
+        .command()
+        .args(["--panic=abort", "--scope=crate"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "formatted panic/assert suite must capture cleanly:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean_path = fix.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    assert!(
+        lean.contains("TerminatorKind.unsupported") && !lean.contains("CoreCallOp.panicAbort"),
+        "formatted panics must lower formatting tails to TerminatorKind.unsupported:\n{lean}"
+    );
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+
+    let positive_no_std = br#"#![no_std]
+pub fn no_std_panics(c: bool, a: u32, b: u32) -> u32 {
+    debug_assert!(c, "dbg={a}");
+    assert_eq!(a, b, "eq={a} vs {b}");
+    a
+}
+"#;
+    let ns_fix = Capture::new(positive_no_std);
+    let ns_out = ns_fix
+        .command()
+        .args(["--panic=abort", "--scope=crate"])
+        .output()
+        .unwrap();
+    assert!(
+        ns_out.status.success(),
+        "#![no_std] formatted panic/assert suite must capture cleanly:\n{}\n{}",
+        stdout(&ns_out),
+        stderr(&ns_out)
+    );
+    compile_captured_lean_if_trusted_sources_present(&ns_fix.output.join("Captured.lean"));
+
+    for (label, source, needle) in [
+        (
+            "non_panic_format_args",
+            &b"pub fn selected(x: u32) -> bool {\n\
+                   let _args = core::format_args!(\"x={}\", x);\n\
+                   true\n\
+               }\n"[..],
+            "Arguments",
+        ),
+        (
+            "dead_uninit_f64_stays_refused",
+            &b"pub fn selected() -> u32 {\n\
+                   let _x: f64;\n\
+                   0\n\
+               }\n"[..],
+            "f64",
+        ),
+        (
+            "dead_f64_scope_exiting_into_erased_panic",
+            &b"pub fn selected(c: bool, x: u32) -> u32 {\n\
+                   {\n\
+                       let _dead: f64;\n\
+                       if c {\n\
+                           return x;\n\
+                       }\n\
+                   }\n\
+                   panic!(\"x={x}\");\n\
+               }\n"[..],
+            "f64",
+        ),
+        (
+            "dead_f64_inside_erased_panic_branch",
+            &b"pub fn selected(c: bool, x: u32) {\n\
+                   if !c {\n\
+                       let _dead: f64;\n\
+                       panic!(\"x={x}\");\n\
+                   }\n\
+               }\n"[..],
+            "f64",
+        ),
+        (
+            "dead_mut_ref_in_raw_ptr_fn_with_erased_panic",
+            &b"pub fn selected(p: *const u8, c: bool) {\n\
+                   {\n\
+                       let _r: &mut u32;\n\
+                       if c {\n\
+                           return;\n\
+                       }\n\
+                   }\n\
+                   panic!(\"ptr={p:p}\");\n\
+               }\n"[..],
+            "mixes reference and raw-pointer locals",
+        ),
+        (
+            "track_caller_location_in_panic_args",
+            &b"#[track_caller]\n\
+               pub fn selected() -> ! {\n\
+                   panic!(\"line {}\", core::panic::Location::caller().line());\n\
+               }\n"[..],
+            "Location",
+        ),
+        (
+            "foreign_call_in_panic_args",
+            &b"unsafe extern \"C\" { fn ext_u32() -> u32; }\n\
+               pub fn selected() -> ! {\n\
+                   panic!(\"ext={}\", unsafe { ext_u32() });\n\
+               }\n"[..],
+            "lacks an extractable callable MIR body",
+        ),
+        (
+            "inline_binop_in_panic_fmt_setup_stays_refused",
+            &b"pub fn selected(c: bool, x: u32) {\n\
+                   assert!(c, \"mask={}\", x & 1);\n\
+               }\n"[..],
+            "Argument",
+        ),
+    ] {
+        let neg_fix = Capture::new(source);
+        let neg_out = neg_fix
+            .selected_command()
+            .arg("--panic=abort")
+            .output()
+            .unwrap();
+        assert_eq!(neg_out.status.code(), Some(1), "{label}: {neg_out:?}");
+        let failure = status(&neg_out);
+        assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+        assert!(
+            failure.to_string().contains(needle),
+            "{label}: expected {needle:?} in {failure}"
+        );
+    }
 }

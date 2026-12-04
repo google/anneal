@@ -301,6 +301,16 @@ To minimize the unverified Rust surface in `trusted/`, Stage 1 obeys a strict
 
 - It does **not** rewrite control-flow graphs, eliminate temporary locals,
   simplify casts, or desugar complex MIR statements into simpler primitives.
+  One bounded, sound exception exists for unconditionally diverging
+  `core::panicking::*` formatting tails (`compute_panic_format_erasure`):
+  blocks containing only whitelisted pure `core::fmt` setup that reach no
+  non-erased block (with cleanup unwinds refused) keep their block indices as
+  empty `Terminator::Unsupported` blocks, and non-argument, non-return locals
+  with no non-storage use outside erased blocks keep their local indices
+  retyped to `()` (with remaining live-block `StorageLive`/`StorageDead`
+  markers lowered to `Nop`). Because `Terminator::Unsupported` faults
+  `.unsupported` in `Trusted.MirSemantics` if reachable and erased locals are
+  never read or written on any live path, this is strictly conservative.
 - Instead, each `rustc_middle::mir` construct (`BasicBlockData`,
   `StatementKind`, `TerminatorKind`, `Rvalue`, `Operand`, `Place`,
   `ProjectionElem`) is mapped directly to its corresponding constructor in

@@ -2652,24 +2652,75 @@ fn try_peel_box_raw_ptr_transmute<'tcx>(
 /// `Drop` places, `Index` projection operands, and debuginfo places
 /// (`NonUseContext::VarDebugInfo`); local declarations themselves are not
 /// mentions.
+///
+/// Panic-formatting exemption (`erasure`): blocks in `erasure.erased_blocks`
+/// lower to empty `Terminator::Unsupported` blocks and locals in
+/// `erasure.erased_locals` have no non-storage use outside them, so this skips
+/// erased-local storage markers, erased-local `VarDebugInfo`, and erased-block
+/// bodies except storage markers of non-erased locals (preserving fail-closed
+/// refusal for unrelated dead locals whose scopes touch an erased block).
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L439-L459
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L930-L939
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L1072-L1091
-fn mentioned_locals(body: &mir::Body<'_>) -> Vec<bool> {
-    struct Mentions(Vec<bool>);
-    impl<'tcx> mir::visit::Visitor<'tcx> for Mentions {
+fn mentioned_locals(body: &mir::Body<'_>, erasure: &PanicFormatErasure) -> Vec<bool> {
+    use mir::visit::Visitor;
+    struct Mentions<'a> {
+        mentioned: Vec<bool>,
+        erased_locals: &'a [bool],
+    }
+    impl<'tcx> Visitor<'tcx> for Mentions<'_> {
         fn visit_local(
             &mut self,
             local: mir::Local,
-            _context: mir::visit::PlaceContext,
+            context: mir::visit::PlaceContext,
             _location: mir::Location,
         ) {
-            self.0[local.as_usize()] = true;
+            if matches!(
+                context,
+                mir::visit::PlaceContext::NonUse(mir::visit::NonUseContext::VarDebugInfo)
+            ) && self.erased_locals[local.as_usize()]
+            {
+                return;
+            }
+            self.mentioned[local.as_usize()] = true;
         }
     }
-    let mut mentions = Mentions(vec![false; body.local_decls.len()]);
-    mir::visit::Visitor::visit_body(&mut mentions, body);
-    mentions.0
+    let mut mentions = Mentions {
+        mentioned: vec![false; body.local_decls.len()],
+        erased_locals: &erasure.erased_locals,
+    };
+    for (block, data) in body.basic_blocks.iter_enumerated() {
+        if erasure.erased_blocks[block.as_usize()] {
+            for stmt in &data.statements {
+                if let mir::StatementKind::StorageLive(l) | mir::StatementKind::StorageDead(l) =
+                    stmt.kind
+                    && !erasure.erased_locals[l.as_usize()]
+                {
+                    mentions.mentioned[l.as_usize()] = true;
+                }
+            }
+            continue;
+        }
+        for (statement_index, stmt) in data.statements.iter().enumerate() {
+            if erasure.is_erased_storage_stmt(&stmt.kind) {
+                continue;
+            }
+            mentions.visit_statement(stmt, mir::Location { block, statement_index });
+        }
+        if let Some(term) = &data.terminator {
+            mentions.visit_terminator(
+                term,
+                mir::Location {
+                    block,
+                    statement_index: data.statements.len(),
+                },
+            );
+        }
+    }
+    for dbg in &body.var_debug_info {
+        mentions.visit_var_debug_info(dbg);
+    }
+    mentions.mentioned
 }
 
 /// Refuse every use of a `&mut T` copied out from behind a shared reference
@@ -2691,9 +2742,11 @@ fn mentioned_locals(body: &mir::Body<'_>) -> Vec<bool> {
 /// local), and a drop. `rustc`'s borrow checker already forbids writes through
 /// `& &mut T` (E0594, E0596); this makes the model depend on that explicitly.
 /// A copy of `*g` anywhere other than into a fresh non-argument local, and a
-/// move of or write to `*g`, are refused too.
+/// move of or write to `*g`, are refused too. Blocks in `erased_blocks` are
+/// skipped because they lower to empty `Terminator::Unsupported` blocks and
+/// never execute any deref copy in the lowered IR.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/deref_separator.rs#L1-L60
-fn check_nested_mut_ref_copies(body: &mir::Body<'_>) -> Result<()> {
+fn check_nested_mut_ref_copies(body: &mir::Body<'_>, erased_blocks: &[bool]) -> Result<()> {
     use mir::visit::{
         MutatingUseContext, NonMutatingUseContext, NonUseContext, PlaceContext, Visitor,
     };
@@ -2706,6 +2759,9 @@ fn check_nested_mut_ref_copies(body: &mir::Body<'_>) -> Result<()> {
     };
     let mut copies: BTreeMap<mir::Local, mir::Location> = BTreeMap::new();
     for (block, data) in body.basic_blocks.iter_enumerated() {
+        if erased_blocks[block.as_usize()] {
+            continue;
+        }
         for (statement_index, stmt) in data.statements.iter().enumerate() {
             let mir::StatementKind::Assign(assign) = &stmt.kind else {
                 continue;
@@ -2827,7 +2883,12 @@ fn check_nested_mut_ref_copies(body: &mir::Body<'_>) -> Result<()> {
         nested: &nested,
         error: None,
     };
-    fence.visit_body(body);
+    for (block, data) in body.basic_blocks.iter_enumerated() {
+        if erased_blocks[block.as_usize()] {
+            continue;
+        }
+        fence.visit_basic_block_data(block, data);
+    }
     match fence.error {
         Some(err) => Err(err),
         None => Ok(()),
@@ -3880,11 +3941,14 @@ fn mir_terminator_mentions_local(term: &mir::TerminatorKind<'_>, lid: usize) -> 
 /// Pre-lowering scan of `mir::Body` identifying `*const` temporaries written
 /// exclusively by `Rvalue::RawPtr(RawPtrKind::FakeForPtrMetadata, (*base))`
 /// and read exclusively by `UnOp::PtrMetadata`, mirroring
-/// `Trusted.MirSemantics.isFakePtrMetadataLocalV2`. `ir::Body::try_new`
-/// independently re-checks the lowered `ir::Block`s.
+/// `Trusted.MirSemantics.isFakePtrMetadataLocalV2`. Blocks in `erased_blocks`
+/// are skipped because they lower to empty `Terminator::Unsupported` blocks
+/// and never reach the lowered IR; `ir::Body::try_new` independently re-checks
+/// the lowered `ir::Block`s.
 fn collect_mir_fake_ptr_metadata_locals(
     body: &mir::Body<'_>,
     local_tys: &[ir::Ty],
+    erased_blocks: &[bool],
 ) -> BTreeSet<usize> {
     let mut out = BTreeSet::new();
     for (lid, lty) in local_tys.iter().enumerate() {
@@ -3901,7 +3965,10 @@ fn collect_mir_fake_ptr_metadata_locals(
         }
         let mut saw_fake_assign = false;
         let mut valid = true;
-        'blocks: for block in body.basic_blocks.iter() {
+        'blocks: for (bb, block) in body.basic_blocks.iter_enumerated() {
+            if erased_blocks[bb.as_usize()] {
+                continue;
+            }
             for stmt in &block.statements {
                 match &stmt.kind {
                     mir::StatementKind::Assign(assign) => {
@@ -4509,6 +4576,284 @@ fn direct_core_call_callee<'tcx>(
     };
     let path = core_def_path(tcx, callee_did)?;
     Some((callee_did, generic_args, path))
+}
+
+struct PanicFormatErasure {
+    erased_blocks: Vec<bool>,
+    erased_locals: Vec<bool>,
+}
+
+impl PanicFormatErasure {
+    fn is_erased_storage_stmt(&self, kind: &mir::StatementKind<'_>) -> bool {
+        matches!(
+            kind,
+            mir::StatementKind::StorageLive(l) | mir::StatementKind::StorageDead(l)
+                if self.erased_locals[l.as_usize()]
+        )
+    }
+}
+
+/// Diverging sysroot `core::panicking::*` sinks whose `format_args!` setup tail
+/// (`core::fmt::Arguments` / `core::fmt::rt::Argument` / `AssertKind`) can be
+/// erased to [`ir::Terminator::Unsupported`].
+///
+/// Under `std`, `std::rt::panic_fmt` and `std::rt::panic_display` are
+/// re-exports of `core::panicking::{panic_fmt, panic_display}`
+/// (`library/std/src/rt.rs:21`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), so [`direct_core_call_callee`]
+/// resolves them to sysroot `core` as well. Plain `core::panicking::panic` and
+/// `core::panicking::panic_nounwind` are omitted so `-Cpanic=abort` continues
+/// lowering them to [`ir::CoreCallOp::PanicAbort`].
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/panicking.rs#L60-L410
+fn is_panic_format_sink<'tcx>(tcx: TyCtxt<'tcx>, func: &mir::Operand<'tcx>) -> bool {
+    let Some((_, _, path)) = direct_core_call_callee(tcx, func) else {
+        return false;
+    };
+    matches!(
+        path.as_str(),
+        "core::panicking::panic_fmt"
+            | "core::panicking::panic_nounwind_fmt"
+            | "core::panicking::panic_display"
+            | "core::panicking::unreachable_display"
+            | "core::panicking::const_panic_fmt"
+            | "core::panicking::assert_failed"
+            | "core::panicking::assert_matches_failed"
+    )
+}
+
+/// Pure formatting constructors in sysroot `core::fmt` (`Arguments::*` and
+/// `rt::Argument::*`) that build arguments solely for a diverging panic sink.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/fmt/rt.rs#L89-L135
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/fmt/mod.rs#L729-L825
+fn is_panic_format_helper_call<'tcx>(tcx: TyCtxt<'tcx>, func: &mir::Operand<'tcx>) -> bool {
+    let Some((callee_did, _, path)) = direct_core_call_callee(tcx, func) else {
+        return false;
+    };
+    if !path.starts_with("core::fmt::") {
+        return false;
+    }
+    let out_ty = tcx.fn_sig(callee_did).instantiate_identity().skip_binder().output();
+    let ty::Adt(adt, _) = *out_ty.kind() else {
+        return false;
+    };
+    matches!(
+        core_def_path(tcx, adt.did()).as_deref(),
+        Some("core::fmt::Arguments" | "core::fmt::rt::Argument")
+    )
+}
+
+fn is_erased_panic_format_operand<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    op: &mir::Operand<'tcx>,
+) -> bool {
+    match op {
+        mir::Operand::Copy(_) | mir::Operand::Move(_) => true,
+        mir::Operand::Constant(_) => {
+            ctfe::check_diverging_call_no_location(tcx, typing_env, body, op, &[]).is_ok()
+        }
+        mir::Operand::RuntimeChecks(_) => false,
+    }
+}
+
+fn is_erased_panic_format_stmt<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    stmt: &mir::Statement<'tcx>,
+) -> bool {
+    match &stmt.kind {
+        mir::StatementKind::StorageLive(_)
+        | mir::StatementKind::StorageDead(_)
+        | mir::StatementKind::PlaceMention(_)
+        | mir::StatementKind::Nop => true,
+        mir::StatementKind::Assign(assign) => {
+            let (dst, rv) = &**assign;
+            if !dst.projection.is_empty() || dst.local.as_usize() <= body.arg_count {
+                return false;
+            }
+            match rv {
+                mir::Rvalue::Use(op, _) | mir::Rvalue::Repeat(op, _) => {
+                    is_erased_panic_format_operand(tcx, typing_env, body, op)
+                }
+                mir::Rvalue::Ref(_, mir::BorrowKind::Shared, _) => true,
+                mir::Rvalue::Cast(
+                    mir::CastKind::PointerCoercion(
+                        rustc_middle::ty::adjustment::PointerCoercion::Unsize,
+                        _,
+                    )
+                    | mir::CastKind::PtrToPtr,
+                    op,
+                    _,
+                ) => is_erased_panic_format_operand(tcx, typing_env, body, op),
+                mir::Rvalue::Aggregate(agg_kind, ops) => {
+                    let agg_ok = match &**agg_kind {
+                        mir::AggregateKind::Tuple | mir::AggregateKind::Array(_) => true,
+                        mir::AggregateKind::Adt(adt_did, _, _, _, None) => {
+                            is_core_option(tcx, *adt_did)
+                                || core_def_path(tcx, *adt_did).is_some_and(|p| {
+                                    p == "core::panicking::AssertKind"
+                                        || p.starts_with("core::fmt::")
+                                })
+                        }
+                        _ => false,
+                    };
+                    agg_ok
+                        && ops
+                            .iter()
+                            .all(|op| is_erased_panic_format_operand(tcx, typing_env, body, op))
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Identify unconditionally diverging panic-formatting subgraphs
+/// (`format_args!` and `assert_eq!`/`assert_matches!` formatting tails leading
+/// solely to a diverging `core::panicking::*` sink) so their blocks lower to
+/// [`ir::Terminator::Unsupported`] and their purely dead formatting temporaries
+/// lower to `()` in [`body_inner`] (bypassing [`ir::dead_local_ty`], which
+/// keeps supported dead locals such as `&[u8]` that would otherwise violate
+/// Profile v2 ref/raw-pointer mixing checks).
+///
+/// Soundness: every erased block has only pure formatting/setup statements and
+/// unconditionally reaches a diverging panic sink (`Terminator::Unsupported`),
+/// which faults `.unsupported` in `Trusted.MirSemantics` if reachable.
+/// `eval_required_consts`, `check_call_source`, and
+/// `ctfe::check_diverging_call_no_location` still enforce compile-time constant
+/// validity, `CallSource::Use` rejection, and `Location` hygiene.
+fn compute_panic_format_erasure<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+) -> Result<PanicFormatErasure> {
+    use mir::visit::Visitor;
+    let block_count = body.basic_blocks.len();
+    let mut erased_blocks = vec![false; block_count];
+
+    for (bb, data) in body.basic_blocks.iter_enumerated() {
+        let Some(term) = &data.terminator else {
+            continue;
+        };
+        let mir::TerminatorKind::Call {
+            func,
+            args,
+            destination,
+            target: None,
+            unwind,
+            call_source,
+            ..
+        } = &term.kind
+        else {
+            continue;
+        };
+        if !is_panic_format_sink(tcx, func) {
+            continue;
+        }
+        check_call_source(*call_source)?;
+        if unwind_action(*unwind, "call").is_err() || !destination.projection.is_empty() {
+            continue;
+        }
+        ctfe::check_diverging_call_no_location(tcx, typing_env, body, func, args)?;
+        if data
+            .statements
+            .iter()
+            .all(|stmt| is_erased_panic_format_stmt(tcx, typing_env, body, stmt))
+        {
+            erased_blocks[bb.as_usize()] = true;
+        }
+    }
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (bb, data) in body.basic_blocks.iter_enumerated() {
+            if erased_blocks[bb.as_usize()] {
+                continue;
+            }
+            let Some(term) = &data.terminator else {
+                continue;
+            };
+            let reaches_erased = match &term.kind {
+                mir::TerminatorKind::Goto { target } => erased_blocks[target.as_usize()],
+                mir::TerminatorKind::Call {
+                    func,
+                    args,
+                    destination,
+                    target: Some(target),
+                    unwind,
+                    call_source,
+                    ..
+                } if erased_blocks[target.as_usize()] && is_panic_format_helper_call(tcx, func) => {
+                    check_call_source(*call_source)?;
+                    unwind_action(*unwind, "call").is_ok()
+                        && destination.projection.is_empty()
+                        && destination.local.as_usize() > body.arg_count
+                        && ctfe::check_diverging_call_no_location(tcx, typing_env, body, func, args)
+                            .is_ok()
+                }
+                _ => false,
+            };
+            if reaches_erased
+                && data
+                    .statements
+                    .iter()
+                    .all(|stmt| is_erased_panic_format_stmt(tcx, typing_env, body, stmt))
+            {
+                erased_blocks[bb.as_usize()] = true;
+                changed = true;
+            }
+        }
+    }
+
+    struct LocalRecorder(Vec<bool>);
+    impl<'tcx> Visitor<'tcx> for LocalRecorder {
+        fn visit_local(
+            &mut self,
+            local: mir::Local,
+            _context: mir::visit::PlaceContext,
+            _location: mir::Location,
+        ) {
+            self.0[local.as_usize()] = true;
+        }
+    }
+    let local_count = body.local_decls.len();
+    let mut in_erased = LocalRecorder(vec![false; local_count]);
+    let mut in_non_erased_use = LocalRecorder(vec![false; local_count]);
+    for (block, data) in body.basic_blocks.iter_enumerated() {
+        let target = if erased_blocks[block.as_usize()] {
+            &mut in_erased
+        } else {
+            &mut in_non_erased_use
+        };
+        for (statement_index, stmt) in data.statements.iter().enumerate() {
+            if !matches!(
+                stmt.kind,
+                mir::StatementKind::StorageLive(_) | mir::StatementKind::StorageDead(_)
+            ) {
+                target.visit_statement(stmt, mir::Location { block, statement_index });
+            }
+        }
+        if let Some(term) = &data.terminator {
+            target.visit_terminator(
+                term,
+                mir::Location {
+                    block,
+                    statement_index: data.statements.len(),
+                },
+            );
+        }
+    }
+    let erased_locals = (0..local_count)
+        .map(|idx| idx > body.arg_count && in_erased.0[idx] && !in_non_erased_use.0[idx])
+        .collect();
+    Ok(PanicFormatErasure {
+        erased_blocks,
+        erased_locals,
+    })
 }
 
 /// Check that a sysroot `core` method's `instance_mir` is a single non-cleanup
@@ -8260,22 +8605,34 @@ fn body_inner<'tcx>(
         }
         return Err(format!("cleanup block {id:?} is unsupported"));
     }
-    // Preserve all compiler locals and blocks, including unused locals and
-    // unreachable blocks. The compiler places arguments "Starting at local 1"
-    // and block references index its basic-block vector. Filtering or
-    // renumbering would change the subject and require a separate proof.
+    // Preserve all compiler local indices and block indices, including unused
+    // locals and unreachable blocks. The compiler places arguments "Starting
+    // at local 1" and block references index its basic-block vector. Filtering
+    // or renumbering would change the subject and require a separate proof.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L207-L209
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L235-L251
-    // A dead local whose type the model cannot express is kept with type
-    // `()` ([`ir::dead_local_ty`]), so it does not refuse the body.
-    check_nested_mut_ref_copies(body)?;
-    let mentioned = mentioned_locals(body);
+    // A dead local whose type the model cannot express is kept with type `()`
+    // ([`ir::dead_local_ty`]), so it does not refuse the body. For
+    // unconditionally diverging panic-formatting tails
+    // ([`compute_panic_format_erasure`]), erased blocks keep their indices as
+    // empty `Terminator::Unsupported` blocks and formatting-only locals keep
+    // their indices retyped to `()` (with remaining live-block storage markers
+    // lowered to `Nop`), which is sound because erased blocks fault
+    // `.unsupported` if reachable and erased locals have no non-storage use
+    // outside them.
+    let panic_erasure = compute_panic_format_erasure(tcx, typing_env, body)?;
+    check_nested_mut_ref_copies(body, &panic_erasure.erased_blocks)?;
+    let mentioned = mentioned_locals(body, &panic_erasure);
     let mut local_tys = body
         .local_decls
         .iter_enumerated()
         .map(|(local, decl)| {
             let idx = local.as_usize();
-            ir::dead_local_ty(idx, body.arg_count, mentioned[idx], ty(tcx, decl.ty))
+            if panic_erasure.erased_locals[idx] {
+                Ok(ir::Ty::Unit)
+            } else {
+                ir::dead_local_ty(idx, body.arg_count, mentioned[idx], ty(tcx, decl.ty))
+            }
         })
         .collect::<Result<Vec<_>>>()?;
     // Enforce the Profile v2 local type fragment before lowering statements so
@@ -8295,7 +8652,8 @@ fn body_inner<'tcx>(
     // `FakeForPtrMetadata` temporaries are pre-classified here, exempted from
     // the mixing check, and independently re-validated on the lowered
     // `ir::Body` in `ir::Body::try_new_with_callees`.
-    let fake_meta_locals = collect_mir_fake_ptr_metadata_locals(body, &local_tys);
+    let fake_meta_locals =
+        collect_mir_fake_ptr_metadata_locals(body, &local_tys, &panic_erasure.erased_blocks);
     let promotable_view: Vec<ir::Ty> = local_tys
         .iter()
         .enumerate()
@@ -8337,12 +8695,21 @@ fn body_inner<'tcx>(
         .basic_blocks
         .iter_enumerated()
         .map(|(id, block)| {
+            if panic_erasure.erased_blocks[id.as_usize()] {
+                return Ok((
+                    Vec::new(),
+                    RawTerminator::Resolved(ir::Terminator::Unsupported),
+                ));
+            }
             collect_block_callees(tcx, typing_env, body, block, &mut callees);
             let statements = block
                 .statements
                 .iter()
                 .enumerate()
                 .map(|(index, stmt)| {
+                    if panic_erasure.is_erased_storage_stmt(&stmt.kind) {
+                        return Ok(ir::Statement::Nop);
+                    }
                     statement(tcx, typing_env, &body.local_decls, &stmt.kind)
                         .map_err(|error| format!("{id:?} statement {index}: {error}"))
                 })
