@@ -512,6 +512,21 @@ theorem stringAppend_congr_ofList {a b : String} {csa csb csab : List Char}
   rw [ha, hb, ← hcat]
   exact stringAppend_ofList csa csb
 
+/-- Two-argument congruence for flattening binary `stringAppend` trees built
+over `String.ofList` leaves without passing a trailing `hcat` equality
+witness. -/
+theorem stringAppend_ofList_congr {a b : String} {csa csb : List Char}
+    (ha : a = String.ofList csa) (hb : b = String.ofList csb) :
+    stringAppend a b = String.ofList (csa ++ csb) :=
+  stringAppend_congr_ofList ha hb rfl
+
+/-- Congruence for `List.cons`, used to build per-shard
+`shard_bodies.map Body.identity = specChunk` proofs without unfolding
+`Body.identity` strings. -/
+theorem cons_congr {α : Type} {a b : α} {xs ys : List α}
+    (hHead : a = b) (hTail : xs = ys) : a :: xs = b :: ys := by
+  rw [hHead, hTail]
+
 /-- Reflexivity of `Trusted.MirSemantics.stringBeq` without evaluating UTF-8
 byte arrays by `rfl`. -/
 theorem stringBeq_refl (s : String) : stringBeq s s = true := by
@@ -574,10 +589,20 @@ theorem not_stringIsEmpty_ofList (c : Char) (cs : List Char) :
     exact False.elim (hne h)
   | cons _ _ => rfl
 
+/-- Derive `(!stringIsEmpty s) = true` directly from a `String.ofList`
+equality witness (`h : String.ofList (c :: cs) = s`) without per-body
+`congrArg`/`Eq.symm`/`Eq.trans` wrappers or `List.toByteArray.loop`
+reduction. -/
+theorem not_stringIsEmpty_of_ofList_eq {s : String} {c : Char} {cs : List Char}
+    (h : String.ofList (c :: cs) = s) :
+    (!stringIsEmpty s) = true := by
+  rw [← h]
+  exact not_stringIsEmpty_ofList c cs
+
 /-- Structural shape predicate for a canonical zero-arg unit marker body,
 decoupled from string identity checks so leaf shards reduce via `rfl` without
 evaluating `stringBeq` or `stringIsEmpty`. -/
-@[expose] def isCanonicalUnitMarkerShape (body : Body)
+@[expose] noncomputable def isCanonicalUnitMarkerShape (body : Body)
     (expectedUnsafe : Bool := false) : Bool :=
   Nat.beq body.argumentCount 0 && (body.isUnsafe == expectedUnsafe) &&
   isSingleton isUnitTy body.locals &&
@@ -610,7 +635,7 @@ theorem isCanonicalUnitMarkerBody_of_shape_eq {body : Body} {identity : String}
 
 /-- Check that every body in `bodies` has the canonical safe unit-marker
 shape without inspecting identities. -/
-@[expose] def allCanonicalUnitMarkerShapes (bodies : List Body) : Bool :=
+@[expose] noncomputable def allCanonicalUnitMarkerShapes (bodies : List Body) : Bool :=
   bodies.foldr (fun b ih => isCanonicalUnitMarkerShape b false && ih) true
 
 /-- `allCanonicalUnitMarkerShapes` distributes over `List.append` for
@@ -630,7 +655,7 @@ theorem allCanonicalUnitMarkerShapes_append :
 
 /-- Check that each body in `bodies` matches the canonical zero-arg unit shape
 and corresponding `expectedUnsafe` flag without inspecting identities. -/
-@[expose] def allCanonicalZeroArgShapes (bodies : List Body)
+@[expose] noncomputable def allCanonicalZeroArgShapes (bodies : List Body)
     (expectedUnsafes : List Bool) : Bool :=
   bodies.foldr
     (fun b ih flags =>
@@ -674,6 +699,14 @@ theorem allNonEmptyIds_append :
       allNonEmptyIds xs → allNonEmptyIds ys → allNonEmptyIds (xs ++ ys)
   | [], _, _, h2 => h2
   | _ :: xs, _, h1, h2 => ⟨h1.1, allNonEmptyIds_append (xs := xs) h1.2 h2⟩
+
+/-- Transport `allNonEmptyIds` across an identity-list equality (e.g., from a
+folded shard tree to a specification identity list). -/
+theorem allNonEmptyIds_of_eq {xs ys : List String}
+    (hEq : xs = ys) (hXs : allNonEmptyIds xs) :
+    allNonEmptyIds ys := by
+  rw [← hEq]
+  exact hXs
 
 /-- Shard-tree congruence for `List.map` over `List.append`, allowing
 `bs.map Body.identity = ids` to fold along a binary `++` tree without
@@ -726,6 +759,36 @@ theorem allCanonicalUnitMarkers_of_shapes :
     rw [hb, allCanonicalUnitMarkers_of_shapes hRestShape hRestIds hNonEmpty.2]
     rfl
 
+/-- Reconstruct `allCanonicalZeroArgBodies bs es = true` directly from
+shard-tree shape, identity-map, and non-emptiness proofs bridged to
+`es.map Prod.snd` and `es.map Prod.fst` by explicit tree-flattening equalities
+`hFlagsEq` and `hSpecEq`. -/
+theorem allCanonicalZeroArgBodies_of_shapes_tree
+    {bs : List Body} {flagsTree : List Bool} {specTree : List String}
+    {es : List (String × Bool)}
+    (hShape : allCanonicalZeroArgShapes bs flagsTree = true)
+    (hFlagsEq : flagsTree = es.map Prod.snd)
+    (hIdsTree : bs.map Body.identity = specTree)
+    (hNeTree : allNonEmptyIds specTree)
+    (hSpecEq : specTree = es.map Prod.fst) :
+    allCanonicalZeroArgBodies bs es = true := by
+  rw [hFlagsEq] at hShape
+  exact allCanonicalZeroArgBodies_of_shapes hShape (hIdsTree.trans hSpecEq)
+    (allNonEmptyIds_of_eq hSpecEq hNeTree)
+
+/-- Reconstruct `allCanonicalUnitMarkers bs ids = true` directly from
+shard-tree shape, identity-map, and non-emptiness proofs bridged to `ids` by a
+single tree-flattening equality `hSpecEq`. -/
+theorem allCanonicalUnitMarkers_of_shapes_tree
+    {bs : List Body} {specTree ids : List String}
+    (hShape : allCanonicalUnitMarkerShapes bs = true)
+    (hIdsTree : bs.map Body.identity = specTree)
+    (hNeTree : allNonEmptyIds specTree)
+    (hSpecEq : specTree = ids) :
+    allCanonicalUnitMarkers bs ids = true :=
+  allCanonicalUnitMarkers_of_shapes hShape (hIdsTree.trans hSpecEq)
+    (allNonEmptyIds_of_eq hSpecEq hNeTree)
+
 /-- Constant-time proof that a `cons` list has positive length
 (`Nat.blt 0 (x :: xs).length = true`), avoiding `O(N)` kernel length
 evaluation on large captured body lists. -/
@@ -739,6 +802,28 @@ theorem nat_blt_zero_append_left {α : Type} :
       Nat.blt 0 xs.length = true → Nat.blt 0 (xs ++ ys).length = true
   | [], _, h => by nomatch h
   | x :: xs, ys, _ => nat_blt_zero_cons x (xs ++ ys)
+
+/-- Constant-time proof of `Nat.blt 0 bs.length = true` from
+`allCanonicalUnitMarkers bs (id :: ids) = true`, avoiding `O(N)` kernel
+reduction of `bs.length` on large marker crates at default
+`maxRecDepth 512`. -/
+theorem nat_blt_zero_of_allCanonicalUnitMarkers {bs : List Body}
+    {id : String} {ids : List String}
+    (hAll : allCanonicalUnitMarkers bs (id :: ids) = true) :
+    Nat.blt 0 bs.length = true := by
+  rw [length_eq_of_allCanonicalUnitMarkers hAll]
+  exact nat_blt_zero_cons id ids
+
+/-- Constant-time proof of `Nat.blt 0 bs.length = true` from
+`allCanonicalZeroArgBodies bs (e :: es) = true`, avoiding `O(N)` kernel
+reduction of `bs.length` on large marker crates at default
+`maxRecDepth 512`. -/
+theorem nat_blt_zero_of_allCanonicalZeroArgBodies {bs : List Body}
+    {e : String × Bool} {es : List (String × Bool)}
+    (hAll : allCanonicalZeroArgBodies bs (e :: es) = true) :
+    Nat.blt 0 bs.length = true := by
+  rw [length_eq_of_allCanonicalZeroArgBodies hAll]
+  exact nat_blt_zero_cons e es
 
 end Anneal.MirWp.MarkerCrate
 
