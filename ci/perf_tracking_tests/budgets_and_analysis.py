@@ -872,6 +872,173 @@ class AppendBudgetsAndAnalysisCases:
         )["anomalies"]
         self.assertFalse(any(a.get("kind") == "budget_breach" for a in anoms2))
 
+    def test_bh_fdr_accounts_for_all_evaluated_primary_noisy_tests(self):
+        # Direct denominator test: 1 borderline p=0.02 passes when m=1,
+        # but is rejected at q=0.05 when 20 total noisy tests are evaluated.
+        self.assertEqual(perf_tracking._bh_fdr_mask([0.02], 0.05), [True])
+        self.assertEqual(
+            perf_tracking._bh_fdr_mask([0.02], 0.05, total_tests=20), [False]
+        )
+
+        # End-to-end analyze_history wiring across 20 primary noisy metrics:
+        # 1 mild spike (z ~ 2.0, p ~ 0.023) is suppressed by m=20, while an
+        # extreme spike (z ~ 4.5, p ~ 3.4e-6) survives BH-FDR.
+        cfg = {
+            "schema": perf_tracking.BUDGETS_SCHEMA,
+            "rolling": {
+                "window": 20,
+                "min_history": 5,
+                "spike_z": 1.8,
+                "spike_min_rel_delta": 0.01,
+                "fdr_q": 0.05,
+            },
+            "budgets": [
+                {"metric": f"verify.unit_{i:02d}.warm_total_ms", "max_value": 10000.0}
+                for i in range(20)
+            ],
+        }
+        base_seq = [98.0, 99.0, 100.0, 101.0, 102.0]
+        recs = [
+            _make_record(
+                sha_idx=r_idx + 1,
+                unix_ts=1700000000 + r_idx * 60,
+                metrics={
+                    f"verify.unit_{m_i:02d}.warm_total_ms": base_seq[r_idx]
+                    for m_i in range(20)
+                },
+            )
+            for r_idx in range(5)
+        ]
+        # Commit 6: unit_00 jumps to z ~ 2.15 (rel_delta 0.032 -> p ~ 0.016),
+        # which exceeds spike_z=1.8 and would pass m=1 (0.05) but fails m=20
+        # (0.0025).
+        mild_metrics = {f"verify.unit_{m_i:02d}.warm_total_ms": 100.0 for m_i in range(20)}
+        mild_metrics["verify.unit_00.warm_total_ms"] = 103.2
+        rep_mild = perf_tracking.analyze_history(
+            recs
+            + [
+                _make_record(
+                    sha_idx=6, unix_ts=1700000600, metrics=mild_metrics
+                )
+            ],
+            budgets_cfg=cfg,
+        )
+        self.assertEqual(
+            [
+                a
+                for a in rep_mild["anomalies"]
+                if a["metric"] == "verify.unit_00.warm_total_ms"
+            ],
+            [],
+        )
+
+        # Commit 6 extreme: unit_00 jumps to 120.0 (z >> 4.5, p << 0.0025)
+        # and passes BH-FDR even with m=20.
+        ext_metrics = {f"verify.unit_{m_i:02d}.warm_total_ms": 100.0 for m_i in range(20)}
+        ext_metrics["verify.unit_00.warm_total_ms"] = 120.0
+        rep_ext = perf_tracking.analyze_history(
+            recs
+            + [
+                _make_record(
+                    sha_idx=7, unix_ts=1700000700, metrics=ext_metrics
+                )
+            ],
+            budgets_cfg=cfg,
+        )
+        self.assertEqual(
+            len(
+                [
+                    a
+                    for a in rep_ext["anomalies"]
+                    if a["metric"] == "verify.unit_00.warm_total_ms"
+                ]
+            ),
+            1,
+        )
+
+    def test_ratcheted_exemptions_legacy_waivers_and_bundled_olean_alignment(self):
+        cfg = perf_tracking.load_budgets(
+            Path(__file__).resolve().parent.parent / "perf_budgets_v2.json"
+        )
+        # Exempted private .olean module skips wildcard 6 MiB ceiling and obeys
+        # its Band-2 ratchet cap.
+        exempt_id = "artifact_size.module.anneal_mirwp_v2memory.olean_private_bytes"
+        self.assertEqual(
+            perf_tracking.budget_bounds_for_metric(cfg, exempt_id), (None, None)
+        )
+        ok_exempt = _make_record(metrics={exempt_id: 20_000_000})
+        self.assertEqual(perf_tracking.evaluate_budgets(ok_exempt, cfg), [])
+
+        bad_exempt = _make_record(metrics={exempt_id: 40_000_000})
+        v_exempt = perf_tracking.evaluate_budgets(bad_exempt, cfg)
+        self.assertEqual(len(v_exempt), 1)
+        self.assertEqual(v_exempt[0]["kind"], "ratchet_cap")
+
+        # Non-exempted module still hits Band-1 max_value ceiling (6 MiB).
+        reg_priv = "artifact_size.module.anneal_mirwp.olean_private_bytes"
+        self.assertEqual(
+            perf_tracking.budget_bounds_for_metric(cfg, reg_priv), (None, 6291456.0)
+        )
+        v_reg = perf_tracking.evaluate_budgets(
+            _make_record(metrics={reg_priv: 7_000_000}), cfg
+        )
+        self.assertEqual(len(v_reg), 1)
+        self.assertEqual(v_reg[0]["kind"], "max_value")
+
+        # Grandfathered public evaluator retains its 3 MiB override.
+        self.assertEqual(
+            perf_tracking.budget_bounds_for_metric(
+                cfg, "artifact_size.module.anneal_elfx86_prefixdecode.olean_bytes"
+            ),
+            (None, 3145728.0),
+        )
+
+        # Waived zerocopy units skip the max_rec_depth_opt ceiling; others fail.
+        waived_id = "zerocopy_proofs.10_slice_methods.max_rec_depth_opt"
+        self.assertEqual(
+            perf_tracking.budget_bounds_for_metric(cfg, waived_id), (None, None)
+        )
+        self.assertEqual(
+            perf_tracking.evaluate_budgets(_make_record(metrics={waived_id: 800}), cfg),
+            [],
+        )
+        unwaived_id = "zerocopy_proofs.18_must_use.max_rec_depth_opt"
+        self.assertEqual(
+            perf_tracking.budget_bounds_for_metric(cfg, unwaived_id), (None, 512.0)
+        )
+        v_unwaived = perf_tracking.evaluate_budgets(
+            _make_record(metrics={unwaived_id: 800}), cfg
+        )
+        self.assertEqual(len(v_unwaived), 1)
+        self.assertEqual(v_unwaived[0]["kind"], "max_value")
+
+        # Bundled toolchain totals align with transitional 250 MiB ceiling and
+        # public total retains strict 64 MiB ceiling.
+        ok_bundled = _make_record(
+            metrics={
+                "artifact_size.bundled_olean.total_bytes": 150_000_000,
+                "artifact_size.bundled_toolchain_raw.total_bytes": 150_000_000,
+                "artifact_size.bundled_olean_public.total_bytes": 45_000_000,
+                "artifact_size.bundled_olean.anneal_public_bytes": 16_000_000,
+            }
+        )
+        self.assertEqual(perf_tracking.evaluate_budgets(ok_bundled, cfg), [])
+
+        bad_pub = _make_record(
+            metrics={
+                "artifact_size.bundled_olean_public.total_bytes": 70_000_000,
+                "artifact_size.bundled_toolchain_raw.total_bytes": 225_000_000,
+            }
+        )
+        v_pub = perf_tracking.evaluate_budgets(bad_pub, cfg)
+        self.assertEqual(
+            {(v["metric"], v["kind"]) for v in v_pub},
+            {
+                ("artifact_size.bundled_olean_public.total_bytes", "max_value"),
+                ("artifact_size.bundled_toolchain_raw.total_bytes", "ratchet_cap"),
+            },
+        )
+
 
 def rep_step_hw(recs: list[dict]) -> list[dict]:
     return perf_tracking.analyze_history(recs)["anomalies"]

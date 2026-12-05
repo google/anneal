@@ -1,0 +1,757 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+schema = "anneal-bench-suites/v1"
+
+[subsystems.verify_pipeline]
+title = "Verification Pipeline"
+order = 10
+description = "End-to-end cargo-anneal verification, phase breakdowns, and scaling."
+
+[subsystems.first_customer]
+title = "First-Customer & OSS Proofs"
+order = 20
+description = "Pinned external zerocopy and public OSS crate verification suites."
+
+[subsystems.mir_theory_auto]
+title = "MIR Semantics, Theory & Auto"
+order = 30
+description = "Lean theory elaboration, correspondence modules, and automation suites."
+
+[subsystems.backends_frontends]
+title = "Backends, JIT & C++ Tools"
+order = 40
+description = "Verified backend passes, JIT stencils, and C++ lowering metrics."
+
+[subsystems.interactive_ux]
+title = "Interactive UX, LSP & Spec Hints"
+order = 50
+description = "Warm anneal-lsp latencies, zero-tax spec hints, and CLI tool suites."
+
+[subsystems.tcb_assurance]
+title = "TCB, Assurance & Oracles"
+order = 60
+description = "Audit subphases, differential semantic oracles, and mutation gates."
+
+[subsystems.ci_packaging]
+title = "CI, Cache & Packaging"
+order = 70
+description = "Bundled .olean* footprints, binary sizes, and archive budgets."
+
+[suites.verify_scalar]
+title = "Scalar E2E Verification"
+subsystem = "verify_pipeline"
+zone = "z2-public"
+cadence = ["pr_fast", "main", "nightly"]
+adapter = "builtin:collect_verify_scalar"
+smoke_args = ["--verify-repeats", "1", "--cold-no-cache-repeats", "0"]
+metric_prefixes = ["verify.scalar.", "memory_rss.verify_scalar."]
+
+  [[suites.verify_scalar.phase_stacks]]
+  id = "verify.scalar.cold_prebuilt.phases"
+  title = "Scalar Cold Prebuilt Phase Breakdown"
+  unit = "ms"
+  total_metric = "verify.scalar.cold_prebuilt_total_ms"
+  segments = [
+    { metric = "verify.scalar.cold_prebuilt_capture_ms", label = "Rust MIR Capture" },
+    { metric = "verify.scalar.cold_prebuilt_proof_audit_ms", label = "Lean Proof & Audit" },
+  ]
+
+  [[suites.verify_scalar.phase_stacks]]
+  id = "verify.scalar.cold_prebuilt.audit_subphases"
+  title = "Scalar Audit NDJSON Subphases"
+  unit = "ms"
+  total_metric = "verify.scalar.cold_prebuilt_audit_total_ms"
+  segments = [
+    { metric = "verify.scalar.cold_prebuilt_audit_init_primitives_ms", label = "initPrimitives" },
+    { metric = "verify.scalar.cold_prebuilt_audit_target_consts_ms", label = "targetConsts" },
+    { metric = "verify.scalar.cold_prebuilt_audit_sysroot_pins_ms", label = "sysrootPins" },
+    { metric = "verify.scalar.cold_prebuilt_audit_export_expected_ms", label = "exportExpected" },
+    { metric = "verify.scalar.cold_prebuilt_audit_export_proof_ms", label = "exportProof" },
+    { metric = "verify.scalar.cold_prebuilt_audit_rust_compare_ms", label = "rustCompare" },
+    { metric = "verify.scalar.cold_prebuilt_audit_nanoda_ms", label = "nanoda" },
+    { metric = "verify.scalar.cold_prebuilt_audit_con_ron_ms", label = "conRon" },
+    { metric = "verify.scalar.cold_prebuilt_audit_paranoid_quorum_ms", label = "paranoidQuorum" },
+  ]
+
+  [[suites.verify_scalar.phase_stacks]]
+  id = "verify.scalar.warm_disk.phases"
+  title = "Scalar Warm Disk Phase Breakdown"
+  unit = "ms"
+  total_metric = "verify.scalar.warm_disk_total_ms"
+  segments = [
+    { metric = "verify.scalar.warm_disk_capture_ms", label = "Rust MIR Capture" },
+    { metric = "verify.scalar.warm_disk_proof_audit_ms", label = "Lean Proof & Audit" },
+  ]
+
+  [[suites.verify_scalar.metric_templates]]
+  pattern = "verify.scalar.*_artifacts_bytes"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "low_variance_artifact_bytes"
+  display_tier = "secondary"
+
+  [[suites.verify_scalar.metric_templates]]
+  pattern = "verify.scalar.*_heartbeats"
+  unit = "heartbeats"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_counter"
+  display_tier = "primary"
+
+  [[suites.verify_scalar.metric_templates]]
+  pattern = "verify.scalar.*_audit_*_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "secondary"
+
+  [[suites.verify_scalar.metric_templates]]
+  pattern = "verify.scalar.proof_lines_count"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+  group = "verify.scalar.loc"
+
+  [[suites.verify_scalar.metric_templates]]
+  pattern = "verify.scalar.*_lines_count"
+  unit = "count"
+  direction = "informational"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "verify.scalar.loc"
+
+  [[suites.verify_scalar.metric_templates]]
+  pattern = "verify.scalar.proof_to_rust_ratio"
+  unit = "x"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+  group = "verify.scalar.ratio"
+
+  [[suites.verify_scalar.metric_templates]]
+  pattern = "verify.scalar.spec_to_rust_ratio"
+  unit = "x"
+  direction = "informational"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "verify.scalar.ratio"
+
+  [[suites.verify_scalar.metric_templates]]
+  pattern = "verify.scalar.*_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "primary"
+
+  [[suites.verify_scalar.metric_templates]]
+  pattern = "memory_rss.verify_scalar.*_maxrss_kib"
+  unit = "KiB"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "low_variance_memory"
+  display_tier = "primary"
+
+[suites.zerocopy_proofs]
+title = "Zerocopy Proof Suite"
+subsystem = "first_customer"
+zone = "z2-public"
+cadence = ["pr_fast", "main", "nightly"]
+adapter = "builtin:collect_zerocopy_proofs"
+smoke_args = ["--unit", "01_usize_pointer_metadata"]
+metric_prefixes = ["zerocopy_proofs.", "memory_rss.zerocopy_"]
+
+  [[suites.zerocopy_proofs.phase_stacks]]
+  id = "zerocopy_proofs.suite.audit_subphases"
+  title = "Zerocopy Suite Audit Subphases"
+  unit = "ms"
+  total_metric = "zerocopy_proofs.suite.audit_total_ms"
+  segments = [
+    { metric = "zerocopy_proofs.suite.audit_init_primitives_ms", label = "initPrimitives" },
+    { metric = "zerocopy_proofs.suite.audit_target_consts_ms", label = "targetConsts" },
+    { metric = "zerocopy_proofs.suite.audit_sysroot_pins_ms", label = "sysrootPins" },
+    { metric = "zerocopy_proofs.suite.audit_export_expected_ms", label = "exportExpected" },
+    { metric = "zerocopy_proofs.suite.audit_export_proof_ms", label = "exportProof" },
+    { metric = "zerocopy_proofs.suite.audit_rust_compare_ms", label = "rustCompare" },
+    { metric = "zerocopy_proofs.suite.audit_nanoda_ms", label = "nanoda" },
+    { metric = "zerocopy_proofs.suite.audit_con_ron_ms", label = "conRon" },
+    { metric = "zerocopy_proofs.suite.audit_paranoid_quorum_ms", label = "paranoidQuorum" },
+  ]
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.t_proof_ms_per_fn"
+  unit = "ms/fn"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "primary"
+  group = "zerocopy_proofs.suite.throughput"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.t_batch_ms_per_fn"
+  unit = "ms/fn"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "primary"
+  group = "zerocopy_proofs.suite.throughput"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.t_incr_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "primary"
+  group = "zerocopy_proofs.suite.t_incr"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.ms_per_unit"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "primary"
+  group = "zerocopy_proofs.suite.throughput"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.verified_units_count"
+  unit = "count"
+  direction = "higher_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+  group = "zerocopy_proofs.suite.count"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.verified_functions_count"
+  unit = "count"
+  direction = "higher_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+  group = "zerocopy_proofs.suite.count"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.proof_to_rust_ratio"
+  unit = "x"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+  group = "zerocopy_proofs.suite.ratio"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.spec_to_rust_ratio"
+  unit = "x"
+  direction = "informational"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.suite.ratio"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.proof_lines_count"
+  unit = "count"
+  direction = "informational"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.suite.loc"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.spec_lines_count"
+  unit = "count"
+  direction = "informational"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.suite.loc"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.audit_*_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.suite.audit_phases"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.total_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "primary"
+  workload_normalized_by = "zerocopy_proofs.suite.verified_units_count"
+  group = "zerocopy_proofs.suite.total"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.suite.*_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.suite.total"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.banned_proof_const_hits"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+  group = "zerocopy_proofs.banned_proof_const_hits"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.health_errors"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+  group = "zerocopy_proofs.health_errors"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.max_rec_depth_opt"
+  unit = "depth"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.max_rec_depth_opt"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.verified_functions_count"
+  unit = "count"
+  direction = "higher_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.verified_functions_count"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.proof_lines_count"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.proof_lines_count"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.spec_lines_count"
+  unit = "count"
+  direction = "informational"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.spec_lines_count"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.proof_to_rust_ratio"
+  unit = "x"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.proof_to_rust_ratio"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.spec_to_rust_ratio"
+  unit = "x"
+  direction = "informational"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.spec_to_rust_ratio"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.tree_to_dag_ratio"
+  unit = "ratio"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.tree_to_dag_ratio"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.ndjson_bytes_per_fn"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.ndjson_bytes_per_fn"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*.audit_*_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "secondary"
+  group = "zerocopy_proofs.audit_phases"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*_bytes"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "zerocopy_proofs.*_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "secondary"
+
+  [[suites.zerocopy_proofs.metric_templates]]
+  pattern = "memory_rss.zerocopy_*.maxrss_kib"
+  unit = "KiB"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "low_variance_memory"
+  display_tier = "secondary"
+  group = "memory_rss.zerocopy_proofs"
+
+[suites.theory_elab]
+title = "Lean Theory Elaboration"
+subsystem = "mir_theory_auto"
+zone = "z2-public"
+cadence = ["pr_fast", "main", "nightly"]
+adapter = "builtin:collect_theory_and_oleans"
+smoke_args = ["--modules", "Trusted"]
+metric_prefixes = [
+  "theory_elab.",
+  "memory_rss.theory_",
+  "artifact_size.module.",
+  "artifact_size.bundled_olean.",
+  "artifact_size.bundled_olean_public.",
+  "artifact_size.bundled_toolchain_raw.",
+]
+
+  [[suites.theory_elab.metric_templates]]
+  pattern = "theory_elab.summary.*_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "primary"
+  group = "theory_elab.summary"
+
+  [[suites.theory_elab.metric_templates]]
+  pattern = "memory_rss.theory_elab.max_module_maxrss_kib"
+  unit = "KiB"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "low_variance_memory"
+  display_tier = "primary"
+  group = "memory_rss.theory_elab"
+
+  [[suites.theory_elab.metric_templates]]
+  pattern = "theory_elab.*.cold_j1_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "secondary"
+  group = "theory_elab.module.cold_j1"
+
+  [[suites.theory_elab.metric_templates]]
+  pattern = "memory_rss.theory_*.cold_j1_maxrss_kib"
+  unit = "KiB"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "low_variance_memory"
+  display_tier = "secondary"
+  group = "memory_rss.theory_elab"
+
+  [[suites.theory_elab.metric_templates]]
+  pattern = "artifact_size.module.*.olean*_bytes"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "secondary"
+
+  [[suites.theory_elab.metric_templates]]
+  pattern = "artifact_size.bundled_*_bytes"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+[suites.artifact_footprints]
+title = "Artifact & Binary Footprints"
+subsystem = "ci_packaging"
+zone = "z2-public"
+cadence = ["pr_fast", "main", "nightly", "release"]
+adapter = "builtin:collect_binary_and_archive_sizes"
+smoke_args = []
+metric_prefixes = [
+  "artifact_size.bin.",
+  "artifact_size.archive.",
+  "artifact_size.inspector.",
+  "artifact_size.customer_proof.",
+  "artifact_size.prefix_",
+]
+
+  [[suites.artifact_footprints.metric_templates]]
+  pattern = "artifact_size.bin.*_bytes"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.artifact_footprints.metric_templates]]
+  pattern = "artifact_size.archive.*_bytes"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.artifact_footprints.metric_templates]]
+  pattern = "artifact_size.inspector.*_bytes"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.artifact_footprints.metric_templates]]
+  pattern = "artifact_size.customer_proof.*_bytes"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.artifact_footprints.metric_templates]]
+  pattern = "artifact_size.prefix_*_bytes"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+[suites.differential_oracle]
+title = "Differential Semantics & Fuzzing Oracle"
+subsystem = "tcb_assurance"
+zone = "z2-public"
+cadence = ["main", "nightly"]
+adapter = "exec:python3 -I -B ci/check_mir_differential.py --perf-record-out {out_json}"
+timeout_secs = 1800
+smoke_args = ["--no-fuzz", "--skip-mir-eval-tests"]
+metric_prefixes = ["differential_oracle."]
+
+  [[suites.differential_oracle.metric_templates]]
+  pattern = "differential_oracle.mutants.*_pct"
+  unit = "%"
+  direction = "higher_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+  group = "differential_oracle.mutants"
+
+  [[suites.differential_oracle.metric_templates]]
+  pattern = "differential_oracle.*.unsound_*_count"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.differential_oracle.metric_templates]]
+  pattern = "differential_oracle.*_disagreement_count"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.differential_oracle.metric_templates]]
+  pattern = "differential_oracle.*_mismatch_count"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.differential_oracle.metric_templates]]
+  pattern = "differential_oracle.*_conservative_count"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.differential_oracle.metric_templates]]
+  pattern = "differential_oracle.*_over_approx_count"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.differential_oracle.metric_templates]]
+  pattern = "differential_oracle.*_divergence_count"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.differential_oracle.metric_templates]]
+  pattern = "differential_oracle.*.spurious_lean_ub_count"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.differential_oracle.metric_templates]]
+  pattern = "differential_oracle.*.admitted_authority_ub_count"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.differential_oracle.metric_templates]]
+  pattern = "differential_oracle.*_count"
+  unit = "count"
+  direction = "higher_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+[suites.mir_eval_probes]
+title = "MIR Evaluator Instruction & RSS Probes"
+subsystem = "backends_frontends"
+zone = "z2-public"
+cadence = ["nightly"]
+adapter = "manual:external"
+metric_prefixes = ["backends."]
+
+  [[suites.mir_eval_probes.metric_templates]]
+  pattern = "backends.*_ir"
+  unit = "instructions"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_counter"
+  display_tier = "primary"
+
+[suites.anneal_lsp_warm]
+title = "Warm LSP & Spec Hint Latency"
+subsystem = "interactive_ux"
+zone = "z2-public"
+cadence = ["nightly"]
+adapter = "manual:external"
+metric_prefixes = ["lsp.", "spec_hints."]
+
+  [[suites.anneal_lsp_warm.metric_templates]]
+  pattern = "lsp.*_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "primary"
+
+  [[suites.anneal_lsp_warm.metric_templates]]
+  pattern = "spec_hints.*_bytes"
+  unit = "B"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+[suites.verify_memory_cgroup]
+title = "Verification Cgroup & Worker RSS"
+subsystem = "verify_pipeline"
+zone = "z2-public"
+cadence = ["nightly"]
+adapter = "manual:external"
+metric_prefixes = [
+  "memory_rss.session_conron.",
+  "memory_rss.batch_4way_cgroup.",
+  "memory_rss.warm_worker_base.",
+  "memory_rss.probe_session.",
+]
+
+  [[suites.verify_memory_cgroup.metric_templates]]
+  pattern = "memory_rss.batch_4way_cgroup.cache_state"
+  unit = "enum"
+  direction = "informational"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
+
+  [[suites.verify_memory_cgroup.metric_templates]]
+  pattern = "memory_rss.batch_4way_cgroup.*_kib"
+  unit = "KiB"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "low_variance_memory"
+  display_tier = "primary"
+
+  [[suites.verify_memory_cgroup.metric_templates]]
+  pattern = "memory_rss.session_conron.*_kib"
+  unit = "KiB"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "low_variance_memory"
+  display_tier = "primary"
+
+  [[suites.verify_memory_cgroup.metric_templates]]
+  pattern = "memory_rss.warm_worker_base.*_kib"
+  unit = "KiB"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "low_variance_memory"
+  display_tier = "primary"
+
+  [[suites.verify_memory_cgroup.metric_templates]]
+  pattern = "memory_rss.probe_session.*_kib"
+  unit = "KiB"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "low_variance_memory"
+  display_tier = "primary"
+
+[suites.theory_preflight]
+title = "Theory Preflight Syntax Checks"
+subsystem = "mir_theory_auto"
+zone = "z2-public"
+cadence = ["pr_fast", "main", "nightly"]
+adapter = "manual:external"
+metric_prefixes = ["theory_preflight."]
+
+  [[suites.theory_preflight.metric_templates]]
+  pattern = "theory_preflight.syntax_kind_errors"
+  unit = "count"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_exact"
+  display_tier = "primary"
