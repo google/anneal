@@ -135,3 +135,123 @@ pub(super) fn seam_4_positive_feature_allowlist_and_accepted_features() {
         "f128, f16",
     );
 }
+
+#[test]
+fn positive_allowlist_validates_feature_attr_shapes_and_cfg_attr_preconfig() {
+    let body = "pub fn selected(x: u64) -> u64 { x }\n";
+
+    // Malformed or unparsed active `#![feature]` / `#![cfg_attr]` crate attrs
+    // must fail pre-expansion with `unsupported`, not reach diagnostics.
+    for (label, attr) in [
+        ("listless feature", "#![feature]"),
+        ("name-value feature", "#![feature = \"doc_cfg\"]"),
+        ("literal feature", "#![feature(\"doc_cfg\")]"),
+        ("path feature", "#![feature(foo::bar)]"),
+        ("active non-word", "#![cfg_attr(all(), feature(no_core = \"x\"))]"),
+        ("nested non-word", "#![cfg_attr(all(), cfg_attr(all(), feature(no_core = \"x\")))]"),
+        ("unsafe non-word", "#![cfg_attr(all(), unsafe(feature(no_core = \"x\")))]"),
+    ] {
+        let fix = Capture::new(format!("{attr}\n{body}").as_bytes());
+        let out = fix.selected_command().output().expect("capture malformed feature attr");
+        assert_refused(label, &fix, &out, "unsupported", "must list feature identifiers");
+    }
+    for (label, attr) in [
+        ("unparsed feature", "#![feature = concat!(\"x\")]"),
+        ("unparsed cfg_attr", "#![cfg_attr(any(), doc = concat!(\"x\"))]"),
+    ] {
+        let fix = Capture::new(format!("{attr}\n{body}").as_bytes());
+        let out = fix.selected_command().output().expect("capture unparsed crate attr");
+        assert_refused(label, &fix, &out, "unsupported", "non-literal");
+    }
+
+    // Inactive `cfg_attr(..., feature(...))` and non-feature `cfg_attr` stay
+    // admitted without polluting manifest keys.
+    let inactive_ok = Capture::new(
+        format!(
+            "#![cfg_attr(doc_cfg, feature(no_core = \"x\"))]\n\
+             #![cfg_attr(not(feature = \"unused\"), allow(dead_code))]\n\
+             {body}"
+        )
+        .as_bytes(),
+    );
+    let ok_out = inactive_ok.selected_command().output().expect("capture inactive cfg_attr");
+    assert!(ok_out.status.success(), "{ok_out:?}");
+    let cfg = &inactive_ok.manifest()["configuration"];
+    for key in [
+        "allowed_unstable_features",
+        "observed_unstable_features",
+        "incomplete_observed_unstable_features",
+        "stabilized_features_present",
+    ] {
+        assert!(cfg.get(key).is_none(), "unexpected {key} on clean crate: {cfg}");
+    }
+
+    // Malformed `cfg_attr` predicates surface `compiler_failed` even alongside
+    // another active `#![feature]` instead of masking it as `unsupported`.
+    let bad_pred = Capture::new(
+        format!("#![feature(doc_cfg)]\n#![cfg_attr(bad(a, b), feature(ptr_metadata))]\n{body}")
+            .as_bytes(),
+    );
+    let pred_out = bad_pred.selected_command().output().expect("capture malformed cfg_attr pred");
+    assert_refused("bad cfg_attr", &bad_pred, &pred_out, "compiler_failed", "rustc rejected");
+}
+
+#[test]
+fn positive_allowlist_records_multi_stabilized_and_exact_diagnostics() {
+    let body = "pub fn selected(x: u64) -> u64 { x }\n";
+
+    // Multiple stabilized language features are sorted and recorded without
+    // unstable-taint keys.
+    let multi_stab = Capture::new(
+        format!("#![cfg_attr(all(), allow(dead_code), feature(doc_alias, c_unwind))]\n{body}")
+            .as_bytes(),
+    );
+    let stab_out = multi_stab.selected_command().output().expect("capture multi stabilized");
+    assert!(stab_out.status.success(), "{stab_out:?}");
+    let stab_cfg = &multi_stab.manifest()["configuration"];
+    assert_eq!(stab_cfg["stabilized_features_present"], json!(["c_unwind", "doc_alias"]));
+    assert!(stab_cfg.get("observed_unstable_features").is_none());
+
+    // Stabilized lang feature alongside a disallowed lib feature rejects only
+    // the disallowed feature with the exact singular allowlist hint.
+    let mixed = Capture::new(format!("#![feature(doc_alias, ptr_metadata)]\n{body}").as_bytes());
+    let mixed_out = mixed.selected_command().output().expect("capture mixed stabilized/unstable");
+    assert_refused(
+        "mixed stabilized+unstable",
+        &mixed,
+        &mixed_out,
+        "unsupported",
+        "#![feature(ptr_metadata)] is unsupported during capture: \
+         feature is not in the positive allowlist (see --allow-unstable-feature)",
+    );
+    assert!(!status(&mixed_out).to_string().contains("doc_alias"));
+
+    // Stabilized library features (like `is_sorted`) and whole-crate disallowed
+    // features stay subject to the closed positive allowlist.
+    let stab_lib = Capture::new(format!("#![feature(is_sorted)]\n{body}").as_bytes());
+    let lib_out =
+        stab_lib.command().arg("--scope=crate").output().expect("capture stabilized lib feature");
+    assert_refused(
+        "stabilized lib whole-crate",
+        &stab_lib,
+        &lib_out,
+        "unsupported",
+        "#![feature(is_sorted)] is unsupported during capture: \
+         feature is not in the positive allowlist (see --allow-unstable-feature)",
+    );
+
+    // Unsorted duplicate disallowed features across attributes normalize to a
+    // single sorted comma-separated plural refusal.
+    let dup_plural = Capture::new(
+        format!("#![feature(ptr_metadata, doc_cfg)]\n#![feature(doc_cfg)]\n{body}").as_bytes(),
+    );
+    let dup_out = dup_plural.selected_command().output().expect("capture unsorted dup plural");
+    assert_refused(
+        "unsorted dup plural",
+        &dup_plural,
+        &dup_out,
+        "unsupported",
+        "#![feature(doc_cfg, ptr_metadata)] are unsupported during capture: \
+         feature is not in the positive allowlist (see --allow-unstable-feature)",
+    );
+}
