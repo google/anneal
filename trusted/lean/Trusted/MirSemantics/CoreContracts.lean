@@ -1036,6 +1036,112 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
   | _, _ =>
     CoreCallOutcome.ofExcept (execCoreContractOpInfallible m op args dstTy)
 
+/-- Resolve `(byteSize, alignBytes)` for `core::mem::size_of_val` and
+`core::mem::align_of_val` against memory `m` and vtable descriptors `vtables`.
+Refuses forged, dangling, invalid, or trait-mismatched `&dyn Trait` arguments
+with `.error .undefined`. -/
+noncomputable def sizeAndAlignOfValWithVTables (vtables : List VTableDesc)
+    (m : MemoryState) (ty : MirTy) (args : List (MirTy × Val)) :
+    Except FaultKind (Nat × Nat) :=
+  match args with
+  | [(.ref argMut argPt, argVal)] =>
+    if !MirTy.beq argPt ty then
+      .error .unsupported
+    else
+      match ty, argVal with
+      | .dynTrait tid, .dynPtr p vtId =>
+        match refValidInMemWithVTables vtables m argMut (.dynTrait tid)
+            (.dynPtr p vtId) with
+        | .error k => .error k
+        | .ok () =>
+          match getElem? vtables vtId with
+          | none => .error .undefined
+          | some vt =>
+            if !Nat.beq vt.traitId tid then
+              .error .undefined
+            else
+              match layoutOfTyV2 vt.concreteTy with
+              | none => .error .undefined
+              | some lay =>
+                if !Nat.beq lay.size vt.size ||
+                    !Nat.beq lay.alignLog2 vt.alignLog2 then
+                  .error .undefined
+                else
+                  .ok (vt.size, Nat.pow 2 vt.alignLog2)
+      | .slice elem, .slicePtr p len =>
+        match refValidInMemWithVTables vtables m argMut (.slice elem)
+            (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          match layoutOfTyV2 elem with
+          | none => .error .unsupported
+          | some lay => .ok (len.toNat * lay.size, Nat.pow 2 lay.alignLog2)
+      | .str, .slicePtr p len =>
+        match refValidInMemWithVTables vtables m argMut .str (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () => .ok (len.toNat, 1)
+      | _, .ptr p =>
+        if isUnsizedTy ty then
+          .error .unsupported
+        else
+          match refValidInMemWithVTables vtables m argMut ty (.ptr p) with
+          | .error k => .error k
+          | .ok () =>
+            match layoutOfTyV2 ty with
+            | none => .error .unsupported
+            | some lay => .ok (lay.size, Nat.pow 2 lay.alignLog2)
+      | _, _ => .error .unsupported
+  | _ => .error .unsupported
+
+/-- Vtable-aware Profile v2 `CoreContracts` execution delegating
+`.memSizeOfVal`, `.memAlignOfVal`, and `.optionUnwrap` (when `tyHasDynV2` holds)
+against `vtables`, and reducing directly to `execCoreContractOpOutcome` on
+every other `CoreCallOp`. -/
+noncomputable def execCoreContractOpWithVTablesOutcome
+    (vtables : List VTableDesc) (m : MemoryState) (op : CoreCallOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match op with
+  | .memSizeOfVal ty =>
+    if !MirTy.beq dstTy (.int .isize false) then
+      .fault .unsupported
+    else
+      match sizeAndAlignOfValWithVTables vtables m ty args with
+      | .error k => .fault k
+      | .ok (sz, _) =>
+        if !Nat.blt sz (Nat.pow 2 64) then
+          .fault .unsupported
+        else
+          .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 sz)⟩) m
+  | .memAlignOfVal ty =>
+    if !MirTy.beq dstTy (.int .isize false) then
+      .fault .unsupported
+    else
+      match sizeAndAlignOfValWithVTables vtables m ty args with
+      | .error k => .fault k
+      | .ok (_, al) =>
+        if !Nat.blt al (Nat.pow 2 64) then
+          .fault .unsupported
+        else
+          .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 al)⟩) m
+  | .optionUnwrap inner =>
+    if !tyHasDynV2 inner then
+      execCoreContractOpOutcome m (.optionUnwrap inner) args dstTy
+    else
+      match args with
+      | [(.option inInner, .optionVal optV)] =>
+        if !MirTy.beq inner inInner || !MirTy.beq inner dstTy then
+          .fault .unsupported
+        else
+          match optV with
+          | some v =>
+            if !refsValidInMemWithVTables vtables m inner v then
+              .fault .undefined
+            else
+              .ok v m
+          | none => .panicked
+      | _ => .fault .unsupported
+  | _ => execCoreContractOpOutcome m op args dstTy
+
 end Trusted.MirSemantics
 
 end

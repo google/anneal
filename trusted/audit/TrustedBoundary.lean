@@ -8835,8 +8835,9 @@ structure CapturedBodySummary where
   deriving Inhabited
 
 /-- Unfold `List Body` from `Trusted.MirAst.Program` up to `maxBodies`, failing
-closed if a `Trusted.MirAst.Program` value does not reduce to an 8-argument
-`Trusted.MirAst.Program.mk` application and returning
+closed if a `Trusted.MirAst.Program` value does not reduce to a 9-argument
+`Trusted.MirAst.Program.mk` application (or a body does not reduce to an
+8-argument `Trusted.MirAst.Body.mk` application) and returning
 `(summaries, truncReason?)`. -/
 def extractCapturedBodies (env : Environment) (subjectName : Name)
     (maxBodies : Nat := 256) (inScope : Name → Bool := fun _ => true) :
@@ -8855,8 +8856,8 @@ def extractCapturedBodies (env : Environment) (subjectName : Name)
   let progArgs := progExpr.getAppArgs
   if progFn.constName? != some `Trusted.MirAst.Program.mk then
     fail s!"unexpected Program constructor in {subjectName}: {progFn}"
-  if progArgs.size != 8 then
-    fail s!"unexpected Program arity in {subjectName}: expected 8, got {progArgs.size}"
+  if progArgs.size != 9 then
+    fail s!"unexpected Program arity in {subjectName}: expected 9, got {progArgs.size}"
   let mut cur := progArgs[0]!
   let mut out : Array CapturedBodySummary := #[]
   let mut incompleteReason : Option String := none
@@ -8869,7 +8870,7 @@ def extractCapturedBodies (env : Environment) (subjectName : Name)
       let bFn := bodyExpr.getAppFn
       let bArgs := bodyExpr.getAppArgs
       if bFn.constName? == some `Trusted.MirAst.Body.mk &&
-          bArgs.size == 7 then
+          bArgs.size == 8 then
         match extractNatLit? env {} bArgs[0]!,
             extractBoolLit? env {} bArgs[3]! with
         | some argCount, some isUnsafe =>

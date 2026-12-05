@@ -272,4 +272,32 @@ theorem refute_state_init_annotated_local_starts_dead :
     ¬ WellFormed progReadBeforeStorageLive queryEmpty :=
   refutes_wf_of_execFault (fuel := 1) rfl
 
+/-- Guard `state_v2_init_vtable_coherence`: `initStateV2` rejects an entry body
+whose `vtables` table disagrees with `p.vtables`. -/
+theorem refute_state_v2_init_vtable_coherence :
+    let vt : VTableDesc := {
+      traitId := 0
+      concreteTy := u32Ty
+      size := 4
+      alignLog2 := 2
+      methods := []
+    }
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::incoherent_entry_vtables"
+      vtables := []
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      bodies := [body]
+      entryDefId := 0
+      vtables := [vt]
+    }
+    initStateV2 prog { args := [], callerMem := ⟨[]⟩ } = .error .unsupported :=
+  rfl
+
 end GuardMutation

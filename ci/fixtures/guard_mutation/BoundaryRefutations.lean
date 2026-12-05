@@ -1092,4 +1092,87 @@ theorem refute_boundary_v2_entry_owned_tree :
       sharedZeroCapQuery.args = false := rfl
   exact Bool.noConfusion (hFalse.symm.trans h.2.2.2.2)
 
+/-- Guard `boundary_v2_vtable_desc_layout`: `vtableDescAdmittedV2` rejects a
+vtable descriptor whose `size` (`8`) disagrees with
+`layoutOfTyV2 (.int .i32 false)`. -/
+theorem refute_boundary_v2_vtable_desc_layout :
+    let badVt : VTableDesc := {
+      traitId := 0
+      concreteTy := .int .i32 false
+      size := 8
+      alignLog2 := 2
+      methods := []
+    }
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::vt_bad_layout"
+      vtables := [badVt]
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      bodies := [body]
+      vtables := [badVt]
+    }
+    vtableDescAdmittedV2 prog badVt = false :=
+  rfl
+
+/-- Guard `boundary_v2_program_vtables_body_coherence`:
+`programVTablesAdmittedV2` rejects a body whose `vtables` differ from
+`p.vtables`. -/
+theorem refute_boundary_v2_program_vtables_body_coherence :
+    let goodVt : VTableDesc := {
+      traitId := 0
+      concreteTy := .int .i32 false
+      size := 4
+      alignLog2 := 2
+      methods := []
+    }
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::vt_body_mismatch"
+      vtables := []
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      bodies := [body]
+      vtables := [goodVt]
+    }
+    programVTablesAdmittedV2 prog body = false :=
+  rfl
+
+/-- Guard `boundary_v2_vtable_keys_distinct`: `programVTablesAdmittedV2` rejects
+duplicate `(traitId, concreteTy)` keys across `p.vtables`. -/
+theorem refute_boundary_v2_vtable_keys_distinct :
+    let vt : VTableDesc := {
+      traitId := 0
+      concreteTy := .int .i32 false
+      size := 4
+      alignLog2 := 2
+      methods := []
+    }
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::vt_dup_key"
+      vtables := [vt, vt]
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      bodies := [body]
+      vtables := [vt, vt]
+    }
+    programVTablesAdmittedV2 prog body = false :=
+  rfl
+
 end GuardMutation

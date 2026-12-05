@@ -370,9 +370,10 @@ noncomputable def SatisfiesPostV2 (p : Program) (q : Query)
    disjointness across mutable borrows and owned heap buffers — both by-value
    (including nested buffers) and reachable behind reference arguments with
    mutability narrowed by reference mutability (`valueAccessSpansList` and
-   `spansPairwiseDisjoint`), while raw pointers remain unconstrained (so
-   unsafe functions must explicitly discharge raw pointer safety in
-   `SpecsV2.safety`);
+   `spansPairwiseDisjoint`), while thin and slice raw pointers remain
+   unconstrained (and wide raw `dyn Trait` pointers enforce valid vtable
+   metadata while leaving their data pointers unconstrained, so unsafe
+   functions must explicitly discharge raw pointer safety in `SpecsV2.safety`);
 4. the heap buffers owned by the arguments, by value or through references,
    form a forest disjoint from every uniquely held argument's storage
    (`ownedTreeOkV2`).
@@ -448,18 +449,97 @@ noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
   let entryMem := entryMemoryWithCaller q.callerMem
   validCallerMemory q.callerMem = true ∧
   checkArgsMatchV2 q.args paramTys = true ∧
-  refsValidInMemList entryMem paramTys q.args = true ∧
-  spansPairwiseDisjoint (valueAccessSpansList entryMem paramTys q.args) = true ∧
-  ownedTreeOkV2 entryMem paramTys q.args = true
+  (if !tyListHasDynV2 paramTys then
+    refsValidInMemList entryMem paramTys q.args
+   else
+    refsValidInMemListWithVTables body.vtables entryMem paramTys q.args) = true ∧
+  spansPairwiseDisjoint
+    (if !tyListHasDynV2 paramTys then
+      valueAccessSpansList entryMem paramTys q.args
+     else
+      valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) = true ∧
+  (if !tyListHasDynV2 paramTys then
+    ownedTreeOkV2 entryMem paramTys q.args
+   else
+    ownedTreeOkWithVTablesV2 body.vtables entryMem paramTys q.args) = true
+
+/-- Check that all vtable method slot indices are pairwise distinct. -/
+noncomputable def vtableMethodSlotsDistinct :
+    List Nat → List VTableMethodEntry → Bool
+  | _, [] => true
+  | seen, e :: rest =>
+    !natListContains e.slotIdx seen &&
+      vtableMethodSlotsDistinct (e.slotIdx :: seen) rest
+
+/-- Static well-formedness of one `VTableMethodEntry` against `(p, concreteTy)`:
+callee body exists in `p.bodies`, is non-external and safe, takes at least
+`self`, and `self` (`locals[1]`) matches `.ref (shared|mut) concreteTy`. -/
+noncomputable def vtableMethodEntryAdmittedV2 (p : Program)
+    (concreteTy : MirTy) (e : VTableMethodEntry) : Bool :=
+  match getElem? p.bodies e.callee with
+  | none => false
+  | some calleeBody =>
+    !calleeBody.isExternal &&
+      !calleeBody.isUnsafe &&
+      Nat.blt 0 calleeBody.argumentCount &&
+      Nat.blt calleeBody.argumentCount calleeBody.locals.length &&
+      match getElem? calleeBody.locals 1 with
+      | none => false
+      | some recvTy =>
+        MirTy.beq recvTy
+          (.ref (if e.requiresMut then .mut else .shared) concreteTy)
+
+/-- Static well-formedness of one `VTableDesc` against `p`. -/
+noncomputable def vtableDescAdmittedV2 (p : Program) (vt : VTableDesc) : Bool :=
+  isDynV2ConcreteTyCore vt.concreteTy &&
+    (match layoutOfTyV2 vt.concreteTy with
+     | none => false
+     | some lay => Nat.beq lay.size vt.size && Nat.beq lay.alignLog2 vt.alignLog2) &&
+    vtableMethodSlotsDistinct [] vt.methods &&
+    vt.methods.all (vtableMethodEntryAdmittedV2 p vt.concreteTy)
+
+/-- Check whether `(traitId, concreteTy)` appears in `seen`. -/
+noncomputable def vtableKeyContains (traitId : Nat) (concreteTy : MirTy) :
+    List (Nat × MirTy) → Bool
+  | [] => false
+  | (tid, cty) :: rest =>
+    (Nat.beq tid traitId && MirTy.beq cty concreteTy) ||
+      vtableKeyContains traitId concreteTy rest
+
+/-- Check that `(vt.traitId, vt.concreteTy)` keys are pairwise distinct across
+`vtables`, preventing duplicate entries from silently shadowing later entries
+in `findVTableIdV2`. -/
+noncomputable def vtableKeysDistinct :
+    List (Nat × MirTy) → List VTableDesc → Bool
+  | _, [] => true
+  | seen, vt :: rest =>
+    !vtableKeyContains vt.traitId vt.concreteTy seen &&
+      vtableKeysDistinct ((vt.traitId, vt.concreteTy) :: seen) rest
+
+/-- Static admission and body-to-program consistency of `p.vtables` and
+`body.vtables` (reduces to `true` by `rfl` when both are empty). -/
+noncomputable def programVTablesAdmittedV2 (p : Program) (body : Body) : Bool :=
+  ((p.vtables.isEmpty && body.vtables.isEmpty) ||
+      vtableDescListBeq body.vtables p.vtables) &&
+    Nat.blt p.vtables.length (Nat.pow 2 64) &&
+    vtableKeysDistinct [] p.vtables &&
+    p.vtables.all (vtableDescAdmittedV2 p)
+
+/-- Combined self-recursive-type and vtable-descriptor static admission (keeps
+`BodyStaticAdmittedV2`'s 14-conjunct boolean shape unchanged). -/
+noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
+    Bool :=
+  programRecTysAdmittedV2 p && programVTablesAdmittedV2 p body
 
 /-- Unconditional static admission predicate for executable (non-external)
 Profile v2 bodies (`p.mirProfileVersion = 2`, `body.isExternal = false`) and
 `(p, body)`, which also rejects bodies that mix reference and non-fake
 raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`), misuse
 `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), expose two-level `&&int`
-references in function signatures (`bodyHasNestedRefSignatureV2`), or belong to
+references in function signatures (`bodyHasNestedRefSignatureV2`), belong to
 a program whose self-recursive struct types are ill-formed or incoherent
-(`programRecTysAdmittedV2`). -/
+(`programRecTysAdmittedV2`), or carry incoherent vtable descriptors
+(`programVTablesAdmittedV2`). -/
 noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 2 &&
@@ -474,15 +554,15 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     bodyFakeAddressOfValidV2 body &&
     !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedV2LocalTy &&
-    programRecTysAdmittedV2 p
+    programRecTysAndVTablesAdmittedV2 p body
 
 /-- Static admission predicate for an external stub body
 (`body.isExternal = true`) under Profile v2: requires 64-bit target layout,
 Profile v2, non-empty `identity`, empty `basicBlocks` (no executable body),
 exact signature-only `locals` (`locals.length = argumentCount + 1`), no
 reference/raw-pointer mixing or nested `&&int` signature types, all signature
-types in `isSupportedV2LocalTy`, and coherent self-recursive struct types in
-`p`. -/
+types in `isSupportedV2LocalTy`, and coherent self-recursive struct types and
+vtable descriptors in `p`. -/
 noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 2 &&
@@ -493,7 +573,7 @@ noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     !bodyMixesRefsAndRawPtrsV2 body &&
     !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedV2LocalTy &&
-    programRecTysAdmittedV2 p
+    programRecTysAndVTablesAdmittedV2 p body
 
 /-- Profile v2 static admission predicate used by `MirProfileV2`: admits
 non-external bodies via `BodyStaticAdmittedV2` and external stub declarations

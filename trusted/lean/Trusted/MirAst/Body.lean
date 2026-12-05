@@ -167,6 +167,7 @@ structure Body where
   identity : String := ""
   isExternal : Bool := false
   abi : AbiKind := .rust
+  vtables : List VTableDesc := []
 
 /-- Total, kernel-reducible UTF-8 string concatenation used by
 `anneal-rustc-capture` to balance long function identities into `<= 16`-char
@@ -312,6 +313,7 @@ structure Program where
   overflowChecks : Bool := false
   panicStrategy : PanicStrategy := .unwind
   hasLocalPanicHandler : Bool := true
+  vtables : List VTableDesc := []
 
 end Trusted.MirAst
 

@@ -97,6 +97,7 @@ structure CallCont4 where
   | .sysrootCall _ _ _ _ _ => none
   | .callNe _ _ _ _ _ => none
   | .callVia _ _ _ _ _ _ => none
+  | .vtableCall _ _ _ _ _ _ => none
   | .drop _ _ _ => none
   | .unsupported => none
 

@@ -762,8 +762,12 @@ theorem profileV2_unbridged_mem (p : Program) :
     DisclosedGap.unbridgedSemantics "mir_profile_v2" ∈
       profileV2ProgramGaps p := by
   unfold profileV2ProgramGaps
-  cases p.bodies.any bodyHasRawPtrLocalV2 <;>
-    exact List.Mem.head _
+  cases p.bodies.any bodyHasDynV2 <;>
+    cases p.bodies.any bodyHasRawPtrLocalV2
+  · exact List.Mem.head _
+  · exact List.Mem.head _
+  · exact List.Mem.tail _ (List.Mem.head _)
+  · exact List.Mem.tail _ (List.Mem.head _)
 
 theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
     (hGet : Trusted.MirSemantics.getElem? p.bodies defId = some body)
@@ -771,30 +775,81 @@ theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
     ∀ g, g ∈ mirProfileV2RequiredGaps body → g ∈ profileV2ProgramGaps p := by
   intro g hg
   unfold mirProfileV2RequiredGaps at hg
-  cases hRaw : bodyHasRawPtrLocalV2 body with
+  cases hDyn : bodyHasDynV2 body with
   | false =>
-    rw [hRaw, hNotExt] at hg
-    have hEq := eq_of_mem_singleton hg
-    subst hEq
-    unfold profileV2ProgramGaps
-    cases p.bodies.any bodyHasRawPtrLocalV2 <;>
-      exact List.Mem.tail _ (List.Mem.head _)
-  | true =>
-    rw [hRaw, hNotExt] at hg
-    cases hg with
-    | head =>
-      unfold profileV2ProgramGaps
-      cases p.bodies.any bodyHasRawPtrLocalV2 <;>
-        exact List.Mem.tail _ (List.Mem.head _)
-    | tail _ hTail =>
-      have hEq := eq_of_mem_singleton hTail
+    cases hRaw : bodyHasRawPtrLocalV2 body with
+    | false =>
+      rw [hDyn, hRaw, hNotExt] at hg
+      have hEq := eq_of_mem_singleton hg
       subst hEq
-      have hAny : p.bodies.any bodyHasRawPtrLocalV2 = true :=
-        any_eq_true_of_mem bodyHasRawPtrLocalV2
-          (getElem?_mem hGet) hRaw
       unfold profileV2ProgramGaps
-      rw [hAny]
-      exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
+      cases p.bodies.any bodyHasDynV2 <;>
+        cases p.bodies.any bodyHasRawPtrLocalV2
+      · exact List.Mem.tail _ (List.Mem.head _)
+      · exact List.Mem.tail _ (List.Mem.head _)
+      · exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
+      · exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
+    | true =>
+      rw [hDyn, hRaw, hNotExt] at hg
+      cases hg with
+      | head =>
+        unfold profileV2ProgramGaps
+        cases p.bodies.any bodyHasDynV2 <;>
+          cases p.bodies.any bodyHasRawPtrLocalV2
+        · exact List.Mem.tail _ (List.Mem.head _)
+        · exact List.Mem.tail _ (List.Mem.head _)
+        · exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
+        · exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
+      | tail _ hTail =>
+        have hEq := eq_of_mem_singleton hTail
+        subst hEq
+        have hAny : p.bodies.any bodyHasRawPtrLocalV2 = true :=
+          any_eq_true_of_mem bodyHasRawPtrLocalV2 (getElem?_mem hGet) hRaw
+        unfold profileV2ProgramGaps
+        rw [hAny]
+        cases p.bodies.any bodyHasDynV2
+        · exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
+        · exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
+  | true =>
+    have hAnyDyn : p.bodies.any bodyHasDynV2 = true :=
+      any_eq_true_of_mem bodyHasDynV2 (getElem?_mem hGet) hDyn
+    cases hRaw : bodyHasRawPtrLocalV2 body with
+    | false =>
+      rw [hDyn, hRaw, hNotExt] at hg
+      cases hg with
+      | head =>
+        unfold profileV2ProgramGaps
+        rw [hAnyDyn]
+        exact List.Mem.head _
+      | tail _ hTail =>
+        have hEq := eq_of_mem_singleton hTail
+        subst hEq
+        unfold profileV2ProgramGaps
+        rw [hAnyDyn]
+        cases p.bodies.any bodyHasRawPtrLocalV2 <;>
+          exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
+    | true =>
+      rw [hDyn, hRaw, hNotExt] at hg
+      cases hg with
+      | head =>
+        unfold profileV2ProgramGaps
+        rw [hAnyDyn]
+        exact List.Mem.head _
+      | tail _ hTail1 =>
+        cases hTail1 with
+        | head =>
+          unfold profileV2ProgramGaps
+          rw [hAnyDyn]
+          cases p.bodies.any bodyHasRawPtrLocalV2 <;>
+            exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
+        | tail _ hTail2 =>
+          have hEq := eq_of_mem_singleton hTail2
+          subst hEq
+          have hAny : p.bodies.any bodyHasRawPtrLocalV2 = true :=
+            any_eq_true_of_mem bodyHasRawPtrLocalV2 (getElem?_mem hGet) hRaw
+          unfold profileV2ProgramGaps
+          rw [hAnyDyn, hAny]
+          exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
 
 /-- Bidirectional equivalence between `CrateEnvelopeTheoremV2` and
 `CrateTheoremV2`. -/

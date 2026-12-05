@@ -663,21 +663,38 @@ struct CoarsenedBucket {
     ast_nodes: usize,
 }
 
-/// Indices into `Program::bodies` that `body`'s terminators call:
-/// `Terminator::Call::callee`, `Terminator::CallNe::eq_callee`, and
-/// `Terminator::CallVia::callee`. These are the edges the Lean program
-/// follows, so sharding derives its call graph from them as well as from
-/// `Body::callees`.
+/// Indices into `Program::bodies` that `body` may call directly or via a
+/// vtable slot (`Terminator::Call::callee`, `Terminator::CallNe::eq_callee`,
+/// `Terminator::CallVia::callee`, and matching slots in
+/// `Terminator::VtableCall`).
+/// These are the edges the Lean program follows, so sharding derives its call
+/// graph from them as well as from `Body::callees`.
 fn terminator_callee_indices(body: &ir::Body) -> BTreeSet<usize> {
-    body.blocks()
-        .iter()
-        .filter_map(|block| match &block.terminator {
-            ir::Terminator::Call { callee, .. } => Some(*callee),
-            ir::Terminator::CallNe { eq_callee, .. } => Some(*eq_callee),
-            ir::Terminator::CallVia { callee, .. } => Some(*callee),
-            _ => None,
-        })
-        .collect()
+    let mut out = BTreeSet::new();
+    for block in body.blocks() {
+        match &block.terminator {
+            ir::Terminator::Call { callee, .. } => {
+                out.insert(*callee);
+            }
+            ir::Terminator::CallNe { eq_callee, .. } => {
+                out.insert(*eq_callee);
+            }
+            ir::Terminator::CallVia { callee, .. } => {
+                out.insert(*callee);
+            }
+            ir::Terminator::VtableCall { trait_id, slot_idx, .. } => {
+                for vt in body.vtables() {
+                    if vt.trait_id == *trait_id
+                        && let Some(entry) = vt.methods.iter().find(|e| e.slot_idx == *slot_idx)
+                    {
+                        out.insert(entry.callee);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn verify_shard_dag_invariants(
@@ -972,6 +989,7 @@ pub fn maybe_shard_manifest(
         manifest.program.overflow_checks(),
         manifest.program.panic(),
         manifest.program.has_local_panic_handler(),
+        manifest.program.vtables(),
         &shard_entries,
     );
     let shards_manifest = CaptureShardsManifest {

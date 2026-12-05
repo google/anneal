@@ -352,6 +352,28 @@ private theorem decodeTerminator_callVia_inv {types : List MirTy}
       injection h with h_eq
       exact ⟨args, dst, rfl, rfl, h_eq.symm⟩
 
+private theorem decodeTerminator_vtableCall_inv {types : List MirTy}
+    {tid slot : Nat}
+    {rargs : List RefOperand} {rdst : RefPlace}
+    {tgt : Option BasicBlockId} {unwind : UnwindAction} {t : TerminatorKind}
+    (h : decodeTerminator types
+      (.vtableCall tid slot rargs rdst tgt unwind) = some t) :
+    ∃ args dst,
+      mapOption (decodeOperand types) rargs = some args ∧
+      decodePlace types rdst = some dst ∧
+      t = .vtableCall tid slot args dst tgt unwind := by
+  dsimp only [decodeTerminator, optMap2] at h
+  cases h_a : mapOption (decodeOperand types) rargs with
+  | none => rw [h_a] at h; cases h
+  | some args =>
+    rw [h_a] at h
+    cases h_d : decodePlace types rdst with
+    | none => rw [h_d] at h; cases h
+    | some dst =>
+      rw [h_d] at h
+      injection h with h_eq
+      exact ⟨args, dst, rfl, rfl, h_eq.symm⟩
+
 private theorem decodeTerminator_drop_inv {types : List MirTy}
     {rplace : RefPlace} {tgt : BasicBlockId} {unwind : UnwindAction}
     {t : TerminatorKind}
@@ -648,6 +670,10 @@ private theorem refCallsAdmitted_eq {rp : RefProg} {p : Program}
     rw [h_rt] at h_term
     let ⟨_, _, _, _, h_bt⟩ := decodeTerminator_callVia_inv h_term
     rw [h_bt]
+  | vtableCall tid slot rargs rdst tgt uw =>
+    rw [h_rt] at h_term
+    let ⟨_, _, _, _, h_bt⟩ := decodeTerminator_vtableCall_inv h_term
+    rw [h_bt]
   | drop rplace tgt uw =>
     rw [h_rt] at h_term
     let ⟨_, _, h_bt⟩ := decodeTerminator_drop_inv h_term
@@ -694,6 +720,10 @@ private theorem refBodyHasAnyCall_eq {ts : List MirTy} {rbody : RefBody}
   | callVia via callee rargs rdst tgt uw =>
     rw [h_rt] at h_term
     let ⟨_, _, _, _, h_bt⟩ := decodeTerminator_callVia_inv h_term
+    rw [h_bt]
+  | vtableCall tid slot rargs rdst tgt uw =>
+    rw [h_rt] at h_term
+    let ⟨_, _, _, _, h_bt⟩ := decodeTerminator_vtableCall_inv h_term
     rw [h_bt]
   | drop rplace tgt uw =>
     rw [h_rt] at h_term
@@ -1169,7 +1199,7 @@ private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
     · cases h
   | unreachable | unwindResume | call _ _ _ _ _ | sysrootCall _ _ _ _ _
   | coreCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | drop _ _ _ => cases h
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ => cases h
   | assert cond expected _ _ _ =>
     dsimp only [evalTerminator] at h
     cases h_c : evalPrimitiveOperand body.locals f.locals amem cond with
@@ -1194,7 +1224,7 @@ private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
       | boxPtr _ _ | vec _ _ _
-      | adtVal _ _ =>
+      | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
         cases h
   | switchInt discr targets =>
     dsimp only [evalTerminator] at h
@@ -1233,7 +1263,7 @@ private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
           rw [h_sw] at h
         · cases h
         · exact h_jump _ h
-      | adtVal _ _
+      | adtVal _ _ | dynPtr _ _ | dynMeta _
       | unit | enumVal _ _ | tuple _ | array _ | ptr _ | bytes _ | ordering _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
       | boxPtr _ _ | vec _ _ _ =>
@@ -3180,7 +3210,7 @@ theorem evalStep_step_preserves {rp : RefProg} {p : Program} {c : Choice}
             exact evalNonRootReturn_step_preserves h_dec h_sim hs h_body h_rbody h_es'
         | goto _ | unreachable | unwindResume | switchInt _ _
         | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-        | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
           rw [h_bt] at h_es'; dsimp only at h_es'
           cases h_evt : evalTerminator body bb f s.mem s.callerMem
               p.panicStrategy p.hasLocalPanicHandler with

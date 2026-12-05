@@ -91,7 +91,8 @@ theorem evalStepV2_return_callerScope {p : Program} {body : Body}
       some (.immediate (some retVal)))
     (hValid : refsValidInMem m retTy retVal = true)
     (hDisj : spansPairwiseDisjoint (valueAccessSpans m retTy retVal) = true)
-    (hTracked : refsTrackedByValidV2 retTy = true := by rfl) :
+    (hTracked : refsTrackedByValidV2 retTy = true := by rfl)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
       .done (.returned ⟨retVal, extractCallerMemory cm m⟩) := by
   have hStay := refsStayInCallerMem_of_callerScope_refsValid cm m hScope retTy
@@ -99,7 +100,7 @@ theorem evalStepV2_return_callerScope {p : Program} {body : Body}
   have hNoRo := hasEscapingRodataPtr_of_callerScope hScope retTy retVal
   rw [evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
   exact evalTerminatorV2_return_ok_of_retMem hTerm hCleanup hRetTy hRetSlot
-    hNoRo hStay hValid hDisj (extractReturnMemoryV2_of_callerScope l hScope)
+    hNoRo hStay hValid hDisj (extractReturnMemoryV2_of_callerScope l hScope) hNoDyn
 
 /-- Single-step Profile v2 `.return_` from `entryMemoryWithCaller cm`, returning
 `cm` directly when `validCallerMemory cm = true`. -/
@@ -119,11 +120,12 @@ theorem evalStepV2_return_entry_any {p : Program} {body : Body}
     (hValid : refsValidInMem (entryMemoryWithCaller cm) retTy retVal = true)
     (hDisj : spansPairwiseDisjoint
       (valueAccessSpans (entryMemoryWithCaller cm) retTy retVal) = true)
-    (hTracked : refsTrackedByValidV2 retTy = true := by rfl) :
+    (hTracked : refsTrackedByValidV2 retTy = true := by rfl)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm (entryMemoryWithCaller cm)) =
       .done (.returned ⟨retVal, cm⟩) := by
   rw [evalStepV2_return_callerScope (memInCallerScope_entry cm) hBody hBB hStmt
-      hEnd hTerm hCleanup hRetTy hRetSlot hValid hDisj hTracked,
+      hEnd hTerm hCleanup hRetTy hRetSlot hValid hDisj hTracked hNoDyn,
     extractCallerMemory_entry cm hCM]
 
 /-- One boolean `.switchInt` step for a single-frame state. -/
@@ -198,7 +200,8 @@ theorem evalStepV2_assert_bool_ok {p : Program} {body : Body} {bb : BasicBlock}
   rw [beq_self_eq_true]
   rfl
 
-private theorem execCoreCallOpWithMemOutcome_of_pure {m : MemoryState}
+private theorem execCoreCallOpWithVTablesOutcome_of_pure {vtables : List VTableDesc}
+    {m : MemoryState}
     {op : CoreCallOp} {typedArgs : List (MirTy × Val)} {dstTy : MirTy}
     {resVal : Val}
     (hOpKind :
@@ -208,38 +211,43 @@ private theorem execCoreCallOpWithMemOutcome_of_pure {m : MemoryState}
       (∃ rm pt, op = .ptrAdd rm pt) ∨
       (∃ ty, op = .memSizeOf ty))
     (hExec : execCoreCallOp m op typedArgs dstTy = .ok resVal) :
-    execCoreCallOpWithMemOutcome m op typedArgs dstTy = .ok resVal m := by
+    execCoreCallOpWithVTablesOutcome vtables m op typedArgs dstTy = .ok resVal m := by
   cases hOpKind with
   | inl hTo =>
     let ⟨w, s, hEq⟩ := hTo; subst hEq
-    dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-      execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
+    dsimp only [execCoreCallOpWithVTablesOutcome, execCoreCallOpWithMemOutcome,
+      execAllocCoreCallOutcome, execAllocCoreCallInfallible,
+      execCoreCallWithMemOutcome]
     rw [hExec]
   | inr hR1 =>
     cases hR1 with
     | inl hFrom =>
       let ⟨w, s, hEq⟩ := hFrom; subst hEq
-      dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-        execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
+      dsimp only [execCoreCallOpWithVTablesOutcome, execCoreCallOpWithMemOutcome,
+        execAllocCoreCallOutcome, execAllocCoreCallInfallible,
+        execCoreCallWithMemOutcome]
       rw [hExec]
     | inr hR2 =>
       cases hR2 with
       | inl hSl =>
         subst hSl
-        dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-          execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
+        dsimp only [execCoreCallOpWithVTablesOutcome, execCoreCallOpWithMemOutcome,
+          execAllocCoreCallOutcome, execAllocCoreCallInfallible,
+          execCoreCallWithMemOutcome]
         rw [hExec]
       | inr hR3 =>
         cases hR3 with
         | inl hPa =>
           let ⟨rm, pt, hEq⟩ := hPa; subst hEq
-          dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-            execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
+          dsimp only [execCoreCallOpWithVTablesOutcome, execCoreCallOpWithMemOutcome,
+            execAllocCoreCallOutcome, execAllocCoreCallInfallible,
+            execCoreCallWithMemOutcome]
           rw [hExec]
         | inr hMs =>
           let ⟨ty, hEq⟩ := hMs; subst hEq
-          dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-            execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
+          dsimp only [execCoreCallOpWithVTablesOutcome, execCoreCallOpWithMemOutcome,
+            execAllocCoreCallOutcome, execAllocCoreCallInfallible,
+            execCoreCallWithMemOutcome]
           rw [hExec]
 
 /-- One `.coreCall` step for `.intToLeBytes`, `.intFromLeBytes`, `.sliceLen`,
@@ -297,7 +305,7 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
   rw [hArgs]
   dsimp only
   rw [hDstSlot]
-  have hOut := execCoreCallOpWithMemOutcome_of_pure hOpKind hExec
+  have hOut := execCoreCallOpWithVTablesOutcome_of_pure (vtables := body.vtables) hOpKind hExec
   have hWrite := writePlaceV2_immOrPartial_ok (bodyLocals := body.locals)
     (mem := m) hCheck hDstSlot hKind hSet
   cases hKind with
@@ -445,11 +453,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
               | bool _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
               | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
               | ordering _ | unit | enumVal _ _ | tuple _ | array _
-              | adtVal _ _ | bytes _ => cases hEv
+              | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEv
         | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
         | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+        | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+        | unsupported => cases hCore
   | intFromLeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -518,11 +527,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
               | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _
               | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
               | optionVal _ | char _ | ordering _ | unit | enumVal _ _
-              | tuple _ | adtVal _ _ | bytes _ => cases hEv
+              | tuple _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEv
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+        | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+        | unsupported => cases hCore
   | sliceLen =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -577,15 +587,17 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
                 | bool _ | scalar _ | ptr _ | vec _ _ _ | boxPtr _ _
                 | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
                 | ordering _ | unit | enumVal _ _ | tuple _ | array _
-                | adtVal _ _ | bytes _ => cases hEv
+                | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEv
           | bool | int _ _ | unit | never | char | str | ordering | enum _
           | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+          | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+          | unsupported => cases hCore
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+        | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+        | unsupported => cases hCore
   | ptrAdd reqMut pointee =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -684,11 +696,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
               | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
               | box _ | rangeTo _ | rangeFrom _ | range _ | option _
               | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-              | unsupported => cases hCore
+              | dynTrait _ | dynMetadata _ | unsupported => cases hCore
           | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
           | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-          | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+          | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+          | unsupported => cases hCore
   | memSizeOf ty =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -736,7 +749,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numWrappingShr _ _ | numLeadingZeros _ _ | numCountOnes _ _
   | numTrailingZeros _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
-  | memReplace _ | optionIsSome _ | optionIsNone _
+  | memReplace _ | memSizeOfVal _ | memAlignOfVal _
+  | optionIsSome _ | optionIsNone _
   | optionTake _ | optionUnwrap _ | tryBranchResult _ _
   | tryBranchOption _ | fromResidualResult _ _ | fromResidualOption _
   | defaultVal _ | refIntPartialEq _ _ _
@@ -857,17 +871,23 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
                   rw [hR0] at hEx; dsimp only at hEx
                   cases hTr0 : refsTrackedByValidV2 retTy0 with
                   | false =>
-                    rw [hTr0, Bool.not_false, ite_bool_true rfl] at hEx
+                    rw [hTr0, Bool.not_false, Bool.true_or, ite_bool_true rfl] at hEx
                     cases hEx
                   | true =>
-                    rw [hTr0, Bool.not_true, ite_bool_false rfl] at hEx
-                    cases hL0 : binTreeGet? fx.locals 0 with
-                    | none => rw [hL0] at hEx; cases hEx
-                    | some sl0 =>
-                      rw [hL0] at hEx
-                      cases sl0 with
-                      | val _ => cases hEx; exact hHo.1
-                      | dead | uninit _ | partialTuple _ => cases hEx
+                    cases hND0 : tyHasDynV2 retTy0 with
+                    | true =>
+                      rw [hTr0, hND0, Bool.or_true, ite_bool_true rfl] at hEx
+                      cases hEx
+                    | false =>
+                      rw [hTr0, hND0, Bool.not_true, Bool.false_or,
+                        ite_bool_false rfl] at hEx
+                      cases hL0 : binTreeGet? fx.locals 0 with
+                      | none => rw [hL0] at hEx; cases hEx
+                      | some sl0 =>
+                        rw [hL0] at hEx
+                        cases sl0 with
+                        | val _ => cases hEx; exact hHo.1
+                        | dead | uninit _ | partialTuple _ => cases hEx
             | switchInt discr0 tgts0 =>
               rw [hT0] at hEx; dsimp only at hEx
               cases hOp0 : symEvalOperandWithTreesV2 (binTreeOfList body.locals)
@@ -1079,7 +1099,8 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
                                             (symExecTreeV2WithTrees_extractObs
                                               hEx hHo)).1
             | unreachable | unwindResume | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+            | unsupported =>
               rw [hT0] at hEx; cases hEx
 
 /-- Core fuel-parametric `wpUntilOkV2` soundness of `symExecTreeV2WithTrees`
@@ -1182,31 +1203,37 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                   rw [hRetTy] at hExec; dsimp only at hExec
                   cases hTr : refsTrackedByValidV2 retTy with
                   | false =>
-                    rw [hTr, Bool.not_false, ite_bool_true rfl] at hExec
+                    rw [hTr, Bool.not_false, Bool.true_or, ite_bool_true rfl] at hExec
                     cases hExec
                   | true =>
-                    rw [hTr, Bool.not_true, ite_bool_false rfl] at hExec
-                    cases hRetSl : binTreeGet? f.locals 0 with
-                    | none => rw [hRetSl] at hExec; cases hExec
-                    | some retSl =>
-                      rw [hRetSl] at hExec
-                      cases retSl with
-                      | dead | uninit _ | partialTuple _ => cases hExec
-                      | val retSv =>
-                        cases hExec
-                        let ⟨_, memEnd, retVal, hMEnd, hEvRet, hRefV, hDisjV,
-                            hPostV⟩ := hHolds
-                        rw [hMem] at hMEnd; cases hMEnd
-                        let ⟨c0, hC0, hLs0⟩ :=
-                          binTreeToListMapOpt_get? hWf hConc hRetSl
-                        dsimp only [SymSlotV2.concretizeFrom] at hC0
-                        rw [hEvRet] at hC0; cases hC0
-                        rw [binTreeGet?_ofList] at hRetTy
-                        have hScope := symMemEvalFrom_callerScope q.args q.callerMem hBaseScope hMem
-                        exact ⟨1, wpUntilV2_done_eq
-                          (evalStepV2_return_callerScope hScope hBody hBB' hStmt'
-                            hEnd hTerm hCl hRetTy hLs0 hRefV hDisjV hTr)
-                          hPostV⟩
+                    cases hND : tyHasDynV2 retTy with
+                    | true =>
+                      rw [hTr, hND, Bool.or_true, ite_bool_true rfl] at hExec
+                      cases hExec
+                    | false =>
+                      rw [hTr, hND, Bool.not_true, Bool.false_or,
+                        ite_bool_false rfl] at hExec
+                      cases hRetSl : binTreeGet? f.locals 0 with
+                      | none => rw [hRetSl] at hExec; cases hExec
+                      | some retSl =>
+                        rw [hRetSl] at hExec
+                        cases retSl with
+                        | dead | uninit _ | partialTuple _ => cases hExec
+                        | val retSv =>
+                          cases hExec
+                          let ⟨_, memEnd, retVal, hMEnd, hEvRet, hRefV, hDisjV,
+                              hPostV⟩ := hHolds
+                          rw [hMem] at hMEnd; cases hMEnd
+                          let ⟨c0, hC0, hLs0⟩ :=
+                            binTreeToListMapOpt_get? hWf hConc hRetSl
+                          dsimp only [SymSlotV2.concretizeFrom] at hC0
+                          rw [hEvRet] at hC0; cases hC0
+                          rw [binTreeGet?_ofList] at hRetTy
+                          have hScope := symMemEvalFrom_callerScope q.args q.callerMem hBaseScope hMem
+                          exact ⟨1, wpUntilV2_done_eq
+                            (evalStepV2_return_callerScope hScope hBody hBB' hStmt'
+                              hEnd hTerm hCl hRetTy hLs0 hRefV hDisjV hTr hND)
+                            hPostV⟩
             | switchInt discr targets =>
               rw [hTerm] at hExec; dsimp only at hExec
               cases hOp : symEvalOperandWithTreesV2 (binTreeOfList body.locals)
@@ -1320,7 +1347,7 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
                   | box _ | rangeTo _ | rangeFrom _ | range _ | option _
                   | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-                  | unsupported => cases hExec
+                  | dynTrait _ | dynMetadata _ | unsupported => cases hExec
             | assert cond expected msg target unwind =>
               rw [hTerm] at hExec; dsimp only at hExec
               cases hOp : symEvalOperandWithTreesV2 (binTreeOfList body.locals)
@@ -1640,7 +1667,8 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                                                             wpUntilV2_step_eq hStepOk
                                                               hTail⟩
             | unreachable | unwindResume | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+            | unsupported =>
               rw [hTerm] at hExec; cases hExec
 
 /-- Top-level `RunsV2` soundness of `symExecTreeV2` starting from an arbitrary
@@ -1882,12 +1910,14 @@ theorem symExecV2_exact_of_tree_forArgs {p : Program} {defId : DefId}
     (hHolds : SymTreeHoldsV2From (entryProgForBody p defId) q
       (entryMemoryForArgsV2 q.callerMem
         ((body.locals.drop 1).take body.argumentCount) q.args)
-      (fun o => o = out) onCutBlock onCutCall tree) :
+      (fun o => o = out) onCutBlock onCutCall tree)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     WellFormedV2 (entryProgForBody p defId) q ∧
       BehaviorV2 (entryProgForBody p defId) q out ∧
       SatisfiesPostV2 (entryProgForBody p defId) q (fun o => o = out) := by
   let ctx : BodyCtx := ⟨p, defId, body⟩
-  have hInit := ctx.initStateV2_ok_frameV2_forArgs hBody hAdm hValid
+  have hInit := ctx.initStateV2_ok_frameV2_forArgs hBody hAdm hValid hNoDyn
   let base := entryMemoryForArgsV2 q.callerMem
     ((body.locals.drop 1).take body.argumentCount) q.args
   have hConc := initSymFrameV2_concretizeFrom (defId := defId) (base := base) hArgLen
@@ -1927,12 +1957,14 @@ theorem symExecV2_exact_of_tree {p : Program} {defId : DefId} {body : Body}
       RunsV2 (entryProgForBody p defId) (fun o => o = out)
         (stateV2 fr q.callerMem memState))
     (hHolds : SymTreeHoldsV2 (entryProgForBody p defId) q (fun o => o = out)
-      onCutBlock onCutCall tree) :
+      onCutBlock onCutCall tree)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     WellFormedV2 (entryProgForBody p defId) q ∧
       BehaviorV2 (entryProgForBody p defId) q out ∧
       SatisfiesPostV2 (entryProgForBody p defId) q (fun o => o = out) := by
   let ctx : BodyCtx := ⟨p, defId, body⟩
-  have hInit := ctx.initStateV2_ok_frameV2 hBody hAdm hValid hNoRaw
+  have hInit := ctx.initStateV2_ok_frameV2 hBody hAdm hValid hNoRaw hNoDyn
   have hConc := initSymFrameV2_concretize (defId := defId) (cm := q.callerMem) hArgLen
   have hWf := initSymFrameV2_locals_wf defId body
   have hBody' : Trusted.MirSemantics.getElem? (entryProgForBody p defId).bodies defId =
@@ -1956,7 +1988,8 @@ theorem symExecV2_identity_verified {p : Program} {defId : DefId} {body : Body}
     (hExec : symExecTreeV2 body SymCutConfigV2.empty fuel
       (initSymFrameV2 defId body) [] = .ok (.ret t (.arg 0) obs .entry))
     (hObsForm : obs = [.checkVal (.arg 0) t] ∨
-      obs = [.refsValid (.arg 0) t .entry, .checkVal (.arg 0) t]) :
+      obs = [.refsValid (.arg 0) t .entry, .checkVal (.arg 0) t])
+    (hNoDyn : tyListHasDynV2 [t] = false := by rfl) :
     BodyVerifiedV2 p defId body (fun _ => True) ∧
     (∀ q : Query, ValidEntryArgsV2 body q →
       ∃ v : Val, q.args = [v] ∧
@@ -1975,14 +2008,14 @@ theorem symExecV2_identity_verified {p : Program} {defId : DefId} {body : Body}
     let ⟨v, hArgs, hCheck⟩ := checkArgsMatchV2_singleton_inv hMatch
     have hRV : refsValidInMem (entryMemoryWithCaller q.callerMem) t v = true := by
       have h := hValid.2.2.1
-      rw [hParams, hArgs] at h
+      rw [hParams, hArgs, hNoDyn, Bool.not_false, ite_bool_true rfl] at h
       change (refsValidInMem (entryMemoryWithCaller q.callerMem) t v && true) = true at h
       exact symBoolAndLeft h
     have hDisj :
         spansPairwiseDisjoint
           (valueAccessSpans (entryMemoryWithCaller q.callerMem) t v) = true := by
       have h := hValid.2.2.2.1
-      rw [hParams, hArgs] at h
+      rw [hParams, hArgs, hNoDyn, Bool.not_false, ite_bool_true rfl] at h
       change spansPairwiseDisjoint
         (if !(tyHasNestedHeapHandleV2 t || false) then
           refAccessSpans t v ++ []
@@ -2002,6 +2035,9 @@ theorem symExecV2_identity_verified {p : Program} {defId : DefId} {body : Body}
     have hNoRaw' : tyListHasRawPtrV2
         ((body.locals.drop 1).take body.argumentCount) = false := by
       rw [hParams]; exact hNoRaw
+    have hNoDyn' : tyListHasDynV2
+        ((body.locals.drop 1).take body.argumentCount) = false := by
+      rw [hParams]; exact hNoDyn
     have hArgLen : ∀ k, k < body.argumentCount →
         ∃ w, Trusted.MirSemantics.getElem? q.args k = some w := by
       intro k hk
@@ -2023,7 +2059,7 @@ theorem symExecV2_identity_verified {p : Program} {defId : DefId} {body : Body}
       (onCutCall := fun _ _ _ _ _ _ => False)
       hBody hAdm hValid hNoRaw' hArgLen hExec
       (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h)
-      (SymTreeHoldsV2.ret_entry hObsHold hValid.1 hEval0 hRV hDisj rfl)
+      (SymTreeHoldsV2.ret_entry hObsHold hValid.1 hEval0 hRV hDisj rfl) hNoDyn'
     exact ⟨v, hArgs, hRes⟩
   exact ⟨⟨hBody, hAdm, fun q hValid _ =>
     let ⟨_, _, hWf, _, _⟩ := hCore q hValid; hWf⟩,

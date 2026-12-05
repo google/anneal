@@ -499,7 +499,8 @@ private theorem valid_rust_u32_query_inv {q : Query}
       | optionVal optV => cases optV <;> cases hV
       | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
       | ptr _ | slicePtr _ _ | array _ | vec _ _ _
-      | rangeTo _ | rangeFrom _ | range _ _ | adtVal _ _ | bytes _ =>
+      | rangeTo _ | rangeFrom _ | range _ _ | adtVal _ _ | bytes _
+      | dynPtr _ _ | dynMeta _ =>
         cases hV
 
 /-- Constructive Profile v2 execution theorem for `mixed_canary::rust_wrapper`:
@@ -528,12 +529,6 @@ theorem rust_wrapper_exec_all (bits : BitVec 128) (cm : CallerMemory)
         [rustU32Ty] [vArg] = true := by
     dsimp only [refsValidInMemList, refsValidInMem, refAccessSpans]
     rfl
-  have hDisj :
-      spansPairwiseDisjoint
-        (valueAccessSpansList (entryMemoryForArgsV2 cm [rustU32Ty] [vArg])
-          [rustU32Ty] [vArg]) = true := by
-    dsimp only [valueAccessSpansList, valueAccessSpans, spansPairwiseDisjoint]
-    rfl
   have hInit :
       initStateV2 (entryProgForBody rustMixedProg 0)
         { args := [vArg], callerMem := cm } =
@@ -549,7 +544,7 @@ theorem rust_wrapper_exec_all (bits : BitVec 128) (cm : CallerMemory)
       } := by
     simp only [initStateV2, entryProgForBody, Trusted.MirSemantics.getElem?,
       rustMixedProg, rustWrapperBody, List.drop, List.take,
-      hValCm, hChkArgs, hRefs, hDisj]
+      hValCm, hChkArgs, hRefs]
     rfl
   have hOneLt : (BitVec.ofNat 128 1).toNat < intWidthModulus .i32 :=
     (nat_blt_iff _ _).1 rfl

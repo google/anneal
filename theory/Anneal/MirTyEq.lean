@@ -215,7 +215,7 @@ mutual
   `mirTyEqExact fuel a b` are exact whenever `mirTyDepth a ≤ fuel`. -/
   noncomputable def mirTyDepth : MirTy → Nat
     | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
-    | .str | .recSelf _ | .unsupported => 1
+    | .str | .recSelf _ | .dynTrait _ | .dynMetadata _ | .unsupported => 1
     | .tuple fs => mirTyListDepth fs + 1
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
     | .rangeTo p | .rangeFrom p | .range p | .option p
@@ -352,6 +352,8 @@ def mirTyBeqStep (ih : MirTy → MirTy → Bool) (a b : MirTy) : Bool :=
   | .recSelf i₁, .recSelf i₂ => Nat.beq i₁ i₂
   | .adtEnum l₁ vs₁, .adtEnum l₂ vs₂ =>
     adtEnumLayoutBeq l₁ l₂ && mirTyListBeqWith ih vs₁ vs₂
+  | .dynTrait a₁, .dynTrait a₂ => Nat.beq a₁ a₂
+  | .dynMetadata a₁, .dynMetadata a₂ => Nat.beq a₁ a₂
   | .unsupported, .unsupported => true
   | _, _ => false
 
@@ -384,6 +386,8 @@ def mirTyEqExactZero (a b : MirTy) : Option Bool :=
   | .enum e₁, .enum e₂ => some (enumTyBeq e₁ e₂)
   | .str, .str => some true
   | .recSelf i₁, .recSelf i₂ => some (Nat.beq i₁ i₂)
+  | .dynTrait a₁, .dynTrait a₂ => some (Nat.beq a₁ a₂)
+  | .dynMetadata a₁, .dynMetadata a₂ => some (Nat.beq a₁ a₂)
   | .unsupported, .unsupported => some true
   | .tuple _, .tuple _
   | .ref _ _, .ref _ _
@@ -436,6 +440,8 @@ def mirTyEqExactStep (ih : MirTy → MirTy → Option Bool) (a b : MirTy) :
   | .adtEnum l₁ vs₁, .adtEnum l₂ vs₂ =>
     if adtEnumLayoutBeq l₁ l₂ then mirTyListEqExactWith ih vs₁ vs₂
     else some false
+  | .dynTrait a₁, .dynTrait a₂ => some (Nat.beq a₁ a₂)
+  | .dynMetadata a₁, .dynMetadata a₂ => some (Nat.beq a₁ a₂)
   | .unsupported, .unsupported => some true
   | _, _ => some false
 
@@ -672,6 +678,8 @@ def sampleTys : List MirTy :=
     .recSelf 13,
     .adtEnum sampleAdtEnumLayout
       [.struct_ sampleLayout [.int .i32 false, .int .i32 false]],
+    .dynTrait 5,
+    .dynMetadata 5,
     .unsupported ]
 
 /-- Check pairwise diagonal equality across `tys` under both `mirTyBeqAt` and

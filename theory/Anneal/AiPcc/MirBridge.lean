@@ -3245,7 +3245,7 @@ theorem boolAbs_le_sound {locals : List LocalSlot} {a b : BoolAbs}
     | scalar _ | ptr _ | char _ | ordering _ | unit
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
     | vec _ _ _ | boxPtr _ _
-    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim ha
+    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim ha
 
 /-- Lattice join on `BoolAbs`. -/
 @[expose] def BoolAbs.join (a b : BoolAbs) : BoolAbs :=
@@ -3308,7 +3308,7 @@ theorem boolAbs_join_sound_left {locals : List LocalSlot} {a b : BoolAbs}
     | scalar _ | ptr _ | char _ | ordering _ | unit
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
     | vec _ _ _ | boxPtr _ _
-    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim ha
+    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim ha
 
 /-- Right join soundness for `BoolAbs`. -/
 theorem boolAbs_join_sound_right {locals : List LocalSlot} {a b : BoolAbs}
@@ -3361,7 +3361,7 @@ theorem boolAbs_join_sound_right {locals : List LocalSlot} {a b : BoolAbs}
     | scalar _ | ptr _ | char _ | ordering _ | unit
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
     | vec _ _ _ | boxPtr _ _
-    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hb
+    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hb
 
 /-- Drop any `RelGuard` mentioning `id`. -/
 @[expose] def BoolAbs.clearGuardIf (id : LocalId) : BoolAbs → BoolAbs
@@ -3463,7 +3463,7 @@ theorem mirAbsSlot_valDenote_of_denote {ty : MirTy} {locals : List LocalSlot}
     | scalar _ | ptr _ | char _ | ordering _ | unit
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
     | vec _ _ _ | boxPtr _ _
-    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hDen.2
+    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hDen.2
 
 /-- Concrete denotation of `MirAbsEnv` on a concrete MIR local frame. -/
 @[expose] def mirAbsEnvDenote (tys : List MirTy) (env : MirAbsEnv)
@@ -3527,7 +3527,7 @@ theorem mirAbsSlot_le_sound {ty : MirTy} {locals : List LocalSlot}
           | ptr _ | bool _ | char _ | ordering _ | unit
           | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
           | vec _ _ _ | boxPtr _ _
-          | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim ha.2
+          | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim ha.2
     | dead | sint _ _ | bool _ | unit => nomatch hLe
   | sint w1 a1 =>
     cases b with
@@ -3550,7 +3550,7 @@ theorem mirAbsSlot_le_sound {ty : MirTy} {locals : List LocalSlot}
           | ptr _ | bool _ | char _ | ordering _ | unit
           | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
           | enumVal _ _ | tuple _ | bytes _ | range _ _ | boxPtr _ _
-          | vec _ _ _ | adtVal _ _ => exact False.elim ha.2
+          | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim ha.2
           | optionVal optV => cases optV <;> (exact False.elim ha.2)
     | dead | uint _ _ | bool _ | unit => nomatch hLe
 
@@ -3761,7 +3761,7 @@ theorem mirAbsSlot_join_sound_left {ty : MirTy} {locals : List LocalSlot}
             | ptr _ | bool _ | char _ | ordering _ | unit
             | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
             | vec _ _ _ | boxPtr _ _
-            | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim ha.2
+            | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim ha.2
     | dead | sint _ _ | bool _ | unit => nomatch hJ
   | sint w1 a1 =>
     cases b with
@@ -3786,7 +3786,7 @@ theorem mirAbsSlot_join_sound_left {ty : MirTy} {locals : List LocalSlot}
             | ptr _ | bool _ | char _ | ordering _ | unit
             | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
             | enumVal _ _ | tuple _ | bytes _ | range _ _ | boxPtr _ _
-            | vec _ _ _ | adtVal _ _ =>
+            | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
               exact False.elim ha.2
             | optionVal optV => cases optV <;> (exact False.elim ha.2)
     | dead | uint _ _ | bool _ | unit => nomatch hJ
@@ -3838,7 +3838,7 @@ theorem mirAbsSlot_join_sound_right {ty : MirTy} {locals : List LocalSlot}
             | ptr _ | bool _ | char _ | ordering _ | unit
             | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
             | vec _ _ _ | boxPtr _ _
-            | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hb.2
+            | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hb.2
     | dead | sint _ _ | bool _ | unit => nomatch hJ
   | sint w1 a1 =>
     cases b with
@@ -3864,7 +3864,7 @@ theorem mirAbsSlot_join_sound_right {ty : MirTy} {locals : List LocalSlot}
             | ptr _ | bool _ | char _ | ordering _ | unit
             | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
             | enumVal _ _ | tuple _ | bytes _ | range _ _ | boxPtr _ _
-            | vec _ _ _ | adtVal _ _ =>
+            | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
               exact False.elim hb.2
             | optionVal optV => cases optV <;> (exact False.elim hb.2)
     | dead | uint _ _ | bool _ | unit => nomatch hJ
@@ -4193,7 +4193,7 @@ theorem setMirAbsSlot_sound {tys : List MirTy} {env env' : MirAbsEnv}
               | scalar _ | ptr _ | char _ | ordering _ | unit
               | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
               | vec _ _ _ | boxPtr _ _
-              | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hOldDen.2
+              | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hOldDen.2
 
 /-- Refines `env` using `RelGuard` `g` assuming boolean value `branchVal`. -/
 @[expose] def refineEnvByGuard (env : MirAbsEnv) (g : RelGuard) (branchVal :
@@ -4372,7 +4372,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
                 | ptr _ | bool _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                 | vec _ _ _ | boxPtr _ _
-                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hDen.2
+                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hDen.2
   | ugtConst r w bound =>
     rw [hG] at hEff
     dsimp only
@@ -4421,7 +4421,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
                 | ptr _ | bool _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                 | vec _ _ _ | boxPtr _ _
-                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hDen.2
+                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hDen.2
   | ultReg l r w =>
     rw [hG] at hEff
     dsimp only
@@ -4499,11 +4499,11 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
                           | ptr _ | bool _ | char _ | ordering _ | unit
                           | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                           | vec _ _ _ | boxPtr _ _
-                          | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hDenR.2
+                          | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hDenR.2
                     | ptr _ | bool _ | char _ | ordering _ | unit
                     | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                     | vec _ _ _ | boxPtr _ _
-                    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hDenL.2
+                    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hDenL.2
   | ugeReg l r w =>
     rw [hG] at hEff
     dsimp only
@@ -4581,11 +4581,11 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
                           | ptr _ | bool _ | char _ | ordering _ | unit
                           | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                           | vec _ _ _ | boxPtr _ _
-                          | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hDenR.2
+                          | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hDenR.2
                     | ptr _ | bool _ | char _ | ordering _ | unit
                     | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                     | vec _ _ _ | boxPtr _ _
-                    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hDenL.2
+                    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hDenL.2
   | ueqConst r w val =>
     rw [hG] at hEff
     dsimp only
@@ -4632,7 +4632,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
                 | ptr _ | bool _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                 | vec _ _ _ | boxPtr _ _
-                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => exact False.elim hDen.2
+                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hDen.2
   | sleConst r w boundBits =>
     rw [hG] at hEff
     dsimp only
@@ -4682,7 +4682,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
                 | ptr _ | bool _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                 | enumVal _ _ | tuple _ | bytes _ | range _ _ | boxPtr _ _
-                | vec _ _ _ | adtVal _ _ =>
+                | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                   exact False.elim hDen.2
                 | optionVal optV => cases optV <;> (exact False.elim hDen.2)
   | sgtConst r w boundBits =>
@@ -4734,7 +4734,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
                 | ptr _ | bool _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                 | enumVal _ _ | tuple _ | bytes _ | range _ _ | boxPtr _ _
-                | vec _ _ _ | adtVal _ _ =>
+                | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                   exact False.elim hDen.2
                 | optionVal optV => cases optV <;> (exact False.elim hDen.2)
   | seqConst r w val =>
@@ -4783,7 +4783,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
                 | ptr _ | bool _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                 | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-                | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+                | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                   exact False.elim hDen.2
 
 end Anneal.AiPcc

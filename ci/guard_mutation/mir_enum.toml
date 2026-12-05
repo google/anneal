@@ -687,3 +687,18 @@ replacement = "      IntWidth.beq p.width .isize"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_vec_cap_valid"
 needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_program_rec_tys_vtables"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "programRecTysAdmittedV2 checks concreteTy entries of p.vtables alongside body local types"
+anchor = """
+  if p.vtables.isEmpty then
+    recTysAdmittedV2 (bodiesLocalTysV2 p.bodies)
+  else
+    recTysAdmittedV2 (bodiesLocalTysV2 p.bodies ++ vtableConcreteTysV2 p.vtables)"""
+replacement = "  recTysAdmittedV2 (bodiesLocalTysV2 p.bodies)"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_program_rec_tys_vtables"
+needs_wf_helper = false

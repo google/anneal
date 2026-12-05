@@ -383,7 +383,8 @@ theorem ErasureInternal.evalConstLit_checkVal (mty : MirTy) (lit : ConstLit) (v 
                       exact enumTy_beq_self ety
   | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
   | array _ _ | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+  | dynTrait _ | dynMetadata _ =>
       cases lit <;> cases h
 
 theorem ErasureInternal.evalIntToIntCast_checkVal (v : Val) (castTy : MirTy) (res : Val)
@@ -411,7 +412,8 @@ theorem ErasureInternal.evalIntToIntCast_checkVal (v : Val) (castTy : MirTy) (re
       | bool | unit | never | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
       | array _ _ | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
+      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+      | dynTrait _ | dynMetadata _ => cases h
 
 mutual
 theorem toClosedMirTy?_isClosed :
@@ -1380,7 +1382,8 @@ private theorem checkVal_shape {v : Val} {mty : MirTy}
       | ordering => exact .inr (.inr (.inr (.inl ⟨ord, rfl, rfl⟩)))
       | _ => cases hChk
   | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | array _
-  | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+  | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _
+  | dynPtr _ _ | dynMeta _ =>
       dsimp only [checkVal, Val.ty?] at hChk
       cases hChk
   | scalar sv =>
@@ -1420,7 +1423,7 @@ private theorem checkVal_shape {v : Val} {mty : MirTy}
           | bool _ | unit | char _ | ordering _ | enumVal _ _ | ptr _
           | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | bytes _
           | array _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _
-          | adtVal _ _ =>
+          | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
               dsimp only [checkVal, Val.ty?] at hChk; cases hChk
           | scalar sv =>
               cases vs1 with
@@ -1430,7 +1433,7 @@ private theorem checkVal_shape {v : Val} {mty : MirTy}
                   | scalar _ | unit | char _ | ordering _ | enumVal _ _ | ptr _
                   | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _
                   | bytes _ | array _ | optionVal _ | range _ _ | boxPtr _ _
-                  | vec _ _ _ | adtVal _ _ =>
+                  | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                       dsimp only [checkVal, Val.ty?] at hChk; cases hChk
                   | bool b =>
                       cases vs2 with
@@ -1730,7 +1733,7 @@ theorem checkVal_implies_checkValAgainstSpec :
                           | rangeTo _ | rangeFrom _ | array _ _
                           | unsupported | option _ | range _ | box _ | vec _
                           | struct_ _ _ | recAdt _ _ | recSelf _
-                          | adtEnum _ _ =>
+                          | adtEnum _ _ | dynTrait _ | dynMetadata _ =>
                               cases hSupp
                           | int w s =>
                               cases cb with
@@ -1740,7 +1743,7 @@ theorem checkVal_implies_checkValAgainstSpec :
                               | array _ _ | unsupported | option _ | range _
                               | box _ | vec _
                               | struct_ _ _ | recAdt _ _ | recSelf _
-                              | adtEnum _ _ =>
+                              | adtEnum _ _ | dynTrait _ | dynMetadata _ =>
                                   cases hSupp
                               | bool =>
                                   have haEq := toClosedMirTy?_eq_int ha
@@ -1821,7 +1824,7 @@ private theorem argsSatisfyParamInvs_replicate_true (prog : OpenProgram)
           | bool _ | scalar _ | unit | char _ | ordering _
           | enumVal _ _ | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _
           | tuple _ | array _ | optionVal _ | range _ _ | vec _ _ _
-          | boxPtr _ _ | adtVal _ _ => exact True.intro
+          | boxPtr _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact True.intro
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | slice _ | array _ _ | adt _ _ | ref _ _ | rawPtr _ _
       | assocProj _ _ _ _ | unsupported =>

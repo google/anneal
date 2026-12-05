@@ -1252,7 +1252,9 @@ theorem evalStepV2_coreCall {p : Program} {body : Body} {bb : BasicBlock}
   rw [hDst, hOp]
   dsimp only
   rw [hOp] at hCall
-  rw [hCall]
+  have hCallV : execCoreCallOpWithVTablesOutcome body.vtables mem .vecPush typedArgs dstTy =
+      .ok resVal mem2 := hCall
+  rw [hCallV]
   dsimp only
   rw [hWp]
   rfl

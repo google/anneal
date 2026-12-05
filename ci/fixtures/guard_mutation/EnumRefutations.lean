@@ -641,4 +641,41 @@ theorem refute_enum_v2_vec_cap_valid :
         (.vec (.int .i8 false)) = true :=
   ⟨rfl, rfl⟩
 
+/-- Guard `enum_v2_program_rec_tys_vtables`: `programRecTysAdmittedV2` checks
+recursive-binder coherence across `p.vtables` even when the concrete types do
+not appear in any body's locals. -/
+theorem refute_enum_v2_program_rec_tys_vtables :
+    let conflictDefn : MirTy :=
+      .struct_ recTreeLayout [.int .i32 false, .vec (.recSelf 7)]
+    let vt0 : VTableDesc := {
+      traitId := 0
+      concreteTy := .recAdt 7 recTreeDefn
+      size := 32
+      alignLog2 := 3
+      methods := []
+    }
+    let vt1 : VTableDesc := {
+      traitId := 1
+      concreteTy := .recAdt 7 conflictDefn
+      size := 32
+      alignLog2 := 3
+      methods := []
+    }
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::vt_rec_conflict"
+      vtables := [vt0, vt1]
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      bodies := [body]
+      vtables := [vt0, vt1]
+    }
+    programRecTysAdmittedV2 prog = false :=
+  rfl
+
 end GuardMutation

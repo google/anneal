@@ -270,7 +270,7 @@ rejecting `.tuple`, `.ref`, `.unsupported`, and wide-pointer pointees. -/
     if sizedPointeeAdmittedAt 8 pointee then some ⟨8, 3⟩ else none
   | .tuple _ | .ref _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _ | .rangeTo _
   | .rangeFrom _ | .range _ | .option _ | .unsupported | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => none
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .dynTrait _ | .dynMetadata _ => none
 
 /-- Computes the canonical 64-bit `(LayoutData, padMask)` for `spec`, agreeing
 identically with `Trusted.MirSemantics.layoutOfTy` on all Day-1 `.mirTy` types
@@ -458,7 +458,7 @@ theorem reprCLayout_extends_trusted_layoutOfTy (ty : MirTy) (l : LayoutData)
         rfl
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
   | rangeFrom _ | range _ | option _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
   | unsupported => nomatch h
   | tuple fs =>
     cases fs with
@@ -468,7 +468,7 @@ theorem reprCLayout_extends_trusted_layoutOfTy (ty : MirTy) (l : LayoutData)
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
       | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
       | unsupported =>
         cases r1 with
         | nil => nomatch h
@@ -481,7 +481,7 @@ theorem reprCLayout_extends_trusted_layoutOfTy (ty : MirTy) (l : LayoutData)
           | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _
+          | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
           | unsupported =>
             cases r2 <;> nomatch h
           | bool =>
@@ -505,7 +505,7 @@ wide-pointer pointees). -/
     | _ => false
   | .tuple _ | .ref _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _ | .rangeTo _
   | .rangeFrom _ | .range _ | .option _ | .unsupported | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => false
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .dynTrait _ | .dynMetadata _ => false
 
 /-- Compatibility check between a symbolic `Val` and its declared
 `SpatialTargetSpec`, agreeing with `mirCheckVal` on Day-1 `.mirTy` scalars,
@@ -611,7 +611,7 @@ while `.rawPtr` 8-byte slices must encode `pv.offsetBytes` and carry
     | _ => false
   | .tuple _ | .ref _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _ | .rangeTo _
   | .rangeFrom _ | .range _ | .option _ | .unsupported | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => false
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .dynTrait _ | .dynMetadata _ => false
 
 /-- Codec-independent per-field byte-value, bidirectional provenance, and
 padding guard: verifies that `bytes` matches `spec`'s exact layout size, every
@@ -768,7 +768,7 @@ theorem valAndBytesMatchTargetSpec_false_of_true (spec : SpatialTargetSpec)
     | bool | int _ _ | unit | never | char | ordering | enum _ | ref _ _
     | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _ | rangeFrom _
     | range _ | option _ | struct_ _ _
-    | recAdt _ _ | recSelf _ | adtEnum _ _
+    | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
     | unsupported => exact h
     | tuple ts =>
       cases ts with
@@ -778,7 +778,7 @@ theorem valAndBytesMatchTargetSpec_false_of_true (spec : SpatialTargetSpec)
         | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
         | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _
+        | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
         | unsupported =>
           cases r1 with
           | nil => exact h
@@ -791,7 +791,7 @@ theorem valAndBytesMatchTargetSpec_false_of_true (spec : SpatialTargetSpec)
             | int _ _ | unit | never | char | ordering | enum _ | tuple _
             | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _
             | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-            | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+            | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ =>
               cases r2 <;> exact h
             | bool =>
               cases r2 with
@@ -827,7 +827,7 @@ theorem valAndBytesMatchTargetSpec_false_of_true (spec : SpatialTargetSpec)
       cases v with
       | scalar _ | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _
       | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-      | bytes _ | adtVal _ _ =>
+      | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
         nomatch h
       | tuple fVals =>
         exact reprCFieldsMatchBytes_false_of_true bytes fields fVals 0 0 h
@@ -1055,7 +1055,7 @@ handles whose `LoanId` or `SubPath` provenance slot equals `aid`; see
     (fun x =>
       match x with
       | .tuple _ | .array _ | .adtVal _ _ => false
-      | .ptr p =>
+      | .ptr p | .dynPtr p _ =>
         match p.allocId with
         | none => true
         | some pId => !Nat.beq pId aid
@@ -1065,7 +1065,7 @@ handles whose `LoanId` or `SubPath` provenance slot equals `aid`; see
         | some pId => !Nat.beq pId aid
       | .bytes bs => bytesFreeOfAllocId aid bs
       | .scalar _ | .bool _ | .unit | .char _ | .ordering _ | .enumVal _ _
-      | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ =>
+      | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .dynMeta _ =>
         true)
     (fun _ ih x =>
       match x with
@@ -1073,7 +1073,7 @@ handles whose `LoanId` or `SubPath` provenance slot equals `aid`; see
         fields.foldr (fun c acc => ih c && acc) true
       -- Payload enum values are Profile v2 only; conservatively rejected.
       | .adtVal _ _ => false
-      | .ptr p =>
+      | .ptr p | .dynPtr p _ =>
         match p.allocId with
         | none => true
         | some pId => !Nat.beq pId aid
@@ -1083,8 +1083,7 @@ handles whose `LoanId` or `SubPath` provenance slot equals `aid`; see
         | some pId => !Nat.beq pId aid
       | .bytes bs => bytesFreeOfAllocId aid bs
       | .scalar _ | .bool _ | .unit | .char _ | .ordering _ | .enumVal _ _
-      | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ =>
-        true)
+      | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .dynMeta _ => true)
     d v
 
 /-- Extracts `some reg` iff `t` is a direct root local `.localReg reg`. -/
@@ -2677,15 +2676,15 @@ non-padding bytes and ignoring padding bytes `1..3`. -/
           | .i16 | .i32 | .i64 | .i128 | .isize => none
         | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ | .tuple _
         | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-        | .bytes _ | .adtVal _ _ =>
+        | .bytes _ | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ =>
           none
       | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ | .tuple _
       | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-      | .bytes _ | .adtVal _ _ =>
+      | .bytes _ | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ =>
         none
   | .scalar _ | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _
   | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-  | .bytes _ | .adtVal _ _ =>
+  | .bytes _ | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ =>
     none
 
 private theorem mirCheckVal_u8_ofNat {n : Nat} (hn : n < 256) :
@@ -3072,7 +3071,7 @@ theorem paddedU8U32MemCodec_lawful :
     cases v with
     | scalar _ | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | array _
-    | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | bytes _ | adtVal _ _ =>
+    | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
       nomatch hDec
     | tuple fs =>
       cases fs with
@@ -3087,13 +3086,13 @@ theorem paddedU8U32MemCodec_lawful :
             cases f0 with
             | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
             | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-            | bytes _ | adtVal _ _ =>
+            | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
               nomatch hDec
             | scalar sa =>
               cases f1 with
               | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
               | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-              | bytes _ | adtVal _ _ =>
+              | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                 nomatch hDec
               | scalar sb =>
                 cases sa with
@@ -3306,15 +3305,15 @@ structure ProvPtrStruct where
           | .i16 | .i32 | .i64 | .i128 | .isize => none
         | .scalar _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ | .tuple _
         | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-        | .bytes _ | .adtVal _ _ =>
+        | .bytes _ | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ =>
           none
       | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ | .tuple _
       | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-      | .bytes _ | .adtVal _ _ =>
+      | .bytes _ | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ =>
         none
   | .scalar _ | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _
   | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-  | .bytes _ | .adtVal _ _ =>
+  | .bytes _ | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ =>
     none
 
 /-- Provenance-enforcing `TypedSpatialMemCodec` for `ProvPtrStruct` requiring
@@ -3699,7 +3698,7 @@ theorem provPtrPaddedMemCodec_lawful (expectedProv : AllocId) :
     cases v with
     | scalar _ | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | array _
-    | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | bytes _ | adtVal _ _ =>
+    | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
       nomatch hDec
     | tuple fs =>
       cases fs with
@@ -3714,13 +3713,13 @@ theorem provPtrPaddedMemCodec_lawful (expectedProv : AllocId) :
             cases f0 with
             | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
             | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-            | bytes _ | adtVal _ _ =>
+            | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
               nomatch hDec
             | scalar sa =>
               cases f1 with
               | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
               | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-              | bytes _ | adtVal _ _ =>
+              | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                 nomatch hDec
               | ptr pv =>
                 cases sa with
@@ -3882,7 +3881,7 @@ theorem provPtrPaddedMemCodec_lawful (expectedProv : AllocId) :
     | .i8 | .i16 | .i64 | .i128 | .isize => none
   | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _
   | .tuple _ | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _
-  | .optionVal _ | .bytes _ | .adtVal _ _ => none
+  | .optionVal _ | .bytes _ | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ => none
 
 /-- Day-1 `TypedSpatialMemCodec` for `MirTy.int .i32 false` (`u32`). -/
 @[expose] def u32MemCodec : TypedSpatialMemCodec (BitVec 32) where
@@ -4017,7 +4016,7 @@ theorem u32MemCodec_lawful : LawfulTypedSpatialMemCodec u32MemCodec := by
     cases v with
     | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
     | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | bytes _ | adtVal _ _ => nomatch hDec
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => nomatch hDec
     | scalar sb =>
       cases sb with
       | mk wb sgb bb =>
@@ -4312,6 +4311,14 @@ theorem mirTyBeqAt_sound (d : Nat) :
       cases b with
       | enum e2 => rw [mirEnumTyBeq_sound h]
       | _ => exact False.elim (boolFalseNeTrue h)
+    | dynTrait t1 =>
+      cases b with
+      | dynTrait t2 => rw [natEq_of_beq t1 t2 h]
+      | _ => exact False.elim (boolFalseNeTrue h)
+    | dynMetadata t1 =>
+      cases b with
+      | dynMetadata t2 => rw [natEq_of_beq t1 t2 h]
+      | _ => exact False.elim (boolFalseNeTrue h)
     | tuple _ | array _ _ | ref _ _ | rawPtr _ _ | slice _ | vec _ | box _
     | rangeTo _
     | rangeFrom _
@@ -4391,6 +4398,14 @@ theorem mirTyBeqAt_sound (d : Nat) :
     | option p1 =>
       cases b with
       | option p2 => rw [ih h]
+      | _ => exact False.elim (boolFalseNeTrue h)
+    | dynTrait t1 =>
+      cases b with
+      | dynTrait t2 => rw [natEq_of_beq t1 t2 h]
+      | _ => exact False.elim (boolFalseNeTrue h)
+    | dynMetadata t1 =>
+      cases b with
+      | dynMetadata t2 => rw [natEq_of_beq t1 t2 h]
       | _ => exact False.elim (boolFalseNeTrue h)
     | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
       exact False.elim (boolFalseNeTrue h)
@@ -4475,7 +4490,7 @@ private theorem specsFoldr_toCapturedMirTy_eq (ctx : BodySpatialCtx) :
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _ => nomatch hCap
+        | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ => nomatch hCap
 
 /-- Whenever `specsMatchBodyCtx ctx specs = true`, projecting `specs` via
 `SpatialTargetSpec.toCapturedMirTy` recovers `ctx.body.locals` identically. -/
@@ -4557,7 +4572,7 @@ private theorem specsFoldr_slot_sound (ctx : BodySpatialCtx) :
           | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _
           | rangeTo _ | rangeFrom _ | range _ | option _
-          | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => nomatch hCap
+          | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ => nomatch hCap
           | unsupported =>
             cases hFind : findUniqueAdtEntryForLocal ctx.adtLocals base with
             | none => rw [hFind] at hAdt; nomatch hAdt

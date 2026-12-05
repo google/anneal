@@ -20,6 +20,7 @@ use rustc_abi::{
     Scalar, Size, TagEncoding, VariantIdx, Variants,
 };
 use rustc_ast::Mutability;
+use rustc_hir as hir;
 use rustc_hir::attrs::{InlineAttr, OptimizeAttr};
 use rustc_hir::def::DefKind;
 use rustc_hir::intravisit;
@@ -28,6 +29,7 @@ use rustc_middle::middle::codegen_fn_attrs::{
 };
 use rustc_middle::mir::interpret::{AllocRange, Allocation, GlobalAlloc, Provenance};
 use rustc_middle::mir::{self, MirPhase, RuntimePhase};
+use rustc_middle::ty::trait_def::{ImplRestrictionKind, TraitSpecializationKind};
 use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv};
 use rustc_span::def_id::{DefId, LocalDefId};
 use sha2::{Digest, Sha256};
@@ -346,6 +348,10 @@ fn ty_in<'tcx>(
         ty::Char => Ok(ir::Ty::Char),
         ty::Str => Ok(ir::Ty::Str),
         ty::Never => Ok(ir::Ty::Never),
+        ty::Dynamic(preds, ..) => {
+            let info = dyn_trait_info(tcx, preds, visiting)?;
+            Ok(ir::Ty::DynTrait { trait_id: info.trait_id })
+        }
         ty::Tuple(elements) if elements.is_empty() => Ok(ir::Ty::Unit),
         // `BinOp::{Add,Sub,Mul}WithOverflow` "returns `(T, bool)` of both the
         // wrapped result and a bool indicating whether it overflowed", which is
@@ -617,6 +623,33 @@ fn ty_in<'tcx>(
                     == Some("core::convert::Infallible") =>
         {
             Ok(ir::Ty::Never)
+        }
+        // `core::ptr::metadata::DynMetadata<dyn Trait>`
+        // (`#[lang = "dyn_metadata"]`), modeled by symbolic vtable token
+        // `MirTy.dynMetadata trait_id` with verified 8-byte / 8-aligned layout.
+        ty::Adt(adt, args)
+            if args.len() == 1
+                && tcx.is_lang_item(adt.did(), rustc_hir::LangItem::DynMetadata)
+                && core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::ptr::metadata::DynMetadata") =>
+        {
+            let Some(dyn_ty) = args[0].as_type() else {
+                return Err(format!("unsupported DynMetadata type argument: {t:?}"));
+            };
+            let ir::Ty::DynTrait { trait_id } = ty_in(tcx, dyn_ty, visiting)? else {
+                return Err(format!(
+                    "DynMetadata requires a `dyn Trait` type argument: {t:?}"
+                ));
+            };
+            if !t.has_escaping_bound_vars() {
+                let layout = tcx
+                    .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+                    .map_err(|err| format!("failed to compute DynMetadata layout for {t:?}: {err}"))?;
+                if layout.size.bytes() != 8 || layout.align.abi.bytes() != 8 {
+                    return Err(format!("unexpected DynMetadata layout for {t:?}"));
+                }
+            }
+            Ok(ir::Ty::DynMetadata { trait_id })
         }
         // `Trusted.MirAst.EnumTy` keys nominal enum identity by the `u32` that
         // `enum_id` derives from the enum's semantic path, so the key does not
@@ -1630,7 +1663,9 @@ fn operand<'tcx>(
                 | ir::Ty::Range { .. }
                 | ir::Ty::Option { .. }
                 | ir::Ty::RecAdt { .. }
-                | ir::Ty::RecSelf { .. } => {
+                | ir::Ty::RecSelf { .. }
+                | ir::Ty::DynTrait { .. }
+                | ir::Ty::DynMetadata { .. } => {
                     return Err(format!("constants of compound/pointer type {t:?} are unsupported"));
                 }
                 ir::Ty::Int(ity) => ity.width.bits(),
@@ -3073,7 +3108,8 @@ fn promote_box_as_ref(
                     ir::Terminator::Call { args, dst, .. }
                     | ir::Terminator::CallNe { args, dst, .. }
                     | ir::Terminator::CallVia { args, dst, .. }
-                    | ir::Terminator::SysrootCall { args, dst, .. } => {
+                    | ir::Terminator::SysrootCall { args, dst, .. }
+                    | ir::Terminator::VtableCall { args, dst, .. } => {
                         *dst != lid && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
                     }
                     ir::Terminator::Drop { place, .. } => place.local != lid,
@@ -3483,6 +3519,68 @@ fn core_call_op<'tcx>(
                 ));
             }
             Ok(ir::CoreCallOp::MemSizeOf { ty: ty_ir })
+        }
+        "core::mem::size_of_val" | "core::mem::align_of_val" => {
+            let arg_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing type argument in {path}"))?;
+            let ty_ir = ty(tcx, arg_ty)?;
+            match &ty_ir {
+                ir::Ty::DynTrait { .. } | ir::Ty::Str => {}
+                ir::Ty::Slice { elem } => {
+                    if !(elem.is_sized_no_ref() || elem.is_owned_data()) {
+                        return Err(format!(
+                            "unsupported {path} slice element type {elem:?}"
+                        ));
+                    }
+                    let ty::Slice(elem_raw) = *arg_ty.kind() else {
+                        return Err(format!("expected slice type for {ty_ir:?} in {path}"));
+                    };
+                    let Some((expected_size, expected_align_log2)) = elem.v2_layout() else {
+                        return Err(format!(
+                            "unsupported {path} slice element type {elem:?} lacks v2 layout"
+                        ));
+                    };
+                    let elem_layout = tcx
+                        .layout_of(typing_env.as_query_input(elem_raw))
+                        .map_err(|err| format!("failed to compute layout for {elem_raw:?}: {err}"))?;
+                    if elem_layout.is_unsized()
+                        || elem_layout.size.bytes() as usize != expected_size
+                        || elem_layout.align.abi.bytes().trailing_zeros() != expected_align_log2
+                    {
+                        return Err(format!(
+                            "{path} slice element layout disagrees with modeled layout for {elem:?}"
+                        ));
+                    }
+                }
+                sized => {
+                    if !sized.is_sized() || !sized.is_supported_v2_local() {
+                        return Err(format!("unsupported {path} type {sized:?}"));
+                    }
+                    let Some((expected_size, expected_align_log2)) = sized.v2_layout() else {
+                        return Err(format!(
+                            "unsupported {path} type {sized:?} lacks v2 layout"
+                        ));
+                    };
+                    let layout = tcx
+                        .layout_of(typing_env.as_query_input(arg_ty))
+                        .map_err(|err| format!("failed to compute layout for {arg_ty:?}: {err}"))?;
+                    if layout.is_unsized()
+                        || layout.size.bytes() as usize != expected_size
+                        || layout.align.abi.bytes().trailing_zeros() != expected_align_log2
+                    {
+                        return Err(format!(
+                            "{path} layout disagrees with modeled layout for {sized:?}"
+                        ));
+                    }
+                }
+            }
+            if path == "core::mem::size_of_val" {
+                Ok(ir::CoreCallOp::MemSizeOfVal { ty: ty_ir })
+            } else {
+                Ok(ir::CoreCallOp::MemAlignOfVal { ty: ty_ir })
+            }
         }
         "core::option::Option::<T>::is_some" => {
             let inner_ty = fn_args
@@ -4053,6 +4151,269 @@ fn collect_mir_fake_ptr_metadata_locals(
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct DynTraitInfo<'tcx> {
+    pub(crate) trait_id: u32,
+    pub(crate) canonical_key: String,
+    pub(crate) poly_principal: ty::PolyExistentialTraitRef<'tcx>,
+    pub(crate) auto_traits: Vec<DefId>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BodyDynInfo<'tcx> {
+    pub(crate) dyn_traits: Vec<DynTraitInfo<'tcx>>,
+    pub(crate) unsize_pairs: Vec<(u32, ty::Ty<'tcx>)>,
+}
+
+/// Check the `TraitDef` safety/modifier flags required for safe trait objects
+/// and whole-crate trait admission.
+pub(crate) fn check_trait_def_flags(
+    tcx: TyCtxt<'_>,
+    def: DefId,
+    context: &str,
+) -> Result<()> {
+    let ty::TraitDef {
+        def_id: _,
+        impl_restriction,
+        safety,
+        constness,
+        paren_sugar,
+        has_auto_impl,
+        is_marker,
+        is_coinductive,
+        is_fundamental,
+        skip_array_during_method_dispatch,
+        skip_boxed_slice_during_method_dispatch,
+        specialization_kind,
+        must_implement_one_of,
+        force_dyn_incompatible,
+        deny_explicit_impl,
+    } = tcx.trait_def(def);
+    if *safety != hir::Safety::Safe {
+        return Err(format!("{context} (unsafe trait)"));
+    }
+    if *constness != hir::Constness::NotConst {
+        return Err(format!("{context} (const trait)"));
+    }
+    if *has_auto_impl {
+        return Err(format!("{context} (auto trait)"));
+    }
+    if *is_marker
+        || *is_coinductive
+        || *is_fundamental
+        || *paren_sugar
+        || *skip_array_during_method_dispatch
+        || *skip_boxed_slice_during_method_dispatch
+        || *deny_explicit_impl
+        || must_implement_one_of.is_some()
+        || force_dyn_incompatible.is_some()
+        || !matches!(impl_restriction, ImplRestrictionKind::Unrestricted)
+        || !matches!(specialization_kind, TraitSpecializationKind::None)
+    {
+        return Err(format!("{context} (unmodeled trait modifier)"));
+    }
+    Ok(())
+}
+
+fn dyn_trait_info<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    preds: &'tcx ty::List<ty::PolyExistentialPredicate<'tcx>>,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<DynTraitInfo<'tcx>> {
+    if preds.projection_bounds().next().is_some() {
+        return Err("trait objects with associated-type projections are unsupported".into());
+    }
+    let Some(principal) = preds.principal() else {
+        return Err("marker-only trait objects without a principal trait are unsupported".into());
+    };
+    if !principal.bound_vars().is_empty() {
+        return Err("higher-ranked trait object principals are unsupported".into());
+    }
+    let trait_ref = tcx.instantiate_bound_regions_with_erased(principal);
+    let trait_did = trait_ref.def_id;
+    let trait_path = canonical_def_path(tcx, trait_did);
+    if !trait_did.is_local() {
+        return Err(format!("non-local dyn trait `{trait_path}` is unsupported"));
+    }
+    check_trait_def_flags(
+        tcx,
+        trait_did,
+        &format!("unsupported dyn trait `{trait_path}`"),
+    )?;
+    for super_ref in rustc_trait_selection::traits::supertraits(
+        tcx,
+        ty::Binder::dummy(ty::TraitRef::identity(tcx, trait_did)),
+    ) {
+        let super_did = super_ref.def_id();
+        if super_did == trait_did {
+            continue;
+        }
+        if let Some(core_path) = core_def_path(tcx, super_did)
+            && matches!(
+                core_path.as_str(),
+                "core::marker::MetaSized" | "core::marker::PointeeSized"
+            )
+        {
+            continue;
+        }
+        return Err(format!(
+            "dyn trait `{trait_path}` with supertrait `{}` is unsupported",
+            canonical_def_path(tcx, super_did)
+        ));
+    }
+    if trait_ref.args.has_non_region_param()
+        || trait_ref.args.has_non_region_infer()
+        || trait_ref.args.references_error()
+    {
+        return Err(format!("uninstantiated generic dyn trait `{trait_path}` is unsupported"));
+    }
+    let typing_env = TypingEnv::fully_monomorphized();
+    let mut arg_keys = Vec::new();
+    for arg in trait_ref.args.iter() {
+        match arg.kind() {
+            ty::GenericArgKind::Lifetime(_) => {}
+            ty::GenericArgKind::Type(arg_ty) => {
+                let norm_ty = tcx
+                    .try_normalize_erasing_regions(
+                        typing_env,
+                        ty::EarlyBinder::bind(arg_ty).instantiate_identity(),
+                    )
+                    .unwrap_or_else(|_| tcx.erase_and_anonymize_regions(arg_ty));
+                let erased_ty = tcx.erase_and_anonymize_regions(norm_ty);
+                let _ = ty_in(tcx, erased_ty, visiting)?;
+                let printed = rustc_middle::ty::print::with_no_trimmed_paths!(
+                    rustc_middle::ty::print::with_no_visible_paths!(format!("{erased_ty:?}"))
+                );
+                arg_keys.push(printed);
+            }
+            ty::GenericArgKind::Const(_) => {
+                return Err(format!(
+                    "const-generic dyn trait `{trait_path}` is unsupported"
+                ));
+            }
+        }
+    }
+    let mut auto_entries: Vec<(String, DefId)> = Vec::new();
+    for auto_did in preds.auto_traits() {
+        let Some(p) = core_def_path(tcx, auto_did) else {
+            return Err(format!(
+                "unsupported non-core auto trait `{}` on dyn trait `{trait_path}`",
+                canonical_def_path(tcx, auto_did)
+            ));
+        };
+        if !matches!(
+            p.as_str(),
+            "core::marker::Send" | "core::marker::Sync" | "core::marker::Unpin"
+        ) {
+            return Err(format!(
+                "unsupported auto trait `{p}` on dyn trait `{trait_path}`"
+            ));
+        }
+        auto_entries.push((p, auto_did));
+    }
+    auto_entries.sort_by(|a, b| a.0.cmp(&b.0));
+    auto_entries.dedup_by(|a, b| a.0 == b.0);
+    let auto_paths: Vec<String> = auto_entries.iter().map(|(p, _)| p.clone()).collect();
+    let auto_traits: Vec<DefId> = auto_entries.iter().map(|(_, did)| *did).collect();
+    let canonical_key = format!(
+        "anneal:dyn:v1:{trait_path}|{}|{}",
+        arg_keys.join(","),
+        auto_paths.join(",")
+    );
+    let digest = Sha256::digest(canonical_key.as_bytes());
+    let trait_id = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    Ok(DynTraitInfo {
+        trait_id,
+        canonical_key,
+        poly_principal: principal,
+        auto_traits,
+    })
+}
+
+fn collect_dyn_in_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    raw_t: ty::Ty<'tcx>,
+    out: &mut Vec<DynTraitInfo<'tcx>>,
+) {
+    for arg in raw_t.walk() {
+        if let Some(nested) = arg.as_type()
+            && let ty::Dynamic(preds, ..) = *nested.kind()
+            && let Ok(info) = dyn_trait_info(tcx, preds, &mut Vec::new())
+        {
+            out.push(info);
+        }
+    }
+}
+
+fn collect_dyn_uses_from_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    mentioned: &[bool],
+    erased_blocks: &[bool],
+) -> BodyDynInfo<'tcx> {
+    let mut out = BodyDynInfo::default();
+    for (local, decl) in body.local_decls.iter_enumerated() {
+        let idx = local.as_usize();
+        if idx <= body.arg_count || mentioned[idx] {
+            collect_dyn_in_ty(tcx, decl.ty, &mut out.dyn_traits);
+        }
+    }
+    for (bb, block) in body.basic_blocks.iter_enumerated() {
+        if erased_blocks[bb.as_usize()] {
+            continue;
+        }
+        for stmt in &block.statements {
+            if let mir::StatementKind::Assign(assign) = &stmt.kind
+                && let mir::Rvalue::Cast(
+                    mir::CastKind::PointerCoercion(
+                        rustc_middle::ty::adjustment::PointerCoercion::Unsize,
+                        _,
+                    ),
+                    src_op,
+                    target_ty,
+                ) = &assign.1
+            {
+                let src_ty = src_op.ty(&body.local_decls, tcx);
+                collect_dyn_in_ty(tcx, src_ty, &mut out.dyn_traits);
+                collect_dyn_in_ty(tcx, *target_ty, &mut out.dyn_traits);
+                if !src_ty.has_non_region_param()
+                    && !target_ty.has_non_region_param()
+                    && !src_ty.has_non_region_infer()
+                    && !target_ty.has_non_region_infer()
+                    && !src_ty.references_error()
+                    && !target_ty.references_error()
+                {
+                    let (src_tail, dst_tail) = match (src_ty.kind(), target_ty.kind()) {
+                        (
+                            &ty::Ref(_, spt, _),
+                            &ty::Ref(_, dpt, _) | &ty::RawPtr(dpt, _),
+                        )
+                        | (&ty::RawPtr(spt, _), &ty::RawPtr(dpt, _)) => {
+                            tcx.struct_lockstep_tails_for_codegen(spt, dpt, typing_env)
+                        }
+                        _ => (src_ty, *target_ty),
+                    };
+                    if let ty::Dynamic(preds, ..) = *dst_tail.kind()
+                        && !src_tail.is_trait()
+                        && let Ok(info) = dyn_trait_info(tcx, preds, &mut Vec::new())
+                    {
+                        let trait_id = info.trait_id;
+                        out.dyn_traits.push(info);
+                        out.unsize_pairs.push((trait_id, src_tail));
+                    }
+                }
+            }
+        }
+        if let Some(term) = &block.terminator
+            && let mir::TerminatorKind::Call { func, .. } = &term.kind
+        {
+            collect_dyn_in_ty(tcx, func.ty(body, tcx), &mut out.dyn_traits);
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum RawTerminator {
     Resolved(ir::Terminator),
     LocalCall {
@@ -4132,15 +4493,25 @@ impl<'tcx> ExtractedBody<'tcx> {
         body_indices: &BTreeMap<u32, usize>,
         instance_indices: &[usize],
     ) -> Result<(ir::Body, Option<crate::ffi_exports::ExtractedFfiExport>)> {
+        self.resolve_with_vtables(body_indices, instance_indices, Vec::new())
+    }
+
+    pub(crate) fn resolve_with_vtables(
+        self,
+        body_indices: &BTreeMap<u32, usize>,
+        instance_indices: &[usize],
+        vtables: Vec<ir::VTableDesc>,
+    ) -> Result<(ir::Body, Option<crate::ffi_exports::ExtractedFfiExport>)> {
         if self.is_external {
             if !self.blocks.is_empty() {
                 return Err("external stub body must not contain basic blocks".into());
             }
-            return ir::Body::try_new_external_stub(
+            return ir::Body::try_new_external_stub_with_vtables(
                 self.arg_count,
                 self.is_unsafe,
                 self.local_tys,
                 self.identity,
+                vtables,
             )
             .map(|body| (body, None));
         }
@@ -4234,7 +4605,7 @@ impl<'tcx> ExtractedBody<'tcx> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let body = ir::Body::try_new_with_callees_and_abi(
+        let body = ir::Body::try_new_with_callees_abi_and_vtables(
             self.arg_count,
             self.is_unsafe,
             self.local_tys,
@@ -4242,6 +4613,7 @@ impl<'tcx> ExtractedBody<'tcx> {
             self.identity,
             self.callees,
             self.abi,
+            vtables,
         )?;
         Ok((body, self.ffi_export))
     }
@@ -5854,6 +6226,17 @@ fn terminator<'tcx>(
                     target: Some(target_bb.as_u32()),
                     unwind: unwind_action(*unwind, "call")?,
                 }
+            } else if let Some((trait_id, slot_idx)) =
+                virtual_trait_call(tcx, typing_env, callee_did, generic_args)?
+            {
+                RawTerminator::Resolved(ir::Terminator::VtableCall {
+                    trait_id,
+                    slot_idx,
+                    args,
+                    dst: local(destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "call")?,
+                })
             } else if let Some(path) = core_or_alloc_def_path(tcx, callee_did) {
                 // `core_or_alloc_def_path` pins the callee to the authenticated
                 // sysroot `core` or `alloc`, so neither a crate-local
@@ -6093,6 +6476,71 @@ fn check_drop_glue_tree<'tcx>(
 /// `#[track_caller]`), so its captured uninstantiated body is exactly the
 /// code the call executes.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L471-L476
+fn virtual_trait_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<(u32, usize)>> {
+    let resolved = match ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args) {
+        Ok(Some(ty::Instance {
+            def: ty::InstanceKind::Virtual(trait_item_id, slot_idx),
+            args: rcvr_args,
+        })) => (trait_item_id, slot_idx, rcvr_args),
+        _ => return Ok(None),
+    };
+    let (trait_item_id, slot_idx, rcvr_args) = resolved;
+    let path = canonical_def_path(tcx, trait_item_id);
+    if !trait_item_id.is_local() {
+        return Err(format!("non-local virtual trait call `{path}` is unsupported"));
+    }
+    if !matches!(tcx.def_kind(trait_item_id), DefKind::AssocFn) {
+        return Err(format!("virtual call to non-method `{path}` is unsupported"));
+    }
+    let gens = tcx.generics_of(trait_item_id);
+    if gens
+        .own_params
+        .iter()
+        .any(|p| !matches!(p.kind, ty::GenericParamDefKind::Lifetime))
+    {
+        return Err(format!(
+            "virtual call to generic trait method `{path}` is unsupported"
+        ));
+    }
+    if ctfe::def_requires_caller_location(tcx, def_id)
+        || ctfe::def_requires_caller_location(tcx, trait_item_id)
+        || tcx
+            .codegen_fn_attrs(trait_item_id)
+            .flags
+            .contains(CodegenFnAttrFlags::TRACK_CALLER)
+    {
+        return Err(format!(
+            "virtual call to #[track_caller] trait method `{path}` is unsupported"
+        ));
+    }
+    let bound_sig = tcx.fn_sig(trait_item_id).instantiate(tcx, rcvr_args);
+    let Ok(norm_sig) = tcx.try_normalize_erasing_regions(typing_env, bound_sig) else {
+        return Err(format!(
+            "failed to normalize virtual trait method signature `{path}`"
+        ));
+    };
+    let sig = tcx.instantiate_bound_regions_with_erased(norm_sig);
+    if sig.abi() != ExternAbi::Rust || sig.c_variadic() || sig.safety().is_unsafe() {
+        return Err(format!(
+            "unsafe, variadic, or non-Rust ABI virtual trait method `{path}` is unsupported"
+        ));
+    }
+    let Some(self_ty) = rcvr_args.first().and_then(|a| a.as_type()) else {
+        return Err(format!("missing virtual receiver type for `{path}`"));
+    };
+    let ir::Ty::DynTrait { trait_id } = ty(tcx, self_ty)? else {
+        return Err(format!(
+            "virtual receiver {self_ty:?} is not dyn Trait in `{path}`"
+        ));
+    };
+    Ok(Some((trait_id, slot_idx)))
+}
+
 fn local_trait_impl_callee<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -8271,7 +8719,7 @@ pub(crate) fn extract_stub_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
     features: crate::capture::FeaturePolicy<'_>,
-) -> Result<ExtractedBody<'tcx>> {
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     if let Some(intrinsic) = tcx.intrinsic(def) {
         return Err(format!(
             "intrinsic `{}` is unsupported: intrinsics cannot be stubbed",
@@ -8354,7 +8802,12 @@ pub(crate) fn extract_stub_body<'tcx>(
         ffi_export: None,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
-    Ok(extracted)
+    let mut dyn_info = BodyDynInfo::default();
+    collect_dyn_in_ty(tcx, signature.output(), &mut dyn_info.dyn_traits);
+    for &input in signature.inputs() {
+        collect_dyn_in_ty(tcx, input, &mut dyn_info.dyn_traits);
+    }
+    Ok((extracted, dyn_info))
 }
 
 /// Translate the provider's exact body, evaluating all `required_consts`
@@ -8366,7 +8819,7 @@ pub(crate) fn extract_body<'tcx>(
     body: &mir::Body<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
-) -> Result<ExtractedBody<'tcx>> {
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     body_inner(
         tcx,
         def,
@@ -8384,7 +8837,7 @@ pub(crate) fn extract_instantiated_body<'tcx>(
     resolved: &crate::mono::ResolvedMonoBody<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
-) -> Result<ExtractedBody<'tcx>> {
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     body_inner(
         tcx,
         resolved.resolved_local,
@@ -8404,7 +8857,7 @@ fn body_inner<'tcx>(
     typing_env: TypingEnv<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
-) -> Result<ExtractedBody<'tcx>> {
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     // Refuse intrinsics before reading the body: calls to an intrinsic need
     // not execute its fallback body. Once `#![feature(intrinsics)]` is
     // enabled, `intrinsic_raw` "Determines whether an item is an intrinsic"
@@ -8803,7 +9256,14 @@ fn body_inner<'tcx>(
     }
     let dummy_instance_indices = vec![0; extracted.instances.len()];
     let _ = extracted.clone().resolve(&dummy_indices, &dummy_instance_indices)?;
-    Ok(extracted)
+    let dyn_info = collect_dyn_uses_from_body(
+        tcx,
+        typing_env,
+        body,
+        &mentioned,
+        &panic_erasure.erased_blocks,
+    );
+    Ok((extracted, dyn_info))
 }
 
 #[cfg(test)]

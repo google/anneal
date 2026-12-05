@@ -962,6 +962,10 @@ pub enum Ty {
     /// non-generic enum with a variant that has fields, `Result<T, E>`, or an
     /// `Option<T>` whose payload has no [`Self::Option`] layout.
     AdtEnum(Box<AdtEnumTy>),
+    /// An existential trait object type (`Trusted.MirAst.MirTy.dynTrait`).
+    DynTrait { trait_id: u32 },
+    /// Symbolic vtable metadata pointer (`Trusted.MirAst.MirTy.dynMetadata`).
+    DynMetadata { trait_id: u32 },
 }
 
 impl Ty {
@@ -992,6 +996,8 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. }
             | Self::Vec { .. }
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
@@ -1030,7 +1036,7 @@ impl Ty {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/stack.rs#L610-L631
     pub fn is_sized(&self) -> bool {
         match self {
-            Self::Slice { .. } | Self::Str => false,
+            Self::Slice { .. } | Self::Str | Self::DynTrait { .. } => false,
             Self::Array { elem, .. } => elem.is_sized(),
             Self::Tuple { fields } => fields.iter().all(Self::is_sized),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_sized),
@@ -1045,6 +1051,7 @@ impl Ty {
             | Self::OverflowPair(_)
             | Self::Ref { .. }
             | Self::RawPtr { .. }
+            | Self::DynMetadata { .. }
             | Self::Vec { .. }
             | Self::Box { .. }
             | Self::RangeTo { .. }
@@ -1108,7 +1115,9 @@ impl Ty {
             | Self::Box { .. }
             | Self::RecAdt { .. }
             | Self::RecSelf { .. }
-            | Self::AdtEnum(_) => false,
+            | Self::AdtEnum(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1147,14 +1156,19 @@ impl Ty {
             // An inline recursive occurrence would have infinite layout.
             Self::RecSelf { .. } => None,
             Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
-                Some(if matches!(&**pointee, Self::Slice { .. } | Self::Str) {
+                Some(if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. }) {
                     (16, 3)
                 } else {
                     (8, 3)
                 })
             }
+            Self::DynMetadata { .. } => Some((8, 3)),
             Self::Box { pointee } => Some(
-                if matches!(&**pointee, Self::Slice { .. } | Self::Str) { (16, 3) } else { (8, 3) },
+                if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. }) {
+                    (16, 3)
+                } else {
+                    (8, 3)
+                },
             ),
             Self::Vec { .. } => Some((VEC_SIZE, VEC_ALIGN_LOG2)),
             Self::RangeTo { elem } | Self::RangeFrom { elem }
@@ -1172,13 +1186,14 @@ impl Ty {
                 // `Option<Box<T>>` and `Option<Vec<T>>` are niche-encoded
                 // owned handles; other payloads must be sized, reference-free,
                 // and option-payload-supported.
-                Self::Box { pointee } => {
-                    Some(if matches!(&**pointee, Self::Slice { .. } | Self::Str) {
+                Self::Box { pointee } => Some(
+                    if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. })
+                    {
                         (16, 3)
                     } else {
                         (8, 3)
-                    })
-                }
+                    },
+                ),
                 Self::Vec { .. } => Some((24, 3)),
                 Self::Bool | Self::Unit => Some((1, 0)),
                 inner => {
@@ -1193,6 +1208,7 @@ impl Ty {
             Self::Tuple { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::DynTrait { .. }
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
             | Self::Range { .. } => None,
@@ -1240,7 +1256,9 @@ impl Ty {
             | Self::Struct(_)
             | Self::RecAdt { .. }
             | Self::RecSelf { .. }
-            | Self::AdtEnum(_) => false,
+            | Self::AdtEnum(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1290,7 +1308,11 @@ impl Ty {
             Self::Ref { mutability: Mutability::Shared, pointee } => {
                 !matches!(
                     &**pointee,
-                    Self::Slice { .. } | Self::Str | Self::Ref { .. } | Self::RawPtr { .. }
+                    Self::Slice { .. }
+                        | Self::Str
+                        | Self::Ref { .. }
+                        | Self::RawPtr { .. }
+                        | Self::DynTrait { .. }
                 ) && self.is_supported_v2_local()
             }
             _ => self.is_owned_data() && !self.has_heap_handle_v2(),
@@ -1396,7 +1418,8 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Enum(_)
-            | Self::OverflowPair(_) => true,
+            | Self::OverflowPair(_)
+            | Self::DynMetadata { .. } => true,
             Self::Array { elem, .. } => elem.is_supported_v2_data() || elem.is_owned_data(),
             Self::Struct(_) => self.is_owned_data(),
             Self::Tuple { fields } => fields.iter().all(Self::is_supported_v2_local),
@@ -1413,6 +1436,7 @@ impl Ty {
             Self::Ref { mutability, pointee } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str if *mutability == Mutability::Shared => true,
+                Self::DynTrait { .. } => true,
                 Self::Vec { .. } | Self::Box { .. } => {
                     pointee.handle_payload_is_owned_data()
                 }
@@ -1429,13 +1453,18 @@ impl Ty {
                 } if *mutability == Mutability::Shared => {
                     !matches!(
                         &**inner_pt,
-                        Self::Slice { .. } | Self::Str | Self::Ref { .. } | Self::RawPtr { .. }
+                        Self::Slice { .. }
+                            | Self::Str
+                            | Self::Ref { .. }
+                            | Self::RawPtr { .. }
+                            | Self::DynTrait { .. }
                     ) && pointee.is_supported_v2_local()
                 }
                 other => other.is_supported_v2_pointee() || other.is_owned_data(),
             },
             Self::RawPtr { pointee, .. } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref(),
+                Self::DynTrait { .. } => true,
                 other => other.is_supported_v2_pointee(),
             },
             Self::RangeTo { elem } | Self::RangeFrom { elem } | Self::Range { elem } => {
@@ -1450,7 +1479,10 @@ impl Ty {
             // never is.
             Self::RecAdt { .. } => self.is_owned_data(),
             Self::AdtEnum(_) => self.is_owned_data() || self.is_ref_enum_v2(),
-            Self::Slice { .. } | Self::RecSelf { .. } | Self::Str => false,
+            Self::Slice { .. }
+            | Self::RecSelf { .. }
+            | Self::Str
+            | Self::DynTrait { .. } => false,
         }
     }
 
@@ -1485,7 +1517,9 @@ impl Ty {
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
-            | Self::RawPtr { .. } => false,
+            | Self::RawPtr { .. }
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1521,7 +1555,9 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::RecSelf { .. }
-            | Self::Str => false,
+            | Self::Str
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1555,7 +1591,9 @@ impl Ty {
             | Self::Ref { .. }
             | Self::Slice { .. }
             | Self::RecSelf { .. }
-            | Self::Str => false,
+            | Self::Str
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1624,6 +1662,47 @@ impl Ty {
         }
     }
 
+    /// Whether this type contains any `DynTrait` or `DynMetadata`, mirroring
+    /// `Trusted.MirSemantics.tyHasDynV2`.
+    pub fn has_dyn_v2(&self) -> bool {
+        match self {
+            Self::DynTrait { .. } | Self::DynMetadata { .. } => true,
+            Self::Tuple { fields } => fields.iter().any(Self::has_dyn_v2),
+            Self::Struct(sty) => sty.fields().iter().any(Self::has_dyn_v2),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_dyn_v2),
+            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
+                pointee.has_dyn_v2()
+            }
+            Self::Slice { elem }
+            | Self::Array { elem, .. }
+            | Self::Vec { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem }
+            | Self::Option { elem } => elem.has_dyn_v2(),
+            Self::RecAdt { defn, .. } => defn.has_dyn_v2(),
+            Self::Bool
+            | Self::Char
+            | Self::Str
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Int(_)
+            | Self::Enum(_)
+            | Self::OverflowPair(_)
+            | Self::RecSelf { .. } => false,
+        }
+    }
+
+    /// Whether this type is an admissible concrete receiver behind a
+    /// `VTableDesc`, mirroring `Trusted.MirSemantics.isDynV2ConcreteTyCore`.
+    pub fn is_dyn_v2_concrete_ty(&self) -> bool {
+        (self.is_supported_v2_pointee() || self.is_owned_data())
+            && !self.has_dyn_v2()
+            && self.is_sized()
+            && self.rec_ty_wf(None)
+    }
+
     /// Whether this type uses Profile v2 extensions.
     pub fn is_profile_v2(&self) -> bool {
         match self {
@@ -1642,7 +1721,9 @@ impl Ty {
             | Self::Option { .. }
             | Self::RecAdt { .. }
             | Self::RecSelf { .. }
-            | Self::AdtEnum(_) => true,
+            | Self::AdtEnum(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => true,
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -1713,7 +1794,9 @@ impl Ty {
             | Self::Never
             | Self::Int(_)
             | Self::Enum(_)
-            | Self::OverflowPair(_) => true,
+            | Self::OverflowPair(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => true,
         }
     }
 
@@ -1880,7 +1963,9 @@ impl Ty {
             | Self::Never
             | Self::Int(_)
             | Self::Enum(_)
-            | Self::OverflowPair(_) => Ok(()),
+            | Self::OverflowPair(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => Ok(()),
         }
     }
 
@@ -1973,7 +2058,9 @@ impl Ty {
             | Self::Str
             | Self::Int(_)
             | Self::Enum(_)
-            | Self::OverflowPair(_) => {}
+            | Self::OverflowPair(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => {}
         }
     }
 
@@ -2004,6 +2091,7 @@ impl Ty {
             }
             Self::RecAdt { defn, .. } => 2 + defn.ast_nodes(),
             Self::RecSelf { .. } => 2,
+            Self::DynTrait { .. } | Self::DynMetadata { .. } => 2,
             Self::AdtEnum(aty) => {
                 1 + aty.layout().discriminants().len()
                     + aty.variants().iter().map(Self::ast_nodes).sum::<usize>()
@@ -2578,7 +2666,9 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             | Ty::RangeTo { .. }
             | Ty::RangeFrom { .. }
             | Ty::Range { .. }
-            | Ty::Option { .. },
+            | Ty::Option { .. }
+            | Ty::DynTrait { .. }
+            | Ty::DynMetadata { .. },
             _,
         ) => Err(format!("constants of compound/pointer type {ty:?} are unsupported")),
         (Ty::Enum(ety), lit) => match (ety.tag_repr, lit) {
@@ -3185,6 +3275,12 @@ pub enum CoreCallOp {
     PartialEqNe {
         ty: Ty,
     },
+    MemSizeOfVal {
+        ty: Ty,
+    },
+    MemAlignOfVal {
+        ty: Ty,
+    },
 }
 
 /// A `core::num` arithmetic method that Profile v1 calls through its pinned
@@ -3226,6 +3322,34 @@ pub enum CallVia {
     /// with the two arguments unchanged and mapping its `Option<Ordering>` to
     /// a `bool`.
     PartialOrd { greater: bool, or_equal: bool },
+}
+
+/// A single virtual method slot inside [`VTableDesc`]
+/// (`Trusted.MirAst.VTableMethodEntry`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct VTableMethodEntry {
+    pub slot_idx: usize,
+    pub callee: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_mut: bool,
+}
+
+/// Static vtable descriptor for one `(trait_id, concrete_ty)` pair
+/// (`Trusted.MirAst.VTableDesc`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct VTableDesc {
+    pub trait_id: u32,
+    pub concrete_ty: Ty,
+    pub size: usize,
+    pub align_log2: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<VTableMethodEntry>,
+}
+
+impl VTableDesc {
+    fn ast_nodes(&self) -> usize {
+        4 + self.concrete_ty.ast_nodes() + self.methods.len() * 3
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -3287,6 +3411,16 @@ pub enum Terminator {
     CallVia {
         via: CallVia,
         callee: usize,
+        args: Vec<Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    /// Dynamic dispatch through a trait-object vtable slot
+    /// (`Trusted.MirAst.TerminatorKind.vtableCall`).
+    VtableCall {
+        trait_id: u32,
+        slot_idx: usize,
         args: Vec<Operand>,
         dst: u32,
         target: Option<u32>,
@@ -3421,6 +3555,8 @@ impl Terminator {
                     | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
                     CoreCallOp::MemReplace { ty }
                     | CoreCallOp::MemSizeOf { ty }
+                    | CoreCallOp::MemSizeOfVal { ty }
+                    | CoreCallOp::MemAlignOfVal { ty }
                     | CoreCallOp::PartialEqNe { ty }
                     | CoreCallOp::DefaultVal { ty }
                     | CoreCallOp::ScalarClone { ty } => 1 + ty.ast_nodes(),
@@ -3483,7 +3619,9 @@ impl Terminator {
             Self::Call { args, .. } | Self::SysrootCall { args, .. } | Self::CallNe { args, .. } => {
                 2 + args.iter().map(Operand::ast_nodes).sum::<usize>()
             }
-            Self::CallVia { args, .. } => 3 + args.iter().map(Operand::ast_nodes).sum::<usize>(),
+            Self::CallVia { args, .. } | Self::VtableCall { args, .. } => {
+                3 + args.iter().map(Operand::ast_nodes).sum::<usize>()
+            }
             Self::Drop { place, .. } => 2 + place.ast_nodes(),
         }
     }
@@ -3606,6 +3744,11 @@ fn check_unary_types(op: UnOp, op_ty: &Ty, dst_ty: &Ty) -> Result<(), String> {
                 {
                     Ok(())
                 }
+                (Ty::DynTrait { trait_id }, _)
+                    if *dst_ty == Ty::DynMetadata { trait_id: *trait_id } =>
+                {
+                    Ok(())
+                }
                 (pt, _) if pt.is_sized() && *dst_ty == Ty::Unit => Ok(()),
                 _ => Err(format!(
                     "invalid PtrMetadata destination {dst_ty:?} for {op_ty:?}"
@@ -3618,6 +3761,11 @@ fn check_unary_types(op: UnOp, op_ty: &Ty, dst_ty: &Ty) -> Result<(), String> {
                             width: IntWidth::Isize,
                             signed: false,
                         }) =>
+                {
+                    Ok(())
+                }
+                Ty::DynTrait { trait_id }
+                    if *dst_ty == Ty::DynMetadata { trait_id: *trait_id } =>
                 {
                     Ok(())
                 }
@@ -3761,6 +3909,18 @@ fn check_cast_types(kind: CastKind, src_ty: &Ty, cast_ty: &Ty, dst_ty: &Ty) -> R
                 {
                     Ok(())
                 }
+                (Ty::DynTrait { trait_id: t1 }, Ty::DynTrait { trait_id: t2 })
+                    if t1 == t2
+                        && !(*src_mut == Mutability::Shared && *dst_mut == Mutability::Mut) =>
+                {
+                    Ok(())
+                }
+                (src, Ty::DynTrait { .. })
+                    if src.is_dyn_v2_concrete_ty()
+                        && !(*src_mut == Mutability::Shared && *dst_mut == Mutability::Mut) =>
+                {
+                    Ok(())
+                }
                 _ => Err(format!(
                     "unsupported Unsize cast from {src_ty:?} to {cast_ty:?}"
                 )),
@@ -3847,6 +4007,8 @@ fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Result<(), St
         | Ty::Option { .. }
         | Ty::RecAdt { .. }
         | Ty::RecSelf { .. }
+        | Ty::DynTrait { .. }
+        | Ty::DynMetadata { .. }
         | Ty::AdtEnum(_) => Err(format!(
             "SwitchInt operand type {discr_ty:?} is not primitive-switchable"
         )),
@@ -3921,7 +4083,8 @@ fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool {
         Terminator::Call { args, dst, .. }
         | Terminator::SysrootCall { args, dst, .. }
         | Terminator::CallNe { args, dst, .. }
-        | Terminator::CallVia { args, dst, .. } => {
+        | Terminator::CallVia { args, dst, .. }
+        | Terminator::VtableCall { args, dst, .. } => {
             args.iter().any(|op| operand_mentions_local_v2(op, lid)) || *dst == lid
         }
         Terminator::Drop { place, .. } => place_mentions_local_v2(place, lid),
@@ -4182,6 +4345,11 @@ pub struct Body {
     /// on every body.
     #[serde(default, skip_serializing_if = "AbiKind::is_rust")]
     abi: AbiKind,
+    /// Program-wide vtable descriptors attached when `vtables` is non-empty
+    /// (`Trusted.MirAst.Body.vtables`). Omitted from `capture.json` when empty
+    /// so non-`dyn` captures keep exact manifest bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    vtables: Vec<VTableDesc>,
     /// Intra-crate static `ty::FnDef` callee identities extracted from MIR
     /// assign-rvalue operands and call/branch/assert terminators for Tarjan SCC
     /// `.olean` sharding. Omitted from `capture.json` and projected into
@@ -4194,11 +4362,28 @@ impl Body {
     /// Validate and construct a signature-only external stub body
     /// (`is_external = true`, `blocks = []`), mirroring
     /// `Trusted.MirSemantics.StubBodyStaticAdmittedV2`.
+    #[cfg(test)]
     pub fn try_new_external_stub(
         arg_count: usize,
         is_unsafe: bool,
         local_tys: Vec<Ty>,
         identity: String,
+    ) -> Result<Self, String> {
+        Self::try_new_external_stub_with_vtables(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            identity,
+            Vec::new(),
+        )
+    }
+
+    pub fn try_new_external_stub_with_vtables(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        identity: String,
+        vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
         if identity.is_empty() {
             return Err("captured function identity must not be empty".into());
@@ -4229,6 +4414,7 @@ impl Body {
             identity,
             is_external: true,
             abi: AbiKind::Rust,
+            vtables,
             callees: BTreeSet::new(),
         })
     }
@@ -4271,6 +4457,7 @@ impl Body {
         )
     }
 
+    #[cfg(test)]
     pub fn try_new_with_callees_and_abi(
         arg_count: usize,
         is_unsafe: bool,
@@ -4279,6 +4466,28 @@ impl Body {
         identity: String,
         callees: BTreeSet<String>,
         abi: AbiKind,
+    ) -> Result<Self, String> {
+        Self::try_new_with_callees_abi_and_vtables(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            blocks,
+            identity,
+            callees,
+            abi,
+            Vec::new(),
+        )
+    }
+
+    pub fn try_new_with_callees_abi_and_vtables(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        blocks: Vec<Block>,
+        identity: String,
+        callees: BTreeSet<String>,
+        abi: AbiKind,
+        vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
         if identity.is_empty() {
             return Err("captured function identity must not be empty".into());
@@ -4377,7 +4586,8 @@ impl Body {
                 | Terminator::Call { args, .. }
                 | Terminator::SysrootCall { args, .. }
                 | Terminator::CallNe { args, .. }
-                | Terminator::CallVia { args, .. } => {
+                | Terminator::CallVia { args, .. }
+                | Terminator::VtableCall { args, .. } => {
                     for op in args {
                         record_move_operand(op, &mut promoted_locals);
                     }
@@ -5666,6 +5876,20 @@ impl Body {
                                 && ty.v2_layout().is_some()
                                 && dst_ty == usize_ty => {}
                         (
+                            CoreCallOp::MemSizeOfVal { ty } | CoreCallOp::MemAlignOfVal { ty },
+                            [Ty::Ref { pointee, .. }],
+                        ) if **pointee == *ty
+                            && dst_ty == usize_ty
+                            && match ty {
+                                Ty::DynTrait { .. } | Ty::Str => true,
+                                Ty::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
+                                sized => {
+                                    sized.is_sized()
+                                        && sized.is_supported_v2_local()
+                                        && sized.v2_layout().is_some()
+                                }
+                            } => {}
+                        (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
                             [Ty::Ref { pointee, .. }],
                         ) if inner.is_sized_no_ref()
@@ -6010,6 +6234,35 @@ impl Body {
                         check_block(*target_block)?;
                     }
                 }
+                Terminator::VtableCall {
+                    trait_id,
+                    args,
+                    dst,
+                    target,
+                    ..
+                } => {
+                    let arg_tys = args
+                        .iter()
+                        .map(|op| check_operand(&local_tys, op))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    check_local(&local_tys, *dst, "vtable call destination")?;
+                    check_move_disjoint(args, *dst)?;
+                    let Some(Ty::Ref { pointee, .. }) = arg_tys.first() else {
+                        return Err(format!(
+                            "VtableCall receiver must be &dyn Trait, got {:?}",
+                            arg_tys.first()
+                        ));
+                    };
+                    if **pointee != (Ty::DynTrait { trait_id: *trait_id }) {
+                        return Err(format!(
+                            "VtableCall trait_id {trait_id} disagrees with receiver {pointee:?}"
+                        ));
+                    }
+                    let Some(target_block) = target else {
+                        return Err("diverging VtableCall without return target is unsupported".into());
+                    };
+                    check_block(*target_block)?;
+                }
                 Terminator::CallVia {
                     via,
                     args,
@@ -6265,6 +6518,7 @@ impl Body {
             identity,
             is_external: false,
             abi,
+            vtables,
             callees,
         })
     }
@@ -6283,6 +6537,10 @@ impl Body {
 
     pub const fn abi(&self) -> AbiKind {
         self.abi
+    }
+
+    pub fn vtables(&self) -> &[VTableDesc] {
+        &self.vtables
     }
 
     pub fn local_tys(&self) -> &[Ty] {
@@ -6308,11 +6566,15 @@ impl Body {
     /// rules, described for diagnostics, or `None` if the body stays in
     /// Profile v1.
     ///
-    /// [`Program::try_new_with_options`] names this construct when it refuses
-    /// a Profile v1 call, so users can find which body selected Profile v2.
+    /// [`Program::try_new_with_options_and_vtables`] names this construct when
+    /// it refuses a Profile v1 call, so users can find which body selected
+    /// Profile v2.
     pub fn profile_v2_trigger(&self) -> Option<String> {
         if self.is_external {
             return Some("external stub declaration".into());
+        }
+        if !self.vtables.is_empty() {
+            return Some("body carries trait-object vtable descriptors".into());
         }
         let v2_local = self.local_tys.iter().enumerate().find(|(_, ty)| ty.is_profile_v2());
         if let Some((idx, ty)) = v2_local {
@@ -6431,6 +6693,11 @@ impl Body {
                 Terminator::CallVia { via, callee, .. } => {
                     return Some(format!("bb{bb} terminator: `{via:?}` via body {callee}"));
                 }
+                Terminator::VtableCall { trait_id, slot_idx, .. } => {
+                    return Some(format!(
+                        "bb{bb} terminator: virtual call on trait {trait_id} slot {slot_idx}"
+                    ));
+                }
                 Terminator::Drop { place, .. } => {
                     return Some(format!("bb{bb} terminator: `Drop` of {place:?}"));
                 }
@@ -6458,6 +6725,7 @@ impl Body {
         self.identity_ast_nodes()
             + self.local_tys.iter().map(Ty::ast_nodes).sum::<usize>()
             + self.blocks.iter().map(Block::ast_nodes).sum::<usize>()
+            + self.vtables.iter().map(VTableDesc::ast_nodes).sum::<usize>()
     }
 
     fn identity_ast_nodes(&self) -> usize {
@@ -6495,6 +6763,9 @@ impl Body {
     /// Visit every type written in this body: local types, projection field
     /// types, constant types, and the types carried by rvalues and core calls.
     fn for_each_ty(&self, f: &mut dyn FnMut(&Ty)) {
+        for vt in &self.vtables {
+            f(&vt.concrete_ty);
+        }
         for ty in &self.local_tys {
             f(ty);
         }
@@ -6582,6 +6853,8 @@ impl Body {
                         | CoreCallOp::MemReplace { ty }
                         | CoreCallOp::DefaultVal { ty }
                         | CoreCallOp::MemSizeOf { ty }
+                        | CoreCallOp::MemSizeOfVal { ty }
+                        | CoreCallOp::MemAlignOfVal { ty }
                         | CoreCallOp::BoxNew { pointee: ty }
                         | CoreCallOp::ArrayEq { elem: ty, .. }
                         | CoreCallOp::SliceIndexRange { elem: ty, .. }
@@ -6654,7 +6927,8 @@ impl Body {
                 }
                 Terminator::Call { args, .. }
                 | Terminator::CallNe { args, .. }
-                | Terminator::SysrootCall { args, .. } => {
+                | Terminator::SysrootCall { args, .. }
+                | Terminator::VtableCall { args, .. } => {
                     for a in args {
                         a.for_each_ty(f);
                     }
@@ -6755,7 +7029,68 @@ pub struct Program {
     panic: PanicStrategy,
     has_local_panic_handler: bool,
     mir_profile_version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    vtables: Vec<VTableDesc>,
     bodies: Vec<Body>,
+}
+
+fn validate_vtable_desc(vt: &VTableDesc, bodies: &[Body]) -> Result<(), String> {
+    if !vt.concrete_ty.is_dyn_v2_concrete_ty() {
+        return Err(format!(
+            "vtable concrete receiver type {:?} is not an admissible Profile v2 dyn receiver",
+            vt.concrete_ty
+        ));
+    }
+    if vt.concrete_ty.v2_layout() != Some((vt.size, vt.align_log2)) {
+        return Err(format!(
+            "vtable layout ({}, {}) disagrees with concrete receiver type {:?}",
+            vt.size, vt.align_log2, vt.concrete_ty
+        ));
+    }
+    let mut seen_slots = BTreeSet::new();
+    for entry in &vt.methods {
+        if !seen_slots.insert(entry.slot_idx) {
+            return Err(format!(
+                "duplicate vtable method slot index {} on trait {}",
+                entry.slot_idx, vt.trait_id
+            ));
+        }
+        let callee_body = bodies.get(entry.callee).ok_or_else(|| {
+            format!(
+                "vtable method callee index {} out of bounds for {} bodies",
+                entry.callee,
+                bodies.len()
+            )
+        })?;
+        if callee_body.is_external || callee_body.is_unsafe {
+            return Err(format!(
+                "vtable method callee {} must be non-external and safe",
+                callee_body.identity
+            ));
+        }
+        if callee_body.arg_count == 0 || callee_body.arg_count >= callee_body.local_tys.len() {
+            return Err(format!(
+                "vtable method callee {} has invalid argument count {}",
+                callee_body.identity, callee_body.arg_count
+            ));
+        }
+        let expected_self = Ty::Ref {
+            mutability: if entry.requires_mut {
+                Mutability::Mut
+            } else {
+                Mutability::Shared
+            },
+            pointee: Box::new(vt.concrete_ty.clone()),
+        };
+        if callee_body.local_tys.get(1) != Some(&expected_self) {
+            return Err(format!(
+                "vtable method callee {} self parameter {:?} disagrees with expected {expected_self:?}",
+                callee_body.identity,
+                callee_body.local_tys.get(1)
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl Program {
@@ -6764,12 +7099,31 @@ impl Program {
         Self::try_new_with_options(scope, false, PanicStrategy::Unwind, false, bodies)
     }
 
+    #[cfg(test)]
     pub fn try_new_with_options(
         scope: Scope,
         overflow_checks: bool,
         panic: PanicStrategy,
         has_local_panic_handler: bool,
         bodies: Vec<Body>,
+    ) -> Result<Self, String> {
+        Self::try_new_with_options_and_vtables(
+            scope,
+            overflow_checks,
+            panic,
+            has_local_panic_handler,
+            bodies,
+            Vec::new(),
+        )
+    }
+
+    pub fn try_new_with_options_and_vtables(
+        scope: Scope,
+        overflow_checks: bool,
+        panic: PanicStrategy,
+        has_local_panic_handler: bool,
+        bodies: Vec<Body>,
+        vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
         if let Scope::SelectedUnit { roots, instantiations } = &scope
             && roots.is_empty()
@@ -6789,9 +7143,99 @@ impl Program {
                 ));
             }
         }
-        check_rec_tys(bodies.iter().flat_map(|b| b.local_tys.iter()))?;
+        check_rec_tys(
+            bodies
+                .iter()
+                .flat_map(|b| b.local_tys.iter())
+                .chain(vtables.iter().map(|vt| &vt.concrete_ty)),
+        )?;
+        let mut seen_vtable_keys: Vec<(u32, &Ty)> = Vec::with_capacity(vtables.len());
+        for vt in &vtables {
+            validate_vtable_desc(vt, &bodies)?;
+            if seen_vtable_keys
+                .iter()
+                .any(|(tid, cty)| *tid == vt.trait_id && **cty == vt.concrete_ty)
+            {
+                return Err(format!(
+                    "duplicate vtable entry for trait {} and concrete type {:?}",
+                    vt.trait_id, vt.concrete_ty
+                ));
+            }
+            seen_vtable_keys.push((vt.trait_id, &vt.concrete_ty));
+        }
         for body in &bodies {
+            if body.vtables != vtables {
+                return Err(format!(
+                    "body {} vtables disagree with program vtables",
+                    body.identity
+                ));
+            }
             for block in &body.blocks {
+                if let Terminator::VtableCall {
+                    trait_id,
+                    slot_idx,
+                    args,
+                    dst,
+                    ..
+                } = &block.terminator
+                {
+                    let Some(Operand::Copy { local: recv_local } | Operand::Move { local: recv_local }) =
+                        args.first()
+                    else {
+                        return Err("VtableCall self receiver must be a local operand".into());
+                    };
+                    let Ty::Ref { mutability: recv_mut, .. } = &body.local_tys[*recv_local as usize]
+                    else {
+                        return Err("VtableCall self receiver must be &dyn Trait".into());
+                    };
+                    for vt in vtables.iter().filter(|vt| vt.trait_id == *trait_id) {
+                        if let Some(entry) = vt.methods.iter().find(|e| e.slot_idx == *slot_idx) {
+                            let callee_body = &bodies[entry.callee];
+                            if entry.requires_mut && *recv_mut != Mutability::Mut {
+                                return Err(format!(
+                                    "VtableCall on shared &dyn Trait invokes &mut method {}",
+                                    callee_body.identity
+                                ));
+                            }
+                            if args.len() != callee_body.arg_count {
+                                return Err(format!(
+                                    "vtable call argument count {} disagrees with callee {} arity {}",
+                                    args.len(),
+                                    callee_body.identity,
+                                    callee_body.arg_count
+                                ));
+                            }
+                            let dst_ty = &body.local_tys[*dst as usize];
+                            if *dst_ty != callee_body.local_tys[0] {
+                                return Err(format!(
+                                    "vtable call destination {dst_ty:?} disagrees with callee {} return type {:?}",
+                                    callee_body.identity,
+                                    callee_body.local_tys[0]
+                                ));
+                            }
+                            for (idx, arg) in args.iter().enumerate().skip(1) {
+                                let arg_ty = match arg {
+                                    Operand::Copy { local } | Operand::Move { local } => {
+                                        &body.local_tys[*local as usize]
+                                    }
+                                    Operand::Constant { ty, .. } => ty,
+                                    Operand::CopyPlace { .. } | Operand::MovePlace { .. } => {
+                                        return Err(format!(
+                                            "vtable call argument {idx} must be unprojected"
+                                        ));
+                                    }
+                                };
+                                let param_ty = &callee_body.local_tys[1 + idx];
+                                if arg_ty != param_ty {
+                                    return Err(format!(
+                                        "vtable call argument {idx} type {arg_ty:?} disagrees with callee {} parameter {param_ty:?}",
+                                        callee_body.identity
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Terminator::CallVia {
                     via,
                     callee,
@@ -6863,7 +7307,8 @@ impl Program {
                 }
             }
         }
-        let uses_profile_v2 = bodies.iter().any(|body| body.profile_v2_trigger().is_some());
+        let uses_profile_v2 =
+            !vtables.is_empty() || bodies.iter().any(|body| body.profile_v2_trigger().is_some());
         let mir_profile_version = if uses_profile_v2 { 2 } else { 1 };
         Ok(Self {
             scope,
@@ -6871,6 +7316,7 @@ impl Program {
             panic,
             has_local_panic_handler,
             mir_profile_version,
+            vtables,
             bodies,
         })
     }
@@ -6893,6 +7339,10 @@ impl Program {
 
     pub fn mir_profile_version(&self) -> u32 {
         self.mir_profile_version
+    }
+
+    pub fn vtables(&self) -> &[VTableDesc] {
+        &self.vtables
     }
 
     pub fn bodies(&self) -> &[Body] {
@@ -7104,6 +7554,7 @@ impl Manifest {
                     | Terminator::Assert { .. }
                     | Terminator::CoreCall { .. }
                     | Terminator::SysrootCall { .. }
+                    | Terminator::VtableCall { .. }
                     | Terminator::Drop { .. }
                     | Terminator::Ret
                     | Terminator::Unreachable
@@ -7114,14 +7565,34 @@ impl Manifest {
                     .and_then(|opt| *opt)
                     .ok_or_else(|| format!("call callee index {} out of bounds", *callee))?;
             }
+            for vt in &mut body.vtables {
+                for entry in &mut vt.methods {
+                    entry.callee = old_to_new
+                        .get(entry.callee)
+                        .and_then(|opt| *opt)
+                        .ok_or_else(|| {
+                            format!("vtable callee index {} out of bounds", entry.callee)
+                        })?;
+                }
+            }
             new_bodies.push(body);
         }
-        self.program = Program::try_new_with_options(
+        let mut new_vtables = std::mem::take(&mut self.program.vtables);
+        for vt in &mut new_vtables {
+            for entry in &mut vt.methods {
+                entry.callee = old_to_new
+                    .get(entry.callee)
+                    .and_then(|opt| *opt)
+                    .ok_or_else(|| format!("vtable callee index {} out of bounds", entry.callee))?;
+            }
+        }
+        self.program = Program::try_new_with_options_and_vtables(
             self.program.scope.clone(),
             self.program.overflow_checks,
             self.program.panic,
             self.program.has_local_panic_handler,
             new_bodies,
+            new_vtables,
         )?;
         for sel in &mut self.selected {
             sel.body_index = old_to_new

@@ -107,11 +107,13 @@ theorem execProgV2_of_symExecTreeV2 {p : Program} {defId : DefId} {body : Body}
       RunsV2 (entryProgForBody p defId) (fun o => o = out)
         (stateV2 fr q.callerMem memState))
     (hHolds : SymTreeHoldsV2 (entryProgForBody p defId) q (fun o => o = out)
-      onCutBlock onCutCall tree) :
+      onCutBlock onCutCall tree)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     ∃ execFuel : Nat,
       execProgV2 (entryProgForBody p defId) execFuel q (fun o => o = out) := by
   let ctx : BodyCtx := ⟨p, defId, body⟩
-  have hInit := ctx.initStateV2_ok_frameV2 hBody hAdm hValid hNoRaw
+  have hInit := ctx.initStateV2_ok_frameV2 hBody hAdm hValid hNoRaw hNoDyn
   have hConc := initSymFrameV2_concretize (defId := defId) (cm := q.callerMem) hArgLen
   have hWf := initSymFrameV2_locals_wf defId body
   have hBody' :
@@ -169,16 +171,20 @@ theorem safeTwinV2QueryEquiv_of_symExecTreeV2
         (stateV2 fr qCand.callerMem memState))
     (hHoldsC : SymTreeHoldsV2 (entryProgForBody pCand candId) qCand
       (fun o => o = outCand) onCutBlockC onCutCallC treeC)
-    (hRel : relOut outSafe outCand) :
+    (hRel : relOut outSafe outCand)
+    (hNoDynS : tyListHasDynV2
+      ((bodySafe.locals.drop 1).take bodySafe.argumentCount) = false := by rfl)
+    (hNoDynC : tyListHasDynV2
+      ((bodyCand.locals.drop 1).take bodyCand.argumentCount) = false := by rfl) :
     SafeTwinV2QueryEquiv
       (entryProgForBody pSafe safeId) (entryProgForBody pCand candId)
       qSafe qCand relOut := by
   let ⟨fS, hES⟩ :=
     execProgV2_of_symExecTreeV2 hBodyS hAdmS hValidS hNoRawS hArgLenS hExecS
-      hCutBS hCutCS hHoldsS
+      hCutBS hCutCS hHoldsS hNoDynS
   let ⟨fC, hEC⟩ :=
     execProgV2_of_symExecTreeV2 hBodyC hAdmC hValidC hNoRawC hArgLenC hExecC
-      hCutBC hCutCC hHoldsC
+      hCutBC hCutCC hHoldsC hNoDynC
   exact safeTwinV2QueryEquiv_of_execProgV2 hES hEC hRel
 
 /-- Lift two `symExecTreeV2` derivations into `ExecUbRefines MirProfileV2
@@ -228,7 +234,11 @@ theorem execUbRefines_mirV2_of_symExecTreeV2
         (stateV2 fr qCand.callerMem memState))
     (hHoldsC : SymTreeHoldsV2 (entryProgForBody pCand candId) qCand
       (fun o => o = outCand) onCutBlockC onCutCallC treeC)
-    (hRel : relOut outSafe outCand) :
+    (hRel : relOut outSafe outCand)
+    (hNoDynS : tyListHasDynV2
+      ((bodySafe.locals.drop 1).take bodySafe.argumentCount) = false := by rfl)
+    (hNoDynC : tyListHasDynV2
+      ((bodyCand.locals.drop 1).take bodyCand.argumentCount) = false := by rfl) :
     ExecUbRefines MirProfileV2 MirProfileV2
       (entryProgForBody pSafe safeId) (entryProgForBody pCand candId)
       qSafe qCand
@@ -239,7 +249,8 @@ theorem execUbRefines_mirV2_of_symExecTreeV2
   execUbRefines_mirV2_of_safeTwinV2
     (safeTwinV2QueryEquiv_of_symExecTreeV2
       hBodyS hAdmS hValidS hNoRawS hArgLenS hExecS hCutBS hCutCS hHoldsS
-      hBodyC hAdmC hValidC hNoRawC hArgLenC hExecC hCutBC hCutCC hHoldsC hRel)
+      hBodyC hAdmC hValidC hNoRawC hArgLenC hExecC hCutBC hCutCC hHoldsC hRel
+      hNoDynS hNoDynC)
 
 /-- Monotonicity of `execOutcomeStateV2` in its normal-termination
 postcondition. -/
@@ -836,12 +847,14 @@ theorem execUbRefines_cpp_to_mirV2_of_symExecTreeV2_on_defined
     (hHoldsR : SymTreeHoldsV2 (entryProgForBody pR defIdR) qR
       (fun o => o = outR) onCutBlock onCutCall treeR)
     (hRelDef :
-      rel.onDefined (mapCppTerminalOut outC) (mapMirTerminalOut outR)) :
+      rel.onDefined (mapCppTerminalOut outC) (mapMirTerminalOut outR))
+    (hNoDynR : tyListHasDynV2
+      ((bodyR.locals.drop 1).take bodyR.argumentCount) = false := by rfl) :
     ExecUbRefines (CppProfileRung0 policy records) MirProfileV2
       pC (entryProgForBody pR defIdR) qC qR rel := by
   let ⟨fR, hER⟩ :=
     execProgV2_of_symExecTreeV2 hBodyR hAdmR hValidR hNoRawR hArgLenR hExecR
-      hCutBR hCutCR hHoldsR
+      hCutBR hCutCR hHoldsR hNoDynR
   exact execUbRefines_cpp_to_mirV2_on_defined hInitC hReachC hDoneC hER hRelDef
 
 /-- Bridge a C11 `CppFaultsUB` witness and a Rust `symExecTreeV2` proof into
@@ -876,12 +889,14 @@ theorem execUbRefines_cpp_to_mirV2_of_symExecTreeV2_on_baseUB
         (stateV2 fr qR.callerMem memState))
     (hHoldsR : SymTreeHoldsV2 (entryProgForBody pR defIdR) qR
       (fun o => o = outR) onCutBlock onCutCall treeR)
-    (hOnUB : rel.onBaseUB (mapMirTerminalOut outR)) :
+    (hOnUB : rel.onBaseUB (mapMirTerminalOut outR))
+    (hNoDynR : tyListHasDynV2
+      ((bodyR.locals.drop 1).take bodyR.argumentCount) = false := by rfl) :
     ExecUbRefines (CppProfileRung0 policy records) MirProfileV2
       pC (entryProgForBody pR defIdR) qC qR rel := by
   let ⟨fR, hER⟩ :=
     execProgV2_of_symExecTreeV2 hBodyR hAdmR hValidR hNoRawR hArgLenR hExecR
-      hCutBR hCutCR hHoldsR
+      hCutBR hCutCR hHoldsR hNoDynR
   exact execUbRefines_cpp_to_mirV2_on_baseUB hNotReq hCppUB hER hOnUB
 
 /-- Build `SourceNonUBWitness` for `CppProfileRung0` from a single terminating

@@ -86,6 +86,10 @@ flow. -/
     match optTgt with
     | some tgt => [tgt]
     | none => []
+  | .vtableCall _ _ _ _ optTgt _ =>
+    match optTgt with
+    | some tgt => [tgt]
+    | none => []
   | .drop _ target _ => [target]
   | .return_ => []
   | .unreachable => []
@@ -304,12 +308,14 @@ theorem symExecV2_entry_wpUntilOkV2 {p : Program} {defId : DefId} {body : Body}
       ∃ stepFuel, wpUntilOkV2 (entryProgForBody p defId) stop post stepFuel
         (stateV2 fr q.callerMem memState))
     (hHolds : SymTreeHoldsV2 (entryProgForBody p defId) q post onCutBlock
-      onCutCall tree) :
+      onCutCall tree)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     ∃ s0 f0,
       initStateV2 (entryProgForBody p defId) q = .ok s0 ∧
       wpUntilOkV2 (entryProgForBody p defId) stop post f0 s0 := by
   let ctx : BodyCtx := ⟨p, defId, body⟩
-  have hInit := ctx.initStateV2_ok_frameV2 hBody hAdm hValid hNoRaw
+  have hInit := ctx.initStateV2_ok_frameV2 hBody hAdm hValid hNoRaw hNoDyn
   have hConc := initSymFrameV2_concretize (defId := defId) (cm := q.callerMem) hArgLen
   have hWf := initSymFrameV2_locals_wf defId body
   have hBody' : Trusted.MirSemantics.getElem? (entryProgForBody p defId).bodies defId =
@@ -345,12 +351,14 @@ theorem symExecV2_entry_wpUntilOkV2_forArgs {p : Program} {defId : DefId}
     (hHolds : SymTreeHoldsV2From (entryProgForBody p defId) q
       (entryMemoryForArgsV2 q.callerMem
         ((body.locals.drop 1).take body.argumentCount) q.args)
-      post onCutBlock onCutCall tree) :
+      post onCutBlock onCutCall tree)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     ∃ s0 f0,
       initStateV2 (entryProgForBody p defId) q = .ok s0 ∧
       wpUntilOkV2 (entryProgForBody p defId) stop post f0 s0 := by
   let ctx : BodyCtx := ⟨p, defId, body⟩
-  have hInit := ctx.initStateV2_ok_frameV2_forArgs hBody hAdm hValid
+  have hInit := ctx.initStateV2_ok_frameV2_forArgs hBody hAdm hValid hNoDyn
   let base := entryMemoryForArgsV2 q.callerMem
     ((body.locals.drop 1).take body.argumentCount) q.args
   have hConc := initSymFrameV2_concretizeFrom (defId := defId) (base := base) hArgLen
@@ -399,7 +407,9 @@ theorem runsV2_of_symCutLoop_nat {p : Program} {defId : DefId} {body : Body}
       Exit s ∨ (0 < rank s ∧ ∃ fStep,
         wpUntilOkV2 (entryProgForBody p defId)
           (fun s' => (Inv s' ∧ rank s' < rank s) ∨ Exit s') post fStep s))
-    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s) :
+    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     WellFormedV2 (entryProgForBody p defId) q ∧
       SatisfiesPostV2 (entryProgForBody p defId) q post ∧
       ¬ DivergesV2 (entryProgForBody p defId) q ∧
@@ -408,7 +418,7 @@ theorem runsV2_of_symCutLoop_nat {p : Program} {defId : DefId} {body : Body}
     (stop := fun s => Inv s ∨ Exit s) hBody hAdm hValid hNoRaw hArgLen hExecEntry
     (fun bb fr ms h => ⟨0, wpUntilV2_stop (hEntryBlock bb fr ms h)⟩)
     (fun cal av d t fr ms h => ⟨0, wpUntilV2_stop (hEntryCall cal av d t fr ms h)⟩)
-    hHoldsEntry
+    hHoldsEntry hNoDyn
   have hStopRuns : ∀ s', Inv s' ∨ Exit s' →
       RunsV2 (entryProgForBody p defId) post s' := by
     intro s' hs'
@@ -451,7 +461,9 @@ theorem runsV2_of_symCutLoop_countdown {p : Program} {defId : DefId}
     (hStep : ∀ n s, Inv (n + 1) s →
       ∃ fStep, wpUntilOkV2 (entryProgForBody p defId)
         (fun s' => Inv n s' ∨ Exit s') post fStep s)
-    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s) :
+    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     WellFormedV2 (entryProgForBody p defId) q ∧
       SatisfiesPostV2 (entryProgForBody p defId) q post ∧
       ¬ DivergesV2 (entryProgForBody p defId) q ∧
@@ -461,7 +473,7 @@ theorem runsV2_of_symCutLoop_countdown {p : Program} {defId : DefId}
     hExecEntry
     (fun bb fr ms h => ⟨0, wpUntilV2_stop (hEntryBlock bb fr ms h)⟩)
     (fun cal av d t fr ms h => ⟨0, wpUntilV2_stop (hEntryCall cal av d t fr ms h)⟩)
-    hHoldsEntry
+    hHoldsEntry hNoDyn
   have hStopRuns : ∀ s', Inv n0 s' ∨ Exit s' →
       RunsV2 (entryProgForBody p defId) post s' := by
     intro s' hs'
@@ -505,7 +517,9 @@ theorem runsV2_of_symCutLoop_list {α : Type} {p : Program} {defId : DefId}
     (hStep : ∀ x xs s, Inv (x :: xs) s →
       ∃ fStep, wpUntilOkV2 (entryProgForBody p defId)
         (fun s' => Inv xs s' ∨ Exit s') post fStep s)
-    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s) :
+    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     WellFormedV2 (entryProgForBody p defId) q ∧
       SatisfiesPostV2 (entryProgForBody p defId) q post ∧
       ¬ DivergesV2 (entryProgForBody p defId) q ∧
@@ -515,7 +529,7 @@ theorem runsV2_of_symCutLoop_list {α : Type} {p : Program} {defId : DefId}
     hExecEntry
     (fun bb fr ms h => ⟨0, wpUntilV2_stop (hEntryBlock bb fr ms h)⟩)
     (fun cal av d t fr ms h => ⟨0, wpUntilV2_stop (hEntryCall cal av d t fr ms h)⟩)
-    hHoldsEntry
+    hHoldsEntry hNoDyn
   have hStopRuns : ∀ s', Inv xs0 s' ∨ Exit s' →
       RunsV2 (entryProgForBody p defId) post s' := by
     intro s' hs'
@@ -558,7 +572,9 @@ theorem runsV2_of_symCutLoop_nat_forArgs {p : Program} {defId : DefId}
       Exit s ∨ (0 < rank s ∧ ∃ fStep,
         wpUntilOkV2 (entryProgForBody p defId)
           (fun s' => (Inv s' ∧ rank s' < rank s) ∨ Exit s') post fStep s))
-    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s) :
+    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     WellFormedV2 (entryProgForBody p defId) q ∧
       SatisfiesPostV2 (entryProgForBody p defId) q post ∧
       ¬ DivergesV2 (entryProgForBody p defId) q ∧
@@ -567,7 +583,7 @@ theorem runsV2_of_symCutLoop_nat_forArgs {p : Program} {defId : DefId}
     (stop := fun s => Inv s ∨ Exit s) hBody hAdm hValid hArgLen hExecEntry
     (fun bb fr ms h => ⟨0, wpUntilV2_stop (hEntryBlock bb fr ms h)⟩)
     (fun cal av d t fr ms h => ⟨0, wpUntilV2_stop (hEntryCall cal av d t fr ms h)⟩)
-    hHoldsEntry
+    hHoldsEntry hNoDyn
   have hStopRuns : ∀ s', Inv s' ∨ Exit s' →
       RunsV2 (entryProgForBody p defId) post s' := by
     intro s' hs'
@@ -609,7 +625,9 @@ theorem runsV2_of_symCutLoop_countdown_forArgs {p : Program} {defId : DefId}
     (hStep : ∀ n s, Inv (n + 1) s →
       ∃ fStep, wpUntilOkV2 (entryProgForBody p defId)
         (fun s' => Inv n s' ∨ Exit s') post fStep s)
-    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s) :
+    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     WellFormedV2 (entryProgForBody p defId) q ∧
       SatisfiesPostV2 (entryProgForBody p defId) q post ∧
       ¬ DivergesV2 (entryProgForBody p defId) q ∧
@@ -619,7 +637,7 @@ theorem runsV2_of_symCutLoop_countdown_forArgs {p : Program} {defId : DefId}
     hExecEntry
     (fun bb fr ms h => ⟨0, wpUntilV2_stop (hEntryBlock bb fr ms h)⟩)
     (fun cal av d t fr ms h => ⟨0, wpUntilV2_stop (hEntryCall cal av d t fr ms h)⟩)
-    hHoldsEntry
+    hHoldsEntry hNoDyn
   have hStopRuns : ∀ s', Inv n0 s' ∨ Exit s' →
       RunsV2 (entryProgForBody p defId) post s' := by
     intro s' hs'
@@ -663,7 +681,9 @@ theorem runsV2_of_symCutLoop_list_forArgs {α : Type} {p : Program}
     (hStep : ∀ x xs s, Inv (x :: xs) s →
       ∃ fStep, wpUntilOkV2 (entryProgForBody p defId)
         (fun s' => Inv xs s' ∨ Exit s') post fStep s)
-    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s) :
+    (hExit : ∀ s, Exit s → RunsV2 (entryProgForBody p defId) post s)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
     WellFormedV2 (entryProgForBody p defId) q ∧
       SatisfiesPostV2 (entryProgForBody p defId) q post ∧
       ¬ DivergesV2 (entryProgForBody p defId) q ∧
@@ -673,7 +693,7 @@ theorem runsV2_of_symCutLoop_list_forArgs {α : Type} {p : Program}
     hExecEntry
     (fun bb fr ms h => ⟨0, wpUntilV2_stop (hEntryBlock bb fr ms h)⟩)
     (fun cal av d t fr ms h => ⟨0, wpUntilV2_stop (hEntryCall cal av d t fr ms h)⟩)
-    hHoldsEntry
+    hHoldsEntry hNoDyn
   have hStopRuns : ∀ s', Inv xs0 s' ∨ Exit s' →
       RunsV2 (entryProgForBody p defId) post s' := by
     intro s' hs'

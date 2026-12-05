@@ -1015,7 +1015,7 @@ noncomputable def evalTerminator (body : Body) (bb : BasicBlock)
       | _ => .fault .unsupported
   | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
   | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
-  | .drop _ _ _ | .unsupported =>
+  | .vtableCall _ _ _ _ _ _ | .drop _ _ _ | .unsupported =>
     .fault .unsupported
 
 /-!
@@ -2802,7 +2802,8 @@ at its `placeAddrV2` address (after `resolveIndexProjsV2`), with the same
 mutability, type, and validity checks. -/
 noncomputable def evalRefRvalueV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
-    (reqMut : Mutability) (place : Place) :
+    (reqMut : Mutability) (place : Place)
+    (vtables : List VTableDesc := []) :
     Except FaultKind (Val × List LocalSlot × MemoryState) :=
   match place.projection with
   | [] =>
@@ -2836,7 +2837,7 @@ noncomputable def evalRefRvalueV2 (bodyLocals : List MirTy)
           | .error k => .error k
           | .ok none => .error .undefined
           | .ok (some v) =>
-            match refValidInMem mem reqMut pt v with
+            match refValidInMemWithVTables vtables mem reqMut pt v with
             | .error k => .error k
             | .ok () => .ok (v, locals, mem)
       | _ => .error .unsupported
@@ -2970,7 +2971,7 @@ and `PointerPlaceMachine.lean`):
    dereference) and yields `v` at destination type `.rawPtr .shared pt`. -/
 noncomputable def evalFakeAddressOfRvalueV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
-    (place : Place) :
+    (place : Place) (vtables : List VTableDesc := []) :
     Except FaultKind (Val × List LocalSlot × MemoryState) :=
   match place.projection with
   | [.deref] =>
@@ -2991,7 +2992,7 @@ noncomputable def evalFakeAddressOfRvalueV2 (bodyLocals : List MirTy)
           | .error k => .error k
           | .ok none => .error .undefined
           | .ok (some v) =>
-            match refValidInMem mem srcMut pt v with
+            match refValidInMemWithVTables vtables mem srcMut pt v with
             | .error k => .error k
             | .ok () => .ok (v, locals, mem)
       | .rawPtr _ pt =>
@@ -3050,6 +3051,23 @@ noncomputable def evalFieldlessEnumAggregateV2 (locals : List LocalSlot)
     else
       .ok (.enumVal ety vi, locals, mem)
   | _ => .error .unsupported
+
+/-- Find the first `VTableDesc` index matching `(traitId, concreteTy)` in
+`vtables`. -/
+noncomputable def findVTableIdLoopV2 (traitId : Nat) (concreteTy : MirTy)
+    (idx : Nat) : List VTableDesc → Option Nat
+  | [] => none
+  | vt :: rest =>
+    if Nat.beq vt.traitId traitId && MirTy.beq vt.concreteTy concreteTy then
+      some idx
+    else
+      findVTableIdLoopV2 traitId concreteTy (idx + 1) rest
+
+/-- Resolve the canonical `vtableId` index in `vtables` for
+`&concreteTy as &dyn Trait(traitId)` unsizing coercions. -/
+noncomputable def findVTableIdV2 (vtables : List VTableDesc)
+    (traitId : Nat) (concreteTy : MirTy) : Option Nat :=
+  findVTableIdLoopV2 traitId concreteTy 0 vtables
 
 /-- Evaluate an `Rvalue` in Profile v2.
 
@@ -3126,8 +3144,10 @@ The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`); any other bit pattern fails
   closed with `.unsupported`. -/
 noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlot)
-    (mem : MemoryState) (dstTy : MirTy) :
-    Rvalue → Except FaultKind (Val × List LocalSlot × MemoryState)
+    (mem : MemoryState) (dstTy : MirTy) (rv : Rvalue)
+    (vtables : List VTableDesc := []) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match rv with
   | .use opnd =>
     match evalOperandToSlotV2 bodyLocals locals mem opnd with
     | .error k => .error k
@@ -3148,7 +3168,10 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
         match optVal with
         | none => .error .undefined
         | some v =>
-          if !refsValidInMem mem1 srcTy v then
+          if !(if !tyHasDynV2 srcTy then
+                refsValidInMem mem1 srcTy v
+               else
+                refsValidInMemWithVTables vtables mem1 srcTy v) then
             .error .undefined
           else
             .ok (v, locals1, mem1)
@@ -3218,6 +3241,25 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
         else
           .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩,
             locals1, mem1)
+      | .ref srcMut (.dynTrait traitId), .dynPtr p vtId =>
+        if !MirTy.beq dstTy (.dynMetadata traitId) then
+          .error .unsupported
+        else
+          match refValidInMemWithVTables vtables mem1 srcMut
+              (.dynTrait traitId) (.dynPtr p vtId) with
+          | .error k => .error k
+          | .ok () => .ok (.dynMeta vtId, locals1, mem1)
+      | .rawPtr _ (.dynTrait traitId), .dynPtr _ vtId =>
+        if !MirTy.beq dstTy (.dynMetadata traitId) then
+          .error .unsupported
+        else
+          match getElem? vtables vtId with
+          | none => .error .undefined
+          | some vt =>
+            if !Nat.beq vt.traitId traitId then
+              .error .undefined
+            else
+              .ok (.dynMeta vtId, locals1, mem1)
       | .ref srcMut pt, .ptr p =>
         if isUnsizedTy pt || !MirTy.beq dstTy .unit then
           .error .unsupported
@@ -3310,6 +3352,72 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             .error .undefined
           else
             .ok (.slicePtr p (UInt64.ofNat len), locals1, mem1)
+        | .ref srcMut (.dynTrait srcTid),
+          .ref dstMut (.dynTrait dstTid), .dynPtr p vtId =>
+          if !Nat.beq srcTid dstTid then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            match refValidInMemWithVTables vtables mem1 srcMut
+                (.dynTrait srcTid) (.dynPtr p vtId) with
+            | .error k => .error k
+            | .ok () =>
+              match refValidInMemWithVTables vtables mem1 dstMut
+                  (.dynTrait dstTid) (.dynPtr p vtId) with
+              | .error k => .error k
+              | .ok () => .ok (.dynPtr p vtId, locals1, mem1)
+        | .rawPtr srcMut (.dynTrait srcTid),
+          .rawPtr dstMut (.dynTrait dstTid), .dynPtr p vtId =>
+          if !Nat.beq srcTid dstTid then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            match getElem? vtables vtId with
+            | none => .error .undefined
+            | some vt =>
+              if !Nat.beq vt.traitId srcTid then
+                .error .undefined
+              else
+                .ok (.dynPtr p vtId, locals1, mem1)
+        | .ref srcMut srcPt, .ref dstMut (.dynTrait traitId), .ptr p =>
+          if isUnsizedTy srcPt then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            match refValidInMem mem1 srcMut srcPt (.ptr p) with
+            | .error k => .error k
+            | .ok () =>
+              match findVTableIdV2 vtables traitId srcPt with
+              | none => .error .unsupported
+              | some vtId =>
+                let dv : Val := .dynPtr p vtId
+                match refValidInMemWithVTables vtables mem1 dstMut
+                    (.dynTrait traitId) dv with
+                | .error k => .error k
+                | .ok () => .ok (dv, locals1, mem1)
+        | .rawPtr srcMut srcPt, .rawPtr dstMut (.dynTrait traitId), .ptr p =>
+          if isUnsizedTy srcPt then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            match findVTableIdV2 vtables traitId srcPt with
+            | none => .error .unsupported
+            | some vtId =>
+              match getElem? vtables vtId with
+              | none => .error .unsupported
+              | some vt =>
+                if !isDynV2ConcreteTyCore vt.concreteTy then
+                  .error .unsupported
+                else
+                  .ok (.dynPtr p vtId, locals1, mem1)
         | _, _, _ => .error .unsupported
   | .cast .boxAsRef opnd castTy =>
     match evalOperandToSlotV2 bodyLocals locals mem opnd with
@@ -3449,10 +3557,10 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             .error .unsupported
         | _ => .error .unsupported
       | _, _ => .error .unsupported
-  | .ref reqMut place => evalRefRvalueV2 bodyLocals locals mem dstTy reqMut place
+  | .ref reqMut place => evalRefRvalueV2 bodyLocals locals mem dstTy reqMut place vtables
   | .addressOf reqMut place => evalAddressOfRvalueV2 bodyLocals locals mem dstTy reqMut place
   | .fakeAddressOf place =>
-    evalFakeAddressOfRvalueV2 bodyLocals locals mem dstTy place
+    evalFakeAddressOfRvalueV2 bodyLocals locals mem dstTy place vtables
   | .aggregateTuple fields =>
     match dstTy with
     | .unit =>
@@ -4148,7 +4256,8 @@ mutual
         match ety.tagRepr with
         | .zeroSized => .zst 0
         | .scalar tagW _ => .scalar (intLayout tagW).alignLog2
-    | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => .scalar 3
+    | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false)
+    | .dynMetadata _ => .scalar 3
     | .range (.int .isize false) => .scalarPair 3
     -- A `Box<T>` handle is a pointer (`Unique<T>`), so `rustc` gives it the
     -- reference's `Scalar`/`ScalarPair` representation.
@@ -4182,7 +4291,8 @@ mutual
     -- conservative way. An inline back edge has no layout.
     | .option _ | .vec _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
     | .adtEnum _ _ | .slice _
-    | .str | .rangeTo _ | .rangeFrom _ | .range _ | .unsupported => .memoryCopy
+    | .str | .dynTrait _ | .rangeTo _ | .rangeFrom _ | .range _
+    | .unsupported => .memoryCopy
 
   noncomputable def copyReprOfTupleFieldsV2 :
       List MirTy → Nat × TupleCopyPayloadV2
@@ -4860,7 +4970,7 @@ noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
       match resolvePlaceDestV2 body.locals frame.locals mem dst dstTy with
       | .error k => .fault k
       | .ok dest =>
-        match evalRvalueV2 body.locals frame.locals mem dstTy rvalue with
+        match evalRvalueV2 body.locals frame.locals mem dstTy rvalue body.vtables with
         | .error k => .fault k
         | .ok (val, locals1, mem1) =>
           match writePlaceDestV2 locals1 mem1 dest dstTy val with
@@ -5262,6 +5372,11 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _ =>
     execCoreContractOpOutcome m op args dstTy
+  -- `evalTerminatorV2` routes `.memSizeOfVal`/`.memAlignOfVal` through
+  -- `execCoreCallOpWithVTablesOutcome` before reaching this vtable-free
+  -- dispatcher; fail closed as `.unsupported` rather than `.undefined` if
+  -- reached without a vtable table.
+  | .memSizeOfVal _ | .memAlignOfVal _ => .fault .unsupported
   | .panicAbort => .fault .unsupported
 
 /-- Validate the evaluated `&str` argument of `CoreCallOp.panicAbort`
@@ -5333,6 +5448,23 @@ noncomputable def execCoreCallOpWithMemOutcome (m : MemoryState)
   match execAllocCoreCallOutcome m op args dstTy with
   | some res => res
   | none => execCoreCallWithMemOutcome m op args dstTy
+
+/-- Execute a Profile v2 `CoreCallOp` with access to `vtables` for
+`.memSizeOfVal`, `.memAlignOfVal`, and `.optionUnwrap` (when `tyHasDynV2`),
+reducing definitionally to `execCoreCallOpWithMemOutcome` on every other
+`CoreCallOp`. -/
+noncomputable def execCoreCallOpWithVTablesOutcome (vtables : List VTableDesc)
+    (m : MemoryState) (op : CoreCallOp) (args : List (MirTy × Val))
+    (dstTy : MirTy) : CoreCallOutcome :=
+  match op with
+  | .memSizeOfVal _ | .memAlignOfVal _ =>
+    execCoreContractOpWithVTablesOutcome vtables m op args dstTy
+  | .optionUnwrap inner =>
+    if !tyHasDynV2 inner then
+      execCoreCallOpWithMemOutcome m (.optionUnwrap inner) args dstTy
+    else
+      execCoreContractOpWithVTablesOutcome vtables m (.optionUnwrap inner) args dstTy
+  | _ => execCoreCallOpWithMemOutcome m op args dstTy
 
 /-- Allocation ids of the returning frame's in-memory (`.indirect`) locals,
 which `rustc` deallocates when it pops the frame. -/
@@ -5646,8 +5778,15 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
           if hasEscapingRodataPtr callerMem mem retTy retVal then
             .fault .unsupported
           else if !refsStayInCallerMem callerMem retTy retVal ||
-              !refsValidInMem mem retTy retVal ||
-              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+              !(if !tyHasDynV2 retTy then
+                  refsValidInMem mem retTy retVal
+                else
+                  refsValidInMemWithVTables body.vtables mem retTy retVal) ||
+              !spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then
+                  valueAccessSpans mem retTy retVal
+                 else
+                  valueAccessSpansWithVTables body.vtables mem retTy retVal) then
             .fault .undefined
           else
             .done (.returned
@@ -5702,7 +5841,8 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
           | none => .fault .unsupported
           | some .dead => .fault .undefined
           | some _ =>
-            match execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy with
+            match execCoreCallOpWithVTablesOutcome body.vtables mem1 op
+                typedArgs dstTy with
             | .fault k => .fault k
             | .panicked =>
               evalCorePanicAbort panicStrategy unwind
@@ -5880,7 +6020,7 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
         | _ => .fault .unsupported
   | .coreCall _ _ _ none _ | .sysrootCall _ _ _ none _
   | .unwindResume | .call _ _ _ _ _ | .callNe _ _ _ _ _
-  | .callVia _ _ _ _ _ _ | .unsupported =>
+  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .unsupported =>
     .fault .unsupported
 
 /-- Static admission of a callee body for a Profile v2 intra-crate call:
@@ -5941,6 +6081,15 @@ noncomputable def callInPlaceArgsV2 (locals : List LocalSlot)
     | .copy place => hasMove && localIsIndirectV2 locals place.localId
     | .constant _ => false)
 
+/-- Check that `calleeBody` is call-admitted and its vtable table agrees with
+`p.vtables`. Reduces to `bodyCallAdmittedV2 calleeBody` when both vtable
+tables are empty. -/
+noncomputable def bodyCallAdmittedWithProgramV2 (p : Program)
+    (calleeBody : Body) : Bool :=
+  bodyCallAdmittedV2 calleeBody &&
+    ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables)
+
 /-- Evaluate a direct intra-crate call `callee(args) -> dst` (and the
 `eq` call of `TerminatorKind.callNe`) in Profile v2, matching the `Call` case
 of `eval_terminator` in `compiler/rustc_const_eval/src/interpret/step.rs`
@@ -5967,7 +6116,7 @@ of `eval_terminator` in `compiler/rustc_const_eval/src/interpret/step.rs`
   a partially moved tuple (`.partialTuple`) destination, but only because
   Profile v1 never creates one; here the return overwrites the whole local
   (`writePlaceV2`), as an assignment does, which is well defined upstream.
-- The callee body `p.bodies[callee]` must pass `bodyCallAdmittedV2`.
+- The callee body `p.bodies[callee]` must pass `bodyCallAdmittedWithProgramV2`.
 - The arguments are evaluated left to right (`evalArgOperandsV2`, moving out
   of moved caller locals). Then `dst` must be live (`.undefined` otherwise),
   as `eval_place` of a dead local is UB even if the callee never returns.
@@ -5996,7 +6145,7 @@ noncomputable def evalCallV2 (p : Program) (body : Body) (frame : FrameState)
     else
       match getElem? body.locals dst.localId, getElem? p.bodies callee with
       | some dstTy, some calleeBody =>
-        if !bodyCallAdmittedV2 calleeBody then
+        if !bodyCallAdmittedWithProgramV2 p calleeBody then
           .fault .unsupported
         else
           let paramTys :=
@@ -6018,9 +6167,15 @@ noncomputable def evalCallV2 (p : Program) (body : Body) (frame : FrameState)
                   if !typedArgsMatchV2 typedArgs paramTys ||
                       !checkArgsMatchV2 argVals paramTys then
                     .fault .unsupported
-                  else if !refsValidInMemList mem1 paramTys argVals ||
+                  else if !(if !tyListHasDynV2 paramTys then
+                              refsValidInMemList mem1 paramTys argVals
+                            else
+                              refsValidInMemListWithVTables p.vtables mem1 paramTys argVals) ||
                       !spansPairwiseDisjoint
-                        (valueAccessSpansList mem1 paramTys argVals) then
+                        (if !tyListHasDynV2 paramTys then
+                          valueAccessSpansList mem1 paramTys argVals
+                         else
+                          valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
                     .fault .undefined
                   else
                     let calleeFrame : FrameState := {
@@ -6040,10 +6195,131 @@ noncomputable def evalCallV2 (p : Program) (body : Body) (frame : FrameState)
                     }
       | _, _ => .fault .unsupported
 
+/-- Look up virtual method entry `slotIdx` in `VTableDesc.methods` without
+higher-order combinators. -/
+noncomputable def findVTableMethodSlotV2 (slotIdx : Nat) :
+    List VTableMethodEntry → Option VTableMethodEntry
+  | [] => none
+  | e :: rest =>
+    if Nat.beq e.slotIdx slotIdx then some e else findVTableMethodSlotV2 slotIdx rest
+
 /-- Static types only from an evaluated argument list. -/
 noncomputable def argTypes : List (MirTy × Val) → List MirTy
   | [] => []
   | (t, _) :: rest => t :: argTypes rest
+
+/-- Evaluate a virtual trait-object method dispatch `TerminatorKind.vtableCall`
+in Profile v2 against `p.vtables`. Validates the caller `&dyn`/`&mut dyn`
+receiver and remaining arguments, enforces `vt.traitId == traitId`, enforces
+shared-receiver mutability discipline (`entry.requiresMut → recvMut = .mut`),
+unpacks `.dynPtr recvPtr vtId` to `.ptr recvPtr` at the concrete callee
+receiver type, validates the concrete callee arguments, and pushes the
+resolved concrete body frame onto the stack. -/
+noncomputable def evalVtableCallV2 (p : Program) (body : Body) (frame : FrameState)
+    (callers : List FrameState) (mem : MemoryState) (callerMem : CallerMemory)
+    (traitId slotIdx : Nat) (args : List Operand) (dst : Place)
+    (target : Option BasicBlockId) (unwind : UnwindAction) :
+    StepResult State TerminalOut :=
+  match target, unwind with
+  | none, _ | some _, .cleanup _ => .fault .unsupported
+  | some _, _ =>
+    if !moveDefinitelyDisjoint args dst then
+      .fault .unsupported
+    else if callInPlaceArgsV2 frame.locals args then
+      .fault .unsupported
+    else if localIsIndirectV2 frame.locals dst.localId then
+      .fault .unsupported
+    else
+      match getElem? body.locals dst.localId with
+      | none => .fault .unsupported
+      | some dstTy =>
+        match evalArgOperandsV2 body.locals frame.locals mem args with
+        | .error k => .fault k
+        | .ok (typedArgs, locals1, mem1) =>
+          match getElem? locals1 dst.localId with
+          | none => .fault .unsupported
+          | some .dead => .fault .undefined
+          | some _ =>
+            match typedArgs with
+            | (.ref recvMut (.dynTrait argTid), recvVal) :: restTypedArgs =>
+              if !Nat.beq argTid traitId then
+                .fault .unsupported
+              else
+                match recvVal with
+                | .dynPtr recvPtr vtId =>
+                  let allArgTys := argTypes typedArgs
+                  let allArgVals := argValues typedArgs
+                  if !refsValidInMemListWithVTables p.vtables mem1 allArgTys allArgVals ||
+                      !spansPairwiseDisjoint
+                        (valueAccessSpansListWithVTables p.vtables mem1 allArgTys allArgVals) then
+                    .fault .undefined
+                  else
+                    match getElem? p.vtables vtId with
+                    | none => .fault .undefined
+                    | some vt =>
+                      if !Nat.beq vt.traitId traitId then
+                        .fault .undefined
+                      else
+                        match findVTableMethodSlotV2 slotIdx vt.methods with
+                        | none => .fault .undefined
+                        | some entry =>
+                          if entry.requiresMut && !Mutability.beq recvMut .mut then
+                            .fault .undefined
+                          else
+                            match getElem? p.bodies entry.callee with
+                            | none => .fault .unsupported
+                            | some calleeBody =>
+                              if !bodyCallAdmittedWithProgramV2 p calleeBody then
+                                .fault .unsupported
+                              else
+                                match getElem? calleeBody.locals 0 with
+                                | none => .fault .unsupported
+                                | some retTy =>
+                                  if !MirTy.beq retTy dstTy then
+                                    .fault .unsupported
+                                  else
+                                    let calleeParamTys :=
+                                      (calleeBody.locals.drop 1).take calleeBody.argumentCount
+                                    let recvExpectedMut : Mutability :=
+                                      if entry.requiresMut then .mut else .shared
+                                    let calleeRecvTy : MirTy :=
+                                      .ref recvExpectedMut vt.concreteTy
+                                    let restArgVals := argValues restTypedArgs
+                                    let calleeTypedArgs :=
+                                      (calleeRecvTy, .ptr recvPtr) :: restTypedArgs
+                                    let calleeArgVals := .ptr recvPtr :: restArgVals
+                                    if !Nat.beq calleeBody.argumentCount (restArgVals.length + 1) ||
+                                        !typedArgsMatchV2 calleeTypedArgs calleeParamTys ||
+                                        !checkArgsMatchV2 calleeArgVals calleeParamTys then
+                                      .fault .unsupported
+                                    else if !(if !tyListHasDynV2 calleeParamTys then
+                                                refsValidInMemList mem1 calleeParamTys calleeArgVals
+                                               else
+                                                refsValidInMemListWithVTables p.vtables mem1 calleeParamTys calleeArgVals) ||
+                                        !spansPairwiseDisjoint
+                                          (if !tyListHasDynV2 calleeParamTys then
+                                            valueAccessSpansList mem1 calleeParamTys calleeArgVals
+                                           else
+                                            valueAccessSpansListWithVTables p.vtables mem1 calleeParamTys calleeArgVals) then
+                                      .fault .undefined
+                                    else
+                                      let calleeFrame : FrameState := {
+                                        defId := entry.callee
+                                        blockIdx := 0
+                                        stmtIdx := 0
+                                        locals :=
+                                          initLocalsLoop calleeBody calleeArgVals 0 calleeBody.locals
+                                        retDst? := some dst
+                                        retTarget? := target
+                                      }
+                                      .step {
+                                        frames :=
+                                          calleeFrame :: { frame with locals := locals1 } :: callers
+                                        callerMem
+                                        mem := mem1
+                                      }
+                | _ => .fault .undefined
+            | _ => .fault .unsupported
 
 /-- The `&A` values that the evaluated `&&A` arguments `args` of a
 `CallVia.refPartialEq` call point to, as `core`'s forwarding body reads them
@@ -6178,7 +6454,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
     else
       match getElem? body.locals dst.localId, getElem? p.bodies callee with
       | some dstTy, some calleeBody =>
-        if !bodyCallAdmittedV2 calleeBody then
+        if !bodyCallAdmittedWithProgramV2 p calleeBody then
           .fault .unsupported
         else
           match getElem? calleeBody.locals 0 with
@@ -6388,8 +6664,15 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
         match deallocateFrameLocalsV2 mem frame.locals with
         | .error k => .fault k
         | .ok mem1 =>
-          if !refsValidInMem mem1 retTy retVal ||
-              !spansPairwiseDisjoint (valueAccessSpans mem1 retTy retVal) then
+          if !(if !tyHasDynV2 retTy then
+                refsValidInMem mem1 retTy retVal
+               else
+                refsValidInMemWithVTables body.vtables mem1 retTy retVal) ||
+              !spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then
+                  valueAccessSpans mem1 retTy retVal
+                 else
+                  valueAccessSpansWithVTables body.vtables mem1 retTy retVal) then
             .fault .undefined
           else
             match frame.retDst?, frame.retTarget? with
@@ -6408,6 +6691,7 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
                   let resRes : Except FaultKind Val :=
                     match callerBb.terminator, retVal with
                     | .call _ _ _ _ _, _ => .ok retVal
+                    | .vtableCall _ _ _ _ _ _, _ => .ok retVal
                     | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
                     | .callVia (.refPartialEq negate) _ _ _ _ _, .bool b =>
                       .ok (.bool (if negate then !b else b))
@@ -6443,7 +6727,8 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
 The active frame is the head of `s.frames`, and its body is
 `activeFrameBody` (Profile v2 never creates `sysrootOp?` frames). A `.call` or
 `.callNe` terminator pushes a callee frame (`evalCallV2`), as does a
-`.callVia` terminator (`evalCallViaV2`). A `.return_`
+`.callVia` terminator (`evalCallViaV2`) or virtual dispatch
+(`.vtableCall`, `evalVtableCallV2`). A `.return_`
 terminator in the outermost frame finishes the execution (`evalTerminatorV2`),
 while in a callee frame it pops the frame and resumes the caller
 (`evalReturnToCallerV2`). Every other statement and terminator steps the
@@ -6474,6 +6759,9 @@ noncomputable def evalStepV2 (p : Program) (s : State) :
             | .callVia via callee args dst target unwind =>
               evalCallViaV2 p body frame callers s.mem s.callerMem via callee
                 args dst target unwind
+            | .vtableCall traitId slotIdx args dst target unwind =>
+              evalVtableCallV2 p body frame callers s.mem s.callerMem
+                traitId slotIdx args dst target unwind
             | .return_ =>
               match callers with
               | [] =>

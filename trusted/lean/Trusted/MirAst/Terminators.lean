@@ -152,6 +152,13 @@ Every other external `Call` remains `.unsupported`.
 - `.memSizeOf ty` is `core::mem::size_of::<T>()` for sized Profile v2 types
   (`library/core/src/mem/mod.rs:373-375`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+- `.memSizeOfVal ty` and `.memAlignOfVal ty` are
+  `core::mem::size_of_val::<T>(&T)` and `core::mem::align_of_val::<T>(&T)`
+  (`library/core/src/mem/mod.rs`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), resolving dynamic size and
+  alignment from `VTableDesc` for `&dyn Trait`, from slice length for `&[T]` /
+  `&str`, and from `layoutOfTyV2` for sized pointees
+  (`sizeAndAlignOfValWithVTables`).
 - `.arrayEq elem len` is structural `<[T; N] as PartialEq>::eq`
   (`library/core/src/array/equality.rs`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -262,6 +269,8 @@ inductive CoreCallOp where
   | boxNew (pointee : MirTy)
   | partialEqNe (ty : MirTy)
   | scalarClone (ty : MirTy)
+  | memSizeOfVal (ty : MirTy)
+  | memAlignOfVal (ty : MirTy)
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s
@@ -427,9 +436,14 @@ Constructor correspondence:
   The place is an unprojected local, or `*r` with `r : &mut Vec<T>` or
   `r : &mut Box<P>`; `Trusted.MirSemantics.dropGlueV2` models the drop
   glue.
+- `.vtableCall traitId slotIdx args dst target unwind` is a virtual method call
+  on a `&dyn Trait` or `&mut dyn Trait` receiver (`args[0]`), corresponding to
+  `TerminatorKind::Call` resolved to `rustc_middle::ty::InstanceKind::Virtual`
+  at vtable slot `slotIdx` from `TyCtxt::vtable_entries`
+  (`Trusted.MirSemantics.evalVtableCallV2`).
 - `.unsupported` represents all other `TerminatorKind` variants
-  (`UnwindTerminate`, other `Drop`s, indirect or unverified external `Call`,
-  `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`, `FalseUnwind`, and
+  (`UnwindTerminate`, other `Drop`s, non-vtable indirect or unverified external
+  `Call`, `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`, `FalseUnwind`, and
   `InlineAsm`). -/
 inductive TerminatorKind where
   | goto (target : BasicBlockId)
@@ -448,6 +462,8 @@ inductive TerminatorKind where
   | callNe (eqCallee : DefId) (args : List Operand) (dst : Place)
       (target : Option BasicBlockId) (unwind : UnwindAction)
   | callVia (via : CallVia) (callee : DefId) (args : List Operand)
+      (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
+  | vtableCall (traitId : Nat) (slotIdx : Nat) (args : List Operand)
       (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : Place) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported

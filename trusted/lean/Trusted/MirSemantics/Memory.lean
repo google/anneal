@@ -381,7 +381,8 @@ mutual
     -- A back edge stands for its enclosing binder, whose `defn` is scanned by
     -- the `.recAdt` arm.
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering | .enum _
-    | .ref _ _ | .slice _ | .recSelf _ | .unsupported => false
+    | .ref _ _ | .slice _ | .recSelf _ | .dynTrait _ | .dynMetadata _
+    | .unsupported => false
 
   noncomputable def tyListHasRawPtrV2 : List MirTy → Bool
     | [] => false
@@ -396,6 +397,7 @@ mutual
   noncomputable def maxValPtrAllocId : Val → AllocId
     | .ptr p => p.allocId.getD 0
     | .slicePtr p _ => p.allocId.getD 0
+    | .dynPtr p _ => p.allocId.getD 0
     | .vec p _ _ => p.allocId.getD 0
     | .boxPtr p _ => p.allocId.getD 0
     | .tuple vs => maxValPtrAllocIdList vs
@@ -404,8 +406,8 @@ mutual
     | .optionVal (some v) => maxValPtrAllocId v
     | .optionVal none => 0
     | .adtVal _ payload => maxValPtrAllocId payload
-    | .scalar _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .bool _ | .char _
-    | .ordering _ | .unit | .enumVal _ _ => 0
+    | .scalar _ | .dynMeta _ | .rangeTo _ | .rangeFrom _ | .range _ _
+    | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ => 0
 
   noncomputable def maxValPtrAllocIdList : List Val → AllocId
     | [] => 0

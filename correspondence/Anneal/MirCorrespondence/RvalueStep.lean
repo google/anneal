@@ -74,7 +74,7 @@ theorem slotToMiriLocalValue_liveUninit (ty : MirTy) :
   | unit => rfl
   | bool | int _ _ | never | char | ordering | tuple _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ => rfl
   | enum ety =>
     dsimp only [liveUninitSlot]
     cases h_zst : isZstEnumTy ety with
@@ -102,7 +102,7 @@ theorem refLayoutDataForTy_isUnsized (ty : MirTy) :
   | int w s => cases w <;> cases s <;> rfl
   | bool | unit | never | char | ordering | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ => rfl
   | enum ety =>
     dsimp only [refLayoutDataForTy, refAsEnumTy?, refEnumLayoutData]
     cases ety.tagRepr <;> rfl
@@ -1948,7 +1948,7 @@ theorem isPrimitiveReadableTy_cases {ty : MirTy}
   | char => exact Or.inr (Or.inr (Or.inl rfl))
   | unit | never | ordering | enum _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ =>
     cases h
   | tuple fs =>
     cases fs with
@@ -1981,7 +1981,7 @@ private theorem readImmediate_imm_nonprim_err (ty : MirTy)
   | bool | int _ _ | char => cases h_np
   | unit | never | ordering | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ =>
     exact ⟨_, _, rfl, rfl⟩
   | tuple fs =>
     cases fs with
@@ -5892,8 +5892,12 @@ private theorem decodeBody_locals_eq {ts : List MirTy} {rbody : RefBody}
     | none => rw [h_l, h_b] at h; cases h
     | some _ =>
       rw [h_l, h_b] at h
-      injection h with h_eq
-      rw [← h_eq]
+      cases h_vts : mapOption (decodeVTableDesc ts) rbody.vtables with
+      | none => rw [h_vts] at h; cases h
+      | some _ =>
+        rw [h_vts] at h
+        injection h with h_eq
+        rw [← h_eq]
 
 /-- Complete per-assignment step simulation of
 `Miri.Interpreter.evalRvalueIntoPlace (ExecutionMachine.rvalueHooks (refExecCfg
@@ -6838,7 +6842,7 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
                   | bool | int _ _ | unit | never | char | tuple _ | ref _ _
                   | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
                   | rangeFrom _ | range _ | option _ | unsupported
-                  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+                  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ =>
                     rw [eStateM_bind_err (h_dl_non_enum _ rfl h_src_res)]
                     exact ⟨_, _, rfl, rfl⟩
                   | ordering =>

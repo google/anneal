@@ -105,9 +105,13 @@ theorem decodeBody_inv {ts : List MirTy} {rbody : RefBody} {body : Body}
     | none => rw [h₁, h₂] at h; cases h
     | some bbs =>
       rw [h₁, h₂] at h
-      injection h with h_eq
-      rw [← h_eq]
-      exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+      cases h₃ : mapOption (decodeVTableDesc ts) rbody.vtables with
+      | none => rw [h₃] at h; cases h
+      | some _ =>
+        rw [h₃] at h
+        injection h with h_eq
+        rw [← h_eq]
+        exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem decodeBody_isExternal {ts : List MirTy} {rbody : RefBody} {body : Body}
     (h : decodeBody ts rbody = some body) :
@@ -120,8 +124,12 @@ theorem decodeBody_isExternal {ts : List MirTy} {rbody : RefBody} {body : Body}
     | none => rw [h₁, h₂] at h; cases h
     | some bbs =>
       rw [h₁, h₂] at h
-      injection h with h_eq
-      rw [← h_eq]
+      cases h₃ : mapOption (decodeVTableDesc ts) rbody.vtables with
+      | none => rw [h₃] at h; cases h
+      | some _ =>
+        rw [h₃] at h
+        injection h with h_eq
+        rw [← h_eq]
 
 theorem decodeProg_inv {rp : RefProg} {p : Program}
     (h : decodeProg rp = some p) :
@@ -135,9 +143,13 @@ theorem decodeProg_inv {rp : RefProg} {p : Program}
   | none => rw [h_b] at h; cases h
   | some b' =>
     rw [h_b] at h
-    injection h with h_eq
-    rw [← h_eq]
-    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+    cases h_vts : mapOption (decodeVTableDesc rp.types) rp.vtables with
+    | none => rw [h_vts] at h; cases h
+    | some _ =>
+      rw [h_vts] at h
+      injection h with h_eq
+      rw [← h_eq]
+      exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem decodeProg_panicStrategy {rp : RefProg} {p : Program}
     (h : decodeProg rp = some p) :
@@ -148,9 +160,13 @@ theorem decodeProg_panicStrategy {rp : RefProg} {p : Program}
   | none => rw [h_b] at h; cases h
   | some b' =>
     rw [h_b] at h
-    injection h with h_eq
-    rw [← h_eq]
-    exact ⟨rfl, rfl⟩
+    cases h_vts : mapOption (decodeVTableDesc rp.types) rp.vtables with
+    | none => rw [h_vts] at h; cases h
+    | some _ =>
+      rw [h_vts] at h
+      injection h with h_eq
+      rw [← h_eq]
+      exact ⟨rfl, rfl⟩
 
 private theorem discriminantTypesValid_stmt {body : Body} {bb : BasicBlock}
     {blockIdx : BasicBlockId} {stmtIdx : Nat} {dst : Place} {rv : Rvalue}
@@ -413,7 +429,7 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
     · cases h_step
   | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | drop _ _ _ =>
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
     cases h_step
   | assert cond expected _ target _ =>
     dsimp only [evalTerminator] at h_step
@@ -440,7 +456,7 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
       | boxPtr _ _ | vec _ _ _
-      | adtVal _ _ =>
+      | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
         cases h_step
   | switchInt discr targets =>
     dsimp only [evalTerminator] at h_step
@@ -479,7 +495,7 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
         · injection h_step with h_eq
           refine ⟨_, h_eq.symm, rfl, h_inv₁, h_pc0 _ localsAfterDiscr⟩
       | unit | enumVal _ _ | tuple _ | array _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
-      | adtVal _ _
+      | adtVal _ _ | dynPtr _ _ | dynMeta _
       | rangeFrom _ | range _ _ | optionVal _ | bytes _ | ordering _ =>
         dsimp only at h_step
         cases h_br : targets.branches with
@@ -552,7 +568,7 @@ theorem evalStep_step_inv {p : Program} {c : Choice} {s s' : State}
           · rw [h_bt, h_cl] at h_step; cases h_step
         | goto _ | unreachable | unwindResume | switchInt _ _
         | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-        | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
           rw [h_bt] at h_step
           dsimp only at h_step
           cases h_ev : evalTerminator body bb f s.mem s.callerMem
@@ -2891,7 +2907,7 @@ private theorem switchInt_forIn_char (rp : RefProg) (c : Choice)
           · rfl
         | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
         | optionVal _ | bool _
-        | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ =>
+        | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
           exact False.elim h_cmp
 
 private theorem switchInt_forIn_pair (rp : RefProg) (c : Choice)
@@ -3554,7 +3570,7 @@ private theorem evalTerminator_ref_eq (rp : RefProg) (c : Choice)
   | sysrootCall op rargs rdst tgt uw =>
     exact False.elim (h_noncall.2 op rargs rdst tgt uw h_rt)
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
     intro res
     rw [h_rt] at h_term_dec
     dsimp only [decodeTerminator, optMap2] at h_term_dec
@@ -7895,7 +7911,11 @@ private theorem passArgument_single_ref_eq (rp : RefProg) (c : Choice)
       rw [h_l] at h_cbdec
       cases h_b : mapOption (decodeBasicBlock rp.types) calleeRbody.basicBlocks with
       | none => rw [h_b] at h_cbdec; cases h_cbdec
-      | some bs => rw [h_b] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
+      | some bs =>
+        rw [h_b] at h_cbdec
+        cases h_vts : mapOption (decodeVTableDesc rp.types) calleeRbody.vtables with
+        | none => rw [h_vts] at h_cbdec; cases h_cbdec
+        | some _ => rw [h_vts] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
   have h_res : resolveTy rp.types (tyIdFor rp.types paramTy) = some paramTy :=
     resolveTy_tyIdFor_of_decode rp.types h_locs h_loc_ty
   have h_pt_supp : isSupportedScalarOrUnitTy paramTy = true :=
@@ -8122,7 +8142,11 @@ private theorem initFrameSimpleLoop_ref_eq (rp : RefProg) (c : Choice)
           rw [h_l] at h_cbdec
           cases h_b : mapOption (decodeBasicBlock rp.types) calleeRbody.basicBlocks with
           | none => rw [h_b] at h_cbdec; cases h_cbdec
-          | some bs => rw [h_b] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
+          | some bs =>
+            rw [h_b] at h_cbdec
+            cases h_vts : mapOption (decodeVTableDesc rp.types) calleeRbody.vtables with
+            | none => rw [h_vts] at h_cbdec; cases h_cbdec
+            | some _ => rw [h_vts] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
       have h_st_span :
           (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfg rp) refLimits).localSpan
               (toMiriBody rp.types calleeRbody) (idx + 1)
@@ -8171,7 +8195,11 @@ private theorem initFrameSimpleLoop_ref_eq (rp : RefProg) (c : Choice)
             rw [h_l] at h_cbdec
             cases h_b : mapOption (decodeBasicBlock rp.types) calleeRbody.basicBlocks with
             | none => rw [h_b] at h_cbdec; cases h_cbdec
-            | some bs => rw [h_b] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
+            | some bs =>
+              rw [h_b] at h_cbdec
+              cases h_vts : mapOption (decodeVTableDesc rp.types) calleeRbody.vtables with
+              | none => rw [h_vts] at h_cbdec; cases h_cbdec
+              | some _ => rw [h_vts] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
         have h_td_len : ((calleeBody.locals.drop 1).take calleeRbody.argumentCount).length =
             calleeRbody.argumentCount := by
           rw [h_rarg_eq, List.length_take, List.length_drop]
@@ -8511,7 +8539,11 @@ private theorem initStackFrame_ref_eq (rp : RefProg) (c : Choice)
       rw [h_l] at h_bdec
       cases h_b : mapOption (decodeBasicBlock rp.types) rbody.basicBlocks with
       | none => rw [h_b] at h_bdec; cases h_bdec
-      | some bs => rw [h_b] at h_bdec; injection h_bdec with hb; subst hb; rfl
+      | some bs =>
+        rw [h_b] at h_bdec
+        cases h_vts : mapOption (decodeVTableDesc rp.types) rbody.vtables with
+        | none => rw [h_vts] at h_bdec; cases h_bdec
+        | some _ => rw [h_vts] at h_bdec; injection h_bdec with hb; subst hb; rfl
   have h_ret_ty_eq : MirSemantics.getElem? calleeBody.locals 0 = some dstTy := by
     cases h_r0 : MirSemantics.getElem? calleeBody.locals 0 with
     | none => rw [h_r0] at h_dst_ret; cases h_dst_ret
@@ -8526,7 +8558,11 @@ private theorem initStackFrame_ref_eq (rp : RefProg) (c : Choice)
       rw [h_l] at h_cbdec
       cases h_b : mapOption (decodeBasicBlock rp.types) calleeRbody.basicBlocks with
       | none => rw [h_b] at h_cbdec; cases h_cbdec
-      | some bs => rw [h_b] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
+      | some bs =>
+        rw [h_b] at h_cbdec
+        cases h_vts : mapOption (decodeVTableDesc rp.types) calleeRbody.vtables with
+        | none => rw [h_vts] at h_cbdec; cases h_cbdec
+        | some _ => rw [h_vts] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
   have h_abi_fields :
       calleeAbi =
         { args := (List.map (fun ty =>
@@ -9043,7 +9079,11 @@ private theorem initFnCall_ref_eq (rp : RefProg) (c : Choice)
       rw [h_l] at h_cbdec
       cases h_b : mapOption (decodeBasicBlock rp.types) calleeRbody.basicBlocks with
       | none => rw [h_b] at h_cbdec; cases h_cbdec
-      | some bs => rw [h_b] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
+      | some bs =>
+        rw [h_b] at h_cbdec
+        cases h_vts : mapOption (decodeVTableDesc rp.types) calleeRbody.vtables with
+        | none => rw [h_vts] at h_cbdec; cases h_cbdec
+        | some _ => rw [h_vts] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
   have h_abi_canu : calleeAbi.canUnwind = false := by
     dsimp only [refFnAbiOfBody] at h_abi
     cases h_ne : (List.take calleeRbody.argumentCount (List.drop 1 calleeBody.locals)).length !=
@@ -9377,7 +9417,11 @@ private theorem callTerminator_common_ref_eq (rp : RefProg) (c : Choice)
       rw [h_l] at h_bdec
       cases h_b : mapOption (decodeBasicBlock rp.types) rbody.basicBlocks with
       | none => rw [h_b] at h_bdec; cases h_bdec
-      | some bs => rw [h_b] at h_bdec; injection h_bdec with hb; subst hb; rfl
+      | some bs =>
+        rw [h_b] at h_bdec
+        cases h_vts : mapOption (decodeVTableDesc rp.types) rbody.vtables with
+        | none => rw [h_vts] at h_bdec; cases h_bdec
+        | some _ => rw [h_vts] at h_bdec; injection h_bdec with hb; subst hb; rfl
   have h_rarg_eq : calleeRbody.argumentCount = calleeBody.argumentCount := by
     dsimp only [decodeBody] at h_cbdec
     cases h_l : decodeLocalTys rp.types calleeRbody.locals with
@@ -9386,7 +9430,11 @@ private theorem callTerminator_common_ref_eq (rp : RefProg) (c : Choice)
       rw [h_l] at h_cbdec
       cases h_b : mapOption (decodeBasicBlock rp.types) calleeRbody.basicBlocks with
       | none => rw [h_b] at h_cbdec; cases h_cbdec
-      | some bs => rw [h_b] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
+      | some bs =>
+        rw [h_b] at h_cbdec
+        cases h_vts : mapOption (decodeVTableDesc rp.types) calleeRbody.vtables with
+        | none => rw [h_vts] at h_cbdec; cases h_cbdec
+        | some _ => rw [h_vts] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
   have h_cta_orig := h_call_admitted
   dsimp only [callTargetAdmitted] at h_call_admitted
   simp only [Bool.and_eq_true] at h_call_admitted
@@ -9847,7 +9895,11 @@ private theorem callTerminator_crate_ref_eq (rp : RefProg) (p : Program) (c : Ch
       rw [h_l] at h_cbdec
       cases h_b : mapOption (decodeBasicBlock rp.types) calleeRbody.basicBlocks with
       | none => rw [h_b] at h_cbdec; cases h_cbdec
-      | some bs => rw [h_b] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
+      | some bs =>
+        rw [h_b] at h_cbdec
+        cases h_vts : mapOption (decodeVTableDesc rp.types) calleeRbody.vtables with
+        | none => rw [h_vts] at h_cbdec; cases h_cbdec
+        | some _ => rw [h_vts] at h_cbdec; injection h_cbdec with hb; subst hb; rfl
   have h_callee_res : refResolveCalleeBody rp (fnTagForCrate calleeDefId) =
       some (calleeRbody, calleeBody.locals) := by
     dsimp only [refResolveCalleeBody, fnTagForCrate]
@@ -10010,7 +10062,7 @@ private theorem updateCacheLoop_stepTouchesLocal_term (body : Body) (f : FrameSt
   | assert cond _ _ _ _ => exact updateCacheLoop_operandCacheTouch cache cond
   | goto _ | return_ | unreachable | unwindResume
   | call _ _ _ _ _ | sysrootCall _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ =>
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
     exact updateCacheLoop_false _ 0 cache (fun _ _ => rfl)
 
 private theorem calleeTys_head_eq_of_beq {tys : List MirTy} {retTy dstTy : MirTy}
@@ -10119,7 +10171,7 @@ private theorem decodeTerminator_ne_call {types : List MirTy}
     cases h_dec
     constructor <;> (intro _ _ _ _ _ h; cases h)
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
     dsimp only [decodeTerminator, optMap2] at h_dec
     cases h_a : mapOption (decodeOperand types) rargs with
     | none => rw [h_a] at h_dec; cases h_dec
@@ -10199,7 +10251,7 @@ private theorem decodeTerminator_ne_return {types : List MirTy}
     | some _ => rw [h_op] at h_dec; cases h_dec; intro h_eq; cases h_eq
   | call _ rargs rdst _ _ | sysrootCall _ rargs rdst _ _
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
     dsimp only [decodeTerminator, optMap2] at h_dec
     cases h_a : mapOption (decodeOperand types) rargs with
     | none => rw [h_a] at h_dec; cases h_dec
@@ -10249,7 +10301,7 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
   | return_ => exact False.elim (h_nr h_t)
   | goto _ | unreachable | unwindResume
   | call _ _ _ _ _ | sysrootCall _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ =>
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
     dsimp only [evalTerminator] at h_ev
     rw [h_t] at h_ev
     cases h_ev
@@ -10272,7 +10324,7 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
       | boxPtr _ _ | vec _ _ _
-      | adtVal _ _ =>
+      | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
         rw [h_v] at h_ev; dsimp only at h_ev; cases h_ev
   | switchInt discr targets =>
     dsimp only [evalTerminator] at h_ev
@@ -10293,7 +10345,7 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
       | char ch =>
         rw [h_v] at h_ev; dsimp only at h_ev
         cases h_b : evalCharSwitchBranches ch targets.otherwise targets.branches <;> rw [h_b] at h_ev <;> cases h_ev
-      | ptr _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
+      | ptr _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | dynPtr _ _ | dynMeta _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | ordering _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | unit => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | enumVal _ _ | adtVal _ _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
@@ -10978,7 +11030,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             rfl
         | return_ | goto _ | unreachable | unwindResume
         | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
-        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
           have h_noncall :
               (∀ callee args dst tgt uw, rbb.terminator ≠ .call callee args dst tgt uw) ∧
               (∀ op args dst tgt uw, rbb.terminator ≠ .sysrootCall op args dst tgt uw) := by
@@ -11015,7 +11067,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             | switchInt _ _ | assert _ _ _ _ _
             | coreCall _ _ _ _ _
             | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
               exact attachCallers_nil _
           rw [h_rhs_ev]
           cases h_et : evalTerminator body bb f s.mem s.callerMem
@@ -11921,7 +11973,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               rfl
         | goto _ | unreachable | unwindResume
         | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
-        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
           have h_noncall :
               (∀ callee args dst tgt uw, rbb.terminator ≠ .call callee args dst tgt uw) ∧
               (∀ op args dst tgt uw, rbb.terminator ≠ .sysrootCall op args dst tgt uw) := by
@@ -11957,7 +12009,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             | goto _ | unreachable | unwindResume
             | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
             | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
           rw [h_rhs_ev]
           rw [h_rterm] at h_step_term
           cases h_et : evalTerminator body bb f s.mem s.callerMem

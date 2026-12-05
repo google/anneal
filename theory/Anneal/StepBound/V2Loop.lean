@@ -368,13 +368,15 @@ theorem execWithinStepsV2_of_bodyCtx (ctx : BodyCtx) (q : Query)
         none, none, none⟩],
         q.callerMem,
         entryMemoryForArgsV2 q.callerMem
-          ((ctx.body.locals.drop 1).take ctx.body.argumentCount) q.args⟩) :
+          ((ctx.body.locals.drop 1).take ctx.body.argumentCount) q.args⟩)
+    (hNoDyn : tyListHasDynV2
+      ((ctx.body.locals.drop 1).take ctx.body.argumentCount) = false := by rfl) :
     ExecWithinStepsV2 ctx.entryProg q bound post ∧
     WellFormedV2 ctx.entryProg q ∧
     ¬ DivergesV2 ctx.entryProg q ∧
     SatisfiesPostV2 ctx.entryProg q post ∧
     (∃ out : TerminalOut, BehaviorV2 ctx.entryProg q out ∧ post out) :=
-  v2_adequacy_bounded_post (ctx.initStateV2_ok_of hBody hAdm hValid) hRun
+  v2_adequacy_bounded_post (ctx.initStateV2_ok_of hBody hAdm hValid hNoDyn) hRun
 
 /-! ## 5. Profile v1 Loop Combinators (Symmetric with Profile v2) -/
 

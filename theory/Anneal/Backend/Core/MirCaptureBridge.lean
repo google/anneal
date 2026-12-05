@@ -762,6 +762,8 @@ wildcards). -/
   | .recAdt _ _ => false
   | .recSelf _ => false
   | .adtEnum _ _ => false
+  | .dynTrait _ => false
+  | .dynMetadata _ => false
   | .unsupported => false
 
 theorem eq_int_unsigned_of_isUnsignedIntTy {w : IntWidth} {ty : MirTy}
@@ -796,6 +798,8 @@ theorem eq_int_unsigned_of_isUnsignedIntTy {w : IntWidth} {ty : MirTy}
   | recAdt _ _ => nomatch h
   | recSelf _ => nomatch h
   | adtEnum _ _ => nomatch h
+  | dynTrait _ => nomatch h
+  | dynMetadata _ => nomatch h
   | unsupported => nomatch h
 
 /-- Computable `stmtHasStorageMarker` mirror (zero wildcards). -/
@@ -1089,6 +1093,7 @@ uninitialized reads, and `>= 65535` nodes/locals. -/
           | .sysrootCall _ _ _ _ _ => none
           | .callNe _ _ _ _ _ => none
           | .callVia _ _ _ _ _ _ => none
+          | .vtableCall _ _ _ _ _ _ => none
           | .drop _ _ _ => none
           | .unsupported => none
 
@@ -2695,7 +2700,7 @@ theorem lowerMirBodyToCore_returns (w : IntWidth) (body : Body)
           | coreCall _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
           | sysrootCall _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
           | callNe _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
-          | callVia _ _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
+          | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
           | drop _ _ _ => rw [hTerm] at hLower; nomatch hLower
           | unsupported => rw [hTerm] at hLower; nomatch hLower
           | return_ =>

@@ -1347,7 +1347,7 @@ pub(crate) fn resolve_concrete_instance<'tcx>(
     tcx: TyCtxt<'tcx>,
     target_def: DefId,
     args: GenericArgsRef<'tcx>,
-    path: &str,
+    _path: &str,
 ) -> Result<Instance<'tcx>, String> {
     let typing_env = ty::TypingEnv::fully_monomorphized();
     if args.has_non_region_param() || args.has_non_region_infer() || args.references_error() {
@@ -1378,9 +1378,78 @@ pub(crate) fn resolve_concrete_instance<'tcx>(
             )
         })?;
 
+    if let InstanceKind::Item(resolved_def) = instance.def
+        && resolved_def != target_def
+    {
+        let resolved_args = replace_erased_regions_with_static(tcx, instance.args);
+        verify_predicates_and_wf(tcx, typing_env, resolved_def, resolved_args, "resolved impl")?;
+    }
+    validate_resolved_instance(tcx, instance)
+}
+
+/// Monomorphize and normalize a concrete `Instance` of a crate-local function
+/// or trait method implementation whose predicates/WF are checked at
+/// `typing_env`.
+pub(crate) fn instantiate_instance<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+) -> Result<ResolvedMonoBody<'tcx>, String> {
+    let typing_env = ty::TypingEnv::fully_monomorphized();
     let InstanceKind::Item(resolved_def) = instance.def else {
         return Err(format!(
-            "unsupported non-item monomorphic instance kind for `{path}`: {:?}",
+            "unsupported non-item monomorphic instance kind: {:?}",
+            instance.def
+        ));
+    };
+    let resolved_args = replace_erased_regions_with_static(tcx, instance.args);
+    verify_predicates_and_wf(tcx, typing_env, resolved_def, resolved_args, "resolved vtable impl")?;
+    let instance = validate_resolved_instance(tcx, instance)?;
+    instantiate_resolved(tcx, instance)
+}
+
+/// Verify that `poly_trait_ref` holds and its `Self` type arguments are
+/// well-formed under `TypingEnv::fully_monomorphized()`.
+pub(crate) fn verify_trait_ref_satisfied<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    poly_trait_ref: ty::PolyTraitRef<'tcx>,
+) -> Result<(), String> {
+    let typing_env = ty::TypingEnv::fully_monomorphized();
+    let erased = tcx.instantiate_bound_regions_with_erased(poly_trait_ref);
+    let static_ref = replace_erased_regions_with_static(tcx, erased);
+    let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
+    let ocx = ObligationCtxt::new(&infcx);
+    for arg in static_ref.args.iter() {
+        let term: Option<ty::Term<'tcx>> = match arg.kind() {
+            ty::GenericArgKind::Type(t) => Some(t.into()),
+            ty::GenericArgKind::Const(c) => Some(c.into()),
+            ty::GenericArgKind::Lifetime(_) => None,
+        };
+        if let Some(term) = term {
+            register_wf_obligations(&ocx, param_env, term, || format!("{erased:?}"))?;
+        }
+    }
+    let obligation = Obligation::new(
+        tcx,
+        ObligationCause::dummy(),
+        param_env,
+        ty::TraitPredicate {
+            trait_ref: static_ref,
+            polarity: ty::PredicatePolarity::Positive,
+        },
+    );
+    ocx.register_obligation(obligation);
+    check_registered_obligations(ocx, param_env, "trait object concrete impl", || {
+        format!("{erased:?}")
+    })
+}
+
+fn validate_resolved_instance<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+) -> Result<Instance<'tcx>, String> {
+    let InstanceKind::Item(resolved_def) = instance.def else {
+        return Err(format!(
+            "unsupported non-item monomorphic instance kind: {:?}",
             instance.def
         ));
     };
@@ -1395,14 +1464,6 @@ pub(crate) fn resolve_concrete_instance<'tcx>(
             "concrete instance `{}` is not a callable function definition",
             crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
-    }
-    // When `try_resolve` dispatches a trait method to a concrete impl item,
-    // verify the resolved impl's own predicates/WF too. `try_resolve` erases
-    // regions in `instance.args`, so lift `ReErased` back to `'static` before
-    // entering `InferCtxt` (leaving any higher-ranked `ReBound` intact).
-    if resolved_def != target_def {
-        let resolved_args = replace_erased_regions_with_static(tcx, instance.args);
-        verify_predicates_and_wf(tcx, typing_env, resolved_def, resolved_args, "resolved impl")?;
     }
     if tcx.intrinsic(resolved_def).is_some() {
         return Err(format!(

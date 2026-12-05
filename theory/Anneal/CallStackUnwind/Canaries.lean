@@ -210,6 +210,8 @@ private theorem borFalseElimC {a b : Bool} (h : (a || b) = false) :
   | .optionVal _ => false
   | .vec _ _ _ => false
   | .boxPtr _ _ => false
+  | .dynPtr _ _ => false
+  | .dynMeta _ => false
 
 /-- Canary fixture helper `argsIsOneU32`. -/
 @[expose] def argsIsOneU32 (expected : Nat) (args : List Val) : Bool :=
@@ -331,7 +333,7 @@ private theorem eq_of_valIsU32_true (expected : Nat) (v : Val)
   | unit => cases h
   | enumVal _ _ => cases h
   | tuple _ => cases h
-  | bytes _ | adtVal _ _ => cases h
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h
   | slicePtr _ _ => cases h
   | rangeTo _ => cases h
   | rangeFrom _ => cases h

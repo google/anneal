@@ -340,6 +340,18 @@ theorem mirTy_eq_of_beq : ∀ {a b : MirTy}, MirTy.beq a b = true → a = b
         rw [hl] at h
         rw [adtEnumLayout_eq_of_beq hl, mirTyList_eq_of_beq h]
     | _ => cases h
+  | .dynTrait a1, b, h => by
+    cases b with
+    | dynTrait a2 =>
+      dsimp only [MirTy.beq] at h
+      rw [Nat.eq_of_beq_eq_true h]
+    | _ => cases h
+  | .dynMetadata a1, b, h => by
+    cases b with
+    | dynMetadata a2 =>
+      dsimp only [MirTy.beq] at h
+      rw [Nat.eq_of_beq_eq_true h]
+    | _ => cases h
   | .unsupported, b, h => by cases b <;> first | rfl | cases h
 
 theorem mirTyList_eq_of_beq : ∀ {l1 l2 : List MirTy}, MirTy.beqList l1 l2 = true → l1 = l2
@@ -1721,7 +1733,7 @@ theorem mrEncode_mrDecode_roundtrip (ty : MirTy) (v : Val)
               rw [hrepr]
               exact hbs.2.1
   | ptr _ | slicePtr _ _ | array _ | range _ _ | rangeTo _ | rangeFrom _ | optionVal _
-  | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
+  | vec _ _ _ | boxPtr _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
     dsimp only [Val.ty?] at hvty
     cases hvty
   | bytes _ =>
@@ -1884,7 +1896,8 @@ theorem mrDecode_replicate_uninit_none (ty : MirTy)
   | ordering => rfl
   | never => rfl
   | unit => cases hnonZst
-  | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => cases hty
+  | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+  | dynTrait _ | dynMetadata _ => cases hty
   | enum ety =>
     dsimp only [isSupportedScalarOrUnitTy] at hty
     dsimp only [isInhabitedZstTy, isZstEnumTy] at hnonZst
@@ -1993,7 +2006,7 @@ theorem translateTy_validSize_and_alignPos (ty : MirTy)
       | _ => cases hty
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ =>
+  | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ =>
     cases hty
 
 /-! ## State Relation (`StateRel`) and Memory Invariants -/
@@ -2479,7 +2492,7 @@ theorem liveUninitSlot_isImmediate (ty : MirTy) :
   | ref _ _ => exact ⟨none, rfl⟩
   | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ => exact ⟨none, rfl⟩
+  | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ => exact ⟨none, rfl⟩
   | tuple _ => exact ⟨none, rfl⟩
   | unsupported => exact ⟨none, rfl⟩
 
@@ -2580,7 +2593,7 @@ theorem liveUninitSlot_slotRel (exact : Bool) (mem : MrMemory) (ty : MirTy)
       rfl, hlive, rfl, fun _ => rfl⟩
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ =>
+  | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ =>
     cases hty
 
 theorem localMapRemove_of_none (k : LocalName) (m : LocalMap)
@@ -2848,7 +2861,7 @@ theorem block_terminator_not_call_or_assert (exact : Bool) (argCount : Nat)
       | sysrootCall _ _ _ _ _ => rw [ht] at hbb; cases hbb
       | goto _ | return_ | unreachable | switchInt _ _ | unwindResume
       | coreCall _ _ _ _ _ | unsupported | callNe _ _ _ | callVia _ _ _ _ _ _
-      | drop _ _ _ => rfl
+      | vtableCall _ _ _ _ _ _ | drop _ _ _ => rfl
 
 theorem block_terminator_not_call (exact : Bool) (argCount : Nat)
     (bodyLocals : List MirTy) (numBlocks : Nat) (bb : BasicBlock)

@@ -944,7 +944,8 @@ private theorem derefOperand_srcPlaceCopySpanV2 {bodyLocals : List MirTy}
             | bool | int _ _ | unit | never | char | str | ordering | enum _
             | tuple _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
             | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-            | recSelf _ | adtEnum _ _ | unsupported => cases hBase
+            | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+            | unsupported => cases hBase
           cases rest with
           | nil =>
             cases hCond : (!isUnsizedTy ptBase && (layoutOfTyV2 ptBase).isSome) with
@@ -995,7 +996,8 @@ private theorem derefOperand_srcPlaceCopySpanV2 {bodyLocals : List MirTy}
                   | enum _ | tuple _ | ref _ _ | rawPtr _ _ | array _ _
                   | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
                   | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-                  | adtEnum _ _ | unsupported => cases hSlTy
+                  | adtEnum _ _ | dynTrait _ | dynMetadata _
+                  | unsupported => cases hSlTy
                 cases hBad : (isUnsizedTy sElem || isRefTy sElem ||
                     (layoutOfTyV2 sElem).isNone) with
                 | true => rw [hBad, ite_bool_true rfl] at hRes; cases hRes
@@ -1082,7 +1084,8 @@ private theorem derefOperand_srcPlaceCopySpanV2 {bodyLocals : List MirTy}
                         | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _
                         | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
                         | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-                        | adtEnum _ _ | unsupported => cases hRes
+                        | adtEnum _ _ | dynTrait _ | dynMetadata _
+                        | unsupported => cases hRes
                     | deref | field _ _ | downcast _ | unsupported => cases hRes
 
 theorem operandSafeForLocal_props {bodyLocals : List MirTy}
@@ -1284,7 +1287,8 @@ theorem operandSafeForLocal_props {bodyLocals : List MirTy}
                                         | slice _ | array _ _ | vec _ | box _
                                         | rangeTo _ | rangeFrom _ | range _
                                         | option _ | struct_ _ _ | recAdt _ _
-                                        | recSelf _ | adtEnum _ _ | unsupported => cases hRes
+                                        | recSelf _ | adtEnum _ _ | dynTrait _
+                                        | dynMetadata _ | unsupported => cases hRes
                                     | deref | field _ _ | downcast _ | unsupported => cases hRes
                     | nil =>
                       cases hAsPR : asPtrOrRefTy? baseTy with
@@ -1400,7 +1404,8 @@ theorem operandSafeForLocal_props {bodyLocals : List MirTy}
                                   | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _
                                   | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
                                   | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-                                  | adtEnum _ _ | unsupported => cases hIdxSafe
+                                  | adtEnum _ _ | dynTrait _ | dynMetadata _
+                                  | unsupported => cases hIdxSafe
                               | deref | field _ _ | downcast _ | unsupported => cases hSafeR
                   exact ⟨hPtrOk, hIdxOk, .inr (.inr ⟨aid, off, sz, hSrcSpan⟩)⟩
               | field i fTy =>
@@ -1704,7 +1709,8 @@ theorem checkAggregateCopyHazardLoopV2_of_constOrImm_memRange
           | bool | int _ _ | unit | never | char | str | ordering | enum _
           | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported => cases hSub
+          | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+          | unsupported => cases hSub
     cases hSpan with
     | inl hConst =>
       let ⟨c, hOpEq, _⟩ := hConst

@@ -149,6 +149,7 @@ private theorem refValidInMem_nonStr_nonSlice_ptr {m : MemoryState}
     cases pt with
     | str => cases hUns
     | slice _ => cases hUns
+    | dynTrait _ => cases hUns
     | ref rm rp =>
       cases rm with
       | shared => cases rp <;> cases hRef
@@ -156,13 +157,14 @@ private theorem refValidInMem_nonStr_nonSlice_ptr {m : MemoryState}
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-    | recSelf _ | adtEnum _ _ | unsupported => cases hRef
+    | recSelf _ | adtEnum _ _ | dynMetadata _ | unsupported => cases hRef
   | bool _ | scalar _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _
   | range _ _ | optionVal _ | char _ | ordering _ | unit | enumVal _ _
-  | tuple _ | array _ | adtVal _ _ | bytes _ =>
+  | tuple _ | array _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ =>
     cases pt with
     | str => cases hUns
     | slice _ => cases hUns
+    | dynTrait _ => cases hUns
     | ref rm rp =>
       cases rm with
       | shared => cases rp <;> cases hRef
@@ -170,7 +172,7 @@ private theorem refValidInMem_nonStr_nonSlice_ptr {m : MemoryState}
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
     | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | unsupported => cases hRef
+    | adtEnum _ _ | dynMetadata _ | unsupported => cases hRef
 
 private theorem checkValV2_rawPtr_sized_ptr {reqMut : Mutability} {pt : MirTy}
     {v : Val} (hUns : isUnsizedTy pt = false)
@@ -181,19 +183,28 @@ private theorem checkValV2_rawPtr_sized_ptr {reqMut : Mutability} {pt : MirTy}
   | slicePtr _ _ =>
     cases pt with
     | slice _ => cases hUns
+    | dynTrait _ => cases hUns
     | bool | int _ _ | unit | never | char | str | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-    | recSelf _ | adtEnum _ _ | unsupported => cases hChk
+    | recSelf _ | adtEnum _ _ | dynMetadata _ | unsupported => cases hChk
+  | dynPtr _ _ =>
+    cases pt with
+    | dynTrait _ => cases hUns
+    | bool | int _ _ | unit | never | char | str | ordering | enum _ | tuple _
+    | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
+    | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
+    | recSelf _ | adtEnum _ _ | dynMetadata _ | unsupported => cases hChk
   | optionVal o => cases o <;> cases hChk
   | boxPtr _ o => cases o <;> cases hChk
   | bool _ | scalar _ | vec _ _ _ | rangeTo _ | rangeFrom _ | range _ _
   | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _
-  | adtVal _ _ | bytes _ => cases hChk
+  | adtVal _ _ | dynMeta _ | bytes _ => cases hChk
 
 private theorem evalRvalueV2_addressOf_deref_ok {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState} {lid : LocalId}
     {srcMut reqMut : Mutability} {pt : MirTy} {v : Val}
+    {vtables : List VTableDesc}
     (hTy : Trusted.MirSemantics.getElem? bodyLocals lid =
       some (.rawPtr srcMut pt))
     (hSlot : Trusted.MirSemantics.getElem? locals lid =
@@ -201,7 +212,7 @@ private theorem evalRvalueV2_addressOf_deref_ok {bodyLocals : List MirTy}
     (hMut : (Mutability.beq srcMut .shared &&
       Mutability.beq reqMut .mut) = false) :
     evalRvalueV2 bodyLocals locals mem (.rawPtr reqMut pt)
-      (.addressOf reqMut ⟨lid, [.deref]⟩) = .ok (v, locals, mem) := by
+      (.addressOf reqMut ⟨lid, [.deref]⟩) vtables = .ok (v, locals, mem) := by
   dsimp only [evalRvalueV2, evalAddressOfRvalueV2]
   rw [hTy, hSlot]
   dsimp only
@@ -210,6 +221,7 @@ private theorem evalRvalueV2_addressOf_deref_ok {bodyLocals : List MirTy}
 private theorem evalRvalueV2_fakeAddressOf_deref_ok {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState} {lid : LocalId}
     {isRef : Bool} {srcMut : Mutability} {pt : MirTy} {v : Val}
+    {vtables : List VTableDesc}
     (hTy : Trusted.MirSemantics.getElem? bodyLocals lid =
       some (if isRef then .ref srcMut pt else .rawPtr srcMut pt))
     (hSlot : Trusted.MirSemantics.getElem? locals lid =
@@ -217,14 +229,23 @@ private theorem evalRvalueV2_fakeAddressOf_deref_ok {bodyLocals : List MirTy}
     (hOv : isOverflowPairTy pt = false)
     (hRef : isRef = true → refValidInMem mem srcMut pt v = .ok ()) :
     evalRvalueV2 bodyLocals locals mem (.rawPtr .shared pt)
-      (.fakeAddressOf ⟨lid, [.deref]⟩) = .ok (v, locals, mem) := by
+      (.fakeAddressOf ⟨lid, [.deref]⟩) vtables = .ok (v, locals, mem) := by
   cases isRef with
   | true =>
     rw [ite_bool_true rfl] at hTy
+    have hRefVT : refValidInMemWithVTables vtables mem srcMut pt v = .ok () := by
+      have hR := hRef rfl
+      cases pt with
+      | dynTrait _ => cases v <;> cases hR
+      | bool | int _ _ | unit | never | char | str | ordering | enum _
+      | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
+      | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | dynMetadata _
+      | unsupported => exact hR
     dsimp only [evalRvalueV2, evalFakeAddressOfRvalueV2]
     rw [hTy, hSlot]
     dsimp only
-    rw [ite_bool_false (by rw [hOv, mirTy_beq_refl]; rfl), hRef rfl]
+    rw [ite_bool_false (by rw [hOv, mirTy_beq_refl]; rfl), hRefVT]
   | false =>
     rw [ite_bool_false rfl] at hTy
     dsimp only [evalRvalueV2, evalFakeAddressOfRvalueV2]
@@ -234,7 +255,7 @@ private theorem evalRvalueV2_fakeAddressOf_deref_ok {bodyLocals : List MirTy}
 
 private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
     {ls : List LocalSlot} {memState : MemoryState} {place : Place}
-    {srcTy dstTy : MirTy} {v0 dv : Val}
+    {srcTy dstTy : MirTy} {v0 dv : Val} {vtables : List VTableDesc}
     (hPlace :
       (place.projection = [] ∧
         Trusted.MirSemantics.getElem? bodyLocals place.localId = some srcTy ∧
@@ -243,7 +264,7 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
         readPlaceV2 bodyLocals ls memState false place =
           .ok (srcTy, some v0, ls, memState)))
     (hDisc : valDiscriminant? srcTy dstTy v0 = some dv) :
-    evalRvalueV2 bodyLocals ls memState dstTy (.discriminant place) =
+    evalRvalueV2 bodyLocals ls memState dstTy (.discriminant place) vtables =
       .ok (dv, ls, memState) := by
   dsimp only [evalRvalueV2]
   refine Or.elim hPlace ?_ ?_ <;> (
@@ -290,7 +311,8 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
                 | some d => rw [hG] at hDisc; cases hDisc; rfl
             | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
             | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
-            | ordering _ | unit | tuple _ | array _ | adtVal _ _ | bytes _ =>
+            | ordering _ | unit | tuple _ | array _ | adtVal _ _
+            | dynPtr _ _ | dynMeta _ | bytes _ =>
               dsimp only at hDisc; cases hDisc
           | scalar _ _ =>
             rw [hTR] at hDisc
@@ -308,7 +330,8 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
                 | some d => rw [hG] at hDisc; cases hDisc; rfl
             | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
             | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
-            | ordering _ | unit | tuple _ | array _ | adtVal _ _ | bytes _ =>
+            | ordering _ | unit | tuple _ | array _ | adtVal _ _
+            | dynPtr _ _ | dynMeta _ | bytes _ =>
               dsimp only at hDisc; cases hDisc
     | ordering =>
       dsimp only at hDisc; dsimp only
@@ -322,7 +345,8 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
         | ordering ord => cases hDisc; rfl
         | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
         | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _ | unit
-        | enumVal _ _ | tuple _ | array _ | adtVal _ _ | bytes _ => cases hDisc
+        | enumVal _ _ | tuple _ | array _ | adtVal _ _ | dynPtr _ _
+        | dynMeta _ | bytes _ => cases hDisc
     | option inner =>
       dsimp only at hDisc; dsimp only
       cases hEq : MirTy.beq dstTy (.int .isize true) with
@@ -335,7 +359,8 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
         | optionVal optV => cases hDisc; rfl
         | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
         | rangeTo _ | rangeFrom _ | range _ _ | char _ | ordering _ | unit
-        | enumVal _ _ | tuple _ | array _ | adtVal _ _ | bytes _ => cases hDisc
+        | enumVal _ _ | tuple _ | array _ | adtVal _ _ | dynPtr _ _
+        | dynMeta _ | bytes _ => cases hDisc
     | adtEnum l vs =>
       dsimp only at hDisc; dsimp only
       dsimp only [evalAdtDiscriminantOfVal] at hDisc; dsimp only [evalAdtDiscriminantOfVal]
@@ -356,7 +381,8 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
           | some d => rw [hG] at hDisc; cases hDisc; rfl
         | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
         | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
-        | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ =>
+        | ordering _ | unit | enumVal _ _ | tuple _ | array _ | dynPtr _ _
+        | dynMeta _ | bytes _ =>
           cases hDisc
     | recAdt id defn =>
       cases defn with
@@ -380,21 +406,24 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
             | some d => rw [hG] at hDisc; cases hDisc; rfl
           | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
           | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
-          | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ =>
+          | ordering _ | unit | enumVal _ _ | tuple _ | array _ | dynPtr _ _
+          | dynMeta _ | bytes _ =>
             cases hDisc
       | bool | int _ _ | unit | never | char | str | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-      | unsupported => cases hDisc
+      | dynTrait _ | dynMetadata _ | unsupported => cases hDisc
     | bool | int _ _ | unit | never | char | str | tuple _ | ref _ _
     | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
-    | rangeFrom _ | range _ | struct_ _ _ | recSelf _ | unsupported => cases hDisc)
+    | rangeFrom _ | range _ | struct_ _ _ | recSelf _ | dynTrait _
+    | dynMetadata _ | unsupported => cases hDisc)
 
 theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     {args : List Val} {base : MemoryState}
     {slots slots1 : BinTree SymSlotV2} {ls : List LocalSlot}
     {m : SymMemV2} {memState : MemoryState} {dstTy : MirTy}
     {rv : Rvalue} {sv : SymValV2} {obs : List SymObligationV2} {v : Val}
+    {vtables : List VTableDesc}
     (hMem : m.evalFrom args base = some memState)
     (hWf : BinChunkTree.wf slots = true)
     (hConc : concretizeLocalsV2From args base slots = some ls)
@@ -405,7 +434,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     ∃ ls1,
       BinChunkTree.wf slots1 = true ∧
       concretizeLocalsV2From args base slots1 = some ls1 ∧
-      evalRvalueV2 bodyLocals ls memState dstTy rv = .ok (v, ls1, memState) := by
+      evalRvalueV2 bodyLocals ls memState dstTy rv vtables = .ok (v, ls1, memState) := by
   cases rv with
   | use opnd =>
     dsimp only [symEvalRvalueWithTreesV2] at hRv
@@ -430,10 +459,13 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     | some r =>
       let (srcTy, sv0, s1, opObs) := r
       rw [hOp] at hRv; dsimp only at hRv
-      cases hEq : symMirTyEq srcTy dstTy with
-      | false => rw [hEq] at hRv; cases hRv
+      cases hCond : (symMirTyEq srcTy dstTy && !tyHasDynV2 srcTy) with
+      | false => rw [hCond] at hRv; cases hRv
       | true =>
-        rw [hEq, ite_bool_true rfl] at hRv; cases hRv
+        rw [hCond, ite_bool_true rfl] at hRv; cases hRv
+        have hEq : symMirTyEq srcTy dstTy = true := symBoolAndLeft hCond
+        have hNoDyn : tyHasDynV2 srcTy = false :=
+          bool_not_true_eq_false (symBoolAndRight hCond)
         let ⟨hOpObs, hRefObs⟩ := symObligationsHoldV2_appendObs.mp hObs
         let ⟨ls1, hWf1, hConc1, hSlot⟩ :=
           symEvalOperandWithTreesV2_sound hMem hWf hConc hOp hOpObs hEv
@@ -443,6 +475,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
         refine ⟨ls1, hWf1, hConc1, ?_⟩
         dsimp only [evalRvalueV2]; rw [hSlot]; dsimp only
         rw [ite_bool_false (by rw [symMirTyEq_mirTyBeq hEq]; rfl)]
+        rw [hNoDyn, Bool.not_false, ite_bool_true rfl]
         rw [ite_bool_false (by rw [hRef0]; rfl)]
   | ref reqMut p =>
     cases p with
@@ -507,12 +540,13 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                     | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
                     | box _ | rangeTo _ | rangeFrom _ | range _ | option _
                     | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-                    | unsupported =>
+                    | dynTrait _ | dynMetadata _ | unsupported =>
                       dsimp only [asRefTy?] at hRv; cases hRv
             | bool | int _ _ | char | ordering | unit | never | enum _
             | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
             | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-            | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+            | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+            | unsupported =>
               dsimp only [asRefTy?] at hRv; cases hRv
   | addressOf reqMut p =>
     cases p with
@@ -574,12 +608,13 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                     | tuple _ | ref _ _ | slice _ | str | array _ _ | vec _
                     | box _ | rangeTo _ | rangeFrom _ | range _ | option _
                     | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-                    | unsupported =>
+                    | dynTrait _ | dynMetadata _ | unsupported =>
                       dsimp only [asRawPtrTy?] at hRv; cases hRv
             | bool | int _ _ | char | ordering | unit | never | enum _
             | tuple _ | ref _ _ | slice _ | str | array _ _ | vec _ | box _
             | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-            | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+            | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+            | unsupported =>
               dsimp only [asRawPtrTy?] at hRv; cases hRv
   | fakeAddressOf p =>
     cases p with
@@ -653,7 +688,8 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                   | bool | int _ _ | char | ordering | unit | never | enum _
                   | tuple _ | slice _ | str | array _ _ | vec _ | box _
                   | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-                  | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+                  | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _
+                  | dynMetadata _ | unsupported =>
                     dsimp only [asPtrOrRefTy?] at hRv; cases hRv
   | unaryOp uop opnd =>
     cases uop with
@@ -689,12 +725,14 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
             | boxPtr _ o => rw [hV0] at hChkB; cases o <;> cases hChkB
             | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
             | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
-            | range _ _ | vec _ _ _ | adtVal _ _ | bytes _ =>
+            | range _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _
+            | bytes _ =>
               rw [hV0] at hChkB; cases hChkB
           | int _ _ | char | ordering | unit | never | tuple _ | enum _
           | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
           | rangeFrom _ | option _ | range _ | box _ | vec _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported => cases hRv
+          | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+          | unsupported => cases hRv
       | int dw ds =>
         dsimp only [isBoolTy, asIntTy?] at hRv
         cases hOp : symEvalOperandWithTreesV2 (binTreeOfList bodyLocals) slots m
@@ -728,7 +766,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
       | char | ordering | unit | never | tuple _ | enum _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | unsupported =>
+      | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ | unsupported =>
         dsimp only [isBoolTy, asIntTy?] at hRv; cases hRv
     | neg =>
       dsimp only [symEvalRvalueWithTreesV2] at hRv
@@ -769,7 +807,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
       | bool | char | ordering | unit | never | tuple _ | enum _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | unsupported =>
+      | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ | unsupported =>
         dsimp only [asIntTy?] at hRv; cases hRv
     | ptrMetadata =>
       dsimp only [symEvalRvalueWithTreesV2] at hRv
@@ -809,7 +847,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                 | bool _ | scalar _ | ptr _ | vec _ _ _ | boxPtr _ _
                 | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
                 | ordering _ | unit | enumVal _ _ | tuple _ | array _
-                | adtVal _ _ | bytes _ => cases hEv
+                | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEv
           | str =>
             cases srcMut with
             | «mut» => cases hRv
@@ -840,11 +878,13 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                   | bool _ | scalar _ | ptr _ | vec _ _ _ | boxPtr _ _
                   | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
                   | ordering _ | unit | enumVal _ _ | tuple _ | array _
-                  | adtVal _ _ | bytes _ => cases hEv
+                  | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEv
+          | dynTrait _ => dsimp only at hRv; cases hRv
           | bool | int _ _ | unit | never | char | ordering | enum _
           | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+          | recAdt _ _ | recSelf _ | adtEnum _ _ | dynMetadata _
+          | unsupported =>
             dsimp only at hRv
             let ⟨hCond, hEqSome⟩ := ite_some_eq_some hRv
             cases hEqSome
@@ -889,11 +929,13 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                 | bool _ | scalar _ | ptr _ | vec _ _ _ | boxPtr _ _
                 | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
                 | ordering _ | unit | enumVal _ _ | tuple _ | array _
-                | adtVal _ _ | bytes _ => cases hEv
+                | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEv
+          | dynTrait _ => dsimp only at hRv; cases hRv
           | str | bool | int _ _ | unit | never | char | ordering | enum _
           | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+          | recAdt _ _ | recSelf _ | adtEnum _ _ | dynMetadata _
+          | unsupported =>
             dsimp only at hRv
             let ⟨hCond, hEqSome⟩ := ite_some_eq_some hRv
             cases hEqSome
@@ -914,7 +956,8 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
         | bool | int _ _ | unit | never | char | str | ordering | enum _
         | tuple _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | adtEnum _ _ | unsupported => cases hRv
+        | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+        | unsupported => cases hRv
   | binaryOp op lhs rhs =>
     dsimp only [symEvalRvalueWithTreesV2] at hRv
     cases hNoOff : isNotOffsetBinOp op with
@@ -1138,7 +1181,8 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                       | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _
                       | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
                       | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-                      | adtEnum _ _ | unsupported => cases hZst
+                      | adtEnum _ _ | dynTrait _ | dynMetadata _
+                      | unsupported => cases hZst
       | cons pr rest =>
         cases pr with
         | deref =>
@@ -1196,7 +1240,8 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                     | bool _ | scalar _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
                     | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
                     | char _ | ordering _ | unit | enumVal _ _ | tuple _
-                    | array _ | adtVal _ _ | bytes _ => cases hEv
+                    | array _ | adtVal _ _ | dynPtr _ _ | dynMeta _
+                    | bytes _ => cases hEv
         | field _ _ | constantIndex _ _ _ | downcast _ | index _ | unsupported =>
           cases hRv
   | aggregateTuple fields =>
@@ -1239,7 +1284,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     | bool | int _ _ | char | ordering | never | enum _ | ref _ _
     | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
     | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-    | recSelf _ | adtEnum _ _ | unsupported =>
+    | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ | unsupported =>
       dsimp only [asTupleOrUnitTy?] at hRv; cases hRv
   | aggregateStruct structTy fields =>
     dsimp only [symEvalRvalueWithTreesV2] at hRv
@@ -1297,12 +1342,14 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                 | bool | int _ _ | unit | never | char | ordering | enum _
                 | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
                 | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-                | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+                | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _
+                | dynMetadata _ | unsupported =>
                   rw [hUnf] at hFs; cases hFs
               | bool | int _ _ | unit | never | char | ordering | enum _
               | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
               | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-              | recSelf _ | adtEnum _ _ | unsupported =>
+              | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _
+              | unsupported =>
                 dsimp only [asStructFields?] at hFs; cases hFs
   | aggregateArray elemTy elems =>
     dsimp only [symEvalRvalueWithTreesV2] at hRv
@@ -1347,7 +1394,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     | bool | int _ _ | char | ordering | unit | never | tuple _ | enum _
     | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | unsupported =>
+    | adtEnum _ _ | dynTrait _ | dynMetadata _ | unsupported =>
       dsimp only [asArrayTy?] at hRv; cases hRv
   | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _
@@ -1373,7 +1420,8 @@ theorem checkValV2_int_inv {v : Val} {w : IntWidth} {s : Bool}
   | boxPtr _ o => cases o <;> cases h
   | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
-  | range _ _ | vec _ _ _ | adtVal _ _ | bytes _ => cases h
+  | range _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _
+  | bytes _ => cases h
 
 theorem checkValV2_byte_scalar (b : UInt8) :
     checkValV2 (.scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩) (.int .i8 false) =
@@ -1465,7 +1513,7 @@ theorem checkValV2_valIntFromLeBytes {v : Val} {w : IntWidth} {s : Bool}
   | boxPtr _ o => cases o <;> cases h
   | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | slicePtr _ _ | tuple _ | rangeTo _ | rangeFrom _ | range _ _
-  | vec _ _ _ | adtVal _ _ | bytes _ => cases h
+  | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases h
 
 private theorem getElem?_of_uniform {p : Val → Bool} :
     ∀ (xs : List Val) (idx : Nat),
@@ -1498,7 +1546,7 @@ theorem checkValV2_valProjIndex {v : Val} {elemTy : MirTy} {len idx : Nat}
   | boxPtr _ o => cases o <;> cases h
   | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | slicePtr _ _ | tuple _ | rangeTo _ | rangeFrom _ | range _ _
-  | vec _ _ _ | adtVal _ _ | bytes _ => cases h
+  | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases h
 
 private theorem checkValV2List_getElem? :
     ∀ (vs : List Val) (ts : List MirTy) (idx : Nat) (elemTy : MirTy),
@@ -1531,7 +1579,7 @@ theorem checkValV2_valProjField {v : Val} {ts : List MirTy} {idx : Nat}
   | boxPtr _ o => cases o <;> cases h
   | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-  | vec _ _ _ | adtVal _ _ | bytes _ => cases h
+  | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases h
 
 private theorem refsValidInMemArray_int (mem : MemoryState) (w : IntWidth)
     (s : Bool) :

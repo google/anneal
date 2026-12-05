@@ -312,7 +312,8 @@ theorem canary_bool_branch_verified (q : Query)
   | boxPtr _ o => rw [hV] at hCheck; cases o <;> cases hCheck
   | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
-  | range _ _ | vec _ _ _ | adtVal _ _ | bytes _ =>
+  | range _ _ | vec _ _ _ | adtVal _ _ | bytes _
+  | dynPtr _ _ | dynMeta _ =>
     rw [hV] at hCheck; cases hCheck
 
 /-! ## Canary 4: Modular Block Cutpoint Composition (`cutBlocks := [1]`) -/
@@ -824,7 +825,8 @@ theorem canary_decode_pack_verified (q : Query)
   | boxPtr _ o => cases o <;> cases hCheck
   | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-  | vec _ _ _ | adtVal _ _ | bytes _ => cases hCheck
+  | vec _ _ _ | adtVal _ _ | bytes _
+  | dynPtr _ _ | dynMeta _ => cases hCheck
 
 /-! ## Canary 8: Checked Add (`addWithOverflow` + Partial-Tuple Moves) -/
 
@@ -1641,7 +1643,7 @@ theorem canary_slice_len_verified (q : Query)
   | boxPtr _ o => cases o <;> cases hCheck
   | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | tuple _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-  | vec _ _ _ | adtVal _ _ | bytes _ => cases hCheck
+  | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hCheck
 
 @[expose] def twoVariantEnumTy : EnumTy :=
   ⟨1, .i8, false, .scalar .i8 false, [0, 1]⟩
@@ -2177,7 +2179,7 @@ theorem canary_fake_addr_verified (q : Query)
       | bool _ | scalar _ | slicePtr _ _ | vec _ _ _
       | rangeTo _ | rangeFrom _ | range _ _ | char _
       | ordering _ | unit | enumVal _ _ | tuple _ | array _
-      | adtVal _ _ | bytes _ => cases hCa
+      | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hCa
 
 @[expose] def promotedIndirectBody : Body :=
   mkCanaryBody "canary::neg_promoted_indirect"

@@ -619,7 +619,7 @@ theorem evalStatementV2_assign_frame {body : Body} {frame : FrameState}
     {ty : MirTy} {dest : PlaceDestV2} {v : Val} {l1 l2 : List LocalSlot}
     (hTy : placeStaticTyV2 body.locals dst = some ty)
     (hDest : resolvePlaceDestV2 body.locals frame.locals m dst ty = .ok dest)
-    (hRv : evalRvalueV2 body.locals frame.locals m ty rv = .ok (v, l1, m1))
+    (hRv : evalRvalueV2 body.locals frame.locals m ty rv body.vtables = .ok (v, l1, m1))
     (hW : writePlaceDestV2 l1 m1 dest ty v = .ok (l2, m2))
     (hHaz : checkAssignCopyHazardV2 body.locals frame.locals m dest ty rv =
       .ok ()) :

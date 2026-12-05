@@ -79,7 +79,7 @@ open Anneal.MirWp Anneal.Core
     | .ptr _ | .slicePtr _ _ | .rangeTo _ | .rangeFrom _ | .bool _ | .char _
     | .ordering _ | .unit | .enumVal _ _ | .tuple _ | .array _
     | .bytes _ | .optionVal _ | .range _ _ | .vec _ _ _ | .boxPtr _ _
-    | .adtVal _ _ => false
+    | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ => false
   | .unwound _ | .aborted _ => false
 
 /-- Four-block `u32` countdown-sum loop `fn sum_to(n: u32) -> u32`:
