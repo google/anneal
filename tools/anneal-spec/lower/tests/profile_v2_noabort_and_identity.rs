@@ -21,7 +21,7 @@ use std::{
 
 use anneal_spec_lower::{
     closure::parse_capture_json, lower_with, CapturedProgramSummary, Format, Lowered, Options,
-    Scope, Source,
+    PanicStrategy, Scope, Source,
 };
 use serde_json::{json, Value};
 
@@ -170,9 +170,10 @@ fn no_panic_total_and_may_diverge_lower_to_safe_contract_v2_no_abort() {
     );
     assert_eq!(l.spec_lean, l_total.spec_lean);
 
-    // `may_diverge` keeps `EffectMaskV2.noAbort` and `postAbort := False`
-    // while omitting `¬ DivergesV2`, and omits unused `let _ret__anneal` when
-    // `ensures` does not bind the return value.
+    // `may_diverge` keeps `EffectMaskV2.noAbort` (`noUnwind := true` and
+    // `allowAbort := false`, `postAbort := False`), omits `¬ DivergesV2`, and
+    // omits unused `let _ret__anneal` when `ensures` does not bind the return
+    // value.
     let l_div = lower_v2(
         "anneal::external_spec! {
             #[anneal::spec(may_diverge, no_panic, ensures(|_| true))]
@@ -241,15 +242,83 @@ fn may_panic_lowers_to_allow_abort_true_and_rejects_conflicts_and_may_unwind() {
         "E_ANNEAL_CONFLICTING_EFFECTS",
     );
 
-    // `may_unwind` fails closed in `Format::V2Specs` because `SafeContractV2`
-    // models `--panic abort` (`| .unwound _ => False`).
+    // `may_unwind` fails closed in `Format::V2Specs` under `--panic abort`.
     let msg = expect_v2_err(
         "anneal::external_spec! { #[anneal::spec(may_unwind)] fn f(); }",
         Format::V2Specs,
         None,
+        "E_ANNEAL_MAY_UNWIND_UNDER_ABORT",
+    );
+    assert!(msg.contains("may_panic") && msg.contains("--panic unwind"), "{msg}");
+}
+
+#[test]
+fn v2_specs_panic_unwind_and_may_abort_no_abort_parity() {
+    let lower_unwind = |src: &str| {
+        let opts =
+            Options { format: Format::V2Specs, panic: PanicStrategy::Unwind, ..Options::default() };
+        lower_with(&[Source { label: "spec.rs".into(), text: src.into(), module: vec![] }], &opts)
+            .unwrap_or_else(|errs| panic!("v2-specs unwind lowers: {}", errs[0].diag.message))
+    };
+
+    let l_panic = lower_unwind(
+        "anneal::external_spec! { #[anneal::spec(may_panic)] fn panic_fn(x: u32) -> u32; }",
+    );
+    has_all(
+        &l_panic.spec_lean,
+        &[
+            "effects := { noUnwind := false, allowAbort := true }",
+            "postUnwind := fun _ _ => True",
+            "postAbort := fun _ _ => True",
+        ],
+    );
+
+    let l_unwind = lower_unwind(
+        "anneal::external_spec! { #[anneal::spec(may_unwind)] fn unwind_fn(x: u32) -> u32; }",
+    );
+    has_all(
+        &l_unwind.spec_lean,
+        &[
+            "effects := { noUnwind := false, allowAbort := false }",
+            "postUnwind := fun _ _ => True",
+            "postAbort := fun _ _ => False",
+        ],
+    );
+
+    let l_abort =
+        lower_unwind("anneal::external_spec! { #[anneal::spec(may_abort)] fn abort_fn() -> !; }");
+    has_all(
+        &l_abort.spec_lean,
+        &["effects := { allowAbort := true }", "postAbort := fun _ _ => True"],
+    );
+    assert!(!l_abort.spec_lean.contains("postUnwind"), "{}", l_abort.spec_lean);
+
+    let l_no_abort = lower_v2(
+        "anneal::external_spec! { #[anneal::spec(no_abort)] fn safe_fn(x: u32) -> u32; }",
+        None,
+    );
+    has_all(&l_no_abort.spec_lean, &["effects := EffectMaskV2.noAbort"]);
+
+    // `may_abort` is rejected under legacy `v1` and `v2-module`.
+    expect_v2_err(
+        "anneal::external_spec! { #[anneal::spec(may_abort)] fn f(); }",
+        Format::V1,
+        None,
         "E_ANNEAL_UNSUPPORTED_CLAUSE",
     );
-    assert!(msg.contains("may_panic"), "{msg}");
+
+    // Conflicts under `--panic unwind`.
+    for bad in ["may_unwind, no_unwind", "may_panic, no_unwind", "may_abort, no_abort"] {
+        let src = format!("anneal::external_spec! {{ #[anneal::spec({bad})] fn f(); }}");
+        let opts =
+            Options { format: Format::V2Specs, panic: PanicStrategy::Unwind, ..Options::default() };
+        let Err(errs) =
+            lower_with(&[Source { label: "spec.rs".into(), text: src, module: vec![] }], &opts)
+        else {
+            panic!("expected conflict for {bad}");
+        };
+        assert_eq!(errs[0].diag.code, "E_ANNEAL_CONFLICTING_EFFECTS");
+    }
 }
 
 #[test]
@@ -728,4 +797,56 @@ fn cli_v2_specs_out_dir_check_and_unmatched_capture_exit_1() {
     assert_eq!(bad_out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&bad_out.stderr);
     assert!(stderr.contains("E_ANNEAL_UNMATCHED_SPEC_IDENTITY"), "{stderr}");
+}
+
+#[test]
+fn emit_checks_accepts_may_abort_and_no_abort_and_respects_panic_mode() {
+    use anneal_spec_lower::emit_checks::{emit_checks, EmitChecksOptions};
+
+    let src_abort = Source {
+        label: "abort_spec.rs".into(),
+        text: "anneal::external_spec! {
+            #[anneal::spec(may_abort, ensures(|ret| ret == x))]
+            fn f_may_abort(x: u32) -> u32;
+
+            #[anneal::spec(no_abort, ensures(|ret| ret == x))]
+            fn f_no_abort(x: u32) -> u32;
+        }"
+        .into(),
+        module: Vec::new(),
+    };
+    let ok = emit_checks(std::slice::from_ref(&src_abort), &EmitChecksOptions::default())
+        .unwrap_or_else(|errs| {
+            panic!("emit_checks should accept may_abort/no_abort: {}", errs[0].diag.message)
+        });
+    assert!(ok.wrappers_rs.contains("f_may_abort"), "{}", ok.wrappers_rs);
+    assert!(ok.wrappers_rs.contains("f_no_abort"), "{}", ok.wrappers_rs);
+    // Under `--panic unwind` (the default for `emit_checks`), `may_abort`
+    // forbids unwinding (`noUnwind := true`), so `catch_unwind` must still
+    // reject `Err(_)`.
+    let report: Value = serde_json::from_str(&ok.report_json).unwrap();
+    let fns = report["functions"].as_array().unwrap();
+    let f_may_abort_unwind = fns.iter().find(|f| f["function"] == "f_may_abort").unwrap();
+    assert_eq!(f_may_abort_unwind["no_panic"], true, "{f_may_abort_unwind}");
+
+    let abort_opts =
+        EmitChecksOptions { panic: PanicStrategy::Abort, ..EmitChecksOptions::default() };
+    let ok_abort = emit_checks(&[src_abort], &abort_opts).unwrap_or_else(|errs| {
+        panic!("emit_checks under --panic abort should accept may_abort: {}", errs[0].diag.message)
+    });
+    let report_abort: Value = serde_json::from_str(&ok_abort.report_json).unwrap();
+    let fns_abort = report_abort["functions"].as_array().unwrap();
+    let f_may_abort_abort = fns_abort.iter().find(|f| f["function"] == "f_may_abort").unwrap();
+    assert_eq!(f_may_abort_abort["no_panic"], false, "{f_may_abort_abort}");
+
+    let src_unwind = Source {
+        label: "unwind_spec.rs".into(),
+        text: "anneal::external_spec! { #[anneal::spec(may_unwind)] fn f_unw(x: u32) -> u32; }"
+            .into(),
+        module: Vec::new(),
+    };
+    let Err(errs) = emit_checks(&[src_unwind], &abort_opts) else {
+        panic!("emit_checks under --panic abort must reject may_unwind");
+    };
+    assert_eq!(errs[0].diag.code, "E_ANNEAL_MAY_UNWIND_UNDER_ABORT");
 }

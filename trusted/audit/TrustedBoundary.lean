@@ -6440,7 +6440,7 @@ def verifyMirWpCoreTheorems (env : Environment)
         `Trusted.MirSemantics.BehaviorV2]
     -- Profile v2 `SafeContractV2` / `EffectMaskV2` soundness claim: roots all
     -- six `SafeContractV2` spec-vocabulary declarations in the TCB audit and
-    -- ties them to `execProgV2` and `EffectMaskV2.noAbort`.
+    -- ties them to `execProgV2` and `EffectMaskV2`.
     requireClaimProof env locals semMod wpMod
       `Trusted.MirSemantics.SafeContractSoundnessClaimV2
       (some `Anneal.MirWp.execProgV2)

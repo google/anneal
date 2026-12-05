@@ -89,6 +89,13 @@ pub struct EmitChecksOptions {
     /// Module prefix used to invoke target items from generated code (e.g.
     /// `"crate"`, `"super"`, or `""` for the same scope).
     pub crate_path: String,
+    /// Specification format governing effect-clause validation (defaults to
+    /// [`crate::Format::V2Specs`] so `may_abort`/`no_abort` are admitted).
+    pub format: crate::Format,
+    /// Target panic strategy for effect-clause validation (defaults to
+    /// [`crate::PanicStrategy::Unwind`] so both `may_unwind` and `may_abort`
+    /// specs validate).
+    pub panic: crate::PanicStrategy,
 }
 
 impl Default for EmitChecksOptions {
@@ -100,6 +107,8 @@ impl Default for EmitChecksOptions {
             seed: DEFAULT_SEED,
             cases: DEFAULT_CASES,
             crate_path: "crate".to_string(),
+            format: crate::Format::V2Specs,
+            panic: crate::PanicStrategy::Unwind,
         }
     }
 }
@@ -172,7 +181,13 @@ pub fn emit_checks(
         claim: opts.claim.clone(),
         ..crate::Options::default()
     };
-    let analysis = crate::analyze_with_quant_uses(&sanitized, check::SPEC_NAMESPACE, &quant_uses)?;
+    let analysis = crate::analyze_with_quant_uses_and_mode(
+        &sanitized,
+        check::SPEC_NAMESPACE,
+        &quant_uses,
+        opts.format,
+        opts.panic,
+    )?;
     let san_maps: Vec<SourceMap<'_>> = sanitized.iter().map(|s| SourceMap::new(&s.text)).collect();
     if analysis.fns.is_empty() {
         return Err(vec![LowerError {
@@ -327,6 +342,18 @@ pub fn emit_checks(
                 Clause::Effect(eff) => match eff {
                     Effect::MayPanic => may_panic = true,
                     Effect::MayUnwind => may_unwind = true,
+                    Effect::MayAbort => {
+                        // Under `--panic unwind`, `may_abort` permits process
+                        // aborts while still forbidding unwinds
+                        // (`noUnwind := true`), so `catch_unwind` must reject
+                        // caught unwinds (`Err(_)`). Under `--panic abort`,
+                        // Rust panics abort rather than unwind (so host
+                        // `catch_unwind` tests cannot distinguish `may_abort`
+                        // from `may_panic`).
+                        if opts.panic == crate::PanicStrategy::Abort {
+                            may_panic = true;
+                        }
+                    }
                     Effect::MayDiverge => {
                         may_diverge = true;
                         let src = &sources[f.file];
@@ -344,7 +371,7 @@ pub fn emit_checks(
                     Effect::Total | Effect::Terminates => {
                         explicit_terminates_span.get_or_insert(c.span);
                     }
-                    Effect::NoPanic | Effect::NoUnwind => {}
+                    Effect::NoPanic | Effect::NoUnwind | Effect::NoAbort => {}
                 },
                 Clause::Target(_) | Clause::Claim(_) | Clause::Instantiate(_) => {}
             }

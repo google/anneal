@@ -1246,13 +1246,8 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
             ("may_diverge", []) => effect(Effect::MayDiverge),
             ("may_unwind", []) => effect(Effect::MayUnwind),
             ("may_panic", []) => effect(Effect::MayPanic),
-            ("no_abort", _) => Err(Diagnostic::new(
-                "E_ANNEAL_UNSUPPORTED_CLAUSE",
-                name_span,
-                "`no_abort` is not supported: aborting is already ruled out in \
-                 `v1`/`v2-module` and by default in `v2-specs` (use `no_panic` \
-                 or omit it)",
-            )),
+            ("may_abort", []) => effect(Effect::MayAbort),
+            ("no_abort", []) => effect(Effect::NoAbort),
             ("target", [eq, Tok::Lit(lit, lspan)]) if eq.is_op("=") => {
                 match syn::Lit::new(lit.clone()) {
                     syn::Lit::Str(s) => Ok(Clause::Target(s.value())),
@@ -1315,8 +1310,8 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
             )),
             (
                 "requires" | "safety_requires" | "ensures" | "total" | "terminates" | "no_panic"
-                | "no_unwind" | "may_diverge" | "may_unwind" | "may_panic" | "max_steps" | "target"
-                | "claim" | "instantiate",
+                | "no_unwind" | "may_diverge" | "may_unwind" | "may_panic" | "may_abort"
+                | "no_abort" | "max_steps" | "target" | "claim" | "instantiate",
                 _,
             ) => {
                 let mut d = Diagnostic::new(
