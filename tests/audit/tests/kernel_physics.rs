@@ -115,7 +115,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   canaries into unbundled `SafeTwin.SymBridgeCanaries`) adds 10 match
 ///   splitters across `BlockTree`, `SafeTwin.V2`, and `SafeTwin.SymBridge`
 ///   (verified by `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 519;
+/// - `519 -> 520`: adding the `.nonZero` diagonal arm to `mirTyEqExact` in
+///   `Anneal.MirSymExec` adds 1 `_sparseCasesOn` splitter (verified by
+///   `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 520;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

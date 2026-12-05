@@ -449,7 +449,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
         | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
         | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+        | recSelf _ | nonZero _ _ | adtEnum _ _ | unsupported => cases hCore
   | intFromLeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -522,7 +522,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+        | recSelf _ | nonZero _ _ | adtEnum _ _ | unsupported => cases hCore
   | sliceLen =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -581,11 +581,11 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
           | bool | int _ _ | unit | never | char | str | ordering | enum _
           | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+          | recAdt _ _ | recSelf _ | nonZero _ _ | adtEnum _ _ | unsupported => cases hCore
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+        | recSelf _ | nonZero _ _ | adtEnum _ _ | unsupported => cases hCore
   | ptrAdd reqMut pointee =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -683,12 +683,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
               | bool | unit | never | char | ordering | enum _ | tuple _
               | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
               | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-              | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+              | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | adtEnum _ _
               | unsupported => cases hCore
           | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
           | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-          | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+          | recSelf _ | nonZero _ _ | adtEnum _ _ | unsupported => cases hCore
   | memSizeOf ty =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -744,7 +744,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _ | partialEqNe _ => cases hCore
+  | boxClone | boxNew _ | partialEqNe _
+  | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
+  | nonZeroNewUnchecked _ _ => cases hCore
 
 private theorem symExecSwitchBranchesV2_select {p : Program} {q : Query}
     {base : MemoryState}
@@ -1319,7 +1321,7 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                   | bool | unit | never | char | ordering | enum _ | tuple _
                   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
                   | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-                  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+                  | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | adtEnum _ _
                   | unsupported => cases hExec
             | assert cond expected msg target unwind =>
               rw [hTerm] at hExec; dsimp only at hExec

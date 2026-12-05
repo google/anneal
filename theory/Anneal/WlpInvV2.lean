@@ -157,28 +157,43 @@ theorem evalOperandToSlotV2_move_imm {bl : List MirTy} {l : List LocalSlot}
         cases h
         exact ⟨rfl, rfl, hSet, rfl⟩
 
-/-- A scalar constant evaluates with `evalConstLit` and changes nothing. -/
+/-- A scalar constant evaluates with `evalConstLitV2` and changes nothing. -/
 theorem evalOperandToSlotV2_const_scalar {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {c : ConstOperand}
     {bits : BitVec 128} {t : MirTy} {o : Option Val} {l1 : List LocalSlot}
     {m1 : MemoryState}
     (hLit : c.lit = .scalar bits)
     (h : evalOperandToSlotV2 bl l m (.constant c) = .ok (t, o, l1, m1)) :
-    ∃ v, evalConstLit c.ty c.lit = .ok v ∧ t = c.ty ∧ o = some v ∧
+    ∃ v, evalConstLitV2 c.ty c.lit = .ok v ∧ t = c.ty ∧ o = some v ∧
       l1 = l ∧ m1 = m := by
-  unfold evalOperandToSlotV2 at h
-  dsimp only at h
-  rw [hLit] at h
-  dsimp only at h
-  rw [← hLit] at h
-  cases hC : evalConstLit c.ty c.lit with
-  | error e =>
-    rw [hC] at h
-    cases h
-  | ok v =>
-    rw [hC] at h
-    cases h
-    exact ⟨v, rfl, rfl, rfl, rfl, rfl⟩
+  cases c with
+  | mk cty clit =>
+    dsimp only at hLit
+    dsimp only
+    subst hLit
+    cases cty with
+    | nonZero w s =>
+      unfold evalOperandToSlotV2 at h
+      dsimp only at h
+      cases hC : evalConstLitV2 (.nonZero w s) (.scalar bits) with
+      | error e =>
+        rw [hC] at h
+        cases h
+      | ok v =>
+        rw [hC] at h
+        cases h
+        exact ⟨v, rfl, rfl, rfl, rfl, rfl⟩
+    | _ =>
+      unfold evalOperandToSlotV2 at h
+      dsimp only at h
+      cases hC : evalConstLit _ (.scalar bits) with
+      | error e =>
+        rw [hC] at h
+        cases h
+      | ok v =>
+        rw [hC] at h
+        cases h
+        exact ⟨v, by unfold evalConstLitV2; dsimp only; exact hC, rfl, rfl, rfl, rfl⟩
 
 /-- The unit constant `()` evaluates to `.unit` and changes nothing. -/
 theorem evalOperandToSlotV2_const_unit {bl : List MirTy}
@@ -262,7 +277,7 @@ theorem evalPrimitiveOperandV2_const_scalar {bl : List MirTy}
     {bits : BitVec 128} {v : Val} {l1 : List LocalSlot} {m1 : MemoryState}
     (hLit : c.lit = .scalar bits)
     (h : evalPrimitiveOperandV2 bl l m (.constant c) = .ok (v, l1, m1)) :
-    evalConstLit c.ty c.lit = .ok v ∧ l1 = l ∧ m1 = m := by
+    evalConstLitV2 c.ty c.lit = .ok v ∧ l1 = l ∧ m1 = m := by
   let ⟨_, hO⟩ := evalPrimitiveOperandV2_inv h
   let ⟨w, hC, _, hv, hl, hm⟩ := evalOperandToSlotV2_const_scalar hLit hO
   injection hv with hv
@@ -342,7 +357,7 @@ theorem evalRvalueV2_use_const_scalar {bl : List MirTy}
     {bits : BitVec 128} {v : Val} {l1 : List LocalSlot} {m1 : MemoryState}
     (hLit : c.lit = .scalar bits)
     (h : evalRvalueV2 bl l m ty (.use (.constant c)) = .ok (v, l1, m1)) :
-    evalConstLit c.ty c.lit = .ok v ∧ l1 = l ∧ m1 = m := by
+    evalConstLitV2 c.ty c.lit = .ok v ∧ l1 = l ∧ m1 = m := by
   let ⟨_, hO⟩ := evalRvalueV2_use_inv h
   let ⟨w, hC, _, hv, hl, hm⟩ := evalOperandToSlotV2_const_scalar hLit hO
   injection hv with hv
@@ -569,7 +584,7 @@ theorem evalRvalueV2_binaryOp_copy_const {bl : List MirTy}
     (hLit : c.lit = .scalar bits)
     (h : evalRvalueV2 bl l m ty (.binaryOp op (.copy ⟨ka, []⟩)
       (.constant c)) = .ok (v, l1, m1)) :
-    ∃ vb, evalConstLit c.ty c.lit = .ok vb ∧ evalBinOp op xa vb = .ok v ∧
+    ∃ vb, evalConstLitV2 c.ty c.lit = .ok vb ∧ evalBinOp op xa vb = .ok v ∧
       l1 = l ∧ m1 = m := by
   let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop h
   let ⟨hva, hla, hma⟩ := evalPrimitiveOperandV2_copy_imm hA hEA
@@ -589,7 +604,7 @@ theorem evalRvalueV2_binaryOp_move_const {bl : List MirTy}
     (hLit : c.lit = .scalar bits)
     (h : evalRvalueV2 bl l m ty (.binaryOp op (.move ⟨ka, []⟩)
       (.constant c)) = .ok (v, l1, m1)) :
-    ∃ vb, evalConstLit c.ty c.lit = .ok vb ∧ evalBinOp op xa vb = .ok v ∧
+    ∃ vb, evalConstLitV2 c.ty c.lit = .ok vb ∧ evalBinOp op xa vb = .ok v ∧
       Trusted.MirSemantics.setElem? l ka (liveUninitSlot tya) = some l1 ∧
       m1 = m := by
   let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop h

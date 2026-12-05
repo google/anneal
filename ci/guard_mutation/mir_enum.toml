@@ -286,11 +286,13 @@ target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2DataTy rejects overflow pairs as pointees or array elements"
 anchor = """
   noncomputable def isSupportedV2DataTy : MirTy → Bool
+    | .nonZero _ _ => true
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
     | ty => !isOverflowPairTy ty && isSupportedScalarOrUnitTy ty"""
 replacement = """
   noncomputable def isSupportedV2DataTy : MirTy → Bool
+    | .nonZero _ _ => true
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
     | ty => true && isSupportedScalarOrUnitTy ty"""

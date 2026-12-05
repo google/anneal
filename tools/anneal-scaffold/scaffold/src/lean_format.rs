@@ -81,6 +81,11 @@ pub(super) fn lean_ty(ty: &Value) -> Result<String, String> {
         "int" => {
             format!("(MirTy.int IntWidth.{} {})", int_width(ty, "width")?, json_bool(ty, "signed")?)
         }
+        "non_zero" => format!(
+            "(MirTy.nonZero IntWidth.{} {})",
+            int_width(ty, "width")?,
+            json_bool(ty, "signed")?
+        ),
         "overflow_pair" => format!(
             "(MirTy.tuple [(MirTy.int IntWidth.{} {}), MirTy.bool])",
             int_width(ty, "width")?,

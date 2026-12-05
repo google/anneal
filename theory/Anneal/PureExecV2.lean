@@ -254,16 +254,16 @@ theorem list_eq_nil_of_isEmpty {α : Type} :
   | [], _ => rfl
   | _ :: _, h => by cases h
 
-private theorem evalConstLit_ok4 {ty ty' t : MirTy} {lit : ConstLit}
+private theorem except_ok4 {ty' t : MirTy} {e : Except FaultKind Val}
     {l l1 : List LocalSlot} {m m1 : MemoryState} {ov : Option Val}
-    (h : ((match evalConstLit ty lit with
+    (h : ((match e with
       | .ok v => .ok (ty', some v, l, m)
       | .error k => .error k) :
       Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
       .ok (t, ov, l1, m1)) :
     l1 = l ∧ m1 = m := by
   revert h
-  cases evalConstLit ty lit with
+  cases e with
   | error _ => intro h; cases h
   | ok _ => intro h; exact ok4_inv h
 
@@ -280,7 +280,7 @@ theorem constKeep {bl : List MirTy} {l : List LocalSlot} {m : MemoryState}
   | scalar bits =>
     rw [hL] at h
     dsimp only at h
-    exact evalConstLit_ok4 h
+    exact except_ok4 h
   | zeroSized =>
     rw [hL] at h
     dsimp only at h
