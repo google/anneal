@@ -122,21 +122,48 @@ targets (`x86`, `x86_64`, `ARM`, `AArch64`, `RV32`, `RV64`):
 1. **Milestone 0 (landed):** Zero-axiom Lean 4 generic soundness core,
    incubated `IsaCore`, RV64I instantiation, kernel audit, and negative
    controls.
-2. **Milestone 1 (this PR):** `#![no_std] #![forbid(unsafe_code)]` generic Rust
+2. **Milestone 1 (landed):** `#![no_std] #![forbid(unsafe_code)]` generic Rust
    verification gate, `ANLJIT02` sidecar schema, typed `PatchSlotKind` codecs
    (including atomic paired slots, `AArch64` bitmask encoding, fixed-width
    `RISC-V` default + opt-in `RVC` compact stencils, and width-preserving
    `Thumb-2` `IT`-block checks), KCFI-aware trap scanning, and cross-ISA unit
    and adversarial negative-control tests.
-3. **Milestone 2:** Per-ISA Lean cartridges (`x86_64`, `AArch64`, `ARM32`, and
+3. **Milestone 2 (this PR):** Isolated OS/architecture runtime shims
+   (`runtime/`) — batched immutable sealed `W^X`/MDWE slabs with adjacent
+   `PF_R` literal pools under per-ISA reach bounds, ISA-exact instruction-cache
+   coherency, `128 B`-aligned acquire/release epoch reclamation, and DWARF /
+   leaf-or-abort unwind registration.
+4. **Milestone 3:** Per-ISA Lean cartridges (`x86_64`, `AArch64`, `ARM32`, and
    expanded `RISC-V`) wrapping existing decoders without modifying `theory/`,
-   plus end-to-end `zerocopy` layout specialization proofs.
-4. **Milestone 3:** Feature-gated OS runtime shims (batched immutable sealed
-   `W^X`/MDWE slabs with adjacent `PF_R` literal pools under per-ISA reach
-   bounds, ISA-exact instruction-cache coherency, `128 B`-aligned
-   acquire/release epoch reclamation, and DWARF / leaf-or-abort unwind
-   registration), native and QEMU differential parity tests, and runtime +
-   proof-latency benchmarks.
+   end-to-end `zerocopy` layout specialization proofs, cross-ISA QEMU
+   differential parity tests, and runtime + proof-latency benchmarks.
+
+### Milestone 2 (`runtime/` — Isolated OS/Arch Runtime Shims)
+
+- **`runtime/Cargo.toml` & `runtime/src/lib.rs`:** Standalone crate
+  (`publish = false`, zero external `crates.io` deps) depending solely on the
+  intra-slug `#![no_std]` `#![forbid(unsafe_code)]` verification gate (`rust/`),
+  keeping all platform `unsafe` code cleanly isolated outside the verifier.
+- **`runtime/src/slab.rs` (`SlabPublisher`):** Batched immutable split
+  `[RX code][PF_R literal pool]` slab publication (`LinuxSealedMemfd` via
+  `memfd_create` + `F_SEAL_WRITE|GROW|SHRINK|SEAL` + `MAP_SHARED | MAP_FIXED`
+  inside a `PROT_NONE` reservation, with optional fresh anonymous `RW -> RX`
+  degradation and per-ISA literal-pool reach checks before mapping).
+- **`runtime/src/icache.rs` (`IcacheSyncProtocol`):** Per-ISA instruction-cache
+  flushing (`CTR_EL0` `DC CVAU`/`IC IVAU`/`ISB` on AArch64,
+  `__ARM_NR_cacheflush` on ARM32, `__NR_riscv_flush_icache` on RISC-V) paired
+  with Linux `membarrier` (`MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE`).
+- **`runtime/src/unwind.rs` (`UnwindRegistrar`):** Fail-closed unwind policy
+  enforcement (`Arm32LeafOrAbortGate` and `DwarfAbsptrRecord` `[CIE][FDE][0]`
+  builder carrying `DW_EH_PE_absptr` and `DW_CFA_AARCH64_negate_ra_state`).
+- **`runtime/src/epoch.rs` (`EpochReclaimer`):** `128 B`-aligned Acquire/Release
+  `D1A_epoch_tls` reader quiescence slots and atomic `DispatchSlot` hot-swap
+  reclamation barrier.
+- **`runtime/tests/runtime_mdwe_and_dispatch.rs`:** Live Linux `x86_64`
+  execution of 32 batched `zc_validate_pow2` stencils, split `[RX][PF_R]`
+  RIP-relative tail jump under active `PR_SET_MDWE(PR_MDWE_REFUSE_EXEC_GAIN)`,
+  8-thread `D1A_epoch_tls` hot-swap reclamation stress, and policy negative
+  controls.
 
 ## Graduation Target
 
@@ -154,14 +181,19 @@ cd experimental/isa-generic-live-jit
 ./ci.sh
 ```
 
-When `rustc` is on `PATH`, `./ci.sh` also compiles and runs
-`rust/tests/gate_cross_isa.rs` offline without network access. You can also run
-via Cargo directly:
+When `rustc` is on `PATH`, `./ci.sh` compiles and runs both
+`rust/tests/gate_cross_isa.rs` and
+`runtime/tests/runtime_mdwe_and_dispatch.rs` offline without network access.
+You can also run via Cargo directly:
 
 ```sh
 cargo test \
   --manifest-path experimental/isa-generic-live-jit/rust/Cargo.toml \
   --target-dir "${TMPDIR:-/tmp}/isa-generic-live-jit-target" \
+  --offline
+cargo test \
+  --manifest-path experimental/isa-generic-live-jit/runtime/Cargo.toml \
+  --target-dir "${TMPDIR:-/tmp}/isa-generic-live-jit-runtime-target" \
   --offline
 ```
 
