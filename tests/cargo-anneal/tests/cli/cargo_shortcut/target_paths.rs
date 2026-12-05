@@ -338,3 +338,6 @@ fn cargo_shortcut_rejects_dependencies_and_invalid_feature_specs() {
         bad(p, &pkg, &format!("ev-d{i}"), args, msg);
     }
 }
+
+#[path = "target_paths/manifest_and_source_walk.rs"]
+mod manifest_and_source_walk;
