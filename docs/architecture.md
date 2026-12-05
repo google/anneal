@@ -592,10 +592,13 @@ subdivisions for language-agnostic machinery and Rust-specific semantics.
     │   ├── Core.lean               # BlockTree, SepPCM & StepStageCut (+ Core/)
     │   ├── CppEquiv.lean           # C11 laws, BiTotalEquiv & C-ABI SimConv
     │   ├── F2Simd.lean             # F2-linear/bilinear & SIMD certificate evaluators (+ F2Simd/)
+    │   ├── Ffi.lean                # Foreign-boundary unwind-catch, handles, pinning & MUTF-8 (+ Ffi/, Canaries)
     │   ├── Firewall.lean           # WHNF, rewrite & goal-directed ite firewall combinators
     │   ├── Framework.lean          # Envelope laws & legacy bridges (+ Framework/)
     │   ├── Framework/Link.lean     # Cross-language linking & refutations (+ LinkCanaries, MixedBinaryCanary)
+    │   ├── Framework/LinkDag.lean  # Fail-closed multi-hop DAG gap composition & DagLinkedTheorem (+ LinkDagCanaries)
     │   ├── Framework/StepWp.lean   # Generic step/checkpoint WP, cuts & loop rules
+    │   ├── Framework/UnwindCatchLink.lean # Unwind-catching stub-discharge bridge (+ LinkDagCanaries)
     │   ├── GaloisCodec.lean        # Galois byte-layout, zerocopy & transmute laws (+ GaloisCodec/)
     │   ├── Generic.lean            # Unbundled open-generic MIR, traits & erasure (+ Generic/)
     │   ├── Hybrid.lean             # Checked producers: gates, fallbacks & ratchets (+ Hybrid/)
