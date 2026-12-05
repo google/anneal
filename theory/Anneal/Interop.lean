@@ -15,6 +15,7 @@ public import Init.Data.List.Basic
 public import Init.Data.Option.Basic
 public import Anneal.Interop.ProtocolIR
 public import Anneal.Interop.AssuranceAlgebra
+public import Anneal.Interop.ProvenanceGuard
 
 public section
 
@@ -22,9 +23,10 @@ public section
 # External Interop Theory Umbrella (`Anneal.Interop`)
 
 Zero-TCB Pass-1 theory umbrella exporting the protocol refinement and
-inductive-invariant upgrade spine (`Anneal.Interop.ProtocolIR`) together with
-the four-axis assurance algebra and non-laundering theorems
-(`Anneal.Interop.AssuranceAlgebra`).
+inductive-invariant upgrade spine (`Anneal.Interop.ProtocolIR`), the four-axis
+assurance algebra and non-laundering theorems
+(`Anneal.Interop.AssuranceAlgebra`), and the provenance-bound anti-laundering
+guard (`Anneal.Interop.ProvenanceGuard`).
 -/
 
 end
