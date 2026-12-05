@@ -241,3 +241,6 @@ fn index_projection_single_element_fails_closed_as_unsupported() {
 fn fake_ptr_metadata_local_rejects_index_projection_uses() {
     index_projection_and_metadata::fake_ptr_metadata_local_rejects_index_projection_uses();
 }
+
+#[path = "schema_v5_golden/memory_and_ops_edges.rs"]
+mod memory_and_ops_edges;
