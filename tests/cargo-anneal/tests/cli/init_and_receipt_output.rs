@@ -248,3 +248,6 @@ fn verify_output_color_precedence_and_format_errors() {
         assert!(!out.stdout.contains(&0x1b));
     }
 }
+
+#[path = "init_and_receipt_output/init_and_scaffold_edges.rs"]
+mod init_and_scaffold_edges;
