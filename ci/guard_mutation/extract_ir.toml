@@ -9,7 +9,7 @@
 
 [[guards]]
 guard_id = "extract_ir_reject_overflow_pair_pointee"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "capture"
 description = "ir::is_supported_v2_data rejects overflow pairs"
 anchor = """
@@ -31,7 +31,7 @@ expected_baseline_diagnostic = "outside the Profile v2 type fragment"
 
 [[guards]]
 guard_id = "extract_ir_reject_invalid_enum_const_tag"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"
 description = "ir::validate_constant rejects enum tag not matching any variant"
 anchor = """
@@ -45,7 +45,7 @@ unit_test_name = "extract::tests::body_constructor_rejects_storage_dead_return_p
 
 [[guards]]
 guard_id = "extract_ir_reject_enum_tag_width_overflow"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"
 description = "ir::validate_constant rejects enum tag exceeding tag width"
 anchor = """
@@ -60,7 +60,7 @@ unit_test_name = "extract::tests::body_constructor_rejects_storage_dead_return_p
 
 [[guards]]
 guard_id = "extract_ir_reject_place_mention_unsized"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"
 description = "ir::admit_place_mention rejects unsized PlaceMention locals"
 anchor = """
@@ -78,7 +78,7 @@ unit_test_name = "ir::tests::place_mention_guard_checks_local_bounds_and_sizedne
 
 [[guards]]
 guard_id = "extract_ir_reject_effective_retag"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"
 description = "ir::admit_retag rejects erasing WithRetag::Yes on non-noop types"
 anchor = """
@@ -96,7 +96,7 @@ unit_test_name = "ir::tests::retag_guard_refuses_erasing_an_effective_retag"
 
 [[guards]]
 guard_id = "capture_exclude_trait_allowlist"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "capture"
 description = "ExcludedTrait::parse_canonical refuses traits outside the closed allowlist (e.g. core::ops::Drop)"
 anchor = """
@@ -114,7 +114,7 @@ exclude_traits = ["core::ops::Drop"]
 
 [[guards]]
 guard_id = "capture_adt_mut_downcast_refused"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "capture"
 description = "Body::try_new refuses a mutable borrow or write through a payload enum downcast, which could store bytes at a niche enum's tag"
 anchor = """
@@ -131,7 +131,7 @@ expected_baseline_diagnostic = "mutable borrow through a downcast"
 
 [[guards]]
 guard_id = "capture_adt_mut_downcast_direct_only"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "capture"
 description = "Body::try_new admits a mutable borrow through a payload enum downcast only for a Direct enum, whose fields lie outside the tag"
 anchor = "                                && matches!(aty.layout.encoding, AdtTagEncoding::Direct);"
@@ -144,7 +144,7 @@ expected_baseline_diagnostic = "mutable borrow through a downcast"
 
 [[guards]]
 guard_id = "capture_place_mention_checks_place"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "capture"
 description = "Body::try_new checks a projected PlaceMention's place as a read operand, refusing an unsized deref"
 anchor = """
@@ -169,7 +169,7 @@ expected_baseline_diagnostic = "unsized deref of"
 
 [[guards]]
 guard_id = "extract_reject_indirect_option_downcast_move"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "capture"
 description = "Body::try_new refuses Operand::MovePlace on (x as Some).0 when x has its address taken in the body (promoted to .indirect)"
 anchor = "                    }) && !promoted_locals.contains(&place.local) =>"
@@ -188,7 +188,7 @@ expected_baseline_diagnostic = "projected move operands"
 
 [[guards]]
 guard_id = "extract_option_handle_niche_start"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"
 description = "check_niche_option_handle_layout enforces niche_start == 0 for Option<Box<..>> and niche_start == VEC_NONE_NICHE (u64::MAX) for Option<Vec<T>>"
 anchor = """
@@ -203,7 +203,7 @@ unit_test_name = "ir::tests::niche_option_handle_layout_check_enforces_tag_niche
 
 [[guards]]
 guard_id = "extract_option_handle_some_payload_offset"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"
 description = "check_niche_option_handle_layout requires Some payload offset 0 matching Trusted.MirSemantics.optionSomeOffsetV2"
 anchor = """
@@ -218,7 +218,7 @@ unit_test_name = "ir::tests::niche_option_handle_layout_check_enforces_tag_niche
 
 [[guards]]
 guard_id = "capture_dead_local_unmentioned"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "capture"
 description = "dead_local_ty erases only a local that nothing mentions, so a local mentioned by storage markers or debuginfo keeps its type"
 anchor = "    if idx <= arg_count || mentioned {"
@@ -230,7 +230,7 @@ expected_baseline_diagnostic = "unsupported type: f64"
 
 [[guards]]
 guard_id = "capture_adt_mut_downcast_niche_untagged"
-target_file = "trusted/rustc-capture/src/ir.rs"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "capture"
 description = "Body::try_new admits a mutable borrow through a niche enum downcast only for a field no valid store moves into the niche"
 anchor = "                                        niche_field_untagged(&aty, *variant_idx, *index, ty)"

@@ -1,0 +1,576 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+use std::collections::BTreeSet;
+
+use rustc_abi::Size;
+use rustc_ast::Mutability;
+use rustc_middle::mir;
+use rustc_middle::mir::interpret::{AllocRange, Allocation};
+
+use crate::ir::{self, ConstLit, IntTy, IntWidth};
+
+use super::calls::*;
+use super::drops::*;
+use super::rvalues::*;
+
+#[test]
+fn use_retag_is_admitted_only_for_retag_noop_types() {
+    let u64_ty = ir::Ty::Int(IntTy {
+        width: IntWidth::I64,
+        signed: false,
+    });
+    assert!(ir::check_use_retag(&u64_ty, false).is_ok());
+    assert!(ir::check_use_retag(&u64_ty, true).is_ok());
+    assert!(ir::check_use_retag(&ir::Ty::Bool, true).is_ok());
+    assert!(ir::check_use_retag(&ir::Ty::Unit, true).is_ok());
+    let ety = ir::EnumTy::try_new(
+        1,
+        IntTy {
+            width: IntWidth::Isize,
+            signed: true,
+        },
+        ir::EnumTagRepr::Scalar(IntTy {
+            width: IntWidth::I8,
+            signed: false,
+        }),
+        vec![0, 1],
+    )
+    .unwrap();
+    assert!(ir::check_use_retag(&ir::Ty::Enum(ety), true).is_ok());
+}
+
+#[test]
+fn enum_ty_constructor_enforces_discriminant_and_tag_invariants() {
+    let isize_discr = IntTy {
+        width: IntWidth::Isize,
+        signed: true,
+    };
+    assert!(ir::EnumTy::try_new(1, isize_discr, ir::EnumTagRepr::ZeroSized, vec![0]).is_ok());
+    assert!(ir::EnumTy::try_new(1, isize_discr, ir::EnumTagRepr::ZeroSized, vec![]).is_err());
+    assert!(
+        ir::EnumTy::try_new(1, isize_discr, ir::EnumTagRepr::ZeroSized, vec![0, 1]).is_err()
+    );
+    let i8_signed = ir::EnumTagRepr::Scalar(IntTy {
+        width: IntWidth::I8,
+        signed: true,
+    });
+    let u8_unsigned = ir::EnumTagRepr::Scalar(IntTy {
+        width: IntWidth::I8,
+        signed: false,
+    });
+    assert!(
+        ir::EnumTy::try_new(2, isize_discr, i8_signed, vec![u128::from(u64::MAX), 0, 1])
+            .is_ok()
+    );
+    assert!(ir::EnumTy::try_new(2, isize_discr, i8_signed, vec![7, 7]).is_err());
+    assert!(
+        ir::EnumTy::try_new(
+            2,
+            isize_discr,
+            u8_unsigned,
+            vec![u128::from(u64::MAX), 0, 1]
+        )
+        .is_err()
+    );
+    assert!(
+        ir::EnumTy::try_new(
+            3,
+            IntTy {
+                width: IntWidth::I8,
+                signed: false,
+            },
+            u8_unsigned,
+            vec![256]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn body_and_program_constructors_enforce_static_admission_and_unique_identities() {
+    let block = ir::Block {
+        statements: vec![],
+        terminator: ir::Terminator::Ret,
+    };
+    assert!(
+        ir::Body::try_new(
+            0,
+            false,
+            vec![ir::Ty::Unit],
+            vec![],
+            "rust-path-v1::empty".into(),
+        )
+        .is_err()
+    );
+    assert!(
+        ir::Body::try_new(
+            1,
+            false,
+            vec![ir::Ty::Unit],
+            vec![block.clone()],
+            "rust-path-v1::bad_args".into(),
+        )
+        .is_err()
+    );
+    assert!(
+        ir::Body::try_new(
+            0,
+            false,
+            vec![ir::Ty::Unit],
+            vec![ir::Block {
+                statements: vec![ir::Statement::StorageLive { local: 3 }],
+                terminator: ir::Terminator::Ret,
+            }],
+            "rust-path-v1::oob_storage".into(),
+        )
+        .is_err()
+    );
+
+    let valid = ir::Body::try_new(
+        0,
+        false,
+        vec![ir::Ty::Unit],
+        vec![block],
+        "rust-path-v1::entry".into(),
+    )
+    .unwrap();
+    assert!(ir::Program::try_new(ir::Scope::Crate { excluded_traits: BTreeSet::new() }, vec![]).is_err());
+    assert!(
+        ir::Program::try_new(
+            ir::Scope::SelectedUnit {
+                roots: std::collections::BTreeSet::new(),
+                instantiations: std::collections::BTreeSet::new(),
+            },
+            vec![valid.clone()],
+        )
+        .is_err()
+    );
+    let duplicate =
+        ir::Program::try_new(ir::Scope::Crate { excluded_traits: BTreeSet::new() }, vec![valid.clone(), valid]).unwrap_err();
+    assert!(duplicate.contains("ambiguous captured function identity"));
+}
+
+#[test]
+fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
+    let u8_ty = ir::Ty::Int(IntTy {
+        width: IntWidth::I8,
+        signed: false,
+    });
+    let storage_dead_ret = ir::Body::try_new(
+        0,
+        false,
+        vec![u8_ty.clone()],
+        vec![ir::Block {
+            statements: vec![ir::Statement::StorageDead { local: 0 }],
+            terminator: ir::Terminator::Ret,
+        }],
+        "rust-path-v1::dead_ret".into(),
+    )
+    .unwrap_err();
+    assert!(storage_dead_ret.contains("StorageDead on return place _0"));
+
+    let u8_overflow = ir::Body::try_new(
+        0,
+        false,
+        vec![u8_ty.clone()],
+        vec![ir::Block {
+            statements: vec![ir::Statement::Assign {
+                local: 0,
+                value: ir::Rvalue::Use {
+                    operand: ir::Operand::Constant {
+                        ty: u8_ty.clone(),
+                        lit: ConstLit::Scalar { bits: 300 },
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: ir::Terminator::Ret,
+        }],
+        "rust-path-v1::u8_overflow".into(),
+    )
+    .unwrap_err();
+    assert!(u8_overflow.contains("exceeds 8-bit width"));
+
+    let signed_enum = ir::EnumTy::try_new(
+        7,
+        IntTy {
+            width: IntWidth::Isize,
+            signed: true,
+        },
+        ir::EnumTagRepr::Scalar(IntTy {
+            width: IntWidth::I8,
+            signed: true,
+        }),
+        vec![u128::from(u64::MAX), 0, 1],
+    )
+    .unwrap();
+    let enum_ty = ir::Ty::Enum(signed_enum);
+    let enum_tag_overflow = ir::Body::try_new(
+        0,
+        false,
+        vec![enum_ty.clone()],
+        vec![ir::Block {
+            statements: vec![ir::Statement::Assign {
+                local: 0,
+                value: ir::Rvalue::Use {
+                    operand: ir::Operand::Constant {
+                        ty: enum_ty.clone(),
+                        lit: ConstLit::Scalar { bits: 256 },
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: ir::Terminator::Ret,
+        }],
+        "rust-path-v1::enum_overflow".into(),
+    )
+    .unwrap_err();
+    assert!(enum_tag_overflow.contains("exceeds 8-bit tag width"));
+
+    let enum_bad_variant = ir::Body::try_new(
+        0,
+        false,
+        vec![enum_ty.clone()],
+        vec![ir::Block {
+            statements: vec![ir::Statement::Assign {
+                local: 0,
+                value: ir::Rvalue::Use {
+                    operand: ir::Operand::Constant {
+                        ty: enum_ty.clone(),
+                        lit: ConstLit::Scalar { bits: 5 },
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: ir::Terminator::Ret,
+        }],
+        "rust-path-v1::enum_bad_variant".into(),
+    )
+    .unwrap_err();
+    assert!(enum_bad_variant.contains("does not match any declared variant"));
+
+    let valid_neg = ir::Body::try_new(
+        0,
+        false,
+        vec![enum_ty.clone()],
+        vec![ir::Block {
+            statements: vec![ir::Statement::Assign {
+                local: 0,
+                value: ir::Rvalue::Use {
+                    operand: ir::Operand::Constant {
+                        ty: enum_ty,
+                        lit: ConstLit::Scalar { bits: 0xff },
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: ir::Terminator::Ret,
+        }],
+        "rust-path-v1::enum_neg_tag".into(),
+    )
+    .unwrap();
+    let zst_enum = ir::Ty::Enum(
+        ir::EnumTy::try_new(
+            8,
+            IntTy {
+                width: IntWidth::Isize,
+                signed: true,
+            },
+            ir::EnumTagRepr::ZeroSized,
+            vec![42],
+        )
+        .unwrap(),
+    );
+    let valid_zst = ir::Body::try_new(
+        0,
+        false,
+        vec![zst_enum.clone()],
+        vec![ir::Block {
+            statements: vec![ir::Statement::Assign {
+                local: 0,
+                value: ir::Rvalue::Use {
+                    operand: ir::Operand::Constant {
+                        ty: zst_enum,
+                        lit: ConstLit::ZeroSized,
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: ir::Terminator::Ret,
+        }],
+        "rust-path-v1::enum_zst".into(),
+    )
+    .unwrap();
+    let prog = ir::Program::try_new(
+        ir::Scope::SelectedUnit {
+            roots: std::collections::BTreeSet::from(["enum_neg_tag".into(), "enum_zst".into()]),
+            instantiations: std::collections::BTreeSet::new(),
+        },
+        vec![valid_neg, valid_zst],
+    )
+    .unwrap();
+    let rendered = crate::lean::render(&prog);
+    assert!(
+        rendered.contains("ConstLit.scalar (BitVec.ofNat 128 255)"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("ConstLit.zeroSized"), "{rendered}");
+
+    let non_enum_discr = ir::Body::try_new(
+        1,
+        false,
+        vec![u8_ty.clone(), u8_ty],
+        vec![ir::Block {
+            statements: vec![ir::Statement::Assign {
+                local: 0,
+                value: ir::Rvalue::Discriminant {
+                    place: ir::Place {
+                        local: 1,
+                        projection: vec![],
+                    },
+                },
+            }],
+            terminator: ir::Terminator::Ret,
+        }],
+        "rust-path-v1::non_enum_discr".into(),
+    )
+    .unwrap_err();
+    assert!(non_enum_discr.contains("requires an enum, Ordering, or Option place"));
+}
+
+#[test]
+fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
+    assert_eq!(un_op(mir::UnOp::Not).unwrap(), ir::UnOp::Not);
+    assert_eq!(un_op(mir::UnOp::Neg).unwrap(), ir::UnOp::Neg);
+    assert_eq!(un_op(mir::UnOp::PtrMetadata).unwrap(), ir::UnOp::PtrMetadata);
+
+    assert_eq!(
+        cast_kind(mir::CastKind::IntToInt).unwrap(),
+        ir::CastKind::IntToInt
+    );
+    assert_eq!(
+        cast_kind(mir::CastKind::PtrToPtr).unwrap(),
+        ir::CastKind::PtrToPtr
+    );
+    assert_eq!(
+        cast_kind(mir::CastKind::PointerWithExposedProvenance).unwrap(),
+        ir::CastKind::IntToPtr
+    );
+    for refused_cast in [
+        mir::CastKind::PointerExposeProvenance,
+        mir::CastKind::FloatToInt,
+        mir::CastKind::FloatToFloat,
+        mir::CastKind::IntToFloat,
+        mir::CastKind::FnPtrToPtr,
+        mir::CastKind::Transmute,
+        mir::CastKind::Subtype,
+    ] {
+        let err = cast_kind(refused_cast).unwrap_err();
+        assert!(err.contains("unsupported cast kind"), "{err}");
+    }
+    // `CleanupPostBorrowck` rewrites `MutToConstPointer` and
+    // `ArrayToPointer` to `PtrToPtr` before `Runtime(PostCleanup)`, so
+    // capture refuses every `PointerCoercion` except `Unsize`.
+    use rustc_middle::ty::adjustment::PointerCoercion;
+    assert_eq!(
+        cast_kind(mir::CastKind::PointerCoercion(
+            PointerCoercion::Unsize,
+            mir::CoercionSource::Implicit,
+        ))
+        .unwrap(),
+        ir::CastKind::Unsize
+    );
+    for coercion in [
+        PointerCoercion::MutToConstPointer,
+        PointerCoercion::ArrayToPointer,
+        PointerCoercion::UnsafeFnPointer,
+    ] {
+        let err = cast_kind(mir::CastKind::PointerCoercion(
+            coercion,
+            mir::CoercionSource::Implicit,
+        ))
+        .unwrap_err();
+        assert!(err.contains("unsupported cast kind"), "{err}");
+    }
+
+    assert_eq!(
+        unwind_action(mir::UnwindAction::Continue, "call").unwrap(),
+        ir::UnwindAction::Continue
+    );
+    assert_eq!(
+        unwind_action(mir::UnwindAction::Unreachable, "call").unwrap(),
+        ir::UnwindAction::Unreachable
+    );
+    for (reason, expected) in [
+        (
+            mir::UnwindTerminateReason::Abi,
+            ir::UnwindAction::Terminate { reason: ir::UnwindTerminateReason::Abi },
+        ),
+        (
+            mir::UnwindTerminateReason::InCleanup,
+            ir::UnwindAction::Terminate { reason: ir::UnwindTerminateReason::InCleanup },
+        ),
+    ] {
+        assert_eq!(
+            unwind_action(mir::UnwindAction::Terminate(reason), "assert").unwrap(),
+            expected
+        );
+    }
+    let err = unwind_action(mir::UnwindAction::Cleanup(mir::START_BLOCK), "assert")
+        .unwrap_err();
+    assert!(err.contains("cleanup unwinds on assert are unsupported"), "{err}");
+
+    for (mir_op, expected) in [
+        (mir::BinOp::AddUnchecked, ir::BinOp::AddUnchecked),
+        (mir::BinOp::SubUnchecked, ir::BinOp::SubUnchecked),
+        (mir::BinOp::MulUnchecked, ir::BinOp::MulUnchecked),
+        (mir::BinOp::Div, ir::BinOp::Div),
+        (mir::BinOp::Rem, ir::BinOp::Rem),
+        (mir::BinOp::AddWithOverflow, ir::BinOp::AddWithOverflow),
+        (mir::BinOp::SubWithOverflow, ir::BinOp::SubWithOverflow),
+        (mir::BinOp::MulWithOverflow, ir::BinOp::MulWithOverflow),
+        (mir::BinOp::Cmp, ir::BinOp::Cmp),
+        (mir::BinOp::Offset, ir::BinOp::Offset),
+    ] {
+        assert_eq!(bin_op(mir_op).unwrap(), expected);
+    }
+    // Pin every method-to-kind entry and the operator each kind's pinned
+    // body must apply (`Trusted.MirSemantics.sysrootNumBinOp`).
+    for (method, kind, op) in [
+        ("unchecked_add", ir::SysrootNumKind::UncheckedAdd, mir::BinOp::AddUnchecked),
+        ("unchecked_sub", ir::SysrootNumKind::UncheckedSub, mir::BinOp::SubUnchecked),
+        ("unchecked_mul", ir::SysrootNumKind::UncheckedMul, mir::BinOp::MulUnchecked),
+        ("wrapping_add", ir::SysrootNumKind::WrappingAdd, mir::BinOp::Add),
+        ("wrapping_sub", ir::SysrootNumKind::WrappingSub, mir::BinOp::Sub),
+        ("wrapping_mul", ir::SysrootNumKind::WrappingMul, mir::BinOp::Mul),
+    ] {
+        let path = format!("core::num::<impl u16>::{method}");
+        let (ity, parsed) = parse_sysroot_num_path(&path).unwrap();
+        assert_eq!(parsed, kind, "{method}");
+        assert_eq!(ity, IntTy { width: IntWidth::I16, signed: false });
+        assert_eq!(sysroot_kind_mir_op(kind), op, "{method}");
+    }
+    assert!(parse_sysroot_num_path("core::num::<impl u16>::saturating_add").is_none());
+    assert!(parse_sysroot_num_path("core::num::<impl f32>::unchecked_add").is_none());
+    for refused_bin in [
+        mir::BinOp::ShlUnchecked,
+        mir::BinOp::ShrUnchecked,
+    ] {
+        let err = bin_op(refused_bin).unwrap_err();
+        assert!(err.contains("unsupported binary operator"), "{err}");
+    }
+}
+
+#[test]
+fn call_source_use_fails_closed_while_other_call_sources_pass_guard() {
+    let err = check_call_source(mir::CallSource::Use).unwrap_err();
+    assert!(err.contains("CallSource::Use"), "{err}");
+    assert!(err.contains("optimize_use_clone"), "{err}");
+
+    for other in [
+        mir::CallSource::Normal,
+        mir::CallSource::OverloadedOperator,
+        mir::CallSource::MatchCmp,
+        mir::CallSource::Misc,
+    ] {
+        assert!(check_call_source(other).is_ok(), "{other:?}");
+    }
+}
+
+#[test]
+fn rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_provenance() {
+    use rustc_abi::{AddressSpace, Align, TargetDataLayout};
+    use rustc_middle::mir::interpret::{AllocId, CtfeProvenance, Pointer, Scalar};
+    use std::num::NonZero;
+
+    let le_dl = TargetDataLayout::parse_from_llvm_datalayout_string(
+        "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+        AddressSpace::ZERO,
+    )
+    .ok()
+    .expect("valid little-endian data layout");
+    let be_dl = TargetDataLayout::parse_from_llvm_datalayout_string(
+        "E-m:e-p:64:64-i64:64-i128:128-n32:64-S128",
+        AddressSpace::ZERO,
+    )
+    .ok()
+    .expect("valid big-endian data layout");
+
+    // 1. Valid immutable `.rodata` scalar at non-zero offset (little-endian).
+    let bytes = [
+        0xaa, 0xbb, 0x01, 0x00, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+    ];
+    let ro_alloc: Allocation<CtfeProvenance> =
+        Allocation::from_bytes(bytes.as_slice(), Align::EIGHT, Mutability::Not, ());
+    assert_eq!(
+        read_rodata_scalar_from_alloc(&le_dl, &ro_alloc, Size::from_bytes(3), 64).unwrap(),
+        0x0807_0605_0403_0200
+    );
+    assert_eq!(
+        read_rodata_scalar_from_alloc(&le_dl, &ro_alloc, Size::from_bytes(2), 8).unwrap(),
+        1
+    );
+
+    // 2. Reject big-endian layouts, mutable allocations, and out-of-bounds
+    // ranges.
+    let be_err =
+        read_rodata_scalar_from_alloc(&be_dl, &ro_alloc, Size::ZERO, 8).unwrap_err();
+    assert!(be_err.contains("non-little-endian"), "{be_err}");
+
+    let mut_alloc: Allocation<CtfeProvenance> =
+        Allocation::from_bytes(bytes.as_slice(), Align::EIGHT, Mutability::Mut, ());
+    let mut_err =
+        read_rodata_scalar_from_alloc(&le_dl, &mut_alloc, Size::ZERO, 64).unwrap_err();
+    assert!(mut_err.contains("mutable global allocations"), "{mut_err}");
+
+    let oob_err =
+        read_rodata_scalar_from_alloc(&le_dl, &ro_alloc, Size::from_bytes(8), 64).unwrap_err();
+    assert!(oob_err.contains("exceeds allocation size"), "{oob_err}");
+
+    // 3. Reject uninitialized bytes inside range.
+    let mut uninit_alloc: Allocation<CtfeProvenance> = Allocation::from_bytes(
+        [1u8, 2, 3, 4, 5, 6, 7, 8].as_slice(),
+        Align::EIGHT,
+        Mutability::Mut,
+        (),
+    );
+    uninit_alloc.write_uninit(
+        &le_dl,
+        AllocRange {
+            start: Size::from_bytes(2),
+            size: Size::from_bytes(1),
+        },
+    );
+    uninit_alloc.mutability = Mutability::Not;
+    let uninit_err =
+        read_rodata_scalar_from_alloc(&le_dl, &uninit_alloc, Size::ZERO, 64).unwrap_err();
+    assert!(uninit_err.contains("unreadable global allocation"), "{uninit_err}");
+
+    // 4. Reject pointer provenance inside the read range.
+    let mut prov_alloc: Allocation<CtfeProvenance> =
+        Allocation::from_bytes([0u8; 8].as_slice(), Align::EIGHT, Mutability::Mut, ());
+    let ptr = Pointer::new(
+        CtfeProvenance::from(AllocId(NonZero::new(7).unwrap())),
+        Size::from_bytes(16),
+    );
+    prov_alloc
+        .write_scalar(
+            &le_dl,
+            AllocRange {
+                start: Size::ZERO,
+                size: Size::from_bytes(8),
+            },
+            Scalar::from_pointer(ptr, &le_dl),
+        )
+        .unwrap();
+    prov_alloc.mutability = Mutability::Not;
+    let prov_err =
+        read_rodata_scalar_from_alloc(&le_dl, &prov_alloc, Size::ZERO, 64).unwrap_err();
+    assert!(prov_err.contains("provenance-bearing"), "{prov_err}");
+}

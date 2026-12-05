@@ -10,7 +10,7 @@
 """Check gated AST/IR enum lockstep against Anneal's MIR coverage taxonomy.
 
 Validates syntactic completeness between Anneal's 9 gated capture IR enums in
-`trusted/rustc-capture/src/ir.rs`, the 9 corresponding Lean AST inductive types
+`trusted/rustc-capture/src/ir/`, the 9 corresponding Lean AST inductive types
 under `trusted/lean/Trusted/MirAst/`, and
 `tools/anneal-corpus-scan/canonical_taxonomy_v1.json`. Checks exact variant-set
 to map-key parity, inverse `source_variants`, exemption rationales, closed
@@ -333,10 +333,20 @@ def check_lockstep(root: Path, taxonomy_path: Path) -> dict[str, object]:
         errors.append("duplicate construct id in constructs[]")
     vocabs = _validate_vocabularies(tax, errors)
     _check_pins(root, tax, errors)
-    ir_src = _read_regular_utf8(root / "trusted/rustc-capture/src/ir.rs")
+    ir_dir = root / "trusted/rustc-capture/src/ir"
+    if _has_symlink_component(root, "trusted/rustc-capture/src/ir") or not ir_dir.is_dir():
+        raise ValueError(f"missing or symlinked ir module directory: {ir_dir}")
+    ir_files = sorted(p for p in ir_dir.glob("*.rs") if p.name != "tests.rs")
+    ir_texts = [(p, _read_regular_utf8(p)) for p in ir_files]
+    def _ir_enum_variants(name: str) -> list[str] | None:
+        matches = [(p, vs) for p, txt in ir_texts if (vs := rust_enum_variants(txt, name)) is not None]
+        if len(matches) > 1:
+            errors.append(f"duplicate ir enum {name} across {[p.name for p, _ in matches]}")
+            return None
+        return matches[0][1] if matches else None
     lean_files = sorted((root / "trusted/lean/Trusted/MirAst").glob("*.lean"))
     live, enum_counts = [], {}
-    _collect_variants(IR_ENUMS, lambda n: rust_enum_variants(ir_src, n), "ir", "ir enum", errors, enum_counts, live)
+    _collect_variants(IR_ENUMS, _ir_enum_variants, "ir", "ir enum", errors, enum_counts, live)
     _collect_variants(LEAN_INDS, lambda n: lean_inductive_ctors(lean_files, n), "lean", "lean inductive", errors, enum_counts, live)
     lset, kset = set(live), set(vmap)
     unmapped, stale = sorted(lset - kset), sorted(kset - lset)

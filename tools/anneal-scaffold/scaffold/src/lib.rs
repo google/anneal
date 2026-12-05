@@ -857,7 +857,7 @@ mod tests {
     /// constructor that the capture's Lean emitter uses for it.
     #[test]
     fn every_captured_type_kind_renders_like_the_capture_emitter() {
-        let ir = anneal_source("trusted/rustc-capture/src/ir.rs");
+        let ir = anneal_source("trusted/rustc-capture/src/ir/types.rs");
         let lean = anneal_source("trusted/rustc-capture/src/lean.rs");
         let emitter = item(&lean, "fn ty_at(");
         let variants: Vec<&str> = item(&ir, "pub enum Ty {")
@@ -912,7 +912,7 @@ mod tests {
     /// implies: `u32`, `Option<u32>`, or `Vec<(u128, u32)>`.
     #[test]
     fn terminator_edges_match_the_capture() {
-        let ir = anneal_source("trusted/rustc-capture/src/ir.rs");
+        let ir = anneal_source("trusted/rustc-capture/src/ir/terminators.rs");
         let mut captured = BTreeMap::new();
         let mut variant = None;
         for line in item(&ir, "pub enum Terminator {").lines().skip(1) {

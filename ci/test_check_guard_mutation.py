@@ -1507,13 +1507,9 @@ class GuardMutationUnitTests(unittest.TestCase):
                 ),
             )
 
-            tracked = [
-                ANNEAL_ROOT / "trusted/rustc-capture/src/ctfe.rs",
-                ANNEAL_ROOT / "trusted/rustc-capture/src/extract.rs",
-                ANNEAL_ROOT / "trusted/rustc-capture/src/capture.rs",
-                ANNEAL_ROOT / "trusted/rustc-capture/src/ir.rs",
-                ANNEAL_ROOT / "trusted/rustc-capture/src/mono.rs",
-            ]
+            tracked = sorted(
+                (ANNEAL_ROOT / "trusted/rustc-capture/src").rglob("*.rs")
+            )
             before = {
                 str(p): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in tracked
@@ -5195,6 +5191,75 @@ class GuardMutationShardTests(unittest.TestCase):
                 any("failed to load TOML" in e for e in inv_errors),
                 inv_errors,
             )
+
+    def test_copy_mutated_extract_src_nested_submodules_disambiguated(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "anneal"
+            src = root / "trusted" / "rustc-capture" / "src"
+            (src / "ir").mkdir(parents=True)
+            (src / "extract").mkdir(parents=True)
+            (src / "lib.rs").write_text("mod ir;\nmod extract;\n", encoding="utf-8")
+            (src / "ir" / "mod.rs").write_text(
+                "pub const X: bool = true;\n", encoding="utf-8"
+            )
+            (src / "extract" / "mod.rs").write_text(
+                "pub const X: bool = true;\n", encoding="utf-8"
+            )
+            guard = check_guard_mutation.ExtractGuard(
+                guard_id="nested_disambig",
+                target_file="trusted/rustc-capture/src/ir/mod.rs",
+                mode="unit",
+                description="nested submodule mutation disambiguates basenames",
+                anchor="pub const X: bool = true;",
+                replacement="pub const X: bool = false;",
+                unit_test_name="ir::tests::dummy",
+            )
+            out_dir = Path(tmp) / "mut_src"
+            err = check_guard_mutation._copy_mutated_extract_src(
+                root, guard, out_dir
+            )
+            self.assertIsNone(err)
+            self.assertEqual(
+                (out_dir / "ir" / "mod.rs").read_text(encoding="utf-8"),
+                "pub const X: bool = false;\n",
+            )
+            self.assertEqual(
+                (out_dir / "extract" / "mod.rs").read_text(encoding="utf-8"),
+                "pub const X: bool = true;\n",
+            )
+            self.assertEqual(
+                (out_dir / "lib.rs").read_text(encoding="utf-8"),
+                "mod ir;\nmod extract;\n",
+            )
+            outside_guard = check_guard_mutation.ExtractGuard(
+                guard_id="outside_target",
+                target_file="trusted/audit/src/lib.rs",
+                mode="unit",
+                description="reject target outside rustc-capture/src",
+                anchor="a",
+                replacement="b",
+                unit_test_name="ir::tests::dummy",
+            )
+            out_err = check_guard_mutation._copy_mutated_extract_src(
+                root, outside_guard, Path(tmp) / "mut_outside"
+            )
+            self.assertIsNotNone(out_err)
+            self.assertIn("outside trusted/rustc-capture/src", out_err)
+            (src / "ir" / "sym.rs").symlink_to(src / "lib.rs")
+            sym_err = check_guard_mutation._copy_mutated_extract_src(
+                root, guard, Path(tmp) / "mut_sym"
+            )
+            self.assertIsNotNone(sym_err)
+            self.assertIn("refusing non-regular source", sym_err)
+            (src / "ir" / "sym.rs").unlink()
+            (src / "sym_dir").symlink_to(src / "ir")
+            sdir_err = check_guard_mutation._copy_mutated_extract_src(
+                root, guard, Path(tmp) / "mut_sym_dir"
+            )
+            self.assertIsNotNone(sdir_err)
+            self.assertIn("refusing symlinked directory", sdir_err)
 
 
 if __name__ == "__main__":

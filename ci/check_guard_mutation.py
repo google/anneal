@@ -710,43 +710,43 @@ EXCLUDE_TRAIT_POSITIVE_SANITY_TRAITS: tuple[str, ...] = ("core::fmt::Debug",)
 # They have no `EXTRACT_GUARDS` entry.
 EXCLUDE_TRAIT_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
     "capture_exclude_trait_callee_queue": (
-        "capture.rs collect() callee-queue exclusion check is "
+        "capture/lowering.rs collect() callee-queue exclusion check is "
         "defense-in-depth behind check_body_disjoint(), which inspects "
         "every Call terminator before extract_body populates callees."
     ),
     "capture_exclude_trait_mentioned_items": (
-        "capture.rs check_mentioned_items() (including its None fail-closed"
-        " branch) is an independent rustc MentionedItems cross-check run "
-        "after Runtime(PostCleanup) extraction, behind "
+        "capture/scope.rs check_mentioned_items() (including its None "
+        "fail-closed branch) is an independent rustc MentionedItems "
+        "cross-check run after Runtime(PostCleanup) extraction, behind "
         "check_body_disjoint()."
     ),
     "capture_exclude_trait_unsize_vtable": (
-        "capture.rs check_unsize_cast() vtable_entries loop is "
+        "capture/scope.rs check_unsize_cast() vtable_entries loop is "
         "defense-in-depth behind check_trait_or_supertraits(), which "
         "already rejects any dyn principal whose trait or supertrait is "
         "excluded."
     ),
     "capture_exclude_trait_default_method_select": (
-        "capture.rs codegen_select_candidate() check for inherited default "
-        "methods (e.g. Error::source) is defense-in-depth behind the "
-        "non-local FnDef predicates_of() elaboration guard (every trait "
-        "method carries Self: Trait); it remains to emit the more specific "
-        "local-impl error."
+        "capture/scope.rs codegen_select_candidate() check for inherited "
+        "default methods (e.g. Error::source) is defense-in-depth behind "
+        "the non-local FnDef predicates_of() elaboration guard (every "
+        "trait method carries Self: Trait); it remains to emit the more "
+        "specific local-impl error."
     ),
     "capture_exclude_trait_drop_ty": (
-        "capture.rs check_drop_ty() is defense-in-depth because "
+        "capture/scope.rs check_drop_ty() is defense-in-depth because "
         "core::ops::Drop is outside the closed --exclude-trait allowlist; "
-        "it guards against future allowlist expansion or drop glue reaching"
-        " excluded items."
+        "it guards against future allowlist expansion or drop glue "
+        "reaching excluded items."
     ),
     "capture_exclude_trait_const_alloc": (
-        "capture.rs check_const_alloc() GlobalAlloc provenance recursion is"
-        " defense-in-depth behind CTFE MIR and promoted_mir "
+        "capture/scope.rs check_const_alloc() GlobalAlloc provenance "
+        "recursion is defense-in-depth behind CTFE MIR and promoted_mir "
         "check_body_disjoint() walks."
     ),
     "capture_exclude_trait_diag_item_krate_kind": (
-        "capture.rs resolve_excluded_traits() krate/DefKind::Trait pin is "
-        "defense-in-depth against a tampered sysroot core mapping "
+        "capture/scope.rs resolve_excluded_traits() krate/DefKind::Trait "
+        "pin is defense-in-depth against a tampered sysroot core mapping "
         "diagnostic items to non-traits or local defs; unreachable under "
         "the authenticated pinned rustc sysroot."
     ),
@@ -754,25 +754,26 @@ EXCLUDE_TRAIT_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
 
 CAPTURE_REC_STRUCT_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
     "capture_rec_tys_checked": (
-        "ir.rs check_rec_tys() (Ty::rec_ty_wf and the binder coherence check) "
-        "is defense-in-depth behind extract.rs ty_in()/handle_pointee_ty(), "
-        "which emit only closed, guarded, coherent RecAdt terms, and in front "
-        "of the Lean admission predicate programRecTysAdmittedV2 (guards "
-        "enum_v2_rec_* and boundary_v2_rec_tys_admitted); ir.rs unit tests "
-        "exercise each refusal."
+        "ir/types.rs check_rec_tys() (Ty::rec_ty_wf and the binder "
+        "coherence check) is defense-in-depth behind extract/types.rs "
+        "ty_in()/handle_pointee_ty(), which emit only closed, guarded, "
+        "coherent RecAdt terms, and in front of the Lean admission "
+        "predicate programRecTysAdmittedV2 (guards enum_v2_rec_* and "
+        "boundary_v2_rec_tys_admitted); ir/tests.rs unit tests exercise "
+        "each refusal."
     ),
     "capture_rec_struct_reentry": (
-        "extract.rs ty_in() refusal of re-entering a struct still being "
-        "translated (other than through handle_pointee_ty's direct Box/Vec "
-        "back edge) has no well-defined mutant: weakening it recurses without "
-        "bound. typed_capture profile_v2_refuses_recursive_structs_without_"
-        "overflow covers it."
+        "extract/types.rs ty_in() refusal of re-entering a struct still "
+        "being translated (other than through handle_pointee_ty's direct "
+        "Box/Vec back edge) has no well-defined mutant: weakening it "
+        "recurses without bound. typed_capture "
+        "profile_v2_refuses_recursive_structs_without_overflow covers it."
     ),
     "capture_rec_drop_glue_back_edge": (
-        "extract.rs check_drop_glue_tree() stops at a self-recursive type's "
-        "back edge (`visiting`); removing that cutoff has no well-defined "
-        "mutant (the walk recurses without bound). The Lean fuelled glue is "
-        "guarded by alloc_rec_drop_*."
+        "extract/drops.rs check_drop_glue_tree() stops at a "
+        "self-recursive type's back edge (`visiting`); removing that "
+        "cutoff has no well-defined mutant (the walk recurses without "
+        "bound). The Lean fuelled glue is guarded by alloc_rec_drop_*."
     ),
 }
 
@@ -781,22 +782,24 @@ CAPTURE_REC_STRUCT_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
 # `EXTRACT_GUARDS` entry.
 CAPTURE_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
     "capture_partial_ord_provided_shape": (
-        "extract.rs verify_provided_partial_ord_mir() checks the sysroot "
-        "`instance_mir` of `PartialOrd`'s provided `lt`/`le`/`gt`/`ge`. The "
-        "authenticated sysroot fixes that MIR, so no Rust source can change "
-        "it; the check guards against a toolchain whose `core` differs."
+        "extract/calls.rs verify_provided_partial_ord_mir() checks the "
+        "sysroot `instance_mir` of `PartialOrd`'s provided "
+        "`lt`/`le`/`gt`/`ge`. The authenticated sysroot fixes that MIR, "
+        "so no Rust source can change it; the check guards against a "
+        "toolchain whose `core` differs."
     ),
     "capture_partial_ord_provided_not_override": (
-        "extract.rs default_partial_ord() requires the call to resolve to "
-        "the provided method itself. An override is a crate-local item that "
-        "local_trait_impl_callee() captures as an ordinary call first, so no "
-        "Rust source reaches the refusal."
+        "extract/calls.rs default_partial_ord() requires the call to "
+        "resolve to the provided method itself. An override is a "
+        "crate-local item that local_trait_impl_callee() captures as an "
+        "ordinary call first, so no Rust source reaches the refusal."
     ),
     "capture_partial_ord_operand_types": (
-        "extract.rs default_partial_ord() and ir.rs CallVia::PartialOrd "
-        "validation each refuse a comparison whose operands are not two "
-        "`&A` of one admitted crate-local type, so either backs the other. "
-        "typed_capture's cross_type case exercises them."
+        "extract/calls.rs default_partial_ord() and ir/terminators.rs "
+        "CallVia::PartialOrd validation each refuse a comparison whose "
+        "operands are not two `&A` of one admitted crate-local type, so "
+        "either backs the other. typed_capture's cross_type case "
+        "exercises them."
     ),
     "capture_instance_predicates_wf": (
         "mono.rs resolve_concrete_instance() re-checks argument well-formedness "
@@ -807,46 +810,51 @@ CAPTURE_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
         "which they hold, so no Rust source reaches the refusal."
     ),
     "capture_instance_excluded": (
-        "capture.rs capture_called_instance() refusal of an instance of an "
-        "--exclude-trait item is defense-in-depth behind check_body_disjoint() "
-        "on the calling body, which refuses every Call terminator that reaches "
-        "an excluded item, and behind check_mentioned_items()."
+        "capture/lowering.rs capture_called_instance() refusal of an "
+        "instance of an --exclude-trait item is defense-in-depth behind "
+        "check_body_disjoint() on the calling body, which refuses every "
+        "Call terminator that reaches an excluded item, and behind "
+        "check_mentioned_items()."
     ),
     "capture_instance_body_disjoint": (
-        "capture.rs capture_called_instance() runs check_body_disjoint() on "
-        "the instantiated callee body behind check_body_disjoint() on the "
-        "calling body and check_mentioned_items(..., instance) on the "
-        "instantiated callee (which resolves concrete type-generic mentioned "
-        "items for the call's arguments). Only associated constants not "
-        "recorded in MIR mentioned_items on a generic callee could bypass "
-        "those outer checks; promote to CAPTURE_GUARDS if a negative test "
-        "constructs an excluded associated-constant reach via a generic callee."
+        "capture/lowering.rs capture_called_instance() runs "
+        "check_body_disjoint() on the instantiated callee body behind "
+        "check_body_disjoint() on the calling body and "
+        "check_mentioned_items(..., instance) on the instantiated callee "
+        "(which resolves concrete type-generic mentioned items for the "
+        "call's arguments). Only associated constants not recorded in "
+        "MIR mentioned_items on a generic callee could bypass those "
+        "outer checks; promote to CAPTURE_GUARDS if a negative test "
+        "constructs an excluded associated-constant reach via a generic "
+        "callee."
     ),
     "capture_mem_replace_owned_src_move": (
-        "ir.rs CoreCall validation refuses a `mem::replace` of a type owning "
-        "heap buffers whose source is neither `Operand::Move` nor "
-        "`Operand::Constant` (i.e. `Operand::Copy`). rustc emits "
+        "ir/body.rs CoreCall validation refuses a `mem::replace` of a "
+        "type owning heap buffers whose source is neither `Operand::Move` "
+        "nor `Operand::Constant` (i.e. `Operand::Copy`). rustc emits "
         "`Operand::Copy` only for `Copy` types, none of which owns a "
-        "`Vec`/`Box`, so no Rust source reaches the refusal. The caplib test "
-        "profile_v2_validators_and_gating_reject_malformed_ir exercises it, "
-        "and the Lean guard core_mem_replace_owned_src_move is cataloged."
+        "`Vec`/`Box`, so no Rust source reaches the refusal. The caplib "
+        "test profile_v2_validators_and_gating_reject_malformed_ir "
+        "exercises it, and the Lean guard "
+        "core_mem_replace_owned_src_move is cataloged."
     ),
     "capture_mem_replace_dst_disjoint": (
-        "ir.rs CoreCall validation runs check_move_disjoint on `mem::replace` "
-        "and `Option::take`. rustc never names one local twice among a call's "
-        "moved operands and destination, so no Rust source reaches the "
-        "refusal. The caplib test "
-        "profile_v2_validators_and_gating_reject_malformed_ir exercises it, "
-        "and the Lean guards core_mem_replace_dst_disjoint and "
+        "ir/body.rs CoreCall validation runs check_move_disjoint on "
+        "`mem::replace` and `Option::take`. rustc never names one local "
+        "twice among a call's moved operands and destination, so no Rust "
+        "source reaches the refusal. The caplib test "
+        "profile_v2_validators_and_gating_reject_malformed_ir exercises "
+        "it, and the Lean guards core_mem_replace_dst_disjoint and "
         "core_option_take_dst_admitted are cataloged."
     ),
     "capture_nested_mut_ref_copy_site": (
-        "extract.rs check_nested_mut_ref_copies() refusals of a copy of `*g` "
-        "(g: `& &mut T`) other than `_k = copy (*g)` into a fresh non-argument "
-        "local defined once, and of a move of or write to `*g`, are "
-        "defense-in-depth: the Derefer pass emits every such copy in that "
-        "form, and the borrow checker forbids moving or writing through "
-        "`& &mut T` (E0507, E0594), so no Rust source reaches them."
+        "extract/places.rs check_nested_mut_ref_copies() refusals of a "
+        "copy of `*g` (g: `& &mut T`) other than `_k = copy (*g)` into a "
+        "fresh non-argument local defined once, and of a move of or write "
+        "to `*g`, are defense-in-depth: the Derefer pass emits every such "
+        "copy in that form, and the borrow checker forbids moving or "
+        "writing through `& &mut T` (E0507, E0594), so no Rust source "
+        "reaches them."
     ),
 }
 
@@ -3101,8 +3109,8 @@ FORBIDDEN_LOADER_ENV_VARS: tuple[str, ...] = (
 
 
 def _read_pinned_compiler_commit(anneal_root: Path) -> str:
-    """Read `COMPILER_COMMIT` from `trusted/rustc-capture/src/ir.rs`."""
-    ir_path = anneal_root / "trusted/rustc-capture/src/ir.rs"
+    """Read `COMPILER_COMMIT` from `trusted/rustc-capture/src/ir/mod.rs`."""
+    ir_path = anneal_root / "trusted/rustc-capture/src/ir/mod.rs"
     text = ir_path.read_text(encoding="utf-8")
     m = re.search(r'pub const COMPILER_COMMIT: &str = "([0-9a-f]+)";', text)
     if m is None:
@@ -4167,25 +4175,50 @@ def _copy_mutated_extract_src(
     guard: ExtractGuard,
     mut_src_dir: Path,
 ) -> str | None:
-    """Copy `trusted/rustc-capture/src/*.rs` and apply one guard mutation."""
+    """Copy `trusted/rustc-capture/src/**/*.rs` and apply one guard mutation."""
     src_root = anneal_root / "trusted/rustc-capture/src"
+    if src_root.is_symlink() or not src_root.is_dir():
+        return f"source root {src_root} is missing or a symlink"
     mut_src_dir.mkdir(parents=True, exist_ok=True)
-    target_name = Path(guard.target_file).name
+    try:
+        target_rel = Path(guard.target_file).relative_to(
+            "trusted/rustc-capture/src"
+        )
+    except ValueError:
+        return (
+            f"target file {guard.target_file} is outside "
+            "trusted/rustc-capture/src"
+        )
     found_target = False
-    for rs_file in src_root.glob("*.rs"):
-        text = rs_file.read_text(encoding="utf-8")
-        if rs_file.name == target_name:
-            found_target = True
-            try:
-                text = apply_single_guard_mutation(
-                    text,
-                    guard.anchor,
-                    guard.replacement,
-                    guard_id=guard.guard_id,
-                )
-            except ValueError as exc:
-                return str(exc)
-        (mut_src_dir / rs_file.name).write_text(text, encoding="utf-8")
+    for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+        dir_p = Path(dirpath)
+        dirnames.sort()
+        for dname in dirnames:
+            dpath = dir_p / dname
+            if dpath.is_symlink():
+                return f"refusing symlinked directory under {src_root}: {dpath}"
+        for fname in sorted(filenames):
+            if not fname.endswith(".rs"):
+                continue
+            rs_file = dir_p / fname
+            if rs_file.is_symlink() or not rs_file.is_file():
+                return f"refusing non-regular source under {src_root}: {rs_file}"
+            rel = rs_file.relative_to(src_root)
+            text = rs_file.read_text(encoding="utf-8")
+            if rel == target_rel:
+                found_target = True
+                try:
+                    text = apply_single_guard_mutation(
+                        text,
+                        guard.anchor,
+                        guard.replacement,
+                        guard_id=guard.guard_id,
+                    )
+                except ValueError as exc:
+                    return str(exc)
+            dst = mut_src_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(text, encoding="utf-8")
     if not found_target:
         return f"target file {guard.target_file} not found under {src_root}"
     return None
@@ -4913,7 +4946,7 @@ def validate_catalog_invariants(
     When `lean_only` is True (used by `ci-core` Lean-only sandboxes that omit
     `trusted/rustc-capture/src/`), metadata invariants across all four suites
     and source anchors across the three Lean suites are checked without reading
-    `trusted/rustc-capture/src/*.rs`.
+    `trusted/rustc-capture/src/**/*.rs`.
 
     Returns a list of error strings (empty when all invariants hold).
     """
@@ -5611,7 +5644,7 @@ def run_guard_mutation_suite(
                     ):
                         raise RuntimeError(
                             "pinned nightly rustc with rustc-dev (matching "
-                            "trusted/rustc-capture/src/ir.rs COMPILER_COMMIT) "
+                            "trusted/rustc-capture/src/ir/mod.rs COMPILER_COMMIT) "
                             "and cargo on an x86_64-unknown-linux-gnu host "
                             "are required for extract_guards; pass --rustc "
                             "<path> or set RUSTC"

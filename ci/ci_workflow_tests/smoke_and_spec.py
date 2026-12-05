@@ -200,7 +200,8 @@ class SmokeAndSpecCases:
         ]
         # The unit tests read these trusted sources to catch drift.
         for path in (
-            "trusted/rustc-capture/src/ir.rs",
+            "trusted/rustc-capture/src/ir/types.rs",
+            "trusted/rustc-capture/src/ir/terminators.rs",
             "trusted/rustc-capture/src/lean.rs",
             "trusted/cargo-anneal/src/verify.rs",
         ):

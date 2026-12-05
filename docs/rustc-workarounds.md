@@ -9,7 +9,7 @@ those terms. -->
 # Upstream `rustc` workarounds
 
 Anneal pins one nightly compiler (`COMPILER_COMMIT` in
-`trusted/rustc-capture/src/ir.rs`) and drives it through `rustc_private`
+`trusted/rustc-capture/src/ir/mod.rs`) and drives it through `rustc_private`
 interfaces. Some Anneal code exists only because the pinned compiler, its
 standard library, or a companion tool lacks an interface, behaves
 surprisingly, or exposes only unstable internals. This document owns the
@@ -188,7 +188,7 @@ Umbrella: #4358 | Code anchor(s): `path/to/file.rs`
 
 ## Compiler-bump retirement checklist
 
-Every PR that changes `COMPILER_COMMIT` (`trusted/rustc-capture/src/ir.rs`),
+Every PR that changes `COMPILER_COMMIT` (`trusted/rustc-capture/src/ir/mod.rs`),
 `PINNED_RUSTC_COMMIT` (`trusted/cargo-anneal/src/verify.rs`), or `rustDate`
 (`flake.nix`) runs these steps, and reviewers check them under
 [`trust-review`](../skills/trust-review/SKILL.md#4-provenance-locks-manifests-and-packaged-bundles):

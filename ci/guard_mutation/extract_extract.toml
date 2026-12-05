@@ -9,7 +9,7 @@
 
 [[guards]]
 guard_id = "extract_reject_fn_alignment"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "codegen_attrs rejects #[rustc_align] function alignment"
 anchor = """
@@ -27,7 +27,7 @@ allow_unstable_features = ["fn_align"]
 
 [[guards]]
 guard_id = "extract_reject_target_feature"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "codegen_attrs rejects #[target_feature] entry obligations"
 anchor = """
@@ -47,7 +47,7 @@ expected_baseline_diagnostic = "target-feature entry obligations are unsupported
 
 [[guards]]
 guard_id = "extract_reject_linkage_attr"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "codegen_attrs rejects #[linkage] attributes"
 anchor = """
@@ -67,7 +67,7 @@ allow_unstable_features = ["linkage"]
 
 [[guards]]
 guard_id = "extract_reject_export_name"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "codegen_attrs rejects #[unsafe(export_name)] on Rust-ABI defs"
 anchor = """
@@ -88,7 +88,7 @@ expected_baseline_diagnostic = "exported symbol name"
 
 [[guards]]
 guard_id = "extract_reject_link_section"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "codegen_attrs rejects #[unsafe(link_section)] attributes"
 anchor = """
@@ -106,7 +106,7 @@ expected_baseline_diagnostic = "link section"
 
 [[guards]]
 guard_id = "extract_reject_no_mangle_flag"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "codegen_attrs rejects unmodeled flags such as NO_MANGLE"
 anchor = """
@@ -125,7 +125,7 @@ expected_baseline_diagnostic = "codegen attribute flags"
 
 [[guards]]
 guard_id = "extract_reject_force_inline"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "codegen_attrs rejects #[rustc_force_inline]"
 anchor = """
@@ -150,7 +150,7 @@ stdlib_crate = "core"
 
 [[guards]]
 guard_id = "extract_reject_sanitizer_override"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "codegen_attrs rejects #[sanitize(...)] overrides"
 anchor = """
@@ -168,7 +168,7 @@ allow_unstable_features = ["sanitize"]
 
 [[guards]]
 guard_id = "extract_reject_patchable_function_entry"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "codegen_attrs rejects #[patchable_function_entry] nops"
 anchor = """
@@ -186,7 +186,7 @@ allow_unstable_features = ["patchable_function_entry"]
 
 [[guards]]
 guard_id = "extract_rodata_reject_big_endian"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
 mode = "unit"
 description = "read_rodata_scalar_from_alloc rejects non-little-endian layouts"
 anchor = """
@@ -203,7 +203,7 @@ unit_test_name = "extract::tests::rodata_global_alloc_reader_enforces_immutabili
 
 [[guards]]
 guard_id = "extract_rodata_reject_mutable_alloc"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
 mode = "unit"
 description = "read_rodata_scalar_from_alloc rejects mutable allocations"
 anchor = """
@@ -218,7 +218,7 @@ unit_test_name = "extract::tests::rodata_global_alloc_reader_enforces_immutabili
 
 [[guards]]
 guard_id = "extract_rodata_reject_oob_range"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
 mode = "unit"
 description = "read_rodata_scalar_from_alloc rejects out-of-bounds ranges"
 anchor = """
@@ -234,7 +234,7 @@ unit_test_name = "extract::tests::rodata_global_alloc_reader_enforces_immutabili
 
 [[guards]]
 guard_id = "extract_rodata_reject_provenance"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
 mode = "unit"
 description = "read_rodata_scalar_from_alloc rejects provenance-bearing ranges"
 anchor = """
@@ -249,7 +249,7 @@ unit_test_name = "extract::tests::rodata_global_alloc_reader_enforces_immutabili
 
 [[guards]]
 guard_id = "extract_reject_cleanup_block"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "body_inner cleanup-block refusal (diagnostic-precedence pin)"
 anchor = '''
@@ -284,7 +284,7 @@ allow_downstream_fallback = true
 
 [[guards]]
 guard_id = "extract_reject_statement_intrinsic_assume"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
 mode = "capture"
 description = "statement() default-deny refuses StatementKind::Intrinsic(Assume)"
 anchor = "        other => return Err(format!(\"unsupported statement: {other:?}\")),"
@@ -312,7 +312,7 @@ stdlib_crate = "core"
 
 [[guards]]
 guard_id = "extract_reject_call_source_use"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
 mode = "unit"
 description = "check_call_source rejects CallSource::Use terminators"
 anchor = """
@@ -327,7 +327,7 @@ unit_test_name = "extract::tests::call_source_use_fails_closed_while_other_call_
 
 [[guards]]
 guard_id = "extract_reject_returning_call"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
 mode = "capture"
 description = "terminator() validates returning Call terminators instead of short-circuiting them to Unsupported"
 anchor = """
@@ -343,7 +343,7 @@ expected_baseline_diagnostic = "unsupported core call"
 
 [[guards]]
 guard_id = "extract_reject_terminator_inline_asm"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
 mode = "capture"
 description = "terminator() default-deny refuses TerminatorKind::InlineAsm"
 anchor = "        other => return Err(format!(\"unsupported terminator: {other:?}\")),"
@@ -361,7 +361,7 @@ expected_baseline_diagnostic = "unsupported terminator"
 
 [[guards]]
 guard_id = "extract_reject_unchecked_binop"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
 mode = "capture"
 description = "bin_op() rejects unchecked shift operators (ShlUnchecked)"
 anchor = "        other => return Err(format!(\"unsupported binary operator: {other:?}\")),"
@@ -388,7 +388,7 @@ stdlib_crate = "core"
 
 [[guards]]
 guard_id = "extract_reject_transmute_cast"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
 mode = "capture"
 description = "cast_kind() rejects CastKind::Transmute"
 anchor = """
@@ -406,7 +406,7 @@ expected_baseline_diagnostic = "unsupported cast kind: Transmute"
 
 [[guards]]
 guard_id = "extract_reject_expose_provenance_cast"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
 mode = "unit"
 description = "cast_kind() rejects CastKind::PointerExposeProvenance"
 anchor = """
@@ -419,7 +419,7 @@ unit_test_name = "extract::tests::operator_and_cast_extractors_admit_modeled_var
 
 [[guards]]
 guard_id = "extract_reject_intrinsic_fallback"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "body_inner rejects #[rustc_intrinsic] fallback bodies"
 anchor = """
@@ -448,7 +448,7 @@ stdlib_crate = "core"
 
 [[guards]]
 guard_id = "extract_reject_uninstantiated_generic_fn"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "body_inner type-generic refusal (diagnostic-precedence pin ahead of predicates_of PointeeSized check)"
 anchor = """
@@ -467,7 +467,7 @@ allow_downstream_fallback = true
 
 [[guards]]
 guard_id = "extract_reject_non_rust_abi"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "body_inner rejects unwinding/unadmitted foreign ABI functions (extern \"C-unwind\")"
 anchor = '''
@@ -506,7 +506,7 @@ expected_baseline_diagnostic = "is unsupported: only non-variadic Rust and non-u
 
 [[guards]]
 guard_id = "extract_reject_foreign_abi_without_opt_in"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "body_inner refuses extern \"C\" exports when --allow-foreign-exports is omitted"
 anchor = '''
@@ -528,7 +528,7 @@ expected_baseline_diagnostic = "only non-variadic Rust ABI functions are admitte
 
 [[guards]]
 guard_id = "extract_eval_required_consts"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "body_inner evaluates required_consts (diagnostic-precedence pin)"
 anchor = "    eval_required_consts(tcx, typing_env, body)?;"
@@ -550,7 +550,7 @@ allow_downstream_fallback = true
 
 [[guards]]
 guard_id = "capture_rec_mutual_refused"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
 mode = "capture"
 description = "handle_pointee_ty refuses a Box/Vec back edge to a struct other than the innermost one being translated (mutual recursion)"
 anchor = "        if pos + 1 != visiting.len() {"
@@ -564,7 +564,7 @@ expected_baseline_diagnostic = "mutually recursive struct types are unsupported"
 
 [[guards]]
 guard_id = "extract_stub_reject_c_abi"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "extract_stub_body rejects non-Rust ABI (including extern \"C\") while foreign-ABI stubs remain unmodeled"
 anchor = "    if signature.c_variadic() || signature.abi() != ExternAbi::Rust {"
@@ -587,7 +587,7 @@ allow_unstable_features = ["register_tool"]
 
 [[guards]]
 guard_id = "capture_ref_forwarded_eq_track_caller"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
 mode = "capture"
 description = "a reference comparison forwards only to a crate-local method without #[track_caller], like an intra-crate call"
 anchor = """
@@ -608,7 +608,7 @@ expected_baseline_diagnostic = "forwarded call is #[track_caller]"
 
 [[guards]]
 guard_id = "capture_local_box_clone_track_caller"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
 mode = "capture"
 description = "Box<T>::clone calls T::clone only when it is a crate-local method without #[track_caller], like an intra-crate call"
 anchor = """
@@ -630,7 +630,7 @@ panic_strategy = "abort"
 
 [[guards]]
 guard_id = "capture_nested_mut_ref_copy_read_only"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/places.rs"
 mode = "capture"
 description = "a `&mut T` copied out of a `& &mut T` may only be reborrowed shared or read, so no write can go through it"
 anchor = """
@@ -648,7 +648,7 @@ expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowe
 
 [[guards]]
 guard_id = "capture_nested_mut_ref_fence_enforced"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/places.rs"
 mode = "capture"
 description = "check_nested_mut_ref_copies refuses every use of a `&mut T` copied out of a `& &mut T` outside its allowlist; disabling the refusal would also let a write through the copy pass, which the borrow checker keeps out of Rust source, so a refused read kills it"
 anchor = "            if !allowed && self.error.is_none() {"
@@ -662,7 +662,7 @@ expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowe
 
 [[guards]]
 guard_id = "capture_nested_mut_ref_scalar_copy"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/places.rs"
 mode = "capture"
 description = "a `&mut T` copied out of a `& &mut T` is read whole only when T is a bool, char, or integer"
 anchor = "                            || self.scalar_copies.contains(&place.local))"
@@ -676,7 +676,7 @@ expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowe
 
 [[guards]]
 guard_id = "capture_instance_track_caller"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/generics.rs"
 mode = "capture"
 description = "generic_call_instance refuses a #[track_caller] generic callee, like an intra-crate call"
 anchor = """
@@ -694,7 +694,7 @@ expected_baseline_diagnostic = "#[track_caller] function `g::<u32>`"
 
 [[guards]]
 guard_id = "capture_partial_ord_track_caller"
-target_file = "trusted/rustc-capture/src/extract.rs"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
 mode = "capture"
 description = "a provided PartialOrd comparison refuses a #[track_caller] partial_cmp, which the model would call without its caller location"
 anchor = """

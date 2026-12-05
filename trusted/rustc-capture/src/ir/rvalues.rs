@@ -1,0 +1,612 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+use serde::Serialize;
+
+use super::types::{ConstLit, IntTy, IntWidth, Mutability, Ty};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlaceElem {
+    Deref,
+    Field {
+        index: usize,
+        ty: Ty,
+    },
+    ConstantIndex {
+        offset: usize,
+        min_length: usize,
+        from_end: bool,
+    },
+    Downcast { variant_idx: usize },
+    Index {
+        local: u32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Place {
+    pub local: u32,
+    pub projection: Vec<PlaceElem>,
+}
+
+impl Place {
+    pub(super) fn for_each_ty(&self, f: &mut dyn FnMut(&Ty)) {
+        for elem in &self.projection {
+            if let PlaceElem::Field { ty, .. } = elem {
+                f(ty);
+            }
+        }
+    }
+
+    pub(super) fn ast_nodes(&self) -> usize {
+        1 + self
+            .projection
+            .iter()
+            .map(|elem| match elem {
+                PlaceElem::Deref
+                | PlaceElem::ConstantIndex { .. }
+                | PlaceElem::Downcast { .. }
+                | PlaceElem::Index { .. } => 1,
+                PlaceElem::Field { ty, .. } => 1 + ty.ast_nodes(),
+            })
+            .sum::<usize>()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Operand {
+    Copy { local: u32 },
+    Move { local: u32 },
+    CopyPlace { place: Place },
+    MovePlace { place: Place },
+    Constant { ty: Ty, lit: ConstLit },
+}
+
+impl Operand {
+    pub(super) fn for_each_ty(&self, f: &mut dyn FnMut(&Ty)) {
+        match self {
+            Self::Copy { .. } | Self::Move { .. } => {}
+            Self::CopyPlace { place } | Self::MovePlace { place } => place.for_each_ty(f),
+            Self::Constant { ty, .. } => f(ty),
+        }
+    }
+
+    pub fn is_profile_v2(&self) -> bool {
+        match self {
+            Self::CopyPlace { .. } | Self::MovePlace { .. } => true,
+            Self::Copy { .. } | Self::Move { .. } => false,
+            Self::Constant { ty, lit } => {
+                ty.is_profile_v2() || !matches!(lit, ConstLit::ZeroSized | ConstLit::Scalar { .. })
+            }
+        }
+    }
+
+    pub(super) fn ast_nodes(&self) -> usize {
+        match self {
+            Self::Copy { .. } | Self::Move { .. } => 1,
+            Self::CopyPlace { place } | Self::MovePlace { place } => 1 + place.ast_nodes(),
+            Self::Constant { ty, .. } => 1 + ty.ast_nodes(),
+        }
+    }
+}
+
+/// Admitted MIR unary operators (`rustc_middle::mir::UnOp`): "The `!`
+/// operator for logical inversion", "The `-` operator for negation", and
+/// `PtrMetadata`, which "Gets the metadata `M` from a
+/// `*const`/`*mut`/`&`/`&mut` to `impl Pointee<Metadata = M>`" ("a `()`
+/// from `*const i32`, a `usize` from `&mut [u8]`"), matching
+/// `Trusted.MirAst.UnOp`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1603-L1617
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnOp {
+    Not,
+    Neg,
+    PtrMetadata,
+}
+
+/// Admitted MIR cast kinds (`rustc_middle::mir::CastKind::{IntToInt,
+/// PtrToPtr}` and `PointerWithExposedProvenance`, "An address-to-pointer cast
+/// that picks up an exposed provenance", as `IntToPtr`), matching
+/// `Trusted.MirAst.CastKind`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1491-L1532
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CastKind {
+    IntToInt,
+    PtrToPtr,
+    IntToPtr,
+    Unsize,
+    /// The `*const P` that `ElaborateBoxDerefs` builds for a `*b` dereference
+    /// (`extract::try_peel_box_raw_ptr_transmute`). Internal to capture:
+    /// `extract::promote_box_as_ref` rewrites the admitted uses to `BoxAsRef`,
+    /// and `check_cast_types` refuses any that remain, because a body with a
+    /// `Box` and a raw-pointer local mixes references and raw pointers. It is
+    /// never rendered to Lean.
+    // RUSTC-WORKAROUND(#4367): exists only for rustc 1.98's `Box` deref
+    // lowering.
+    BoxAsRawPtr,
+    BoxAsRef,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinOp {
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Add,
+    Sub,
+    Mul,
+    AddUnchecked,
+    SubUnchecked,
+    MulUnchecked,
+    Div,
+    Rem,
+    AddWithOverflow,
+    SubWithOverflow,
+    MulWithOverflow,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Cmp,
+    Offset,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Rvalue {
+    Use {
+        operand: Operand,
+        with_retag: bool,
+    },
+    UseRetag {
+        operand: Operand,
+    },
+    Binary {
+        op: BinOp,
+        left: Operand,
+        right: Operand,
+    },
+    Unary {
+        op: UnOp,
+        operand: Operand,
+    },
+    Cast {
+        cast_kind: CastKind,
+        operand: Operand,
+        ty: Ty,
+    },
+    Discriminant {
+        place: Place,
+    },
+    Ref {
+        mutability: Mutability,
+        place: Place,
+    },
+    AddressOf {
+        mutability: Mutability,
+        place: Place,
+    },
+    FakeAddressOf {
+        place: Place,
+    },
+    AggregateTuple {
+        fields: Vec<Operand>,
+    },
+    AggregateArray {
+        elem_ty: Ty,
+        elems: Vec<Operand>,
+    },
+    AggregateStruct {
+        ty: Ty,
+        fields: Vec<Operand>,
+    },
+    Repeat {
+        operand: Operand,
+        elem_ty: Ty,
+        count: usize,
+    },
+    AggregateRangeTo {
+        elem_ty: Ty,
+        end: Operand,
+    },
+    AggregateRangeFrom {
+        elem_ty: Ty,
+        start: Operand,
+    },
+    AggregateRange {
+        elem_ty: Ty,
+        start: Operand,
+        end: Operand,
+    },
+    AggregateOption {
+        variant_idx: usize,
+        inner_ty: Ty,
+        payload: Option<Box<Operand>>,
+    },
+    AggregateOrdering {
+        tag_bits: u8,
+    },
+    /// Variant `variant_idx` of the payload enum `ty`
+    /// (`Trusted.MirAst.Rvalue.aggregateAdtEnum`), with its fields in
+    /// `FieldIdx` order, or of the fieldless enum `ty` (`Ty::Enum`), with no
+    /// fields.
+    AggregateAdtEnum {
+        ty: Ty,
+        variant_idx: usize,
+        fields: Vec<Operand>,
+    },
+}
+
+impl Rvalue {
+    pub(super) fn ast_nodes(&self) -> usize {
+        match self {
+            Self::Use { operand, .. }
+            | Self::UseRetag { operand }
+            | Self::Unary { operand, .. } => 1 + operand.ast_nodes(),
+            Self::Binary { left, right, .. } => 1 + left.ast_nodes() + right.ast_nodes(),
+            Self::Cast { operand, ty, .. } => 1 + operand.ast_nodes() + ty.ast_nodes(),
+            Self::Discriminant { place } => 1 + place.ast_nodes(),
+            Self::Ref { place, .. }
+            | Self::AddressOf { place, .. }
+            | Self::FakeAddressOf { place } => 1 + place.ast_nodes(),
+            Self::AggregateTuple { fields } => {
+                1 + fields.iter().map(Operand::ast_nodes).sum::<usize>()
+            }
+            Self::AggregateArray { elem_ty, elems } => {
+                1 + elem_ty.ast_nodes() + elems.iter().map(Operand::ast_nodes).sum::<usize>()
+            }
+            Self::Repeat { elem_ty, operand, .. } => 1 + elem_ty.ast_nodes() + operand.ast_nodes(),
+            Self::AggregateRangeTo { elem_ty, end } => 1 + elem_ty.ast_nodes() + end.ast_nodes(),
+            Self::AggregateRangeFrom { elem_ty, start } => {
+                1 + elem_ty.ast_nodes() + start.ast_nodes()
+            }
+            Self::AggregateRange { elem_ty, start, end } => {
+                1 + elem_ty.ast_nodes() + start.ast_nodes() + end.ast_nodes()
+            }
+            Self::AggregateOrdering { .. } => 1,
+            Self::AggregateStruct { ty, fields } => {
+                1 + ty.ast_nodes() + fields.iter().map(Operand::ast_nodes).sum::<usize>()
+            }
+            Self::AggregateOption { inner_ty, payload, .. } => {
+                1 + inner_ty.ast_nodes() + payload.as_ref().map_or(0, |op| op.ast_nodes())
+            }
+            Self::AggregateAdtEnum { ty, fields, .. } => {
+                1 + ty.ast_nodes() + fields.iter().map(Operand::ast_nodes).sum::<usize>()
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Statement {
+    Assign { local: u32, value: Rvalue },
+    AssignPlace { place: Place, value: Rvalue },
+    StorageLive { local: u32 },
+    StorageDead { local: u32 },
+    PlaceMention { local: u32 },
+    /// A `PlaceMention` of a place with at least one projection
+    /// (`Trusted.MirAst.StatementKind.placeMention`), such as the
+    /// `PlaceMention((*_2).3)` that `let _ = (*p).f;` or `match (*p).f { .. }`
+    /// emits. Computing the place reads every dereferenced pointer and
+    /// index local and must stay in bounds, so it is not a no-op;
+    /// `Trusted.MirSemantics.evalStatementV2` evaluates it as a non-moving
+    /// read and discards the value. [`super::Body::try_new`] checks the place
+    /// as a read operand.
+    PlaceMentionPlace { place: Place },
+    Nop,
+}
+
+impl Statement {
+    pub(super) fn ast_nodes(&self) -> usize {
+        match self {
+            Self::Assign { value, .. } => 1 + value.ast_nodes(),
+            Self::AssignPlace { place, value } => 1 + place.ast_nodes() + value.ast_nodes(),
+            Self::PlaceMentionPlace { place } => 1 + place.ast_nodes(),
+            Self::StorageLive { .. }
+            | Self::StorageDead { .. }
+            | Self::PlaceMention { .. }
+            | Self::Nop => 1,
+        }
+    }
+}
+
+/// Check static operand and destination typing for [`Rvalue::Binary`], matching
+/// `Trusted.MirSemantics.evalBinOp` and `writePlace`.
+pub(super) fn check_binary_types(op: BinOp, l_ty: &Ty, r_ty: &Ty, dst_ty: &Ty) -> Result<(), String> {
+    match op {
+        BinOp::Shl | BinOp::Shr => match (l_ty, r_ty) {
+            (Ty::Int(l_ity), Ty::Int(_)) if *dst_ty == Ty::Int(*l_ity) => Ok(()),
+            _ => Err(format!(
+                "invalid shift operand or destination types: ({l_ty:?}, {r_ty:?}) -> {dst_ty:?}"
+            )),
+        },
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::AddUnchecked
+        | BinOp::SubUnchecked
+        | BinOp::MulUnchecked
+        | BinOp::Div
+        | BinOp::Rem => match (l_ty, r_ty) {
+            (Ty::Int(l_ity), Ty::Int(r_ity)) if l_ity == r_ity && *dst_ty == Ty::Int(*l_ity) => {
+                Ok(())
+            }
+            _ => Err(format!(
+                "invalid arithmetic operand or destination types for {op:?}: \
+                 ({l_ty:?}, {r_ty:?}) -> {dst_ty:?}"
+            )),
+        },
+        BinOp::AddWithOverflow | BinOp::SubWithOverflow | BinOp::MulWithOverflow => {
+            match (l_ty, r_ty) {
+                (Ty::Int(l_ity), Ty::Int(r_ity))
+                    if l_ity == r_ity && *dst_ty == Ty::OverflowPair(*l_ity) =>
+                {
+                    Ok(())
+                }
+                _ => Err(format!(
+                    "invalid overflowing arithmetic types for {op:?}: \
+                     ({l_ty:?}, {r_ty:?}) -> {dst_ty:?}"
+                )),
+            }
+        }
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => match (l_ty, r_ty) {
+            (Ty::Int(l_ity), Ty::Int(r_ity)) if l_ity == r_ity && *dst_ty == Ty::Int(*l_ity) => {
+                Ok(())
+            }
+            (Ty::Bool, Ty::Bool) if *dst_ty == Ty::Bool => Ok(()),
+            _ => Err(format!(
+                "invalid bitwise operand or destination types for {op:?}: \
+                 ({l_ty:?}, {r_ty:?}) -> {dst_ty:?}"
+            )),
+        },
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            if l_ty == r_ty
+                && matches!(l_ty, Ty::Int(_) | Ty::Bool | Ty::Char)
+                && *dst_ty == Ty::Bool
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "invalid comparison operand or destination types for {op:?}: \
+                     ({l_ty:?}, {r_ty:?}) -> {dst_ty:?}"
+                ))
+            }
+        }
+        // `BinOp::Cmp` "is supported only on the integer types and `char`,
+        // always returning [`rustc_hir::LangItem::OrderingEnum`]".
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1697-L1706
+        BinOp::Cmp => {
+            if l_ty == r_ty && matches!(l_ty, Ty::Int(_) | Ty::Char) && *dst_ty == Ty::Ordering {
+                Ok(())
+            } else {
+                Err(format!(
+                    "invalid three-way comparison types: ({l_ty:?}, {r_ty:?}) -> {dst_ty:?}"
+                ))
+            }
+        }
+        BinOp::Offset => match (l_ty, r_ty) {
+            (Ty::RawPtr { pointee, .. }, Ty::Int(IntTy { width: IntWidth::Isize, signed: true }))
+                if pointee.is_sized() && dst_ty == l_ty =>
+            {
+                Ok(())
+            }
+            _ => Err(format!(
+                "invalid pointer offset types: ({l_ty:?}, {r_ty:?}) -> {dst_ty:?}"
+            )),
+        },
+    }
+}
+
+/// Check static operand and destination typing for [`Rvalue::Unary`], matching
+/// `Trusted.MirSemantics.evalUnOp` and `UnOp.ptrMetadata`.
+pub(super) fn check_unary_types(op: UnOp, op_ty: &Ty, dst_ty: &Ty) -> Result<(), String> {
+    if op == UnOp::PtrMetadata {
+        return match op_ty {
+            Ty::Ref {
+                mutability,
+                pointee,
+            } => match (&**pointee, mutability) {
+                (Ty::Slice { .. }, _) | (Ty::Str, Mutability::Shared)
+                    if *dst_ty
+                        == Ty::Int(IntTy {
+                            width: IntWidth::Isize,
+                            signed: false,
+                        }) =>
+                {
+                    Ok(())
+                }
+                (pt, _) if pt.is_sized() && *dst_ty == Ty::Unit => Ok(()),
+                _ => Err(format!(
+                    "invalid PtrMetadata destination {dst_ty:?} for {op_ty:?}"
+                )),
+            },
+            Ty::RawPtr { pointee, .. } => match &**pointee {
+                Ty::Slice { .. }
+                    if *dst_ty
+                        == Ty::Int(IntTy {
+                            width: IntWidth::Isize,
+                            signed: false,
+                        }) =>
+                {
+                    Ok(())
+                }
+                pt if pt.is_sized() && *dst_ty == Ty::Unit => Ok(()),
+                _ => Err(format!(
+                    "invalid PtrMetadata destination {dst_ty:?} for {op_ty:?}"
+                )),
+            },
+            _ => Err(format!("invalid PtrMetadata operand type {op_ty:?}")),
+        };
+    }
+    if op_ty != dst_ty {
+        return Err("unary rvalue operand type disagrees with destination local".into());
+    }
+    match (op, op_ty) {
+        (UnOp::Not, Ty::Bool | Ty::Int(_)) => Ok(()),
+        (UnOp::Neg, Ty::Int(IntTy { signed: true, .. })) => Ok(()),
+        _ => Err(format!("invalid unary operator {op:?} for type {op_ty:?}")),
+    }
+}
+
+/// Refuse a pointer to an overflow pair `(T, bool)`, which must stay a
+/// non-addressable local (see [`Ty::is_supported_v2_local`]).
+/// [`super::body::validate_local_tys`] already refuses every local typed as
+/// such a pointer; this check names the cause at the rvalue or cast.
+pub(super) fn refuse_overflow_pair_pointee(pointee: &Ty, what: &str) -> Result<(), String> {
+    if matches!(pointee, Ty::OverflowPair(_)) {
+        return Err(format!(
+            "{what} to an overflow pair `(T, bool)` is unsupported: its \
+             `#[repr(Rust)]` tuple layout is unchecked, so overflow pairs are not addressable"
+        ));
+    }
+    Ok(())
+}
+
+/// Check static source, target, and destination typing for [`Rvalue::Cast`].
+///
+/// `IntToInt` matches `cast_from_int_like` ("can take 'int-like' input type
+/// (basically everything with a scalar layout) to int/float/char types",
+/// where `ty::Char` executes `u8::try_from(v).unwrap().into()`) and
+/// `Trusted.MirSemantics.castTypesValid` / `evalIntToIntCast`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/cast.rs#L258-L312
+///
+/// `PtrToPtr` matches `ptr_to_ptr` ("Thin or wide pointer that just has the
+/// ptr kind of target type changed"), admitting only raw-pointer sources
+/// with both pointees sized or both the same slice, and never a `*const T`
+/// to `*mut T` cast, mirroring `Trusted.MirSemantics.evalPtrToPtrCastV2`:
+/// Profile v2 models no aliasing rules, and that cast is how a body could
+/// write to an immutable binding. Reference sources stay
+/// refused: upstream says "reference-to-raw-ptr casts are translated into
+/// `&raw mut/const *r`, i.e., they are not actually casts", and such a body
+/// would mix reference and non-fake raw-pointer locals, which
+/// [`super::validate_local_tys_with_exemptions`] refuses. `IntToPtr`
+/// (`PointerWithExposedProvenance`) admits only a `usize` source and a sized
+/// raw-pointer target, matching `pointer_with_exposed_provenance_cast`
+/// ("First cast to usize.").
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/cast.rs#L189-L218
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/cast.rs#L240-L256
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1499-L1500
+pub(super) fn check_cast_types(kind: CastKind, src_ty: &Ty, cast_ty: &Ty, dst_ty: &Ty) -> Result<(), String> {
+    if cast_ty != dst_ty {
+        return Err("cast target type disagrees with destination local".into());
+    }
+    match (kind, src_ty, cast_ty) {
+        (CastKind::IntToInt, Ty::Int(_) | Ty::Bool | Ty::Char, Ty::Int(_)) => Ok(()),
+        (
+            CastKind::IntToInt,
+            Ty::Int(IntTy {
+                width: IntWidth::I8,
+                signed: false,
+            }),
+            Ty::Char,
+        ) => Ok(()),
+        (CastKind::PtrToPtr, Ty::Ref { .. }, _) => Err(format!(
+            "PtrToPtr cast from reference {src_ty:?} is unsupported: runtime MIR \
+             expresses reference-to-raw-pointer conversion as `&raw (*r)`, \
+             and Profile v2 refuses bodies mixing references and raw pointers"
+        )),
+        (
+            CastKind::PtrToPtr,
+            Ty::RawPtr {
+                mutability: Mutability::Shared,
+                ..
+            },
+            Ty::RawPtr {
+                mutability: Mutability::Mut,
+                ..
+            },
+        ) => Err(format!(
+            "PtrToPtr cast from {src_ty:?} to {cast_ty:?} is unsupported: \
+             Profile v2 models no aliasing rules, so it refuses `*const T` to \
+             `*mut T` casts, which could write to an immutable binding"
+        )),
+        (
+            CastKind::PtrToPtr,
+            Ty::RawPtr { pointee: src_pt, .. },
+            Ty::RawPtr { pointee: dst_pt, .. },
+        ) => match (&**src_pt, &**dst_pt) {
+            (pt @ Ty::OverflowPair(_), _) | (_, pt @ Ty::OverflowPair(_)) => {
+                refuse_overflow_pair_pointee(pt, "PtrToPtr cast")
+            }
+            (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) if e1 == e2 => Ok(()),
+            (s, d) if s.is_sized() && d.is_sized() => Ok(()),
+            _ => Err(format!(
+                "unsupported PtrToPtr cast from {src_ty:?} to {cast_ty:?}"
+            )),
+        },
+        (
+            CastKind::IntToPtr,
+            Ty::Int(IntTy {
+                width: IntWidth::Isize,
+                signed: false,
+            }),
+            Ty::RawPtr { pointee, .. },
+        ) if pointee.is_sized() => Ok(()),
+        (CastKind::Unsize, src_ptr, dst_ptr) => match (src_ptr, dst_ptr) {
+            (
+                Ty::Ref {
+                    mutability: src_mut,
+                    pointee: src_pt,
+                },
+                Ty::Ref {
+                    mutability: dst_mut,
+                    pointee: dst_pt,
+                },
+            )
+            | (
+                Ty::RawPtr {
+                    mutability: src_mut,
+                    pointee: src_pt,
+                },
+                Ty::RawPtr {
+                    mutability: dst_mut,
+                    pointee: dst_pt,
+                },
+            ) => match (&**src_pt, &**dst_pt) {
+                (Ty::Array { elem: e1, .. }, Ty::Slice { elem: e2 })
+                    if e1 == e2
+                        && e1.is_sized()
+                        && !(*src_mut == Mutability::Shared && *dst_mut == Mutability::Mut) =>
+                {
+                    Ok(())
+                }
+                _ => Err(format!(
+                    "unsupported Unsize cast from {src_ty:?} to {cast_ty:?}"
+                )),
+            },
+            _ => Err(format!(
+                "unsupported Unsize cast from {src_ty:?} to {cast_ty:?}"
+            )),
+        },
+        (CastKind::BoxAsRawPtr, _, _) => Err(format!(
+            "raw pointer {cast_ty:?} from a `Box` dereference mixes a `Box` with a \
+             raw-pointer local, which Profile v2 refuses"
+        )),
+        (
+            CastKind::BoxAsRef,
+            Ty::Box { pointee: src_pt },
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: dst_pt,
+            },
+        ) if src_pt == dst_pt => Ok(()),
+        _ => Err(format!(
+            "unsupported cast {kind:?} from {src_ty:?} to {cast_ty:?}"
+        )),
+    }
+}

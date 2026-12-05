@@ -1,0 +1,611 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+use std::collections::BTreeSet;
+
+use serde::Serialize;
+
+use super::body::Body;
+use super::rvalues::{BinOp, Operand, Place};
+use super::serialize::serialize_switch_targets_decimal;
+use super::types::{IntTy, Mutability, Ty, is_unicode_scalar};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AssertKind {
+    Overflow { op: BinOp },
+    OverflowNeg,
+    DivByZero,
+    RemByZero,
+    BoundsCheck,
+    MisalignedPtrDeref,
+    NullPtrDeref,
+}
+
+/// Reason a MIR `UnwindAction::Terminate` edge aborts execution, matching
+/// `rustc_middle::mir::UnwindTerminateReason` in
+/// `compiler/rustc_middle/src/mir/syntax.rs` (`rust-lang/rust` commit
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnwindTerminateReason {
+    Abi,
+    InCleanup,
+}
+
+/// Unwind action of a captured `Assert` or returning call, matching the
+/// non-cleanup constructors of `Trusted.MirAst.UnwindAction` 1:1 while
+/// preserving rustc's `UnwindTerminateReason` in the capture IR/JSON.
+///
+/// Upstream `UnwindAction::Continue` is "No action is to be taken. Continue
+/// unwinding.", `Unreachable` "Triggers undefined behavior if unwind
+/// happens.", and `Terminate(UnwindTerminateReason)` "Terminates the
+/// execution if unwind happens." `Cleanup(BasicBlock)` is refused at capture
+/// time and has no variant here.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1027-L1055
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnwindAction {
+    Continue,
+    Unreachable,
+    Terminate { reason: UnwindTerminateReason },
+}
+
+impl Serialize for UnwindAction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            Self::Continue => serializer.serialize_str("continue"),
+            Self::Unreachable => serializer.serialize_str("unreachable"),
+            Self::Terminate { reason } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("kind", "terminate")?;
+                map.serialize_entry("reason", reason)?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl UnwindAction {
+    /// The `Trusted.MirAst.UnwindAction` constructor name.
+    pub const fn lean_name(self) -> &'static str {
+        match self {
+            Self::Continue => "continue_",
+            Self::Unreachable => "unreachable",
+            Self::Terminate { .. } => "terminate",
+        }
+    }
+}
+
+/// Function calling-convention ABI tag matching `Trusted.MirAst.AbiKind`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AbiKind {
+    #[default]
+    Rust,
+    C {
+        unwind: bool,
+    },
+    System {
+        unwind: bool,
+    },
+}
+
+impl AbiKind {
+    pub const fn is_rust(&self) -> bool {
+        matches!(self, Self::Rust)
+    }
+
+    pub const fn lean_expr(self) -> &'static str {
+        match self {
+            Self::Rust => "Trusted.MirAst.AbiKind.rust",
+            Self::C { unwind: false } => "(Trusted.MirAst.AbiKind.c false)",
+            Self::C { unwind: true } => "(Trusted.MirAst.AbiKind.c true)",
+            Self::System { unwind: false } => "(Trusted.MirAst.AbiKind.system false)",
+            Self::System { unwind: true } => "(Trusted.MirAst.AbiKind.system true)",
+        }
+    }
+}
+
+/// The closed table of sysroot `core` calls that Profile v2 executes,
+/// matching `Trusted.MirAst.CoreCallOp` 1:1. `extract::core_call_op` maps
+/// returning entries and `extract::terminator` maps diverging
+/// [`Self::PanicAbort`] from pinned `library/core` definitions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CoreCallOp {
+    SliceLen,
+    SliceGetUncheckedRangeTo,
+    SliceGetUncheckedRangeFrom,
+    SliceGetUncheckedRange,
+    SliceGetUncheckedIndex,
+    SliceIndexRange {
+        mutability: Mutability,
+        elem: Ty,
+    },
+    SliceIndexRangeFrom {
+        mutability: Mutability,
+        elem: Ty,
+    },
+    SliceIsEmpty {
+        elem: Ty,
+    },
+    SliceSplitAt {
+        mutability: Mutability,
+        elem: Ty,
+    },
+    NumIsMultipleOf(IntTy),
+    NumNextMultipleOf(IntTy),
+    NumDivCeil(IntTy),
+    NumCheckedAdd(IntTy),
+    NumCheckedMul(IntTy),
+    NumCheckedSub(IntTy),
+    NumCheckedShl(IntTy),
+    NumSaturatingAdd(IntTy),
+    NumWrappingShl(IntTy),
+    NumWrappingShr(IntTy),
+    NumLeadingZeros(IntTy),
+    NumCountOnes(IntTy),
+    NumTrailingZeros(IntTy),
+    NumNextPowerOfTwo(IntTy),
+    NumOverflowingAdd(IntTy),
+    NumOverflowingSub(IntTy),
+    NumOverflowingMul(IntTy),
+    CmpMin(IntTy),
+    CmpMax(IntTy),
+    MemReplace {
+        ty: Ty,
+    },
+    MemSizeOf {
+        ty: Ty,
+    },
+    OptionIsSome {
+        inner: Ty,
+    },
+    OptionIsNone {
+        inner: Ty,
+    },
+    OptionTake {
+        inner: Ty,
+    },
+    OptionUnwrap {
+        inner: Ty,
+    },
+    /// `<Result<ok, err> as Try>::branch`.
+    TryBranchResult {
+        ok: Ty,
+        err: Ty,
+    },
+    /// `<Option<inner> as Try>::branch`.
+    TryBranchOption {
+        inner: Ty,
+    },
+    /// `FromResidual<Result<Infallible, err>>::from_residual` for
+    /// `Result<ok, err>` (the identity `From` on `err`).
+    FromResidualResult {
+        ok: Ty,
+        err: Ty,
+    },
+    /// `<Option<inner> as FromResidual<Option<Infallible>>>::from_residual`.
+    FromResidualOption {
+        inner: Ty,
+    },
+    DefaultVal {
+        ty: Ty,
+    },
+    RefIntPartialEq {
+        int_ty: IntTy,
+        is_ne: bool,
+    },
+    UnitPartialEq {
+        is_ne: bool,
+    },
+    /// `<T as core::clone::Clone>::clone(&self) -> Self` for primitive `Copy`
+    /// scalars (`bool`, `char`, and integer widths).
+    ScalarClone {
+        ty: Ty,
+    },
+    PtrAdd {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    UsizeUncheckedSub,
+    IntToLeBytes { int_ty: IntTy },
+    IntFromLeBytes { int_ty: IntTy },
+    ArrayEq { elem: Ty, len: usize },
+    VecNew { elem: Ty },
+    VecWithCapacity { elem: Ty },
+    VecLen,
+    VecPush,
+    VecResize,
+    VecExtendFromSlice,
+    VecIndex,
+    VecIndexMut,
+    VecDeref,
+    VecDerefMut,
+    VecReserve,
+    BoxFromVec,
+    BoxDeref,
+    BoxDerefMut,
+    BoxClone,
+    BoxNew {
+        pointee: Ty,
+    },
+    PanicAbort,
+    PartialEqNe {
+        ty: Ty,
+    },
+}
+
+/// A `core::num` arithmetic method that Profile v1 calls through its pinned
+/// sysroot body (`Trusted.MirAst.SysrootNumKind`). Profile v2 instead models
+/// its `core` calls atomically through [`CoreCallOp`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SysrootNumKind {
+    UncheckedAdd,
+    UncheckedSub,
+    UncheckedMul,
+    WrappingAdd,
+    WrappingSub,
+    WrappingMul,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SysrootNumOp {
+    pub kind: SysrootNumKind,
+    pub ty: IntTy,
+}
+
+/// How a [`Terminator::CallVia`] reaches its captured callee
+/// (`Trusted.MirAst.CallVia`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CallVia {
+    /// `<&A as PartialEq<&B>>::{eq, ne}`, calling `A::eq` (or an overriding
+    /// `A::ne`) with the two dereferenced arguments; `negate` negates the
+    /// result for the provided `ne`.
+    RefPartialEq { negate: bool },
+    /// `<Box<T> as Clone>::clone` for a crate-local `T = pointee` that is not
+    /// `TrivialClone`, calling `T::clone` with `&**self` between allocating
+    /// the box and writing the result into it.
+    BoxClone { pointee: Ty },
+    /// `PartialOrd`'s provided `lt` (`greater = false`, `or_equal = false`),
+    /// `le` (`false`, `true`), `gt` (`true`, `false`), or `ge` (`true`, `true`)
+    /// for `Self = Rhs = A` with a crate-local `A`, calling `A::partial_cmp`
+    /// with the two arguments unchanged and mapping its `Option<Ordering>` to
+    /// a `bool`.
+    PartialOrd { greater: bool, or_equal: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Terminator {
+    Goto {
+        block: u32,
+    },
+    SwitchInt {
+        operand: Operand,
+        #[serde(serialize_with = "serialize_switch_targets_decimal")]
+        targets: Vec<(u128, u32)>,
+        otherwise: u32,
+    },
+    Assert {
+        cond: Operand,
+        expected: bool,
+        msg: AssertKind,
+        target: u32,
+        unwind: UnwindAction,
+    },
+    CoreCall {
+        op: CoreCallOp,
+        args: Vec<Operand>,
+        dst: Place,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    Call {
+        callee: usize,
+        args: Vec<Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    SysrootCall {
+        op: SysrootNumOp,
+        args: Vec<Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    /// Call to `core::cmp::PartialEq::ne`'s default body on a crate-local
+    /// type whose `PartialEq` impl does not override `ne`, executed as a call
+    /// to that impl's `eq` (`Program::bodies[eq_callee]`) whose result is
+    /// negated. Like [`Terminator::Call`], it is resolved from a crate-local
+    /// callee when the program is assembled.
+    CallNe {
+        eq_callee: usize,
+        args: Vec<Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    /// Call of the sysroot function that `via` names, executed as the call
+    /// of `Program::bodies[callee]` that its body makes. Like
+    /// [`Terminator::Call`], it is resolved from a crate-local callee when the
+    /// program is assembled.
+    CallVia {
+        via: CallVia,
+        callee: usize,
+        args: Vec<Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    /// `Drop` of an unprojected local or `*r` dereference (`r: &mut Vec<T>` or
+    /// `&mut Box<P>`) whose drop glue is admitted in Profile v2.
+    Drop {
+        place: Place,
+        target: u32,
+        unwind: UnwindAction,
+    },
+    Ret,
+    Unreachable,
+    Unsupported,
+}
+
+/// Pairwise local-disjointness of `.move` call operands and `dst`, matching
+/// `Trusted.MirSemantics.moveDefinitelyDisjoint`.
+pub(super) fn check_move_disjoint(args: &[Operand], dst: u32) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for arg in args {
+        match arg {
+            Operand::Move { local } if !seen.insert(*local) => {
+                return Err(format!("duplicate Move operand local _{local} in call"));
+            }
+            Operand::CopyPlace { .. } | Operand::MovePlace { .. } => {
+                return Err("call operands must be unprojected locals or constants".into());
+            }
+            _ => {}
+        }
+    }
+    if !seen.insert(dst) {
+        return Err(format!("call destination _{dst} aliases a Move operand"));
+    }
+    Ok(())
+}
+
+/// Check a [`Terminator::CallVia`] against its resolved callee, mirroring
+/// the static checks of `Trusted.MirSemantics.evalCallViaV2`.
+pub(super) fn check_call_via_callee(
+    local_tys: &[Ty],
+    via: &CallVia,
+    args: &[Operand],
+    dst: u32,
+    callee_body: &Body,
+) -> Result<(), String> {
+    let arg_ty = |op: &Operand| match op {
+        Operand::Copy { local } | Operand::Move { local } => {
+            local_tys.get(*local as usize).cloned()
+        }
+        Operand::Constant { ty, .. } => Some(ty.clone()),
+        Operand::CopyPlace { .. } | Operand::MovePlace { .. } => None,
+    };
+    let params = callee_body.local_tys.iter().skip(1).take(callee_body.arg_count);
+    match via {
+        // `A::eq(&A, &A) -> bool` (or an overriding `A::ne`), called with the
+        // `&A`s that the two `&&A` arguments point to.
+        CallVia::RefPartialEq { .. } => {
+            let derefed: Vec<Option<Ty>> = args
+                .iter()
+                .map(|op| match arg_ty(op) {
+                    Some(Ty::Ref {
+                        mutability: Mutability::Shared,
+                        pointee,
+                    }) => Some(*pointee),
+                    _ => None,
+                })
+                .collect();
+            let params: Vec<Option<Ty>> = params.cloned().map(Some).collect();
+            if derefed != params
+                || callee_body.local_tys[0] != Ty::Bool
+                || local_tys.get(dst as usize) != Some(&Ty::Bool)
+            {
+                return Err(format!(
+                    "reference PartialEq call of {} with {derefed:?} disagrees with its \
+                     signature",
+                    callee_body.identity
+                ));
+            }
+        }
+        // `A::partial_cmp(&A, &A) -> Option<Ordering>`, called with the two
+        // `&A` arguments unchanged.
+        CallVia::PartialOrd { .. } => {
+            let arg_tys: Vec<Option<Ty>> = args.iter().map(arg_ty).collect();
+            let params: Vec<Option<Ty>> = params.cloned().map(Some).collect();
+            if arg_tys != params
+                || callee_body.local_tys[0].adt_option_payload() != Some(&Ty::Ordering)
+                || local_tys.get(dst as usize) != Some(&Ty::Bool)
+            {
+                return Err(format!(
+                    "PartialOrd comparison call of {} with {arg_tys:?} disagrees with its \
+                     signature",
+                    callee_body.identity
+                ));
+            }
+        }
+        // `T::clone(&T) -> T`, called with `&**self`.
+        CallVia::BoxClone { pointee } => {
+            let param = Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(pointee.clone()),
+            };
+            let params: Vec<&Ty> = params.collect();
+            if params != [&param] || callee_body.local_tys[0] != *pointee {
+                return Err(format!(
+                    "Box::clone call of {} disagrees with its signature",
+                    callee_body.identity
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Terminator {
+    pub(super) fn ast_nodes(&self) -> usize {
+        match self {
+            Self::Goto { .. } | Self::Ret | Self::Unreachable | Self::Unsupported => 1,
+            Self::SwitchInt { operand, targets, .. } => 2 + operand.ast_nodes() + targets.len(),
+            Self::Assert { cond, .. } => 2 + cond.ast_nodes(),
+            Self::CoreCall { op, args, dst, .. } => {
+                let op_nodes = match op {
+                    CoreCallOp::PtrAdd { pointee, .. }
+                    | CoreCallOp::BoxNew { pointee } => 1 + pointee.ast_nodes(),
+                    CoreCallOp::SliceIndexRange { elem, .. }
+                    | CoreCallOp::SliceIndexRangeFrom { elem, .. }
+                    | CoreCallOp::SliceIsEmpty { elem }
+                    | CoreCallOp::SliceSplitAt { elem, .. }
+                    | CoreCallOp::ArrayEq { elem, .. }
+                    | CoreCallOp::VecNew { elem }
+                    | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
+                    CoreCallOp::MemReplace { ty }
+                    | CoreCallOp::MemSizeOf { ty }
+                    | CoreCallOp::PartialEqNe { ty }
+                    | CoreCallOp::DefaultVal { ty }
+                    | CoreCallOp::ScalarClone { ty } => 1 + ty.ast_nodes(),
+                    CoreCallOp::OptionIsSome { inner }
+                    | CoreCallOp::OptionIsNone { inner }
+                    | CoreCallOp::OptionTake { inner }
+                    | CoreCallOp::OptionUnwrap { inner }
+                    | CoreCallOp::TryBranchOption { inner }
+                    | CoreCallOp::FromResidualOption { inner } => 1 + inner.ast_nodes(),
+                    CoreCallOp::TryBranchResult { ok, err }
+                    | CoreCallOp::FromResidualResult { ok, err } => {
+                        1 + ok.ast_nodes() + err.ast_nodes()
+                    }
+                    CoreCallOp::SliceLen
+                    | CoreCallOp::SliceGetUncheckedRangeTo
+                    | CoreCallOp::SliceGetUncheckedRangeFrom
+                    | CoreCallOp::SliceGetUncheckedRange
+                    | CoreCallOp::SliceGetUncheckedIndex
+                    | CoreCallOp::NumIsMultipleOf(_)
+                    | CoreCallOp::NumNextMultipleOf(_)
+                    | CoreCallOp::NumDivCeil(_)
+                    | CoreCallOp::NumCheckedAdd(_)
+                    | CoreCallOp::NumCheckedMul(_)
+                    | CoreCallOp::NumCheckedSub(_)
+                    | CoreCallOp::NumCheckedShl(_)
+                    | CoreCallOp::NumSaturatingAdd(_)
+                    | CoreCallOp::NumWrappingShl(_)
+                    | CoreCallOp::NumWrappingShr(_)
+                    | CoreCallOp::NumLeadingZeros(_)
+                    | CoreCallOp::NumCountOnes(_)
+                    | CoreCallOp::NumTrailingZeros(_)
+                    | CoreCallOp::NumNextPowerOfTwo(_)
+                    | CoreCallOp::NumOverflowingAdd(_)
+                    | CoreCallOp::NumOverflowingSub(_)
+                    | CoreCallOp::NumOverflowingMul(_)
+                    | CoreCallOp::CmpMin(_)
+                    | CoreCallOp::CmpMax(_)
+                    | CoreCallOp::UsizeUncheckedSub
+                    | CoreCallOp::IntToLeBytes { .. }
+                    | CoreCallOp::IntFromLeBytes { .. }
+                    | CoreCallOp::PanicAbort
+                    | CoreCallOp::VecLen
+                    | CoreCallOp::VecPush
+                    | CoreCallOp::VecResize
+                    | CoreCallOp::VecExtendFromSlice
+                    | CoreCallOp::VecIndex
+                    | CoreCallOp::VecIndexMut
+                    | CoreCallOp::VecDeref
+                    | CoreCallOp::VecDerefMut
+                    | CoreCallOp::VecReserve
+                    | CoreCallOp::BoxFromVec
+                    | CoreCallOp::BoxDeref
+                    | CoreCallOp::BoxDerefMut
+                    | CoreCallOp::BoxClone
+                    | CoreCallOp::RefIntPartialEq { .. }
+                    | CoreCallOp::UnitPartialEq { .. } => 1,
+                };
+                1 + op_nodes + args.iter().map(Operand::ast_nodes).sum::<usize>() + dst.ast_nodes()
+            }
+            Self::Call { args, .. } | Self::SysrootCall { args, .. } | Self::CallNe { args, .. } => {
+                2 + args.iter().map(Operand::ast_nodes).sum::<usize>()
+            }
+            Self::CallVia { args, .. } => 3 + args.iter().map(Operand::ast_nodes).sum::<usize>(),
+            Self::Drop { place, .. } => 2 + place.ast_nodes(),
+        }
+    }
+}
+
+/// Check static operand and case-value typing for [`Terminator::SwitchInt`],
+/// matching `Trusted.MirSemantics.evalTerminator`.
+pub(super) fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Result<(), String> {
+    match discr_ty {
+        Ty::Int(ity) => {
+            let mask = ity.width.mask();
+            for &(val, _) in targets {
+                if val > mask {
+                    return Err(format!(
+                        "SwitchInt case {val:#x} exceeds {}-bit operand width",
+                        ity.width.bits()
+                    ));
+                }
+            }
+            Ok(())
+        }
+        Ty::Bool => {
+            for &(val, _) in targets {
+                if val > 1 {
+                    return Err(format!("invalid Boolean SwitchInt case {val:#x}"));
+                }
+            }
+            Ok(())
+        }
+        Ty::Char => {
+            for &(val, _) in targets {
+                if !is_unicode_scalar(val) {
+                    return Err(format!(
+                        "invalid char SwitchInt case {val:#x}: outside Unicode scalar range"
+                    ));
+                }
+            }
+            Ok(())
+        }
+        Ty::OverflowPair(_) => {
+            if targets.is_empty() {
+                Ok(())
+            } else {
+                Err("non-empty SwitchInt branches on overflow-pair tuple are unsupported".into())
+            }
+        }
+        Ty::Unit
+        | Ty::Never
+        | Ty::Ordering
+        | Ty::Enum(_)
+        | Ty::Struct(_)
+        | Ty::Array { .. }
+        | Ty::Tuple { .. }
+        | Ty::Ref { .. }
+        | Ty::RawPtr { .. }
+        | Ty::Slice { .. }
+        | Ty::Str
+        | Ty::Vec { .. }
+        | Ty::Box { .. }
+        | Ty::RangeTo { .. }
+        | Ty::RangeFrom { .. }
+        | Ty::Range { .. }
+        | Ty::Option { .. }
+        | Ty::RecAdt { .. }
+        | Ty::RecSelf { .. }
+        | Ty::AdtEnum(_) => Err(format!(
+            "SwitchInt operand type {discr_ty:?} is not primitive-switchable"
+        )),
+    }
+}

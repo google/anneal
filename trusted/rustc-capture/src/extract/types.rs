@@ -1,0 +1,1367 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+use rustc_abi::{
+    FieldIdx, FieldsShape, HasDataLayout, Integer, Primitive, Size, TagEncoding, VariantIdx,
+    Variants,
+};
+use rustc_ast::Mutability;
+use rustc_middle::mir;
+use rustc_middle::ty::{self, TyCtxt, TypingEnv};
+use rustc_span::def_id::DefId;
+use sha2::{Digest, Sha256};
+
+use crate::ctfe;
+use crate::ir::{self, IntTy, IntWidth};
+
+use super::Result;
+use super::calls::{
+    CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_core_option,
+    is_global_allocator,
+};
+use super::generics::item_identity;
+use super::rvalues::operand;
+
+/// Decode a `TyKind::Int` or `TyKind::Uint` into [`IntTy`], preserving pointer-
+/// sized `isize`/`usize` (`bit_width() == None`) as [`IntWidth::Isize`] on the
+/// separately checked 64-bit target and mapping 8..=128-bit integers 1-to-1.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ast_ir/src/lib.rs#L58-L67
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ast_ir/src/lib.rs#L134-L143
+pub(super) fn int_ty(t: ty::Ty<'_>) -> Result<IntTy> {
+    let (bit_width, signed) = match *t.kind() {
+        ty::Uint(u) => (u.bit_width(), false),
+        ty::Int(i) => (i.bit_width(), true),
+        _ => return Err(format!("expected integer type, got {t:?}")),
+    };
+    let width = match bit_width {
+        None => IntWidth::Isize,
+        Some(8) => IntWidth::I8,
+        Some(16) => IntWidth::I16,
+        Some(32) => IntWidth::I32,
+        Some(64) => IntWidth::I64,
+        Some(128) => IntWidth::I128,
+        Some(bits) => {
+            return Err(format!("unsupported integer width {bits}"));
+        }
+    };
+    Ok(IntTy { width, signed })
+}
+
+/// Extract the in-memory tag representation of a fieldless enum from `rustc`'s
+/// monomorphized `Variants` layout (`Empty`, `Single { index }`, `Multiple`
+/// where "each variant comes with a *discriminant* ... encoded as a *tag* on
+/// the machine").
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1937-L1952
+///
+/// The tag representation alone fixes the layout that
+/// `Trusted.MirSemantics.layoutOfTy` assigns the enum: `ZeroSized` is size 0
+/// with alignment 1, and `Scalar(w)` is `intLayout w`, whose size and
+/// alignment both equal `w`'s byte width. `#[repr(align(N))]` can raise the
+/// enum's own `LayoutData` size and alignment above its tag's ("pub align:
+/// AbiAlign, pub size: Size,"), which would change pointer stride and access
+/// alignment under Profile v2. So the computed `layout.size` and
+/// `layout.align.abi` must equal those values exactly; any other layout is
+/// refused rather than modeled with the tag's layout.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L2133-L2134
+pub(super) fn enum_tag_repr<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    variant_count: usize,
+) -> Result<ir::EnumTagRepr> {
+    let layout = tcx
+        .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+        .map_err(|err| format!("failed to compute enum layout for {t:?}: {err}"))?;
+    match &layout.variants {
+        Variants::Empty => Err(format!(
+            "uninhabited zero-variant enums are unsupported: {t:?}"
+        )),
+        Variants::Single { index } => {
+            if index.as_usize() == 0
+                && layout.size.bytes() == 0
+                && layout.align.abi.bytes() == 1
+                && variant_count == 1
+            {
+                Ok(ir::EnumTagRepr::ZeroSized)
+            } else {
+                Err(format!(
+                    "non-zero-sized or over-aligned single-variant enum \
+                     representations are unsupported (size {}, align {}): {t:?}",
+                    layout.size.bytes(),
+                    layout.align.abi.bytes(),
+                ))
+            }
+        }
+        Variants::Multiple {
+            tag,
+            tag_encoding: TagEncoding::Direct,
+            tag_field,
+            ..
+        } if tag_field.as_usize() == 0 => match tag.primitive() {
+            Primitive::Int(integer, signed) => {
+                let width = match integer {
+                    Integer::I8 => IntWidth::I8,
+                    Integer::I16 => IntWidth::I16,
+                    Integer::I32 => IntWidth::I32,
+                    Integer::I64 => IntWidth::I64,
+                    Integer::I128 => IntWidth::I128,
+                };
+                let tag_bytes = integer.size().bytes();
+                if layout.size.bytes() != tag_bytes || layout.align.abi.bytes() != tag_bytes {
+                    return Err(format!(
+                        "enum layout (size {}, align {}) differs from its {tag_bytes}-byte \
+                         tag; over-aligned enum representations are unsupported: {t:?}",
+                        layout.size.bytes(),
+                        layout.align.abi.bytes(),
+                    ));
+                }
+                Ok(ir::EnumTagRepr::Scalar(IntTy { width, signed }))
+            }
+            other => Err(format!("non-integer enum tag primitive {other:?}: {t:?}")),
+        },
+        other => Err(format!("unsupported enum variant layout {other:?}: {t:?}")),
+    }
+}
+
+/// Cross-check `rustc`'s monomorphized layout for an addressable Profile v2
+/// `core::option::Option<T>` (either a supported scalar/unit/int payload where
+/// `elem.is_sized_no_ref() && elem.is_option_payload_supported_v2()` or a
+/// niche-encoded owned handle `Box<T>`, `Box<[T]>`, or `Vec<T>`) against the
+/// exact size, alignment, tag encoding, tag offset, payload offset, and
+/// variant discriminants assumed by `Trusted.MirSemantics.{Layout,Bytes,Step}`.
+pub(super) fn verify_addressable_option_layout<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    elem: &ir::Ty,
+) -> Result<()> {
+    let opt_ty = ir::Ty::Option {
+        elem: Box::new(elem.clone()),
+    };
+    let Some((expected_size, expected_align_log2)) = opt_ty.v2_layout() else {
+        return Err(format!("addressable Option lacks a Profile v2 layout: {t:?}"));
+    };
+    let expected_align = 1u64
+        .checked_shl(expected_align_log2)
+        .ok_or_else(|| format!("Option alignment shift overflow for {t:?}"))?;
+    let layout = tcx
+        .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+        .map_err(|err| format!("failed to compute Option layout for {t:?}: {err}"))?;
+    if layout.size.bytes() != expected_size as u64 || layout.align.abi.bytes() != expected_align {
+        return Err(format!(
+            "Option layout (size {}, align {}) disagrees with modeled Profile v2 layout \
+             (size {expected_size}, align {expected_align}): {t:?}",
+            layout.size.bytes(),
+            layout.align.abi.bytes(),
+        ));
+    }
+    let discrs: Vec<(usize, u128)> = adt
+        .discriminants(tcx)
+        .map(|(v, d)| (v.as_usize(), d.val))
+        .collect();
+    if discrs != [(0, 0), (1, 1)] {
+        return Err(format!(
+            "Option discriminants {discrs:?} disagree with modeled (None=0, Some=1): {t:?}"
+        ));
+    }
+    let Variants::Multiple {
+        tag,
+        tag_encoding,
+        tag_field,
+        variants,
+        ..
+    } = &layout.variants
+    else {
+        return Err(format!(
+            "Option layout is not Variants::Multiple ({:?}): {t:?}",
+            layout.variants
+        ));
+    };
+    let tag_offset = layout.fields.offset(tag_field.as_usize()).bytes();
+    if tag_field.as_usize() != 0 || tag_offset != 0 {
+        return Err(format!(
+            "Option tag is not at field 0 offset 0 (tag_field={}, offset={tag_offset}): {t:?}",
+            tag_field.as_usize(),
+        ));
+    }
+    let dl = tcx.data_layout();
+    let tag_bytes = tag.size(dl).bytes();
+    let some_variant = variants
+        .get(VariantIdx::from_usize(1))
+        .ok_or_else(|| format!("Option layout missing Some variant 1: {t:?}"))?;
+    match elem {
+        ir::Ty::Bool => {
+            let TagEncoding::Niche {
+                untagged_variant,
+                niche_variants,
+                niche_start,
+            } = tag_encoding
+            else {
+                return Err(format!(
+                    "Option<bool> layout is not niche-encoded ({tag_encoding:?}): {t:?}"
+                ));
+            };
+            if untagged_variant.as_usize() != 1
+                || niche_variants.start.as_usize() != 0
+                || niche_variants.last.as_usize() != 0
+                || *niche_start != 2
+                || tag_bytes != 1
+                || some_variant
+                    .field_offsets
+                    .get(FieldIdx::from_usize(0))
+                    .copied()
+                    .map(Size::bytes)
+                    != Some(0)
+            {
+                return Err(format!(
+                    "Option<bool> niche layout disagrees with modeled (None=2, Some=0/1): {t:?}"
+                ));
+            }
+        }
+        ir::Ty::Unit => {
+            if !matches!(tag_encoding, TagEncoding::Direct) || tag_bytes != 1 {
+                return Err(format!(
+                    "Option<()> layout disagrees with modeled 1-byte direct tag: {t:?}"
+                ));
+            }
+        }
+        ir::Ty::Int(_) => {
+            let (inner_size, _) = elem
+                .v2_layout()
+                .ok_or_else(|| format!("Option payload lacks Profile v2 layout: {t:?}"))?;
+            if !matches!(tag_encoding, TagEncoding::Direct)
+                || tag_bytes != expected_align
+                || some_variant
+                    .field_offsets
+                    .get(FieldIdx::from_usize(0))
+                    .copied()
+                    .map(Size::bytes)
+                    != Some(expected_align)
+                || layout.size.bytes() != expected_align + inner_size as u64
+            {
+                return Err(format!(
+                    "Option<int> direct layout disagrees with modeled \
+                     (tag_size={expected_align}, payload_offset={expected_align}): {t:?}"
+                ));
+            }
+        }
+        ir::Ty::Box { .. } | ir::Ty::Vec { .. } => {
+            let kind = match elem {
+                ir::Ty::Box { .. } => ir::OptionHandleNicheKind::Box,
+                ir::Ty::Vec { .. } => ir::OptionHandleNicheKind::Vec,
+                _ => unreachable!(),
+            };
+            let TagEncoding::Niche {
+                untagged_variant,
+                niche_variants,
+                niche_start,
+            } = tag_encoding
+            else {
+                return Err(format!(
+                    "Option<{kind:?}> layout is not niche-encoded ({tag_encoding:?}): {t:?}"
+                ));
+            };
+            let some_payload_offset = some_variant
+                .field_offsets
+                .get(FieldIdx::from_usize(0))
+                .copied()
+                .map(Size::bytes);
+            ir::check_niche_option_handle_layout(
+                kind,
+                tag_bytes,
+                tag_offset,
+                untagged_variant.as_usize(),
+                (niche_variants.start.as_usize(), niche_variants.last.as_usize()),
+                *niche_start,
+                some_payload_offset,
+            )
+            .map_err(|reason| format!("{reason}: {t:?}"))?;
+        }
+        other => {
+            return Err(format!(
+                "unexpected addressable Option payload {other:?} in {t:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The type grammar is `TyKind` at the pinned compiler revision:
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/ty_kind.rs
+///
+/// Enum values in the owned syntax carry raw tag bits. The table below records
+/// the compiler's `Discr` ("Bit representation of the discriminant (e.g.,
+/// `-1i8` is `0xFF_u128`)") and layout tag representation separately because
+/// MIR warns: "the value of the discriminant is not the same thing as the
+/// variant index."
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/util.rs#L35-L39
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1433-L1443
+pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
+    ty_in(tcx, t, &mut Vec::new())
+}
+
+/// A crate-local struct or payload enum whose translation is in progress, and
+/// whether a recursive occurrence of it has been emitted as
+/// [`ir::Ty::RecSelf`].
+pub(super) struct RecVisit {
+    did: DefId,
+    back_edge: bool,
+}
+
+/// [`ty`] with the crate-local structs currently being translated in
+/// `visiting`, innermost last. A struct can reach itself only through a
+/// pointer or an owning `Box`/`Vec` handle, and [`struct_ty`] refuses
+/// reference and raw-pointer fields before recursing. A `Box` or `Vec` whose
+/// pointee is the innermost struct in `visiting` becomes the back edge
+/// [`ir::Ty::RecSelf`] ([`handle_pointee_ty`]), and that struct is emitted as
+/// the closed [`ir::Ty::RecAdt`], the same term wherever the struct occurs.
+/// Every other re-entry of a struct in `visiting` fails closed: inline
+/// recursion (which `rustc` rejects with `E0072`), recursion through any
+/// other type constructor (such as `Box<[Self]>`), and mutual recursion.
+pub(super) fn ty_in<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
+    // Every admitted value must fit the owned scalar representation. Rejecting
+    // a type is deliberate: replacing a pointer, payload, or unmodeled
+    // aggregate with a machine word would assign semantics the proof model does
+    // not provide.
+    match *t.kind() {
+        ty::Bool => Ok(ir::Ty::Bool),
+        ty::Char => Ok(ir::Ty::Char),
+        ty::Str => Ok(ir::Ty::Str),
+        ty::Never => Ok(ir::Ty::Never),
+        ty::Tuple(elements) if elements.is_empty() => Ok(ir::Ty::Unit),
+        // `BinOp::{Add,Sub,Mul}WithOverflow` "returns `(T, bool)` of both the
+        // wrapped result and a bool indicating whether it overflowed", which is
+        // the sole non-empty tuple type `Trusted.MirSemantics.isOverflowPairTy`
+        // executes; every other non-empty tuple remains refused.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1626-L1642
+        ty::Tuple(elements) if elements.len() == 2 => {
+            if let (Ok(ir::Ty::Int(ity)), Ok(ir::Ty::Bool)) =
+                (ty_in(tcx, elements[0], visiting), ty_in(tcx, elements[1], visiting))
+            {
+                Ok(ir::Ty::OverflowPair(ity))
+            } else {
+                let mut fields = Vec::with_capacity(elements.len());
+                for elem in elements {
+                    let ft = ty_in(tcx, elem, visiting)?;
+                    if !ft.is_sized() {
+                        return Err(format!("unsized tuple element in {t:?} is unsupported"));
+                    }
+                    fields.push(ft);
+                }
+                tuple_ty(tcx, t, fields)
+            }
+        }
+        ty::Tuple(elements) => {
+            let mut fields = Vec::with_capacity(elements.len());
+            for elem in elements {
+                let ft = ty_in(tcx, elem, visiting)?;
+                if !ft.is_sized() {
+                    return Err(format!("unsized tuple element in {t:?} is unsupported"));
+                }
+                fields.push(ft);
+            }
+            tuple_ty(tcx, t, fields)
+        }
+        ty::Ref(_region, pointee, mutability) => {
+            let mutability = match mutability {
+                rustc_ast::Mutability::Not => ir::Mutability::Shared,
+                rustc_ast::Mutability::Mut => ir::Mutability::Mut,
+            };
+            Ok(ir::Ty::Ref {
+                mutability,
+                pointee: Box::new(ty_in(tcx, pointee, visiting)?),
+            })
+        }
+        ty::RawPtr(pointee, mutability) => {
+            let mutability = match mutability {
+                rustc_ast::Mutability::Not => ir::Mutability::Shared,
+                rustc_ast::Mutability::Mut => ir::Mutability::Mut,
+            };
+            Ok(ir::Ty::RawPtr {
+                mutability,
+                pointee: Box::new(ty_in(tcx, pointee, visiting)?),
+            })
+        }
+        ty::Slice(elem) => {
+            let elem_ty = ty_in(tcx, elem, visiting)?;
+            if !elem_ty.is_sized() {
+                return Err(format!("unsized slice element in {t:?} is unsupported"));
+            }
+            Ok(ir::Ty::Slice {
+                elem: Box::new(elem_ty),
+            })
+        }
+        ty::Array(elem, len) => {
+            let elem_ty = ty_in(tcx, elem, visiting)?;
+            if !elem_ty.is_sized() {
+                return Err(format!("unsized array element in {t:?} is unsupported"));
+            }
+            let len_u64 = len
+                .try_to_target_usize(tcx)
+                .ok_or_else(|| format!("unevaluated or non-usize array length in {t:?}"))?;
+            let len_usize = usize::try_from(len_u64)
+                .map_err(|_| format!("array length {len_u64} overflows usize in {t:?}"))?;
+            Ok(ir::Ty::Array {
+                elem: Box::new(elem_ty),
+                len: len_usize,
+            })
+        }
+        ty::Uint(_) | ty::Int(_) => Ok(ir::Ty::Int(int_ty(t)?)),
+        // `core::cmp::Ordering` ("a lang item only so that `BinOp::Cmp` in MIR
+        // can return it") maps to `Trusted.MirAst.MirTy.ordering` before the
+        // crate-local fieldless enum arm (`capture.rs` refuses crate-local
+        // language items except under `--stdlib-crate`, where
+        // `check_local_ordering` validates a local `Ordering`'s shape; any
+        // new language-item-keyed arm needs a matching check in
+        // `check_stdlib_capability`).
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L400-L415
+        // `Box<T, A>` is the `owned_box` lang item, a pointer plus an allocator
+        // (`library/alloc/src/boxed.rs:227-237`, `rust-lang/rust`
+        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+        //
+        // > #[lang = "owned_box"]
+        // > ...
+        // > pub struct Box<
+        // >     T: ?Sized,
+        // >     #[unstable(...)] A: Allocator = Global,
+        // > >(Unique<T>, A);
+        //
+        // (with the `#[unstable]` attribute's arguments elided here).
+        // Only `A = Global` is modeled (`Trusted.MirSemantics.AllocContracts`).
+        // The lang item alone does not pin the type: under `--stdlib-crate` a
+        // crate-local `#[lang = "owned_box"]` item is possible, so the path
+        // must also be the sysroot `alloc::boxed::Box`.
+        ty::Adt(adt, args)
+            if tcx.is_lang_item(adt.did(), rustc_hir::LangItem::OwnedBox)
+                && core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::boxed::Box")
+                && matches!(args.len(), 1 | 2)
+                && args.get(1).is_none_or(|a| {
+                    a.as_type().is_some_and(|alloc_ty| is_global_allocator(tcx, alloc_ty))
+                }) =>
+        {
+            let Some(pointee_ty) = args[0].as_type() else {
+                return Err(format!("unsupported Box type argument: {t:?}"));
+            };
+            Ok(ir::Ty::Box {
+                pointee: Box::new(handle_pointee_ty(tcx, pointee_ty, visiting)?),
+            })
+        }
+        // `alloc::vec::Vec<T, A>` (`library/alloc/src/vec/mod.rs:438-441`, at
+        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+        //
+        // > pub struct Vec<T, #[unstable(...)] A: Allocator = Global> {
+        // >     buf: RawVec<T, A>,
+        // >     len: usize,
+        // > }
+        //
+        // (with the `#[unstable]` attribute's arguments elided here).
+        // Only `A = Global` and sized `T` are modeled. The field order is not a
+        // layout guarantee ("The order of these fields is completely
+        // unspecified", `:312-314`), which is why raw pointers to a `Vec` are
+        // not admitted (`ir::Ty::is_supported_v2_local`).
+        ty::Adt(adt, args)
+            if core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::vec::Vec")
+                && matches!(args.len(), 1 | 2)
+                && args.get(1).is_none_or(|a| {
+                    a.as_type().is_some_and(|alloc_ty| is_global_allocator(tcx, alloc_ty))
+                }) =>
+        {
+            let Some(elem_ty) = args[0].as_type() else {
+                return Err(format!("unsupported Vec element type: {t:?}"));
+            };
+            let elem = handle_pointee_ty(tcx, elem_ty, visiting)?;
+            if !elem.is_sized() {
+                return Err(format!("unsized Vec element in {t:?} is unsupported"));
+            }
+            check_vec_layout(tcx, t)?;
+            Ok(ir::Ty::Vec {
+                elem: Box::new(elem),
+            })
+        }
+        ty::Adt(adt, args)
+            if args.is_empty()
+                && tcx.is_lang_item(adt.did(), rustc_hir::LangItem::OrderingEnum) =>
+        {
+            Ok(ir::Ty::Ordering)
+        }
+        // `core::ops::range::RangeTo<Idx>` (`#[lang = "RangeTo"]`, one field
+        // `pub end: Idx`), `RangeFrom<Idx>` (`#[lang = "RangeFrom"]`, one
+        // field `pub start: Idx`), and `Range<Idx>` (`#[lang = "Range"]`, two
+        // fields `pub start: Idx, pub end: Idx`) keep
+        // `MirTy.{rangeTo,rangeFrom,range}` for `Idx = usize` so existing
+        // `SliceIndex` contracts stay unchanged. For every other owned-data
+        // index type with a Profile v2 layout (`Idx != usize`, such as `u64`,
+        // `u32`, `i64`, etc.), lower to a `tcx.layout_of`-verified synthetic
+        // `MirTy.struct_` (`StructTy::try_new_synthetic`) so `#[repr(Rust)]`
+        // field offsets come directly from `rustc` without extending Ring-0
+        // Lean AST/semantics. Non-owned-data or layout-less index types (such
+        // as `&u64`, `*const u64`, or `(u8, u16)`) fail closed. They are
+        // identified by lang item within the authenticated sysroot `core`
+        // crate ([`core_range`]), never by printed path, so a look-alike local
+        // struct or enum cannot acquire these range types.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L77-L89
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L192-L201
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L276-L285
+        ty::Adt(adt, args)
+            if args.len() == 1 && adt.is_struct() && core_range(tcx, adt.did()).is_some() =>
+        {
+            let range = core_range(tcx, adt.did()).expect("checked above");
+            let Some(arg_ty) = args[0].as_type() else {
+                return Err(format!("unsupported core ADT argument: {t:?}"));
+            };
+            let elem = ty_in(tcx, arg_ty, visiting)?;
+            if elem == ir::Ty::Int(IntTy { width: IntWidth::Isize, signed: false }) {
+                return match range {
+                    CoreRange::To => Ok(ir::Ty::RangeTo { elem: Box::new(elem) }),
+                    CoreRange::From => Ok(ir::Ty::RangeFrom { elem: Box::new(elem) }),
+                    CoreRange::Range => Ok(ir::Ty::Range { elem: Box::new(elem) }),
+                };
+            }
+            if !elem.is_owned_data() || elem.v2_layout().is_none() {
+                return Err(format!("unsupported range index type in {t:?}"));
+            }
+            struct_ty_with_args(
+                tcx,
+                t,
+                adt,
+                args,
+                StructIdentity::Synthetic(std_adt_key(t)),
+                visiting,
+            )
+        }
+        // `core::option::Option<T>` (`#[lang = "Option"]`, variants `None` = 0
+        // and `Some(T)` = 1) maps to `MirTy.option` when `T` is sized, pinned
+        // to the authenticated sysroot `core` crate ([`is_core_option`]).
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L594-L606
+        ty::Adt(adt, args)
+            if args.len() == 1 && adt.is_enum() && is_core_option(tcx, adt.did()) =>
+        {
+            let Some(arg_ty) = args[0].as_type() else {
+                return Err(format!("unsupported core ADT argument: {t:?}"));
+            };
+            let elem = ty_in(tcx, arg_ty, visiting)?;
+            if !elem.is_sized() {
+                return Err(format!("unsized Option payload in {t:?} is unsupported"));
+            }
+            if matches!(elem, ir::Ty::Box { .. } | ir::Ty::Vec { .. })
+                || (elem.is_sized_no_ref() && elem.is_option_payload_supported_v2())
+            {
+                verify_addressable_option_layout(tcx, t, adt, &elem)?;
+            }
+            let owned = elem.is_owned_data();
+            let option = ir::Ty::Option {
+                elem: Box::new(elem),
+            };
+            // `Option<T>` is `MirTy.option` when the model gives that a
+            // layout (`Trusted.MirSemantics.layoutOfTyV2`, mirrored by
+            // `ir::Ty::v2_layout`) or `T` is not owned data (such as `&T`,
+            // which the `.option` admission then refuses), and otherwise a
+            // payload enum with `rustc`'s layout. The choice depends only on
+            // `T`, so every occurrence of an `Option<T>` gets the same type.
+            if option.v2_layout().is_some() || !owned {
+                Ok(option)
+            } else {
+                adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)
+            }
+        }
+        // `core::result::Result<T, E>` (variants `Ok(T)` = 0 and `Err(E)` = 1),
+        // pinned to the authenticated sysroot `core` crate ([`core_def_path`]),
+        // is a payload enum with `rustc`'s layout.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/result.rs#L557-L567
+        ty::Adt(adt, args)
+            if args.len() == 2
+                && adt.is_enum()
+                && core_def_path(tcx, adt.did()).as_deref() == Some("core::result::Result") =>
+        {
+            adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)
+        }
+        // `core::ops::ControlFlow<B, C>` (variants `Continue(C)` = 0 and
+        // `Break(B)` = 1), the result of `Try::branch` that `?` matches on,
+        // pinned to the sysroot `core` crate like `Result`.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/control_flow.rs#L89-L101
+        ty::Adt(adt, args)
+            if args.len() == 2
+                && adt.is_enum()
+                && core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::ops::control_flow::ControlFlow") =>
+        {
+            adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)
+        }
+        // `core::convert::Infallible`, the empty enum in `?`'s residuals
+        // `Result<Infallible, E>` and `Option<Infallible>`, has no values, as
+        // `!` has none.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/convert/mod.rs#L930
+        ty::Adt(adt, args)
+            if args.is_empty()
+                && adt.is_enum()
+                && adt.variants().is_empty()
+                && core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::convert::Infallible") =>
+        {
+            Ok(ir::Ty::Never)
+        }
+        // `Trusted.MirAst.EnumTy` keys nominal enum identity by the `u32` that
+        // `enum_id` derives from the enum's semantic path, so the key does not
+        // move when unrelated items shift compiler indices. Admission requires
+        // non-generic (`args.is_empty()`) enums "defined in the crate currently
+        // being compiled" (`is_local()`). Their paths are crate-relative,
+        // phantom generic instantiations cannot share one key, and `capture.rs`
+        // refuses any emitted key shared by two local enum definitions.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_span/src/def_id.rs#L291-L295
+        ty::Adt(adt, args) if adt.did().is_local() && adt.is_enum() && args.is_empty() => {
+            if adt.variants().is_empty() {
+                return Err(format!(
+                    "uninhabited zero-variant enums are unsupported: {t:?}"
+                ));
+            }
+            // A fieldless enum has no "Fields of this variant" in any variant.
+            // Payload values have no tag-only scalar representation.
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/mod.rs#L1209-L1210
+            if adt
+                .variants()
+                .iter()
+                .any(|variant| !variant.fields.is_empty())
+            {
+                // A payload enum. Like a struct, it may reach itself only
+                // through a direct `Box<Self>` or `Vec<Self>` field, which
+                // [`handle_pointee_ty`] emits as the back edge, making the
+                // enum the closed [`ir::Ty::RecAdt`]; any other re-entry
+                // finds it in `visiting` here and is refused.
+                if visiting.iter().any(|v| v.did == adt.did()) {
+                    return Err(format!(
+                        "recursive payload enums are unsupported except through a direct \
+                         `Box<Self>` or `Vec<Self>` field: {t:?}"
+                    ));
+                }
+                let id = enum_id(tcx, adt.did());
+                visiting.push(RecVisit {
+                    did: adt.did(),
+                    back_edge: false,
+                });
+                let result = adt_enum_ty(tcx, t, adt, args, id, true, visiting);
+                let back_edge = visiting.pop().is_some_and(|v| v.back_edge);
+                let aty = result?;
+                return Ok(if back_edge {
+                    ir::Ty::RecAdt {
+                        id,
+                        defn: Box::new(aty),
+                    }
+                } else {
+                    aty
+                });
+            }
+            // `discriminant_ty` "Returns the type of the discriminant of this
+            // type": the `repr` integer, or `isize` by default. That is the
+            // "typeck type" of the discriminant; layout may store a smaller
+            // tag, which `enum_tag_repr` records separately.
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/sty.rs#L1682-L1685
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L198-L204
+            let discr = int_ty(t.discriminant_ty(tcx))
+                .map_err(|err| format!("unsupported enum discriminant type for {t:?}: {err}"))?;
+            let tag_repr = enum_tag_repr(tcx, t, adt.variants().len())?;
+            // `discriminants` computes explicit and implicit discriminants;
+            // it is not safe to substitute the enumeration index here. Record
+            // explicit discriminant `AnonConst`s as selected constant roots so
+            // `--stdlib-crate=core` audits them strictly alongside global CTFE
+            // interception.
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/adt.rs#L660-L679
+            for variant in adt.variants() {
+                if let ty::VariantDiscr::Explicit(discr_did) = variant.discr {
+                    ctfe::record_selected_const_root(discr_did, None);
+                }
+            }
+            let discriminants = adt
+                .discriminants(tcx)
+                .map(|(_, entry)| {
+                    if int_ty(entry.ty)? != discr {
+                        return Err("enum discriminant type disagrees with discriminant_ty".into());
+                    }
+                    Ok(entry.val)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let ety = ir::EnumTy::try_new(enum_id(tcx, adt.did()), discr, tag_repr, discriminants)
+                .map_err(|reason| format!("{reason}: {t:?}"))?;
+            Ok(ir::Ty::Enum(ety))
+        }
+        // Non-generic (`args.is_empty()`) structs "defined in the crate
+        // currently being compiled" (`is_local()`) map to
+        // `Trusted.MirAst.MirTy.struct_`, keyed by `struct_id` like enums.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_span/src/def_id.rs#L291-L295
+        ty::Adt(adt, args) if adt.did().is_local() && adt.is_struct() && args.is_empty() => {
+            if visiting.iter().any(|v| v.did == adt.did()) {
+                return Err(format!(
+                    "recursive struct types are unsupported except through a direct \
+                     `Box<Self>` or `Vec<Self>` field: {t:?}"
+                ));
+            }
+            visiting.push(RecVisit {
+                did: adt.did(),
+                back_edge: false,
+            });
+            let result = struct_ty(tcx, t, adt, visiting);
+            let back_edge = visiting.pop().is_some_and(|v| v.back_edge);
+            let sty = result?;
+            if back_edge {
+                Ok(ir::Ty::RecAdt {
+                    id: struct_id(tcx, adt.did()),
+                    defn: Box::new(sty),
+                })
+            } else {
+                Ok(sty)
+            }
+        }
+        _ => Err(format!("unsupported type: {t:?}")),
+    }
+}
+
+/// Translate `Rvalue::Aggregate(AggregateKind::Adt(def, variant, ..), ops)`
+/// constructing variant `variant` of the payload enum `enum_raw`. Its
+/// operands are indexed by `FieldIdx`, in the variant's field order.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1550-L1556
+pub(super) fn adt_enum_aggregate<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    enum_raw: ty::Ty<'tcx>,
+    variant: rustc_abi::VariantIdx,
+    ops: &[mir::Operand<'tcx>],
+) -> Result<ir::Rvalue> {
+    let enum_ir = ty(tcx, enum_raw)?;
+    if enum_ir.as_adt_enum().is_none() {
+        return Err(format!("enum aggregate of a non-payload enum {enum_raw:?}"));
+    }
+    let mut fields = Vec::with_capacity(ops.len());
+    for op in ops.iter() {
+        fields.push(operand(tcx, typing_env, op)?);
+    }
+    Ok(ir::Rvalue::AggregateAdtEnum {
+        ty: enum_ir,
+        variant_idx: variant.as_usize(),
+        fields,
+    })
+}
+
+/// Translate the tuple `t`, whose fields translate to `fields`.
+///
+/// A Profile v2 `.tuple` has no memory layout: `rustc` lays tuples out like
+/// `repr(Rust)` structs and may reorder their fields. So a tuple of owned
+/// data with a non-primitive element (one that owns a heap buffer, or a
+/// struct, enum, or array), which may need to be stored in memory as a heap
+/// element, an array element, or a struct or variant field, is lowered to a
+/// struct ([`ir::StructTy::try_new_tuple`]) with `rustc`'s field offsets.
+/// `FieldsShape::Arbitrary` stores "Offsets for the first byte of each
+/// field, ordered to match the source definition order", so the struct's
+/// fields stay in source order: `.k` projects the `k`th element, and drop
+/// glue drops the elements in order, as for the tuple. Each element's model
+/// layout must agree with `rustc`'s. Every other tuple stays a `.tuple`: one
+/// of primitives and scalar `Option`s only (such as `(bool, Option<u64>)`),
+/// one holding a reference or raw pointer, and the `(int, bool)` overflow
+/// pair.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
+pub(super) fn tuple_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, fields: Vec<ir::Ty>) -> Result<ir::Ty> {
+    let non_primitive = |f: &ir::Ty| {
+        f.has_heap_handle_v2()
+            || matches!(
+                f,
+                ir::Ty::Struct(_)
+                    | ir::Ty::AdtEnum(_)
+                    | ir::Ty::RecAdt { .. }
+                    | ir::Ty::Enum(_)
+                    | ir::Ty::Array { .. }
+            )
+    };
+    if !fields.iter().any(non_primitive) || !fields.iter().all(ir::Ty::is_owned_data) {
+        return Ok(ir::Ty::Tuple { fields });
+    }
+    // A back edge inside the tuple would key the struct by open field types
+    // that differ from the closed ones it has elsewhere.
+    if !fields.iter().all(|f| f.rec_ty_wf(None)) {
+        return Err(format!("a recursive occurrence inside the tuple {t:?} is unsupported"));
+    }
+    let typing_env = TypingEnv::fully_monomorphized();
+    let layout = tcx
+        .layout_of(typing_env.as_query_input(t))
+        .map_err(|err| format!("failed to compute tuple layout for {t:?}: {err}"))?;
+    if layout.is_uninhabited() {
+        return Err(format!("uninhabited tuples are unsupported: {t:?}"));
+    }
+    if !matches!(layout.variants, Variants::Single { index } if index.as_usize() == 0) {
+        return Err(format!("unexpected tuple variant layout: {t:?}"));
+    }
+    let FieldsShape::Arbitrary { offsets, .. } = &layout.fields else {
+        return Err(format!("unexpected tuple field layout: {t:?}"));
+    };
+    let ty::Tuple(elements) = *t.kind() else {
+        return Err(format!("expected a tuple type, got {t:?}"));
+    };
+    if offsets.len() != fields.len() || elements.len() != fields.len() {
+        return Err(format!("tuple layout field count disagrees with {t:?}"));
+    }
+    let mut field_offsets = Vec::with_capacity(fields.len());
+    for (index, (field_ty, elem_raw)) in fields.iter().zip(elements.iter()).enumerate() {
+        let (field_size, field_align_log2) = field_ty
+            .v2_layout()
+            .ok_or_else(|| format!("tuple element {index} in {t:?} lacks layout"))?;
+        let elem_layout = tcx
+            .layout_of(typing_env.as_query_input(elem_raw))
+            .map_err(|err| format!("failed to compute layout for {elem_raw:?}: {err}"))?;
+        if elem_layout.size.bytes() != field_size as u64
+            || elem_layout.align.abi.bytes().trailing_zeros() != field_align_log2
+        {
+            return Err(format!("tuple element {index} model layout disagrees with rustc in {t:?}"));
+        }
+        let offset = usize::try_from(offsets[rustc_abi::FieldIdx::from_usize(index)].bytes())
+            .map_err(|_| format!("tuple element offset overflows usize in {t:?}"))?;
+        field_offsets.push(offset);
+    }
+    let size = usize::try_from(layout.size.bytes())
+        .map_err(|_| format!("tuple size overflows usize in {t:?}"))?;
+    let align_log2 = layout.align.abi.bytes().trailing_zeros();
+    let sty = ir::StructTy::try_new_tuple(size, align_log2, field_offsets, fields)
+        .map_err(|reason| format!("{reason}: {t:?}"))?;
+    Ok(ir::Ty::Struct(sty))
+}
+
+/// Canonical pre-hash identity key for a monomorphic sysroot ADT instantiation
+/// (`Result<T, E>`, an `Option<T>` without a `MirTy.option` layout,
+/// `ControlFlow<B, C>`, or a non-`usize` `Range`/`RangeTo`/`RangeFrom<I>`
+/// lowered to a synthetic struct), using defining paths
+/// (`with_no_trimmed_paths` and `with_no_visible_paths`) so visible re-exports
+/// (such as `std::ops::Range` vs `core::ops::range::Range`) cannot alter the
+/// key.
+pub(super) fn std_adt_key(t: ty::Ty<'_>) -> String {
+    let printed = rustc_middle::ty::print::with_no_trimmed_paths!(
+        rustc_middle::ty::print::with_no_visible_paths!(format!("{t:?}"))
+    );
+    format!("anneal:adt:v1:{printed}")
+}
+
+/// Key a sysroot payload enum instantiation (`Result<T, E>`, or an
+/// `Option<T>` without a `MirTy.option` layout) for `AdtEnumLayout.id` by its
+/// canonical monomorphic type ([`std_adt_key`]). Such a type is not a
+/// crate-local definition, so no nominal collision check applies; `MirTy.beq`
+/// compares its whole layout and variants.
+pub(super) fn std_adt_id(t: ty::Ty<'_>) -> u32 {
+    ir::synthetic_struct_id(&std_adt_key(t))
+}
+
+/// Key the payload struct of variant `vidx` of the payload enum `id`. It is
+/// not a nominal struct: [`ir::Ty::collect_struct_ids`] skips it.
+pub(super) fn variant_struct_id(id: u32, vidx: usize) -> u32 {
+    let digest = Sha256::digest(format!("anneal:variant:v1:{id}:{vidx}"));
+    u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+}
+
+/// Translate the payload enum `t` (a crate-local non-generic enum with a
+/// variant that has fields, `Result<T, E>`, or an `Option<T>` without a
+/// `MirTy.option` layout) into [`ir::Ty::AdtEnum`], reading its tag and
+/// every variant's field offsets from `rustc`'s layout (`Variants::Single`,
+/// or `Variants::Multiple { tag, tag_encoding, tag_field, .. }`).
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1937-L2000
+///
+/// As for structs ([`struct_ty`]), admission refuses a `Drop` impl, unsafe
+/// fields, interior mutability, `packed` representations, references and raw
+/// pointers in fields, and fields outside the owned data fragment; it also
+/// refuses uninhabited variants and `Variants::Empty`. Each field's model
+/// layout must agree with `rustc`'s layout of its type, and
+/// [`ir::AdtEnumTy::try_new`] checks the rest of
+/// `Trusted.MirSemantics.adtEnumHeadWfV2` and `adtVariantsWfV2`.
+pub(super) fn adt_enum_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+    id: u32,
+    local: bool,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
+    let typing_env = TypingEnv::fully_monomorphized();
+    if adt.has_dtor(tcx) {
+        return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
+    }
+    if t.has_unsafe_fields() || !t.is_freeze(tcx, typing_env) {
+        return Err(format!("interior-mutable or unsafe-field enums are unsupported: {t:?}"));
+    }
+    if adt.repr().packed() {
+        return Err(format!("packed enum representations are unsupported: {t:?}"));
+    }
+    let layout = tcx
+        .layout_of(typing_env.as_query_input(t))
+        .map_err(|err| format!("failed to compute enum layout for {t:?}: {err}"))?;
+    if layout.is_uninhabited() {
+        return Err(format!("uninhabited enums are unsupported: {t:?}"));
+    }
+    let n = adt.variants().len();
+    let int_tag = |prim: Primitive| -> Result<IntTy> {
+        match prim {
+            Primitive::Int(integer, signed) => Ok(IntTy {
+                width: match integer {
+                    Integer::I8 => IntWidth::I8,
+                    Integer::I16 => IntWidth::I16,
+                    Integer::I32 => IntWidth::I32,
+                    Integer::I64 => IntWidth::I64,
+                    Integer::I128 => IntWidth::I128,
+                },
+                signed,
+            }),
+            // A pointer niche is read at the pointer-sized unsigned integer
+            // type (`tag_scalar_layout.primitive().to_int_ty()`).
+            Primitive::Pointer(_) => Ok(IntTy {
+                width: IntWidth::Isize,
+                signed: false,
+            }),
+            other => Err(format!("non-integer enum tag primitive {other:?}: {t:?}")),
+        }
+    };
+    // `Variants::Single { index }` holds one inhabited variant, recorded in
+    // the tag range; its other variants must be uninhabited (checked below
+    // and in [`ir::AdtEnumTy::try_new`]).
+    let single = match &layout.variants {
+        Variants::Single { index } => Some(index.as_usize()),
+        _ => None,
+    };
+    let (encoding, tag_offset, tag, tag_valid_range) = match &layout.variants {
+        Variants::Single { index } if index.as_usize() < n => (
+            ir::AdtTagEncoding::Single,
+            0,
+            IntTy {
+                width: IntWidth::I8,
+                signed: false,
+            },
+            (index.as_u32() as u128, index.as_u32() as u128),
+        ),
+        Variants::Multiple {
+            tag,
+            tag_encoding,
+            tag_field,
+            ..
+        } => {
+            let tag_ty = int_tag(tag.primitive())?;
+            let FieldsShape::Arbitrary { offsets, .. } = &layout.fields else {
+                return Err(format!("unexpected enum field layout: {t:?}"));
+            };
+            let tag_offset = offsets
+                .get(*tag_field)
+                .ok_or_else(|| format!("no layout for the tag field of {t:?}"))?;
+            let tag_offset = usize::try_from(tag_offset.bytes())
+                .map_err(|_| format!("enum tag offset overflows usize in {t:?}"))?;
+            let range = tag.valid_range(&tcx);
+            let encoding = match tag_encoding {
+                TagEncoding::Direct => ir::AdtTagEncoding::Direct,
+                TagEncoding::Niche {
+                    untagged_variant,
+                    niche_variants,
+                    niche_start,
+                } => ir::AdtTagEncoding::Niche {
+                    untagged: untagged_variant.as_u32(),
+                    first: niche_variants.start.as_u32(),
+                    last: niche_variants.last.as_u32(),
+                    start: *niche_start,
+                },
+            };
+            (encoding, tag_offset, tag_ty, (range.start, range.end))
+        }
+        other => return Err(format!("unsupported enum variant layout {other:?}: {t:?}")),
+    };
+    let discr = int_ty(t.discriminant_ty(tcx))
+        .map_err(|err| format!("unsupported enum discriminant type for {t:?}: {err}"))?;
+    // Record explicit discriminant `AnonConst`s as selected constant roots so
+    // `--stdlib-crate=core` audits them strictly alongside global CTFE
+    // interception (mirroring fieldless enums above).
+    for variant in adt.variants() {
+        if let ty::VariantDiscr::Explicit(discr_did) = variant.discr {
+            ctfe::record_selected_const_root(discr_did, None);
+        }
+    }
+    let discriminants = adt
+        .discriminants(tcx)
+        .map(|(_, entry)| {
+            if int_ty(entry.ty)? != discr {
+                return Err("enum discriminant type disagrees with discriminant_ty".into());
+            }
+            Ok(entry.val)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let size = usize::try_from(layout.size.bytes())
+        .map_err(|_| format!("enum size overflows usize in {t:?}"))?;
+    let align_log2 = layout.align.abi.bytes().trailing_zeros();
+    let cx = rustc_middle::ty::layout::LayoutCx::new(tcx, typing_env);
+    let mut variants = Vec::with_capacity(n);
+    for (vidx, variant) in adt.variants().iter_enumerated() {
+        let vlayout = layout.for_variant(&cx, vidx);
+        // Only a variant that a `Variants::Single` layout does not hold may be
+        // uninhabited, such as `Ok(Infallible)` of `Result<Infallible, E>`.
+        if vlayout.is_uninhabited() && single.is_none_or(|i| i == vidx.as_usize()) {
+            return Err(format!("uninhabited enum variants are unsupported: {t:?}"));
+        }
+        // An uninhabited variant of a `Variants::Single` enum has the
+        // `uninhabited_variant` layout: its fields all at offset 0
+        // (`FieldsShape::Union`), or none.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/layout/simple.rs#L128-L139
+        let offsets: Vec<rustc_abi::Size> = match &vlayout.fields {
+            FieldsShape::Arbitrary { offsets, .. } => offsets.iter().copied().collect(),
+            FieldsShape::Union(count) if vlayout.is_uninhabited() => {
+                vec![rustc_abi::Size::ZERO; count.get()]
+            }
+            _ => return Err(format!("unexpected enum variant field layout: {t:?}")),
+        };
+        if offsets.len() != variant.fields.len() {
+            return Err(format!("enum variant layout field count disagrees with {t:?}"));
+        }
+        let mut fields = Vec::with_capacity(offsets.len());
+        let mut field_offsets = Vec::with_capacity(offsets.len());
+        for (index, field) in variant.fields.iter_enumerated() {
+            let field_raw = tcx
+                .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+                .map_err(|_| format!("unnormalizable enum field {index:?} in {t:?}"))?;
+            // As for struct fields ([`struct_ty`]): no reference or raw
+            // pointer anywhere in the field's own type, except that the field
+            // may itself be a shared reference to such a type, as in
+            // `Result<&T, E>` ([`ir::Ty::is_ref_enum_field_v2`]).
+            let no_ptr = |t: ty::Ty<'tcx>| {
+                !t.walk().any(|arg| {
+                    arg.as_type()
+                        .is_some_and(|inner| matches!(inner.kind(), ty::Ref(..) | ty::RawPtr(..)))
+                })
+            };
+            let shared_ref_field = matches!(
+                field_raw.kind(),
+                ty::Ref(_, pointee, Mutability::Not) if no_ptr(*pointee)
+            );
+            if !shared_ref_field && !no_ptr(field_raw) {
+                return Err(format!(
+                    "enum field {index:?} of type {field_raw:?} contains a reference or raw \
+                     pointer, which is outside the Profile v2 data fragment: {t:?}"
+                ));
+            }
+            let field_ty = ty_in(tcx, field_raw, visiting)?;
+            let (field_size, field_align_log2) = field_ty
+                .v2_layout()
+                .ok_or_else(|| format!("enum field {index:?} in {t:?} lacks layout"))?;
+            let field_layout = tcx
+                .layout_of(typing_env.as_query_input(field_raw))
+                .map_err(|err| format!("failed to compute layout for {field_raw:?}: {err}"))?;
+            if field_layout.size.bytes() != field_size as u64
+                || field_layout.align.abi.bytes().trailing_zeros() != field_align_log2
+            {
+                return Err(format!("enum field {index:?} model layout disagrees with rustc in {t:?}"));
+            }
+            let offset = usize::try_from(offsets[index.as_usize()].bytes())
+                .map_err(|_| format!("enum field offset overflows usize in {t:?}"))?;
+            fields.push(field_ty);
+            field_offsets.push(offset);
+        }
+        let sty = ir::StructTy::try_new_variant(
+            variant_struct_id(id, vidx.as_usize()),
+            size,
+            align_log2,
+            field_offsets,
+            fields,
+        )
+        .map_err(|reason| format!("enum variant {}: {reason}: {t:?}", vidx.as_usize()))?;
+        variants.push(ir::Ty::Struct(sty));
+    }
+    let aty = ir::AdtEnumTy::try_new(
+        id,
+        local,
+        size,
+        align_log2,
+        discr,
+        discriminants,
+        tag_offset,
+        tag,
+        tag_valid_range,
+        encoding,
+        variants,
+    )
+    .map_err(|reason| format!("{reason}: {t:?}"))?;
+    Ok(ir::Ty::AdtEnum(Box::new(aty)))
+}
+
+/// The byte offset and size of the field reached from `t` by the struct field
+/// names in `path`, read from `rustc`'s layouts: `FieldsShape::Arbitrary`
+/// stores "Offsets for the first byte of each field".
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
+pub(super) fn struct_field_path_offset<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    path: &[&str],
+) -> Result<(u64, u64)> {
+    let typing_env = TypingEnv::fully_monomorphized();
+    let mut cur = t;
+    let mut offset = 0u64;
+    for name in path {
+        let ty::Adt(adt, args) = *cur.kind() else {
+            return Err(format!("field `{name}` of non-ADT {cur:?} in {t:?}"));
+        };
+        if !adt.is_struct() {
+            return Err(format!("field `{name}` of non-struct {cur:?} in {t:?}"));
+        }
+        let Some((index, field)) = adt
+            .non_enum_variant()
+            .fields
+            .iter_enumerated()
+            .find(|(_, f)| f.name.as_str() == *name)
+        else {
+            return Err(format!("no field `{name}` in {cur:?} in {t:?}"));
+        };
+        let layout = tcx
+            .layout_of(typing_env.as_query_input(cur))
+            .map_err(|err| format!("failed to compute layout for {cur:?}: {err}"))?;
+        let FieldsShape::Arbitrary { offsets, .. } = &layout.fields else {
+            return Err(format!("unexpected field layout of {cur:?} in {t:?}"));
+        };
+        let field_offset = offsets
+            .get(index)
+            .ok_or_else(|| format!("no layout for field `{name}` of {cur:?} in {t:?}"))?;
+        offset = offset
+            .checked_add(field_offset.bytes())
+            .ok_or_else(|| format!("field offset overflow in {t:?}"))?;
+        cur = tcx
+            .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+            .map_err(|_| format!("unnormalizable field `{name}` in {t:?}"))?;
+    }
+    let size = tcx
+        .layout_of(typing_env.as_query_input(cur))
+        .map_err(|err| format!("failed to compute layout for {cur:?}: {err}"))?
+        .size
+        .bytes();
+    Ok((offset, size))
+}
+
+/// Check `rustc`'s layout of the `Vec` type `t` against the model's handle
+/// (`ir::check_vec_layout`): its size and alignment, and the offsets and
+/// sizes of `buf.inner.cap`, `buf.inner.ptr`, and `len`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L438-L441
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/raw_vec/mod.rs#L73-L95
+pub(super) fn check_vec_layout<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<()> {
+    let layout = tcx
+        .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+        .map_err(|err| format!("failed to compute Vec layout for {t:?}: {err}"))?;
+    let (cap, cap_size) = struct_field_path_offset(tcx, t, &["buf", "inner", "cap"])?;
+    let (ptr, ptr_size) = struct_field_path_offset(tcx, t, &["buf", "inner", "ptr"])?;
+    let (len, len_size) = struct_field_path_offset(tcx, t, &["len"])?;
+    ir::check_vec_layout(
+        layout.size.bytes(),
+        layout.align.abi.bytes().trailing_zeros(),
+        cap,
+        ptr,
+        len,
+        [cap_size, ptr_size, len_size],
+    )
+    .map_err(|reason| format!("{reason}: {t:?}"))
+}
+
+/// Translate the pointee of a `Box` or the element of a `Vec`. When it is the
+/// innermost struct or payload enum being translated, emit the back edge
+/// [`ir::Ty::RecSelf`] (`Trusted.MirAst.MirTy.recSelf`) and record it, so the
+/// struct or enum becomes [`ir::Ty::RecAdt`]. When it is one being translated
+/// further out, the types are mutually recursive
+/// (`Trusted.MirSemantics.recTyWfV2` admits only self-recursion), so refuse.
+/// Only crate-local structs and payload enums are pushed onto `visiting`.
+pub(super) fn handle_pointee_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
+    if let ty::Adt(adt, args) = *t.kind()
+        && adt.did().is_local()
+        && (adt.is_struct() || adt.is_enum())
+        && args.is_empty()
+        && let Some(pos) = visiting.iter().position(|v| v.did == adt.did())
+    {
+        if pos + 1 != visiting.len() {
+            let kind = if adt.is_struct() { "struct" } else { "payload enum" };
+            return Err(format!("mutually recursive {kind} types are unsupported: {t:?}"));
+        }
+        visiting[pos].back_edge = true;
+        let id = if adt.is_struct() {
+            struct_id(tcx, adt.did())
+        } else {
+            enum_id(tcx, adt.did())
+        };
+        return Ok(ir::Ty::RecSelf { id });
+    }
+    ty_in(tcx, t, visiting)
+}
+
+/// Identity source for a lowered [`ir::StructTy`]: either a crate-local
+/// nominal struct keyed by [`struct_id`], or a synthetic non-local struct
+/// keyed by its canonical pre-hash string
+/// ([`ir::StructTy::try_new_synthetic`]).
+pub(super) enum StructIdentity {
+    Local(u32),
+    Synthetic(String),
+}
+
+/// Translate a crate-local non-generic struct type via [`struct_ty_with_args`].
+pub(super) fn struct_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
+    struct_ty_with_args(
+        tcx,
+        t,
+        adt,
+        ty::List::empty(),
+        StructIdentity::Local(struct_id(tcx, adt.did())),
+        visiting,
+    )
+}
+
+/// Translate a monomorphic struct type (either a crate-local non-generic
+/// struct or an admitted monomorphized sysroot struct such as non-`usize`
+/// `core::ops::{Range, RangeTo, RangeFrom}<I>`), taking its size, alignment,
+/// and per-field offsets from `rustc`'s layout rather than from declaration
+/// order: `FieldsShape::Arbitrary` stores "Offsets for the first byte of each
+/// field, ordered to match the source definition order. This vector does not
+/// go in increasing order."
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
+///
+/// Admission refuses structs whose values carry behavior or invariants the
+/// model lacks: a `Drop` impl, unsafe fields, interior mutability (`!Freeze`),
+/// `packed`, `simd`, or `scalable` representations, uninhabited layouts, open
+/// recursive back edges inside synthetic structs, and any field outside the
+/// reference- and pointer-free Profile v2 data fragment (checked by
+/// [`ir::StructTy::try_new`]). Each field's model layout must agree with
+/// `rustc`'s layout of the field type.
+pub(super) fn struct_ty_with_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+    identity: StructIdentity,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
+    let typing_env = TypingEnv::fully_monomorphized();
+    if adt.has_dtor(tcx) {
+        return Err(format!("structs with a Drop impl are unsupported: {t:?}"));
+    }
+    if t.has_unsafe_fields() || !t.is_freeze(tcx, typing_env) {
+        return Err(format!("interior-mutable or unsafe-field structs are unsupported: {t:?}"));
+    }
+    let repr = adt.repr();
+    if repr.packed() || repr.simd() || repr.scalable() {
+        return Err(format!(
+            "packed, simd, or scalable struct representations are unsupported: {t:?}"
+        ));
+    }
+    let layout = tcx
+        .layout_of(typing_env.as_query_input(t))
+        .map_err(|err| format!("failed to compute struct layout for {t:?}: {err}"))?;
+    if layout.is_uninhabited() {
+        return Err(format!("uninhabited structs are unsupported: {t:?}"));
+    }
+    if !matches!(layout.variants, Variants::Single { index } if index.as_usize() == 0) {
+        return Err(format!("unexpected struct variant layout: {t:?}"));
+    }
+    let FieldsShape::Arbitrary { offsets, .. } = &layout.fields else {
+        return Err(format!("unexpected struct field layout: {t:?}"));
+    };
+    let variant = adt.non_enum_variant();
+    if offsets.len() != variant.fields.len() {
+        return Err(format!("struct layout field count disagrees with {t:?}"));
+    }
+    let is_synthetic = matches!(identity, StructIdentity::Synthetic(_));
+    let mut fields = Vec::with_capacity(offsets.len());
+    let mut field_offsets = Vec::with_capacity(offsets.len());
+    for (index, field) in variant.fields.iter_enumerated() {
+        let field_raw = tcx
+            .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+            .map_err(|_| format!("unnormalizable field {index:?} in {t:?}"))?;
+        // `walk` visits "`self` and any types reachable from `self`" but
+        // "does not descend into the fields of structs", so this refuses a
+        // reference or raw pointer anywhere in the field's own type (for
+        // example `(*const Node, u8)`) before translating it. Nested structs
+        // repeat the check, so no pointer cycle reaches `ty_in`.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/sty.rs#L2136-L2146
+        if field_raw.walk().any(|arg| {
+            arg.as_type()
+                .is_some_and(|inner| matches!(inner.kind(), ty::Ref(..) | ty::RawPtr(..)))
+        }) {
+            return Err(format!(
+                "struct field {index:?} of type {field_raw:?} contains a reference or raw \
+                 pointer, which is outside the Profile v2 data fragment: {t:?}"
+            ));
+        }
+        let field_ty = ty_in(tcx, field_raw, visiting)?;
+        // A back edge inside a synthetic struct (just like inside a tuple
+        // lowered to a struct) would produce open `RecSelf` fields inside the
+        // recursive definition that disagree with its closed fields elsewhere.
+        if is_synthetic && !field_ty.rec_ty_wf(None) {
+            return Err(format!(
+                "a recursive occurrence inside synthetic struct {t:?} is unsupported"
+            ));
+        }
+        let (field_size, field_align_log2) = field_ty
+            .v2_layout()
+            .ok_or_else(|| format!("struct field {index:?} in {t:?} lacks layout"))?;
+        let field_layout = tcx
+            .layout_of(typing_env.as_query_input(field_raw))
+            .map_err(|err| format!("failed to compute layout for {field_raw:?}: {err}"))?;
+        if field_layout.size.bytes() != field_size as u64
+            || field_layout.align.abi.bytes().trailing_zeros() != field_align_log2
+        {
+            return Err(format!(
+                "struct field {index:?} model layout disagrees with rustc in {t:?}"
+            ));
+        }
+        let offset = usize::try_from(offsets[index].bytes())
+            .map_err(|_| format!("struct field offset overflows usize in {t:?}"))?;
+        fields.push(field_ty);
+        field_offsets.push(offset);
+    }
+    let size = usize::try_from(layout.size.bytes())
+        .map_err(|_| format!("struct size overflows usize in {t:?}"))?;
+    let align_log2 = layout.align.abi.bytes().trailing_zeros();
+    let sty = match identity {
+        StructIdentity::Local(id) => {
+            ir::StructTy::try_new(id, size, align_log2, field_offsets, fields)
+        }
+        StructIdentity::Synthetic(key) => {
+            ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)
+        }
+    }
+    .map_err(|reason| format!("{reason}: {t:?}"))?;
+    Ok(ir::Ty::Struct(sty))
+}
+
+/// Key a crate-local enum for `Trusted.MirAst.EnumTy.id`.
+///
+/// Lean compares this key when deciding enum type equality, and a reviewed
+/// specification may name it as a literal. A `DefIndex` would silently select
+/// another type once unrelated items are inserted before the enum. The key is
+/// instead the first four bytes, read big-endian, of the SHA-256 digest of
+/// `anneal:enum:v1:` followed by the enum's `item_identity`. The key thus
+/// follows that identity, including its anonymous-owner caveat: renaming or
+/// moving the enum changes the key, while inserting or reordering unrelated
+/// items does not.
+///
+/// Truncation to the `u32` width of `ir::EnumTy`'s key can collide, and
+/// distinct definitions can print the same path (for example, same-named enums
+/// in sibling blocks of one function or repeated anonymous `const _` blocks).
+/// `capture.rs` therefore refuses any admitted or captured enum key that two
+/// local enum definitions in the crate share, while ignoring collisions among
+/// unreferenced enums outside the captured scope.
+pub fn enum_id(tcx: TyCtxt<'_>, def: DefId) -> u32 {
+    let digest = Sha256::digest(format!("anneal:enum:v1:{}", item_identity(tcx, def)));
+    u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+}
+
+/// Key a crate-local struct for `Trusted.MirAst.StructLayout.id`, exactly as
+/// [`enum_id`] keys enums but with the `anneal:struct:v1:` prefix. The same
+/// caveats apply, and `capture.rs` likewise refuses any admitted or captured
+/// struct key that two local struct definitions share.
+pub fn struct_id(tcx: TyCtxt<'_>, def: DefId) -> u32 {
+    let digest = Sha256::digest(format!("anneal:struct:v1:{}", item_identity(tcx, def)));
+    u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+}

@@ -57,7 +57,7 @@ class TaxonomyLockstepTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             root, tax = self._stage_copy(Path(td))
             self.assertEqual(ctl.main(["--root", str(root), "--taxonomy", str(tax), "--json"]), 0)
-            (root / "trusted/rustc-capture/src/ir.rs").write_text("", "utf-8")
+            (root / "trusted/rustc-capture/src/ir/rvalues.rs").write_text("", "utf-8")
             self.assertEqual(ctl.main(["--root", str(root), "--taxonomy", str(tax), "--json"]), 1)
 
     def test_lexer_and_variant_mutations_fail(self) -> None:
@@ -65,16 +65,19 @@ class TaxonomyLockstepTests(unittest.TestCase):
         self.assertTrue(ctl._has_symbol_decl("a.rs", "pub unsafe fn u() {}\npub const unsafe fn cu() {}\n", "cu"))
         with tempfile.TemporaryDirectory(prefix="anneal-tax-vars-") as td:
             root, tax = self._stage_copy(Path(td))
-            ir_path = root / "trusted/rustc-capture/src/ir.rs"
+            ir_rval_path = root / "trusted/rustc-capture/src/ir/rvalues.rs"
+            ir_term_path = root / "trusted/rustc-capture/src/ir/terminators.rs"
             rval_lean = root / "trusted/lean/Trusted/MirAst/Rvalues.lean"
             term_lean = root / "trusted/lean/Trusted/MirAst/Terminators.lean"
-            base_ir, base_rval = ir_path.read_text("utf-8"), rval_lean.read_text("utf-8")
+            base_ir_rval = ir_rval_path.read_text("utf-8")
+            base_ir_term = ir_term_path.read_text("utf-8")
+            base_rval = rval_lean.read_text("utf-8")
             base_term = term_lean.read_text("utf-8")
             rval_lean.write_text(base_rval.replace(
                 "inductive UnOp where\n",
                 'inductive UnOp where\n-- col0 "\n  -- see /-\n  | @[match_pattern] attrNew\n  | private protNew\n  -- -/\n', 1,
             ), "utf-8")
-            ir_path.write_text(base_ir.replace(
+            ir_rval_path.write_text(base_ir_rval.replace(
                 "pub enum UnOp {\n", 'const _: u8 = b\'"\';\npub enum UnOp {\n    #[doc = "a//b/*c*/"] #[doc = c"a\\x22}"] #[doc = cr#"}"#]\n', 1), "utf-8")
             rep = ctl.check_lockstep(root, tax)
             self.assertFalse(rep["ok"])
@@ -85,9 +88,10 @@ class TaxonomyLockstepTests(unittest.TestCase):
             rval_lean.write_text(base_rval.replace("inductive UnOp where", "inductive UnOp where | sameHdr", 1), "utf-8")
             self.assertEqual(ctl.check_lockstep(root, tax)["unmapped"], ["lean:UnOp::sameHdr"])
             rval_lean.write_text(base_rval, "utf-8")
-            ir_path.write_text(base_ir.replace("PanicAbort,", 'PanicAbort,\n    /// quote "\n    PanicFmt,', 1), "utf-8")
+            ir_rval_path.write_text(base_ir_rval, "utf-8")
+            ir_term_path.write_text(base_ir_term.replace("PanicAbort,", 'PanicAbort,\n    /// quote "\n    PanicFmt,', 1), "utf-8")
             self.assertIn("ir:CoreCallOp::PanicFmt", ctl.check_lockstep(root, tax)["unmapped"])
-            ir_path.write_text(base_ir, "utf-8")
+            ir_term_path.write_text(base_ir_term, "utf-8")
             term_lean.write_text(base_term.replace("| panicAbort", "| panicAbort\n  | panicFmt", 1), "utf-8")
             self.assertIn("lean:CoreCallOp::panicFmt", ctl.check_lockstep(root, tax)["unmapped"])
 
@@ -95,10 +99,10 @@ class TaxonomyLockstepTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="anneal-tax-cases-") as td:
             root, tax = self._stage_copy(Path(td))
             base_data = json.loads(tax.read_text(encoding="utf-8"))
-            ir_path = root / "trusted/rustc-capture/src/ir.rs"
+            ir_path = root / "trusted/rustc-capture/src/ir/rvalues.rs"
             lean_rval = root / "trusted/lean/Trusted/MirAst/Rvalues.lean"
             base_ir, base_lean = ir_path.read_text("utf-8"), lean_rval.read_text("utf-8")
-            ext_ref = "trusted/rustc-capture/src/extract.rs"
+            ext_ref = "trusted/rustc-capture/src/extract/mod.rs"
             eof_line = len((REPO_ROOT / ext_ref).read_text().splitlines()) + 1
             vm, er = "variant_to_construct_map", "exempt_variants_rationale"
             def c0(k: str, v: object): return lambda d: d["constructs"][0].__setitem__(k, v)
@@ -131,7 +135,7 @@ class TaxonomyLockstepTests(unittest.TestCase):
                 ("bad_rng", c0("rustc_capture_ref", f"{ext_ref}:1-2-3"), has("bad_source_refs", "malformed range")),
                 ("uni_dig", c0("rustc_capture_ref", "docs/alpha.md:\u00b2"), has("bad_source_refs", "malformed range")),
                 ("miss_sym", c0("lean_semantics_ref", "trusted/lean/Trusted/MirAst/Rvalues.lean#ConstLit"), has("bad_source_refs", "missing symbol")),
-                ("symlink", lambda d: ((root / "trusted/link.rs").symlink_to("rustc-capture/src/ir.rs"), c0("rustc_capture_ref", "trusted/link.rs:1")(d)), has("bad_source_refs", "missing/symlink")),
+                ("symlink", lambda d: ((root / "trusted/link.rs").symlink_to("rustc-capture/src/ir/mod.rs"), c0("rustc_capture_ref", "trusted/link.rs:1")(d)), has("bad_source_refs", "missing/symlink")),
                 ("pin_err", lambda d: d.__setitem__("lean_toolchain", "leanprover/lean4:v0.0.0"), has("errors", "lean_toolchain mismatch")),
                 ("miss_ir", lambda d: ir_path.write_text(base_ir.replace("pub enum UnOp", "pub enum RemovedOp"), "utf-8"), has("errors", "missing ir enum UnOp")),
                 ("empty_ir", lambda d: ir_path.write_text(base_ir.replace("Not,\n", "").replace("Neg,\n", "").replace("PtrMetadata,\n", ""), "utf-8"), has("errors", "empty ir enum UnOp")),
@@ -168,6 +172,19 @@ class TaxonomyLockstepTests(unittest.TestCase):
             data["status_counts"]["UNUSED"] = 0
             tax.write_text(json.dumps(data), encoding="utf-8")
             self.assertTrue(ctl.check_lockstep(root, tax)["ok"])
+            # Reject duplicate IR enum across ir/*.rs and symlinked ir/.
+            dup_ir = root / "trusted/rustc-capture/src/ir/dup.rs"
+            dup_ir.write_text("pub enum UnOp { Not, Neg, PtrMetadata }\n", encoding="utf-8")
+            dup_rep = ctl.check_lockstep(root, tax)
+            self.assertFalse(dup_rep["ok"])
+            self.assertTrue(any("duplicate ir enum UnOp" in e for e in dup_rep["errors"]), dup_rep)
+            dup_ir.unlink()
+            ir_dir = root / "trusted/rustc-capture/src/ir"
+            moved = root / "trusted/rustc-capture/src/ir_moved"
+            ir_dir.rename(moved)
+            ir_dir.symlink_to(moved)
+            with self.assertRaisesRegex(ValueError, "missing or symlinked ir module directory"):
+                ctl.check_lockstep(root, tax)
 
 
 if __name__ == "__main__":

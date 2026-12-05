@@ -183,7 +183,7 @@ class CliTests(unittest.TestCase):
         self.repo = Path(self._tmp.name) / "repo"
         self.repo.mkdir()
         git(self.repo, "init", "-q")
-        self.write("trusted/rustc-capture/src/ir.rs",
+        self.write("trusted/rustc-capture/src/ir/mod.rs",
                    f'pub const COMPILER_COMMIT: &str = "{SHA}";\n')
         self.write("trusted/rustc-capture/src/a.rs",
                    f"// {T}(#4364): first\nfn a() {{}}\n")

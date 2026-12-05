@@ -370,7 +370,8 @@ inputs = [
   { kind = "cargo_workspace", manifest_path = "tools/anneal-scaffold/Cargo.toml" },
   { kind = "glob", include = [
     "ci/scripts/run_anneal_scaffold_check.sh",
-    "trusted/rustc-capture/src/ir.rs",
+    "trusted/rustc-capture/src/ir/types.rs",
+    "trusted/rustc-capture/src/ir/terminators.rs",
     "trusted/rustc-capture/src/lean.rs",
     "trusted/cargo-anneal/src/verify.rs",
   ] },

@@ -1110,7 +1110,7 @@ impl CrateType {
 
 /// Standard-library crate for capture's opt-in `--stdlib-crate` capability,
 /// which admits that crate's own language items (see
-/// `check_stdlib_capability` in `trusted/rustc-capture/src/capture.rs`).
+/// `check_stdlib_capability` in `trusted/rustc-capture/src/capture/driver.rs`).
 /// Absent by default, so ordinary requests keep crate-local language items
 /// refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]

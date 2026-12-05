@@ -1339,8 +1339,8 @@ def harness_skip_reason(
 
 
 # Baseline rustc flags unconditionally enforced by `anneal-rustc-capture`
-# (`anneal/trusted/rustc-capture/src/capture.rs`). A Miri fixture that requests
-# one of these flags already runs under the exact requested setting.
+# (`anneal/trusted/rustc-capture/src/capture/driver.rs`). A Miri fixture that
+# requests one of these flags already runs under the exact requested setting.
 _CAPTURE_FIXED_RUSTC_FLAGS: frozenset[str] = frozenset({
     "-Copt-level=0",
     "-Cdebug-assertions=no",

@@ -150,7 +150,11 @@ anneal/
 │   │   └── src/{lib,main}.rs          # Standalone `lock-seal` and `check-unstable-channel` verifier
 │   ├── rustc-capture/                 # package = "anneal-rustc-capture" (#![feature(rustc_private)])
 │   │   ├── Cargo.toml
-│   │   └── src/{lib,main,capture,ctfe,driver,extract,identity,ir,lean,mono,publication,shard,tripwires}.rs
+│   │   └── src/
+│   │       ├── capture/{mod,driver,scope,lowering,tests}.rs
+│   │       ├── extract/{mod,types,places,rvalues,calls,drops,generics,tests}.rs
+│   │       ├── ir/{mod,types,rvalues,terminators,body,serialize,tests}.rs
+│   │       └── {lib,main,ctfe,driver,ffi_exports,identity,lean,mono,publication,shard,tripwires}.rs
 │   ├── lean/                              # Trusted.lean + Trusted/ MIR AST, model, & semantics (19 files)
 │   └── correspondence/                    # Trusted/Correspondence* Pass-2 simulation adapter (6 files)
 ├── theory/                            # Pass-1 untrusted proof libraries (Anneal.*, bundle-manifest.json)
@@ -679,7 +683,7 @@ anneal/tests/corpora/adversarial/
    [[guard]]
    id = "capture_required_consts_post_mono_ctfe"
    zone = "rust_tcb"
-   target_file = "trusted/rustc-capture/src/extract.rs"
+   target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
    anchor = "for const_op in required_consts {"
    replacement = "for const_op in required_consts.iter().take(0) {"
    positive_sanity = "scalar_specs::annotated_id"

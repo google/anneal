@@ -1,0 +1,549 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use serde::ser::SerializeSeq;
+use serde::{Serialize, Serializer};
+
+use super::body::Body;
+use super::rvalues::Operand;
+use super::terminators::{Terminator, check_call_via_callee};
+use super::types::{Ty, check_rec_tys};
+
+pub(super) fn serialize_u128_decimal<S: Serializer>(val: &u128, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&val.to_string())
+}
+
+pub(super) fn serialize_u128_slice_decimal<S: Serializer>(
+    vals: &[u128],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut seq = serializer.serialize_seq(Some(vals.len()))?;
+    for val in vals {
+        seq.serialize_element(&val.to_string())?;
+    }
+    seq.end()
+}
+
+pub(super) fn serialize_switch_targets_decimal<S: Serializer>(
+    targets: &[(u128, u32)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut seq = serializer.serialize_seq(Some(targets.len()))?;
+    for (val, block) in targets {
+        seq.serialize_element(&(val.to_string(), *block))?;
+    }
+    seq.end()
+}
+
+pub(super) fn serialize_boxed_ty<S: Serializer>(val: &Ty, serializer: S) -> Result<S::Ok, S::Error> {
+    let v = serde_json::to_value(val).map_err(serde::ser::Error::custom)?;
+    v.serialize(serializer)
+}
+
+pub(super) fn serialize_ty_slice<S: Serializer>(vals: &[Ty], serializer: S) -> Result<S::Ok, S::Error> {
+    let mut seq = serializer.serialize_seq(Some(vals.len()))?;
+    for val in vals {
+        let v = serde_json::to_value(val).map_err(serde::ser::Error::custom)?;
+        seq.serialize_element(&v)?;
+    }
+    seq.end()
+}
+
+/// Compilation crate type explicitly authorized for capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrateType {
+    #[default]
+    Lib,
+    Bin,
+}
+
+impl CrateType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lib => "lib",
+            Self::Bin => "bin",
+        }
+    }
+}
+
+/// Panic unwinding strategy explicitly configured for capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanicStrategy {
+    #[default]
+    Unwind,
+    Abort,
+}
+
+impl PanicStrategy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unwind => "unwind",
+            Self::Abort => "abort",
+        }
+    }
+}
+
+/// Single authoritative capture scope recorded on [`Program`] and matching
+/// the `scope` schema of `cargo-anneal verify`.
+///
+/// `lean::render` inspects only the enum variant (`SelectedUnit` vs `Crate`)
+/// when emitting `Trusted.MirAst.VerificationScope`, so raw selector strings
+/// never enter the emitted Lean subject while remaining available in
+/// `capture.json` for receipt authentication.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Instantiation {
+    pub path: String,
+    pub args: Vec<String>,
+}
+/// Closed allowlist of formatting and diagnostic traits whose crate-local
+/// impls may be excluded from `--scope crate` capture once proven unreachable
+/// from every verified body.
+///
+/// Variant order matches lexicographical canonical path order so
+/// `BTreeSet<ExcludedTrait>` serializes deterministically.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize, serde::Serialize,
+)]
+pub enum ExcludedTrait {
+    #[serde(rename = "core::error::Error")]
+    Error,
+    #[serde(rename = "core::fmt::Debug")]
+    Debug,
+    #[serde(rename = "core::fmt::Display")]
+    Display,
+}
+
+impl ExcludedTrait {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "core::error::Error",
+            Self::Debug => "core::fmt::Debug",
+            Self::Display => "core::fmt::Display",
+        }
+    }
+
+    pub fn parse_canonical(raw: &str) -> Result<Self, String> {
+        match raw {
+            "core::error::Error" => Ok(Self::Error),
+            "core::fmt::Debug" => Ok(Self::Debug),
+            "core::fmt::Display" => Ok(Self::Display),
+            _ => Err(format!(
+                "trait `{raw}` is not in the closed --exclude-trait allowlist \
+                 (allowed: core::error::Error, core::fmt::Debug, core::fmt::Display)"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Scope {
+    SelectedUnit {
+        roots: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        instantiations: BTreeSet<Instantiation>,
+    },
+    Crate {
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        excluded_traits: BTreeSet<ExcludedTrait>,
+    },
+}
+
+/// Validated captured program enforcing non-empty selected-unit targets,
+/// non-empty bodies, and pairwise-distinct function identities
+/// (`Trusted.MirSemantics.bodiesHaveUniqueIdentities`).
+#[derive(Debug, Serialize)]
+pub struct Program {
+    pub(super) scope: Scope,
+    pub(super) overflow_checks: bool,
+    pub(super) panic: PanicStrategy,
+    pub(super) has_local_panic_handler: bool,
+    pub(super) mir_profile_version: u32,
+    pub(super) bodies: Vec<Body>,
+}
+
+impl Program {
+    #[cfg(test)]
+    pub fn try_new(scope: Scope, bodies: Vec<Body>) -> Result<Self, String> {
+        Self::try_new_with_options(scope, false, PanicStrategy::Unwind, false, bodies)
+    }
+
+    pub fn try_new_with_options(
+        scope: Scope,
+        overflow_checks: bool,
+        panic: PanicStrategy,
+        has_local_panic_handler: bool,
+        bodies: Vec<Body>,
+    ) -> Result<Self, String> {
+        if let Scope::SelectedUnit { roots, instantiations } = &scope
+            && roots.is_empty()
+            && instantiations.is_empty()
+        {
+            return Err("selected-unit scope must contain at least one root or instantiation".into());
+        }
+        if bodies.is_empty() {
+            return Err("captured program contains no executable bodies".into());
+        }
+        let mut identities = BTreeSet::new();
+        for body in &bodies {
+            if !identities.insert(body.identity.as_str()) {
+                return Err(format!(
+                    "ambiguous captured function identity: {}",
+                    body.identity
+                ));
+            }
+        }
+        check_rec_tys(bodies.iter().flat_map(|b| b.local_tys.iter()))?;
+        for body in &bodies {
+            for block in &body.blocks {
+                if let Terminator::CallVia {
+                    via,
+                    callee,
+                    args,
+                    dst,
+                    ..
+                } = &block.terminator
+                {
+                    let callee_body = bodies.get(*callee).ok_or_else(|| {
+                        format!(
+                            "call target body index {callee} out of bounds for {} bodies",
+                            bodies.len()
+                        )
+                    })?;
+                    check_call_via_callee(&body.local_tys, via, args, *dst, callee_body)?;
+                }
+                if let Terminator::Call {
+                    callee, args, dst, ..
+                }
+                | Terminator::CallNe {
+                    eq_callee: callee,
+                    args,
+                    dst,
+                    ..
+                } = &block.terminator
+                {
+                    let callee_body = bodies.get(*callee).ok_or_else(|| {
+                        format!(
+                            "call target body index {callee} out of bounds for {} bodies",
+                            bodies.len()
+                        )
+                    })?;
+                    if args.len() != callee_body.arg_count {
+                        return Err(format!(
+                            "call argument count {} disagrees with callee {} arity {}",
+                            args.len(),
+                            callee_body.identity,
+                            callee_body.arg_count
+                        ));
+                    }
+                    let dst_ty = &body.local_tys[*dst as usize];
+                    if *dst_ty != callee_body.local_tys[0] {
+                        return Err(format!(
+                            "call destination type {dst_ty:?} disagrees with callee {} return type {:?}",
+                            callee_body.identity,
+                            callee_body.local_tys[0]
+                        ));
+                    }
+                    for (idx, arg) in args.iter().enumerate() {
+                        let arg_ty = match arg {
+                            Operand::Copy { local } | Operand::Move { local } => {
+                                &body.local_tys[*local as usize]
+                            }
+                            Operand::Constant { ty, .. } => ty,
+                            Operand::CopyPlace { .. } | Operand::MovePlace { .. } => {
+                                return Err(format!(
+                                    "call argument {idx} must be an unprojected local or constant"
+                                ));
+                            }
+                        };
+                        let param_ty = &callee_body.local_tys[1 + idx];
+                        if arg_ty != param_ty {
+                            return Err(format!(
+                                "call argument {idx} type {arg_ty:?} disagrees with callee {} parameter type {param_ty:?}",
+                                callee_body.identity
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let uses_profile_v2 = bodies.iter().any(|body| body.profile_v2_trigger().is_some());
+        let mir_profile_version = if uses_profile_v2 { 2 } else { 1 };
+        Ok(Self {
+            scope,
+            overflow_checks,
+            panic,
+            has_local_panic_handler,
+            mir_profile_version,
+            bodies,
+        })
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    pub fn overflow_checks(&self) -> bool {
+        self.overflow_checks
+    }
+
+    pub fn panic(&self) -> PanicStrategy {
+        self.panic
+    }
+
+    pub fn has_local_panic_handler(&self) -> bool {
+        self.has_local_panic_handler
+    }
+
+    pub fn mir_profile_version(&self) -> u32 {
+        self.mir_profile_version
+    }
+
+    pub fn bodies(&self) -> &[Body] {
+        &self.bodies
+    }
+}
+
+/// Linkage mode observed for `rustc_driver::run_compiler` in the live process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverLinkage {
+    /// `rustc_driver::run_compiler` lives in a dynamically loaded
+    /// `librustc_driver-*.so` verified against the sysroot.
+    DynamicDso,
+    /// `rustc_driver::run_compiler` is statically linked into the capture
+    /// executable itself (zero `librustc_driver-*.so` mapped).
+    StaticExe,
+}
+
+/// Authenticated compiler driver identity returned by Linux residency checks
+/// and recorded in the capture manifest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DriverIdentity {
+    pub linkage: DriverLinkage,
+    pub driver_sha256: String,
+    pub dso_digests: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Compiler {
+    pub commit: &'static str,
+    pub version: &'static str,
+    pub sysroot: PathBuf,
+    pub rustc_sha256: String,
+    pub driver: DriverIdentity,
+}
+
+/// Standard-library crate admitted by the explicit `--stdlib-crate`
+/// capability. Only `core` is modeled: it links no other crate, so all of its
+/// language items are its own definitions. `alloc` and `std` additionally
+/// need hashed `--extern` admission and are not representable here yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StdlibCrate {
+    Core,
+}
+
+impl StdlibCrate {
+    pub const fn crate_name(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Configuration {
+    pub crate_root: PathBuf,
+    pub crate_name: String,
+    pub crate_type: CrateType,
+    pub panic: PanicStrategy,
+    pub edition: String,
+    pub target: String,
+    pub cfg: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub opt_level: u8,
+    pub debug_assertions: bool,
+    pub overflow_checks: bool,
+    pub mir_preserve_ub: bool,
+    pub pointer_bits: u64,
+    pub endian: &'static str,
+    pub declared_source_files: Vec<PathBuf>,
+    /// Present only under the explicit `--stdlib-crate` capability, which
+    /// admits crate-local language items and selection-only metadata
+    /// emission (see `capture::check_stdlib_capability`). Omitted otherwise
+    /// so default captures keep their exact manifest bytes, and so a receipt
+    /// that embeds this configuration discloses every relaxation in effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdlib_crate: Option<StdlibCrate>,
+    /// Unstable features the operator admitted on a normal crate with
+    /// `--allow-unstable-feature` (sorted). This and the following feature
+    /// lists are omitted when empty, so default captures keep their exact
+    /// manifest bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allowed_unstable_features: Vec<String>,
+    /// Unstable features that `tcx.features()` reports the crate enabled
+    /// (sorted), each a member of `allowed_unstable_features`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub observed_unstable_features: Vec<String>,
+    /// The subset of `observed_unstable_features` that `rustc` marks
+    /// incomplete (sorted).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub incomplete_observed_unstable_features: Vec<String>,
+    /// Language features the crate enables with `#![feature(...)]` that the
+    /// pinned compiler has already stabilized (sorted). They activate no
+    /// unstable behavior and do not taint.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stabilized_features_present: Vec<String>,
+    /// Canonical paths explicitly stubbed via `--assume-stub` or
+    /// `#[anneal::assume_stub(reason = "...")]` (sorted and deduplicated).
+    /// Omitted when empty so default captures keep their exact manifest bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assumed_stubs: Vec<String>,
+    /// True only when `--allow-foreign-exports` was explicitly passed to
+    /// `anneal-rustc-capture` to admit non-variadic, non-unwinding foreign-ABI
+    /// export definitions and emit `ffi_exports.json`. Omitted when false so
+    /// default Rust-only captures keep their exact manifest bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_foreign_exports: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SourceFile {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub read_kind: &'static str,
+}
+
+/// Inventory every compiler definition independently of successful translation.
+/// Separate required/selected flags expose unsupported unselected items without
+/// implying that a selected-unit proof covers them.
+#[derive(Debug, Serialize)]
+pub struct CensusItem {
+    pub def_id: u32,
+    pub path: String,
+    pub kind: String,
+    pub has_body: bool,
+    pub selected: bool,
+    pub required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_by: Option<ExcludedTrait>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assumed_stub_reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SelectedBody {
+    pub def_id: u32,
+    pub path: String,
+    pub body_index: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Unsupported {
+    pub def_id: u32,
+    pub path: String,
+    pub reason: String,
+}
+
+/// Bind the proof subject to the compilation and observed input evidence.
+/// JSON metadata supports host authentication and coverage checks, with
+/// `program.scope` serving as the single authoritative scope for both receipt
+/// authentication and `lean::render`; only the owned `program` constructors
+/// are rendered into the Lean subject.
+#[derive(Debug, Serialize)]
+pub struct Manifest {
+    pub schema_version: u32,
+    pub compiler: Compiler,
+    pub configuration: Configuration,
+    pub source_files: Vec<SourceFile>,
+    pub census: Vec<CensusItem>,
+    pub selected: Vec<SelectedBody>,
+    pub unsupported: Vec<Unsupported>,
+    pub program: Program,
+}
+
+impl Manifest {
+    /// Permute `program.bodies` into canonical callee-first shard order
+    /// (`new_bodies[new_idx] = old_bodies[permutation[new_idx]]`) while
+    /// remapping every `selected[i].body_index` to its new `DefId`.
+    pub fn reorder_bodies(&mut self, permutation: &[usize]) -> Result<(), String> {
+        let n = self.program.bodies.len();
+        if permutation.len() != n {
+            return Err(format!(
+                "body permutation length {} disagrees with body count {n}",
+                permutation.len()
+            ));
+        }
+        let mut old_to_new = vec![None; n];
+        for (new_idx, &old_idx) in permutation.iter().enumerate() {
+            let Some(slot) = old_to_new.get_mut(old_idx) else {
+                return Err(format!("body permutation index {old_idx} out of bounds for {n}"));
+            };
+            if slot.is_some() {
+                return Err(format!("duplicate body index {old_idx} in permutation"));
+            }
+            *slot = Some(new_idx);
+        }
+        let mut old_opts: Vec<Option<Body>> =
+            std::mem::take(&mut self.program.bodies).into_iter().map(Some).collect();
+        let mut new_bodies = Vec::with_capacity(n);
+        for &old_idx in permutation {
+            let mut body = old_opts[old_idx]
+                .take()
+                .ok_or_else(|| format!("missing body at {old_idx}"))?;
+            // Remap every intra-crate callee body index into the new
+            // canonical callee-first body numbering so call targets stay bound
+            // to the exact same `Body` after sharding. The match is exhaustive
+            // so that a new terminator with a body index cannot be missed.
+            for block in &mut body.blocks {
+                let callee = match &mut block.terminator {
+                    Terminator::Call { callee, .. }
+                    | Terminator::CallNe {
+                        eq_callee: callee, ..
+                    }
+                    | Terminator::CallVia { callee, .. } => callee,
+                    Terminator::Goto { .. }
+                    | Terminator::SwitchInt { .. }
+                    | Terminator::Assert { .. }
+                    | Terminator::CoreCall { .. }
+                    | Terminator::SysrootCall { .. }
+                    | Terminator::Drop { .. }
+                    | Terminator::Ret
+                    | Terminator::Unreachable
+                    | Terminator::Unsupported => continue,
+                };
+                *callee = old_to_new
+                    .get(*callee)
+                    .and_then(|opt| *opt)
+                    .ok_or_else(|| format!("call callee index {} out of bounds", *callee))?;
+            }
+            new_bodies.push(body);
+        }
+        self.program = Program::try_new_with_options(
+            self.program.scope.clone(),
+            self.program.overflow_checks,
+            self.program.panic,
+            self.program.has_local_panic_handler,
+            new_bodies,
+        )?;
+        for sel in &mut self.selected {
+            sel.body_index = old_to_new
+                .get(sel.body_index)
+                .and_then(|opt| *opt)
+                .ok_or_else(|| format!("selected body_index {} out of bounds", sel.body_index))?;
+        }
+        Ok(())
+    }
+}

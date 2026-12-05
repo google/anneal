@@ -1,0 +1,760 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_ast::Mutability;
+use rustc_middle::mir;
+use rustc_middle::ty::{self, TyCtxt};
+
+use crate::ir;
+
+use super::calls::PanicFormatErasure;
+use super::types::ty;
+use super::{RawTerminator, Result};
+
+/// `Place` has a local plus projections. This adapter preserves the compiler
+/// local index without renumbering and translates `Deref`, `Field`,
+/// `ConstantIndex`, and `Index` projections 1:1, refusing every other
+/// `ProjectionElem`. Which projection sequences are admitted where (at most
+/// one leading `Deref`, `Field` only on tuples, structs, overflow pairs, and
+/// ranges) is checked by `ir::Body::try_new`.
+/// `Field(FieldIdx, T)` records "A field (e.g., `f` in `_1.f`)" with its
+/// type `T`, which `ir::Body::try_new` checks against the projected type.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1182-L1201
+pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result<ir::Place> {
+    let mut projection = Vec::with_capacity(place.projection.len());
+    for elem in place.projection.iter() {
+        match elem {
+            mir::ProjectionElem::Deref => projection.push(ir::PlaceElem::Deref),
+            mir::ProjectionElem::Field(idx, field_ty) => projection.push(ir::PlaceElem::Field {
+                index: idx.as_usize(),
+                ty: ty(tcx, field_ty)?,
+            }),
+            mir::ProjectionElem::ConstantIndex {
+                offset,
+                min_length,
+                from_end,
+            } => {
+                let offset_usize = usize::try_from(offset).map_err(|_| {
+                    format!("ConstantIndex offset {offset} overflows usize in `{place:?}`")
+                })?;
+                let min_len_usize = usize::try_from(min_length).map_err(|_| {
+                    format!(
+                        "ConstantIndex min_length {min_length} overflows usize in `{place:?}`"
+                    )
+                })?;
+                projection.push(ir::PlaceElem::ConstantIndex {
+                    offset: offset_usize,
+                    min_length: min_len_usize,
+                    from_end,
+                });
+            }
+            mir::ProjectionElem::Downcast(_, variant) => {
+                projection.push(ir::PlaceElem::Downcast {
+                    variant_idx: variant.as_usize(),
+                });
+            }
+            // `Index(V)` is an "Index into a slice/array"; for `x[i]` on a
+            // reference, "The `x[i]` is turned into a `Deref` followed by an
+            // `Index`". `ir::Body::try_new` checks that `V` is a `usize` local
+            // and that the indexed place is an array or dereferenced slice.
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1203-L1216
+            mir::ProjectionElem::Index(local) => {
+                projection.push(ir::PlaceElem::Index { local: local.as_u32() })
+            }
+            other => {
+                return Err(format!(
+                    "unsupported place projection `{other:?}` in `{place:?}`"
+                ));
+            }
+        }
+    }
+    Ok(ir::Place {
+        local: place.local.as_u32(),
+        projection,
+    })
+}
+
+pub(super) fn local(place: &mir::Place<'_>) -> Result<u32> {
+    if !place.projection.is_empty() {
+        return Err(format!("place projections are unsupported: {place:?}"));
+    }
+    Ok(place.local.as_u32())
+}
+
+/// Which locals of `body` a statement, terminator, or debuginfo entry
+/// mentions. `Visitor::visit_local` sees every mention, including storage
+/// markers (`NonUseContext::StorageLive`/`StorageDead`), `PlaceMention`,
+/// `Drop` places, `Index` projection operands, and debuginfo places
+/// (`NonUseContext::VarDebugInfo`); local declarations themselves are not
+/// mentions.
+///
+/// Panic-formatting exemption (`erasure`): blocks in `erasure.erased_blocks`
+/// lower to empty `Terminator::Unsupported` blocks and locals in
+/// `erasure.erased_locals` have no non-storage use outside them, so this skips
+/// erased-local storage markers, erased-local `VarDebugInfo`, and erased-block
+/// bodies except storage markers of non-erased locals (preserving fail-closed
+/// refusal for unrelated dead locals whose scopes touch an erased block).
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L439-L459
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L930-L939
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L1072-L1091
+pub(super) fn mentioned_locals(
+    body: &mir::Body<'_>,
+    erasure: &PanicFormatErasure,
+) -> Vec<bool> {
+    use mir::visit::Visitor;
+    struct Mentions<'a> {
+        mentioned: Vec<bool>,
+        erased_locals: &'a [bool],
+    }
+    impl<'tcx> Visitor<'tcx> for Mentions<'_> {
+        fn visit_local(
+            &mut self,
+            local: mir::Local,
+            context: mir::visit::PlaceContext,
+            _location: mir::Location,
+        ) {
+            if matches!(
+                context,
+                mir::visit::PlaceContext::NonUse(mir::visit::NonUseContext::VarDebugInfo)
+            ) && self.erased_locals[local.as_usize()]
+            {
+                return;
+            }
+            self.mentioned[local.as_usize()] = true;
+        }
+    }
+    let mut mentions = Mentions {
+        mentioned: vec![false; body.local_decls.len()],
+        erased_locals: &erasure.erased_locals,
+    };
+    for (block, data) in body.basic_blocks.iter_enumerated() {
+        if erasure.erased_blocks[block.as_usize()] {
+            for stmt in &data.statements {
+                if let mir::StatementKind::StorageLive(l) | mir::StatementKind::StorageDead(l) =
+                    stmt.kind
+                    && !erasure.erased_locals[l.as_usize()]
+                {
+                    mentions.mentioned[l.as_usize()] = true;
+                }
+            }
+            continue;
+        }
+        for (statement_index, stmt) in data.statements.iter().enumerate() {
+            if erasure.is_erased_storage_stmt(&stmt.kind) {
+                continue;
+            }
+            mentions.visit_statement(stmt, mir::Location { block, statement_index });
+        }
+        if let Some(term) = &data.terminator {
+            mentions.visit_terminator(
+                term,
+                mir::Location {
+                    block,
+                    statement_index: data.statements.len(),
+                },
+            );
+        }
+    }
+    for dbg in &body.var_debug_info {
+        mentions.visit_var_debug_info(dbg);
+    }
+    mentions.mentioned
+}
+
+/// Refuse every use of a `&mut T` copied out from behind a shared reference
+/// other than reading through it.
+///
+/// A match guard on `&mut self` sees a by-reference binding `b: &mut T`
+/// through a shared reference `g = &b` (`& &mut T`). To read through it,
+/// the `Derefer` pass copies the `&mut T` out into a temporary,
+/// `_k = copy (*g)` ("`deref_copy`"), and the guard then reborrows that copy:
+/// `&(*_k)`. `Trusted.MirSemantics.readPlaceV2` admits that copy, but the
+/// model has no aliasing semantics, so two `&mut T` values to the same place
+/// would be indistinguishable from unique ones. This check keeps the copy
+/// read-only: besides its single definition and storage or debuginfo
+/// markers, `_k` may appear only as `&(*_k)` or `&((*_k).f...)` (a shared
+/// reborrow), as `copy ((*_k).f...)` (a field read), or, when `T` is a `bool`,
+/// `char`, or integer, as `copy (*_k)` (a read of `T`). Every other use is
+/// refused: a mutable or raw borrow, a write through `*_k`, a move or copy of
+/// `_k` itself (into a call, an aggregate, the return place, or another
+/// local), and a drop. `rustc`'s borrow checker already forbids writes through
+/// `& &mut T` (E0594, E0596); this makes the model depend on that explicitly.
+/// A copy of `*g` anywhere other than into a fresh non-argument local, and a
+/// move of or write to `*g`, are refused too. Blocks in `erased_blocks` are
+/// skipped because they lower to empty `Terminator::Unsupported` blocks and
+/// never execute any deref copy in the lowered IR.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/deref_separator.rs#L1-L60
+pub(super) fn check_nested_mut_ref_copies(
+    body: &mir::Body<'_>,
+    erased_blocks: &[bool],
+) -> Result<()> {
+    use mir::visit::{
+        MutatingUseContext, NonMutatingUseContext, NonUseContext, PlaceContext, Visitor,
+    };
+    let is_shared_ref_to_mut_ref = |local: mir::Local| {
+        matches!(
+            body.local_decls[local].ty.kind(),
+            ty::Ref(_, inner, Mutability::Not)
+                if matches!(inner.kind(), ty::Ref(_, _, Mutability::Mut))
+        )
+    };
+    let mut copies: BTreeMap<mir::Local, mir::Location> = BTreeMap::new();
+    for (block, data) in body.basic_blocks.iter_enumerated() {
+        if erased_blocks[block.as_usize()] {
+            continue;
+        }
+        for (statement_index, stmt) in data.statements.iter().enumerate() {
+            let mir::StatementKind::Assign(assign) = &stmt.kind else {
+                continue;
+            };
+            let (dst, rv) = &**assign;
+            let mir::Rvalue::Use(mir::Operand::Copy(src), _) = rv else {
+                continue;
+            };
+            if src.projection.as_slice() != [mir::ProjectionElem::Deref]
+                || !is_shared_ref_to_mut_ref(src.local)
+            {
+                continue;
+            }
+            let location = mir::Location { block, statement_index };
+            if !dst.projection.is_empty()
+                || dst.local.as_usize() <= body.arg_count
+                || copies.insert(dst.local, location).is_some()
+            {
+                return Err(format!(
+                    "{block:?} statement {statement_index}: a `&mut T` copied out of a \
+                     `& &mut T` must be copied into a fresh local exactly once"
+                ));
+            }
+        }
+    }
+    let nested: Vec<bool> = body.local_decls.indices().map(is_shared_ref_to_mut_ref).collect();
+    if !nested.iter().any(|n| *n) {
+        return Ok(());
+    }
+    let copy_sites: BTreeSet<mir::Location> = copies.values().copied().collect();
+    // A copy `_k: &mut T` of a primitive `T` may also be read whole,
+    // `copy (*_k)`, which yields a value that holds no reference.
+    let scalar_copies: BTreeSet<mir::Local> = copies
+        .keys()
+        .copied()
+        .filter(|k| {
+            matches!(
+                body.local_decls[*k].ty.kind(),
+                ty::Ref(_, inner, Mutability::Mut)
+                    if matches!(inner.kind(), ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_))
+            )
+        })
+        .collect();
+    struct Fence<'a> {
+        copies: &'a BTreeMap<mir::Local, mir::Location>,
+        copy_sites: &'a BTreeSet<mir::Location>,
+        scalar_copies: &'a BTreeSet<mir::Local>,
+        nested: &'a [bool],
+        error: Option<String>,
+    }
+    impl<'tcx> Visitor<'tcx> for Fence<'_> {
+        fn visit_place(
+            &mut self,
+            place: &mir::Place<'tcx>,
+            context: PlaceContext,
+            location: mir::Location,
+        ) {
+            // The `&mut T` slot `*g` itself may be copied out only by one of
+            // the `copy_sites` collected above, and never moved or written.
+            if self.nested[place.local.as_usize()]
+                && !place.projection.is_empty()
+                && self.error.is_none()
+            {
+                let allowed = match context {
+                    PlaceContext::NonMutatingUse(NonMutatingUseContext::Copy) => {
+                        self.copy_sites.contains(&location)
+                    }
+                    PlaceContext::NonMutatingUse(NonMutatingUseContext::Move)
+                    | PlaceContext::MutatingUse(_) => false,
+                    _ => true,
+                };
+                if !allowed {
+                    self.error = Some(format!(
+                        "{location:?}: the `&mut T` behind a `& &mut T` may only be copied \
+                         into a fresh local, not used as {context:?} of `{place:?}`"
+                    ));
+                }
+            }
+            let Some(def) = self.copies.get(&place.local) else {
+                self.super_place(place, context, location);
+                return;
+            };
+            let read_through = matches!(place.projection.first(), Some(mir::ProjectionElem::Deref))
+                && place.projection[1..]
+                    .iter()
+                    .all(|elem| matches!(elem, mir::ProjectionElem::Field(..)));
+            let allowed = match context {
+                PlaceContext::MutatingUse(MutatingUseContext::Store) => {
+                    place.projection.is_empty() && location == *def
+                }
+                PlaceContext::NonUse(
+                    NonUseContext::StorageLive
+                    | NonUseContext::StorageDead
+                    | NonUseContext::VarDebugInfo,
+                ) => place.projection.is_empty(),
+                PlaceContext::NonMutatingUse(NonMutatingUseContext::SharedBorrow) => {
+                    read_through
+                }
+                PlaceContext::NonMutatingUse(NonMutatingUseContext::Copy) => {
+                    read_through
+                        && (place.projection.len() >= 2
+                            || self.scalar_copies.contains(&place.local))
+                }
+                _ => false,
+            };
+            if !allowed && self.error.is_none() {
+                self.error = Some(format!(
+                    "{:?}: a `&mut T` copied out of a `& &mut T` may only be reborrowed \
+                     shared or read, not used as {context:?} of `{place:?}`",
+                    location
+                ));
+            }
+        }
+    }
+    let mut fence = Fence {
+        copies: &copies,
+        copy_sites: &copy_sites,
+        scalar_copies: &scalar_copies,
+        nested: &nested,
+        error: None,
+    };
+    for (block, data) in body.basic_blocks.iter_enumerated() {
+        if erased_blocks[block.as_usize()] {
+            continue;
+        }
+        fence.visit_basic_block_data(block, data);
+    }
+    match fence.error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// Promote non-argument locals `_raw : *const P` (never `_0`, arguments, or
+/// `*mut P`) whose only assignments are `try_peel_box_raw_ptr_transmute`
+/// (`CastKind::BoxAsRawPtr` with matching pointee `P`) and whose only uses are
+/// shared `Deref` projection reads, `UnOp::PtrMetadata`, or storage/mention
+/// markers (`StorageLive`, `StorageDead`, `PlaceMention`) to `&P`
+/// (`MirTy::Ref { Mutability::Shared, .. }`) via `CastKind::BoxAsRef`.
+///
+/// Locals escaped to calls, returned, stored in aggregates, cast/offset,
+/// copied/retagged by value, or `&mut`/`&raw`-borrowed remain `.rawPtr` with
+/// `CastKind::BoxAsRawPtr`. Such a body mixes the `Box` (which counts as a
+/// reference, `ir::Ty::has_ref_v2`) with a raw-pointer local, so capture
+/// refuses it.
+///
+/// The promoted temporary is the one `ElaborateBoxDerefs` substitutes for the
+/// box in a `*b` place (`elaborate_box_derefs.rs:83`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`: `place.local = ptr_local;`),
+/// so it denotes the same shared access to the boxed value as `&*b` in the
+/// source program. `Trusted.MirSemantics.evalCastKindV2` checks the reference
+/// validity of the boxed value when it evaluates the `BoxAsRef` cast.
+// RUSTC-WORKAROUND(#4367): recover `&*b` from the raw-pointer temporary that
+// rustc 1.98's `ElaborateBoxDerefs` introduces.
+pub(super) fn promote_box_as_ref(
+    arg_count: usize,
+    local_tys: &mut [ir::Ty],
+    blocks: &mut [(Vec<ir::Statement>, RawTerminator)],
+) {
+    fn operand_mentions_local(op: &ir::Operand, lid: u32) -> bool {
+        match op {
+            ir::Operand::Copy { local } | ir::Operand::Move { local } => *local == lid,
+            ir::Operand::CopyPlace { place } | ir::Operand::MovePlace { place } => {
+                place.local == lid
+            }
+            ir::Operand::Constant { .. } => false,
+        }
+    }
+
+    fn operand_only_shared_deref_reads(op: &ir::Operand, lid: u32) -> bool {
+        match op {
+            ir::Operand::Copy { local } | ir::Operand::Move { local } => *local != lid,
+            ir::Operand::CopyPlace { place } => {
+                place.local != lid || matches!(place.projection.as_slice(), [ir::PlaceElem::Deref])
+            }
+            ir::Operand::MovePlace { place } => place.local != lid,
+            ir::Operand::Constant { .. } => true,
+        }
+    }
+
+    fn rvalue_uses_safe_for_ref_promo(rv: &ir::Rvalue, lid: u32) -> bool {
+        match rv {
+            ir::Rvalue::Unary {
+                op: ir::UnOp::PtrMetadata,
+                operand,
+            } => {
+                matches!(
+                    operand,
+                    ir::Operand::Copy { local } | ir::Operand::Move { local } if *local == lid
+                ) || operand_only_shared_deref_reads(operand, lid)
+            }
+            ir::Rvalue::Ref { mutability, place } => {
+                place.local != lid
+                    || (*mutability == ir::Mutability::Shared
+                        && matches!(place.projection.as_slice(), [ir::PlaceElem::Deref]))
+            }
+            ir::Rvalue::AddressOf { place, .. } | ir::Rvalue::FakeAddressOf { place } => {
+                place.local != lid
+            }
+            ir::Rvalue::Discriminant { place } => place.local != lid,
+            ir::Rvalue::Use { operand, .. }
+            | ir::Rvalue::UseRetag { operand }
+            | ir::Rvalue::Unary { operand, .. }
+            | ir::Rvalue::Cast { operand, .. }
+            | ir::Rvalue::AggregateRangeTo { end: operand, .. }
+            | ir::Rvalue::AggregateRangeFrom { start: operand, .. } => {
+                operand_only_shared_deref_reads(operand, lid)
+            }
+            ir::Rvalue::Binary { left, right, .. } => {
+                operand_only_shared_deref_reads(left, lid)
+                    && operand_only_shared_deref_reads(right, lid)
+            }
+            ir::Rvalue::AggregateTuple { fields }
+            | ir::Rvalue::AggregateArray { elems: fields, .. }
+            | ir::Rvalue::AggregateStruct { fields, .. }
+            | ir::Rvalue::AggregateAdtEnum { fields, .. } => {
+                fields.iter().all(|f| operand_only_shared_deref_reads(f, lid))
+            }
+            ir::Rvalue::Repeat { operand, .. } => operand_only_shared_deref_reads(operand, lid),
+            ir::Rvalue::AggregateRange { start, end, .. } => {
+                operand_only_shared_deref_reads(start, lid)
+                    && operand_only_shared_deref_reads(end, lid)
+            }
+            ir::Rvalue::AggregateOption { payload, .. } => {
+                payload.as_deref().is_none_or(|p| operand_only_shared_deref_reads(p, lid))
+            }
+            ir::Rvalue::AggregateOrdering { .. } => true,
+        }
+    }
+
+    if arg_count >= local_tys.len() {
+        return;
+    }
+    for (lid_usize, local_ty) in local_tys.iter_mut().enumerate().skip(arg_count + 1) {
+        let raw_ty = local_ty.clone();
+        let ir::Ty::RawPtr {
+            mutability: ir::Mutability::Shared,
+            pointee,
+        } = local_ty
+        else {
+            continue;
+        };
+        let lid = lid_usize as u32;
+        let mut saw_box_cast = false;
+        let mut eligible = true;
+
+        'scan: for (statements, terminator) in blocks.iter() {
+            for stmt in statements {
+                match stmt {
+                    ir::Statement::Assign { local, value } if *local == lid => match value {
+                        ir::Rvalue::Cast {
+                            cast_kind: ir::CastKind::BoxAsRawPtr,
+                            operand,
+                            ty,
+                        } if *ty == raw_ty && !operand_mentions_local(operand, lid) => {
+                            saw_box_cast = true;
+                        }
+                        _ => {
+                            eligible = false;
+                            break 'scan;
+                        }
+                    },
+                    ir::Statement::Assign { value, .. } => {
+                        if !rvalue_uses_safe_for_ref_promo(value, lid) {
+                            eligible = false;
+                            break 'scan;
+                        }
+                    }
+                    ir::Statement::AssignPlace { place, value } => {
+                        if place.local == lid || !rvalue_uses_safe_for_ref_promo(value, lid) {
+                            eligible = false;
+                            break 'scan;
+                        }
+                    }
+                    // A mention reads its place, so it is admitted on the same
+                    // terms as a copy operand.
+                    ir::Statement::PlaceMentionPlace { place } => {
+                        if place.local == lid
+                            && !matches!(place.projection.as_slice(), [ir::PlaceElem::Deref])
+                        {
+                            eligible = false;
+                            break 'scan;
+                        }
+                    }
+                    ir::Statement::StorageLive { .. }
+                    | ir::Statement::StorageDead { .. }
+                    | ir::Statement::PlaceMention { .. }
+                    | ir::Statement::Nop => {}
+                }
+            }
+            let term_ok = match terminator {
+                RawTerminator::LocalCall { args, dst, .. }
+                | RawTerminator::InstanceCall { args, dst, .. }
+                | RawTerminator::LocalCallNe { args, dst, .. }
+                | RawTerminator::LocalCallVia { args, dst, .. } => {
+                    *dst != lid && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
+                }
+                RawTerminator::Resolved(terminator) => match terminator {
+                    ir::Terminator::SwitchInt { operand, .. } => {
+                        operand_only_shared_deref_reads(operand, lid)
+                    }
+                    ir::Terminator::Assert { cond, .. } => {
+                        operand_only_shared_deref_reads(cond, lid)
+                    }
+                    ir::Terminator::CoreCall { args, dst, .. } => {
+                        dst.local != lid
+                            && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
+                    }
+                    ir::Terminator::Call { args, dst, .. }
+                    | ir::Terminator::CallNe { args, dst, .. }
+                    | ir::Terminator::CallVia { args, dst, .. }
+                    | ir::Terminator::SysrootCall { args, dst, .. } => {
+                        *dst != lid && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
+                    }
+                    ir::Terminator::Drop { place, .. } => place.local != lid,
+                    ir::Terminator::Goto { .. }
+                    | ir::Terminator::Ret
+                    | ir::Terminator::Unreachable
+                    | ir::Terminator::Unsupported => true,
+                },
+            };
+            if !term_ok {
+                eligible = false;
+                break 'scan;
+            }
+        }
+
+        if saw_box_cast && eligible {
+            let ref_ty = ir::Ty::Ref {
+                mutability: ir::Mutability::Shared,
+                pointee: pointee.clone(),
+            };
+            *local_ty = ref_ty.clone();
+            for (statements, _) in blocks.iter_mut() {
+                for stmt in statements {
+                    if let ir::Statement::Assign { local, value } = stmt
+                        && *local == lid
+                        && let ir::Rvalue::Cast { cast_kind, ty, .. } = value
+                    {
+                        *cast_kind = ir::CastKind::BoxAsRef;
+                        *ty = ref_ty.clone();
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn mir_place_mentions_local(place: &mir::Place<'_>, lid: usize) -> bool {
+    place.local.as_usize() == lid
+        || place.projection.iter().any(|elem| match elem {
+            mir::ProjectionElem::Index(v) => v.as_usize() == lid,
+            _ => false,
+        })
+}
+
+pub(super) fn mir_operand_mentions_local(op: &mir::Operand<'_>, lid: usize) -> bool {
+    match op {
+        mir::Operand::Copy(p) | mir::Operand::Move(p) => mir_place_mentions_local(p, lid),
+        mir::Operand::Constant(_) | mir::Operand::RuntimeChecks(_) => false,
+    }
+}
+
+pub(super) fn mir_rvalue_mentions_local(rv: &mir::Rvalue<'_>, lid: usize) -> bool {
+    match rv {
+        mir::Rvalue::Use(op, _)
+        | mir::Rvalue::Repeat(op, _)
+        | mir::Rvalue::Cast(_, op, _)
+        | mir::Rvalue::UnaryOp(_, op)
+        | mir::Rvalue::WrapUnsafeBinder(op, _) => mir_operand_mentions_local(op, lid),
+        mir::Rvalue::BinaryOp(_, ops) => {
+            mir_operand_mentions_local(&ops.0, lid) || mir_operand_mentions_local(&ops.1, lid)
+        }
+        mir::Rvalue::Ref(_, _, p)
+        | mir::Rvalue::RawPtr(_, p)
+        | mir::Rvalue::Discriminant(p)
+        | mir::Rvalue::CopyForDeref(p)
+        | mir::Rvalue::Reborrow(_, _, p) => mir_place_mentions_local(p, lid),
+        mir::Rvalue::Aggregate(_, ops) => ops.iter().any(|op| mir_operand_mentions_local(op, lid)),
+        mir::Rvalue::ThreadLocalRef(_) => false,
+    }
+}
+
+pub(super) fn mir_terminator_mentions_local(term: &mir::TerminatorKind<'_>, lid: usize) -> bool {
+    match term {
+        mir::TerminatorKind::Goto { .. }
+        | mir::TerminatorKind::Return
+        | mir::TerminatorKind::Unreachable
+        | mir::TerminatorKind::UnwindResume
+        | mir::TerminatorKind::UnwindTerminate(_)
+        | mir::TerminatorKind::CoroutineDrop => false,
+        mir::TerminatorKind::SwitchInt { discr, .. } => mir_operand_mentions_local(discr, lid),
+        mir::TerminatorKind::Assert { cond, .. } => mir_operand_mentions_local(cond, lid),
+        mir::TerminatorKind::Drop { place, .. } => mir_place_mentions_local(place, lid),
+        mir::TerminatorKind::Call {
+            func,
+            args,
+            destination,
+            ..
+        } => {
+            mir_operand_mentions_local(func, lid)
+                || args.iter().any(|a| mir_operand_mentions_local(&a.node, lid))
+                || mir_place_mentions_local(destination, lid)
+        }
+        mir::TerminatorKind::TailCall { func, args, .. } => {
+            mir_operand_mentions_local(func, lid)
+                || args.iter().any(|a| mir_operand_mentions_local(&a.node, lid))
+        }
+        mir::TerminatorKind::Yield {
+            value, resume_arg, ..
+        } => mir_operand_mentions_local(value, lid) || mir_place_mentions_local(resume_arg, lid),
+        mir::TerminatorKind::InlineAsm { operands, .. } => operands.iter().any(|op| match op {
+            mir::InlineAsmOperand::In { value, .. } => mir_operand_mentions_local(value, lid),
+            mir::InlineAsmOperand::Out { place, .. } => {
+                place.as_ref().is_some_and(|p| mir_place_mentions_local(p, lid))
+            }
+            mir::InlineAsmOperand::InOut {
+                in_value,
+                out_place,
+                ..
+            } => {
+                mir_operand_mentions_local(in_value, lid)
+                    || out_place
+                        .as_ref()
+                        .is_some_and(|p| mir_place_mentions_local(p, lid))
+            }
+            mir::InlineAsmOperand::Const { .. }
+            | mir::InlineAsmOperand::SymFn { .. }
+            | mir::InlineAsmOperand::SymStatic { .. }
+            | mir::InlineAsmOperand::Label { .. } => false,
+        }),
+        mir::TerminatorKind::FalseEdge { .. } | mir::TerminatorKind::FalseUnwind { .. } => true,
+    }
+}
+
+/// Pre-lowering scan of `mir::Body` identifying `*const` temporaries written
+/// exclusively by `Rvalue::RawPtr(RawPtrKind::FakeForPtrMetadata, (*base))`
+/// and read exclusively by `UnOp::PtrMetadata`, mirroring
+/// `Trusted.MirSemantics.isFakePtrMetadataLocalV2`. Blocks in `erased_blocks`
+/// are skipped because they lower to empty `Terminator::Unsupported` blocks
+/// and never reach the lowered IR; `ir::Body::try_new` independently re-checks
+/// the lowered `ir::Block`s.
+pub(super) fn collect_mir_fake_ptr_metadata_locals(
+    body: &mir::Body<'_>,
+    local_tys: &[ir::Ty],
+    erased_blocks: &[bool],
+) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    for (lid, lty) in local_tys.iter().enumerate() {
+        if lid <= body.arg_count
+            || !matches!(
+                lty,
+                ir::Ty::RawPtr {
+                    mutability: ir::Mutability::Shared,
+                    ..
+                }
+            )
+        {
+            continue;
+        }
+        let mut saw_fake_assign = false;
+        let mut valid = true;
+        'blocks: for (bb, block) in body.basic_blocks.iter_enumerated() {
+            if erased_blocks[bb.as_usize()] {
+                continue;
+            }
+            for stmt in &block.statements {
+                match &stmt.kind {
+                    mir::StatementKind::Assign(assign) => {
+                        let (dst, rv) = &**assign;
+                        if mir_place_mentions_local(dst, lid) {
+                            let ok = dst.local.as_usize() == lid
+                                && dst.projection.is_empty()
+                                && match rv {
+                                    mir::Rvalue::RawPtr(
+                                        mir::RawPtrKind::FakeForPtrMetadata,
+                                        src,
+                                    ) => {
+                                        let base_idx = src.local.as_usize();
+                                        base_idx != lid
+                                            && src.projection.as_ref()
+                                                == [mir::ProjectionElem::Deref]
+                                            && match local_tys.get(base_idx) {
+                                                Some(
+                                                    ir::Ty::Ref { pointee: pt, .. }
+                                                    | ir::Ty::RawPtr { pointee: pt, .. },
+                                                ) => {
+                                                    !matches!(&**pt, ir::Ty::OverflowPair(_))
+                                                        && *lty
+                                                            == ir::Ty::RawPtr {
+                                                                mutability: ir::Mutability::Shared,
+                                                                pointee: pt.clone(),
+                                                            }
+                                                }
+                                                _ => false,
+                                            }
+                                    }
+                                    _ => false,
+                                };
+                            if !ok {
+                                valid = false;
+                                break 'blocks;
+                            }
+                            saw_fake_assign = true;
+                        } else if mir_rvalue_mentions_local(rv, lid) {
+                            let ok = match rv {
+                                mir::Rvalue::UnaryOp(
+                                    mir::UnOp::PtrMetadata,
+                                    mir::Operand::Copy(p) | mir::Operand::Move(p),
+                                ) => p.local.as_usize() == lid && p.projection.is_empty(),
+                                _ => false,
+                            };
+                            if !ok {
+                                valid = false;
+                                break 'blocks;
+                            }
+                        }
+                    }
+                    mir::StatementKind::StorageLive(_)
+                    | mir::StatementKind::StorageDead(_)
+                    | mir::StatementKind::Nop
+                    | mir::StatementKind::ConstEvalCounter
+                    | mir::StatementKind::Coverage(_) => {}
+                    mir::StatementKind::PlaceMention(p) => {
+                        if mir_place_mentions_local(p, lid) {
+                            valid = false;
+                            break 'blocks;
+                        }
+                    }
+                    _ => {
+                        valid = false;
+                        break 'blocks;
+                    }
+                }
+            }
+            if let Some(term) = &block.terminator
+                && mir_terminator_mentions_local(&term.kind, lid)
+            {
+                valid = false;
+                break 'blocks;
+            }
+        }
+        if saw_fake_assign && valid {
+            out.insert(lid);
+        }
+    }
+    out
+}

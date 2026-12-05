@@ -42,7 +42,7 @@ if str(_CI_DIR) not in sys.path:
 import check_pr_hygiene as cph  # noqa: E402
 
 SCHEMA = "anneal-rustc-workarounds/v1"
-COMPILER_COMMIT_PATH = "trusted/rustc-capture/src/ir.rs"
+COMPILER_COMMIT_PATH = "trusted/rustc-capture/src/ir/mod.rs"
 COMPILER_COMMIT_RE = re.compile(
     r'^pub const COMPILER_COMMIT: &str = "([0-9a-f]{40})";$', re.MULTILINE)
 

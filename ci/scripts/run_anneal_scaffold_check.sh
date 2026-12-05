@@ -85,7 +85,7 @@ cd tools/anneal-scaffold
 
 cargo "+${STABLE}" clippy --locked --offline --workspace --all-targets \
   -- -D warnings
-# The unit tests read `trusted/rustc-capture/src/{ir,lean}.rs` and
-# `trusted/cargo-anneal/src/verify.rs` from the checkout to catch drift
-# from the capture format and the reserved module roots.
+# The unit tests read `trusted/rustc-capture/src/ir/{types,terminators}.rs`,
+# `trusted/rustc-capture/src/lean.rs`, and `trusted/cargo-anneal/src/verify.rs`
+# from the checkout to catch drift from the capture format and reserved roots.
 cargo "+${STABLE}" test --locked --offline --workspace

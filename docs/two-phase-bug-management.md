@@ -94,16 +94,17 @@ umbrella (`[anneal][mir]`, `[anneal][capture]`, `[anneal][audit]`,
 ### Runbook A: Static `rustc-capture` tripwire (`tripwires.rs`)
 
 Default Phase-0 mechanism. Hooks `check_crate` and `check_mir_body` in
-[`capture.rs`][capture-rs] inspect crate-level flags/features (including
-`--stdlib-crate` captures without leaking taint into normal manifest fields) and
-raw `&mir::Body<'_>` across callable local bodies, `--instantiate` targets,
-transitive local callees, and whole-crate `Const`/`AssocConst`/`AnonConst` CTFE
-MIR prior to extraction. `check_crate` executes in `after_analysis` before
-capture-side item enumeration, `mir_for_ctfe`, `const_eval_poly`, and MIR
-extraction, short-circuiting immediately via `Failure::unsupported` (it does not
-prevent compiler-internal ICEs earlier during `rustc` analysis). Leaving
-`ACTIVE_PHASE0_TRIPWIRES` empty incurs zero production change;
-`SYNTHETIC_DEMO_TRIPWIRE` (`ITREE-DEMO-000000000001`) and
+[`capture/lowering.rs`][capture-lowering-rs] and
+[`capture/scope.rs`][capture-scope-rs] inspect crate-level flags/features
+(including `--stdlib-crate` captures without leaking taint into normal manifest
+fields) and raw `&mir::Body<'_>` across callable local bodies, `--instantiate`
+targets, transitive local callees, and whole-crate `Const`/`AssocConst`/
+`AnonConst` CTFE MIR prior to extraction. `check_crate` executes in
+`after_analysis` before capture-side item enumeration, `mir_for_ctfe`,
+`const_eval_poly`, and MIR extraction, short-circuiting immediately via
+`Failure::unsupported` (it does not prevent compiler-internal ICEs earlier
+during `rustc` analysis). Leaving `ACTIVE_PHASE0_TRIPWIRES` empty incurs zero
+production change; `SYNTHETIC_DEMO_TRIPWIRE` (`ITREE-DEMO-000000000001`) and
 `SYNTHETIC_DEMO_CRATE_TRIPWIRE` (`ITREE-DEMO_CRATE-000000000001`, optional
 `ANNEAL_PHASE0_TRIPWIRE_SELFTEST_FEATURE` filter) activate only on explicit
 `--env ANNEAL_PHASE0_TRIPWIRE_SELFTEST=...` in [selftest tests][phase0-tests].
@@ -213,7 +214,8 @@ Gate 2, or Gate 5 code review or `AGENTS.md` Pass 1 / Pass 2 semantic gates.
 [lmiri-proof]: ../correspondence/Anneal/MirCorrespondenceProof.lean
 [minirust-proof]: ../correspondence/Anneal/MiniRustProof.lean
 [tripwires-rs]: ../trusted/rustc-capture/src/tripwires.rs
-[capture-rs]: ../trusted/rustc-capture/src/capture.rs
+[capture-lowering-rs]: ../trusted/rustc-capture/src/capture/lowering.rs
+[capture-scope-rs]: ../trusted/rustc-capture/src/capture/scope.rs
 [phase0-tests]: ../tests/rustc-capture/tests/phase0_tripwires.rs
 [mir-semantics]: ../trusted/lean/Trusted/MirSemantics/Boundary.lean
 [guard-mut]: ../ci/check_guard_mutation.py

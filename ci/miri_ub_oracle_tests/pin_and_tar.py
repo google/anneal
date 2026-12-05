@@ -54,13 +54,13 @@ class PinAndSupplyChainCases:
         )
 
         ir_text = (
-            ANNEAL_DIR / "trusted" / "rustc-capture" / "src" / "ir.rs"
+            ANNEAL_DIR / "trusted" / "rustc-capture" / "src" / "ir" / "mod.rs"
         ).read_text(encoding="utf-8")
         commit_match = re.search(
             r'pub const COMPILER_COMMIT:\s*&str\s*=\s*"([0-9a-f]{40})"',
             ir_text,
         )
-        self.assertIsNotNone(commit_match, "COMPILER_COMMIT missing in ir.rs")
+        self.assertIsNotNone(commit_match, "COMPILER_COMMIT missing in ir/mod.rs")
         self.assertEqual(pin["rustc_commit"], commit_match.group(1))
         self.assertRegex(str(pin["miri_tree_sha"]), r"^[0-9a-f]{40}$")
         self.assertRegex(str(pin["fail_tree_sha"]), r"^[0-9a-f]{40}$")
