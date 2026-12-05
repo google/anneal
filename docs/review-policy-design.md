@@ -357,14 +357,15 @@ against its canonical owner and required outcome:
     a rebase onto the lower PR's tree-identical squash commit does not), except
     that the evaluator itself may carry a clean Gate 2 review across a rebase
     it verifies changed none of the PR's file changes and touched neither the
-    review rules nor any PR file other than the root manifest, reruns
-    preflight and CI on every new head, and requires a complete Gate 2 review on
-    the PR for the current identity (an independent cross-family
-    `anneal-gate2-review:v1` `COMMENT` review or legacy Codex summary) with no
-    requested review still running and every finding fixed by a verified later
-    change to the surface it concerns or carried as an agent-proposed,
-    maintainer-accepted disposition (a later review's silence never resolves a
-    finding, and in-scope trust or soundness defects are never deferred).
+    review rules nor any PR file other than the root manifest or
+    `theory/bundle-manifest.json`, reruns preflight and CI on every new
+    head, and requires a complete Gate 2 review on the PR for the current
+    identity (an independent cross-family `anneal-gate2-review:v1` `COMMENT`
+    review or legacy Codex summary) with no requested review still running and
+    every finding fixed by a verified later change to the surface it concerns
+    or carried as an agent-proposed, maintainer-accepted disposition (a later
+    review's silence never resolves a finding, and in-scope trust or soundness
+    defects are never deferred).
 14. **Conditional delta Gate 2 reviews:**
     [`docs/codex-review.md`](codex-review.md#merge-gates) — lets a later
     Gate 2 round read only the fix since the preceding review, with whole

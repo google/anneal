@@ -251,7 +251,7 @@ the valid catalog.
 `ANNEAL_TEST_TIMEOUT_SECS` kills and reaps only the direct child process; it
 does not terminate grandchildren or bound arbitrary Rust helper code, so CI uses
 an outer deadline: `ci/run_anneal_check.sh` re-runs itself under `timeout`
-(90 minutes for `ws-test`, the mode that runs these tests). The
+(45 minutes for `ws-test`, the mode that runs these tests). The
 `anneal-installed-smoke` check in
 [the current checks](https://github.com/google/anneal/blob/main/ci/checks.toml)
 also checks `ci/probe_alpha.py` and a 2-unit `zerocopy` canary inside

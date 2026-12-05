@@ -206,10 +206,13 @@ class OmnibusPackWiringTests(unittest.TestCase):
         self.assertIn('stage_ws_toolchain_root "$INSTALL_ROOT"', ws_test)
         self.assertNotIn("build_omnibus_archive", ws_test)
         self.assertNotIn("--zstd", ws_test)
-        # Shard 1 of `ws-test` still runs `check_mir_differential.py`, while
-        # metadata/doc checks live exclusively in `ws-meta`.
-        self.assertIn('SHARD_SPEC" == 1/*', ws_test)
+        # `ws-test` routes `check_mir_differential.py` and the 4-thread heavy
+        # test groups onto distinct light tail shards while metadata/doc checks
+        # live exclusively in `ws-meta`.
+        self.assertIn('parse_ws_shard_spec "$SHARD_SPEC"', ws_test)
+        self.assertIn('ws_test_slot_matches "$WS_SHARD_INDEX" "$WS_SHARD_TOTAL"', ws_test)
         self.assertIn("ci/check_mir_differential.py", ws_test)
+        self.assertIn('-E "not (${WS_HEAVY_ALL})"', ws_test)
 
         for cmd_fragment in (
             "--example regenerate_bundle",
@@ -1455,11 +1458,11 @@ class ModeTimeoutTests(unittest.TestCase):
     """Pin the per-mode limit table and the `timeout` re-exec guard."""
 
     LIMITS = {
-        "ws-test": 5400,
-        "audit": 5400,
-        "installed-smoke": 5400,
-        "dogfood-full": 5400,
-        "guard-mutation": 5400,
+        "ws-test": 2700,
+        "audit": 2700,
+        "installed-smoke": 2700,
+        "dogfood-full": 2700,
+        "guard-mutation": 2700,
         "clippy": 1800,
         "flake-eval": 1800,
         "ci-tests": 1800,
@@ -1978,6 +1981,154 @@ class HostAwareWorkerScalingTests(unittest.TestCase):
                     args, req, root / "art", root / "log", "selected_unit_verified"
                 )
         self.assertEqual(captured, [("--prebuilt-dir", str(pb))])
+
+
+class WsTestShardRebalanceTests(unittest.TestCase):
+    """Pin `ws-test` shard spec parsing, slot coverage, and heavy filter lockstep."""
+
+    @staticmethod
+    def _extract_slot_blocks(ws_body: str) -> list[tuple[int, str]]:
+        return [
+            (int(m.group(1)), m.group(2))
+            for m in re.finditer(
+                r'if ws_test_slot_matches "\$WS_SHARD_INDEX" "\$WS_SHARD_TOTAL" (\d+); then\n'
+                r"(.*?)\n    fi",
+                ws_body,
+                re.S,
+            )
+        ]
+
+    def test_parse_ws_shard_spec_accepts_valid_and_rejects_malformed(self) -> None:
+        fn_src = shell_function(
+            SCRIPT.read_text(encoding="utf-8"), "parse_ws_shard_spec"
+        )
+        for spec, expected in (("1/1", "1 1"), ("1/20", "1 20"), ("20/20", "20 20")):
+            with self.subTest(valid=spec):
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        f'{fn_src}\nparse_ws_shard_spec "$1"\necho "$WS_SHARD_INDEX $WS_SHARD_TOTAL"',
+                        "parse",
+                        spec,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(proc.stdout.strip(), expected)
+
+        for bad in ("", "0/20", "21/20", "1/0", "01/20", "foo", "1/2/3", "-1/20"):
+            with self.subTest(invalid=bad):
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        f'{fn_src}\nparse_ws_shard_spec "$1"',
+                        "parse",
+                        bad,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, bad)
+
+    def test_ws_test_slot_matches_covers_every_workload_exactly_once(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        ws_body = case_branch(text, "ws-test")
+        fn_src = shell_function(text, "ws_test_slot_matches")
+        slot_blocks = self._extract_slot_blocks(ws_body)
+        offsets = [off for off, _ in slot_blocks]
+        self.assertEqual(len(offsets), 5, f"expected 5 slot blocks, got {offsets}")
+        self.assertEqual(len(set(offsets)), len(offsets), f"colliding offsets: {offsets}")
+        # Verify exact-once assignment across shard counts in (1,2,4,5,10,20).
+        offsets_str = " ".join(str(o) for o in offsets)
+        script = (
+            fn_src
+            + "\n"
+            + 'total="$1"\n'
+            + f"for off in {offsets_str}; do\n"
+            + '  matched=""\n'
+            + '  for ((idx = 1; idx <= total; idx++)); do\n'
+            + '    if ws_test_slot_matches "$idx" "$total" "$off"; then\n'
+            + '      matched+="${matched:+,}${idx}"\n'
+            + "    fi\n"
+            + "  done\n"
+            + '  echo "${off}=${matched}"\n'
+            + "done\n"
+        )
+        for total in (1, 2, 4, 5, 10, 20):
+            with self.subTest(total=total):
+                proc = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", script, "slots", str(total)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                assigned: dict[int, list[int]] = {}
+                for line in proc.stdout.strip().splitlines():
+                    off_s, idx_s = line.split("=", 1)
+                    idxs = [int(x) for x in idx_s.split(",") if x]
+                    self.assertEqual(len(idxs), 1, f"total={total} off={off_s}: {idxs}")
+                    assigned[int(off_s)] = idxs
+                if total == 20:
+                    slots_20 = {idxs[0] for idxs in assigned.values()}
+                    self.assertEqual(slots_20, {11, 12, 13, 14, 15})
+                    self.assertNotIn(1, slots_20)
+
+    def test_heavy_filter_union_and_nextest_toml_lockstep(self) -> None:
+        ws_body = case_branch(SCRIPT.read_text(encoding="utf-8"), "ws-test")
+        # Extract every WS_HEAVY_* definition and verify union + execution.
+        heavy_defs = dict(
+            re.findall(r"^\s*(WS_HEAVY_[A-Z_]+)='([^']+)'$", ws_body, re.M)
+        )
+        self.assertTrue(heavy_defs, "expected WS_HEAVY_* filter definitions")
+        all_match = re.search(r'^\s*WS_HEAVY_ALL="([^"]+)"$', ws_body, re.M)
+        self.assertIsNotNone(all_match, "missing WS_HEAVY_ALL definition")
+        assert all_match is not None
+        union_parts = [p.strip() for p in all_match.group(1).split(" | ")]
+        union_vars: list[str] = []
+        for part in union_parts:
+            m = re.fullmatch(r"\(\$\{(WS_HEAVY_[A-Z_]+)\}\)", part)
+            self.assertIsNotNone(m, f"unexpected WS_HEAVY_ALL union term: {part!r}")
+            assert m is not None
+            union_vars.append(m.group(1))
+        self.assertEqual(set(union_vars), set(heavy_defs))
+        self.assertEqual(len(union_vars), len(heavy_defs))
+        self.assertIn('-E "not (${WS_HEAVY_ALL})"', ws_body)
+
+        slot_blocks = self._extract_slot_blocks(ws_body)
+        executed_vars: list[str] = []
+        diff_blocks = 0
+        for _off, body in slot_blocks:
+            if "ci/check_mir_differential.py" in body:
+                diff_blocks += 1
+            for var in re.findall(r'-E "\$\{(WS_HEAVY_[A-Z_]+)\}"', body):
+                self.assertIn("cargo nextest run", body)
+                executed_vars.append(var)
+        self.assertEqual(diff_blocks, 1)
+        self.assertEqual(sorted(executed_vars), sorted(heavy_defs))
+
+        # Bidirectional lockstep with all threads-required = 4 overrides in
+        # `.config/nextest.toml`.
+        nextest_cfg = tomllib.loads(
+            (REPO_ROOT / ".config" / "nextest.toml").read_text(encoding="utf-8")
+        )
+        nextest_clauses: set[str] = set()
+        for ov in nextest_cfg["profile"]["default"]["overrides"]:
+            if ov.get("threads-required") != 4:
+                continue
+            for part in ov["filter"].split(" | "):
+                clause = part.strip()
+                if clause.startswith("(") and clause.endswith(")"):
+                    clause = clause[1:-1].strip()
+                nextest_clauses.add(clause)
+        self.assertEqual(set(heavy_defs.values()), nextest_clauses)
 
 
 if __name__ == "__main__":

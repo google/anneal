@@ -285,6 +285,13 @@ class CarryForwardProbeSuite:
                 {"anneal/ci/x.py"},
             )
         )
+        self.assertIsNone(
+            mod.base_drift_allows_carry_forward(
+                "ahead",
+                [{"filename": "docs/trust-model.md", "status": "modified"}],
+                {"theory/Anneal/Foo.lean"},
+            )
+        )
 
         # 3. `diff_file_modes` & `GitHub.verify_rebase_carry_forward`:
         self.assertIsNone(mod.diff_file_modes(_diff_text() + _diff_text()))

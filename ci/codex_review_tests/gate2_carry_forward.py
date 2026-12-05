@@ -138,6 +138,89 @@ class Gate2CarryForwardTests(unittest.TestCase):
             "ahead", [{"filename": "new.rs", "previous_filename": "anneal/x.rs"}], paths))
         self.assertEqual(base_drift_allows_carry_forward(
             "ahead", [{"filename": manifest}], paths), frozenset({manifest}))
+        # Machine-generated manifests allow disjoint base overlap (checked
+        # verbatim on PR +/- lines by patch equivalence).
+        for overlap in (
+            "trusted/root-manifest.sha256",
+            "theory/bundle-manifest.json",
+            "anneal/theory/bundle-manifest.json",
+        ):
+            with self.subTest(overlap=overlap):
+                self.assertEqual(
+                    base_drift_allows_carry_forward(
+                        "ahead", [{"filename": overlap}], {"theory/A.lean", overlap}
+                    ),
+                    frozenset({overlap}),
+                )
+        # Non-allowlisted overlapping paths (including PROFILE_CARD.md, which
+        # embeds a whole-file Canonical-Content-SHA256) still fail closed.
+        for blocked_overlap in (
+            "theory/A.lean",
+            "docs/design.md",
+            "docs/semantics/PROFILE_CARD.md",
+            "anneal/docs/semantics/PROFILE_CARD.md",
+            "anneal/Cargo.lock",
+        ):
+            with self.subTest(blocked_overlap=blocked_overlap):
+                self.assertIsNone(
+                    base_drift_allows_carry_forward(
+                        "ahead",
+                        [{"filename": blocked_overlap}],
+                        {
+                            "theory/A.lean",
+                            "docs/design.md",
+                            "docs/semantics/PROFILE_CARD.md",
+                            "anneal/docs/semantics/PROFILE_CARD.md",
+                            "anneal/Cargo.lock",
+                        },
+                    )
+                )
+        # Base edits to docs/trust-model.md remain unconditional policy
+        # invalidations for both carry-forward and delta base advances because
+        # docs/trust-model.md governs trusted/, theory/, correspondence/,
+        # tests/, tools/, crates/, ci/, and vendor/.
+        from codex_review import (
+            CARRY_FORWARD_POLICY_PATHS,
+            DELTA_PROTECTED_PATHS,
+            _delta_base_advance_allows,
+        )
+        for tm_doc in ("docs/trust-model.md", "anneal/docs/trust-model.md"):
+            self.assertIn(tm_doc, CARRY_FORWARD_POLICY_PATHS)
+            for pr_path in (
+                "theory/Anneal/Foo.lean",
+                "tests/bar.rs",
+                "tools/baz.rs",
+                "docs/design.md",
+                "trusted/lean/Trusted/MirSemantics.lean",
+            ):
+                with self.subTest(tm_doc=tm_doc, pr_path=pr_path):
+                    self.assertIsNone(
+                        base_drift_allows_carry_forward(
+                            "ahead", [{"filename": tm_doc}], {pr_path}
+                        )
+                    )
+                    self.assertIsNone(
+                        base_drift_allows_carry_forward(
+                            "ahead",
+                            [{"filename": "docs/other.md", "previous_filename": tm_doc}],
+                            {pr_path},
+                        )
+                    )
+                    self.assertFalse(
+                        _delta_base_advance_allows(
+                            "ahead", [{"filename": tm_doc}], {pr_path}
+                        )
+                    )
+        # Broadening carry-forward overlap to theory/bundle-manifest.json must
+        # not weaken Gate 2 delta protection on docs/trust-model.md or
+        # manifests.
+        for protected in (
+            "docs/trust-model.md",
+            "anneal/docs/trust-model.md",
+            "theory/bundle-manifest.json",
+            "anneal/theory/bundle-manifest.json",
+        ):
+            self.assertIn(protected, DELTA_PROTECTED_PATHS)
         # Cargo.lock lines depend on their enclosing package, so no overlap.
         self.assertIsNone(base_drift_allows_carry_forward(
             "ahead", [{"filename": "anneal/Cargo.lock"}], paths))

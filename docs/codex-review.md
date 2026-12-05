@@ -344,9 +344,12 @@ gate whenever the identity changes:
        `CLAUDE.md`, or `GEMINI.md`, `.gemini/styleguide.md` files, `skills/`
        and `.github/` trees, this document, `review-policy-design.md`,
        `rustc-workarounds.md`, `trust-model.md`, the principles and threat
-       model docs, or `ci/codex_review.py`) or any file the PR touches, except
-       `anneal/trusted/root-manifest.sha256`, whose lines each name their
-       file and digest: if the base changed it, only its blob may differ.
+       model docs, or `ci/codex_review.py`) or any file the PR touches except
+       the machine-generated, CI-verified manifests
+       (`trusted/root-manifest.sha256` and `theory/bundle-manifest.json`, plus
+       their legacy subtree-prefixed equivalents): if the base changed one of
+       those allowlisted manifests, only its blob may differ while the PR's
+       added and removed lines remain verbatim identical.
 
      Anything else, including GitHub's 300-file truncation or an API error,
      needs a new review. No reviewer posts anything for a carry-forward; the

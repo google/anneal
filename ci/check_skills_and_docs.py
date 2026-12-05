@@ -82,7 +82,7 @@ LEGACY_DOCS_STALE_ANNEAL: dict[str, tuple[str, ...]] = {
         "08b353a47641e395", "08b353a47641e395", "0ce1a5ccd50802bd",
         "16fb88f8a78bfda0", "3e56adf75ffa92a6", "864b270409ee7327",
         "864b270409ee7327", "bbb506f02c3f6399", "ddb7f687d70452ff",
-        "ddb7f687d70452ff", "df932b4088771e8c",
+        "ddb7f687d70452ff",
     ),
     "docs/contributing/perf-tracking.md": (
         "4adde523ef3c82d9", "5c2f5750f1bee994", "7d1b2c46c09ac184",

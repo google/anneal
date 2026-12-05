@@ -194,3 +194,54 @@ class Gate2CarryForwardTransportTests(unittest.TestCase):
         for name in ("flake.nix", "anneal/Cargo.lock"):
             f = [self._f(name, "@@ -1 +1 @@\n-a\n+b")]
             self.assertIsNone(self._verify(self._gh(f, f, [{"filename": name}])))
+
+    def test_bundle_manifest_carry_forward_and_profile_card_excluded(self):
+        # Disjoint base updates to an adjacent module's sha256 in
+        # theory/bundle-manifest.json preserve carry-forward while the PR's
+        # own theory/ file blob and manifest +/- lines stay unchanged.
+        path = "theory/bundle-manifest.json"
+        theory_file = self._f(
+            "theory/Anneal/B.lean", "@@ -1 +1 @@\n-theorem b := by simp\n+theorem b := rfl"
+        )
+        old_patch = (
+            "@@ -10,7 +10,7 @@\n"
+            '      "path": "theory/Anneal/A.lean",\n'
+            '      "sha256": "aaaa"\n'
+            "    },\n"
+            "    {\n"
+            '      "path": "theory/Anneal/B.lean",\n'
+            '-      "sha256": "1111"\n'
+            '+      "sha256": "2222"\n'
+            "    }"
+        )
+        new_clean_patch = old_patch.replace('"aaaa"', '"bbbb"')
+        new_conflict_patch = new_clean_patch.replace('"1111"', '"9999"')
+        old = [theory_file, self._f(path, old_patch, sha="a" * 40)]
+        new_clean = [theory_file, self._f(path, new_clean_patch, sha="b" * 40)]
+        new_conflict = [theory_file, self._f(path, new_conflict_patch, sha="b" * 40)]
+        base = [{"filename": path}, {"filename": "theory/Anneal/A.lean"}]
+        # Positive: base updated adjacent module A, PR +/- lines match verbatim.
+        self.assertIsNotNone(self._verify(self._gh(old, new_clean, base)))
+        # Negative: real conflict on module B changed PR's removed digest line.
+        self.assertIsNone(self._verify(self._gh(old, new_conflict, base)))
+        # Negative: manifest blob changed while base did not touch manifest.
+        self.assertIsNone(self._verify(self._gh(old, new_clean, [{"filename": "other.rs"}])))
+        # Negative: PROFILE_CARD.md is not in CARRY_FORWARD_OVERLAP_PATHS.
+        card = "docs/semantics/PROFILE_CARD.md"
+        card_f = [self._f(card, "@@ -1 +1 @@\n-a\n+b", sha="a" * 40)]
+        card_f2 = [self._f(card, "@@ -1 +1 @@\n-a\n+b", sha="b" * 40)]
+        self.assertIsNone(self._verify(self._gh(card_f, card_f2, [{"filename": card}])))
+
+    def test_trust_model_base_drift_always_invalidates_carry_forward(self):
+        for pr_path in (
+            "theory/Anneal/Foo.lean",
+            "tests/bar.rs",
+            "tools/baz.rs",
+            "docs/design.md",
+            "trusted/lean/Trusted/MirSemantics.lean",
+        ):
+            with self.subTest(pr_path=pr_path):
+                pr_files = [self._f(pr_path, "@@ -1 +1 @@\n-a\n+b")]
+                self.assertIsNone(
+                    self._verify(self._gh(pr_files, pr_files, [{"filename": "docs/trust-model.md"}]))
+                )

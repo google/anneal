@@ -598,12 +598,19 @@ def _matches_gate2_identity(payload, head, base_sha, tree_sha,
     )
 
 
-# Rebase-only carry-forward. A base change may touch this PR file only when
-# the PR's own added and removed lines in it are unchanged: each line names
-# its file and digest, so a line's meaning does not depend on its context.
+# Rebase-only carry-forward. A base change may touch these machine-generated,
+# CI-verified manifest files only when the PR's own added and removed lines in
+# them are unchanged: `root-manifest.sha256` names path and digest on each line,
+# while `theory/bundle-manifest.json` `"sha256"`-only updates rely on
+# blob-pinning non-relaxed `theory/` PR files plus Gate 3
+# `regenerate_bundle --check`. (`docs/semantics/PROFILE_CARD.md` embeds a
+# whole-file `Canonical-Content-SHA256`, so verbatim +/- matching cannot carry
+# it forward and it remains excluded.)
 CARRY_FORWARD_OVERLAP_PATHS = frozenset({
     "trusted/root-manifest.sha256",
     "anneal/trusted/root-manifest.sha256",
+    "theory/bundle-manifest.json",
+    "anneal/theory/bundle-manifest.json",
 })
 # Base changes to the rules that govern reviews (or to this evaluator)
 # always need a new review: CI cannot tell whether they got stricter.

@@ -1042,11 +1042,11 @@ but from the `anneal-tc` image rather than through `nix build`.
 `nix build .#omnibus-archive` itself, and the omnibus budget in
 `anneal/ci/perf_budgets.json`, now run only after merge, on every `main` push
 in `anneal-perf.yml`, and during release in `release.yml`. Cold `main`-branch
-`lean-miri` builds are no longer exercised. `run_anneal_check.sh` restores the
-legacy job deadlines with `timeout`: 90 minutes for `ws-test`, `audit`,
-`installed-smoke`, `dogfood-full`, and `guard-mutation`, and 30 minutes for
-`clippy`, `flake-eval`, `ci-tests`, `sandbox`, `cargo-boundary`, and
-`ws-meta`; the `ci/scripts/run_*.sh` entrypoints
+`lean-miri` builds are no longer exercised. `run_anneal_check.sh` enforces job
+deadlines with `timeout`: 45 minutes for `ws-test`, `audit`, `installed-smoke`,
+`dogfood-full`, and `guard-mutation`, and 30 minutes for `clippy`,
+`flake-eval`, `ci-tests`, `sandbox`, `cargo-boundary`, and `ws-meta`; the
+`ci/scripts/run_*.sh` entrypoints
 are capped the same way. `ci-core` checks cannot read Git history, so
 `check_pr_hygiene.py` runs in `.github/workflows/anneal-pr-hygiene.yml` as the
 `PR hygiene` check, which the `main` ruleset requires alongside

@@ -15,13 +15,15 @@ if [[ $# -lt 1 ]]; then
   exit 2
 fi
 
-# Wall-clock limit in seconds for each mode. The two tiers mirror the legacy
-# `anneal-current.yml` job timeouts (90 and 30 minutes). An unlisted mode gets
-# the shorter tier so that a new mode added without an entry here fails fast
-# and visibly, prompting an explicit entry, rather than running unbounded.
+# Wall-clock limit in seconds for each mode. Heavy verification modes get 45
+# minutes (2700s, enough headroom over observed ~10-30m script runtimes while
+# preventing 72m+ zombie runner hangs on merge-queue shards), and lightweight
+# modes get 30 minutes (1800s). An unlisted mode gets the shorter tier so that
+# a new mode added without an entry here fails fast and visibly, prompting an
+# explicit entry, rather than running unbounded.
 check_timeout_secs() {
   case "$1" in
-    ws-test|audit|installed-smoke|dogfood-full|guard-mutation) echo 5400 ;;
+    ws-test|audit|installed-smoke|dogfood-full|guard-mutation) echo 2700 ;;
     clippy|flake-eval|ci-tests|structure-lint|sandbox|cargo-boundary|ws-meta) echo 1800 ;;
     *) echo 1800 ;;
   esac
@@ -404,6 +406,31 @@ resolve_audit_compile_workers() {
   fi
 }
 
+# Parse `<index>/<total>` (`1 <= index <= total`) for `ws-test` sharding.
+parse_ws_shard_spec() {
+  local spec="$1"
+  if [[ ! "$spec" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]]; then
+    echo "error: invalid SHARD_SPEC (expected <index>/<total>): $spec" >&2
+    return 1
+  fi
+  WS_SHARD_INDEX="${BASH_REMATCH[1]}"
+  WS_SHARD_TOTAL="${BASH_REMATCH[2]}"
+  if (( WS_SHARD_INDEX > WS_SHARD_TOTAL )); then
+    echo "error: SHARD_SPEC index exceeds total: $spec" >&2
+    return 1
+  fi
+}
+
+# Return 0 iff shard `idx` of `total` owns the dedicated workload at `offset`.
+# Offsets 5..9 map to light tail shards 15, 14, 13, 12, 11 at N=20 (avoiding
+# the low-index `count:` small-binary pileup on shards 1..7) and wrap modulo
+# `total` so every dedicated workload runs on exactly one shard for any N >= 1.
+ws_test_slot_matches() {
+  local idx="$1" total="$2" offset="$3" slot
+  slot=$(( (((total - 1 - offset) % total) + total) % total + 1 ))
+  (( idx == slot ))
+}
+
 verify_root_tcb_manifest
 
 unset ANNEAL_MIRI_CACHE_DIR ANNEAL_TEST_ARCHIVE ANNEAL_TEST_CASE
@@ -747,6 +774,7 @@ case "$MODE" in
 
   ws-test)
     : "${SHARD_SPEC:?}"
+    parse_ws_shard_spec "$SHARD_SPEC"
     verify_bwrap_sandbox
     RUST_TC="$(readlink -f /opt/anneal-nix/rust-toolchain)"
     MIRI_OVERLAY_PATH="${SCRATCH_ROOT}/anneal-miri-overlay.tar"
@@ -779,7 +807,18 @@ case "$MODE" in
       --cache-root "$INSTALL_CACHE" \
       --root "$INSTALL_ROOT" \
       --require-miri
-    if [[ "$SHARD_SPEC" == 1/* ]]; then
+    # Isolate the four 4-thread-exclusive nextest groups (mirroring
+    # `.config/nextest.toml`) and `check_mir_differential.py` onto distinct
+    # light tail shards (shards 11..15 at N=20) so they neither pile onto
+    # `count:1/20` (which already receives the first test of every small
+    # binary) nor collide on the same shard (as `correspondence` and
+    # `sharded_cyclic_crate` did under `count:10/20`).
+    WS_HEAVY_CORRESP='binary(boundary_audit) & test(/pass2_module_isolation::correspondence/)'
+    WS_HEAVY_CYCLIC='test(/sharded_cyclic_crate_verifies_cross_shard_dag_id_tree_and_incremental_cache/)'
+    WS_HEAVY_BATCH='binary(batch_verify)'
+    WS_HEAVY_KERNEL_PHYSICS='binary(kernel_physics)'
+    WS_HEAVY_ALL="(${WS_HEAVY_CORRESP}) | (${WS_HEAVY_CYCLIC}) | (${WS_HEAVY_BATCH}) | (${WS_HEAVY_KERNEL_PHYSICS})"
+    if ws_test_slot_matches "$WS_SHARD_INDEX" "$WS_SHARD_TOTAL" 9; then
       cargo build --locked --offline -p anneal-differential-tests \
         --bin anneal-diff \
         "${FULL_OPT_ARGS[@]}"
@@ -794,9 +833,34 @@ case "$MODE" in
         --expect-capture-source env_anneal_capture \
         "${DIFF_CHECK_ARGS[@]}"
     fi
+    if ws_test_slot_matches "$WS_SHARD_INDEX" "$WS_SHARD_TOTAL" 5; then
+      cargo nextest run --workspace --locked --offline \
+        "${FULL_OPT_ARGS[@]}" \
+        --no-fail-fast --failure-output immediate \
+        -E "${WS_HEAVY_CORRESP}"
+    fi
+    if ws_test_slot_matches "$WS_SHARD_INDEX" "$WS_SHARD_TOTAL" 7; then
+      cargo nextest run --workspace --locked --offline \
+        "${FULL_OPT_ARGS[@]}" \
+        --no-fail-fast --failure-output immediate \
+        -E "${WS_HEAVY_CYCLIC}"
+    fi
+    if ws_test_slot_matches "$WS_SHARD_INDEX" "$WS_SHARD_TOTAL" 8; then
+      cargo nextest run --workspace --locked --offline \
+        "${FULL_OPT_ARGS[@]}" \
+        --no-fail-fast --failure-output immediate \
+        -E "${WS_HEAVY_BATCH}"
+    fi
+    if ws_test_slot_matches "$WS_SHARD_INDEX" "$WS_SHARD_TOTAL" 6; then
+      cargo nextest run --workspace --locked --offline \
+        "${FULL_OPT_ARGS[@]}" \
+        --no-fail-fast --failure-output immediate \
+        -E "${WS_HEAVY_KERNEL_PHYSICS}"
+    fi
     cargo nextest run --workspace --locked --offline \
       "${FULL_OPT_ARGS[@]}" \
       --no-fail-fast --failure-output immediate \
+      -E "not (${WS_HEAVY_ALL})" \
       --partition "count:${SHARD_SPEC}"
     ;;
 
