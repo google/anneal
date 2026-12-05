@@ -253,3 +253,6 @@ fn invalid_allow_unstable_feature_values_rejected_across_routes() {
         }
     }
 }
+
+#[path = "capture_forwarding/stage_checker_config_and_export_edges.rs"]
+mod stage_checker_config_and_export_edges;
