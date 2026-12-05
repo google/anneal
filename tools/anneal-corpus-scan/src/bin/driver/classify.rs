@@ -37,7 +37,11 @@ enum TyCtx {
     Data,
 }
 
-fn is_global_alloc<'tcx>(tcx: TyCtxt<'tcx>, args: ty::GenericArgsRef<'tcx>, idx: usize) -> bool {
+pub(super) fn is_global_alloc<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+    idx: usize,
+) -> bool {
     match args.get(idx).and_then(|a| a.as_type()) {
         None => true,
         Some(t) => matches!(
@@ -385,7 +389,10 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                         let ok = !self.is_sig
                             && m.is_not()
                             && im.is_not()
-                            && matches!(*ipt.kind(), ty::Int(_) | ty::Uint(_));
+                            && !matches!(
+                                *ipt.kind(),
+                                ty::Slice(..) | ty::Str | ty::Ref(..) | ty::RawPtr(..)
+                            );
                         if !ok {
                             blk(self.rec, B_MIXED);
                         }
@@ -572,6 +579,20 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
         }
         self.visiting.pop();
     }
+}
+
+pub(super) fn has_ty_blockers<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let mut rec = RawFunctionInput::default();
+    let mut cls = TyClassifier {
+        tcx,
+        rec: &mut rec,
+        visiting: Vec::new(),
+        has_ref: false,
+        has_raw_ptr: false,
+        is_sig: true,
+    };
+    cls.check(t, TyCtx::Local, false, 0);
+    !rec.direct_blockers.is_empty()
 }
 
 pub(super) fn classify_body<'tcx>(
