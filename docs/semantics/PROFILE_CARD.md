@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       b9cd4a7f62e90d5518b822b74927ba4efd712fe39e9f834ad76f2ca6d0ffce23 -->
+       b479d506400c085bc19afc4bdd6005cc4502323cf3117846ebbaf4fcbc76e1ef -->
 
 # Anneal Semantics Profile Card
 
@@ -40,7 +40,7 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `b9cd4a7f62e90d5518b822b74927ba4efd712fe39e9f834ad76f2ca6d0ffce23` |
+| Canonical Content Hash (`SHA-256`) | `b479d506400c085bc19afc4bdd6005cc4502323cf3117846ebbaf4fcbc76e1ef` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
@@ -74,7 +74,7 @@ construct-by-construct support tables.
 | :--- | :--- | :--- |
 | **Top-level theorem roots** | `Trusted.UnitTheorem`, `Trusted.CrateTheorem` | `Trusted.UnitTheoremV2`, `Trusted.CrateTheoremV2`, envelope roots |
 | **Target ABI** | 64-bit little-endian scalar model (`pointerWidthBits = 64`) | 64-bit little-endian natural-alignment ABI (`1, 2, 4, 8, 16` for `i8`..`i128`, `8` for `isize`/ptrs; `rustc` struct layouts) |
-| **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds single-level `&T`/`&mut T`/`*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, bounded intra-body `&&T`/`& &mut T` |
+| **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds single-level `&T`/`&mut T`/`*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `core::num::NonZero<Int>` (primitive integer payloads only, excluding `NonZero<char>`), `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, bounded intra-body `&&T`/`& &mut T` |
 | **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (refuses bodies mixing refs and non-`FakeForPtrMetadata` raw pointers) |
 | **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds `CoreCallOp` (`69` closed `core`/`alloc` contracts), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `Drop` glue, `--panic abort` safe aborts |
 | **Correspondence status** | **Locked in Pass 2:** `25` locked `lean-miri` claims; **kernel-replayed (unlocked statements):** `39` MiniRust theorems (`58` spec anchors) | **Unlocked / domain-relativized:** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); no universal locked claim yet |

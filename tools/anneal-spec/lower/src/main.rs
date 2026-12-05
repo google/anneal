@@ -34,7 +34,10 @@ usage: anneal-spec-lower [--src-root DIR] [SELECTION] [--format v1|v2-module|v2-
                          [--crate-path PATH] (--out-dir DIR | --check DIR) FILE...
 
 Lowers the `anneal::spec` items and `anneal::external_spec!` blocks in FILE...
-to one specification unit. Every item in FILE... is checked, selected or not.
+to one specification unit. Unselected items still undergo mode-independent
+checks (parsing, type-checking, and mode-independent effect conflicts); format-
+and panic-strategy-specific effect diagnostics apply only to selected items (or
+to every item when no selection is given).
 
   --src-root DIR    Resolve FILE relative to DIR and derive each file's module
                     path from its location (`a/b.rs` is `a::b`). Without it,
@@ -61,7 +64,11 @@ to one specification unit. Every item in FILE... is checked, selected or not.
                     spec-surface.golden.json).
   --panic abort|unwind
                     Target panic strategy for `--format v2-specs` (defaults to
-                    `abort`; ignored by `v1` and `v2-module`).
+                    `abort`; ignored by `v1` and `v2-module`). Under `--panic
+                    unwind`, Profile v2 currently fails closed (`.fault
+                    .unsupported`) on every panic, so `noUnwind := false` and
+                    `postUnwind` only become usable for panicking paths once
+                    unwinding semantics are modeled.
   --crate-slug S    The crate component of the v2-module namespace.
   --scope unit|crate
                     Verification scope recorded in `MirEnvelopeSpec.gaps`

@@ -1001,8 +1001,9 @@ fn v2_specs_capture_json_panic_parity_non_zero_and_never_help() {
     assert_eq!(nz_sig.params_lean, vec![".nonZero .i32 false"]);
     assert!(!cap_nz.bodies[1].has_raw_ptr_local);
 
-    // 3. `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` help under `--format v2-specs
-    //    --panic abort` suggests `may_abort` and omits `may_unwind`.
+    // 3. `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` help under
+    //    `--format v2-specs --panic abort` suggests `may_abort` and omits
+    //    `may_unwind`.
     let never_src = [Source {
         label: "never.rs".into(),
         text: "anneal::external_spec! { #[anneal::spec(no_panic)] fn die() -> !; }".into(),
@@ -1018,4 +1019,91 @@ fn v2_specs_capture_json_panic_parity_non_zero_and_never_help() {
     let help = errs[0].diag.help.as_deref().unwrap_or("");
     assert!(help.contains("may_abort"), "{help}");
     assert!(!help.contains("may_unwind"), "{help}");
+}
+
+#[test]
+fn unselected_items_do_not_trigger_mode_specific_effect_rejections() {
+    let mixed = [Source {
+        label: "lib.rs".into(),
+        text: r#"
+#[anneal::spec(claim = "c_abort", may_abort, ensures(|r| r == x))]
+pub fn f_abort(x: u32) -> u32 { x }
+
+#[anneal::spec(claim = "c_unwind", may_unwind, ensures(|r| r == x))]
+pub fn f_unwind(x: u32) -> u32 { x }
+
+#[anneal::spec(claim = "c_abort_nounwind", may_panic, no_unwind, ensures(|r| r == x))]
+pub fn f_abort_nounwind(x: u32) -> u32 { x }
+
+#[anneal::spec(claim = "c_clean", total, ensures(|r| r == x))]
+pub fn f_clean(x: u32) -> u32 { x }
+"#
+        .into(),
+        module: Vec::new(),
+    }];
+
+    // 1. Selecting `c_clean` under `--format v2-module` must succeed even when
+    //    unselected items in the same file use `may_abort` or
+    //    `may_panic, no_unwind`.
+    let out = lower_with(
+        &mixed,
+        &Options {
+            format: Format::V2Module,
+            crate_slug: Some("demo".into()),
+            claim: Some("c_clean".into()),
+            ..Options::default()
+        },
+    )
+    .unwrap_or_else(|es| {
+        panic!("unselected may_abort must not break v2-module claim: {}", es[0].diag.message)
+    });
+    assert!(out.spec_lean.contains("f_clean"));
+
+    // 2. Selecting `c_clean` under `--format v2-specs --panic abort` must
+    //    succeed even when an unselected item uses `may_unwind`.
+    let out_abort = lower_with(
+        &mixed,
+        &Options {
+            format: Format::V2Specs,
+            panic: PanicStrategy::Abort,
+            claim: Some("c_clean".into()),
+            ..Options::default()
+        },
+    )
+    .unwrap_or_else(|es| {
+        panic!(
+            "unselected may_unwind must not break v2-specs --panic abort claim: {}",
+            es[0].diag.message
+        )
+    });
+    assert!(out_abort.spec_lean.contains("f_clean"));
+
+    // 3. Selecting `c_unwind` under `--format v2-specs --panic abort` still
+    //    fails closed with `E_ANNEAL_MAY_UNWIND_UNDER_ABORT`.
+    let err_unwind = lower_with(
+        &mixed,
+        &Options {
+            format: Format::V2Specs,
+            panic: PanicStrategy::Abort,
+            claim: Some("c_unwind".into()),
+            ..Options::default()
+        },
+    )
+    .err()
+    .expect("selected may_unwind under --panic abort must fail");
+    assert_eq!(err_unwind[0].diag.code, "E_ANNEAL_MAY_UNWIND_UNDER_ABORT");
+
+    // 4. Selecting `c_abort` under `--format v2-module` still fails closed.
+    let err_abort = lower_with(
+        &mixed,
+        &Options {
+            format: Format::V2Module,
+            crate_slug: Some("demo".into()),
+            claim: Some("c_abort".into()),
+            ..Options::default()
+        },
+    )
+    .err()
+    .expect("selected may_abort under v2-module must fail");
+    assert_eq!(err_abort[0].diag.code, "E_ANNEAL_UNSUPPORTED_CLAUSE");
 }

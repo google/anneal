@@ -317,7 +317,6 @@ fn resolve_capture_bodies<'a>(
     fns: &[(&ast::SpecFn, check::LoweredFn)],
     opts: &'a Options,
 ) -> Result<CaptureResolution<'a>, Vec<LowerError>> {
-    let _ = fns;
     let Some(cap) = &opts.capture else {
         return Ok(CaptureResolution {
             scope: opts.scope,
@@ -531,10 +530,12 @@ fn resolve_capture_bodies<'a>(
 
 /// Parses, checks, and lowers the items of `sources` that `opts` selects.
 ///
-/// Every item is checked, selected or not, so a selection never hides an
-/// error. When selecting, only the `#[anneal::pure]` helpers the selected
-/// items reach are emitted; without a selection the output is exactly
-/// [`lower`]'s.
+/// Unselected items still undergo mode-independent checks (parsing,
+/// type-checking, and mode-independent effect conflicts), while format- and
+/// panic-strategy-specific effect diagnostics apply only to selected items (or
+/// to every item when no selection is given). When selecting, only the
+/// `#[anneal::pure]` helpers the selected items reach are emitted; without a
+/// selection the output is exactly [`lower`]'s.
 pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<LowerError>> {
     let (namespace, lean_module) = opts.validate_names().map_err(|msg| {
         vec![LowerError {
@@ -542,7 +543,8 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             diag: Diagnostic::new("E_ANNEAL_INVALID_OPTIONS", Span::call_site(), msg),
         }]
     })?;
-    let a = analyze_with_mode(sources, &namespace, opts.format, opts.panic)?;
+    let analyze_mode = if opts.selecting() { None } else { Some((opts.format, opts.panic)) };
+    let a = analyze_with_mode(sources, &namespace, analyze_mode)?;
     if a.fns.is_empty() {
         return Err(vec![LowerError {
             file: 0,
@@ -837,18 +839,16 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
 fn analyze_with_mode(
     sources: &[Source],
     namespace: &str,
-    format: Format,
-    panic: PanicStrategy,
+    mode: Option<(Format, PanicStrategy)>,
 ) -> Result<Analysis, Vec<LowerError>> {
-    analyze_with_quant_uses_and_mode(sources, namespace, &BTreeMap::new(), format, panic)
+    analyze_with_quant_uses_and_mode(sources, namespace, &BTreeMap::new(), mode)
 }
 
 pub(crate) fn analyze_with_quant_uses_and_mode(
     sources: &[Source],
     namespace: &str,
     quant_uses: &BTreeMap<usize, Vec<check::QuantUse>>,
-    format: Format,
-    panic: PanicStrategy,
+    mode: Option<(Format, PanicStrategy)>,
 ) -> Result<Analysis, Vec<LowerError>> {
     let (fns, mut helpers) = collect(sources)?;
     let mut errors = Vec::new();
@@ -898,7 +898,7 @@ pub(crate) fn analyze_with_quant_uses_and_mode(
     let mut lowered_fns = Vec::new();
     for f in &fns {
         let q_uses = quant_uses.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
-        match check::lower_fn_with_quant_uses_and_mode(f, &sigs, &runtime, q_uses, format, panic) {
+        match check::lower_fn_with_quant_uses_and_mode(f, &sigs, &runtime, q_uses, mode) {
             Ok(l) => lowered_fns.push(l),
             Err(ds) => errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d })),
         }

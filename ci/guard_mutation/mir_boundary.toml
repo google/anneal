@@ -141,6 +141,53 @@ theorem_name = "refute_boundary_v2_safe_contract_post_abort_default"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_v2_effect_mask_no_unwind_default"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "EffectMaskV2 defaults noUnwind to true"
+anchor = """
+structure EffectMaskV2 where
+  allowAbort : Bool := false
+  noUnwind : Bool := true"""
+replacement = """
+structure EffectMaskV2 where
+  allowAbort : Bool := false
+  noUnwind : Bool := false"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_effect_mask_no_unwind_default"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_safe_contract_post_unwind_default"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "SafeContractV2 defaults postUnwind to False"
+anchor = """
+  postAbort : Query → CallerMemory → Prop := fun _ _ => False
+  postUnwind : Query → CallerMemory → Prop := fun _ _ => False"""
+replacement = """
+  postAbort : Query → CallerMemory → Prop := fun _ _ => False
+  postUnwind : Query → CallerMemory → Prop := fun _ _ => True"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_safe_contract_post_unwind_default"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_safe_contract_unwound_gate"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "SafeContractV2.post gates .unwound on effects.noUnwind = false"
+anchor = """
+  | .unwound callerMem =>
+    contract.effects.noUnwind = false ∧ contract.postUnwind q callerMem"""
+replacement = """
+  | .unwound callerMem =>
+    True ∧ contract.postUnwind q callerMem"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_safe_contract_unwound_gate"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_v2_body_fake_address_of_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"

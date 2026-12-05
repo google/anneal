@@ -181,12 +181,12 @@ pub fn emit_checks(
         claim: opts.claim.clone(),
         ..crate::Options::default()
     };
+    let selecting = !opts.targets.is_empty() || opts.claim.is_some();
     let analysis = crate::analyze_with_quant_uses_and_mode(
         &sanitized,
         check::SPEC_NAMESPACE,
         &quant_uses,
-        opts.format,
-        opts.panic,
+        if selecting { None } else { Some((opts.format, opts.panic)) },
     )?;
     let san_maps: Vec<SourceMap<'_>> = sanitized.iter().map(|s| SourceMap::new(&s.text)).collect();
     if analysis.fns.is_empty() {
@@ -220,8 +220,29 @@ pub fn emit_checks(
     if !unmatched_quantifiers.is_empty() {
         return Err(unmatched_quantifiers);
     }
-    let selected: Vec<&SpecFn> = if !opts.targets.is_empty() || opts.claim.is_some() {
-        crate::select(&analysis.fns, &lower_opts)?
+    let selected: Vec<&SpecFn> = if selecting {
+        let sel = crate::select(&analysis.fns, &lower_opts)?;
+        // Enforce format- and panic-strategy-specific effect diagnostics on
+        // the selected items (deferred during whole-file analysis so
+        // mixed-format crate sources stay valid).
+        let mut mode_errors = Vec::new();
+        let mode_uses = check::Uses::default();
+        for f in &sel {
+            let q_uses = quant_uses.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
+            if let Err(ds) = check::lower_fn_with_quant_uses_and_mode(
+                f,
+                &analysis.sigs,
+                &mode_uses,
+                q_uses,
+                Some((opts.format, opts.panic)),
+            ) {
+                mode_errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d }));
+            }
+        }
+        if !mode_errors.is_empty() {
+            return Err(mode_errors);
+        }
+        sel
     } else {
         analysis.fns.iter().collect()
     };
