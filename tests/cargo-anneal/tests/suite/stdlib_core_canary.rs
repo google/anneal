@@ -18,6 +18,10 @@
 //! 2. Verbatim sysroot `library/core/src/lib.rs`
 //!    `str::validations::utf8_is_cont_byte` when the selected sysroot includes
 //!    `rust-src` (matching `tests/rustc-capture/tests/stdlib_capture`).
+//! 3. An untainted Profile v2 `#![no_std]` `zerocopy`-style byte-slice +
+//!    `core::cmp::Ordering` canary exercising real sysroot
+//!    `core::slice::<impl [T]>::is_empty` and `core::cmp::Ordering`, plus a
+//!    fail-closed negative control rejecting a falsified specification.
 
 use std::{ffi::OsStr, fs};
 
@@ -441,4 +445,226 @@ fn verbatim_sysroot_core_utf8_is_cont_byte_verify_e2e() {
         "expected unauthenticated_stdlib_crate in taint_reasons: {receipt:?}"
     );
     assert_eq!(receipt.configuration["stdlib_crate"], json!("core"), "{receipt:?}");
+}
+
+// Synthetic `zerocopy`-style `#![no_std]` byte-slice canary (not a verbatim
+// `google/zerocopy` item) linking sysroot `core` and verifying
+// `core::slice::<impl [T]>::is_empty` (via trusted `CoreCallOp.sliceIsEmpty`)
+// alongside `core::cmp::Ordering::{Equal, Greater}` in Profile v2, independent
+// of the unbundled zero-`CoreCallOp` models in `Anneal.Stdlib.{Slice,Convert}`.
+const ZEROCOPY_SLICE_ORD_SOURCE: &str = r#"#![no_std]
+
+use core::cmp::Ordering;
+
+pub fn cmp_slice_len_to_zero(bytes: &[u8]) -> Ordering {
+    if bytes.is_empty() {
+        Ordering::Equal
+    } else {
+        Ordering::Greater
+    }
+}
+"#;
+
+const ZEROCOPY_SLICE_ORD_SPEC_DECLS: &str = r#"namespace Spec
+
+open Trusted.MirAst Trusted.MirSemantics
+
+def expectedOrd (len : UInt64) : OrderingVal :=
+  if Nat.beq len.toNat 0 then .equal else .greater
+
+def cmpSliceLenSpec (program : Program) : Prop :=
+  match Trusted.MirSemantics.getElem? program.bodies 0 with
+  | none => False
+  | some body =>
+    ∀ q : Query, ValidEntryArgsV2 body q →
+      match q.args with
+      | [.slicePtr _ len] =>
+        let entry := entryProgForBody program 0
+        let out := TerminalOut.returned ⟨.ordering (expectedOrd len), q.callerMem⟩
+        WellFormedV2 entry q ∧ BehaviorV2 entry q out ∧ ¬ DivergesV2 entry q
+      | _ => False
+
+noncomputable def specs : SpecsV2 := ⟨fun _ _ => True, cmpSliceLenSpec⟩
+
+end Spec"#;
+
+// Negative control: swaps `Equal` and `Greater` so the proof must fail on the
+// semantic mismatch itself during kernel audit.
+const ZEROCOPY_SLICE_ORD_BAD_SPEC_DECLS: &str = r#"namespace Spec
+
+open Trusted.MirAst Trusted.MirSemantics
+
+def expectedOrd (len : UInt64) : OrderingVal :=
+  if Nat.beq len.toNat 0 then .greater else .equal
+
+def cmpSliceLenSpec (program : Program) : Prop :=
+  match Trusted.MirSemantics.getElem? program.bodies 0 with
+  | none => False
+  | some body =>
+    ∀ q : Query, ValidEntryArgsV2 body q →
+      match q.args with
+      | [.slicePtr _ len] =>
+        let entry := entryProgForBody program 0
+        let out := TerminalOut.returned ⟨.ordering (expectedOrd len), q.callerMem⟩
+        WellFormedV2 entry q ∧ BehaviorV2 entry q out ∧ ¬ DivergesV2 entry q
+      | _ => False
+
+noncomputable def specs : SpecsV2 := ⟨fun _ _ => True, cmpSliceLenSpec⟩
+
+end Spec"#;
+
+const ZEROCOPY_SLICE_ORD_PROOF_DECLS: &str = r#"namespace Proof
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+private theorem cmp_slice_exec (q : Query)
+    (hValid : ValidEntryArgsV2 Captured.body_0 q) :
+    match q.args with
+    | [.slicePtr _ len] =>
+      let entry := entryProgForBody Captured.program 0
+      let out := TerminalOut.returned ⟨.ordering (Spec.expectedOrd len), q.callerMem⟩
+      WellFormedV2 entry q ∧ BehaviorV2 entry q out ∧ ¬ DivergesV2 entry q
+    | _ => False := by
+  let ⟨ptrAid, ptrOff, sLen, hArgs, hCM, hSliceValid⟩ :=
+    validEntryArgsV2_slice_u8_inv (reqMut := .shared) rfl hValid
+  let sPtr : PtrVal := ⟨ptrAid, ptrOff, .isize⟩
+  rw [hArgs]
+  dsimp only
+  let m := entryMemoryWithCaller q.callerMem
+  have hInit :
+      initStateV2 (entryProgForBody Captured.program 0) q =
+        .ok (stateV2 (frameV2 0 0 0 [.immediate none,
+          .immediate (some (.slicePtr sPtr sLen)), .dead, .dead])
+          q.callerMem m) := by
+    have h0 := initStateV2_ok_of_admitted
+      (p := entryProgForBody Captured.program 0) (body := Captured.body_0)
+      rfl (by decide) hValid
+    rw [h0, hArgs]
+    rfl
+  have hIsEmptyCall :
+      execCoreCallOpWithMemOutcome m (.sliceIsEmpty (.int .i8 false))
+        [(.ref .shared (.slice (.int .i8 false)), .slicePtr sPtr sLen)]
+        .bool = .ok (.bool (Nat.beq sLen.toNat 0)) m := by
+    unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+      execCoreCallWithMemOutcome execCoreContractOpOutcome
+      execCoreContractOpInfallible
+    dsimp only
+    rw [hSliceValid]
+    rfl
+  have hExec :
+      execProgV2 (entryProgForBody Captured.program 0) 20 q
+        (fun o => o = .returned ⟨.ordering (Spec.expectedOrd sLen), q.callerMem⟩) := by
+    unfold execProgV2
+    rw [hInit]
+    dsimp only
+    -- bb0: StorageLive _2, StorageLive _3, _3 = &(*_1),
+    -- _2 = sliceIsEmpty(move _3)
+    apply execOutcomeStateV2_step (by rfl)
+    apply execOutcomeStateV2_step (by rfl)
+    apply execOutcomeStateV2_step (evalStepV2_assign_local rfl rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok rfl rfl rfl hSliceValid) rfl)
+    apply execOutcomeStateV2_step (evalStepV2_coreCall_ok (callers := []) rfl
+      rfl rfl rfl rfl rfl rfl rfl hIsEmptyCall rfl)
+    dsimp only [stackStateV2, frameV2]
+    -- bb1: switchInt(move _2) -> bb2 (true / Equal) or bb3 (false / Greater)
+    unfold Spec.expectedOrd
+    cases hEmp : Nat.beq sLen.toNat 0 with
+    | true =>
+      -- bb1 -> bb2: StorageDead _3, _0 = Ordering::Equal, goto bb4,
+      -- StorageDead _2, return
+      apply execOutcomeStateV2_step (by rfl)
+      apply execOutcomeStateV2_step (by rfl)
+      apply execOutcomeStateV2_step (by rfl)
+      apply execOutcomeStateV2_step (by rfl)
+      apply execOutcomeStateV2_step (by rfl)
+      apply execOutcomeStateV2_done
+        (evalStepV2_return_entry_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+      rfl
+    | false =>
+      -- bb1 -> bb3: StorageDead _3, _0 = Ordering::Greater, goto bb4,
+      -- StorageDead _2, return
+      apply execOutcomeStateV2_step (by rfl)
+      apply execOutcomeStateV2_step (by rfl)
+      apply execOutcomeStateV2_step (by rfl)
+      apply execOutcomeStateV2_step (by rfl)
+      apply execOutcomeStateV2_step (by rfl)
+      apply execOutcomeStateV2_done
+        (evalStepV2_return_entry_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+      rfl
+  let ⟨hWf, hBeh, hNdiv, _⟩ := spec_and_behaviorV2_of_exec_eq hExec
+  exact ⟨hWf, hBeh, hNdiv⟩
+
+public theorem verify : Expected.claim := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
+  · intro defId body hBody
+    cases defId with
+    | zero =>
+      cases hBody
+      refine ⟨rfl, rfl, fun q hValid _ => ?_⟩
+      have hRes := cmp_slice_exec q hValid
+      let ⟨_, _, _, hArgs, _, _⟩ :=
+        validEntryArgsV2_slice_u8_inv (reqMut := .shared) rfl hValid
+      rw [hArgs] at hRes
+      exact hRes.1
+    | succ _ => cases hBody
+  · intro q hValid
+    exact cmp_slice_exec q hValid
+
+end Proof"#;
+
+#[test]
+fn zerocopy_style_slice_and_ordering_verify_e2e() {
+    let spec = lean_module_source(
+        "public import Trusted.MirSemantics\n\n@[expose] public section",
+        &format!("{ZEROCOPY_SLICE_ORD_SPEC_DECLS}\n\nend"),
+    );
+    let proof = lean_module_source(
+        "public import Expected\nimport Anneal.MirWp.V2Memory\nimport Anneal.MirWp.V2ReturnMem\nimport Anneal.MirWp.V2StepShield",
+        ZEROCOPY_SLICE_ORD_PROOF_DECLS,
+    );
+    let staged = stage_work_files(
+        "anneal-zc-slice-ord-canary-",
+        &[
+            ("lib.rs", ZEROCOPY_SLICE_ORD_SOURCE.as_bytes()),
+            ("Spec.lean", spec.as_bytes()),
+            ("Proof.lean", proof.as_bytes()),
+        ],
+    );
+
+    let inv = verify_invocation(&[
+        OsStr::new("rustc"),
+        OsStr::new("lib.rs"),
+        OsStr::new("--crate-name"),
+        OsStr::new("zc_slice_ord_canary"),
+        OsStr::new("--edition"),
+        OsStr::new("2024"),
+        OsStr::new("--select"),
+        OsStr::new("cmp_slice_len_to_zero"),
+        OsStr::new("--spec-file"),
+        OsStr::new("Spec=Spec.lean"),
+        OsStr::new("--proof-file"),
+        OsStr::new("Proof=Proof.lean"),
+    ]);
+    let run = run_verify_inv(&staged, &inv);
+    let receipt = expect_verified(&run, "selected_unit_verified", true);
+    assert!(
+        receipt.taint_reasons.is_empty(),
+        "expected untainted Profile v2 verification: {receipt:?}"
+    );
+
+    // Negative control: falsifying `expectedOrd` must fail closed (`audit`).
+    let bad_spec = lean_module_source(
+        "public import Trusted.MirSemantics\n\n@[expose] public section",
+        &format!("{ZEROCOPY_SLICE_ORD_BAD_SPEC_DECLS}\n\nend"),
+    );
+    let bad_staged = stage_work_files(
+        "anneal-zc-slice-ord-canary-neg-",
+        &[
+            ("lib.rs", ZEROCOPY_SLICE_ORD_SOURCE.as_bytes()),
+            ("Spec.lean", bad_spec.as_bytes()),
+            ("Proof.lean", proof.as_bytes()),
+        ],
+    );
+    let bad_run = run_verify_inv(&bad_staged, &inv);
+    expect_failed(&bad_run, 1, "proof_failed", Some("audit"), "OrderingVal");
 }
