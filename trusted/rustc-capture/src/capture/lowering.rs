@@ -8,7 +8,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use rustc_hir::LangItem;
 use rustc_hir::def::DefKind;
@@ -17,14 +16,17 @@ use rustc_span::FileName;
 use rustc_span::def_id::{LOCAL_CRATE, LocalDefId};
 use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 
-use crate::{Args, Failure, ctfe, extract, identity, ir, mono, tripwires};
+use crate::{Failure, ctfe, extract, ir, mono, tripwires};
 
 use super::driver::{
-    CaptureArtifacts, FeaturePolicy, OBSERVED_HOOK, Reads, check_allowed_features,
+    Callbacks, CaptureArtifacts, FeaturePolicy, OBSERVED_HOOK, check_allowed_features,
     check_current_inputs, check_env_depinfo, check_no_ambient_builtin_macros, check_no_cfg_miri,
     check_no_custom_allocator, check_stdlib_capability, manifest_source_files,
     validate_allow_features_option, verified_profile_config, verify_session_sysroot,
     verify_sysroot_only_crates,
+};
+use super::isolation::{
+    IsolationVisitState, MirAuditMode, SelectedIsolationCheck, is_concrete_generic_args,
 };
 use super::scope::{
     CallableCollisionIndex, ExclusionIndex, MAX_CALLED_INSTANCES, MAX_INSTANTIATION_DEPTH,
@@ -32,15 +34,14 @@ use super::scope::{
     check_admitted_nominal_collisions, check_stub_hir_attrs, required, whole_crate_item,
 };
 
-pub(super) fn collect(
-    tcx: TyCtxt<'_>,
-    args: &Args,
-    declared_env: &BTreeMap<String, String>,
-    verified_sysroot: &Path,
-    verified_compiler: &identity::VerifiedCompiler,
-    scope: &ir::Scope,
-    reads: &Arc<Mutex<Reads>>,
-) -> Result<CaptureArtifacts, Failure> {
+pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArtifacts, Failure> {
+    let args = ctx.args;
+    let declared_env = ctx.declared_env;
+    let declared_externs = ctx.declared_externs;
+    let verified_sysroot = ctx.verified_sysroot;
+    let verified_compiler = ctx.verified_compiler;
+    let scope = ctx.scope;
+    let reads = &ctx.reads;
     // `has_errors` "excludes delayed bugs". `run_compiler` flushes those after
     // the callbacks return and panics if any exist without an emitted error;
     // `catch_fatal_errors` resumes that non-fatal unwind, so `run_capture`
@@ -69,7 +70,14 @@ pub(super) fn collect(
             requested_panic.as_str()
         )));
     }
-    verify_sysroot_only_crates(tcx, verified_sysroot, &args.target, requested_crate_type)?;
+    let pruned_extern_cnums = verify_sysroot_only_crates(
+        tcx,
+        verified_sysroot,
+        &args.target,
+        requested_crate_type,
+        scope,
+        declared_externs,
+    )?;
     let stdlib_crate = args.stdlib_crate.map(ir::StdlibCrate::from);
     let feature_policy = FeaturePolicy::of(args);
     validate_allow_features_option(&tcx.sess.opts, feature_policy).map_err(Failure::tool)?;
@@ -102,7 +110,7 @@ pub(super) fn collect(
         .lang_items()
         .iter()
         .any(|(lang_item, def)| def.is_local() && matches!(lang_item, LangItem::PanicImpl));
-    check_no_custom_allocator(tcx, stdlib_crate)?;
+    check_no_custom_allocator(tcx, stdlib_crate, &pruned_extern_cnums)?;
     // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.
     // Enforce the closed positive `#![feature(...)]` allowlist over
     // `tcx.features()` (both language and library features, including
@@ -130,6 +138,16 @@ pub(super) fn collect(
         return Err(Failure::unsupported(reason));
     }
     check_no_ambient_builtin_macros(tcx)?;
+    let isolation = SelectedIsolationCheck::new(
+        tcx,
+        pruned_extern_cnums.clone(),
+        declared_externs.keys().cloned().collect(),
+        args.allow_pruned_native_libraries
+            && matches!(scope, ir::Scope::SelectedUnit { .. })
+            && requested_crate_type == ir::CrateType::Lib
+            && stdlib_crate.is_none()
+            && !tcx.native_libraries(LOCAL_CRATE).is_empty(),
+    )?;
     if stdlib_crate.is_none() {
         ctfe::audit_after_analysis(tcx, None);
         ctfe::check_current_violations(None)?;
@@ -474,6 +492,7 @@ pub(super) fn collect(
         allow_foreign_exports: bool,
         exclusion_index: &'a ExclusionIndex,
         stub_index: &'a StubIndex,
+        isolation: &'a SelectedIsolationCheck,
         crate_facts: &'a tripwires::CrateFacts<'a>,
         raw_bodies: Vec<(LocalDefId, String, extract::ExtractedBody<'tcx>)>,
         /// The instance of each entry of `raw_bodies` that is an
@@ -489,6 +508,8 @@ pub(super) fn collect(
         /// Instances of generic functions called by captured bodies, with
         /// their instantiation depth, still to capture.
         instance_queue: VecDeque<(ty::Instance<'tcx>, u32)>,
+        reached_const_roots: HashSet<LocalDefId>,
+        isolation_state: IsolationVisitState<'tcx>,
         selected: Vec<ir::SelectedBody>,
         unsupported: Vec<ir::Unsupported>,
     }
@@ -524,6 +545,22 @@ pub(super) fn collect(
                     tcx,
                     TypingEnv::fully_monomorphized(),
                     &body_ref,
+                ) {
+                    Err(reason)
+                } else if let Err(reason) = self.isolation.check_hir_tree(
+                    tcx,
+                    target,
+                    false,
+                    &mut self.isolation_state,
+                    &mut self.reached_const_roots,
+                ) {
+                    Err(reason)
+                } else if let Err(reason) = self.isolation.check_mir_body(
+                    tcx,
+                    TypingEnv::post_analysis(tcx, target.to_def_id()),
+                    &body_ref,
+                    &mut self.isolation_state,
+                    &mut self.reached_const_roots,
                 ) {
                     Err(reason)
                 } else {
@@ -565,7 +602,15 @@ pub(super) fn collect(
             path: String,
         ) {
             let key = target.local_def_index.as_u32();
-            let result = check_stub_hir_attrs(tcx, target)
+            let result = self
+                .isolation
+                .check_stub_signature(
+                    tcx,
+                    target,
+                    &mut self.isolation_state,
+                    &mut self.reached_const_roots,
+                )
+                .and_then(|()| check_stub_hir_attrs(tcx, target))
                 .and_then(|()| extract::extract_stub_body(tcx, target, self.features));
             match result {
                 Ok(extracted) => {
@@ -670,6 +715,49 @@ pub(super) fn collect(
                     TypingEnv::fully_monomorphized(),
                     &resolved.body,
                 )?;
+                if self.isolation.is_active() {
+                    self.isolation.check_generic_args_with(
+                        tcx,
+                        instance.args,
+                        "called generic instance arguments",
+                        &mut self.isolation_state,
+                        &mut self.reached_const_roots,
+                    )?;
+                    if let Some(trait_did) = tcx.trait_of_assoc(instance.def_id())
+                        && is_concrete_generic_args(instance.args)
+                    {
+                        let trait_ref = ty::TraitRef::from_assoc(tcx, trait_did, instance.args);
+                        self.isolation.check_concrete_trait_impl_chain(
+                            tcx,
+                            trait_ref,
+                            "called generic instance trait impl",
+                            &mut self.isolation_state,
+                            &mut self.reached_const_roots,
+                        )?;
+                    }
+                    self.isolation.check_instantiated_predicates(
+                        tcx,
+                        instance.def_id(),
+                        instance.args,
+                        "called generic instance predicates",
+                        &mut self.isolation_state,
+                        &mut self.reached_const_roots,
+                    )?;
+                    self.isolation.check_hir_tree(
+                        tcx,
+                        resolved_local,
+                        false,
+                        &mut self.isolation_state,
+                        &mut self.reached_const_roots,
+                    )?;
+                    self.isolation.check_mir_body(
+                        tcx,
+                        TypingEnv::fully_monomorphized(),
+                        &resolved.body,
+                        &mut self.isolation_state,
+                        &mut self.reached_const_roots,
+                    )?;
+                }
                 extract::extract_instantiated_body(
                     tcx,
                     &resolved,
@@ -713,6 +801,7 @@ pub(super) fn collect(
         allow_foreign_exports: args.allow_foreign_exports,
         exclusion_index: &exclusion_index,
         stub_index: &stub_index,
+        isolation: &isolation,
         crate_facts: &crate_facts,
         raw_bodies: Vec::new(),
         raw_instances: Vec::new(),
@@ -722,6 +811,8 @@ pub(super) fn collect(
         visited_called_instances: HashSet::new(),
         callee_queue: VecDeque::new(),
         instance_queue: VecDeque::new(),
+        reached_const_roots: HashSet::new(),
+        isolation_state: IsolationVisitState::default(),
         selected: Vec::new(),
         unsupported,
     };
@@ -739,11 +830,134 @@ pub(super) fn collect(
         for inst in instantiations {
             match mono::instantiate_body(tcx, &inst.path, &inst.args) {
                 Ok(resolved) => {
+                    let inst_path = extract::instance_path(tcx, resolved.instance);
+                    let key = resolved.resolved_local.local_def_index.as_u32();
+                    if isolation.is_active() {
+                        let pre_check = (|| -> extract::Result<()> {
+                            for &(arg_did, arg_gargs) in &resolved.arg_defs {
+                                isolation.check_def_id(
+                                    tcx,
+                                    arg_did,
+                                    "instantiation generic argument",
+                                )?;
+                                if let Some(local) = arg_did.as_local() {
+                                    isolation.check_hir_tree(
+                                        tcx,
+                                        local,
+                                        false,
+                                        &mut state.isolation_state,
+                                        &mut state.reached_const_roots,
+                                    )?;
+                                }
+                                isolation.check_generic_args_with(
+                                    tcx,
+                                    arg_gargs,
+                                    "instantiation generic argument args",
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )?;
+                                isolation.check_instantiated_predicates(
+                                    tcx,
+                                    arg_did,
+                                    arg_gargs,
+                                    "instantiation generic argument predicates",
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )?;
+                            }
+                            for &pre_ty in &resolved.pre_norm_arg_tys {
+                                isolation.check_ty_mentions_with(
+                                    tcx,
+                                    pre_ty,
+                                    "instantiation pre-normalization alias type",
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )?;
+                            }
+                            isolation.check_generic_args_with(
+                                tcx,
+                                resolved.target_args,
+                                "instantiation target generic arguments",
+                                &mut state.isolation_state,
+                                &mut state.reached_const_roots,
+                            )?;
+                            if let Some(trait_did) =
+                                tcx.trait_of_assoc(resolved.target_local.to_def_id())
+                                && is_concrete_generic_args(resolved.target_args)
+                            {
+                                let trait_ref =
+                                    ty::TraitRef::from_assoc(tcx, trait_did, resolved.target_args);
+                                isolation.check_concrete_trait_impl_chain(
+                                    tcx,
+                                    trait_ref,
+                                    "instantiation target trait impl",
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )?;
+                            }
+                            isolation.check_instantiated_predicates(
+                                tcx,
+                                resolved.target_local.to_def_id(),
+                                resolved.target_args,
+                                "instantiation target predicates",
+                                &mut state.isolation_state,
+                                &mut state.reached_const_roots,
+                            )?;
+                            isolation.check_generic_args_with(
+                                tcx,
+                                resolved.instance.args,
+                                "instantiation generic arguments",
+                                &mut state.isolation_state,
+                                &mut state.reached_const_roots,
+                            )?;
+                            if let Some(trait_did) =
+                                tcx.trait_of_assoc(resolved.resolved_local.to_def_id())
+                                && is_concrete_generic_args(resolved.instance.args)
+                            {
+                                let trait_ref = ty::TraitRef::from_assoc(
+                                    tcx,
+                                    trait_did,
+                                    resolved.instance.args,
+                                );
+                                isolation.check_concrete_trait_impl_chain(
+                                    tcx,
+                                    trait_ref,
+                                    "instantiation resolved trait impl",
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )?;
+                            }
+                            isolation.check_instantiated_predicates(
+                                tcx,
+                                resolved.resolved_local.to_def_id(),
+                                resolved.instance.args,
+                                "instantiation resolved predicates",
+                                &mut state.isolation_state,
+                                &mut state.reached_const_roots,
+                            )?;
+                            if resolved.target_local != resolved.resolved_local {
+                                isolation.check_hir_tree(
+                                    tcx,
+                                    resolved.target_local,
+                                    false,
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )?;
+                            }
+                            Ok(())
+                        })();
+                        if let Err(reason) = pre_check {
+                            state.unsupported.push(ir::Unsupported {
+                                def_id: key,
+                                path: inst_path,
+                                reason,
+                            });
+                            continue;
+                        }
+                    }
                     if !state.seen_instances.insert(resolved.instance) {
                         continue;
                     }
-                    let inst_path = extract::instance_path(tcx, resolved.instance);
-                    let key = resolved.resolved_local.local_def_index.as_u32();
                     collisions.record_and_mark_instance(tcx, resolved.resolved_local, &inst_path);
                     collisions.check()?;
                     collisions.check_shadowed_external_crates(tcx)?;
@@ -778,6 +992,23 @@ pub(super) fn collect(
                     } else if let Err(reason) =
                         tripwires::check_mir_body(&crate_facts, &inst_path, &resolved.body)
                     {
+                        Err(reason)
+                    } else if let Err(reason) = (|| -> extract::Result<()> {
+                        isolation.check_hir_tree(
+                            tcx,
+                            resolved.resolved_local,
+                            false,
+                            &mut state.isolation_state,
+                            &mut state.reached_const_roots,
+                        )?;
+                        isolation.check_mir_body(
+                            tcx,
+                            TypingEnv::fully_monomorphized(),
+                            &resolved.body,
+                            &mut state.isolation_state,
+                            &mut state.reached_const_roots,
+                        )
+                    })() {
                         Err(reason)
                     } else {
                         extract::extract_instantiated_body(
@@ -908,13 +1139,376 @@ pub(super) fn collect(
             }
         }
     }
+    if isolation.is_active() {
+        for ((def, path, extracted), instance) in
+            state.raw_bodies.iter().zip(&state.raw_instances)
+        {
+            if extracted.is_external() {
+                continue;
+            }
+            if let Err(reason) = isolation.check_mentioned_items(
+                tcx,
+                *def,
+                *instance,
+                TypingEnv::fully_monomorphized(),
+                &mut state.isolation_state,
+                &mut state.reached_const_roots,
+            ) {
+                state.unsupported.push(ir::Unsupported {
+                    def_id: def.local_def_index.as_u32(),
+                    path: path.clone(),
+                    reason,
+                });
+            }
+        }
+    }
     if tcx.dcx().has_errors().is_some() {
         return Err(Failure::compiler("late compiler diagnostics prohibit capture"));
     }
     if !state.unsupported.is_empty() {
         return Err(Failure::unsupported_items(state.unsupported));
     }
+    let captured_def_indices: BTreeSet<u32> = state
+        .raw_bodies
+        .iter()
+        .filter(|(_, _, extracted)| !extracted.is_external())
+        .map(|(def, _, _)| def.local_def_index.as_u32())
+        .collect();
+    let has_foreign_mod_body = state.raw_bodies.iter().any(|(def, _, _)| {
+        tcx.opt_local_parent(*def)
+            .is_some_and(|parent| tcx.def_kind(parent) == DefKind::ForeignMod)
+    });
     ctfe::audit_after_analysis(tcx, stdlib_crate);
+    if isolation.is_active() {
+        let mut checked_ctfe_locals: HashSet<LocalDefId> = HashSet::new();
+        let mut checked_ctfe_instances: HashSet<ty::Instance<'_>> = HashSet::new();
+        let mut checked_aux_instances: HashSet<ty::Instance<'_>> = HashSet::new();
+        let mut seen_post_promoted = HashSet::new();
+        let empty_args = tcx.mk_args(&[]);
+        loop {
+            let reached_locals = ctfe::check_selected_const_roots_no_pruned_externs(
+                tcx,
+                &captured_def_indices,
+                &state.reached_const_roots,
+                &pruned_extern_cnums,
+                isolation.forbid_foreign_mod_refs,
+            )?;
+            let mut newly_added = false;
+            for local in reached_locals {
+                if !checked_ctfe_locals.insert(local) {
+                    continue;
+                }
+                newly_added = true;
+                let local_did = local.to_def_id();
+                if matches!(
+                    tcx.def_kind(local),
+                    DefKind::Impl { .. } | DefKind::Trait | DefKind::TraitAlias
+                ) {
+                    isolation
+                        .check_impl_or_trait_header(
+                            tcx,
+                            local,
+                            true,
+                            &mut state.isolation_state,
+                            &mut state.reached_const_roots,
+                        )
+                        .map_err(Failure::unsupported)?;
+                } else {
+                    isolation
+                        .check_hir_tree(
+                            tcx,
+                            local,
+                            true,
+                            &mut state.isolation_state,
+                            &mut state.reached_const_roots,
+                        )
+                        .map_err(Failure::unsupported)?;
+                }
+                if ctfe::has_ctfe_mir(tcx, local_did) {
+                    let ctfe_typing_env = TypingEnv::post_analysis(tcx, local_did);
+                    let ctfe_body = tcx.mir_for_ctfe(local_did);
+                    isolation
+                        .check_mir_body_inner(
+                            tcx,
+                            ctfe_typing_env,
+                            ctfe_body,
+                            MirAuditMode::Ctfe,
+                            &mut seen_post_promoted,
+                            &mut state.isolation_state,
+                            &mut state.reached_const_roots,
+                        )
+                        .map_err(Failure::unsupported)?;
+                    for (p_idx, p_body) in tcx.promoted_mir(local_did).iter_enumerated() {
+                        if seen_post_promoted.insert((local_did, empty_args, p_idx)) {
+                            isolation
+                                .check_mir_body_inner(
+                                    tcx,
+                                    ctfe_typing_env,
+                                    p_body,
+                                    MirAuditMode::Ctfe,
+                                    &mut seen_post_promoted,
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )
+                                .map_err(Failure::unsupported)?;
+                        }
+                    }
+                } else if matches!(tcx.def_kind(local), DefKind::Closure)
+                    && tcx.is_mir_available(local_did)
+                {
+                    let opt_body = tcx.optimized_mir(local_did);
+                    isolation
+                        .check_mir_body_inner(
+                            tcx,
+                            TypingEnv::post_analysis(tcx, local_did),
+                            opt_body,
+                            MirAuditMode::Auxiliary,
+                            &mut seen_post_promoted,
+                            &mut state.isolation_state,
+                            &mut state.reached_const_roots,
+                        )
+                        .map_err(Failure::unsupported)?;
+                }
+            }
+            let pending_ctfe_insts =
+                core::mem::take(&mut state.isolation_state.reached_ctfe_instances);
+            for inst in pending_ctfe_insts {
+                if !checked_ctfe_instances.insert(inst) {
+                    continue;
+                }
+                newly_added = true;
+                let inst_did = inst.def_id();
+                isolation
+                    .check_def_id(tcx, inst_did, "selected CTFE instance")
+                    .map_err(Failure::unsupported)?;
+                isolation
+                    .check_generic_args_with(
+                        tcx,
+                        inst.args,
+                        "selected CTFE instance args",
+                        &mut state.isolation_state,
+                        &mut state.reached_const_roots,
+                    )
+                    .map_err(Failure::unsupported)?;
+                isolation
+                    .check_instantiated_predicates(
+                        tcx,
+                        inst_did,
+                        inst.args,
+                        "selected CTFE instance predicates",
+                        &mut state.isolation_state,
+                        &mut state.reached_const_roots,
+                    )
+                    .map_err(Failure::unsupported)?;
+                if let Some(local) = inst_did.as_local()
+                    && ctfe::has_ctfe_mir(tcx, inst_did)
+                {
+                    state.reached_const_roots.insert(local);
+                    isolation
+                        .check_hir_tree(
+                            tcx,
+                            local,
+                            true,
+                            &mut state.isolation_state,
+                            &mut state.reached_const_roots,
+                        )
+                        .map_err(Failure::unsupported)?;
+                    if !inst.args.is_empty() && is_concrete_generic_args(inst.args) {
+                        let raw_inst = ty::Instance::new_raw(inst_did, inst.args);
+                        let ctfe_body = tcx.mir_for_ctfe(inst_did);
+                        let inst_body = raw_inst
+                            .try_instantiate_mir_and_normalize_erasing_regions(
+                                tcx,
+                                TypingEnv::fully_monomorphized(),
+                                ty::EarlyBinder::bind(ctfe_body.clone()),
+                            )
+                            .map_err(|_| {
+                                Failure::unsupported(format!(
+                                    "failed to instantiate CTFE MIR of `{}`",
+                                    tcx.def_path_str_with_args(inst_did, inst.args),
+                                ))
+                            })?;
+                        isolation
+                            .check_mir_body_inner(
+                                tcx,
+                                TypingEnv::fully_monomorphized(),
+                                &inst_body,
+                                MirAuditMode::Ctfe,
+                                &mut seen_post_promoted,
+                                &mut state.isolation_state,
+                                &mut state.reached_const_roots,
+                            )
+                            .map_err(Failure::unsupported)?;
+                        for (p_idx, p_body) in tcx.promoted_mir(inst_did).iter_enumerated() {
+                            if seen_post_promoted.insert((inst_did, inst.args, p_idx)) {
+                                let inst_p = raw_inst
+                                    .try_instantiate_mir_and_normalize_erasing_regions(
+                                        tcx,
+                                        TypingEnv::fully_monomorphized(),
+                                        ty::EarlyBinder::bind(p_body.clone()),
+                                    )
+                                    .map_err(|_| {
+                                        Failure::unsupported(format!(
+                                            "failed to instantiate CTFE promoted `{p_idx:?}` of \
+                                             `{}`",
+                                            tcx.def_path_str_with_args(inst_did, inst.args),
+                                        ))
+                                    })?;
+                                isolation
+                                    .check_mir_body_inner(
+                                        tcx,
+                                        TypingEnv::fully_monomorphized(),
+                                        &inst_p,
+                                        MirAuditMode::Ctfe,
+                                        &mut seen_post_promoted,
+                                        &mut state.isolation_state,
+                                        &mut state.reached_const_roots,
+                                    )
+                                    .map_err(Failure::unsupported)?;
+                            }
+                        }
+                    }
+                }
+            }
+            let pending_aux_insts =
+                core::mem::take(&mut state.isolation_state.reached_aux_instances);
+            for inst in pending_aux_insts {
+                if !checked_aux_instances.insert(inst) {
+                    continue;
+                }
+                newly_added = true;
+                let inst_did = inst.def_id();
+                isolation
+                    .check_def_id(tcx, inst_did, "selected auxiliary callable")
+                    .map_err(Failure::unsupported)?;
+                isolation
+                    .check_generic_args_with(
+                        tcx,
+                        inst.args,
+                        "selected auxiliary callable args",
+                        &mut state.isolation_state,
+                        &mut state.reached_const_roots,
+                    )
+                    .map_err(Failure::unsupported)?;
+                isolation
+                    .check_instantiated_predicates(
+                        tcx,
+                        inst_did,
+                        inst.args,
+                        "selected auxiliary callable predicates",
+                        &mut state.isolation_state,
+                        &mut state.reached_const_roots,
+                    )
+                    .map_err(Failure::unsupported)?;
+                if let ty::InstanceKind::DropGlue(_, Some(drop_ty)) = inst.def {
+                    isolation
+                        .check_drop_ty(
+                            tcx,
+                            drop_ty,
+                            "selected auxiliary drop glue",
+                            &mut state.isolation_state,
+                            &mut state.reached_const_roots,
+                        )
+                        .map_err(Failure::unsupported)?;
+                }
+                if let Some(local) = inst_did.as_local() {
+                    if stub_index.is_stubbed(local) {
+                        isolation
+                            .check_stub_signature(
+                                tcx,
+                                local,
+                                &mut state.isolation_state,
+                                &mut state.reached_const_roots,
+                            )
+                            .map_err(Failure::unsupported)?;
+                        continue;
+                    }
+                    isolation
+                        .check_hir_tree(
+                            tcx,
+                            local,
+                            false,
+                            &mut state.isolation_state,
+                            &mut state.reached_const_roots,
+                        )
+                        .map_err(Failure::unsupported)?;
+                    if tcx.is_mir_available(inst_did)
+                        && matches!(
+                            inst.def,
+                            ty::InstanceKind::Item(_)
+                                | ty::InstanceKind::ClosureOnceShim { .. }
+                                | ty::InstanceKind::ReifyShim(..)
+                                | ty::InstanceKind::VTableShim(_)
+                        )
+                    {
+                        let opt_body = tcx.optimized_mir(inst_did);
+                        if !inst.args.is_empty() && is_concrete_generic_args(inst.args) {
+                            let raw_inst = ty::Instance::new_raw(inst_did, inst.args);
+                            isolation
+                                .check_mentioned_items(
+                                    tcx,
+                                    local,
+                                    Some(raw_inst),
+                                    TypingEnv::fully_monomorphized(),
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )
+                                .map_err(Failure::unsupported)?;
+                            let inst_body = raw_inst
+                                .try_instantiate_mir_and_normalize_erasing_regions(
+                                    tcx,
+                                    TypingEnv::fully_monomorphized(),
+                                    ty::EarlyBinder::bind(opt_body.clone()),
+                                )
+                                .map_err(|_| {
+                                    Failure::unsupported(format!(
+                                        "failed to instantiate auxiliary MIR of `{}`",
+                                        tcx.def_path_str_with_args(inst_did, inst.args),
+                                    ))
+                                })?;
+                            isolation
+                                .check_mir_body_inner(
+                                    tcx,
+                                    TypingEnv::fully_monomorphized(),
+                                    &inst_body,
+                                    MirAuditMode::Auxiliary,
+                                    &mut seen_post_promoted,
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )
+                                .map_err(Failure::unsupported)?;
+                        } else {
+                            let aux_typing_env = TypingEnv::post_analysis(tcx, inst_did);
+                            isolation
+                                .check_mentioned_items(
+                                    tcx,
+                                    local,
+                                    None,
+                                    aux_typing_env,
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )
+                                .map_err(Failure::unsupported)?;
+                            isolation
+                                .check_mir_body_inner(
+                                    tcx,
+                                    aux_typing_env,
+                                    opt_body,
+                                    MirAuditMode::Auxiliary,
+                                    &mut seen_post_promoted,
+                                    &mut state.isolation_state,
+                                    &mut state.reached_const_roots,
+                                )
+                                .map_err(Failure::unsupported)?;
+                        }
+                    }
+                }
+            }
+            if !newly_added {
+                break;
+            }
+        }
+    }
     let body_indices = state.body_indices;
     let selected = state.selected;
     let unsupported = state.unsupported;
@@ -948,11 +1542,39 @@ pub(super) fn collect(
         }
     }
     // Belt-and-suspenders guard complementing `DefKind::ForeignMod`: refuse
-    // any crate carrying native-library link directives in crate metadata
-    // (such as item-less `#[link(name = ...)]` blocks or `-l` flags), since
-    // link-time native-library obligations are unmodeled in the scalar profile.
-    if !tcx.native_libraries(LOCAL_CRATE).is_empty() {
+    // any whole-crate, binary, `--stdlib-crate`, or non-opt-in capture carrying
+    // native-library link directives in local or pruned-dependency metadata
+    // (such as item-less `#[link(name = ...)]` blocks, bundled native archives,
+    // or `-l` flags), and refuse opt-in library selected-unit captures whenever
+    // any captured/stubbed item reaches a `ForeignMod` declaration. Pure-Rust
+    // non-stdlib library selected-unit captures with
+    // `--allow-pruned-native-libraries` that remain disjoint from `ForeignMod`
+    // items and pruned dependencies prune unreached link directives.
+    let has_local_native_libs = !tcx.native_libraries(LOCAL_CRATE).is_empty();
+    let pruned_dep_with_native_libs = pruned_extern_cnums
+        .iter()
+        .copied()
+        .find(|&cnum| !tcx.native_libraries(cnum).is_empty());
+    if has_local_native_libs
+        && (!args.allow_pruned_native_libraries
+            || matches!(scope, ir::Scope::Crate { .. })
+            || requested_crate_type == ir::CrateType::Bin
+            || stdlib_crate.is_some()
+            || has_foreign_mod_body)
+    {
         return Err(Failure::unsupported("crate-local native libraries are unsupported"));
+    }
+    if let Some(cnum) = pruned_dep_with_native_libs
+        && (!args.allow_pruned_native_libraries
+            || matches!(scope, ir::Scope::Crate { .. })
+            || requested_crate_type == ir::CrateType::Bin
+            || stdlib_crate.is_some())
+    {
+        return Err(Failure::unsupported(format!(
+            "pruned external crate `{}` declares native libraries \
+             (pass --allow-pruned-native-libraries to opt in)",
+            tcx.crate_name(cnum),
+        )));
     }
     for body in &bodies {
         body.collect_enum_ids(&mut admitted_enum_ids);
@@ -1130,6 +1752,15 @@ pub(super) fn collect(
                     &visible_param_owners,
                 ),
                 allow_foreign_exports: args.allow_foreign_exports,
+                externs: declared_externs
+                    .iter()
+                    .map(|(name, ext)| (name.clone(), ext.sha256.clone()))
+                    .collect(),
+                pruned_native_libraries: args.allow_pruned_native_libraries
+                    && matches!(scope, ir::Scope::SelectedUnit { .. })
+                    && requested_crate_type == ir::CrateType::Lib
+                    && stdlib_crate.is_none()
+                    && (has_local_native_libs || pruned_dep_with_native_libs.is_some()),
             },
             source_files,
             census,

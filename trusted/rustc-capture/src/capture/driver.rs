@@ -29,14 +29,14 @@ use rustc_middle::mir;
 use rustc_middle::ty::TyCtxt;
 use rustc_middle::util::Providers;
 use rustc_session::EarlyDiagCtxt;
-use rustc_session::config::{CrateType, OptLevel, Options};
-use rustc_span::def_id::{DefId, LOCAL_CRATE, LocalDefId};
+use rustc_session::config::{CrateType, ExternLocation, OptLevel, Options};
+use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_span::hygiene::{ExpnData, ExpnKind, LocalExpnId, MacroKind};
 use rustc_span::source_map::{FileLoader, RealFileLoader};
 use rustc_span::{DUMMY_SP, Symbol, kw, sym};
 use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 
-use crate::{Args, Failure, ctfe, identity, ir};
+use crate::{Args, DeclaredExtern, Failure, ctfe, identity, ir};
 
 use super::lowering::collect;
 use super::scope::callable;
@@ -316,6 +316,7 @@ pub(crate) struct CaptureArtifacts {
 pub(super) struct Callbacks<'a> {
     pub(super) args: &'a Args,
     pub(super) declared_env: &'a BTreeMap<String, String>,
+    pub(super) declared_externs: &'a BTreeMap<String, DeclaredExtern>,
     pub(super) verified_sysroot: &'a Path,
     pub(super) verified_compiler: &'a identity::VerifiedCompiler,
     pub(super) scope: &'a ir::Scope,
@@ -331,12 +332,13 @@ impl rustc_driver::Callbacks for Callbacks<'_> {
         // never fall back to `AT_FDCWD` `./lib/rustlib`.
         config.opts.sysroot.explicit = Some(self.verified_sysroot.to_path_buf());
         config.opts.sysroot.default = self.verified_sysroot.to_path_buf();
-        if let Err(reason) = validate_compiler_options(
+        if let Err(reason) = validate_compiler_options_with_externs(
             &config.opts,
             self.args.crate_type.into(),
             self.args.panic.into(),
             self.args.overflow_checks,
             FeaturePolicy::of(self.args),
+            self.declared_externs,
         ) {
             if let Ok(mut reads) = self.reads.lock() {
                 reads.tool_errors.push(reason.clone());
@@ -421,15 +423,7 @@ impl rustc_driver::Callbacks for Callbacks<'_> {
     }
 
     fn after_analysis<'tcx>(&mut self, _: &interface::Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
-        self.result = Some(collect(
-            tcx,
-            self.args,
-            self.declared_env,
-            self.verified_sysroot,
-            self.verified_compiler,
-            self.scope,
-            &self.reads,
-        ));
+        self.result = Some(collect(tcx, self));
         // Continue through metadata/object emission and rustc's final check.
         // A candidate manifest is published only after the session returns
         // successfully, so errors after this callback still prohibit capture.
@@ -1160,6 +1154,7 @@ pub(super) fn validate_profile_options(opts: &Options, expected_overflow_checks:
     Ok(opt_level)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn validate_compiler_options(
     opts: &Options,
     expected_crate_type: ir::CrateType,
@@ -1167,14 +1162,95 @@ pub(super) fn validate_compiler_options(
     expected_overflow_checks: bool,
     features: FeaturePolicy<'_>,
 ) -> Result<(), String> {
+    let empty_externs = BTreeMap::new();
+    validate_compiler_options_with_externs(
+        opts,
+        expected_crate_type,
+        expected_panic,
+        expected_overflow_checks,
+        features,
+        &empty_externs,
+    )
+}
+
+fn validate_session_extern_options(
+    opts: &Options,
+    declared_externs: &BTreeMap<String, DeclaredExtern>,
+) -> Result<(), String> {
+    if declared_externs.is_empty() {
+        if opts.externs.iter().next().is_some() {
+            return Err("external crate flags (--extern) are forbidden during capture".into());
+        }
+        return Ok(());
+    }
+    let mut seen = BTreeSet::new();
+    for (name, entry) in opts.externs.iter() {
+        let Some(expected) = declared_externs.get(name) else {
+            return Err(format!("undeclared external crate flag `--extern {name}` is forbidden"));
+        };
+        if !seen.insert(name.clone()) {
+            return Err(format!("duplicate compiler session --extern entry for `{name}`"));
+        }
+        let ExternLocation::ExactPaths(paths) = &entry.location else {
+            return Err(format!(
+                "external crate `{name}` must bind exact artifact paths rather than search paths"
+            ));
+        };
+        if paths.len() != 1 {
+            return Err(format!(
+                "external crate `{name}` must resolve to exactly one artifact path"
+            ));
+        }
+        let Some(actual_raw) = paths.iter().next() else {
+            return Err(format!("external crate `{name}` lacks an exact artifact path"));
+        };
+        let actual_path = actual_raw.canonicalized();
+        if actual_path != expected.path.as_path() {
+            return Err(format!(
+                "compiler session --extern path for `{name}` disagreed with declared artifact"
+            ));
+        }
+        #[cfg(unix)]
+        {
+            let actual_id = identity::regular_file_dev_ino(actual_path).map_err(|error| {
+                format!(
+                    "cannot stat --extern artifact for `{name}` at {}: {error}",
+                    actual_path.display()
+                )
+            })?;
+            if actual_id != expected.dev_ino {
+                return Err(format!(
+                    "compiler session --extern artifact identity changed for `{name}`"
+                ));
+            }
+        }
+    }
+    if seen.len() != declared_externs.len() {
+        return Err("compiler session dropped declared --extern artifact(s)".into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_compiler_options_with_externs(
+    opts: &Options,
+    expected_crate_type: ir::CrateType,
+    expected_panic: ir::PanicStrategy,
+    expected_overflow_checks: bool,
+    features: FeaturePolicy<'_>,
+    declared_externs: &BTreeMap<String, DeclaredExtern>,
+) -> Result<(), String> {
     if opts.sysroot.explicit.is_none() {
         return Err("explicit --sysroot is required during capture".into());
     }
-    if opts.externs.iter().next().is_some() {
-        return Err("external crate flags (--extern) are forbidden during capture".into());
+    if !declared_externs.is_empty() && expected_crate_type == ir::CrateType::Bin {
+        return Err("--extern pruning is unsupported for binary crate captures".into());
     }
+    validate_session_extern_options(opts, declared_externs)?;
     if !opts.search_paths.is_empty() {
         return Err("library search path flags (-L) are forbidden during capture".into());
+    }
+    if !opts.libs.is_empty() {
+        return Err("native library link flags (-l) are forbidden during capture".into());
     }
     let expected_rustc_ct = rustc_crate_type(expected_crate_type);
     if opts.crate_types.as_slice() != [expected_rustc_ct] {
@@ -1204,10 +1280,10 @@ pub(super) fn validate_compiler_options(
     Ok(())
 }
 
-pub(super) fn collect_sysroot_lib_identities(
+pub(super) fn collect_sysroot_lib_identities_and_names(
     sysroot: &Path,
     target: &str,
-) -> Result<BTreeSet<(u64, u64)>, Failure> {
+) -> Result<(BTreeSet<(u64, u64)>, BTreeSet<String>), Failure> {
     let target_lib = sysroot.join("lib/rustlib").join(target).join("lib");
     if !target_lib.is_dir() {
         return Err(Failure::tool(format!(
@@ -1216,11 +1292,20 @@ pub(super) fn collect_sysroot_lib_identities(
         )));
     }
     let mut allowed = BTreeSet::new();
+    let mut crate_names = BTreeSet::new();
     let entries = std::fs::read_dir(&target_lib).map_err(Failure::io)?;
     for entry in entries {
         let entry = entry.map_err(Failure::io)?;
-        if let Ok(dev_ino) = identity::regular_file_dev_ino(&entry.path()) {
+        let path = entry.path();
+        if let Ok(dev_ino) = identity::regular_file_dev_ino(&path) {
             allowed.insert(dev_ino);
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && let Some(rest) = stem.strip_prefix("lib")
+                && let Some((crate_name, _hash)) = rest.rsplit_once('-')
+                && !crate_name.is_empty()
+            {
+                crate_names.insert(crate_name.to_owned());
+            }
         }
     }
     if allowed.is_empty() {
@@ -1229,7 +1314,7 @@ pub(super) fn collect_sysroot_lib_identities(
             target_lib.display()
         )));
     }
-    Ok(allowed)
+    Ok((allowed, crate_names))
 }
 
 pub(super) struct ExternalCrate<'a> {
@@ -1310,13 +1395,21 @@ pub(super) fn parsed_crate_type_attr_admitted(types: &[CrateType], expected: Cra
 }
 
 /// Defense-in-depth sysroot-only and no-proc-macro gate run in
-/// `after_analysis`.
+/// `after_analysis`. Returns the set of compiler `CrateNum`s admitted strictly
+/// as pruned `--extern` dependencies in `SelectedUnit` mode.
 pub(super) fn verify_sysroot_only_crates(
     tcx: TyCtxt<'_>,
     sysroot: &Path,
     target: &str,
     expected_crate_type: ir::CrateType,
-) -> Result<(), Failure> {
+    scope: &ir::Scope,
+    declared_externs: &BTreeMap<String, DeclaredExtern>,
+) -> Result<BTreeSet<CrateNum>, Failure> {
+    if !declared_externs.is_empty() && !matches!(scope, ir::Scope::SelectedUnit { .. }) {
+        return Err(Failure::unsupported(
+            "--extern pruning is valid only in selected-unit mode without --scope or --stdlib-crate",
+        ));
+    }
     let crate_types = tcx.crate_types();
     let expected_rustc_ct = rustc_crate_type(expected_crate_type);
     if crate_types != [expected_rustc_ct] {
@@ -1338,12 +1431,40 @@ pub(super) fn verify_sysroot_only_crates(
     if tcx.proc_macro_decls_static(()).is_some() {
         return Err(Failure::unsupported("proc-macro declarations are unsupported during capture"));
     }
-    if tcx.sess.opts.externs.iter().next().is_some() || !tcx.sess.opts.search_paths.is_empty() {
+    validate_session_extern_options(&tcx.sess.opts, declared_externs).map_err(Failure::tool)?;
+    if !tcx.sess.opts.search_paths.is_empty() {
         return Err(Failure::tool(
-            "external crate flags and search paths are forbidden during capture",
+            "library search paths (-L) are forbidden during capture",
         ));
     }
-    let allowed_ids = collect_sysroot_lib_identities(sysroot, target)?;
+    if !tcx.sess.opts.libs.is_empty() {
+        return Err(Failure::tool(
+            "native library link flags (-l) are forbidden during capture",
+        ));
+    }
+    let (allowed_ids, sysroot_crate_names) =
+        collect_sysroot_lib_identities_and_names(sysroot, target)?;
+    #[cfg(unix)]
+    let mut declared_by_id: BTreeMap<identity::DevIno, (&str, &DeclaredExtern)> = BTreeMap::new();
+    #[cfg(unix)]
+    let mut seen_source_ids: BTreeSet<identity::DevIno> = BTreeSet::new();
+    #[cfg(unix)]
+    for (name, ext) in declared_externs {
+        if allowed_ids.contains(&ext.source_dev_ino) || allowed_ids.contains(&ext.dev_ino) {
+            return Err(Failure::unsupported(format!(
+                "--extern `{name}` cannot alias a target sysroot artifact: {}",
+                ext.source_path.display()
+            )));
+        }
+        if !seen_source_ids.insert(ext.source_dev_ino)
+            || declared_by_id.insert(ext.dev_ino, (name.as_str(), ext)).is_some()
+        {
+            return Err(Failure::tool(format!(
+                "duplicate --extern artifact identity for `{name}`"
+            )));
+        }
+    }
+    let mut pruned_extern_cnums = BTreeSet::new();
     for &cnum in tcx.crates(()) {
         let crate_name = tcx.crate_name(cnum);
         let dep_kind = tcx.crate_dep_kind(cnum);
@@ -1355,21 +1476,68 @@ pub(super) fn verify_sysroot_only_crates(
                 paths.push(path.as_path());
             }
         }
-        admit_external_crate(
-            &ExternalCrate {
-                name: crate_name.as_str(),
-                macros_only: dep_kind.macros_only(),
-                has_rlib: source.rlib.is_some(),
-                has_dylib: source.dylib.is_some(),
-                has_sdylib: source.sdylib_interface.is_some(),
-                paths: &paths,
-            },
-            expected_crate_type == ir::CrateType::Bin,
-            &allowed_ids,
-            identity::regular_file_dev_ino,
-        )?;
+        let external = ExternalCrate {
+            name: crate_name.as_str(),
+            macros_only: dep_kind.macros_only(),
+            has_rlib: source.rlib.is_some(),
+            has_dylib: source.dylib.is_some(),
+            has_sdylib: source.sdylib_interface.is_some(),
+            paths: &paths,
+        };
+        #[cfg(unix)]
+        let matched_declared = paths
+            .first()
+            .and_then(|p| identity::regular_file_dev_ino(p).ok())
+            .and_then(|dev_ino| declared_by_id.get(&dev_ino).copied());
+        #[cfg(not(unix))]
+        let matched_declared: Option<(&str, &DeclaredExtern)> = None;
+
+        if matches!(scope, ir::Scope::SelectedUnit { .. })
+            && expected_crate_type == ir::CrateType::Lib
+            && let Some((decl_name, ext)) = matched_declared
+        {
+            if crate::is_reserved_or_sysroot_crate_name(crate_name.as_str())
+                || sysroot_crate_names.contains(crate_name.as_str())
+            {
+                return Err(Failure::unsupported(format!(
+                    "pruned --extern `{decl_name}` cannot spoof reserved or sysroot crate name `{}`",
+                    crate_name.as_str(),
+                )));
+            }
+            if tcx.is_compiler_builtins(cnum)
+                || tcx.is_panic_runtime(cnum)
+                || tcx.is_profiler_runtime(cnum)
+            {
+                return Err(Failure::unsupported(format!(
+                    "pruned --extern `{decl_name}` cannot provide a compiler, panic, or profiler \
+                     runtime"
+                )));
+            }
+            let pinned_ids = BTreeSet::from([ext.dev_ino]);
+            admit_external_crate(&external, false, &pinned_ids, identity::regular_file_dev_ino)?;
+            pruned_extern_cnums.insert(cnum);
+        } else {
+            admit_external_crate(
+                &external,
+                expected_crate_type == ir::CrateType::Bin,
+                &allowed_ids,
+                identity::regular_file_dev_ino,
+            )?;
+        }
     }
-    Ok(())
+    if !pruned_extern_cnums.is_empty()
+        && let Some((lang_item, def_id)) = tcx
+            .lang_items()
+            .iter()
+            .find(|(_, def_id)| pruned_extern_cnums.contains(&def_id.krate))
+    {
+        return Err(Failure::unsupported(format!(
+            "pruned external crate `{}` defines language item {lang_item:?} (`{}`)",
+            tcx.crate_name(def_id.krate),
+            tcx.def_path_str(def_id),
+        )));
+    }
+    Ok(pruned_extern_cnums)
 }
 
 /// Verify that the active compiler session's logical sysroot matches the
@@ -1752,6 +1920,7 @@ pub(super) fn check_no_ambient_builtin_macros(tcx: TyCtxt<'_>) -> Result<(), Fai
 #[derive(Clone, Copy)]
 pub(super) struct ExternalAllocatorCrate<'a> {
     pub(super) name: &'a str,
+    pub(super) is_verified_sysroot: bool,
     pub(super) has_global_allocator: bool,
     pub(super) has_alloc_error_handler: bool,
 }
@@ -1767,8 +1936,9 @@ pub(super) struct AllocatorHooks<'a> {
 /// Pure policy check for [`check_no_custom_allocator`].
 ///
 /// Precondition: `hooks.external_crates` comes from a compilation that has
-/// already passed [`verify_sysroot_only_crates`], so an external crate named
-/// `"std"` is the verified target sysroot `std`.
+/// already passed [`verify_sysroot_only_crates`], and `is_verified_sysroot` is
+/// true only for external crates authenticated against the target sysroot
+/// (never for pruned `--extern` dependencies).
 pub(super) fn validate_allocator_hooks(hooks: &AllocatorHooks<'_>) -> Result<(), String> {
     if hooks.local_has_global_allocator {
         return Err("crate-local #[global_allocator] is unsupported during capture".into());
@@ -1785,7 +1955,7 @@ pub(super) fn validate_allocator_hooks(hooks: &AllocatorHooks<'_>) -> Result<(),
             ));
         }
         if dep.has_alloc_error_handler {
-            if dep.name == "std" {
+            if dep.is_verified_sysroot && dep.name == "std" {
                 std_provides_alloc_error_handler = true;
             } else {
                 return Err(format!(
@@ -1854,6 +2024,7 @@ pub(super) fn is_forbidden_allocator_hir_attr(attr: &hir::Attribute, forbid_inte
 pub(super) fn check_no_custom_allocator(
     tcx: TyCtxt<'_>,
     stdlib_crate: Option<ir::StdlibCrate>,
+    pruned_extern_cnums: &BTreeSet<CrateNum>,
 ) -> Result<(), Failure> {
     let external_names: Vec<Symbol> =
         tcx.crates(()).iter().map(|&cnum| tcx.crate_name(cnum)).collect();
@@ -1863,6 +2034,7 @@ pub(super) fn check_no_custom_allocator(
         .zip(&external_names)
         .map(|(&cnum, name)| ExternalAllocatorCrate {
             name: name.as_str(),
+            is_verified_sysroot: !pruned_extern_cnums.contains(&cnum),
             has_global_allocator: tcx.has_global_allocator(cnum),
             has_alloc_error_handler: tcx.has_alloc_error_handler(cnum),
         })
@@ -1938,9 +2110,54 @@ pub(super) fn check_current_inputs(reads: &Reads) -> Result<(), Failure> {
     Ok(())
 }
 
+pub(super) fn check_current_externs(
+    declared_externs: &BTreeMap<String, DeclaredExtern>,
+) -> Result<(), Failure> {
+    for (name, ext) in declared_externs {
+        for (label, path, expected_dev_ino) in [
+            (
+                "staged ",
+                &ext.path,
+                #[cfg(unix)]
+                ext.dev_ino,
+                #[cfg(not(unix))]
+                (),
+            ),
+            (
+                "",
+                &ext.source_path,
+                #[cfg(unix)]
+                ext.source_dev_ino,
+                #[cfg(not(unix))]
+                (),
+            ),
+        ] {
+            let (current, dev_ino) =
+                identity::read_regular_file_with_dev_ino(path).map_err(Failure::io)?;
+            #[cfg(unix)]
+            if dev_ino != expected_dev_ino {
+                return Err(Failure::unsupported(format!(
+                    "{label}--extern artifact identity changed during capture for `{name}`: {}",
+                    path.display()
+                )));
+            }
+            #[cfg(not(unix))]
+            let _ = (expected_dev_ino, dev_ino);
+            if identity::sha256_bytes(&current) != ext.sha256 {
+                return Err(Failure::unsupported(format!(
+                    "{label}--extern artifact changed during capture for `{name}`: {}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn run(
     args: &Args,
     declared_env: &BTreeMap<String, String>,
+    declared_externs: &BTreeMap<String, DeclaredExtern>,
     verified_sysroot: &Path,
     verified_compiler: &identity::VerifiedCompiler,
 ) -> Result<CaptureArtifacts, Failure> {
@@ -2044,10 +2261,14 @@ pub(crate) fn run(
         compiler_args.push(format!("--cfg={cfg}"));
     }
     validate_compiler_args(&compiler_args)?;
+    for (name, ext) in declared_externs {
+        compiler_args.push(format!("--extern={name}={}", compiler_path(&ext.path)?));
+    }
     let reads = Arc::new(Mutex::new(Reads::default()));
     let mut callbacks = Callbacks {
         args,
         declared_env,
+        declared_externs,
         verified_sysroot,
         verified_compiler,
         scope: &scope,
@@ -2087,6 +2308,7 @@ pub(crate) fn run(
         return Err(Failure::unsupported("compiler inputs changed after the analysis snapshot"));
     }
     check_current_inputs(&reads)?;
+    check_current_externs(declared_externs)?;
     ctfe::finalize_and_check(args.stdlib_crate.map(Into::into))?;
     let _ =
         verify_session_sysroot(verified_sysroot, verified_sysroot, verified_compiler.sysroot_id)?;

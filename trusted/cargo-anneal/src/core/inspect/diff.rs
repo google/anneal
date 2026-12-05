@@ -1209,6 +1209,42 @@ pub fn diff_receipts(
                 "target stdlib crate configuration changed",
             );
         }
+        if b.externs != h.externs {
+            let fmt_externs = |m: &BTreeMap<String, String>| -> String {
+                if m.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    m.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",")
+                }
+            };
+            let added_or_changed = h.externs.iter().any(|(k, v)| b.externs.get(k) != Some(v));
+            push(
+                &mut changes,
+                if added_or_changed { DiffTier::TierA } else { DiffTier::TierB },
+                "configuration.externs",
+                fmt_externs(&b.externs),
+                fmt_externs(&h.externs),
+                if added_or_changed {
+                    "pruned --extern artifact bindings added or changed in head"
+                } else {
+                    "pruned --extern artifact binding(s) retired in head"
+                },
+            );
+        }
+        if b.pruned_native_libraries != h.pruned_native_libraries {
+            push(
+                &mut changes,
+                if h.pruned_native_libraries { DiffTier::TierA } else { DiffTier::TierB },
+                "configuration.pruned_native_libraries",
+                b.pruned_native_libraries.to_string(),
+                h.pruned_native_libraries.to_string(),
+                if h.pruned_native_libraries {
+                    "crate-local or pruned-dependency native-library pruning enabled in head"
+                } else {
+                    "crate-local or pruned-dependency native-library pruning retired in head"
+                },
+            );
+        }
         if b.mir_preserve_ub != h.mir_preserve_ub {
             push(
                 &mut changes,
@@ -3327,6 +3363,70 @@ mod tests {
                 retired_excl.changes.iter().any(|c| c.field == field && c.tier == DiffTier::TierB),
                 "expected Tier B for `{field}`: {:?}",
                 retired_excl.changes
+            );
+        }
+
+        // Adding or changing pruned `--extern` bindings or enabling
+        // `pruned_native_libraries` in a library `selected_unit` receipt is
+        // Tier A; retiring them is Tier B.
+        let mut sel_base_json = base_json.clone();
+        sel_base_json["status"] = json!("selected_unit_verified");
+        sel_base_json["scope"] = json!({"kind": "selected_unit", "roots": ["zero"]});
+        sel_base_json["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.UnitTheorem");
+        sel_base_json["configuration"]["crate_type"] = json!("lib");
+        let sel_base = parse(&sel_base_json);
+
+        let mut pruned_json = sel_base_json.clone();
+        pruned_json["configuration"]["externs"] = json!({
+            "dep": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        });
+        pruned_json["configuration"]["pruned_native_libraries"] = json!(true);
+        pruned_json["assumptions"].as_array_mut().unwrap().push(json!(format!(
+            "{} (dep) were pruned as unreferenced by verified (non-stub) bodies, signatures, and \
+             constant evaluation",
+            crate::core::inspect::schema::PRUNED_EXTERNS_ASSUMPTION_PREFIX
+        )));
+        pruned_json["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(crate::core::inspect::schema::PRUNED_NATIVE_LIBRARIES_ASSUMPTION));
+        let pruned = parse(&pruned_json);
+
+        let added_pruned = diff_receipts(&sel_base, &pruned, false);
+        assert!(added_pruned.has_regressions, "{:?}", added_pruned.changes);
+        for field in ["configuration.externs", "configuration.pruned_native_libraries"] {
+            assert!(
+                added_pruned.changes.iter().any(|c| c.field == field && c.tier == DiffTier::TierA),
+                "expected Tier A for `{field}`: {:?}",
+                added_pruned.changes
+            );
+        }
+
+        let mut changed_ext_json = pruned_json.clone();
+        changed_ext_json["configuration"]["externs"] = json!({
+            "dep": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        });
+        let changed_ext = diff_receipts(&pruned, &parse(&changed_ext_json), false);
+        assert!(changed_ext.has_regressions, "{:?}", changed_ext.changes);
+        assert!(
+            changed_ext
+                .changes
+                .iter()
+                .any(|c| c.field == "configuration.externs" && c.tier == DiffTier::TierA),
+            "expected Tier A for extern digest change: {:?}",
+            changed_ext.changes
+        );
+
+        let retired_pruned = diff_receipts(&pruned, &sel_base, false);
+        assert!(!retired_pruned.has_regressions, "{:?}", retired_pruned.changes);
+        for field in ["configuration.externs", "configuration.pruned_native_libraries"] {
+            assert!(
+                retired_pruned
+                    .changes
+                    .iter()
+                    .any(|c| c.field == field && c.tier == DiffTier::TierB),
+                "expected Tier B for `{field}`: {:?}",
+                retired_pruned.changes
             );
         }
     }

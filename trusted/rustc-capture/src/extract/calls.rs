@@ -117,8 +117,11 @@ pub(crate) fn core_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
 /// never accepted, even when the local crate is itself named `core` or
 /// `alloc`, because `def_path_str` prints crate-local paths without a crate
 /// prefix (see [`core_def_path`]). `verify_sysroot_only_crates` admits only
-/// external crates whose artifacts match the authenticated target sysroot,
-/// so the external crate named `alloc` is the sysroot `alloc`.
+/// external crates whose artifacts match the authenticated target sysroot—plus
+/// pruned `--extern` crates in library selected-unit mode whose real metadata
+/// crate names are barred from matching any reserved or sysroot crate name—so
+/// an external crate named `alloc` or `core` is always the authenticated
+/// target sysroot crate.
 pub(super) fn core_or_alloc_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
     if def.is_local() {
         return None;

@@ -22,7 +22,7 @@ use rustc_span::source_map::FileLoader;
 use rustc_span::{DUMMY_SP, FileName, Symbol, sym};
 use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 
-use crate::{identity, ir, tripwires};
+use crate::{DeclaredExtern, identity, ir, tripwires};
 
 use super::driver::*;
 use super::scope::*;
@@ -352,7 +352,9 @@ fn sysroot_only_crate_admission_enforces_sysroot_dev_ino_and_no_proc_macro() {
     let outside_rlib = outside.join("libevil.rlib");
     std::fs::write(&outside_rlib, b"evil").unwrap();
 
-    let allowed = collect_sysroot_lib_identities(&sysroot, "x86_64-unknown-linux-gnu").unwrap();
+    let (allowed, sysroot_names) =
+        collect_sysroot_lib_identities_and_names(&sysroot, "x86_64-unknown-linux-gnu").unwrap();
+    assert!(sysroot_names.contains("core"), "{sysroot_names:?}");
     assert!(
         admit_external_crate(
             &ExternalCrate {
@@ -1201,16 +1203,19 @@ fn body_tripwire_predicate_matches_mir_body_def_path_and_returns_refusal() {
 fn allocator_hooks_gate_refuses_custom_local_and_external_hooks_and_admits_defaults() {
     let std_dep = ExternalAllocatorCrate {
         name: "std",
+        is_verified_sysroot: true,
         has_global_allocator: false,
         has_alloc_error_handler: true,
     };
     let core_dep = ExternalAllocatorCrate {
         name: "core",
+        is_verified_sysroot: true,
         has_global_allocator: false,
         has_alloc_error_handler: false,
     };
     let alloc_dep = ExternalAllocatorCrate {
         name: "alloc",
+        is_verified_sysroot: true,
         has_global_allocator: false,
         has_alloc_error_handler: false,
     };
@@ -1283,6 +1288,7 @@ fn allocator_hooks_gate_refuses_custom_local_and_external_hooks_and_admits_defau
     // even on `rlib`.
     let ext_global_dep = ExternalAllocatorCrate {
         name: "custom_alloc_dep",
+        is_verified_sysroot: false,
         has_global_allocator: true,
         has_alloc_error_handler: false,
     };
@@ -1300,6 +1306,7 @@ fn allocator_hooks_gate_refuses_custom_local_and_external_hooks_and_admits_defau
     // Non-`std` external crate defining `#[alloc_error_handler]` refused.
     let ext_oom_dep = ExternalAllocatorCrate {
         name: "custom_oom_dep",
+        is_verified_sysroot: false,
         has_global_allocator: false,
         has_alloc_error_handler: true,
     };
@@ -1313,6 +1320,24 @@ fn allocator_hooks_gate_refuses_custom_local_and_external_hooks_and_admits_defau
     .expect_err("non-std external #[alloc_error_handler] must be refused");
     assert!(ext_oom.contains("custom_oom_dep"), "{ext_oom}");
     assert!(ext_oom.contains("#[alloc_error_handler]"), "{ext_oom}");
+
+    // Non-sysroot external crate spoofing the name `std` must not inherit
+    // sysroot `std`'s `#[alloc_error_handler]` exemption.
+    let spoof_std_dep = ExternalAllocatorCrate {
+        name: "std",
+        is_verified_sysroot: false,
+        has_global_allocator: false,
+        has_alloc_error_handler: true,
+    };
+    let spoof_oom = validate_allocator_hooks(&AllocatorHooks {
+        local_has_global_allocator: false,
+        local_has_alloc_error_handler: false,
+        external_crates: &[core_dep, spoof_std_dep],
+        allocator_kind: Some(AllocatorKind::Default),
+        alloc_error_handler_kind: Some(AllocatorKind::Global),
+    })
+    .expect_err("spoofed non-sysroot std #[alloc_error_handler] must be refused");
+    assert!(spoof_oom.contains("#[alloc_error_handler]"), "{spoof_oom}");
 
     // Resolved `AllocatorKind::Global` refused even without `has_*` flags.
     let kind_global = validate_allocator_hooks(&AllocatorHooks {
@@ -1427,4 +1452,61 @@ fn callable_path_collision_check_refuses_distinct_defs_and_allows_unreferenced_c
         trait_val.to_string().contains("distinct traits share canonical path"),
         "{trait_val}"
     );
+}
+
+#[test]
+fn compiler_options_gate_rejects_native_libs_and_extern_toctou_detects_mutation() {
+    let mut opts = valid_capture_options(CrateType::Rlib);
+    opts.libs.push(rustc_session::utils::NativeLib {
+        name: "c".to_owned(),
+        new_name: None,
+        kind: rustc_hir::attrs::NativeLibKind::Unspecified,
+        verbatim: None,
+    });
+    let err = validate_compiler_options_with_externs(
+        &opts,
+        ir::CrateType::Lib,
+        ir::PanicStrategy::Unwind,
+        false,
+        FeaturePolicy::Normal(&[]),
+        &BTreeMap::new(),
+    )
+    .unwrap_err();
+    assert!(err.contains("native library link flags"), "{err}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let rlib = dir.path().join("libdep.rlib");
+    std::fs::write(&rlib, b"rlib-v1").unwrap();
+    #[cfg(unix)]
+    let dev_ino = identity::regular_file_dev_ino(&rlib).unwrap();
+    let declared = BTreeMap::from([(
+        "dep".to_owned(),
+        DeclaredExtern {
+            source_path: rlib.clone(),
+            #[cfg(unix)]
+            source_dev_ino: dev_ino,
+            path: rlib.clone(),
+            #[cfg(unix)]
+            dev_ino,
+            sha256: identity::sha256_bytes(b"rlib-v1"),
+        },
+    )]);
+    assert!(check_current_externs(&declared).is_ok());
+
+    let bin_opts = valid_capture_options(CrateType::Executable);
+    let bin_err = validate_compiler_options_with_externs(
+        &bin_opts,
+        ir::CrateType::Bin,
+        ir::PanicStrategy::Unwind,
+        false,
+        FeaturePolicy::Normal(&[]),
+        &declared,
+    )
+    .unwrap_err();
+    assert!(bin_err.contains("unsupported for binary crate"), "{bin_err}");
+
+    std::fs::write(&rlib, b"rlib-v2").unwrap();
+    let mut_err = check_current_externs(&declared).unwrap_err();
+    assert_eq!(mut_err.status, "unsupported");
+    assert!(mut_err.diagnostics[0].contains("--extern artifact changed"), "{mut_err:?}");
 }

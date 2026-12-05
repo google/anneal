@@ -65,6 +65,32 @@ pub const UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION: &str = "--allow-stdlib-crate 
     pinned stdlib feature allowlist, crate-local #[lang] items, reduced whole-crate CTFE \
     seeding, and metadata-only capture without authenticating that the crate sources match \
     the pinned Rust sysroot";
+/// Prefix of the receipt assumption `cargo anneal verify` records when
+/// `configuration.externs` is non-empty.
+pub const PRUNED_EXTERNS_ASSUMPTION_PREFIX: &str = "external crates supplied via --extern";
+
+/// Full receipt assumption `cargo anneal verify` records when
+/// `configuration.externs` is non-empty, shared with `verify.rs` for exact
+/// two-way envelope validation.
+pub fn pruned_externs_assumption(extern_list: &str) -> String {
+    format!(
+        "{PRUNED_EXTERNS_ASSUMPTION_PREFIX} ({extern_list}) were pruned as unreferenced by \
+         verified (non-stub) bodies, signatures, and constant evaluation; stubbed \
+         (--assume-stub) implementations may still reference them at runtime, and those \
+         unverified dependency crates remain linked into downstream artifacts and may \
+         introduce unmodeled load-time or link-time effects (such as .init_array \
+         constructors or .globl symbol definitions) that must be discharged separately"
+    )
+}
+
+/// Static receipt assumption `cargo anneal verify` records when
+/// `configuration.pruned_native_libraries` is true.
+pub const PRUNED_NATIVE_LIBRARIES_ASSUMPTION: &str = "crate-local or pruned-dependency #[link] \
+    native libraries were pruned as unreferenced by verified (non-stub) bodies, signatures, and \
+    constant evaluation; stubbed (--assume-stub) implementations may still reference them at \
+    runtime, and those unverified native libraries remain linked into downstream artifacts and \
+    may introduce unmodeled load-time or link-time effects (such as .init_array constructors or \
+    .globl symbol interposition) that must be discharged separately";
 const ALLOWED_SANDBOXES: &[&str] = &["linux_bwrap", "linux_landlock_seccomp", "none"];
 const ALLOWED_FAILURE_REASONS: &[&str] = &["heartbeat_limit_exceeded", "recursion_depth_exceeded"];
 const ALLOWED_FOUNDATION_AXIOMS: &[&str] = &["Classical.choice", "Quot.sound", "propext"];
@@ -598,6 +624,10 @@ pub struct SuccessReceipt {
     pub stdlib_crate: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assumed_stubs: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub externs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pruned_native_libraries: bool,
     pub selected: Vec<ReceiptSelectedBody>,
     pub census: Vec<ReceiptCensusItem>,
     pub sources: Vec<ReceiptSourceIdentity>,
@@ -1390,6 +1420,72 @@ fn parse_success_receipt(
         "/configuration/assumed_stubs",
         violations,
     )?;
+    let mut cfg_externs = BTreeMap::new();
+    if let Some(ext_obj) = cfg.opt_obj("externs")? {
+        if ext_obj.is_empty() {
+            violations.push("`/configuration/externs` must be omitted rather than empty".into());
+        }
+        for (k, val) in ext_obj {
+            let escaped = escape_json_pointer_token(k);
+            if !is_valid_pruned_extern_name(k) {
+                violations.push(format!(
+                    "configuration.externs key `{k}` must be a valid non-reserved Rust crate \
+                     identifier"
+                ));
+            }
+            let digest = val.as_str().ok_or_else(|| {
+                format!("field `/configuration/externs/{escaped}` must be a string")
+            })?;
+            if !is_sha256_hex(digest) || digest.bytes().any(|b| b.is_ascii_uppercase()) {
+                violations.push(format!(
+                    "field `/configuration/externs/{escaped}` must be a 64-char lowercase \
+                     SHA-256 hex digest"
+                ));
+            }
+            cfg_externs.insert(k.clone(), digest.to_owned());
+        }
+        if scope_kind != "selected_unit" || crate_type != "lib" {
+            violations.push(
+                "`/configuration/externs` is valid only for `selected_unit` `lib` captures".into(),
+            );
+        }
+        if stdlib_crate.is_some() {
+            violations.push(
+                "`/configuration/externs` cannot be combined with `/configuration/stdlib_crate`"
+                    .into(),
+            );
+        }
+    }
+    let cfg_pruned_native_libraries = match cfg.get("pruned_native_libraries") {
+        None => false,
+        Some(val) => {
+            let flag = val
+                .as_bool()
+                .ok_or_else(|| "field `/configuration/pruned_native_libraries` must be a boolean".to_owned())?;
+            if !flag {
+                violations.push(
+                    "`/configuration/pruned_native_libraries` must be omitted rather than false"
+                        .into(),
+                );
+            } else {
+                if scope_kind != "selected_unit" || crate_type != "lib" {
+                    violations.push(
+                        "`/configuration/pruned_native_libraries` is valid only for \
+                         `selected_unit` `lib` captures"
+                            .into(),
+                    );
+                }
+                if stdlib_crate.is_some() {
+                    violations.push(
+                        "`/configuration/pruned_native_libraries` cannot be combined with \
+                         `/configuration/stdlib_crate`"
+                            .into(),
+                    );
+                }
+            }
+            flag
+        }
+    };
     cfg.collect_unrecognized(unknown);
 
     let timing_obj = root.req_obj("timing_ms")?;
@@ -1452,6 +1548,12 @@ fn parse_success_receipt(
         &cfg_assumed_stubs,
         &census,
         &selected,
+        &assumptions,
+        violations,
+    );
+    check_pruned_externs_and_native_envelope(
+        &cfg_externs,
+        cfg_pruned_native_libraries,
         &assumptions,
         violations,
     );
@@ -2071,6 +2173,8 @@ fn parse_success_receipt(
         declared_source_files,
         stdlib_crate,
         assumed_stubs: cfg_assumed_stubs,
+        externs: cfg_externs,
+        pruned_native_libraries: cfg_pruned_native_libraries,
         selected,
         census,
         sources,
@@ -2954,6 +3058,39 @@ fn check_unstable_features_envelope(
 const ASSUMED_STUB_ASSUMPTION_PREFIX: &str =
     "items stubbed via --assume-stub or #[anneal::assume_stub]";
 
+/// Kept in lockstep with `trusted/rustc-capture/src/lib.rs`
+/// (`RESERVED_OR_SYSROOT_CRATE_NAMES`, verified by unit test).
+const RESERVED_OR_SYSROOT_CRATE_NAMES: &[&str] = &[
+    "core",
+    "std",
+    "alloc",
+    "proc_macro",
+    "test",
+    "compiler_builtins",
+    "panic_unwind",
+    "panic_abort",
+    "unwind",
+    "profiler_builtins",
+    "std_detect",
+    "rustc_std_workspace_core",
+    "rustc_std_workspace_alloc",
+    "rustc_std_workspace_std",
+    "self",
+    "super",
+    "crate",
+];
+
+fn is_valid_pruned_extern_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let valid_ident = name != "_"
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid_ident {
+        return false;
+    }
+    !RESERVED_OR_SYSROOT_CRATE_NAMES.contains(&name)
+}
+
 fn parse_assumed_stubs_list(
     arr: Option<&Vec<Value>>,
     ptr: &str,
@@ -3038,6 +3175,53 @@ fn check_assumed_stubs_envelope(
     } else if assumptions.iter().any(|a| a.starts_with(ASSUMED_STUB_ASSUMPTION_PREFIX)) {
         violations.push(
             "`assumptions` discloses assumed stubs while `configuration.assumed_stubs` is empty"
+                .into(),
+        );
+    }
+}
+
+/// Two-way cross-check between `/configuration/externs`,
+/// `/configuration/pruned_native_libraries`, and their corresponding
+/// disclosures in `/assumptions`.
+fn check_pruned_externs_and_native_envelope(
+    cfg_externs: &BTreeMap<String, String>,
+    cfg_pruned_native_libraries: bool,
+    assumptions: &[String],
+    violations: &mut Vec<String>,
+) {
+    let extern_disclosures: Vec<&String> = assumptions
+        .iter()
+        .filter(|a| a.starts_with(PRUNED_EXTERNS_ASSUMPTION_PREFIX))
+        .collect();
+    if !cfg_externs.is_empty() {
+        let names: Vec<&str> = cfg_externs.keys().map(String::as_str).collect();
+        let expected = pruned_externs_assumption(&names.join(", "));
+        if extern_disclosures.len() != 1 || extern_disclosures[0] != &expected {
+            violations.push(
+                "`configuration.externs` is non-empty but `assumptions` lacks matching \
+                 `--extern` pruning disclosure (or contains extra stale `--extern` disclosures)"
+                    .into(),
+            );
+        }
+    } else if !extern_disclosures.is_empty() {
+        violations.push(
+            "`assumptions` discloses pruned `--extern` crates while `configuration.externs` is \
+             empty"
+                .into(),
+        );
+    }
+    let native_disclosure_count =
+        assumptions.iter().filter(|a| a.as_str() == PRUNED_NATIVE_LIBRARIES_ASSUMPTION).count();
+    if cfg_pruned_native_libraries && native_disclosure_count != 1 {
+        violations.push(
+            "`configuration.pruned_native_libraries` is true but `assumptions` lacks matching \
+             native-library pruning disclosure"
+                .into(),
+        );
+    } else if !cfg_pruned_native_libraries && native_disclosure_count > 0 {
+        violations.push(
+            "`assumptions` discloses pruned native libraries while \
+             `configuration.pruned_native_libraries` is absent"
                 .into(),
         );
     }
@@ -6868,5 +7052,255 @@ pub(crate) mod tests {
                 "{label}: expected operational error"
             );
         }
+    }
+
+    #[test]
+    fn configuration_externs_and_pruned_native_libraries_schema_validation() {
+        let mut sel_lib = sample_success_json();
+        sel_lib["status"] = json!("selected_unit_verified");
+        sel_lib["scope"] = json!({"kind": "selected_unit", "roots": ["demo::zero"]});
+        sel_lib["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.UnitTheorem");
+        sel_lib["configuration"]["crate_type"] = json!("lib");
+
+        let valid_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let dep1_assumption = pruned_externs_assumption("dep_1");
+        let mut valid = sel_lib.clone();
+        valid["configuration"]["externs"] = json!({"dep_1": valid_sha});
+        valid["configuration"]["pruned_native_libraries"] = json!(true);
+        valid["assumptions"].as_array_mut().unwrap().push(json!(dep1_assumption));
+        valid["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(PRUNED_NATIVE_LIBRARIES_ASSUMPTION));
+        let parsed = parse_and_validate_receipt(&serde_json::to_vec(&valid).unwrap()).unwrap();
+        assert!(parsed.unrecognized_fields.is_empty(), "{:?}", parsed.unrecognized_fields);
+        assert!(parsed.invariant_violations.is_empty(), "{:?}", parsed.invariant_violations);
+
+        // Two-way envelope checks: missing, mismatched, or spurious disclosures
+        // must fail receipt validation.
+        {
+            let mut missing_both = sel_lib.clone();
+            missing_both["configuration"]["externs"] = json!({"dep_1": valid_sha});
+            missing_both["configuration"]["pruned_native_libraries"] = json!(true);
+            let res =
+                parse_and_validate_receipt(&serde_json::to_vec(&missing_both).unwrap()).unwrap();
+            assert!(
+                res.invariant_violations
+                    .iter()
+                    .any(|v| v.contains("lacks matching `--extern` pruning disclosure")),
+                "{:?}",
+                res.invariant_violations
+            );
+            assert!(
+                res.invariant_violations
+                    .iter()
+                    .any(|v| v.contains("lacks matching native-library pruning disclosure")),
+                "{:?}",
+                res.invariant_violations
+            );
+
+            let mut wrong_name = valid.clone();
+            wrong_name["configuration"]["externs"] = json!({"other_dep": valid_sha});
+            let res =
+                parse_and_validate_receipt(&serde_json::to_vec(&wrong_name).unwrap()).unwrap();
+            assert!(
+                res.invariant_violations
+                    .iter()
+                    .any(|v| v.contains("lacks matching `--extern` pruning disclosure")),
+                "{:?}",
+                res.invariant_violations
+            );
+
+            // Truncated `--extern` disclosures omitting stub-reachability or
+            // link-time-effects clauses must fail exact envelope validation.
+            let mut truncated = sel_lib.clone();
+            truncated["configuration"]["externs"] = json!({"dep_1": valid_sha});
+            truncated["assumptions"].as_array_mut().unwrap().push(json!(format!(
+                "{PRUNED_EXTERNS_ASSUMPTION_PREFIX} (dep_1) were pruned"
+            )));
+            let res = parse_and_validate_receipt(&serde_json::to_vec(&truncated).unwrap()).unwrap();
+            assert!(
+                res.invariant_violations
+                    .iter()
+                    .any(|v| v.contains("lacks matching `--extern` pruning disclosure")),
+                "{:?}",
+                res.invariant_violations
+            );
+
+            // Extra/stale `--extern` disclosure alongside the exact one must
+            // fail exact unique envelope validation.
+            let mut extra_stale = valid.clone();
+            extra_stale["assumptions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(pruned_externs_assumption("stale_dep")));
+            let res =
+                parse_and_validate_receipt(&serde_json::to_vec(&extra_stale).unwrap()).unwrap();
+            assert!(
+                res.invariant_violations
+                    .iter()
+                    .any(|v| v.contains("lacks matching `--extern` pruning disclosure")),
+                "{:?}",
+                res.invariant_violations
+            );
+
+            let mut spurious = sel_lib.clone();
+            spurious["assumptions"].as_array_mut().unwrap().push(json!(dep1_assumption));
+            spurious["assumptions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(PRUNED_NATIVE_LIBRARIES_ASSUMPTION));
+            let res = parse_and_validate_receipt(&serde_json::to_vec(&spurious).unwrap()).unwrap();
+            assert!(
+                res.invariant_violations
+                    .iter()
+                    .any(|v| v.contains("discloses pruned `--extern` crates")),
+                "{:?}",
+                res.invariant_violations
+            );
+            assert!(
+                res.invariant_violations
+                    .iter()
+                    .any(|v| v.contains("discloses pruned native libraries")),
+                "{:?}",
+                res.invariant_violations
+            );
+        }
+
+        for (label, mutate, expected_substr) in [
+            (
+                "empty_externs",
+                (|r: &mut Value| r["configuration"]["externs"] = json!({})) as fn(&mut Value),
+                "must be omitted rather than empty",
+            ),
+            (
+                "reserved_key_core",
+                (|r: &mut Value| {
+                    r["configuration"]["externs"] = json!({
+                        "core": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    });
+                }) as fn(&mut Value),
+                "valid non-reserved Rust crate identifier",
+            ),
+            (
+                "invalid_ident_key",
+                (|r: &mut Value| {
+                    r["configuration"]["externs"] = json!({
+                        "bad-name": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    });
+                }) as fn(&mut Value),
+                "valid non-reserved Rust crate identifier",
+            ),
+            (
+                "uppercase_sha256",
+                (|r: &mut Value| {
+                    r["configuration"]["externs"] = json!({
+                        "dep": "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"
+                    });
+                }) as fn(&mut Value),
+                "64-char lowercase SHA-256 hex digest",
+            ),
+            (
+                "short_sha256",
+                (|r: &mut Value| {
+                    r["configuration"]["externs"] = json!({"dep": "abcd"});
+                }) as fn(&mut Value),
+                "64-char lowercase SHA-256 hex digest",
+            ),
+            (
+                "externs_on_bin_crate",
+                (|r: &mut Value| {
+                    r["configuration"]["crate_type"] = json!("bin");
+                    r["configuration"]["externs"] = json!({
+                        "dep": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    });
+                }) as fn(&mut Value),
+                "valid only for `selected_unit` `lib` captures",
+            ),
+            (
+                "externs_with_stdlib_crate",
+                (|r: &mut Value| {
+                    r["configuration"]["stdlib_crate"] = json!("core");
+                    r["configuration"]["externs"] = json!({
+                        "dep": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    });
+                }) as fn(&mut Value),
+                "cannot be combined with `/configuration/stdlib_crate`",
+            ),
+            (
+                "pruned_native_libs_false",
+                (|r: &mut Value| {
+                    r["configuration"]["pruned_native_libraries"] = json!(false);
+                }) as fn(&mut Value),
+                "must be omitted rather than false",
+            ),
+            (
+                "pruned_native_libs_on_bin",
+                (|r: &mut Value| {
+                    r["configuration"]["crate_type"] = json!("bin");
+                    r["configuration"]["pruned_native_libraries"] = json!(true);
+                }) as fn(&mut Value),
+                "valid only for `selected_unit` `lib` captures",
+            ),
+            (
+                "pruned_native_libs_with_stdlib_crate",
+                (|r: &mut Value| {
+                    r["configuration"]["stdlib_crate"] = json!("core");
+                    r["configuration"]["pruned_native_libraries"] = json!(true);
+                }) as fn(&mut Value),
+                "cannot be combined with `/configuration/stdlib_crate`",
+            ),
+        ] {
+            let mut bad = sel_lib.clone();
+            mutate(&mut bad);
+            let res = parse_and_validate_receipt(&serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(
+                res.invariant_violations.iter().any(|v| v.contains(expected_substr)),
+                "{label}: expected violation containing {expected_substr:?}, got {:?}",
+                res.invariant_violations
+            );
+        }
+
+        // Whole-crate scope also rejects both fields.
+        let mut whole_crate = sample_success_json();
+        whole_crate["configuration"]["externs"] = json!({"dep": valid_sha});
+        whole_crate["configuration"]["pruned_native_libraries"] = json!(true);
+        let res = parse_and_validate_receipt(&serde_json::to_vec(&whole_crate).unwrap()).unwrap();
+        assert!(
+            res.invariant_violations
+                .iter()
+                .filter(|v| v.contains("valid only for `selected_unit` `lib` captures"))
+                .count()
+                == 2,
+            "expected both fields rejected on crate scope, got {:?}",
+            res.invariant_violations
+        );
+    }
+
+    #[test]
+    fn reserved_or_sysroot_crate_names_match_rustc_capture() {
+        let capture_lib_rs = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../rustc-capture/src/lib.rs");
+        let src = std::fs::read_to_string(&capture_lib_rs)
+            .unwrap_or_else(|e| panic!("read {}: {e}", capture_lib_rs.display()));
+        let marker = "const RESERVED_OR_SYSROOT_CRATE_NAMES: &[&str] = &[";
+        let start = src
+            .find(marker)
+            .expect("RESERVED_OR_SYSROOT_CRATE_NAMES missing in rustc-capture/src/lib.rs")
+            + marker.len();
+        let end = src[start..]
+            .find("];")
+            .expect("unterminated RESERVED_OR_SYSROOT_CRATE_NAMES in rustc-capture/src/lib.rs");
+        let capture_names: Vec<&str> = src[start..start + end]
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_matches('"'))
+            .collect();
+        assert_eq!(
+            capture_names.as_slice(),
+            RESERVED_OR_SYSROOT_CRATE_NAMES,
+            "schema.rs and rustc-capture/src/lib.rs reserved crate-name lists drifted"
+        );
     }
 }

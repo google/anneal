@@ -881,11 +881,18 @@ fn lower_const_arg<'tcx>(
     }
 }
 
+#[derive(Default)]
+struct ArgLoweringAudit<'tcx> {
+    defs: Vec<(DefId, GenericArgsRef<'tcx>)>,
+    pre_norm_tys: Vec<Ty<'tcx>>,
+}
+
 fn lower_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: ty::TypingEnv<'tcx>,
     ast: &MonoTyAst,
     depth: usize,
+    audit: &mut ArgLoweringAudit<'tcx>,
 ) -> Result<Ty<'tcx>, String> {
     if depth > MAX_AST_DEPTH {
         return Err("type nesting exceeds maximum depth".into());
@@ -919,31 +926,32 @@ fn lower_ty<'tcx>(
         MonoTyAst::Tuple(elems) => {
             let tys: Vec<Ty<'tcx>> = elems
                 .iter()
-                .map(|e| lower_ty(tcx, typing_env, e, depth + 1))
+                .map(|e| lower_ty(tcx, typing_env, e, depth + 1, audit))
                 .collect::<Result<_, _>>()?;
             Ty::new_tup(tcx, &tys)
         }
         MonoTyAst::Array(elem, len) => {
-            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1)?;
+            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1, audit)?;
             Ty::new_array(tcx, elem_ty, *len)
         }
         MonoTyAst::Slice(elem) => {
-            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1)?;
+            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1, audit)?;
             Ty::new_slice(tcx, elem_ty)
         }
         MonoTyAst::Ref { mutable, elem } => {
-            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1)?;
+            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1, audit)?;
             let mutbl = if *mutable { ty::Mutability::Mut } else { ty::Mutability::Not };
             Ty::new_ref(tcx, tcx.lifetimes.re_static, elem_ty, mutbl)
         }
         MonoTyAst::RawPtr { mutable, elem } => {
-            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1)?;
+            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1, audit)?;
             let mutbl = if *mutable { ty::Mutability::Mut } else { ty::Mutability::Not };
             Ty::new_ptr(tcx, elem_ty, mutbl)
         }
         MonoTyAst::Adt { leading_colons, path, args } => {
             let (kind, did) = resolve_adt_or_alias_def(tcx, *leading_colons, path)?;
-            let g_args = build_generic_args(tcx, typing_env, did, args, depth + 1)?;
+            let g_args = build_generic_args(tcx, typing_env, did, args, depth + 1, audit)?;
+            audit.defs.push((did, g_args));
             if kind == DefKind::TyAlias {
                 // Form the type a use of the alias lowers to, as upstream
                 // `lower_path_segment` does: "Type aliases defined in crates
@@ -958,6 +966,7 @@ fn lower_ty<'tcx>(
                 } else {
                     tcx.type_of(did).instantiate(tcx, g_args)
                 };
+                audit.pre_norm_tys.push(lowered.skip_norm_wip());
                 normalize_use_site_ty(tcx, typing_env, lowered, "type alias", || {
                     crate::extract::canonical_def_path_with_args(tcx, did, g_args)
                 })?
@@ -974,6 +983,7 @@ fn build_generic_args<'tcx>(
     def_id: DefId,
     raw_args: &[MonoArgAst],
     depth: usize,
+    audit: &mut ArgLoweringAudit<'tcx>,
 ) -> Result<GenericArgsRef<'tcx>, String> {
     if depth > MAX_AST_DEPTH {
         return Err("generic argument nesting exceeds maximum depth".into());
@@ -1039,7 +1049,7 @@ fn build_generic_args<'tcx>(
                         crate::extract::canonical_def_path(tcx, def_id)
                     ));
                 };
-                let concrete_ty = lower_ty(tcx, typing_env, ty_ast, depth + 1)?;
+                let concrete_ty = lower_ty(tcx, typing_env, ty_ast, depth + 1, audit)?;
                 built.push(concrete_ty.into());
             }
             ty::GenericParamDefKind::Const { .. } => {
@@ -1300,9 +1310,22 @@ fn verify_predicates_and_wf<'tcx>(
 
 pub(crate) struct ResolvedMonoBody<'tcx> {
     pub(crate) instance: Instance<'tcx>,
+    /// Pre-dispatch local callable named by the request (may be a trait method
+    /// when `resolved_local` is the selected impl method).
+    pub(crate) target_local: LocalDefId,
+    /// Pre-dispatch concrete generic arguments supplied for `target_local`.
+    pub(crate) target_args: GenericArgsRef<'tcx>,
     pub(crate) resolved_local: LocalDefId,
     pub(crate) body: mir::Body<'tcx>,
     pub(crate) typing_env: ty::TypingEnv<'tcx>,
+    /// All type/alias definitions and their concrete arguments resolved while
+    /// lowering explicit `--instantiate` arguments (before non-lazy type
+    /// aliases normalize away).
+    pub(crate) arg_defs: Vec<(DefId, GenericArgsRef<'tcx>)>,
+    /// Pre-normalization instantiated types lowered for explicit
+    /// `--instantiate` type aliases (preserving unnormalized associated-type
+    /// projections before `normalize_use_site_ty` erases them).
+    pub(crate) pre_norm_arg_tys: Vec<Ty<'tcx>>,
 }
 
 /// Resolve and monomorphize a concrete instantiation `(path, args)` of a local
@@ -1327,9 +1350,15 @@ pub(crate) fn instantiate_body<'tcx>(
     let target_local = resolve_callable_def_id(tcx, path)?;
     let target_def = target_local.to_def_id();
     let typing_env = ty::TypingEnv::fully_monomorphized();
-    let args = build_generic_args(tcx, typing_env, target_def, &parsed_args, 0)?;
+    let mut audit = ArgLoweringAudit::default();
+    let args = build_generic_args(tcx, typing_env, target_def, &parsed_args, 0, &mut audit)?;
     let instance = resolve_concrete_instance(tcx, target_def, args, path)?;
-    instantiate_resolved(tcx, instance)
+    let mut resolved = instantiate_resolved(tcx, instance)?;
+    resolved.target_local = target_local;
+    resolved.target_args = args;
+    resolved.arg_defs = audit.defs;
+    resolved.pre_norm_arg_tys = audit.pre_norm_tys;
+    Ok(resolved)
 }
 
 /// Resolve the instance that a call of the crate-local callable `target_def`
@@ -1465,7 +1494,16 @@ pub(crate) fn instantiate_resolved<'tcx>(
         ));
     }
 
-    Ok(ResolvedMonoBody { instance, resolved_local, body: inst_body, typing_env })
+    Ok(ResolvedMonoBody {
+        instance,
+        target_local: resolved_local,
+        target_args: instance.args,
+        resolved_local,
+        body: inst_body,
+        typing_env,
+        arg_defs: Vec::new(),
+        pre_norm_arg_tys: Vec::new(),
+    })
 }
 
 #[cfg(test)]
