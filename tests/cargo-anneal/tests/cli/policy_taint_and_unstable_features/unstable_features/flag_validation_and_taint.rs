@@ -293,3 +293,6 @@ fn stdlib_scope_and_captured_unstable_feature_invariants_fail_closed() {
         assert!(rec["detail"].as_str().unwrap().contains(pat), "{extra}: {rec}");
     }
 }
+
+#[path = "flag_validation_and_taint/verify_arg_parsers_and_bundled_audit_edges.rs"]
+mod verify_arg_parsers_and_bundled_audit_edges;
