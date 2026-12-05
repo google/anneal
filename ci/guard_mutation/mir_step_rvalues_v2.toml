@@ -1,0 +1,933 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/Step/RvaluesV2.lean`.
+
+[[guards]]
+guard_id = "step_v2_offset_dst_type"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .offset rejects a destination type that differs from the pointer operand type"
+anchor = '''
+          if isUnsizedTy pt || !MirTy.beq dstTy lhsTy then
+            .error .unsupported'''
+replacement = '''
+          if isUnsizedTy pt then
+            .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_offset_dst_type"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_cast_const_to_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalPtrToPtrCastV2 rejects a *const T to *mut T cast, which could write to an immutable binding"
+anchor = "    if isConstRawPtrTy srcTy && Mutability.beq castMut .mut then"
+replacement = "    if false && Mutability.beq castMut .mut then"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ptr_cast_const_to_mut"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_raw_borrow_mut_through_const"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalAddressOfRvalueV2 rejects &raw mut *p through a *const T pointer as UB"
+anchor = '''
+        if Mutability.beq srcMut .shared && Mutability.beq reqMut .mut then
+          .error .undefined
+        else if !MirTy.beq dstTy (.rawPtr reqMut pt) then'''
+replacement = '''
+        if false && Mutability.beq reqMut .mut then
+          .error .undefined
+        else if !MirTy.beq dstTy (.rawPtr reqMut pt) then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_raw_borrow_mut_through_const"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_unsize_shared_to_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "CastKind.unsize rejects coercing & [T; N] to &mut [T] as UB"
+anchor = '''
+        | .ref srcMut (.array srcElem len), .ref dstMut (.slice dstElem), .ptr p =>
+          if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 64) then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined'''
+replacement = '''
+        | .ref srcMut (.array srcElem len), .ref dstMut (.slice dstElem), .ptr p =>
+          if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 64) then
+            .error .unsupported
+          else if false then
+            .error .undefined'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_unsize_shared_to_mut"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_unsize_src_mut_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "CastKind.unsize validates source &mut [T; N] at srcMut before reborrowing as &[T]"
+anchor = "            match refValidInMem mem1 srcMut (.array srcElem len) (.ptr p) with"
+replacement = "            match refValidInMem mem1 dstMut (.array srcElem len) (.ptr p) with"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_unsize_src_mut_valid"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_unsize_raw_shared_to_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "CastKind.unsize rejects coercing *const [T; N] to *mut [T] as UB"
+anchor = '''
+        | .rawPtr srcMut (.array srcElem len),
+          .rawPtr dstMut (.slice dstElem), .ptr p =>
+          if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 64) then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined'''
+replacement = '''
+        | .rawPtr srcMut (.array srcElem len),
+          .rawPtr dstMut (.slice dstElem), .ptr p =>
+          if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 64) then
+            .error .unsupported
+          else if false then
+            .error .undefined'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_unsize_raw_shared_to_mut"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rodata_bytes_data_ty_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalOperandToSlotV2 restricts ConstLit.rodataBytes to isSupportedV2DataTy or heap-free payload-enum variants and fails closed on references"
+anchor = '''
+    | .rodataBytes bytes =>
+      let allocBytes := bytes.map rodataByteToAllocByte
+      if !isSupportedV2DataTy c.ty &&
+          !rodataAdtVariantDataOkV2 c.ty allocBytes then
+        .error .unsupported'''
+replacement = '''
+    | .rodataBytes bytes =>
+      let allocBytes := bytes.map rodataByteToAllocByte
+      if false then
+        .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_rodata_bytes_data_ty_only"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_zero_sized_adt_enum"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalOperandToSlotV2 decodes zero-sized .adtEnum ConstLit.zeroSized constants"
+anchor = '''
+      | .adtEnum l vs =>
+        -- A zero-sized payload enum constant (`ConstValue::ZeroSized`) has no
+        -- bytes; `decodeValV2` checks `layoutOfTyV2` (rejecting any non-ZST
+        -- field) and decodes its single variant from the empty byte list.
+        match decodeValV2 profileV2TargetEndian (.adtEnum l vs) [] with'''
+replacement = '''
+      | .adtEnum l vs =>
+        match (Except.error .unsupported : Except FaultKind (Option Val)) with'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_enum_consts"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_borrow_deref_projection_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "placeAddrV2 propagates projectMemoryLayoutV2/projectMemoryPlaceV2 faults below a deref (projected deref borrows)"
+anchor = """
+                match projectMemoryPlaceV2 mem aid p.offsetBytes.toNat pt [] rest with
+                | .error k' => .error k'"""
+replacement = '''
+                match projectMemoryPlaceV2 mem aid p.offsetBytes.toNat pt [] rest with
+                | .error _ => .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_borrow_deref_projection_ub"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_metadata_str_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 UnOp.ptrMetadata on &str requires usize destination type"
+anchor = '''
+      | .ref .shared .str, .slicePtr p len =>
+        if !MirTy.beq dstTy (.int .isize false) then
+          .error .unsupported'''
+replacement = '''
+      | .ref .shared .str, .slicePtr p len =>
+        if false then
+          .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ptr_metadata_str_dst_ty"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_metadata_str_ref_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 UnOp.ptrMetadata on &str validates refValidInMem on the source string slice"
+anchor = '''
+          match refValidInMem mem1 .shared .str (.slicePtr p len) with
+          | .error k => .error k
+          | .ok () =>'''
+replacement = '''
+          match Except.ok () with
+          | .error k => .error k
+          | .ok () =>'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ptr_metadata_str_ref_valid"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_discriminant_deref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 reads the discriminant of a projected payload enum"
+anchor = '''
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1'''
+replacement = '''
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          evalAdtDiscriminantOfVal l dstTy (some (.adtVal 0 .unit)) locals1 mem1'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_discriminant_deref"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_aggregate_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "an enum variant aggregate checks its operands against the variant's fields"
+anchor = '''
+            if !typedArgsMatchV2 typedVals fieldTys ||
+                !checkValV2List vals fieldTys then'''
+replacement = "            if false then"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_aggregate"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_aggregate_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "an enum variant aggregate requires the enum as destination type"
+anchor = "        if !MirTy.beq dstTy enumTy then"
+replacement = "        if false then"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_aggregate"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_fieldless_enum_aggregate_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "a fieldless enum variant aggregate takes no operands"
+anchor = '''
+    if !fields.isEmpty || !MirTy.beq dstTy enumTy || !enumAdmitted ety ||
+        !Nat.blt vi ety.discriminants.length then'''
+replacement = '''
+    if false || !MirTy.beq dstTy enumTy || !enumAdmitted ety ||
+        !Nat.blt vi ety.discriminants.length then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_fieldless_enum_aggregate"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_fieldless_enum_aggregate_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "a fieldless enum variant aggregate requires the enum as destination type"
+anchor = '''
+    if !fields.isEmpty || !MirTy.beq dstTy enumTy || !enumAdmitted ety ||
+        !Nat.blt vi ety.discriminants.length then'''
+replacement = '''
+    if !fields.isEmpty || false || !enumAdmitted ety ||
+        !Nat.blt vi ety.discriminants.length then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_fieldless_enum_aggregate"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_fieldless_enum_aggregate_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "a fieldless enum variant aggregate requires an admitted enum"
+anchor = '''
+    if !fields.isEmpty || !MirTy.beq dstTy enumTy || !enumAdmitted ety ||
+        !Nat.blt vi ety.discriminants.length then'''
+replacement = '''
+    if !fields.isEmpty || !MirTy.beq dstTy enumTy || false ||
+        !Nat.blt vi ety.discriminants.length then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_fieldless_enum_aggregate"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_fieldless_enum_aggregate_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "a fieldless enum variant aggregate requires an in-range variant"
+anchor = '''
+    if !fields.isEmpty || !MirTy.beq dstTy enumTy || !enumAdmitted ety ||
+        !Nat.blt vi ety.discriminants.length then'''
+replacement = '''
+    if !fields.isEmpty || !MirTy.beq dstTy enumTy || !enumAdmitted ety ||
+        false then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_fieldless_enum_aggregate"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_mut_downcast_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRefRvalueV2 refuses &mut through a payload enum downcast that could change the variant"
+anchor = '''
+      if Mutability.beq reqMut .mut &&
+          projsDowncastMutUnsafeV2 baseTy projs' then
+        .error .unsupported
+      else
+      match placeAddrV2 bodyLocals locals mem true place.localId projs' with'''
+replacement = '''
+      if false then
+        .error .unsupported
+      else
+      match placeAddrV2 bodyLocals locals mem true place.localId projs' with'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_mut_downcast_ref"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_mut_downcast_raw"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalAddressOfRvalueV2 refuses &raw mut through a payload enum downcast"
+anchor = '''
+      if Mutability.beq reqMut .mut &&
+          projsDowncastNonOptionV2 baseTy projs' then
+        .error .unsupported
+      else
+      match placeAddrV2 bodyLocals locals mem false place.localId projs' with'''
+replacement = '''
+      if false then
+        .error .unsupported
+      else
+      match placeAddrV2 bodyLocals locals mem false place.localId projs' with'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_mut_downcast"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_mut_downcast_kind"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "projsDowncastNonOptionV2 flags a downcast of a non-Option type"
+anchor = '''
+    | .option _ => projsDowncastNonOptionV2 ty rest
+    | _ => true'''
+replacement = '''
+    | .option _ => projsDowncastNonOptionV2 ty rest
+    | _ => false'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_mut_downcast"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_downcast_direct_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "a &mut through a downcast is admitted only for a .direct enum"
+anchor = "    | .direct, some off, some ty' =>"
+replacement = "    | _, some off, some ty' =>"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_downcast"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_downcast_off_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "a &mut through a downcast is admitted only for a field outside the tag"
+anchor = "        | some lay => natSpanDisjointWith (off, lay.size) [adtTagSpanV2 l]"
+replacement = "        | some lay => true"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_downcast"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_downcast_field_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "a &mut through a downcast checks the field at its recorded type"
+anchor = '''
+      if !MirTy.beq ty' fTy then
+        false'''
+replacement = '''
+      if false then
+        false'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_downcast"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_downcast_kind"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "a &mut through a bare non-Option downcast is flagged"
+anchor = '''
+    | .option _ => projsDowncastMutUnsafeV2 ty rest
+    | _ => true'''
+replacement = '''
+    | .option _ => projsDowncastMutUnsafeV2 ty rest
+    | _ => false'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_downcast"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_downcast_nested"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "a &mut through a downcast checks the downcasts inside the field"
+anchor = '''
+      !(adtDirectFieldOffTagV2 ty vi fi fTy ||
+          adtNicheFieldUntaggedV2 ty vi fi fTy) ||
+        projsDowncastMutUnsafeV2 fTy rest'''
+replacement = '''
+      !(adtDirectFieldOffTagV2 ty vi fi fTy ||
+          adtNicheFieldUntaggedV2 ty vi fi fTy)'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_downcast"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_rec_discriminant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "discriminant(x) of an immediate recursive payload enum local"
+anchor = '''
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          evalAdtDiscriminantOfVal l dstTy optVal locals mem'''
+replacement = '''
+        | .adtEnum l _ =>
+          evalAdtDiscriminantOfVal l dstTy optVal locals mem'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_rec_discriminant"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_rec_discriminant_deref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "discriminant(*r) of a recursive payload enum behind a reference"
+anchor = '''
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1'''
+replacement = '''
+        | .adtEnum l _ =>
+          evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_rec_discriminant"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_rec_discriminant_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "discriminant(x) of an in-memory recursive payload enum local"
+anchor = '''
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          match loadIndirectV2 mem srcTy mplace with'''
+replacement = '''
+        | .adtEnum l _ =>
+          match loadIndirectV2 mem srcTy mplace with'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_rec_discriminant"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_rec_aggregate"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "aggregateAdtEnum builds a variant of a recursive payload enum"
+anchor = "    match adtVariantsV2 enumTy, layoutOfTyV2 enumTy with"
+replacement = '''
+    match (match enumTy with | .adtEnum _ vs => some vs | _ => none),
+        layoutOfTyV2 enumTy with'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_adt_rec_aggregate"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_use_retag_invalid_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .useRetag rejects invalid reference operands as UB"
+anchor = '''
+          if !refsValidInMem mem1 srcTy v then
+            .error .undefined'''
+replacement = '''
+          if false then
+            .error .undefined'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_use_retag_invalid_ref"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_fake_address_of_ref_validity"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalFakeAddressOfRvalueV2 enforces refValidInMem on reference base locals"
+anchor = '''
+          match readSlot with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some v) =>
+            match refValidInMem mem srcMut pt v with
+            | .error k => .error k
+            | .ok () => .ok (v, locals, mem)'''
+replacement = '''
+          match readSlot with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some v) => .ok (v, locals, mem)'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_fake_address_of_ref_validity"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_option_discriminant_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .discriminant on projected Option checks dstTy is isize"
+anchor = '''
+        | .option _ =>
+          if !MirTy.beq dstTy (.int .isize true) then
+            .error .unsupported
+          else
+            evalOptionDiscriminantOfVal optVal locals1 mem1'''
+replacement = '''
+        | .option _ =>
+          if false then
+            .error .unsupported
+          else
+            evalOptionDiscriminantOfVal optVal locals1 mem1'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_option_discriminant_dst_ty"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_box_as_ref_validity"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalCastKindV2 .boxAsRef checks refValidInMem of the dereferenced Box pointer"
+anchor = '''
+          match refValidInMem mem .shared pt ptrVal with
+          | .error k => .error k
+          | .ok () => .ok ptrVal'''
+replacement = '''
+          match refValidInMem mem .shared pt ptrVal with
+          | .error _ => .ok ptrVal
+          | .ok () => .ok ptrVal'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_box_as_ref_validity"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_box_as_ref_pointee_mismatch"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalCastKindV2 .boxAsRef refuses a cast to a reference with a different pointee type"
+anchor = '''
+    | .box pt, .boxPtr p optLen, .ref .shared castPt =>
+      if !MirTy.beq pt castPt then
+        .error .unsupported'''
+replacement = '''
+    | .box pt, .boxPtr p optLen, .ref .shared castPt =>
+      if false then
+        .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_box_as_ref_pointee_mismatch"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_aggregate_unit_empty_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .aggregateTuple into .unit rejects non-empty field lists"
+anchor = '''
+  | .aggregateTuple fields =>
+    match dstTy with
+    | .unit =>
+      if fields.isEmpty then'''
+replacement = '''
+  | .aggregateTuple fields =>
+    match dstTy with
+    | .unit =>
+      if true then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_aggregate_unit_empty_fields"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_aggregate_ordering_tag_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .aggregateOrdering rejects invalid tags"
+anchor = '''
+  | .aggregateOrdering tagBits =>
+    if !MirTy.beq dstTy .ordering then
+      .error .unsupported
+    else
+      match orderingOfTagBits tagBits with
+      | some ord => .ok (.ordering ord, locals, mem)
+      | none => .error .unsupported'''
+replacement = '''
+  | .aggregateOrdering tagBits =>
+    if !MirTy.beq dstTy .ordering then
+      .error .unsupported
+    else
+      match orderingOfTagBits tagBits with
+      | some ord => .ok (.ordering ord, locals, mem)
+      | none => .ok (.ordering .equal, locals, mem)'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_aggregate_ordering_tag_valid"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rec_aggregate"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 builds a recursive struct aggregate from its unfolding"
+anchor = '''
+    | .recAdt id defn =>
+      match unfoldRecV2 id defn with
+      | .struct_ _ fieldTys =>
+        if !MirTy.beq dstTy structTy then'''
+replacement = '''
+    | .recAdt id defn =>
+      match MirTy.unsupported with
+      | .struct_ _ fieldTys =>
+        if !MirTy.beq dstTy structTy then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_rec_aggregate"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rec_aggregate_field_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 checks recursive struct aggregate operands against the unfolded fields"
+anchor = '''
+            if !typedArgsMatchV2 typedVals fieldTys ||
+                !checkValV2List vs fieldTys then'''
+replacement = "            if false then"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_rec_aggregate_field_ty"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rec_aggregate_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 requires a recursive struct aggregate's destination type"
+anchor = '''
+      | .struct_ _ fieldTys =>
+        if !MirTy.beq dstTy structTy then'''
+replacement = '''
+      | .struct_ _ fieldTys =>
+        if false then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_rec_aggregate_dst"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_discriminant_deref_option"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 reads the discriminant of a projected Option"
+anchor = '''
+        | .option _ =>
+          if !MirTy.beq dstTy (.int .isize true) then
+            .error .unsupported
+          else
+            evalOptionDiscriminantOfVal optVal locals1 mem1'''
+replacement = '''
+        | .option _ =>
+          if true then
+            .error .unsupported
+          else
+            evalOptionDiscriminantOfVal optVal locals1 mem1'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_discriminant_deref_option"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_discriminant_local_option_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 requires an isize destination for an unprojected immediate Option discriminant"
+anchor = '''
+        | .option _ =>
+          if !MirTy.beq dstTy (.int .isize true) then
+            .error .unsupported
+          else
+            evalOptionDiscriminantOfVal optVal locals mem'''
+replacement = '''
+        | .option _ =>
+          if false then
+            .error .unsupported
+          else
+            evalOptionDiscriminantOfVal optVal locals mem'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_discriminant_local_option_ty"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_discriminant_indirect_option_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 requires an isize destination for an unprojected in-memory Option discriminant"
+anchor = '''
+        | .option _ =>
+          if !MirTy.beq dstTy (.int .isize true) then
+            .error .unsupported
+          else
+            match loadIndirectV2 mem srcTy mplace with'''
+replacement = '''
+        | .option _ =>
+          if false then
+            .error .unsupported
+          else
+            match loadIndirectV2 mem srcTy mplace with'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_discriminant_indirect_option_ty"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_downcast_ref_place"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "placeAddrV2 resolves a post-deref Option downcast in memory"
+anchor = "                match projectMemoryPlaceV2 mem aid p.offsetBytes.toNat pt [] rest with"
+replacement = "                match (Except.error k : Except FaultKind (MirTy × Nat)) with"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_downcast_ref_place"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_downcast_promoted_place"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "placeAddrV2 resolves an Option downcast of an in-memory local"
+anchor = '''
+        match projectMemoryPlaceV2 mem1 mplace.allocId mplace.offset localTy []
+            projs with'''
+replacement = "        match (Except.error .unsupported : Except FaultKind (MirTy × Nat)) with"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_downcast_promoted_place"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_untagged_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "adtNicheFieldUntaggedV2 admits only the untagged variant of a niche enum"
+anchor = "      if !Nat.beq vi u || !MirTy.beq ty' fTy || Nat.blt last first then"
+replacement = "      if !MirTy.beq ty' fTy || Nat.blt last first then"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_field_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "adtNicheFieldUntaggedV2 requires the field's recorded type"
+anchor = "      if !Nat.beq vi u || !MirTy.beq ty' fTy || Nat.blt last first then"
+replacement = "      if !Nat.beq vi u || Nat.blt last first then"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_off_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "adtNicheFieldUntaggedV2 admits a field outside the tag"
+anchor = '''
+          if natSpanDisjointWith (off, lay.size) [tag] then
+            true'''
+replacement = '''
+          if natSpanDisjointWith (off, lay.size) [tag] then
+            false'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_ranges"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "adtNicheFieldUntaggedV2 requires the field's tag values to decode as the untagged variant"
+anchor = "            | some rs => nicheRangesUntaggedV2 l first last start rs"
+replacement = "            | some _ => true"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_option_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "nicheScalarRangesV2 gives a niche-free Option<int> tag the values 0 and 1"
+anchor = "          some [(0, 1)]"
+replacement = "          some [(0, 2)]"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_vec_cap"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "nicheScalarRangesV2 bounds a Vec's capacity word by isize::MAX"
+anchor = "        some [(0, Nat.pow 2 63 - 1)]"
+replacement = "        some [(0, Nat.pow 2 64 - 1)]"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "nicheFieldRangesV2 refuses a tag in a struct's padding"
+anchor = '''
+        else none
+    | _, _, _, _ => none'''
+replacement = '''
+        else none
+    | _, _, _, _ => some []'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_valid_range"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "nicheRangesUntaggedV2 requires the tag values to be in the tag's valid range"
+anchor = "      Nat.ble (v + (hi - lo)) (adtNicheRelV2 m l.tagValidStart l.tagValidEnd) &&"
+replacement = "      true &&"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "projsDowncastMutUnsafeV2 admits a mutable borrow of a niche enum's untagged field that keeps its variant"
+anchor = "          adtNicheFieldUntaggedV2 ty vi fi fTy) ||"
+replacement = "          false) ||"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_admitted"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_option_checks"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .discriminant on .movedEnumDiscr checks Option dstTy and variant index bounds"
+anchor = '''
+          if !MirTy.beq dstTy (.int .isize true) ||
+              !(Nat.beq vi 0 || Nat.beq vi 1) then'''
+replacement = "          if false then"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_checks"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_adt_ty_check"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .discriminant on .movedEnumDiscr checks payload-enum destination type"
+anchor = "          if MirTy.beq dstTy (.int l.discrWidth l.discrSigned) then"
+replacement = "          if true then"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_checks"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false

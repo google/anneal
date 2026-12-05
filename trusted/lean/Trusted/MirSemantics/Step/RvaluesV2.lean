@@ -1,0 +1,1346 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+-- anneal-trust-tier: candidate:mir_semantics
+module
+prelude
+public import Init.NotationExtra
+public import Init.Data.BitVec.BasicAux
+public import Init.Control.Except
+public import Trusted.MirAst
+public import Trusted.MirModel
+public import Trusted.MirSemantics.Ops
+public import Trusted.MirSemantics.Enum
+public import Trusted.MirSemantics.State
+public import Trusted.MirSemantics.Layout
+public import Trusted.MirSemantics.Memory
+public import Trusted.MirSemantics.Bytes
+public import Trusted.MirSemantics.CoreContracts
+public import Trusted.MirSemantics.AllocContracts
+public import Trusted.MirSemantics.Step.V1Core
+public import Trusted.MirSemantics.Step.PlacesV2
+
+@[expose] public section
+
+namespace Trusted.MirSemantics
+
+open Trusted.MirAst
+
+/-!
+# Small-Step Execution Cluster: `RvaluesV2` (`Trusted.MirSemantics.Step.RvaluesV2`)
+
+Profile v2 operand, reference, cast, and rvalue evaluation rules.
+-/
+
+/-- Stage 1 of Profile v2 operand evaluation. -/
+noncomputable def evalOperandToSlotV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) :
+    Operand → Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)
+  | .copy place => readPlaceV2 bodyLocals locals mem false place
+  | .move place => readPlaceV2 bodyLocals locals mem true place
+  | .constant c =>
+    match c.lit with
+    | .scalar _ =>
+      match evalConstLit c.ty c.lit with
+      | .ok v => .ok (c.ty, some v, locals, mem)
+      | .error k => .error k
+    | .zeroSized =>
+      match c.ty with
+      | .struct_ l fs =>
+        -- A zero-sized struct constant (`ConstValue::ZeroSized`) has no
+        -- bytes; its value is decoded from the empty byte list.
+        match decodeValV2 profileV2TargetEndian (.struct_ l fs) [] with
+        | .ok (some v) => .ok (c.ty, some v, locals, mem)
+        | .ok none => .error .undefined
+        | .error k => .error k
+      | .adtEnum l vs =>
+        -- A zero-sized payload enum constant (`ConstValue::ZeroSized`) has no
+        -- bytes; `decodeValV2` checks `layoutOfTyV2` (rejecting any non-ZST
+        -- field) and decodes its single variant from the empty byte list.
+        match decodeValV2 profileV2TargetEndian (.adtEnum l vs) [] with
+        | .ok (some v) => .ok (c.ty, some v, locals, mem)
+        | .ok none => .error .undefined
+        | .error k => .error k
+      | _ =>
+        match evalConstLit c.ty c.lit with
+        | .ok v => .ok (c.ty, some v, locals, mem)
+        | .error k => .error k
+    | .rodataBytes bytes =>
+      let allocBytes := bytes.map rodataByteToAllocByte
+      if !isSupportedV2DataTy c.ty &&
+          !rodataAdtVariantDataOkV2 c.ty allocBytes then
+        .error .unsupported
+      else
+        match decodeValV2 profileV2TargetEndian c.ty allocBytes with
+        | .ok (some v) => .ok (c.ty, some v, locals, mem)
+        | .ok none => .error .undefined
+        | .error k => .error k
+    | .rodataRef bytes alignLog2 offsetBytes sliceLen =>
+      evalRodataRefConstV2 c.ty bytes alignLog2 offsetBytes sliceLen locals mem
+
+/-- Stage 2 of Profile v2 operand evaluation for primitive values. -/
+noncomputable def evalPrimitiveOperandV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (opnd : Operand) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match evalOperandToSlotV2 bodyLocals locals mem opnd with
+  | .error k => .error k
+  | .ok (ty, optVal, locals1, mem1) =>
+    if !isPrimitiveReadableTy ty then
+      .error .unsupported
+    else
+      match optVal with
+      | some v => .ok (v, locals1, mem1)
+      | none => .error .undefined
+
+/-- Evaluate a list of operands left-to-right in Profile v2, requiring each
+operand to be initialized. -/
+noncomputable def evalArgOperandsV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) :
+    List Operand → Except FaultKind (List (MirTy × Val) × List LocalSlot × MemoryState)
+  | [] => .ok ([], locals, mem)
+  | opnd :: rest =>
+    match evalOperandToSlotV2 bodyLocals locals mem opnd with
+    | .error k => .error k
+    | .ok (_, none, _, _) => .error .undefined
+    | .ok (ty, some v, locals1, mem1) =>
+      match evalArgOperandsV2 bodyLocals locals1 mem1 rest with
+      | .error k => .error k
+      | .ok (vs, locals2, mem2) => .ok ((ty, v) :: vs, locals2, mem2)
+
+/-- Extract values only from an argument list when tuple-constructing. -/
+noncomputable def argValues : List (MirTy × Val) → List Val
+  | [] => []
+  | (_, v) :: rest => v :: argValues rest
+
+/-- Return `true` when `ty` is a `*const T` raw pointer type. -/
+noncomputable def isConstRawPtrTy : MirTy → Bool
+  | .rawPtr .shared _ => true
+  | _ => false
+
+/-- Check pointer-to-pointer cast compatibility in Profile v2 (preserving
+provenance while disallowing forging references or mismatched slice elements).
+
+`CastKind::PtrToPtr` is the identity on the pointer value whenever source and
+target have the same size
+(`compiler/rustc_const_eval/src/interpret/cast.rs:197-200`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "// Handle casting any ptr to raw ptr (might be a wide ptr).
+> if cast_to.size == src.layout.size {
+>     // Thin or wide pointer that just has the ptr kind of target type
+>     // changed.
+>     return interp_ok(ImmTy::from_immediate(**src, cast_to));"
+
+Profile v2 supports thin-to-thin casts, and wide `[E]`-to-`[E]` casts with
+the same element type. Both preserve the address, provenance, and length.
+Dropping the metadata (wide to thin, `cast.rs:201-207`) fails closed with
+`.unsupported`. Only raw-pointer sources are accepted, because MIR never
+expresses a reference-to-raw conversion as a cast (see `CastKind.ptrToPtr`).
+
+A `*const T` to `*mut T` cast also fails closed with `.unsupported`. Profile
+v2 models no aliasing rules, and `allocateStack` makes every local's
+allocation writable. In MIR that `rustc` accepts, the cast is the only way a
+v2 body can obtain a writable pointer into a local it may not mutate
+(`&raw const x as *mut T` with `x` not `mut`). The Rust Reference makes
+writing through such a pointer undefined behavior
+(`src/behavior-considered-undefined.md:50-57`, `rust-lang/reference`
+`ad35aca481751a06afeb23820a672b0f3b11a476`):
+
+> "* Mutating immutable bytes.
+>   ...
+>   The bytes owned by an immutable binding or immutable `static` are
+>   immutable, unless those bytes are part of an [`UnsafeCell<U>`]."
+
+The borrow checker rejects `&raw mut x` unless `x` is `mut`, and `&raw mut *p`
+for `p : *const T`; Profile v2 has no `UnsafeCell`; and `writePlaceV2`
+refuses stores through `*const T`. Refusing this cast removes that route. -/
+noncomputable def evalPtrToPtrCastV2 (srcTy : MirTy) (srcVal : Val)
+    (castTy : MirTy) : Except FaultKind Val :=
+  match castTy with
+  | .rawPtr castMut castPt =>
+    if isConstRawPtrTy srcTy && Mutability.beq castMut .mut then
+      .error .unsupported
+    else
+      match srcTy, srcVal with
+      | .rawPtr _ srcPt, .ptr p =>
+        if isUnsizedTy srcPt || isUnsizedTy castPt then
+          .error .unsupported
+        else
+          .ok (.ptr p)
+      | .rawPtr _ (.slice srcElem), .slicePtr p len =>
+        match castPt with
+        | .slice castElem =>
+          if MirTy.beq srcElem castElem then
+            .ok (.slicePtr p len)
+          else
+            .error .unsupported
+        | _ => .error .unsupported
+      | _, _ => .error .unsupported
+  | _ => .error .unsupported
+
+/-- Return `true` when the projections `projs` of a place of type `ty`
+downcast anything other than an `Option`: a payload enum (`.adtEnum`), or a
+type that the static walk below loses track of (conservatively). The walk
+follows each `.field`'s recorded type, the pointee of a `.deref`, and the
+element of an array or slice index.
+
+A pointer that permits writes to a payload enum variant's field could store
+bytes at the tag of a niche enum, whose untagged variant's fields overlap the
+niche, without the check `adtFinishEncodeV2` makes when a whole enum value is
+written. So `Rvalue.addressOf` refuses a mutable raw borrow through such a
+downcast (`.unsupported`), as `rustc-capture` does (`ir.rs` `check_place`,
+which also refuses writes), and `Rvalue.ref` refuses a mutable borrow except
+of a field through which no valid store changes the variant
+(`projsDowncastMutUnsafeV2`). Writes through a downcast place are already
+refused: `resolvePlaceDestV2` has no downcast. -/
+noncomputable def projsDowncastNonOptionV2 : MirTy → List ProjectionElem → Bool
+  | _, [] => false
+  | ty, .downcast _ :: rest =>
+    match ty with
+    | .option _ => projsDowncastNonOptionV2 ty rest
+    | _ => true
+  | _, .field _ fTy :: rest => projsDowncastNonOptionV2 fTy rest
+  | ty, .deref :: rest =>
+    match ty with
+    | .ref _ pt | .rawPtr _ pt | .box pt => projsDowncastNonOptionV2 pt rest
+    | _ => projsHaveDowncastV2 rest
+  | ty, .index _ :: rest | ty, .constantIndex _ _ _ :: rest =>
+    match ty with
+    | .array elem _ | .slice elem => projsDowncastNonOptionV2 elem rest
+    | _ => projsHaveDowncastV2 rest
+  | _, .unsupported :: rest => projsHaveDowncastV2 rest
+
+/-- The layout of a payload enum, recursive or not (as `adtVariantsV2`). -/
+noncomputable def adtEnumLayoutV2 : MirTy → Option AdtEnumLayout
+  | .adtEnum l _ => some l
+  | .recAdt id defn =>
+    match unfoldRecV2 id defn with
+    | .adtEnum l _ => some l
+    | _ => none
+  | _ => none
+
+/-- Return `true` when field `fi` (of type `fTy`) of variant `vi` of the
+payload enum `ty` lies outside the enum's tag, so that no store through a
+pointer to the field changes which variant the enum holds: the enum has
+`.direct` encoding, variant `vi` is a struct whose field `fi` has type `fTy`
+and a layout, and the field's byte span `(offset, size)` is disjoint from
+the tag's (`adtTagSpanV2`). `adtVariantWfV2` already requires this of every
+tagged variant; checking it here keeps the borrow rule independent of that.
+A niche enum's untagged variant overlaps the niche, so `.niche`, and
+`.single`, are refused. -/
+noncomputable def adtDirectFieldOffTagV2 (ty : MirTy) (vi fi : Nat)
+    (fTy : MirTy) : Bool :=
+  match adtEnumLayoutV2 ty, adtVariantPayloadV2 ty vi with
+  | some l, some (.struct_ sl fs) =>
+    match l.encoding, getElem? sl.fieldOffsets fi, getElem? fs fi with
+    | .direct, some off, some ty' =>
+      if !MirTy.beq ty' fTy then
+        false
+      else
+        match layoutOfTyV2 fTy with
+        | some lay => natSpanDisjointWith (off, lay.size) [adtTagSpanV2 l]
+        | none => false
+    | _, _, _ => false
+  | _, _ => false
+
+mutual
+  /-- The values that the `w` bytes at offset `off` of the encoding
+  (`encodeValV2`) of any valid value of type `ty` can hold, read as an
+  unsigned integer, as closed ranges `(lo, hi)`, or `none` when those bytes
+  are not one whole scalar of a kind modeled here (failing closed):
+  - `.bool`: its one byte is `0` or `1`;
+  - `.option (.int _ _)`: its `TagEncoding::Direct` tag of `2^alignLog2`
+    bytes at offset `0` is `0` (`None`) or `1` (`Some`);
+  - `.vec _`: its capacity word at `vecCapOffsetV2` is at most `isize::MAX`
+    (`checkValV2`);
+  - `.struct_ l fs`: the bytes of the field that contains the whole span; a
+    span in padding, or across a field boundary, is `none`.
+  Each of these bytes is initialized and carries no provenance. -/
+  noncomputable def nicheScalarRangesV2 :
+      MirTy → Nat → Nat → Option (List (Nat × Nat))
+    | .bool, off, w =>
+      if Nat.beq off 0 && Nat.beq w 1 then some [(0, 1)] else none
+    | .option (.int iw sg), off, w =>
+      match layoutOfTyV2 (.int iw sg) with
+      | some lay =>
+        if Nat.beq off 0 && Nat.beq w (Nat.pow 2 lay.alignLog2) then
+          some [(0, 1)]
+        else none
+      | none => none
+    | .vec _, off, w =>
+      if Nat.beq off vecCapOffsetV2 && Nat.beq w 8 then
+        some [(0, Nat.pow 2 63 - 1)]
+      else none
+    | .struct_ l fs, off, w => nicheFieldRangesV2 l.fieldOffsets fs off w
+    | _, _, _ => none
+
+  /-- `nicheScalarRangesV2` of the field among `fs` (at the offsets `os`)
+  whose bytes contain the span `(off, w)`. -/
+  noncomputable def nicheFieldRangesV2 :
+      List Nat → List MirTy → Nat → Nat → Option (List (Nat × Nat))
+    | o :: os, f :: fs, off, w =>
+      match layoutOfTyV2 f with
+      | none => none
+      | some lay =>
+        if Nat.ble o off && Nat.ble (off + w) (o + lay.size) then
+          nicheScalarRangesV2 f (off - o) w
+        else if Nat.ble (off + w) o || Nat.ble (o + lay.size) off then
+          nicheFieldRangesV2 os fs off w
+        else none
+    | _, _, _, _ => none
+end
+
+/-- Return `true` when every value in the ranges `rs`, as the tag of a
+payload enum with layout `l` and encoding `.niche _ first last start`,
+decodes as the untagged variant (`adtDecodeVariantV2`): it is outside the
+niche values `start + k` for `k <= last - first` and inside the tag's valid
+range from `l.tagValidStart` to `l.tagValidEnd`, both wrapping modulo
+`2^bitWidth` of the tag. A range `(lo, hi)` with `lo` at niche-relative
+value `n` holds exactly the relative values `n ..= n + (hi - lo)`. -/
+noncomputable def nicheRangesUntaggedV2 (l : AdtEnumLayout)
+    (first last start : Nat) : List (Nat × Nat) → Bool
+  | [] => true
+  | (lo, hi) :: rs =>
+    let m := Nat.pow 2 l.tagWidth.bitWidth
+    let n := adtNicheRelV2 m start lo
+    let v := adtNicheRelV2 m l.tagValidStart lo
+    Nat.ble lo hi && Nat.blt hi m && Nat.blt start m &&
+      Nat.blt l.tagValidStart m && Nat.blt l.tagValidEnd m &&
+      Nat.blt (last - first) n && Nat.blt (n + (hi - lo)) m &&
+      Nat.ble (v + (hi - lo)) (adtNicheRelV2 m l.tagValidStart l.tagValidEnd) &&
+      nicheRangesUntaggedV2 l first last start rs
+
+/-- Return `true` when field `fi` (of type `fTy`) of the untagged variant
+`vi` of the `.niche`-encoded payload enum `ty` may be borrowed mutably: no
+store of a valid `fTy` through the reference can change which variant the
+enum holds. The untagged variant has no tag of its own; its payload's bytes
+at the tag are what make it decode as that variant (`adtFinishEncodeV2`).
+So either the field's byte span is disjoint from the tag's (`adtTagSpanV2`),
+or it contains the whole tag, and every value the tag bytes of a valid
+`fTy` can hold (`nicheScalarRangesV2`) decodes as the untagged variant
+(`nicheRangesUntaggedV2`). Any other case, including a tag in the field's
+padding, is refused. -/
+noncomputable def adtNicheFieldUntaggedV2 (ty : MirTy) (vi fi : Nat)
+    (fTy : MirTy) : Bool :=
+  match adtEnumLayoutV2 ty, adtVariantPayloadV2 ty vi with
+  | some l, some (.struct_ sl fs) =>
+    match l.encoding, getElem? sl.fieldOffsets fi, getElem? fs fi with
+    | .niche u first last start, some off, some ty' =>
+      if !Nat.beq vi u || !MirTy.beq ty' fTy || Nat.blt last first then
+        false
+      else
+        match layoutOfTyV2 fTy with
+        | none => false
+        | some lay =>
+          let tag := adtTagSpanV2 l
+          if natSpanDisjointWith (off, lay.size) [tag] then
+            true
+          else if Nat.ble off tag.1 &&
+              Nat.ble (tag.1 + tag.2) (off + lay.size) then
+            match nicheScalarRangesV2 fTy (tag.1 - off) tag.2 with
+            | some rs => nicheRangesUntaggedV2 l first last start rs
+            | none => false
+          else
+            false
+    | _, _, _ => false
+  | _, _ => false
+
+/-- Return `true` when a mutable reference to the place with projections
+`projs` from a base of type `ty` could change which variant some payload
+enum holds: as `projsDowncastNonOptionV2`, except that the field of a
+payload enum variant that lies outside the tag (`adtDirectFieldOffTagV2`),
+or a field of a niche enum's untagged variant that no valid store can move
+into the niche (`adtNicheFieldUntaggedV2`), is admitted.
+`projectMemoryPlaceV2` resolves such a field only when the enum holds
+variant `vi` (`.undefined` otherwise), and the reference spans exactly the
+field's bytes, so a store through it either leaves the tag alone or writes
+tag bytes that still decode as `vi`. -/
+noncomputable def projsDowncastMutUnsafeV2 : MirTy → List ProjectionElem → Bool
+  | _, [] => false
+  | ty, .downcast vi :: .field fi fTy :: rest =>
+    match ty with
+    | .option _ => projsDowncastMutUnsafeV2 fTy rest
+    | _ =>
+      !(adtDirectFieldOffTagV2 ty vi fi fTy ||
+          adtNicheFieldUntaggedV2 ty vi fi fTy) ||
+        projsDowncastMutUnsafeV2 fTy rest
+  | ty, .downcast _ :: rest =>
+    match ty with
+    | .option _ => projsDowncastMutUnsafeV2 ty rest
+    | _ => true
+  | _, .field _ fTy :: rest => projsDowncastMutUnsafeV2 fTy rest
+  | ty, .deref :: rest =>
+    match ty with
+    | .ref _ pt | .rawPtr _ pt | .box pt => projsDowncastMutUnsafeV2 pt rest
+    | _ => projsHaveDowncastV2 rest
+  | ty, .index _ :: rest | ty, .constantIndex _ _ _ :: rest =>
+    match ty with
+    | .array elem _ | .slice elem => projsDowncastMutUnsafeV2 elem rest
+    | _ => projsHaveDowncastV2 rest
+  | _, .unsupported :: rest => projsHaveDowncastV2 rest
+
+/-- Resolve a projected place (after `resolveIndexProjsV2`) of local
+`localId` to the memory address of its leaf for `Rvalue.ref` and
+`Rvalue.addressOf` in Profile v2, returning the leaf type, the mutability
+that the base admits, the leaf pointer, and the updated locals and memory:
+- `.deref :: rest` dereferences a reference (when `viaRef`) or a raw pointer
+  (otherwise); the other pointer kind is unsupported, as for `[.deref]` in
+  `evalRefRvalueV2` and `evalAddressOfRvalueV2`. A sized pointee
+  must be live, in bounds, and aligned (as for reads in
+  `readDerefProjectedV2`), and the leaf is at
+  `projectMemoryLayoutV2 pt rest`. A slice pointee addresses an element
+  place (`sliceElemAddrV2`).
+- Any other projection list addresses a field or element of the local, which
+  is first moved to memory (`promoteLocalToMemory`, as `rustc`'s
+  `force_allocation` does for a place whose address is taken).
+A provenance-free pointer base is unsupported. -/
+noncomputable def placeAddrV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (viaRef : Bool)
+    (localId : LocalId) :
+    List ProjectionElem →
+      Except FaultKind
+        (MirTy × Mutability × PtrVal × List LocalSlot × MemoryState)
+  | .deref :: rest =>
+    match getElem? bodyLocals localId, getElem? locals localId with
+    | some _, some .dead => .error .undefined
+    | some baseTy, some slot =>
+      let baseInfo : Option (Mutability × MirTy) :=
+        match viaRef, baseTy with
+        | true, .ref m pt | false, .rawPtr m pt => some (m, pt)
+        | _, _ => none
+      match baseInfo with
+      | none => .error .unsupported
+      | some (srcMut, pt) =>
+        let ptrRes : Except FaultKind (Option Val) :=
+          match slot with
+          | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
+          | .immediate optVal => .ok optVal
+          | .indirect mplace => loadIndirectV2 mem baseTy mplace
+        match ptrRes with
+        | .error k => .error k
+        | .ok none => .error .undefined
+        | .ok (some (.slicePtr p len)) =>
+          match pt with
+          | .slice elem =>
+            match sliceElemAddrV2 mem elem p len.toNat rest with
+            | .error k => .error k
+            | .ok (leafTy, aid, off) =>
+              .ok (leafTy, srcMut, ⟨some aid, UInt64.ofNat off, .isize⟩,
+                locals, mem)
+          | _ => .error .unsupported
+        | .ok (some (.ptr p)) =>
+          if isUnsizedTy pt then
+            .error .unsupported
+          else
+            match layoutOfTyV2 pt, projectMemoryLayoutV2 pt rest with
+            | none, _ => .error .unsupported
+            -- An `Option` payload downcast reads the discriminant in memory
+            -- (`projectMemoryPlaceV2`); any other failure is unchanged.
+            | some ptLay, .error k =>
+              match p.allocId with
+              | none => .error k
+              | some aid =>
+                match projectMemoryPlaceV2 mem aid p.offsetBytes.toNat pt [] rest with
+                | .error k' => .error k'
+                | .ok (leafTy, off) =>
+                  match findAllocation aid mem.allocations with
+                  | none => .error .undefined
+                  | some a =>
+                    if !a.live || !isInBounds a p.offsetBytes.toNat ptLay.size ||
+                        !isAligned a p.offsetBytes.toNat ptLay.alignLog2 then
+                      .error .undefined
+                    else
+                      .ok (leafTy, srcMut, ⟨some aid, UInt64.ofNat off, .isize⟩,
+                        locals, mem)
+            | some ptLay, .ok (leafTy, subOff) =>
+              match p.allocId with
+              | none => .error .unsupported
+              | some aid =>
+                match findAllocation aid mem.allocations with
+                | none => .error .undefined
+                | some a =>
+                  if !a.live || !isInBounds a p.offsetBytes.toNat ptLay.size ||
+                      !isAligned a p.offsetBytes.toNat ptLay.alignLog2 then
+                    .error .undefined
+                  else
+                    .ok (leafTy, srcMut,
+                      ⟨some aid, UInt64.ofNat (p.offsetBytes.toNat + subOff),
+                        .isize⟩, locals, mem)
+        | .ok (some _) => .error .unsupported
+    | _, _ => .error .unsupported
+  | projs =>
+    match promoteLocalToMemory bodyLocals locals mem localId with
+    | .error k => .error k
+    | .ok (localTy, mplace, locals1, mem1) =>
+      match projectMemoryLayoutV2 localTy projs with
+      | .error _ =>
+        match projectMemoryPlaceV2 mem1 mplace.allocId mplace.offset localTy []
+            projs with
+        | .error k => .error k
+        | .ok (leafTy, off) =>
+          .ok (leafTy, .mut, ⟨some mplace.allocId, UInt64.ofNat off, .isize⟩,
+            locals1, mem1)
+      | .ok (leafTy, subOff) =>
+        .ok (leafTy, .mut,
+          ⟨some mplace.allocId, UInt64.ofNat (mplace.offset + subOff), .isize⟩,
+          locals1, mem1)
+
+/-- Evaluate `Rvalue.ref` in Profile v2 (`&local`, or the reborrow `&*r` of a
+reference local `r`).
+
+`Rvalue::Ref` forces the place into memory and yields a pointer to it
+(`compiler/rustc_const_eval/src/interpret/step.rs:208-211`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "Ref(_, borrow_kind, place) => {
+>     let src = self.eval_place(place)?;
+>     let place = self.force_allocation(&src)?;
+>     let mut val = ImmTy::from_immediate(place.to_ref(self), dest.layout);"
+
+The value produced must be a valid reference, so `refValidInMem` checks it.
+Retagging is not modeled; see `BodyVerifiedV2`. A `&mut *r` through a shared
+`r : &T` returns `.undefined`, an arm that MIR type checking makes
+unreachable. `&*p` for a raw pointer `p` is `.unsupported`. A body containing
+it would mix reference and non-fake raw-pointer locals, which
+`BodyStaticAdmittedV2` rejects anyway. Any other projected place is borrowed
+at its `placeAddrV2` address (after `resolveIndexProjsV2`), with the same
+mutability, type, and validity checks. -/
+noncomputable def evalRefRvalueV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
+    (reqMut : Mutability) (place : Place) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match place.projection with
+  | [] =>
+    match promoteLocalToMemory bodyLocals locals mem place.localId with
+    | .error k => .error k
+    | .ok (localTy, mplace, locals1, mem1) =>
+      if !MirTy.beq dstTy (.ref reqMut localTy) then
+        .error .unsupported
+      else
+        let rv : Val := .ptr ⟨some mplace.allocId, UInt64.ofNat mplace.offset, .isize⟩
+        match refValidInMem mem1 reqMut localTy rv with
+        | .error k => .error k
+        | .ok () => .ok (rv, locals1, mem1)
+  | [.deref] =>
+    match getElem? bodyLocals place.localId, getElem? locals place.localId with
+    | some _, some .dead => .error .undefined
+    | some baseTy, some slot =>
+      match baseTy with
+      | .ref srcMut pt =>
+        if Mutability.beq srcMut .shared && Mutability.beq reqMut .mut then
+          .error .undefined
+        else if !MirTy.beq dstTy (.ref reqMut pt) then
+          .error .unsupported
+        else
+          let ptrRes : Except FaultKind (Option Val) :=
+            match slot with
+            | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
+            | .immediate optVal => .ok optVal
+            | .indirect mplace => loadIndirectV2 mem baseTy mplace
+          match ptrRes with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some v) =>
+            match refValidInMem mem reqMut pt v with
+            | .error k => .error k
+            | .ok () => .ok (v, locals, mem)
+      | _ => .error .unsupported
+    | _, _ => .error .unsupported
+  | projs =>
+    match resolveIndexProjsV2 bodyLocals locals mem projs with
+    | .error k => .error k
+    | .ok projs' =>
+      let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
+      if Mutability.beq reqMut .mut &&
+          projsDowncastMutUnsafeV2 baseTy projs' then
+        .error .unsupported
+      else
+      match placeAddrV2 bodyLocals locals mem true place.localId projs' with
+      | .error k => .error k
+      | .ok (leafTy, srcMut, ptr, locals1, mem1) =>
+        if Mutability.beq srcMut .shared && Mutability.beq reqMut .mut then
+          .error .undefined
+        else if !MirTy.beq dstTy (.ref reqMut leafTy) then
+          .error .unsupported
+        else
+          match refValidInMem mem1 reqMut leafTy (.ptr ptr) with
+          | .error k => .error k
+          | .ok () => .ok (.ptr ptr, locals1, mem1)
+
+/-- Evaluate `Rvalue.addressOf` in Profile v2 (`&raw const/mut local`, or
+`&raw const/mut *p` of a raw-pointer local `p`).
+
+`Rvalue::RawPtr` also forces the place into memory (`promoteLocalToMemory`)
+and produces a pointer without any validity check. The Reference permits a raw
+borrow even of a place based on a misaligned pointer
+(`src/behavior-considered-undefined.md:118-124`, `rust-lang/reference`
+`ad35aca481751a06afeb23820a672b0f3b11a476`):
+
+> "`&raw const`/`&raw mut` on such a place is allowed.
+>
+> `&`/`&mut` on a place requires the alignment of the field type (or else the
+> program would be "producing an invalid value"), which generally is a less
+> restrictive requirement than being based on an aligned pointer."
+
+`&raw *r` for a reference `r` is `.unsupported`. A body containing it would
+mix reference and non-fake raw-pointer locals, which `BodyStaticAdmittedV2`
+rejects anyway. `&raw mut *p` through a `*const T` returns `.undefined`, like
+`&mut *r` through a shared `r` in `evalRefRvalueV2`. MIR borrow checking makes
+that arm unreachable, and refusing it keeps a `*const T` from yielding a
+`*mut T` here, as `evalPtrToPtrCastV2` does for casts. Any other projected
+place yields its `placeAddrV2` address (after `resolveIndexProjsV2`), with
+the same mutability refusal. -/
+noncomputable def evalAddressOfRvalueV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
+    (reqMut : Mutability) (place : Place) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match place.projection with
+  | [] =>
+    match promoteLocalToMemory bodyLocals locals mem place.localId with
+    | .error k => .error k
+    | .ok (localTy, mplace, locals1, mem1) =>
+      if !MirTy.beq dstTy (.rawPtr reqMut localTy) then
+        .error .unsupported
+      else
+        .ok (.ptr ⟨some mplace.allocId, UInt64.ofNat mplace.offset, .isize⟩, locals1, mem1)
+  | [.deref] =>
+    match getElem? bodyLocals place.localId, getElem? locals place.localId with
+    | some _, some .dead => .error .undefined
+    | some baseTy, some slot =>
+      match baseTy with
+      | .rawPtr srcMut pt =>
+        if Mutability.beq srcMut .shared && Mutability.beq reqMut .mut then
+          .error .undefined
+        else if !MirTy.beq dstTy (.rawPtr reqMut pt) then
+          .error .unsupported
+        else
+          let ptrRes : Except FaultKind (Option Val) :=
+            match slot with
+            | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
+            | .immediate optVal => .ok optVal
+            | .indirect mplace => loadIndirectV2 mem baseTy mplace
+          match ptrRes with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some v) => .ok (v, locals, mem)
+      | _ => .error .unsupported
+    | _, _ => .error .unsupported
+  | projs =>
+    match resolveIndexProjsV2 bodyLocals locals mem projs with
+    | .error k => .error k
+    | .ok projs' =>
+      let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
+      if Mutability.beq reqMut .mut &&
+          projsDowncastNonOptionV2 baseTy projs' then
+        .error .unsupported
+      else
+      match placeAddrV2 bodyLocals locals mem false place.localId projs' with
+      | .error k => .error k
+      | .ok (leafTy, srcMut, ptr, locals1, mem1) =>
+        if Mutability.beq srcMut .shared && Mutability.beq reqMut .mut then
+          .error .undefined
+        else if !MirTy.beq dstTy (.rawPtr reqMut leafTy) then
+          .error .unsupported
+        else
+          .ok (.ptr ptr, locals1, mem1)
+
+/-- Check that the static types of evaluated operands `typed` equal `tys`. -/
+noncomputable def typedArgsMatchV2 : List (MirTy × Val) → List MirTy → Bool
+  | [], [] => true
+  | (ty, _) :: rest, t :: ts => MirTy.beq ty t && typedArgsMatchV2 rest ts
+  | _, _ => false
+
+/-- Evaluate `Rvalue.fakeAddressOf` (`RawPtrKind::FakeForPtrMetadata`) in
+Profile v2 (`&raw const (fake) (*s)`).
+
+Upstream `compiler/rustc_middle/src/mir/syntax.rs#L180-L192` (`rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) specifies:
+
+> "In terms of the operational semantics (i.e., Miri), this is equivalent to
+> `RawPtrKind::Mut`, but will never incur a retag."
+
+Matches `Miri.Interpreter.Rvalue` (`| .RawPtr kind src`) with
+`kind = .FakeForPtrMetadata` (`vendor/lean-miri/Miri/Interpreter/Rvalue.lean`
+and `PointerPlaceMachine.lean`):
+1. Only `[.deref]` places are admitted (`rustc` emits `FakeForPtrMetadata`
+   exclusively on dereferenced places for `PtrMetadata` queries).
+2. On a reference base local (`.ref srcMut pt`), dereferencing checks
+   `refValidInMem mem srcMut pt v` without Stacked/Tree Borrows retagging and
+   yields `v` at destination type `.rawPtr .shared pt`. Checking
+   `refValidInMem` is conservatively stricter than
+   `PointerPlaceMachine.dereference` (it can only add faults on invalid
+   references, consistent with `evalRefRvalueV2`).
+3. On a raw-pointer base local (`.rawPtr _ pt`), dereferencing reads `v`
+   without pointee bounds/alignment checks (matching raw-pointer place
+   dereference) and yields `v` at destination type `.rawPtr .shared pt`. -/
+noncomputable def evalFakeAddressOfRvalueV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
+    (place : Place) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match place.projection with
+  | [.deref] =>
+    match getElem? bodyLocals place.localId, getElem? locals place.localId with
+    | some _, some .dead => .error .undefined
+    | some baseTy, some slot =>
+      let readSlot : Except FaultKind (Option Val) :=
+        match slot with
+        | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
+        | .immediate optVal => .ok optVal
+        | .indirect mplace => loadIndirectV2 mem baseTy mplace
+      match baseTy with
+      | .ref srcMut pt =>
+        if isOverflowPairTy pt || !MirTy.beq dstTy (.rawPtr .shared pt) then
+          .error .unsupported
+        else
+          match readSlot with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some v) =>
+            match refValidInMem mem srcMut pt v with
+            | .error k => .error k
+            | .ok () => .ok (v, locals, mem)
+      | .rawPtr _ pt =>
+        if isOverflowPairTy pt || !MirTy.beq dstTy (.rawPtr .shared pt) then
+          .error .unsupported
+        else
+          match readSlot with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some v) => .ok (v, locals, mem)
+      | _ => .error .unsupported
+    | _, _ => .error .unsupported
+  | _ => .error .unsupported
+
+/-- Evaluate `CastKind.boxAsRef`: the shared dereference `&*b` of a
+`Box<pt>` value, checking `refValidInMem mem .shared pt` of the result. -/
+noncomputable def evalCastKindV2 (mem : MemoryState) (dstTy srcTy : MirTy)
+    (val : Val) (castTy : MirTy) : Except FaultKind Val :=
+  if !MirTy.beq dstTy castTy then
+    .error .unsupported
+  else
+    match srcTy, val, castTy with
+    | .box pt, .boxPtr p optLen, .ref .shared castPt =>
+      if !MirTy.beq pt castPt then
+        .error .unsupported
+      else
+        let ptrRes : Except FaultKind Val :=
+          match pt, optLen with
+          | .slice _, some len => .ok (.slicePtr p len)
+          | _, none =>
+            if isUnsizedTy pt then .error .unsupported else .ok (.ptr p)
+          | _, _ => .error .unsupported
+        match ptrRes with
+        | .error k => .error k
+        | .ok ptrVal =>
+          match refValidInMem mem .shared pt ptrVal with
+          | .error k => .error k
+          | .ok () => .ok ptrVal
+    | _, _, _ => .error .unsupported
+
+/-- Evaluate `.aggregateAdtEnum enumTy vi fields` on a fieldless enum
+`enumTy = .enum ety`: the payload-free variant `vi` is the tag-only value
+`Val.enumVal ety vi`, whose discriminant `ety.discriminants[vi]` is the
+in-memory tag. It takes no operands, needs `enumTy` as its destination type
+and an admitted `ety`, and `vi` must name a variant. Every other type is
+unsupported. -/
+noncomputable def evalFieldlessEnumAggregateV2 (locals : List LocalSlot)
+    (mem : MemoryState) (dstTy enumTy : MirTy) (vi : Nat)
+    (fields : List Operand) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match enumTy with
+  | .enum ety =>
+    if !fields.isEmpty || !MirTy.beq dstTy enumTy || !enumAdmitted ety ||
+        !Nat.blt vi ety.discriminants.length then
+      .error .unsupported
+    else
+      .ok (.enumVal ety vi, locals, mem)
+  | _ => .error .unsupported
+
+/-- Evaluate an `Rvalue` in Profile v2.
+
+The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, `rust-lang/reference`
+`ad35aca481751a06afeb23820a672b0f3b11a476`).
+
+- `.useRetag` is `Use(op, WithRetag::Yes)`
+  (`compiler/rustc_middle/src/mir/syntax.rs:1364-1365`):
+
+  > "/// Yields the operand unchanged, except for a potential retag.
+  > Use(Operand<'tcx>, WithRetag),"
+
+  Profile v2 does not model Stacked or Tree Borrows tags. Instead it
+  re-validates every contained reference (`refsValidInMem`). A copied
+  reference is produced and considered live
+  (`src/behavior-considered-undefined.md:44-45`):
+
+  > "  * Each time a reference or box is dereferenced or reborrowed, it is
+  >     considered live.
+  >   * Each time a reference or box is passed to or returned from a function,
+  >     it is considered live."
+
+  This under-approximates aliasing UB (see `BodyVerifiedV2`) and
+  over-approximates validity UB by requiring initialized pointees.
+- `.binaryOp .offset` is `BinOp::Offset` on a raw pointer whose result type
+  equals the left operand type (see `evalPtrOffsetV2`).
+- `.unaryOp .ptrMetadata` is `UnOp::PtrMetadata`
+  (`compiler/rustc_middle/src/mir/syntax.rs:1608-1611`):
+
+  > "Gets the metadata `M` from a `*const`/`*mut`/`&`/`&mut` to `impl
+  > Pointee<Metadata = M>`.
+  >
+  > For example, this will give a `()` from `*const i32`, a `usize` from `&mut
+  > [u8]`, or a `ptr::DynMetadata<dyn Foo>` (internally a pointer) from a `*mut
+  > dyn Foo`."
+
+  The interpreter returns the slice metadata, or `ImmTy::uninit` of `()` for
+  thin pointers
+  (`compiler/rustc_const_eval/src/interpret/operator.rs:487-500`). Lean
+  returns `.unit` for thin pointers, which is equivalent for a ZST. For
+  reference operands Lean also re-checks `refValidInMem`, which is
+  conservative.
+- `.cast .ptrToPtr` is `CastKind::PtrToPtr` (see `evalPtrToPtrCastV2`).
+- `.cast .boxAsRef` is the shared dereference `&*b` of a `Box` (see
+  `evalCastKindV2`).
+- `.cast .intToPtr` is `CastKind::PointerWithExposedProvenance` from `usize`.
+  The result has no provenance, exactly as in the CTFE machine
+  (`compiler/rustc_const_eval/src/interpret/machine.rs:743-746`):
+
+  > "// Allow these casts, but make the pointer not dereferenceable.
+  > // (I.e., they behave like transmutation.)
+  > // This is correct because no pointers can ever be exposed in
+  > // compile-time evaluation.
+  > interp_ok(Pointer::without_provenance(addr))"
+
+  At runtime the cast is "An address-to-pointer cast that picks up an exposed
+  provenance" (`compiler/rustc_middle/src/mir/syntax.rs:1496`). Dropping
+  provenance is therefore conservative: the pointer can be used only for
+  zero-sized accesses.
+- `.ref`, `.addressOf`, and `.fakeAddressOf` are `Rvalue::Ref` and
+  `Rvalue::RawPtr` (see `evalRefRvalueV2`, `evalAddressOfRvalueV2`, and
+  `evalFakeAddressOfRvalueV2`).
+- `.aggregateTuple []` into `.unit` evaluates to `Val.unit`; as a ZST
+  aggregate write it stores zero bytes (no memory write).
+- `.aggregateRangeTo` and `.aggregateRangeFrom` construct the one-field
+  `core::ops::RangeTo { end }` and `RangeFrom { start }` with `Idx = usize`
+  (field layout quoted at `MirTy.rangeTo`).
+- `.aggregateAdtEnum (.enum ety) vi []` constructs variant `vi` of a
+  fieldless enum (see `evalFieldlessEnumAggregateV2`).
+- `.aggregateOrdering tagBits` constructs `core::cmp::Ordering` from its
+  `#[repr(i8)]` discriminant bit pattern (`255` = `Less`, `0` = `Equal`,
+  `1` = `Greater`, matching `library/core/src/cmp.rs:400-415`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`); any other bit pattern fails
+  closed with `.unsupported`. -/
+noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlot)
+    (mem : MemoryState) (dstTy : MirTy) :
+    Rvalue → Except FaultKind (Val × List LocalSlot × MemoryState)
+  | .use opnd =>
+    match evalOperandToSlotV2 bodyLocals locals mem opnd with
+    | .error k => .error k
+    | .ok (srcTy, optVal, locals1, mem1) =>
+      if !MirTy.beq srcTy dstTy then
+        .error .unsupported
+      else
+        match optVal with
+        | some v => .ok (v, locals1, mem1)
+        | none => .error .undefined
+  | .useRetag opnd =>
+    match evalOperandToSlotV2 bodyLocals locals mem opnd with
+    | .error k => .error k
+    | .ok (srcTy, optVal, locals1, mem1) =>
+      if !MirTy.beq srcTy dstTy then
+        .error .unsupported
+      else
+        match optVal with
+        | none => .error .undefined
+        | some v =>
+          if !refsValidInMem mem1 srcTy v then
+            .error .undefined
+          else
+            .ok (v, locals1, mem1)
+  | .binaryOp .offset lhs rhs =>
+    match evalOperandToSlotV2 bodyLocals locals mem lhs with
+    | .error k => .error k
+    | .ok (lhsTy, optLhsVal, locals1, mem1) =>
+      match optLhsVal with
+      | none => .error .undefined
+      | some (.ptr p) =>
+        match lhsTy with
+        | .rawPtr _ pt =>
+          if isUnsizedTy pt || !MirTy.beq dstTy lhsTy then
+            .error .unsupported
+          else
+            match layoutOfTyV2 pt with
+            | none => .error .unsupported
+            | some lay =>
+              match evalOperandToSlotV2 bodyLocals locals1 mem1 rhs with
+              | .error k => .error k
+              | .ok (_, none, _, _) => .error .undefined
+              | .ok (_, some rVal, locals2, mem2) =>
+                match evalPtrOffsetV2 mem2 lay.size p rVal with
+                | .error k => .error k
+                | .ok res => .ok (res, locals2, mem2)
+        | _ => .error .unsupported
+      | some _ => .error .unsupported
+  | .binaryOp op lhs rhs =>
+    match evalPrimitiveOperandV2 bodyLocals locals mem lhs with
+    | .error k => .error k
+    | .ok (lVal, locals1, mem1) =>
+      match evalPrimitiveOperandV2 bodyLocals locals1 mem1 rhs with
+      | .error k => .error k
+      | .ok (rVal, locals2, mem2) =>
+        match evalBinOp op lVal rVal with
+        | .error k => .error k
+        | .ok res => .ok (res, locals2, mem2)
+  | .unaryOp .ptrMetadata opnd =>
+    match evalOperandToSlotV2 bodyLocals locals mem opnd with
+    | .error k => .error k
+    | .ok (_, none, _, _) => .error .undefined
+    | .ok (srcTy, some val, locals1, mem1) =>
+      match srcTy, val with
+      | .ref srcMut (.slice elem), .slicePtr p len =>
+        if !MirTy.beq dstTy (.int .isize false) then
+          .error .unsupported
+        else
+          match refValidInMem mem1 srcMut (.slice elem) (.slicePtr p len) with
+          | .error k => .error k
+          | .ok () =>
+            .ok (.scalar ⟨.isize, false,
+              truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩,
+              locals1, mem1)
+      | .ref .shared .str, .slicePtr p len =>
+        if !MirTy.beq dstTy (.int .isize false) then
+          .error .unsupported
+        else
+          match refValidInMem mem1 .shared .str (.slicePtr p len) with
+          | .error k => .error k
+          | .ok () =>
+            .ok (.scalar ⟨.isize, false,
+              truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩,
+              locals1, mem1)
+      | .rawPtr _ (.slice _), .slicePtr _ len =>
+        if !MirTy.beq dstTy (.int .isize false) then
+          .error .unsupported
+        else
+          .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩,
+            locals1, mem1)
+      | .ref srcMut pt, .ptr p =>
+        if isUnsizedTy pt || !MirTy.beq dstTy .unit then
+          .error .unsupported
+        else
+          match refValidInMem mem1 srcMut pt (.ptr p) with
+          | .error k => .error k
+          | .ok () => .ok (.unit, locals1, mem1)
+      | .rawPtr _ pt, .ptr _ =>
+        if isUnsizedTy pt || !MirTy.beq dstTy .unit then
+          .error .unsupported
+        else
+          .ok (.unit, locals1, mem1)
+      | _, _ => .error .unsupported
+  | .unaryOp op opnd =>
+    match evalPrimitiveOperandV2 bodyLocals locals mem opnd with
+    | .error k => .error k
+    | .ok (v, locals1, mem1) =>
+      match evalUnOp op v with
+      | .error k => .error k
+      | .ok res => .ok (res, locals1, mem1)
+  | .cast .intToInt opnd castTy =>
+    match evalOperandToSlotV2 bodyLocals locals mem opnd with
+    | .error k => .error k
+    | .ok (srcTy, optCastVal, locals1, mem1) =>
+      if !isIntLikeTy srcTy || !MirTy.beq dstTy castTy then
+        .error .unsupported
+      else
+        match optCastVal with
+        | some castV =>
+          match evalIntToIntCast castV castTy with
+          | .error k => .error k
+          | .ok res => .ok (res, locals1, mem1)
+        | none => .error .undefined
+  | .cast .ptrToPtr opnd castTy =>
+    if !MirTy.beq dstTy castTy then
+      .error .unsupported
+    else
+      match evalOperandToSlotV2 bodyLocals locals mem opnd with
+      | .error k => .error k
+      | .ok (_, none, _, _) => .error .undefined
+      | .ok (srcTy, some v, locals1, mem1) =>
+        match evalPtrToPtrCastV2 srcTy v castTy with
+        | .error k => .error k
+        | .ok res => .ok (res, locals1, mem1)
+  | .cast .intToPtr opnd castTy =>
+    if !MirTy.beq dstTy castTy then
+      .error .unsupported
+    else
+      match castTy with
+      | .rawPtr _ pt =>
+        if isUnsizedTy pt then
+          .error .unsupported
+        else
+          match evalOperandToSlotV2 bodyLocals locals mem opnd with
+          | .error k => .error k
+          | .ok (.int .isize false, some (.scalar sv), locals1, mem1) =>
+            .ok (.ptr ⟨none, UInt64.ofNat sv.bits.toNat, .isize⟩, locals1, mem1)
+          | .ok (_, none, _, _) => .error .undefined
+          | .ok (_, _, _, _) => .error .unsupported
+      | _ => .error .unsupported
+  | .cast .unsize opnd castTy =>
+    if !MirTy.beq dstTy castTy then
+      .error .unsupported
+    else
+      match evalOperandToSlotV2 bodyLocals locals mem opnd with
+      | .error k => .error k
+      | .ok (_, none, _, _) => .error .undefined
+      | .ok (srcTy, some v, locals1, mem1) =>
+        match srcTy, castTy, v with
+        | .ref srcMut (.array srcElem len), .ref dstMut (.slice dstElem), .ptr p =>
+          if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 64) then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            match refValidInMem mem1 srcMut (.array srcElem len) (.ptr p) with
+            | .error k => .error k
+            | .ok () =>
+              let sv : Val := .slicePtr p (UInt64.ofNat len)
+              match refValidInMem mem1 dstMut (.slice dstElem) sv with
+              | .error k => .error k
+              | .ok () => .ok (sv, locals1, mem1)
+        | .rawPtr srcMut (.array srcElem len),
+          .rawPtr dstMut (.slice dstElem), .ptr p =>
+          if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 64) then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            .ok (.slicePtr p (UInt64.ofNat len), locals1, mem1)
+        | _, _, _ => .error .unsupported
+  | .cast .boxAsRef opnd castTy =>
+    match evalOperandToSlotV2 bodyLocals locals mem opnd with
+    | .error k => .error k
+    | .ok (_, none, _, _) => .error .undefined
+    | .ok (srcTy, some val, locals1, mem1) =>
+      match evalCastKindV2 mem1 dstTy srcTy val castTy with
+      | .error k => .error k
+      | .ok res => .ok (res, locals1, mem1)
+  | .discriminant place =>
+    if !place.projection.isEmpty then
+      match readPlaceV2 bodyLocals locals mem false place with
+      | .error k => .error k
+      | .ok (srcTy, optVal, locals1, mem1) =>
+        match srcTy with
+        | .enum ety =>
+          if !MirTy.beq dstTy (.int ety.discrWidth ety.discrSigned) then
+            .error .unsupported
+          else
+            evalDiscriminantOfVal ety optVal locals1 mem1
+        | .ordering =>
+          if !MirTy.beq dstTy (.int .i8 true) then
+            .error .unsupported
+          else
+            evalOrderingDiscriminantOfVal optVal locals1 mem1
+        | .option _ =>
+          if !MirTy.beq dstTy (.int .isize true) then
+            .error .unsupported
+          else
+            evalOptionDiscriminantOfVal optVal locals1 mem1
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1
+        | _ => .error .unsupported
+    else
+      match getElem? bodyLocals place.localId, getElem? locals place.localId with
+      | some _, some .dead => .error .undefined
+      | some srcTy, some (.immediate optVal) =>
+        match srcTy with
+        | .enum ety =>
+          if !MirTy.beq dstTy (.int ety.discrWidth ety.discrSigned) then
+            .error .unsupported
+          else
+            evalDiscriminantOfVal ety optVal locals mem
+        | .ordering =>
+          if !MirTy.beq dstTy (.int .i8 true) then
+            .error .unsupported
+          else
+            evalOrderingDiscriminantOfVal optVal locals mem
+        | .option _ =>
+          if !MirTy.beq dstTy (.int .isize true) then
+            .error .unsupported
+          else
+            evalOptionDiscriminantOfVal optVal locals mem
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          evalAdtDiscriminantOfVal l dstTy optVal locals mem
+        | _ => .error .unsupported
+      | some srcTy, some (.indirect mplace) =>
+        match srcTy with
+        | .enum ety =>
+          if !MirTy.beq dstTy (.int ety.discrWidth ety.discrSigned) then
+            .error .unsupported
+          else
+            match loadIndirectV2 mem srcTy mplace with
+            | .error k => .error k
+            | .ok optVal => evalDiscriminantOfVal ety optVal locals mem
+        | .ordering =>
+          if !MirTy.beq dstTy (.int .i8 true) then
+            .error .unsupported
+          else
+            match loadIndirectV2 mem srcTy mplace with
+            | .error k => .error k
+            | .ok optVal => evalOrderingDiscriminantOfVal optVal locals mem
+        | .option _ =>
+          if !MirTy.beq dstTy (.int .isize true) then
+            .error .unsupported
+          else
+            match loadIndirectV2 mem srcTy mplace with
+            | .error k => .error k
+            | .ok optVal => evalOptionDiscriminantOfVal optVal locals mem
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          match loadIndirectV2 mem srcTy mplace with
+          | .error k => .error k
+          | .ok optVal => evalAdtDiscriminantOfVal l dstTy optVal locals mem
+        | _ => .error .unsupported
+      | some srcTy, some (.movedEnumDiscr vi) =>
+        -- After `move ((_k as V).f)`, drop elaboration selects
+        -- `DropStyle::Open`
+        -- (`compiler/rustc_mir_transform/src/elaborate_drops.rs:187-192`,
+        -- `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), which
+        -- dispatches through `open_drop_for_adt_contents` /
+        -- `open_drop_for_multivariant` to `adt_switch_block`
+        -- (`compiler/rustc_mir_transform/src/elaborate_drop.rs:829-831`,
+        -- `948-968`, same pin):
+        --
+        -- > // If there are multiple variants, then if something
+        -- > // is present within the enum the discriminant, tracked
+        -- > // by the rest path, must be initialized.
+        -- > ...
+        -- > let discr_rv = Rvalue::Discriminant(self.place);
+        -- > let switch_block = self.new_block_with_statements(
+        -- >     unwind,
+        -- >     vec![self.assign(discr, discr_rv)],
+        --
+        -- Reconciling with the UCG#188 fail-closed rationale on `readPlaceV2`
+        -- (`move` of a `.deref` place): a `.deref` move could change
+        -- caller-visible bytes observed by `extractCallerMemory`, so failing
+        -- closed avoids picking between deinitialization and copy semantics
+        -- across the caller boundary. Here `_k` is a non-address-taken
+        -- immediate local (never visible in `extractCallerMemory`), every
+        -- payload read, move, borrow, or drop still faults, and `rustc` itself
+        -- emits this `Rvalue::Discriminant` read even for niche-encoded enums
+        -- such as `Option<Box<T>>`, relying on the pinned compiler's current
+        -- Miri and codegen behavior ("Currently (both in Miri and codegen) it
+        -- has no effect at all unless it appears in an argument to `Call`",
+        -- `compiler/rustc_middle/src/mir/syntax.rs:1316-1318`, same pin). Any
+        -- future UCG#188 change that deinitialized moved niche bytes would
+        -- also require `rustc` to change `elaborate_drop.rs` and would be
+        -- re-audited when advancing the pinned toolchain SHA.
+        --
+        -- The moved payload is uninitialized and unreadable, while the variant
+        -- discriminant recorded in `.movedEnumDiscr vi` remains valid.
+        match srcTy with
+        | .option _ =>
+          if !MirTy.beq dstTy (.int .isize true) ||
+              !(Nat.beq vi 0 || Nat.beq vi 1) then
+            .error .unsupported
+          else
+            .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 vi⟩, locals, mem)
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          if MirTy.beq dstTy (.int l.discrWidth l.discrSigned) then
+            match getElem? l.discriminants vi with
+            | some d =>
+              .ok (.scalar ⟨l.discrWidth, l.discrSigned,
+                truncateBits l.discrWidth (BitVec.ofNat 128 d)⟩, locals, mem)
+            | none => .error .unsupported
+          else
+            .error .unsupported
+        | _ => .error .unsupported
+      | _, _ => .error .unsupported
+  | .ref reqMut place => evalRefRvalueV2 bodyLocals locals mem dstTy reqMut place
+  | .addressOf reqMut place => evalAddressOfRvalueV2 bodyLocals locals mem dstTy reqMut place
+  | .fakeAddressOf place =>
+    evalFakeAddressOfRvalueV2 bodyLocals locals mem dstTy place
+  | .aggregateTuple fields =>
+    match dstTy with
+    | .unit =>
+      if fields.isEmpty then
+        .ok (.unit, locals, mem)
+      else
+        .error .unsupported
+    | .tuple fieldTys =>
+      match evalArgOperandsV2 bodyLocals locals mem fields with
+      | .error k => .error k
+      | .ok (typedVals, locals1, mem1) =>
+        let vs := argValues typedVals
+        if !checkValV2List vs fieldTys then
+          .error .unsupported
+        else
+          .ok (.tuple vs, locals1, mem1)
+    | _ => .error .unsupported
+  | .aggregateArray elemTy elems =>
+    match dstTy with
+    | .array dstElem dstLen =>
+      if !MirTy.beq elemTy dstElem || !Nat.beq elems.length dstLen then
+        .error .unsupported
+      else
+        match evalArgOperandsV2 bodyLocals locals mem elems with
+        | .error k => .error k
+        | .ok (typedVals, locals1, mem1) =>
+          let vs := argValues typedVals
+          if !checkValUniformV2 (fun v => checkValV2 v dstElem) vs then
+            .error .unsupported
+          else
+            .ok (.array vs, locals1, mem1)
+    | _ => .error .unsupported
+  | .repeat_ op elemTy count =>
+    match dstTy with
+    | .array dstElem dstLen =>
+      if !MirTy.beq elemTy dstElem || !Nat.beq count dstLen then
+        .error .unsupported
+      else
+        match evalOperandToSlotV2 bodyLocals locals mem op with
+        | .error k => .error k
+        | .ok (opTy, optVal, locals1, mem1) =>
+          if !MirTy.beq opTy elemTy then
+            .error .unsupported
+          else
+            match optVal with
+            | none => .error .undefined
+            | some v =>
+              if !checkValV2 v elemTy then
+                .error .unsupported
+              else
+                .ok (.array (List.replicate count v), locals1, mem1)
+    | _ => .error .unsupported
+  | .aggregateRangeTo elemTy endOp =>
+    match elemTy with
+    | .int .isize false =>
+      if !MirTy.beq dstTy (.rangeTo (.int .isize false)) then
+        .error .unsupported
+      else
+        match evalOperandToSlotV2 bodyLocals locals mem endOp with
+        | .error k => .error k
+        | .ok (.int .isize false, some (.scalar sv), locals1, mem1) =>
+          .ok (.rangeTo (UInt64.ofNat sv.bits.toNat), locals1, mem1)
+        | .ok (_, none, _, _) => .error .undefined
+        | .ok (_, _, _, _) => .error .unsupported
+    | _ => .error .unsupported
+  | .aggregateRangeFrom elemTy startOp =>
+    match elemTy with
+    | .int .isize false =>
+      if !MirTy.beq dstTy (.rangeFrom (.int .isize false)) then
+        .error .unsupported
+      else
+        match evalOperandToSlotV2 bodyLocals locals mem startOp with
+        | .error k => .error k
+        | .ok (.int .isize false, some (.scalar sv), locals1, mem1) =>
+          .ok (.rangeFrom (UInt64.ofNat sv.bits.toNat), locals1, mem1)
+        | .ok (_, none, _, _) => .error .undefined
+        | .ok (_, _, _, _) => .error .unsupported
+    | _ => .error .unsupported
+  | .aggregateRange elemTy startOp endOp =>
+    match elemTy with
+    | .int .isize false =>
+      if !MirTy.beq dstTy (.range (.int .isize false)) then
+        .error .unsupported
+      else
+        match evalOperandToSlotV2 bodyLocals locals mem startOp with
+        | .error k => .error k
+        | .ok (.int .isize false, some (.scalar sSv), locals1, mem1) =>
+          match evalOperandToSlotV2 bodyLocals locals1 mem1 endOp with
+          | .error k => .error k
+          | .ok (.int .isize false, some (.scalar eSv), locals2, mem2) =>
+            let s := UInt64.ofNat sSv.bits.toNat
+            let e := UInt64.ofNat eSv.bits.toNat
+            .ok (.range s e, locals2, mem2)
+          | .ok (_, none, _, _) => .error .undefined
+          | .ok (_, _, _, _) => .error .unsupported
+        | .ok (_, none, _, _) => .error .undefined
+        | .ok (_, _, _, _) => .error .unsupported
+    | _ => .error .unsupported
+  | .aggregateOption variantIdx innerTy payload =>
+    if !MirTy.beq dstTy (.option innerTy) then
+      .error .unsupported
+    else
+      match variantIdx, payload with
+      | 0, none => .ok (.optionVal none, locals, mem)
+      | 1, some pOp =>
+        match evalOperandToSlotV2 bodyLocals locals mem pOp with
+        | .error k => .error k
+        | .ok (pTy, some pVal, locals1, mem1) =>
+          if !MirTy.beq pTy innerTy || !checkValV2 pVal innerTy then
+            .error .unsupported
+          else
+            .ok (.optionVal (some pVal), locals1, mem1)
+        | .ok (_, none, _, _) => .error .undefined
+      | _, _ => .error .unsupported
+  | .aggregateStruct structTy fields =>
+    match structTy with
+    | .struct_ _ fieldTys =>
+      if !MirTy.beq dstTy structTy then
+        .error .unsupported
+      else
+        match evalArgOperandsV2 bodyLocals locals mem fields with
+        | .error k => .error k
+        | .ok (typedVals, locals1, mem1) =>
+          let vs := argValues typedVals
+          if !typedArgsMatchV2 typedVals fieldTys ||
+              !checkValV2List vs fieldTys then
+            .error .unsupported
+          else
+            .ok (.tuple vs, locals1, mem1)
+    -- A recursive struct's fields have the types of its one-step unfolding,
+    -- in which `Box<Self>` is the closed `Box<.recAdt id defn>`.
+    | .recAdt id defn =>
+      match unfoldRecV2 id defn with
+      | .struct_ _ fieldTys =>
+        if !MirTy.beq dstTy structTy then
+          .error .unsupported
+        else
+          match evalArgOperandsV2 bodyLocals locals mem fields with
+          | .error k => .error k
+          | .ok (typedVals, locals1, mem1) =>
+            let vs := argValues typedVals
+            if !typedArgsMatchV2 typedVals fieldTys ||
+                !checkValV2List vs fieldTys then
+              .error .unsupported
+            else
+              .ok (.tuple vs, locals1, mem1)
+      | _ => .error .unsupported
+    | _ => .error .unsupported
+  -- Variant `vi` of a payload enum holds its fields' values as the `.tuple`
+  -- of its payload struct.
+  | .aggregateAdtEnum enumTy vi fields =>
+    match adtVariantsV2 enumTy, layoutOfTyV2 enumTy with
+    | some vs, some _ =>
+      match getElem? vs vi with
+      | some (.struct_ _ fieldTys) =>
+        if !MirTy.beq dstTy enumTy then
+          .error .unsupported
+        else
+          match evalArgOperandsV2 bodyLocals locals mem fields with
+          | .error k => .error k
+          | .ok (typedVals, locals1, mem1) =>
+            let vals := argValues typedVals
+            if !typedArgsMatchV2 typedVals fieldTys ||
+                !checkValV2List vals fieldTys then
+              .error .unsupported
+            else
+              .ok (.adtVal vi (.tuple vals), locals1, mem1)
+      | _ => .error .unsupported
+    | _, _ => evalFieldlessEnumAggregateV2 locals mem dstTy enumTy vi fields
+  | .aggregateOrdering tagBits =>
+    if !MirTy.beq dstTy .ordering then
+      .error .unsupported
+    else
+      match orderingOfTagBits tagBits with
+      | some ord => .ok (.ordering ord, locals, mem)
+      | none => .error .unsupported
+  | .cast .unsupported _ _ | .unsupported => .error .unsupported
+
+end Trusted.MirSemantics
+
+end

@@ -1,0 +1,158 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+prelude
+import Init.NotationExtra
+import Trusted.MirAst
+import Trusted.MirModel
+import Trusted.MirSemantics.Step.RvaluesV2
+
+/-!
+# Leaf Positive Sanity Check for `Trusted.MirSemantics.Step.RvaluesV2`
+
+Holds positive anti-overreach canaries and shared helpers for
+`StepRvaluesRefutations.lean` without importing `Boundary.lean` or
+`GuardRefuteBase.lean`.
+-/
+
+namespace GuardMutation
+
+open Trusted.MirAst Trusted.MirSemantics
+
+/-- Empty `MemoryState` alias for leaf fixtures. -/
+noncomputable def emptyMemory : MemoryState := MemoryState.empty
+
+/-- Live mutable 4-byte allocation holding initialized `0` bytes. -/
+noncomputable def v2MutInit4Alloc : Allocation := {
+  allocId := 1
+  alignLog2 := 2
+  mutability := .mut
+  bytes := [.init 0 none, .init 0 none, .init 0 none, .init 0 none]
+  live := true
+}
+
+/-- Wrap a single allocation in a `MemoryState`. -/
+noncomputable def v2MemOf (a : Allocation) : MemoryState :=
+  { nextAllocId := 2, allocations := [a] }
+
+/-- Construct an `isize` scalar `Val` from its two's-complement bit pattern. -/
+noncomputable def v2IsizeBits (bits : Nat) : Val :=
+  .scalar ⟨.isize, true, BitVec.ofNat 128 bits⟩
+
+/-- Construct a `usize` scalar `Val`. -/
+noncomputable def v2UsizeVal (n : Nat) : Val :=
+  .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
+
+/-- Shared `Box`/`Vec` helpers for `StepRvaluesRefutations.lean`. -/
+noncomputable def rvU8Ty : MirTy := .int .i8 false
+noncomputable def rvU32Ty : MirTy := .int .i32 false
+noncomputable def rvB (b : UInt8) : AllocByte := .init b none
+noncomputable def rvBuf (bs : List AllocByte) : Allocation :=
+  { allocId := 2, alignLog2 := 0, mutability := .mut, bytes := bs, live := true }
+noncomputable def rvMem (allocs : List Allocation) : MemoryState :=
+  { nextAllocId := 3, allocations := allocs }
+noncomputable def rvBufPtr : PtrVal := ⟨some 2, 0, .isize⟩
+
+/-- Anti-overreach positive canary for `Trusted.MirSemantics.Step.RvaluesV2`:
+a valid `Box::as_ref` cast continues to succeed under every single-guard mutant
+of `RvaluesV2`. -/
+theorem step_rvalues_sanity_basic :
+    evalCastKindV2 (rvMem [rvBuf [rvB 7]]) (.ref .shared rvU8Ty)
+        (.box rvU8Ty) (.boxPtr rvBufPtr none) (.ref .shared rvU8Ty) =
+      .ok (.ptr rvBufPtr) :=
+  rfl
+
+/-- Live immutable (`.shared`) 4-byte allocation holding initialized bytes. -/
+noncomputable def v2SharedInit4Alloc : Allocation :=
+  { v2MutInit4Alloc with mutability := .shared }
+
+/-- Live mutable 1-byte allocation holding an uninitialized byte. -/
+noncomputable def v2MutUninit1Alloc : Allocation := {
+  allocId := 1
+  alignLog2 := 0
+  mutability := .mut
+  bytes := [.uninit]
+  live := true
+}
+
+/-- Live mutable 1-byte allocation holding invalid `bool` byte `2`. -/
+noncomputable def v2InvalidBoolAlloc : Allocation := {
+  allocId := 1
+  alignLog2 := 0
+  mutability := .mut
+  bytes := [.init 2 none]
+  live := true
+}
+
+/-- Deallocated (`live = false`) 4-byte allocation with id `1`. -/
+noncomputable def v2DeadAlloc : Allocation :=
+  { v2MutInit4Alloc with live := false }
+
+-- ---------------------------------------------------------------------------
+-- Trusted/MirSemantics/Bytes.lean Profile v2 guards
+-- ---------------------------------------------------------------------------
+
+/-- Anti-overreach canary for `step_v2_ptr_cast_const_to_mut`: `PtrToPtr`
+casts that do not add mutability (`*mut u32` to `*const u32`, `*mut u32` to
+`*mut u8`, `*const u32` to `*const u8`, and `*mut [u8]` to `*const [u8]`)
+still succeed. -/
+theorem positive_step_v2_ptr_cast_keeps_or_drops_mut :
+    (match evalPtrToPtrCastV2 (.rawPtr .mut (.int .i32 false))
+        (.ptr ⟨some 1, 0, .isize⟩) (.rawPtr .shared (.int .i32 false)) with
+     | .ok (.ptr ⟨some 1, 0, .isize⟩) => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .mut (.int .i32 false))
+        (.ptr ⟨some 1, 0, .isize⟩) (.rawPtr .mut (.int .i8 false)) with
+     | .ok (.ptr ⟨some 1, 0, .isize⟩) => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .shared (.int .i32 false))
+        (.ptr ⟨some 1, 0, .isize⟩) (.rawPtr .shared (.int .i8 false)) with
+     | .ok (.ptr ⟨some 1, 0, .isize⟩) => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .mut (.slice (.int .i8 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .shared (.slice (.int .i8 false))) with
+     | .ok (.slicePtr ⟨some 1, 0, .isize⟩ 4) => True
+     | _ => False) :=
+  ⟨trivial, trivial, trivial, trivial⟩
+
+/-- Anti-overreach canary: `&raw const *p` through the same `*const u8`
+still succeeds. -/
+theorem positive_step_v2_raw_borrow_const_through_const :
+    (match evalAddressOfRvalueV2
+        [.unit, .rawPtr .shared (.int .i8 false), .rawPtr .shared (.int .i8 false)]
+        [.immediate (some .unit), .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+          .immediate none]
+        { allocations := [{
+            allocId := 1
+            alignLog2 := 0
+            mutability := .mut
+            bytes := [.init 0 none]
+            live := true
+          }], nextAllocId := 2 }
+        (.rawPtr .shared (.int .i8 false)) .shared
+        { localId := 1, projection := [.deref] } with
+     | .ok _ => True
+     | .error _ => False) :=
+  trivial
+
+/-- Anti-overreach canary: `Rvalue.aggregateTuple []` targeting `MirTy.unit`
+evaluates cleanly to `Val.unit`. -/
+theorem positive_step_v2_aggregate_unit_empty :
+    (match evalRvalueV2 [.unit] [.immediate none] emptyMemory .unit
+        (.aggregateTuple []) with
+     | .ok (.unit, _, _) => True
+     | _ => False) :=
+  trivial
+
+theorem alloc_sanity_box_as_ref :
+    evalCastKindV2 (rvMem [rvBuf [rvB 7]]) (.ref .shared rvU8Ty)
+        (.box rvU8Ty) (.boxPtr rvBufPtr none) (.ref .shared rvU8Ty) =
+      .ok (.ptr rvBufPtr) :=
+  rfl
+
+end GuardMutation

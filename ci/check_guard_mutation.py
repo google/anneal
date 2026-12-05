@@ -127,26 +127,66 @@ SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/CoreContracts",
     "Trusted/MirSemantics/AllocContracts",
     "Trusted/MirSemantics/State",
+    "Trusted/MirSemantics/Step/V1Core",
+    "Trusted/MirSemantics/Step/PlacesV2",
+    "Trusted/MirSemantics/Step/CoreDispatchV2",
+    "Trusted/MirSemantics/Step/RvaluesV2",
+    "Trusted/MirSemantics/Step/AssignV2",
+    "Trusted/MirSemantics/Step/CallsTermV2",
+    "Trusted/MirSemantics/Step/EvalStep",
+    "Trusted/MirSemantics/Boundary",
+    "Trusted/MirSemantics/Contract",
+)
+
+# `Trusted/MirSemantics/` modules intentionally omitted from mutation
+# coverage: `CanaryFixtures` holds concrete canary proofs and `Step` is a pure
+# `public import` stability barrel re-exporting the seven `Step/*` clusters.
+NON_GUARD_SEMANTICS_MODULES: tuple[str, ...] = (
+    "Trusted/MirSemantics/CanaryFixtures",
+    "Trusted/MirSemantics/Step",
+)
+
+# Subset of `NON_GUARD_SEMANTICS_MODULES` that are pure re-export barrels.
+# `validate_catalog_invariants` statically enforces that each barrel remains
+# declaration-free (containing only comments, `module`/`prelude` headers, and
+# `import`/`public import` directives) so guard logic can never silently land
+# inside an unmutated module.
+BARREL_SEMANTICS_MODULES: tuple[str, ...] = (
+    "Trusted/MirSemantics/Step",
+)
+
+# Topological baseline build order including the `Step` barrel right before
+# `Boundary` so downstream full-step fixtures and `Boundary` resolve cleanly.
+BASELINE_SEMANTICS_MODULES: tuple[str, ...] = (
+    "Trusted/MirSemantics/Ops",
+    "Trusted/MirSemantics/Enum",
+    "Trusted/MirSemantics/Layout",
+    "Trusted/MirSemantics/Memory",
+    "Trusted/MirSemantics/Bytes",
+    "Trusted/MirSemantics/CoreContracts",
+    "Trusted/MirSemantics/AllocContracts",
+    "Trusted/MirSemantics/State",
+    "Trusted/MirSemantics/Step/V1Core",
+    "Trusted/MirSemantics/Step/PlacesV2",
+    "Trusted/MirSemantics/Step/CoreDispatchV2",
+    "Trusted/MirSemantics/Step/RvaluesV2",
+    "Trusted/MirSemantics/Step/AssignV2",
+    "Trusted/MirSemantics/Step/CallsTermV2",
+    "Trusted/MirSemantics/Step/EvalStep",
     "Trusted/MirSemantics/Step",
     "Trusted/MirSemantics/Boundary",
     "Trusted/MirSemantics/Contract",
 )
 
-# `Trusted/MirSemantics/*.lean` modules intentionally omitted from mutation
-# coverage because they contain concrete canary programs/claims rather than
-# guard branches (`CanaryFixtures.lean` is checked directly by Pass 1
-# `Trusted.MirSemantics` canary proofs; Pass 2 correspondence canaries live in
-# `ci/fixtures/canaries/`).
-NON_GUARD_SEMANTICS_MODULES: tuple[str, ...] = (
-    "Trusted/MirSemantics/CanaryFixtures",
-)
-
 # Per-module rebuild closure (inclusive, in topological order) recompiled for
-# each mutable semantics module. `Layout` and `Memory` intentionally prune
-# `State`/`Step`/`Boundary`/`Contract`, and `Ops`..`Boundary` prune `Contract`
-# because their dedicated sanity and refutation fixtures import at most
-# `Boundary` / `Bytes` / `Memory`; `validate_catalog_invariants` enforces that
-# no fixture or sanity module used by a guard transitively imports a downstream
+# each mutable semantics module. `Layout` prunes downstream modules past
+# `Bytes` and `Memory` keeps a singleton cone using `LayoutSanity`/
+# `MemorySanity`. Decoupled leaf/mid clusters (`CoreContracts`,
+# `AllocContracts`, `Step/PlacesV2`, `Step/CoreDispatchV2`, `Step/RvaluesV2`,
+# `Step/AssignV2`) use dedicated leaf sanity and refutation fixtures decoupled
+# from `Boundary.lean` and `GuardRefuteBase.lean`, pruning their mutant compile
+# cones to a single module; `validate_catalog_invariants` enforces that no
+# fixture or sanity module used by a guard transitively imports a downstream
 # semantics module omitted from its rebuild list.
 SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     "Trusted/MirSemantics/Ops": (
@@ -158,6 +198,13 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/CoreContracts",
         "Trusted/MirSemantics/AllocContracts",
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/Step/V1Core",
+        "Trusted/MirSemantics/Step/PlacesV2",
+        "Trusted/MirSemantics/Step/CoreDispatchV2",
+        "Trusted/MirSemantics/Step/RvaluesV2",
+        "Trusted/MirSemantics/Step/AssignV2",
+        "Trusted/MirSemantics/Step/CallsTermV2",
+        "Trusted/MirSemantics/Step/EvalStep",
         "Trusted/MirSemantics/Step",
         "Trusted/MirSemantics/Boundary",
     ),
@@ -169,6 +216,13 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/CoreContracts",
         "Trusted/MirSemantics/AllocContracts",
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/Step/V1Core",
+        "Trusted/MirSemantics/Step/PlacesV2",
+        "Trusted/MirSemantics/Step/CoreDispatchV2",
+        "Trusted/MirSemantics/Step/RvaluesV2",
+        "Trusted/MirSemantics/Step/AssignV2",
+        "Trusted/MirSemantics/Step/CallsTermV2",
+        "Trusted/MirSemantics/Step/EvalStep",
         "Trusted/MirSemantics/Step",
         "Trusted/MirSemantics/Boundary",
     ),
@@ -185,26 +239,63 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/CoreContracts",
         "Trusted/MirSemantics/AllocContracts",
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/Step/V1Core",
+        "Trusted/MirSemantics/Step/PlacesV2",
+        "Trusted/MirSemantics/Step/CoreDispatchV2",
+        "Trusted/MirSemantics/Step/RvaluesV2",
+        "Trusted/MirSemantics/Step/AssignV2",
+        "Trusted/MirSemantics/Step/CallsTermV2",
+        "Trusted/MirSemantics/Step/EvalStep",
         "Trusted/MirSemantics/Step",
         "Trusted/MirSemantics/Boundary",
     ),
     "Trusted/MirSemantics/CoreContracts": (
         "Trusted/MirSemantics/CoreContracts",
-        "Trusted/MirSemantics/AllocContracts",
-        "Trusted/MirSemantics/Step",
-        "Trusted/MirSemantics/Boundary",
-    ),
-    "Trusted/MirSemantics/State": (
-        "Trusted/MirSemantics/State",
-        "Trusted/MirSemantics/Step",
-        "Trusted/MirSemantics/Boundary",
     ),
     "Trusted/MirSemantics/AllocContracts": (
         "Trusted/MirSemantics/AllocContracts",
+    ),
+    "Trusted/MirSemantics/State": (
+        "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/Step/V1Core",
+        "Trusted/MirSemantics/Step/PlacesV2",
+        "Trusted/MirSemantics/Step/CoreDispatchV2",
+        "Trusted/MirSemantics/Step/RvaluesV2",
+        "Trusted/MirSemantics/Step/AssignV2",
+        "Trusted/MirSemantics/Step/CallsTermV2",
+        "Trusted/MirSemantics/Step/EvalStep",
         "Trusted/MirSemantics/Step",
         "Trusted/MirSemantics/Boundary",
     ),
-    "Trusted/MirSemantics/Step": (
+    "Trusted/MirSemantics/Step/V1Core": (
+        "Trusted/MirSemantics/Step/V1Core",
+        "Trusted/MirSemantics/Step/RvaluesV2",
+        "Trusted/MirSemantics/Step/AssignV2",
+        "Trusted/MirSemantics/Step/CallsTermV2",
+        "Trusted/MirSemantics/Step/EvalStep",
+        "Trusted/MirSemantics/Step",
+        "Trusted/MirSemantics/Boundary",
+    ),
+    "Trusted/MirSemantics/Step/PlacesV2": (
+        "Trusted/MirSemantics/Step/PlacesV2",
+    ),
+    "Trusted/MirSemantics/Step/CoreDispatchV2": (
+        "Trusted/MirSemantics/Step/CoreDispatchV2",
+    ),
+    "Trusted/MirSemantics/Step/RvaluesV2": (
+        "Trusted/MirSemantics/Step/RvaluesV2",
+    ),
+    "Trusted/MirSemantics/Step/AssignV2": (
+        "Trusted/MirSemantics/Step/AssignV2",
+    ),
+    "Trusted/MirSemantics/Step/CallsTermV2": (
+        "Trusted/MirSemantics/Step/CallsTermV2",
+        "Trusted/MirSemantics/Step/EvalStep",
+        "Trusted/MirSemantics/Step",
+        "Trusted/MirSemantics/Boundary",
+    ),
+    "Trusted/MirSemantics/Step/EvalStep": (
+        "Trusted/MirSemantics/Step/EvalStep",
         "Trusted/MirSemantics/Step",
         "Trusted/MirSemantics/Boundary",
     ),
@@ -4722,6 +4813,85 @@ LEAN_IMPORT_STOP_KEYWORDS = frozenset({
 })
 
 
+_BARREL_ALLOWED_LINE_RE = re.compile(
+    r"^(?:module|prelude|(?:public\s+)?import\s+"
+    r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)$"
+)
+
+
+def _strip_lean_comments_only(text: str) -> str:
+    """Strip Lean line and nested block comments while preserving newlines.
+
+    Unlike `_strip_lean_comments_and_strings`, string and char literals are not
+    stripped so they cannot conceal content in declaration-free barrels. Raises
+    `ValueError` on an unclosed block comment.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    block_depth = 0
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if block_depth > 0:
+            if ch == "/" and nxt == "-":
+                block_depth += 1
+                i += 2
+                continue
+            if ch == "-" and nxt == "/":
+                block_depth -= 1
+                if block_depth == 0:
+                    out.append(" ")
+                i += 2
+                continue
+            if ch == "\n":
+                out.append("\n")
+            i += 1
+            continue
+        if ch == "/" and nxt == "-":
+            block_depth = 1
+            i += 2
+            continue
+        if ch == "-" and nxt == "-":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    if block_depth > 0:
+        raise ValueError("unclosed Lean block comment")
+    return "".join(out)
+
+
+def _validate_declaration_free_barrel(text: str, module_name: str) -> list[str]:
+    """Verify a barrel module contains only headers, imports, and comments."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        stripped = _strip_lean_comments_only(normalized)
+    except ValueError as exc:
+        return [f"{module_name}: {exc}"]
+    errors: list[str] = []
+    import_count = 0
+    for lineno, raw_line in enumerate(stripped.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not _BARREL_ALLOWED_LINE_RE.match(line):
+            errors.append(
+                f"{module_name}:{lineno}: non-barrel statement forbidden in "
+                f"declaration-free barrel: {line!r}"
+            )
+            continue
+        if re.match(r"^(?:public\s+)?import\s+", line):
+            import_count += 1
+    if import_count == 0 and not errors:
+        errors.append(
+            f"{module_name}: declaration-free barrel must contain at least one "
+            "import directive"
+        )
+    return errors
+
+
 def _strip_lean_comments_and_strings(text: str) -> str:
     """Strip Lean comments, string literals, and char literals for linting."""
     out: list[str] = []
@@ -4881,10 +5051,12 @@ def _extract_lean_imports(text: str) -> list[str]:
 def _compute_true_semantics_downstream(
     trusted_lean_dir: Path,
 ) -> dict[str, set[str]]:
-    """Compute true transitive downstream closure across `SEMANTICS_MODULES`."""
-    sem_set = set(SEMANTICS_MODULES)
-    direct_importers: dict[str, set[str]] = {m: set() for m in SEMANTICS_MODULES}
-    for mod in SEMANTICS_MODULES:
+    """Compute true transitive downstream closure across `BASELINE_SEMANTICS_MODULES`."""
+    sem_set = set(BASELINE_SEMANTICS_MODULES)
+    direct_importers: dict[str, set[str]] = {
+        m: set() for m in BASELINE_SEMANTICS_MODULES
+    }
+    for mod in BASELINE_SEMANTICS_MODULES:
         mod_path = trusted_lean_dir / f"{mod}.lean"
         if not mod_path.is_file():
             continue
@@ -4895,7 +5067,7 @@ def _compute_true_semantics_downstream(
             if imp in sem_set:
                 direct_importers[imp].add(mod)
     closure: dict[str, set[str]] = {}
-    for mod in SEMANTICS_MODULES:
+    for mod in BASELINE_SEMANTICS_MODULES:
         visited = {mod}
         stack = [mod]
         while stack:
@@ -4916,7 +5088,7 @@ def _collect_fixture_semantics_imports(
     """Return all `Trusted/MirSemantics/*` modules transitively imported."""
     if mod in cache:
         return cache[mod]
-    sem_set = set(SEMANTICS_MODULES)
+    sem_set = set(BASELINE_SEMANTICS_MODULES)
     found: set[str] = set()
     cache[mod] = found
     path = fixtures_dir / f"{mod}.lean"
@@ -4975,8 +5147,8 @@ def validate_catalog_invariants(
     semantics_dir = trusted_lean_dir / "Trusted/MirSemantics"
     if semantics_dir.is_dir():
         discovered_sem = {
-            f"Trusted/MirSemantics/{p.stem}"
-            for p in semantics_dir.glob("*.lean")
+            f"Trusted/MirSemantics/{p.relative_to(semantics_dir).with_suffix('').as_posix()}"
+            for p in semantics_dir.rglob("*.lean")
         }
         overlap = set(SEMANTICS_MODULES) & set(NON_GUARD_SEMANTICS_MODULES)
         if overlap:
@@ -5002,6 +5174,58 @@ def validate_catalog_invariants(
                 "Trusted/MirSemantics/ has modules outside SEMANTICS_MODULES "
                 f"and NON_GUARD_SEMANTICS_MODULES: {sorted(uncovered_dir_mods)}"
             )
+        unlisted_barrels = (
+            set(BARREL_SEMANTICS_MODULES) - set(NON_GUARD_SEMANTICS_MODULES)
+        )
+        if unlisted_barrels:
+            errors.append(
+                "BARREL_SEMANTICS_MODULES must be a subset of "
+                f"NON_GUARD_SEMANTICS_MODULES: {sorted(unlisted_barrels)}"
+            )
+        for barrel_mod in BARREL_SEMANTICS_MODULES:
+            barrel_path = trusted_lean_dir / f"{barrel_mod}.lean"
+            if not barrel_path.is_file() or barrel_path.is_symlink():
+                errors.append(
+                    f"BARREL_SEMANTICS_MODULES missing regular file: "
+                    f"{barrel_path}"
+                )
+            else:
+                errors.extend(
+                    _validate_declaration_free_barrel(
+                        barrel_path.read_text(encoding="utf-8"), barrel_mod
+                    )
+                )
+    if len(BASELINE_SEMANTICS_MODULES) != len(set(BASELINE_SEMANTICS_MODULES)):
+        errors.append(
+            "BASELINE_SEMANTICS_MODULES contains duplicate entries"
+        )
+    expected_baseline = set(SEMANTICS_MODULES) | set(BARREL_SEMANTICS_MODULES)
+    actual_baseline = set(BASELINE_SEMANTICS_MODULES)
+    if actual_baseline != expected_baseline:
+        missing_base = sorted(expected_baseline - actual_baseline)
+        extra_base = sorted(actual_baseline - expected_baseline)
+        errors.append(
+            "BASELINE_SEMANTICS_MODULES must equal SEMANTICS_MODULES | "
+            f"BARREL_SEMANTICS_MODULES (missing={missing_base}, "
+            f"extra={extra_base})"
+        )
+    baseline_idx = {
+        mod: idx for idx, mod in enumerate(BASELINE_SEMANTICS_MODULES)
+    }
+    for idx, mod in enumerate(BASELINE_SEMANTICS_MODULES):
+        mod_path = trusted_lean_dir / f"{mod}.lean"
+        if not mod_path.is_file():
+            continue
+        for mod_tok in _extract_lean_imports(
+            mod_path.read_text(encoding="utf-8")
+        ):
+            imp = mod_tok.replace(".", "/")
+            imp_idx = baseline_idx.get(imp)
+            if imp_idx is not None and imp_idx >= idx:
+                errors.append(
+                    "BASELINE_SEMANTICS_MODULES is not topologically ordered: "
+                    f"{mod} (index {idx}) imports {imp} (index {imp_idx})"
+                )
     try:
         true_downstream = _compute_true_semantics_downstream(trusted_lean_dir)
     except ValueError as exc:
@@ -5360,7 +5584,7 @@ def run_guard_mutation_suite(
         if mir_guards:
             assert lean_bin is not None
             t_base = time.monotonic()
-            for mod in (*BASE_TRUSTED_MODULES, *SEMANTICS_MODULES):
+            for mod in (*BASE_TRUSTED_MODULES, *BASELINE_SEMANTICS_MODULES):
                 res = _compile_module(
                     lean_bin,
                     trusted_lean_dir,

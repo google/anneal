@@ -10,36 +10,300 @@ prelude
 import Init.NotationExtra
 import Trusted.MirAst
 import Trusted.MirModel
-import Trusted.MirSemantics.Step
-import AllocSanity
+import Trusted.MirSemantics.AllocContracts
+import AllocContractsSanity
 
 /-!
-# Profile v2 Heap-Allocation Refutations
+# Leaf Guard Refutations for `Trusted.MirSemantics.AllocContracts`
 
-Negative refutations for the `Vec`/`Box` guards of Profile v2:
-- `Trusted/MirSemantics/AllocContracts.lean`: the `isOwnedDataTyV2` gate
-  of `vecValidInMem` and `boxValidInMem`, the capacity-overflow panics of
-  `vecGrowCap`, `ensureVecCapacityOutcome`, `evalVecWithCapacityOutcome`,
-  `evalVecReserveOutcome`, and `evalVecExtendFromSliceOutcome`, the
-  `evalVecIndexOutcome` bounds-check panic, and `retireHeapBuffer`, which
-  kills the provenance of a reallocated buffer.
-- `Trusted/MirSemantics/Bytes.lean`: the heap-buffer validity checks
-  `zeroCapPtrValidInMem`, `heapBufValidInMem`, `ownedHeapBufValidInMem`, and
-  `boxPointeeValidInMem`.
-- `Trusted/MirSemantics/Step.lean`: `evalCastKindV2 .boxAsRef`.
-
-Each theorem evaluates the guarded function on a concrete input by `rfl`, in
-the style of `theory/Anneal/Core/AllocContractCanaries.lean`. The shared
-helpers and the anti-overreach positive canaries live in `AllocSanity.lean`,
-which the runner compiles and requires to pass on every mutant before this
-module.
+Direct-call negative refutations decoupled from `Boundary.lean` and
+`GuardRefuteBase.lean`.
 -/
 
 namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
-/-! ## `AllocContracts.lean` -/
+/-- Refutation-local `Except` projection over `CoreCallOutcome`, mapping
+`.panicked` to `corePanicTrap`. -/
+private noncomputable def coreOutcomeToExcept :
+    CoreCallOutcome → Except FaultKind (Val × MemoryState)
+  | .ok v m => .ok (v, m)
+  | .panicked => .error corePanicTrap
+  | .fault k => .error k
+
+/-- Refutation-local `Except` projection over `execCoreContractOpOutcome`. -/
+private noncomputable def execCoreContractOp (m : MemoryState)
+    (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    Except FaultKind (Val × MemoryState) :=
+  coreOutcomeToExcept (execCoreContractOpOutcome m op args dstTy)
+
+/-- Helper memory holding a live outer `&u32` slot (allocId 2) pointing to a
+live initialized `u32` (allocId 1, value `7`) and a second outer slot
+(allocId 3) pointing to a dead `u32` allocation (allocId 4). -/
+private noncomputable def nestedU32Mem : MemoryState :=
+  let liveInnerPtrBytes : List AllocByte :=
+    [.init 0 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1),
+     .init 0 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1)]
+  let deadInnerPtrBytes : List AllocByte :=
+    [.init 0 (some 4), .init 0 (some 4), .init 0 (some 4), .init 0 (some 4),
+     .init 0 (some 4), .init 0 (some 4), .init 0 (some 4), .init 0 (some 4)]
+  { allocations := [
+      { allocId := 1, alignLog2 := 2, mutability := .shared,
+        bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none],
+        live := true },
+      { allocId := 2, alignLog2 := 3, mutability := .mut,
+        bytes := liveInnerPtrBytes, live := true },
+      { allocId := 3, alignLog2 := 3, mutability := .shared,
+        bytes := deadInnerPtrBytes, live := true },
+      { allocId := 4, alignLog2 := 2, mutability := .shared,
+        bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none],
+        live := false }
+    ],
+    nextAllocId := 5 }
+
+
+
+/-! ## Profile v2 Drop Glue
+
+Heap buffers for the `Vec`/`Box` drop-glue guards: allocation `1` holds a
+4-byte `Vec<u8>` buffer, `2` a 2-byte buffer, and `3` a 1-byte `Box<u8>`
+pointee. Allocation `4` is a 24-byte stack slot for an indirect `Vec<u8>`
+local or a `&mut Vec<u8>` pointee. -/
+
+noncomputable def dropHeap (aid : AllocId) (n : Nat) : Allocation :=
+  { allocId := aid, alignLog2 := 0, mutability := .mut,
+    bytes := List.replicate n (.init 7 none) }
+
+noncomputable def dropStack : Allocation :=
+  { allocId := 4, alignLog2 := 3, mutability := .mut,
+    bytes := List.replicate 24 .uninit }
+
+noncomputable def dropMem : MemoryState :=
+  { nextAllocId := 5,
+    allocations := [dropHeap 1 4, dropHeap 2 2, dropHeap 3 1, dropStack] }
+
+noncomputable def dropU8 : MirTy := .int .i8 false
+
+noncomputable def dropVec1 : Val := .vec ⟨some 1, 0, .isize⟩ 4 4
+
+noncomputable def dropVec2 : Val := .vec ⟨some 2, 0, .isize⟩ 2 1
+
+/-- Liveness of allocations `a` and `b` after a drop-glue run. -/
+noncomputable def dropLive (r : Except FaultKind MemoryState) (a b : AllocId) :
+    Except FaultKind (Option Bool × Option Bool) :=
+  r.map (fun m =>
+    ((findAllocation a m.allocations).map (·.live),
+      (findAllocation b m.allocations).map (·.live)))
+
+/-- Guard `alloc_v2_drop_vec_retire`: dropping a `Vec<u8>` with a nonzero
+capacity frees its buffer, so pointers into it dangle afterwards. -/
+theorem refute_alloc_v2_drop_vec_retire :
+    dropLive (dropGlueV2 dropMem (.vec dropU8) dropVec1) 1 2 =
+      .ok (some false, some true) := rfl
+
+/-- Guard `alloc_v2_drop_box_retire`: dropping a non-zero-sized `Box<u8>`
+frees its allocation. -/
+theorem refute_alloc_v2_drop_box_retire :
+    dropLive (dropGlueV2 dropMem (.box dropU8)
+      (.boxPtr ⟨some 3, 0, .isize⟩ none)) 3 1 = .ok (some false, some true) :=
+    rfl
+
+/-- Guard `alloc_v2_drop_vec_valid`: dropping a `Vec` handle whose capacity
+disagrees with its buffer (8 elements claimed, 4 bytes allocated) faults with
+`.undefined` instead of freeing the buffer. -/
+theorem refute_alloc_v2_drop_vec_valid :
+    dropLive (dropGlueV2 dropMem (.vec dropU8) (.vec ⟨some 1, 0, .isize⟩ 8 4))
+      1 2 = .error .undefined := rfl
+
+/-- Guard `alloc_v2_drop_box_valid`: dropping a `Box<u8>` whose allocation is
+not one `u8` (allocation `2` holds 2 bytes) faults with `.undefined`. -/
+theorem refute_alloc_v2_drop_box_valid :
+    dropLive (dropGlueV2 dropMem (.box dropU8)
+      (.boxPtr ⟨some 2, 0, .isize⟩ none)) 2 1 = .error .undefined := rfl
+
+/-- Guard `alloc_v2_drop_fields`: a tuple drops every field in order, so both
+`Vec` buffers of `(Vec<u8>, Vec<u8>)` are freed. -/
+theorem refute_alloc_v2_drop_fields :
+    dropLive (dropGlueV2 dropMem (.tuple [.vec dropU8, .vec dropU8])
+      (.tuple [dropVec1, dropVec2])) 1 2 = .ok (some false, some false) := rfl
+
+/-- Guard `alloc_v2_drop_array_elems`: an array with drop glue drops every
+element (checked on `dropGlueV2` directly; no admitted local type is an array
+of `Vec`s yet). -/
+theorem refute_alloc_v2_drop_array_elems :
+    dropLive (dropGlueV2 dropMem (.array (.vec dropU8) 2)
+      (.array [dropVec1, dropVec2])) 1 2 = .ok (some false, some false) := rfl
+
+/-- Guard `alloc_v2_drop_shape_mismatch_refused`: dropping a value whose shape
+does not match a type with drop glue (a scalar as a `Vec<u8>`) faults with
+`.unsupported` instead of skipping the glue. -/
+theorem refute_alloc_v2_drop_shape_mismatch_refused :
+    dropLive (dropGlueV2 dropMem (.vec dropU8) (.scalar ⟨.i8, false, 0⟩)) 1 2 =
+      .error .unsupported := rfl
+
+/-- Guard `alloc_v2_drop_option_some`: dropping `Some(v)` of an
+`Option<Vec<u8>>` drops `v` and frees its buffer. -/
+theorem refute_alloc_v2_drop_option_some :
+    dropLive (dropGlueV2 dropMem (.option (.vec dropU8))
+      (.optionVal (some dropVec1))) 1 2 = .ok (some false, some true) := rfl
+
+/-- `struct Node { v: u8, next: Option<Box<Node>> }`: 16 bytes, `next` at 0
+and `v` at 8. -/
+noncomputable def drNodeTy : MirTy :=
+  .recAdt 71 (.struct_ ⟨71, 16, 3, [8, 0]⟩ [dropU8, .option (.box (.recSelf 71))])
+
+/-- The `Node` with `v` and a `next` box to allocation `next`. -/
+noncomputable def drNode (v : Nat) (next : Option AllocId) : Val :=
+  .tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 v⟩,
+    .optionVal (next.map fun a => .boxPtr ⟨some a, 0, .isize⟩ none)]
+
+/-- A heap allocation `aid` holding `drNode v next`. -/
+noncomputable def drNodeAlloc (aid : AllocId) (v : Nat) (next : Option AllocId) :
+    Allocation :=
+  { allocId := aid, alignLog2 := 3, mutability := .mut,
+    bytes :=
+      match encodeValV2 profileV2TargetEndian drNodeTy (drNode v next) with
+      | .ok bs => bs
+      | .error _ => [] }
+
+/-- Allocation 6 is a `Node` whose `next` owns allocation 5, the last
+`Node`. -/
+noncomputable def drChainMem : MemoryState :=
+  { nextAllocId := 7, allocations := [drNodeAlloc 5 2 none, drNodeAlloc 6 1 (some 5)] }
+
+/-- Guards `alloc_v2_rec_needs_drop`, `alloc_rec_drop_arm`,
+`alloc_rec_drop_self`, and `alloc_rec_drop_box_pointee`: a self-recursive
+struct has drop glue, and dropping a `Node` that owns a two-node chain frees
+both nodes' buffers, inner first, instead of leaving one live. -/
+theorem refute_alloc_v2_rec_needs_drop :
+    dropLive (dropGlueV2 drChainMem drNodeTy (drNode 0 (some 6))) 6 5 =
+      .ok (some false, some false) := rfl
+
+/-- Guard `alloc_rec_drop_fuel`: the fuel bounds the depth of nested buffers,
+and running out faults with `.unsupported` rather than skipping the glue of
+the innermost buffer; enough fuel drops the whole chain. -/
+theorem refute_alloc_rec_drop_fuel :
+    dropLive (dropGlueFuelV2 2 drChainMem drNodeTy (drNode 0 (some 6))) 6 5 =
+      .error .unsupported ∧
+    dropLive (dropGlueFuelV2 3 drChainMem drNodeTy (drNode 0 (some 6))) 6 5 =
+      .ok (some false, some false) :=
+  ⟨rfl, rfl⟩
+
+/-- `struct Tree { v: u8, kids: Vec<Tree> }`: 32 bytes, `kids` at 0 and `v`
+at 24. -/
+noncomputable def drTreeTy : MirTy :=
+  .recAdt 81 (.struct_ ⟨81, 32, 3, [24, 0]⟩ [dropU8, .vec (.recSelf 81)])
+
+/-- Allocation 8 holds one `Tree` whose empty `kids` owns allocation 9 (a
+one-element buffer); the root's `kids` owns allocation 8. -/
+noncomputable def drTreeMem : MemoryState :=
+  { nextAllocId := 10,
+    allocations := [
+      { allocId := 8, alignLog2 := 3, mutability := .mut,
+        bytes :=
+          match encodeValV2 profileV2TargetEndian drTreeTy
+              (.tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 1⟩,
+                .vec ⟨some 9, 0, .isize⟩ 1 0]) with
+          | .ok bs => bs
+          | .error _ => [] },
+      { allocId := 9, alignLog2 := 3, mutability := .mut,
+        bytes := List.replicate 32 .uninit }] }
+
+/-- Guard `alloc_rec_drop_vec_elems`: dropping a `Tree` drops each element of
+its `kids` buffer, so the child's own `kids` buffer is freed too. -/
+theorem refute_alloc_rec_drop_vec_elems :
+    dropLive (dropGlueV2 drTreeMem drTreeTy
+      (.tuple [.scalar ⟨.i8, false, 0⟩, .vec ⟨some 8, 0, .isize⟩ 1 1])) 8 9 =
+      .ok (some false, some false) := rfl
+
+/-- Guard `alloc_resize_data_only`: `Vec::resize` on `Box` elements would copy
+an owned handle, so it is `.unsupported` before any memory access. -/
+theorem refute_alloc_resize_data_only :
+    (match evalVecResizeOutcome emptyMemory (.box .bool) ⟨none, 8, .isize⟩ 0
+        (.boxPtr ⟨some 1, 0, .isize⟩ none) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `alloc_extend_from_slice_data_only`: `Vec::extend_from_slice` on
+`Box` elements would copy owned handles, so it is `.unsupported`. -/
+theorem refute_alloc_extend_from_slice_data_only :
+    (match evalVecExtendFromSliceOutcome emptyMemory (.box .bool)
+        ⟨none, 8, .isize⟩ ⟨none, 8, .isize⟩ 0 with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- `&Box<Box<bool>>` at allocation 1: the outer box's buffer (allocation 2)
+holds an inner box pointing at the `bool` in allocation 3. -/
+def boxOfBoxMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 3, mutability := .shared,
+      bytes := List.replicate 8 (.init 0 (some 2)), live := true },
+    { allocId := 2, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 3)), live := true },
+    { allocId := 3, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 1 none], live := true }]
+  nextAllocId := 4
+}
+
+/-- `&Box<[Box<bool>]>` at allocation 1 (pointer to allocation 2, length 1),
+with allocations 2 and 3 as in `boxOfBoxMem`. -/
+def boxedSliceOfBoxMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 3, mutability := .shared,
+      bytes := List.replicate 8 (.init 0 (some 2)) ++
+        (.init 1 none :: List.replicate 7 (.init 0 none)), live := true },
+    { allocId := 2, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 3)), live := true },
+    { allocId := 3, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 1 none], live := true }]
+  nextAllocId := 4
+}
+
+/-- Guard `alloc_box_clone_data_only`: cloning a `Box<Box<bool>>` would copy
+the inner owned handle, so it is `.unsupported` even though the outer box is
+valid. -/
+theorem refute_alloc_box_clone_data_only :
+    (match evalBoxClone boxOfBoxMem (.box .bool) ⟨some 1, 0, .isize⟩ with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `alloc_box_clone_slice_data_only`: cloning a `Box<[Box<bool>]>`
+would copy owned handles, so it is `.unsupported`. -/
+theorem refute_alloc_box_clone_slice_data_only :
+    (match evalBoxClone boxedSliceOfBoxMem (.slice (.box .bool))
+        ⟨some 1, 0, .isize⟩ with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `alloc_v2_drop_owned_struct`: `dropGlueV2` drops the fields of a
+`.struct_` owning heap buffers (`Vec<u8>` + `Box<u8>`), retiring both heap
+allocations rather than returning `.ok m` unchanged. -/
+theorem refute_step_v2_drop_owned_struct_frees_buffers :
+    let structTy : MirTy := .struct_ { id := 0, size := 32, alignLog2 := 3, fieldOffsets := [0, 24] } [.vec (.int .i8 false), .box (.int .i8 false)]
+    let structVal : Val := .tuple [dropVec1, .boxPtr ⟨some 3, 0, .isize⟩ none]
+    (match dropGlueV2 dropMem structTy structVal with
+     | .ok m' =>
+       match (m'.allocations.find? (fun a => Nat.beq a.allocId 1)).map (·.live),
+             (m'.allocations.find? (fun a => Nat.beq a.allocId 3)).map (·.live) with
+       | some false, some false => true
+       | _, _ => false
+     | .error _ => false) = true :=
+  rfl
+
+/-- Guard `alloc_vec_with_capacity_zero_bytes_cap`: `Vec::<()>::with_capacity`
+of `2^63` allocates nothing and stores capacity `0`, not the requested value
+(which is the `None` niche of `Option<Vec<()>>`). -/
+theorem refute_alloc_vec_with_capacity_zero_bytes_cap :
+    (match evalVecWithCapacityOutcome emptyMemory .unit
+        (UInt64.ofNat (Nat.pow 2 63)) with
+     | .ok (.vec _ c _) _ => Nat.beq c.toNat 0
+     | _ => false) = true :=
+  rfl
 
 /-- Guard `alloc_vec_valid_unsupported_elem`: `vecValidInMem` refuses a
 `Vec<(u8, bool)>` with `.unsupported`, even though its empty dangling buffer
@@ -172,7 +436,120 @@ theorem refute_alloc_retire_heap_buffer :
      | .error _ => .ok []) = .error .undefined :=
   rfl
 
-/-! ## `Bytes.lean` -/
+/-- A one-variant payload enum holding a `Vec<u8>`. -/
+noncomputable def allocAdtVecTy : MirTy :=
+  .adtEnum ⟨7, 24, 3, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨71, 24, 3, [0]⟩ [.vec (.int .i8 false)]]
+
+/-- Guard `alloc_adt_needs_drop`: a payload enum holding a `Vec` has drop
+glue. -/
+theorem refute_alloc_adt_needs_drop :
+    tyNeedsDropV2 allocAdtVecTy = true := rfl
+
+/-- `Result<Vec<u8>, u8>` with `rustc`'s layout: `Ok` is untagged, and `Err`
+is the niche value `2^63` of the `Vec` capacity at offset 0. -/
+noncomputable def drResVecTy : MirTy :=
+  .adtEnum ⟨31, 24, 3, .isize, true, [0, 1], 0, .i64, false, 0,
+    9223372036854775808, .niche 0 1 1 9223372036854775808⟩
+    [.struct_ ⟨32, 24, 3, [0]⟩ [.vec dropU8],
+     .struct_ ⟨33, 24, 3, [8]⟩ [dropU8]]
+
+/-- `Result<u8, Vec<u8>>`: `Err` is untagged and `Ok` is the niche. -/
+noncomputable def drResU8Ty : MirTy :=
+  .adtEnum ⟨34, 24, 3, .isize, true, [0, 1], 0, .i64, false, 0,
+    9223372036854775808, .niche 1 0 0 9223372036854775808⟩
+    [.struct_ ⟨35, 24, 3, [8]⟩ [dropU8],
+     .struct_ ⟨36, 24, 3, [0]⟩ [.vec dropU8]]
+
+/-- Guard `alloc_adt_drop_active_variant`: dropping `Ok(v)` of a
+`Result<Vec<u8>, u8>` drops `v` and frees its buffer. -/
+theorem refute_alloc_adt_drop_active_variant :
+    dropLive (dropGlueV2 dropMem drResVecTy (.adtVal 0 (.tuple [dropVec1])))
+      1 2 = .ok (some false, some true) := rfl
+
+/-- Guard `alloc_adt_drop_nth_variant`: the glue of variant 1 is the glue of
+variant 1's payload, so dropping `Err(v)` of a `Result<u8, Vec<u8>>` frees
+`v`'s buffer rather than running the (empty) glue of `Ok`'s `u8`. -/
+theorem refute_alloc_adt_drop_nth_variant :
+    dropLive (dropGlueV2 dropMem drResU8Ty (.adtVal 1 (.tuple [dropVec1])))
+      1 2 = .ok (some false, some true) := rfl
+
+/-- Anti-overreach canaries: dropping `Err(u8)` of a `Result<Vec<u8>, u8>`
+touches no buffer, a variant index past the variants faults, and a payload
+enum under a recursive binder drops its active variant through the fuelled
+glue. -/
+theorem canary_alloc_adt_drop_glue :
+    dropLive (dropGlueV2 dropMem drResVecTy
+      (.adtVal 1 (.tuple [.scalar ⟨.i8, false, 0⟩]))) 1 2 =
+      .ok (some true, some true) ∧
+    dropLive (dropGlueV2 dropMem drResVecTy (.adtVal 2 (.tuple [dropVec1])))
+      1 2 = .error .unsupported ∧
+    dropLive (dropGlueV2 dropMem (.recAdt 31 drResVecTy)
+      (.adtVal 0 (.tuple [dropVec1]))) 1 2 = .ok (some false, some true) :=
+  ⟨rfl, rfl, rfl⟩
+
+noncomputable def dropVecEmpty : Val := .vec ⟨none, 1, .isize⟩ 0 0
+
+/-- `dropMem` plus allocation `5`, the buffer of a one-element
+`Vec<Vec<u8>>` (24 bytes), holding the handle `dropVec2`. -/
+noncomputable def dropNestedMem : MemoryState :=
+  let m : MemoryState :=
+    { nextAllocId := 6,
+      allocations := dropMem.allocations ++
+        [{ allocId := 5, alignLog2 := 3, mutability := .mut,
+           bytes := List.replicate 24 .uninit }] }
+  match storeIndirectV2 m (.vec dropU8) ⟨5, 0⟩ dropVec2 with
+  | .ok m1 => m1
+  | .error _ => m
+
+/-- Anti-overreach canaries: a double free through a tuple faults, an empty
+`Vec` and a `Box<[u8]>` drop without fault, a type without drop glue and a
+`None` are no-ops, and a nested `Vec<Vec<u8>>` frees the inner buffer and
+then the outer one. -/
+theorem canary_alloc_v2_drop_glue :
+    dropLive (dropGlueV2 dropMem (.tuple [.vec dropU8, .vec dropU8])
+      (.tuple [dropVec1, dropVec1])) 1 2 = .error .undefined ∧
+    dropLive (dropGlueV2 dropMem (.vec dropU8) dropVecEmpty) 1 2 =
+      .ok (some true, some true) ∧
+    dropLive (dropGlueV2 dropMem (.box (.slice dropU8))
+      (.boxPtr ⟨some 1, 0, .isize⟩ (some 4))) 1 2 =
+      .ok (some false, some true) ∧
+    dropLive (dropGlueV2 dropMem dropU8 (.scalar ⟨.i8, false, 0⟩)) 1 2 =
+      .ok (some true, some true) ∧
+    dropLive (dropGlueV2 dropMem (.option (.vec dropU8)) (.optionVal none))
+      1 2 = .ok (some true, some true) ∧
+    dropLive (dropGlueV2 dropNestedMem (.vec (.vec dropU8))
+      (.vec ⟨some 5, 0, .isize⟩ 1 1)) 2 5 = .ok (some false, some false) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Memory after dropping `dropVec1` (allocation `1` retired). -/
+noncomputable def dropMemAfterVec1 : MemoryState :=
+  match dropGlueV2 dropMem (.vec dropU8) dropVec1 with
+  | .ok m => m
+  | .error _ => dropMem
+
+/-- Canary: after a `Vec<u8>` is dropped, a `&[u8]` into its old buffer is
+invalid, and loads through a `&u8` or `*const u8` into it fault with
+`.undefined`, while the same accesses succeed before the drop. -/
+theorem canary_alloc_v2_dangling_after_drop :
+    refValidInMem dropMemAfterVec1 .shared (.slice dropU8)
+      (.slicePtr ⟨some 1, 0, .isize⟩ 4) = .error .undefined ∧
+    loadIndirectV2 dropMemAfterVec1 dropU8 ⟨1, 0⟩ = .error .undefined ∧
+    refValidInMem dropMem .shared (.slice dropU8)
+      (.slicePtr ⟨some 1, 0, .isize⟩ 4) = .ok () ∧
+    loadIndirectV2 dropMem dropU8 ⟨1, 0⟩ =
+      .ok (some (.scalar ⟨.i8, false, BitVec.ofNat 128 7⟩)) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Canary: a zero-sized `Box<()>` and an empty `Box<[u8]>` (neither owns an
+allocation) drop without fault and leave memory unchanged. -/
+theorem canary_alloc_v2_drop_zst_boxes :
+    dropLive (dropGlueV2 dropMem (.box .unit) (.boxPtr ⟨none, 1, .isize⟩ none))
+      1 3 = .ok (some true, some true) ∧
+    dropLive (dropGlueV2 dropMem (.box (.slice dropU8))
+      (.boxPtr ⟨none, 1, .isize⟩ (some 0))) 1 3 =
+      .ok (some true, some true) :=
+  ⟨rfl, rfl⟩
 
 /-- Guard `bytes_zero_cap_ptr_null`: `zeroCapPtrValidInMem` rejects the null
 pointer for an empty buffer, even with alignment `1`. -/
@@ -224,24 +601,6 @@ pointing into a 2-byte allocation. -/
 theorem refute_bytes_box_pointee_slice_owned :
     boxPointeeValidInMem (acMem [acBuf [acB 7, acB 9]]) false (.slice acU8Ty)
         acBufPtr (some 1) = .error .undefined :=
-  rfl
-
-/-! ## `Step.lean` -/
-
-/-- Guard `step_box_as_ref_validity`: `&*b` for a `Box<u8>` whose pointer has
-dangling provenance faults with `.undefined`. -/
-theorem refute_step_box_as_ref_validity :
-    evalCastKindV2 MemoryState.empty (.ref .shared acU8Ty) (.box acU8Ty)
-        (.boxPtr ⟨some 5, 0, .isize⟩ none) (.ref .shared acU8Ty) =
-      .error .undefined :=
-  rfl
-
-/-- Guard `step_box_as_ref_pointee_mismatch`: casting a valid `Box<u8>` to
-`&u32` is refused with `.unsupported`. -/
-theorem refute_step_box_as_ref_pointee_mismatch :
-    evalCastKindV2 (acMem [acBuf [acB 7]]) (.ref .shared acU32Ty)
-        (.box acU8Ty) (.boxPtr acBufPtr none) (.ref .shared acU32Ty) =
-      .error .unsupported :=
   rfl
 
 end GuardMutation

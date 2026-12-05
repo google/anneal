@@ -155,13 +155,13 @@ class GuardMutationUnitTests(unittest.TestCase):
         )
         # Derive the expected module set from `Trusted/MirSemantics/*.lean` on
         # disk rather than trusting `SEMANTICS_MODULES` alone: every file
-        # outside `NON_GUARD_SEMANTICS_MODULES` (fixture-only `CanaryFixtures`)
-        # must have active guard-mutation coverage.
+        # outside `NON_GUARD_SEMANTICS_MODULES` (fixture-only `CanaryFixtures`
+        # and declaration-free barrel `Step`) must have active guard-mutation
+        # coverage.
+        sem_dir = ANNEAL_ROOT / "trusted/lean/Trusted/MirSemantics"
         discovered_modules = {
-            f"Trusted/MirSemantics/{p.stem}"
-            for p in (ANNEAL_ROOT / "trusted/lean/Trusted/MirSemantics").glob(
-                "*.lean"
-            )
+            f"Trusted/MirSemantics/{p.relative_to(sem_dir).with_suffix('').as_posix()}"
+            for p in sem_dir.rglob("*.lean")
         }
         expected_modules = discovered_modules - set(
             check_guard_mutation.NON_GUARD_SEMANTICS_MODULES
@@ -196,6 +196,44 @@ class GuardMutationUnitTests(unittest.TestCase):
             any("overlap" in e for e in overlap_errs),
             overlap_errs,
         )
+        with mock.patch.object(
+            check_guard_mutation,
+            "BARREL_SEMANTICS_MODULES",
+            ("Trusted/MirSemantics/Ops",),
+        ):
+            unlisted_barrel_errs = (
+                check_guard_mutation.validate_catalog_invariants(ANNEAL_ROOT)
+            )
+        self.assertTrue(
+            any("BARREL_SEMANTICS_MODULES must be a subset" in e
+                for e in unlisted_barrel_errs),
+            unlisted_barrel_errs,
+        )
+        with mock.patch.object(
+            check_guard_mutation,
+            "BASELINE_SEMANTICS_MODULES",
+            check_guard_mutation.BASELINE_SEMANTICS_MODULES[:-1],
+        ):
+            missing_base_errs = (
+                check_guard_mutation.validate_catalog_invariants(ANNEAL_ROOT)
+            )
+        self.assertTrue(
+            any("BASELINE_SEMANTICS_MODULES must equal" in e
+                for e in missing_base_errs),
+            missing_base_errs,
+        )
+        with mock.patch.object(
+            check_guard_mutation,
+            "BASELINE_SEMANTICS_MODULES",
+            tuple(reversed(check_guard_mutation.BASELINE_SEMANTICS_MODULES)),
+        ):
+            topo_errs = (
+                check_guard_mutation.validate_catalog_invariants(ANNEAL_ROOT)
+            )
+        self.assertTrue(
+            any("not topologically ordered" in e for e in topo_errs),
+            topo_errs,
+        )
 
         exclude_trait_guards = [
             g for g in check_guard_mutation.EXTRACT_GUARDS if g.exclude_traits
@@ -218,6 +256,73 @@ class GuardMutationUnitTests(unittest.TestCase):
             + len(check_guard_mutation.EXTRACT_GUARDS)
         )
         self.assertIn(f"Total cataloged guards: {expected_total}", res.stdout)
+
+    def test_barrel_semantics_modules_must_be_declaration_free(self):
+        step_barrel = ANNEAL_ROOT / "trusted/lean/Trusted/MirSemantics/Step.lean"
+        self.assertEqual(
+            check_guard_mutation._validate_declaration_free_barrel(
+                step_barrel.read_text(encoding="utf-8"),
+                "Trusted/MirSemantics/Step",
+            ),
+            [],
+        )
+        for label, bad_src, expected in (
+            (
+                "def declaration",
+                "module\nprelude\npublic import Trusted.MirSemantics.Step.V1Core\ndef rogue : Nat := 0\n",
+                "non-barrel statement forbidden",
+            ),
+            (
+                "theorem declaration",
+                "module\nprelude\npublic import Trusted.MirSemantics.Step.V1Core\ntheorem t : True := trivial\n",
+                "non-barrel statement forbidden",
+            ),
+            (
+                "export directive",
+                "module\nprelude\npublic import Trusted.MirSemantics.Step.V1Core\nexport Trusted.MirSemantics.Step.V1Core (step)\n",
+                "non-barrel statement forbidden",
+            ),
+            (
+                "semicolon smuggling",
+                "module\nprelude\npublic import Trusted.MirSemantics.Step.V1Core; def x := 1\n",
+                "non-barrel statement forbidden",
+            ),
+            (
+                "string literal smuggling",
+                'module\nprelude\npublic import Trusted.MirSemantics.Step.V1Core\n"def hidden"\n',
+                "non-barrel statement forbidden",
+            ),
+            (
+                "unclosed block comment",
+                "module\nprelude\npublic import Trusted.MirSemantics.Step.V1Core\n/- unclosed\n",
+                "unclosed Lean block comment",
+            ),
+            (
+                "empty barrel without imports",
+                "-- header only\nmodule\nprelude\n/-! doc -/\n",
+                "at least one import directive",
+            ),
+        ):
+            errs = check_guard_mutation._validate_declaration_free_barrel(
+                bad_src, "Trusted/MirSemantics/Step"
+            )
+            self.assertTrue(
+                any(expected in e for e in errs),
+                f"{label}: expected {expected!r} in {errs!r}",
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _create_isolated_extract_anneal_root(Path(tmp) / "anneal")
+            barrel = root / "trusted/lean/Trusted/MirSemantics/Step.lean"
+            barrel.write_text(
+                barrel.read_text(encoding="utf-8") + "\ndef injected : Nat := 1\n",
+                encoding="utf-8",
+            )
+            errs = check_guard_mutation.validate_catalog_invariants(root)
+            self.assertTrue(
+                any("non-barrel statement forbidden" in e for e in errs),
+                errs,
+            )
 
     def test_apply_single_guard_mutation_requires_exact_unique_match(self):
         src = "alpha\nbeta\ngamma\n"
@@ -1219,12 +1324,17 @@ class GuardMutationUnitTests(unittest.TestCase):
         sem_dir = ANNEAL_ROOT / "trusted/lean/Trusted/MirSemantics"
         sem_index = {
             mod: idx
-            for idx, mod in enumerate(check_guard_mutation.SEMANTICS_MODULES)
+            for idx, mod in enumerate(
+                check_guard_mutation.BASELINE_SEMANTICS_MODULES
+            )
         }
         direct_imp_of: dict[str, set[str]] = {}
         direct_importers: dict[str, set[str]] = {}
-        for lean_file in sorted(sem_dir.glob("*.lean")):
-            mod = f"Trusted/MirSemantics/{lean_file.stem}"
+        for lean_file in sorted(sem_dir.rglob("*.lean")):
+            mod = (
+                "Trusted/MirSemantics/"
+                + lean_file.relative_to(sem_dir).with_suffix("").as_posix()
+            )
             if mod not in sem_index:
                 continue
             for raw_imp in check_guard_mutation._extract_lean_imports(
@@ -5260,6 +5370,32 @@ class GuardMutationShardTests(unittest.TestCase):
             )
             self.assertIsNotNone(sdir_err)
             self.assertIn("refusing symlinked directory", sdir_err)
+
+    def test_leaf_decoupled_modules_have_singleton_downstream(self) -> None:
+        for leaf_mod in (
+            "Trusted/MirSemantics/CoreContracts",
+            "Trusted/MirSemantics/AllocContracts",
+            "Trusted/MirSemantics/Step/PlacesV2",
+            "Trusted/MirSemantics/Step/CoreDispatchV2",
+            "Trusted/MirSemantics/Step/RvaluesV2",
+            "Trusted/MirSemantics/Step/AssignV2",
+        ):
+            self.assertEqual(
+                check_guard_mutation.SEMANTICS_DOWNSTREAM[leaf_mod],
+                (leaf_mod,),
+                f"{leaf_mod} must keep a singleton mutant compile cone",
+            )
+            guards = [
+                g
+                for g in check_guard_mutation.MIR_SEMANTICS_GUARDS
+                if g.target_module == leaf_mod
+            ]
+            self.assertTrue(guards)
+            for g in guards:
+                self.assertFalse(g.needs_wf_helper, g.guard_id)
+                self.assertNotEqual(
+                    g.sanity_module, "PositiveSanity", g.guard_id
+                )
 
 
 if __name__ == "__main__":

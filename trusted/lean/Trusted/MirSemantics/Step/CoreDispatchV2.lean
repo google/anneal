@@ -1,0 +1,448 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+-- anneal-trust-tier: candidate:mir_semantics
+module
+prelude
+public import Init.NotationExtra
+public import Init.Data.BitVec.BasicAux
+public import Init.Control.Except
+public import Trusted.MirAst
+public import Trusted.MirModel
+public import Trusted.MirSemantics.Ops
+public import Trusted.MirSemantics.Enum
+public import Trusted.MirSemantics.State
+public import Trusted.MirSemantics.Layout
+public import Trusted.MirSemantics.Memory
+public import Trusted.MirSemantics.Bytes
+public import Trusted.MirSemantics.CoreContracts
+public import Trusted.MirSemantics.AllocContracts
+
+@[expose] public section
+
+namespace Trusted.MirSemantics
+
+open Trusted.MirAst
+
+/-!
+# Small-Step Execution Cluster: `CoreDispatchV2` (`Trusted.MirSemantics.Step.CoreDispatchV2`)
+
+Profile v2 core and alloc contract call dispatch helpers.
+-/
+
+/-- Element-wise equality helper over two value lists using a fixed element
+comparator (factored out for structural recursion in `arrayValEqV2`). -/
+noncomputable def valEqListWith
+    (f : Val → Val → Except FaultKind Bool) :
+    List Val → List Val → Except FaultKind Bool
+  | [], [] => .ok true
+  | x :: xs, y :: ys =>
+    match f x y with
+    | .ok true => valEqListWith f xs ys
+    | .ok false => .ok false
+    | .error k => .error k
+  | _, _ => .error .unsupported
+
+/-- Structural value equality for `CoreCallOp.arrayEq` on Profile v2 scalar,
+unit, ordering, and nested fixed-size array elements. -/
+noncomputable def arrayValEqV2 : MirTy → Val → Val → Except FaultKind Bool
+  | .int _ _, x, y
+  | .bool, x, y
+  | .char, x, y =>
+    match evalBinOp .eq x y with
+    | .ok (.bool b) => .ok b
+    | .ok _ => .error .unsupported
+    | .error k => .error k
+  | .unit, .unit, .unit => .ok true
+  | .ordering, .ordering .less, .ordering .less
+  | .ordering, .ordering .equal, .ordering .equal
+  | .ordering, .ordering .greater, .ordering .greater => .ok true
+  | .ordering, .ordering _, .ordering _ => .ok false
+  | .array elem _, .array xs, .array ys =>
+    valEqListWith (arrayValEqV2 elem) xs ys
+  | _, _, _ => .error .unsupported
+
+/-- Load the pointee value of type `ty` behind a valid reference pointer `p`
+(a provenance-free pointer addresses a zero-sized value decoded from no
+bytes). -/
+noncomputable def loadRefPointeeV2 (m : MemoryState) (ty : MirTy)
+    (p : PtrVal) : Except FaultKind Val :=
+  match p.allocId with
+  | none =>
+    match decodeValV2 profileV2TargetEndian ty [] with
+    | .ok (some v) => .ok v
+    | .ok none => .error .undefined
+    | .error k => .error k
+  | some aid =>
+    match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+    | .ok (some v) => .ok v
+    | .ok none => .error .undefined
+    | .error k => .error k
+
+/-- Extract `u8` scalar byte values from a captured `[u8; N]` value. -/
+noncomputable def byteArrayVals? : List Val → Option (List UInt8)
+  | [] => some []
+  | .scalar sv :: rest =>
+    if IntWidth.beq sv.width .i8 && !sv.signed && sv.wf then
+      match byteArrayVals? rest with
+      | some bs => some (UInt8.ofNat sv.bits.toNat :: bs)
+      | none => none
+    else
+      none
+  | _ => none
+
+/-- Execute a closed-world `CoreCallOp` primitive in Profile v2 against memory
+`m`. Every argument and result is checked against the callee's `core`
+signature, and any mismatch is `.unsupported`.
+
+- `.sliceLen`: `<[T]>::len(&self)` is `ptr::metadata(self)`
+  (`library/core/src/slice/mod.rs:116-118`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), so it reads no element and is
+  admitted for every slice element type `refValidInMem` admits. Lean also
+  re-validates the `&[T]` argument, which is conservative: a reference passed
+  to a function is considered live.
+- `.sliceGetUncheckedRangeTo`/`RangeFrom`/`Range`: see
+  `sliceGetUncheckedCheck`. The input integer-slice reference is
+  validated at its own mutability `inMut`. Capture produces these only for
+  `get_unchecked(&self)` on `[Int]`, as `&[Int] -> &[Int]`, so the
+  `&[Int] -> &mut [Int]` arm (`.undefined`) is unreachable.
+- `.sliceGetUncheckedIndex`: `<[T]>::get_unchecked(idx: usize) -> &T` for
+  sized ref-free elements (`library/core/src/slice/index.rs:237-255`,
+  `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), UB when
+  `idx >= len`.
+- `.ptrAdd`: see `ptrAddInMem`.
+- `.usizeUncheckedSub`: UB exactly when `rhs > lhs`, which is the
+  precondition of `usize::unchecked_sub`
+  (`library/core/src/num/uint_macros.rs:1139-1146`, same pin):
+
+  > "assert_unsafe_precondition!(
+  >     check_language_ub,
+  >     concat!(stringify!($SelfT), "::unchecked_sub cannot overflow"),
+  >     (
+  >         lhs: $SelfT = self,
+  >         rhs: $SelfT = rhs,
+  >     ) => !lhs.overflowing_sub(rhs).1,
+  > );"
+- `.intFromLeBytes`: reconstructs an integer from `[u8; size_of::<Self>()]`
+  via `natOfLeBytes`, matching
+  `library/core/src/num/{uint_macros.rs:4083-4085,int_macros.rs:3885-3887}`
+  (same pin):
+
+  > "pub const fn from_le_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+  >     Self::from_le(Self::from_ne_bytes(bytes))
+  > }"
+- `.memSizeOf`: returns `lay.size` from `layoutOfTyV2 ty` for sized Profile v2
+  types, matching `library/core/src/mem/mod.rs:373-375` (same pin). A size of
+  `isize::MAX + 1` bytes or more, which `rustc`'s layout computation rejects,
+  fails closed with `.unsupported` instead of truncating:
+
+  > "pub const fn size_of<T>() -> usize {
+  >     <T as SizedTypeProperties>::SIZE
+  > }"
+
+A failed `core` precondition faults with `.undefined` instead of panicking,
+so no call unwinds (see `UnwindAction`). -/
+noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
+  match op, args with
+  | .sliceLen, [(.ref reqMut (.slice elem), .slicePtr p len)] =>
+    if !MirTy.beq dstTy (.int .isize false) then
+      .error .unsupported
+    else
+      match refValidInMem m reqMut (.slice elem) (.slicePtr p len) with
+      | .error k => .error k
+      | .ok () =>
+        .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩)
+  | .sliceGetUncheckedRangeTo,
+      [(.ref inMut (.slice (.int w s)), .slicePtr p len),
+       (.rangeTo (.int .isize false), .rangeTo endOff)] =>
+    match dstTy with
+    | .ref outMut (.slice (.int outW outS)) =>
+      if !IntWidth.beq w outW || !(s == outS) then
+        .error .unsupported
+      else if Mutability.beq inMut .shared && Mutability.beq outMut .mut then
+        .error .undefined
+      else
+        match refValidInMem m inMut (.slice (.int w s)) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          sliceGetUncheckedCheck m p len.toNat 0 endOff.toNat w.byteSize
+    | _ => .error .unsupported
+  | .sliceGetUncheckedRangeFrom,
+      [(.ref inMut (.slice (.int w s)), .slicePtr p len),
+       (.rangeFrom (.int .isize false), .rangeFrom startOff)] =>
+    match dstTy with
+    | .ref outMut (.slice (.int outW outS)) =>
+      if !IntWidth.beq w outW || !(s == outS) then
+        .error .unsupported
+      else if Mutability.beq inMut .shared && Mutability.beq outMut .mut then
+        .error .undefined
+      else
+        match refValidInMem m inMut (.slice (.int w s)) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          sliceGetUncheckedCheck m p len.toNat startOff.toNat len.toNat
+            w.byteSize
+    | _ => .error .unsupported
+  | .sliceGetUncheckedRange,
+      [(.ref inMut (.slice (.int w s)), .slicePtr p len),
+       (.range (.int .isize false), .range startOff endOff)] =>
+    match dstTy with
+    | .ref outMut (.slice (.int outW outS)) =>
+      if !IntWidth.beq w outW || !(s == outS) then
+        .error .unsupported
+      else if Mutability.beq inMut .shared && Mutability.beq outMut .mut then
+        .error .undefined
+      else
+        match refValidInMem m inMut (.slice (.int w s)) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          sliceGetUncheckedCheck m p len.toNat startOff.toNat endOff.toNat
+            w.byteSize
+    | _ => .error .unsupported
+  | .sliceGetUncheckedIndex,
+      [(.ref inMut (.slice elem), .slicePtr p len),
+       (.int .isize false, .scalar idxSv)] =>
+    match dstTy with
+    | .ref outMut outElem =>
+      if !isSizedNoRefV2Ty elem || !MirTy.beq elem outElem then
+        .error .unsupported
+      else if Mutability.beq inMut .shared && Mutability.beq outMut .mut then
+        .error .undefined
+      else
+        match refValidInMem m inMut (.slice elem) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          let idx := (truncateBits .isize idxSv.bits).toNat
+          if !Nat.blt idx len.toNat then
+            .error .undefined
+          else
+            match layoutOfTyV2 elem with
+            | none => .error .unsupported
+            | some lay =>
+              match ptrAddInMem m lay.size p idx with
+              | .error k => .error k
+              | .ok p' => .ok (.ptr p')
+    | _ => .error .unsupported
+  | .ptrAdd reqMut pointee,
+      [(.rawPtr argMut argPt, .ptr p), (.int .isize false, .scalar countSv)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy (.rawPtr reqMut pointee) || isUnsizedTy pointee then
+      .error .unsupported
+    else
+      match layoutOfTyV2 pointee with
+      | none => .error .unsupported
+      | some lay =>
+        match ptrAddInMem m lay.size p countSv.bits.toNat with
+        | .error k => .error k
+        | .ok p' => .ok (.ptr p')
+  | .usizeUncheckedSub,
+      [(.int .isize false, .scalar lSv), (.int .isize false, .scalar rSv)] =>
+    if !MirTy.beq dstTy (.int .isize false) then
+      .error .unsupported
+    else if !Nat.ble rSv.bits.toNat lSv.bits.toNat then
+      .error .undefined
+    else
+      let diff := lSv.bits.toNat - rSv.bits.toNat
+      .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 diff)⟩)
+  | .intToLeBytes w s, [(.int argW argS, .scalar sv)] =>
+    if !IntWidth.beq w argW || !IntWidth.beq sv.width w ||
+        s != argS || sv.signed != s ||
+        !MirTy.beq dstTy (.array (.int .i8 false) w.byteSize) || !sv.wf then
+      .error .unsupported
+    else
+      let bytes := leBytesOfNat w.byteSize sv.bits.toNat
+      .ok (.array (bytes.map (fun b => .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩)))
+  | .intFromLeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>
+    if !Nat.beq len w.byteSize || !Nat.beq vs.length w.byteSize ||
+        !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      match byteArrayVals? vs with
+      | none => .error .unsupported
+      | some bs =>
+        let raw := natOfLeBytes bs
+        .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 raw)⟩)
+  | .memSizeOf ty, [] =>
+    if !MirTy.beq dstTy (.int .isize false) || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty then
+      .error .unsupported
+    else
+      match layoutOfTyV2 ty with
+      | none => .error .unsupported
+      | some lay =>
+        if !Nat.blt lay.size isizeMaxBytes then
+          .error .unsupported
+        else
+          .ok (.scalar ⟨.isize, false,
+            truncateBits .isize (BitVec.ofNat 128 lay.size)⟩)
+  | .arrayEq elem len,
+      [(.ref m1 (.array e1 n1), .ptr p1), (.ref m2 (.array e2 n2), .ptr p2)] =>
+    if !MirTy.beq dstTy .bool || !MirTy.beq elem e1 || !MirTy.beq elem e2 ||
+        !Nat.beq len n1 || !Nat.beq len n2 || !isArrayEqElemSupported elem then
+      .error .unsupported
+    else
+      match refValidInMem m m1 (.array elem len) (.ptr p1),
+          refValidInMem m m2 (.array elem len) (.ptr p2) with
+      | .error k, _ => .error k
+      | _, .error k => .error k
+      | .ok (), .ok () =>
+        let loadArr (p : PtrVal) : Except FaultKind (List Val) :=
+          match p.allocId with
+          | none =>
+            match decodeValV2 profileV2TargetEndian (.array elem len) [] with
+            | .ok (some (.array vs)) => .ok vs
+            | .ok _ => .error .unsupported
+            | .error k => .error k
+          | some aid =>
+            match loadIndirectV2 m (.array elem len) ⟨aid, p.offsetBytes.toNat⟩ with
+            | .ok (some (.array vs)) => .ok vs
+            | .ok none => .error .undefined
+            | .ok (some _) => .error .unsupported
+            | .error k => .error k
+        match loadArr p1, loadArr p2 with
+        | .error k, _ => .error k
+        | _, .error k => .error k
+        | .ok vs1, .ok vs2 =>
+          match valEqListWith (arrayValEqV2 elem) vs1 vs2 with
+          | .ok b => .ok (.bool b)
+          | .error k => .error k
+  -- `<T as PartialEq>::ne` on a primitive or fixed array `T` is the negation
+  -- of the structural `eq`, as in `core`'s provided method
+  -- (`library/core/src/cmp.rs`, `rust-lang/rust`
+  -- `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+  -- "fn ne(&self, other: &Rhs) -> bool {" ... "!self.eq(other)".
+  | .partialEqNe ty, [(.ref m1 t1, .ptr p1), (.ref m2 t2, .ptr p2)] =>
+    if !MirTy.beq dstTy .bool || !MirTy.beq ty t1 || !MirTy.beq ty t2 ||
+        !isArrayEqElemSupported ty then
+      .error .unsupported
+    else
+      match refValidInMem m m1 ty (.ptr p1), refValidInMem m m2 ty (.ptr p2) with
+      | .error k, _ => .error k
+      | _, .error k => .error k
+      | .ok (), .ok () =>
+        match loadRefPointeeV2 m ty p1, loadRefPointeeV2 m ty p2 with
+        | .error k, _ => .error k
+        | _, .error k => .error k
+        | .ok v1, .ok v2 =>
+          match arrayValEqV2 ty v1 v2 with
+          | .ok b => .ok (.bool !b)
+          | .error k => .error k
+  | _, _ => .error .unsupported
+
+/-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
+for memory-mutating core contracts (`CoreContracts`) while delegating
+slice, raw-pointer, integer byte-conversion, equality, and `size_of`
+primitives to `execCoreCallOp`. The diverging `.panicAbort` never returns, so
+a returning call fails closed with `.unsupported` (`evalTerminatorV2` handles
+its `target = none` form). Exhaustive matching over `CoreCallOp` ensures new
+constructors cannot silently fall through to the wrong executor. Safe
+unconditional `CoreContracts` panics return `.panicked`. -/
+noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
+    (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    CoreCallOutcome :=
+  match op with
+  | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
+  | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .ptrAdd _ _
+  | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
+  | .arrayEq _ _
+  | .partialEqNe _ =>
+    match execCoreCallOp m op args dstTy with
+    | .ok v => .ok v m
+    | .error k => .fault k
+  | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _
+  | .sliceSplitAt _ _ | .numIsMultipleOf _ _ | .numNextMultipleOf _ _
+  | .numDivCeil _ _ | .numCheckedAdd _ _ | .numCheckedMul _ _
+  | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
+  | .numWrappingShl _ _ | .numWrappingShr _ _ | .numLeadingZeros _ _
+  | .numCountOnes _ _ | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _
+  | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
+  | .cmpMin _ _ | .cmpMax _ _ | .memReplace _ | .optionIsSome _
+  | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
+  | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
+  | .defaultVal _ | .refIntPartialEq _ _ _ | .unitPartialEq _
+  | .scalarClone _ | .vecNew _
+  | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
+  | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
+  | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _ =>
+    execCoreContractOpOutcome m op args dstTy
+  | .panicAbort => .fault .unsupported
+
+/-- Validate the evaluated `&str` argument of `CoreCallOp.panicAbort`
+(`core::panicking::{panic, panic_nounwind}`) against `m`, requiring a single
+shared `&str` wide pointer (`Val.slicePtr` with `isize` pointer width) that
+satisfies `refValidInMem m .shared .str` (live, aligned, non-null, initialized
+bytes per `src/behavior-considered-undefined.md:44-45,69-73,180-181`,
+`rust-lang/reference` `ad35aca481751a06afeb23820a672b0f3b11a476`) and contains
+valid UTF-8 bytes (`strSliceUtf8InMem`).
+
+At `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`core::panicking::{panic, panic_nounwind}` wraps `expr: &'static str` via
+`fmt::Arguments::from_str(expr)` (`library/core/src/panicking.rs:150,225`), and
+`Arguments::as_str()` (`library/core/src/fmt/mod.rs:871-889`) reconstructs
+`&'static str` with `str::from_utf8_unchecked`
+(`library/core/src/str/converts.rs:178-182`):
+
+> "pub const fn as_str(&self) -> Option<&'static str> {
+>     ...
+>     if bits & 1 == 1 {
+>         // SAFETY: This fmt::Arguments stores a &'static str. See encoding
+>         // documentation above.
+>         Some(unsafe {
+>             str::from_utf8_unchecked(crate::slice::from_raw_parts(
+>                 self.template.as_ptr(),
+>                 bits >> 1,
+>             ))
+>         })
+>     } else {
+>         None
+>     }
+> }"
+
+> "pub const unsafe fn from_utf8_unchecked(v: &[u8]) -> &str {
+>     // SAFETY: the caller must guarantee that the bytes `v` are valid UTF-8.
+>     // Also relies on `&str` and `&[u8]` having the same layout.
+>     unsafe { mem::transmute(v) }
+> }"
+
+If `refValidInMem` succeeds (`[undefined.validity.str]`) but `strSliceUtf8InMem`
+is `false`, `validatePanicAbortArgs` fails closed with `.error .unsupported`
+(conservative when a custom panic hook or absent stderr output avoids calling
+`Arguments::as_str()`, while rejecting `WellFormedV2` on non-UTF-8
+`&'static str` inputs without an explicit UTF-8 `safetyPre`). -/
+noncomputable def validatePanicAbortArgs (m : MemoryState) :
+    List (MirTy × Val) → Except FaultKind Unit
+  | [(.ref .shared .str, .slicePtr p len)] =>
+    if !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match refValidInMem m .shared .str (.slicePtr p len) with
+      | .error k => .error k
+      | .ok () =>
+        if !strSliceUtf8InMem m p len then
+          .error .unsupported
+        else
+          .ok ()
+  | _ => .error .unsupported
+
+/-- Execute a Profile v2 `CoreCallOp` in `m`, returning `CoreCallOutcome`.
+Heap-allocating contracts go through `execAllocCoreCallOutcome` and every other
+op through `execCoreCallWithMemOutcome`. Safe unconditional panics (`Vec`
+indexing out of bounds, `Vec` capacity overflow, out-of-bounds slice and array
+ranges, `split_at` past length, and `Option::unwrap` on `None`) return
+`.panicked` for `evalTerminatorV2` to dispatch via `evalCorePanicAbort`. -/
+noncomputable def execCoreCallOpWithMemOutcome (m : MemoryState)
+    (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    CoreCallOutcome :=
+  match execAllocCoreCallOutcome m op args dstTy with
+  | some res => res
+  | none => execCoreCallWithMemOutcome m op args dstTy
+
+end Trusted.MirSemantics
+
+end

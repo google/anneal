@@ -15,11 +15,10 @@ editing `ci/check_guard_mutation.py`, `tests/corpora/miri_ub/floor.json`,
 `ci/miri_oracle_pin.json`, `trusted_bundle.rs`, or `docs/*.md`:
 
 1. Appends a `[[guards]]` TOML entry to the cluster's guard catalog under
-   `ci/guard_mutation/` (per-cluster shard if present, else `mir_step.toml`;
-   fails closed if missing).
+   `ci/guard_mutation/mir_step_<cluster>.toml` (fails closed if missing).
 2. Appends a minimal leaf refutation theorem template to the cluster's
-   `ci/fixtures/guard_mutation/<RefutationModule>.lean` (per-cluster module if
-   present, else `StepRefutations.lean`; fails closed if missing).
+   `ci/fixtures/guard_mutation/<RefutationModule>.lean` (fails closed if
+   missing).
 3. Creates a per-feature Cargo integration test file
    `tests/cargo-anneal/tests/profile_v2_<gap_id>.rs`.
 4. Creates an additive coverage fragment
@@ -44,48 +43,54 @@ import tomllib
 
 GAP_ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
-CLUSTER_SPECS: dict[str, dict[str, str]] = {
+CLUSTER_SPECS: dict[str, dict[str, str | bool]] = {
     "PlacesV2": {
         "cluster_catalog": "mir_step_places_v2.toml",
-        "fallback_catalog": "mir_step.toml",
         "cluster_target_file": "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean",
         "cluster_target_module": "Trusted/MirSemantics/Step/PlacesV2",
         "cluster_fixture_module": "StepPlacesRefutations",
+        "sanity_module": "StepPlacesSanity",
+        "needs_wf_helper": False,
     },
     "CoreDispatchV2": {
         "cluster_catalog": "mir_step_core_dispatch_v2.toml",
-        "fallback_catalog": "mir_step.toml",
         "cluster_target_file": "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean",
         "cluster_target_module": "Trusted/MirSemantics/Step/CoreDispatchV2",
         "cluster_fixture_module": "StepCoreDispatchRefutations",
+        "sanity_module": "StepCoreDispatchSanity",
+        "needs_wf_helper": False,
     },
     "RvaluesV2": {
         "cluster_catalog": "mir_step_rvalues_v2.toml",
-        "fallback_catalog": "mir_step.toml",
         "cluster_target_file": "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean",
         "cluster_target_module": "Trusted/MirSemantics/Step/RvaluesV2",
         "cluster_fixture_module": "StepRvaluesRefutations",
+        "sanity_module": "StepRvaluesSanity",
+        "needs_wf_helper": False,
     },
     "AssignV2": {
         "cluster_catalog": "mir_step_assign_v2.toml",
-        "fallback_catalog": "mir_step.toml",
         "cluster_target_file": "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean",
         "cluster_target_module": "Trusted/MirSemantics/Step/AssignV2",
         "cluster_fixture_module": "StepAssignRefutations",
+        "sanity_module": "StepAssignSanity",
+        "needs_wf_helper": False,
     },
     "CallsTermV2": {
         "cluster_catalog": "mir_step_calls_term_v2.toml",
-        "fallback_catalog": "mir_step.toml",
         "cluster_target_file": "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean",
         "cluster_target_module": "Trusted/MirSemantics/Step/CallsTermV2",
         "cluster_fixture_module": "StepCallsTermRefutations",
+        "sanity_module": "PositiveSanity",
+        "needs_wf_helper": True,
     },
     "EvalStep": {
         "cluster_catalog": "mir_step_eval_step.toml",
-        "fallback_catalog": "mir_step.toml",
         "cluster_target_file": "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean",
         "cluster_target_module": "Trusted/MirSemantics/Step/EvalStep",
         "cluster_fixture_module": "StepEvalRefutations",
+        "sanity_module": "PositiveSanity",
+        "needs_wf_helper": True,
     },
 }
 
@@ -124,42 +129,35 @@ def _toml_str(value: str) -> str:
 
 
 def _resolve_guard_targets(
-    anneal_root: Path, spec: dict[str, str]
-) -> tuple[Path, Path, str, str, str]:
-    """Resolve real TOML catalog and Lean refutation paths (fail closed)."""
+    anneal_root: Path, spec: dict[str, str | bool]
+) -> tuple[Path, Path, str, str, str, str, bool]:
+    """Resolve per-cluster TOML catalog and Lean refutation paths (fail closed)."""
     gm_dir = anneal_root / "ci/guard_mutation"
-    cluster_cat = gm_dir / spec["cluster_catalog"]
-    if cluster_cat.is_file():
-        catalog_path = cluster_cat
-        target_file = spec["cluster_target_file"]
-        target_module = spec["cluster_target_module"]
-    else:
-        fallback_cat = gm_dir / spec["fallback_catalog"]
-        if not fallback_cat.is_file():
-            raise ValueError(
-                f"guard catalog not found: expected {cluster_cat} or "
-                f"{fallback_cat}"
-            )
-        catalog_path = fallback_cat
-        target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
-        target_module = "Trusted/MirSemantics/Step"
+    cluster_cat = gm_dir / str(spec["cluster_catalog"])
+    if not cluster_cat.is_file():
+        raise ValueError(f"guard catalog not found: expected {cluster_cat}")
+    target_file = str(spec["cluster_target_file"])
+    target_module = str(spec["cluster_target_module"])
 
     fix_dir = anneal_root / "ci/fixtures/guard_mutation"
-    cluster_fix = fix_dir / f"{spec['cluster_fixture_module']}.lean"
-    if cluster_fix.is_file():
-        fixture_path = cluster_fix
-        fixture_module = spec["cluster_fixture_module"]
-    else:
-        fallback_fix = fix_dir / "StepRefutations.lean"
-        if not fallback_fix.is_file():
-            raise ValueError(
-                f"guard refutation module not found: expected {cluster_fix} "
-                f"or {fallback_fix}"
-            )
-        fixture_path = fallback_fix
-        fixture_module = "StepRefutations"
+    fixture_module = str(spec["cluster_fixture_module"])
+    cluster_fix = fix_dir / f"{fixture_module}.lean"
+    if not cluster_fix.is_file():
+        raise ValueError(
+            f"guard refutation module not found: expected {cluster_fix}"
+        )
 
-    return catalog_path, fixture_path, target_file, target_module, fixture_module
+    sanity_module = str(spec["sanity_module"])
+    needs_wf_helper = bool(spec["needs_wf_helper"])
+    return (
+        cluster_cat,
+        cluster_fix,
+        target_file,
+        target_module,
+        fixture_module,
+        sanity_module,
+        needs_wf_helper,
+    )
 
 
 def scaffold_mir_gap(
@@ -187,9 +185,15 @@ def scaffold_mir_gap(
     desc = description or f"Profile v2 gap `{gap_id}` ({issue_url})"
 
     # Preflight ALL 4 artifact targets before writing any file to disk.
-    catalog_path, fixture_path, target_file, target_module, fixture_module = (
-        _resolve_guard_targets(anneal_root, spec)
-    )
+    (
+        catalog_path,
+        fixture_path,
+        target_file,
+        target_module,
+        fixture_module,
+        sanity_module,
+        needs_wf_helper,
+    ) = _resolve_guard_targets(anneal_root, spec)
     guard_id = f"step_v2_{gap_id}"
     theorem_name = f"refute_{guard_id}"
 
@@ -237,6 +241,7 @@ def scaffold_mir_gap(
 
     # Build and preflight-validate the updated TOML guard catalog before
     # writing any file to disk.
+    wf_literal = "true" if needs_wf_helper else "false"
     toml_entry = (
         "\n[[guards]]\n"
         f"guard_id = {_toml_str(guard_id)}\n"
@@ -247,7 +252,8 @@ def scaffold_mir_gap(
         f"replacement = {_toml_str(f'-- REPLACE_WITH_MUTATED_GUARD_FOR_{gap_id}')}\n"
         f"fixture_module = {_toml_str(fixture_module)}\n"
         f"theorem_name = {_toml_str(theorem_name)}\n"
-        "needs_wf_helper = true\n"
+        f"sanity_module = {_toml_str(sanity_module)}\n"
+        f"needs_wf_helper = {wf_literal}\n"
     )
     sep = "" if cat_text.endswith("\n") else "\n"
     new_cat_text = cat_text + sep + toml_entry

@@ -1,0 +1,1021 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/Step/PlacesV2.lean`.
+
+[[guards]]
+guard_id = "step_v2_partial_tuple_move_moved_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 rejects moving an already moved tuple field as UB"
+anchor = '''
+                  | none => .error .unsupported
+              | some _, some none => .error .undefined'''
+replacement = '''
+                  | none => .error .unsupported
+              | some elemTy, some none => .ok (elemTy, some .unit, locals, mem)'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_partial_tuple_move_moved_field"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_partial_tuple_copy_moved_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 rejects copying an already moved tuple field as UB"
+anchor = '''
+                  else .ok (elemTy, some elemVal, locals, mem)
+                | some _, some none => .error .undefined'''
+replacement = '''
+                  else .ok (elemTy, some elemVal, locals, mem)
+                | some elemTy, some none =>
+                  .ok (elemTy, some .unit, locals, mem)'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_partial_tuple_copy_moved_field"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_partial_tuple_whole_read"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 rejects reading a partially moved tuple as a whole as UB"
+anchor = '''
+        | .dead => .error .undefined
+        | .partialTuple _ => .error .undefined
+        | .immediate optVal =>'''
+replacement = '''
+        | .dead => .error .undefined
+        | .partialTuple _ => .ok (baseTy, some .unit, locals, mem)
+        | .immediate optVal =>'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_partial_tuple_whole_read"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_constant_index_min_len"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "constantIndexOffset rejects arrays shorter than minLen as UB"
+anchor = '''
+noncomputable def constantIndexOffset (len off minLen : Nat)
+    (fromEnd : Bool) : Except FaultKind Nat :=
+  if !Nat.ble minLen len then
+    .error .undefined'''
+replacement = '''
+noncomputable def constantIndexOffset (len off minLen : Nat)
+    (fromEnd : Bool) : Except FaultKind Nat :=
+  if false then
+    .error .undefined'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_constant_index_min_len"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_constant_index_oob"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "constantIndexOffset rejects out-of-bounds offset >= len as UB"
+anchor = '''
+  else
+    if !Nat.blt off len then
+      .error .undefined'''
+replacement = '''
+  else
+    if false then
+      .error .undefined'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_constant_index_oob"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_deref_proj_raw_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readDerefProjectedV2 enforces base-pointer alignment for raw sub-place reads"
+anchor = '''
+                if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
+                    (isRef && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||'''
+replacement = '''
+                if false ||
+                    (isRef && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_deref_proj_raw_misaligned"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_deref_proj_no_prov_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readDerefProjectedV2 enforces base-pointer alignment for provenance-free zero-size projected reads"
+anchor = '''
+              let badBaseAlign :=
+                !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0
+              let badRefBase :='''
+replacement = '''
+              let badBaseAlign :=
+                false
+              let badRefBase :='''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_deref_proj_no_prov_misaligned"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_deref_proj_no_prov_nonzero_zst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readDerefProjectedV2 rejects non-zero projection offsets on provenance-free raw pointers even for zero-sized leaf fields"
+anchor = "              let badProjOffset := Nat.blt 0 subOff"
+replacement = "              let badProjOffset := false"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_deref_proj_no_prov_nonzero_zst"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_deref_proj_dangling_nonzero_zst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readDerefProjectedV2 rejects non-zero projection offsets on dangling raw pointers even for zero-sized leaf fields"
+anchor = "                    if (Nat.blt 0 subOff && !a.live) ||"
+replacement = "                    if false ||"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_deref_proj_dangling_nonzero_zst"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_deref_proj_oob_nonzero_zst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readDerefProjectedV2 rejects out-of-bounds non-zero projection offsets on raw pointers even for zero-sized leaf fields"
+anchor = '''
+                        (Nat.blt 0 subOff &&
+                          !isInBounds a pv.offsetBytes.toNat (subOff + leafLay.size)) then'''
+replacement = "                        false then"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_deref_proj_oob_nonzero_zst"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_deref_proj_downcast_dangling_nonzero_zst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readDerefProjectedV2 downcast arm rejects non-zero projection offsets on dangling raw pointers even for zero-sized leaf fields"
+anchor = "                    if (Nat.blt pv.offsetBytes.toNat off && !a.live) ||"
+replacement = "                    if false ||"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_deref_proj_downcast_dangling_nonzero_zst"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_deref_proj_downcast_oob_nonzero_zst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readDerefProjectedV2 downcast arm rejects out-of-bounds non-zero projection offsets on raw pointers even for zero-sized leaf fields"
+anchor = '''
+                        (Nat.blt pv.offsetBytes.toNat off &&
+                          !isInBounds a off leafLay.size) then'''
+replacement = "                        false then"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_deref_proj_downcast_oob_nonzero_zst"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_indirect_proj_propagates_error"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 propagates projection errors on indirect locals instead of falling back to a whole-local load"
+anchor = '''
+            -- whole `Option` first (`projectMemoryPlaceV2`).
+            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                [] projs with
+            | .error k => .error k'''
+replacement = '''
+            -- whole `Option` first (`projectMemoryPlaceV2`).
+            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                [] projs with
+            | .error _ => .error .undefined'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_indirect_proj_propagates_error"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rodata_adt_active_variant_data_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "rodataAdtVariantDataOkV2 requires the active payload-enum variant to be heap-free owned data (rejecting heap handles)"
+anchor = '''
+          match adtDecodeVariantV2 profileV2TargetEndian l bytes with
+          | .ok (some i) =>
+            match getElem? vs i with
+            | some vTy => isOwnedDataTyV2 vTy && !tyHasHeapHandleV2 vTy
+            | none => false'''
+replacement = '''
+          match adtDecodeVariantV2 profileV2TargetEndian l bytes with
+          | .ok (some i) =>
+            match getElem? vs i with
+            | some _ => true
+            | none => false'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_rodata_adt_active_variant_data_only"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rodata_ref_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalRodataRefConstV2 rejects mutable &mut T reference over .rodata as unsupported"
+anchor = '''
+    | .ref reqMut pt, none =>
+      if isUnsizedTy pt || !rodataPointeeOkV2 pt allocBytes offsetBytes then
+        .error .unsupported
+      else if Mutability.beq reqMut .mut then
+        .error .unsupported'''
+replacement = '''
+    | .ref reqMut pt, none =>
+      if isUnsizedTy pt || !rodataPointeeOkV2 pt allocBytes offsetBytes then
+        .error .unsupported
+      else if false then
+        .error .unsupported'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_rodata_ref_mut"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rodata_ref_pointee_ok"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalRodataRefConstV2 requires sized &T rodata pointees to pass rodataPointeeOkV2"
+anchor = '''
+    | .ref reqMut pt, none =>
+      if isUnsizedTy pt || !rodataPointeeOkV2 pt allocBytes offsetBytes then
+        .error .unsupported'''
+replacement = '''
+    | .ref reqMut pt, none =>
+      if isUnsizedTy pt then
+        .error .unsupported'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_rodata_ref_pointee_ok"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rodata_slice_ref_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalRodataRefConstV2 rejects mutable &mut [T] slice reference over .rodata as unsupported"
+anchor = '''
+    | .ref reqMut (.slice elem), some len =>
+      if !Nat.blt len (Nat.pow 2 64) then
+        .error .unsupported
+      else if Mutability.beq reqMut .mut then
+        .error .unsupported'''
+replacement = '''
+    | .ref reqMut (.slice elem), some len =>
+      if !Nat.blt len (Nat.pow 2 64) then
+        .error .unsupported
+      else if false then
+        .error .unsupported'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_rodata_slice_ref_mut"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rodata_raw_ptr_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalRodataRefConstV2 rejects mutable *mut T raw pointer over .rodata as unsupported"
+anchor = '''
+    | .rawPtr reqMut pt, none =>
+      if isUnsizedTy pt || !isSupportedV2DataTy pt then
+        .error .unsupported
+      else if Mutability.beq reqMut .mut then
+        .error .unsupported'''
+replacement = '''
+    | .rawPtr reqMut pt, none =>
+      if isUnsizedTy pt || !isSupportedV2DataTy pt then
+        .error .unsupported
+      else if false then
+        .error .unsupported'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_rodata_raw_ptr_mut"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rodata_raw_ptr_data_ty_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalRodataRefConstV2 restricts sized *const T raw pointers over .rodata to isSupportedV2DataTy"
+anchor = '''
+    | .rawPtr reqMut pt, none =>
+      if isUnsizedTy pt || !isSupportedV2DataTy pt then
+        .error .unsupported'''
+replacement = '''
+    | .rawPtr reqMut pt, none =>
+      if isUnsizedTy pt then
+        .error .unsupported'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_rodata_raw_ptr_data_ty_only"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rodata_raw_slice_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalRodataRefConstV2 rejects mutable *mut [T] raw slice over .rodata as unsupported"
+anchor = '''
+    | .rawPtr reqMut (.slice _), some len =>
+      if !Nat.blt len (Nat.pow 2 64) then
+        .error .unsupported
+      else if Mutability.beq reqMut .mut then
+        .error .unsupported'''
+replacement = '''
+    | .rawPtr reqMut (.slice _), some len =>
+      if !Nat.blt len (Nat.pow 2 64) then
+        .error .unsupported
+      else if false then
+        .error .unsupported'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_rodata_raw_slice_mut"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_downcast_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectValFieldV2 faults on the field of a variant the value does not hold"
+anchor = '''
+          if !Nat.beq vi w then
+            .error .undefined'''
+replacement = '''
+          if false then
+            .error .undefined'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_downcast_variant"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_mem_downcast_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectMemoryPlaceV2 faults on the field of a variant the enum does not hold"
+anchor = '''
+          if !Nat.beq w vi then
+            .error .undefined'''
+replacement = '''
+          if false then
+            .error .undefined'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_mem_downcast_variant"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_rec_downcast"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectValFieldV2 downcasts a recursive payload enum through its unfolding"
+anchor = "      match adtVariantsV2 ty with"
+replacement = "      match (match ty with | .adtEnum _ vs => some vs | _ => none) with"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_rec_downcast"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_rec_mem_downcast"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectMemoryPlaceV2 downcasts a recursive payload enum in memory through its unfolding"
+anchor = "      match adtVariantPayloadV2 eTy vi with"
+replacement = "      match (match eTy with | .adtEnum _ vs => getElem? vs vi | _ => none) with"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_rec_downcast"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_move_downcast_single_field_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 refuses immediate payload-enum downcast moves on multi-field variants whose sibling fields would be wiped"
+anchor = '''
+            match getElem? vs vidx with
+            | some (.struct_ _ [_]) => true
+            | _ => false'''
+replacement = '''
+            match getElem? vs vidx with
+            | some (.struct_ _ _) => true
+            | _ => false'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_move_downcast_guards"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_option_downcast_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 refuses to move out of (x as Some).0 when the Option local lives in memory (.indirect)"
+anchor = "        | .option _, [.downcast 1, .field 0 _], .immediate _ => true"
+replacement = "        | .option _, [.downcast 1, .field 0 _], _ => true"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_option_downcast_indirect"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_index_dead_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "ProjectionElem.index through a dead usize local faults UB"
+anchor = "  | some (.int .isize false), some .dead => .error .undefined"
+replacement = "  | some (.int .isize false), some .dead => .ok 0"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_index_dead_local"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_index_uninit_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "ProjectionElem.index through an uninitialized usize local faults UB"
+anchor = "  | some (.int .isize false), some (.immediate none) => .error .undefined"
+replacement = "  | some (.int .isize false), some (.immediate none) => .ok 0"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_index_uninit_local"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_offset_neg_underflow"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalPtrOffsetV2 rejects negative offset before byte 0 as UB rather than saturating Nat subtraction to 0"
+anchor = '''
+              if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+                  !Nat.ble delta p.offsetBytes.toNat then
+                .error .undefined'''
+replacement = '''
+              if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+                  false then
+                .error .undefined'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_ptr_offset_neg_underflow"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_offset_neg_start_oob"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalPtrOffsetV2 rejects negative offset starting past end of allocation as UB"
+anchor = '''
+              if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+                  !Nat.ble delta p.offsetBytes.toNat then
+                .error .undefined'''
+replacement = '''
+              if !a.live || false ||
+                  !Nat.ble delta p.offsetBytes.toNat then
+                .error .undefined'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_ptr_offset_neg_start_oob"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_offset_neg_null"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalPtrOffsetV2 rejects negative offset on provenance-free pointer as UB"
+anchor = '''
+          match p.allocId with
+          | none => .error .undefined
+          | some aid =>'''
+replacement = '''
+          match p.allocId with
+          | none => .ok (.ptr p)
+          | some aid =>'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_ptr_offset_neg_null"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_offset_neg_dead_alloc"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalPtrOffsetV2 rejects negative offset on dead allocation as UB"
+anchor = '''
+              if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+                  !Nat.ble delta p.offsetBytes.toNat then
+                .error .undefined'''
+replacement = '''
+              if false || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+                  !Nat.ble delta p.offsetBytes.toNat then
+                .error .undefined'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_ptr_offset_neg_dead_alloc"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_no_prov_non_zst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 rejects dereference read of non-ZST through a provenance-free pointer as UB"
+anchor = '''
+                | none =>
+                  if Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
+                      !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then
+                    .error .undefined
+                  else
+                    match decodeValV2 profileV2TargetEndian pt [] with'''
+replacement = '''
+                | none =>
+                  if Nat.beq pv.offsetBytes.toNat 0 || false ||
+                      !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then
+                    .error .undefined
+                  else
+                    match decodeValV2 profileV2TargetEndian pt [] with'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_no_prov_non_zst"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_place_deref_nested_ref_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 re-validates a loaded inner &int on deref"
+anchor = '''
+                    | .ref _ _, some v =>
+                      if !refsValidInMem mem pt v then
+                        .error .undefined'''
+replacement = '''
+                    | .ref _ _, some v =>
+                      if false then
+                        .error .undefined'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_place_deref_nested_ref_valid"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rec_proj_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "stepProjectedTyV2 checks recursive struct field types"
+anchor = '''
+    match unfoldRecV2 id defn with
+    | .struct_ _ fs =>
+      match getElem? fs idx with
+      | some t => if MirTy.beq t fTy then stepProjectedTyV2 t rest else none'''
+replacement = '''
+    match unfoldRecV2 id defn with
+    | .struct_ _ fs =>
+      match getElem? fs idx with
+      | some t => if MirTy.beq t fTy || true then stepProjectedTyV2 t rest else none'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_rec_proj_ty"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rec_mem_proj_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectMemoryLayoutV2 checks recursive struct field types"
+anchor = '''
+    match unfoldRecV2 id defn with
+    | .struct_ l fs =>
+      match getElem? fs idx, getElem? l.fieldOffsets idx with
+      | some elemTy, some off =>
+        if !MirTy.beq elemTy fTy then'''
+replacement = '''
+    match unfoldRecV2 id defn with
+    | .struct_ l fs =>
+      match getElem? fs idx, getElem? l.fieldOffsets idx with
+      | some elemTy, some off =>
+        if !MirTy.beq elemTy fTy && false then'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_rec_mem_proj_ty"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_downcast_none_undefined"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectMemoryPlaceV2 faults on the payload of an in-memory None"
+anchor = "          | .ok (some (.optionVal none)) | .ok none => .error .undefined"
+replacement = '''
+          | .ok (some (.optionVal none)) | .ok none =>
+            projectMemoryPlaceV2 mem aid (base + off + someOff) inner [] rest'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_downcast_none_undefined"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_downcast_niche_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "optionSomeOffsetV2 puts a niche Option payload at offset 0"
+anchor = "  | .ref _ _ | .box _ => some 0"
+replacement = "  | .ref _ _ | .box _ => some 8"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_downcast_niche_offset"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_downcast_tag_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "optionSomeOffsetV2 puts a direct-tag Option payload after the tag"
+anchor = "      | some lay => some (Nat.pow 2 lay.alignLog2)"
+replacement = "      | some lay => some 0"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_downcast_tag_offset"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_downcast_bool_unit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "optionSomeOffsetV2 refuses Option<bool> and Option<()>"
+anchor = '''
+  | .bool | .unit => none
+  | _ =>
+    if !isOptionPayloadSupportedV2 inner then'''
+replacement = '''
+  | _ =>
+    if !isOptionPayloadSupportedV2 inner then'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_downcast_bool_unit"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_downcast_vec_zst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "optionSomeOffsetV2 refuses the payload of Option<Vec<ZST>>"
+anchor = "    | some lay => if Nat.beq lay.size 0 then none else some 0"
+replacement = "    | some lay => some 0"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_downcast_vec_zst"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_downcast_field_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectMemoryPlaceV2 checks the downcast field type"
+anchor = '''
+        if !MirTy.beq inner fTy then
+          .error .unsupported
+        else
+          match loadIndirectV2 mem (.option inner) ⟨aid, base + off⟩ with'''
+replacement = '''
+        if false then
+          .error .unsupported
+        else
+          match loadIndirectV2 mem (.option inner) ⟨aid, base + off⟩ with'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_downcast_field_ty"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_indirect_field_downcast"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 reads an Option payload below a field of an indirect local"
+anchor = '''
+            -- whole `Option` first (`projectMemoryPlaceV2`).
+            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                [] projs with'''
+replacement = '''
+            -- whole `Option` first (`projectMemoryPlaceV2`).
+            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                projs [] with'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_indirect_downcast"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_read_indirect_downcast"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 reads an Option payload of an indirect local"
+anchor = '''
+                .ok (fty, some fv, locals, mem)
+          | .indirect mplace =>
+            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                [] projs with'''
+replacement = '''
+                .ok (fty, some fv, locals, mem)
+          | .indirect mplace =>
+            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                projs [] with'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_read_indirect_downcast"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_downcast_read_place"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readDerefProjectedV2 resolves a post-deref Option downcast in memory"
+anchor = "            match projectMemoryPlaceV2 mem aid pv.offsetBytes.toNat pt [] rest with"
+replacement = "            match (Except.error k : Except FaultKind (MirTy × Nat)) with"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_downcast_read_place"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rec_imm_proj_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectOneElemV2 checks recursive struct field types"
+anchor = '''
+      match unfoldRecV2 id defn, v with
+      | .struct_ _ fs, .tuple vs =>
+        match getElem? fs idx, getElem? vs idx with
+        | some elemTy, some elemVal =>
+          if !MirTy.beq elemTy fTy then'''
+replacement = '''
+      match unfoldRecV2 id defn, v with
+      | .struct_ _ fs, .tuple vs =>
+        match getElem? fs idx, getElem? vs idx with
+        | some elemTy, some elemVal =>
+          if !MirTy.beq elemTy fTy && false then'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_rec_imm_proj_ty"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_local_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A move out of a field of a struct local runs in memory"
+anchor = '''
+              | _, _ => .error .unsupported
+            | _, _ => moveLocalPlaceV2 bodyLocals locals mem place
+'''
+replacement = '''
+              | _, _ => .error .unsupported
+            | _, _ => .error .unsupported
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_local_field"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_local_nested"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A move out of a nested field of a local runs in memory"
+anchor = '''
+              moveTuplePathV2 locals mem fs ts idx fTy rest
+            | _, _ => moveLocalPlaceV2 bodyLocals locals mem place
+'''
+replacement = '''
+              moveTuplePathV2 locals mem fs ts idx fTy rest
+            | _, _ => .error .unsupported
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_local_nested"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_local_deinit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A move out of a field of a local deinitializes the field"
+anchor = '''
+          match deinitIndirectV2 mem1 leafTy leaf with
+          | .error k => .error k
+          | .ok mem2 => .ok (leafTy, some v, locals1, mem2)
+'''
+replacement = '''
+          .ok (leafTy, some v, locals1, mem1)
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_local_deinit"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_local_keeps_promotion"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A move out of a field of a local keeps the local in memory"
+anchor = '''
+          | .ok mem2 => .ok (leafTy, some v, locals1, mem2)
+'''
+replacement = '''
+          | .ok mem2 => .ok (leafTy, some v, locals, mem2)
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_local_field"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_local_downcast_keeps_bytes"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A move out of a variant field of a local leaves its bytes"
+anchor = '''
+        if projsHaveDowncastV2 place.projection then
+'''
+replacement = '''
+        if false then
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_local_downcast_keeps_bytes"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_local_downcast_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "Only a move through a variant leaves the moved field's bytes"
+anchor = '''
+        if projsHaveDowncastV2 place.projection then
+'''
+replacement = '''
+        if true then
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_local_deinit"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_tuple_dispatch"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A nested move out of a tuple local is projected from its value"
+anchor = '''
+              moveTuplePathV2 locals mem fs ts idx fTy rest
+'''
+replacement = '''
+              moveLocalPlaceV2 bodyLocals locals mem place
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_tuple_dispatch"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_tuple_downcast_keeps"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A nested tuple move through a variant leaves the tuple in place"
+anchor = '''
+        | .ok (leafTy, leafVal) =>
+          .ok (leafTy, some leafVal, locals, mem)
+'''
+replacement = '''
+        | .ok (leafTy, leafVal) =>
+          .ok (leafTy, some leafVal, [], mem)
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_tuple_downcast_keeps"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_tuple_requires_downcast"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A nested tuple move without a variant downcast fails closed"
+anchor = '''
+  else if !projsHaveDowncastV2 rest then
+'''
+replacement = '''
+  else if false then
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_tuple_requires_downcast"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_tuple_field_or_downcast"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A nested tuple move admits only field and variant projections"
+anchor = '''
+  if !projsFieldOrDowncastV2 rest then
+'''
+replacement = '''
+  if false then
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_tuple_field_or_downcast"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_move_tuple_field_type"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A nested tuple move checks the type of the tuple field"
+anchor = '''
+      if !MirTy.beq elemTy fTy then
+        .error .unsupported
+      else
+        match projectValFieldV2 elemTy elemVal rest with
+'''
+replacement = '''
+      if false then
+        .error .unsupported
+      else
+        match projectValFieldV2 elemTy elemVal rest with
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_move_tuple_field_type"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_records_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 downcast move records .movedEnumDiscr vi instead of liveUninitSlot"
+anchor = '''
+                let movedSlot : LocalSlot :=
+                  match place.projection with
+                  | [.downcast vi, .field _ _] => .movedEnumDiscr vi
+                  | _ => liveUninitSlot baseTy'''
+replacement = "                let movedSlot : LocalSlot := liveUninitSlot baseTy"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_records_variant"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_whole_read_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 rejects whole-local reads of .movedEnumDiscr as UB"
+anchor = "        | .movedEnumDiscr _ => .error .undefined"
+replacement = "        | .movedEnumDiscr _ => .ok (baseTy, some .unit, locals, mem)"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_no_reread"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_downcast_reread_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 rejects reading or moving a variant field out of a .movedEnumDiscr slot as UB"
+anchor = '''
+          | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
+          | .partialTuple _ => .error .unsupported'''
+replacement = '''
+          | .dead | .immediate none => .error .undefined
+          | .partialTuple _ | .movedEnumDiscr _ => .error .unsupported'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_no_reread"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false

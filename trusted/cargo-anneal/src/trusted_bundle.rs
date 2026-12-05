@@ -83,6 +83,13 @@ pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[
     "trusted/lean/Trusted/MirSemantics/Ops.lean",
     "trusted/lean/Trusted/MirSemantics/State.lean",
     "trusted/lean/Trusted/MirSemantics/Step.lean",
+    "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean",
+    "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean",
+    "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean",
+    "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean",
+    "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean",
+    "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean",
+    "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean",
 ];
 
 /// Names the repository-relative path of the pinned upstream Miri manifest.

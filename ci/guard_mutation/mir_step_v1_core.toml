@@ -1,0 +1,885 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/Step/V1Core.lean`.
+
+[[guards]]
+guard_id = "step_copy_dead_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Operand.copy of a .dead local faults UB"
+anchor = '''
+  | .copy place =>
+    match getElem? bodyLocals place.localId,
+        getElem? locals place.localId with
+    | some _, some .dead => .error .undefined'''
+replacement = '''
+  | .copy place =>
+    match getElem? bodyLocals place.localId,
+        getElem? locals place.localId with
+    | some ty, some .dead => .ok (ty, some .unit, locals, mem)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_copy_dead_local"
+
+[[guards]]
+guard_id = "step_move_dead_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Operand.move of a .dead local faults UB"
+anchor = '''
+  | .move place =>
+    match getElem? bodyLocals place.localId,
+        getElem? locals place.localId with
+    | some _, some .dead => .error .undefined'''
+replacement = '''
+  | .move place =>
+    match getElem? bodyLocals place.localId,
+        getElem? locals place.localId with
+    | some ty, some .dead => .ok (ty, some .unit, locals, mem)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_move_dead_local"
+
+[[guards]]
+guard_id = "step_move_deinit_immediate"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Operand.move deinitializes immediate non-ZST locals"
+anchor = '''
+        match setElem? locals place.localId (liveUninitSlot ty) with
+        | some locals' => .ok (ty, optVal, locals', mem)'''
+replacement = '''
+        match some locals with
+        | some locals' => .ok (ty, optVal, locals', mem)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_move_deinit_immediate"
+
+[[guards]]
+guard_id = "step_move_deinit_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Operand.move deinitializes indirect non-ZST locals in memory"
+anchor = '''
+          match deinitIndirect mem ty mplace with
+          | .ok mem' => .ok (ty, optVal, locals, mem')'''
+replacement = '''
+          match (Except.ok mem : Except FaultKind MemoryState) with
+          | .ok mem' => .ok (ty, optVal, locals, mem')'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_move_deinit_indirect"
+
+[[guards]]
+guard_id = "step_prim_uninit_read"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalPrimitiveOperand rejects uninitialized local as UB"
+anchor = '''
+      match optVal with
+      | some v => .ok (v, locals', mem')
+      | none => .error .undefined'''
+replacement = '''
+      match optVal with
+      | some v => .ok (v, locals', mem')
+      | none => .ok (.bool false, locals', mem')'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_prim_uninit_read"
+
+[[guards]]
+guard_id = "step_discriminant_uninit_enum"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalDiscriminantOfVal rejects uninitialized scalar enum as UB"
+anchor = "    | .scalar _ _, none => .error .undefined"
+replacement = '''
+    | .scalar _ _, none =>
+      .ok (.scalar ⟨ety.discrWidth, ety.discrSigned, BitVec.ofNat 128 0⟩, locals, mem)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_discriminant_uninit_enum"
+
+[[guards]]
+guard_id = "step_discriminant_uninit_ordering"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalOrderingDiscriminantOfVal rejects uninitialized Ordering as UB"
+anchor = '''
+  match optVal with
+  | none => .error .undefined
+  | some (.ordering ord) =>'''
+replacement = '''
+  match optVal with
+  | none => .ok (.scalar ⟨.i8, true, BitVec.ofNat 128 0⟩, locals, mem)
+  | some (.ordering ord) =>'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_discriminant_uninit_ordering"
+
+[[guards]]
+guard_id = "step_use_uninit_read"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalRvalue .use rejects uninitialized source local as UB"
+anchor = '''
+        match optVal with
+        | some v => .ok (v, locals₁, mem₁)
+        | none => .error .undefined'''
+replacement = '''
+        match optVal with
+        | some v => .ok (v, locals₁, mem₁)
+        | none => .ok (.bool false, locals₁, mem₁)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_use_uninit_read"
+
+[[guards]]
+guard_id = "step_cast_uninit_read"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalRvalue (.cast .intToInt) rejects uninitialized source as UB"
+anchor = '''
+        match optVal with
+        | none => .error .undefined
+        | some v =>
+          match evalIntToIntCast v castTy with'''
+replacement = '''
+        match optVal with
+        | none =>
+          match evalIntToIntCast (.bool false) castTy with
+          | .error k => .error k
+          | .ok res => .ok (res, locals₁, mem₁)
+        | some v =>
+          match evalIntToIntCast v castTy with'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_cast_uninit_read"
+
+[[guards]]
+guard_id = "step_discriminant_dead_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalRvalue .discriminant rejects .dead local as UB"
+anchor = '''
+  | .discriminant place =>
+    match getElem? bodyLocals place.localId,
+        getElem? locals place.localId with
+    | some _, some .dead => .error .undefined'''
+replacement = '''
+  | .discriminant place =>
+    match getElem? bodyLocals place.localId,
+        getElem? locals place.localId with
+    | some _, some .dead =>
+      .ok (.scalar ⟨.i8, true, BitVec.ofNat 128 0⟩, locals, mem)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_discriminant_dead_local"
+
+[[guards]]
+guard_id = "step_write_dead_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "writePlace rejects writing to a .dead destination local as UB"
+anchor = '''
+    match getElem? locals dstLocalId with
+    | none => .error .unsupported
+    | some .dead => .error .undefined'''
+replacement = '''
+    match getElem? locals dstLocalId with
+    | none => .error .unsupported
+    | some .dead =>
+      match setElem? locals dstLocalId (.immediate (some val)) with
+      | some locals' => .ok (locals', mem)
+      | none => .error .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_write_dead_local"
+
+[[guards]]
+guard_id = "step_return_uninit_or_dead"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "TerminatorKind.return_ rejects uninitialized or dead _0 as UB"
+anchor = "      | some (.immediate none) | some .dead => .fault .undefined"
+replacement = '''
+      | some (.immediate none) | some .dead =>
+        .done (.returned ⟨.unit, callerMem⟩)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_return_uninit_or_dead"
+
+[[guards]]
+guard_id = "step_return_indirect_uninit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "TerminatorKind.return_ rejects uninitialized indirect _0 as UB"
+anchor = '''
+          match loadIndirect mem retTy mplace with
+          | .ok (some retVal) => .done (.returned ⟨retVal, callerMem⟩)
+          | .ok none => .fault .undefined'''
+replacement = '''
+          match loadIndirect mem retTy mplace with
+          | .ok (some retVal) => .done (.returned ⟨retVal, callerMem⟩)
+          | .ok none => .done (.returned ⟨.unit, callerMem⟩)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_return_indirect_uninit"
+
+[[guards]]
+guard_id = "step_unreachable_terminator"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "TerminatorKind.unreachable faults UB"
+anchor = '''
+  | .unreachable =>
+    .fault .undefined'''
+replacement = '''
+  | .unreachable =>
+    .done (.returned ⟨.unit, callerMem⟩)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_unreachable_terminator"
+
+[[guards]]
+guard_id = "step_copy_imm_reject_projection"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Operand.copy on immediate local rejects projections"
+anchor = '''
+    | some ty, some (.immediate optVal) =>
+      if !place.projection.isEmpty then
+        .error .unsupported
+      else
+        .ok (ty, optVal, locals, mem)'''
+replacement = '''
+    | some ty, some (.immediate optVal) =>
+      if false then
+        .error .unsupported
+      else
+        .ok (ty, optVal, locals, mem)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_copy_imm_reject_projection"
+
+[[guards]]
+guard_id = "step_copy_indirect_reject_projection"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Operand.copy on indirect local rejects projections"
+anchor = '''
+    | some ty, some (.indirect mplace) =>
+      if !place.projection.isEmpty then
+        .error .unsupported
+      else if !tyOk ty then
+        .error .unsupported
+      else
+        match loadIndirect mem ty mplace with
+        | .ok optVal => .ok (ty, optVal, locals, mem)'''
+replacement = '''
+    | some ty, some (.indirect mplace) =>
+      if false then
+        .error .unsupported
+      else if !tyOk ty then
+        .error .unsupported
+      else
+        match loadIndirect mem ty mplace with
+        | .ok optVal => .ok (ty, optVal, locals, mem)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_copy_indirect_reject_projection"
+
+[[guards]]
+guard_id = "step_copy_indirect_tyok_before_load"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Operand.copy on indirect local checks tyOk before memory read"
+anchor = '''
+      else if !tyOk ty then
+        .error .unsupported
+      else
+        match loadIndirect mem ty mplace with
+        | .ok optVal => .ok (ty, optVal, locals, mem)'''
+replacement = '''
+      else if false then
+        .error .unsupported
+      else
+        match loadIndirect mem ty mplace with
+        | .ok optVal => .ok (ty, optVal, locals, mem)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_copy_indirect_tyok_before_load"
+
+[[guards]]
+guard_id = "step_move_imm_reject_projection"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Operand.move on immediate local rejects projections"
+anchor = '''
+    | some ty, some (.immediate optVal) =>
+      if !place.projection.isEmpty then
+        .error .unsupported
+      else
+        match setElem? locals place.localId (liveUninitSlot ty) with'''
+replacement = '''
+    | some ty, some (.immediate optVal) =>
+      if false then
+        .error .unsupported
+      else
+        match setElem? locals place.localId (liveUninitSlot ty) with'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_move_imm_reject_projection"
+
+[[guards]]
+guard_id = "step_move_indirect_reject_projection"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Operand.move on indirect local rejects projections"
+anchor = '''
+    | some ty, some (.indirect mplace) =>
+      if !place.projection.isEmpty then
+        .error .unsupported
+      else if !tyOk ty then
+        .error .unsupported
+      else
+        match loadIndirect mem ty mplace with
+        | .error k => .error k
+        | .ok optVal =>
+          match deinitIndirect mem ty mplace with'''
+replacement = '''
+    | some ty, some (.indirect mplace) =>
+      if false then
+        .error .unsupported
+      else if !tyOk ty then
+        .error .unsupported
+      else
+        match loadIndirect mem ty mplace with
+        | .error k => .error k
+        | .ok optVal =>
+          match deinitIndirect mem ty mplace with'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_move_indirect_reject_projection"
+
+[[guards]]
+guard_id = "step_move_indirect_tyok_before_load"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Operand.move on indirect local checks tyOk before memory read"
+anchor = '''
+      else if !tyOk ty then
+        .error .unsupported
+      else
+        match loadIndirect mem ty mplace with
+        | .error k => .error k
+        | .ok optVal =>
+          match deinitIndirect mem ty mplace with'''
+replacement = '''
+      else if false then
+        .error .unsupported
+      else
+        match loadIndirect mem ty mplace with
+        | .error k => .error k
+        | .ok optVal =>
+          match deinitIndirect mem ty mplace with'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_move_indirect_tyok_before_load"
+
+[[guards]]
+guard_id = "step_prim_operand_requires_primitive_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalPrimitiveOperand rejects non-primitive-readable types"
+anchor = '''
+  | .ok (ty, optVal, locals', mem') =>
+    if !isPrimitiveReadableTy ty then
+      .error .unsupported'''
+replacement = '''
+  | .ok (ty, optVal, locals', mem') =>
+    if false then
+      .error .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_prim_operand_requires_primitive_ty"
+
+[[guards]]
+guard_id = "step_use_type_mismatch"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalRvalue .use lockstep-classifies srcTy != dstTy before uninit"
+anchor = '''
+      if !(MirTy.beq srcTy dstTy) then
+        .error .unsupported'''
+replacement = '''
+      if false then
+        .error .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_use_type_mismatch"
+
+[[guards]]
+guard_id = "step_cast_requires_intlike_src"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalRvalue (.cast .intToInt) lockstep-classifies non-int-like srcTy"
+anchor = '''
+      if !isIntLikeTy srcTy then
+        .error .unsupported'''
+replacement = '''
+      if false then
+        .error .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_cast_requires_intlike_src"
+
+[[guards]]
+guard_id = "step_discriminant_imm_reject_projection"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalRvalue .discriminant rejects projected immediate place"
+anchor = '''
+    | some srcTy, some (.immediate optVal) =>
+      if !place.projection.isEmpty then
+        .error .unsupported'''
+replacement = '''
+    | some srcTy, some (.immediate optVal) =>
+      if false then
+        .error .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_discriminant_imm_reject_projection"
+
+[[guards]]
+guard_id = "step_discriminant_indirect_reject_projection"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalRvalue .discriminant rejects projected indirect place"
+anchor = '''
+    | some srcTy, some (.indirect mplace) =>
+      if !place.projection.isEmpty then
+        .error .unsupported'''
+replacement = '''
+    | some srcTy, some (.indirect mplace) =>
+      if false then
+        .error .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_discriminant_indirect_reject_projection"
+
+[[guards]]
+guard_id = "step_write_place_check_val"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "writePlace enforces checkVal val dstTy"
+anchor = '''
+noncomputable def writePlace (locals : List LocalSlot) (mem : MemoryState)
+    (dstLocalId : LocalId) (dstTy : MirTy) (val : Val) :
+    Except FaultKind (List LocalSlot × MemoryState) :=
+  if !checkVal val dstTy then
+    .error .unsupported'''
+replacement = '''
+noncomputable def writePlace (locals : List LocalSlot) (mem : MemoryState)
+    (dstLocalId : LocalId) (dstTy : MirTy) (val : Val) :
+    Except FaultKind (List LocalSlot × MemoryState) :=
+  if false then
+    .error .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_write_place_check_val"
+
+[[guards]]
+guard_id = "step_deallocate_local_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "deallocateLocal frees indirect stack allocation on StorageDead"
+anchor = "  | .indirect mplace => deallocateStack mem mplace"
+replacement = "  | .indirect _ => .ok mem"
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_deallocate_local_indirect"
+
+[[guards]]
+guard_id = "step_storage_live_reinits_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "StorageLive resets already-live local to liveUninitSlot"
+anchor = "        match setElem? frame.locals localId (liveUninitSlot localTy) with"
+replacement = "        match some frame.locals with"
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_storage_live_reinits_local"
+
+[[guards]]
+guard_id = "step_storage_dead_return_place"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "StorageDead 0 rejects deallocating return place _0"
+anchor = '''
+              callerMem
+              mem := mem'
+            }
+  | .storageDead localId =>
+    if Nat.beq localId 0 then
+      .fault .unsupported'''
+replacement = '''
+              callerMem
+              mem := mem'
+            }
+  | .storageDead localId =>
+    if false then
+      .fault .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_storage_dead_return_place"
+
+[[guards]]
+guard_id = "step_assign_reject_dst_projection"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalStatement .assign rejects non-empty destination projection"
+anchor = '''
+  | .assign dst rvalue =>
+    if !dst.projection.isEmpty then
+      .fault .unsupported'''
+replacement = '''
+  | .assign dst rvalue =>
+    if false then
+      .fault .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_assign_reject_dst_projection"
+
+[[guards]]
+guard_id = "step_statement_unsupported_faults"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "StatementKind.unsupported fails closed with .fault .unsupported"
+anchor = '''
+              callerMem
+              mem := memAfterWrite
+            }
+  | .placeMention _ | .unsupported => .fault .unsupported'''
+replacement = '''
+              callerMem
+              mem := memAfterWrite
+            }
+  | .placeMention _ | .unsupported =>
+    .step { frames := [{ frame with stmtIdx := frame.stmtIdx + 1 }], callerMem, mem }'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_statement_unsupported_faults"
+
+[[guards]]
+guard_id = "step_switch_int_case_overflow"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalSwitchBranches rejects case bits overflowing width w"
+anchor = '''
+    if truncateBits w caseBits != caseBits then
+      .error .unsupported'''
+replacement = '''
+    if false then
+      .error .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_switch_int_case_overflow"
+
+[[guards]]
+guard_id = "step_switch_bool_invalid_case"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalBoolSwitchBranches propagates invalid bool case faults"
+anchor = '''
+    | .ok (.bool true) =>
+      if discr then .ok target else evalBoolSwitchBranches discr otherwise rest
+    | .error k =>
+      .error k'''
+replacement = '''
+    | .ok (.bool true) =>
+      if discr then .ok target else evalBoolSwitchBranches discr otherwise rest
+    | .error _ =>
+      evalBoolSwitchBranches discr otherwise rest'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_switch_bool_invalid_case"
+
+[[guards]]
+guard_id = "step_switch_char_invalid_case"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalCharSwitchBranches propagates invalid char case faults"
+anchor = '''
+      else
+        evalCharSwitchBranches discr otherwise rest
+    | .error k =>
+      .error k'''
+replacement = '''
+      else
+        evalCharSwitchBranches discr otherwise rest
+    | .error _ =>
+      evalCharSwitchBranches discr otherwise rest'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_switch_char_invalid_case"
+
+[[guards]]
+guard_id = "step_return_in_cleanup_block"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "TerminatorKind.return_ rejects cleanup unwind blocks"
+anchor = '''
+  | .return_ =>
+    if bb.cleanup then
+      .fault .unsupported
+    else
+      match getElem? frame.locals 0 with'''
+replacement = '''
+  | .return_ =>
+    if false then
+      .fault .unsupported
+    else
+      match getElem? frame.locals 0 with'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_return_in_cleanup_block"
+
+[[guards]]
+guard_id = "step_switch_overflow_pair_nonempty_branches"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "switchInt on overflow pair rejects non-empty branch lists"
+anchor = '''
+          -- (which compares nothing) jumps to `otherwise`.
+          match targets.branches with
+          | [] => .ok targets.otherwise
+          | _ :: _ => .error .unsupported'''
+replacement = '''
+          -- (which compares nothing) jumps to `otherwise`.
+          match targets.branches with
+          | [] => .ok targets.otherwise
+          | _ :: _ => .ok targets.otherwise'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_switch_overflow_pair_nonempty_branches"
+
+[[guards]]
+guard_id = "step_unsupported_terminators_fault"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "Unmodeled terminators (unwindResume/call/coreCall/sysrootCall/callNe/callVia/drop/unsupported) fault"
+anchor = '''
+  | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
+  | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
+  | .drop _ _ _ | .unsupported =>
+    .fault .unsupported'''
+replacement = '''
+  | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
+  | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
+  | .drop _ _ _ | .unsupported =>
+    .done (.returned ⟨.unit, callerMem⟩)'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_unsupported_terminators_fault"
+
+[[guards]]
+guard_id = "step_operand_copy_oob_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalOperandToSlot .copy rejects out-of-bounds localId"
+anchor = '''
+        | .error k => .error k
+    | _, _ => .error .unsupported
+  | .move place =>'''
+replacement = '''
+        | .error k => .error k
+    | _, _ => .ok (.unit, some .unit, locals, mem)
+  | .move place =>'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_operand_copy_oob_local"
+
+[[guards]]
+guard_id = "step_operand_move_oob_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalOperandToSlot .move rejects out-of-bounds localId"
+anchor = '''
+          | .error k => .error k
+    | _, _ => .error .unsupported
+  | .constant c =>'''
+replacement = '''
+          | .error k => .error k
+    | _, _ => .ok (.unit, some .unit, locals, mem)
+  | .constant c =>'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_operand_move_oob_local"
+
+[[guards]]
+guard_id = "step_discriminant_non_enum_src"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalRvalue .discriminant rejects non-enum immediate source"
+anchor = '''
+        | .ordering => evalOrderingDiscriminantOfVal optVal locals mem
+        | _ => .error .unsupported
+    | some srcTy, some (.indirect mplace) =>'''
+replacement = '''
+        | .ordering => evalOrderingDiscriminantOfVal optVal locals mem
+        | _ => .ok (.scalar ⟨.i8, false, BitVec.ofNat 128 0⟩, locals, mem)
+    | some srcTy, some (.indirect mplace) =>'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_discriminant_non_enum_src"
+
+[[guards]]
+guard_id = "step_rvalue_catchall_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalRvalue catch-all rejects ref/addressOf/unsupported rvalues"
+anchor = '''
+  | _ => .error .unsupported
+
+/-- Write `val` into'''
+replacement = '''
+  | _ => .ok (.unit, locals, mem)
+
+/-- Write `val` into'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_rvalue_catchall_unsupported"
+
+[[guards]]
+guard_id = "step_assign_oob_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalStatement .assign rejects out-of-bounds dst.localId"
+anchor = '''
+      match getElem? body.locals dst.localId with
+      | none => .fault .unsupported
+      | some dstTy =>
+        match evalRvalue body.locals frame.locals mem dstTy rvalue with'''
+replacement = '''
+      match getElem? body.locals dst.localId with
+      | none =>
+        .step { frames := [{ frame with stmtIdx := frame.stmtIdx + 1 }], callerMem, mem }
+      | some dstTy =>
+        match evalRvalue body.locals frame.locals mem dstTy rvalue with'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_assign_oob_dst"
+
+[[guards]]
+guard_id = "step_assert_optional_overflow_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalAssertFailure keeps optional overflow assertions as .fault .unsupported without overflowChecks"
+anchor = "    if !overflowChecks || hasLocalPanicHandler then"
+replacement = "    if hasLocalPanicHandler then"
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_assert_optional_overflow_unsupported"
+
+[[guards]]
+guard_id = "step_assert_checked_overflow_local_handler_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalAssertFailure keeps checked overflow assertions as .fault .unsupported under a crate-local #[panic_handler]"
+anchor = "    if !overflowChecks || hasLocalPanicHandler then"
+replacement = "    if !overflowChecks then"
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_assert_checked_overflow_local_handler_unsupported"
+
+[[guards]]
+guard_id = "step_assert_local_panic_handler_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalAssertFailure keeps failing safe assertions as .fault .unsupported when the crate defines a crate-local #[panic_handler]"
+anchor = '''
+    if hasLocalPanicHandler then
+      .fault .unsupported
+    else'''
+replacement = '''
+    if false then
+      .fault .unsupported
+    else'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_assert_local_panic_handler_unsupported"
+
+[[guards]]
+guard_id = "step_assert_ptr_deref_undefined"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalAssertFailure maps .misalignedPtrDeref and .nullPtrDeref to .fault .unsupported (never .fault .undefined) even under --panic abort"
+anchor = '''
+  | .misalignedPtrDeref | .nullPtrDeref => .fault .unsupported
+  | .boundsCheck | .overflow .div | .overflow .rem
+  | .divByZero | .remByZero =>'''
+replacement = '''
+  | .misalignedPtrDeref | .nullPtrDeref => .fault .undefined
+  | .boundsCheck | .overflow .div | .overflow .rem
+  | .divByZero | .remByZero =>'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_assert_ptr_deref_undefined"
+
+[[guards]]
+guard_id = "step_assert_v1_failure_faults"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalTerminator .assert fails closed with .fault .unsupported on failing conditions (b != expected) rather than jumping to target"
+anchor = '''
+      | .bool b =>
+        if b == expected then
+          jumpToBlock { frame with locals := locals1 } mem1 callerMem target
+        else
+          .fault .unsupported'''
+replacement = '''
+      | .bool b =>
+        if true then
+          jumpToBlock { frame with locals := locals1 } mem1 callerMem target
+        else
+          .fault .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_assert_v1_failure_faults"
+
+[[guards]]
+guard_id = "step_assert_v1_non_bool_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalTerminator .assert refuses non-bool condition operands with .fault .unsupported"
+anchor = '''
+        else
+          .fault .unsupported
+      | _ => .fault .unsupported'''
+replacement = '''
+        else
+          .fault .unsupported
+      | _ =>
+        jumpToBlock { frame with locals := locals1 } mem1 callerMem target'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_assert_v1_non_bool_unsupported"
+
+[[guards]]
+guard_id = "step_v2_core_panic_local_handler_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalCorePanicAbort keeps diverging core::panicking calls as .fault .unsupported when the crate defines a crate-local #[panic_handler]"
+anchor = '''
+  if hasLocalPanicHandler then
+    .fault .unsupported
+  else'''
+replacement = '''
+  if false then
+    .fault .unsupported
+  else'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_v2_core_panic_local_handler_unsupported"
+
+[[guards]]
+guard_id = "step_v2_core_panic_unwind_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalCorePanicAbort keeps diverging core::panicking calls as .fault .unsupported under --panic unwind"
+anchor = '''
+    match panicStrategy, unwind with
+    | .abort, .continue_ | .abort, .unreachable | .abort, .terminate =>
+      .done (.aborted callerMem)
+    | _, _ => .fault .unsupported'''
+replacement = '''
+    match panicStrategy, unwind with
+    | .abort, .continue_ | .abort, .unreachable | .abort, .terminate
+    | .unwind, .continue_ =>
+      .done (.aborted callerMem)
+    | _, _ => .fault .unsupported'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_v2_core_panic_unwind_unsupported"
+
+[[guards]]
+guard_id = "step_v2_adt_discriminant_uninit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalAdtDiscriminantOfVal faults on an uninitialized enum"
+anchor = '''
+    | none => .error .undefined
+    | some (.adtVal i _) =>'''
+replacement = '''
+    | none =>
+      .ok (.scalar ⟨l.discrWidth, l.discrSigned, 0⟩, locals, mem)
+    | some (.adtVal i _) =>'''
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_v2_adt_discriminant"
+
+[[guards]]
+guard_id = "step_v2_adt_discriminant_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean"
+target_module = "Trusted/MirSemantics/Step/V1Core"
+description = "evalAdtDiscriminantOfVal requires the enum's discriminant type as destination"
+anchor = "  if !MirTy.beq dstTy (.int l.discrWidth l.discrSigned) then"
+replacement = "  if false then"
+fixture_module = "StepV1Refutations"
+theorem_name = "refute_step_v2_adt_discriminant"

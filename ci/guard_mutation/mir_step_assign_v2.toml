@@ -1,0 +1,561 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/Step/AssignV2.lean`.
+
+[[guards]]
+guard_id = "step_v2_write_readonly"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "resolvePlaceDestV2 rejects dereference store through a .shared raw pointer as UB"
+anchor = '''
+            if isUnsizedTy pt || !MirTy.beq pt dstTy then
+              .error .unsupported
+            else if !Mutability.beq ptrMut .mut then
+              .error .undefined'''
+replacement = '''
+            if isUnsizedTy pt || !MirTy.beq pt dstTy then
+              .error .unsupported
+            else if false then
+              .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_write_readonly"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_resolves_destination_first"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalStatementV2 resolves an assignment's destination before evaluating its rvalue"
+anchor = "          match writePlaceDestV2 locals1 mem1 dest dstTy val with"
+replacement = "          match writePlaceV2 body.locals locals1 mem1 dst dstTy val with"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_resolves_destination_first"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_resolve_deref_proj_propagates_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "resolvePlaceDestV2 propagates projectMemoryLayoutV2 .error .undefined faults on dereferenced projected stores"
+anchor = '''
+              match layoutOfTyV2 pt, projectMemoryLayoutV2 pt rest with
+              | none, _ => .error .unsupported
+              | _, .error k => .error k'''
+replacement = '''
+              match layoutOfTyV2 pt, projectMemoryLayoutV2 pt rest with
+              | none, _ => .error .unsupported
+              | _, .error _ => .error .unsupported'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_resolve_deref_proj_propagates_ub"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_resolve_local_proj_validates_first"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "resolvePlaceDestV2 validates projected immediate-local destinations before rvalue evaluation"
+anchor = '''
+        | some baseTy, some (.immediate _) =>
+          match validatePlaceProjV2 baseTy projs with
+          | .error k => .error k'''
+replacement = '''
+        | some baseTy, some (.immediate _) =>
+          match validatePlaceProjV2 baseTy projs with
+          | .error _ => .ok (.localProj dst.localId baseTy projs)'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_resolve_local_proj_validates_first"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_use_overlap_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "checkAssignCopyHazardV2 rejects overlapping non-zero-sized BackendRepr::Memory or padded Assign Use copies as UB"
+anchor = '''
+  | .use (.copy src) | .use (.move src)
+  | .useRetag (.copy src) | .useRetag (.move src) =>
+    if !isMemoryCopyReprTyV2 dstTy then
+      .ok ()'''
+replacement = '''
+  | .use (.copy src) | .use (.move src)
+  | .useRetag (.copy src) | .useRetag (.move src) =>
+    if true then
+      .ok ()'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_use_overlap_ub"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_aggregate_clobber_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "checkAggregateCopyHazardLoopV2 fails closed with .unsupported when an earlier Aggregate field write overlaps a later operand"
+anchor = '''
+    if clobberedByEarlier then
+      .error .unsupported'''
+replacement = '''
+    if false then
+      .error .unsupported'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_aggregate_clobber_unsupported"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_aggregate_range_clobber_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "checkAssignCopyHazardV2 routes Range aggregates through the in-order field-write hazard loop"
+anchor = '''
+  | .aggregateRange elemTy startOp endOp =>
+    match copyReprOfTyV2 dstTy with'''
+replacement = '''
+  | .aggregateRange elemTy startOp endOp =>
+    match (CopyReprV2.zst 0 : CopyReprV2) with'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_aggregate_range_clobber_unsupported"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_range_field_span"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "normalizeImmProjPathV2 resolves Range field projections on immediate locals"
+anchor = "    if !Nat.blt idx 2 || !MirTy.beq (.int .isize false) fTy then none"
+replacement = "    if true then none"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_range_field_span"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_option_payload_span"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "normalizeImmProjPathV2 resolves Option payload projections on immediate locals"
+anchor = '''
+  | .option inner, .downcast 1 :: .field 0 fTy :: rest =>
+    if !MirTy.beq inner fTy then none'''
+replacement = '''
+  | .option inner, .downcast 1 :: .field 0 fTy :: rest =>
+    if true then none'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_option_payload_span"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_adt_enum_payload_span"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "normalizeImmProjPathV2 resolves payload enum and recursive enum downcasts on immediate locals"
+anchor = '''
+  | ty, .downcast vi :: rest =>
+    let isField := match rest with | .field _ _ :: _ => true | _ => false
+    if !isField then none
+    else
+      match adtVariantPayloadV2 ty vi with
+      | some pTy => (normalizeImmProjPathV2 pTy rest).map (fun _ => [])
+      | none => none'''
+replacement = "  | _, .downcast _ :: _ => none"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_adt_enum_payload_span"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_adt_enum_self_overlap_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "checkAssignCopyHazardV2 fails closed on .aggregateAdtEnum with same-enum operand overlap"
+anchor = '''
+            if fields.any (fun op =>
+                match operandCopySpanV2 bodyLocals locals mem op with
+                | some opSpan => copySpansOverlapV2 baseSpan opSpan
+                | none => false) then
+              .error .unsupported
+            else'''
+replacement = '''
+            if false then
+              .error .unsupported
+            else'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_adt_enum_self_overlap_unsupported"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_aggregate_unresolved_operand_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "checkAggregateCopyHazardLoopV2 fails closed on a non-constant operand whose source span is unresolved"
+anchor = '''
+    else if unresolved &&
+        (!writtenSpans.isEmpty || isMemoryCopyReprTyV2 fieldTy) then'''
+replacement = '''
+    else if false &&
+        (!writtenSpans.isEmpty || isMemoryCopyReprTyV2 fieldTy) then'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_aggregate_unresolved_operand_unsupported"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_aggregate_deref_ptr_clobber_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "checkAggregateCopyHazardLoopV2 fails closed with .unsupported when an earlier Aggregate field write overlaps the pointer local read by a later .deref operand"
+anchor = '''
+    else if ptrClobberedByEarlier then
+      .error .unsupported'''
+replacement = '''
+    else if false then
+      .error .unsupported'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_aggregate_deref_ptr_clobber_unsupported"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_aggregate_field_overlap_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "checkAggregateCopyHazardLoopV2 rejects overlapping BackendRepr::Memory Aggregate field writes as UB"
+anchor = '''
+        if selfOverlap && isMemoryCopyReprTyV2 fieldTy then
+          .error .undefined'''
+replacement = '''
+        if false then
+          .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_aggregate_field_overlap_ub"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_repeat_overlap_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "checkAssignCopyHazardV2 rejects overlapping BackendRepr::Memory Rvalue.repeat_ initial element copies as UB"
+anchor = '''
+  | .repeat_ op elemTy count =>
+    if Nat.beq count 0 || !isMemoryCopyReprTyV2 elemTy then
+      .ok ()'''
+replacement = '''
+  | .repeat_ op elemTy count =>
+    if true then
+      .ok ()'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_repeat_overlap_ub"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_place_mention_reads_place"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalStatementV2 evaluates a projected PlaceMention as a read instead of skipping it"
+anchor = "    match readPlaceV2 body.locals frame.locals mem false place with"
+replacement = '''
+    match (Except.ok (MirTy.unit, none, frame.locals, mem) :
+        Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) with'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_place_mention_dangling"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_place_mention_zst_deref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalStatementV2 conservatively refuses a PlaceMention of a zero-sized leaf behind a deref"
+anchor = "      if placeMentionZstDerefV2 place ty then"
+replacement = "      if false then"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_place_mention_zst"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_place_mention_zst_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "placeMentionZstDerefV2 refuses only a zero-sized leaf, so a valid mention through a deref leaves the state unchanged"
+anchor = "    | some lay => Nat.beq lay.size 0"
+replacement = "    | some _ => true"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_place_mention_valid"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_write_no_prov_non_zst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "writePlaceDestV2 rejects dereference store of non-ZST through a provenance-free pointer as UB"
+anchor = '''
+      | none =>
+        if Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
+            !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then
+          .error .undefined
+        else
+          match encodeValV2 profileV2TargetEndian pt val with'''
+replacement = '''
+      | none =>
+        if Nat.beq pv.offsetBytes.toNat 0 || false ||
+            !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then
+          .error .undefined
+        else
+          match encodeValV2 profileV2TargetEndian pt val with'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_write_no_prov_non_zst"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rec_update_proj"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "updateValAtProjV2 unfolds .recAdt on immediate recursive struct field writes"
+anchor = '''
+  | .recAdt id defn, .tuple vs, .field idx fTy :: rest, newVal =>
+    match unfoldRecV2 id defn with
+    | .struct_ _ fs =>
+      match getElem? fs idx, getElem? vs idx with
+      | some elemTy, some oldElem =>
+        if !MirTy.beq elemTy fTy then
+          .error .unsupported
+        else
+          match updateValAtProjV2 elemTy oldElem rest newVal with
+          | .error k => .error k
+          | .ok elem' =>
+            match setElem? vs idx elem' with
+            | some vs' => .ok (.tuple vs')
+            | none => .error .unsupported
+      | _, _ => .error .unsupported
+    | _ => .error .unsupported'''
+replacement = "  | .recAdt _ _, .tuple _, .field _ _ :: _, _ => .error .unsupported"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_rec_update_proj"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_rec_norm_imm_proj_overlap"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "normalizeImmProjPathV2 unfolds .recAdt for copy-hazard overlap checks"
+anchor = '''
+  | .recAdt id defn, .field idx fTy :: rest =>
+    match unfoldRecV2 id defn with
+    | .struct_ _ fs =>
+      match getElem? fs idx with
+      | some elemTy =>
+        if !MirTy.beq elemTy fTy then none
+        else (normalizeImmProjPathV2 elemTy rest).map (.field idx :: ·)
+      | none => none
+    | _ => none'''
+replacement = "  | .recAdt _ _, .field _ _ :: _ => none"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_rec_norm_imm_proj_overlap"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_hazard_option_some"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "checkAssignCopyHazardV2 rejects self-overlapping Option Some payload copies"
+anchor = '''
+        | some someSpan =>
+          if copySpansOverlapV2 someSpan opSpan then
+            .error .undefined
+          else
+            .ok ()'''
+replacement = "        | some _ => .ok ()"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_hazard_option_some"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_src_span_slice_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "srcPlaceCopySpanV2 resolves runtime-indexed .slicePtr elements"
+anchor = '''
+        | some (.slicePtr p len) =>
+          match pt with
+          | .slice elem =>
+            match resolveIndexProjsV2 bodyLocals locals mem rest with
+            | .error _ => none
+            | .ok rest' =>
+              match sliceElemAddrV2 mem elem p len.toNat rest' with
+              | .ok (leafTy, aid, off) =>
+                (layoutOfTyV2 leafTy).map (fun lay =>
+                  .memRange aid off lay.size)
+              | .error _ => none
+          | _ => none'''
+replacement = "        | some (.slicePtr _ _) => none"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_src_span_slice_ptr"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_agg_index_clobber"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "checkAggregateCopyHazardLoopV2 fails closed with .unsupported when an earlier Aggregate field write overlaps a runtime .index local read by a later operand"
+anchor = '''
+    else if indexClobberedByEarlier then
+      .error .unsupported'''
+replacement = '''
+    else if false then
+      .error .unsupported'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_agg_index_clobber"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_src_span_deref_index"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "srcPlaceCopySpanV2 resolves runtime .index projections below sized .deref"
+anchor = '''
+            else
+              match resolveIndexProjsV2 bodyLocals locals mem rest with
+              | .error _ => none
+              | .ok rest' =>
+                match projectMemoryLayoutV2 pt rest' with'''
+replacement = '''
+            else
+              match (Except.ok rest : Except FaultKind (List ProjectionElem)) with
+              | .error _ => none
+              | .ok rest' =>
+                match projectMemoryLayoutV2 pt rest' with'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_src_span_deref_index"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_src_span_deref_downcast"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "srcPlaceCopySpanV2 resolves downcast projections below sized .deref"
+anchor = '''
+                | .error _ =>
+                  match projectMemoryPlaceV2 mem aid pv.offsetBytes.toNat pt
+                      [] rest' with
+                  | .ok (leafTy, off) =>
+                    (layoutOfTyV2 leafTy).map (fun lay =>
+                      .memRange aid off lay.size)
+                  | .error _ => none'''
+replacement = "                | .error _ => none"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_src_span_deref_downcast"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_src_span_local_index"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "srcPlaceCopySpanV2 resolves runtime .index projections on non-deref locals"
+anchor = '''
+    | projs =>
+      match resolveIndexProjsV2 bodyLocals locals mem projs with
+      | .error _ => none
+      | .ok projs' =>
+        match slot with'''
+replacement = '''
+    | projs =>
+      match (Except.ok projs : Except FaultKind (List ProjectionElem)) with
+      | .error _ => none
+      | .ok projs' =>
+        match slot with'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_src_span_local_index"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_hazard_rec_struct_path"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "Copy-hazard paths follow a recursive struct's unfolding"
+anchor = '''
+  -- as for `projectMemoryLayoutV2`.
+  | .recAdt id defn, .field idx fTy :: rest =>
+    match unfoldRecV2 id defn with
+'''
+replacement = '''
+  -- as for `projectMemoryLayoutV2`.
+  | .recAdt id defn, .field idx fTy :: rest =>
+    match (MirTy.unit : MirTy) with
+'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_hazard_rec_struct_path"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_hazard_indirect_variant_path"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "Copy-hazard spans follow a variant field of an in-memory local"
+anchor = '''
+          -- (`moveLocalPlaceV2`), reading the enum at the downcast.
+          if projsHaveDowncastV2 projs' then
+'''
+replacement = '''
+          -- (`moveLocalPlaceV2`), reading the enum at the downcast.
+          if false then
+'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_hazard_indirect_variant_path"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_overwrite"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "writePlaceDestV2 allows full overwrite of a .movedEnumDiscr slot"
+anchor = '''
+      | some (.immediate _) | some (.partialTuple _) | some (.movedEnumDiscr _) =>
+        match setElem? locals localId (.immediate (some val)) with'''
+replacement = '''
+      | some (.movedEnumDiscr _) => .error .unsupported
+      | some (.immediate _) | some (.partialTuple _) =>
+        match setElem? locals localId (.immediate (some val)) with'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_overwrite"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_dest_copy_span"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "destCopySpanV2 maps an unprojected .movedEnumDiscr destination to an immediate-local span"
+anchor = "    | some (.immediate _) | some (.partialTuple _) | some (.movedEnumDiscr _) => some (.immPath lid [])"
+replacement = "    | some (.immediate _) | some (.partialTuple _) => some (.immPath lid [])"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_overwrite"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
