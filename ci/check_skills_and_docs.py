@@ -134,6 +134,7 @@ LEGACY_DOCS_ZEROCOPY_REFS: dict[str, tuple[str, ...]] = {
 # Non-monorepo relative tokens that legitimately begin with `anneal/`.
 NON_MONOREPO_ANNEAL_PREFIXES = (
     "anneal/records.jsonl",
+    "anneal/records",
     "anneal/proof-units.json",
     "anneal/semantics-detail.jsonl",
     "anneal/toolchain",

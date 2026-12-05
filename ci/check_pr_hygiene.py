@@ -64,6 +64,13 @@ tree at `--head`:
 - `acknowledgments` (advisory): a soft warning, never a finding, when a PR
   introduces new modules, crates, tools, assets, pins, or net-new external
   paper/GitHub URLs without updating `ACKNOWLEDGMENTS.md`.
+- `bench-coverage` (advisory during 3-day burn-in): a warning when a PR adds
+  new crates, theory/correspondence families, CLI subcommands, LSP handlers,
+  graduated experiments, or >= 450-LOC source modules matched by
+  `ci/bench/coverage_map.toml` without touching `ci/bench/` or carrying a valid
+  tip-commit `Bench-Exempt: <reason>` trailer (>= 12 non-whitespace chars).
+  Malformed or non-tip `Bench-Exempt:` trailers fail closed as `bench-exempt`
+  findings.
 - `review-size` (advisory): a warning, never a finding, when more than
   `REVIEW_SIZE_BUDGET` changed lines remain after excluding generated, lock,
   vendored, binary, and machine-checked fixture proof files; such changes
@@ -146,6 +153,11 @@ WAIVABLE_CHECKS = (
     "trusted-citation",
 )
 WAIVER_MIN_REASON = 5
+BENCH_COVERAGE_MAP_PATH = "ci/bench/coverage_map.toml"
+BENCH_EXEMPT_KEY = "Bench-Exempt"
+BENCH_EXEMPT_KEY_RE = re.compile(r"^\s*bench-exempt\s*:", re.IGNORECASE)
+BENCH_EXEMPT_MIN_REASON = 12
+BENCH_COVERAGE_ADVISORY = True  # Advisory 3-day burn-in window.
 FENCE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 def _fence(line: str) -> re.Match[str] | None:
     """Match a code fence line; a backtick fence's info has no backticks.
@@ -2869,6 +2881,774 @@ def acknowledgments_warning(
 
 
 # ---------------------------------------------------------------------------
+# Benchmark coverage analysis (`bench/coverage_map.toml`).
+
+
+def compile_pathspec(pattern: str) -> re.Pattern[str]:
+    """Compile a brace-free POSIX/PathSpec glob into a full-path regex."""
+    if not isinstance(pattern, str) or not pattern:
+        raise ValueError("coverage glob pattern must be a non-empty string")
+    if "{" in pattern or "}" in pattern:
+        raise ValueError(f"brace globs `{{...}}` are forbidden: `{pattern}`")
+    pat = pattern.lstrip("/")
+    regex_parts: list[str] = [r"\A"]
+    i = 0
+    n = len(pat)
+    while i < n:
+        if pat.startswith("**/", i):
+            regex_parts.append(r"(?:.*/)?")
+            i += 3
+            continue
+        if pat[i : i + 2] == "**":
+            if i == n - 2 and i > 0 and pat[i - 1] == "/":
+                regex_parts.append(r".+")
+            else:
+                regex_parts.append(r".*")
+            i += 2
+            continue
+        ch = pat[i]
+        if ch == "*":
+            regex_parts.append(r"[^/]*")
+        elif ch == "?":
+            regex_parts.append(r"[^/]")
+        else:
+            regex_parts.append(re.escape(ch))
+        i += 1
+    regex_parts.append(r"\Z")
+    return re.compile("".join(regex_parts))
+
+
+def match_pathspec(path: str, pattern: str) -> bool:
+    """Return True if `path` matches POSIX/PathSpec glob `pattern`."""
+    return compile_pathspec(pattern).match(path) is not None
+
+
+def _matches_any_pathspec(path: str, patterns: list[str]) -> bool:
+    return any(match_pathspec(path, pat) for pat in patterns)
+
+
+_RUST_CHAR_LITERAL_RE = re.compile(
+    r"'(?:[^'\\\n\r]|\\(?:[^\n\r]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'"
+)
+
+
+def _strip_rust_comments_strings_lines(content: str) -> list[str]:
+    """Strip Rust comments and string contents while keeping 1:1 line breaks."""
+    out: list[str] = []
+    i = 0
+    n = len(content)
+    while i < n:
+        ch = content[i]
+        if ch == "/" and i + 1 < n and content[i + 1] == "/":
+            i += 2
+            while i < n and content[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and content[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if content[i] == "/" and i + 1 < n and content[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif content[i] == "*" and i + 1 < n and content[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if content[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if ch == "b" and i + 1 < n and content[i + 1] == "'":
+            m_bch = _RUST_CHAR_LITERAL_RE.match(content, i + 1)
+            if m_bch is not None:
+                out.append("''")
+                i = m_bch.end()
+                continue
+        if ch == "'":
+            m_ch = _RUST_CHAR_LITERAL_RE.match(content, i)
+            if m_ch is not None:
+                out.append("''")
+                i = m_ch.end()
+                continue
+            out.append(ch)
+            i += 1
+            continue
+        rpos = (
+            i + 1
+            if ch in ("b", "c") and i + 1 < n and content[i + 1] == "r"
+            else i
+        )
+        if rpos < n and content[rpos] == "r":
+            p = rpos + 1
+            hashes = 0
+            while p < n and content[p] == "#":
+                hashes += 1
+                p += 1
+            if p < n and content[p] == '"':
+                closing = '"' + "#" * hashes
+                end = content.find(closing, p + 1)
+                if end < 0:
+                    end = n
+                else:
+                    end += len(closing)
+                out.append('""')
+                out.extend("\n" * content[i:end].count("\n"))
+                i = end
+                continue
+        if ch in ("b", "c") and i + 1 < n and content[i + 1] == '"':
+            j = i + 2
+            while j < n:
+                if content[j] == "\\":
+                    if j + 1 < n and content[j + 1] == "\n":
+                        out.append("\n")
+                        j += 2
+                    elif j + 2 < n and content[j + 1] == "\r" and content[j + 2] == "\n":
+                        out.append("\n")
+                        j += 3
+                    else:
+                        j += 2
+                    continue
+                if content[j] == '"':
+                    j += 1
+                    break
+                if content[j] == "\n":
+                    out.append("\n")
+                j += 1
+            out.append('""')
+            i = j
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if content[j] == "\\":
+                    if j + 1 < n and content[j + 1] == "\n":
+                        out.append("\n")
+                        j += 2
+                    elif j + 2 < n and content[j + 1] == "\r" and content[j + 2] == "\n":
+                        out.append("\n")
+                        j += 3
+                    else:
+                        j += 2
+                    continue
+                if content[j] == '"':
+                    j += 1
+                    break
+                if content[j] == "\n":
+                    out.append("\n")
+                j += 1
+            out.append('""')
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out).split("\n")
+
+
+_CLAP_SUBCOMMAND_NAMES = frozenset({
+    "Command", "Commands", "Subcommand", "Subcommands",
+})
+_RUST_ENUM_RE = re.compile(r"\benum\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+_RUST_SUBCMD_DERIVE_RE = re.compile(r"\bSubcommand\b")
+
+
+def _clap_subcommand_enum_lines(content: str) -> dict[int, str]:
+    """Return `{lineno: cleaned_text}` for Clap Subcommand enum variants.
+
+    Strips inline and multi-line `#[...]` attributes and extracts top-level
+    enum body tokens, including single-line bodies (`enum Command { A, B }`).
+    """
+    stripped = _strip_rust_comments_strings_lines(content)
+    variant_lines: dict[int, str] = {}
+    brace_depth = 0
+    paren_depth = 0
+    in_enum_header = False
+    has_subcommand_derive = False
+    enum_is_subcommand = False
+    enum_body_depth: int | None = None
+    in_attr = False
+    attr_bracket_depth = 0
+    attr_chars: list[str] = []
+    header_chars: list[str] = []
+
+    for lineno, line in enumerate(stripped, 1):
+        body_chars: list[str] = []
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if in_attr:
+                if ch == "[":
+                    attr_bracket_depth += 1
+                elif ch == "]":
+                    attr_bracket_depth -= 1
+                    if attr_bracket_depth == 0:
+                        in_attr = False
+                        if enum_body_depth is None and not in_enum_header:
+                            if _RUST_SUBCMD_DERIVE_RE.search("".join(attr_chars)):
+                                has_subcommand_derive = True
+                        attr_chars.clear()
+                        i += 1
+                        continue
+                if enum_body_depth is None and not in_enum_header:
+                    attr_chars.append(ch)
+                i += 1
+                continue
+
+            if ch == "#" and i + 1 < n and line[i + 1] == "[":
+                in_attr = True
+                attr_bracket_depth = 1
+                attr_chars.clear()
+                if (
+                    enum_body_depth is not None
+                    and brace_depth == enum_body_depth
+                    and paren_depth == 0
+                ):
+                    body_chars.append(" ")
+                i += 2
+                continue
+
+            if enum_body_depth is None:
+                if ch == "{":
+                    if not in_enum_header and header_chars:
+                        m_enum = _RUST_ENUM_RE.search("".join(header_chars))
+                        if m_enum is not None:
+                            enum_is_subcommand = (
+                                has_subcommand_derive
+                                or m_enum.group(1) in _CLAP_SUBCOMMAND_NAMES
+                            )
+                            in_enum_header = True
+                    brace_depth += 1
+                    if in_enum_header:
+                        in_enum_header = False
+                        header_chars.clear()
+                        if enum_is_subcommand:
+                            enum_body_depth = brace_depth
+                            paren_depth = 0
+                        else:
+                            has_subcommand_derive = False
+                    else:
+                        header_chars.clear()
+                        has_subcommand_derive = False
+                elif ch == "}":
+                    brace_depth = max(0, brace_depth - 1)
+                    header_chars.clear()
+                    if not in_enum_header:
+                        has_subcommand_derive = False
+                elif ch == ";":
+                    in_enum_header = False
+                    enum_is_subcommand = False
+                    has_subcommand_derive = False
+                    header_chars.clear()
+                elif not in_enum_header:
+                    header_chars.append(ch)
+            else:
+                if ch == "{":
+                    if brace_depth == enum_body_depth and paren_depth == 0:
+                        body_chars.append("{")
+                    brace_depth += 1
+                elif ch == "}":
+                    if brace_depth == enum_body_depth:
+                        enum_body_depth = None
+                        paren_depth = 0
+                        enum_is_subcommand = False
+                        has_subcommand_derive = False
+                        header_chars.clear()
+                    brace_depth = max(0, brace_depth - 1)
+                elif ch == "(" and brace_depth == enum_body_depth:
+                    if paren_depth == 0:
+                        body_chars.append("(")
+                    paren_depth += 1
+                elif ch == ")" and brace_depth == enum_body_depth:
+                    paren_depth = max(0, paren_depth - 1)
+                elif brace_depth == enum_body_depth and paren_depth == 0:
+                    body_chars.append(ch)
+            i += 1
+
+        if enum_body_depth is None and not in_enum_header and header_chars:
+            header_chars.append(" ")
+        cleaned = "".join(body_chars).strip()
+        if cleaned:
+            variant_lines[lineno] = cleaned
+    return variant_lines
+
+
+def parse_bench_exempt(
+    commits: list[Commit], head: str
+) -> tuple[list[OptOut], list[Finding]]:
+    """Parse `Bench-Exempt: <reason>` trailers (`>= 12` non-ws chars)."""
+    opt_outs: list[OptOut] = []
+    errors: list[Finding] = []
+    for c in commits:
+        lines = _message_lines(c.message)
+        layout = message_layout(lines)
+        where = f"commit {c.sha[:12]}"
+        for i, ln in enumerate(lines):
+            if i in layout.code_lines or not BENCH_EXEMPT_KEY_RE.match(ln):
+                continue
+
+            def err(msg: str) -> None:
+                errors.append(Finding("bench-exempt", msg, where, i + 1))
+
+            if c.sha != head:
+                err(
+                    f"only the PR's tip commit may carry "
+                    f"`{BENCH_EXEMPT_KEY}:`; remove it here"
+                )
+                continue
+            if not layout.final_is_trailers or i < layout.trailer_start:
+                err(f"put `{BENCH_EXEMPT_KEY}:` in the final trailer block")
+                continue
+            prefix = f"{BENCH_EXEMPT_KEY}: "
+            if not ln.startswith(prefix):
+                err(f"spell the trailer `{prefix}<reason>`")
+                continue
+            if i + 1 < len(lines) and lines[i + 1][:1] in (" ", "\t"):
+                err(
+                    f"keep `{BENCH_EXEMPT_KEY}:` on one line; folded trailers "
+                    "are not accepted"
+                )
+                continue
+            reason = ln[len(prefix) :].strip()
+            if len(re.sub(r"\s", "", reason)) < BENCH_EXEMPT_MIN_REASON:
+                err(
+                    f"give a `{BENCH_EXEMPT_KEY}:` reason of at least "
+                    f"{BENCH_EXEMPT_MIN_REASON} non-whitespace characters"
+                )
+                continue
+            opt_outs.append(
+                OptOut(("bench-coverage",), reason, c.sha, i + 1)
+            )
+    return opt_outs, errors
+
+
+def _suggest_suite_name(path: str) -> str:
+    parts = [p for p in Path(path).parts if p not in ("Cargo.toml", "src")]
+    stem = "_".join(parts[:3]) if parts else "new_suite"
+    cleaned = re.sub(r"[^a-z0-9_]+", "_", stem.lower()).strip("_")
+    return cleaned or "new_suite"
+
+
+def bench_coverage_assess(
+    git: Git,
+    merge_base: str,
+    head: str,
+    files: dict[str, ChangedFile],
+    numstat: list[tuple[str, int | None]],
+    commits: list[Commit],
+) -> tuple[list[Finding], list[Finding], list[OptOut], list[Waived]]:
+    """Evaluate `ci/bench/coverage_map.toml` Rules A/B/C and `Bench-Exempt:`."""
+    exempt_outs, exempt_errs = parse_bench_exempt(commits, head)
+    bench_touched = any(
+        f.status != "D"
+        and (
+            f.path in ("ci/bench/suites.toml", BENCH_COVERAGE_MAP_PATH)
+            or f.path.startswith("ci/bench/adapters/")
+        )
+        for f in files.values()
+    )
+    cov_cf = files.get(BENCH_COVERAGE_MAP_PATH)
+    if cov_cf is not None and cov_cf.status != "D":
+        # Validate candidate TOML syntax without executing candidate regexes:
+        # modifying `coverage_map.toml` already satisfies `bench_touched`.
+        head_map = git.blob_text(head, BENCH_COVERAGE_MAP_PATH)
+        if head_map is not None:
+            try:
+                tomllib.loads(head_map)
+            except tomllib.TOMLDecodeError as exc:
+                return (
+                    exempt_errs
+                    + [
+                        Finding(
+                            "bench-coverage",
+                            f"invalid TOML: {exc}",
+                            BENCH_COVERAGE_MAP_PATH,
+                        )
+                    ],
+                    [],
+                    [],
+                    [],
+                )
+        return exempt_errs, [], [], []
+
+    # Load from trusted `merge_base` first (falling back to `head` only if
+    # absent on `merge_base`) so untrusted PR regexes are never executed.
+    raw_map = git.blob_text(merge_base, BENCH_COVERAGE_MAP_PATH)
+    if raw_map is None:
+        raw_map = git.blob_text(head, BENCH_COVERAGE_MAP_PATH)
+    if raw_map is None:
+        return exempt_errs, [], [], []
+
+    try:
+        cfg = tomllib.loads(raw_map)
+    except tomllib.TOMLDecodeError as exc:
+        return (
+            exempt_errs
+            + [
+                Finding(
+                    "bench-coverage",
+                    f"invalid TOML: {exc}",
+                    BENCH_COVERAGE_MAP_PATH,
+                )
+            ],
+            [],
+            [],
+            [],
+        )
+
+    if bench_touched:
+        return exempt_errs, [], [], []
+
+    try:
+        return _eval_bench_coverage_rules(
+            git, merge_base, head, files, numstat, cfg, exempt_outs, exempt_errs
+        )
+    except (ValueError, re.error, TypeError, AttributeError) as exc:
+        # Malformed candidate `coverage_map.toml` (bad regex or field types)
+        # becomes a structured finding instead of crashing the gate.
+        return (
+            exempt_errs
+            + [
+                Finding(
+                    "bench-coverage",
+                    str(exc)
+                    if isinstance(exc, ValueError)
+                    else f"malformed {BENCH_COVERAGE_MAP_PATH}: {exc}",
+                    BENCH_COVERAGE_MAP_PATH,
+                )
+            ],
+            [],
+            [],
+            [],
+        )
+
+
+def _extract_clap_variant_ident(match: re.Match[str]) -> str:
+    if match.lastindex:
+        return match.group(1)
+    ident = re.search(r"[A-Z][A-Za-z0-9_]*", match.group(0))
+    return ident.group(0) if ident is not None else match.group(0).strip()
+
+
+def _clap_line_variants(cleaned_line: str, c_re: re.Pattern[str]) -> list[str]:
+    out: list[str] = []
+    for part in cleaned_line.split(","):
+        seg = part.strip()
+        if not seg:
+            continue
+        m = c_re.search(seg)
+        if m is not None:
+            out.append(_extract_clap_variant_ident(m))
+    return out
+
+
+def _extract_tool_mode_key(match: re.Match[str]) -> str:
+    if match.lastindex:
+        return match.group(1)
+    key = re.search(r'"([^"]+)"', match.group(0))
+    return key.group(1) if key is not None else match.group(0).strip()
+
+
+def _extract_lsp_handler_ident(match: re.Match[str]) -> str:
+    if match.lastindex:
+        return match.group(1)
+    ident = re.search(r"\bdef\s+([A-Za-z_][A-Za-z0-9_]*)", match.group(0))
+    return ident.group(1) if ident is not None else match.group(0).strip()
+
+
+def _eval_bench_coverage_rules(
+    git: Git,
+    merge_base: str,
+    head: str,
+    files: dict[str, ChangedFile],
+    numstat: list[tuple[str, int | None]],
+    cfg: dict[str, object],
+    exempt_outs: list[OptOut],
+    exempt_errs: list[Finding],
+) -> tuple[list[Finding], list[Finding], list[OptOut], list[Waived]]:
+    exempt_globs = [str(g) for g in cfg.get("exempt_globs", ())]
+    surface_rules = [
+        r for r in cfg.get("new_surface_rules", ()) if isinstance(r, dict)
+    ]
+    subsys_rules = [
+        r for r in cfg.get("subsystem_rules", ()) if isinstance(r, dict)
+    ]
+    unmapped_cfg = cfg.get("unmapped_module_rule") or {}
+    loc_map: dict[str, int] = {path: (chg or 0) for path, chg in numstat}
+    bench_touched = any(
+        f.status != "D"
+        and (
+            f.path in ("ci/bench/suites.toml", BENCH_COVERAGE_MAP_PATH)
+            or f.path.startswith("ci/bench/adapters/")
+        )
+        for f in files.values()
+    )
+    non_exp_added = [
+        f
+        for f in files.values()
+        if (f.status == "A" or _is_graduation_move(f))
+        and not f.path.startswith("experimental/")
+        and not _matches_any_pathspec(f.path, exempt_globs)
+    ]
+
+    base_listing = git.run(
+        "ls-tree", "-r", "--name-only", "-z", merge_base, "--",
+        "theory", "correspondence",
+    )
+    base_dirs: set[str] = set()
+    for p in base_listing.decode("utf-8", "surrogateescape").split("\0"):
+        if not p:
+            continue
+        cur = PurePosixPath(p).parent
+        while cur != PurePosixPath("."):
+            base_dirs.add(cur.as_posix())
+            cur = cur.parent
+
+    triggers: list[tuple[str, str, str]] = []
+    seen_trig: set[tuple[str, str]] = set()
+
+    def add_trig(path: str, rule_id: str, detail: str) -> None:
+        key = (path, rule_id)
+        if key not in seen_trig:
+            seen_trig.add(key)
+            triggers.append((path, rule_id, detail))
+
+    for rule in surface_rules:
+        rid = str(rule.get("id", ""))
+        event = str(rule.get("event", ""))
+        if event == "added":
+            globs = [str(g) for g in rule.get("trigger_globs", ())]
+            for cf in files.values():
+                is_new = cf.status == "A" or _is_graduation_move(cf)
+                if not is_new or _matches_any_pathspec(cf.path, exempt_globs):
+                    continue
+                if _matches_any_pathspec(cf.path, globs):
+                    add_trig(
+                        cf.path,
+                        rid,
+                        f"Added crate `{cf.path}` has no registered "
+                        "benchmark suite",
+                    )
+        elif event == "added_family_or_large_module":
+            globs = [str(g) for g in rule.get("trigger_globs", ())]
+            min_loc = int(rule.get("min_single_new_module_loc", 300))
+            added_lean = {
+                cf.path
+                for cf in files.values()
+                if (cf.status == "A" or _is_graduation_move(cf))
+                and not _matches_any_pathspec(cf.path, exempt_globs)
+                and _matches_any_pathspec(cf.path, globs)
+            }
+            for path in sorted(added_lean):
+                parts = PurePosixPath(path).parts
+                parent_dir = PurePosixPath(path).parent.as_posix()
+                top_family = (
+                    (len(parts) == 3 and parts[:2] == ("theory", "Anneal"))
+                    or (len(parts) == 3 and parts[0] == "correspondence")
+                )
+                new_subdir = parent_dir not in base_dirs
+                stem_dir = f"{parent_dir}/{PurePosixPath(path).stem}/"
+                agg_plus_children = any(
+                    p.startswith(stem_dir) for p in added_lean
+                )
+                large_mod = loc_map.get(path, 0) >= min_loc
+                if top_family or new_subdir or agg_plus_children or large_mod:
+                    add_trig(
+                        path,
+                        rid,
+                        f"New theory/correspondence module `{path}` requires "
+                        "benchmark coverage",
+                    )
+        elif event == "deleted_with_non_experimental_additions":
+            globs = [str(g) for g in rule.get("trigger_globs", ())]
+            exp_deleted = any(
+                cf.status == "D" and _matches_any_pathspec(cf.path, globs)
+                for cf in files.values()
+            )
+            exp_grad_moves = [
+                cf
+                for cf in non_exp_added
+                if cf.status == "R"
+                and cf.old_path
+                and cf.old_path.startswith("experimental/")
+            ]
+            if (exp_deleted and non_exp_added) or exp_grad_moves:
+                sample = (
+                    exp_grad_moves[0].path
+                    if exp_grad_moves
+                    else non_exp_added[0].path
+                )
+                add_trig(
+                    sample,
+                    rid,
+                    f"Graduated experimental module `{sample}` has no "
+                    "registered Zone-2 suite",
+                )
+        elif "clap_subcommand_globs" in rule or "tool_mode_dispatch_globs" in rule:
+            c_globs = [str(g) for g in rule.get("clap_subcommand_globs", ())]
+            c_re = re.compile(str(rule.get("clap_variant_regex", r"^$")))
+            m_globs = [str(g) for g in rule.get("tool_mode_dispatch_globs", ())]
+            m_re = re.compile(str(rule.get("tool_mode_dispatch_regex", r"^$")))
+            for cf in files.values():
+                if cf.status == "D" or _matches_any_pathspec(
+                    cf.path, exempt_globs
+                ):
+                    continue
+                base_blob: str | None = None
+                if _matches_any_pathspec(cf.path, c_globs):
+                    base_blob = git.blob_text(merge_base, cf.old_path or cf.path) or ""
+                    base_sc = _clap_subcommand_enum_lines(base_blob)
+                    base_variants = {
+                        ident
+                        for line in base_sc.values()
+                        for ident in _clap_line_variants(line, c_re)
+                    }
+                    blob = git.blob_text(head, cf.path) or ""
+                    sc_lines = _clap_subcommand_enum_lines(blob)
+                    for ln in sorted(cf.added & sc_lines.keys()):
+                        if any(
+                            ident not in base_variants
+                            for ident in _clap_line_variants(sc_lines[ln], c_re)
+                        ):
+                            add_trig(
+                                cf.path,
+                                rid,
+                                f"New CLI subcommand variant in "
+                                f"`{cf.path}:{ln}` lacks benchmark coverage",
+                            )
+                            break
+                if _matches_any_pathspec(cf.path, m_globs):
+                    if base_blob is None:
+                        base_blob = (
+                            git.blob_text(merge_base, cf.old_path or cf.path) or ""
+                        )
+                    base_modes = {
+                        _extract_tool_mode_key(m)
+                        for line in base_blob.splitlines()
+                        if (m := m_re.search(line)) is not None
+                    }
+                    for ln, text in sorted(cf.added_text.items()):
+                        m = m_re.search(text)
+                        if (
+                            m is not None
+                            and _extract_tool_mode_key(m) not in base_modes
+                        ):
+                            add_trig(
+                                cf.path,
+                                rid,
+                                f"New tool dispatch mode in `{cf.path}:{ln}` "
+                                "lacks benchmark coverage",
+                            )
+                            break
+        elif "added_line_regex" in rule:
+            globs = [str(g) for g in rule.get("trigger_globs", ())]
+            line_re = re.compile(str(rule["added_line_regex"]))
+            for cf in files.values():
+                if cf.status == "D" or _matches_any_pathspec(
+                    cf.path, exempt_globs
+                ):
+                    continue
+                if _matches_any_pathspec(cf.path, globs):
+                    base_blob = (
+                        git.blob_text(merge_base, cf.old_path or cf.path) or ""
+                    )
+                    base_handlers = {
+                        _extract_lsp_handler_ident(m)
+                        for line in base_blob.splitlines()
+                        if (m := line_re.search(line)) is not None
+                    }
+                    for ln, text in sorted(cf.added_text.items()):
+                        m = line_re.search(text)
+                        if (
+                            m is not None
+                            and _extract_lsp_handler_ident(m) not in base_handlers
+                        ):
+                            add_trig(
+                                cf.path,
+                                rid,
+                                f"New LSP handler in `{cf.path}:{ln}` lacks "
+                                "benchmark coverage",
+                            )
+                            break
+
+    all_subsys_globs: list[str] = []
+    for srule in subsys_rules:
+        sglobs = [str(g) for g in srule.get("path_globs", ())]
+        all_subsys_globs.extend(sglobs)
+        loc_thresh = int(srule.get("trigger_on_new_source_module_loc", 450))
+        sid = str(srule.get("id", "subsystem"))
+        for cf in files.values():
+            is_new = cf.status == "A" or _is_graduation_move(cf)
+            if not is_new or cf.path.startswith("experimental/"):
+                continue
+            if _matches_any_pathspec(cf.path, exempt_globs):
+                continue
+            if not match_pathspec(cf.path, "**/src/**/*.rs"):
+                continue
+            if (
+                _matches_any_pathspec(cf.path, sglobs)
+                and loc_map.get(cf.path, 0) >= loc_thresh
+            ):
+                add_trig(
+                    cf.path,
+                    f"subsystem:{sid}",
+                    f"Large new source module `{cf.path}` "
+                    f"({loc_map.get(cf.path, 0)} LOC) in `{sid}`",
+                )
+
+    if unmapped_cfg.get("enabled", True):
+        u_src = [str(g) for g in unmapped_cfg.get("source_globs", ())]
+        u_exc = [str(g) for g in unmapped_cfg.get("exclude_globs", ())]
+        u_min = int(unmapped_cfg.get("min_added_loc", 1))
+        for cf in files.values():
+            is_new = cf.status == "A" or _is_graduation_move(cf)
+            if not is_new:
+                continue
+            if _matches_any_pathspec(cf.path, exempt_globs):
+                continue
+            if _matches_any_pathspec(cf.path, u_exc):
+                continue
+            if not _matches_any_pathspec(cf.path, u_src):
+                continue
+            if loc_map.get(cf.path, 0) < u_min:
+                continue
+            if not _matches_any_pathspec(cf.path, all_subsys_globs):
+                add_trig(
+                    cf.path,
+                    "unmapped_module",
+                    f"New source module `{cf.path}` is outside all mapped "
+                    f"subsystems in `{BENCH_COVERAGE_MAP_PATH}`",
+                )
+
+    if not triggers or bench_touched:
+        return exempt_errs, [], [], []
+
+    path0, _rid0, msg0 = triggers[0]
+    suite_hint = _suggest_suite_name(path0)
+    extra = (
+        f" (+{len(triggers) - 1} more trigger(s))"
+        if len(triggers) > 1
+        else ""
+    )
+    advice = (
+        f"{msg0}{extra}. Run: python3 ci/bench_scaffold.py add "
+        f"{suite_hint} --subsystem backends_frontends --cadence main "
+        "--zone z2-public (or add a justified Bench-Exempt: <reason> "
+        "tip trailer)"
+    )
+    finding = Finding("bench-coverage", advice, path0)
+
+    if exempt_outs:
+        reason = exempt_outs[0].reason
+        waived = [Waived(finding, f"{BENCH_EXEMPT_KEY}: {reason}")]
+        return exempt_errs, [], exempt_outs, waived
+
+    if BENCH_COVERAGE_ADVISORY:
+        return exempt_errs, [finding], [], []
+    return exempt_errs + [finding], [], [], []
+
+
+# ---------------------------------------------------------------------------
 # Driver.
 
 
@@ -3640,6 +4420,13 @@ def check(
         report.findings += receipt_findings(
             receipt, target_base, merge_base, head, tree, hrs, changed)
     apply_waivers(report, *parse_waivers(commits, head))
+    b_find, b_warn, b_outs, b_waived = bench_coverage_assess(
+        git, merge_base, head, files, adjusted_numstat, commits
+    )
+    report.findings += b_find
+    report.warnings += b_warn
+    report.opt_outs += b_outs
+    report.waived += b_waived
     return report, meta
 
 
@@ -3673,7 +4460,10 @@ def waiver_annotation(w: Waived) -> str:
         props.insert(0, "file=" + _escape_command_property(f.path))
         if f.line is not None:
             props.insert(1, f"line={f.line}")
-    msg = f"{f.render()} (waived by {WAIVER_KEY}: {w.reason})"
+    if w.reason.startswith(f"{BENCH_EXEMPT_KEY}: "):
+        msg = f"{f.render()} (exempted by {w.reason})"
+    else:
+        msg = f"{f.render()} (waived by {WAIVER_KEY}: {w.reason})"
     return f"::warning {','.join(props)}::{_escape_command_data(msg)}"
 
 
@@ -3799,6 +4589,7 @@ def main(argv: list[str]) -> int:
         advisory_titles = {
             "review-size": "PR review-size budget",
             "acknowledgments": "Acknowledgments check",
+            "bench-coverage": "Benchmark coverage",
         }
         for w in report.warnings:
             raw_title = advisory_titles.get(w.check)

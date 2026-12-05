@@ -16,7 +16,10 @@ non-required live fast-check workflow into a required `ci-core` check.
 from __future__ import annotations
 
 import hashlib
+import json
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -589,6 +592,272 @@ class TestFastChecks(unittest.TestCase):
             errs_sym = man_chk.check_repo(root)
             self.assertTrue(any("workflow symlink escapes" in e for e in errs_sym), errs_sym)
             self.assertTrue(any("action symlink escapes" in e for e in errs_sym), errs_sym)
+
+    def _make_bench_repo(self, root: pathlib.Path) -> None:
+        (root / "ci" / "bench").mkdir(parents=True, exist_ok=True)
+        (root / "tools" / "vws").mkdir(parents=True, exist_ok=True)
+        (root / "tools" / "vws" / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["member"]\n', encoding="utf-8"
+        )
+        (root / "tools" / "vws" / "member" / "src").mkdir(parents=True)
+        (root / "tools" / "vws" / "member" / "Cargo.toml").write_text(
+            '[package]\nname = "member"\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        (root / "tools" / "vws" / "member" / "src" / "lib.rs").write_text(
+            "pub fn ok() {}\n", encoding="utf-8"
+        )
+        (root / "ci" / "bench" / "suites.toml").write_text(
+            'schema = "anneal-bench-suites/v1"\n'
+            "[subsystems.ci_packaging]\n"
+            'title = "CI"\norder = 10\n'
+            "[suites.artifact_footprints]\n"
+            'title = "Artifacts"\nsubsystem = "ci_packaging"\n'
+            'zone = "z2-public"\ncadence = ["main"]\nadapter = "manual:external"\n'
+            'metric_prefixes = ["artifact_size."]\n'
+            "[[suites.artifact_footprints.metric_templates]]\n"
+            'pattern = "artifact_size.*_bytes"\nunit = "B"\n'
+            'direction = "lower_is_better"\ndeterministic = true\n'
+            'signal_class = "deterministic_exact"\ndisplay_tier = "primary"\n'
+            "[suites.theory_elab]\n"
+            'title = "Theory"\nsubsystem = "ci_packaging"\n'
+            'zone = "z2-public"\ncadence = ["main"]\nadapter = "manual:external"\n'
+            'metric_prefixes = ["theory_elab."]\n'
+            "[[suites.theory_elab.metric_templates]]\n"
+            'pattern = "theory_elab.*_ms"\nunit = "ms"\n'
+            'direction = "lower_is_better"\ndeterministic = false\n'
+            'signal_class = "noisy_wall_clock"\ndisplay_tier = "primary"\n',
+            encoding="utf-8",
+        )
+        (root / "ci" / "bench" / "coverage_map.toml").write_text(
+            'schema = "anneal-bench-coverage-map/v1"\n'
+            'exempt_globs = ["docs/**"]\n'
+            "[[new_surface_rules]]\n"
+            'id = "new_tool_or_crate"\n'
+            'trigger_globs = ["tools/**/Cargo.toml"]\n'
+            'event = "added"\n'
+            "[[subsystem_rules]]\n"
+            'id = "vws_members"\n'
+            'path_globs = ["tools/vws/**/src/**"]\n'
+            'covered_by_suites = ["artifact_footprints"]\n'
+            "trigger_on_new_source_module_loc = 450\n"
+            "[unmapped_module_rule]\n"
+            "enabled = true\n"
+            'source_globs = ["**/src/**/*.rs"]\n',
+            encoding="utf-8",
+        )
+        (root / "ci" / "perf_budgets.json").write_text(
+            json.dumps(
+                {
+                    "schema": "anneal-perf-budgets/v2",
+                    "budgets": [],
+                    "ratchets": [
+                        {
+                            "metric": "artifact_size.inspector.spec_preflight_bytes",
+                            "current_cap": 1000,
+                            "target_cap": 500,
+                            "tolerance_pct": 0.0,
+                            "debt_metric": True,
+                            "auto_tighten": True,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_bench_manifest_integrity_all_seven_checks_and_rc2(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._make_bench_repo(root)
+            # Clean repo with virtual [workspace] Cargo.toml passes cleanly!
+            self.assertEqual(man_chk.check_bench_integrity(root), [])
+
+            # 1. Brace glob rejected cleanly
+            cov_p = root / "ci" / "bench" / "coverage_map.toml"
+            orig_cov = cov_p.read_text(encoding="utf-8")
+            cov_p.write_text(
+                orig_cov.replace("tools/**/Cargo.toml", "{tools,crates}/**/Cargo.toml"),
+                encoding="utf-8",
+            )
+            errs_brace = man_chk.check_bench_integrity(root)
+            self.assertTrue(any("brace" in e.lower() for e in errs_brace), errs_brace)
+
+            # 2. Dead non-experimental glob rejected cleanly
+            cov_p.write_text(
+                orig_cov.replace("tools/**/Cargo.toml", "tools/**/src/cli.rs"),
+                encoding="utf-8",
+            )
+            errs_dead = man_chk.check_bench_integrity(root)
+            self.assertTrue(any("dead glob" in e for e in errs_dead), errs_dead)
+
+            # 2b. Invalid or non-string regexes in new_surface_rules fail closed
+            cov_p.write_text(
+                orig_cov
+                + "\n[[new_surface_rules]]\n"
+                + 'id = "bad_rx"\n'
+                + 'trigger_globs = ["tools/**/Cargo.toml"]\n'
+                + "added_line_regex = '(unclosed'\n"
+                + "clap_variant_regex = 123\n",
+                encoding="utf-8",
+            )
+            errs_rx = man_chk.check_bench_integrity(root)
+            self.assertTrue(
+                any("bad_rx.added_line_regex" in e and "invalid regex" in e for e in errs_rx),
+                errs_rx,
+            )
+            self.assertTrue(
+                any(
+                    "bad_rx.clap_variant_regex" in e and "non-empty regex" in e
+                    for e in errs_rx
+                ),
+                errs_rx,
+            )
+            cov_p.write_text(orig_cov, encoding="utf-8")
+
+            # 3. Unmapped non-test [package] crate caught cleanly
+            (root / "tools" / "unmapped" / "src").mkdir(parents=True)
+            (root / "tools" / "unmapped" / "Cargo.toml").write_text(
+                '[package]\nname = "unmapped"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            errs_crate = man_chk.check_bench_integrity(root)
+            self.assertTrue(any("tools/unmapped" in e for e in errs_crate), errs_crate)
+            shutil.rmtree(root / "tools" / "unmapped")
+
+            # 4 & 7. Non-z2-public zone and duplicate ownership rejected
+            suites_p = root / "ci" / "bench" / "suites.toml"
+            orig_suites = suites_p.read_text(encoding="utf-8")
+            suites_p.write_text(
+                orig_suites.replace('zone = "z2-public"', 'zone = "z0-corp"', 1),
+                encoding="utf-8",
+            )
+            errs_z = man_chk.check_bench_integrity(root)
+            self.assertTrue(any("z2-public" in e for e in errs_z), errs_z)
+            suites_p.write_text(orig_suites, encoding="utf-8")
+
+            # Strict exec adapter validation (positive & 4 negative controls).
+            (root / "ci" / "bench" / "adapters").mkdir(parents=True, exist_ok=True)
+            (root / "ci" / "bench" / "adapters" / "ok_exec.py").write_text(
+                "print('ok')\n", encoding="utf-8"
+            )
+            (root / "outside_ci").mkdir(parents=True, exist_ok=True)
+            (root / "outside_ci" / "run").write_text("#!/bin/sh\n", encoding="utf-8")
+            good_exec = orig_suites.replace(
+                'adapter = "manual:external"',
+                'adapter = "exec:python3 -I -B ci/bench/adapters/ok_exec.py"',
+                1,
+            )
+            suites_p.write_text(good_exec, encoding="utf-8")
+            self.assertEqual(man_chk.check_bench_integrity(root), [])
+            for bad_adapter in (
+                'exec:python3 -c "print(1)"',
+                "exec:python3 -m http.server",
+                "exec:sh -c true",
+                "exec:./outside_ci/run",
+            ):
+                suites_p.write_text(
+                    orig_suites.replace('adapter = "manual:external"', f'adapter = {json.dumps(bad_adapter)}', 1),
+                    encoding="utf-8",
+                )
+                errs_ex = man_chk.check_bench_integrity(root)
+                self.assertTrue(errs_ex, f"Expected failure for {bad_adapter}")
+            suites_p.write_text(orig_suites, encoding="utf-8")
+
+            # 5 & 6. Ratchets: missing tolerance_pct, non-debt LoopInvV2 0.0%,
+            # and non-allowlisted debt artifact bytes ALL exit with rc = 2.
+            bud_p = root / "ci" / "perf_budgets.json"
+            for bad_rat in (
+                {
+                    "metric": "artifact_size.inspector.spec_preflight_bytes",
+                    "current_cap": 1000,
+                    "target_cap": 500,
+                },
+                {
+                    "metric": "theory_elab.anneal_loopinvv2.cold_j1_ms",
+                    "current_cap": 1000,
+                    "target_cap": 500,
+                    "tolerance_pct": 0.0,
+                },
+                {
+                    "metric": "artifact_size.bundled_olean.total_bytes",
+                    "current_cap": 1000,
+                    "target_cap": 500,
+                    "tolerance_pct": 0.0,
+                    "debt_metric": True,
+                    "auto_tighten": True,
+                },
+                {
+                    "metric": "artifact_size.inspector.spec_preflight_bytes",
+                    "current_cap": 1000,
+                    "target_cap": 500,
+                    "tolerance_pct": 0.0,
+                    "debt_metric": True,
+                },
+            ):
+                bud_p.write_text(
+                    json.dumps(
+                        {"schema": "anneal-perf-budgets/v2", "budgets": [], "ratchets": [bad_rat]}
+                    ),
+                    encoding="utf-8",
+                )
+                rc = man_chk.main(["--bench-only", "--repo-root", str(root)])
+                self.assertEqual(rc, 2, f"Expected rc=2 for {bad_rat}")
+
+            # Overlapping metric_prefixes across active suites fail Check 4.
+            bud_p.write_text(
+                json.dumps(
+                    {
+                        "schema": "anneal-perf-budgets/v2",
+                        "budgets": [],
+                        "ratchets": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            overlap_suite = (
+                "\n[suites.overlap_s]\n"
+                'title = "Overlap"\n'
+                'subsystem = "ci_packaging"\n'
+                'zone = "z2-public"\n'
+                'cadence = ["main"]\n'
+                'adapter = "manual:external"\n'
+                'metric_prefixes = ["theory_elab.sub."]\n'
+            )
+            suites_p.write_text(orig_suites + overlap_suite, encoding="utf-8")
+            errs_ov = man_chk.check_bench_integrity(root)
+            self.assertTrue(any("overlaps" in e for e in errs_ov), errs_ov)
+
+            # Repo-local suites.toml prefixes govern perf_budgets.json checks.
+            custom_suite = (
+                "\n[suites.custom_s]\n"
+                'title = "Custom"\n'
+                'subsystem = "ci_packaging"\n'
+                'zone = "z2-public"\n'
+                'cadence = ["main"]\n'
+                'adapter = "manual:external"\n'
+                'metric_prefixes = ["custom_local_root."]\n'
+            )
+            suites_p.write_text(orig_suites + custom_suite, encoding="utf-8")
+            bud_p.write_text(
+                json.dumps(
+                    {
+                        "schema": "anneal-perf-budgets/v2",
+                        "budgets": [
+                            {
+                                "metric": "custom_local_root.bench.t_ms",
+                                "max_regression_vs_trailing_median": 0.15,
+                                "min_count_metric": "custom_local_root.bench.n_count",
+                                "min_count_value": 5,
+                            }
+                        ],
+                        "ratchets": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(man_chk.check_bench_integrity(root), [])
+            suites_p.write_text(orig_suites, encoding="utf-8")
 
 
 if __name__ == "__main__":

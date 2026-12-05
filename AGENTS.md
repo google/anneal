@@ -440,3 +440,8 @@ Public prototypes belong in `experimental/<slug>/` (see
 [`experimental/README.md`](experimental/README.md)); put experiment guidance
 in each slug's `README.md` and never add `AGENTS.md` or `AGENTS.override.md`
 under `experimental/`.
+
+**Benchmarks (`anneal.rs/bench`):** New crates, CLI subcommands, `theory/`
+families, or graduated experiments require a `ci/bench/suites.toml` entry
+(or `Bench-Exempt: <reason>`). Use `ci/bench_scaffold.py`; see
+[`docs/contributing/perf-tracking.md`](docs/contributing/perf-tracking.md).

@@ -1,0 +1,167 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+schema = "anneal-bench-coverage-map/v1"
+burn_in_days = 3
+
+# Global auto-exempt paths (never trigger coverage findings; zero `{...}`
+# brace globs allowed).
+exempt_globs = [
+  "docs/**",
+  "skills/**",
+  "site/content/**",
+  "README.md",
+  "**/README.md",
+  "tests/**",
+  "**/tests/**",
+  "**/*_test.rs",
+  "**/assets/**",
+  "ci/test_*.py",
+  "ci/*_tests/**",
+  ".github/ISSUE_TEMPLATE/**",
+  "THIRD_PARTY_NOTICES.md",
+  "ACKNOWLEDGMENTS.md",
+  "LICENSE-*",
+]
+
+# Rule A: New benchmarkable surface triggers (require `ci/bench/` updates or a
+# justified tip-commit `Bench-Exempt: <reason>` trailer).
+[[new_surface_rules]]
+id = "new_tool_or_crate"
+description = "New crate or Cargo package under tools/, crates/, or trusted/"
+trigger_globs = [
+  "tools/**/Cargo.toml",
+  "crates/**/Cargo.toml",
+  "trusted/**/Cargo.toml",
+]
+event = "added"
+required_action = "Register a suite in ci/bench/suites.toml and map it in ci/bench/coverage_map.toml"
+
+[[new_surface_rules]]
+id = "new_theory_family"
+description = "New Lean theory/correspondence family or >= 300-LOC module"
+trigger_globs = [
+  "theory/Anneal/**/*.lean",
+  "correspondence/**/*.lean",
+]
+event = "added_family_or_large_module"
+min_single_new_module_loc = 300
+required_action = "Confirm module is covered by theory_elab/theory_preflight or register a suite"
+
+[[new_surface_rules]]
+id = "experimental_graduation"
+description = "Graduating an experimental prototype into non-experimental paths"
+trigger_globs = [
+  "experimental/*/EXPERIMENT.toml",
+  "experimental/**/EXPERIMENT.toml",
+]
+event = "deleted_with_non_experimental_additions"
+required_action = "Add Zone-2 benchmark suite in ci/bench/suites.toml upon graduation"
+
+[[new_surface_rules]]
+id = "new_cli_subcommand_or_mode"
+description = "New Clap Subcommand variant or tool CLI dispatch arm"
+clap_subcommand_globs = [
+  "trusted/cargo-anneal/src/cli.rs",
+  "trusted/**/src/cli.rs",
+  "tools/**/src/main.rs",
+]
+clap_variant_regex = "^\\s*[A-Z][A-Za-z0-9_]*\\s*(?:\\{|\\(|,|$)"
+tool_mode_dispatch_globs = ["tools/**/src/main.rs"]
+tool_mode_dispatch_regex = "^\\s*\"[a-z0-9][a-z0-9_-]*\"\\s*=>\\s*(?:Format|Mode|Command|Subcommand)::[A-Z]"
+required_action = "Add timing/Ir/RSS coverage to verify_pipeline, backends_frontends, or interactive_ux"
+
+[[new_surface_rules]]
+id = "new_lsp_handler"
+description = "New anneal-lsp request handler under ci/anneal_lsp/*.py"
+trigger_globs = ["ci/anneal_lsp/*.py"]
+added_line_regex = "^\\s*(?:async\\s+)?def\\s+handle_[A-Za-z0-9_]+"
+required_action = "Add warm latency/RSS entry to interactive_ux (anneal_lsp_warm)"
+
+# Rule B: Complete mapping of all live non-test [package] crates plus Lean and
+# C++/LSP sources. Routine edits pass silently; adding a new >= 450-LOC `.rs`
+# source module triggers coverage verification.
+[[subsystem_rules]]
+id = "verify_core"
+path_globs = [
+  "trusted/cargo-anneal/src/**",
+  "trusted/rustc-capture/src/**",
+  "trusted/audit/src/**",
+  "trusted/anneal-tcb-verify/src/**",
+  "trusted/core-verified/src/**",
+  "trusted/mir-ir/src/**",
+]
+covered_by_suites = ["verify_scalar", "zerocopy_proofs", "verify_memory_cgroup"]
+trigger_on_new_source_module_loc = 450
+
+[[subsystem_rules]]
+id = "theory_and_correspondence"
+path_globs = [
+  "theory/**",
+  "correspondence/**",
+  "trusted/lean/**",
+  "trusted/correspondence/**",
+]
+covered_by_suites = ["theory_elab", "theory_preflight"]
+trigger_on_new_source_module_loc = 450
+
+[[subsystem_rules]]
+id = "anneal_spec_and_hints"
+path_globs = ["tools/anneal-spec/**/src/**"]
+covered_by_suites = ["anneal_lsp_warm"]
+trigger_on_new_source_module_loc = 450
+
+[[subsystem_rules]]
+id = "anneal_cpp_frontend"
+path_globs = [
+  "tools/anneal-cpp/**/src/**",
+  "tools/anneal-clang-dump/**",
+]
+covered_by_suites = ["mir_eval_probes", "differential_oracle"]
+trigger_on_new_source_module_loc = 450
+
+[[subsystem_rules]]
+id = "mir_eval_and_backends"
+path_globs = [
+  "tools/anneal-mir-eval/src/**",
+  "tools/anneal-stage-elab/src/**",
+  "tools/anneal-auto/**",
+]
+covered_by_suites = ["mir_eval_probes", "differential_oracle"]
+trigger_on_new_source_module_loc = 450
+
+[[subsystem_rules]]
+id = "cli_and_corpus_tools"
+path_globs = [
+  "tools/anneal-statement/src/**",
+  "tools/anneal-scaffold/**/src/**",
+  "tools/anneal-corpus-scan/src/**",
+  "tools/anneal-ndjson-merge/src/**",
+  "crates/exocrate/src/**",
+]
+covered_by_suites = ["verify_scalar", "artifact_footprints"]
+trigger_on_new_source_module_loc = 450
+
+[[subsystem_rules]]
+id = "interactive_lsp"
+path_globs = ["ci/anneal_lsp/*.py"]
+covered_by_suites = ["anneal_lsp_warm"]
+trigger_on_new_source_module_loc = 450
+
+# Rule C: Any newly added non-exempt source file matching `source_globs` that
+# misses all `[[subsystem_rules]]` `path_globs` triggers unmapped-module notice.
+[unmapped_module_rule]
+enabled = true
+source_globs = [
+  "**/src/**/*.rs",
+  "theory/**/*.lean",
+  "correspondence/**/*.lean",
+]
+exclude_globs = ["experimental/**"]
+min_added_loc = 1
+required_action = "Map the new directory in ci/bench/coverage_map.toml and register a suite in ci/bench/suites.toml"

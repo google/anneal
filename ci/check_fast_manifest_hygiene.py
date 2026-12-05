@@ -20,8 +20,12 @@ from collections import deque
 from dataclasses import dataclass
 import hashlib
 import json
-from pathlib import Path
+import math
+import os
+from pathlib import Path, PurePosixPath
 import re
+import shutil
+import subprocess
 import sys
 import tomllib
 
@@ -29,6 +33,9 @@ CI_DIR = Path(__file__).resolve().parent
 REPO_ROOT = CI_DIR.parent
 if str(CI_DIR) not in sys.path:
     sys.path.insert(0, str(CI_DIR))
+
+import check_pr_hygiene  # noqa: E402
+import perf_tracking  # noqa: E402
 
 try:
     from workflow_yaml import load_workflow_yaml  # noqa: E402
@@ -620,11 +627,381 @@ def check_repo(repo_root: Path) -> list[str]:
     return errors
 
 
+DEBT_RATCHET_ALLOWLIST: frozenset[str] = frozenset({
+    "artifact_size.module.anneal_mirwp_v2memory.olean_private_bytes",
+    "artifact_size.module.anneal_mirsymexec_symtree.olean_private_bytes",
+    "artifact_size.module.anneal_mirsymexec.olean_private_bytes",
+    "artifact_size.module.anneal_mirsymexec_v2.olean_private_bytes",
+    "artifact_size.module.anneal_aipcc_mirtransfer.olean_private_bytes",
+    "artifact_size.module.trustedboundary.olean_bytes",
+    "artifact_size.inspector.spec_preflight_bytes",
+    "artifact_size.inspector.anneal_lean_worker_bin_bytes",
+    "artifact_size.inspector.probe_session_bin_bytes",
+    "artifact_size.inspector.warm_worker_bin_bytes",
+    "artifact_size.bundled_olean.anneal_public_bytes",
+    "artifact_size.bundled_toolchain_raw.total_bytes",
+    "artifact_size.prefix_ndjson_zst_bytes",
+})
+
+
+def _list_repo_files(repo_abs: Path, *, include_untracked: bool = False) -> list[str]:
+    """Return sorted regular repo-relative POSIX paths (via Git when present).
+
+    With `include_untracked`, also list untracked files not excluded by
+    `.gitignore` (used by `bench_scaffold.py` before a new crate is staged).
+    """
+    if (repo_abs / ".git").exists():
+        git_cmd = ["git", "ls-files", "-z"]
+        if include_untracked:
+            git_cmd += ["--cached", "--others", "--exclude-standard"]
+        res = subprocess.run(
+            git_cmd,
+            cwd=repo_abs,
+            capture_output=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            return sorted(
+                {p for p in res.stdout.decode("utf-8", "surrogateescape").split("\0") if p}
+            )
+    out: list[str] = []
+    skip_dirs = {".git", "target", ".lake"}
+    for root, dirs, files in os.walk(repo_abs, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not (Path(root) / d).is_symlink())
+        for name in sorted(files):
+            fp = Path(root) / name
+            if fp.is_symlink():
+                continue
+            out.append(fp.relative_to(repo_abs).as_posix())
+    return out
+
+
+def _discover_cargo_metadata_crates(repo_abs: Path) -> set[str]:
+    """Return non-test Cargo `[package]` directories from `cargo metadata`."""
+    if not (
+        (repo_abs / "Cargo.toml").is_file()
+        and (repo_abs / "Cargo.lock").is_file()
+        and shutil.which("cargo")
+    ):
+        return set()
+    res = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"],
+        cwd=repo_abs,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return set()
+    try:
+        meta = json.loads(res.stdout)
+    except ValueError:
+        return set()
+    out: set[str] = set()
+    for pkg in meta.get("packages", ()):
+        raw_mp = pkg.get("manifest_path")
+        if not isinstance(raw_mp, str):
+            continue
+        try:
+            rel = Path(raw_mp).resolve().relative_to(repo_abs).as_posix()
+        except ValueError:
+            continue
+        if rel.startswith(("crates/", "tools/", "trusted/")) and "/tests/" not in rel:
+            out.add(PurePosixPath(rel).parent.as_posix())
+    return out
+
+
+def check_bench_integrity(repo_root: Path, *, include_untracked: bool = False) -> list[str]:
+    """Run all 7 mechanical integrity checks on `ci/bench/` & debt ratchets.
+
+    `include_untracked` widens the live-glob/crate checks to untracked,
+    non-ignored files; CI keeps the default (tracked files only).
+    """
+    repo_abs = repo_root.resolve()
+    errors: list[str] = []
+
+    suites_file, s_err = _resolve_in_repo(repo_abs, "ci/bench/suites.toml")
+    if s_err:
+        return [s_err]
+    if suites_file is None or not suites_file.is_file():
+        return ["missing ci/bench/suites.toml"]
+
+    cov_file, c_err = _resolve_in_repo(repo_abs, "ci/bench/coverage_map.toml")
+    if c_err:
+        return [c_err]
+    if cov_file is None or not cov_file.is_file():
+        return ["missing ci/bench/coverage_map.toml"]
+
+    budgets_file, b_err = _resolve_in_repo(repo_abs, "ci/perf_budgets.json")
+    if b_err:
+        return [b_err]
+    if budgets_file is None or not budgets_file.is_file():
+        return ["missing ci/perf_budgets.json"]
+
+    # Check 4 & Check 7: suites.toml valid load, strict 1:1 ownership, Z2 zone.
+    try:
+        suites_cfg = perf_tracking.load_suites_manifest(suites_file)
+    except Exception as exc:
+        errors.append(f"ci/bench/suites.toml: {exc}")
+        suites_cfg = None
+
+    if suites_cfg is not None:
+        ci_abs = (repo_abs / "ci").resolve()
+        for sid, sdef in sorted(suites_cfg.get("suites", {}).items()):
+            zone = sdef.get("zone")
+            if zone != "z2-public":
+                errors.append(
+                    f"ci/bench/suites.toml suite `{sid}` has zone={zone!r}; "
+                    "only `z2-public` is permitted in google/anneal"
+                )
+            adapter_val = str(sdef.get("adapter", ""))
+            if adapter_val.startswith("exec:"):
+                try:
+                    perf_tracking.validate_exec_adapter_command(
+                        adapter_val, repo_abs, suite_id=sid
+                    )
+                except perf_tracking.ValidationError as exc:
+                    errors.append(f"ci/bench/suites.toml: {exc}")
+
+    # Check 1: parse coverage_map.toml and forbid `{...}` brace globs.
+    try:
+        cov_cfg = tomllib.loads(cov_file.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return errors + [f"ci/bench/coverage_map.toml parse error: {exc}"]
+
+    if cov_cfg.get("schema") != "anneal-bench-coverage-map/v1":
+        errors.append(
+            "ci/bench/coverage_map.toml schema must equal "
+            "'anneal-bench-coverage-map/v1'"
+        )
+
+    glob_fields: list[tuple[str, str]] = []
+    for pat in cov_cfg.get("exempt_globs", ()):
+        glob_fields.append(("exempt_globs", str(pat)))
+    for rule in cov_cfg.get("new_surface_rules", ()):
+        if not isinstance(rule, dict):
+            continue
+        rid = str(rule.get("id", "?"))
+        for key in (
+            "trigger_globs",
+            "clap_subcommand_globs",
+            "tool_mode_dispatch_globs",
+        ):
+            for pat in rule.get(key, ()):
+                glob_fields.append((f"{rid}.{key}", str(pat)))
+        for rx_key in (
+            "clap_variant_regex",
+            "tool_mode_dispatch_regex",
+            "added_line_regex",
+        ):
+            if rx_key not in rule:
+                continue
+            raw_rx = rule[rx_key]
+            if not isinstance(raw_rx, str) or not raw_rx.strip():
+                errors.append(
+                    f"ci/bench/coverage_map.toml ({rid}.{rx_key}): "
+                    "must be a non-empty regex string"
+                )
+                continue
+            try:
+                re.compile(raw_rx)
+            except re.error as exc:
+                errors.append(
+                    f"ci/bench/coverage_map.toml ({rid}.{rx_key}): "
+                    f"invalid regex: {exc}"
+                )
+    for srule in cov_cfg.get("subsystem_rules", ()):
+        if not isinstance(srule, dict):
+            continue
+        for pat in srule.get("path_globs", ()):
+            glob_fields.append((f"{srule.get('id', '?')}.path_globs", str(pat)))
+    um_cfg = cov_cfg.get("unmapped_module_rule") or {}
+    if isinstance(um_cfg, dict):
+        for key in ("source_globs", "exclude_globs"):
+            for pat in um_cfg.get(key, ()):
+                glob_fields.append((f"unmapped_module_rule.{key}", str(pat)))
+
+    for loc, pat in glob_fields:
+        try:
+            check_pr_hygiene.compile_pathspec(pat)
+        except ValueError as exc:
+            errors.append(f"ci/bench/coverage_map.toml ({loc}): {exc}")
+
+    # Check 2: every trigger/path/cli glob (except experimental/** when no
+    # EXPERIMENT.toml exists) matches >= 1 live tracked file at HEAD.
+    repo_files = _list_repo_files(repo_abs, include_untracked=include_untracked)
+    has_exp_toml = any(
+        re.fullmatch(r"experimental/(?:.+/)?EXPERIMENT\.toml", p)
+        for p in repo_files
+    )
+    live_check_globs: list[tuple[str, str]] = []
+    for rule in cov_cfg.get("new_surface_rules", ()):
+        if not isinstance(rule, dict):
+            continue
+        for key in (
+            "trigger_globs",
+            "clap_subcommand_globs",
+            "tool_mode_dispatch_globs",
+        ):
+            for pat in rule.get(key, ()):
+                live_check_globs.append((f"{rule.get('id', '?')}.{key}", str(pat)))
+    for srule in cov_cfg.get("subsystem_rules", ()):
+        if not isinstance(srule, dict):
+            continue
+        for pat in srule.get("path_globs", ()):
+            live_check_globs.append((f"{srule.get('id', '?')}.path_globs", str(pat)))
+        if suites_cfg is not None:
+            for cbs in srule.get("covered_by_suites", ()):
+                if str(cbs) not in suites_cfg.get("suites", {}):
+                    errors.append(
+                        f"ci/bench/coverage_map.toml subsystem `{srule.get('id', '?')}` "
+                        f"references undefined suite `{cbs}`"
+                    )
+
+    for loc, pat in live_check_globs:
+        if pat.startswith("experimental/") and not has_exp_toml:
+            continue
+        try:
+            rx = check_pr_hygiene.compile_pathspec(pat)
+        except ValueError:
+            continue
+        if not any(rx.match(p) for p in repo_files):
+            errors.append(
+                f"ci/bench/coverage_map.toml ({loc}): dead glob `{pat}` matches "
+                "0 live tracked files"
+            )
+
+    # Check 3: 100% live non-test [package] crates map to [[subsystem_rules]]
+    # (skipping [workspace]-only virtual manifests).
+    pkg_dirs: set[str] = set(_discover_cargo_metadata_crates(repo_abs))
+    for rel in repo_files:
+        if not rel.endswith("/Cargo.toml"):
+            continue
+        if not rel.startswith(("crates/", "tools/", "trusted/")):
+            continue
+        if "/tests/" in rel:
+            continue
+        manifest_path, mp_err = _resolve_in_repo(repo_abs, rel)
+        if mp_err or manifest_path is None or not manifest_path.is_file():
+            continue
+        try:
+            manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"{rel}: Cargo.toml parse error: {exc}")
+            continue
+        if "package" in manifest:
+            pkg_dirs.add(PurePosixPath(rel).parent.as_posix())
+
+    subsys_globs: list[str] = [
+        str(pat)
+        for srule in cov_cfg.get("subsystem_rules", ())
+        if isinstance(srule, dict)
+        for pat in srule.get("path_globs", ())
+    ]
+    for cdir in sorted(pkg_dirs):
+        rs_files = [
+            p for p in repo_files if p.startswith(f"{cdir}/src/") and p.endswith(".rs")
+        ]
+        probe_paths = rs_files or [f"{cdir}/src/lib.rs"]
+        if not any(
+            check_pr_hygiene.match_pathspec(pp, pat)
+            for pp in probe_paths
+            for pat in subsys_globs
+        ):
+            errors.append(
+                f"ci/bench/coverage_map.toml: non-test [package] crate `{cdir}` "
+                "does not map to any [[subsystem_rules]]"
+            )
+
+    # Check 5 & Check 6: ci/perf_budgets.json ratchets[] tolerance_pct &
+    # debt-only zero-tolerance invariants.
+    try:
+        budgets_cfg = perf_tracking.load_budgets(
+            budgets_file, suites_cfg=suites_cfg
+        )
+    except Exception as exc:
+        return errors + [f"ci/perf_budgets.json parse error: {exc}"]
+
+    for idx, rat in enumerate(budgets_cfg.get("ratchets", ())):
+        mid = str(rat.get("metric", f"<ratchets[{idx}]>"))
+        if "tolerance_pct" not in rat:
+            errors.append(
+                f"ci/perf_budgets.json ratchets[{idx}] (`{mid}`): missing "
+                "explicit numeric `tolerance_pct`"
+            )
+            continue
+        tol_raw = rat.get("tolerance_pct")
+        if (
+            isinstance(tol_raw, bool)
+            or not isinstance(tol_raw, (int, float))
+            or not math.isfinite(float(tol_raw))
+        ):
+            errors.append(
+                f"ci/perf_budgets.json ratchets[{idx}] (`{mid}`): invalid "
+                f"`tolerance_pct`: {tol_raw!r}"
+            )
+            continue
+        tol = float(tol_raw)
+        is_debt = rat.get("debt_metric") is True
+        if tol == 0.0:
+            if not is_debt:
+                errors.append(
+                    f"ci/perf_budgets.json ratchets[{idx}] (`{mid}`): "
+                    "tolerance_pct == 0.0 requires `debt_metric: true`"
+                )
+            if rat.get("auto_tighten") is not True:
+                errors.append(
+                    f"ci/perf_budgets.json ratchets[{idx}] (`{mid}`): "
+                    "tolerance_pct == 0.0 requires `auto_tighten: true`"
+                )
+            if mid not in DEBT_RATCHET_ALLOWLIST:
+                errors.append(
+                    f"ci/perf_budgets.json ratchets[{idx}] (`{mid}`): "
+                    "tolerance_pct == 0.0 not in debt-ratchet allowlist"
+                )
+            if suites_cfg is not None:
+                try:
+                    desc = perf_tracking.describe_metric(
+                        mid, suites_cfg=suites_cfg
+                    )
+                    if desc.get("signal_class") != "deterministic_exact":
+                        errors.append(
+                            f"ci/perf_budgets.json ratchets[{idx}] (`{mid}`): "
+                            "zero-tolerance debt ratchet must have "
+                            "signal_class == 'deterministic_exact'"
+                        )
+                except perf_tracking.ValidationError as exc:
+                    errors.append(
+                        f"ci/perf_budgets.json ratchets[{idx}] (`{mid}`): {exc}"
+                    )
+        elif is_debt:
+            errors.append(
+                f"ci/perf_budgets.json ratchets[{idx}] (`{mid}`): "
+                "`debt_metric: true` requires tolerance_pct == 0.0"
+            )
+
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Fast CI manifest and workflow hygiene checker")
     ap.add_argument("--repo-root", default=str(REPO_ROOT))
+    ap.add_argument(
+        "--bench-only",
+        action="store_true",
+        help="Run only bench-manifest-integrity checks (exits 2 on violation)",
+    )
     args = ap.parse_args(argv)
-    errs = check_repo(Path(args.repo_root).resolve())
+    root = Path(args.repo_root).resolve()
+    if args.bench_only:
+        errs = check_bench_integrity(root)
+        if errs:
+            for e in errs:
+                print(f"ERROR: {e}", file=sys.stderr)
+            return 2
+        print("check_bench_integrity: OK")
+        return 0
+    errs = check_repo(root)
     if errs:
         for e in errs:
             print(f"ERROR: {e}", file=sys.stderr)

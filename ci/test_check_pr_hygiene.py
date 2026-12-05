@@ -24,6 +24,7 @@ _CI_DIR = str(Path(__file__).resolve().parent)
 if _CI_DIR not in sys.path:
     sys.path.insert(0, _CI_DIR)
 
+from check_pr_hygiene_tests.bench_coverage import BenchCoverageCases
 from check_pr_hygiene_tests.commits import (
     CleanChangeCases,
     CommitMessageCases,
@@ -121,6 +122,10 @@ class AcknowledgmentsAdvisoryTests(AcknowledgmentsAdvisoryCases, RepoTestCase):
 
 
 class SkillHygieneTests(SkillHygieneCases, RepoTestCase):
+    pass
+
+
+class BenchCoverageTests(BenchCoverageCases, RepoTestCase):
     pass
 
 

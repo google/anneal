@@ -30,3 +30,9 @@ id = "skills-and-docs-drift"
 description = "Validate companion skill manifests, mirror parity, relative links, and post-split path hygiene"
 command = ["python3", "-I", "-B", "ci/check_skills_and_docs.py"]
 budget_sec = 10
+
+[[checks]]
+id = "bench-manifest-integrity"
+description = "Validate ci/bench/suites.toml, ci/bench/coverage_map.toml, live crate coverage, Zone-2 policy, and debt ratchets"
+command = ["python3", "-I", "-B", "ci/check_fast_manifest_hygiene.py", "--bench-only"]
+budget_sec = 5

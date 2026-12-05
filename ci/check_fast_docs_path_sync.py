@@ -400,7 +400,7 @@ _STALE_PATH_CI_FILES = (
 _BARE_ANNEAL_DIR_RE = re.compile(r"(?<![\w.-])(?:\.\.?/)*anneal/(?![\w./*-])")
 _GENERAL_STALE_ANNEAL_RE = re.compile(
     r"(?<![\w.-])(?:\.\.?/)*anneal/"
-    r"(?!(?:records\.jsonl|proof-units\.json|semantics-detail\.jsonl|toolchain)(?![\w.-]))"
+    r"(?!(?:records\.jsonl|records|proof-units\.json|semantics-detail\.jsonl|toolchain)(?![\w.-]))"
     r"[\w.*-]+/?"
 )
 _UNSLASHED_MAIN_ZC_ANNEAL_RE = re.compile(
@@ -418,6 +418,8 @@ def _is_sanctioned_anneal_span(rel: str, line: str, start: int, end: int, kind: 
     if prefix.endswith((
         "share/",
         ".cache/",
+        "dashboard/",
+        "bench/",
         "$XDG_CACHE_HOME/",
         "${XDG_CACHE_HOME}/",
         "$XDG_CONFIG_HOME/",
