@@ -26,6 +26,7 @@ pub mod diag;
 mod emit;
 pub mod emit_checks;
 pub mod hint_sites;
+pub mod hints;
 pub mod parse;
 pub mod safety_docs;
 
@@ -125,9 +126,38 @@ pub struct Options {
     /// functions with safety precondition clauses (`safety_requires`, or
     /// `requires` on `unsafe fn`; defaults to [`SafetyDocsPolicy::Error`]).
     pub safety_docs: SafetyDocsPolicy,
+    /// Optional raw `capture.json` text used to extract captured CFG basic
+    /// block layouts & successors when lowering `Hints.lean`.
+    pub capture_raw_json: Option<String>,
+    /// Optional `mir_span_map.json` table used for body-scoped ignored-hint
+    /// verification and lowering of `Hints.lean`.
+    pub hint_span_map: Option<hint_sites::HintSiteTable>,
+    /// Additional `--hint-marker-path` canonical macro paths (for zero-dep
+    /// crate-local shims such as `zerocopy::anneal_hints::loop_invariant`).
+    pub hint_marker_paths: Vec<String>,
+    /// Explicit `--hint-marker-verb <canonical_path>=<verb>` overrides.
+    pub hint_marker_verbs: Vec<(String, ast::HintVerb)>,
+    /// Optional `--expanded-specs` table for macro-generated hints with
+    /// `expansion_depth > 1`.
+    pub expanded_specs: Option<hints::ExpandedHintsTable>,
 }
 
 impl Options {
+    fn hint_check_config(&self) -> parse::HintCheckConfig {
+        let mut marker_paths: Vec<Vec<String>> = self
+            .hint_marker_paths
+            .iter()
+            .map(|p| parse::HintCheckConfig::split_marker_path(p))
+            .collect();
+        for (p, _) in &self.hint_marker_verbs {
+            let segs = parse::HintCheckConfig::split_marker_path(p);
+            if !marker_paths.contains(&segs) {
+                marker_paths.push(segs);
+            }
+        }
+        parse::HintCheckConfig { marker_paths, marker_verbs: self.hint_marker_verbs.clone() }
+    }
+
     fn selecting(&self) -> bool {
         !self.targets.is_empty() || self.claim.is_some()
     }
@@ -159,6 +189,9 @@ impl Options {
                     self.scope, cap.scope
                 ));
             }
+        }
+        if self.hint_span_map.is_some() && self.capture_raw_json.is_none() {
+            return Err("`--hint-span-map` requires `--capture-json` for CFG validation".into());
         }
         match self.format {
             Format::V1 | Format::V2Specs if self.crate_slug.is_some() => {
@@ -536,6 +569,73 @@ fn resolve_capture_bodies<'a>(
     Ok(CaptureResolution { scope: cap.scope, resolved_def_ids, safe_callees, external_stubs })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn maybe_lower_hints(
+    sources: &[Source],
+    opts: &Options,
+    spec_import_module: &str,
+    hints_namespace: &str,
+    helpers: &BTreeMap<String, check::HelperSig>,
+    hint_local_helpers_lean: &str,
+    fns: &[ast::SpecFn],
+    selected_bodies: Option<&BTreeSet<String>>,
+) -> Result<Option<String>, Vec<LowerError>> {
+    let Some(table) = &opts.hint_span_map else {
+        return Ok(None);
+    };
+    let cfgs = if let Some(cap_raw) = &opts.capture_raw_json {
+        let cfgs = hint_sites::body_cfgs_from_capture_json(cap_raw).map_err(|e| {
+            vec![LowerError {
+                file: 0,
+                diag: Diagnostic::new(
+                    "E_ANNEAL_INVALID_CAPTURE_JSON",
+                    Span::call_site(),
+                    e.to_string(),
+                ),
+            }]
+        })?;
+        let layouts: BTreeMap<String, hint_sites::BodyBlockLayout> = cfgs
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    hint_sites::BodyBlockLayout { block_stmt_counts: v.block_stmt_counts.clone() },
+                )
+            })
+            .collect();
+        table.bind_to_bodies(&layouts).map_err(|e| {
+            vec![LowerError {
+                file: 0,
+                diag: Diagnostic::new(
+                    "E_ANNEAL_INVALID_HINT_SPAN_MAP",
+                    Span::call_site(),
+                    e.to_string(),
+                ),
+            }]
+        })?;
+        cfgs
+    } else {
+        BTreeMap::new()
+    };
+    let hint_cfg = opts.hint_check_config();
+    hints::lower_hints_lean(
+        sources,
+        table,
+        &cfgs,
+        &hint_cfg,
+        opts.expanded_specs.as_ref(),
+        spec_import_module,
+        hints_namespace,
+        opts.format == Format::V2Module,
+        helpers,
+        hint_local_helpers_lean,
+        fns,
+        selected_bodies,
+    )
+    .map(Some)
+    .map_err(|ds| ds.into_iter().map(|(file, diag)| LowerError { file, diag }).collect())
+}
+
 /// Parses, checks, and lowers the items of `sources` that `opts` selects.
 ///
 /// Every item is checked, selected or not, so a selection never hides an
@@ -549,7 +649,14 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             diag: Diagnostic::new("E_ANNEAL_INVALID_OPTIONS", Span::call_site(), msg),
         }]
     })?;
-    let a = analyze(sources, &namespace)?;
+    let hint_cfg = opts.hint_check_config();
+    let a = analyze_with_hints(
+        sources,
+        &namespace,
+        &BTreeMap::new(),
+        opts.hint_span_map.as_ref(),
+        &hint_cfg,
+    )?;
     if a.fns.is_empty() {
         return Err(vec![LowerError {
             file: 0,
@@ -565,6 +672,11 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
     if !safety_doc_errors.is_empty() {
         return Err(safety_doc_errors);
     }
+    let hints_ns = if opts.format == Format::V2Module {
+        format!("{namespace}.{}", check::HINTS_NAMESPACE)
+    } else {
+        check::HINTS_NAMESPACE.to_string()
+    };
     let module_path = match (&opts.format, &opts.crate_slug, &opts.claim) {
         (Format::V2Module, Some(slug), Some(claim)) => {
             Some(format!("{}/{slug}/{claim}.lean", check::SPECS_ROOT))
@@ -576,6 +688,8 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             a.helper_bodies.iter().map(|(i, b)| (&a.helpers[*i], b.clone())).collect();
         let fns: Vec<_> = a.fns.iter().zip(a.lowered_fns).collect();
         let res = resolve_capture_bodies(&fns, opts)?;
+        let hints_lean =
+            maybe_lower_hints(sources, opts, &lean_module, &hints_ns, &a.sigs, "", &a.fns, None)?;
         let mut lowered = emit::emit(
             sources,
             &helpers,
@@ -593,12 +707,32 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             opts.safety_docs != SafetyDocsPolicy::Allow,
         );
         lowered.warnings = safety_doc_warnings;
+        if hints_lean.is_some() {
+            lowered.hints_path = Some(match &lowered.module_path {
+                Some(path) => format!("{}/Hints.lean", path.strip_suffix(".lean").unwrap_or(path)),
+                None => "Hints.lean".to_string(),
+            });
+        }
+        lowered.hints_lean = hints_lean;
         return Ok(lowered);
     }
 
     let selected = select(&a.fns, opts)?;
-    // The helpers the selected items reach, directly or through other
-    // helpers.
+    let mut selected_bodies: BTreeSet<String> =
+        selected.iter().map(|f| format!("rust-path-v1::{}", f.path)).collect();
+    if let Some(cap) = &opts.capture {
+        let all_annotated: BTreeSet<String> =
+            a.fns.iter().map(|f| format!("rust-path-v1::{}", f.path)).collect();
+        for body in &cap.bodies {
+            if !body.is_external && !body.is_unsafe && !all_annotated.contains(&body.identity) {
+                selected_bodies.insert(body.identity.clone());
+            }
+        }
+    }
+    // The helpers the selected specification items reach, directly or through
+    // other helpers. Computed strictly from spec clauses (never in-body hints)
+    // so `Spec.lean`, `spec-surface.golden.json`, and `spec_span_map.json`
+    // remain byte-for-byte invariant under `--hint-span-map`.
     let index: BTreeMap<&str, usize> =
         a.helpers.iter().enumerate().map(|(i, h)| (h.name.as_str(), i)).collect();
     let mut pending = Vec::new();
@@ -614,6 +748,7 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
                 ast::Clause::Effect(_)
                 | ast::Clause::Target(_)
                 | ast::Clause::Claim(_)
+                | ast::Clause::VacuousOk(_)
                 | ast::Clause::Instantiate(_) => {}
             }
         }
@@ -631,12 +766,69 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
     let mut errors = Vec::new();
     let runtime = check::Uses::default();
     let mut helper_bodies = Vec::new();
+    let mut hint_sigs = BTreeMap::new();
     for &i in a.order.iter().filter(|&&i| reached[i]) {
         let h = &a.helpers[i];
+        if let Some(sig) = a.sigs.get(&h.name) {
+            hint_sigs.insert(
+                h.name.clone(),
+                check::HelperSig {
+                    lean_name: sig.lean_name.clone(),
+                    params: sig.params.clone(),
+                    ret: sig.ret,
+                },
+            );
+        }
         match check::lower_helper(h, &a.sigs, &runtime) {
             Ok(body) => helper_bodies.push((h, body)),
             Err(d) => errors.push(LowerError { file: h.file, diag: d }),
         }
+    }
+    // Any `#[anneal::pure]` helpers reachable only from in-body proof hints
+    // are emitted locally inside `Hints.lean` (`namespace Hints`), keeping
+    // `Spec.lean` and `spec-surface.golden.json` 100% hint-free.
+    let mut hint_local_helpers_lean = String::new();
+    if let Some(table) = &opts.hint_span_map {
+        let mut hint_pending = Vec::new();
+        hints::collect_hint_helper_calls(
+            sources,
+            table,
+            &hint_cfg,
+            opts.expanded_specs.as_ref(),
+            &selected_bodies,
+            &mut hint_pending,
+        );
+        let mut hint_reached = vec![false; a.helpers.len()];
+        while let Some(name) = hint_pending.pop() {
+            if let Some(&i) = index.get(name.as_str()) {
+                if !reached[i] && !std::mem::replace(&mut hint_reached[i], true) {
+                    check::calls_in(&a.helpers[i].body, &mut hint_pending);
+                }
+            }
+        }
+        for &i in a.order.iter().filter(|&&i| hint_reached[i]) {
+            let h = &a.helpers[i];
+            if let Some(sig) = a.sigs.get(&h.name) {
+                hint_sigs.insert(
+                    h.name.clone(),
+                    check::HelperSig {
+                        lean_name: check::helper_lean_name(&hints_ns, &h.name),
+                        params: sig.params.clone(),
+                        ret: sig.ret,
+                    },
+                );
+            }
+        }
+        let hint_runtime = check::Uses::default();
+        let mut hint_only_bodies = Vec::new();
+        for &i in a.order.iter().filter(|&&i| hint_reached[i]) {
+            let h = &a.helpers[i];
+            match check::lower_helper(h, &hint_sigs, &hint_runtime) {
+                Ok(body) => hint_only_bodies.push((h, body)),
+                Err(d) => errors.push(LowerError { file: h.file, diag: d }),
+            }
+        }
+        hint_local_helpers_lean = emit::format_pure_helpers(&hint_only_bodies);
     }
     let mut lowered_fns = Vec::new();
     for f in selected {
@@ -649,6 +841,17 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         return Err(errors);
     }
     let res = resolve_capture_bodies(&lowered_fns, opts)?;
+    let selected_owned: Vec<ast::SpecFn> = lowered_fns.iter().map(|(f, _)| (*f).clone()).collect();
+    let hints_lean = maybe_lower_hints(
+        sources,
+        opts,
+        &lean_module,
+        &hints_ns,
+        &hint_sigs,
+        &hint_local_helpers_lean,
+        &selected_owned,
+        Some(&selected_bodies),
+    )?;
     let mut lowered = emit::emit(
         sources,
         &helper_bodies,
@@ -666,6 +869,13 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         opts.safety_docs != SafetyDocsPolicy::Allow,
     );
     lowered.warnings = safety_doc_warnings;
+    if hints_lean.is_some() {
+        lowered.hints_path = Some(match &lowered.module_path {
+            Some(path) => format!("{}/Hints.lean", path.strip_suffix(".lean").unwrap_or(path)),
+            None => "Hints.lean".to_string(),
+        });
+    }
+    lowered.hints_lean = hints_lean;
     Ok(lowered)
 }
 
@@ -726,6 +936,14 @@ struct Analysis {
 /// Parses `sources` and collects their items (sorted by path) and helpers,
 /// rejecting file-level misuse, duplicate targets, and colliding claims.
 fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), Vec<LowerError>> {
+    collect_with_hints(sources, None, &parse::HintCheckConfig::default())
+}
+
+fn collect_with_hints(
+    sources: &[Source],
+    hint_span_map: Option<&hint_sites::HintSiteTable>,
+    hint_cfg: &parse::HintCheckConfig,
+) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), Vec<LowerError>> {
     let mut errors = Vec::new();
     let mut fns = Vec::new();
     let mut helpers = Vec::new();
@@ -747,9 +965,9 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
             )
             .help(
                 "write `#[cfg_attr(anneal, anneal::spec(..))]`, `#[cfg_attr(anneal, \
-                 anneal::pure)]`, or `#[cfg_attr(anneal, anneal::vacuous_ok(..))]`; code that \
-                 is compiled only under `anneal` would make the specified crate differ from \
-                 the built one",
+                 anneal::pure)]`, `#[cfg_attr(anneal, anneal::model(..))]`, or \
+                 `#[cfg_attr(anneal, anneal::invariant(..))]`; code that is compiled only under \
+                 `anneal` would make the specified crate differ from the built one",
             );
             errors.push(LowerError { file: i, diag });
         }
@@ -758,10 +976,64 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
             errors.push(LowerError { file: i, diag: d });
             continue;
         }
-        for (span, code) in parse::ignored_anneal_paths(stream, &c.handled) {
+        let (captured_bodies, handled_call_sites, handled_inv_spans, check_body_coverage) =
+            match hint_span_map {
+                Some(table) => {
+                    let bodies: Vec<(u32, u32)> = table
+                        .captured_body_spans()
+                        .iter()
+                        .filter(|b| hints::find_source_for_file(sources, &b.file) == Some(i))
+                        .map(|b| (b.lo, b.hi))
+                        .collect();
+                    let handled_cs: Vec<(u32, u32)> = table
+                        .sites()
+                        .iter()
+                        .filter(|s| {
+                            hints::find_source_for_file(sources, &s.call_site.file) == Some(i)
+                        })
+                        .map(|s| (s.call_site.lo, s.call_site.hi))
+                        .collect();
+                    let handled_inv: Vec<(u32, u32)> = table
+                        .sites()
+                        .iter()
+                        .filter(|s| {
+                            hints::find_source_for_file(sources, &s.hint_invocation_span.file)
+                                == Some(i)
+                        })
+                        .map(|s| (s.hint_invocation_span.lo, s.hint_invocation_span.hi))
+                        .collect();
+                    let check_cov =
+                        table.schema_version() >= hint_sites::MIR_SPAN_MAP_SCHEMA_VERSION_V2;
+                    (bodies, handled_cs, handled_inv, check_cov)
+                }
+                None => (Vec::new(), Vec::new(), Vec::new(), false),
+            };
+        let sm = diag::SourceMap::new(&src.text);
+        let handled_inv_offsets =
+            parse::collect_handled_hint_byte_offsets(&src.text, &handled_inv_spans);
+        for (span, code) in parse::ignored_anneal_paths(stream.clone(), &c.handled) {
+            if code == "E_ANNEAL_IGNORED_ATTRIBUTE" {
+                let start_byte = sm.span(span).start_byte;
+                if handled_inv_offsets.contains(&start_byte) {
+                    continue;
+                }
+            }
             let diag = if code == "E_ANNEAL_UNSUPPORTED_IMPORT" {
                 Diagnostic::new(code, span, "importing or renaming `anneal` is not supported")
                     .help("write attributes with their full `anneal::` path")
+            } else if code == "E_ANNEAL_FORBIDDEN_ASSUME_HINT" {
+                Diagnostic::new(code, span, "`anneal::assume!` is forbidden in proof hints")
+                    .help("prove the property or use item-level `#[anneal::assume_stub(reason = \"...\")]`")
+            } else if code == "E_ANNEAL_RETIRED_ATTRIBUTE" {
+                Diagnostic::new(code, span, "retired `anneal::` attribute")
+                    .help("use `spec`, `pure`, `model`, or `invariant` (with `vacuous_ok = \"...\"` / `footprint = |self| E` clauses)")
+            } else if code == "E_ANNEAL_RETIRED_HINT_MACRO" {
+                Diagnostic::new(code, span, "retired `anneal::` hint macro").help(
+                    "use `loop_invariant!(P, decreases: R)` or `proof_assert!(P, by { ... })`",
+                )
+            } else if code == "E_ANNEAL_UNKNOWN_HINT_MACRO" {
+                Diagnostic::new(code, span, "unknown `anneal::` hint macro")
+                    .help("use one of `loop_invariant!`, `proof_assert!`, or `snapshot!`")
             } else {
                 Diagnostic::new(
                     code,
@@ -770,9 +1042,21 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
                 )
                 .help(
                     "write `#[anneal::...]` or `#[cfg_attr(anneal, anneal::...)]` on a free \
-                     function or impl method, and `anneal::external_spec!` at module level",
+                     function, impl method, struct, enum, or trait, and `anneal::external_spec!` \
+                     at module level",
                 )
             };
+            errors.push(LowerError { file: i, diag });
+        }
+        for diag in parse::check_hints_in_source(
+            stream,
+            &src.text,
+            &captured_bodies,
+            &handled_call_sites,
+            &handled_inv_spans,
+            hint_cfg,
+            check_body_coverage,
+        ) {
             errors.push(LowerError { file: i, diag });
         }
         fns.extend(c.fns.into_iter().map(|mut f| {
@@ -839,18 +1123,22 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
     Ok((fns, helpers))
 }
 
-/// Parses and checks every item of `sources`, lowering helper references
-/// into `namespace`.
-fn analyze(sources: &[Source], namespace: &str) -> Result<Analysis, Vec<LowerError>> {
-    analyze_with_quant_uses(sources, namespace, &BTreeMap::new())
-}
-
 pub(crate) fn analyze_with_quant_uses(
     sources: &[Source],
     namespace: &str,
     quant_uses: &BTreeMap<usize, Vec<check::QuantUse>>,
 ) -> Result<Analysis, Vec<LowerError>> {
-    let (fns, mut helpers) = collect(sources)?;
+    analyze_with_hints(sources, namespace, quant_uses, None, &parse::HintCheckConfig::default())
+}
+
+fn analyze_with_hints(
+    sources: &[Source],
+    namespace: &str,
+    quant_uses: &BTreeMap<usize, Vec<check::QuantUse>>,
+    hint_span_map: Option<&hint_sites::HintSiteTable>,
+    hint_cfg: &parse::HintCheckConfig,
+) -> Result<Analysis, Vec<LowerError>> {
+    let (fns, mut helpers) = collect_with_hints(sources, hint_span_map, hint_cfg)?;
     let mut errors = Vec::new();
 
     // Helper signatures, duplicate names, and a call-graph order that puts

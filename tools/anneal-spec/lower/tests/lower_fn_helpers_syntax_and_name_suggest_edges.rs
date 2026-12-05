@@ -153,7 +153,6 @@ fn lower_fn_effects_safety_uses_never_and_const_int_lit() {
         Ty::Int(U8),
         true,
         vec![
-            Clause::Effect(Effect::Total),
             Clause::SafetyRequires(expr(ExprKind::Binary(
                 BinOp::Gt,
                 boxed(ExprKind::Ident("x".into())),
@@ -180,15 +179,9 @@ fn lower_fn_effects_safety_uses_never_and_const_int_lit() {
     );
     chk_fn(
         Ty::Unit,
-        vec![Clause::Effect(Effect::Total), Clause::Effect(Effect::MayDiverge)],
+        vec![Clause::MaxSteps(expr(ExprKind::Int(1, None))), Clause::Effect(Effect::MayDiverge)],
         "E_ANNEAL_CONFLICTING_EFFECTS",
-        "`total`",
-    );
-    chk_fn(
-        Ty::Unit,
-        vec![Clause::Effect(Effect::NoPanic), Clause::Effect(Effect::MayPanic)],
-        "E_ANNEAL_CONFLICTING_EFFECTS",
-        "`no_panic`",
+        "`max_steps`",
     );
     chk_fn(
         Ty::Never,

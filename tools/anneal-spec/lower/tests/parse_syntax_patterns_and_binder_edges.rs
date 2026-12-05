@@ -102,53 +102,48 @@ fn parse_signature_clause_trait_and_helper_guards() {
     let cases = [
         (
             "#[spec(no_abort)] fn f();",
-            "E_ANNEAL_UNSUPPORTED_CLAUSE",
-            "`no_abort` is not supported: aborting is already ruled out in \
-             `v1`/`v2-module` and by default in `v2-specs` (use `no_panic` \
-             or omit it)",
+            "E_ANNEAL_REDUNDANT_EFFECT_DEFAULT",
+            "`no_abort` is redundant: total, panic-free, abort-free normal return is \
+             already the default",
         ),
         (
-            "#[spec(total)] fn f() -> Self;",
+            "#[spec] fn f() -> Self;",
             "E_ANNEAL_UNSUPPORTED_TYPE",
             "`Self` is only meaningful inside an `impl` block",
         ),
         (
-            "#[spec(total)] fn f() -> *const u8;",
+            "#[spec] fn f() -> *const u8;",
             "E_ANNEAL_UNSUPPORTED_TYPE",
             "is not supported by profile v1 specifications",
         ),
         (
-            "#[spec(total)] fn f<T>(x: T);",
+            "#[spec] fn f<T>(x: T);",
             "E_ANNEAL_UNSUPPORTED_TYPE",
             "generic functions are not supported",
         ),
         (
-            "#[spec(total)] fn f(x: u8) where u8: Copy;",
+            "#[spec] fn f(x: u8) where u8: Copy;",
             "E_ANNEAL_UNSUPPORTED_TYPE",
             "generic functions are not supported",
         ),
         (
-            "impl Tr for u8 { #[spec(total)] fn f(&self); }",
+            "impl Tr for u8 { #[spec] fn f(&self); }",
             "E_ANNEAL_UNSUPPORTED_TYPE",
             "only a by-value `self` receiver is supported",
         ),
         (
-            "#[spec(total)] fn f(self);",
+            "#[spec] fn f(self);",
             "E_ANNEAL_UNSUPPORTED_TYPE",
             "`self` is only meaningful inside an `impl` block",
         ),
         (
-            "impl Tr for u8 { #[spec(total)] fn f(self, self); }",
+            "impl Tr for u8 { #[spec] fn f(self, self); }",
             "E_ANNEAL_SPEC_SYNTAX",
             "unexpected second method receiver",
         ),
+        ("#[spec] fn f(x: u8, x: u8);", "E_ANNEAL_SPEC_SYNTAX", "duplicate parameter name `x`"),
         (
-            "#[spec(total)] fn f(x: u8, x: u8);",
-            "E_ANNEAL_SPEC_SYNTAX",
-            "duplicate parameter name `x`",
-        ),
-        (
-            "#[spec(total)] fn f((a, b): (u8, u8));",
+            "#[spec] fn f((a, b): (u8, u8));",
             "E_ANNEAL_SPEC_SYNTAX",
             "parameters must be plain identifiers",
         ),
@@ -158,12 +153,7 @@ fn parse_signature_clause_trait_and_helper_guards() {
             "is reserved for an intrinsic or is not an ASCII identifier",
         ),
         (
-            "#[pure] fn abs_diff(x: u8) -> u8 { x }",
-            "E_ANNEAL_RESERVED_HELPER_NAME",
-            "is reserved for an intrinsic or is not an ASCII identifier",
-        ),
-        (
-            "#[pure] fn wrapping_foo(x: u8) -> u8 { x }",
+            "#[pure] fn no_overflow_foo(x: u8) -> u8 { x }",
             "E_ANNEAL_RESERVED_HELPER_NAME",
             "is reserved for an intrinsic or is not an ASCII identifier",
         ),
@@ -177,45 +167,33 @@ fn parse_signature_clause_trait_and_helper_guards() {
             "E_ANNEAL_IMPURE_SPEC_EXPR",
             "helper body must be `let` statements followed by an expression",
         ),
+        ("impl Tr<u8> for S { #[spec] fn f(self); }", "E_ANNEAL_SPEC_SYNTAX", "expected `for`"),
         (
-            "impl Tr<u8> for S { #[spec(total)] fn f(self); }",
-            "E_ANNEAL_SPEC_SYNTAX",
-            "expected `for`",
-        ),
-        (
-            "impl Tr for S<u8> { #[spec(total)] fn f(self); }",
+            "impl Tr for S<u8> { #[spec] fn f(self); }",
             "E_ANNEAL_UNSUPPORTED_TYPE",
             "is not supported by profile v1 specifications",
         ),
         ("fn f();", "E_ANNEAL_SPEC_SYNTAX", "a function declared in `external_spec!` needs"),
         ("#[pure] fn h(x: u8) -> u8;", "E_ANNEAL_SPEC_SYNTAX", "helper needs a body"),
         (
-            "#[spec(total)] fn f() {}",
+            "#[spec] fn f() {}",
             "E_ANNEAL_SPEC_SYNTAX",
             "functions declared in `external_spec!` take no body",
         ),
         ("#[spec(target = 1)] fn f();", "E_ANNEAL_SPEC_SYNTAX", "`target` takes a string literal"),
         ("#[spec(claim = 1)] fn f();", "E_ANNEAL_SPEC_SYNTAX", "`claim` takes a string literal"),
-        (
-            "#[pure] #[spec(total)] fn h(x: u8) -> u8 { x }",
-            "E_ANNEAL_SPEC_SYNTAX",
-            "cannot also carry",
-        ),
+        ("#[pure] #[spec] fn h(x: u8) -> u8 { x }", "E_ANNEAL_SPEC_SYNTAX", "cannot also carry"),
         (
             "#[pure] #[vacuous_ok(reason = \"ok\")] fn h(x: u8) -> u8 { x }",
-            "E_ANNEAL_VACUOUS_OK_REASON",
-            "`vacuous_ok` has no effect",
+            "E_ANNEAL_RETIRED_ATTRIBUTE",
+            "retired",
         ),
         (
-            "#[spec(total)] #[vacuous_ok(reason = \"a\\u{200B}b\")] fn f();",
+            "#[spec(vacuous_ok = \"a\\u{200B}b\")] fn f();",
             "E_ANNEAL_VACUOUS_OK_REASON",
             "without control or invisible characters",
         ),
-        (
-            "#[spec(total)] #[spec(total)] fn f();",
-            "E_ANNEAL_DUPLICATE_CLAUSE",
-            "an item may carry at most one",
-        ),
+        ("#[spec] #[spec] fn f();", "E_ANNEAL_DUPLICATE_CLAUSE", "an item may carry at most one"),
         ("#[pure(x)] fn h(x: u8) -> u8 { x }", "E_ANNEAL_SPEC_SYNTAX", "malformed"),
     ];
     for (body, code, needle) in cases {
@@ -277,7 +255,7 @@ fn check_max_steps_let_unify_and_binder_guards() {
             "the type of this integer literal cannot be inferred",
         ),
         (
-            "#[spec(total)] fn f(x__anneal: u8);",
+            "#[spec] fn f(x__anneal: u8);",
             "E_ANNEAL_RESERVED_PARAM_NAME",
             "identifiers containing `__anneal` are reserved",
         ),
@@ -312,17 +290,17 @@ fn check_max_steps_let_unify_and_binder_guards() {
             "on `u8` but not on other integer types",
         ),
         (
-            "#[spec(requires(saturating_neg(x) == 0u8))] fn f(x: u8);",
+            "#[spec(requires(x.saturating_neg() == 0u8))] fn f(x: u8);",
             "E_ANNEAL_SPEC_TYPE_MISMATCH",
             "only on signed integer types",
         ),
         (
-            "#[spec(target = \"a\", target = \"b\", total)] fn f();",
+            "#[spec(target = \"a\", target = \"b\")] fn f();",
             "E_ANNEAL_DUPLICATE_CLAUSE",
             "at most one `target` and one `claim` clause are allowed",
         ),
         (
-            "#[spec(claim = \"a\", claim = \"b\", total)] fn f();",
+            "#[spec(claim = \"a\", claim = \"b\")] fn f();",
             "E_ANNEAL_DUPLICATE_CLAUSE",
             "at most one `target` and one `claim` clause are allowed",
         ),

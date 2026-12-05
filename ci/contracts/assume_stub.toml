@@ -69,6 +69,11 @@ required_vector_ref = "tests/fixtures/assume_stub"
 require_all_vector_stems = true
 
 [[consumers]]
+path_prefix = "tools/anneal-spec/anneal/"
+language = "rust"
+test_entry = "tools/anneal-spec/anneal/tests/facade.rs"
+
+[[consumers]]
 path_prefix = "tools/anneal-spec/macros/"
 language = "rust"
 test_entry = "tools/anneal-spec/macros/tests/inert.rs"

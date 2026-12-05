@@ -99,6 +99,7 @@ const RODATA_ZST_SPEC: &str = include_str!("fixtures/profile_v2_rodata_zst/Spec.
 const RODATA_ZST_PROOF: &str = include_str!("fixtures/profile_v2_rodata_zst/Proof.lean");
 
 const ZEROCOPY_SOURCE_FILES: &[&str] = &[
+    "anneal_hints.rs",
     "byte_slice.rs",
     "byteorder.rs",
     "deprecated.rs",

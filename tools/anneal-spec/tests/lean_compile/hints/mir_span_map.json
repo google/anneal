@@ -1,0 +1,144 @@
+{
+  "schema_version": 2,
+  "hint_mode": "compact",
+  "captured_body_spans": [
+    {
+      "body": "rust-path-v1::count_up",
+      "file": "lib.rs",
+      "lo": 435,
+      "hi": 786
+    }
+  ],
+  "entries": [
+    {
+      "body": "rust-path-v1::count_up",
+      "block": 0,
+      "stmt": 0,
+      "call_site": {
+        "file": "lib.rs",
+        "lo": 472,
+        "hi": 500,
+        "line": 11,
+        "col": 5
+      },
+      "hint_invocation_span": {
+        "file": "lib.rs",
+        "lo": 472,
+        "hi": 500,
+        "line": 11,
+        "col": 5
+      },
+      "macro_ordinal": 0,
+      "macro_def_site": null,
+      "expansion_depth": 1,
+      "macro_path": "anneal::snapshot",
+      "in_scope_locals": [
+        {
+          "name": "n",
+          "status": "ok",
+          "local_id": 1,
+          "ty_index": 1,
+          "scope": 0,
+          "is_arg": true,
+          "arg_projection": null,
+          "init_state": "initialized",
+          "uninit_projections": []
+        }
+      ]
+    },
+    {
+      "body": "rust-path-v1::count_up",
+      "block": 2,
+      "stmt": 0,
+      "call_site": {
+        "file": "lib.rs",
+        "lo": 551,
+        "hi": 614,
+        "line": 14,
+        "col": 9
+      },
+      "hint_invocation_span": {
+        "file": "lib.rs",
+        "lo": 551,
+        "hi": 614,
+        "line": 14,
+        "col": 9
+      },
+      "macro_ordinal": 0,
+      "macro_def_site": null,
+      "expansion_depth": 1,
+      "macro_path": "anneal::loop_invariant",
+      "in_scope_locals": [
+        {
+          "name": "n",
+          "status": "ok",
+          "local_id": 1,
+          "ty_index": 1,
+          "scope": 0,
+          "is_arg": true,
+          "arg_projection": null,
+          "init_state": "initialized",
+          "uninit_projections": []
+        },
+        {
+          "name": "i",
+          "status": "ok",
+          "local_id": 2,
+          "ty_index": 2,
+          "scope": 0,
+          "is_arg": false,
+          "arg_projection": null,
+          "init_state": "initialized",
+          "uninit_projections": []
+        }
+      ]
+    },
+    {
+      "body": "rust-path-v1::count_up",
+      "block": 2,
+      "stmt": 1,
+      "call_site": {
+        "file": "lib.rs",
+        "lo": 623,
+        "hi": 755,
+        "line": 15,
+        "col": 9
+      },
+      "hint_invocation_span": {
+        "file": "lib.rs",
+        "lo": 623,
+        "hi": 755,
+        "line": 15,
+        "col": 9
+      },
+      "macro_ordinal": 0,
+      "macro_def_site": null,
+      "expansion_depth": 1,
+      "macro_path": "anneal::proof_assert",
+      "in_scope_locals": [
+        {
+          "name": "n",
+          "status": "ok",
+          "local_id": 1,
+          "ty_index": 1,
+          "scope": 0,
+          "is_arg": true,
+          "arg_projection": null,
+          "init_state": "initialized",
+          "uninit_projections": []
+        },
+        {
+          "name": "i",
+          "status": "ok",
+          "local_id": 2,
+          "ty_index": 2,
+          "scope": 0,
+          "is_arg": false,
+          "arg_projection": null,
+          "init_state": "initialized",
+          "uninit_projections": []
+        }
+      ]
+    }
+  ]
+}

@@ -11,6 +11,7 @@
 use super::*;
 
 const ZEROCOPY_SOURCE_FILES: &[&str] = &[
+    "anneal_hints.rs",
     "byte_slice.rs",
     "byteorder.rs",
     "deprecated.rs",

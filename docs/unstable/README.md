@@ -21,9 +21,8 @@ capabilities that are not yet ready for default verification.
   `ci/check_cartridges_lock.py` under `anneal-ci-tests`), and PR hygiene
   enforces the 90-day `review_by` horizon and graduation anti-laundering
   (`ci/check_pr_hygiene.py`). CLI flag parsing (`-Z <id>`,
-  `--anneal-unstable <id>`, and `cargo anneal -Z help`), inline specification
-  attribute validation (`#[anneal::feature(<id>)]` and
-  `E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE`), and receipt inspection, diffing, and
+  `--anneal-unstable <id>`, and `cargo anneal -Z help`), and receipt
+  inspection, diffing, and
   audit gating (`observed_anneal_unstable_features[]` and
   `--allow-anneal-unstable=<id>`, with `--allow-unmodeled-rust-feature` as the
   primary flag for unmodeled target Rust `#![feature(...)]` gates) are also

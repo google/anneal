@@ -42,10 +42,10 @@ fn wrap(attr: &str, sig: &str) -> String {
 /// specification that `zerocopy/src/lib.rs` writes inline.
 const USIZE_MAX_STEPS_SPEC: &str = "anneal::external_spec! {
     impl PointerMetadata for usize {
-        #[anneal::spec(terminates, no_panic, max_steps = 2, ensures(|ret| ret == elems))]
+        #[anneal::spec(max_steps = 2, ensures(|ret| ret == elems))]
         fn from_elem_count(elems: usize) -> Self;
 
-        #[anneal::spec(terminates, no_panic, max_steps = 2, ensures(|count| count == self))]
+        #[anneal::spec(max_steps = 2, ensures(|count| count == self))]
         fn to_elem_count(self) -> usize;
     }
 }
@@ -111,12 +111,12 @@ fn inline_and_external_max_steps_lower_to_identical_spec_lean() {
 pub trait PointerMetadata { fn from_elem_count(elems: usize) -> Self; fn to_elem_count(self) -> usize; }
 
 impl PointerMetadata for usize {
-    #[cfg_attr(anneal, anneal::spec(terminates, no_panic, max_steps = 2, ensures(|ret| ret == elems)))]
+    #[cfg_attr(anneal, anneal::spec(max_steps = 2, ensures(|ret| ret == elems)))]
     fn from_elem_count(elems: usize) -> usize {
         elems
     }
 
-    #[cfg_attr(anneal, anneal::spec(terminates, no_panic, max_steps = 2, ensures(|count| count == self)))]
+    #[cfg_attr(anneal, anneal::spec(max_steps = 2, ensures(|count| count == self)))]
     fn to_elem_count(self) -> usize {
         self
     }
@@ -135,7 +135,7 @@ impl PointerMetadata for usize {
 #[test]
 fn max_steps_emits_tactic_free_nat_rec_and_honest_caveat() {
     let l = lower_one(&wrap(
-        "terminates, no_panic, max_steps = 34 * len + 540, ensures(|r| r == len)",
+        "max_steps = 34 * len + 540, ensures(|r| r == len)",
         "fn scan(len: usize) -> usize",
     ))
     .unwrap();
@@ -161,7 +161,7 @@ fn max_steps_emits_tactic_free_nat_rec_and_honest_caveat() {
     // `math(...)` wrapper inside `max_steps` lowers identically to the bare
     // mathematical expression.
     let l_math = lower_one(&wrap(
-        "terminates, no_panic, max_steps = math(34 * len + 540), ensures(|r| r == len)",
+        "max_steps = math(34 * len + 540), ensures(|r| r == len)",
         "fn scan(len: usize) -> usize",
     ))
     .unwrap();
@@ -194,10 +194,10 @@ fn constant_max_steps_uses_wildcard_query_binder() {
 fn max_steps_supports_guarded_div_mod_helpers_and_may_panic() {
     let l = lower_one(
         "anneal::external_spec! {
-            #[anneal::pure] fn extra(x: u16) -> u16 { wrapping_add(x, 4u16) }
+            #[anneal::pure] fn extra(x: u16) -> u16 { x.wrapping_add(4u16) }
             #[anneal::spec(
                 requires(d > 0usize),
-                max_steps = n / d + n % (2usize) + extra(k) + wrapping_mul(k, 2u16),
+                max_steps = n / d + n % (2usize) + extra(k) + k.wrapping_mul(2u16),
             )]
             fn chunked(n: usize, d: usize, k: u16);
         }",
@@ -373,7 +373,7 @@ fn max_steps_counts_guarded_unsigned_saturating_division() {
     let want = "(Int.toNat (Trusted.MirSemantics.intTdiv (specInt (specArg _q__anneal 0)) (specInt (specArg _q__anneal 1))))";
     assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
     expect_error(
-        &wrap("max_steps = saturating_div(n, d)", "fn f(n: u64, d: u64)"),
+        &wrap("max_steps = n.saturating_div(d)", "fn f(n: u64, d: u64)"),
         "E_ANNEAL_UNGUARDED_SPEC_DIV",
     );
 }
@@ -422,7 +422,8 @@ fn max_steps_matches_step_counts_against_ranges() {
 
 #[test]
 fn max_steps_span_map_records_exact_clause_span() {
-    let text = "anneal::external_spec! { #[anneal::spec(total, max_steps = 34 * n + 540)] fn f(n: usize); }";
+    let text =
+        "anneal::external_spec! { #[anneal::spec(max_steps = 34 * n + 540)] fn f(n: usize); }";
     let l = lower_one(text).unwrap();
     let map: serde_json::Value = serde_json::from_str(&l.span_map).unwrap();
     let entry = map["entries"]
@@ -452,13 +453,13 @@ fn max_steps_doc_comments_stay_within_80_columns() {
 
 #[test]
 fn max_steps_rejects_invalid_and_negative_forms_fail_closed() {
-    // Conflict with `may_diverge` in either order, plus `terminates` +
-    // `may_diverge` + `max_steps`.
+    // Conflict with `may_diverge` in either order, plus retired `terminates`
+    // failing closed with `E_ANNEAL_REDUNDANT_EFFECT_DEFAULT`.
     expect_error(&wrap("may_diverge, max_steps = 10", "fn f()"), "E_ANNEAL_CONFLICTING_EFFECTS");
     expect_error(&wrap("max_steps = 10, may_diverge", "fn f()"), "E_ANNEAL_CONFLICTING_EFFECTS");
     expect_error(
         &wrap("terminates, may_diverge, max_steps = 10", "fn f()"),
-        "E_ANNEAL_CONFLICTING_EFFECTS",
+        "E_ANNEAL_REDUNDANT_EFFECT_DEFAULT",
     );
 
     // Duplicate and malformed `max_steps` clauses.
@@ -491,7 +492,7 @@ fn max_steps_rejects_invalid_and_negative_forms_fail_closed() {
         "E_ANNEAL_SPEC_TYPE_MISMATCH",
     );
     expect_error(
-        &wrap("max_steps = wrapping_add(a, 1i8)", "fn f(a: i8)"),
+        &wrap("max_steps = a.wrapping_add(1i8)", "fn f(a: i8)"),
         "E_ANNEAL_SPEC_TYPE_MISMATCH",
     );
 

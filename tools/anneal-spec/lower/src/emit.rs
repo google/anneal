@@ -62,25 +62,44 @@ pub struct Lowered {
     /// Non-fatal diagnostics (for example, `/// # Safety` doc-comment drift
     /// when `--safety-docs=warn` is selected).
     pub warnings: Vec<LowerError>,
+    /// Zero-TCB `Hints.lean` (`TargetRole::Proof`) when `--hint-span-map` is
+    /// provided; `None` otherwise (`Spec.lean` stays 100% hint-free).
+    pub hints_lean: Option<String>,
+    /// Output path for `hints_lean` relative to the output directory
+    /// (`Specs/<crate>/<claim>/Hints.lean` for `Format::V2Module`, or
+    /// `Hints.lean` for `Format::V1`/`Format::V2Specs`); `None` when
+    /// `hints_lean` is `None`.
+    pub hints_path: Option<String>,
 }
 
 impl Lowered {
     /// The files to write, as paths relative to the output directory and
     /// their contents.
     pub fn outputs(&self) -> Vec<(&str, &str)> {
-        match &self.module_path {
+        let mut out = match &self.module_path {
             None if self.spec_closure.is_empty() => {
-                vec![("Spec.lean", &self.spec_lean), ("spec_span_map.json", &self.span_map)]
+                vec![
+                    ("Spec.lean", self.spec_lean.as_str()),
+                    ("spec_span_map.json", self.span_map.as_str()),
+                ]
             }
             None => vec![
-                ("Spec.lean", &self.spec_lean),
-                ("spec_span_map.json", &self.span_map),
-                ("spec-surface.golden.json", &self.spec_closure),
+                ("Spec.lean", self.spec_lean.as_str()),
+                ("spec_span_map.json", self.span_map.as_str()),
+                ("spec-surface.golden.json", self.spec_closure.as_str()),
             ],
             Some(path) => {
-                vec![(path, &self.spec_lean), ("spec-surface.golden.json", &self.spec_closure)]
+                vec![
+                    (path.as_str(), self.spec_lean.as_str()),
+                    ("spec-surface.golden.json", self.spec_closure.as_str()),
+                ]
             }
+        };
+        if let Some(hints) = &self.hints_lean {
+            let path = self.hints_path.as_deref().unwrap_or("Hints.lean");
+            out.push((path, hints.as_str()));
         }
+        out
     }
 }
 
@@ -331,22 +350,33 @@ fn emit_reaches_done_within_v2(w: &mut Writer<'_>) {
     );
 }
 
+fn format_pure_helper_decl(h: &PureFn, body: &str) -> String {
+    let params: Vec<String> =
+        h.params.iter().map(|p| format!("({} : {})", lean_ident(&p.name), lean_ty(p.ty))).collect();
+    let sep = if params.is_empty() { "" } else { " " };
+    format!(
+        "{}\nnoncomputable def pure_{}{sep}{} : {} :=\n  {body}",
+        doc_comment(&format!("`#[anneal::pure]` helper `{}`.", doc_text(&h.name))),
+        h.name,
+        params.join(" "),
+        lean_ty(h.ret),
+    )
+}
+
+pub(crate) fn format_pure_helpers(helpers: &[(&PureFn, String)]) -> String {
+    let mut out = String::new();
+    for (h, body) in helpers {
+        out.push('\n');
+        out.push_str(&format_pure_helper_decl(h, body));
+        out.push('\n');
+    }
+    out
+}
+
 fn emit_pure_helpers(w: &mut Writer<'_>, helpers: &[(&PureFn, String)]) {
     for (h, body) in helpers {
-        let params: Vec<String> = h
-            .params
-            .iter()
-            .map(|p| format!("({} : {})", lean_ident(&p.name), lean_ty(p.ty)))
-            .collect();
-        let sep = if params.is_empty() { "" } else { " " };
         w.push("");
-        let decl = format!(
-            "{}\nnoncomputable def pure_{}{sep}{} : {} :=\n  {body}",
-            doc_comment(&format!("`#[anneal::pure]` helper `{}`.", doc_text(&h.name))),
-            h.name,
-            params.join(" "),
-            lean_ty(h.ret),
-        );
+        let decl = format_pure_helper_decl(h, body);
         w.decl(&format!("pure_{}", h.name), &decl, h.file, h.span);
     }
 }
@@ -866,6 +896,8 @@ pub fn emit(
             spec_closure,
             module_path,
             warnings: Vec::new(),
+            hints_lean: None,
+            hints_path: None,
         };
     }
     let map = json!({
@@ -875,7 +907,15 @@ pub fn emit(
     });
     let mut span_map = serde_json::to_string_pretty(&map).expect("span map serializes");
     span_map.push('\n');
-    Lowered { spec_lean: w.text, span_map, spec_closure, module_path, warnings: Vec::new() }
+    Lowered {
+        spec_lean: w.text,
+        span_map,
+        spec_closure,
+        module_path,
+        warnings: Vec::new(),
+        hints_lean: None,
+        hints_path: None,
+    }
 }
 
 /// Emits Profile v2 `SpecsV2` + `SafeContractV2` (`EffectMaskV2.noAbort` vs.
@@ -1236,5 +1276,7 @@ fn emit_v2_specs(
         spec_closure: String::new(),
         module_path: None,
         warnings: Vec::new(),
+        hints_lean: None,
+        hints_path: None,
     }
 }

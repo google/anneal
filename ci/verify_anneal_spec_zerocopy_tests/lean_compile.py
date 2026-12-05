@@ -165,3 +165,75 @@ class LeanCompileCases:
                     RuntimeError, "generated module Specs/lean_compile/m__d.lean failed"
                 ):
                     verify_anneal_spec_zerocopy.run_lean_compile_check(args, work_mod)
+
+    def test_lean_compile_check_compiles_hints_fixture_and_rejects_warnings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec_root, _, _, _ = make_fixture(root)
+            hints_dir = spec_root / "tests/lean_compile/hints"
+            hints_dir.mkdir(parents=True)
+            (hints_dir / "lib.rs").write_text("pub fn count_up() {}\n", encoding="utf-8")
+            (hints_dir / "capture.json").write_text("{}", encoding="utf-8")
+            (hints_dir / "mir_span_map.json").write_text("{}", encoding="utf-8")
+
+            trusted = make_trusted_tree(root)
+            theory = root / "theory"
+            (theory / "Anneal/Framework").mkdir(parents=True)
+            (theory / "Anneal/Framework/StepWp.lean").write_text(
+                "prelude\nimport Trusted.MirSemantics\n", encoding="utf-8"
+            )
+            (theory / "Anneal/LoopInvV2.lean").write_text(
+                "prelude\npublic import Anneal.Framework.StepWp\n", encoding="utf-8"
+            )
+            args = SimpleNamespace(
+                src_root=spec_root,
+                trusted_lean=trusted,
+                theory_lean=theory,
+                lean=root / "lean",
+                lower=root / "lower",
+                timeout=30,
+            )
+            calls = []
+            listing = json.dumps([
+                {"target": "a", "claim": "c1", "file": "tests/lean_compile/spec.rs",
+                 "kind": "external"}
+            ])
+
+            def clean(cmd, **kwargs):
+                calls.append((cmd, kwargs.get("env")))
+                out = listing if "--list-targets" in cmd else ""
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+
+            work = root / "work"
+            work.mkdir()
+            with mock.patch("verify_anneal_spec_zerocopy.subprocess.run", side_effect=clean):
+                result = verify_anneal_spec_zerocopy.run_lean_compile_check(args, work)
+            self.assertEqual(
+                result,
+                {"status": "compiled", "trusted_modules": 3, "v2_modules": 1, "hints_modules": 2},
+            )
+            lean_files = [cmd[-1] for cmd, _ in calls if cmd[0] == str(args.lean)]
+            self.assertIn(str(theory / "Anneal/Framework/StepWp.lean"), lean_files)
+            self.assertIn(str(theory / "Anneal/LoopInvV2.lean"), lean_files)
+            self.assertLess(
+                lean_files.index(str(theory / "Anneal/Framework/StepWp.lean")),
+                lean_files.index(str(theory / "Anneal/LoopInvV2.lean")),
+            )
+            self.assertIn(str(work / "lean-compile/hints_v1/Hints.lean"), lean_files)
+            self.assertIn(
+                str(work / "lean-compile/hints_v2/Specs/lean_compile/count_up/Hints.lean"),
+                lean_files,
+            )
+
+            def warns_on_hints(cmd, **_kwargs):
+                if cmd[-1].endswith("Hints.lean"):
+                    return subprocess.CompletedProcess(cmd, 0, "Hints.lean:1:0: warning: x\n", "")
+                return clean(cmd)
+
+            work_bad = root / "work-bad"
+            work_bad.mkdir()
+            with mock.patch(
+                "verify_anneal_spec_zerocopy.subprocess.run", side_effect=warns_on_hints
+            ):
+                with self.assertRaisesRegex(RuntimeError, "generated Hints.lean failed"):
+                    verify_anneal_spec_zerocopy.run_lean_compile_check(args, work_bad)

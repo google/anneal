@@ -15,12 +15,18 @@ and lowers them to a declarative `Spec.lean` built on
 summary, emitting explicit `isUnsafe`, ABI, parameter `MirTy`, and return
 `MirTy` signatures for every `MirVerifiedEntry`.
 
+- `anneal/` (`anneal`): zero-dependency `#![no_std]` facade (target MSRV
+  `1.56.0`, verified in CI on the pinned stable toolchain,
+  `default = []`, optional `features = ["spec"]` re-exporting syntax-checking
+  attributes `spec`, `pure`, `model`, `invariant` from `anneal-spec-macros`),
+  and zero-cost `;`-terminated statement-position in-body proof hints
+  (`loop_invariant!`, `proof_assert!`, `snapshot!`).
 - `lower/` (`anneal-spec-lower`): the parser, checker, and emitter, plus a CLI
   that writes or checks `Spec.lean`, `spec_span_map.json`, and
-  `spec-surface.golden.json`, or span-free per-claim Lean modules paired with
-  `spec-surface.golden.json`.
-- `macros/` (`anneal-spec`, imported as `anneal`): inert attributes that only
-  check clause syntax, for crates that choose to depend on them.
+  `spec-surface.golden.json` (or span-free per-claim Lean modules), and when
+  `--hint-span-map` is given, lowers in-body hints to zero-TCB `Hints.lean`.
+- `macros/` (`anneal-spec-macros`): inert procedural macro attributes that
+  check clause and invariant syntax when `anneal` enables `features = ["spec"]`.
 - `obligations/` (`anneal-obligations`): `cargo anneal-obligations`, which
   reports one evidence tier per function from receipts, requests, and these
   specifications (see its [README](obligations/README.md)).
@@ -48,11 +54,11 @@ Out-of-tree companion file (no change to the specified crate):
 ```rust
 anneal::external_spec! {
     impl PointerMetadata for usize {
-        #[anneal::spec(total, ensures(|ret| ret == elems))]
+        #[anneal::spec(ensures(|ret| ret == elems))]
         fn from_elem_count(elems: usize) -> Self;
     }
     mod util::macros {
-        #[anneal::spec(total)]
+        #[anneal::spec]
         unsafe fn __unsafe();
     }
 }
@@ -62,20 +68,55 @@ Inline, without any dependency (`rustc` strips an inactive `cfg_attr` before
 name resolution; add `--check-cfg=cfg(anneal)` to silence `unexpected_cfgs`):
 
 ```rust
-#[cfg_attr(anneal, anneal::spec(total, ensures(|ret| ret == elems)))]
+#[cfg_attr(anneal, anneal::spec(ensures(|ret| ret == elems)))]
 fn from_elem_count(elems: usize) -> usize { elems }
 ```
 
 The `anneal` cfg may enable only these attributes, one per `cfg_attr`:
-`#[cfg_attr(anneal, A)]` where `A` is `anneal::spec(..)`, `anneal::pure`,
-`anneal::vacuous_ok(..)`, `anneal::assume_stub(..)`, or `anneal::feature(..)`.
+`#[cfg_attr(anneal, A)]` where `A` is in the closed set
+`anneal::{spec,pure,model,invariant}` (plus legacy unadvertised `assume_stub`).
+Bare zero-arg `#[anneal::spec]` specifies default total normal return.
+`#[anneal::invariant(Expr)]`, `#[anneal::invariant(name: Expr)]`,
+`#[anneal::model(...)]`, and bare `#[anneal::spec]` on traits are
+syntax-checked by the optional `anneal` proc-macro (`features = ["spec"]`),
+while `anneal-spec-lower` currently fails closed with
+`E_ANNEAL_UNSUPPORTED_ATTRIBUTE` until semantic lowering into `Spec.lean` is
+implemented. Retired attributes (`trait_spec`, `law`,
+`lender_footprint`, `vacuous_ok`, `feature`) fail closed with
+`E_ANNEAL_RETIRED_ATTRIBUTE`.
+
 Anything else conditional on `anneal` (`#[cfg(anneal)]`, a compound predicate
 such as `cfg_attr(any(anneal, test), ..)`, or `cfg!(anneal)`) would make the
 crate the specifications describe differ from the crate users build, so it is
 rejected in every input file. Because a macro can assemble a cfg predicate from
 tokens that are never adjacent in the source, the identifier `anneal` is
 reserved: it may appear only as such a `cfg_attr` predicate or at the start of
-an `anneal::{spec,pure,vacuous_ok,assume_stub,feature,external_spec}` path.
+an item attribute, out-of-tree `anneal::external_spec!`, or one of the three
+closed `;`-terminated statement-position proof hint macros:
+
+- `anneal::loop_invariant!(P);` / `anneal::loop_invariant!(P, decreases: R);` /
+  `anneal::loop_invariant!(decreases: R);` /
+  `anneal::loop_invariant!(lean: "...");`
+- `anneal::proof_assert!(P);` / `anneal::proof_assert!(P, by { ... });`
+  (`anneal::proof_assert!(P, lean: "...");` is accepted as inert tokens by the
+  facade, syntax-checked by `anneal-spec-lower`'s parser, and currently fails
+  closed in `anneal-spec-lower` with `E_ANNEAL_UNSUPPORTED_HINT_CLAUSE` until
+  tactic emission is implemented)
+- `anneal::snapshot!(name = E);`
+
+Hints expand to `{{}}` and must terminate with `;`; tail-position hints fail
+closed with `E_ANNEAL_HINT_TAIL_POSITION`, and retired `assert_by!` /
+`decreases!` fail closed with `E_ANNEAL_RETIRED_HINT_MACRO`. Zero-dependency
+crates (such as `zerocopy`) can define a crate-local 3-macro shim
+(`crate::anneal_hints`) and pass `--hint-marker-path <CANONICAL_PATH>` (and
+optional `--hint-marker-verb <PATH>=<VERB>`) so `Spec.lean` remains the
+human-reviewed Specification-role statement and `Hints.lean` stays zero-TCB
+(`Hints.lean` — or `Specs/<crate>/<claim>/Hints.lean` under
+`--format v2-module` — is emitted only when `--hint-span-map` and matching
+`--capture-json` are provided; `Spec.lean` stays 100% hint-free and rejects
+`lean: "..."` with `E_ANNEAL_RAW_LEAN_IN_SPEC`). Downstreams enabling
+`-D unexpected_cfgs` on `rustc >= 1.80` should emit
+`cargo:rustc-check-cfg=cfg(anneal)` from their own `build.rs`.
 
 Lower a unit with:
 
@@ -110,15 +151,14 @@ When `--capture-json` is given, every specified item must match a captured
 | `requires(P)` | Behavioral precondition. On an `unsafe fn` it is also the caller's safety obligation. On a safe `fn` it can never excuse undefined behavior. |
 | `safety_requires(P)` | Caller safety obligation of an `unsafe fn` that does not restrict the behavioral domain. Rejected on safe functions. |
 | `ensures(\|ret\| Q)` | Postcondition on normal return. |
-| `terminates`, `may_diverge`, `may_unwind`, `may_panic`, `no_unwind`, `no_panic`, `total` | Effect mask. Under `--format v1` / `v2-module`, total normal return (`terminates := true`, `noUnwind := true`) is the default, `may_diverge` permits divergence (`terminates := false`) while keeping `noUnwind := true`, `may_unwind` / `may_panic` permit unwinding (`noUnwind := false`), and every contract rules out aborting. Under `--format v2-specs` (Profile v2 `SafeContractV2`, which models `--panic abort`), aborting is ruled out by default (`effects := EffectMaskV2.noAbort`, `postAbort := fun _ _ => False`), `may_panic` permits unconstrained aborts (`effects := { allowAbort := true }`, `postAbort := fun _ _ => True`), and `may_unwind` is rejected. Positive synonyms (`total`, `terminates`, `no_unwind`, `no_panic`) are idempotent. Contradicting `may_diverge` with `terminates`/`total` or `may_unwind`/`may_panic` with `no_unwind`/`no_panic`/`total` is rejected. Bare specs on `-> !` without a precondition or effect opt-out are rejected. `no_abort` is rejected because aborting is already ruled out in `v1` / `v2-module` and by default in `v2-specs` (use `no_panic` or omit it). |
+| `may_diverge`, `may_unwind`, `may_panic` | Negative effect opt-outs. Total, panic-free, abort-free normal return (`terminates := true`, `noUnwind := true`, `allowAbort := false`) is the default (write bare `#[anneal::spec]` when no other clauses remain). `may_diverge` permits divergence (`terminates := false`); `may_panic` permits panics/aborts (`noUnwind := false` in `v1`/`v2-module`, `allowAbort := true` in `v2-specs`); `may_unwind` permits unwinding in `v1`/`v2-module` and is rejected under `--format v2-specs`. Positive default synonyms (`total`, `terminates`, `no_panic`, `no_unwind`, `no_abort`) fail closed with `E_ANNEAL_REDUNDANT_EFFECT_DEFAULT`. Bare specs on `-> !` without a precondition or effect opt-out are rejected. |
 | `max_steps = E` | Upper bound (`Nat`) on deterministic MIR `Step` transitions over unsigned entry arguments (an algorithmic step budget, not physical wall-clock time or hardware cycles). Implies `terminates`, rejects `may_diverge`, and rejects signed values, unary `-`, and subtraction `-` so bounds never silently clamp below zero. |
 | `target = "path"` | Overrides the derived item path, in both attachment forms. Required on inherent `impl` methods. Only characters of a Rust item path are accepted. |
 | `claim = "C"` | Puts the item in verification claim `C`, which `--claim C` selects. `C` is 1 to 64 ASCII letters, digits, and `_`, starting with a letter, and not an Anneal module root, a reserved Lean name, or a name such as `panic` that specifications may not use. Without it, an item is alone in the claim derived from its path: `::` becomes `__`, `<T as Tr>` becomes `impl_Tr_for_T` (`impl_Tr_for_unit` for `()`), any other character becomes `_`, and a `c_` prefix is added if the result does not start with a letter. A derived claim may not coincide with another item's claim (`<usize as PointerMetadata>::from_elem_count` is in `impl_PointerMetadata_for_usize__from_elem_count`). |
 | `instantiate = [["u8"], ...]` | Generic instantiations to verify. Parsed and validated, but rejected by profile v1, which has no generics. |
-| `#[anneal::pure]` | A non-recursive, side-effect-free helper usable in clauses. Its name must be an ASCII identifier other than `math`, `old`, `abs_diff`, `wrapping_*`, `no_overflow_*`, or `saturating_*`, and its parameters may not be named `Int`, `Nat`, `True`, `False`, `Trusted`, `Min`, `Max`, `Spec`, `Specs`, or `_root_`. |
-| `#[anneal::vacuous_ok(reason = "...")]` | Waives the check that the precondition admits some input. |
-| `#[anneal::assume_stub(reason = "...")]` | Syntax- and conflict-checked marker for a function, associated function, or `extern "Rust"` declaration stubbed during MIR capture (`isExternal := true`). Because the inert `anneal::assume_stub` proc-macro expands away before HIR and `anneal-rustc-capture` does not set `--cfg anneal`, crates using this proc-macro crate or `#[cfg_attr(anneal, anneal::assume_stub(...))]` must also pass `--assume-stub <DEF_PATH>` to `cargo anneal verify` / `anneal-rustc-capture` (or set `scope.assumed_stubs` in `request.json`; recommended on stable Rust). Direct in-source HIR stubbing without `--assume-stub` requires a bare tool attribute under `#![feature(register_tool)] #![register_tool(anneal)]` with `--allow-unstable-feature=register_tool` (without importing the `anneal` proc-macro crate). |
-| `#[anneal::feature(<id>)]` | Declares an opt-in unstable specification feature validated against `PREVIEW_UNSTABLE_FEATURES`. |
+| `vacuous_ok = "..."` | Waives the check that the precondition (or `#[anneal::model(...)]` view) admits some input. |
+| `#[anneal::pure]` | A non-recursive, side-effect-free helper usable in clauses. Its name must be an ASCII identifier other than `math`, `old`, or `no_overflow_*`, and its parameters may not be named `Int`, `Nat`, `True`, `False`, `Trusted`, `Min`, `Max`, `Spec`, `Specs`, `Hints`, or `_root_`. |
+| `#[anneal::assume_stub(reason = "...")]` | Unadvertised legacy syntax- and conflict-checked marker for a function, associated function, or `extern "Rust"` declaration stubbed during MIR capture (`isExternal := true`). For stable crates, pass `--assume-stub <DEF_PATH>` to `cargo anneal verify` / `anneal-rustc-capture` (or set `scope.assumed_stubs` in `request.json`). Direct in-source HIR stubbing without `--assume-stub` requires a bare tool attribute under `#![feature(register_tool)] #![register_tool(anneal)]` with `--allow-unstable-feature=register_tool` (without importing the `anneal` proc-macro crate). |
 
 Expressions: `true`/`false`, integer literals (with optional suffix), byte
 literals such as `b'a'`, which are `u8`s as in Rust, the integer constants
@@ -126,23 +166,26 @@ literals such as `b'a'`, which are `u8`s as in Rust, the integer constants
 parameters, the `ensures` binder, `!`, unary `-`, `&&`, `||`, `==>`
 (right-associative), `<==>`, comparisons, `+ - * / %`, `& | ^ << >>` and `!`
 on integers, `e as T` casts to fixed-width integer types, the integer methods
-below, helper calls, `math(e)`/`math { e }`,
-`wrapping_{add,sub,mul,neg,shl,shr}`, `no_overflow_{add,sub,mul,neg,div}`,
-`saturating_{add,sub,mul,neg,div}`, `abs_diff`, `if c { a } else { b }` (with
-`else if` chains), `match s { pat => e, .. }`, `matches!(e, pat)`, and blocks
-`{ let x = e; .. value }`. Types: `bool`, `()`, and fixed-width integers.
+below (including `.wrapping_{add,sub,mul,neg,shl,shr}`,
+`.saturating_{add,sub,mul,neg,div}`, and `.abs_diff`), helper calls,
+`math(e)`/`math { e }`, `no_overflow_{add,sub,mul,neg,div}`,
+`if c { a } else { b }` (with `else if` chains), `match s { pat => e, .. }`,
+`matches!(e, pat)`, and blocks `{ let x = e; .. value }`. Types: `bool`, `()`,
+and fixed-width integers.
 
 Every integer lowers to its mathematical `Int` value via `scalarAsInt`.
 Arithmetic on machine integers must say what it means: `math(a) + math(b)` is
-unbounded, `wrapping_add(a, b)` is modular, `saturating_add(a, b)` clamps the
+unbounded, `a.wrapping_add(b)` is modular, `a.saturating_add(b)` clamps the
 sum to the type's range, and `no_overflow_add(a, b)` states that the
 mathematical sum is in range. The `_neg` forms negate one operand, and
-`saturating_neg` takes only a signed operand, as in Rust. The `_div` forms
+`a.saturating_neg()` takes only a signed operand, as in Rust. The `_div` forms
 take the truncated quotient `intTdiv a b` and need a divisor guarded as for
-`/`; only `MIN / -1` overflows, so `saturating_div` gives `MAX` there and is
-plain `intTdiv a b` on unsigned operands. `abs_diff(a, b)` is
-the distance between `a` and `b`, of the unsigned type of their width, as
-`i8::abs_diff` returns `u8`. These intrinsics take operands of one
+`/`; only `MIN / -1` overflows, so `a.saturating_div(b)` gives `MAX` there and
+is plain `intTdiv a b` on unsigned operands. `a.abs_diff(b)` is the distance
+between `a` and `b`, of the unsigned type of their width, as `i8::abs_diff`
+returns `u8`. Calling `wrapping_*`, `saturating_*`, or `abs_diff` as a free
+function fails closed with `E_ANNEAL_USE_METHOD_SYNTAX` unless shadowed by a
+user `#[anneal::pure]` helper. These operations take operands of one
 fixed-width integer type, even inside `math`, where their result is
 mathematical. A saturating result lowers to
 `(let «saturating» : Int := e; if «saturating» < lo then lo else ..)`, which
@@ -160,7 +203,7 @@ ones through their remainder modulo `2^bits`, and `!a` to `MAX - a` or
 below the bit width of `a`, through `Trusted.MirSemantics.intShiftLeft`
 (reduced into the type's range) and `intShiftRight` (arithmetic on signed
 types). Rust panics on, or masks, a larger or non-constant amount, so those
-are rejected; `wrapping_shl(a, n)` and `wrapping_shr(a, n)` take a `u32` `n`
+are rejected; `a.wrapping_shl(n)` and `a.wrapping_shr(n)` take a `u32` `n`
 modulo the bit width, as in Rust. In `max_steps`, these operators may supply
 unsigned step counts.
 
@@ -182,9 +225,10 @@ integer must be. Any other target, including `bool` and `()`, is rejected. In
 `max_steps`, a cast to an unsigned type is a step count.
 
 A fixed-width integer has these methods, which bind tighter than every operator,
-as in Rust, so `!a.min(b)` is `!(a.min(b))`. Each intrinsic above except `math`
-is also a method whose receiver is its first operand: `a.wrapping_add(b)` is
-`wrapping_add(a, b)`. `a.min(b)` and `a.max(b)` lower to Lean's `Min.min` and
+as in Rust, so `!a.min(b)` is `!(a.min(b))`. `no_overflow_*` also accepts
+method syntax (`a.no_overflow_add(b)`), while `wrapping_*`, `saturating_*`,
+and `abs_diff` use Rust method syntax exclusively (`a.wrapping_add(b)`).
+`a.min(b)` and `a.max(b)` lower to Lean's `Min.min` and
 `Max.max`, which evaluate each operand once. `a.clamp(lo, hi)` lowers to
 `Min.min (Max.max a lo) hi`; Rust panics when `lo > hi`, so its bounds must be
 constants in order, and `a.max(lo).min(hi)` states the same value for other
@@ -458,8 +502,8 @@ accepted: not other constants, not methods such as `usize::max_value()`, and
 not longer paths such as `core::usize::MAX`.
 
 The following parse but are rejected by the profile v1 lowering:
-`old`, `cases`, `modifies`, `ensures_err`, `ensures_unwind`, `after_expiry`,
-`decreases`, `witness`, `must_reject`, references, slices, and generics.
+`old`, `modifies`, `ensures_unwind`, `after_expiry`, references, slices, and
+generics.
 
 ## Diagnostics
 
@@ -487,10 +531,22 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_SPEC_TYPE_MISMATCH` / `E_ANNEAL_SPEC_LITERAL_RANGE` / `E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED` | ill-typed expressions |
 | `E_ANNEAL_SPEC_SHADOWING` | an `ensures` binder that shadows a parameter, and a `let` or pattern binding that shadows a parameter, the `ensures` binder, an enclosing binding, or a helper |
 | `E_ANNEAL_PURE_RECURSION` | recursive helpers |
-| `E_ANNEAL_UNSUPPORTED_CLAUSE` / `E_ANNEAL_UNKNOWN_CLAUSE` / `E_ANNEAL_UNKNOWN_ATTRIBUTE` / `E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE` | clauses outside profile v1 or unknown `#[anneal::feature(<id>)]` identifiers |
+| `E_ANNEAL_UNSUPPORTED_CLAUSE` / `E_ANNEAL_UNKNOWN_CLAUSE` / `E_ANNEAL_UNKNOWN_ATTRIBUTE` / `E_ANNEAL_RETIRED_ATTRIBUTE` / `E_ANNEAL_REDUNDANT_EFFECT_DEFAULT` | clauses outside profile v1, unknown/retired attributes (`trait_spec`, `law`, `lender_footprint`, `vacuous_ok`, `feature`), or retired positive effect defaults (`total`, `terminates`, `no_panic`, `no_unwind`, `no_abort`) |
+| `E_ANNEAL_USE_METHOD_SYNTAX` | retired free-function arithmetic duplicate (`wrapping_*`, `saturating_*`, `abs_diff`); use Rust method syntax |
 | `E_ANNEAL_UNSUPPORTED_TYPE` / `E_ANNEAL_SPEC_UNSUPPORTED_EXPR` | types, expressions, and `match` patterns outside profile v1 |
 | `E_ANNEAL_DUPLICATE_TARGET` / `E_ANNEAL_DUPLICATE_CLAUSE` / `E_ANNEAL_DUPLICATE_HELPER` / `E_ANNEAL_CONFLICTING_EFFECTS` / `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` | duplicates, conflicting effect qualifiers, and bare `-> !` total-normal specs |
-| `E_ANNEAL_IGNORED_ATTRIBUTE` | an `anneal::` item in a position the lowering does not read |
+| `E_ANNEAL_IGNORED_ATTRIBUTE` / `E_ANNEAL_IGNORED_HINT` | an `anneal::` attribute in an unread position, or an in-body hint inside a captured body that was not bound to an active MIR anchor |
+| `E_ANNEAL_HINT_TAIL_POSITION` | a proof hint in tail expression position inside a captured body without a trailing `;` |
+| `E_ANNEAL_UNKNOWN_HINT_MACRO` / `E_ANNEAL_RETIRED_HINT_MACRO` / `E_ANNEAL_FORBIDDEN_ASSUME_HINT` | unknown `anneal::<macro>!` invocation, retired `assert_by!`/`decreases!`, or forbidden in-body `anneal::assume!` |
+| `E_ANNEAL_RAW_LEAN_IN_SPEC` | `lean: "..."` inside `#[anneal::spec(...)]` (use `lean: "..."` only in zero-TCB hints) |
+| `E_ANNEAL_INVARIANT_OUTSIDE_LOOP` / `E_ANNEAL_DUPLICATE_DECREASES` / `E_ANNEAL_LOOP_INV_BOTH_RUST_AND_LEAN` | `loop_invariant!` outside a natural loop SCC, multiple `decreases:` clauses in one loop, or combining Rust `P` and `lean: "..."` in `loop_invariant!` |
+| `E_ANNEAL_CONFLICTING_PROOF_METHOD` / `E_ANNEAL_NESTED_PROOF_BY` / `E_ANNEAL_INVALID_PROOF_BY_STMT` | combining `by { ... }` with `lean: "..."`, nested `by { ... }`, or non-hint statements inside `proof_assert!(P, by { ... })` |
+| `E_ANNEAL_SNAPSHOT_NOT_DOMINATING` / `E_ANNEAL_SNAPSHOT_REASSIGN` | non-dominating or reassigned `snapshot!` binder |
+| `E_ANNEAL_OLD_NON_PARAM_LOCAL` / `E_ANNEAL_NESTED_OLD` | `old(...)` inside a hint referring to a non-parameter local (use `snapshot!`), or nested `old(old(...))` |
+| `E_ANNEAL_HINT_UNKNOWN_LOCAL` / `E_ANNEAL_HINT_MAYBE_UNINIT` / `E_ANNEAL_HINT_AMBIGUOUS_MACRO_BINDING` / `E_ANNEAL_HINT_UNSUPPORTED_DEBUG_PROJECTION` / `E_ANNEAL_HINT_CONST_DEBUGINFO` | unresolved, uninitialized/moved, macro-poisoned, projected, or const-debuginfo locals at a hint anchor |
+| `E_ANNEAL_MACRO_GENERATED_HINT_NEEDS_EXPAND` / `E_ANNEAL_MACRO_HINT_ORDINAL_MISMATCH` | macro-generated hint (`expansion_depth > 1`) missing `--expanded-specs` or mismatched ordinal count |
+| `E_ANNEAL_INVALID_HINT_SPAN_MAP` / `E_ANNEAL_INVALID_CAPTURE_JSON` / `E_ANNEAL_MISSING_CAPTURE_CFG` | invalid `mir_span_map.json` or `capture.json` binding, or missing hinted body CFG during hint lowering |
+| `E_ANNEAL_UNSUPPORTED_ATTRIBUTE` / `E_ANNEAL_UNSUPPORTED_HINT_CLAUSE` | parsed `anneal::` attribute (`#[anneal::invariant]`, `#[anneal::model]`, or trait `#[anneal::spec]`) or `proof_assert!(..., lean: "...")` clause not yet supported by Lean lowering |
 | `E_ANNEAL_BARE_OR_COMPOUND_CFG` | any use of the `anneal` cfg other than `cfg_attr(anneal, ..)` enabling `anneal::` specification attributes, and the identifier `anneal` anywhere but there or in an `anneal::` path |
 | `E_ANNEAL_CLAIM_COLLISION` | a claim derived from an item's path that equals another item's claim |
 | `E_ANNEAL_CHECK_NAME_COLLISION` | two distinct specified items whose mangled `emit-checks` wrapper/test identifiers collide |

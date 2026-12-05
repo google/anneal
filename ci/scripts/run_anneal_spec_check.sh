@@ -85,7 +85,10 @@ cd tools/anneal-spec
 cargo "+${STABLE}" clippy --locked --offline --workspace --all-targets \
   -- -A clippy::type_complexity -A clippy::unnecessary_lazy_evaluations \
   -D warnings
+cargo "+${STABLE}" clippy --locked --offline -p anneal --features spec \
+  --all-targets -- -D warnings
 cargo "+${STABLE}" test --locked --offline --workspace
+cargo "+${STABLE}" test --locked --offline -p anneal --features spec
 # Each checked-in `Spec.lean` must be exactly what `anneal-spec-lower`
 # generates from the unit's companion `spec.rs`. A unit with a
 # `spec_sources.json` instead lowers inline specifications from

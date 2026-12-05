@@ -15,8 +15,11 @@ use std::{
 };
 
 use anneal_spec_lower::{
+    ast::HintVerb,
     closure::parse_capture_json,
     emit_checks::{emit_checks, EmitChecksOptions, HarnessMode},
+    hint_sites::HintSiteTable,
+    hints::ExpandedHintsTable,
     list_targets, lower_with, module_path, Format, Options, SafetyDocsPolicy, Scope, Source,
 };
 
@@ -25,6 +28,9 @@ usage: anneal-spec-lower [--src-root DIR] [SELECTION] [--format v1|v2-module|v2-
                          [--crate-slug S] [--scope unit|crate]
                          [--capture-json FILE]
                          [--safety-docs error|warn|allow | --allow-safety-docs]
+                         [--hint-span-map FILE]
+                         [--hint-marker-path PATH]... [--hint-marker-verb PATH=VERB]...
+                         [--expanded-specs FILE] [--hints-out FILE]
                          (--out-dir DIR | --check DIR) FILE...
        anneal-spec-lower [--src-root DIR] --list-targets FILE...
        anneal-spec-lower emit-checks [--src-root DIR] [SELECTION]
@@ -63,7 +69,7 @@ to one specification unit. Every item in FILE... is checked, selected or not.
   --capture-json FILE
                     Synthesize default UB-freedom entries for unannotated safe
                     callees in FILE and fail closed on unannotated `unsafe`
-                    callees.
+                    callees; also binds `--hint-span-map` CFG anchors.
   --safety-docs error|warn|allow
                     Severity for byte-identical `/// # Safety` doc-comment
                     checks on functions with safety precondition clauses
@@ -74,6 +80,20 @@ to one specification unit. Every item in FILE... is checked, selected or not.
                     byte-identical.
   --allow-safety-docs
                     Alias for `--safety-docs=allow`.
+  --hint-span-map FILE
+                    Read `mir_span_map.json` (v1 or v2) to verify hint coverage
+                    and emit zero-TCB `Hints.lean` (`TargetRole::Proof`).
+  --hint-marker-path PATH
+                    Recognize additional canonical shim hint macro PATH
+                    (e.g. `zerocopy::anneal_hints::loop_invariant`). Repeatable.
+  --hint-marker-verb PATH=VERB
+                    Bind custom marker PATH to fixed hint verb VERB
+                    (`loop_invariant`, `proof_assert`, `snapshot`).
+  --expanded-specs FILE
+                    Read macro-expanded hint tokens (`expansion_depth > 1`,
+                    requires `--hint-span-map`).
+  --hints-out FILE  Write/check `Hints.lean` explicitly at FILE (requires
+                    `--hint-span-map`).
   --out-dir DIR     Write the output files under DIR.
   --check DIR       Exit 1 unless the output files under DIR already match
                     the lowering byte for byte.
@@ -142,6 +162,9 @@ fn run() -> Result<ExitCode, String> {
     let mut scope_given = false;
     let mut safety_docs_given = false;
     let mut capture_json_path: Option<PathBuf> = None;
+    let mut hint_span_map_path: Option<PathBuf> = None;
+    let mut expanded_specs_path: Option<PathBuf> = None;
+    let mut hints_out_path: Option<PathBuf> = None;
     let mut files = Vec::new();
     while let Some(a) = args.next() {
         let mut value =
@@ -184,6 +207,28 @@ fn run() -> Result<ExitCode, String> {
                 safety_docs_given = true;
                 opts.safety_docs = SafetyDocsPolicy::Allow;
             }
+            "--hint-span-map" => {
+                hint_span_map_path = Some(value("--hint-span-map")?.into());
+            }
+            "--hint-marker-path" => {
+                opts.hint_marker_paths.push(value("--hint-marker-path")?);
+            }
+            "--hint-marker-verb" => {
+                let raw = value("--hint-marker-verb")?;
+                let (path, verb_str) = raw.split_once('=').ok_or_else(|| {
+                    format!("--hint-marker-verb expects PATH=VERB, got `{raw}`\n\n{USAGE}")
+                })?;
+                let verb = HintVerb::parse_str(verb_str.trim()).ok_or_else(|| {
+                    format!("unknown hint verb `{verb_str}` in `--hint-marker-verb`\n\n{USAGE}")
+                })?;
+                opts.hint_marker_verbs.push((path.trim().to_owned(), verb));
+            }
+            "--expanded-specs" => {
+                expanded_specs_path = Some(value("--expanded-specs")?.into());
+            }
+            "--hints-out" => {
+                hints_out_path = Some(value("--hints-out")?.into());
+            }
             "--format" => {
                 format_given = true;
                 opts.format = match value("--format")?.as_str() {
@@ -213,9 +258,23 @@ fn run() -> Result<ExitCode, String> {
             || format_given
             || scope_given
             || safety_docs_given
-            || capture_json_path.is_some())
+            || capture_json_path.is_some()
+            || hint_span_map_path.is_some()
+            || !opts.hint_marker_paths.is_empty()
+            || !opts.hint_marker_verbs.is_empty()
+            || expanded_specs_path.is_some()
+            || hints_out_path.is_some())
     {
         return Err(format!("--list-targets takes no selection or format options\n\n{USAGE}"));
+    }
+    if hints_out_path.is_some() && hint_span_map_path.is_none() {
+        return Err(format!("--hints-out requires --hint-span-map\n\n{USAGE}"));
+    }
+    if hint_span_map_path.is_some() && capture_json_path.is_none() {
+        return Err(format!("--hint-span-map requires --capture-json\n\n{USAGE}"));
+    }
+    if expanded_specs_path.is_some() && hint_span_map_path.is_none() {
+        return Err(format!("--expanded-specs requires --hint-span-map\n\n{USAGE}"));
     }
     if let Some(cap_path) = &capture_json_path {
         let cap_text = fs::read_to_string(cap_path)
@@ -230,6 +289,21 @@ fn run() -> Result<ExitCode, String> {
         }
         opts.scope = parsed.scope;
         opts.capture = Some(parsed);
+        opts.capture_raw_json = Some(cap_text);
+    }
+    if let Some(hsm_path) = &hint_span_map_path {
+        let raw = fs::read_to_string(hsm_path)
+            .map_err(|e| format!("cannot read {}: {e}", hsm_path.display()))?;
+        let table = HintSiteTable::from_json_str(&raw)
+            .map_err(|e| format!("invalid {}: {e}", hsm_path.display()))?;
+        opts.hint_span_map = Some(table);
+    }
+    if let Some(exp_path) = &expanded_specs_path {
+        let raw = fs::read_to_string(exp_path)
+            .map_err(|e| format!("cannot read {}: {e}", exp_path.display()))?;
+        let exp = ExpandedHintsTable::parse(&raw)
+            .map_err(|e| format!("invalid {}: {e}", exp_path.display()))?;
+        opts.expanded_specs = Some(exp);
     }
     opts.validate().map_err(|e| format!("{e}\n\n{USAGE}"))?;
     if files.is_empty() {
@@ -281,10 +355,20 @@ fn run() -> Result<ExitCode, String> {
     match mode {
         Mode::Write(dir) => {
             for (name, bytes) in lowered.outputs() {
-                let path = dir.join(name);
+                let path = if Some(name) == lowered.hints_path.as_deref() {
+                    if let Some(out) = &hints_out_path {
+                        out.clone()
+                    } else {
+                        dir.join(name)
+                    }
+                } else {
+                    dir.join(name)
+                };
                 if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                    }
                 }
                 write(&path, bytes)?;
             }
@@ -293,7 +377,15 @@ fn run() -> Result<ExitCode, String> {
         Mode::Check(dir) => {
             let mut stale = false;
             for (name, bytes) in lowered.outputs() {
-                let path = dir.join(name);
+                let path = if Some(name) == lowered.hints_path.as_deref() {
+                    if let Some(out) = &hints_out_path {
+                        out.clone()
+                    } else {
+                        dir.join(name)
+                    }
+                } else {
+                    dir.join(name)
+                };
                 if fs::read_to_string(&path).ok().as_deref() != Some(bytes) {
                     eprintln!(
                         "anneal-spec-lower: {} is stale; regenerate it with --out-dir",

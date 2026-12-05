@@ -20,4 +20,4 @@ path = "src/main.rs"
 
 [dependencies]
 anneal-spec-lower = { path = "../lower" }
-serde_json = "1.0.154"
+serde_json = "1.0"

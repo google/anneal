@@ -58,8 +58,13 @@ NEG_UNIT = "02_unit_pointer_metadata"
 CLAIM_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 LEAN_COMPILE_FIXTURE = "tests/lean_compile"
 SPEC_IMPORT_ROOT = "Trusted.MirSemantics"
+HINTS_IMPORT_ROOT = "Anneal.LoopInvV2"
 TRUSTED_IMPORT_RE = re.compile(
     r"^[ \t]*(?:public[ \t]+)?import[ \t]+(Trusted(?:\.[A-Za-z0-9_]+)*)[ \t]*$",
+    re.M,
+)
+ANNEAL_IMPORT_RE = re.compile(
+    r"^[ \t]*(?:public[ \t]+)?import[ \t]+(Anneal(?:\.[A-Za-z0-9_]+)*)[ \t]*$",
     re.M,
 )
 
@@ -494,7 +499,7 @@ def discover_crate_units(zerocopy_proofs_dir, src_dir):
 # Scope `--safety-docs=allow` strictly to that unit while pinned to that
 # revision, and fail closed automatically once `ci/pins/zerocopy-dogfood.json`
 # advances past it.
-LEGACY_ZEROCOPY_PIN_REV = "01c118b6270d436970c42f407700fe5106ae0eaf"
+LEGACY_ZEROCOPY_PIN_REV = "e8b7f4288ee2bd59f2e6bcf63b4f47ade6104484"
 LEGACY_SAFETY_DOCS_ALLOWLIST = frozenset({"05_layout_add_scaled_metadata"})
 ZEROCOPY_DOGFOOD_PIN_PATH = Path(_CI_DIR) / "pins" / "zerocopy-dogfood.json"
 
@@ -750,6 +755,50 @@ def trusted_module_order(
     return order
 
 
+def theory_module_order(theory_root, root_module=HINTS_IMPORT_ROOT):
+    """Return `(module, source)` for `root_module`'s `Anneal.*` closure."""
+    anneal_dir = theory_root / "Anneal"
+    if anneal_dir.is_symlink() or not anneal_dir.is_dir():
+        raise RuntimeError(f"invalid theory Lean root: {anneal_dir}")
+    sources = {}
+    for path in anneal_dir.rglob("*.lean"):
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"invalid Anneal Lean source: {path}")
+        rel = path.relative_to(theory_root).with_suffix("")
+        sources[".".join(rel.parts)] = path
+    order = []
+    state = {}
+
+    def visit(module, chain):
+        if state.get(module) == "done":
+            return
+        if state.get(module) == "active":
+            raise RuntimeError(f"Anneal import cycle: {' -> '.join(chain)}")
+        if module not in sources:
+            raise RuntimeError(f"missing Anneal module {module} (via {' -> '.join(chain)})")
+        state[module] = "active"
+        text = sources[module].read_text(encoding="utf-8")
+        for dep in ANNEAL_IMPORT_RE.findall(text):
+            visit(dep, [*chain, dep])
+        state[module] = "done"
+        order.append((module, sources[module]))
+
+    visit(root_module, [root_module])
+    return order
+
+
+def _prebuilt_theory_lib(arguments):
+    """Return a prebuilt `.olean` dir holding `Anneal/LoopInvV2.olean`, if any."""
+    prebuilt = getattr(arguments, "prebuilt_dir", None)
+    if prebuilt is None:
+        return None
+    prebuilt = Path(prebuilt)
+    for cand in (prebuilt, prebuilt / "lib"):
+        if (cand / "Anneal/LoopInvV2.olean").is_file():
+            return cand
+    return None
+
+
 def _run_lean_silently(arguments, lean_args, lib_dir, what):
     """Run Lean with `LEAN_PATH=lib_dir`; any message is a failure.
 
@@ -897,11 +946,162 @@ def run_lean_compile_check(arguments, work_dir):
             lib_dir,
             f"generated module {rel}",
         )
-    return {
+    result = {
         "status": "compiled",
         "trusted_modules": len(modules),
         "v2_modules": len(claims),
     }
+    hints_fixture = fixture / "hints"
+    if (hints_fixture / "lib.rs").is_file():
+        prebuilt_lib = _prebuilt_theory_lib(arguments)
+        if prebuilt_lib is not None and (prebuilt_lib / "Trusted/MirSemantics.olean").is_file():
+            hints_base_path = str(prebuilt_lib)
+        else:
+            theory_root = getattr(arguments, "theory_lean", None)
+            if theory_root is None:
+                theory_root = arguments.trusted_lean.parent.parent / "theory"
+            theory_modules = theory_module_order(Path(theory_root))
+            compiled_trusted = {m for m, _ in modules}
+            needed_trusted = []
+            for _, src in theory_modules:
+                for dep in TRUSTED_IMPORT_RE.findall(src.read_text(encoding="utf-8")):
+                    if dep not in compiled_trusted and dep not in needed_trusted:
+                        needed_trusted.append(dep)
+            if needed_trusted:
+                extra_trusted = trusted_module_order(
+                    arguments.trusted_lean,
+                    root_module=needed_trusted[0],
+                    extra_roots=tuple(needed_trusted[1:]),
+                )
+                for module, source in extra_trusted:
+                    if module in compiled_trusted:
+                        continue
+                    compiled_trusted.add(module)
+                    olean = lib_dir / f"{module.replace('.', '/')}.olean"
+                    olean.parent.mkdir(parents=True, exist_ok=True)
+                    _run_lean_silently(
+                        arguments,
+                        [f"--root={arguments.trusted_lean}", "-o", str(olean), str(source)],
+                        lib_dir,
+                        module,
+                    )
+            for module, source in theory_modules:
+                olean = lib_dir / f"{module.replace('.', '/')}.olean"
+                olean.parent.mkdir(parents=True, exist_ok=True)
+                _run_lean_silently(
+                    arguments,
+                    [f"--root={theory_root}", "-o", str(olean), str(source)],
+                    lib_dir,
+                    module,
+                )
+            hints_base_path = str(lib_dir)
+        hints_v1_dir = out_dir / "hints_v1"
+        hints_v1_lib = out_dir / "hints_v1_lib"
+        hints_v1_lib.mkdir(parents=True)
+        lower_v1 = subprocess.run(
+            [
+                str(arguments.lower),
+                "--src-root",
+                str(hints_fixture),
+                "--capture-json",
+                str(hints_fixture / "capture.json"),
+                "--hint-span-map",
+                str(hints_fixture / "mir_span_map.json"),
+                "--out-dir",
+                str(hints_v1_dir),
+                "lib.rs",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=arguments.timeout,
+            check=False,
+        )
+        if lower_v1.returncode != 0:
+            raise RuntimeError(
+                "lean-compile: anneal-spec-lower hints v1 failed: "
+                f"{lower_v1.stdout}{lower_v1.stderr}"
+            )
+        v1_path = f"{hints_v1_lib}:{hints_base_path}"
+        _run_lean_silently(
+            arguments,
+            [
+                "-DautoImplicit=false",
+                "-DrelaxedAutoImplicit=false",
+                f"--root={hints_v1_dir}",
+                "-o",
+                str(hints_v1_lib / "Spec.olean"),
+                str(hints_v1_dir / "Spec.lean"),
+            ],
+            v1_path,
+            "generated hints Spec.lean",
+        )
+        _run_lean_silently(
+            arguments,
+            [
+                "-DautoImplicit=false",
+                "-DrelaxedAutoImplicit=false",
+                f"--root={hints_v1_dir}",
+                "-o",
+                str(hints_v1_lib / "Hints.olean"),
+                str(hints_v1_dir / "Hints.lean"),
+            ],
+            v1_path,
+            "generated Hints.lean",
+        )
+        hints_v2_dir = out_dir / "hints_v2"
+        hints_v2_lib = out_dir / "hints_v2_lib"
+        hints_v2_lib.mkdir(parents=True)
+        lower_v2 = subprocess.run(
+            [
+                str(arguments.lower),
+                "--src-root",
+                str(hints_fixture),
+                "--format",
+                "v2-module",
+                "--crate-slug",
+                "lean_compile",
+                "--claim",
+                "count_up",
+                "--capture-json",
+                str(hints_fixture / "capture.json"),
+                "--hint-span-map",
+                str(hints_fixture / "mir_span_map.json"),
+                "--out-dir",
+                str(hints_v2_dir),
+                "lib.rs",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=arguments.timeout,
+            check=False,
+        )
+        if lower_v2.returncode != 0:
+            raise RuntimeError(
+                "lean-compile: anneal-spec-lower hints v2-module failed: "
+                f"{lower_v2.stdout}{lower_v2.stderr}"
+            )
+        v2_path = f"{hints_v2_lib}:{hints_base_path}"
+        for rel, what in (
+            (Path("Specs/lean_compile/count_up.lean"), "generated hints v2 Spec"),
+            (Path("Specs/lean_compile/count_up/Hints.lean"), "generated hints v2 Hints.lean"),
+        ):
+            olean = hints_v2_lib / rel.with_suffix(".olean")
+            olean.parent.mkdir(parents=True, exist_ok=True)
+            _run_lean_silently(
+                arguments,
+                [
+                    "-DautoImplicit=false",
+                    "-DrelaxedAutoImplicit=false",
+                    f"--root={hints_v2_dir}",
+                    "-o",
+                    str(olean),
+                    str(hints_v2_dir / rel),
+                ],
+                v2_path,
+                what,
+            )
+        result["hints_modules"] = 2
+    return result
 
 
 def verify_unit(arguments, unit_dir, request, artifacts_root):

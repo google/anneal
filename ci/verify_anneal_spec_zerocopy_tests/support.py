@@ -92,7 +92,7 @@ def make_fixture(root: Path):
     )
     (unit / "Proof.lean").write_text("prelude\n", encoding="utf-8")
     (unit / "spec.rs").write_text(
-        "#[anneal::spec(total, ensures(|count| count == 0))]\nfn to_elem_count(self) -> usize;\n",
+        "#[anneal::spec(ensures(|count| count == 0))]\nfn to_elem_count(self) -> usize;\n",
         encoding="utf-8",
     )
     (unit / "spec_span_map.json").write_text("{}\n", encoding="utf-8")

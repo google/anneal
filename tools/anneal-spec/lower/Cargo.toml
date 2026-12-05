@@ -19,8 +19,8 @@ name = "anneal-spec-lower"
 path = "src/main.rs"
 
 [dependencies]
-proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-quote = "1.0.47"
-serde = "1.0.229"
-serde_json = "1.0.154"
-syn = { version = "2.0.119", features = ["full"] }
+proc-macro2 = { version = "1.0", features = ["span-locations"] }
+quote = "1.0"
+serde = "1.0"
+serde_json = "1.0"
+syn = { version = "2.0.46", features = ["full"] }

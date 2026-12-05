@@ -225,6 +225,7 @@ pub fn emit_checks(
                 Clause::Effect(_)
                 | Clause::Target(_)
                 | Clause::Claim(_)
+                | Clause::VacuousOk(_)
                 | Clause::Instantiate(_) => {}
             }
         }
@@ -292,7 +293,6 @@ pub fn emit_checks(
         let mut safety_exprs = Vec::new();
         let mut ensures_exprs = Vec::new();
         let (mut may_panic, mut may_unwind, mut may_diverge) = (false, false, false);
-        let mut explicit_terminates_span: Option<Span> = None;
         let file_q_spans = quant_call_spans.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
         let file_sm = &san_maps[f.file];
         for c in &f.clauses {
@@ -341,20 +341,18 @@ pub fn emit_checks(
                             span: Some(SourceMap::new(&src.text).span(c.span)),
                         });
                     }
-                    Effect::Total | Effect::Terminates => {
-                        explicit_terminates_span.get_or_insert(c.span);
-                    }
-                    Effect::NoPanic | Effect::NoUnwind => {}
                 },
-                Clause::Target(_) | Clause::Claim(_) | Clause::Instantiate(_) => {}
+                Clause::Target(_)
+                | Clause::Claim(_)
+                | Clause::VacuousOk(_)
+                | Clause::Instantiate(_) => {}
             }
         }
         // `check::DEFAULT_TERMINATES` is true, so every contract without
-        // `may_diverge` asserts termination; record that uniformly whether
-        // `total`/`terminates` was written explicitly or inherited by default.
+        // `may_diverge` asserts termination by default.
         if !may_diverge {
             let src = &sources[f.file];
-            let span = explicit_terminates_span.unwrap_or(f.attr_span);
+            let span = f.attr_span;
             fn_unchecked.push(UncheckedClause {
                 function: f.path.clone(),
                 clause_kind: "terminates".to_string(),
@@ -1611,6 +1609,9 @@ impl<'a> RustEnv<'a> {
             ExprKind::Match(s, arms) | ExprKind::Matches(s, arms) => {
                 self.emit_match(s, arms, math, counter)
             }
+            ExprKind::Field(..) | ExprKind::Deref(_) | ExprKind::Index(..) | ExprKind::Model(_) => {
+                unreachable!("profile v1 checker rejects hint-only forms")
+            }
         }
     }
 
@@ -1721,7 +1722,13 @@ impl<'a> RustEnv<'a> {
         RVal::Int(term, if math { Ty::Math } else { Ty::Int(dst) })
     }
 
-    fn emit_call(&self, name: &str, args: &[Expr], math: bool, counter: &mut usize) -> RVal {
+    fn emit_intrinsic_op(
+        &self,
+        name: &str,
+        args: &[Expr],
+        math: bool,
+        counter: &mut usize,
+    ) -> RVal {
         let family = ["wrapping_", "no_overflow_", "saturating_"]
             .into_iter()
             .find_map(|f| name.strip_prefix(f).map(|op| (f, op)));
@@ -1794,6 +1801,14 @@ impl<'a> RustEnv<'a> {
             );
         }
 
+        unreachable!("checked intrinsic `{name}`")
+    }
+
+    fn emit_call(&self, name: &str, args: &[Expr], math: bool, counter: &mut usize) -> RVal {
+        if name.starts_with("no_overflow_") {
+            return self.emit_intrinsic_op(name, args, math, counter);
+        }
+
         let (param_tys, ret_ty) =
             self.helpers.get(name).unwrap_or_else(|| panic!("checked helper `{name}` missing"));
         let lowered_args: Vec<String> = args
@@ -1839,7 +1854,7 @@ impl<'a> RustEnv<'a> {
                 | "abs_diff"
         ) {
             let operands: Vec<Expr> = std::iter::once(recv).chain(args).cloned().collect();
-            return self.emit_call(name, &operands, math, counter);
+            return self.emit_intrinsic_op(name, &operands, math, counter);
         }
         match name {
             "min" | "max" => {

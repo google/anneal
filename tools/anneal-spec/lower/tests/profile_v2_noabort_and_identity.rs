@@ -118,10 +118,10 @@ impl Drop for Scratch {
 }
 
 #[test]
-fn no_panic_total_and_may_diverge_lower_to_safe_contract_v2_no_abort() {
+fn default_total_and_may_diverge_lower_to_safe_contract_v2_no_abort() {
     let l = lower_v2(
         "anneal::external_spec! {
-            #[anneal::spec(no_panic, requires(b != 0u32), ensures(|ret| math(ret) == math(a / b)))]
+            #[anneal::spec(requires(b != 0u32), ensures(|ret| math(ret) == math(a / b)))]
             fn div_exact(a: u32, b: u32) -> u32;
         }",
         None,
@@ -160,22 +160,30 @@ fn no_panic_total_and_may_diverge_lower_to_safe_contract_v2_no_abort() {
     assert_eq!(l.outputs().len(), 2);
     assert_doc_comments_fit_80_cols(&l.spec_lean);
 
-    // `total` lowers identically to `no_panic` (noAbort + ¬ DivergesV2).
-    let l_total = lower_v2(
+    // Bare `#[anneal::spec]` also lowers to `EffectMaskV2.noAbort` and
+    // `¬ DivergesV2`.
+    let l_bare = lower_v2(
         "anneal::external_spec! {
-            #[anneal::spec(total, requires(b != 0u32), ensures(|ret| math(ret) == math(a / b)))]
-            fn div_exact(a: u32, b: u32) -> u32;
+            #[anneal::spec]
+            fn bare_total(x: u32) -> u32;
         }",
         None,
     );
-    assert_eq!(l.spec_lean, l_total.spec_lean);
+    has_all(
+        &l_bare.spec_lean,
+        &[
+            "effects := EffectMaskV2.noAbort",
+            "postAbort := fun _ _ => False",
+            "¬ DivergesV2 (entryProgForBody _p__anneal _defId__anneal) _q__anneal",
+        ],
+    );
 
     // `may_diverge` keeps `EffectMaskV2.noAbort` and `postAbort := False`
     // while omitting `¬ DivergesV2`, and omits unused `let _ret__anneal` when
     // `ensures` does not bind the return value.
     let l_div = lower_v2(
         "anneal::external_spec! {
-            #[anneal::spec(may_diverge, no_panic, ensures(|_| true))]
+            #[anneal::spec(may_diverge, ensures(|_| true))]
             fn loop_no_panic(x: u32) -> u32;
         }",
         None,
@@ -195,7 +203,7 @@ fn no_panic_total_and_may_diverge_lower_to_safe_contract_v2_no_abort() {
 }
 
 #[test]
-fn may_panic_lowers_to_allow_abort_true_and_rejects_conflicts_and_may_unwind() {
+fn may_panic_lowers_to_allow_abort_true_and_rejects_redundant_defaults_and_may_unwind() {
     let l = lower_v2(
         "anneal::external_spec! {
             #[anneal::spec(may_panic, ensures(|ret| ret == x))]
@@ -227,18 +235,18 @@ fn may_panic_lowers_to_allow_abort_true_and_rejects_conflicts_and_may_unwind() {
         &["effects := { allowAbort := true }", "postAbort := fun _ _ => True"],
     );
 
-    // Conflicting `no_panic`/`total` with `may_panic` fails closed.
+    // Retired positive effect defaults (`no_panic`/`total`) fail closed.
     expect_v2_err(
         "anneal::external_spec! { #[anneal::spec(no_panic, may_panic)] fn f(); }",
         Format::V2Specs,
         None,
-        "E_ANNEAL_CONFLICTING_EFFECTS",
+        "E_ANNEAL_REDUNDANT_EFFECT_DEFAULT",
     );
     expect_v2_err(
         "anneal::external_spec! { #[anneal::spec(total, may_panic)] fn f(); }",
         Format::V2Specs,
         None,
-        "E_ANNEAL_CONFLICTING_EFFECTS",
+        "E_ANNEAL_REDUNDANT_EFFECT_DEFAULT",
     );
 
     // `may_unwind` fails closed in `Format::V2Specs` because `SafeContractV2`
@@ -264,7 +272,7 @@ fn max_steps_in_v2_specs_emits_body_satisfies_safe_step_bound_v2() {
     ]));
     let l = lower_v2(
         "anneal::external_spec! {
-            #[anneal::spec(no_panic, max_steps = 4 * len + 12, ensures(|r| r <= len))]
+            #[anneal::spec(max_steps = 4 * len + 12, ensures(|r| r <= len))]
             fn parse_hdr(len: usize) -> usize;
         }",
         Some(cap),
@@ -308,7 +316,7 @@ fn mismatched_capture_identity_fails_closed_with_actionable_diagnostics() {
     // Identity-prefix mismatch: `"crate::foo"` vs `"rust-path-v1::foo"` fails
     // closed in BOTH `Format::V2Specs` and `Format::V1` with a `crate::` hint.
     let spec_crate_prefix = "anneal::external_spec! {
-        #[anneal::spec(target = \"crate::foo\", no_panic)]
+        #[anneal::spec(target = \"crate::foo\")]
         fn foo(x: u32) -> u32;
     }";
     for fmt in [Format::V2Specs, Format::V1] {
@@ -331,7 +339,7 @@ fn mismatched_capture_identity_fails_closed_with_actionable_diagnostics() {
     // Wrong module prefix hints matching leaf `foo`.
     let spec_wrong_mod = "anneal::external_spec! {
         mod wrong_mod {
-            #[anneal::spec(no_panic)]
+            #[anneal::spec]
             fn foo(x: u32) -> u32;
         }
     }";
@@ -345,7 +353,7 @@ fn mismatched_capture_identity_fails_closed_with_actionable_diagnostics() {
 
     // Completely unrelated target lists available captured identities.
     let spec_missing = "anneal::external_spec! {
-        #[anneal::spec(no_panic)]
+        #[anneal::spec]
         fn nonexistent(x: u32) -> u32;
     }";
     let msg =
@@ -368,7 +376,7 @@ fn mismatched_capture_identity_fails_closed_with_actionable_diagnostics() {
         }
     ]));
     expect_v2_err(
-        "anneal::external_spec! { #[anneal::spec(no_panic)] fn foo(); }",
+        "anneal::external_spec! { #[anneal::spec] fn foo(); }",
         Format::V2Specs,
         Some(dup_cap),
         "E_ANNEAL_DUPLICATE_CAPTURE_IDENTITY",
@@ -392,7 +400,7 @@ fn mismatched_capture_identity_fails_closed_with_actionable_diagnostics() {
     )
     .unwrap();
     expect_v2_err(
-        "anneal::external_spec! { #[anneal::spec(no_panic)] fn foo(); }",
+        "anneal::external_spec! { #[anneal::spec] fn foo(); }",
         Format::V2Specs,
         Some(cap_v1),
         "E_ANNEAL_INVALID_OPTIONS",
@@ -434,14 +442,13 @@ fn matched_capture_binds_exact_def_id_directly_with_non_vacuity_and_waiver() {
     //   fn2 = parse_ipv4   -> defId 1 (no_panic)
     let l = lower_v2(
         "anneal::external_spec! {
-            #[anneal::spec(no_panic, requires(len >= 20usize), ensures(|ret| ret <= len))]
+            #[anneal::spec(requires(len >= 20usize), ensures(|ret| ret <= len))]
             fn parse_ipv4(len: usize) -> usize;
 
             #[anneal::spec(may_panic, may_diverge)]
             fn panic_helper(x: u32) -> u32;
 
-            #[anneal::vacuous_ok(reason = \"unreachable debug guard\")]
-            #[anneal::spec(no_panic, requires(false))]
+            #[anneal::spec(requires(false), vacuous_ok = \"unreachable debug guard\")]
             fn dead_branch();
         }",
         Some(cap),
@@ -503,7 +510,7 @@ fn matched_capture_binds_exact_def_id_directly_with_non_vacuity_and_waiver() {
         }
     ]));
     expect_v2_err(
-        "anneal::external_spec! { #[anneal::spec(no_panic)] fn ok_fn(); }",
+        "anneal::external_spec! { #[anneal::spec] fn ok_fn(); }",
         Format::V2Specs,
         Some(unsafe_cap),
         "E_ANNEAL_UNANNOTATED_UNSAFE_CALLEE",
@@ -528,7 +535,7 @@ fn unsafe_fns_emit_nested_safety_dispatch_and_effective_behavior_pre() {
     ]));
     let l = lower_v2(
         "anneal::external_spec! {
-            #[anneal::spec(no_panic, safety_requires(x > 0u32), requires(x < 100u32))]
+            #[anneal::spec(safety_requires(x > 0u32), requires(x < 100u32))]
             unsafe fn a_unsafe(x: u32) -> u32;
 
             #[anneal::spec(may_panic, safety_requires(y != 0u32))]
@@ -572,7 +579,7 @@ fn v2_specs_rejects_signature_mismatches_and_external_stubs_fail_closed() {
     // `safety_requires`) must fail closed.
     let msg = expect_v2_err(
         "anneal::external_spec! {
-            #[anneal::spec(no_panic, safety_requires(x > 0u32))]
+            #[anneal::spec(safety_requires(x > 0u32))]
             unsafe fn foo(x: u32) -> u32;
         }",
         Format::V2Specs,
@@ -584,7 +591,7 @@ fn v2_specs_rejects_signature_mismatches_and_external_stubs_fail_closed() {
     // Wrong parameter signedness/width or arity must fail closed.
     let msg = expect_v2_err(
         "anneal::external_spec! {
-            #[anneal::spec(no_panic)]
+            #[anneal::spec]
             fn foo(x: i32) -> u32;
         }",
         Format::V2Specs,
@@ -595,7 +602,7 @@ fn v2_specs_rejects_signature_mismatches_and_external_stubs_fail_closed() {
 
     let msg = expect_v2_err(
         "anneal::external_spec! {
-            #[anneal::spec(no_panic)]
+            #[anneal::spec]
             fn foo(x: u32, y: u32) -> u32;
         }",
         Format::V2Specs,
@@ -622,7 +629,7 @@ fn v2_specs_rejects_signature_mismatches_and_external_stubs_fail_closed() {
         }
     ]));
     let msg = expect_v2_err(
-        "anneal::external_spec! { #[anneal::spec(no_panic)] fn entry(); }",
+        "anneal::external_spec! { #[anneal::spec] fn entry(); }",
         Format::V2Specs,
         Some(stub_cap),
         "E_ANNEAL_UNSUPPORTED_EXTERNAL_STUB",
@@ -641,7 +648,7 @@ fn cli_v2_specs_out_dir_check_and_unmatched_capture_exit_1() {
     fs::write(
         &spec_path,
         "anneal::external_spec! {\n\
-            #[anneal::spec(no_panic, ensures(|r| r == x))]\n\
+            #[anneal::spec(ensures(|r| r == x))]\n\
             fn id_u32(x: u32) -> u32;\n\
          }\n",
     )

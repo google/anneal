@@ -3,21 +3,18 @@
 version = 4
 
 [[package]]
+name = "anneal"
+version = "0.1.0"
+dependencies = [
+ "anneal-spec-macros",
+]
+
+[[package]]
 name = "anneal-obligations"
 version = "0.1.0"
 dependencies = [
  "anneal-spec-lower",
  "serde_json",
-]
-
-[[package]]
-name = "anneal-spec"
-version = "0.1.0"
-dependencies = [
- "anneal-spec-lower",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -28,6 +25,16 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "anneal-spec-macros"
+version = "0.1.0"
+dependencies = [
+ "anneal-spec-lower",
+ "proc-macro2",
+ "quote",
  "syn 2.0.119",
 ]
 

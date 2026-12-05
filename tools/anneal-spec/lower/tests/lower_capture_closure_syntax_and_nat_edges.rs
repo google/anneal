@@ -223,12 +223,12 @@ fn parse_error_reporting_syntax_patterns_attributes_and_impls() {
         "unexpected `@`",
     );
 
-    // Unknown unstable feature name fails closed after attribute parse.
+    // Retired `#[anneal::feature(...)]` attribute fails closed.
     expect_err(
         "#[anneal::feature(unknown_flag)]\n\
          #[cfg_attr(anneal, anneal::spec(ensures(true)))] fn f() {}\n",
-        "E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE",
-        "unknown unstable specification feature `unknown_flag`",
+        "E_ANNEAL_RETIRED_ATTRIBUTE",
+        "retired",
     );
 
     // Generic trait impl fails closed in trait_path.
@@ -253,15 +253,15 @@ fn parse_error_reporting_syntax_patterns_attributes_and_impls() {
     );
     assert!(ext_ok.spec_lean.contains("rust-path-v1::f"));
 
-    // Impl method carrying vacuous_ok without anneal::spec fails closed.
+    // Impl method carrying retired `#[anneal::vacuous_ok]` fails closed.
     expect_err(
         "struct S;\n\
          impl S {\n\
              #[cfg_attr(anneal, anneal::vacuous_ok(reason = \"unused\"))]\n\
              fn no_spec() {}\n\
          }\n",
-        "E_ANNEAL_VACUOUS_OK_REASON",
-        "without an `anneal::spec` attribute",
+        "E_ANNEAL_RETIRED_ATTRIBUTE",
+        "vacuous_ok",
     );
 
     // Inherent impl method without explicit `target = "..."` requires target.

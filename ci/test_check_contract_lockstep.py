@@ -93,6 +93,10 @@ def _stage_minimal_repo(root: pathlib.Path) -> None:
             + "];\n#[test]\nfn check_obligations_assumed_stub() { let _ = VECS; }\n",
         ),
         (
+            "tools/anneal-spec/anneal/tests/facade.rs",
+            '#[test]\nfn check_facade_assume_stub() { let _ = "assume_stub"; }\n',
+        ),
+        (
             "tools/anneal-spec/macros/tests/inert.rs",
             '#[test]\nfn check_macros_assume_stub() { let _ = "assume_stub"; }\n',
         ),
@@ -101,10 +105,24 @@ def _stage_minimal_repo(root: pathlib.Path) -> None:
             '#[test]\nfn check_lower_assume_stub() { let _ = "assume_stub"; }\n',
         ),
         (
+            "tools/anneal-statement/tests/integration.rs",
+            '#[test]\nfn check_statement_assume_stub() { let _ = "assume_stub"; }\n',
+        ),
+        (
             "ci/test_check_contract_lockstep.py",
             'def test_assume_stub_smoke():\n    assert "assume_stub"\n',
         ),
-    ]:
+    ] + (
+        [
+            (
+                "ci/verify_anneal_spec_zerocopy_tests/claim_bound_units.py",
+                'def test_claim_bound_assume_stub():\n    assert "assume_stub"\n',
+            ),
+        ]
+        if "ci/verify_anneal_spec_zerocopy_tests/claim_bound_units.py"
+        in (root / "ci" / "contracts" / "assume_stub.toml").read_text(encoding="utf-8")
+        else []
+    ):
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
@@ -524,6 +542,8 @@ class TestContractLockstep(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             _stage_minimal_repo(root)
+            errs_clean = ccl.check_contract(root, root / "ci" / "contracts" / "assume_stub.toml")
+            self.assertEqual(errs_clean, [], errs_clean)
             inspect_t = root / "tests" / "cargo-anneal" / "tests" / "inspect" / "assume_stub_contract.rs"
             inspect_t.write_text(
                 "//! tests/contracts/assume_stub/vectors assumed_stub\n"

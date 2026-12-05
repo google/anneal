@@ -12,8 +12,9 @@
 use std::collections::BTreeMap;
 
 use anneal_spec_lower::hint_sites::{
-    body_layouts_from_capture_json, parse_mir_span_map, BodyBlockLayout, HintCallSite, HintSite,
-    HintSiteError, HintSiteTable, MirSpanMap, MIR_SPAN_MAP_SCHEMA_VERSION,
+    body_cfgs_from_capture_json, body_layouts_from_capture_json, parse_mir_span_map, ArgProjection,
+    BodyBlockLayout, HintCallSite, HintSite, HintSiteError, HintSiteTable, InScopeLocalStatus,
+    LocalInitState, MirSpanMap, MIR_SPAN_MAP_SCHEMA_VERSION, MIR_SPAN_MAP_SCHEMA_VERSION_V2,
 };
 
 const SAMPLE_SPAN_MAP: &str = r#"{
@@ -130,7 +131,11 @@ fn empty_entries_table_is_admitted() {
 fn rejects_schema_and_field_violations_fail_closed() {
     let invalid_cases = [
         // Wrong schema version
+        r#"{"schema_version": 3, "hint_mode": "compact", "entries": []}"#,
+        // Schema v2 missing captured_body_spans
         r#"{"schema_version": 2, "hint_mode": "compact", "entries": []}"#,
+        // Schema v1 with unexpected captured_body_spans
+        r#"{"schema_version": 1, "hint_mode": "compact", "captured_body_spans": [], "entries": []}"#,
         // Wrong hint_mode
         r#"{"schema_version": 1, "hint_mode": "none", "entries": []}"#,
         // Unexpected top-level key
@@ -231,24 +236,42 @@ fn rejects_schema_and_field_violations_fail_closed() {
 
 #[test]
 fn programmatic_from_span_map_enforces_schema_and_span_invariants() {
+    let cs = HintCallSite { file: "a.rs".to_owned(), lo: 1, hi: 5, line: 1, col: 1 };
     let valid_entry = HintSite {
         body: "rust-path-v1::f".to_owned(),
         block: 0,
         stmt: 0,
-        call_site: HintCallSite { file: "a.rs".to_owned(), lo: 1, hi: 5, line: 1, col: 1 },
+        call_site: cs.clone(),
+        hint_invocation_span: cs,
+        macro_ordinal: 0,
+        macro_def_site: None,
+        expansion_depth: 1,
         macro_path: "crate::m".to_owned(),
+        in_scope_locals: vec![],
     };
     let bad_maps = [
-        MirSpanMap { schema_version: 2, hint_mode: "compact".to_owned(), entries: vec![] },
-        MirSpanMap { schema_version: 1, hint_mode: "none".to_owned(), entries: vec![] },
+        MirSpanMap {
+            schema_version: 3,
+            hint_mode: "compact".to_owned(),
+            captured_body_spans: vec![],
+            entries: vec![],
+        },
+        MirSpanMap {
+            schema_version: 1,
+            hint_mode: "none".to_owned(),
+            captured_body_spans: vec![],
+            entries: vec![],
+        },
         MirSpanMap {
             schema_version: 1,
             hint_mode: "compact".to_owned(),
+            captured_body_spans: vec![],
             entries: vec![HintSite { body: "".to_owned(), ..valid_entry.clone() }],
         },
         MirSpanMap {
             schema_version: 1,
             hint_mode: "compact".to_owned(),
+            captured_body_spans: vec![],
             entries: vec![HintSite {
                 call_site: HintCallSite { lo: 10, hi: 2, ..valid_entry.call_site.clone() },
                 ..valid_entry.clone()
@@ -257,6 +280,7 @@ fn programmatic_from_span_map_enforces_schema_and_span_invariants() {
         MirSpanMap {
             schema_version: 1,
             hint_mode: "compact".to_owned(),
+            captured_body_spans: vec![],
             entries: vec![HintSite {
                 call_site: HintCallSite { col: 0, ..valid_entry.call_site.clone() },
                 ..valid_entry.clone()
@@ -265,6 +289,7 @@ fn programmatic_from_span_map_enforces_schema_and_span_invariants() {
         MirSpanMap {
             schema_version: 1,
             hint_mode: "compact".to_owned(),
+            captured_body_spans: vec![],
             entries: vec![HintSite { macro_path: "a:::b".to_owned(), ..valid_entry }],
         },
     ];
@@ -390,6 +415,184 @@ fn rejects_duplicate_json_keys_fail_closed() {
         assert!(
             matches!(err, HintSiteError::InvalidCaptureJson(ref msg) if msg.contains("duplicate JSON key")),
             "expected duplicate-key InvalidCaptureJson for {raw}, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn parses_v2_span_map_with_macro_ordinals_and_in_scope_locals() {
+    let raw = r#"{
+      "schema_version": 2,
+      "hint_mode": "compact",
+      "captured_body_spans": [
+        { "body": "rust-path-v1::f", "file": "src/lib.rs", "lo": 10, "hi": 300 }
+      ],
+      "entries": [
+        {
+          "body": "rust-path-v1::f",
+          "block": 2,
+          "stmt": 1,
+          "call_site": { "file": "src/lib.rs", "lo": 100, "hi": 130, "line": 5, "col": 5 },
+          "hint_invocation_span": { "file": "src/lib.rs", "lo": 50, "hi": 75, "line": 2, "col": 9 },
+          "macro_ordinal": 0,
+          "macro_def_site": null,
+          "expansion_depth": 2,
+          "macro_path": "anneal::loop_invariant",
+          "in_scope_locals": [
+            {
+              "name": "a",
+              "status": "ok",
+              "local_id": 2,
+              "ty_index": 2,
+              "scope": 0,
+              "is_arg": true,
+              "arg_projection": { "param_local": 1, "fields": [0] },
+              "init_state": "initialized",
+              "uninit_projections": []
+            },
+            {
+              "name": "t",
+              "status": "ok",
+              "local_id": 3,
+              "ty_index": 3,
+              "scope": 1,
+              "is_arg": false,
+              "arg_projection": null,
+              "init_state": "partially_uninit",
+              "uninit_projections": [".0"]
+            },
+            {
+              "name": "mac_z",
+              "status": "poisoned_macro_binding",
+              "scope": 1
+            }
+          ]
+        },
+        {
+          "body": "rust-path-v1::f",
+          "block": 2,
+          "stmt": 1,
+          "call_site": { "file": "src/lib.rs", "lo": 100, "hi": 130, "line": 5, "col": 5 },
+          "hint_invocation_span": { "file": "src/lib.rs", "lo": 50, "hi": 75, "line": 2, "col": 9 },
+          "macro_ordinal": 1,
+          "macro_def_site": { "file": "src/lib.rs", "lo": 20, "hi": 40, "line": 1, "col": 1 },
+          "expansion_depth": 2,
+          "macro_path": "anneal::loop_invariant",
+          "in_scope_locals": []
+        }
+      ]
+    }"#;
+    let table = HintSiteTable::from_json_str(raw).expect("parse v2");
+    assert_eq!(table.schema_version(), MIR_SPAN_MAP_SCHEMA_VERSION_V2);
+    assert_eq!(table.captured_body_spans().len(), 1);
+    assert_eq!(table.len(), 2);
+    let sites = table.for_body("rust-path-v1::f");
+    assert_eq!(sites[0].macro_ordinal, 0);
+    assert_eq!(sites[1].macro_ordinal, 1);
+    assert!(matches!(
+        &sites[0].in_scope_locals[0].status,
+        InScopeLocalStatus::Ok {
+            arg_projection: Some(ArgProjection { param_local: 1, fields }),
+            init_state: LocalInitState::Initialized,
+            ..
+        } if fields == &[0]
+    ));
+    assert!(matches!(
+        &sites[0].in_scope_locals[1].status,
+        InScopeLocalStatus::Ok {
+            init_state: LocalInitState::PartiallyUninit,
+            uninit_projections,
+            ..
+        } if uninit_projections == &[".0"]
+    ));
+    assert_eq!(sites[0].in_scope_locals[2].status, InScopeLocalStatus::PoisonedMacroBinding);
+
+    let capture_json = r#"{
+      "program": {
+        "bodies": [
+          {
+            "identity": "rust-path-v1::f",
+            "blocks": [
+              { "statements": [], "terminator": { "kind": "goto", "block": 1 } },
+              { "statements": [], "terminator": { "kind": "switch_int", "operand": {"kind":"constant"}, "targets": [["1", 2]], "otherwise": 3 } },
+              { "statements": [{}], "terminator": { "kind": "goto", "block": 1 } },
+              { "statements": [], "terminator": { "kind": "ret" } }
+            ]
+          }
+        ]
+      }
+    }"#;
+    let cfgs = body_cfgs_from_capture_json(capture_json).expect("cfgs");
+    assert_eq!(cfgs["rust-path-v1::f"].block_succs, vec![vec![1], vec![2, 3], vec![1], vec![]]);
+}
+
+#[test]
+fn body_cfgs_fail_closed_on_malformed_or_oob_terminators() {
+    // 0-successor terminators and explicit `target: null` on calls are valid.
+    let ok_json = r#"{
+      "program": {
+        "bodies": [
+          {
+            "identity": "rust-path-v1::ok",
+            "blocks": [
+              { "statements": [], "terminator": { "kind": "call", "target": null } },
+              { "statements": [], "terminator": { "kind": "ret" } },
+              { "statements": [], "terminator": { "kind": "unreachable" } },
+              { "statements": [], "terminator": { "kind": "unwind_resume" } },
+              { "statements": [], "terminator": { "kind": "unsupported" } }
+            ]
+          }
+        ]
+      }
+    }"#;
+    let ok = body_cfgs_from_capture_json(ok_json).expect("valid terminators");
+    assert_eq!(ok["rust-path-v1::ok"].block_succs, vec![Vec::<usize>::new(); 5]);
+
+    // Layout-only v1 fixtures without `terminator` remain accepted by
+    // `body_layouts_from_capture_json`, while `body_cfgs_from_capture_json`
+    // rejects them fail-closed.
+    let layout_only = r#"{
+      "program": { "bodies": [{ "identity": "rust-path-v1::lo", "blocks": [{ "statements": [{}] }] }] }
+    }"#;
+    assert_eq!(
+        body_layouts_from_capture_json(layout_only).unwrap()["rust-path-v1::lo"].block_stmt_counts,
+        vec![1]
+    );
+    assert!(matches!(
+        body_cfgs_from_capture_json(layout_only),
+        Err(HintSiteError::InvalidCaptureSchema(_))
+    ));
+
+    // Malformed, unknown, missing-target, and out-of-bounds terminators fail
+    // closed.
+    for (label, term) in [
+        ("non-object terminator", r#"123"#),
+        ("missing kind", r#"{}"#),
+        ("unknown kind", r#"{"kind": "tail_call", "block": 0}"#),
+        ("goto missing block", r#"{"kind": "goto"}"#),
+        ("goto oob", r#"{"kind": "goto", "block": 1}"#),
+        ("switch_int missing targets", r#"{"kind": "switch_int", "otherwise": 0}"#),
+        ("switch_int bad pair", r#"{"kind": "switch_int", "targets": [["0"]], "otherwise": 0}"#),
+        (
+            "switch_int oob target",
+            r#"{"kind": "switch_int", "targets": [["0", 5]], "otherwise": 0}"#,
+        ),
+        ("switch_int oob otherwise", r#"{"kind": "switch_int", "targets": [], "otherwise": 1}"#),
+        ("assert null target", r#"{"kind": "assert", "target": null}"#),
+        ("drop oob target", r#"{"kind": "drop", "target": 2}"#),
+        ("call missing target", r#"{"kind": "call"}"#),
+        ("call oob target", r#"{"kind": "call", "target": 1}"#),
+        ("core_call string target", r#"{"kind": "core_call", "target": "0"}"#),
+    ] {
+        let raw = format!(
+            r#"{{"program": {{"bodies": [{{"identity": "rust-path-v1::bad", "blocks": [{{"statements": [], "terminator": {term}}}]}}]}}}}"#
+        );
+        assert!(
+            matches!(
+                body_cfgs_from_capture_json(&raw),
+                Err(HintSiteError::InvalidCaptureSchema(_))
+            ),
+            "{label}: expected InvalidCaptureSchema for {raw}"
         );
     }
 }

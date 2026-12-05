@@ -1,0 +1,27 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+[package]
+name = "anneal"
+version = "0.1.0"
+edition = "2021"
+# Target MSRV (edition 2021, zero-dependency #![no_std]); CI currently
+# validates this crate with the pinned stable toolchain.
+rust-version = "1.56.0"
+license = "BSD-2-Clause OR Apache-2.0 OR MIT"
+publish = false
+description = "Zero-dependency no_std facade for Anneal specifications and in-body proof hints."
+
+[features]
+default = []
+# Enables compile-time syntax checking of `anneal::{spec,pure,model,invariant}`
+# attributes via the optional proc-macro sub-crate.
+spec = ["anneal-spec-macros"]
+
+[dependencies]
+anneal-spec-macros = { version = "=0.1.0", path = "../macros", optional = true }

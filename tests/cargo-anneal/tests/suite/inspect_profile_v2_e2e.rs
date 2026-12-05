@@ -26,6 +26,7 @@ const ZEROCOPY_PROFILE_V2_SPEC: &str = include_str!("../fixtures/profile_v2_zero
 const ZEROCOPY_PROFILE_V2_PROOF: &str = include_str!("../fixtures/profile_v2_zerocopy/Proof.lean");
 
 const ZEROCOPY_SOURCE_FILES: &[&str] = &[
+    "anneal_hints.rs",
     "byte_slice.rs",
     "byteorder.rs",
     "deprecated.rs",

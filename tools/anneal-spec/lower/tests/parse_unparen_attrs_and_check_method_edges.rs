@@ -103,55 +103,42 @@ fn parse_unparen_unary_iff_implies_and_cfg_attr_edges() {
 
     // Bare attributes inside `external_spec!`, `cfg_attr`, and malformed attrs.
     for (body, code, needle) in [
-        ("#[cfg_attr(not(anneal), spec(total))] fn f();", "E_ANNEAL_SPEC_SYNTAX", "needs an"),
-        ("#[cfg_attr(anneal, spec(total))] fn f();", "E_ANNEAL_SPEC_SYNTAX", "needs an"),
+        ("#[cfg_attr(not(anneal), spec)] fn f();", "E_ANNEAL_SPEC_SYNTAX", "needs an"),
+        ("#[cfg_attr(anneal, spec)] fn f();", "E_ANNEAL_SPEC_SYNTAX", "needs an"),
+        ("#[spec(vacuous_ok = \"\")] fn f();", "E_ANNEAL_VACUOUS_OK_REASON", "non-empty"),
+        ("#[spec(vacuous_ok = \"\\u{202E}x\")] fn f();", "E_ANNEAL_VACUOUS_OK_REASON", "control"),
         (
-            "#[spec(total)] #[vacuous_ok(reason = \"\")] fn f();",
-            "E_ANNEAL_VACUOUS_OK_REASON",
-            "non-empty",
-        ),
-        (
-            "#[spec(total)] #[vacuous_ok(reason = \"\\u{202E}x\")] fn f();",
-            "E_ANNEAL_VACUOUS_OK_REASON",
-            "control",
-        ),
-        (
-            "#[spec(total)] #[assume_stub(reason = \"  \")] fn f();",
+            "#[spec] #[assume_stub(reason = \"  \")] fn f();",
             "E_ANNEAL_ASSUME_STUB_REASON",
             "non-empty",
         ),
         (
-            "#[spec(total)] #[assume_stub(reason = \"\\u{200B}x\")] fn f();",
+            "#[spec] #[assume_stub(reason = \"\\u{200B}x\")] fn f();",
             "E_ANNEAL_ASSUME_STUB_REASON",
             "control",
         ),
-        ("#[spec(total)] #[feature(123)] fn f();", "E_ANNEAL_SPEC_SYNTAX", "expects a single"),
-        (
-            "#[spec(total)] #[feature(bogus_feat)] fn f();",
-            "E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE",
-            "bogus_feat",
-        ),
-        ("#[spec] fn f();", "E_ANNEAL_SPEC_SYNTAX", "malformed"),
+        ("#[spec] #[feature(123)] fn f();", "E_ANNEAL_RETIRED_ATTRIBUTE", "retired"),
+        ("#[spec] #[feature(bogus_feat)] fn f();", "E_ANNEAL_RETIRED_ATTRIBUTE", "retired"),
         ("#[pure(1)] fn f() {}", "E_ANNEAL_SPEC_SYNTAX", "malformed"),
-        ("#[vacuous_ok] #[spec(total)] fn f();", "E_ANNEAL_SPEC_SYNTAX", "malformed"),
+        ("#[vacuous_ok] #[spec] fn f();", "E_ANNEAL_RETIRED_ATTRIBUTE", "retired"),
         (
-            "#[cfg_attr(anneal, spec, extra)] #[spec(total)] fn f();",
+            "#[cfg_attr(anneal, spec, extra)] #[spec] fn f();",
             "E_ANNEAL_BARE_OR_COMPOUND_CFG",
             "reserved",
         ),
     ] {
         assert_lower_err(body, code, needle);
     }
-    assert_lower_ok("#[cfg_attr(other_flag, pure)] #[spec(total)] fn f(x: u8) -> u8;");
+    assert_lower_ok("#[spec] fn f();");
+    assert_lower_ok("#[cfg_attr(other_flag, pure)] #[spec] fn f(x: u8) -> u8;");
 }
 
 #[test]
 fn external_spec_impl_self_mod_and_int_lit_edges() {
     // `parse_external` resolves `impl Trait for bool/()/usize` `Self` & `mod`.
-    let ext_src =
-        "impl Marker for bool { #[spec(total, ensures(|r| r == !self))] fn flip(self) -> Self; }
-        impl Marker for () { #[spec(total, ensures(|r| r == self))] fn noop(self) -> Self; }
-        mod inner::sub { #[spec(total, ensures(|r| r == val))] fn id_u8(val: u8) -> u8; }";
+    let ext_src = "impl Marker for bool { #[spec(ensures(|r| r == !self))] fn flip(self) -> Self; }
+        impl Marker for () { #[spec(ensures(|r| r == self))] fn noop(self) -> Self; }
+        mod inner::sub { #[spec(ensures(|r| r == val))] fn id_u8(val: u8) -> u8; }";
     let ext_tokens: TokenStream = ext_src.parse().expect("valid external_spec tokens");
     let mut collected = Collected::default();
     parse_external(ext_tokens, &mut collected).expect("parse_external ok");
@@ -164,7 +151,7 @@ fn external_spec_impl_self_mod_and_int_lit_edges() {
 
     assert_lower_err("#[pure] fn helper_no_body(x: u8) -> u8;", "E_ANNEAL_SPEC_SYNTAX", "body");
     assert_lower_err(
-        "#[spec(total)] fn with_body(x: u8) -> u8 { x }",
+        "#[spec] fn with_body(x: u8) -> u8 { x }",
         "E_ANNEAL_SPEC_SYNTAX",
         "take no body",
     );
@@ -172,7 +159,7 @@ fn external_spec_impl_self_mod_and_int_lit_edges() {
 
     // `IntLit` `-0` normalization, negative `to_lean`, and exact bounds.
     let neg_zero = assert_lower_ok(
-        "#[spec(total, requires(-0i8 == 0i8), ensures(|r| r == -5i8))] fn nz(x: i8) -> i8;",
+        "#[spec(requires(-0i8 == 0i8), ensures(|r| r == -5i8))] fn nz(x: i8) -> i8;",
     );
     assert!(
         neg_zero.spec_lean.contains("(0 : Int) = (0 : Int)"),
@@ -184,11 +171,9 @@ fn external_spec_impl_self_mod_and_int_lit_edges() {
         "expected negative IntLit Lean syntax:\n{}",
         neg_zero.spec_lean
     );
+    assert_lower_ok("#[spec(requires(x >= -128i8 && x <= 127i8))] fn i8_bounds(x: i8) -> i8;");
     assert_lower_ok(
-        "#[spec(total, requires(x >= -128i8 && x <= 127i8))] fn i8_bounds(x: i8) -> i8;",
-    );
-    assert_lower_ok(
-        "#[spec(total, requires(x >= -170141183460469231731687303715884105728i128 \
+        "#[spec(requires(x >= -170141183460469231731687303715884105728i128 \
          && x <= 170141183460469231731687303715884105727i128))] fn i128_bounds(x: i128) -> i128;",
     );
     for (lit, ty_name) in [
@@ -197,21 +182,21 @@ fn external_spec_impl_self_mod_and_int_lit_edges() {
         ("-170141183460469231731687303715884105729i128", "i128"),
         ("170141183460469231731687303715884105728i128", "i128"),
     ] {
-        let body = format!("#[spec(total, requires(x == {lit}))] fn oob(x: {ty_name});");
+        let body = format!("#[spec(requires(x == {lit}))] fn oob(x: {ty_name});");
         assert_lower_err(&body, "E_ANNEAL_SPEC_LITERAL_RANGE", "out of range");
     }
 
     // `known_bound` takes `.min()`, independent of clause order.
     assert_lower_ok(
-        "#[spec(total, requires(x <= 200u8 && x <= 128u8), \
+        "#[spec(requires(x <= 200u8 && x <= 128u8), \
          ensures(|r| r == x.next_power_of_two()))] fn p2_hi_then_lo(x: u8) -> u8;",
     );
     assert_lower_ok(
-        "#[spec(total, requires(x <= 128u8 && x <= 200u8), \
+        "#[spec(requires(x <= 128u8 && x <= 200u8), \
          ensures(|r| r == x.next_power_of_two()))] fn p2_lo_then_hi(x: u8) -> u8;",
     );
     assert_lower_err(
-        "#[spec(total, requires(x <= 129u8 && x <= 200u8), \
+        "#[spec(requires(x <= 129u8 && x <= 200u8), \
          ensures(|r| r == x.next_power_of_two()))] fn p2_too_high(x: u8) -> u8;",
         "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
         "may overflow",
@@ -223,62 +208,62 @@ fn check_ident_bind_const_clamp_and_settle_edges() {
     // Identifier typo suggestion, `ret` help, typed `let`, and `max_steps`.
     for (body, code, needle) in [
         (
-            "#[spec(total, requires(countt == 0u8))] fn typo(count: u8);",
+            "#[spec(requires(countt == 0u8))] fn typo(count: u8);",
             "E_ANNEAL_SPEC_UNKNOWN_IDENT",
             "similar name exists: `count`",
         ),
         (
-            "#[spec(total, ensures(|result_val| ret == 0u8))] fn renamed_ret() -> u8;",
+            "#[spec(ensures(|result_val| ret == 0u8))] fn renamed_ret() -> u8;",
             "E_ANNEAL_SPEC_UNKNOWN_IDENT",
             "the return value is bound as `result_val`",
         ),
         (
-            "#[spec(total, ensures(ret == 0u8))] fn unbound_ret() -> u8;",
+            "#[spec(ensures(ret == 0u8))] fn unbound_ret() -> u8;",
             "E_ANNEAL_SPEC_UNKNOWN_IDENT",
             "bind the return value with a closure parameter",
         ),
         (
-            "#[spec(total, requires(ret == 0u8))] fn req_ret() -> u8;",
+            "#[spec(requires(ret == 0u8))] fn req_ret() -> u8;",
             "E_ANNEAL_SPEC_UNKNOWN_IDENT",
             "only in scope inside",
         ),
         (
-            "#[spec(total, ensures(|_| ret == 0u8))] fn never_ret() -> !;",
+            "#[spec(ensures(|_| ret == 0u8))] fn never_ret() -> !;",
             "E_ANNEAL_SPEC_UNKNOWN_IDENT",
             "never return normally",
         ),
         (
-            "#[spec(total, requires({ let bad: () = 1u8; true }))] fn bad_let();",
+            "#[spec(requires({ let bad: () = 1u8; true }))] fn bad_let();",
             "E_ANNEAL_SPEC_TYPE_MISMATCH",
             "is declared `()`, but its initializer has `u8`",
         ),
         (
-            "#[spec(total, max_steps = { let steps: i32 = 1; steps })] fn signed_steps();",
+            "#[spec(max_steps = { let steps: i32 = 1; steps })] fn signed_steps();",
             "E_ANNEAL_SPEC_TYPE_MISMATCH",
             "is declared signed `i32`",
         ),
         (
-            "#[spec(total, ensures(|r| r == x.clamp(y, 10u8)))] fn nc_lo(x: u8, y: u8) -> u8;",
+            "#[spec(ensures(|r| r == x.clamp(y, 10u8)))] fn nc_lo(x: u8, y: u8) -> u8;",
             "E_ANNEAL_AMBIGUOUS_SPEC_ARITH",
             "bounds that are not constants",
         ),
         (
-            "#[spec(total, ensures(|r| r == x.clamp(0u8, y)))] fn nc_hi(x: u8, y: u8) -> u8;",
+            "#[spec(ensures(|r| r == x.clamp(0u8, y)))] fn nc_hi(x: u8, y: u8) -> u8;",
             "E_ANNEAL_AMBIGUOUS_SPEC_ARITH",
             "bounds that are not constants",
         ),
         (
-            "#[spec(total, ensures(|r| r == x.clamp(10u8, 5u8)))] fn bad_ord(x: u8) -> u8;",
+            "#[spec(ensures(|r| r == x.clamp(10u8, 5u8)))] fn bad_ord(x: u8) -> u8;",
             "E_ANNEAL_SPEC_LITERAL_RANGE",
             "out of order",
         ),
         (
-            "#[spec(total, requires(x == if c { 1 } else { 300 }))] fn leaf2(x: u8, c: bool);",
+            "#[spec(requires(x == if c { 1 } else { 300 }))] fn leaf2(x: u8, c: bool);",
             "E_ANNEAL_SPEC_LITERAL_RANGE",
             "300",
         ),
         (
-            "#[spec(total, requires(math(x) + true == math(0u8)))] fn non_int_bin(x: u8);",
+            "#[spec(requires(math(x) + true == math(0u8)))] fn non_int_bin(x: u8);",
             "E_ANNEAL_SPEC_TYPE_MISMATCH",
             "expects integers, found",
         ),
@@ -287,11 +272,11 @@ fn check_ident_bind_const_clamp_and_settle_edges() {
     }
 
     assert_lower_ok(
-        "#[spec(total, max_steps = { let flag = true; if flag { 1 } else { 2 } })] \
+        "#[spec(max_steps = { let flag = true; if flag { 1 } else { 2 } })] \
          fn bool_in_steps();",
     );
     let const_clamp = assert_lower_ok(
-        "#[spec(total, ensures(|r| r == { let lo: i8 = -5; let hi: i8 = 10; \
+        "#[spec(ensures(|r| r == { let lo: i8 = -5; let hi: i8 = 10; \
          x.clamp((lo), hi) }))] fn clamp_lets(x: i8) -> i8;",
     );
     assert!(
@@ -305,7 +290,7 @@ fn check_ident_bind_const_clamp_and_settle_edges() {
 fn check_ascii_swar_pow2_multiple_room_and_bit_ops() {
     // `ascii_test` single-byte `lo == hi` (`0x7f`), graphic `ranges.len()==1`.
     let ascii_low = assert_lower_ok(
-        "#[spec(total, requires(b.is_ascii_control() && b.is_ascii_graphic()), \
+        "#[spec(requires(b.is_ascii_control() && b.is_ascii_graphic()), \
          ensures(|r| r == b.to_ascii_uppercase().to_ascii_lowercase()))] \
          fn ascii_edges(b: u8) -> u8;",
     );
@@ -315,14 +300,14 @@ fn check_ascii_swar_pow2_multiple_room_and_bit_ops() {
         ascii_low.spec_lean
     );
     assert_lower_err(
-        "#[spec(total, requires(val.is_ascii_digit()))] fn non_u8_ascii(val: u16);",
+        "#[spec(requires(val.is_ascii_digit()))] fn non_u8_ascii(val: u16);",
         "E_ANNEAL_SPEC_TYPE_MISMATCH",
         "needs a `u8`",
     );
 
     // SWAR reverse masks, `copy_down_stages`, and `apply_fun` (`saturate`).
     let bit_ops = assert_lower_ok(
-        "#[spec(total, requires(u32_in > 0u32 && (
+        "#[spec(requires(u32_in > 0u32 && (
             a8.reverse_bits() == 0u8
             && a16.reverse_bits() == 0i16
             && a16.count_zeros() == 0u32
@@ -360,30 +345,28 @@ fn check_ascii_swar_pow2_multiple_room_and_bit_ops() {
     }
 
     // Tight `require_power_of_two_room` and `require_multiple_room` boundaries.
-    assert_lower_ok(
-        "#[spec(total, ensures(|r| r == 128u8.next_power_of_two()))] fn const_p2_ok() -> u8;",
-    );
+    assert_lower_ok("#[spec(ensures(|r| r == 128u8.next_power_of_two()))] fn const_p2_ok() -> u8;");
     assert_lower_err(
-        "#[spec(total, ensures(|r| r == 129u8.next_power_of_two()))] fn const_p2_oob() -> u8;",
+        "#[spec(ensures(|r| r == 129u8.next_power_of_two()))] fn const_p2_oob() -> u8;",
         "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
         "may overflow",
     );
     assert_lower_ok(
-        "#[spec(total, requires(x <= 255u8), \
+        "#[spec(requires(x <= 255u8), \
          ensures(|r| r == x.next_multiple_of(5u8)))] fn mul_const_ok(x: u8) -> u8;",
     );
     assert_lower_err(
-        "#[spec(total, requires(x <= 251u8), \
+        "#[spec(requires(x <= 251u8), \
          ensures(|r| r == x.next_multiple_of(8u8)))] fn mul_const_oob(x: u8) -> u8;",
         "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
         "may overflow",
     );
     assert_lower_ok(
-        "#[spec(total, requires(x <= 248u8 && d > 0u8 && d <= 8u8), \
+        "#[spec(requires(x <= 248u8 && d > 0u8 && d <= 8u8), \
          ensures(|r| r == x.next_multiple_of(d)))] fn mul_var_ok(x: u8, d: u8) -> u8;",
     );
     assert_lower_err(
-        "#[spec(total, requires(x <= 249u8 && d > 0u8 && d <= 8u8), \
+        "#[spec(requires(x <= 249u8 && d > 0u8 && d <= 8u8), \
          ensures(|r| r == x.next_multiple_of(d)))] fn mul_var_oob(x: u8, d: u8) -> u8;",
         "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
         "may overflow",

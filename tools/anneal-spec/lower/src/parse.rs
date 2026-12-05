@@ -25,10 +25,10 @@ use syn::{
 
 use crate::{
     ast::{
-        Arm, BinOp, Clause, DocItem, Effect, Expr, ExprKind, IntConst, IntTy, LetBinding, Param,
-        Pat, PatKind, PureFn, SpannedClause, SpecFn, Ty, UnOp,
+        Arm, BinOp, Clause, DocItem, Effect, Expr, ExprKind, HintBody, HintVerb, IntConst, IntTy,
+        LetBinding, Param, ParsedHint, Pat, PatKind, PureFn, SpannedClause, SpecFn, Ty, UnOp,
     },
-    diag::Diagnostic,
+    diag::{Diagnostic, SourceMap},
 };
 
 /// Multi-character operators, longest first so matching is maximal munch.
@@ -199,11 +199,31 @@ struct ExprParser {
     /// ends at the first `{` group in operator position, which opens the
     /// `then` branch.
     in_cond: bool,
+    /// Whether hint-only expression extensions (`e.field`, `t.0`, `*e`, `s[i]`,
+    /// `e@`) are admitted. False for `#[anneal::spec]` clauses; true for
+    /// in-body hints and `#[anneal::invariant(...)]`.
+    allow_hints_ext: bool,
 }
 
 impl ExprParser {
     fn new(stream: TokenStream, end_span: Span) -> Self {
-        ExprParser { toks: tokenize(stream), pos: 0, end_span, in_cond: false }
+        ExprParser {
+            toks: tokenize(stream),
+            pos: 0,
+            end_span,
+            in_cond: false,
+            allow_hints_ext: false,
+        }
+    }
+
+    fn new_hint(stream: TokenStream, end_span: Span) -> Self {
+        ExprParser {
+            toks: tokenize(stream),
+            pos: 0,
+            end_span,
+            in_cond: false,
+            allow_hints_ext: true,
+        }
     }
 
     fn peek(&self) -> Option<&Tok> {
@@ -246,9 +266,25 @@ impl ExprParser {
             }
             if let Tok::Op(dot, dot_span) = &tok {
                 if dot == "." {
-                    // A method call binds tighter than every prefix and infix
-                    // operator, so it never ends an operand early.
+                    // A method call or field access binds tighter than every
+                    // prefix and infix operator, so it never ends an operand
+                    // early.
                     lhs = self.parse_method(lhs, *dot_span)?;
+                    continue;
+                }
+                if dot == "@" && self.allow_hints_ext {
+                    self.pos += 1;
+                    let span = join(lhs.span, *dot_span);
+                    lhs = Expr { kind: ExprKind::Model(Box::new(lhs)), span };
+                    continue;
+                }
+            }
+            if let Tok::Group(Delimiter::Bracket, inner, gspan) = &tok {
+                if self.allow_hints_ext {
+                    self.pos += 1;
+                    let idx = ExprParser::new_hint(inner.clone(), *gspan).parse_all()?;
+                    let span = join(lhs.span, *gspan);
+                    lhs = Expr { kind: ExprKind::Index(Box::new(lhs), Box::new(idx)), span };
                     continue;
                 }
             }
@@ -319,6 +355,11 @@ impl ExprParser {
                 let span = join(span, inner.span);
                 Ok(Expr { kind: ExprKind::Unary(un, Box::new(inner)), span })
             }
+            Tok::Op(op, span) if op == "*" && self.allow_hints_ext => {
+                let inner = self.parse(PREFIX_BP)?;
+                let full = join(span, inner.span);
+                Ok(Expr { kind: ExprKind::Deref(Box::new(inner)), span: full })
+            }
             Tok::Op(op, span) if op == "&" || op == "*" => Err(Diagnostic::new(
                 "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
                 span,
@@ -332,10 +373,19 @@ impl ExprParser {
                 if inner.is_empty() {
                     return Ok(Expr { kind: ExprKind::Unit, span });
                 }
-                let e = ExprParser::new(inner, span).parse_all()?;
+                let e = ExprParser {
+                    toks: tokenize(inner),
+                    pos: 0,
+                    end_span: span,
+                    in_cond: false,
+                    allow_hints_ext: self.allow_hints_ext,
+                }
+                .parse_all()?;
                 Ok(Expr { kind: ExprKind::Paren(Box::new(e)), span })
             }
-            Tok::Group(Delimiter::Brace, inner, span) => parse_block(inner, span, true),
+            Tok::Group(Delimiter::Brace, inner, span) => {
+                parse_block_with(inner, span, true, self.allow_hints_ext)
+            }
             other => Err(unexpected(&other)),
         }
     }
@@ -383,7 +433,7 @@ impl ExprParser {
             Some(Tok::Group(Delimiter::Parenthesis, inner, gspan)) => {
                 self.pos += 1;
                 let full = join(span, gspan);
-                let args = parse_args(inner, gspan)?;
+                let args = parse_args_with(inner, gspan, self.allow_hints_ext)?;
                 let one = |args: Vec<Expr>, what: &str| -> Result<Box<Expr>, Diagnostic> {
                     let mut args = args;
                     if args.len() != 1 {
@@ -412,7 +462,7 @@ impl ExprParser {
             }
             Some(Tok::Group(Delimiter::Brace, inner, gspan)) if name == "math" => {
                 self.pos += 1;
-                let e = parse_block(inner, gspan, false)?;
+                let e = parse_block_with(inner, gspan, false, self.allow_hints_ext)?;
                 Ok(Expr { kind: ExprKind::Math(Box::new(e)), span: join(span, gspan) })
             }
             _ => Ok(Expr { kind: ExprKind::Ident(name), span }),
@@ -455,10 +505,15 @@ impl ExprParser {
         if scrutinee.is_empty() || pattern.is_empty() {
             return Err(arity());
         }
-        let scrutinee =
-            ExprParser { toks: scrutinee.to_vec(), pos: 0, end_span: gspan, in_cond: false }
-                .parse_all()?;
-        let (pat_toks, guard) = split_guard(pattern, gspan)?;
+        let scrutinee = ExprParser {
+            toks: scrutinee.to_vec(),
+            pos: 0,
+            end_span: gspan,
+            in_cond: false,
+            allow_hints_ext: self.allow_hints_ext,
+        }
+        .parse_all()?;
+        let (pat_toks, guard) = split_guard(pattern, gspan, self.allow_hints_ext)?;
         let (at, pats) = parse_arm_pattern(pat_toks, gspan)?;
         let catch_all = pats.iter().any(|p| matches!(p.kind, PatKind::Wild | PatKind::Bind(_)));
         if catch_all && guard.is_none() {
@@ -557,7 +612,7 @@ impl ExprParser {
                 ))
             }
         };
-        let arms = parse_arms(inner, gspan)?;
+        let arms = parse_arms_with(inner, gspan, self.allow_hints_ext)?;
         let span = join(kw_span, gspan);
         Ok(Expr { kind: ExprKind::Match(Box::new(scrutinee), arms), span })
     }
@@ -566,7 +621,9 @@ impl ExprParser {
     /// statements before its expression.
     fn parse_branch(&mut self, after: Span, what: &str) -> Result<Expr, Diagnostic> {
         match self.next() {
-            Some(Tok::Group(Delimiter::Brace, inner, gspan)) => parse_block(inner, gspan, false),
+            Some(Tok::Group(Delimiter::Brace, inner, gspan)) => {
+                parse_block_with(inner, gspan, false, self.allow_hints_ext)
+            }
             other => Err(Diagnostic::new(
                 "E_ANNEAL_SPEC_SYNTAX",
                 other.map_or(after, |t| t.span()),
@@ -695,8 +752,8 @@ impl ExprParser {
             _ => Ok(Expr { kind: ExprKind::IntConst(t, c), span: full }),
         }
     }
-    /// Parses the method call `.name(args)` after `receiver`, whose `.` is at
-    /// `dot_span`. Field accesses are rejected.
+    /// Parses the method call `.name(args)` or (when `allow_hints_ext` is set)
+    /// field / tuple-index access `.field` / `.0` after `receiver`.
     fn parse_method(&mut self, receiver: Expr, dot_span: Span) -> Result<Expr, Diagnostic> {
         if let ExprKind::Cast(..) = receiver.kind {
             return Err(Diagnostic::new(
@@ -715,8 +772,32 @@ impl ExprParser {
                 "field accesses are not supported in profile v1 specifications",
             )
         };
-        let name = match self.next() {
-            Some(Tok::Ident(name, _)) => name,
+        let (name, member_span) = match self.next() {
+            Some(Tok::Ident(name, s)) => (name, s),
+            Some(Tok::Lit(lit, s)) if self.allow_hints_ext => {
+                let raw = lit.to_string();
+                let full = join(receiver.span, s);
+                if raw.chars().all(|c| c.is_ascii_digit()) {
+                    return Ok(Expr { kind: ExprKind::Field(Box::new(receiver), raw), span: full });
+                }
+                if let Some((a, b)) = raw.split_once('.') {
+                    if !a.is_empty()
+                        && !b.is_empty()
+                        && a.chars().all(|c| c.is_ascii_digit())
+                        && b.chars().all(|c| c.is_ascii_digit())
+                    {
+                        let inner = Expr {
+                            kind: ExprKind::Field(Box::new(receiver), a.to_owned()),
+                            span: full,
+                        };
+                        return Ok(Expr {
+                            kind: ExprKind::Field(Box::new(inner), b.to_owned()),
+                            span: full,
+                        });
+                    }
+                }
+                return Err(field_access(join(dot_span, s)));
+            }
             Some(other) => return Err(field_access(join(dot_span, other.span()))),
             None => {
                 return Err(Diagnostic::new(
@@ -727,10 +808,14 @@ impl ExprParser {
             }
         };
         let Some(Tok::Group(Delimiter::Parenthesis, inner, gspan)) = self.peek().cloned() else {
+            if self.allow_hints_ext {
+                let full = join(receiver.span, member_span);
+                return Ok(Expr { kind: ExprKind::Field(Box::new(receiver), name), span: full });
+            }
             return Err(field_access(dot_span));
         };
         self.pos += 1;
-        let args = parse_args(inner, gspan)?;
+        let args = parse_args_with(inner, gspan, self.allow_hints_ext)?;
         let span = join(receiver.span, gspan);
         Ok(Expr { kind: ExprKind::Method(name, Box::new(receiver), args), span })
     }
@@ -740,7 +825,11 @@ impl ExprParser {
 /// Rust, a body that starts with `{` is a block that ends at its `}` and
 /// needs no comma after it; other bodies, including `if` and `match`
 /// expressions, need one before the next arm.
-fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
+fn parse_arms_with(
+    stream: TokenStream,
+    span: Span,
+    allow_hints_ext: bool,
+) -> Result<Vec<Arm>, Diagnostic> {
     let toks = tokenize(stream);
     let syntax = |span: Span, msg: &str| Diagnostic::new("E_ANNEAL_SPEC_SYNTAX", span, msg);
     let mut arms = Vec::new();
@@ -764,7 +853,7 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
                 });
             }
         };
-        let (pat_toks, guard) = split_guard(&toks[i..arrow], span)?;
+        let (pat_toks, guard) = split_guard(&toks[i..arrow], span, allow_hints_ext)?;
         let (at, pats) = parse_arm_pattern(pat_toks, toks[arrow].span())?;
         i = arrow + 1;
         let block_body = match toks.get(i) {
@@ -774,15 +863,20 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
         after_block = block_body.is_some();
         let body = if let Some((inner, g)) = block_body {
             i += 1;
-            parse_block(inner, g, false)?
+            parse_block_with(inner, g, false, allow_hints_ext)?
         } else {
             let end = toks[i..].iter().position(|t| t.is_op(",")).map_or(toks.len(), |p| i + p);
             if end == i {
                 return Err(syntax(toks[arrow].span(), "expected an expression after `=>`"));
             }
-            let body =
-                ExprParser { toks: toks[i..end].to_vec(), pos: 0, end_span: span, in_cond: false }
-                    .parse_all()?;
+            let body = ExprParser {
+                toks: toks[i..end].to_vec(),
+                pos: 0,
+                end_span: span,
+                in_cond: false,
+                allow_hints_ext,
+            }
+            .parse_all()?;
             i = end;
             body
         };
@@ -806,7 +900,11 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
 /// Splits an arm's tokens `pat [if guard]` into the pattern's tokens and the
 /// parsed guard, if any: the guard runs from the first top-level `if` to the
 /// end of `toks`.
-fn split_guard(toks: &[Tok], span: Span) -> Result<(&[Tok], Option<Expr>), Diagnostic> {
+fn split_guard(
+    toks: &[Tok],
+    span: Span,
+    allow_hints_ext: bool,
+) -> Result<(&[Tok], Option<Expr>), Diagnostic> {
     let Some(at) = toks.iter().position(|t| matches!(t, Tok::Ident(k, _) if k == "if")) else {
         return Ok((toks, None));
     };
@@ -817,9 +915,14 @@ fn split_guard(toks: &[Tok], span: Span) -> Result<(&[Tok], Option<Expr>), Diagn
             "expected a guard after `if`",
         ));
     }
-    let guard =
-        ExprParser { toks: toks[at + 1..].to_vec(), pos: 0, end_span: span, in_cond: false }
-            .parse_all()?;
+    let guard = ExprParser {
+        toks: toks[at + 1..].to_vec(),
+        pos: 0,
+        end_span: span,
+        in_cond: false,
+        allow_hints_ext,
+    }
+    .parse_all()?;
     Ok((&toks[..at], Some(guard)))
 }
 
@@ -1007,6 +1110,15 @@ fn int_pat(
 /// must bind at least one name, since `{ e }` alone would only obscure `e`),
 /// an `if` branch, `math { .. }`, and a `#[anneal::pure]` helper body.
 fn parse_block(stream: TokenStream, span: Span, require_let: bool) -> Result<Expr, Diagnostic> {
+    parse_block_with(stream, span, require_let, false)
+}
+
+fn parse_block_with(
+    stream: TokenStream,
+    span: Span,
+    require_let: bool,
+    allow_hints_ext: bool,
+) -> Result<Expr, Diagnostic> {
     let toks = tokenize(stream);
     let mut stmts: Vec<&[Tok]> = toks.split(|t| t.is_op(";")).collect();
     let tail = stmts.pop().expect("`split` yields at least one part");
@@ -1031,10 +1143,11 @@ fn parse_block(stream: TokenStream, span: Span, require_let: bool) -> Result<Exp
     }
     let mut bindings = Vec::new();
     for stmt in stmts {
-        bindings.push(parse_let(stmt, span)?);
+        bindings.push(parse_let_with(stmt, span, allow_hints_ext)?);
     }
     let mut body =
-        ExprParser { toks: tail.to_vec(), pos: 0, end_span: span, in_cond: false }.parse_all()?;
+        ExprParser { toks: tail.to_vec(), pos: 0, end_span: span, in_cond: false, allow_hints_ext }
+            .parse_all()?;
     for b in bindings.into_iter().rev() {
         let span = join(b.name_span, body.span);
         body = Expr { kind: ExprKind::Let(Box::new(b), Box::new(body)), span };
@@ -1043,7 +1156,11 @@ fn parse_block(stream: TokenStream, span: Span, require_let: bool) -> Result<Exp
 }
 
 /// Parses one `let name [: ty] = init` statement (without its `;`).
-fn parse_let(stmt: &[Tok], block_span: Span) -> Result<LetBinding, Diagnostic> {
+fn parse_let_with(
+    stmt: &[Tok],
+    block_span: Span,
+    allow_hints_ext: bool,
+) -> Result<LetBinding, Diagnostic> {
     let impure = |span: Span, msg: &str| Diagnostic::new("E_ANNEAL_IMPURE_SPEC_EXPR", span, msg);
     let syntax = |span: Span, msg: String| Diagnostic::new("E_ANNEAL_SPEC_SYNTAX", span, msg);
     let let_span = match stmt.first() {
@@ -1118,8 +1235,14 @@ fn parse_let(stmt: &[Tok], block_span: Span) -> Result<LetBinding, Diagnostic> {
             "`let ... else` is not allowed in a specification",
         ));
     }
-    let init = ExprParser { toks: init.to_vec(), pos: 0, end_span: block_span, in_cond: false }
-        .parse_all()?;
+    let init = ExprParser {
+        toks: init.to_vec(),
+        pos: 0,
+        end_span: block_span,
+        in_cond: false,
+        allow_hints_ext,
+    }
+    .parse_all()?;
     Ok(LetBinding { name, ty, init, name_span })
 }
 
@@ -1147,8 +1270,9 @@ fn unexpected(t: &Tok) -> Diagnostic {
     Diagnostic::new("E_ANNEAL_SPEC_SYNTAX", t.span(), format!("unexpected {what}"))
 }
 
-/// Splits `stream` at top-level commas.
-fn split_commas(stream: TokenStream) -> Vec<TokenStream> {
+/// Splits `stream` at top-level commas, preserving empty slots (used where
+/// trailing commas or empty tuple components must fail closed).
+fn split_commas_strict(stream: TokenStream) -> Vec<TokenStream> {
     let mut parts = vec![TokenStream::new()];
     for tt in stream {
         if matches!(&tt, TokenTree::Punct(p) if p.as_char() == ',') {
@@ -1157,14 +1281,36 @@ fn split_commas(stream: TokenStream) -> Vec<TokenStream> {
             parts.last_mut().unwrap().extend([tt]);
         }
     }
+    parts
+}
+
+/// Splits `stream` at top-level commas.
+fn split_commas(stream: TokenStream) -> Vec<TokenStream> {
+    let mut parts = split_commas_strict(stream);
     if parts.last().is_some_and(TokenStream::is_empty) {
         parts.pop();
     }
     parts
 }
 
-fn parse_args(stream: TokenStream, span: Span) -> Result<Vec<Expr>, Diagnostic> {
-    split_commas(stream).into_iter().map(|part| ExprParser::new(part, span).parse_all()).collect()
+fn parse_args_with(
+    stream: TokenStream,
+    span: Span,
+    allow_hints_ext: bool,
+) -> Result<Vec<Expr>, Diagnostic> {
+    split_commas(stream)
+        .into_iter()
+        .map(|part| {
+            ExprParser {
+                toks: tokenize(part),
+                pos: 0,
+                end_span: span,
+                in_cond: false,
+                allow_hints_ext,
+            }
+            .parse_all()
+        })
+        .collect()
 }
 
 fn parse_literal(lit: proc_macro2::Literal, span: Span) -> Result<Expr, Diagnostic> {
@@ -1209,6 +1355,12 @@ pub fn parse_expr(stream: TokenStream, span: Span) -> Result<Expr, Diagnostic> {
     ExprParser::new(stream, span).parse_all()
 }
 
+/// Parses a hint / type-invariant expression (allowing field, deref, index,
+/// and model view syntax).
+pub fn parse_hint_expr(stream: TokenStream, span: Span) -> Result<Expr, Diagnostic> {
+    ExprParser::new_hint(stream, span).parse_all()
+}
+
 pub fn int_ty(name: &str) -> Option<IntTy> {
     match name {
         "u8" => Some(IntTy { bits: 8, signed: false, pointer_sized: false }),
@@ -1239,20 +1391,23 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
         let clause_span = toks.iter().map(Tok::span).fold(name_span, join);
         let effect = |e| Ok(Clause::Effect(e));
         let clause: Result<Clause, Diagnostic> = match (name.as_str(), &toks[1..]) {
-            ("total", []) => effect(Effect::Total),
-            ("terminates", []) => effect(Effect::Terminates),
-            ("no_panic", []) => effect(Effect::NoPanic),
-            ("no_unwind", []) => effect(Effect::NoUnwind),
+            ("total" | "terminates" | "no_panic" | "no_unwind" | "no_abort", _) => {
+                Err(Diagnostic::new(
+                    "E_ANNEAL_REDUNDANT_EFFECT_DEFAULT",
+                    name_span,
+                    format!(
+                        "`{name}` is redundant: total, panic-free, abort-free normal return is \
+                         already the default"
+                    ),
+                )
+                .help(
+                    "omit it (use bare `#[anneal::spec]` when no other clauses remain, or opt \
+                     out with `may_diverge`, `may_panic`, or `may_unwind`)",
+                ))
+            }
             ("may_diverge", []) => effect(Effect::MayDiverge),
             ("may_unwind", []) => effect(Effect::MayUnwind),
             ("may_panic", []) => effect(Effect::MayPanic),
-            ("no_abort", _) => Err(Diagnostic::new(
-                "E_ANNEAL_UNSUPPORTED_CLAUSE",
-                name_span,
-                "`no_abort` is not supported: aborting is already ruled out in \
-                 `v1`/`v2-module` and by default in `v2-specs` (use `no_panic` \
-                 or omit it)",
-            )),
             ("target", [eq, Tok::Lit(lit, lspan)]) if eq.is_op("=") => {
                 match syn::Lit::new(lit.clone()) {
                     syn::Lit::Str(s) => Ok(Clause::Target(s.value())),
@@ -1273,6 +1428,28 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
                     )),
                 }
             }
+            ("vacuous_ok", [eq, Tok::Lit(lit, lspan)]) if eq.is_op("=") => {
+                match syn::Lit::new(lit.clone()) {
+                    syn::Lit::Str(s)
+                        if !s.value().trim().is_empty()
+                            && !s.value().chars().any(is_hidden_char) =>
+                    {
+                        Ok(Clause::VacuousOk(s.value()))
+                    }
+                    _ => Err(Diagnostic::new(
+                        "E_ANNEAL_VACUOUS_OK_REASON",
+                        *lspan,
+                        "`vacuous_ok` requires a non-empty string literal `vacuous_ok = \"...\"` \
+                         without control or invisible characters",
+                    )),
+                }
+            }
+            ("vacuous_ok", _) => Err(Diagnostic::new(
+                "E_ANNEAL_VACUOUS_OK_REASON",
+                clause_span,
+                "`vacuous_ok` requires a non-empty string literal `vacuous_ok = \"...\"` \
+                 without control or invisible characters",
+            )),
             ("instantiate", [eq, Tok::Group(Delimiter::Bracket, inner, g)]) if eq.is_op("=") => {
                 parse_instantiate(inner.clone(), *g).map(Clause::Instantiate)
             }
@@ -1299,24 +1476,29 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
                         pos: 0,
                         end_span: clause_span,
                         in_cond: false,
+                        allow_hints_ext: false,
                     }
                     .parse_all()
                     .map(Clause::MaxSteps)
                 }
             }
-            (
-                "cases" | "modifies" | "ensures_err" | "ensures_unwind" | "after_expiry"
-                | "unwinds_if" | "decreases" | "witness" | "must_reject",
-                _,
-            ) => Err(Diagnostic::new(
+            ("lean", [colon, ..]) if colon.is_op(":") => Err(Diagnostic::new(
+                "E_ANNEAL_RAW_LEAN_IN_SPEC",
+                name_span,
+                "`lean: \"...\"` is not allowed inside `#[anneal::spec(...)]`",
+            )
+            .help(
+                "use `lean: \"...\"` only inside zero-TCB in-body hints (`loop_invariant!`, \
+                 `proof_assert!`)",
+            )),
+            ("modifies" | "ensures_unwind" | "after_expiry", _) => Err(Diagnostic::new(
                 "E_ANNEAL_UNSUPPORTED_CLAUSE",
                 name_span,
                 format!("`{name}` is not supported by the profile v1 lowering yet"),
             )),
             (
-                "requires" | "safety_requires" | "ensures" | "total" | "terminates" | "no_panic"
-                | "no_unwind" | "may_diverge" | "may_unwind" | "may_panic" | "max_steps" | "target"
-                | "claim" | "instantiate",
+                "requires" | "safety_requires" | "ensures" | "may_diverge" | "may_unwind"
+                | "may_panic" | "max_steps" | "target" | "claim" | "instantiate",
                 _,
             ) => {
                 let mut d = Diagnostic::new(
@@ -1432,18 +1614,70 @@ fn token_path(tokens: TokenStream) -> String {
     tokens.to_string().replace(' ', "")
 }
 
-/// Preview unstable features recognized by `#[anneal::feature(<id>)]` and
-/// `#[cfg_attr(anneal, anneal::feature(<id>))]`. Checked for bidirectional
-/// parity against `docs/unstable/<id>.toml` by `ci/check_unstable_registry.py`.
+/// Closed set of active item-level specification attributes (`4` core + legacy
+/// unadvertised `assume_stub` for Ring-0 HIR lockstep).
+pub const SPEC_ATTRS: &[&str] = &["spec", "pure", "model", "invariant", "assume_stub"];
+
+/// Retired item-level attributes emitting targeted `E_ANNEAL_RETIRED_ATTRIBUTE`
+/// migration diagnostics.
+pub const RETIRED_ATTRS: &[&str] =
+    &["trait_spec", "law", "lender_footprint", "vacuous_ok", "feature"];
+
+/// Closed set of statement-level in-body proof-hint macros (`3` verbs).
+pub const HINT_VERBS: &[&str] = &["loop_invariant", "proof_assert", "snapshot"];
+
+/// Retired in-body hint macros emitting targeted `E_ANNEAL_RETIRED_HINT_MACRO`
+/// migration diagnostics.
+pub const RETIRED_HINT_VERBS: &[&str] = &["assert_by", "decreases"];
+
+/// Preview unstable features checked for bidirectional parity against
+/// `docs/unstable/<id>.toml` by `ci/check_unstable_registry.py`.
 pub const PREVIEW_UNSTABLE_FEATURES: &[&str] = &[];
 
+pub(crate) fn retired_attr_diag(name: &str, span: Span) -> Diagnostic {
+    let help = match name {
+        "trait_spec" => {
+            "use `#[anneal::invariant(...)]` or bare `#[anneal::spec]` on the trait instead of \
+             `#[anneal::trait_spec]`"
+        }
+        "law" => "use `#[anneal::invariant(name: Expr)]` instead of `#[anneal::law]`",
+        "lender_footprint" => {
+            "use `#[anneal::model(footprint = |self| E)]` instead of `#[anneal::lender_footprint]`"
+        }
+        "vacuous_ok" => {
+            "use `vacuous_ok = \"...\"` inside `#[anneal::spec(...)]` or `#[anneal::model(...)]` \
+             instead of `#[anneal::vacuous_ok]`"
+        }
+        "feature" => "use CLI `-Z <feature>` or `request.json` instead of `#[anneal::feature]`",
+        _ => "use one of `spec`, `pure`, `model`, or `invariant`",
+    };
+    Diagnostic::new(
+        "E_ANNEAL_RETIRED_ATTRIBUTE",
+        span,
+        format!("`anneal::{name}` has been retired"),
+    )
+    .help(help)
+}
+
+pub(crate) fn retired_hint_help(name: &str) -> &'static str {
+    match name {
+        "assert_by" => "use `proof_assert!(P, by { ... })` instead of `assert_by!`",
+        "decreases" => {
+            "use `loop_invariant!(P, decreases: R)` or `loop_invariant!(decreases: R)` instead of \
+             `decreases!`"
+        }
+        _ => "use `loop_invariant!`, `proof_assert!`, or `snapshot!`",
+    }
+}
+
 /// The anneal attribute an item carries, if any.
+#[allow(dead_code)]
 enum AnnealAttr {
     Spec(TokenStream, Span),
     Pure,
-    VacuousOk(String),
     AssumeStub(String),
-    Feature,
+    Invariant(TokenStream, Span),
+    Model,
 }
 
 /// Recognizes `#[anneal::X(..)]`, `#[X(..)]` (inside `external_spec!`), and
@@ -1482,35 +1716,20 @@ fn classify_meta(
     let path = meta.path();
     let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
     let name = match segs.as_slice() {
-        [a, n] if a == "anneal" => {
+        [a, n] if norm_ident_str(a) == "anneal" => {
             handled.push(path.segments[0].ident.span());
-            n.as_str()
+            norm_ident_str(n)
         }
-        [n] if bare_ok => n.as_str(),
+        [n] if bare_ok => norm_ident_str(n),
         _ => return Ok(None),
     };
+    if RETIRED_ATTRS.contains(&name) {
+        return Err(retired_attr_diag(name, span));
+    }
     match (name, meta) {
+        ("spec", syn::Meta::Path(_)) => Ok(Some(AnnealAttr::Spec(TokenStream::new(), span))),
         ("spec", syn::Meta::List(l)) => Ok(Some(AnnealAttr::Spec(l.tokens.clone(), span))),
         ("pure", syn::Meta::Path(_)) => Ok(Some(AnnealAttr::Pure)),
-        ("vacuous_ok", syn::Meta::List(l)) => {
-            let nv: syn::MetaNameValue = syn::parse2(l.tokens.clone())?;
-            let reason = match (&nv.value, nv.path.is_ident("reason")) {
-                (syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }), true)
-                    if !s.value().trim().is_empty() && !s.value().chars().any(is_hidden_char) =>
-                {
-                    s.value()
-                }
-                _ => {
-                    return Err(Diagnostic::new(
-                        "E_ANNEAL_VACUOUS_OK_REASON",
-                        span,
-                        "`vacuous_ok` requires a non-empty `reason = \"...\"` without control \
-                         or invisible characters",
-                    ));
-                }
-            };
-            Ok(Some(AnnealAttr::VacuousOk(reason)))
-        }
         ("assume_stub", syn::Meta::List(l)) => {
             let nv: syn::MetaNameValue = syn::parse2(l.tokens.clone())?;
             let reason = match (&nv.value, nv.path.is_ident("reason")) {
@@ -1530,28 +1749,16 @@ fn classify_meta(
             };
             Ok(Some(AnnealAttr::AssumeStub(reason)))
         }
-        ("feature", syn::Meta::List(l)) => {
-            let ident: syn::Ident = syn::parse2(l.tokens.clone()).map_err(|_| {
-                Diagnostic::new(
-                    "E_ANNEAL_SPEC_SYNTAX",
-                    span,
-                    "`anneal::feature(...)` expects a single lowercase snake_case feature ID",
-                )
-            })?;
-            let id = ident.to_string();
-            if !PREVIEW_UNSTABLE_FEATURES.contains(&id.as_str()) {
-                return Err(Diagnostic::new(
-                    "E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE",
-                    ident.span(),
-                    format!(
-                        "unknown unstable specification feature `{id}` (run `cargo anneal -Z \
-                         help` to list active unstable features)"
-                    ),
-                ));
-            }
-            Ok(Some(AnnealAttr::Feature))
+        ("invariant", syn::Meta::List(l)) => {
+            check_invariant_syntax(l.tokens.clone(), span)?;
+            Ok(Some(AnnealAttr::Invariant(l.tokens.clone(), span)))
         }
-        ("spec" | "pure" | "vacuous_ok" | "assume_stub" | "feature", _) => Err(Diagnostic::new(
+        ("model", syn::Meta::Path(_)) => Ok(Some(AnnealAttr::Model)),
+        ("model", syn::Meta::List(l)) => {
+            check_model_syntax(l.tokens.clone(), span)?;
+            Ok(Some(AnnealAttr::Model))
+        }
+        ("spec" | "pure" | "assume_stub" | "invariant" | "model", _) => Err(Diagnostic::new(
             "E_ANNEAL_SPEC_SYNTAX",
             span,
             format!("malformed `anneal::{name}` attribute"),
@@ -1575,22 +1782,10 @@ fn is_hidden_char(c: char) -> bool {
 struct FnAttrs {
     spec: Option<(TokenStream, Span)>,
     pure: bool,
-    vacuous_ok: Option<(String, Span)>,
     assume_stub: Option<(String, Span)>,
 }
 
 impl FnAttrs {
-    fn reject_vacuous_ok(&self, why: &str) -> Result<(), Diagnostic> {
-        match &self.vacuous_ok {
-            Some((_, span)) => Err(Diagnostic::new(
-                "E_ANNEAL_VACUOUS_OK_REASON",
-                *span,
-                format!("`vacuous_ok` has no effect {why}"),
-            )),
-            None => Ok(()),
-        }
-    }
-
     fn reject_assume_stub(&self, why: &str) -> Result<(), Diagnostic> {
         match &self.assume_stub {
             Some((_, span)) => Err(Diagnostic::new(
@@ -1608,9 +1803,10 @@ fn collect_attrs(
     bare_ok: bool,
     handled: &mut Vec<Span>,
 ) -> Result<FnAttrs, Diagnostic> {
-    let mut out = FnAttrs { spec: None, pure: false, vacuous_ok: None, assume_stub: None };
+    let mut out = FnAttrs { spec: None, pure: false, assume_stub: None };
     for attr in attrs {
-        match classify_attr(attr, bare_ok, handled)? {
+        let mut attr_handled = Vec::new();
+        match classify_attr(attr, bare_ok, &mut attr_handled)? {
             Some(AnnealAttr::Spec(tokens, span)) => {
                 if out.spec.is_some() {
                     return Err(Diagnostic::new(
@@ -1619,18 +1815,12 @@ fn collect_attrs(
                         "an item may carry at most one `anneal::spec` attribute",
                     ));
                 }
+                handled.extend(attr_handled);
                 out.spec = Some((tokens, span));
             }
-            Some(AnnealAttr::Pure) => out.pure = true,
-            Some(AnnealAttr::VacuousOk(r)) => {
-                if out.vacuous_ok.is_some() {
-                    return Err(Diagnostic::new(
-                        "E_ANNEAL_DUPLICATE_CLAUSE",
-                        attr.span(),
-                        "an item may carry at most one `anneal::vacuous_ok` attribute",
-                    ));
-                }
-                out.vacuous_ok = Some((r, attr.span()));
+            Some(AnnealAttr::Pure) => {
+                handled.extend(attr_handled);
+                out.pure = true;
             }
             Some(AnnealAttr::AssumeStub(r)) => {
                 if out.assume_stub.is_some() {
@@ -1640,13 +1830,61 @@ fn collect_attrs(
                         "an item may carry at most one `anneal::assume_stub` attribute",
                     ));
                 }
+                handled.extend(attr_handled);
                 out.assume_stub = Some((r, attr.span()));
             }
-            Some(AnnealAttr::Feature) => {}
+            Some(AnnealAttr::Invariant(_, _) | AnnealAttr::Model) => {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_IGNORED_ATTRIBUTE",
+                    attr.span(),
+                    "this `anneal::` type/trait attribute is not allowed on functions or \
+                     `external_spec!` items",
+                ));
+            }
             None => {}
         }
     }
     Ok(out)
+}
+
+#[derive(Clone, Copy)]
+enum AttrItemKind {
+    StructOrEnum,
+    Trait,
+    TraitMethod,
+}
+
+fn collect_type_or_trait_attrs(
+    attrs: &[Attribute],
+    kind: AttrItemKind,
+    _handled: &mut Vec<Span>,
+) -> Result<(), Diagnostic> {
+    for attr in attrs {
+        let mut attr_handled = Vec::new();
+        let classified = classify_attr(attr, false, &mut attr_handled)?;
+        let allowed = match (kind, classified) {
+            (AttrItemKind::StructOrEnum, Some(AnnealAttr::Invariant(_, _) | AnnealAttr::Model)) => {
+                true
+            }
+            (AttrItemKind::Trait, Some(AnnealAttr::Spec(tokens, _))) => tokens.is_empty(),
+            (AttrItemKind::Trait, Some(AnnealAttr::Invariant(_, _) | AnnealAttr::Model)) => true,
+            (AttrItemKind::TraitMethod, Some(AnnealAttr::Model)) => true,
+            _ => false,
+        };
+        if allowed {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_UNSUPPORTED_ATTRIBUTE",
+                attr.span(),
+                "lowering `anneal::invariant`, `anneal::model`, and trait-level `anneal::spec` \
+                 attributes into `Spec.lean` is not yet implemented",
+            )
+            .help(
+                "syntax checking is available via the `anneal` facade (`features = [\"spec\"]`), \
+                 but `anneal-spec-lower` fails closed until semantic lowering lands",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn params_of(sig: &syn::Signature, self_ty: Option<Ty>) -> Result<Vec<Param>, Diagnostic> {
@@ -1862,10 +2100,7 @@ fn reserved_helper_name(name: &str) -> bool {
     name == "math"
         || name == "old"
         || name.contains("__anneal")
-        || name == "abs_diff"
-        || name.starts_with("wrapping_")
         || name.starts_with("no_overflow_")
-        || name.starts_with("saturating_")
         || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
@@ -1936,7 +2171,6 @@ impl Collected {
                 "a `#[anneal::pure]` helper cannot also carry `anneal::spec`",
             ));
         }
-        attrs.reject_vacuous_ok("on a `#[anneal::pure]` helper")?;
         attrs.reject_assume_stub("on a `#[anneal::pure]` helper")?;
         self.helpers.push(pure_fn(sig, block)?);
         Ok(())
@@ -2084,8 +2318,7 @@ fn collect_ext_fn(
         ));
     }
     let spec = require_spec(&attrs, &f.sig)?;
-    let vacuous_ok = attrs.vacuous_ok.map(|(r, _)| r);
-    let mut spec_f = apply_target(spec_fn(path, &f.sig, self_ty, spec, vacuous_ok)?)?;
+    let mut spec_f = apply_target(spec_fn(path, &f.sig, self_ty, spec, None)?)?;
     spec_f.external = true;
     spec_f.doc_items = extract_doc_items(&f.attrs);
     out.fns.push(spec_f);
@@ -2130,7 +2363,7 @@ fn is_external_spec_macro(path: &syn::Path) -> bool {
 }
 
 /// Applies a `target = "..."` clause, which overrides the derived path, and
-/// validates and records a `claim = "..."` clause.
+/// validates and records `claim = "..."` and `vacuous_ok = "..."` clauses.
 ///
 /// The path is emitted into `Spec.lean`, so it is restricted to characters
 /// that can appear in a Rust item path: in particular, no `/`, quote,
@@ -2138,19 +2371,21 @@ fn is_external_spec_macro(path: &syn::Path) -> bool {
 fn apply_target(mut f: SpecFn) -> Result<SpecFn, Diagnostic> {
     // Duplicates are rejected here, not only when lowering, because
     // `list_targets` reports these values without lowering.
-    let (mut target_seen, mut claim_seen) = (false, false);
+    let (mut target_seen, mut claim_seen, mut vacuous_ok_seen) =
+        (false, false, f.vacuous_ok.is_some());
     for c in &f.clauses {
         let duplicate = match &c.clause {
             Clause::Target(_) => std::mem::replace(&mut target_seen, true),
             Clause::Claim(_) => std::mem::replace(&mut claim_seen, true),
+            Clause::VacuousOk(_) => std::mem::replace(&mut vacuous_ok_seen, true),
             _ => false,
         };
         if duplicate {
-            return Err(Diagnostic::new(
-                "E_ANNEAL_DUPLICATE_CLAUSE",
-                c.span,
-                "at most one `target` and one `claim` clause are allowed",
-            ));
+            let msg = match &c.clause {
+                Clause::VacuousOk(_) => "at most one `vacuous_ok` clause is allowed",
+                _ => "at most one `target` and one `claim` clause are allowed",
+            };
+            return Err(Diagnostic::new("E_ANNEAL_DUPLICATE_CLAUSE", c.span, msg));
         }
         if let Clause::Target(t) = &c.clause {
             let ok = !t.is_empty()
@@ -2178,6 +2413,9 @@ fn apply_target(mut f: SpecFn) -> Result<SpecFn, Diagnostic> {
             }
             f.claim = Some(id.clone());
         }
+        if let Clause::VacuousOk(reason) = &c.clause {
+            f.vacuous_ok = Some(reason.clone());
+        }
     }
     Ok(f)
 }
@@ -2191,6 +2429,7 @@ const RESERVED_CLAIM_NAMES: &[&str] = &[
     "Expected",
     "Specs",
     "Spec",
+    "Hints",
     "Unstable",
     "Generated",
     "Proof",
@@ -2264,6 +2503,317 @@ pub fn is_claim_ident(id: &str) -> bool {
         && !RESERVED_CLAIM_NAMES.iter().any(|r| r.eq_ignore_ascii_case(id))
 }
 
+/// Records the leading `anneal` ident span of direct
+/// `anneal::{loop_invariant,proof_assert,snapshot}!` invocations inside a
+/// function/method body (and any `by { ... }` sub-hints inside `proof_assert!`)
+/// while intentionally NOT descending into non-hint macro invocation arguments.
+fn record_handled_hint_macro(mac: &syn::Macro, handled: &mut Vec<Span>) {
+    if mac.path.segments.len() != 2 {
+        return;
+    }
+    let first = norm_ident_str(&mac.path.segments[0].ident.to_string()).to_owned();
+    let second = norm_ident_str(&mac.path.segments[1].ident.to_string()).to_owned();
+    if first != "anneal" || !HINT_VERBS.contains(&second.as_str()) {
+        return;
+    }
+    handled.push(mac.path.segments[0].ident.span());
+    if second == "proof_assert" {
+        record_handled_subhints_in_proof_assert(mac.tokens.clone(), handled);
+    }
+}
+
+fn record_handled_subhints_in_proof_assert(tokens: TokenStream, handled: &mut Vec<Span>) {
+    let parts = split_commas(tokens);
+    if parts.len() < 2 {
+        return;
+    }
+    let second: Vec<TokenTree> = parts[1].clone().into_iter().collect();
+    if let [TokenTree::Ident(kw), TokenTree::Group(g)] = second.as_slice() {
+        if norm_ident_str(&kw.to_string()) == "by" && g.delimiter() == Delimiter::Brace {
+            record_handled_hint_macros_in_tokens(g.stream(), handled);
+        }
+    }
+}
+
+/// Scans a flat token stream (a `proof_assert!(..., by { ... })` body or a
+/// `macro_rules!` RHS transcriber) for direct `anneal::<hint>!(...)`
+/// invocations, skipping the argument groups of any non-hint macro invocation
+/// so `other_mac!(anneal::proof_assert!())` is never marked handled.
+fn record_handled_hint_macros_in_tokens(stream: TokenStream, handled: &mut Vec<Span>) {
+    let tts: Vec<TokenTree> = stream.into_iter().collect();
+    let colon = |j: usize| matches!(tts.get(j), Some(TokenTree::Punct(p)) if p.as_char() == ':');
+    let mut i = 0;
+    while i < tts.len() {
+        if let TokenTree::Ident(id) = &tts[i] {
+            let id_name = norm_ident_str(&id.to_string()).to_owned();
+            let preceded_by_ident_path = i >= 3
+                && colon(i - 1)
+                && colon(i - 2)
+                && matches!(tts.get(i - 3), Some(TokenTree::Ident(_)));
+            if id_name == "anneal"
+                && !preceded_by_ident_path
+                && colon(i + 1)
+                && colon(i + 2)
+                && matches!(tts.get(i + 4), Some(TokenTree::Punct(p)) if p.as_char() == '!')
+                && matches!(tts.get(i + 5), Some(TokenTree::Group(_)))
+            {
+                if let Some(TokenTree::Ident(v)) = tts.get(i + 3) {
+                    let verb = norm_ident_str(&v.to_string()).to_owned();
+                    if HINT_VERBS.contains(&verb.as_str()) {
+                        handled.push(id.span());
+                        if verb == "proof_assert" {
+                            if let Some(TokenTree::Group(g)) = tts.get(i + 5) {
+                                record_handled_subhints_in_proof_assert(g.stream(), handled);
+                            }
+                        }
+                        i += 6;
+                        continue;
+                    }
+                }
+            }
+            // Skip non-hint macro invocation arguments (`foo!(...)` or
+            // `a::b!(...)`).
+            if matches!(tts.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!')
+                && matches!(tts.get(i + 2), Some(TokenTree::Group(_)))
+            {
+                i += 3;
+                continue;
+            }
+        }
+        if let TokenTree::Group(g) = &tts[i] {
+            // Recurse into control-flow / block braces inside `macro_rules!`
+            // RHS, never into attribute brackets (`#[...]`).
+            let is_attr = g.delimiter() == Delimiter::Bracket
+                && (i >= 1
+                    && matches!(tts.get(i - 1), Some(TokenTree::Punct(p)) if p.as_char() == '#')
+                    || i >= 2
+                        && matches!(tts.get(i - 2), Some(TokenTree::Punct(p)) if p.as_char() == '#')
+                        && matches!(tts.get(i - 1), Some(TokenTree::Punct(p)) if p.as_char() == '!'));
+            let is_macro_rep = g.delimiter() == Delimiter::Parenthesis
+                && i >= 1
+                && matches!(tts.get(i - 1), Some(TokenTree::Punct(p)) if p.as_char() == '$');
+            if !is_attr && (g.delimiter() == Delimiter::Brace || is_macro_rep) {
+                record_handled_hint_macros_in_tokens(g.stream(), handled);
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Collects the exact byte offsets (in `text`) of leading `anneal` identifiers
+/// belonging to active hint macro invocations (including optional leading `::`
+/// and nested `by { ... }` sub-hints) within each `(lo, hi)` hint invocation
+/// span reported by `mir_span_map.json`. Attributes (`#[anneal::...]`) and
+/// non-hint macro arguments inside those spans are never included.
+pub(crate) fn collect_handled_hint_byte_offsets(
+    text: &str,
+    inv_spans: &[(u32, u32)],
+) -> std::collections::BTreeSet<usize> {
+    let mut offsets = std::collections::BTreeSet::new();
+    for &(lo, hi) in inv_spans {
+        let (lo, hi) = (lo as usize, hi as usize);
+        if lo >= hi || hi > text.len() || !text.is_char_boundary(lo) || !text.is_char_boundary(hi) {
+            continue;
+        }
+        let slice = &text[lo..hi];
+        let Ok(stream) = slice.parse::<TokenStream>() else {
+            continue;
+        };
+        let sm = crate::diag::SourceMap::new(slice);
+        let mut local_handled = Vec::new();
+        record_handled_hint_macros_in_tokens(stream, &mut local_handled);
+        for sp in local_handled {
+            offsets.insert(lo + sm.span(sp).start_byte);
+        }
+    }
+    offsets
+}
+
+/// Scans ONLY the RHS transcriber groups (after `=>`) of a `macro_rules!` item
+/// so legitimate hint-wrapper macros remain allowed while LHS patterns and
+/// arbitrary macro arguments are never exempted.
+fn record_handled_hint_macros_in_macro_rules(tokens: TokenStream, handled: &mut Vec<Span>) {
+    let tts: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut i = 0;
+    while i < tts.len() {
+        let is_arrow = matches!(tts.get(i), Some(TokenTree::Punct(p)) if p.as_char() == '=')
+            && matches!(tts.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '>');
+        if is_arrow {
+            if let Some(TokenTree::Group(rhs)) = tts.get(i + 2) {
+                record_handled_hint_macros_in_tokens(rhs.stream(), handled);
+                i += 3;
+                continue;
+            }
+        }
+        i += 1;
+    }
+}
+
+fn record_handled_hint_macros_in_block(block: &syn::Block, handled: &mut Vec<Span>) {
+    for stmt in &block.stmts {
+        record_handled_hint_macros_in_stmt(stmt, handled);
+    }
+}
+
+fn record_handled_hint_macros_in_stmt(stmt: &syn::Stmt, handled: &mut Vec<Span>) {
+    match stmt {
+        syn::Stmt::Local(loc) => {
+            if let Some(init) = &loc.init {
+                record_handled_hint_macros_in_expr(&init.expr, handled);
+                if let Some((_, diverge)) = &init.diverge {
+                    record_handled_hint_macros_in_expr(diverge, handled);
+                }
+            }
+        }
+        syn::Stmt::Expr(e, _) => record_handled_hint_macros_in_expr(e, handled),
+        syn::Stmt::Macro(sm) => record_handled_hint_macro(&sm.mac, handled),
+        syn::Stmt::Item(it) => record_handled_hint_macros_in_item(it, handled),
+    }
+}
+
+fn record_handled_hint_macros_in_item(item: &syn::Item, handled: &mut Vec<Span>) {
+    match item {
+        syn::Item::Fn(f) => record_handled_hint_macros_in_block(&f.block, handled),
+        syn::Item::Impl(imp) => {
+            for ii in &imp.items {
+                if let syn::ImplItem::Fn(f) = ii {
+                    record_handled_hint_macros_in_block(&f.block, handled);
+                }
+            }
+        }
+        syn::Item::Trait(t) => {
+            for ti in &t.items {
+                if let syn::TraitItem::Fn(f) = ti {
+                    if let Some(block) = &f.default {
+                        record_handled_hint_macros_in_block(block, handled);
+                    }
+                }
+            }
+        }
+        syn::Item::Mod(m) => {
+            if let Some((_, items)) = &m.content {
+                for it in items {
+                    record_handled_hint_macros_in_item(it, handled);
+                }
+            }
+        }
+        syn::Item::Macro(m) if m.mac.path.is_ident("macro_rules") => {
+            record_handled_hint_macros_in_macro_rules(m.mac.tokens.clone(), handled);
+        }
+        _ => {}
+    }
+}
+
+fn record_handled_hint_macros_in_expr(expr: &syn::Expr, handled: &mut Vec<Span>) {
+    match expr {
+        syn::Expr::Macro(em) => record_handled_hint_macro(&em.mac, handled),
+        syn::Expr::Block(b) => record_handled_hint_macros_in_block(&b.block, handled),
+        syn::Expr::Unsafe(u) => record_handled_hint_macros_in_block(&u.block, handled),
+        syn::Expr::Async(a) => record_handled_hint_macros_in_block(&a.block, handled),
+        syn::Expr::TryBlock(t) => record_handled_hint_macros_in_block(&t.block, handled),
+        syn::Expr::Const(c) => record_handled_hint_macros_in_block(&c.block, handled),
+        syn::Expr::Loop(l) => record_handled_hint_macros_in_block(&l.body, handled),
+        syn::Expr::While(w) => {
+            record_handled_hint_macros_in_expr(&w.cond, handled);
+            record_handled_hint_macros_in_block(&w.body, handled);
+        }
+        syn::Expr::ForLoop(f) => {
+            record_handled_hint_macros_in_expr(&f.expr, handled);
+            record_handled_hint_macros_in_block(&f.body, handled);
+        }
+        syn::Expr::If(i) => {
+            record_handled_hint_macros_in_expr(&i.cond, handled);
+            record_handled_hint_macros_in_block(&i.then_branch, handled);
+            if let Some((_, eb)) = &i.else_branch {
+                record_handled_hint_macros_in_expr(eb, handled);
+            }
+        }
+        syn::Expr::Match(m) => {
+            record_handled_hint_macros_in_expr(&m.expr, handled);
+            for arm in &m.arms {
+                if let Some((_, g)) = &arm.guard {
+                    record_handled_hint_macros_in_expr(g, handled);
+                }
+                record_handled_hint_macros_in_expr(&arm.body, handled);
+            }
+        }
+        syn::Expr::Closure(c) => record_handled_hint_macros_in_expr(&c.body, handled),
+        syn::Expr::Paren(p) => record_handled_hint_macros_in_expr(&p.expr, handled),
+        syn::Expr::Group(g) => record_handled_hint_macros_in_expr(&g.expr, handled),
+        syn::Expr::Let(l) => record_handled_hint_macros_in_expr(&l.expr, handled),
+        syn::Expr::Assign(a) => {
+            record_handled_hint_macros_in_expr(&a.left, handled);
+            record_handled_hint_macros_in_expr(&a.right, handled);
+        }
+        syn::Expr::Binary(b) => {
+            record_handled_hint_macros_in_expr(&b.left, handled);
+            record_handled_hint_macros_in_expr(&b.right, handled);
+        }
+        syn::Expr::Unary(u) => record_handled_hint_macros_in_expr(&u.expr, handled),
+        syn::Expr::Call(c) => {
+            record_handled_hint_macros_in_expr(&c.func, handled);
+            for a in &c.args {
+                record_handled_hint_macros_in_expr(a, handled);
+            }
+        }
+        syn::Expr::MethodCall(m) => {
+            record_handled_hint_macros_in_expr(&m.receiver, handled);
+            for a in &m.args {
+                record_handled_hint_macros_in_expr(a, handled);
+            }
+        }
+        syn::Expr::Tuple(t) => {
+            for e in &t.elems {
+                record_handled_hint_macros_in_expr(e, handled);
+            }
+        }
+        syn::Expr::Array(a) => {
+            for e in &a.elems {
+                record_handled_hint_macros_in_expr(e, handled);
+            }
+        }
+        syn::Expr::Repeat(r) => {
+            record_handled_hint_macros_in_expr(&r.expr, handled);
+            record_handled_hint_macros_in_expr(&r.len, handled);
+        }
+        syn::Expr::Struct(s) => {
+            for f in &s.fields {
+                record_handled_hint_macros_in_expr(&f.expr, handled);
+            }
+            if let Some(rest) = &s.rest {
+                record_handled_hint_macros_in_expr(rest, handled);
+            }
+        }
+        syn::Expr::Index(ix) => {
+            record_handled_hint_macros_in_expr(&ix.expr, handled);
+            record_handled_hint_macros_in_expr(&ix.index, handled);
+        }
+        syn::Expr::Field(f) => record_handled_hint_macros_in_expr(&f.base, handled),
+        syn::Expr::Cast(c) => record_handled_hint_macros_in_expr(&c.expr, handled),
+        syn::Expr::Reference(r) => record_handled_hint_macros_in_expr(&r.expr, handled),
+        syn::Expr::Try(t) => record_handled_hint_macros_in_expr(&t.expr, handled),
+        syn::Expr::Return(r) => {
+            if let Some(e) = &r.expr {
+                record_handled_hint_macros_in_expr(e, handled);
+            }
+        }
+        syn::Expr::Break(b) => {
+            if let Some(e) = &b.expr {
+                record_handled_hint_macros_in_expr(e, handled);
+            }
+        }
+        syn::Expr::Range(r) => {
+            if let Some(e) = &r.start {
+                record_handled_hint_macros_in_expr(e, handled);
+            }
+            if let Some(e) = &r.end {
+                record_handled_hint_macros_in_expr(e, handled);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Walks the items of one Rust source file whose module path is `module`,
 /// collecting inline `#[cfg_attr(anneal, anneal::spec(...))]` items and
 /// `anneal::external_spec!` invocations.
@@ -2275,24 +2825,23 @@ pub fn collect_items(
     for item in items {
         match item {
             syn::Item::Fn(f) => {
+                record_handled_hint_macros_in_block(&f.block, &mut out.handled);
                 let attrs = collect_attrs(&f.attrs, false, &mut out.handled)?;
                 if attrs.pure {
                     out.push_helper(&attrs, &f.sig, &f.block)?;
                 } else if let Some(spec) = attrs.spec.clone() {
                     attrs.reject_assume_stub("on a function with `#[anneal::spec]`")?;
                     let path = join_path(module, &f.sig.ident.to_string());
-                    let vacuous_ok = attrs.vacuous_ok.map(|(r, _)| r);
-                    let mut spec_f = apply_target(spec_fn(path, &f.sig, None, spec, vacuous_ok)?)?;
+                    let mut spec_f = apply_target(spec_fn(path, &f.sig, None, spec, None)?)?;
                     spec_f.doc_items = extract_doc_items(&f.attrs);
                     out.fns.push(spec_f);
-                } else {
-                    attrs.reject_vacuous_ok("without an `anneal::spec` attribute")?;
                 }
             }
             syn::Item::Impl(imp) => {
                 let self_ty = self_spec_ty(&imp.self_ty);
                 for ii in &imp.items {
                     let syn::ImplItem::Fn(f) = ii else { continue };
+                    record_handled_hint_macros_in_block(&f.block, &mut out.handled);
                     let attrs = collect_attrs(&f.attrs, false, &mut out.handled)?;
                     if attrs.pure {
                         return Err(Diagnostic::new(
@@ -2302,7 +2851,6 @@ pub fn collect_items(
                         ));
                     }
                     let Some(spec) = attrs.spec.clone() else {
-                        attrs.reject_vacuous_ok("without an `anneal::spec` attribute")?;
                         continue;
                     };
                     attrs.reject_assume_stub("on an impl method with `#[anneal::spec]`")?;
@@ -2321,9 +2869,7 @@ pub fn collect_items(
                     } else {
                         String::new()
                     };
-                    let vacuous_ok = attrs.vacuous_ok.map(|(r, _)| r);
-                    let mut spec_f =
-                        apply_target(spec_fn(base, &f.sig, self_ty, spec, vacuous_ok)?)?;
+                    let mut spec_f = apply_target(spec_fn(base, &f.sig, self_ty, spec, None)?)?;
                     if spec_f.path.is_empty() {
                         return Err(Diagnostic::new(
                             "E_ANNEAL_TARGET_REQUIRED",
@@ -2360,7 +2906,35 @@ pub fn collect_items(
                             "`#[anneal::spec]` is not supported directly on `extern` items",
                         ));
                     }
-                    attrs.reject_vacuous_ok("without an `anneal::spec` attribute")?;
+                }
+            }
+            syn::Item::Struct(s) => {
+                collect_type_or_trait_attrs(
+                    &s.attrs,
+                    AttrItemKind::StructOrEnum,
+                    &mut out.handled,
+                )?;
+            }
+            syn::Item::Enum(e) => {
+                collect_type_or_trait_attrs(
+                    &e.attrs,
+                    AttrItemKind::StructOrEnum,
+                    &mut out.handled,
+                )?;
+            }
+            syn::Item::Trait(t) => {
+                collect_type_or_trait_attrs(&t.attrs, AttrItemKind::Trait, &mut out.handled)?;
+                for ti in &t.items {
+                    if let syn::TraitItem::Fn(f) = ti {
+                        if let Some(block) = &f.default {
+                            record_handled_hint_macros_in_block(block, &mut out.handled);
+                        }
+                        collect_type_or_trait_attrs(
+                            &f.attrs,
+                            AttrItemKind::TraitMethod,
+                            &mut out.handled,
+                        )?;
+                    }
                 }
             }
             syn::Item::Macro(m) if is_external_spec_macro(&m.mac.path) => {
@@ -2369,6 +2943,9 @@ pub fn collect_items(
                 }
                 parse_external(m.mac.tokens.clone(), out)?;
             }
+            syn::Item::Macro(m) if m.mac.path.is_ident("macro_rules") => {
+                record_handled_hint_macros_in_macro_rules(m.mac.tokens.clone(), &mut out.handled);
+            }
             _ => {}
         }
     }
@@ -2376,10 +2953,11 @@ pub fn collect_items(
 }
 
 /// `anneal::` uses this parser cannot follow, with a diagnostic code:
-/// - `anneal::{spec,pure,vacuous_ok,external_spec}` paths that are not in
-///   `handled`, i.e. in positions this parser does not read (for example
-///   inside a function body or a `cfg_attr` with another predicate), which
-///   would otherwise be dropped silently; and
+/// - `anneal::{spec,pure,model,invariant,assume_stub,external_spec}`, retired
+///   attributes, and proof-hint paths that are not in `handled`, i.e. in
+///   positions this parser does not read (for example inside a function body or
+///   a `cfg_attr` with another predicate), which would otherwise be dropped
+///   silently; and
 /// - imports or renames of the crate (`use anneal::*`, `use anneal::{..}`,
 ///   `use anneal as a`, `extern crate anneal as a`), after which a bare
 ///   `#[spec(..)]` or `#[a::spec(..)]` would be a live attribute this parser
@@ -2407,40 +2985,88 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
             |j: usize| matches!(tts.get(j), Some(TokenTree::Punct(p)) if p.as_char() == ':');
         for (i, tt) in tts.iter().enumerate() {
             if let TokenTree::Group(g) = tt {
-                let next_attr =
-                    in_attr || (g.delimiter() == Delimiter::Bracket && is_attr_bracket(i));
-                walk(g.stream(), handled, next_attr, out);
+                if g.delimiter() == Delimiter::Bracket && is_attr_bracket(i) {
+                    walk(g.stream(), handled, true, out);
+                } else if in_attr
+                    && g.delimiter() == Delimiter::Parenthesis
+                    && i >= 1
+                    && matches!(
+                        &tts[i - 1],
+                        TokenTree::Ident(id) if norm_ident_str(&id.to_string()) == "cfg_attr"
+                    )
+                {
+                    let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                    if let Some(comma) = inner
+                        .iter()
+                        .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','))
+                    {
+                        let pred: TokenStream = inner[..comma].iter().cloned().collect();
+                        let attrs: TokenStream = inner[comma + 1..].iter().cloned().collect();
+                        walk(pred, handled, false, out);
+                        walk(attrs, handled, true, out);
+                    } else {
+                        walk(g.stream(), handled, false, out);
+                    }
+                } else {
+                    walk(g.stream(), handled, false, out);
+                }
             }
             let TokenTree::Ident(id) = tt else { continue };
             let path = colon(i + 1) && colon(i + 2);
-            if id == "anneal" {
+            let is_final_seg = !(colon(i + 4) && colon(i + 5));
+            let attr_head = i == 0
+                || matches!(
+                    tts.get(i - 1),
+                    Some(TokenTree::Punct(p)) if p.as_char() == ',' || p.as_char() == ':'
+                );
+            let id_raw = id.to_string();
+            let id_name = norm_ident_str(&id_raw);
+            if id_name == "anneal" {
                 let renamed = matches!(tts.get(i + 1), Some(TokenTree::Ident(n)) if n == "as");
                 let glob = path
                     && matches!(tts.get(i + 3), Some(TokenTree::Punct(p)) if p.as_char() == '*')
                     || path
                         && matches!(tts.get(i + 3), Some(TokenTree::Group(g))
                             if g.delimiter() == Delimiter::Brace);
-                let named = path
-                    && matches!(tts.get(i + 3), Some(TokenTree::Ident(n))
-                        if ["spec", "pure", "vacuous_ok", "assume_stub", "feature", "external_spec"]
-                            .iter()
-                            .any(|k| n == k));
+                let verb = match tts.get(i + 3) {
+                    Some(TokenTree::Ident(n)) => norm_ident_str(&n.to_string()).to_owned(),
+                    _ => String::new(),
+                };
+                let named =
+                    path && SPEC_ATTRS.iter().chain(["external_spec"].iter()).any(|k| verb == *k);
+                let is_retired_attr = path && RETIRED_ATTRS.iter().any(|k| verb == *k);
+                let bang = path
+                    && matches!(tts.get(i + 4), Some(TokenTree::Punct(p)) if p.as_char() == '!')
+                    && matches!(tts.get(i + 5), Some(TokenTree::Group(_)));
+                let is_hint = bang && HINT_VERBS.iter().any(|k| verb == *k);
+                let is_retired_hint = bang && RETIRED_HINT_VERBS.iter().any(|k| verb == *k);
+                let unknown_macro = bang && !is_hint && !is_retired_hint && verb != "external_spec";
                 if renamed || glob {
                     out.push((id.span(), "E_ANNEAL_UNSUPPORTED_IMPORT"));
-                } else if named && !handled.contains(&key(id.span())) {
+                } else if is_retired_hint {
+                    out.push((id.span(), "E_ANNEAL_RETIRED_HINT_MACRO"));
+                } else if unknown_macro {
+                    let code = if verb == "assume" {
+                        "E_ANNEAL_FORBIDDEN_ASSUME_HINT"
+                    } else {
+                        "E_ANNEAL_UNKNOWN_HINT_MACRO"
+                    };
+                    out.push((id.span(), code));
+                } else if !bang && is_retired_attr && !handled.contains(&key(id.span())) {
+                    out.push((id.span(), "E_ANNEAL_RETIRED_ATTRIBUTE"));
+                } else if (is_hint || named) && !handled.contains(&key(id.span())) {
                     out.push((id.span(), "E_ANNEAL_IGNORED_ATTRIBUTE"));
                 }
-            } else if path {
+            } else if path && is_final_seg {
                 // Reject Cargo-renamed `#[alias::spec(...)]` attributes and
                 // `alias::external_spec! { ... }` invocations that bypass
                 // `id == "anneal"`.
                 let Some(TokenTree::Ident(n)) = tts.get(i + 3) else { continue };
-                let name = n.to_string();
+                let raw_name = n.to_string();
+                let name = norm_ident_str(&raw_name);
                 let is_attr = in_attr
-                    && matches!(
-                        name.as_str(),
-                        "spec" | "pure" | "vacuous_ok" | "assume_stub" | "feature"
-                    );
+                    && attr_head
+                    && (SPEC_ATTRS.contains(&name) || RETIRED_ATTRS.contains(&name));
                 let is_macro = name == "external_spec"
                     && matches!(tts.get(i + 4), Some(TokenTree::Punct(p)) if p.as_char() == '!')
                     && matches!(tts.get(i + 5), Some(TokenTree::Group(_)));
@@ -2458,8 +3084,8 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
 
 /// Uses of the `anneal` cfg, or of the identifier `anneal`, other than
 /// `#[cfg_attr(anneal, A)]` where `A` is `anneal::spec(..)`, `anneal::pure`,
-/// `anneal::vacuous_ok(..)`, `anneal::assume_stub(..)`, or
-/// `anneal::feature(..)`, and `anneal::` paths.
+/// `anneal::model(..)`, `anneal::invariant(..)`, or `anneal::assume_stub(..)`,
+/// and `anneal::` paths.
 ///
 /// Those attributes carry specifications and nothing else. Any other code
 /// conditional on `anneal` (a `#[cfg(anneal)]` item, a compound predicate such
@@ -2469,7 +3095,8 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
 /// (`#[cfg($p)]` with `m!(not(anneal))`), so the identifier `anneal` is
 /// reserved: it may appear only as the predicate of an accepted `cfg_attr` or
 /// at the start of an
-/// `anneal::{spec,pure,vacuous_ok,assume_stub,feature,external_spec}` path.
+/// `anneal::{spec,pure,model,invariant,assume_stub,external_spec}` or
+/// proof-hint path.
 pub fn cfg_anneal_misuse(stream: TokenStream) -> Vec<Span> {
     /// Whether `id` is `name`, written plainly or as the raw identifier
     /// `r#name`, which `rustc` treats identically in a cfg.
@@ -2499,8 +3126,7 @@ pub fn cfg_anneal_misuse(stream: TokenStream) -> Vec<Span> {
             [TokenTree::Group(g)] => g.delimiter() == Delimiter::Parenthesis,
             _ => false,
         };
-        head && matches!(name.as_str(), "spec" | "pure" | "vacuous_ok" | "assume_stub" | "feature")
-            && args_ok
+        head && SPEC_ATTRS.iter().chain(RETIRED_ATTRS.iter()).any(|k| name == *k) && args_ok
     }
     /// Walks `stream`. `in_attr` is set inside `#[..]` and `#![..]`;
     /// `reported` inside a group already reported, so that one misuse yields
@@ -2541,18 +3167,24 @@ pub fn cfg_anneal_misuse(stream: TokenStream) -> Vec<Span> {
             // `cfg_attr`.
             let mut misused = None;
             if is(id, "anneal") {
-                // Exactly `anneal::spec`, `anneal::pure`, `anneal::vacuous_ok`,
-                // `anneal::assume_stub`, `anneal::feature`, or
-                // `anneal::external_spec`. `ignored_anneal_paths` rejects those
-                // that are not in a position the parser reads, such as macro
-                // arguments.
+                // Exactly `SPEC_ATTRS`, `RETIRED_ATTRS`, `external_spec`,
+                // `HINT_VERBS`, or `RETIRED_HINT_VERBS` under `anneal::`.
+                // `ignored_anneal_paths` rejects those that are not in a
+                // position the parser reads, such as macro arguments.
                 let joint = matches!(tts.get(i + 1),
                     Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
-                let named = matches!(tts.get(i + 3), Some(TokenTree::Ident(n))
-                    if ["spec", "pure", "vacuous_ok", "assume_stub", "feature", "external_spec"]
-                        .iter()
-                        .any(|k| n == k));
-                let path = *id == "anneal" && joint && punct(Some(i + 2), ':') && named;
+                let no_trailing_colon = !(punct(Some(i + 4), ':') && punct(Some(i + 5), ':'));
+                let named = no_trailing_colon
+                    && matches!(tts.get(i + 3), Some(TokenTree::Ident(n))
+                        if SPEC_ATTRS
+                            .iter()
+                            .chain(RETIRED_ATTRS.iter())
+                            .chain(["external_spec"].iter())
+                            .any(|k| n == k));
+                let hint = matches!(tts.get(i + 3), Some(TokenTree::Ident(_)))
+                    && punct(Some(i + 4), '!')
+                    && group(i + 5).is_some();
+                let path = *id == "anneal" && joint && punct(Some(i + 2), ':') && (named || hint);
                 if !path && !(allow_first && i == 0) {
                     out.push(id.span());
                 }
@@ -2598,9 +3230,1626 @@ pub fn check_clause_syntax(stream: TokenStream, span: Span) -> Result<(), Diagno
     parse_clauses(stream, span).map(|_| ())
 }
 
+/// Checks only the syntax of an `anneal::invariant(...)` attribute, accepting
+/// `#[anneal::invariant(Expr)]` and named `#[anneal::invariant(name: Expr)]`.
+pub fn check_invariant_syntax(stream: TokenStream, span: Span) -> Result<(), Diagnostic> {
+    let tts: Vec<TokenTree> = stream.clone().into_iter().collect();
+    // Distinguish `name: Expr` (single `:`) from paths like `u8::MAX` (`::`).
+    if tts.len() >= 2
+        && matches!(&tts[0], TokenTree::Ident(id) if norm_ident_str(&id.to_string()) != "_")
+        && matches!(&tts[1], TokenTree::Punct(p) if p.as_char() == ':')
+        && !matches!(tts.get(2), Some(TokenTree::Punct(p)) if p.as_char() == ':')
+    {
+        if tts.len() == 2 {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                tts[1].span(),
+                "expected an invariant predicate after `:`",
+            ));
+        }
+        let rest: TokenStream = tts[2..].iter().cloned().collect();
+        return parse_hint_expr(rest, span).map(|_| ());
+    }
+    parse_hint_expr(stream, span).map(|_| ())
+}
+
+fn is_standalone_eq(tts: &[TokenTree], idx: usize) -> bool {
+    matches!(tts.get(idx), Some(TokenTree::Punct(p)) if p.as_char() == '=')
+        && !matches!(tts.get(idx + 1), Some(TokenTree::Punct(q)) if matches!(q.as_char(), '=' | '>'))
+}
+
+/// Splits `anneal::model(...)` clauses at top-level commas without splitting
+/// inside a leading `|...|` closure parameter list after `=` or inside
+/// balanced `<...>` generic argument lists (on `ty`/`fields` clauses or after
+/// `::` turbofish).
+fn split_model_clauses(stream: TokenStream) -> Result<Vec<TokenStream>, Diagnostic> {
+    let tts: Vec<TokenTree> = stream.into_iter().collect();
+    let mut parts: Vec<Vec<TokenTree>> = vec![Vec::new()];
+    let mut in_closure_params = false;
+    let mut open_pipe_span: Option<Span> = None;
+    let mut angle_depth: usize = 0;
+    let mut open_angle_span: Option<Span> = None;
+    let mut i = 0;
+
+    while i < tts.len() {
+        let cur = parts.last_mut().unwrap();
+        let tt = &tts[i];
+
+        if in_closure_params {
+            cur.push(tt.clone());
+            if matches!(tt, TokenTree::Punct(p) if p.as_char() == '|') {
+                in_closure_params = false;
+                open_pipe_span = None;
+            }
+            i += 1;
+            continue;
+        }
+
+        // Check for a leading `|...|` closure parameter list immediately after
+        // `=`.
+        if angle_depth == 0
+            && cur.len() == 2
+            && is_standalone_eq(cur, 1)
+            && matches!(tt, TokenTree::Punct(p) if p.as_char() == '|')
+        {
+            if let TokenTree::Punct(p) = tt {
+                // `||` is a zero-parameter closure; consume both bars without
+                // entering parameter-list mode.
+                if p.spacing() == Spacing::Joint
+                    && matches!(tts.get(i + 1), Some(TokenTree::Punct(q)) if q.as_char() == '|')
+                {
+                    cur.push(tt.clone());
+                    cur.push(tts[i + 1].clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            cur.push(tt.clone());
+            in_closure_params = true;
+            open_pipe_span = Some(tt.span());
+            i += 1;
+            continue;
+        }
+
+        // Track generic `<...>` argument lists in type clauses (`ty`, `fields`)
+        // or turbofish (`::<...>`), plus nested `<...>` once inside one.
+        let clause_is_type = matches!(cur.first(), Some(TokenTree::Ident(id)) if {
+            let raw = id.to_string();
+            matches!(norm_ident_str(&raw), "ty" | "fields")
+        }) && cur.len() >= 2
+            && is_standalone_eq(cur, 1);
+
+        let preceded_by_colons = cur.len() >= 2
+            && matches!(
+                (&cur[cur.len() - 2], &cur[cur.len() - 1]),
+                (TokenTree::Punct(a), TokenTree::Punct(b))
+                    if a.as_char() == ':' && a.spacing() == Spacing::Joint && b.as_char() == ':'
+            );
+
+        if let TokenTree::Punct(p) = tt {
+            if p.as_char() == '<' && (angle_depth > 0 || clause_is_type || preceded_by_colons) {
+                if angle_depth == 0 {
+                    open_angle_span = Some(p.span());
+                }
+                angle_depth += 1;
+                cur.push(tt.clone());
+                i += 1;
+                continue;
+            }
+            if p.as_char() == '>' && angle_depth > 0 {
+                let is_arrow = matches!(
+                    cur.last(),
+                    Some(TokenTree::Punct(prev))
+                        if prev.spacing() == Spacing::Joint
+                            && matches!(prev.as_char(), '-' | '=')
+                );
+                if !is_arrow {
+                    angle_depth -= 1;
+                    if angle_depth == 0 {
+                        open_angle_span = None;
+                    }
+                }
+                cur.push(tt.clone());
+                i += 1;
+                continue;
+            }
+            if p.as_char() == ',' && angle_depth == 0 {
+                parts.push(Vec::new());
+                i += 1;
+                continue;
+            }
+        }
+
+        cur.push(tt.clone());
+        i += 1;
+    }
+
+    if let Some(s) = open_angle_span {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            s,
+            "unclosed `<...>` generic argument list in `anneal::model(...)`",
+        ));
+    }
+    if let Some(s) = open_pipe_span {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            s,
+            "unclosed `|...|` parameter list in `anneal::model(...)`",
+        ));
+    }
+
+    if parts.last().is_some_and(Vec::is_empty) {
+        parts.pop();
+    }
+    Ok(parts.into_iter().map(|v| v.into_iter().collect()).collect())
+}
+
+/// Checks only the syntax of an `anneal::model(...)` attribute, accepting
+/// `card = <ident>`, `footprint = |<params>| <expr>`, `vacuous_ok = "..."`,
+/// and custom model-view clauses (`ty`, `fields`, `decode`, `decode_opt`).
+pub fn check_model_syntax(stream: TokenStream, span: Span) -> Result<(), Diagnostic> {
+    let mut vacuous_ok_seen = false;
+    let mut footprint_seen = false;
+    let mut card_seen = false;
+    let mut ty_seen = false;
+    let mut fields_seen = false;
+    let mut decode_seen = false;
+    let mut decode_opt_seen = false;
+    for part in split_model_clauses(stream)? {
+        let tts: Vec<TokenTree> = part.clone().into_iter().collect();
+        let Some(TokenTree::Ident(key_id)) = tts.first() else {
+            let s = tts.first().map_or(span, TokenTree::span);
+            return Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                s,
+                "expected a clause name inside `anneal::model(...)`",
+            ));
+        };
+        let key_raw = key_id.to_string();
+        let key = norm_ident_str(&key_raw);
+        let key_span = key_id.span();
+        match key {
+            "vacuous_ok" => {
+                if std::mem::replace(&mut vacuous_ok_seen, true) {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_DUPLICATE_CLAUSE",
+                        key_span,
+                        "at most one `vacuous_ok` clause is allowed",
+                    ));
+                }
+                let toks = tokenize(part);
+                match &toks[1..] {
+                    [eq, Tok::Lit(lit, lspan)] if eq.is_op("=") => {
+                        match syn::Lit::new(lit.clone()) {
+                            syn::Lit::Str(s)
+                                if !s.value().trim().is_empty()
+                                    && !s.value().chars().any(is_hidden_char) => {}
+                            _ => {
+                                return Err(Diagnostic::new(
+                                    "E_ANNEAL_VACUOUS_OK_REASON",
+                                    *lspan,
+                                    "`vacuous_ok` requires a non-empty string literal \
+                                     `vacuous_ok = \"...\"` without control or invisible \
+                                     characters",
+                                ));
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_VACUOUS_OK_REASON",
+                            key_span,
+                            "`vacuous_ok` requires a non-empty string literal \
+                             `vacuous_ok = \"...\"` without control or invisible characters",
+                        ));
+                    }
+                }
+            }
+            "footprint" => {
+                if std::mem::replace(&mut footprint_seen, true) {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_DUPLICATE_CLAUSE",
+                        key_span,
+                        "at most one `footprint` clause is allowed",
+                    ));
+                }
+                if !is_standalone_eq(&tts, 1) {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SYNTAX",
+                        key_span,
+                        "`footprint` takes `= |self| <expr>`",
+                    ));
+                }
+                let rest = &tts[2..];
+                if !matches!(rest.first(), Some(TokenTree::Punct(p)) if p.as_char() == '|') {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SYNTAX",
+                        rest.first().map_or(key_span, TokenTree::span),
+                        "`footprint` requires a closure `|self| <expr>`",
+                    ));
+                }
+                let Some(close_bar) = rest[1..]
+                    .iter()
+                    .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == '|'))
+                    .map(|p| p + 1)
+                else {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SYNTAX",
+                        rest[0].span(),
+                        "unclosed `|...|` parameter list in `footprint`",
+                    ));
+                };
+                // Validate closure parameters: zero or more comma-separated
+                // identifiers.
+                let params = &rest[1..close_bar];
+                let mut expect_ident = true;
+                for pt in params {
+                    match pt {
+                        TokenTree::Ident(_) if expect_ident => expect_ident = false,
+                        TokenTree::Punct(p) if p.as_char() == ',' && !expect_ident => {
+                            expect_ident = true;
+                        }
+                        _ => {
+                            return Err(Diagnostic::new(
+                                "E_ANNEAL_SPEC_SYNTAX",
+                                pt.span(),
+                                "invalid parameter in `footprint` closure",
+                            ));
+                        }
+                    }
+                }
+                if !params.is_empty() && expect_ident {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SYNTAX",
+                        params.last().unwrap().span(),
+                        "trailing comma in `footprint` closure parameter list",
+                    ));
+                }
+                let body_tts = &rest[close_bar + 1..];
+                if body_tts.is_empty() {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SYNTAX",
+                        rest[close_bar].span(),
+                        "expected an expression after `|` in `footprint`",
+                    ));
+                }
+                let body: TokenStream = body_tts.iter().cloned().collect();
+                parse_hint_expr(body, span)?;
+            }
+            "card" => {
+                if std::mem::replace(&mut card_seen, true) {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_DUPLICATE_CLAUSE",
+                        key_span,
+                        "at most one `card` clause is allowed",
+                    ));
+                }
+                if tts.len() != 3
+                    || !is_standalone_eq(&tts, 1)
+                    || !matches!(&tts[2], TokenTree::Ident(_))
+                {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SYNTAX",
+                        key_span,
+                        "`card` takes `= <ident>` (such as `card = singleton`)",
+                    ));
+                }
+            }
+            "ty" | "fields" | "decode" | "decode_opt" => {
+                let seen = match key {
+                    "ty" => &mut ty_seen,
+                    "fields" => &mut fields_seen,
+                    "decode" => &mut decode_seen,
+                    "decode_opt" => &mut decode_opt_seen,
+                    _ => unreachable!(),
+                };
+                if std::mem::replace(seen, true) {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_DUPLICATE_CLAUSE",
+                        key_span,
+                        format!("at most one `{key}` clause is allowed"),
+                    ));
+                }
+                let valid_eq = tts.len() >= 3 && is_standalone_eq(&tts, 1);
+                let valid_call = tts.len() == 2
+                    && matches!(
+                        &tts[1],
+                        TokenTree::Group(g)
+                            if g.delimiter() == Delimiter::Parenthesis && !g.stream().is_empty()
+                    );
+                if !valid_eq && !valid_call {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SYNTAX",
+                        key_span,
+                        format!("malformed `{key}` clause in `anneal::model(...)`"),
+                    ));
+                }
+            }
+            _ => {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_UNKNOWN_CLAUSE",
+                    key_span,
+                    format!("unknown `anneal::model` clause `{key}`"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Checks only the syntax of an `external_spec! { ... }` body.
 pub fn check_external_syntax(stream: TokenStream) -> Result<(), Diagnostic> {
     parse_external(stream, &mut Collected::default())
+}
+
+/// Configuration for resolving in-body hint markers (`--hint-marker-path`,
+/// `--hint-marker-verb`).
+#[derive(Clone, Debug, Default)]
+pub struct HintCheckConfig {
+    /// Configured canonical marker paths (such as
+    /// `zerocopy::anneal_hints::loop_invariant`), each stored as path segments.
+    pub marker_paths: Vec<Vec<String>>,
+    /// Explicit `(canonical_path, HintVerb)` pairs from `--hint-marker-verb`.
+    pub marker_verbs: Vec<(String, HintVerb)>,
+}
+
+impl HintCheckConfig {
+    /// Normalizes a `path` string (`::` separated, stripping any `r#` prefix).
+    pub fn split_marker_path(path: &str) -> Vec<String> {
+        path.split("::")
+            .filter(|s| !s.is_empty())
+            .map(|s| s.strip_prefix("r#").unwrap_or(s).to_owned())
+            .collect()
+    }
+
+    /// Resolves a `mir_span_map.json` `macro_path` to a [`HintVerb`].
+    pub fn resolve_verb(&self, macro_path: &str) -> Option<HintVerb> {
+        let segs = Self::split_marker_path(macro_path.trim());
+        self.resolve_segs(&segs).map(|(v, _)| v)
+    }
+
+    fn strip_rel_prefix(segs: &[String]) -> Option<&[String]> {
+        if !matches!(segs.first().map(String::as_str), Some("self" | "super")) {
+            return None;
+        }
+        let mut r = segs;
+        while let Some(first) = r.first() {
+            if first == "self" || first == "super" {
+                r = &r[1..];
+            } else {
+                break;
+            }
+        }
+        Some(r)
+    }
+
+    fn marker_matches(cfg_segs: &[String], segs: &[String]) -> bool {
+        if cfg_segs == segs {
+            return true;
+        }
+        if cfg_segs.len() == 2 {
+            if segs.len() == 2
+                && (segs[0] == "crate" || cfg_segs[0] == "crate")
+                && cfg_segs[1] == segs[1]
+            {
+                return true;
+            }
+            if Self::strip_rel_prefix(segs) == Some(&cfg_segs[1..]) {
+                return true;
+            }
+            return false;
+        }
+        if cfg_segs.len() >= 3 && segs.len() >= 2 {
+            if (segs[0] == "crate" || cfg_segs[0] == "crate")
+                && cfg_segs.len() == segs.len()
+                && cfg_segs[1..] == segs[1..]
+            {
+                return true;
+            }
+            let rel = if let Some(r) = Self::strip_rel_prefix(segs) {
+                r
+            } else if segs.len() < cfg_segs.len() {
+                segs
+            } else {
+                return false;
+            };
+            if rel.len() >= 2 && cfg_segs.ends_with(rel) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn resolve_segs(&self, segs: &[String]) -> Option<(HintVerb, bool)> {
+        if segs.is_empty() {
+            return None;
+        }
+        let leaf = segs.last()?.as_str();
+        for (p, v) in &self.marker_verbs {
+            let p_segs = Self::split_marker_path(p.trim());
+            if Self::marker_matches(&p_segs, segs) {
+                return Some((*v, false));
+            }
+        }
+        if segs.len() == 2 && segs[0] == "anneal" {
+            if let Some(v) = HintVerb::parse_str(leaf) {
+                return Some((v, true));
+            }
+        }
+        if segs.len() >= 2 && self.marker_paths.iter().any(|m| Self::marker_matches(m, segs)) {
+            if let Some(v) = HintVerb::parse_str(leaf) {
+                return Some((v, false));
+            }
+        }
+        None
+    }
+
+    fn matches_configured_leaf(&self, prefix: &[String], leaf: &str) -> bool {
+        let mut full = prefix.to_vec();
+        full.push(leaf.to_owned());
+        self.resolve_segs(&full).is_some()
+    }
+
+    fn shim_module_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut push_mod = |m: &[String]| {
+            if m.len() >= 3 {
+                let mod_name = &m[m.len() - 2];
+                if !matches!(mod_name.as_str(), "anneal" | "crate" | "self" | "super")
+                    && !out.contains(mod_name)
+                {
+                    out.push(mod_name.clone());
+                }
+            }
+        };
+        for m in &self.marker_paths {
+            push_mod(m);
+        }
+        for (p, _) in &self.marker_verbs {
+            let m = Self::split_marker_path(p);
+            push_mod(&m);
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HintCandidateKind {
+    Facade,
+    Shim,
+    VerbNamed,
+    Wrapper,
+}
+
+struct HintCandidate {
+    lo: u32,
+    hi: u32,
+    span: Span,
+    kind: HintCandidateKind,
+    tail: bool,
+    in_macro_rules: bool,
+}
+
+fn norm_ident_str(s: &str) -> &str {
+    s.strip_prefix("r#").unwrap_or(s)
+}
+
+fn tt_is_punct(t: Option<&TokenTree>, c: char) -> bool {
+    matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c)
+}
+
+fn collect_hint_candidates(
+    tts: &[TokenTree],
+    in_brace: bool,
+    in_macro_rules: bool,
+    cfg: &HintCheckConfig,
+    wrappers: &BTreeSet<String>,
+    map: &SourceMap<'_>,
+    out: &mut Vec<HintCandidate>,
+) {
+    let mut i = 0;
+    while i < tts.len() {
+        let tt = &tts[i];
+        if let TokenTree::Group(g) = tt {
+            let mr_body = i >= 3
+                && matches!(&tts[i - 3], TokenTree::Ident(m) if m == "macro_rules")
+                && tt_is_punct(tts.get(i - 2), '!');
+            let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+            collect_hint_candidates(
+                &inner,
+                g.delimiter() == Delimiter::Brace,
+                in_macro_rules || mr_body,
+                cfg,
+                wrappers,
+                map,
+                out,
+            );
+            i += 1;
+            continue;
+        }
+        let TokenTree::Ident(name) = tt else {
+            i += 1;
+            continue;
+        };
+        if !(tt_is_punct(tts.get(i + 1), '!')
+            && matches!(tts.get(i + 2), Some(TokenTree::Group(_))))
+        {
+            i += 1;
+            continue;
+        }
+        if name == "macro_rules" {
+            i += 1;
+            continue;
+        }
+        let mut segs = vec![norm_ident_str(&name.to_string()).to_owned()];
+        let mut j = i;
+        while j >= 3
+            && tt_is_punct(tts.get(j - 1), ':')
+            && tt_is_punct(tts.get(j - 2), ':')
+            && matches!(&tts[j - 3], TokenTree::Ident(_))
+        {
+            if let TokenTree::Ident(s) = &tts[j - 3] {
+                segs.insert(0, norm_ident_str(&s.to_string()).to_owned());
+            }
+            j -= 3;
+        }
+        if j >= 2 && tt_is_punct(tts.get(j - 1), ':') && tt_is_punct(tts.get(j - 2), ':') {
+            j -= 2;
+        }
+        let last = segs.last().map(String::as_str).unwrap_or("");
+        let resolved = cfg.resolve_segs(&segs);
+        let is_verb = HINT_VERBS.contains(&last);
+        let facade = resolved.is_some_and(|(_, f)| f);
+        let shim = resolved.is_some_and(|(_, f)| !f);
+        let resolved_verb = resolved.map(|(v, _)| v).or_else(|| HintVerb::parse_str(last));
+        let kind = if facade {
+            HintCandidateKind::Facade
+        } else if shim {
+            HintCandidateKind::Shim
+        } else if is_verb {
+            HintCandidateKind::VerbNamed
+        } else if segs.len() == 1 && wrappers.contains(last) {
+            HintCandidateKind::Wrapper
+        } else {
+            i += 1;
+            continue;
+        };
+        let TokenTree::Group(g) = &tts[i + 2] else { unreachable!() };
+        let lo = map.span(tts[j].span()).start_byte as u32;
+        let hi = map.span(g.span()).end_byte as u32;
+        let match_arm_tail = j >= 2
+            && tt_is_punct(tts.get(j - 2), '=')
+            && tt_is_punct(tts.get(j - 1), '>')
+            && !tt_is_punct(tts.get(i + 3), ';');
+        out.push(HintCandidate {
+            lo,
+            hi,
+            span: tts[j].span(),
+            kind,
+            tail: (in_brace && i + 2 == tts.len() - 1) || match_arm_tail,
+            in_macro_rules,
+        });
+        if resolved_verb == Some(HintVerb::ProofAssert) && kind != HintCandidateKind::Wrapper {
+            // Sub-hints inside `proof_assert!(P, by { ... })` belong to this
+            // outer `proof_assert!` anchor and do not get separate MIR triples.
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn collect_local_hint_wrappers(
+    tts: &[TokenTree],
+    cfg: &HintCheckConfig,
+    map: &SourceMap<'_>,
+) -> BTreeSet<String> {
+    fn defs(tts: &[TokenTree], out: &mut Vec<(String, Vec<TokenTree>)>) {
+        for (i, tt) in tts.iter().enumerate() {
+            if let TokenTree::Group(g) = tt {
+                if i >= 3
+                    && matches!(&tts[i - 3], TokenTree::Ident(m) if m == "macro_rules")
+                    && tt_is_punct(tts.get(i - 2), '!')
+                {
+                    if let TokenTree::Ident(nm) = &tts[i - 1] {
+                        out.push((
+                            norm_ident_str(&nm.to_string()).to_owned(),
+                            g.stream().into_iter().collect(),
+                        ));
+                    }
+                }
+                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                defs(&inner, out);
+            }
+        }
+    }
+    let mut ds = Vec::new();
+    defs(tts, &mut ds);
+    let mut wrappers = BTreeSet::new();
+    loop {
+        let before = wrappers.len();
+        for (nm, body) in &ds {
+            let mut invs = Vec::new();
+            collect_hint_candidates(body, false, true, cfg, &wrappers, map, &mut invs);
+            if !invs.is_empty() {
+                wrappers.insert(nm.clone());
+            }
+        }
+        if wrappers.len() == before {
+            break;
+        }
+    }
+    wrappers
+}
+
+fn check_hint_imports(stream: TokenStream, cfg: &HintCheckConfig, out: &mut Vec<Diagnostic>) {
+    fn check_tree(
+        prefix: &mut Vec<String>,
+        tree: &syn::UseTree,
+        cfg: &HintCheckConfig,
+        modules: &[String],
+    ) -> bool {
+        match tree {
+            syn::UseTree::Path(p) => {
+                prefix.push(norm_ident_str(&p.ident.to_string()).to_owned());
+                let hit = check_tree(prefix, &p.tree, cfg, modules);
+                prefix.pop();
+                hit
+            }
+            syn::UseTree::Group(g) => g.items.iter().any(|t| check_tree(prefix, t, cfg, modules)),
+            syn::UseTree::Glob(_) => {
+                prefix.last().is_some_and(|m| m == "anneal" || modules.contains(m))
+            }
+            syn::UseTree::Name(n) => {
+                let leaf_raw = n.ident.to_string();
+                let leaf = norm_ident_str(&leaf_raw);
+                if modules.iter().any(|m| m == leaf) {
+                    return true;
+                }
+                let Some(parent) = prefix.last() else {
+                    return false;
+                };
+                if parent == "anneal" && (HINT_VERBS.contains(&leaf) || leaf == "self") {
+                    return true;
+                }
+                if modules.contains(parent) && (HINT_VERBS.contains(&leaf) || leaf == "self") {
+                    return true;
+                }
+                cfg.matches_configured_leaf(prefix, leaf)
+            }
+            syn::UseTree::Rename(r) => {
+                let orig_raw = r.ident.to_string();
+                let orig = norm_ident_str(&orig_raw);
+                if orig == "anneal" || modules.iter().any(|m| m == orig) {
+                    return true;
+                }
+                let Some(parent) = prefix.last() else {
+                    return false;
+                };
+                if parent == "anneal" && (HINT_VERBS.contains(&orig) || orig == "self") {
+                    return true;
+                }
+                if modules.contains(parent) && (HINT_VERBS.contains(&orig) || orig == "self") {
+                    return true;
+                }
+                cfg.matches_configured_leaf(prefix, orig)
+            }
+        }
+    }
+    fn scan_stream(
+        stream: TokenStream,
+        cfg: &HintCheckConfig,
+        modules: &[String],
+        out: &mut Vec<Diagnostic>,
+    ) {
+        use syn::spanned::Spanned;
+        let tts: Vec<TokenTree> = stream.into_iter().collect();
+        let mut i = 0;
+        while i < tts.len() {
+            if let TokenTree::Group(g) = &tts[i] {
+                scan_stream(g.stream(), cfg, modules, out);
+                i += 1;
+                continue;
+            }
+            let TokenTree::Ident(id) = &tts[i] else {
+                i += 1;
+                continue;
+            };
+            if id == "use" {
+                let prev_path_or_dot = i > 0
+                    && matches!(
+                        &tts[i - 1],
+                        TokenTree::Punct(p) if p.as_char() == ':' || p.as_char() == '.'
+                    );
+                let is_rpit =
+                    matches!(tts.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '<');
+                if !prev_path_or_dot && !is_rpit {
+                    if let Some(semi_rel) = tts[i..]
+                        .iter()
+                        .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ';'))
+                    {
+                        let stmt_stream: TokenStream =
+                            tts[i..=i + semi_rel].iter().cloned().collect();
+                        if let Ok(u) = syn::parse2::<syn::ItemUse>(stmt_stream) {
+                            let mut prefix = Vec::new();
+                            if check_tree(&mut prefix, &u.tree, cfg, modules) {
+                                out.push(
+                                    Diagnostic::new(
+                                        "E_ANNEAL_UNSUPPORTED_IMPORT",
+                                        u.use_token.span(),
+                                        "importing or renaming Anneal hint macros or shim \
+                                         modules is not supported",
+                                    )
+                                    .help(
+                                        "invoke hints with their full path (`anneal::<verb>!` or \
+                                         `crate::<shim>::<verb>!`)",
+                                    ),
+                                );
+                            }
+                            i += semi_rel + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    let modules = cfg.shim_module_names();
+    scan_stream(stream, cfg, &modules, out);
+}
+
+/// Hardened verification pass checking:
+/// 1. Crate-wide hint import / rename bans (`E_ANNEAL_UNSUPPORTED_IMPORT`), and
+/// 2. Body-scoped unhandled hints (`E_ANNEAL_IGNORED_HINT`) and tail-position
+///    hints (`E_ANNEAL_HINT_TAIL_POSITION`) within `captured_bodies`.
+pub fn check_hints_in_source(
+    stream: TokenStream,
+    text: &str,
+    captured_bodies: &[(u32, u32)],
+    handled_call_sites: &[(u32, u32)],
+    handled_inv_spans: &[(u32, u32)],
+    cfg: &HintCheckConfig,
+    check_body_coverage: bool,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    check_hint_imports(stream.clone(), cfg, &mut out);
+    if !check_body_coverage {
+        return out;
+    }
+    let map = SourceMap::new(text);
+    let tts: Vec<TokenTree> = stream.into_iter().collect();
+    let wrappers = collect_local_hint_wrappers(&tts, cfg, &map);
+    let mut candidates = Vec::new();
+    collect_hint_candidates(&tts, false, false, cfg, &wrappers, &map, &mut candidates);
+    for inv in candidates {
+        let inside = captured_bodies.iter().any(|&(b_lo, b_hi)| b_lo <= inv.lo && inv.hi <= b_hi);
+        if !inside || inv.in_macro_rules {
+            continue;
+        }
+        if inv.tail
+            && matches!(
+                inv.kind,
+                HintCandidateKind::Facade | HintCandidateKind::Shim | HintCandidateKind::VerbNamed
+            )
+        {
+            out.push(
+                Diagnostic::new(
+                    "E_ANNEAL_HINT_TAIL_POSITION",
+                    inv.span,
+                    "proof hint cannot stand in tail expression position without a trailing \
+                     semicolon",
+                )
+                .help("append `;` after the hint invocation (or follow a brace hint with a statement)"),
+            );
+        }
+        let is_handled = match inv.kind {
+            HintCandidateKind::Wrapper => {
+                handled_call_sites.iter().any(|&(h_lo, _h_hi)| inv.lo <= h_lo && h_lo < inv.hi)
+            }
+            HintCandidateKind::Facade | HintCandidateKind::Shim | HintCandidateKind::VerbNamed => {
+                handled_call_sites
+                    .iter()
+                    .chain(handled_inv_spans.iter())
+                    .any(|&(h_lo, _h_hi)| inv.lo <= h_lo && h_lo < inv.hi)
+            }
+        };
+        if !is_handled {
+            out.push(
+                Diagnostic::new(
+                    "E_ANNEAL_IGNORED_HINT",
+                    inv.span,
+                    "proof hint inside captured body was not bound to an active MIR anchor",
+                )
+                .help("ensure the hint is in reachable statement position and uses a recognized `anneal::` or configured `--hint-marker-path` macro"),
+            );
+        }
+    }
+    out
+}
+
+/// Strict allowlist validator for raw `lean: "..."` strings pasted into
+/// `((<raw>) _l__anneal _cm__anneal _m__anneal)` in `Hints.lean`.
+///
+/// Rejects all quote/escape/metaprogramming characters (`"`, `'`, `«`, `»`,
+/// `` ` ``, `!`, `$`, `#`, `@`, `\`, `;`, `?`), comments (`--`, `/-`, `-/`),
+/// unbalanced delimiters (`()`, `[]`, `{}`, `⟨⟩`), `by` tactic blocks, `run_*`
+/// commands, top-level Lean command/syntax keywords, and `sorry`/`admit`.
+/// Because no quoting or escape character is admitted, delimiter balance and
+/// keyword scanning cannot be desynchronized by char literals (`'"'`),
+/// guillemet identifiers (`«"»`), or interpolated strings (`s!"{...}"`).
+pub(crate) fn validate_raw_lean_expr(val: &str) -> Result<(), &'static str> {
+    if val.trim().is_empty() {
+        return Err("`lean: \"...\"` requires a non-empty single-line Lean expression");
+    }
+    const FORBIDDEN_KEYWORDS: &[&str] = &[
+        "axiom",
+        "theorem",
+        "lemma",
+        "def",
+        "abbrev",
+        "opaque",
+        "inductive",
+        "structure",
+        "class",
+        "instance",
+        "namespace",
+        "section",
+        "end",
+        "import",
+        "open",
+        "set_option",
+        "macro",
+        "macro_rules",
+        "elab",
+        "elab_rules",
+        "syntax",
+        "declare_syntax_cat",
+        "notation",
+        "infix",
+        "infixl",
+        "infixr",
+        "prefix",
+        "postfix",
+        "initialize",
+        "builtin_initialize",
+        "local",
+        "scoped",
+        "unsafe",
+        "partial",
+        "private",
+        "protected",
+        "export",
+        "variable",
+        "universe",
+        "noncomputable",
+        "mutual",
+        "deriving",
+        "example",
+        "init_quot",
+        "attribute",
+        "by",
+        "where",
+        "tactic",
+        "command",
+        "term_parser",
+        "sorry",
+        "sorryAx",
+        "admit",
+        "native_decide",
+        "lcProof",
+        "ofReduceBool",
+        "ofReduceNat",
+    ];
+    let is_allowed_char = |c: char| -> bool {
+        c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                '_' | ' '
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '⟨'
+                    | '⟩'
+                    | '='
+                    | '<'
+                    | '>'
+                    | '+'
+                    | '-'
+                    | '*'
+                    | '/'
+                    | '%'
+                    | '.'
+                    | ','
+                    | ':'
+                    | '|'
+                    | '&'
+                    | '^'
+                    | '~'
+                    | '→'
+                    | '↔'
+                    | '∧'
+                    | '∨'
+                    | '¬'
+                    | '∀'
+                    | '∃'
+                    | '≤'
+                    | '≥'
+                    | '≠'
+                    | 'ℕ'
+                    | 'ℤ'
+            )
+    };
+    if val.contains("--") || val.contains("/-") || val.contains("-/") {
+        return Err("`lean: \"...\"` may not contain Lean comments (`--`, `/-`, `-/`)");
+    }
+    let mut stack: Vec<char> = Vec::new();
+    let chars: Vec<char> = val.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if !is_allowed_char(c) {
+            return Err(
+                "`lean: \"...\"` contains a disallowed character (quotes, escapes, `#`, `@`, \
+                 `!`, `$`, `;`, guillemets, and control/invisible characters are forbidden)",
+            );
+        }
+        match c {
+            '(' | '[' | '{' | '⟨' => stack.push(c),
+            ')' if stack.pop() != Some('(') => {
+                return Err("`lean: \"...\"` has unbalanced `)` delimiter");
+            }
+            ']' if stack.pop() != Some('[') => {
+                return Err("`lean: \"...\"` has unbalanced `]` delimiter");
+            }
+            '}' if stack.pop() != Some('{') => {
+                return Err("`lean: \"...\"` has unbalanced `}` delimiter");
+            }
+            '⟩' if stack.pop() != Some('⟨') => {
+                return Err("`lean: \"...\"` has unbalanced `⟩` delimiter");
+            }
+            _ => {}
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if word.starts_with("run_") || FORBIDDEN_KEYWORDS.contains(&word.as_str()) {
+                return Err(
+                    "`lean: \"...\"` may not contain `by`, `run_*`, top-level Lean command \
+                     keywords, or `sorry`/`admit`",
+                );
+            }
+            continue;
+        }
+        i += 1;
+    }
+    if !stack.is_empty() {
+        return Err("`lean: \"...\"` has unclosed delimiters");
+    }
+    Ok(())
+}
+
+fn parse_lean_kv(toks: &[Tok]) -> Result<Option<String>, Diagnostic> {
+    match toks {
+        [Tok::Ident(k, kspan), op, Tok::Lit(lit, lspan)]
+            if norm_ident_str(k) == "lean" && op.is_op("=") =>
+        {
+            let _ = (kspan, lspan);
+            Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                op.span(),
+                "use `lean: \"...\"` (colon, not `=`)",
+            ))
+        }
+        [Tok::Ident(k, _), op, Tok::Lit(lit, lspan)]
+            if norm_ident_str(k) == "lean" && op.is_op(":") =>
+        {
+            match syn::Lit::new(lit.clone()) {
+                syn::Lit::Str(s) => {
+                    let val = s.value();
+                    if let Err(msg) = validate_raw_lean_expr(&val) {
+                        return Err(Diagnostic::new("E_ANNEAL_SPEC_SYNTAX", *lspan, msg));
+                    }
+                    Ok(Some(val))
+                }
+                _ => Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    *lspan,
+                    "`lean:` expects a string literal",
+                )),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Parses `decreases: R` where `R ::= Expr | (Expr, Expr, ...)` (parenthesized
+/// tuple ranks only; empty `()`, 1-tuples `(a,)`, and trailing-comma tuples
+/// `(a, b,)` fail closed with `E_ANNEAL_SPEC_SYNTAX`).
+fn parse_decreases_rank(stream: TokenStream, span: Span) -> Result<Vec<Expr>, Diagnostic> {
+    let tts: Vec<TokenTree> = stream.clone().into_iter().collect();
+    if tts.is_empty() {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            span,
+            "`decreases:` expects a rank expression or parenthesized tuple of rank expressions",
+        ));
+    }
+    if let [TokenTree::Group(g)] = tts.as_slice() {
+        if g.delimiter() == Delimiter::Parenthesis {
+            let inner = g.stream();
+            if inner.is_empty() {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    g.span(),
+                    "`decreases:` tuple cannot be empty",
+                ));
+            }
+            let parts = split_commas_strict(inner);
+            if parts.len() == 1 {
+                return Ok(vec![parse_hint_expr(stream, span)?]);
+            }
+            if parts.iter().any(TokenStream::is_empty) {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    g.span(),
+                    "malformed `decreases:` tuple: remove trailing or empty comma slots \
+                     (use `decreases: a` for a single rank and `decreases: (a, b)` for tuples)",
+                ));
+            }
+            let mut out = Vec::with_capacity(parts.len());
+            for p in parts {
+                out.push(parse_hint_expr(p, g.span())?);
+            }
+            return Ok(out);
+        }
+    }
+    Ok(vec![parse_hint_expr(stream, span)?])
+}
+
+fn parse_decreases_kv(part: &TokenStream, span: Span) -> Result<Option<Vec<Expr>>, Diagnostic> {
+    let tts: Vec<TokenTree> = part.clone().into_iter().collect();
+    match tts.as_slice() {
+        [TokenTree::Ident(k), TokenTree::Punct(p), ..]
+            if norm_ident_str(&k.to_string()) == "decreases" && is_standalone_eq(&tts, 1) =>
+        {
+            Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                p.span(),
+                "use `decreases: <expr>` (colon, not `=`)",
+            ))
+        }
+        [TokenTree::Ident(k), TokenTree::Punct(p), rest @ ..]
+            if norm_ident_str(&k.to_string()) == "decreases"
+                && p.as_char() == ':'
+                && !matches!(rest.first(), Some(TokenTree::Punct(q)) if q.as_char() == ':') =>
+        {
+            let rest_stream: TokenStream = rest.iter().cloned().collect();
+            parse_decreases_rank(rest_stream, p.span().join(span).unwrap_or(p.span())).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Parses the inner argument stream of one hint invocation for `verb`.
+pub fn parse_hint_body(
+    verb: HintVerb,
+    args: TokenStream,
+    span: Span,
+) -> Result<HintBody, Diagnostic> {
+    parse_hint_body_inner(verb, args, span, &HintCheckConfig::default(), true)
+}
+
+fn parse_hint_body_with_cfg(
+    verb: HintVerb,
+    args: TokenStream,
+    span: Span,
+    cfg: &HintCheckConfig,
+) -> Result<HintBody, Diagnostic> {
+    parse_hint_body_inner(verb, args, span, cfg, true)
+}
+
+fn parse_hint_body_inner(
+    verb: HintVerb,
+    args: TokenStream,
+    span: Span,
+    cfg: &HintCheckConfig,
+    allow_by: bool,
+) -> Result<HintBody, Diagnostic> {
+    match verb {
+        HintVerb::LoopInvariant => {
+            let parts = split_commas(args);
+            if parts.is_empty() {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    span,
+                    "`loop_invariant!` expects a predicate, `lean: \"...\"`, or `decreases: R`",
+                ));
+            }
+            let mut pred: Option<Expr> = None;
+            let mut lean: Option<String> = None;
+            let mut decreases: Option<Vec<Expr>> = None;
+            for part in parts {
+                let toks = tokenize(part.clone());
+                if let Some(l) = parse_lean_kv(&toks)? {
+                    if lean.is_some() {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_DUPLICATE_CLAUSE",
+                            span,
+                            "duplicate `lean:` argument in `loop_invariant!`",
+                        ));
+                    }
+                    if pred.is_some() {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_LOOP_INV_BOTH_RUST_AND_LEAN",
+                            span,
+                            "`loop_invariant!` cannot combine a Rust predicate with `lean: \"...\"`",
+                        )
+                        .help("provide either a Rust predicate or `lean: \"...\"` (optionally paired with `decreases: R`)"));
+                    }
+                    lean = Some(l);
+                } else if let Some(ranks) = parse_decreases_kv(&part, span)? {
+                    if decreases.is_some() {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_DUPLICATE_DECREASES",
+                            span,
+                            "duplicate `decreases:` clause in `loop_invariant!`",
+                        ));
+                    }
+                    decreases = Some(ranks);
+                } else {
+                    if lean.is_some() {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_LOOP_INV_BOTH_RUST_AND_LEAN",
+                            span,
+                            "`loop_invariant!` cannot combine a Rust predicate with `lean: \"...\"`",
+                        )
+                        .help("provide either a Rust predicate or `lean: \"...\"` (optionally paired with `decreases: R`)"));
+                    }
+                    if pred.is_some() || decreases.is_some() {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_SPEC_SYNTAX",
+                            span,
+                            "unexpected extra argument to `loop_invariant!`; use `decreases: \
+                             (e1, e2)` for tuple ranks",
+                        ));
+                    }
+                    pred = Some(parse_hint_expr(part, span)?);
+                }
+            }
+            Ok(HintBody::LoopInvariant { pred, lean, decreases })
+        }
+        HintVerb::ProofAssert => {
+            let parts = split_commas(args);
+            let Some((pred_stream, rest)) = parts.split_first() else {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    span,
+                    "`proof_assert!` expects `(pred)`, `(pred, by { ... })`, or `(pred, \
+                     lean: \"...\")`",
+                ));
+            };
+            let pred = parse_hint_expr(pred_stream.clone(), span)?;
+            let mut lean: Option<String> = None;
+            let mut sub_hints: Vec<ParsedHint> = Vec::new();
+            let mut has_by = false;
+            for arg in rest {
+                let toks = tokenize(arg.clone());
+                if let Some(l) = parse_lean_kv(&toks)? {
+                    if has_by {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_CONFLICTING_PROOF_METHOD",
+                            span,
+                            "`proof_assert!` cannot combine `by { ... }` with `lean: \"...\"`",
+                        ));
+                    }
+                    if lean.is_some() {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_DUPLICATE_CLAUSE",
+                            span,
+                            "duplicate `lean:` argument in `proof_assert!`",
+                        ));
+                    }
+                    lean = Some(l);
+                } else if let [Tok::Ident(k, kspan), Tok::Group(Delimiter::Brace, inner, _)] =
+                    toks.as_slice()
+                {
+                    if norm_ident_str(k) != "by" {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_SPEC_SYNTAX",
+                            *kspan,
+                            "second argument to `proof_assert!` must be `by { ... }` or \
+                             `lean: \"...\"`",
+                        ));
+                    }
+                    if !allow_by {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_NESTED_PROOF_BY",
+                            *kspan,
+                            "nested `by { ... }` blocks inside `proof_assert!` are not supported",
+                        )
+                        .help("flatten sub-goals inside the outer `by { ... }` block or use `proof_assert!(Q, lean: \"...\")`"));
+                    }
+                    if lean.is_some() {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_CONFLICTING_PROOF_METHOD",
+                            *kspan,
+                            "`proof_assert!` cannot combine `by { ... }` with `lean: \"...\"`",
+                        ));
+                    }
+                    if has_by {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_DUPLICATE_CLAUSE",
+                            *kspan,
+                            "duplicate `by { ... }` block in `proof_assert!`",
+                        ));
+                    }
+                    has_by = true;
+                    sub_hints = parse_hints_in_tokens(inner.clone(), cfg)?;
+                } else {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SYNTAX",
+                        span,
+                        "second argument to `proof_assert!` must be `by { ... }` or \
+                         `lean: \"...\"`",
+                    ));
+                }
+            }
+            Ok(HintBody::ProofAssert { pred, lean, sub_hints })
+        }
+        HintVerb::Snapshot => {
+            let tts: Vec<TokenTree> = args.into_iter().collect();
+            let [TokenTree::Ident(name_id), TokenTree::Punct(eq), rest @ ..] = tts.as_slice()
+            else {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    span,
+                    "`snapshot!` expects `name = expr`",
+                ));
+            };
+            if eq.as_char() != '=' || rest.is_empty() {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    span,
+                    "`snapshot!` expects `name = expr`",
+                ));
+            }
+            let name = name_id.to_string();
+            validate_snapshot_binder_name(&name, name_id.span())?;
+            let rest_stream: TokenStream = rest.iter().cloned().collect();
+            let expr = parse_hint_expr(rest_stream, span)?;
+            Ok(HintBody::Snapshot { name, name_span: name_id.span(), expr })
+        }
+    }
+}
+
+fn validate_snapshot_binder_name(name: &str, span: Span) -> Result<(), Diagnostic> {
+    if name.starts_with("r#") {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            span,
+            format!("invalid `snapshot!` binder name `{name}`: raw identifiers are not supported"),
+        )
+        .help("use a plain ASCII identifier matching `[A-Za-z_][A-Za-z0-9_]*`"));
+    }
+    let valid_ascii = !name.is_empty()
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid_ascii {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            span,
+            format!("invalid `snapshot!` binder name `{name}`: must be an ASCII identifier"),
+        )
+        .help("use an ASCII identifier matching `[A-Za-z_][A-Za-z0-9_]*`"));
+    }
+    let reserved_kw = matches!(
+        name,
+        "_" | "true"
+            | "false"
+            | "if"
+            | "else"
+            | "match"
+            | "let"
+            | "in"
+            | "fun"
+            | "forall"
+            | "exists"
+            | "old"
+            | "math"
+            | "by"
+            | "where"
+            | "do"
+            | "return"
+            | "self"
+            | "Self"
+            | "result"
+            | "as"
+            | "mut"
+            | "ref"
+            | "fn"
+            | "pub"
+            | "use"
+            | "mod"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "impl"
+            | "type"
+            | "const"
+            | "static"
+            | "loop"
+            | "while"
+            | "for"
+            | "break"
+            | "continue"
+    );
+    if reserved_kw || crate::check::reserved_param_name(name) || name.starts_with("no_overflow_") {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_RESERVED_PARAM_NAME",
+            span,
+            format!(
+                "`{name}` cannot name a `snapshot!` binder: it is a keyword, intrinsic, or \
+                 reserved by the generated Lean"
+            ),
+        )
+        .help("choose a different identifier for the snapshot binder"));
+    }
+    Ok(())
+}
+
+fn parse_hints_in_tokens(
+    stream: TokenStream,
+    cfg: &HintCheckConfig,
+) -> Result<Vec<ParsedHint>, Diagnostic> {
+    let mut out = Vec::new();
+    let tts: Vec<TokenTree> = stream.into_iter().collect();
+    let mut i = 0;
+    while i < tts.len() {
+        if tt_is_punct(Some(&tts[i]), ';') {
+            i += 1;
+            continue;
+        }
+        if let TokenTree::Group(g) = &tts[i] {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_INVALID_PROOF_BY_STMT",
+                g.span(),
+                "unexpected block or group inside `proof_assert!(..., by { ... })`; expected \
+                 `proof_assert!(...);` or `snapshot!(...);`",
+            ));
+        }
+        let start = i;
+        if tt_is_punct(Some(&tts[i]), ':') && tt_is_punct(tts.get(i + 1), ':') {
+            i += 2;
+        }
+        let mut segs = Vec::new();
+        loop {
+            let Some(TokenTree::Ident(id)) = tts.get(i) else {
+                let err_span = tts.get(i).map_or_else(|| tts[start].span(), |t| t.span());
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_INVALID_PROOF_BY_STMT",
+                    err_span,
+                    "only `proof_assert!(...);` and `snapshot!(...);` statements are allowed \
+                     inside `by { ... }`",
+                ));
+            };
+            segs.push(norm_ident_str(&id.to_string()).to_owned());
+            i += 1;
+            if tt_is_punct(tts.get(i), ':') && tt_is_punct(tts.get(i + 1), ':') {
+                i += 2;
+            } else {
+                break;
+            }
+        }
+        if !(tt_is_punct(tts.get(i), '!') && matches!(tts.get(i + 1), Some(TokenTree::Group(_)))) {
+            let err_span = tts.get(i).map_or_else(|| tts[start].span(), |t| t.span());
+            return Err(Diagnostic::new(
+                "E_ANNEAL_INVALID_PROOF_BY_STMT",
+                err_span,
+                "only `proof_assert!(...);` and `snapshot!(...);` statements are allowed inside \
+                 `by { ... }`",
+            ));
+        }
+        let Some(TokenTree::Group(g)) = tts.get(i + 1) else { unreachable!() };
+        let last = segs.last().map(String::as_str).unwrap_or("");
+        if last == "assume" {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_FORBIDDEN_ASSUME_HINT",
+                tts[start].span(),
+                "`anneal::assume!` is forbidden",
+            ));
+        }
+        if RETIRED_HINT_VERBS.contains(&last) {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_RETIRED_HINT_MACRO",
+                tts[start].span(),
+                format!("`{last}!` has been retired"),
+            )
+            .help(retired_hint_help(last)));
+        }
+        let resolved_verb = cfg
+            .resolve_segs(&segs)
+            .map(|(v, _)| v)
+            .or_else(|| (segs.len() == 1).then(|| HintVerb::parse_str(last)).flatten());
+        let Some(verb) = resolved_verb else {
+            let code = if segs.first().map(String::as_str) == Some("anneal") {
+                "E_ANNEAL_UNKNOWN_HINT_MACRO"
+            } else {
+                "E_ANNEAL_INVALID_PROOF_BY_STMT"
+            };
+            return Err(Diagnostic::new(
+                code,
+                tts[start].span(),
+                format!(
+                    "unsupported macro `{}` inside `proof_assert!(..., by {{ ... }})`",
+                    segs.join("::")
+                ),
+            ));
+        };
+        if verb == HintVerb::LoopInvariant {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_INVARIANT_OUTSIDE_LOOP",
+                tts[start].span(),
+                "`loop_invariant!` is not allowed inside `proof_assert!(..., by { ... })`",
+            ));
+        }
+        let body = parse_hint_body_inner(verb, g.stream(), g.span(), cfg, false)?;
+        let sp = tts[start].span().join(g.span()).unwrap_or(tts[start].span());
+        out.push(ParsedHint { verb, body, span: sp });
+        i += 2;
+        if matches!(tts.get(i), Some(TokenTree::Punct(p)) if p.as_char() == ';') {
+            i += 1;
+        } else {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_HINT_TAIL_POSITION",
+                sp,
+                "sub-hints inside `proof_assert!(..., by { ... })` must be terminated by `;`",
+            )
+            .help("add a trailing `;` after the hint macro invocation"));
+        }
+    }
+    Ok(out)
+}
+
+/// Parses a standalone source slice corresponding to one captured hint
+/// invocation (`call_site.lo..call_site.hi` in a [`Source`], or an expanded
+/// macro hint token stream).
+pub fn parse_hint_invocation_slice(
+    slice: &str,
+    expected_verb: HintVerb,
+) -> Result<ParsedHint, Diagnostic> {
+    parse_hint_invocation_slice_with_cfg(slice, expected_verb, &HintCheckConfig::default())
+}
+
+/// Variant of [`parse_hint_invocation_slice`] carrying `--hint-marker-path` and
+/// `--hint-marker-verb` configuration.
+pub fn parse_hint_invocation_slice_with_cfg(
+    slice: &str,
+    expected_verb: HintVerb,
+    cfg: &HintCheckConfig,
+) -> Result<ParsedHint, Diagnostic> {
+    let stream: TokenStream = slice.parse().map_err(|e: proc_macro2::LexError| {
+        Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            Span::call_site(),
+            format!("cannot lex hint invocation: {e}"),
+        )
+    })?;
+    let tts: Vec<TokenTree> = stream.into_iter().collect();
+    // Expect `<path>::<verb> ! <Group>` (trailing `;` optional).
+    let trimmed = match tts.last() {
+        Some(TokenTree::Punct(p)) if p.as_char() == ';' => &tts[..tts.len() - 1],
+        _ => &tts[..],
+    };
+    let bang_pos = trimmed
+        .iter()
+        .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == '!'))
+        .ok_or_else(|| {
+            Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                Span::call_site(),
+                "expected macro invocation `<path>!(...)` at hint site",
+            )
+        })?;
+    let head = &trimmed[..bang_pos];
+    let mut k = 0;
+    if head.len() >= 2 && tt_is_punct(Some(&head[0]), ':') && tt_is_punct(Some(&head[1]), ':') {
+        k = 2;
+    }
+    if head.len() <= k || (head.len() - k) % 3 != 1 {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            trimmed.first().map_or_else(Span::call_site, |t| t.span()),
+            "expected valid macro path before `!` in hint invocation",
+        ));
+    }
+    let mut head_segs = Vec::new();
+    let mut idx = k;
+    while idx < head.len() {
+        let TokenTree::Ident(id) = &head[idx] else {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                head[idx].span(),
+                "expected identifier in hint macro path",
+            ));
+        };
+        head_segs.push(norm_ident_str(&id.to_string()).to_owned());
+        if idx + 1 < head.len() {
+            if !(tt_is_punct(Some(&head[idx + 1]), ':') && tt_is_punct(Some(&head[idx + 2]), ':')) {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    head[idx + 1].span(),
+                    "expected `::` separator in hint macro path",
+                ));
+            }
+            idx += 3;
+        } else {
+            break;
+        }
+    }
+    let last = head_segs.last().map(String::as_str).unwrap_or("");
+    if last == "assume" {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_FORBIDDEN_ASSUME_HINT",
+            head[k].span(),
+            "`anneal::assume!` is forbidden",
+        ));
+    }
+    if RETIRED_HINT_VERBS.contains(&last) {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_RETIRED_HINT_MACRO",
+            head[k].span(),
+            format!("`{last}!` has been retired"),
+        )
+        .help(retired_hint_help(last)));
+    }
+    let actual_verb = cfg
+        .resolve_segs(&head_segs)
+        .map(|(v, _)| v)
+        .or_else(|| (head_segs.len() == 1).then(|| HintVerb::parse_str(last)).flatten())
+        .ok_or_else(|| {
+            Diagnostic::new(
+                "E_ANNEAL_UNKNOWN_HINT_MACRO",
+                head[k].span(),
+                format!("unknown hint macro `{}`", head_segs.join("::")),
+            )
+        })?;
+    if actual_verb != expected_verb {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            head[k].span(),
+            format!(
+                "hint macro `{}` resolved to `{}`, expected `{}`",
+                head_segs.join("::"),
+                actual_verb.as_str(),
+                expected_verb.as_str()
+            ),
+        ));
+    }
+    let Some(TokenTree::Group(g)) = trimmed.get(bang_pos + 1) else {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            Span::call_site(),
+            "expected macro delimiter group after `!`",
+        ));
+    };
+    if bang_pos + 2 != trimmed.len() {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            trimmed[bang_pos + 2].span(),
+            "unexpected tokens after hint macro invocation",
+        ));
+    }
+    let body = parse_hint_body_with_cfg(expected_verb, g.stream(), g.span(), cfg)?;
+    Ok(ParsedHint { verb: expected_verb, body, span: g.span() })
 }
 
 #[cfg(test)]
@@ -2615,7 +4864,7 @@ mod unstable_feature_tests {
     }
 
     #[test]
-    fn unknown_anneal_feature_attr_fails_closed() {
+    fn retired_anneal_feature_attr_fails_closed() {
         let src = r#"
             #[cfg_attr(anneal, anneal::feature(mir_alloc))]
             #[cfg_attr(anneal, anneal::spec(ensures(|r| r == 0)))]
@@ -2624,7 +4873,7 @@ mod unstable_feature_tests {
         let file: syn::File = syn::parse_str(src).unwrap();
         let mut out = Collected::default();
         let err = collect_items(&file.items, &[], &mut out).unwrap_err();
-        assert_eq!(err.code, "E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE");
-        assert!(err.message.contains("mir_alloc"), "{}", err.message);
+        assert_eq!(err.code, "E_ANNEAL_RETIRED_ATTRIBUTE");
+        assert!(err.message.contains("feature"), "{}", err.message);
     }
 }

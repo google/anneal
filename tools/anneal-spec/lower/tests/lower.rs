@@ -35,17 +35,21 @@ fn expect_error(text: &str, code: &str) -> String {
 }
 
 fn wrap(attr: &str, sig: &str) -> String {
-    format!("anneal::external_spec! {{ #[anneal::spec({attr})] {sig}; }}")
+    if attr.is_empty() {
+        format!("anneal::external_spec! {{ #[anneal::spec] {sig}; }}")
+    } else {
+        format!("anneal::external_spec! {{ #[anneal::spec({attr})] {sig}; }}")
+    }
 }
 
 /// The external form of unit 01's specification, kept here so that tests of
 /// lowering behavior do not depend on which form the unit itself uses.
 const USIZE_POINTER_METADATA_SPEC: &str = "anneal::external_spec! {
     impl PointerMetadata for usize {
-        #[anneal::spec(total, ensures(|ret| ret == elems))]
+        #[anneal::spec(ensures(|ret| ret == elems))]
         fn from_elem_count(elems: usize) -> Self;
 
-        #[anneal::spec(total, ensures(|count| count == self))]
+        #[anneal::spec(ensures(|count| count == self))]
         fn to_elem_count(self) -> usize;
     }
 }
@@ -94,7 +98,7 @@ fn claim_units() -> Vec<ClaimUnit> {
     units
 }
 
-const LEGACY_ZEROCOPY_PIN_REV: &str = "01c118b6270d436970c42f407700fe5106ae0eaf";
+const LEGACY_ZEROCOPY_PIN_REV: &str = "e8b7f4288ee2bd59f2e6bcf63b4f47ade6104484";
 const LEGACY_SAFETY_DOCS_CLAIM: &str = "zc05_layout_add_scaled_metadata";
 
 fn safety_docs_policy_for_zerocopy_unit(claim: &str) -> anneal_spec_lower::SafetyDocsPolicy {
@@ -232,12 +236,12 @@ pub trait PointerMetadata { fn from_elem_count(elems: usize) -> Self; fn to_elem
 
 impl PointerMetadata for usize {
     #[inline]
-    #[cfg_attr(anneal, anneal::spec(total, ensures(|ret| ret == elems)))]
+    #[cfg_attr(anneal, anneal::spec(ensures(|ret| ret == elems)))]
     fn from_elem_count(elems: usize) -> usize {
         elems
     }
 
-    #[cfg_attr(anneal, anneal::spec(total, ensures(|count| count == self)))]
+    #[cfg_attr(anneal, anneal::spec(ensures(|count| count == self)))]
     fn to_elem_count(self) -> usize {
         self
     }
@@ -275,9 +279,8 @@ fn module_paths_follow_rust_file_layout() {
 fn inline_items_take_their_file_module_path() {
     let sources = [Source {
         label: "util/macros.rs".into(),
-        text:
-            "#[cfg_attr(anneal, anneal::spec(total))]\npub(crate) const unsafe fn __unsafe() {}\n"
-                .into(),
+        text: "#[cfg_attr(anneal, anneal::spec)]\npub(crate) const unsafe fn __unsafe() {}\n"
+            .into(),
         module: module_path("util/macros.rs"),
     }];
     let l = lower(&sources).unwrap_or_else(|_| panic!("lowering failed"));
@@ -343,19 +346,13 @@ fn effect_qualifiers_set_the_effect_mask() {
         "effects := { terminates := true, noUnwind := true, noAbort := true }"
     );
     assert_eq!(
-        mask("total"),
-        "effects := { terminates := true, noUnwind := true, noAbort := true }"
-    );
-    assert_eq!(
-        mask("no_panic"),
-        "effects := { terminates := true, noUnwind := true, noAbort := true }"
-    );
-    assert_eq!(
-        mask("no_unwind"),
-        "effects := { terminates := true, noUnwind := true, noAbort := true }"
-    );
-    assert_eq!(
-        mask("terminates"),
+        lower_one("anneal::external_spec! { #[anneal::spec] fn f(); }")
+            .unwrap()
+            .spec_lean
+            .lines()
+            .find(|l| l.contains("effects :="))
+            .unwrap()
+            .trim(),
         "effects := { terminates := true, noUnwind := true, noAbort := true }"
     );
     assert_eq!(
@@ -374,12 +371,20 @@ fn effect_qualifiers_set_the_effect_mask() {
         mask("may_diverge, may_unwind"),
         "effects := { terminates := false, noUnwind := false, noAbort := true }"
     );
-    expect_error(&wrap("may_diverge, terminates", "fn f()"), "E_ANNEAL_CONFLICTING_EFFECTS");
-    expect_error(&wrap("may_diverge, total", "fn f()"), "E_ANNEAL_CONFLICTING_EFFECTS");
-    expect_error(&wrap("may_unwind, no_unwind", "fn f()"), "E_ANNEAL_CONFLICTING_EFFECTS");
-    expect_error(&wrap("total, may_unwind", "fn f()"), "E_ANNEAL_CONFLICTING_EFFECTS");
-    expect_error(&wrap("no_panic, may_panic", "fn f()"), "E_ANNEAL_CONFLICTING_EFFECTS");
-    expect_error(&wrap("no_abort", "fn f()"), "E_ANNEAL_UNSUPPORTED_CLAUSE");
+    for retired in [
+        "total",
+        "no_panic",
+        "no_unwind",
+        "terminates",
+        "no_abort",
+        "may_diverge, terminates",
+        "may_diverge, total",
+        "may_unwind, no_unwind",
+        "total, may_unwind",
+        "no_panic, may_panic",
+    ] {
+        expect_error(&wrap(retired, "fn f()"), "E_ANNEAL_REDUNDANT_EFFECT_DEFAULT");
+    }
 
     // Never-return (`-> !`) functions: reject bare specs with no precondition
     // or effect opt-out, while admitting `may_panic`, `may_diverge`, and
@@ -429,16 +434,21 @@ fn effect_qualifiers_set_the_effect_mask() {
 #[test]
 fn vacuous_ok_waives_inhabitation_and_requires_a_reason() {
     let l = lower_one(
-        "anneal::external_spec! { #[anneal::vacuous_ok(reason = \"intentionally empty domain\")] \
-         #[anneal::spec(requires(false))] fn f(); }",
+        "anneal::external_spec! { \
+         #[anneal::spec(requires(false), vacuous_ok = \"intentionally empty domain\")] fn f(); }",
     )
     .unwrap();
     assert!(l.spec_lean.contains("-- vacuous_ok: intentionally empty domain"), "{}", l.spec_lean);
     assert!(l.spec_lean.contains("requireInhabited := false"), "{}", l.spec_lean);
     assert!(l.spec_lean.contains(".waivedInhabitation fn0_id"), "{}", l.spec_lean);
     expect_error(
-        "anneal::external_spec! { #[anneal::vacuous_ok(reason = \"\")] #[anneal::spec(total)] fn f(); }",
+        "anneal::external_spec! { #[anneal::spec(vacuous_ok = \"\")] fn f(); }",
         "E_ANNEAL_VACUOUS_OK_REASON",
+    );
+    expect_error(
+        "anneal::external_spec! { #[anneal::vacuous_ok(reason = \"old\")] \
+         #[anneal::spec] fn f(); }",
+        "E_ANNEAL_RETIRED_ATTRIBUTE",
     );
 }
 
@@ -483,7 +493,7 @@ fn arithmetic_requires_an_explicit_meaning() {
     assert!(l.spec_lean.contains(
         "((specInt _ret__anneal) = ((specInt (specArg _q__anneal 0)) + (specInt (specArg _q__anneal 1))))"
     ));
-    let w = lower_one(&wrap("ensures(|r| r == wrapping_add(a, b))", "fn f(a: u8, b: u8) -> u8"))
+    let w = lower_one(&wrap("ensures(|r| r == a.wrapping_add(b))", "fn f(a: u8, b: u8) -> u8"))
         .unwrap();
     assert!(
         w.spec_lean.contains(
@@ -492,7 +502,7 @@ fn arithmetic_requires_an_explicit_meaning() {
         "{}",
         w.spec_lean
     );
-    let s = lower_one(&wrap("ensures(|r| r == wrapping_sub(a, b))", "fn f(a: i8, b: i8) -> i8"))
+    let s = lower_one(&wrap("ensures(|r| r == a.wrapping_sub(b))", "fn f(a: i8, b: i8) -> i8"))
         .unwrap();
     assert!(
         s.spec_lean.contains(
@@ -558,7 +568,7 @@ fn trap_spellings_are_rejected() {
         ("requirs(true)", "fn f()", "E_ANNEAL_UNKNOWN_CLAUSE"),
         ("ensures(|a| a == a)", "fn f(a: u8) -> u8", "E_ANNEAL_SPEC_SHADOWING"),
         ("requires(lookup(a))", "fn f(a: u8)", "E_ANNEAL_SPEC_UNKNOWN_FN"),
-        ("total", "fn f(a: &[u8])", "E_ANNEAL_UNSUPPORTED_TYPE"),
+        ("", "fn f(a: &[u8])", "E_ANNEAL_UNSUPPORTED_TYPE"),
         ("requires(a)", "fn f(a: u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
     ];
     for (attr, sig, code) in cases {
@@ -1362,7 +1372,7 @@ fn match_arms_may_divide_by_what_their_patterns_prove_nonzero() {
     for clause in [
         "max_steps = match (!a) == 0u8 { true => 1, false => 2 }",
         "max_steps = { let ok = (!a) == 0u8; if ok { 1 } else { 2 } }",
-        "max_steps = wrapping_shl(a, if a == 0u8 { 1 } else { 2 })",
+        "max_steps = a.wrapping_shl(if a == 0u8 { 1 } else { 2 })",
     ] {
         lower_one(&wrap(clause, "fn f(a: u8)")).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
     }
@@ -1429,7 +1439,7 @@ fn value_matches_need_decidable_scrutinees() {
 #[test]
 fn duplicate_targets_are_rejected() {
     expect_error(
-        "anneal::external_spec! { #[anneal::spec(total)] fn f(); #[anneal::spec(total)] fn f(); }",
+        "anneal::external_spec! { #[anneal::spec] fn f(); #[anneal::spec] fn f(); }",
         "E_ANNEAL_DUPLICATE_TARGET",
     );
 }
@@ -1482,7 +1492,7 @@ fn inactive_cfg_attr_specs_compile_without_any_dependency() {
     fs::write(
         &lib,
         "#![deny(warnings)]\n\
-         #[cfg_attr(anneal, anneal::spec(requires(a ==> b), ensures(|r| r <==> (a && b)), total))]\n\
+         #[cfg_attr(anneal, anneal::spec(requires(a ==> b), ensures(|r| r <==> (a && b))))]\n\
          pub fn both(a: bool, b: bool) -> bool { a && b }\n",
     )
     .unwrap();
@@ -1500,7 +1510,7 @@ fn inactive_cfg_attr_specs_compile_without_any_dependency() {
 fn generated_spec_lean_sets_no_options() {
     // `spec-preflight` rejects `set_option autoImplicit`; `cargo-anneal`
     // already compiles specification modules with it disabled.
-    let l = lower_one(&wrap("total", "fn f()")).unwrap();
+    let l = lower_one(&wrap("", "fn f()")).unwrap();
     assert!(!l.spec_lean.contains("set_option"), "{}", l.spec_lean);
 }
 
@@ -1532,7 +1542,7 @@ fn generated_doc_comments_wrap_without_splitting_code_spans() {
     let post = format!("/-- Normal-return postcondition of\n`{name}`. -/");
     assert!(l.spec_lean.contains(&post), "{}", l.spec_lean);
     // Short doc comments keep their one-line form.
-    let short = lower_one(&wrap("total", "fn f()")).unwrap();
+    let short = lower_one(&wrap("", "fn f()")).unwrap();
     assert!(short.spec_lean.contains("/-- `fn f() -> ()` -/"), "{}", short.spec_lean);
 }
 
@@ -1648,7 +1658,7 @@ fn only_integer_constants_may_be_named() {
 
 #[test]
 fn wide_integer_intrinsics_use_exact_moduli() {
-    let w = lower_one(&wrap("ensures(|r| r == wrapping_add(a, 1u128))", "fn f(a: u128) -> u128"))
+    let w = lower_one(&wrap("ensures(|r| r == a.wrapping_add(1u128))", "fn f(a: u128) -> u128"))
         .unwrap();
     assert!(w.spec_lean.contains("340282366920938463463374607431768211456)"), "{}", w.spec_lean);
     let o = lower_one(&wrap("requires(no_overflow_add(a, b))", "fn f(a: i128, b: i128)")).unwrap();
@@ -1656,25 +1666,21 @@ fn wide_integer_intrinsics_use_exact_moduli() {
     assert!(o.spec_lean.contains(&format!("((Int.neg {h}) ≤")), "{}", o.spec_lean);
     assert!(o.spec_lean.contains(&format!("< {h})")), "{}", o.spec_lean);
     let s =
-        lower_one(&wrap("ensures(|r| r == wrapping_mul(a, b))", "fn f(a: i128, b: i128) -> i128"))
+        lower_one(&wrap("ensures(|r| r == a.wrapping_mul(b))", "fn f(a: i128, b: i128) -> i128"))
             .unwrap();
     let want = format!("+ {h}) 340282366920938463463374607431768211456 - {h})");
     assert!(s.spec_lean.contains(&want), "{}", s.spec_lean);
-    let t = lower_one(&wrap(
-        "ensures(|r| r == saturating_mul(a, b))",
-        "fn f(a: i128, b: i128) -> i128",
-    ))
-    .unwrap();
+    let t =
+        lower_one(&wrap("ensures(|r| r == a.saturating_mul(b))", "fn f(a: i128, b: i128) -> i128"))
+            .unwrap();
     let want = format!(
         "if «saturating» < (Int.neg {h}) then (Int.neg {h}) else if \
          (170141183460469231731687303715884105727 : Int) < «saturating»"
     );
     assert!(t.spec_lean.contains(&want), "{}", t.spec_lean);
-    let u = lower_one(&wrap(
-        "ensures(|r| r == saturating_add(a, b))",
-        "fn f(a: u128, b: u128) -> u128",
-    ))
-    .unwrap();
+    let u =
+        lower_one(&wrap("ensures(|r| r == a.saturating_add(b))", "fn f(a: u128, b: u128) -> u128"))
+            .unwrap();
     assert!(
         u.spec_lean.contains("if (340282366920938463463374607431768211455 : Int) < «saturating»"),
         "{}",
@@ -1728,14 +1734,14 @@ fn bitwise_operators_and_shifts_lower_exactly() {
     );
     // The masked shifts take any `u32` amount.
     has(
-        &lean("ensures(|r| r == wrapping_shl(a, n))", "fn f(a: u16, n: u32) -> u16"),
+        &lean("ensures(|r| r == a.wrapping_shl(n))", "fn f(a: u16, n: u32) -> u16"),
         &format!(
             "(Trusted.MirSemantics.intEmod (Trusted.MirSemantics.intShiftLeft {x} (Int.toNat \
              (Trusted.MirSemantics.intEmod {y} 16))) 65536)"
         ),
     );
     has(
-        &lean("ensures(|r| r == wrapping_shr(a, 9))", "fn f(a: i8) -> i8"),
+        &lean("ensures(|r| r == a.wrapping_shr(9))", "fn f(a: i8) -> i8"),
         &format!(
             "(Trusted.MirSemantics.intShiftRight {x} (Int.toNat (Trusted.MirSemantics.intEmod \
              (9 : Int) 8)))"
@@ -1779,15 +1785,16 @@ fn bitwise_operators_and_shifts_are_checked_strictly() {
         ("requires(c << 1 == c)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
         ("requires(a << c == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
         ("requires(math(a) << 1 == 0)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
-        ("requires(wrapping_shl(a, a) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
-        ("requires(wrapping_shl(a) == 0u8)", "E_ANNEAL_SPEC_ARITY"),
-        ("requires(wrapping_shr(5, n) == 0u8)", "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"),
+        ("requires(a.wrapping_shl(a) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(a.wrapping_shl() == 0u8)", "E_ANNEAL_SPEC_ARITY"),
+        ("requires(5.wrapping_shr(n) == 0u8)", "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"),
+        ("requires(wrapping_shl(a, n) == 0u8)", "E_ANNEAL_USE_METHOD_SYNTAX"),
         ("requires(saturating_shl(a, n) == 0u8)", "E_ANNEAL_SPEC_UNKNOWN_FN"),
     ] {
         expect_error(&wrap(clause, sig), code);
     }
     let r = expect_error(&wrap("requires(a << n == 0u8)", sig), "E_ANNEAL_AMBIGUOUS_SPEC_ARITH");
-    assert!(r.contains("`wrapping_shl(a, n)`"), "{r}");
+    assert!(r.contains("`a.wrapping_shl(n)`"), "{r}");
     let r = expect_error(&wrap("requires(math(!a) == 0)", sig), "E_ANNEAL_SPEC_TYPE_MISMATCH");
     assert!(r.contains("depends on the operand's width"), "{r}");
     let r = expect_error(&wrap("requires(a >> 8 == 0u8)", sig), "E_ANNEAL_SPEC_LITERAL_RANGE");
@@ -1920,28 +1927,83 @@ fn integer_methods_lower_exactly() {
         let mut lines = text.lines().skip_while(|l| !l.contains("fn0_pre "));
         lines.nth(1).unwrap_or_else(|| panic!("no fn0_pre in\n{text}")).to_string()
     };
-    // A method named like an intrinsic is that intrinsic applied to the
-    // receiver.
+    // `no_overflow_*` methods match their free-function counterparts, while
+    // `wrapping_*`, `saturating_*`, and `abs_diff` require method syntax and
+    // lower to the exact expected Lean terms.
     let sig = "fn f(a: i8, b: i8, n: u32)";
+    let a = "(specInt (specArg _q__anneal 0))";
+    let b = "(specInt (specArg _q__anneal 1))";
+    let n = "(specInt (specArg _q__anneal 2))";
     for (method, call) in [
-        ("a.wrapping_add(b) == 0i8", "wrapping_add(a, b) == 0i8"),
-        ("a.wrapping_sub(b) == 0i8", "wrapping_sub(a, b) == 0i8"),
-        ("a.wrapping_mul(b) == 0i8", "wrapping_mul(a, b) == 0i8"),
-        ("a.wrapping_neg() == 0i8", "wrapping_neg(a) == 0i8"),
-        ("a.wrapping_shl(n) == 0i8", "wrapping_shl(a, n) == 0i8"),
-        ("a.wrapping_shr(n) == 0i8", "wrapping_shr(a, n) == 0i8"),
-        ("a.saturating_add(b) == 0i8", "saturating_add(a, b) == 0i8"),
-        ("a.saturating_sub(b) == 0i8", "saturating_sub(a, b) == 0i8"),
-        ("a.saturating_mul(b) == 0i8", "saturating_mul(a, b) == 0i8"),
-        ("a.saturating_neg() == 0i8", "saturating_neg(a) == 0i8"),
-        ("a.no_overflow_add(b)", "no_overflow_add(a, b)"),
-        ("a.no_overflow_sub(b)", "no_overflow_sub(a, b)"),
-        ("a.no_overflow_mul(b)", "no_overflow_mul(a, b)"),
-        ("a.no_overflow_neg()", "no_overflow_neg(a)"),
-        ("a.abs_diff(b) == 0u8", "abs_diff(a, b) == 0u8"),
+        ("requires(a.no_overflow_add(b))", "requires(no_overflow_add(a, b))"),
+        ("requires(a.no_overflow_sub(b))", "requires(no_overflow_sub(a, b))"),
+        ("requires(a.no_overflow_mul(b))", "requires(no_overflow_mul(a, b))"),
+        ("requires(a.no_overflow_neg())", "requires(no_overflow_neg(a))"),
+        (
+            "requires(b != 0i8 && a.no_overflow_div(b))",
+            "requires(b != 0i8 && no_overflow_div(a, b))",
+        ),
     ] {
-        let (m, c) = (format!("requires({method})"), format!("requires({call})"));
-        assert_eq!(pre(&m, sig), pre(&c, sig), "{method}");
+        assert_eq!(pre(method, sig), pre(call, sig), "{method}");
+    }
+    let sat = |exact: &str| {
+        format!(
+            "(let «saturating» : Int := {exact}; \
+             if «saturating» < (Int.neg 128) then (Int.neg 128) \
+             else if (127 : Int) < «saturating» then (127 : Int) else «saturating»)"
+        )
+    };
+    let sh = format!("(Int.toNat (Trusted.MirSemantics.intEmod {n} 8))");
+    for (method, retired_call, expected_lhs) in [
+        (
+            "a.wrapping_add(b) == 0i8",
+            "wrapping_add(a, b) == 0i8",
+            format!("(Trusted.MirSemantics.intEmod ({a} + {b} + 128) 256 - 128)"),
+        ),
+        (
+            "a.wrapping_sub(b) == 0i8",
+            "wrapping_sub(a, b) == 0i8",
+            format!("(Trusted.MirSemantics.intEmod ({a} - {b} + 128) 256 - 128)"),
+        ),
+        (
+            "a.wrapping_mul(b) == 0i8",
+            "wrapping_mul(a, b) == 0i8",
+            format!("(Trusted.MirSemantics.intEmod ({a} * {b} + 128) 256 - 128)"),
+        ),
+        (
+            "a.wrapping_neg() == 0i8",
+            "wrapping_neg(a) == 0i8",
+            format!("(Trusted.MirSemantics.intEmod (Int.neg {a} + 128) 256 - 128)"),
+        ),
+        (
+            "a.wrapping_shl(n) == 0i8",
+            "wrapping_shl(a, n) == 0i8",
+            format!(
+                "(Trusted.MirSemantics.intEmod (Trusted.MirSemantics.intShiftLeft {a} {sh} + 128) \
+                 256 - 128)"
+            ),
+        ),
+        (
+            "a.wrapping_shr(n) == 0i8",
+            "wrapping_shr(a, n) == 0i8",
+            format!("(Trusted.MirSemantics.intShiftRight {a} {sh})"),
+        ),
+        ("a.saturating_add(b) == 0i8", "saturating_add(a, b) == 0i8", sat(&format!("{a} + {b}"))),
+        ("a.saturating_sub(b) == 0i8", "saturating_sub(a, b) == 0i8", sat(&format!("{a} - {b}"))),
+        ("a.saturating_mul(b) == 0i8", "saturating_mul(a, b) == 0i8", sat(&format!("{a} * {b}"))),
+        ("a.saturating_neg() == 0i8", "saturating_neg(a) == 0i8", sat(&format!("Int.neg {a}"))),
+        (
+            "a.abs_diff(b) == 0u8",
+            "abs_diff(a, b) == 0u8",
+            format!("(Int.ofNat (Int.natAbs ({a} - {b})))"),
+        ),
+    ] {
+        let m = format!("requires({method})");
+        assert_eq!(pre(&m, sig).trim(), format!("({expected_lhs} = (0 : Int))"), "{method}");
+        expect_error(
+            &wrap(&format!("requires({retired_call})"), sig),
+            "E_ANNEAL_USE_METHOD_SYNTAX",
+        );
     }
     // `min` and `max` are Lean's, and chain left to right.
     has(
@@ -2519,7 +2581,7 @@ fn saturating_and_no_overflow_division_lower_exactly() {
     let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
     // A signed quotient saturates, which only `MIN / -1` needs.
     has(
-        &lean("ensures(|r| b != 0 ==> r == saturating_div(a, b))", "fn f(a: i8, b: i8) -> i8"),
+        &lean("ensures(|r| b != 0 ==> r == a.saturating_div(b))", "fn f(a: i8, b: i8) -> i8"),
         &format!(
             "(let «saturating» : Int := {tdiv} {x} {y}; if «saturating» < (Int.neg 128) then \
              (Int.neg 128) else if (127 : Int) < «saturating» then (127 : Int) else «saturating»)"
@@ -2527,28 +2589,30 @@ fn saturating_and_no_overflow_division_lower_exactly() {
     );
     // An unsigned quotient never overflows.
     has(
-        &lean("ensures(|r| b != 0 ==> r == saturating_div(a, b))", "fn f(a: u8, b: u8) -> u8"),
+        &lean("ensures(|r| b != 0 ==> r == a.saturating_div(b))", "fn f(a: u8, b: u8) -> u8"),
         &format!("((specInt _ret__anneal) = ({tdiv} {x} {y}))"),
     );
     has(
         &lean("requires(b != 0 && no_overflow_div(a, b))", "fn f(a: i8, b: i8)"),
         &format!("((Int.neg 128) ≤ {tdiv} {x} {y} ∧ {tdiv} {x} {y} < 128)"),
     );
-    // The methods are the intrinsics applied to the receiver.
+    // `no_overflow_div` matches its method form; `saturating_div` is
+    // method-only.
     let pre = |clause: &str| -> String {
         let text = lean(clause, "fn f(a: i16, b: i16)");
         let mut lines = text.lines().skip_while(|l| !l.contains("fn0_pre "));
         lines.nth(1).unwrap_or_else(|| panic!("no fn0_pre in\n{text}")).to_string()
     };
-    assert_eq!(
-        pre("requires(b != 0 && a.saturating_div(b) == a)"),
-        pre("requires(b != 0 && saturating_div(a, b) == a)")
+    assert!(!pre("requires(b != 0 && a.saturating_div(b) == a)").is_empty());
+    expect_error(
+        &wrap("requires(b != 0 && saturating_div(a, b) == a)", "fn f(a: i16, b: i16)"),
+        "E_ANNEAL_USE_METHOD_SYNTAX",
     );
     assert_eq!(
         pre("requires(b != 0 && a.no_overflow_div(b))"),
         pre("requires(b != 0 && no_overflow_div(a, b))")
     );
-    lower_one(&wrap("ensures(|r| math(r) == math(saturating_div(a, 3) + 1))", "fn f(a: i8) -> i8"))
+    lower_one(&wrap("ensures(|r| math(r) == math(a.saturating_div(3) + 1))", "fn f(a: i8) -> i8"))
         .unwrap();
 }
 
@@ -2556,19 +2620,19 @@ fn saturating_and_no_overflow_division_lower_exactly() {
 fn saturating_and_no_overflow_division_are_checked_strictly() {
     let sig = "fn f(u: u8, w: u16, i: i8, n: u32)";
     for (clause, code) in [
-        ("requires(saturating_div(i, i) == i)", "E_ANNEAL_UNGUARDED_SPEC_DIV"),
+        ("requires(i.saturating_div(i) == i)", "E_ANNEAL_UNGUARDED_SPEC_DIV"),
         ("requires(i.saturating_div(0) == i)", "E_ANNEAL_UNGUARDED_SPEC_DIV"),
         ("requires(no_overflow_div(i, i))", "E_ANNEAL_UNGUARDED_SPEC_DIV"),
         ("requires(u.no_overflow_div(u))", "E_ANNEAL_UNGUARDED_SPEC_DIV"),
-        ("requires(saturating_div(u, w) == u)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
-        ("requires(saturating_div(u) == u)", "E_ANNEAL_SPEC_ARITY"),
+        ("requires(u.saturating_div(w) == u)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(u.saturating_div() == u)", "E_ANNEAL_SPEC_ARITY"),
         ("requires(i.no_overflow_div())", "E_ANNEAL_SPEC_ARITY"),
         ("requires(wrapping_div(i, 2i8) == i)", "E_ANNEAL_SPEC_UNKNOWN_FN"),
         (
-            "requires({ let saturating_div = i; saturating_div == i })",
+            "requires({ let no_overflow_div = i; no_overflow_div == i })",
             "E_ANNEAL_RESERVED_PARAM_NAME",
         ),
-        ("max_steps = saturating_div(i, 2i8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("max_steps = i.saturating_div(2i8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
         ("max_steps = u.no_overflow_div(2)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
     ] {
         expect_error(&wrap(clause, sig), code);
@@ -2579,7 +2643,7 @@ fn saturating_and_no_overflow_division_are_checked_strictly() {
     );
     assert!(r.contains("the divisor of `saturating_div` may be zero"), "{r}");
     // Unsigned results are step counts.
-    lower_one(&wrap("max_steps = n.saturating_div(4) + saturating_div(n, 3)", sig)).unwrap();
+    lower_one(&wrap("max_steps = n.saturating_div(4) + n.saturating_div(3)", sig)).unwrap();
 }
 
 #[test]
@@ -3292,8 +3356,8 @@ fn ascii_methods_lower_exactly() {
     );
     // The receiver is evaluated once, whatever it is.
     for clause in [
-        "requires(wrapping_add(a, 1u8).is_ascii_whitespace())",
-        "ensures(|r| r == wrapping_add(a, 1u8).to_ascii_lowercase())",
+        "requires(a.wrapping_add(1u8).is_ascii_whitespace())",
+        "ensures(|r| r == a.wrapping_add(1u8).to_ascii_lowercase())",
     ] {
         let text = lean(clause, "fn f(a: u8) -> u8");
         assert_eq!(text.matches("specArg _q__anneal 0").count(), 1, "{clause}:\n{text}");
@@ -3377,7 +3441,7 @@ fn byte_literals_are_u8_literals() {
         "requires(match 5 { b'a' => true, _ => false })",
         "requires(math(b'z') - math(b'a') == 25)",
         "requires(b'a'.to_ascii_uppercase() == b'A')",
-        "requires(wrapping_sub(a, b'0') < 10)",
+        "requires(a.wrapping_sub(b'0') < 10)",
         "requires(b'a' as u32 == 97u32)",
         "requires(match a { n @ b'1'..=b'9' => math(100) / math(n) >= 1, _ => true })",
     ] {
@@ -3945,21 +4009,21 @@ fn saturating_negation_and_abs_diff_intrinsics_lower_exactly() {
     // Saturating arithmetic binds the exact result once and clamps it to the
     // type's range.
     has(
-        &lean("ensures(|r| r == saturating_add(a, b))", "fn f(a: u8, b: u8) -> u8"),
+        &lean("ensures(|r| r == a.saturating_add(b))", "fn f(a: u8, b: u8) -> u8"),
         &format!(
             "(let «saturating» : Int := {x} + {y}; if «saturating» < (0 : Int) then (0 : Int) \
              else if (255 : Int) < «saturating» then (255 : Int) else «saturating»)"
         ),
     );
     has(
-        &lean("ensures(|r| r == saturating_sub(a, b))", "fn f(a: i8, b: i8) -> i8"),
+        &lean("ensures(|r| r == a.saturating_sub(b))", "fn f(a: i8, b: i8) -> i8"),
         &format!(
             "(let «saturating» : Int := {x} - {y}; if «saturating» < (Int.neg 128) then \
              (Int.neg 128) else if (127 : Int) < «saturating» then (127 : Int) else «saturating»)"
         ),
     );
     has(
-        &lean("ensures(|r| r == saturating_neg(a))", "fn f(a: i16) -> i16"),
+        &lean("ensures(|r| r == a.saturating_neg())", "fn f(a: i16) -> i16"),
         &format!(
             "(let «saturating» : Int := Int.neg {x}; if «saturating» < (Int.neg 32768) then \
              (Int.neg 32768) else if (32767 : Int) < «saturating» then (32767 : Int) else \
@@ -3967,19 +4031,17 @@ fn saturating_negation_and_abs_diff_intrinsics_lower_exactly() {
         ),
     );
     // Nesting binds each operand once rather than duplicating it.
-    let nested = lean(
-        "ensures(|r| r == saturating_add(saturating_mul(a, b), a))",
-        "fn f(a: u8, b: u8) -> u8",
-    );
+    let nested =
+        lean("ensures(|r| r == a.saturating_mul(b).saturating_add(a))", "fn f(a: u8, b: u8) -> u8");
     assert_eq!(nested.matches("(specArg _q__anneal 1)").count(), 1, "{nested}");
     assert_eq!(nested.matches("(specArg _q__anneal 0)").count(), 2, "{nested}");
-    // Negation wraps and overflows like `wrapping_sub(0, a)`.
+    // Negation wraps and overflows like `0.wrapping_sub(a)`.
     has(
-        &lean("ensures(|r| r == wrapping_neg(a))", "fn f(a: u8) -> u8"),
+        &lean("ensures(|r| r == a.wrapping_neg())", "fn f(a: u8) -> u8"),
         &format!("(Trusted.MirSemantics.intEmod (Int.neg {x}) 256)"),
     );
     has(
-        &lean("ensures(|r| r == wrapping_neg(a))", "fn f(a: i8) -> i8"),
+        &lean("ensures(|r| r == a.wrapping_neg())", "fn f(a: i8) -> i8"),
         &format!("(Trusted.MirSemantics.intEmod (Int.neg {x} + 128) 256 - 128)"),
     );
     has(
@@ -3993,27 +4055,27 @@ fn saturating_negation_and_abs_diff_intrinsics_lower_exactly() {
     // `abs_diff` is the exact distance, of the unsigned type of the
     // operands' width.
     has(
-        &lean("ensures(|r| r == abs_diff(a, b))", "fn f(a: i8, b: i8) -> u8"),
+        &lean("ensures(|r| r == a.abs_diff(b))", "fn f(a: i8, b: i8) -> u8"),
         &format!("((specInt _ret__anneal) = (Int.ofNat (Int.natAbs ({x} - {y}))))"),
     );
-    lean("ensures(|r| r == abs_diff(a, b))", "fn f(a: isize, b: isize) -> usize");
-    lean("ensures(|r| r == abs_diff(a, 7))", "fn f(a: u64) -> u64");
+    lean("ensures(|r| r == a.abs_diff(b))", "fn f(a: isize, b: isize) -> usize");
+    lean("ensures(|r| r == a.abs_diff(7))", "fn f(a: u64) -> u64");
     let r = expect_error(
-        &wrap("ensures(|r| r == abs_diff(a, b))", "fn f(a: i8, b: i8) -> i8"),
+        &wrap("ensures(|r| r == a.abs_diff(b))", "fn f(a: i8, b: i8) -> i8"),
         "E_ANNEAL_SPEC_TYPE_MISMATCH",
     );
     assert!(r.contains("`i8` and `u8`"), "{r}");
     // Inside `math`, the results are mathematical integers, but the
     // operands keep their machine types.
-    lean("ensures(|r| math(r) == math(saturating_add(a, b)) + 1)", "fn f(a: u8, b: u8) -> u8");
+    lean("ensures(|r| math(r) == math(a.saturating_add(b)) + 1)", "fn f(a: u8, b: u8) -> u8");
     lean(
-        "ensures(|r| math(r) == math(abs_diff(a, b) + wrapping_neg(a)))",
+        "ensures(|r| math(r) == math(a.abs_diff(b) + a.wrapping_neg()))",
         "fn f(a: i8, b: i8) -> u8",
     );
     lean("ensures(|r| r == if no_overflow_neg(a) { 1u8 } else { 0u8 })", "fn f(a: i8) -> u8");
-    lean("max_steps = abs_diff(a, b) + saturating_add(n, 1u32)", "fn f(a: i32, b: i32, n: u32)");
+    lean("max_steps = a.abs_diff(b) + n.saturating_add(1u32)", "fn f(a: i32, b: i32, n: u32)");
     expect_error(
-        &wrap("max_steps = saturating_neg(a)", "fn f(a: i32)"),
+        &wrap("max_steps = a.saturating_neg()", "fn f(a: i32)"),
         "E_ANNEAL_SPEC_TYPE_MISMATCH",
     );
 }
@@ -4022,49 +4084,61 @@ fn saturating_negation_and_abs_diff_intrinsics_lower_exactly() {
 fn new_arithmetic_intrinsics_are_checked_strictly() {
     let sig = "fn f(a: u8, b: bool, c: u16, i: i8) -> u8";
     for (clause, code) in [
-        ("requires(saturating_neg(a) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
-        ("requires(wrapping_neg(5) == 0u8)", "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"),
+        ("requires(a.saturating_neg() == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(5.wrapping_neg() == 0u8)", "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"),
         (
-            "requires(wrapping_neg(if b { 1 } else { 2 }) == 0u8)",
+            "requires((if b { 1 } else { 2 }).wrapping_neg() == 0u8)",
             "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED",
         ),
-        ("requires(saturating_neg(math(i)) == 0)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(math(i).saturating_neg() == 0)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
         ("requires(no_overflow_neg(b))", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
-        ("requires(wrapping_neg(a, a) == 0u8)", "E_ANNEAL_SPEC_ARITY"),
-        ("requires(saturating_add(a) == 0u8)", "E_ANNEAL_SPEC_ARITY"),
-        ("requires(abs_diff(a, a, a) == 0u8)", "E_ANNEAL_SPEC_ARITY"),
-        ("requires(saturating_add(a, c) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
-        ("requires(saturating_sub(math(a), a) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
-        ("requires(abs_diff(b, b) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
-        ("requires(abs_diff(a, math(a)) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
-        ("requires(abs_diff(1, 2) == 0u8)", "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"),
-        ("requires(saturating_add(a, 256) == 0u8)", "E_ANNEAL_SPEC_LITERAL_RANGE"),
+        ("requires(a.wrapping_neg(a) == 0u8)", "E_ANNEAL_SPEC_ARITY"),
+        ("requires(a.saturating_add() == 0u8)", "E_ANNEAL_SPEC_ARITY"),
+        ("requires(a.abs_diff(a, a) == 0u8)", "E_ANNEAL_SPEC_ARITY"),
+        ("requires(a.saturating_add(c) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(math(a).saturating_sub(a) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(b.abs_diff(b) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(a.abs_diff(math(a)) == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(1.abs_diff(2) == 0u8)", "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"),
+        ("requires(a.saturating_add(256) == 0u8)", "E_ANNEAL_SPEC_LITERAL_RANGE"),
         ("requires(saturating_pow(a, a) == 0u8)", "E_ANNEAL_SPEC_UNKNOWN_FN"),
         ("requires(wrapping_abs(i) == 0i8)", "E_ANNEAL_SPEC_UNKNOWN_FN"),
-        ("requires({ let abs_diff = a; abs_diff == 0u8 })", "E_ANNEAL_RESERVED_PARAM_NAME"),
-        ("requires({ let saturating_x = a; saturating_x == 0u8 })", "E_ANNEAL_RESERVED_PARAM_NAME"),
         (
-            "requires(match a { saturating_x => saturating_x == 0u8 })",
+            "requires({ let no_overflow_x = a; no_overflow_x == 0u8 })",
+            "E_ANNEAL_RESERVED_PARAM_NAME",
+        ),
+        (
+            "requires(match a { no_overflow_x => no_overflow_x == 0u8 })",
             "E_ANNEAL_RESERVED_PARAM_NAME",
         ),
     ] {
         expect_error(&wrap(clause, sig), code);
     }
     let r = expect_error(
-        &wrap("requires(saturating_neg(a) == 0u8)", sig),
+        &wrap("requires(a.saturating_neg() == 0u8)", sig),
         "E_ANNEAL_SPEC_TYPE_MISMATCH",
     );
     assert!(r.contains("`saturating_neg` needs a signed integer, found `u8`"), "{r}");
-    let r = expect_error(&wrap("requires(abs_dif(a, a) == 0u8)", sig), "E_ANNEAL_SPEC_UNKNOWN_FN");
-    assert!(r.contains("did you mean `abs_diff`?"), "{r}");
-    // A name that only starts like an intrinsic is an ordinary binding.
+    let r = expect_error(&wrap("requires(no_overflow_ad(a, a))", sig), "E_ANNEAL_SPEC_UNKNOWN_FN");
+    assert!(r.contains("did you mean `no_overflow_add`?"), "{r}");
+    // User helpers named `abs_diff` / `wrapping_*` / `saturating_*` are now
+    // permitted (`D-SURF-5-A`), while `no_overflow_*` stays reserved.
     lower_one(&wrap("requires({ let saturating = a; saturating == 0u8 })", sig)).unwrap();
-    for helper in ["abs_diff", "saturating_add", "saturating_pow"] {
+    for helper in ["abs_diff", "saturating_add", "wrapping_add"] {
+        lower_one(&format!(
+            "anneal::external_spec! {{
+                #[anneal::pure] fn {helper}(a: u8, b: u8) -> u8 {{ a }}
+                #[anneal::spec(ensures(|r| r == {helper}(x, x)))] fn f(x: u8) -> u8;
+            }}"
+        ))
+        .unwrap_or_else(|e| panic!("user helper `{helper}` should be allowed: {e:?}"));
+    }
+    for helper in ["no_overflow_add", "no_overflow_custom"] {
         expect_error(
             &format!(
                 "anneal::external_spec! {{
-                    #[anneal::pure] fn {helper}(a: u8, b: u8) -> u8 {{ a }}
-                    #[anneal::spec(ensures(|r| r == {helper}(x, x)))] fn f(x: u8) -> u8;
+                    #[anneal::pure] fn {helper}(a: u8, b: u8) -> bool {{ a == b }}
+                    #[anneal::spec(requires({helper}(x, x)))] fn f(x: u8);
                 }}"
             ),
             "E_ANNEAL_RESERVED_HELPER_NAME",
@@ -4075,17 +4149,16 @@ fn new_arithmetic_intrinsics_are_checked_strictly() {
 #[test]
 fn targets_are_validated_and_honored_in_both_forms() {
     let injected = "#[cfg_attr(anneal, anneal::spec(target = \"x /- -/ -/ theorem t : True := \
-                    trivial --\", total))]\nfn f() {}\n";
+                    trivial --\"))]\nfn f() {}\n";
     expect_error(injected, "E_ANNEAL_INVALID_TARGET");
     expect_error(&wrap("target = \"a\\\"b\"", "fn f()"), "E_ANNEAL_INVALID_TARGET");
     let ext = lower_one(
-        "anneal::external_spec! { mod m { #[anneal::spec(target = \"other::g\", total)] fn f(); } }",
+        "anneal::external_spec! { mod m { #[anneal::spec(target = \"other::g\")] fn f(); } }",
     )
     .unwrap();
     let inline = lower(&[Source {
         label: "lib.rs".into(),
-        text: "mod m { #[cfg_attr(anneal, anneal::spec(target = \"other::g\", total))] fn f() {} }"
-            .into(),
+        text: "mod m { #[cfg_attr(anneal, anneal::spec(target = \"other::g\"))] fn f() {} }".into(),
         module: Vec::new(),
     }])
     .unwrap_or_else(|_| panic!("inline form failed"));
@@ -4096,28 +4169,28 @@ fn targets_are_validated_and_honored_in_both_forms() {
 #[test]
 fn anneal_items_in_unread_positions_are_errors() {
     for text in [
-        "#[cfg_attr(all(anneal), anneal::spec(total))]\nfn f() {}\n",
-        "#[cfg_attr(anneal, inline, anneal::spec(total))]\nfn f() {}\n",
-        "fn outer() { anneal::external_spec! { #[anneal::spec(total)] fn f(); } }\n\
-         #[cfg_attr(anneal, anneal::spec(total))]\nfn g() {}\n",
-        "#[cfg_attr(anneal, anneal::spec(total))]\nstruct S;\n\
-         #[cfg_attr(anneal, anneal::spec(total))]\nfn g() {}\n",
+        "#[cfg_attr(all(anneal), anneal::spec)]\nfn f() {}\n",
+        "#[cfg_attr(anneal, inline, anneal::spec)]\nfn f() {}\n",
+        "fn outer() { anneal::external_spec! { #[anneal::spec] fn f(); } }\n\
+         #[cfg_attr(anneal, anneal::spec)]\nfn g() {}\n",
+        "#[cfg_attr(anneal, anneal::spec)]\nstruct S;\n\
+         #[cfg_attr(anneal, anneal::spec)]\nfn g() {}\n",
     ] {
         expect_error(text, "E_ANNEAL_IGNORED_ATTRIBUTE");
     }
     expect_error(
-        "anneal::external_spec! { #[anneal::vacuous_ok(reason = \"a\")] \
-         #[anneal::vacuous_ok(reason = \"b\")] #[anneal::spec(total)] fn f(); }",
+        "anneal::external_spec! { \
+         #[anneal::spec(vacuous_ok = \"a\", vacuous_ok = \"b\")] fn f(); }",
         "E_ANNEAL_DUPLICATE_CLAUSE",
     );
     expect_error(
         "#[cfg_attr(anneal, anneal::vacuous_ok(reason = \"r\"))]\nfn f() {}\n\
-         #[cfg_attr(anneal, anneal::spec(total))]\nfn g() {}\n",
-        "E_ANNEAL_VACUOUS_OK_REASON",
+         #[cfg_attr(anneal, anneal::spec)]\nfn g() {}\n",
+        "E_ANNEAL_RETIRED_ATTRIBUTE",
     );
     expect_error(
-        "anneal::external_spec! { #[anneal::vacuous_ok(reason = \"a\u{202e}b\")] \
-         #[anneal::spec(total)] fn f(); }",
+        "anneal::external_spec! { \
+         #[anneal::spec(vacuous_ok = \"a\u{202e}b\")] fn f(); }",
         "E_ANNEAL_VACUOUS_OK_REASON",
     );
 }
@@ -4126,8 +4199,8 @@ fn anneal_items_in_unread_positions_are_errors() {
 fn helpers_cannot_shadow_intrinsics() {
     expect_error(
         "anneal::external_spec! {
-            #[anneal::pure] fn wrapping_add(a: u8, b: u8) -> u8 { a }
-            #[anneal::spec(ensures(|r| r == wrapping_add(x, x)))] fn f(x: u8) -> u8;
+            #[anneal::pure] fn no_overflow_add(a: u8, b: u8) -> bool { a == b }
+            #[anneal::spec(requires(no_overflow_add(x, x)))] fn f(x: u8);
         }",
         "E_ANNEAL_RESERVED_HELPER_NAME",
     );
@@ -4158,22 +4231,23 @@ fn importing_or_renaming_anneal_is_rejected() {
     }
     // A plain `use anneal::spec;` imports a name the lowering would not
     // follow, so it is reported as an unread path.
-    expect_error("use anneal::spec;\n#[spec(total)]\nfn f() {}\n", "E_ANNEAL_IGNORED_ATTRIBUTE");
+    expect_error("use anneal::spec;\n#[spec]\nfn f() {}\n", "E_ANNEAL_IGNORED_ATTRIBUTE");
 }
 
 #[test]
 fn cargo_renamed_anneal_paths_are_rejected() {
     for text in [
-        "#[alias::spec(total)]\nfn f() {}\n",
-        "#[cfg_attr(anneal, alias::spec(total))]\nfn f() {}\n",
+        "#[alias::spec]\nfn f() {}\n",
+        "#[cfg_attr(anneal, alias::spec)]\nfn f() {}\n",
+        "#[r#cfg_attr(all(), alias::spec(ensures(|r| r == 0)))]\nfn f() -> u8 { 0 }\n",
+        "#[r#cfg_attr(all(), alias::assume_stub(reason = \"bypass\"))]\nfn f() {}\n",
         "#[alias::pure]\nfn helper() -> bool { true }\n",
         "#[alias::vacuous_ok(reason = \"empty\")]\nfn f() {}\n",
-        "alias::external_spec! { #[spec(total)] fn f(); }\n",
+        "alias::external_spec! { #[spec] fn f(); }\n",
     ] {
         expect_error(text, "E_ANNEAL_UNSUPPORTED_IMPORT");
     }
-    lower_one("#[allow(clippy::all)]\n#[cfg_attr(anneal, anneal::spec(total))]\nfn f() {}\n")
-        .unwrap();
+    lower_one("#[allow(clippy::all)]\n#[cfg_attr(anneal, anneal::spec)]\nfn f() {}\n").unwrap();
 }
 
 #[test]
@@ -4238,8 +4312,8 @@ fn negative_and_extreme_integer_literals_lower_without_overflow() {
 #[test]
 fn duplicate_parameter_names_are_rejected() {
     for text in [
-        "anneal::external_spec! { #[anneal::spec(total)] fn f(x: u8, x: u16); }",
-        "#[cfg_attr(anneal, anneal::spec(total))] fn f(x: u8, x: u16) {}",
+        "anneal::external_spec! { #[anneal::spec] fn f(x: u8, x: u16); }",
+        "#[cfg_attr(anneal, anneal::spec)] fn f(x: u8, x: u16) {}",
         "anneal::external_spec! { #[anneal::pure] fn h(x: u8, x: u8) -> bool { true } #[anneal::spec(requires(h(a, a)))] fn f(a: u8); }",
     ] {
         expect_error(text, "E_ANNEAL_SPEC_SYNTAX");
@@ -4294,7 +4368,7 @@ fn spec_lean_names_only_library_functions_in_scope() {
     // `Int.tmod`, or `Int.emod`.
     let l = lower_one(&wrap(
         "requires(d != 0u8), ensures(|r| math(r) == math(n / d) && math(n % d) < math(d) \
-         && wrapping_add(r, d) != wrapping_sub(r, d) && wrapping_mul(r, d) == r)",
+         && r.wrapping_add(d) != r.wrapping_sub(d) && r.wrapping_mul(d) == r)",
         "fn f(n: u8, d: u8) -> u8",
     ))
     .unwrap();
@@ -4313,11 +4387,11 @@ fn spec_lean_names_only_library_functions_in_scope() {
 #[test]
 fn non_root_module_trait_impl_requires_target() {
     expect_error(
-        "mod inner { trait Tr { fn g(self); } impl Tr for usize { #[cfg_attr(anneal, anneal::spec(total))] fn g(self) {} } }",
+        "mod inner { trait Tr { fn g(self); } impl Tr for usize { #[cfg_attr(anneal, anneal::spec)] fn g(self) {} } }",
         "E_ANNEAL_TARGET_REQUIRED",
     );
     let ok = lower_one(
-        "mod inner { trait Tr { fn g(self); } impl Tr for usize { #[cfg_attr(anneal, anneal::spec(target = \"<usize as inner::Tr>::g\", total))] fn g(self) {} } }",
+        "mod inner { trait Tr { fn g(self); } impl Tr for usize { #[cfg_attr(anneal, anneal::spec(target = \"<usize as inner::Tr>::g\"))] fn g(self) {} } }",
     )
     .unwrap();
     assert!(ok.spec_lean.contains("\"rust-path-v1::<usize as inner::Tr>::g\""), "{}", ok.spec_lean);
@@ -4325,7 +4399,7 @@ fn non_root_module_trait_impl_requires_target() {
 
 #[test]
 fn contract_signature_is_emitted_in_spec_lean() {
-    let safe = lower_one(&wrap("total", "fn f(a: u8, b: bool) -> i128")).unwrap();
+    let safe = lower_one(&wrap("", "fn f(a: u8, b: bool) -> i128")).unwrap();
     assert!(
         safe.spec_lean.contains(
             "def fn0_sig : MirSignature :=\n  { isUnsafe := false, abi := .rust, params := [.int .i8 false, .bool], ret := .int .i128 true }"
@@ -4366,7 +4440,7 @@ const CLAIMS_SPEC: &str = "anneal::external_spec! {
 
 #[test]
 fn claim_clause_names_a_claim_and_instantiate_is_reserved() {
-    lower_one(&wrap("claim = \"zc01_usize\", total", "fn f()")).unwrap();
+    lower_one(&wrap("claim = \"zc01_usize\"", "fn f()")).unwrap();
     for bad in ["Spec", "specs", "1x", "a-b", "", "namespace"] {
         expect_error(&wrap(&format!("claim = \"{bad}\""), "fn f()"), "E_ANNEAL_INVALID_CLAIM");
     }
@@ -4452,8 +4526,8 @@ fn selection_checks_everything_but_lowers_only_the_selection() {
     // A helper called only from `max_steps` is still in the cone.
     let steps = "anneal::external_spec! {
         #[anneal::pure] fn extra(x: u16) -> u16 { x }
-        #[anneal::spec(total, max_steps = extra(k))] fn g(k: u16);
-        #[anneal::spec(total)] fn h();
+        #[anneal::spec(max_steps = extra(k))] fn g(k: u16);
+        #[anneal::spec] fn h();
     }";
     let g = lower_selected(steps, &Options { claim: Some("g".into()), ..Options::default() })
         .unwrap()
@@ -4518,7 +4592,7 @@ fn v2_modules_are_span_free_lean_modules() {
     assert!(!m.spec_lean.contains("Spec.pure_"), "{}", m.spec_lean);
     // Both `Spec.lean` and `v2-module` emit public declarations so
     // `spec-surface.golden.json` user declaration names match kernel exports.
-    let steps = wrap("total, max_steps = 2", "fn f()");
+    let steps = wrap("max_steps = 2", "fn f()");
     assert!(!lower_one(&steps).unwrap().spec_lean.contains("private"));
     let module =
         lower_selected(&steps, &Options { claim: Some("f".into()), ..opts.clone() }).unwrap();
@@ -4558,21 +4632,50 @@ fn v2_modules_are_span_free_lean_modules() {
 fn specification_paths_in_macro_arguments_are_rejected() {
     expect_error(
         "macro_rules! m { ($p:ident :: $q:ident) => { #[cfg($p)] fn f() {} } }\n\
-         m!(anneal::spec);\n#[cfg_attr(anneal, anneal::spec(total))]\nfn g() {}",
+         m!(anneal::spec);\n#[cfg_attr(anneal, anneal::spec)]\nfn g() {}",
         "E_ANNEAL_IGNORED_ATTRIBUTE",
+    );
+    // Multi-segment `anneal::<attr>::...` paths and `anneal::<hint>!(...)`
+    // inside macro arguments or outside function bodies must fail closed.
+    expect_error(
+        "macro_rules! m { ($p:ident :: $q:ident :: $r:ident) => { #[cfg($p)] fn f() {} } }\n\
+         m!(anneal::spec::x);\n#[cfg_attr(anneal, anneal::spec)]\nfn g() {}",
+        "E_ANNEAL_BARE_OR_COMPOUND_CFG",
+    );
+    expect_error(
+        "use anneal::spec::x;\n#[cfg_attr(anneal, anneal::spec)]\nfn g() {}",
+        "E_ANNEAL_BARE_OR_COMPOUND_CFG",
+    );
+    expect_error(
+        "#[cfg_attr(other, anneal::spec::x)]\nfn h() {}\n#[cfg_attr(anneal, anneal::spec)]\nfn g() {}",
+        "E_ANNEAL_BARE_OR_COMPOUND_CFG",
+    );
+    expect_error(
+        "macro_rules! m { ($p:ident :: $q:ident ! ()) => { #[cfg($p)] fn f() {} } }\n\
+         m!(anneal::proof_assert!());\n#[cfg_attr(anneal, anneal::spec)]\nfn g() {}",
+        "E_ANNEAL_IGNORED_ATTRIBUTE",
+    );
+    expect_error(
+        "#[cfg_attr(anneal, anneal::spec(claim = \"Hints\"))]\nfn g() {}",
+        "E_ANNEAL_INVALID_CLAIM",
+    );
+    expect_error(
+        "#[cfg_attr(anneal, anneal::pure)]\nfn helper(Hints: u64) -> u64 { Hints }\n\
+         #[cfg_attr(anneal, anneal::spec)]\nfn g() {}",
+        "E_ANNEAL_RESERVED_PARAM_NAME",
     );
 }
 
 #[test]
 fn derived_claims_may_not_collide() {
     let derived = "anneal::external_spec! {
-        mod foo { #[anneal::spec(total)] fn bar(); }
-        #[anneal::spec(total)] fn foo__bar();
+        mod foo { #[anneal::spec] fn bar(); }
+        #[anneal::spec] fn foo__bar();
     }";
     expect_error(derived, "E_ANNEAL_CLAIM_COLLISION");
     let explicit = "anneal::external_spec! {
-        #[anneal::spec(total)] fn g();
-        #[anneal::spec(claim = \"g\", total)] fn h();
+        #[anneal::spec] fn g();
+        #[anneal::spec(claim = \"g\")] fn h();
     }";
     expect_error(explicit, "E_ANNEAL_CLAIM_COLLISION");
     // Explicit claims are shared on purpose.
@@ -4581,7 +4684,7 @@ fn derived_claims_may_not_collide() {
 
 #[test]
 fn keyword_claims_are_escaped_in_modules() {
-    let text = wrap("claim = \"syntax\", total", "fn f()");
+    let text = wrap("claim = \"syntax\"", "fn f()");
     let opts = Options {
         claim: Some("syntax".into()),
         format: Format::V2Module,
@@ -4599,7 +4702,7 @@ fn list_targets_reports_every_item_and_accepts_none() {
         src("spec.rs", CLAIMS_SPEC),
         Source {
             label: "lib.rs".into(),
-            text: "#[cfg_attr(anneal, anneal::spec(total))]\nfn d() {}\n".into(),
+            text: "#[cfg_attr(anneal, anneal::spec)]\nfn d() {}\n".into(),
             module: Vec::new(),
         },
     ];
@@ -4616,9 +4719,9 @@ fn list_targets_reports_every_item_and_accepts_none() {
         ]
     );
     assert!(list_targets(&[src("lib.rs", "fn f() {}")]).unwrap_or_else(|_| panic!()).is_empty());
-    assert!(list_targets(&[src("lib.rs", "#[anneal::spec(total)] fn f();")]).is_err());
+    assert!(list_targets(&[src("lib.rs", "#[anneal::spec] fn f();")]).is_err());
     for dup in ["target = \"a\", target = \"b\"", "claim = \"c1\", claim = \"c2\""] {
-        let text = format!("#[cfg_attr(anneal, anneal::spec({dup}, total))]\nfn f() {{}}\n");
+        let text = format!("#[cfg_attr(anneal, anneal::spec({dup}))]\nfn f() {{}}\n");
         let errs = list_targets(&[src("lib.rs", &text)]).err().unwrap_or_else(|| panic!("{dup}"));
         assert_eq!(errs[0].diag.code, "E_ANNEAL_DUPLICATE_CLAUSE");
     }
@@ -4637,27 +4740,25 @@ fn list_targets_reports_every_item_and_accepts_none() {
 #[test]
 fn anneal_cfg_may_only_enable_specification_attributes() {
     for ok in [
-        "#[cfg_attr(anneal, anneal::spec(total))]\nfn f() {}",
+        "#[cfg_attr(anneal, anneal::spec)]\nfn f() {}",
         "fn f() -> &'static str { \"anneal\" }",
         "#[cfg_attr(anneal, anneal::pure)]\nfn p() -> bool { true }",
-        "#[cfg_attr(anneal, anneal::vacuous_ok(reason = \"r\"))]\n\
-         #[cfg_attr(anneal, anneal::spec(requires(false)))]\nfn f() {}",
+        "#[cfg_attr(anneal, anneal::spec(requires(false), vacuous_ok = \"r\"))]\nfn f() {}",
+        "#[cfg_attr(anneal, anneal::spec)]\nfn bare_spec() {}",
         "#[cfg(not(test))]\nfn f() {}\n#[cfg_attr(test, inline)]\nfn g() {}",
         "fn f() -> bool { cfg!(test) }",
     ] {
-        lower_one(&format!(
-            "{ok}\n#[cfg_attr(anneal, anneal::spec(total))]\nfn spec_anchor() {{}}"
-        ))
-        .unwrap_or_else(|e| panic!("{ok}: {e:?}"));
+        lower_one(&format!("{ok}\n#[cfg_attr(anneal, anneal::spec)]\nfn spec_anchor() {{}}"))
+            .unwrap_or_else(|e| panic!("{ok}: {e:?}"));
     }
     for bad in [
         "#[cfg(anneal)]\nfn f() {}",
         "#![cfg(anneal)]",
         "#[cfg(any(anneal, test))]\nfn f() {}",
         "#[cfg_attr(anneal, inline)]\nfn f() {}",
-        "#[cfg_attr(any(anneal, test), anneal::spec(total))]\nfn f() {}",
+        "#[cfg_attr(any(anneal, test), anneal::spec)]\nfn f() {}",
         "#[cfg_attr(not(anneal), inline)]\nfn f() {}",
-        "#[cfg_attr(anneal, anneal::spec(total), inline)]\nfn f() {}",
+        "#[cfg_attr(anneal, anneal::spec, inline)]\nfn f() {}",
         "#[cfg_attr(anneal)]\nfn f() {}",
         "#[cfg_attr(anneal, anneal::pure, anneal::pure)]\nfn p() -> bool { true }",
         "#[cfg_attr(test, cfg(anneal))]\nfn f() {}",
@@ -4666,7 +4767,7 @@ fn anneal_cfg_may_only_enable_specification_attributes() {
         "#[cfg(r#anneal)]\nfn f() {}",
         "#[r#cfg(anneal)]\nfn f() {}",
         "#[r#cfg_attr(r#anneal, inline)]\nfn f() {}",
-        "#[cfg_attr(r#anneal, anneal::spec(total))]\nfn f() {}",
+        "#[cfg_attr(r#anneal, anneal::spec)]\nfn f() {}",
         "fn f() -> bool { r#cfg!(r#anneal) }",
         // A macro can assemble a cfg predicate from separate tokens, so the
         // identifier `anneal` is reserved everywhere else.
@@ -4682,7 +4783,7 @@ fn anneal_cfg_may_only_enable_specification_attributes() {
         "macro_rules! m { ($p:ident :: $q:ident) => { #[cfg($p)] fn f() {} } }\nm!(r#anneal::spec);",
     ] {
         let text =
-            format!("{bad}\n#[cfg_attr(anneal, anneal::spec(total))]\nfn spec_anchor() {{}}");
+            format!("{bad}\n#[cfg_attr(anneal, anneal::spec)]\nfn spec_anchor() {{}}");
         expect_error(&text, "E_ANNEAL_BARE_OR_COMPOUND_CFG");
     }
 }
@@ -4748,7 +4849,8 @@ fn reserved_anneal_suffix_is_rejected_across_params_helpers_and_binders() {
 
 #[test]
 fn scope_and_capture_json_synthesize_safe_callees_and_reject_unannotated_unsafe() {
-    let spec = "anneal::external_spec! { #[anneal::spec(total, ensures(|r| r == x))] fn entry(x: u8) -> u8; }";
+    let spec =
+        "anneal::external_spec! { #[anneal::spec(ensures(|r| r == x))] fn entry(x: u8) -> u8; }";
     let crate_out =
         lower_selected(spec, &Options { scope: Scope::Crate, ..Options::default() }).unwrap();
     assert!(
@@ -4846,7 +4948,8 @@ fn scope_and_capture_json_synthesize_safe_callees_and_reject_unannotated_unsafe(
 
 #[test]
 fn capture_json_matches_ty_has_raw_ptr_v2_and_lowers_all_rustc_capture_tys() {
-    let spec = "anneal::external_spec! { #[anneal::spec(total, ensures(|r| r == x))] fn entry(x: u8) -> u8; }";
+    let spec =
+        "anneal::external_spec! { #[anneal::spec(ensures(|r| r == x))] fn entry(x: u8) -> u8; }";
     let u8_ty = serde_json::json!({"kind": "int", "width": "i8", "signed": false});
     let raw_ptr_u8 =
         serde_json::json!({"kind": "raw_ptr", "mutability": "shared", "pointee": u8_ty});
@@ -5309,7 +5412,7 @@ fn integer_and_bool_as_casts_match_int_to_int_semantics() {
         "spec.rs",
         "anneal::external_spec! {
             #[anneal::pure]
-            fn inc(x: u8) -> u8 { wrapping_add(x, 1u8) }
+            fn inc(x: u8) -> u8 { x.wrapping_add(1u8) }
             #[anneal::spec(claim = \"c1\", ensures(|r| r == (inc(x) as u32)))]
             fn f(x: u8) -> u32;
         }",
@@ -5409,7 +5512,7 @@ fn missing_ret_binder_in_ensures_emits_help_hint() {
 #[test]
 fn assume_stub_coexists_with_specs_and_validates_reason() {
     let l = lower_one(
-        "#[anneal::spec(total, ensures(|ret| ret == x))]
+        "#[anneal::spec(ensures(|ret| ret == x))]
          pub fn portable(x: u32) -> u32 { x }
 
          #[anneal::assume_stub(reason = \"inline asm leaf\")]
@@ -5436,7 +5539,7 @@ fn assume_stub_coexists_with_specs_and_validates_reason() {
     // `#[anneal::assume_stub]` combined with `#[anneal::spec]` on a free fn,
     // on an impl method, or placed inside `external_spec!` must fail closed.
     let err_fn = expect_error(
-        "#[anneal::spec(total, ensures(|ret| ret == x))]
+        "#[anneal::spec(ensures(|ret| ret == x))]
          #[anneal::assume_stub(reason = \"conflict\")]
          pub fn both_fn(x: u32) -> u32 { x }",
         "E_ANNEAL_ASSUME_STUB_REASON",
@@ -5446,7 +5549,7 @@ fn assume_stub_coexists_with_specs_and_validates_reason() {
     let err_impl = expect_error(
         "pub struct S;
          impl S {
-             #[anneal::spec(target = \"S::m\", total, ensures(|ret| ret == x))]
+             #[anneal::spec(target = \"S::m\", ensures(|ret| ret == x))]
              #[anneal::assume_stub(reason = \"conflict\")]
              pub fn m(x: u32) -> u32 { x }
          }",
@@ -5457,7 +5560,7 @@ fn assume_stub_coexists_with_specs_and_validates_reason() {
     let err_ext = expect_error(
         "anneal::external_spec! {
              #[anneal::assume_stub(reason = \"conflict\")]
-             #[anneal::spec(total, ensures(|ret| ret == x))]
+             #[anneal::spec(ensures(|ret| ret == x))]
              fn ext_f(x: u32) -> u32;
          }",
         "E_ANNEAL_ASSUME_STUB_REASON",
@@ -5511,7 +5614,7 @@ fn capture_json_external_stubs_lower_to_assumed_stubs_and_required_gaps() {
     let cap = parse_capture_json(&capture_json).unwrap();
     let sources = [src(
         "lib.rs",
-        "#[anneal::spec(total, ensures(|ret| ret == x))]
+        "#[anneal::spec(ensures(|ret| ret == x))]
          pub fn portable(x: u32) -> u32 { x }
 
          #[anneal::assume_stub(reason = \"inline asm leaf\")]
@@ -5556,7 +5659,7 @@ fn capture_json_external_stubs_lower_to_assumed_stubs_and_required_gaps() {
     // closed.
     let conflict_sources = [src(
         "lib.rs",
-        "#[anneal::spec(total, ensures(|ret| ret == x))]
+        "#[anneal::spec(ensures(|ret| ret == x))]
          pub fn asm_leaf(x: u32) -> u32 { x }",
     )];
     let errs = match lower_with(&conflict_sources, &opts) {

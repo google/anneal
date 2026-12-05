@@ -308,9 +308,9 @@ fn if_casts_comparisons_and_clause_conflict_edges() {
         (
             "terminates, may_diverge",
             "fn f()",
-            CONFLICT,
-            "`may_diverge` conflicts with `terminates`",
-            "",
+            "E_ANNEAL_REDUNDANT_EFFECT_DEFAULT",
+            "`terminates` is redundant",
+            "omit it",
         ),
         (
             "max_steps = 1, may_diverge",
@@ -322,13 +322,19 @@ fn if_casts_comparisons_and_clause_conflict_edges() {
         (
             "no_unwind, may_unwind",
             "fn f()",
-            CONFLICT,
-            "`may_unwind` conflicts with `no_unwind`",
-            "",
+            "E_ANNEAL_REDUNDANT_EFFECT_DEFAULT",
+            "`no_unwind` is redundant",
+            "omit it",
         ),
-        ("total, may_panic", "fn f()", CONFLICT, "`may_panic` conflicts with `total`", ""),
         (
-            "terminates",
+            "total, may_panic",
+            "fn f()",
+            "E_ANNEAL_REDUNDANT_EFFECT_DEFAULT",
+            "`total` is redundant",
+            "omit it",
+        ),
+        (
+            "ensures(false)",
             "fn f() -> !",
             "E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS",
             "`-> !` function cannot return normally",

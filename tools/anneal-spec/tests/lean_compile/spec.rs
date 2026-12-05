@@ -30,17 +30,17 @@ anneal::external_spec! {
 
     #[anneal::pure]
     fn wadd_is(a: u8, b: u8, r: u8) -> bool {
-        wrapping_add(a, b) == r
+        a.wrapping_add(b) == r
     }
 
     #[anneal::pure]
     fn wsub_is(a: i8, b: i8, r: i8) -> bool {
-        wrapping_sub(a, b) == r
+        a.wrapping_sub(b) == r
     }
 
     #[anneal::pure]
     fn wmul_is(a: u16, b: u16, r: u16) -> bool {
-        wrapping_mul(a, b) == r
+        a.wrapping_mul(b) == r
     }
 
     // Each parameter is named like something the generated Lean references
@@ -49,7 +49,7 @@ anneal::external_spec! {
     fn no_capture(pure_one: u8, intTdiv: i32, intTmod: i32, intEmod: u8, Val: u8, neg: i32) -> bool {
         pure_one == one()
             && math(intTdiv / 2) == math(intTmod % 3)
-            && wrapping_add(intEmod, Val) == intEmod
+            && intEmod.wrapping_add(Val) == intEmod
             && -1i32 < neg
     }
 
@@ -167,32 +167,32 @@ anneal::external_spec! {
     // the exact distance, in the unsigned type of the operands' width.
     #[anneal::pure]
     fn sadd_is(a: u8, b: u8, r: u8) -> bool {
-        saturating_add(a, b) == r
+        a.saturating_add(b) == r
     }
 
     #[anneal::pure]
     fn ssub_is(a: i8, b: i8, r: i8) -> bool {
-        saturating_sub(a, b) == r
+        a.saturating_sub(b) == r
     }
 
     #[anneal::pure]
     fn smul_is(a: i16, b: i16, r: i16) -> bool {
-        saturating_mul(a, b) == r
+        a.saturating_mul(b) == r
     }
 
     #[anneal::pure]
     fn sneg_is(a: i8, r: i8) -> bool {
-        saturating_neg(a) == r
+        a.saturating_neg() == r
     }
 
     #[anneal::pure]
     fn wneg_u_is(a: u8, r: u8) -> bool {
-        wrapping_neg(a) == r
+        a.wrapping_neg() == r
     }
 
     #[anneal::pure]
     fn wneg_i_is(a: i8, r: i8) -> bool {
-        wrapping_neg(a) == r
+        a.wrapping_neg() == r
     }
 
     #[anneal::pure]
@@ -207,19 +207,19 @@ anneal::external_spec! {
 
     #[anneal::pure]
     fn diff_i_is(a: i8, b: i8, r: u8) -> bool {
-        abs_diff(a, b) == r
+        a.abs_diff(b) == r
     }
 
     #[anneal::pure]
     fn diff_u_is(a: u32, b: u32, r: u32) -> bool {
-        abs_diff(a, b) == r
+        a.abs_diff(b) == r
     }
 
     // The parameter is named like the binder of a saturating result, which
     // must not capture it.
     #[anneal::pure]
     fn sat_nested(saturating: u8) -> u8 {
-        saturating_add(saturating_add(saturating, 1u8), saturating)
+        saturating.saturating_add(1u8).saturating_add(saturating)
     }
 
     // Bitwise operators act on the two's-complement bits of their machine
@@ -499,7 +499,7 @@ anneal::external_spec! {
 
     #[anneal::pure]
     fn sdiv_u(a: u8, b: u8) -> u8 {
-        if b == 0 { 0 } else { saturating_div(a, b) }
+        if b == 0 { 0 } else { a.saturating_div(b) }
     }
 
     #[anneal::pure]
@@ -810,9 +810,9 @@ anneal::external_spec! {
     #[anneal::pure]
     fn hex_val(c: u8) -> u8 {
         match c {
-            b'0'..=b'9' => wrapping_sub(c, b'0'),
-            b'a'..=b'f' => wrapping_add(wrapping_sub(c, b'a'), 10),
-            b'A'..=b'F' => wrapping_add(wrapping_sub(c, b'A'), 10),
+            b'0'..=b'9' => c.wrapping_sub(b'0'),
+            b'a'..=b'f' => c.wrapping_sub(b'a').wrapping_add(10),
+            b'A'..=b'F' => c.wrapping_sub(b'A').wrapping_add(10),
             _ => 255,
         }
     }
@@ -874,19 +874,19 @@ anneal::external_spec! {
 
     #[anneal::pure]
     fn wshl_is(a: u16, n: u32, r: u16) -> bool {
-        wrapping_shl(a, n) == r
+        a.wrapping_shl(n) == r
     }
 
     #[anneal::pure]
     fn wshr_is(a: i16, n: u32, r: i16) -> bool {
-        wrapping_shr(a, n) == r
+        a.wrapping_shr(n) == r
     }
 
     #[anneal::spec(
         requires(diff_u_is(n, n, 0u32) && sadd_is(a, 255u8, 255u8)),
         max_steps = {
             let k: u32 = 31;
-            abs_diff(a, b) + saturating_add(n, 1u32) + (n & 15u32) + (n >> 30) + (n >> k)
+            a.abs_diff(b) + n.saturating_add(1u32) + (n & 15u32) + (n >> 30) + (n >> k)
                 + n as u8 as u32
                 + a.max(b) as u32
                 + n.div_ceil(8)
@@ -907,7 +907,7 @@ anneal::external_spec! {
                 + (if n <= 100 { n.next_multiple_of(8) } else { 0 })
                 + match n { 0..=9 => 1, _ => 2 }
         },
-        ensures(|r| r == saturating_sub(n, 1u32)),
+        ensures(|r| r == n.saturating_sub(1u32)),
     )]
     fn usat(a: u8, b: u8, n: u32) -> u32;
 
@@ -928,7 +928,7 @@ anneal::external_spec! {
     // escape.
     #[anneal::spec(
         claim = "syntax",
-        ensures(|r| r == wrapping_mul(wrapping_sub(wrapping_add(a, b), b), 1i64)),
+        ensures(|r| r == a.wrapping_add(b).wrapping_sub(b).wrapping_mul(1i64)),
     )]
     fn wrap(a: i64, b: i64) -> i64;
 
@@ -937,9 +937,7 @@ anneal::external_spec! {
 
     #[anneal::spec(
         requires(d != 0usize),
-        terminates,
-        no_panic,
-        max_steps = 34 * n + n / d + n % 2 + wrapping_add(one(), 1u8) + 540,
+        max_steps = 34 * n + n / d + n % 2 + one().wrapping_add(1u8) + 540,
         ensures(|r| r == n),
     )]
     fn bounded(n: usize, d: usize) -> usize;

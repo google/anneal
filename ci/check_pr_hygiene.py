@@ -3011,7 +3011,6 @@ def unstable_review_date_findings(
             structured_pat = re.compile(
                 rf"(?:candidate:{efid}\b"
                 rf"|(?:Anneal|Specs)\.Unstable\.{efid}\b"
-                rf"|anneal::feature\(\s*\"?{efid}\"?\s*\)"
                 rf"|(?:^|[\s`'\"(=])(?:-Z(?:=|\s*)?"
                 rf"|(?:--anneal-unstable|--allow-anneal-unstable)(?:=|\s+))"
                 rf"{efid}\b"

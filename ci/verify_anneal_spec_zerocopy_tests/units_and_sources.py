@@ -217,7 +217,7 @@ class UnitsAndSourcesCases:
             root = Path(tmp)
             spec_root, _, src_dir, unit = make_fixture(root)
             (src_dir / "lib.rs").write_text(
-                "#[cfg_attr(anneal, anneal::spec(total, "
+                "#[cfg_attr(anneal, anneal::spec("
                 "ensures(|count| count == 0)))]\nfn to_elem_count() {}\n",
                 encoding="utf-8",
             )

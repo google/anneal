@@ -1,0 +1,92 @@
+{
+  "program": {
+    "mir_profile_version": 2,
+    "scope": "unit",
+    "crate_name": "lean_compile",
+    "panic_strategy": "unwind",
+    "bodies": [
+      {
+        "identity": "rust-path-v1::count_up",
+        "is_unsafe": false,
+        "is_external": false,
+        "arg_count": 1,
+        "local_tys": [
+          {
+            "kind": "int",
+            "width": "i64",
+            "signed": false
+          },
+          {
+            "kind": "int",
+            "width": "i64",
+            "signed": false
+          },
+          {
+            "kind": "int",
+            "width": "i64",
+            "signed": false
+          }
+        ],
+        "blocks": [
+          {
+            "statements": [
+              {
+                "kind": "nop"
+              },
+              {
+                "kind": "nop"
+              }
+            ],
+            "terminator": {
+              "kind": "goto",
+              "block": 1
+            }
+          },
+          {
+            "statements": [],
+            "terminator": {
+              "kind": "switch_int",
+              "operand": {
+                "kind": "constant"
+              },
+              "targets": [
+                [
+                  "0",
+                  3
+                ]
+              ],
+              "otherwise": 2
+            }
+          },
+          {
+            "statements": [
+              {
+                "kind": "nop"
+              },
+              {
+                "kind": "nop"
+              },
+              {
+                "kind": "nop"
+              }
+            ],
+            "terminator": {
+              "kind": "goto",
+              "block": 1
+            }
+          },
+          {
+            "statements": [
+              {
+                "kind": "nop"
+              }
+            ],
+            "terminator": {
+              "kind": "ret"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

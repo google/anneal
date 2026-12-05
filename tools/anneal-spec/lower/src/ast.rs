@@ -214,6 +214,14 @@ pub enum ExprKind {
     /// `matches!(scrutinee, pat)` or `matches!(scrutinee, pat if guard)`,
     /// with the arms `pat [if guard] => true` and `_ => false`.
     Matches(Box<Expr>, Vec<Arm>),
+    /// `e.field` or `e.0` (only admitted in hints and `#[anneal::invariant]`).
+    Field(Box<Expr>, String),
+    /// `*e` (only admitted in hints and `#[anneal::invariant]`).
+    Deref(Box<Expr>),
+    /// `e[idx]` (only admitted in hints and `#[anneal::invariant]`).
+    Index(Box<Expr>, Box<Expr>),
+    /// `e@` model view (only admitted in hints and `#[anneal::invariant]`).
+    Model(Box<Expr>),
 }
 
 /// One `match` arm: `pats => body`, where `pats` are the alternatives of an
@@ -272,10 +280,6 @@ pub struct Expr {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    Total,
-    Terminates,
-    NoPanic,
-    NoUnwind,
     MayDiverge,
     MayUnwind,
     MayPanic,
@@ -303,6 +307,8 @@ pub enum Clause {
     /// `claim = "id"`: groups the item into the verification claim `id`
     /// instead of its singleton claim.
     Claim(String),
+    /// `vacuous_ok = "reason"`: waives the non-vacuity obligation.
+    VacuousOk(String),
     /// `instantiate = [["u8"], ["u32"]]`: generic instantiations to verify.
     /// Profile v1 has no generics, so the lowering rejects it.
     Instantiate(Vec<Vec<String>>),
@@ -345,8 +351,8 @@ pub struct SpecFn {
     pub ret: Ty,
     pub is_unsafe: bool,
     pub clauses: Vec<SpannedClause>,
-    /// `Some(reason)` when `#[anneal::vacuous_ok(reason = ...)]` waives the
-    /// non-vacuity obligation.
+    /// `Some(reason)` when `vacuous_ok = "..."` inside `#[anneal::spec(...)]`
+    /// or `#[anneal::model(...)]` waives the non-vacuity obligation.
     pub vacuous_ok: Option<String>,
     /// The `claim = "..."` clause, if any; see [`SpecFn::claim_id`].
     pub claim: Option<String>,
@@ -428,4 +434,53 @@ pub struct PureFn {
 pub struct SpecUnit {
     pub fns: Vec<SpecFn>,
     pub helpers: Vec<PureFn>,
+}
+
+/// The three fixed zero-TCB in-body hint verbs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HintVerb {
+    ProofAssert,
+    LoopInvariant,
+    Snapshot,
+}
+
+impl HintVerb {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ProofAssert => "proof_assert",
+            Self::LoopInvariant => "loop_invariant",
+            Self::Snapshot => "snapshot",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "proof_assert" => Some(Self::ProofAssert),
+            "loop_invariant" => Some(Self::LoopInvariant),
+            "snapshot" => Some(Self::Snapshot),
+            _ => None,
+        }
+    }
+}
+
+/// Parsed argument payload of an in-body hint invocation.
+#[derive(Clone, Debug)]
+pub enum HintBody {
+    /// `loop_invariant!(P)`, `loop_invariant!(P, decreases: R)`,
+    /// `loop_invariant!(decreases: R)`, `loop_invariant!(lean: "...")`, or
+    /// `loop_invariant!(lean: "...", decreases: R)`.
+    LoopInvariant { pred: Option<Expr>, lean: Option<String>, decreases: Option<Vec<Expr>> },
+    /// `proof_assert!(P)`, `proof_assert!(P, by { ... })`, or
+    /// `proof_assert!(P, lean: "...")`.
+    ProofAssert { pred: Expr, lean: Option<String>, sub_hints: Vec<ParsedHint> },
+    /// `snapshot!(name = E)`
+    Snapshot { name: String, name_span: Span, expr: Expr },
+}
+
+/// One parsed in-body hint invocation in a Rust source file.
+#[derive(Clone, Debug)]
+pub struct ParsedHint {
+    pub verb: HintVerb,
+    pub body: HintBody,
+    pub span: Span,
 }

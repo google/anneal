@@ -374,6 +374,8 @@ const MAX: &str = "Max.max";
 pub const SPEC_NAMESPACE: &str = "Spec";
 /// The root of the `Specs.<crate>.<claim>` namespaces of `--format v2-module`.
 pub const SPECS_ROOT: &str = "Specs";
+/// The namespace `hints` defines everything in for `Hints.lean`.
+pub const HINTS_NAMESPACE: &str = "Hints";
 
 /// Every global name that lowered helper text references.
 const GLOBALS: &[&str] = &[
@@ -393,6 +395,7 @@ const GLOBALS: &[&str] = &[
     MAX,
     SPEC_NAMESPACE,
     SPECS_ROOT,
+    HINTS_NAMESPACE,
 ];
 
 /// The Lean name of `#[anneal::pure]` helper `name`, which `emit` defines
@@ -412,17 +415,22 @@ pub fn reserved_param_name(name: &str) -> bool {
 
 const INTRINSICS: &[&str] = &[
     "math",
+    "no_overflow_add",
+    "no_overflow_sub",
+    "no_overflow_mul",
+    "no_overflow_neg",
+    "no_overflow_div",
+];
+
+/// Arithmetic operations accepted strictly in Rust method syntax (`a.op(b)` /
+/// `a.op()`), retired as free-fn duplicates (`E_ANNEAL_USE_METHOD_SYNTAX`).
+pub(crate) const METHOD_ARITH_INTRINSICS: &[&str] = &[
     "wrapping_add",
     "wrapping_sub",
     "wrapping_mul",
     "wrapping_neg",
     "wrapping_shl",
     "wrapping_shr",
-    "no_overflow_add",
-    "no_overflow_sub",
-    "no_overflow_mul",
-    "no_overflow_neg",
-    "no_overflow_div",
     "saturating_add",
     "saturating_sub",
     "saturating_mul",
@@ -1119,6 +1127,13 @@ impl<'a> Env<'a> {
                     ),
                 )),
             },
+            ExprKind::Field(..) | ExprKind::Deref(_) | ExprKind::Index(..) | ExprKind::Model(_) => {
+                Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+                    e.span,
+                    "this expression form is not supported in `max_steps`",
+                ))
+            }
         }
     }
 
@@ -1310,6 +1325,13 @@ impl<'a> Env<'a> {
                     on_true: new(&arm.facts),
                     on_false: new(&rest.facts),
                 }))
+            }
+            ExprKind::Field(..) | ExprKind::Deref(_) | ExprKind::Index(..) | ExprKind::Model(_) => {
+                Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+                    e.span,
+                    "this expression form is not supported in profile v1 specifications",
+                ))
             }
         }
     }
@@ -1919,11 +1941,8 @@ impl<'a> Env<'a> {
     /// binding, as `what` says) that is reserved or that shadows a name in
     /// scope.
     fn check_binder(&self, name: &str, span: Span, what: &str) -> Result<(), Diagnostic> {
-        let intrinsic = INTRINSICS.contains(&name)
-            || name == "old"
-            || name.starts_with("wrapping_")
-            || name.starts_with("no_overflow_")
-            || name.starts_with("saturating_");
+        let intrinsic =
+            INTRINSICS.contains(&name) || name == "old" || name.starts_with("no_overflow_");
         if reserved_param_name(name) || CLAUSE_NAMES.contains(&name) || intrinsic {
             return Err(Diagnostic::new(
                 "E_ANNEAL_RESERVED_PARAM_NAME",
@@ -2281,7 +2300,7 @@ impl<'a> Env<'a> {
                 ),
             )
             .help(format!(
-                "shift by a constant, or write `wrapping_{}(a, n)` for the masked shift",
+                "shift by a constant, or write `a.wrapping_{}(n)` for the masked shift",
                 if matches!(op, BinOp::Shl) { "shl" } else { "shr" }
             )));
         };
@@ -2500,10 +2519,11 @@ impl<'a> Env<'a> {
         };
         let unsigned = |t: IntTy| signedness(t, false);
         let signed = |t: IntTy| signedness(t, true);
-        if name != "math" && INTRINSICS.contains(&name) {
+        if (name != "math" && INTRINSICS.contains(&name)) || METHOD_ARITH_INTRINSICS.contains(&name)
+        {
             arity(if name.ends_with("_neg") { 0 } else { 1 })?;
             let operands: Vec<Expr> = std::iter::once(recv).chain(args).cloned().collect();
-            return self.call(name, &operands, span, math, facts);
+            return self.intrinsic_op(name, &operands, span, math, facts);
         }
         match name {
             "min" | "max" => {
@@ -3210,7 +3230,7 @@ impl<'a> Env<'a> {
         }
     }
 
-    fn call(
+    fn intrinsic_op(
         &self,
         name: &str,
         args: &[Expr],
@@ -3330,7 +3350,47 @@ impl<'a> Env<'a> {
             let term = format!("({INT}.ofNat ({INT}.natAbs ({a} - {b})))");
             return Ok(Low::Int(term, if math { Ty::Math } else { Ty::Int(unsigned) }));
         }
+        Err(unknown_fn(name, span, self.helpers))
+    }
+
+    fn call(
+        &self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        math: bool,
+        facts: &mut Vec<String>,
+    ) -> Result<Low, Diagnostic> {
+        let arity = |n: usize| {
+            if args.len() == n {
+                Ok(())
+            } else {
+                Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_ARITY",
+                    span,
+                    format!("`{name}` takes {n} argument(s), but {} were given", args.len()),
+                ))
+            }
+        };
+        if name != "math" && INTRINSICS.contains(&name) {
+            return self.intrinsic_op(name, args, span, math, facts);
+        }
         let Some(sig) = self.helpers.get(name) else {
+            if METHOD_ARITH_INTRINSICS.contains(&name) {
+                let usage = if name.ends_with("_neg") {
+                    format!("a.{name}()")
+                } else {
+                    format!("a.{name}(b)")
+                };
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_USE_METHOD_SYNTAX",
+                    span,
+                    format!(
+                        "free-function `{name}(...)` has been removed; use method syntax `{usage}`"
+                    ),
+                )
+                .help(format!("rewrite as `{usage}`")));
+            }
             return Err(unknown_fn(name, span, self.helpers));
         };
         arity(sig.params.len())?;
@@ -3478,7 +3538,7 @@ fn ambiguous_arith(span: Span, op: &str, ty: Ty) -> Diagnostic {
     )
     .help(
         "write `math(a) + math(b)` (or `math { ... }`) for unbounded arithmetic, or \
-           `wrapping_add(a, b)` / `no_overflow_add(a, b)` for machine arithmetic",
+           `a.wrapping_add(b)` / `no_overflow_add(a, b)` for machine arithmetic",
     )
 }
 
@@ -3669,10 +3729,7 @@ pub(crate) fn lower_fn_with_quant_uses(
     let (mut terminates, mut no_unwind) = (DEFAULT_TERMINATES, DEFAULT_NO_UNWIND);
     let mut allow_abort = false;
     let mut may_unwind_span: Option<Span> = None;
-    let mut terminates_claim: Option<&'static str> = None;
     let mut may_diverge_span: Option<Span> = None;
-    let mut no_unwind_claim: Option<&'static str> = None;
-    let mut may_unwind_claim: Option<(&'static str, Span)> = None;
     let mut max_steps: Option<(&Expr, Span)> = None;
     let mut targets = 0;
     let mut claims = 0;
@@ -3710,23 +3767,6 @@ pub(crate) fn lower_fn_with_quant_uses(
                 }
             }
             Clause::Effect(e) => match e {
-                Effect::Total => {
-                    (terminates, no_unwind) = (true, true);
-                    terminates_claim.get_or_insert("total");
-                    no_unwind_claim.get_or_insert("total");
-                }
-                Effect::Terminates => {
-                    terminates = true;
-                    terminates_claim.get_or_insert("terminates");
-                }
-                Effect::NoPanic => {
-                    no_unwind = true;
-                    no_unwind_claim.get_or_insert("no_panic");
-                }
-                Effect::NoUnwind => {
-                    no_unwind = true;
-                    no_unwind_claim.get_or_insert("no_unwind");
-                }
                 Effect::MayDiverge => {
                     terminates = false;
                     may_diverge_span.get_or_insert(c.span);
@@ -3734,12 +3774,10 @@ pub(crate) fn lower_fn_with_quant_uses(
                 Effect::MayUnwind => {
                     no_unwind = false;
                     may_unwind_span.get_or_insert(c.span);
-                    may_unwind_claim.get_or_insert(("may_unwind", c.span));
                 }
                 Effect::MayPanic => {
                     no_unwind = false;
                     allow_abort = true;
-                    may_unwind_claim.get_or_insert(("may_panic", c.span));
                 }
             },
             Clause::Target(_) => {
@@ -3762,6 +3800,7 @@ pub(crate) fn lower_fn_with_quant_uses(
                     ));
                 }
             }
+            Clause::VacuousOk(_) => {}
             Clause::Instantiate(_) => errors.push(Diagnostic::new(
                 "E_ANNEAL_UNSUPPORTED_CLAUSE",
                 c.span,
@@ -3769,29 +3808,14 @@ pub(crate) fn lower_fn_with_quant_uses(
             )),
         }
     }
-    if let (Some(pos_name), Some(md_span)) = (terminates_claim, may_diverge_span) {
+    if let (Some(_), Some(md_span)) = (max_steps, may_diverge_span) {
         errors.push(Diagnostic::new(
             "E_ANNEAL_CONFLICTING_EFFECTS",
             md_span,
-            format!("`may_diverge` conflicts with `{pos_name}` in the same contract"),
-        ));
-    }
-    if let (Some((_, ms_span)), Some(md_span)) = (max_steps, may_diverge_span) {
-        let span = if terminates_claim.is_some() { ms_span } else { md_span };
-        errors.push(Diagnostic::new(
-            "E_ANNEAL_CONFLICTING_EFFECTS",
-            span,
             "`max_steps` conflicts with `may_diverge` in the same contract",
         ));
     } else if max_steps.is_some() {
         terminates = true;
-    }
-    if let (Some(pos_name), Some((neg_name, mw_span))) = (no_unwind_claim, may_unwind_claim) {
-        errors.push(Diagnostic::new(
-            "E_ANNEAL_CONFLICTING_EFFECTS",
-            mw_span,
-            format!("`{neg_name}` conflicts with `{pos_name}` in the same contract"),
-        ));
     }
     if f.ret == Ty::Never
         && terminates
@@ -3994,8 +4018,11 @@ fn mentions(e: &Expr, name: &str) -> bool {
         | ExprKind::Cast(x, _)
         | ExprKind::Math(x)
         | ExprKind::Old(x)
-        | ExprKind::Paren(x) => mentions(x, name),
-        ExprKind::Binary(_, a, b) => mentions(a, name) || mentions(b, name),
+        | ExprKind::Paren(x)
+        | ExprKind::Field(x, _)
+        | ExprKind::Deref(x)
+        | ExprKind::Model(x) => mentions(x, name),
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => mentions(a, name) || mentions(b, name),
         ExprKind::If(c, t, f) => mentions(c, name) || mentions(t, name) || mentions(f, name),
         ExprKind::Let(b, body) => mentions(&b.init, name) || mentions(body, name),
         ExprKind::Match(s, arms) | ExprKind::Matches(s, arms) => {
@@ -4037,8 +4064,11 @@ pub fn calls_in(e: &Expr, out: &mut Vec<String>) {
         | ExprKind::Cast(x, _)
         | ExprKind::Math(x)
         | ExprKind::Old(x)
-        | ExprKind::Paren(x) => calls_in(x, out),
-        ExprKind::Binary(_, a, b) => {
+        | ExprKind::Paren(x)
+        | ExprKind::Field(x, _)
+        | ExprKind::Deref(x)
+        | ExprKind::Model(x) => calls_in(x, out),
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
             calls_in(a, out);
             calls_in(b, out);
         }

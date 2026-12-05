@@ -199,7 +199,7 @@ class ClaimBoundUnitsCases:
                 verify_anneal_spec_zerocopy.discover_spec_units(proofs_dir, src_dir), []
             )
             (src_dir / "lib.rs").write_text(
-                '#[cfg_attr(anneal, anneal::spec(claim = "zc02", total, '
+                '#[cfg_attr(anneal, anneal::spec(claim = "zc02", '
                 "ensures(|count| count == 0)))]\nfn to_elem_count() {}\n",
                 encoding="utf-8",
             )
@@ -625,7 +625,7 @@ class ClaimBoundUnitsCases:
 
             # Negative controls support `v2-specs` inline units too.
             (src_dir / "lib.rs").write_text(
-                '#[cfg_attr(anneal, anneal::spec(claim = "zc30", no_panic, '
+                '#[cfg_attr(anneal, anneal::spec(claim = "zc30", '
                 "ensures(|count| count == 0)))]\nfn foo() -> usize { 0 }\n",
                 encoding="utf-8",
             )

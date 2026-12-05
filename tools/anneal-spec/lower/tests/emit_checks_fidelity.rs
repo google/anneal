@@ -1251,7 +1251,7 @@ pub fn trem_math(a: i8, d: i8) -> i8 { a.wrapping_rem(d) }
 #[test]
 fn no_panic_catches_panics_and_may_panic_permits_them() {
     let src = r#"
-#[cfg_attr(anneal, anneal::spec(no_panic, ensures(|ret| ret == a)))]
+#[cfg_attr(anneal, anneal::spec(ensures(|ret| ret == a)))]
 pub fn panics_when_zero(a: u8) -> u8 {
     assert!(a != 0);
     a
@@ -1433,7 +1433,7 @@ pub trait Meta {
 }
 
 impl Meta for usize {
-    #[cfg_attr(anneal, anneal::spec(total, ensures(|ret| ret == elems)))]
+    #[cfg_attr(anneal, anneal::spec(ensures(|ret| ret == elems)))]
     fn from_count(elems: usize) -> Self { elems }
 }
 "#;
@@ -1594,8 +1594,7 @@ anneal::external_spec! {
     #[anneal::spec(may_panic)]
     fn always_abort() -> !;
 
-    #[anneal::vacuous_ok(reason = "empty domain test")]
-    #[anneal::spec(requires(false), ensures(|ret| ret == 1u8))]
+    #[anneal::spec(requires(false), ensures(|ret| ret == 1u8), vacuous_ok = "empty domain test")]
     fn never_called(_x: u8) -> u8;
 }
 "#;
@@ -1709,26 +1708,25 @@ fn main() {{
 }
 
 #[test]
-fn implicit_and_explicit_terminates_report_identically_and_zerocopy_shapes_pass() {
+fn bare_and_ensures_default_terminates_report_identically_and_zerocopy_shapes_pass() {
     let src = r#"
 #[cfg_attr(anneal, anneal::spec(ensures(|ret| ret == x)))]
 pub fn implicit_term(x: usize) -> usize { x }
 
-#[cfg_attr(anneal, anneal::spec(total, ensures(|ret| ret == x)))]
-pub fn explicit_total(x: usize) -> usize { x }
+#[cfg_attr(anneal, anneal::spec)]
+pub fn bare_spec_term(x: usize) -> usize { x }
 
 pub trait PointerMetadata {
     fn from_elem_count(elems: usize) -> Self;
 }
 
 impl PointerMetadata for usize {
-    #[cfg_attr(anneal, anneal::spec(terminates, no_panic, max_steps = 2, ensures(|ret| ret == elems)))]
+    #[cfg_attr(anneal, anneal::spec(max_steps = 2, ensures(|ret| ret == elems)))]
     fn from_elem_count(elems: usize) -> Self { elems }
 }
 
 pub mod layout {
     #[cfg_attr(anneal, anneal::spec(
-        total,
         requires(no_overflow_add(a, b)),
         ensures(|ret| math(ret) == math(a) + math(b))
     ))]
@@ -1749,7 +1747,7 @@ pub mod layout {
             .collect()
     };
     assert_eq!(kinds_for("implicit_term"), vec!["terminates"]);
-    assert_eq!(kinds_for("explicit_total"), vec!["terminates"]);
+    assert_eq!(kinds_for("bare_spec_term"), vec!["terminates"]);
 
     let tmp = TempDir::new("zc-shapes");
     let test_crate = format!("{src}\n{}\n", emitted.tests_rs);
@@ -1782,8 +1780,11 @@ anneal::external_spec! {
     #[anneal::spec(may_panic)]
     fn always_abort_zero() -> !;
 
-    #[anneal::vacuous_ok(reason = "unsatisfiable precondition must not fail proptest rejects")]
-    #[anneal::spec(requires(false), ensures(|ret| ret == 1u8))]
+    #[anneal::spec(
+        requires(false),
+        ensures(|ret| ret == 1u8),
+        vacuous_ok = "unsatisfiable precondition must not fail proptest rejects",
+    )]
     fn vacuous_fn(_x: u8) -> u8;
 }
 "#;
@@ -2053,7 +2054,6 @@ fn no_std_wrappers_and_real_zerocopy_first_customer_compile_and_pass() {
     let no_std_body = r#"
 /// Bounded add fixture.
 #[cfg_attr(anneal, anneal::spec(
-    no_panic,
     requires(no_overflow_add(a, b)),
     ensures(|ret| math(ret) == math(a) + math(b) && ret == a.wrapping_add(b).clamp(0u8, 255u8))
 ))]
@@ -2068,10 +2068,10 @@ pub trait PointerMetadata {
 }
 
 impl PointerMetadata for usize {
-    #[cfg_attr(anneal, anneal::spec(terminates, no_panic, max_steps = 2, ensures(|ret| ret == elems)))]
+    #[cfg_attr(anneal, anneal::spec(max_steps = 2, ensures(|ret| ret == elems)))]
     fn from_elem_count(elems: usize) -> Self { elems }
 
-    #[cfg_attr(anneal, anneal::spec(terminates, no_panic, max_steps = 2, ensures(|count| count == self)))]
+    #[cfg_attr(anneal, anneal::spec(max_steps = 2, ensures(|count| count == self)))]
     fn to_elem_count(self) -> usize { self }
 }
 "#;
@@ -2394,11 +2394,10 @@ fn main() {{
     //    precondition catches the `no_panic` violation, while `vacuous_ok`
     //    with `requires(false)` passes cleanly.
     let never_np_src = r#"
-#[cfg_attr(anneal, anneal::spec(no_panic, requires(x > 0u8)))]
+#[cfg_attr(anneal, anneal::spec(requires(x > 0u8)))]
 pub fn bad_never_np(x: u8) -> ! { panic!("boom {x}") }
 
-#[cfg_attr(anneal, anneal::vacuous_ok(reason = "unreachable domain"))]
-#[cfg_attr(anneal, anneal::spec(no_panic, requires(false)))]
+#[cfg_attr(anneal, anneal::spec(requires(false), vacuous_ok = "unreachable domain"))]
 pub fn vac_never_np(_x: u8) -> ! { panic!("unreachable") }
 "#;
     let never_np = emit_ok(

@@ -22,6 +22,27 @@ fn sample_call_site(lo: u32, hi: u32, line: u32, col: u32) -> HintCallSite {
     HintCallSite { file: "src/lib.rs".to_owned(), lo, hi, line, col }
 }
 
+fn sample_site(
+    body: &str,
+    block: usize,
+    stmt: usize,
+    call_site: HintCallSite,
+    macro_path: &str,
+) -> HintSite {
+    HintSite {
+        body: body.to_owned(),
+        block,
+        stmt,
+        hint_invocation_span: call_site.clone(),
+        call_site,
+        macro_ordinal: 0,
+        macro_def_site: None,
+        expansion_depth: 1,
+        macro_path: macro_path.to_owned(),
+        in_scope_locals: Vec::new(),
+    }
+}
+
 fn span_map_with_entry(body_json: &str, lo_json: &str, macro_path: &str) -> String {
     format!(
         r#"{{
@@ -74,13 +95,8 @@ fn span_map_schema_rejects_malformed_roots_types_bounds_and_trailing_data() {
     let untrimmed_struct = MirSpanMap {
         schema_version: MIR_SPAN_MAP_SCHEMA_VERSION,
         hint_mode: "compact".to_owned(),
-        entries: vec![HintSite {
-            body: " demo::f".to_owned(),
-            block: 0,
-            stmt: 0,
-            call_site: sample_call_site(1, 2, 1, 1),
-            macro_path: "demo::m".to_owned(),
-        }],
+        captured_body_spans: Vec::new(),
+        entries: vec![sample_site(" demo::f", 0, 0, sample_call_site(1, 2, 1, 1), "demo::m")],
     };
     match validate_span_map(&untrimmed_struct) {
         Err(HintSiteError::InvalidSchema(msg)) => {
@@ -164,25 +180,14 @@ fn table_sites_slice_lookup_miss_and_binding_error_formatting() {
     let cs_late = sample_call_site(30, 40, 6, 5);
     let cs_absent = sample_call_site(99, 100, 9, 1);
 
-    let site_early = HintSite {
-        body: "demo::f".to_owned(),
-        block: 0,
-        stmt: 1,
-        call_site: cs_early.clone(),
-        macro_path: "crate::hint_a".to_owned(),
-    };
-    let site_late = HintSite {
-        body: "demo::f".to_owned(),
-        block: 1,
-        stmt: 0,
-        call_site: cs_late.clone(),
-        macro_path: "demo::hint_b".to_owned(),
-    };
+    let site_early = sample_site("demo::f", 0, 1, cs_early.clone(), "crate::hint_a");
+    let site_late = sample_site("demo::f", 1, 0, cs_late.clone(), "demo::hint_b");
 
     // Pass unsorted entries so `sites()` also verifies deterministic ordering.
     let table = HintSiteTable::from_span_map(MirSpanMap {
         schema_version: MIR_SPAN_MAP_SCHEMA_VERSION,
         hint_mode: "compact".to_owned(),
+        captured_body_spans: Vec::new(),
         entries: vec![site_late.clone(), site_early.clone()],
     })
     .expect("build hint site table");
@@ -216,13 +221,8 @@ fn table_sites_slice_lookup_miss_and_binding_error_formatting() {
     let stmt_oob_table = HintSiteTable::from_span_map(MirSpanMap {
         schema_version: MIR_SPAN_MAP_SCHEMA_VERSION,
         hint_mode: "compact".to_owned(),
-        entries: vec![HintSite {
-            body: "demo::f".to_owned(),
-            block: 0,
-            stmt: 2,
-            call_site: cs_early,
-            macro_path: "crate::hint_a".to_owned(),
-        }],
+        captured_body_spans: Vec::new(),
+        entries: vec![sample_site("demo::f", 0, 2, cs_early, "crate::hint_a")],
     })
     .expect("build stmt-oob table");
     let err_stmt = stmt_oob_table

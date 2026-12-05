@@ -99,6 +99,10 @@ pub fn format_expr(expr: &Expr) -> String {
         }
         ExprKind::Math(inner) => format!("math({})", format_expr(inner)),
         ExprKind::Old(inner) => format!("old({})", format_expr(inner)),
+        ExprKind::Field(base, field) => format!("{}.{field}", format_expr(base)),
+        ExprKind::Deref(inner) => format!("*{}", format_expr(inner)),
+        ExprKind::Index(base, idx) => format!("{}[{}]", format_expr(base), format_expr(idx)),
+        ExprKind::Model(inner) => format!("{}@", format_expr(inner)),
         ExprKind::Paren(inner) => format!("({})", format_expr(inner)),
         ExprKind::If(cond, then_e, else_e) => {
             if matches!(else_e.kind, ExprKind::If(..)) {

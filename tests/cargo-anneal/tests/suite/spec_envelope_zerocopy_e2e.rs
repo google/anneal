@@ -18,6 +18,7 @@ use tempfile::TempDir;
 use super::spec_envelope_e2e::{run_cli, run_verify, spec_module_golden};
 
 const ZEROCOPY_SOURCE_FILES: &[&str] = &[
+    "anneal_hints.rs",
     "byte_slice.rs",
     "byteorder.rs",
     "deprecated.rs",

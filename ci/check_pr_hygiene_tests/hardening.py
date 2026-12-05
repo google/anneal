@@ -634,7 +634,7 @@ class ReviewSurfaceCases:
         )
         git(self.repo, "reset", "--hard", "bypass_base")
 
-        # 10. Compact `-Zcpp` and quoted `anneal::feature("cpp")` block.
+        # 10. Compact `-Zcpp` flag reference to an expired unstable feature.
         self.write(
             "docs/compact_flag.md",
             HEADER_MD + "\nRun `cargo anneal -Zcpp` for preview.\n",

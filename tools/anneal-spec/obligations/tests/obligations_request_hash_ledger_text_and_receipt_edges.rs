@@ -114,7 +114,8 @@ fn request_sha256_canonical_hash_and_schema_rejection_edges() {
     }
 
     // Schema/type errors inside canonical_request_sha256 fail closed.
-    let bad_cases: [(&str, fn(&mut Value)); 21] = [
+    type MutCase<'a> = (&'a str, fn(&mut Value));
+    let bad_cases: [MutCase<'_>; 21] = [
         ("/proof must be an object", |v| v["proof"] = json!(42)),
         ("unknown field `extra` in request", |v| v["extra"] = json!(1)),
         ("unknown field `/compilation/bogus`", |v| v["compilation"]["bogus"] = json!(1)),
@@ -243,7 +244,8 @@ fn receipt_envelope_horizon_sorry_and_provenance_edges() {
     assert!(reasons.contains("sorry_in_proof"));
 
     // Reject malformed horizon, sorry_declarations, envelope, and provenance.
-    let bad_rcpts: [(&str, fn(&mut Value)); 8] = [
+    type MutCase<'a> = (&'a str, fn(&mut Value));
+    let bad_rcpts: [MutCase<'_>; 8] = [
         ("/sorry_declarations must be an array of strings", |v| {
             v["sorry_declarations"] = json!("oops");
         }),
@@ -352,7 +354,7 @@ fn crate_request_region_instantiation_and_spec_source_edges() {
     let bad_sources = [Source {
         label: "bad\n\u{202E}file.rs".into(),
         module: vec!["demo".into()],
-        text: "external_spec! { #[spec(total)] fn a(); #[spec(total)] fn a(); }".into(),
+        text: "external_spec! { #[spec] fn a(); #[spec] fn a(); }".into(),
     }];
     let spec_err = spec_inputs(&bad_sources).expect_err("duplicate spec target should fail");
     assert!(spec_err.contains("bad\\n\\u{202e}file.rs"), "got `{spec_err}`");

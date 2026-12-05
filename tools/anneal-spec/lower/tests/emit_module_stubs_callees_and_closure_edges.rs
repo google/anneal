@@ -64,8 +64,8 @@ fn v1_v2_module_runtime_defs_helpers_contracts_and_waiver() {
     let s = src("external_spec! {
         #[pure] fn zero_tag() -> usize { 42 }
         #[pure] fn in_bounds(x: i32, ok: bool) -> bool { ok && x >= 0 }
-        #[vacuous_ok(reason = \"  line1   line2  \")]
-        #[spec(terminates, no_panic, max_steps = n + 4, claim = \"demo_claim\",
+        #[spec(max_steps = n + 4, claim = \"demo_claim\",
+               vacuous_ok = \"  line1   line2  \",
                safety_requires(flag && in_bounds(k, flag)),
                requires(n > zero_tag()), ensures(|ret| ret >= 0))]
         unsafe fn checked(flag: bool, n: usize, k: i32) -> i32;

@@ -15,10 +15,10 @@ use std::collections::BTreeMap;
 use crate::schema::{ProvenanceLabel, RustSurfaceSpec};
 
 /// Extract all Anneal specification attributes (`#[cfg_attr(anneal, ...)]` and
-/// `#[anneal::X]` for `X` in `spec`, `pure`, `vacuous_ok`, `assume_stub`,
-/// `feature`) attached to `fn` items in `src`, recording enclosing `impl`/`mod`
-/// context, per-name ordinal, and non-blank line counts for the spec and the
-/// Rust function it covers.
+/// `#[anneal::X]` for `X` in `spec`, `pure`, `model`, `invariant`,
+/// `assume_stub`) attached to `fn` items in `src`, recording enclosing
+/// `impl`/`mod` context, per-name ordinal, and non-blank line counts for the
+/// spec and the Rust function it covers.
 pub fn extract_rust_surface_specs(
     source_path: &str,
     src: &str,
@@ -339,8 +339,8 @@ fn compact_no_comments(src: &str) -> String {
 
 /// Match `anneal::<name>` (or `::anneal::<name>`) matching
 /// `tools/anneal-spec/lower/src/parse.rs`'s `classify_meta`: `pure` as a bare
-/// path and `spec`, `vacuous_ok`, `assume_stub`, `feature` as list forms
-/// `anneal::<name>(...)`.
+/// path, `spec` and `model` as bare paths or list forms `anneal::<name>(...)`,
+/// and `invariant` / `assume_stub` as list forms `anneal::<name>(...)`.
 fn is_anneal_meta(meta: &str) -> bool {
     let mut rest = meta.trim();
     if let Some(after) = rest.strip_prefix("::") {
@@ -360,9 +360,8 @@ fn is_anneal_meta(meta: &str) -> bool {
     let tail = after_colons[end_idx..].trim_start();
     match name {
         "pure" => tail.is_empty(),
-        "spec" | "vacuous_ok" | "assume_stub" | "feature" => {
-            tail.starts_with('(') && tail.ends_with(')')
-        }
+        "spec" | "model" => tail.is_empty() || (tail.starts_with('(') && tail.ends_with(')')),
+        "invariant" | "assume_stub" => tail.starts_with('(') && tail.ends_with(')'),
         _ => false,
     }
 }
@@ -794,10 +793,13 @@ pub fn inc(x: u32) -> u32 {
 }
 
 #[cfg_attr(anneal, anneal::pure)]
-#[cfg_attr(anneal, anneal::vacuous_ok(reason = "demo"))]
+#[cfg_attr(anneal, anneal::spec(vacuous_ok = "demo"))]
 pub fn helper(x: u32) -> u32 {
     x
 }
+
+#[cfg_attr(anneal, anneal::spec)]
+pub fn bare_spec() {}
 
 #[cfg_attr(all(anneal), anneal::spec(total))]
 pub fn compound_pred_ignored() {}
@@ -811,7 +813,7 @@ pub fn nonexistent_path_ignored(x: u32) -> u32 {
 }
 "#;
         let specs = extract_rust_surface_specs("src/lib.rs", src, ProvenanceLabel::SidecarBound);
-        assert_eq!(specs.len(), 2, "got {specs:?}");
+        assert_eq!(specs.len(), 3, "got {specs:?}");
         assert_eq!(specs[0].item_name, "inc");
         assert_eq!(specs[0].spec_lines, 8);
         assert_eq!(specs[0].rust_code_lines, 3);
@@ -820,6 +822,9 @@ pub fn nonexistent_path_ignored(x: u32) -> u32 {
         assert_eq!(specs[1].item_name, "helper");
         assert_eq!(specs[1].attributes.len(), 2);
         assert!(!specs[1].spec_longer_than_code);
+
+        assert_eq!(specs[2].item_name, "bare_spec");
+        assert_eq!(specs[2].attributes.len(), 1);
     }
 
     #[test]
