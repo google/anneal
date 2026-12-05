@@ -1,0 +1,14 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Pinned compatibility Lean toolchains verified alongside the canonical
+# `trusted/lean/lean-toolchain` pin (`leanprover/lean4:v4.35.0`).
+#
+# Each non-comment line has three whitespace-separated fields:
+#   <toolchain-id> <linux-x86_64-tarball-url> <sha256>
+leanprover/lean4-nightly:nightly-2026-11-14 https://github.com/leanprover/lean4-nightly/releases/download/nightly-2026-11-14/lean-4.37.0-nightly-2026-11-14-linux.tar.zst b1b9bce6e6f8e420fb7389475fc867371cd762cc75615c27ba78962ae6ae2d52

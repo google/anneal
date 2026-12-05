@@ -389,6 +389,13 @@ inputs = [
     "ci/check_job_dependencies.sh",
     "ci/scripts/run_meta_actions.sh",
     "trusted/cargo-anneal/Cargo.toml",
+    # Representative witnesses so action-validator's glob_not_matched check
+    # sees matching files for anneal-lean-compat.yml's paths filters.
+    "trusted/lean/Trusted/MirAst.lean",
+    "trusted/audit/TrustedBoundary.lean",
+    "theory/Anneal/Wp.lean",
+    "ci/lean-compat-toolchains.txt",
+    "ci/check_lean_compat.py",
   ] },
 ]
 command = ["./ci/scripts/run_meta_actions.sh"]
