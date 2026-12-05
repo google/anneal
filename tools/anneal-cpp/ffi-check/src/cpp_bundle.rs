@@ -200,6 +200,14 @@ pub struct CppFunction {
     /// True iff the function body contains an indirect call, virtual call, or
     /// unmodeled statement/expression that could invoke a throwing callee.
     pub has_opaque_call: bool,
+    /// Direct callees excluding known non-throwing JNI interface wrapper calls
+    /// (`_JNIEnv::*`, `JNIEnv_::*`, `_JavaVM::*`, `JavaVM_::*`), used for
+    /// transitive C/C++ JNI unwind closure auditing.
+    pub jni_direct_callees: Vec<String>,
+    /// True iff the function body contains an indirect, virtual, or unmodeled
+    /// call/statement that is NOT a non-throwing `JNIEnv*`/`JavaVM*` function
+    /// table call, used for transitive C/C++ JNI unwind closure auditing.
+    pub has_jni_opaque_call: bool,
 }
 
 /// One enumerator constant in a C/C++ enum definition (`enums[].enumerators`).
@@ -230,6 +238,100 @@ pub struct CppEnum {
     pub enumerators: Option<Vec<CppEnumerator>>,
 }
 
+/// One `JNINativeMethod` entry registered via `RegisterNatives`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CppJniNativeMethod {
+    pub name: String,
+    pub signature: String,
+    pub fn_ptr: String,
+    /// True when the name or signature could not be resolved to a compile-time
+    /// string literal (fails closed).
+    pub is_dynamic: bool,
+}
+
+/// Static or dynamic `RegisterNatives` registration group extracted from a
+/// C/C++ translation unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CppJniRegistration {
+    pub class_name: String,
+    pub methods: Vec<CppJniNativeMethod>,
+    pub source_function: Option<String>,
+    /// True when the target class or method table could not be resolved
+    /// statically (fails closed).
+    pub is_dynamic: bool,
+}
+
+/// Kind of JNI class/method/field lookup performed in C/C++ or Rust code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JniLookupKind {
+    FindClass,
+    GetMethodId,
+    GetStaticMethodId,
+    GetFieldId,
+    GetStaticFieldId,
+    LazyGetMethodId,
+    LazyGetFieldId,
+}
+
+impl JniLookupKind {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "find_class" | "FindClass" => Some(Self::FindClass),
+            "get_method_id" | "GetMethodID" => Some(Self::GetMethodId),
+            "get_static_method_id" | "GetStaticMethodID" => Some(Self::GetStaticMethodId),
+            "get_field_id" | "GetFieldID" => Some(Self::GetFieldId),
+            "get_static_field_id" | "GetStaticFieldID" => Some(Self::GetStaticFieldId),
+            "lazy_get_method_id" | "LazyGetMethodID" => Some(Self::LazyGetMethodId),
+            "lazy_get_field_id" | "LazyGetFieldID" => Some(Self::LazyGetFieldId),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FindClass => "find_class",
+            Self::GetMethodId => "get_method_id",
+            Self::GetStaticMethodId => "get_static_method_id",
+            Self::GetFieldId => "get_field_id",
+            Self::GetStaticFieldId => "get_static_field_id",
+            Self::LazyGetMethodId => "lazy_get_method_id",
+            Self::LazyGetFieldId => "lazy_get_field_id",
+        }
+    }
+
+    pub fn is_field(self) -> bool {
+        matches!(self, Self::GetFieldId | Self::GetStaticFieldId | Self::LazyGetFieldId)
+    }
+
+    pub fn expected_static(self) -> Option<bool> {
+        match self {
+            Self::FindClass => None,
+            Self::GetMethodId | Self::GetFieldId => Some(false),
+            Self::GetStaticMethodId | Self::GetStaticFieldId => Some(true),
+            // `LazyGet` may be specialized as static or instance; explicit
+            // `is_static` on the lookup overrides when known.
+            Self::LazyGetMethodId | Self::LazyGetFieldId => None,
+        }
+    }
+}
+
+/// One static (or fail-closed dynamic) JNI lookup extracted from C/C++, Rust,
+/// or a manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CppJniLookup {
+    pub kind: JniLookupKind,
+    pub class_name: Option<String>,
+    pub member_name: Option<String>,
+    pub descriptor: Option<String>,
+    /// Explicit staticness when known (e.g. `MethodID::TYPE_STATIC` vs
+    /// `MethodID::TYPE_INSTANCE` on `LazyGet`).
+    pub is_static: Option<bool>,
+    /// True when any required class, member, or descriptor argument is
+    /// runtime-computed rather than a constant string literal (fails closed).
+    pub is_dynamic: bool,
+    pub source_function: Option<String>,
+}
+
 /// Top-level `RawCppBundle` v1 view for FFI verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CppBundle {
@@ -239,6 +341,12 @@ pub struct CppBundle {
     pub records: Vec<CppRecord>,
     pub enums: Vec<CppEnum>,
     pub functions: Vec<CppFunction>,
+    /// `RegisterNatives` tables parsed from explicit additive metadata or
+    /// extracted from function `body_stmt`s.
+    pub jni_registrations: Vec<CppJniRegistration>,
+    /// `FindClass` / `Get{,Static}{Method,Field}ID` / `LazyGet` lookups
+    /// parsed from explicit additive metadata or extracted from `body_stmt`s.
+    pub jni_lookups: Vec<CppJniLookup>,
 }
 
 impl CppBundle {
@@ -339,11 +447,545 @@ pub fn parse_cpp_bundle(text: &str) -> Result<CppBundle, ParseError> {
         }
     }
     let mut functions = Vec::new();
+    let mut jni_registrations = Vec::new();
+    let mut jni_lookups = Vec::new();
     for f in req_arr(root, "functions", "bundle")? {
+        if let Some(fo) = f.as_object() {
+            let fn_sym = fo.get("symbol").and_then(Value::as_str);
+            // Skip `jni.h` inline `_JNIEnv::*` / `_JavaVM::*` wrapper bodies
+            // whose implementations delegate to `functions->X(this, ...)` with
+            // non-literal parameters; lookups are attributed at call sites.
+            if !fn_sym.is_some_and(is_non_throwing_jni_interface_symbol) {
+                for key in ["body_stmt", "ctor_inits", "member_dtors", "base_dtors"] {
+                    if let Some(node) = opt_field(fo, key) {
+                        extract_body_jni_facts(
+                            node,
+                            fn_sym,
+                            &mut jni_registrations,
+                            &mut jni_lookups,
+                        );
+                    }
+                }
+            }
+        }
         functions.push(parse_function(f)?);
     }
 
-    Ok(CppBundle { tu_main_file, target_triple, lang_policy, records, enums, functions })
+    if let Some(rv) = opt_field(root, "jni_registrations") {
+        let arr = rv.as_array().ok_or_else(|| {
+            ParseError::Schema("bundle: field `jni_registrations` must be an array".to_owned())
+        })?;
+        for r in arr {
+            jni_registrations.push(parse_jni_registration(r)?);
+        }
+    }
+    if let Some(lv) = opt_field(root, "jni_lookups") {
+        let arr = lv.as_array().ok_or_else(|| {
+            ParseError::Schema("bundle: field `jni_lookups` must be an array".to_owned())
+        })?;
+        for l in arr {
+            jni_lookups.push(parse_jni_lookup(l, "bundle.jni_lookups")?);
+        }
+    }
+
+    Ok(CppBundle {
+        tu_main_file,
+        target_triple,
+        lang_policy,
+        records,
+        enums,
+        functions,
+        jni_registrations,
+        jni_lookups,
+    })
+}
+
+pub(crate) fn parse_jni_registration(v: &Value) -> Result<CppJniRegistration, ParseError> {
+    let o = as_obj(v, "jni_registration")?;
+    let class_name = opt_str(o, "class_name", "jni_registration")?.unwrap_or_default();
+    let is_dynamic = opt_bool(o, "is_dynamic", "jni_registration")?.unwrap_or(false);
+    let source_function = opt_str(o, "source_function", "jni_registration")?;
+    let mut methods = Vec::new();
+    if let Some(mv) = opt_field(o, "methods") {
+        let arr = mv.as_array().ok_or_else(|| {
+            ParseError::Schema("jni_registration: `methods` must be an array".to_owned())
+        })?;
+        for m in arr {
+            let mo = as_obj(m, "jni_registration.method")?;
+            let m_dyn = opt_bool(mo, "is_dynamic", "jni_registration.method")?.unwrap_or(false);
+            let name = opt_str(mo, "name", "jni_registration.method")?.unwrap_or_default();
+            let signature =
+                opt_str(mo, "signature", "jni_registration.method")?.unwrap_or_default();
+            let fn_ptr = opt_str(mo, "fn_ptr", "jni_registration.method")?.unwrap_or_default();
+            if !m_dyn && (name.is_empty() || signature.is_empty() || fn_ptr.is_empty()) {
+                return Err(ParseError::Schema(
+                    "jni_registration.method: non-dynamic entry requires \
+                     non-empty `name`, `signature`, and `fn_ptr`"
+                        .to_owned(),
+                ));
+            }
+            methods.push(CppJniNativeMethod { name, signature, fn_ptr, is_dynamic: m_dyn });
+        }
+    }
+    if !is_dynamic && class_name.is_empty() {
+        return Err(ParseError::Schema(
+            "jni_registration: non-dynamic entry requires non-empty \
+             `class_name`"
+                .to_owned(),
+        ));
+    }
+    if !is_dynamic && methods.is_empty() {
+        return Err(ParseError::Schema(
+            "jni_registration: non-dynamic entry requires non-empty `methods`".to_owned(),
+        ));
+    }
+    Ok(CppJniRegistration { class_name, methods, source_function, is_dynamic })
+}
+
+pub(crate) fn parse_jni_lookup(v: &Value, ctx: &str) -> Result<CppJniLookup, ParseError> {
+    let o = as_obj(v, ctx)?;
+    let kind_str = req_str(o, "kind", ctx)?;
+    let kind = JniLookupKind::parse(&kind_str).ok_or_else(|| {
+        ParseError::Schema(format!("{ctx}: unknown JNI lookup kind `{kind_str}`"))
+    })?;
+    let class_name = opt_str(o, "class_name", ctx)?;
+    let member_name = opt_str(o, "member_name", ctx)?;
+    let descriptor = opt_str(o, "descriptor", ctx)?;
+    let is_static = opt_bool(o, "is_static", ctx)?;
+    let is_dynamic = opt_bool(o, "is_dynamic", ctx)?.unwrap_or(false);
+    let source_function = opt_str(o, "source_function", ctx)?;
+    Ok(CppJniLookup {
+        kind,
+        class_name,
+        member_name,
+        descriptor,
+        is_static,
+        is_dynamic,
+        source_function,
+    })
+}
+
+/// Extracts a non-negative integer literal value from a `RawCppBundle`
+/// expression node, unwrapping transparent implicit casts and parentheses.
+fn expr_int_literal(v: &Value) -> Option<usize> {
+    let map = v.as_object()?;
+    match map.get("kind").and_then(Value::as_str)? {
+        "int_lit" => {
+            if let Some(s) = map.get("value_str").and_then(Value::as_str) {
+                let val: i128 = s.parse().ok()?;
+                return usize::try_from(val).ok();
+            }
+            if let Some(u) = map.get("value").and_then(Value::as_u64) {
+                return usize::try_from(u).ok();
+            }
+            if let Some(i) = map.get("value").and_then(Value::as_i64) {
+                return usize::try_from(i).ok();
+            }
+            None
+        }
+        "cast" | "paren" => map.get("sub").and_then(expr_int_literal),
+        _ => None,
+    }
+}
+
+/// Extracts constant-string literal value from a `RawCppBundle` expression
+/// node, unwrapping transparent implicit casts and parentheses.
+fn expr_string_literal(v: &Value) -> Option<String> {
+    let map = v.as_object()?;
+    match map.get("kind").and_then(Value::as_str)? {
+        "string_lit" => map.get("value").and_then(Value::as_str).map(str::to_owned),
+        "cast" | "paren" => map.get("sub").and_then(expr_string_literal),
+        _ => None,
+    }
+}
+
+/// Extracts a referenced static function symbol from a `JNINativeMethod.fnPtr`
+/// initializer expression, unwrapping casts, parens, and address-of `&`.
+/// Local `var_ref` variables and dereference unary operators fail closed.
+fn expr_fn_symbol(v: &Value) -> Option<String> {
+    let map = v.as_object()?;
+    match map.get("kind").and_then(Value::as_str)? {
+        "cast" | "paren" => map.get("sub").and_then(expr_fn_symbol),
+        "unary_op" | "unary" => {
+            let op = map.get("op").and_then(Value::as_str)?;
+            if matches!(op, "&" | "addr_of") {
+                map.get("sub").and_then(expr_fn_symbol)
+            } else {
+                None
+            }
+        }
+        "fn_ref" | "global_ref" => map
+            .get("symbol")
+            .and_then(Value::as_str)
+            .or_else(|| map.get("name").and_then(Value::as_str))
+            .map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// Returns the initializer elements array of an `init_list` node, unwrapping
+/// transparent `paren`, `cast`, and `compound_literal` nodes and supporting
+/// `anneal-clang-dump`'s `"inits"` key (with fallback to `"elems"`).
+fn init_list_items(v: &Value) -> Option<&Vec<Value>> {
+    let o = v.as_object()?;
+    match o.get("kind").and_then(Value::as_str)? {
+        "init_list" => o
+            .get("inits")
+            .and_then(Value::as_array)
+            .or_else(|| o.get("elems").and_then(Value::as_array)),
+        "paren" | "cast" => o.get("sub").and_then(init_list_items),
+        "compound_literal" => o.get("init").and_then(init_list_items),
+        _ => None,
+    }
+}
+
+/// Classifies a C/C++ call node's JNI lookup or `RegisterNatives` target from
+/// explicit `jni_op`, bare `callee_symbol`/`member`, or Itanium-mangled
+/// `_JNIEnv` / `JNIEnv_` member symbols (e.g. `_ZN7_JNIEnv9FindClassEPKc`).
+fn classify_cpp_jni_callee(callee: &str) -> Option<Result<JniLookupKind, ()>> {
+    // Strip any C++ template argument suffix (e.g.
+    // `base::android::MethodID::LazyGet<MethodID::TYPE_STATIC>`) before
+    // splitting on `::` so qualified template args do not obscure the callee.
+    let base = callee.split('<').next().unwrap_or(callee);
+    let short = base.rsplit("::").next().unwrap_or(base);
+    match short {
+        "FindClass" => return Some(Ok(JniLookupKind::FindClass)),
+        "GetMethodID" => return Some(Ok(JniLookupKind::GetMethodId)),
+        "GetStaticMethodID" => return Some(Ok(JniLookupKind::GetStaticMethodId)),
+        "GetFieldID" => return Some(Ok(JniLookupKind::GetFieldId)),
+        "GetStaticFieldID" => return Some(Ok(JniLookupKind::GetStaticFieldId)),
+        "LazyGetMethodID" => return Some(Ok(JniLookupKind::LazyGetMethodId)),
+        "LazyGetFieldID" => return Some(Ok(JniLookupKind::LazyGetFieldId)),
+        "RegisterNatives" => return Some(Err(())),
+        _ => {}
+    }
+    // Narrow `LazyGet` matching strictly to JNI `MethodID::LazyGet` /
+    // `FieldID::LazyGet` symbols so unrelated `Foo::LazyGet` callees never
+    // trigger false JNI diagnostics.
+    if short.contains("LazyGet") {
+        if base.contains("FieldID") {
+            return Some(Ok(JniLookupKind::LazyGetFieldId));
+        }
+        if base.contains("MethodID") {
+            return Some(Ok(JniLookupKind::LazyGetMethodId));
+        }
+    }
+    // Match Itanium C++ mangled `_JNIEnv::*` / `JNIEnv_::*` member symbols
+    // strictly on the nested-name prefix (`_ZN[rVK]* (7_JNIEnv | 7JNIEnv_)
+    // <len><Method>E...`) so wrapper functions taking `_JNIEnv*` as a parameter
+    // (e.g. `_ZN7android15RegisterNativesEP7_JNIEnv`) are never misclassified.
+    if let Some(after_zn) = callee.strip_prefix("_ZN") {
+        let after_cv = after_zn.trim_start_matches(['r', 'V', 'K']);
+        let member_part =
+            after_cv.strip_prefix("7_JNIEnv").or_else(|| after_cv.strip_prefix("7JNIEnv_"));
+        if let Some(rest) = member_part {
+            if rest.starts_with("9FindClassE") {
+                return Some(Ok(JniLookupKind::FindClass));
+            }
+            if rest.starts_with("11GetMethodIDE") {
+                return Some(Ok(JniLookupKind::GetMethodId));
+            }
+            if rest.starts_with("17GetStaticMethodIDE") {
+                return Some(Ok(JniLookupKind::GetStaticMethodId));
+            }
+            if rest.starts_with("10GetFieldIDE") {
+                return Some(Ok(JniLookupKind::GetFieldId));
+            }
+            if rest.starts_with("16GetStaticFieldIDE") {
+                return Some(Ok(JniLookupKind::GetStaticFieldId));
+            }
+            if rest.starts_with("15RegisterNativesE") {
+                return Some(Err(()));
+            }
+        }
+    }
+    None
+}
+
+fn is_jni_native_method_arg_ty(ty: &Value) -> bool {
+    let Some(o) = ty.as_object() else {
+        return false;
+    };
+    let elem = match o.get("kind").and_then(Value::as_str) {
+        Some("ptr") => o.get("pointee"),
+        Some("array") => o.get("elem").or_else(|| o.get("element")),
+        _ => None,
+    };
+    let Some(eo) = elem.and_then(Value::as_object) else {
+        return false;
+    };
+    if eo.get("kind").and_then(Value::as_str) != Some("record") {
+        return false;
+    }
+    let Some(id) = eo.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let short = id.strip_prefix("struct.").or_else(|| id.strip_prefix("class.")).unwrap_or(id);
+    short == "JNINativeMethod"
+}
+
+fn is_raw_jni_env_ty(ty: &Value) -> bool {
+    let mut cur = ty;
+    for _ in 0..2 {
+        let Some(o) = cur.as_object() else {
+            return false;
+        };
+        if o.get("kind").and_then(Value::as_str) != Some("ptr") {
+            return false;
+        }
+        let Some(pointee) = o.get("pointee") else {
+            return false;
+        };
+        if let Some(po) = pointee.as_object() {
+            if po.get("kind").and_then(Value::as_str) == Some("record") {
+                if let Some(id) = po.get("id").and_then(Value::as_str) {
+                    let short = id
+                        .strip_prefix("struct.")
+                        .or_else(|| id.strip_prefix("class."))
+                        .unwrap_or(id);
+                    if matches!(
+                        short,
+                        "JNINativeInterface_"
+                            | "JNINativeInterface"
+                            | "JNIInvokeInterface_"
+                            | "JNIInvokeInterface"
+                            | "_JNIEnv"
+                            | "JNIEnv_"
+                            | "_JavaVM"
+                            | "JavaVM_"
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+        cur = pointee;
+    }
+    false
+}
+
+/// Walks a `RawCppBundle` `body_stmt` tree to extract static/dynamic JNI
+/// `FindClass` / `Get{,Static}{Method,Field}ID` / `LazyGet` calls and static
+/// `JNINativeMethod` registration tables.
+fn extract_body_jni_facts(
+    v: &Value,
+    fn_sym: Option<&str>,
+    registrations: &mut Vec<CppJniRegistration>,
+    lookups: &mut Vec<CppJniLookup>,
+) {
+    match v {
+        Value::Object(map) => {
+            if map.get("kind").and_then(Value::as_str) == Some("call") {
+                let callee = map
+                    .get("jni_op")
+                    .and_then(Value::as_str)
+                    .or_else(|| map.get("callee_symbol").and_then(Value::as_str))
+                    .or_else(|| map.get("member").and_then(Value::as_str))
+                    .or_else(|| {
+                        map.get("vtable_slot")
+                            .and_then(Value::as_object)
+                            .and_then(|vs| vs.get("slot_name"))
+                            .and_then(Value::as_str)
+                    })
+                    .unwrap_or("");
+                let args = map.get("args").and_then(Value::as_array);
+                let is_indirect = map.get("is_indirect").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(Ok(kind)) = classify_cpp_jni_callee(callee) {
+                    let mut lits = Vec::new();
+                    let mut non_lit_string_arg = false;
+                    if let Some(arg_list) = args {
+                        for a in arg_list {
+                            if let Some(s) = expr_string_literal(a) {
+                                lits.push(s);
+                            } else if let Some(ty) =
+                                a.as_object().and_then(|o| o.get("ty")).and_then(Value::as_object)
+                            {
+                                // Non-literal `const char*` argument marks the
+                                // lookup dynamic so it fails closed.
+                                if ty.get("kind").and_then(Value::as_str) == Some("ptr") {
+                                    let pointee_char = ty
+                                        .get("pointee")
+                                        .and_then(Value::as_object)
+                                        .and_then(|p| p.get("is_char_like"))
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    if pointee_char {
+                                        non_lit_string_arg = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let (class_name, member_name, descriptor, is_dynamic) = match kind {
+                        JniLookupKind::FindClass => {
+                            if lits.len() == 1 && !non_lit_string_arg {
+                                (Some(lits[0].clone()), None, None, false)
+                            } else {
+                                (None, None, None, true)
+                            }
+                        }
+                        _ => {
+                            if lits.len() >= 3 && !non_lit_string_arg {
+                                (
+                                    Some(lits[0].clone()),
+                                    Some(lits[1].clone()),
+                                    Some(lits[2].clone()),
+                                    false,
+                                )
+                            } else if lits.len() == 2 && !non_lit_string_arg {
+                                // `GetMethodID(env, cls, "name", "(sig)V")`
+                                // has class via `jclass` parameter; record
+                                // `class_name: None` if class literal absent.
+                                let cls = map
+                                    .get("jni_class_name")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
+                                (cls, Some(lits[0].clone()), Some(lits[1].clone()), false)
+                            } else {
+                                (None, None, None, true)
+                            }
+                        }
+                    };
+                    lookups.push(CppJniLookup {
+                        kind,
+                        class_name,
+                        member_name,
+                        descriptor,
+                        is_static: map.get("is_static").and_then(Value::as_bool),
+                        is_dynamic,
+                        source_function: fn_sym.map(str::to_owned),
+                    });
+                } else if matches!(classify_cpp_jni_callee(callee), Some(Err(()))) {
+                    let cls = map
+                        .get("jni_class_name")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_default();
+                    let mut methods = Vec::new();
+                    let mut is_dynamic = cls.is_empty();
+                    if let Some(arg_list) = args {
+                        let table_positions: Vec<(usize, &Vec<Value>)> = arg_list
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(idx, a)| init_list_items(a).map(|elems| (idx, elems)))
+                            .collect();
+                        if table_positions.len() != 1 {
+                            is_dynamic = true;
+                        } else {
+                            let (table_idx, elems) = table_positions[0];
+                            // Read the `nMethods` count argument immediately
+                            // following the table. Fail closed if missing,
+                            // non-literal, negative, zero, or larger than the
+                            // table; otherwise register only the first `n`
+                            // entries so excess table rows cannot silently
+                            // suppress `JniMissingNativeImpl`.
+                            match arg_list.get(table_idx + 1).and_then(expr_int_literal) {
+                                Some(count) if count > 0 && count <= elems.len() => {
+                                    for elem in &elems[..count] {
+                                        if let Some(fields) = init_list_items(elem) {
+                                            if fields.len() == 3 {
+                                                let n = expr_string_literal(&fields[0]);
+                                                let s = expr_string_literal(&fields[1]);
+                                                let f = expr_fn_symbol(&fields[2]);
+                                                match (n, s, f) {
+                                                    (Some(name), Some(signature), Some(fn_ptr)) => {
+                                                        methods.push(CppJniNativeMethod {
+                                                            name,
+                                                            signature,
+                                                            fn_ptr,
+                                                            is_dynamic: false,
+                                                        });
+                                                    }
+                                                    _ => {
+                                                        methods.push(CppJniNativeMethod {
+                                                            name: String::new(),
+                                                            signature: String::new(),
+                                                            fn_ptr: String::new(),
+                                                            is_dynamic: true,
+                                                        });
+                                                        is_dynamic = true;
+                                                    }
+                                                }
+                                            } else {
+                                                is_dynamic = true;
+                                            }
+                                        } else {
+                                            is_dynamic = true;
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    is_dynamic = true;
+                                }
+                            }
+                        }
+                    }
+                    if methods.is_empty() {
+                        is_dynamic = true;
+                    }
+                    registrations.push(CppJniRegistration {
+                        class_name: cls,
+                        methods,
+                        source_function: fn_sym.map(str::to_owned),
+                        is_dynamic,
+                    });
+                } else if args.is_some_and(|al| {
+                    al.iter().any(|a| {
+                        a.as_object()
+                            .and_then(|o| o.get("ty"))
+                            .is_some_and(is_jni_native_method_arg_ty)
+                    })
+                }) {
+                    // Calls to unrecognized registration helpers (such as
+                    // `jniRegisterNativeMethods` or
+                    // `AndroidRuntime::registerNativeMethods`) passing a
+                    // `JNINativeMethod*` or `JNINativeMethod[]` argument
+                    // cannot be statically resolved; fail closed as a dynamic
+                    // registration so runtime-precedence bindings cannot
+                    // silently shadow static `Java_*` exports.
+                    registrations.push(CppJniRegistration {
+                        class_name: String::new(),
+                        methods: Vec::new(),
+                        source_function: fn_sym.map(str::to_owned),
+                        is_dynamic: true,
+                    });
+                } else if is_indirect
+                    && callee.is_empty()
+                    && args.is_some_and(|al| {
+                        al.iter().any(|a| {
+                            a.as_object().and_then(|o| o.get("ty")).is_some_and(is_raw_jni_env_ty)
+                        })
+                    })
+                {
+                    // Real C function-table calls (`(*env)->FindClass(...)`)
+                    // emitted without `vtable_slot`/`jni_op`/`member` metadata
+                    // cannot be verified statically; fail closed as a dynamic
+                    // lookup rather than silently passing.
+                    lookups.push(CppJniLookup {
+                        kind: JniLookupKind::FindClass,
+                        class_name: None,
+                        member_name: None,
+                        descriptor: None,
+                        is_static: None,
+                        is_dynamic: true,
+                        source_function: fn_sym.map(str::to_owned),
+                    });
+                }
+            }
+            for (k, child) in map {
+                if k == "ty" {
+                    continue;
+                }
+                extract_body_jni_facts(child, fn_sym, registrations, lookups);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                extract_body_jni_facts(item, fn_sym, registrations, lookups);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn parse_record(v: &Value) -> Result<CppRecord, ParseError> {
@@ -503,21 +1145,36 @@ fn parse_function(v: &Value) -> Result<CppFunction, ParseError> {
 
     let mut callees = BTreeSet::new();
     let mut has_opaque_call = false;
+    let mut jni_callees = BTreeSet::new();
+    let mut has_jni_opaque_call = false;
     for p in &params {
         if let Some(dtor) = &p.dtor_symbol {
             callees.insert(dtor.clone());
+            jni_callees.insert(dtor.clone());
         }
     }
     let has_body_stmt = match opt_field(o, "body_stmt") {
         Some(body) => {
-            collect_body_callees(body, &mut callees, &mut has_opaque_call);
+            collect_body_callees(
+                body,
+                &mut callees,
+                &mut has_opaque_call,
+                &mut jni_callees,
+                &mut has_jni_opaque_call,
+            );
             true
         }
         None => false,
     };
     for extra_key in ["ctor_inits", "member_dtors", "base_dtors"] {
         if let Some(extra) = opt_field(o, extra_key) {
-            collect_body_callees(extra, &mut callees, &mut has_opaque_call);
+            collect_body_callees(
+                extra,
+                &mut callees,
+                &mut has_opaque_call,
+                &mut jni_callees,
+                &mut has_jni_opaque_call,
+            );
         }
     }
 
@@ -537,10 +1194,62 @@ fn parse_function(v: &Value) -> Result<CppFunction, ParseError> {
         has_body_stmt,
         direct_callees: callees.into_iter().collect(),
         has_opaque_call,
+        jni_direct_callees: jni_callees.into_iter().collect(),
+        has_jni_opaque_call,
     })
 }
 
-fn collect_body_callees(v: &Value, callees: &mut BTreeSet<String>, has_opaque_call: &mut bool) {
+fn is_non_throwing_jni_interface_symbol(sym: &str) -> bool {
+    if let Some(after_zn) = sym.strip_prefix("_ZN") {
+        let after_cv = after_zn.trim_start_matches(['r', 'V', 'K', 'R', 'O']);
+        return after_cv.starts_with("7_JNIEnv")
+            || after_cv.starts_with("7JNIEnv_")
+            || after_cv.starts_with("7_JavaVM")
+            || after_cv.starts_with("7JavaVM_");
+    }
+    let trimmed = sym.trim_start_matches("::");
+    trimmed.starts_with("_JNIEnv::")
+        || trimmed.starts_with("JNIEnv_::")
+        || trimmed.starts_with("_JavaVM::")
+        || trimmed.starts_with("JavaVM_::")
+}
+
+fn is_non_throwing_jni_table_call(map: &serde_json::Map<String, Value>) -> bool {
+    if let Some(sym) = map.get("callee_symbol").and_then(Value::as_str) {
+        return is_non_throwing_jni_interface_symbol(sym);
+    }
+    if let Some(vs) = map.get("vtable_slot").and_then(Value::as_object) {
+        let rec = vs
+            .get("record_id")
+            .and_then(Value::as_str)
+            .or_else(|| vs.get("record_name").and_then(Value::as_str))
+            .unwrap_or("");
+        let short =
+            rec.strip_prefix("struct.").or_else(|| rec.strip_prefix("class.")).unwrap_or(rec);
+        if matches!(
+            short,
+            "JNINativeInterface_"
+                | "JNINativeInterface"
+                | "JNIInvokeInterface_"
+                | "JNIInvokeInterface"
+                | "_JNIEnv"
+                | "JNIEnv_"
+                | "_JavaVM"
+                | "JavaVM_"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_body_callees(
+    v: &Value,
+    callees: &mut BTreeSet<String>,
+    has_opaque_call: &mut bool,
+    jni_callees: &mut BTreeSet<String>,
+    has_jni_opaque_call: &mut bool,
+) {
     match v {
         Value::Object(map) => {
             let kind_str = map.get("kind").and_then(Value::as_str);
@@ -551,6 +1260,7 @@ fn collect_body_callees(v: &Value, callees: &mut BTreeSet<String>, has_opaque_ca
                             map.get("is_builtin").and_then(Value::as_bool).unwrap_or(false);
                         let trivial_assign =
                             map.get("trivial_assign").and_then(Value::as_bool).unwrap_or(false);
+                        let is_jni_table_call = is_non_throwing_jni_table_call(map);
                         if trivial_assign {
                             // Trivial copy/move assignment lowers inline and
                             // cannot unwind.
@@ -563,6 +1273,7 @@ fn collect_body_callees(v: &Value, callees: &mut BTreeSet<String>, has_opaque_ca
                             let sym = map.get("callee_symbol").and_then(Value::as_str);
                             if sym != Some("__builtin_expect") {
                                 *has_opaque_call = true;
+                                *has_jni_opaque_call = true;
                             }
                         } else {
                             let is_indirect =
@@ -571,17 +1282,27 @@ fn collect_body_callees(v: &Value, callees: &mut BTreeSet<String>, has_opaque_ca
                                 map.get("is_virtual").and_then(Value::as_bool).unwrap_or(false);
                             if is_indirect || is_virtual {
                                 *has_opaque_call = true;
+                                if !is_jni_table_call {
+                                    *has_jni_opaque_call = true;
+                                }
                             } else if let Some(sym) =
                                 map.get("callee_symbol").and_then(Value::as_str)
                             {
                                 callees.insert(sym.to_owned());
+                                if !is_jni_table_call {
+                                    jni_callees.insert(sym.to_owned());
+                                }
                             } else {
                                 *has_opaque_call = true;
+                                if !is_jni_table_call {
+                                    *has_jni_opaque_call = true;
+                                }
                             }
                         }
                     }
                     "unsupported_stmt" | "unsupported_expr" | "unsupported" => {
                         *has_opaque_call = true;
+                        *has_jni_opaque_call = true;
                     }
                     _ => {}
                 }
@@ -593,21 +1314,35 @@ fn collect_body_callees(v: &Value, callees: &mut BTreeSet<String>, has_opaque_ca
             if !is_trivial_construct {
                 if let Some(sym) = map.get("ctor_symbol").and_then(Value::as_str) {
                     callees.insert(sym.to_owned());
+                    jni_callees.insert(sym.to_owned());
                 }
             }
             if let Some(sym) = map.get("dtor_symbol").and_then(Value::as_str) {
                 callees.insert(sym.to_owned());
+                jni_callees.insert(sym.to_owned());
             }
             for (k, child) in map {
                 if k == "ty" {
                     continue;
                 }
-                collect_body_callees(child, callees, has_opaque_call);
+                collect_body_callees(
+                    child,
+                    callees,
+                    has_opaque_call,
+                    jni_callees,
+                    has_jni_opaque_call,
+                );
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_body_callees(item, callees, has_opaque_call);
+                collect_body_callees(
+                    item,
+                    callees,
+                    has_opaque_call,
+                    jni_callees,
+                    has_jni_opaque_call,
+                );
             }
         }
         _ => {}

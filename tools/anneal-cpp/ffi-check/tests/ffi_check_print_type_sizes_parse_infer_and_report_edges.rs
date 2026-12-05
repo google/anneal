@@ -65,6 +65,8 @@ fn make_cpp_bundle(records: Vec<CppRecord>) -> CppBundle {
         records,
         enums: Vec::new(),
         functions: Vec::new(),
+        jni_registrations: Vec::new(),
+        jni_lookups: Vec::new(),
     }
 }
 

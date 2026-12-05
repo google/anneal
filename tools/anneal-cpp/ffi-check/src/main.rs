@@ -8,17 +8,25 @@
 
 use std::{collections::BTreeMap, process::ExitCode};
 
-use anneal_ffi_check::{emit_c_asserts, emit_lean_parity, verify_ffi_inputs};
+use anneal_ffi_check::{
+    emit_c_asserts, emit_lean_parity, verify_ffi_inputs, verify_jni_inputs, PanicStrategy,
+};
 
 const USAGE: &str = "\
-usage: anneal-ffi-check --cpp-bundle BUNDLE.json \\
-         [--rust-ffi RUST_FFI.json] [--rust-type-sizes SIZES.txt] \\
-         [--map RUST=CPP]... [--format human|json] \\
-         [--emit-lean OUT.lean|-] [--lean-namespace NS] \\
-         [--emit-c-asserts OUT.h|-]
+usage:
+  anneal-ffi-check --cpp-bundle BUNDLE.json \\
+    [--rust-ffi RUST_FFI.json] [--rust-type-sizes SIZES.txt] \\
+    [--map RUST=CPP]... [--format human|json] \\
+    [--emit-lean OUT.lean|-] [--lean-namespace NS] \\
+    [--emit-c-asserts OUT.h|-]
 
-Checks C/C++ <-> Rust FFI layout, padding, scalar/enum, ABI passing,
-calling-convention, and unwind-safety parity.
+  anneal-ffi-check --jni --jni-manifest MANIFEST.json \\
+    [--rust-jni-exports RUST_JNI.json] \\
+    [--rust-jni-src FILE.rs --target-triple TRIPLE --panic-strategy unwind|abort|immediate-abort] \\
+    [--cpp-bundle BUNDLE.json] [--manifest-only] [--format human|json]
+
+Checks C/C++ <-> Rust and JNI (Java/C++/Rust) FFI layout, signature, ABI,
+receiver, RegisterNatives, lookup, and panic-strategy parity.
 Exit status: 0 on pass, 1 on usage/IO/parse error, 2 on FFI violation.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,13 +43,20 @@ fn run_cli<I>(mut args: I) -> ExitCode
 where
     I: Iterator<Item = String>,
 {
+    let mut jni_mode = false;
+    let mut manifest_only = false;
+    let mut jni_manifest_path: Option<String> = None;
+    let mut rust_jni_exports_path: Option<String> = None;
+    let mut rust_jni_src_path: Option<String> = None;
+    let mut target_triple: Option<String> = None;
+    let mut panic_strategy: Option<PanicStrategy> = None;
     let mut cpp_bundle_path: Option<String> = None;
     let mut rust_ffi_path: Option<String> = None;
     let mut rust_type_sizes_path: Option<String> = None;
     let mut explicit_maps: BTreeMap<String, String> = BTreeMap::new();
     let mut format = OutputFormat::Human;
     let mut emit_lean_path: Option<String> = None;
-    let mut lean_namespace = "Anneal.FfiParity".to_owned();
+    let mut lean_namespace: Option<String> = None;
     let mut emit_c_asserts_path: Option<String> = None;
 
     while let Some(arg) = args.next() {
@@ -50,6 +65,28 @@ where
             None => Err(format!("missing value for {flag}")),
         };
         let res: Result<(), String> = match arg.as_str() {
+            "--jni" => {
+                jni_mode = true;
+                Ok(())
+            }
+            "--manifest-only" => {
+                manifest_only = true;
+                Ok(())
+            }
+            "--jni-manifest" => next_val("--jni-manifest").map(|v| jni_manifest_path = Some(v)),
+            "--rust-jni-exports" => {
+                next_val("--rust-jni-exports").map(|v| rust_jni_exports_path = Some(v))
+            }
+            "--rust-jni-src" => next_val("--rust-jni-src").map(|v| rust_jni_src_path = Some(v)),
+            "--target-triple" => next_val("--target-triple").map(|v| target_triple = Some(v)),
+            "--panic-strategy" => next_val("--panic-strategy").and_then(|v| {
+                PanicStrategy::parse(&v).map(|ps| panic_strategy = Some(ps)).ok_or_else(|| {
+                    format!(
+                        "unknown --panic-strategy `{v}` \
+                         (expected `unwind`, `abort`, or `immediate-abort`)"
+                    )
+                })
+            }),
             "--cpp-bundle" => next_val("--cpp-bundle").map(|v| cpp_bundle_path = Some(v)),
             "--rust-ffi" => next_val("--rust-ffi").map(|v| rust_ffi_path = Some(v)),
             "--rust-type-sizes" => {
@@ -79,7 +116,7 @@ where
                 other => Err(format!("unknown --format `{other}` (expected `human` or `json`)")),
             }),
             "--emit-lean" => next_val("--emit-lean").map(|v| emit_lean_path = Some(v)),
-            "--lean-namespace" => next_val("--lean-namespace").map(|v| lean_namespace = v),
+            "--lean-namespace" => next_val("--lean-namespace").map(|v| lean_namespace = Some(v)),
             "--emit-c-asserts" => {
                 next_val("--emit-c-asserts").map(|v| emit_c_asserts_path = Some(v))
             }
@@ -93,6 +130,36 @@ where
             eprintln!("anneal-ffi-check: {msg}\n{USAGE}");
             return ExitCode::from(1);
         }
+    }
+
+    if jni_mode {
+        return run_jni_cli(
+            jni_manifest_path,
+            rust_jni_exports_path,
+            rust_jni_src_path,
+            target_triple,
+            panic_strategy,
+            cpp_bundle_path,
+            manifest_only,
+            rust_ffi_path,
+            rust_type_sizes_path,
+            !explicit_maps.is_empty(),
+            emit_lean_path,
+            lean_namespace,
+            emit_c_asserts_path,
+            format,
+        );
+    }
+
+    if jni_manifest_path.is_some()
+        || rust_jni_exports_path.is_some()
+        || rust_jni_src_path.is_some()
+        || target_triple.is_some()
+        || panic_strategy.is_some()
+        || manifest_only
+    {
+        eprintln!("anneal-ffi-check: JNI flags require `--jni`\n{USAGE}");
+        return ExitCode::from(1);
     }
 
     let Some(cpp_path) = cpp_bundle_path else {
@@ -186,8 +253,9 @@ where
     }
 
     if let Some(lean_out) = emit_lean_path {
+        let lean_ns = lean_namespace.as_deref().unwrap_or("Anneal.FfiParity");
         let lean = match emit_lean_parity(
-            &lean_namespace,
+            lean_ns,
             &outcome.report.target_triple,
             &outcome.matched_records,
         ) {
@@ -222,6 +290,155 @@ where
     }
 
     ExitCode::SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_jni_cli(
+    jni_manifest_path: Option<String>,
+    rust_jni_exports_path: Option<String>,
+    rust_jni_src_path: Option<String>,
+    target_triple: Option<String>,
+    panic_strategy: Option<PanicStrategy>,
+    cpp_bundle_path: Option<String>,
+    manifest_only: bool,
+    rust_ffi_path: Option<String>,
+    rust_type_sizes_path: Option<String>,
+    has_explicit_maps: bool,
+    emit_lean_path: Option<String>,
+    lean_namespace: Option<String>,
+    emit_c_asserts_path: Option<String>,
+    format: OutputFormat,
+) -> ExitCode {
+    if rust_ffi_path.is_some()
+        || rust_type_sizes_path.is_some()
+        || has_explicit_maps
+        || emit_lean_path.is_some()
+        || lean_namespace.is_some()
+        || emit_c_asserts_path.is_some()
+    {
+        eprintln!(
+            "anneal-ffi-check: C/C++ layout flags (`--rust-ffi`, \
+             `--rust-type-sizes`, `--map`, `--emit-lean`, \
+             `--lean-namespace`, `--emit-c-asserts`) cannot be combined with \
+             `--jni`\n{USAGE}"
+        );
+        return ExitCode::from(1);
+    }
+    let Some(manifest_path) = jni_manifest_path else {
+        eprintln!("anneal-ffi-check: `--jni` requires `--jni-manifest`\n{USAGE}");
+        return ExitCode::from(1);
+    };
+    let has_native_input =
+        rust_jni_exports_path.is_some() || rust_jni_src_path.is_some() || cpp_bundle_path.is_some();
+    if !has_native_input && !manifest_only {
+        eprintln!(
+            "anneal-ffi-check: `--jni` requires at least one of \
+             `--rust-jni-exports`, `--rust-jni-src`, or `--cpp-bundle` \
+             (pass `--manifest-only` to validate only the manifest)\n{USAGE}"
+        );
+        return ExitCode::from(1);
+    }
+    if has_native_input && manifest_only {
+        eprintln!(
+            "anneal-ffi-check: `--manifest-only` cannot be combined with \
+             native inputs\n{USAGE}"
+        );
+        return ExitCode::from(1);
+    }
+    if rust_jni_exports_path.is_some() && rust_jni_src_path.is_some() {
+        eprintln!(
+            "anneal-ffi-check: cannot combine `--rust-jni-exports` with \
+             `--rust-jni-src`\n{USAGE}"
+        );
+        return ExitCode::from(1);
+    }
+    if rust_jni_src_path.is_some() && (target_triple.is_none() || panic_strategy.is_none()) {
+        eprintln!(
+            "anneal-ffi-check: `--rust-jni-src` requires `--target-triple` \
+             and `--panic-strategy`\n{USAGE}"
+        );
+        return ExitCode::from(1);
+    }
+    if rust_jni_src_path.is_none() && (target_triple.is_some() || panic_strategy.is_some()) {
+        eprintln!(
+            "anneal-ffi-check: `--target-triple` and `--panic-strategy` may \
+             only be passed with `--rust-jni-src`\n{USAGE}"
+        );
+        return ExitCode::from(1);
+    }
+
+    let manifest_text = match std::fs::read_to_string(&manifest_path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("anneal-ffi-check: cannot read {manifest_path}: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let rust_exports_text = match &rust_jni_exports_path {
+        None => None,
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                eprintln!("anneal-ffi-check: cannot read {p}: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let rust_src_text = match &rust_jni_src_path {
+        None => None,
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                eprintln!("anneal-ffi-check: cannot read {p}: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let cpp_text = match &cpp_bundle_path {
+        None => None,
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                eprintln!("anneal-ffi-check: cannot read {p}: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+
+    let rust_src_input = match (&rust_src_text, &target_triple, panic_strategy) {
+        (Some(src), Some(triple), Some(ps)) => Some((src.as_str(), triple.as_str(), ps)),
+        _ => None,
+    };
+
+    let outcome = match verify_jni_inputs(
+        &manifest_text,
+        rust_exports_text.as_deref(),
+        rust_src_input,
+        cpp_text.as_deref(),
+    ) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("anneal-ffi-check: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    match format {
+        OutputFormat::Human => print!("{}", outcome.report.format_human()),
+        OutputFormat::Json => match outcome.report.to_json_pretty() {
+            Ok(json) => println!("{json}"),
+            Err(e) => {
+                eprintln!("anneal-ffi-check: JSON serialization failed: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    }
+
+    if outcome.report.ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
 }
 
 #[cfg(test)]
@@ -378,5 +595,171 @@ mod cli_tests {
                 .map(str::to_owned),
         );
         assert_eq!(bad_code, ExitCode::from(2));
+    }
+
+    #[test]
+    fn cli_jni_mode_exit_codes() {
+        let manifest = write_temp(
+            "jni_manifest.json",
+            r#"{
+              "schema_version": 1,
+              "classes": [
+                {
+                  "internal_name": "com/example/Canary",
+                  "methods": [
+                    { "name": "nativeAdd", "descriptor": "(II)I", "is_static": true, "is_native": true }
+                  ],
+                  "fields": []
+                }
+              ],
+              "native_methods": [
+                {
+                  "class_internal_name": "com/example/Canary",
+                  "method_name": "nativeAdd",
+                  "jvm_descriptor": "(II)I",
+                  "is_static": true,
+                  "is_overloaded": false,
+                  "jni_short_symbol": "Java_com_example_Canary_nativeAdd",
+                  "jni_long_symbol": "Java_com_example_Canary_nativeAdd__II"
+                }
+              ]
+            }"#,
+        );
+        let rust_ok = write_temp(
+            "jni_rust_ok.rs",
+            r#"
+            #[no_mangle]
+            pub extern "system" fn Java_com_example_Canary_nativeAdd(
+                env: jni::EnvUnowned<'_>,
+                _class: jni::objects::JClass<'_>,
+                a: jni::sys::jint,
+                b: jni::sys::jint,
+            ) -> jni::sys::jint {
+                env.with_env(|_| Ok(a.wrapping_add(b))).resolve()
+            }
+            "#,
+        );
+        let rust_bad_recv = write_temp(
+            "jni_rust_bad.rs",
+            r#"
+            #[no_mangle]
+            pub extern "system" fn Java_com_example_Canary_nativeAdd(
+                env: jni::EnvUnowned<'_>,
+                _obj: jni::objects::JObject<'_>,
+                a: jni::sys::jint,
+                b: jni::sys::jint,
+            ) -> jni::sys::jint {
+                env.with_env(|_| Ok(a.wrapping_add(b))).resolve()
+            }
+            "#,
+        );
+
+        // Syntactic `--rust-jni-src` passes under `-Cpanic=unwind` when
+        // guarded by `with_env`, and fails closed (`PanicFreedomUnattested`,
+        // exit 2) under `-Cpanic=immediate-abort`.
+        let pass_unwind = run_cli(
+            [
+                "--jni",
+                "--jni-manifest",
+                manifest.0.to_str().unwrap(),
+                "--rust-jni-src",
+                rust_ok.0.to_str().unwrap(),
+                "--target-triple",
+                "x86_64-unknown-linux-gnu",
+                "--panic-strategy",
+                "unwind",
+                "--format",
+                "json",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        assert_eq!(pass_unwind, ExitCode::SUCCESS);
+
+        let fail_unattested_abort = run_cli(
+            [
+                "--jni",
+                "--jni-manifest",
+                manifest.0.to_str().unwrap(),
+                "--rust-jni-src",
+                rust_ok.0.to_str().unwrap(),
+                "--target-triple",
+                "aarch64-linux-android",
+                "--panic-strategy",
+                "immediate-abort",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        assert_eq!(fail_unattested_abort, ExitCode::from(2));
+
+        let fail = run_cli(
+            [
+                "--jni",
+                "--jni-manifest",
+                manifest.0.to_str().unwrap(),
+                "--rust-jni-src",
+                rust_bad_recv.0.to_str().unwrap(),
+                "--target-triple",
+                "x86_64-unknown-linux-gnu",
+                "--panic-strategy",
+                "unwind",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        assert_eq!(fail, ExitCode::from(2));
+
+        // `--target-triple` / `--panic-strategy` without `--rust-jni-src`
+        // fails with usage exit 1 instead of being silently ignored.
+        let stray_flag = run_cli(
+            [
+                "--jni",
+                "--jni-manifest",
+                manifest.0.to_str().unwrap(),
+                "--panic-strategy",
+                "immediate-abort",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        assert_eq!(stray_flag, ExitCode::from(1));
+
+        // `--jni --jni-manifest` without native inputs fails closed unless
+        // `--manifest-only` is passed; `--lean-namespace` is rejected in
+        // `--jni`.
+        let manifest_no_native = run_cli(
+            ["--jni", "--jni-manifest", manifest.0.to_str().unwrap()]
+                .into_iter()
+                .map(str::to_owned),
+        );
+        assert_eq!(manifest_no_native, ExitCode::from(1));
+
+        let manifest_only_ok = run_cli(
+            ["--jni", "--jni-manifest", manifest.0.to_str().unwrap(), "--manifest-only"]
+                .into_iter()
+                .map(str::to_owned),
+        );
+        assert_eq!(manifest_only_ok, ExitCode::SUCCESS);
+
+        let stray_lean_ns = run_cli(
+            [
+                "--jni",
+                "--jni-manifest",
+                manifest.0.to_str().unwrap(),
+                "--manifest-only",
+                "--lean-namespace",
+                "Foo",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        assert_eq!(stray_lean_ns, ExitCode::from(1));
+
+        // Missing `--jni` flag fails with usage exit 1.
+        let usage_err = run_cli(
+            ["--jni-manifest", manifest.0.to_str().unwrap()].into_iter().map(str::to_owned),
+        );
+        assert_eq!(usage_err, ExitCode::from(1));
     }
 }

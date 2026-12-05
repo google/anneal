@@ -18,8 +18,8 @@ use crate::{
         PaddingRegionReport, PaddingResolution, Warning, WarningCode,
     },
     rust_desc::{
-        FfiDirection, RustAbi, RustEnum, RustFfiDescriptor, RustField, RustFunction, RustRecord,
-        RustType,
+        FfiDirection, PanicAnalysis, PanicGuardKind, PanicStrategy, RustAbi, RustEnum,
+        RustFfiDescriptor, RustField, RustFunction, RustRecord, RustType, TargetOs,
     },
 };
 
@@ -2913,41 +2913,33 @@ impl<'a> Checker<'a> {
         }
 
         // 4b. Direction-aware unwind-ABI and definition/declaration checks.
+        let target_os = TargetOs::from_triple(&self.bundle.target_triple);
         match rfn.direction {
             FfiDirection::Import => match &rfn.abi {
                 RustAbi::C => {
-                    if self.bundle.lang_policy.exceptions_enabled {
-                        self.push(
-                            DiagnosticCode::UnwindAbiMismatch,
-                            DiagnosticCategory::UnwindAndObjectModel,
-                            subject,
-                            "C/C++ TU has `exceptions_enabled == true`, but \
-                             Rust binding uses `extern \"C\"` (unwinding \
-                             across `extern \"C\"` is UB)",
-                            "compile C++ with `-fno-exceptions` or bind the \
-                             function as `extern \"C-unwind\"` in Rust",
-                        );
-                    } else if !cfn.is_definition {
-                        self.push(
-                            DiagnosticCode::UnwindAbiMismatch,
-                            DiagnosticCategory::UnwindAndObjectModel,
-                            subject,
-                            format!(
-                                "C/C++ function `{}` is only a declaration \
-                                 (`is_definition == false`); the defining TU \
-                                 may be compiled with exceptions enabled and \
-                                 unwind across Rust `extern \"C\"` (UB)",
-                                cfn.symbol
-                            ),
-                            "dump the defining C/C++ translation unit \
-                             compiled with `-fno-exceptions`, or bind the \
-                             function as `extern \"C-unwind\"` in Rust",
-                        );
-                    } else {
-                        self.check_extern_c_unwind_closure(cfn, subject);
-                    }
+                    self.check_non_unwinding_import(cfn, subject, "C", "C-unwind");
+                }
+                RustAbi::System if rfn.abi.is_c_compatible_on(&target_os) => {
+                    self.check_non_unwinding_import(cfn, subject, "system", "system-unwind");
                 }
                 RustAbi::CUnwind => {}
+                RustAbi::SystemUnwind if rfn.abi.is_c_compatible_on(&target_os) => {}
+                RustAbi::System | RustAbi::SystemUnwind => {
+                    self.push(
+                        DiagnosticCode::CallingConvMismatch,
+                        DiagnosticCategory::CallingConvention,
+                        subject,
+                        format!(
+                            "Rust FFI ABI `extern \"{}\"` is not attested as \
+                             C-compatible on target `{}` (OS `{}`)",
+                            rfn.abi.as_str(),
+                            self.bundle.target_triple,
+                            target_os.as_str()
+                        ),
+                        "use `extern \"C\"` / `extern \"C-unwind\"` or target \
+                         Linux/Android where `extern \"system\"` matches C",
+                    );
+                }
                 RustAbi::Other(other) => {
                     self.push(
                         DiagnosticCode::CallingConvMismatch,
@@ -2955,9 +2947,11 @@ impl<'a> Checker<'a> {
                         subject,
                         format!(
                             "unsupported Rust FFI ABI `extern \"{other}\"` \
-                             (expected `C` or `C-unwind`)"
+                             (expected `C`, `C-unwind`, `system`, or \
+                             `system-unwind`)"
                         ),
-                        "use `extern \"C\"` or `extern \"C-unwind\"`",
+                        "use `extern \"C\"`, `extern \"C-unwind\"`, \
+                         `extern \"system\"`, or `extern \"system-unwind\"`",
                     );
                 }
             },
@@ -2980,27 +2974,71 @@ impl<'a> Checker<'a> {
                     );
                 }
                 // Reversed unwind check for export direction:
-                // - `extern "C"`: rustc guarantees abort-on-unwind at the ABI
+                // - `extern "C"` (and `extern "system"` on Linux/Android):
+                //   non-unwinding; rustc guarantees abort-on-unwind at the ABI
                 //   boundary, so nothing is required of C's `-fexceptions`
                 //   flag or call graph.
-                // - `extern "C-unwind"`: refused fail-closed (C callers cannot
-                //   catch Rust unwinds and unwinding exports are not admitted).
+                // - `extern "C-unwind"` / `extern "system-unwind"`: refused
+                //   fail-closed (C callers cannot catch Rust unwinds).
                 match &rfn.abi {
                     RustAbi::C => {}
-                    RustAbi::CUnwind => {
+                    RustAbi::System if rfn.abi.is_c_compatible_on(&target_os) => {}
+                    RustAbi::System => {
+                        self.push(
+                            DiagnosticCode::CallingConvMismatch,
+                            DiagnosticCategory::CallingConvention,
+                            subject,
+                            format!(
+                                "Rust export `{}` uses `extern \"system\"`, \
+                                 which is not attested as C-compatible on \
+                                 target `{}` (OS `{}`)",
+                                rfn.rust_name,
+                                self.bundle.target_triple,
+                                target_os.as_str()
+                            ),
+                            "use `extern \"C\"` or target Linux/Android",
+                        );
+                    }
+                    RustAbi::CUnwind | RustAbi::SystemUnwind => {
+                        if !rfn.abi.is_c_compatible_on(&target_os) {
+                            self.push(
+                                DiagnosticCode::CallingConvMismatch,
+                                DiagnosticCategory::CallingConvention,
+                                subject,
+                                format!(
+                                    "Rust export `{}` uses `extern \"{}\"`, \
+                                     which is not attested as C-compatible on \
+                                     target `{}` (OS `{}`)",
+                                    rfn.rust_name,
+                                    rfn.abi.as_str(),
+                                    self.bundle.target_triple,
+                                    target_os.as_str()
+                                ),
+                                "export the function as non-unwinding \
+                                 `extern \"C\"`",
+                            );
+                        }
+                        let unwind_fix = if matches!(target_os, TargetOs::Linux | TargetOs::Android)
+                        {
+                            "export the function as non-unwinding \
+                             `extern \"C\"` or `extern \"system\"`"
+                        } else {
+                            "export the function as non-unwinding \
+                             `extern \"C\"`"
+                        };
                         self.push(
                             DiagnosticCode::UnwindAbiMismatch,
                             DiagnosticCategory::UnwindAndObjectModel,
                             subject,
                             format!(
-                                "Rust export `{}` uses `extern \"C-unwind\"`, \
-                                 which is refused: C callers cannot catch \
-                                 Rust unwinds and unwinding exports are not \
+                                "Rust export `{}` uses `extern \"{}\"`, which \
+                                 is refused: foreign callers cannot catch Rust \
+                                 unwinds and unwinding exports are not \
                                  admitted",
-                                rfn.rust_name
+                                rfn.rust_name,
+                                rfn.abi.as_str()
                             ),
-                            "export the function as non-unwinding \
-                             `extern \"C\"`",
+                            unwind_fix,
                         );
                     }
                     RustAbi::Other(other) => {
@@ -3010,12 +3048,62 @@ impl<'a> Checker<'a> {
                             subject,
                             format!(
                                 "unsupported Rust export ABI \
-                                 `extern \"{other}\"` (expected `C`)"
+                                 `extern \"{other}\"` (expected `C` or \
+                                 `system`)"
                             ),
-                            "use non-unwinding `extern \"C\"` for exported \
-                             functions",
+                            "use non-unwinding `extern \"C\"` or \
+                             `extern \"system\"` for exported functions",
                         );
                     }
+                }
+                match (self.rust.panic_strategy, rfn.panic_analysis.as_ref()) {
+                    (Some(strategy), Some(analysis)) => {
+                        check_export_panic_strategy(
+                            &rfn.rust_name,
+                            &rfn.abi,
+                            strategy,
+                            analysis,
+                            subject,
+                            false,
+                            &mut self.diagnostics,
+                            &mut self.warnings,
+                        );
+                    }
+                    (Some(strategy), None) => {
+                        let unattested = PanicAnalysis {
+                            guard: PanicGuardKind::None,
+                            has_fallible_outside_guard: Some(false),
+                            has_reachable_panic: None,
+                            panic_sites: Vec::new(),
+                        };
+                        check_export_panic_strategy(
+                            &rfn.rust_name,
+                            &rfn.abi,
+                            strategy,
+                            &unattested,
+                            subject,
+                            false,
+                            &mut self.diagnostics,
+                            &mut self.warnings,
+                        );
+                    }
+                    (None, Some(_)) => {
+                        self.push(
+                            DiagnosticCode::MissingAbiField,
+                            DiagnosticCategory::TargetPolicy,
+                            subject,
+                            format!(
+                                "Rust export `{}` supplies `panic_analysis` \
+                                 without a top-level `panic_strategy` in \
+                                 `rust_ffi` (fails closed)",
+                                rfn.rust_name
+                            ),
+                            "set top-level `panic_strategy` (`unwind`, \
+                             `abort`, or `immediate-abort`) in the Rust FFI \
+                             descriptor",
+                        );
+                    }
+                    (None, None) => {}
                 }
             }
         }
@@ -3244,6 +3332,51 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn check_non_unwinding_import(
+        &mut self,
+        cfn: &'a CppFunction,
+        subject: &str,
+        abi_label: &str,
+        unwind_abi_label: &str,
+    ) {
+        if self.bundle.lang_policy.exceptions_enabled {
+            self.push(
+                DiagnosticCode::UnwindAbiMismatch,
+                DiagnosticCategory::UnwindAndObjectModel,
+                subject,
+                format!(
+                    "C/C++ TU has `exceptions_enabled == true`, but Rust \
+                     binding uses `extern \"{abi_label}\"` (unwinding across \
+                     `extern \"{abi_label}\"` is UB)"
+                ),
+                format!(
+                    "compile C++ with `-fno-exceptions` or bind the function \
+                     as `extern \"{unwind_abi_label}\"` in Rust"
+                ),
+            );
+        } else if !cfn.is_definition {
+            self.push(
+                DiagnosticCode::UnwindAbiMismatch,
+                DiagnosticCategory::UnwindAndObjectModel,
+                subject,
+                format!(
+                    "C/C++ function `{}` is only a declaration \
+                     (`is_definition == false`); the defining TU may be \
+                     compiled with exceptions enabled and unwind across Rust \
+                     `extern \"{abi_label}\"` (UB)",
+                    cfn.symbol
+                ),
+                format!(
+                    "dump the defining C/C++ translation unit compiled with \
+                     `-fno-exceptions`, or bind the function as \
+                     `extern \"{unwind_abi_label}\"` in Rust"
+                ),
+            );
+        } else {
+            self.check_extern_c_unwind_closure(cfn, subject);
         }
     }
 
@@ -4034,6 +4167,238 @@ fn interval_covered(span: (u64, u64), cov: &[(u64, u64)]) -> bool {
         }
     }
     cur >= span.1
+}
+
+/// Shared panic-strategy-aware export checker for both C/C++ `extern "C"` and
+/// JNI `extern "system"` Rust exports.
+///
+/// Separates foreign-ABI unwinding UB (`extern "C-unwind"` /
+/// `extern "system-unwind"` into foreign callers) from defined process-abort
+/// DoS (`exit 134` on non-unwinding ABIs):
+/// - Under `-Cpanic=unwind`: requires catching-guard dominance (`with_env` or
+///   `catch_unwind`) with zero fallible operations outside the guard, and
+///   explicitly rejects non-catching look-alikes (`with_env_no_catch`).
+/// - Under `-Cpanic=abort` or `-Cpanic=immediate-abort`: never certifies
+///   abort-DoS freedom from catching guards (which are runtime-inert); still
+///   flags `with_env_no_catch` mismatches and requires attested panic-freedom
+///   (`has_reachable_panic == Some(false)`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_export_panic_strategy(
+    fn_name: &str,
+    abi: &RustAbi,
+    strategy: PanicStrategy,
+    analysis: &PanicAnalysis,
+    subject: &str,
+    is_jni: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+    warnings: &mut Vec<Warning>,
+) {
+    let category = if is_jni {
+        DiagnosticCategory::JniBoundary
+    } else {
+        DiagnosticCategory::UnwindAndObjectModel
+    };
+
+    // Always flag the non-catching look-alike `EnvUnowned::with_env_no_catch`
+    // and any unrecognized guard string fail-closed regardless of `-Cpanic`,
+    // so typos or mismatched guard intent are never masked under abort modes.
+    match &analysis.guard {
+        PanicGuardKind::EnvUnownedWithEnvNoCatch => {
+            diagnostics.push(Diagnostic {
+                code: DiagnosticCode::NonCatchingPanicGuard,
+                category,
+                subject: subject.to_owned(),
+                message: format!(
+                    "export `{fn_name}` uses `EnvUnowned::with_env_no_catch`, \
+                     which does NOT catch Rust panics (under `-Cpanic={}`)",
+                    strategy.as_str()
+                ),
+                remediation: "replace `with_env_no_catch` with catching \
+                              `EnvUnowned::with_env` (and ensure panic-freedom \
+                              under `-Cpanic=abort` / `-Cpanic=immediate-abort`)"
+                    .to_owned(),
+            });
+        }
+        PanicGuardKind::Other(other) => {
+            diagnostics.push(Diagnostic {
+                code: DiagnosticCode::MissingPanicGuard,
+                category,
+                subject: subject.to_owned(),
+                message: format!(
+                    "export `{fn_name}` uses unrecognized panic guard \
+                     `{other}` under `-Cpanic={}` (fails closed)",
+                    strategy.as_str()
+                ),
+                remediation: "use `none`, `with_env`, or `catch_unwind`".to_owned(),
+            });
+        }
+        PanicGuardKind::None | PanicGuardKind::EnvUnownedWithEnv | PanicGuardKind::CatchUnwind => {}
+    }
+
+    if abi.is_unwinding() {
+        // Unwinding ABI on an export is already rejected by the ABI check; do
+        // not emit contradictory guard-dominance advice for it.
+        return;
+    }
+
+    match strategy {
+        PanicStrategy::Unwind => {
+            match &analysis.guard {
+                PanicGuardKind::EnvUnownedWithEnvNoCatch | PanicGuardKind::Other(_) => {
+                    // Already reported above.
+                }
+                _ if analysis.has_reachable_panic == Some(false) => {
+                    // When compiler/MIR attestation confirms the export has no
+                    // reachable panics (`has_reachable_panic: false`), it
+                    // cannot unwind into the foreign caller under
+                    // `-Cpanic=unwind` regardless of whether a catching guard
+                    // is present.
+                }
+                PanicGuardKind::EnvUnownedWithEnv | PanicGuardKind::CatchUnwind => {
+                    match analysis.has_fallible_outside_guard {
+                        Some(false) => {}
+                        Some(true) => {
+                            diagnostics.push(Diagnostic {
+                                code: DiagnosticCode::FallibleOutsidePanicGuard,
+                                category,
+                                subject: subject.to_owned(),
+                                message: format!(
+                                    "export `{fn_name}` executes fallible \
+                                     operations outside `{}` under \
+                                     `-Cpanic=unwind`; an uncaught panic hits \
+                                     non-unwinding `extern \"{}\"` and aborts \
+                                     the process",
+                                    analysis.guard.as_str(),
+                                    abi.as_str()
+                                ),
+                                remediation: "move all fallible work inside \
+                                              `EnvUnowned::with_env` or \
+                                              `std::panic::catch_unwind`"
+                                    .to_owned(),
+                            });
+                        }
+                        None => {
+                            diagnostics.push(Diagnostic {
+                                code: DiagnosticCode::FallibleOutsidePanicGuard,
+                                category,
+                                subject: subject.to_owned(),
+                                message: format!(
+                                    "export `{fn_name}` uses `{}` under \
+                                     `-Cpanic=unwind` without attesting \
+                                     `has_fallible_outside_guard: false` \
+                                     (fails closed)",
+                                    analysis.guard.as_str()
+                                ),
+                                remediation: "supply guard-dominance \
+                                              attestation \
+                                              (`has_fallible_outside_guard: \
+                                              false`) or analyze from source"
+                                    .to_owned(),
+                            });
+                        }
+                    }
+                }
+                PanicGuardKind::None => {
+                    diagnostics.push(Diagnostic {
+                        code: DiagnosticCode::MissingPanicGuard,
+                        category,
+                        subject: subject.to_owned(),
+                        message: format!(
+                            "export `{fn_name}` has no panic-catching guard \
+                             under `-Cpanic=unwind`; a panic reaching \
+                             non-unwinding `extern \"{}\"` aborts the process",
+                            abi.as_str()
+                        ),
+                        remediation: if is_jni {
+                            "wrap the export body in `EnvUnowned::with_env` \
+                             or `std::panic::catch_unwind`, or provide \
+                             `has_reachable_panic: false` attestation"
+                        } else {
+                            "wrap the export body in \
+                             `std::panic::catch_unwind`, or provide \
+                             `has_reachable_panic: false` attestation"
+                        }
+                        .to_owned(),
+                    });
+                }
+            }
+        }
+        PanicStrategy::Abort | PanicStrategy::ImmediateAbort => {
+            // Under `-Cpanic=abort` / `-Cpanic=immediate-abort`, unwind-ABI UB
+            // is structurally eliminated, but catching guards are runtime-inert
+            // and CANNOT certify abort-DoS freedom. Require panic-freedom.
+            match analysis.has_reachable_panic {
+                Some(false) => {
+                    if matches!(
+                        analysis.guard,
+                        PanicGuardKind::EnvUnownedWithEnv | PanicGuardKind::CatchUnwind
+                    ) {
+                        warnings.push(Warning {
+                            code: WarningCode::InertPanicGuardUnderAbort,
+                            subject: subject.to_owned(),
+                            message: format!(
+                                "export `{fn_name}` compiles with \
+                                 `-Cpanic={}`: unwind-ABI UB is structurally \
+                                 eliminated and panic-freedom is attested, \
+                                 but `{}` is runtime-inert under this panic \
+                                 strategy",
+                                strategy.as_str(),
+                                analysis.guard.as_str()
+                            ),
+                            baseline_validity_caveat:
+                                "Do not rely on `with_env` or `catch_unwind` \
+                                 to recover from panics under `-Cpanic=abort` \
+                                 or `-Cpanic=immediate-abort`; maintain \
+                                 panic-freedom across the export call graph."
+                                    .to_owned(),
+                        });
+                    }
+                }
+                Some(true) => {
+                    let sites = if analysis.panic_sites.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (sites: {})", analysis.panic_sites.join(", "))
+                    };
+                    diagnostics.push(Diagnostic {
+                        code: DiagnosticCode::PanicFreedomViolation,
+                        category,
+                        subject: subject.to_owned(),
+                        message: format!(
+                            "export `{fn_name}` has reachable panic sites \
+                             under `-Cpanic={}`{sites}; catching guards \
+                             (`with_env`/`catch_unwind`) are runtime-inert \
+                             and any panic aborts the process",
+                            strategy.as_str()
+                        ),
+                        remediation: "eliminate reachable panicking paths \
+                                      (`panic!`, `.unwrap()`, `.expect()`, \
+                                      unchecked indexing) from the export \
+                                      call graph"
+                            .to_owned(),
+                    });
+                }
+                None => {
+                    diagnostics.push(Diagnostic {
+                        code: DiagnosticCode::PanicFreedomUnattested,
+                        category,
+                        subject: subject.to_owned(),
+                        message: format!(
+                            "export `{fn_name}` omits panic-freedom \
+                             attestation under `-Cpanic={}` (fails closed; \
+                             catching guards such as `{}` are runtime-inert)",
+                            strategy.as_str(),
+                            analysis.guard.as_str()
+                        ),
+                        remediation: "run a panic-freedom lint or MIR \
+                                      no-abort proof and attest \
+                                      `has_reachable_panic: false`"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// Infers target pointer bit-width for known 32-bit and 64-bit target triples,

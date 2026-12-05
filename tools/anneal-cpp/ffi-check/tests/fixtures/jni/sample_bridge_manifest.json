@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "classes": [
+    {
+      "internal_name": "com/example/SampleBridge",
+      "super_name": "java/lang/Object",
+      "interfaces": [],
+      "keep_annotations": [],
+      "has_kotlin_metadata": false,
+      "methods": [
+        { "name": "<init>", "descriptor": "()V", "is_static": false, "is_native": false },
+        { "name": "checkFlag", "descriptor": "(I)Z", "is_static": false, "is_native": true },
+        { "name": "compute", "descriptor": "(I)J", "is_static": false, "is_native": true },
+        { "name": "compute", "descriptor": "(JLjava/lang/String;)J", "is_static": false, "is_native": true },
+        { "name": "reset", "descriptor": "()V", "is_static": false, "is_native": false },
+        { "name": "version", "descriptor": "()I", "is_static": true, "is_native": true }
+      ],
+      "fields": [
+        { "name": "handle", "descriptor": "J", "is_static": false }
+      ]
+    }
+  ],
+  "native_methods": [
+    {
+      "class_internal_name": "com/example/SampleBridge",
+      "method_name": "checkFlag",
+      "jvm_descriptor": "(I)Z",
+      "is_static": false,
+      "is_overloaded": false,
+      "jni_short_symbol": "Java_com_example_SampleBridge_checkFlag",
+      "jni_long_symbol": "Java_com_example_SampleBridge_checkFlag__I",
+      "keep_annotations": [],
+      "kotlin_nonnull_hints": []
+    },
+    {
+      "class_internal_name": "com/example/SampleBridge",
+      "method_name": "compute",
+      "jvm_descriptor": "(I)J",
+      "is_static": false,
+      "is_overloaded": true,
+      "jni_short_symbol": "Java_com_example_SampleBridge_compute",
+      "jni_long_symbol": "Java_com_example_SampleBridge_compute__I",
+      "keep_annotations": [],
+      "kotlin_nonnull_hints": []
+    },
+    {
+      "class_internal_name": "com/example/SampleBridge",
+      "method_name": "compute",
+      "jvm_descriptor": "(JLjava/lang/String;)J",
+      "is_static": false,
+      "is_overloaded": true,
+      "jni_short_symbol": "Java_com_example_SampleBridge_compute",
+      "jni_long_symbol": "Java_com_example_SampleBridge_compute__JLjava_lang_String_2",
+      "keep_annotations": [],
+      "kotlin_nonnull_hints": []
+    },
+    {
+      "class_internal_name": "com/example/SampleBridge",
+      "method_name": "version",
+      "jvm_descriptor": "()I",
+      "is_static": true,
+      "is_overloaded": false,
+      "jni_short_symbol": "Java_com_example_SampleBridge_version",
+      "jni_long_symbol": "Java_com_example_SampleBridge_version__",
+      "keep_annotations": [],
+      "kotlin_nonnull_hints": []
+    }
+  ]
+}

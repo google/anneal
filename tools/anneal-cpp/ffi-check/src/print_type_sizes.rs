@@ -1096,6 +1096,7 @@ pub fn descriptor_from_print_type_sizes(
         pointer_width_bits: None,
         c_char_is_signed: None,
         c_long_bits: None,
+        panic_strategy: None,
         records,
         enums: Vec::new(),
         functions: Vec::new(),
