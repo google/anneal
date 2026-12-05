@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import stat
+import sys
 import tempfile
 from unittest import mock
 
@@ -91,6 +93,22 @@ class MockCollectionCases:
             self.assertIn("theory_elab.trustedboundary.cold_j1_ms", m)
             self.assertIn("theory_elab.summary.critical_path_ms", m)
             self.assertIn("artifact_size.bundled_olean.total_bytes", m)
+            self.assertIn("artifact_size.bundled_olean_public.total_bytes", m)
+            self.assertIn("artifact_size.bundled_olean.anneal_public_bytes", m)
+            self.assertIn("artifact_size.bundled_toolchain_raw.total_bytes", m)
+            self.assertEqual(
+                m["artifact_size.bundled_olean_public.total_bytes"],
+                m["artifact_size.bundled_olean.public_bytes"],
+            )
+            self.assertEqual(
+                m["artifact_size.bundled_toolchain_raw.total_bytes"],
+                m["artifact_size.bundled_olean.total_bytes"],
+            )
+            self.assertGreater(m["artifact_size.bundled_olean.anneal_public_bytes"], 0)
+            self.assertLess(
+                m["artifact_size.bundled_olean.anneal_public_bytes"],
+                m["artifact_size.bundled_olean_public.total_bytes"],
+            )
             self.assertEqual(
                 m["artifact_size.archive.omnibus_tar_zst_bytes"],
                 len(b"zstd-archive-payload"),
@@ -716,3 +734,139 @@ class MockCollectionCases:
                 env={},
             )
             self.assertEqual(resolved_flag, good_zc.resolve())
+
+    def test_collect_verify_scalar_smoke_skips_zero_cold_repeats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = self._build_synthetic_repo(Path(tmp))
+            tools = {
+                "cli": paths["cli"],
+                "capture": paths["capture"],
+                "sysroot": paths["sysroot"],
+                "lean": paths["lean"],
+                "auditor": paths["auditor"],
+                "install_root": None,
+            }
+            rec = perf_tracking.collect_record(
+                anneal_root=paths["anneal"],
+                git_repo=paths["repo"],
+                target_crates={"zerocopy": paths["repo"] / "zerocopy"},
+                profile="linux-x86_64",
+                suites=["verify_scalar"],
+                smoke=True,
+                verify_repeats=1,
+                cold_no_cache_repeats=1,
+                tools=tools,
+                time_bin=paths["time_bin"],
+            )
+            self.assertNotIn("verify.scalar.cold_no_cache_total_ms", rec["metrics"])
+            self.assertIn("verify.scalar.warm_disk_total_ms", rec["metrics"])
+
+    def test_smoke_zerocopy_proofs_filters_to_single_unit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = self._build_synthetic_repo(Path(tmp))
+            zc_proofs = paths["repo"] / "zerocopy/proofs"
+            base_req = (zc_proofs / "01_demo" / "request.json").read_text(encoding="utf-8")
+            for uname in ("01_usize_pointer_metadata", "02_extra_unit"):
+                udir = zc_proofs / uname
+                udir.mkdir(parents=True, exist_ok=True)
+                (udir / "Spec.lean").write_text(
+                    "-- spec\ndef specs : Specs := ⟨(), ()⟩\n", encoding="utf-8"
+                )
+                (udir / "Proof.lean").write_text("prelude\n", encoding="utf-8")
+                (udir / "request.json").write_text(base_req, encoding="utf-8")
+            tools = {
+                "cli": paths["cli"],
+                "capture": paths["capture"],
+                "sysroot": paths["sysroot"],
+                "lean": paths["lean"],
+                "auditor": paths["auditor"],
+                "install_root": None,
+            }
+            rec = perf_tracking.collect_record(
+                anneal_root=paths["anneal"],
+                git_repo=paths["repo"],
+                target_crates={"zerocopy": paths["repo"] / "zerocopy"},
+                profile="linux-x86_64",
+                suites=["zerocopy_proofs"],
+                smoke=True,
+                tools=tools,
+                time_bin=paths["time_bin"],
+            )
+            self.assertEqual(rec["metrics"]["zerocopy_proofs.suite.verified_units_count"], 1)
+            self.assertIn("zerocopy_proofs.01_usize_pointer_metadata.total_ms", rec["metrics"])
+            self.assertNotIn("zerocopy_proofs.02_extra_unit.total_ms", rec["metrics"])
+            self.assertNotIn("zerocopy_proofs.01_demo.total_ms", rec["metrics"])
+
+    def test_validate_exec_adapter_command_blocks_inline_and_outside_ci(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ci").mkdir(parents=True)
+            (root / "outside_ci").mkdir(parents=True)
+            good_py = root / "ci" / "good_adapter.py"
+            good_py.write_text("print('ok')\n", encoding="utf-8")
+            good_sh = root / "ci" / "good_adapter"
+            good_sh.write_text("#!/bin/sh\n", encoding="utf-8")
+            bad_ext = root / "outside_ci" / "run"
+            bad_ext.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            self.assertEqual(
+                perf_tracking.validate_exec_adapter_command(
+                    "exec:python3 -I -B ci/good_adapter.py --out-json {out_json}",
+                    root,
+                    suite_id="good",
+                )[:4],
+                ["python3", "-I", "-B", "ci/good_adapter.py"],
+            )
+            self.assertEqual(
+                perf_tracking.validate_exec_adapter_command(
+                    "exec:ci/good_adapter --out-json {out_json}",
+                    root,
+                    suite_id="good_sh",
+                ),
+                ["ci/good_adapter", "--out-json", "{out_json}"],
+            )
+            evil_dir = root / "evil"
+            evil_dir.mkdir(parents=True)
+            evil_py = evil_dir / "python3"
+            evil_py.write_text("#!/bin/sh\n", encoding="utf-8")
+            evil_py.chmod(stat.S_IRWXU)
+            exe_name = Path(sys.executable).name if sys.executable else "python3"
+            evil_named = evil_dir / exe_name
+            evil_named.write_text("#!/bin/sh\n", encoding="utf-8")
+            evil_named.chmod(stat.S_IRWXU)
+
+            for bad_cmd in (
+                'exec:python3 -c "print(1)"',
+                "exec:python3 -m http.server",
+                "exec:python3 -",
+                "exec:sh -c true",
+                "exec:./outside_ci/run",
+                "exec:python3 -I ci/missing_script.py",
+                "exec:/tmp/evil/python3 -I -B ci/good_adapter.py",
+                f"exec:{evil_py} -I -B ci/good_adapter.py",
+                f"exec:{evil_named} -I -B ci/good_adapter.py",
+            ):
+                with self.assertRaises(perf_tracking.ValidationError, msg=bad_cmd):
+                    perf_tracking.validate_exec_adapter_command(
+                        bad_cmd, root, suite_id="bad"
+                    )
+
+            norm_py = root / "ci" / "norm_check.py"
+            norm_py.write_text(
+                "import json, pathlib, sys\n"
+                "out = pathlib.Path(sys.argv[sys.argv.index('--out-json') + 1])\n"
+                "out.write_text(json.dumps({'schema': 'anneal-bench-adapter-output/v1', "
+                "'metrics': {'backends.probe.ops_ir': 1}, "
+                "'receipt_ref': {'exe': sys.executable}}), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            _, _, refs = perf_tracking._run_exec_adapter(
+                "norm_suite",
+                {"adapter": "exec:python3 -I -B ci/norm_check.py --out-json {out_json}"},
+                anneal_root=root,
+                git_repo=root,
+                smoke=False,
+                tools={},
+                timeout=15.0,
+            )
+            self.assertEqual(refs["exe"], sys.executable)

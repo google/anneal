@@ -116,8 +116,9 @@ class PerfWorkflowStaticCases:
             "/usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT",
             prep["run"],
         )
-        self.assertIn("perf_tracking.py", prep["run"])
-        self.assertIn("render_perf_dashboard.py", prep["run"])
+        self.assertIn("bench_compile.py", prep["run"])
+        self.assertIn("summary-markdown", prep["run"])
+        self.assertNotIn("--summary-markdown-out", prep["run"])
 
         self.assertEqual(
             c_steps[up_idx].get("uses"), "./.github/actions/upload-file-artifact"
@@ -213,6 +214,7 @@ class PerfWorkflowStaticCases:
                 "python3",
                 "perf_tracking.py",
                 "render_perf_dashboard.py",
+                "bench_compile.py",
                 "sudo",
             ):
                 self.assertNotIn(forbidden, step_run)
@@ -270,6 +272,11 @@ class PerfWorkflowStaticCases:
         fetch_targets = next(
             s for s in c_steps if s.get("id") == "fetch-targets"
         )
+        build_step = next(s for s in c_steps if s.get("id") == "build")
+        unpack_step = next(s for s in c_steps if s.get("id") == "unpack")
+        self.assertNotIn("ANNEAL_MIRI_SYSROOT", build_step["run"])
+        self.assertIn("bin/miri bin/cargo-miri lib/rustlib/src", unpack_step["run"])
+        self.assertIn("--require-miri", unpack_step["run"])
         self.assertLess(
             c_ids.index("unpack"), c_ids.index("fetch-targets")
         )
@@ -277,6 +284,29 @@ class PerfWorkflowStaticCases:
         self.assertIn("fetch_zerocopy_dogfood.py", fetch_targets["run"])
         self.assertIn("ci/pins/zerocopy-dogfood.json", fetch_targets["run"])
         self.assertIn("perf_tracking.py collect", collect["run"])
+        self.assertIn('--cadence "$cadence"', collect["run"])
+        self.assertIn("cadence=main", collect["run"])
+        self.assertIn('if [ "$EVENT_NAME" = schedule ]; then\n  cadence=nightly', collect["run"])
+        self.assertEqual(collect["env"]["EVENT_NAME"], "${{ github.event_name }}")
+        self.assertNotIn("anneal-differential-tests", build_step["run"])
+        self.assertIn(
+            "--manifest-path tools/anneal-mir-eval/Cargo.toml",
+            build_step["run"],
+        )
+        self.assertIn("--target-dir target", build_step["run"])
+        build_diff_step = next(s for s in c_steps if s.get("id") == "build-diff")
+        self.assertLess(c_ids.index("unpack"), c_ids.index("build-diff"))
+        self.assertLess(c_ids.index("build-diff"), col_idx)
+        self.assertIn(
+            '"$ANNEAL_TEST_INSTALL_ROOT/rust/bin/cargo" build --locked --release',
+            build_diff_step["run"],
+        )
+        self.assertIn(
+            "-p anneal-differential-tests --bin anneal-diff",
+            build_diff_step["run"],
+        )
+        sandbox_step = next(s for s in c_steps if s.get("id") == "sandbox")
+        self.assertIn("pkgs+=(valgrind)", sandbox_step["run"])
         self.assertIn("--target-crate", collect["run"])
         self.assertIn("--git-repo", collect["run"])
         self.assertIn("perf_tracking.py validate", collect["run"])
@@ -648,8 +678,12 @@ class PerfWorkflowPublishExecutionCases:
 
             inspect = fx.clone_repo(bare, "inspect", branch="benchmark-data")
             self.assertTrue((inspect / "anneal/records.jsonl").is_file())
+            self.assertTrue((inspect / "anneal/records/index.json").is_file())
             self.assertTrue((inspect / "dashboard/index.html").is_file())
             self.assertTrue((inspect / "dashboard/data.json").is_file())
+            self.assertTrue((inspect / "dashboard/manifest.json").is_file())
+            self.assertTrue((inspect / "dashboard/latest.json").is_file())
+            self.assertTrue((inspect / "dashboard/metric-index.json").is_file())
 
             # 2. Pre-existing sibling branch files survive publishes.
             (inspect / "external").mkdir(parents=True, exist_ok=True)
@@ -769,7 +803,7 @@ class PerfWorkflowPublishExecutionCases:
                 stage_sha256=digest_conflict,
             )
             self.assertNotEqual(res_conflict.returncode, 0)
-            self.assertIn("modified anneal/records.jsonl", res_conflict.stderr)
+            self.assertIn("modified anneal/records", res_conflict.stderr)
 
     def test_publish_rejects_bad_digest_symlink_and_traversal_archives(self):
         with WorkflowRepoFixture(prefix="anneal-perf-badarc-") as fx:
@@ -903,18 +937,16 @@ class PerfWorkflowPublishExecutionCases:
             fx.git(landed_work, "config", "user.email", "o@example.com")
             with tarfile.open(stage_arc, "r:gz") as tf:
                 tf.extractall(root / "unpacked", filter="data")
-            (landed_work / "anneal/records.jsonl").write_bytes(
-                (root / "unpacked/anneal/records.jsonl").read_bytes()
-            )
-            for src in (root / "unpacked/dashboard").rglob("*"):
-                if src.is_file():
-                    dst = landed_work / src.relative_to(root / "unpacked")
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(src.read_bytes())
+            for sub_name in ("anneal", "dashboard"):
+                for src in (root / "unpacked" / sub_name).rglob("*"):
+                    if src.is_file():
+                        dst = landed_work / src.relative_to(root / "unpacked")
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        dst.write_bytes(src.read_bytes())
             landed_sha = fx.commit_all(
                 landed_work,
                 "Record Anneal performance telemetry",
-                paths=("anneal/records.jsonl", "dashboard"),
+                paths=("anneal", "dashboard"),
             )
             fx.git(
                 bare,
@@ -1136,4 +1168,5 @@ class PerfWorkflowPublishExecutionCases:
             )
             self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
             self.assertFalse(stage_arc.exists())
+            self.assertFalse(summary.exists())
             self.assertIn("ZONE-2 SANITIZER VIOLATION", res.stderr)

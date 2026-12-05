@@ -71,6 +71,7 @@ def build_dashboard_bundle(
     repo_url: str = DEFAULT_REPO_URL,
     max_commits: int = 1000,
     generated_at: str | None = None,
+    suites_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compile `anneal-perf-record/v1` history into `anneal-perf-dashboard/v1`."""
     safe_repo_url = validate_repo_url(repo_url)
@@ -103,7 +104,7 @@ def build_dashboard_bundle(
         filtered = filtered[-max_commits:]
 
     analysis = perf_tracking.analyze_history(
-        filtered, budgets_cfg, profile=target_profile
+        filtered, budgets_cfg, profile=target_profile, suites_cfg=suites_cfg
     )
     commits = analysis["commits"]
 
@@ -114,7 +115,7 @@ def build_dashboard_bundle(
     series: dict[str, list[float | int | None]] = {}
 
     for metric_id in all_metric_ids:
-        desc = perf_tracking.describe_metric(metric_id)
+        desc = perf_tracking.describe_metric(metric_id, suites_cfg=suites_cfg)
         if budgets_cfg is not None:
             b_min, b_max = perf_tracking.budget_bounds_for_metric(
                 budgets_cfg, metric_id

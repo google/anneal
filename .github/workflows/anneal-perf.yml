@@ -116,6 +116,7 @@ jobs:
           ACTIONS_RESULTS_URL: ''
           ACTIONS_RUNTIME_TOKEN: ''
           ACTIONS_RUNTIME_URL: ''
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           if ! command -v /usr/bin/time >/dev/null 2>&1; then
@@ -126,7 +127,15 @@ jobs:
           nix build --max-jobs 4 --cores 4 .#omnibus-archive --out-link target/omnibus-link
           cp -f "$(readlink -f target/omnibus-link)" target/anneal-exocrate.tar.zst
           rm -f target/omnibus-link
+          nix build --max-jobs 4 --cores 4 .#rust-toolchain --out-link target/rust-toolchain-link
           cargo build --locked --release -p cargo-anneal -p anneal-audit
+          # Nightly-cadence suites (e.g. `mir_eval_probes`) need the
+          # `anneal-mir-eval` release binary (excluded from root workspace).
+          if [ "$EVENT_NAME" = schedule ]; then
+            cargo build --locked --release \
+              --manifest-path tools/anneal-mir-eval/Cargo.toml \
+              --target-dir target
+          fi
 
       - name: Install bubblewrap and zstd
         id: sandbox
@@ -135,6 +144,7 @@ jobs:
           ACTIONS_RESULTS_URL: ''
           ACTIONS_RUNTIME_TOKEN: ''
           ACTIONS_RUNTIME_URL: ''
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           pkgs=()
@@ -143,6 +153,9 @@ jobs:
           fi
           if ! command -v zstd >/dev/null 2>&1; then
             pkgs+=(zstd)
+          fi
+          if [ "$EVENT_NAME" = schedule ] && ! command -v valgrind >/dev/null 2>&1; then
+            pkgs+=(valgrind)
           fi
           if [ "${#pkgs[@]}" -gt 0 ]; then
             sudo apt-get update
@@ -183,10 +196,46 @@ jobs:
           install_root="$install_cache/anneal/toolchain/extracted"
           mkdir -p "$install_root"
           tar --no-same-owner --zstd -xf target/anneal-exocrate.tar.zst -C "$install_root"
+          rust_tc="$(readlink -f target/rust-toolchain-link)"
+          miri_overlay="$install_cache/anneal-miri-overlay.tar"
+          rm -f "$miri_overlay" target/rust-toolchain-link
+          tar --mode='u+w' --hard-dereference --sort=name --mtime=@0 \
+            --owner=0 --group=0 --numeric-owner \
+            --transform='flags=r;s|^|rust/|' \
+            -C "$rust_tc" \
+            -cf "$miri_overlay" \
+            bin/miri bin/cargo-miri lib/rustlib/src
+          bwrap --unshare-all --die-with-parent --new-session --clearenv \
+            --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
+            --setenv PATH /usr/bin:/bin \
+            --ro-bind /usr /usr \
+            --ro-bind-try /bin /bin \
+            --ro-bind-try /lib /lib \
+            --ro-bind-try /lib64 /lib64 \
+            --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache \
+            --ro-bind "$miri_overlay" /miri-overlay.tar \
+            --bind "$install_root" /out \
+            -- tar --no-same-owner -xf /miri-overlay.tar -C /out
+          rm -f "$miri_overlay"
           /usr/bin/python3 -I -B ci/check_bundle_tree.py \
             --cache-root "$install_cache" \
             --root "$install_root" \
+            --require-miri \
             >> "$GITHUB_ENV"
+
+      - name: Build differential oracle binary
+        id: build-diff
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: |
+          set -euo pipefail
+          # Compile with the unpacked pinned nightly toolchain (`RUSTC`,
+          # `LD_LIBRARY_PATH`, and `-Wl,-rpath` `RUSTFLAGS` from `unpack`).
+          "$ANNEAL_TEST_INSTALL_ROOT/rust/bin/cargo" build --locked --release \
+            -p anneal-differential-tests --bin anneal-diff
 
       - name: Fetch pinned target crates
         id: fetch-targets
@@ -210,12 +259,19 @@ jobs:
           ACTIONS_RUNTIME_URL: ''
           PROFILE_NAME: github-ubuntu-24.04-x86_64
           RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          # Scheduled runs use the `nightly` cadence (a superset of `main`).
+          cadence=main
+          if [ "$EVENT_NAME" = schedule ]; then
+            cadence=nightly
+          fi
           /usr/bin/python3 -I -B ci/perf_tracking.py collect \
             --anneal-root "$GITHUB_WORKSPACE" \
             --git-repo "$GITHUB_WORKSPACE" \
             --target-crate "zerocopy=$RUNNER_TEMP/zerocopy-dogfood/zerocopy" \
+            --cadence "$cadence" \
             --profile "$PROFILE_NAME" \
             --cli target/release/cargo-anneal \
             --auditor target/release/anneal-audit \
@@ -271,7 +327,7 @@ jobs:
             git -C "$work_dir/repo" fetch --quiet --depth=1 origin benchmark-data
             git -C "$work_dir/repo" checkout --quiet -B benchmark-data FETCH_HEAD
             base_sha="$(git -C "$work_dir/repo" rev-parse HEAD)"
-            base_records_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:anneal/records.jsonl' || true)"
+            base_records_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:anneal' || true)"
             base_dashboard_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:dashboard' || true)"
           elif [ "$ls_rc" -eq 2 ]; then
             git -C "$work_dir/repo" checkout --quiet --orphan benchmark-data
@@ -282,22 +338,29 @@ jobs:
           fi
 
           anneal_ci_dir="$PWD/ci"
+          anneal_suites_file="$PWD/ci/bench/suites.toml"
           repo_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-google/anneal}"
-          mkdir -p "$work_dir/repo/anneal"
+          mkdir -p "$work_dir/repo/anneal/records" "$work_dir/prior_dashboard"
+          if [ -d "$work_dir/repo/dashboard" ]; then
+            cp -R "$work_dir/repo/dashboard/." "$work_dir/prior_dashboard/"
+          fi
           rm -rf "$work_dir/repo/dashboard"
           mkdir -p "$work_dir/repo/dashboard"
+          # Maintain 3-day dual-write transition to weekly .jsonl.zst archives.
           /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
-            /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" append \
-            "$work_dir/repo/anneal/records.jsonl" "$RECORD_PATH"
-          /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
-            /usr/bin/python3 -I -B "$anneal_ci_dir/render_perf_dashboard.py" \
-            --records "$work_dir/repo/anneal/records.jsonl" \
+            /usr/bin/python3 -I -B "$anneal_ci_dir/bench_compile.py" compile \
+            --records-dir "$work_dir/repo/anneal/records" \
+            --output-dir "$work_dir/repo/dashboard" \
+            --append-record "$RECORD_PATH" \
+            --seed-jsonl "$work_dir/repo/anneal/records.jsonl" \
+            --dual-write-jsonl "$work_dir/repo/anneal/records.jsonl" \
             --budgets "$anneal_ci_dir/perf_budgets.json" \
+            --suites "$anneal_suites_file" \
             --profile "$PROFILE_NAME" \
             --repo-url "$repo_url" \
-            --output-dir "$work_dir/repo/dashboard"
+            --prior-dashboard "$work_dir/prior_dashboard"
 
-          git -C "$work_dir/repo" add -A -- anneal/records.jsonl dashboard
+          git -C "$work_dir/repo" add -A -- anneal dashboard
           set +e
           git -C "$work_dir/repo" diff --cached --quiet
           diff_rc=$?
@@ -327,7 +390,7 @@ jobs:
               exit 1
             fi
             mkdir -p "$stage_dir/anneal" "$stage_dir/dashboard"
-            cp -f "$work_dir/repo/anneal/records.jsonl" "$stage_dir/anneal/records.jsonl"
+            cp -R "$work_dir/repo/anneal/." "$stage_dir/anneal/"
             cp -R "$work_dir/repo/dashboard/." "$stage_dir/dashboard/"
             /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
               /usr/bin/python3 -I -B "$anneal_ci_dir/check_perf_zone2_clean.py" \
@@ -580,7 +643,7 @@ jobs:
               exit 1
             fi
           done
-          if [ ! -f "$stage_dir/anneal/records.jsonl" ] || [ ! -d "$stage_dir/dashboard" ]; then
+          if [ ! -f "$stage_dir/anneal/records/index.json" ] || [ ! -d "$stage_dir/dashboard" ]; then
             echo "incomplete staged telemetry payload in $stage_dir" >&2
             exit 1
           fi
@@ -622,7 +685,7 @@ jobs:
             if [ "$ls_rc" -eq 0 ]; then
               safe_git -C "$publish_dir/repo" fetch --quiet --depth=1 origin benchmark-data
               safe_git -C "$publish_dir/repo" checkout --quiet -B benchmark-data FETCH_HEAD
-              fetch_records_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:anneal/records.jsonl' || true)"
+              fetch_records_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:anneal' || true)"
               fetch_dashboard_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:dashboard' || true)"
             elif [ "$ls_rc" -eq 2 ]; then
               if [ -n "$base_sha" ]; then
@@ -636,14 +699,14 @@ jobs:
               exit "$ls_rc"
             fi
 
+            /usr/bin/rm -rf "$publish_dir/repo/anneal"
             /usr/bin/mkdir -p "$publish_dir/repo/anneal"
-            /usr/bin/rm -f "$publish_dir/repo/anneal/records.jsonl"
-            /usr/bin/cp -f "$stage_dir/anneal/records.jsonl" "$publish_dir/repo/anneal/records.jsonl"
+            /usr/bin/cp -R "$stage_dir/anneal/." "$publish_dir/repo/anneal/"
             /usr/bin/rm -rf "$publish_dir/repo/dashboard"
             /usr/bin/mkdir -p "$publish_dir/repo/dashboard"
             /usr/bin/cp -R "$stage_dir/dashboard/." "$publish_dir/repo/dashboard/"
 
-            safe_git -C "$publish_dir/repo" add -A -- anneal/records.jsonl dashboard
+            safe_git -C "$publish_dir/repo" add -A -- anneal dashboard
             set +e
             safe_git -C "$publish_dir/repo" diff --cached --quiet
             diff_rc=$?
@@ -656,7 +719,7 @@ jobs:
               exit "$diff_rc"
             fi
             if [ "$ls_rc" -eq 0 ] && { [ "$fetch_records_oid" != "$base_records_oid" ] || [ "$fetch_dashboard_oid" != "$base_dashboard_oid" ]; }; then
-              echo "Remote benchmark-data modified anneal/records.jsonl or dashboard concurrently; refusing to overwrite without re-rendering" >&2
+              echo "Remote benchmark-data modified anneal/records or dashboard concurrently; refusing to overwrite without re-rendering" >&2
               exit 1
             fi
 
