@@ -22,7 +22,13 @@ _CI_DIR = Path(__file__).resolve().parent
 if str(_CI_DIR) not in sys.path:
     sys.path.insert(0, str(_CI_DIR))
 
-from tripwire_checker.checks import check_phase0_diff, check_phase1_cleanup, check_tree
+from tripwire_checker.checks import (
+    check_phase0_diff,
+    check_phase1_cleanup,
+    check_tree,
+    compute_live_ci_runner_digests,
+    compute_live_ci_sibling_dep_digests,
+)
 from tripwire_checker.repo_view import PolicyReport, find_repo_root
 
 
@@ -50,10 +56,36 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--test-ref", action="append", default=[])
     ap.add_argument("--known-bugs", type=Path, default=None)
     ap.add_argument("--strict-mitigated-link", action="store_true")
+    ap.add_argument(
+        "--print-ci-runner-digests",
+        action="store_true",
+        help="Print live SHA-256 runner-slice digests for _REVIEWED_CI_RUNNER_DIGESTS and exit.",
+    )
+    ap.add_argument(
+        "--print-ci-sibling-dep-digests",
+        action="store_true",
+        help="Print live SHA-256 sibling helper digests for _REVIEWED_CI_SIBLING_DEP_DIGESTS and exit.",
+    )
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
     repo_root = find_repo_root(args.repo_root)
+    if args.print_ci_runner_digests:
+        digests, errs = compute_live_ci_runner_digests(repo_root, rev=args.head)
+        if errs:
+            for msg in errs:
+                print(f"error: {msg}", file=sys.stderr)
+            return 1
+        print(json.dumps(digests, indent=2, sort_keys=True))
+        return 0
+    if args.print_ci_sibling_dep_digests:
+        digests, errs = compute_live_ci_sibling_dep_digests(repo_root, rev=args.head)
+        if errs:
+            for msg in errs:
+                print(f"error: {msg}", file=sys.stderr)
+            return 1
+        print(json.dumps(digests, indent=2, sort_keys=True))
+        return 0
     if args.mode == "tree":
         report = check_tree(repo_root, rev=args.head, known_bugs_path=args.known_bugs, strict_mitigated_link=args.strict_mitigated_link)
     elif args.mode == "phase0-diff":

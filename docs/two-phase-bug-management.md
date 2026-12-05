@@ -190,6 +190,35 @@ structural hygiene modes (`--repo-root`, `--head`, `--json` apply across modes):
   aliases, disabled stubs, or unreferenced top-level helpers in
   [`tripwires.rs`][tripwires-rs]. Supports `--known-bugs` and
   `--strict-mitigated-link`.
+  - **Runner-slice SHA-256 pin (`--print-ci-runner-digests`):** To prevent
+    shell-preamble or arm-wrapper edits in [`run_anneal_check.sh`][run-check]
+    from silently disabling `ws-test` or `ci-tests`, `--mode tree` pins SHA-256
+    digests of the reviewed preamble, `ws-test`/`ci-tests` pre/post-command arm
+    slices, and post-`case` tail in `_REVIEWED_CI_RUNNER_DIGESTS`
+    (`anneal/ci/tripwire_checker/checks.py`; `--mode tree` checks `ws-test`
+    whenever Rust tripwires including built-in selftests exist, checks
+    `ci-tests` whenever an active Python tripwire exists, and
+    [`test_check_phase0_tripwires.py`][tripwire-ci-tests] verifies both digests
+    unconditionally). Whenever a PR legitimately edits those slices of
+    [`run_anneal_check.sh`][run-check], review the diff to confirm `ws-test`
+    and `ci-tests` still execute unconditionally, then run
+    `./ci/check_phase0_tripwires.py --print-ci-runner-digests` and update
+    `_REVIEWED_CI_RUNNER_DIGESTS` in the same PR.
+  - **Sibling Python helper audit & pin (`--print-ci-sibling-dep-digests`):**
+    To keep `unittest discover -s ci -p 'test_*.py'` safe whenever an active
+    Python Phase-0 tripwire exists, `--mode tree` (when a Python tripwire is
+    active) and [`test_check_phase0_tripwires.py`][tripwire-ci-tests] (always-on
+    in `anneal-ci-tests`) audit every discovered `ci/test_*.py` module and its
+    transitive repo-local imports. Two invariants are enforced unconditionally
+    without pin escape: (1) discovered test files and their transitive local
+    helpers must stay free of import-time exits/signals, `unittest`/`TestCase`/
+    `sys.modules`/target mutations, and import-time FFI imports on discovered
+    test modules, and (2) non-import-time uses of subprocess/FFI/loader
+    primitives flagged by the strict audit must be reviewed and pinned by
+    SHA-256 in `_REVIEWED_CI_SIBLING_DEP_DIGESTS`
+    (`anneal/ci/tripwire_checker/checks.py`). Whenever a PR legitimately edits a
+    pinned helper or test, review the diff and refresh via
+    `./ci/check_phase0_tripwires.py --print-ci-sibling-dep-digests`.
 - **`--mode phase0-diff` (local Git-history check):** Compares `--base` against
   `--head` (or working tree, with optional `--diff-files` check) to confirm
   regular-file containment edits stay inside `tripwires.rs`'s mutable registry

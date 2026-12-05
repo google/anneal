@@ -14,7 +14,6 @@ and single-pass archive verification to `anneal/ci/pack_omnibus_archive.sh`.
 These tests verify that wiring and exercise `pack_omnibus_archive.sh` directly.
 """
 
-import ctypes
 import functools
 import hashlib
 import json
@@ -60,22 +59,30 @@ def _linux_shared_lib_bytes(soname: str) -> bytes:
     """Return valid host ELF shared-library bytes for `soname` on Linux."""
     if not sys.platform.startswith("linux"):
         return b""
-    try:
-        ctypes.CDLL(soname)
-    except OSError:
-        pass
     stem = soname.split(".so", 1)[0] + ".so"
-    maps_path = Path("/proc/self/maps")
-    if maps_path.is_file():
-        for line in maps_path.read_text(encoding="utf-8", errors="replace").splitlines():
+
+    def _read_elf(cand: Path) -> bytes:
+        if cand.is_file():
+            data = cand.read_bytes()
+            if data.startswith(b"\x7fELF"):
+                return data
+        return b""
+
+    def _scan_maps(maps_text: str) -> bytes:
+        for line in maps_text.splitlines():
             parts = line.strip().split(None, 5)
             if len(parts) < 6 or not parts[5].startswith("/"):
                 continue
             cand = Path(parts[5])
-            if (cand.name == soname or cand.name.startswith(stem)) and cand.is_file():
-                data = cand.read_bytes()
-                if data.startswith(b"\x7fELF"):
+            if cand.name == soname or cand.name.startswith(stem):
+                if data := _read_elf(cand):
                     return data
+        return b""
+
+    maps_path = Path("/proc/self/maps")
+    if maps_path.is_file():
+        if data := _scan_maps(maps_path.read_text(encoding="utf-8", errors="replace")):
+            return data
     for lib_dir in (
         "/lib/x86_64-linux-gnu",
         "/usr/lib/x86_64-linux-gnu",
@@ -86,11 +93,30 @@ def _linux_shared_lib_bytes(soname: str) -> bytes:
         "/lib",
         "/usr/lib",
     ):
-        cand = Path(lib_dir) / soname
-        if cand.is_file():
-            data = cand.read_bytes()
-            if data.startswith(b"\x7fELF"):
-                return data
+        if data := _read_elf(Path(lib_dir) / soname):
+            return data
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import ctypes, pathlib, sys\n"
+            "try:\n"
+            "    ctypes.CDLL(sys.argv[1])\n"
+            "except OSError:\n"
+            "    pass\n"
+            "p = pathlib.Path('/proc/self/maps')\n"
+            "if p.is_file():\n"
+            "    sys.stdout.write(p.read_text(encoding='utf-8', errors='replace'))\n",
+            soname,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode == 0 and probe.stdout:
+        return _scan_maps(probe.stdout)
     return b""
 
 

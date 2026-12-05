@@ -836,6 +836,20 @@ fn unsupported_pat(span: Span, msg: &str) -> Diagnostic {
 /// An arm's `name @` binding, if it has one, and its alternatives.
 type ArmPattern = (Option<(String, Span)>, Vec<Pat>);
 
+/// Rust strict (editions 2015–2024) and reserved keywords that cannot name a
+/// binding.
+const RUST_KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
+    "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final", "macro",
+    "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+];
+
+fn is_rust_keyword(name: &str) -> bool {
+    RUST_KEYWORDS.contains(&name)
+}
+
 /// Parses an arm's whole pattern: a pattern, or `name @ pattern`, where an
 /// or-pattern after `@` must be parenthesized, as Rust would otherwise
 /// read `n @ 1 | 2` as `(n @ 1) | 2`.
@@ -848,6 +862,13 @@ fn parse_arm_pattern(toks: &[Tok], arrow: Span) -> Result<ArmPattern, Diagnostic
     }
     if name == "_" || matches!(name.as_str(), "mut" | "ref" | "box") || name.starts_with("r#") {
         return Err(unsupported_pat(*span, "unsupported pattern"));
+    }
+    if is_rust_keyword(name) {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            *span,
+            format!("expected an identifier before `@`, found keyword `{name}`"),
+        ));
     }
     let inner;
     let sub = match rest {
@@ -950,6 +971,13 @@ fn parse_pats(toks: &[Tok], arrow: Span) -> Result<Vec<Pat>, Diagnostic> {
                 if matches!(n.as_str(), "mut" | "ref" | "box") || n.starts_with("r#") =>
             {
                 return Err(unsupported(*s, "unsupported pattern"));
+            }
+            [Tok::Ident(n, s)] if is_rust_keyword(n) => {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    *s,
+                    format!("expected a pattern, found keyword `{n}`"),
+                ));
             }
             [Tok::Ident(n, _)] => PatKind::Bind(n.clone()),
             _ => return Err(unsupported(span, "unsupported pattern")),
@@ -1062,6 +1090,12 @@ fn parse_let(stmt: &[Tok], block_span: Span) -> Result<LetBinding, Diagnostic> {
                 *s,
                 "`let mut` is not allowed: specification bindings are immutable",
             ))
+        }
+        Some(Tok::Ident(n, s)) if is_rust_keyword(n) => {
+            return Err(syntax(
+                *s,
+                format!("expected an identifier after `let`, found keyword `{n}`"),
+            ));
         }
         Some(Tok::Ident(n, s)) if n != "_" && !n.starts_with("r#") => (n.clone(), *s),
         Some(t) => {
@@ -1384,7 +1418,24 @@ fn parse_ensures(stream: TokenStream, span: Span) -> Result<Clause, Diagnostic> 
     // `|ret| Q`, `|_| Q`, or `|| Q`; a missing closure head binds nothing.
     let (binder, skip) = match tts.as_slice() {
         [a, TokenTree::Ident(i), b, ..] if is_bar(a) && is_bar(b) => {
-            (if i == "_" { None } else { Some(i.to_string()) }, 3)
+            let name = i.to_string();
+            if name == "_" {
+                (None, 3)
+            } else if is_rust_keyword(&name) {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    i.span(),
+                    format!("expected an identifier in `ensures` closure, found keyword `{name}`"),
+                ));
+            } else if name.starts_with("r#") {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_IMPURE_SPEC_EXPR",
+                    i.span(),
+                    "raw identifiers are not supported as `ensures` bindings",
+                ));
+            } else {
+                (Some(name), 3)
+            }
         }
         [a, b, ..] if is_bar(a) && is_bar(b) => (None, 2),
         _ => (None, 0),

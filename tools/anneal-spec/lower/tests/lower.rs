@@ -5501,3 +5501,86 @@ fn capture_json_external_stubs_lower_to_assumed_stubs_and_required_gaps() {
         "expected E_ANNEAL_STUB_SPEC_CONFLICT, got {codes:?}"
     );
 }
+
+#[test]
+fn rust_keywords_are_rejected_as_binders() {
+    let sig = "fn f(a: u8, b: bool) -> u8";
+    for kw in [
+        "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+        "extern", "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod",
+        "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super",
+        "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become", "box",
+        "do", "final", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+    ] {
+        let let_code =
+            if kw == "mut" { "E_ANNEAL_IMPURE_SPEC_EXPR" } else { "E_ANNEAL_SPEC_SYNTAX" };
+        let pat_code = if matches!(kw, "mut" | "ref" | "box") {
+            "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"
+        } else {
+            "E_ANNEAL_SPEC_SYNTAX"
+        };
+        expect_error(
+            &wrap(&format!("ensures(|ret| {{ let {kw}: u8 = a; ret == a }})"), sig),
+            let_code,
+        );
+        expect_error(&wrap(&format!("ensures(|{kw}| a == a)"), sig), "E_ANNEAL_SPEC_SYNTAX");
+        expect_error(
+            &wrap(&format!("ensures(|ret| match a {{ {kw} @ 1 => ret == 1u8, _ => true }})"), sig),
+            pat_code,
+        );
+        if kw != "true" && kw != "false" {
+            expect_error(
+                &wrap(&format!("ensures(|ret| match a {{ {kw} => ret == a }})"), sig),
+                pat_code,
+            );
+        }
+    }
+    for clause in [
+        "requires(matches!(b, true @ true))",
+        "requires(matches!(b, false @ false))",
+        "requires(matches!(b, true @ x))",
+        "ensures(|r| match b { true @ x => r == a, _ => true })",
+        "ensures(|r| match a { fn @ (1 | 2) => r == a, _ => true })",
+        "ensures(|r| { let fn = 1u8; r == a })",
+    ] {
+        expect_error(&wrap(clause, sig), "E_ANNEAL_SPEC_SYNTAX");
+    }
+    expect_error(&wrap("ensures(|r#ret| r#ret == a)", sig), "E_ANNEAL_IMPURE_SPEC_EXPR");
+}
+
+#[test]
+fn matches_exhaustive_bool_or_pattern_lowers_cleanly() {
+    let sig = "fn f(a: u8, b: bool) -> u8";
+    for clause in [
+        "requires(matches!(b, true | false))",
+        "requires(matches!(b, false | true))",
+        "requires(!matches!(b, true | false))",
+        "requires(matches!(b, true | false) && b)",
+        "requires({ let ok = a > 0u8; matches!(ok, true | false) })",
+        "ensures(|r| r == if matches!(b, true | false) { a } else { 0u8 })",
+        "requires(matches!(b, true | false if a > 0u8))",
+        "requires(matches!(b, x @ (true | false) if x))",
+    ] {
+        let lowered = lower_one(&wrap(clause, sig))
+            .unwrap_or_else(|e| panic!("expected `{clause}` to lower cleanly: {e:?}"));
+        assert!(
+            lowered.spec_lean.contains("(let «match» : Prop :="),
+            "expected `matches!` binder in:\n{}",
+            lowered.spec_lean
+        );
+    }
+    // Type mismatch, duplicate bool patterns, unused `@` bindings, and real
+    // `match` unreachable arms must still be rejected.
+    for (clause, code) in [
+        ("requires(matches!(a, true | false))", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(matches!(b, true | true))", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        ("requires(matches!(b, true | false | true))", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        ("requires(matches!(b, x @ (true | false)))", "E_ANNEAL_UNUSED_LET"),
+        (
+            "ensures(|r| match b { true | false => r == a, _ => false })",
+            "E_ANNEAL_UNREACHABLE_MATCH_ARM",
+        ),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+}

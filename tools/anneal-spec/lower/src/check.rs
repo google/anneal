@@ -297,6 +297,18 @@ struct ArmPlan<'e, 'a> {
     binder: Option<String>,
 }
 
+/// The lowering context of a `match` or `matches!` expression.
+#[derive(Clone, Copy)]
+enum MatchMode {
+    /// A `match` in value or proposition position.
+    Expr { math: bool },
+    /// A `match` inside `max_steps` (integer scrutinees are `Nat` step counts).
+    Nat,
+    /// `matches!(scrutinee, pat [if guard])`, whose trailing `_ => false` arm
+    /// is parser-synthesized rather than user-written.
+    Matches { math: bool },
+}
+
 /// A checked `match`.
 struct MatchPlan<'e, 'a> {
     term: String,
@@ -978,7 +990,7 @@ impl<'a> Env<'a> {
                 Ok(format!("({prefix}{})", env.lower_nat(body, &mut body_facts)?))
             }
             ExprKind::Match(s, arms) => {
-                let plan = self.plan_match(s, arms, e.span, false, true, facts)?;
+                let plan = self.plan_match(s, arms, e.span, MatchMode::Nat, facts)?;
                 let mut terms = Vec::new();
                 for arm in &plan.arms {
                     let t = arm.env.lower_nat(&arm.arm.body, &mut arm.facts.clone())?;
@@ -1254,7 +1266,7 @@ impl<'a> Env<'a> {
                 Ok(wrap_low(&prefix, &lean_ident(&b.name), low))
             }
             ExprKind::Match(s, arms) => {
-                let plan = self.plan_match(s, arms, e.span, math, false, facts)?;
+                let plan = self.plan_match(s, arms, e.span, MatchMode::Expr { math }, facts)?;
                 let mut lows = Vec::new();
                 for arm in &plan.arms {
                     let low = arm.env.lower(&arm.arm.body, math, &mut arm.facts.clone())?;
@@ -1286,7 +1298,7 @@ impl<'a> Env<'a> {
             // When it holds, that arm's facts hold, and when it fails, the
             // catch-all's do, apart from facts about the arm's binding.
             ExprKind::Matches(s, arms) => {
-                let plan = self.plan_match(s, arms, e.span, math, false, facts)?;
+                let plan = self.plan_match(s, arms, e.span, MatchMode::Matches { math }, facts)?;
                 let (arm, rest) = (&plan.arms[0], &plan.arms[1]);
                 let cond = arm.cond.clone().expect("the parser rejects a catch-all `matches!`");
                 // The arm's binding, from `name @ pat` or a name pattern.
@@ -1329,19 +1341,23 @@ impl<'a> Env<'a> {
     /// scrutinee's Lean term and kind, and for each arm the condition under
     /// which it is taken, the environment and facts of its body, and the
     /// binding of its pattern name. Each arm's facts are those that hold when
-    /// the earlier arms are not taken and it is. In `max_steps` (`nat`), an
-    /// integer scrutinee is a step count. Integer patterns are checked
-    /// against the scrutinee's machine type, if it has one, and against
-    /// their own suffixes.
+    /// the earlier arms are not taken and it is. In `max_steps`
+    /// (`MatchMode::Nat`), an integer scrutinee is a step count. Integer
+    /// patterns are checked against the scrutinee's machine type, if it has
+    /// one, and against their own suffixes.
     fn plan_match<'e>(
         &self,
         s: &Expr,
         arms: &'e [Arm],
         span: Span,
-        math: bool,
-        nat: bool,
+        mode: MatchMode,
         facts: &[String],
     ) -> Result<MatchPlan<'e, 'a>, Diagnostic> {
+        let (math, nat, synthetic_fallback) = match mode {
+            MatchMode::Expr { math } => (math, false, false),
+            MatchMode::Nat => (false, true, false),
+            MatchMode::Matches { math } => (math, false, true),
+        };
         let scratch = Uses::default();
         let probe = self.probe(&scratch);
         let no_unit = || type_error(s.span, "a `match` cannot examine a `()`");
@@ -1435,7 +1451,9 @@ impl<'a> Env<'a> {
         let mut plans = Vec::new();
         let mut binder_used = false;
         for (i, arm) in arms.iter().enumerate() {
-            if catch_all || seen_bools == [true, true] {
+            if (catch_all || seen_bools == [true, true])
+                && !(synthetic_fallback && i + 1 == arms.len())
+            {
                 return Err(unreachable_arm(arm.span, "earlier arms already match every value"));
             }
             // A guarded arm falls through when its guard fails, so its
