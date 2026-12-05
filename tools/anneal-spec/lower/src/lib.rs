@@ -173,6 +173,16 @@ impl Options {
                     self.scope, cap.scope
                 ));
             }
+            if self.format == Format::V2Specs {
+                if let Some(cap_panic) = cap.panic {
+                    if cap_panic != self.panic {
+                        return Err(format!(
+                            "`Options::panic` ({:?}) conflicts with capture JSON panic ({:?})",
+                            self.panic, cap_panic
+                        ));
+                    }
+                }
+            }
         }
         match self.format {
             Format::V1 | Format::V2Specs if self.crate_slug.is_some() => {

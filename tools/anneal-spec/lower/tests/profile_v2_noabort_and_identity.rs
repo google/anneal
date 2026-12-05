@@ -823,11 +823,33 @@ fn emit_checks_accepts_may_abort_and_no_abort_and_respects_panic_mode() {
     assert!(ok.wrappers_rs.contains("f_no_abort"), "{}", ok.wrappers_rs);
     // Under `--panic unwind` (the default for `emit_checks`), `may_abort`
     // forbids unwinding (`noUnwind := true`), so `catch_unwind` must still
-    // reject `Err(_)`.
+    // reject `Err(_)`, while skipping the generated property test (`#[ignore]`)
+    // and recording `may_abort` in `unchecked_clauses` because process aborts
+    // cannot be caught in-process.
     let report: Value = serde_json::from_str(&ok.report_json).unwrap();
     let fns = report["functions"].as_array().unwrap();
     let f_may_abort_unwind = fns.iter().find(|f| f["function"] == "f_may_abort").unwrap();
     assert_eq!(f_may_abort_unwind["no_panic"], true, "{f_may_abort_unwind}");
+    assert_eq!(
+        f_may_abort_unwind["harness_skipped_reason"],
+        "contract permits process abort (`may_abort`)",
+        "{f_may_abort_unwind}"
+    );
+    assert!(
+        f_may_abort_unwind["unchecked_clauses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["clause_kind"] == "may_abort" && u["clause_role"] == "effect"),
+        "{f_may_abort_unwind}"
+    );
+    assert!(
+        ok.tests_rs.contains("#[ignore = \"contract permits process abort (`may_abort`)\"]"),
+        "{}",
+        ok.tests_rs
+    );
+    let f_no_abort_unwind = fns.iter().find(|f| f["function"] == "f_no_abort").unwrap();
+    assert!(f_no_abort_unwind["harness_skipped_reason"].is_null(), "{f_no_abort_unwind}");
 
     let abort_opts =
         EmitChecksOptions { panic: PanicStrategy::Abort, ..EmitChecksOptions::default() };
@@ -838,6 +860,18 @@ fn emit_checks_accepts_may_abort_and_no_abort_and_respects_panic_mode() {
     let fns_abort = report_abort["functions"].as_array().unwrap();
     let f_may_abort_abort = fns_abort.iter().find(|f| f["function"] == "f_may_abort").unwrap();
     assert_eq!(f_may_abort_abort["no_panic"], false, "{f_may_abort_abort}");
+    assert_eq!(
+        f_may_abort_abort["harness_skipped_reason"], "contract permits process abort (`may_abort`)",
+        "{f_may_abort_abort}"
+    );
+    assert!(
+        f_may_abort_abort["unchecked_clauses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["clause_kind"] == "may_abort" && u["clause_role"] == "effect"),
+        "{f_may_abort_abort}"
+    );
 
     let src_unwind = Source {
         label: "unwind_spec.rs".into(),
@@ -849,4 +883,139 @@ fn emit_checks_accepts_may_abort_and_no_abort_and_respects_panic_mode() {
         panic!("emit_checks under --panic abort must reject may_unwind");
     };
     assert_eq!(errs[0].diag.code, "E_ANNEAL_MAY_UNWIND_UNDER_ABORT");
+}
+
+#[test]
+fn v2_specs_capture_json_panic_parity_non_zero_and_never_help() {
+    // 1. `capture.json` with `"panic": "unwind"` is adopted by CLI
+    //    `--format v2-specs --capture-json`, while conflicting `--panic abort`
+    //    fails closed both in CLI and `Options::validate`.
+    let dir = Scratch::new("panic_parity");
+    let spec_path = dir.0.join("spec.rs");
+    let cap_path = dir.0.join("capture.json");
+    let out_dir = dir.0.join("out");
+    fs::write(
+        &spec_path,
+        "anneal::external_spec! {\n\
+            #[anneal::spec(may_unwind)]\n\
+            fn f(x: u32) -> u32;\n\
+        }\n",
+    )
+    .unwrap();
+    let cap_unwind_json = json!({
+        "program": {
+            "scope": "unit",
+            "mir_profile_version": 2,
+            "panic": "unwind",
+            "bodies": [{
+                "identity": "rust-path-v1::f",
+                "is_unsafe": false,
+                "arg_count": 1,
+                "local_tys": [u32_ty(), u32_ty()]
+            }]
+        }
+    })
+    .to_string();
+    fs::write(&cap_path, &cap_unwind_json).unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_anneal-spec-lower");
+    let ok_out = Command::new(bin)
+        .args(["--format", "v2-specs", "--capture-json"])
+        .arg(&cap_path)
+        .arg("--out-dir")
+        .arg(&out_dir)
+        .arg(&spec_path)
+        .output()
+        .expect("run anneal-spec-lower with unwind capture");
+    assert!(ok_out.status.success(), "stderr:\n{}", String::from_utf8_lossy(&ok_out.stderr));
+    let generated = fs::read_to_string(out_dir.join("Spec.lean")).unwrap();
+    assert!(generated.contains("noUnwind := false"), "{generated}");
+
+    let conflict_out = Command::new(bin)
+        .args(["--format", "v2-specs", "--panic", "abort", "--capture-json"])
+        .arg(&cap_path)
+        .arg("--out-dir")
+        .arg(dir.0.join("out_conflict"))
+        .arg(&spec_path)
+        .output()
+        .expect("run anneal-spec-lower with conflicting --panic");
+    assert_eq!(conflict_out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&conflict_out.stderr).contains("conflicts with capture JSON panic"),
+        "{}",
+        String::from_utf8_lossy(&conflict_out.stderr)
+    );
+
+    let cap_unwind = parse_capture_json(&cap_unwind_json).unwrap();
+    assert_eq!(cap_unwind.panic, Some(PanicStrategy::Unwind));
+    let err = Options {
+        format: Format::V2Specs,
+        panic: PanicStrategy::Abort,
+        capture: Some(cap_unwind),
+        ..Options::default()
+    }
+    .validate()
+    .unwrap_err();
+    assert!(err.contains("conflicts with capture JSON panic"), "{err}");
+
+    let bad_panic_err = parse_capture_json(
+        &json!({
+            "program": { "scope": "unit", "mir_profile_version": 2, "panic": "bogus", "bodies": [] }
+        })
+        .to_string(),
+    )
+    .unwrap_err();
+    assert!(bad_panic_err.contains("unsupported capture panic strategy"), "{bad_panic_err}");
+
+    // 2. `capture_ty_to_lean` and `ty_contains_raw_ptr` handle `non_zero`
+    //    types in unannotated safe callees.
+    let cap_nz = parse_capture_json(
+        &json!({
+            "program": {
+                "scope": "unit",
+                "mir_profile_version": 2,
+                "bodies": [
+                    {
+                        "identity": "rust-path-v1::caller",
+                        "is_unsafe": false,
+                        "arg_count": 1,
+                        "local_tys": [u32_ty(), u32_ty()]
+                    },
+                    {
+                        "identity": "rust-path-v1::nz_helper",
+                        "is_unsafe": false,
+                        "arg_count": 1,
+                        "local_tys": [
+                            {"kind": "non_zero", "width": "i32", "signed": false},
+                            {"kind": "non_zero", "width": "i32", "signed": false}
+                        ]
+                    }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let nz_sig = cap_nz.bodies[1].signature.as_ref().expect("non_zero signature should lower");
+    assert_eq!(nz_sig.ret_lean, ".nonZero .i32 false");
+    assert_eq!(nz_sig.params_lean, vec![".nonZero .i32 false"]);
+    assert!(!cap_nz.bodies[1].has_raw_ptr_local);
+
+    // 3. `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` help under `--format v2-specs
+    //    --panic abort` suggests `may_abort` and omits `may_unwind`.
+    let never_src = [Source {
+        label: "never.rs".into(),
+        text: "anneal::external_spec! { #[anneal::spec(no_panic)] fn die() -> !; }".into(),
+        module: Vec::new(),
+    }];
+    let errs = lower_with(
+        &never_src,
+        &Options { format: Format::V2Specs, panic: PanicStrategy::Abort, ..Options::default() },
+    )
+    .err()
+    .expect("bare never fn must fail");
+    assert_eq!(errs[0].diag.code, "E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS");
+    let help = errs[0].diag.help.as_deref().unwrap_or("");
+    assert!(help.contains("may_abort"), "{help}");
+    assert!(!help.contains("may_unwind"), "{help}");
 }

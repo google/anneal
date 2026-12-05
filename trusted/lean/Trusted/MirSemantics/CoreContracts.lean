@@ -38,7 +38,8 @@ aligned with pinned `rustc` (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 - `core::num` scalar methods (`is_multiple_of`, `next_multiple_of`, `div_ceil`,
   `checked_{add,mul,sub,shl}`, `saturating_add`, `wrapping_{shl,shr}`,
   `leading_zeros`, `count_ones`, `trailing_zeros`, `next_power_of_two`,
-  `overflowing_{add,sub,mul}`)
+  `is_power_of_two`, `overflowing_{add,sub,mul}`) and
+  `core::num::NonZero::{get, new, new_unchecked}`
 - `core::cmp::{min, max}` and `PartialEq::{eq, ne}` on `()` and `&int`
 - `core::default::Default::default` on primitive integers and `bool`
 - `core::slice::{is_empty, split_at, split_at_mut}`
@@ -592,6 +593,20 @@ Upstream implementations for non-helper arms:
 - `wrapping_{shl,shr}` (`library/core/src/num/uint_macros.rs:2836,2880` and
   `int_macros.rs:2400,2437`): `self.unchecked_shl(rhs & (Self::BITS - 1))`
   (equivalent to `rhs % BITS` for power-of-2 integer widths)
+- `<uint>::is_power_of_two` (`library/core/src/num/uint_macros.rs:3859-3861`):
+  `pub const fn is_power_of_two(self) -> bool { self.count_ones() == 1 }`
+- `NonZero::new` (`library/core/src/num/nonzero.rs:404-408`):
+  `pub const fn new(n: T) -> Option<Self> { unsafe {`
+  `intrinsics::transmute_unchecked(n) } }` (returns `None` when `n == 0` and
+  `Some(NonZero(n))` otherwise)
+- `NonZero::new_unchecked` (`library/core/src/num/nonzero.rs:421-436`):
+  `match Self::new(n) { Some(n) => n, None => {`
+  `ub_checks::assert_unsafe_precondition!(check_language_ub, ..., () => false);`
+  `intrinsics::unreachable() } }` (immediate language UB `.undefined` on `0`)
+- `NonZero::get` (`library/core/src/num/nonzero.rs:483-503`):
+  `pub const fn get(self) -> T { unsafe { intrinsics::transmute_unchecked(self) } }`
+  (returns the underlying non-zero primitive; an invalid zero value faults
+  `.undefined`)
 - `Ord::min` (`library/core/src/cmp.rs:1073-1078`):
   `if other < self { other } else { self }` (returns `self` on equal values)
 - `Ord::max` (`library/core/src/cmp.rs:1034-1039`):

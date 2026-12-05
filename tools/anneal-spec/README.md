@@ -492,7 +492,7 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_PURE_RECURSION` | recursive helpers |
 | `E_ANNEAL_UNSUPPORTED_CLAUSE` / `E_ANNEAL_UNKNOWN_CLAUSE` / `E_ANNEAL_UNKNOWN_ATTRIBUTE` / `E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE` | clauses outside profile v1 or unknown `#[anneal::feature(<id>)]` identifiers |
 | `E_ANNEAL_UNSUPPORTED_TYPE` / `E_ANNEAL_SPEC_UNSUPPORTED_EXPR` | types, expressions, and `match` patterns outside profile v1 |
-| `E_ANNEAL_DUPLICATE_TARGET` / `E_ANNEAL_DUPLICATE_CLAUSE` / `E_ANNEAL_DUPLICATE_HELPER` / `E_ANNEAL_CONFLICTING_EFFECTS` / `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` | duplicates, conflicting effect qualifiers, and bare `-> !` total-normal specs |
+| `E_ANNEAL_DUPLICATE_TARGET` / `E_ANNEAL_DUPLICATE_CLAUSE` / `E_ANNEAL_DUPLICATE_HELPER` / `E_ANNEAL_CONFLICTING_EFFECTS` / `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` / `E_ANNEAL_MAY_UNWIND_UNDER_ABORT` | duplicates, conflicting effect qualifiers, bare `-> !` total-normal specs, and `may_unwind` under `--panic abort` |
 | `E_ANNEAL_IGNORED_ATTRIBUTE` | an `anneal::` item in a position the lowering does not read |
 | `E_ANNEAL_BARE_OR_COMPOUND_CFG` | any use of the `anneal` cfg other than `cfg_attr(anneal, ..)` enabling `anneal::` specification attributes, and the identifier `anneal` anywhere but there or in an `anneal::` path |
 | `E_ANNEAL_CLAIM_COLLISION` | a claim derived from an item's path that equals another item's claim |

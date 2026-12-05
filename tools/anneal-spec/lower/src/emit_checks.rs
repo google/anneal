@@ -306,7 +306,8 @@ pub fn emit_checks(
         let mut requires_exprs = Vec::new();
         let mut safety_exprs = Vec::new();
         let mut ensures_exprs = Vec::new();
-        let (mut may_panic, mut may_unwind, mut may_diverge) = (false, false, false);
+        let (mut may_panic, mut may_unwind, mut may_abort, mut may_diverge) =
+            (false, false, false, false);
         let mut explicit_terminates_span: Option<Span> = None;
         let file_q_spans = quant_call_spans.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
         let file_sm = &san_maps[f.file];
@@ -343,16 +344,32 @@ pub fn emit_checks(
                     Effect::MayPanic => may_panic = true,
                     Effect::MayUnwind => may_unwind = true,
                     Effect::MayAbort => {
+                        may_abort = true;
                         // Under `--panic unwind`, `may_abort` permits process
                         // aborts while still forbidding unwinds
                         // (`noUnwind := true`), so `catch_unwind` must reject
                         // caught unwinds (`Err(_)`). Under `--panic abort`,
                         // Rust panics abort rather than unwind (so host
                         // `catch_unwind` tests cannot distinguish `may_abort`
-                        // from `may_panic`).
+                        // from `may_panic`). In either panic mode, process
+                        // aborts cannot be caught in-process, so record an
+                        // `UncheckedClause` and skip the generated property
+                        // test harness.
                         if opts.panic == crate::PanicStrategy::Abort {
                             may_panic = true;
                         }
+                        let src = &sources[f.file];
+                        fn_unchecked.push(UncheckedClause {
+                            function: f.path.clone(),
+                            clause_kind: "may_abort".to_string(),
+                            clause_role: "effect".to_string(),
+                            reason: "contract permits process abort (`may_abort`); process \
+                                     aborts cannot be caught in-process, so the property test \
+                                     is ignored"
+                                .to_string(),
+                            file: Some(src.label.clone()),
+                            span: Some(SourceMap::new(&src.text).span(c.span)),
+                        });
                     }
                     Effect::MayDiverge => {
                         may_diverge = true;
@@ -406,6 +423,8 @@ pub fn emit_checks(
         let no_panic = !may_panic && !may_unwind;
         let skip_harness_reason = if may_diverge {
             Some("contract permits divergence (`may_diverge`)")
+        } else if may_abort {
+            Some("contract permits process abort (`may_abort`)")
         } else if has_unchecked_pre {
             Some("non-executable quantifier in precondition; cannot filter valid inputs")
         } else {

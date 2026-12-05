@@ -248,6 +248,17 @@ fn run() -> Result<ExitCode, String> {
                 opts.scope, parsed.scope
             ));
         }
+        if opts.format == Format::V2Specs {
+            if let Some(cap_panic) = parsed.panic {
+                if panic_given && cap_panic != opts.panic {
+                    return Err(format!(
+                        "--panic {:?} conflicts with capture JSON panic {:?}",
+                        opts.panic, cap_panic
+                    ));
+                }
+                opts.panic = cap_panic;
+            }
+        }
         opts.scope = parsed.scope;
         opts.capture = Some(parsed);
     }

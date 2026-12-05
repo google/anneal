@@ -3890,16 +3890,28 @@ pub(crate) fn lower_fn_with_quant_uses_and_mode(
         && requires.is_empty()
         && safety_only.is_empty()
     {
+        let never_help = match (format, panic) {
+            (crate::Format::V2Specs, crate::PanicStrategy::Abort) => {
+                "add `may_panic` (or `may_abort`) for a panic/abort sink, `may_diverge` for an \
+                 infinite loop, or `requires`/`safety_requires` if entry is constrained"
+            }
+            (crate::Format::V2Specs, crate::PanicStrategy::Unwind) => {
+                "add `may_panic`, `may_unwind`, or `may_abort` for a panic/abort sink, \
+                 `may_diverge` for an infinite loop, or `requires`/`safety_requires` if entry is \
+                 constrained"
+            }
+            _ => {
+                "add `may_panic` (or `may_unwind`) for a panic sink, `may_diverge` for an \
+                 infinite loop, or `requires`/`safety_requires` if entry is constrained"
+            }
+        };
         errors.push(
             Diagnostic::new(
                 "E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS",
                 f.attr_span,
                 "`-> !` function cannot return normally",
             )
-            .help(
-                "add `may_panic` (or `may_unwind`) for a panic sink, `may_diverge` for an \
-                 infinite loop, or `requires`/`safety_requires` if entry is constrained",
-            ),
+            .help(never_help),
         );
     }
     let mut facts = Vec::new();
