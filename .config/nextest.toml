@@ -15,6 +15,12 @@ retries = 0
 slow-timeout = { period = "30s", terminate-after = 4 }
 fail-fast = false
 
+# Serialize tests that copy the real Lean sysroot (~2.85 GiB) into `/tmp` so
+# process-per-test `cargo nextest` runs preserve the `/tmp` tmpfs headroom that
+# in-process `lock_sysroot_copy()` guarded under `cargo test`.
+[test-groups.sysroot-copy]
+max-threads = 1
+
 # Heavy integration binaries and corpus runners that spawn multiple Lean
 # workers per test. `selected_unit_normalization_and_boundary_rejections`
 # (21 sequential `cargo anneal verify` calls, 7 full Lean verifications) and
@@ -41,9 +47,13 @@ threads-required = 4
 slow-timeout = { period = "120s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-filter = 'binary(boundary_audit) | binary(target_audit) | test(/verifies_scalar_spec_corpus|selected_unit_normalization_and_boundary_rejections|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source|live_demand_driven_|unpinned_admission_tests/)'
+filter = 'binary(boundary_audit) | binary(target_audit) | test(/verifies_scalar_spec_corpus|selected_unit_normalization_and_boundary_rejections|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source|target::tests::live_|target::tests::pinned_|colon_in_stage_dir_succeeds_across_tier2|unpinned_admission_tests|verify::tests::proof_failed_export_lean_lib_fails_closed_on_ledger_or_fs_error|stage::process_tests::unpinned_bazel_runfiles_admission_and_fail_closed_symlink_guards_end_to_end/)'
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = 'test(/target::unpinned_admission_tests::tool_admission_rejects_(missing_tampered_or_symlinked_comparator_binary|tampered_or_injected_lean_runtime_shared_lib|tampered_real_lean_sysroot_before_inspector_runs)|stage::process_tests::unpinned_bazel_runfiles_admission_and_fail_closed_symlink_guards_end_to_end/)'
+test-group = "sysroot-copy"
 
 # End-to-end bundled `Anneal.AiPcc` tests compile `AiPcc` plus capture
 # `zerocopy/src/` inside `cargo-anneal verify`.

@@ -206,11 +206,11 @@ class OmnibusPackWiringTests(unittest.TestCase):
         self.assertIn('stage_ws_toolchain_root "$INSTALL_ROOT"', ws_test)
         self.assertNotIn("build_omnibus_archive", ws_test)
         self.assertNotIn("--zstd", ws_test)
-        # `ws-test` routes `check_mir_differential.py` and the 4-thread heavy
-        # test groups onto distinct light tail shards while metadata/doc checks
-        # live exclusively in `ws-meta`.
-        self.assertIn('parse_ws_shard_spec "$SHARD_SPEC"', ws_test)
-        self.assertIn('ws_test_slot_matches "$WS_SHARD_INDEX" "$WS_SHARD_TOTAL"', ws_test)
+        # `ws-test` routes `check_mir_differential.py` and the four 4-thread
+        # heavy test groups onto dedicated `heavy-*` shards while metadata/doc
+        # checks live exclusively in `ws-meta`.
+        self.assertIn('parse_ws_test_shard_spec "$SHARD_SPEC"', ws_test)
+        self.assertIn('WS_SHARD_KIND" == "heavy-diff"', ws_test)
         self.assertIn("ci/check_mir_differential.py", ws_test)
         self.assertIn('-E "not (${WS_HEAVY_ALL})"', ws_test)
 
@@ -1984,25 +1984,35 @@ class HostAwareWorkerScalingTests(unittest.TestCase):
 
 
 class WsTestShardRebalanceTests(unittest.TestCase):
-    """Pin `ws-test` shard spec parsing, slot coverage, and heavy filter lockstep."""
+    """Pin `ws-test`, `ws-meta`, and `dogfood-full` sharding and union lockstep."""
 
     @staticmethod
-    def _extract_slot_blocks(ws_body: str) -> list[tuple[int, str]]:
+    def _extract_heavy_blocks(ws_body: str) -> list[tuple[str, str]]:
         return [
-            (int(m.group(1)), m.group(2))
+            (m.group(1), m.group(2))
             for m in re.finditer(
-                r'if ws_test_slot_matches "\$WS_SHARD_INDEX" "\$WS_SHARD_TOTAL" (\d+); then\n'
+                r'if \[\[ "\$WS_SHARD_KIND" == "(heavy-[a-z-]+)" \|\| "\$WS_SHARD_KIND" == "all" \]\]; then\n'
                 r"(.*?)\n    fi",
                 ws_body,
                 re.S,
             )
         ]
 
-    def test_parse_ws_shard_spec_accepts_valid_and_rejects_malformed(self) -> None:
+    def test_parse_ws_test_shard_spec_accepts_valid_and_rejects_malformed(self) -> None:
         fn_src = shell_function(
-            SCRIPT.read_text(encoding="utf-8"), "parse_ws_shard_spec"
+            SCRIPT.read_text(encoding="utf-8"), "parse_ws_test_shard_spec"
         )
-        for spec, expected in (("1/1", "1 1"), ("1/20", "1 20"), ("20/20", "20 20")):
+        valid_cases = (
+            ("1/1", "all 1 1"),
+            ("1/20", "partition 1 20"),
+            ("20/20", "partition 20 20"),
+            ("heavy-diff", "heavy-diff  "),
+            ("heavy-corresp", "heavy-corresp  "),
+            ("heavy-cyclic", "heavy-cyclic  "),
+            ("heavy-batch", "heavy-batch  "),
+            ("heavy-kernel-physics", "heavy-kernel-physics  "),
+        )
+        for spec, expected in valid_cases:
             with self.subTest(valid=spec):
                 proc = subprocess.run(
                     [
@@ -2010,7 +2020,7 @@ class WsTestShardRebalanceTests(unittest.TestCase):
                         "-euo",
                         "pipefail",
                         "-c",
-                        f'{fn_src}\nparse_ws_shard_spec "$1"\necho "$WS_SHARD_INDEX $WS_SHARD_TOTAL"',
+                        f'{fn_src}\nparse_ws_test_shard_spec "$1"\nprintf "%s %s %s" "$WS_SHARD_KIND" "$WS_SHARD_INDEX" "$WS_SHARD_TOTAL"',
                         "parse",
                         spec,
                     ],
@@ -2018,9 +2028,20 @@ class WsTestShardRebalanceTests(unittest.TestCase):
                     text=True,
                     check=True,
                 )
-                self.assertEqual(proc.stdout.strip(), expected)
+                self.assertEqual(proc.stdout, expected)
 
-        for bad in ("", "0/20", "21/20", "1/0", "01/20", "foo", "1/2/3", "-1/20"):
+        for bad in (
+            "",
+            "0/20",
+            "21/20",
+            "1/0",
+            "01/20",
+            "heavy-unknown",
+            "all",
+            "partition",
+            "1/2/3",
+            "-1/20",
+        ):
             with self.subTest(invalid=bad):
                 proc = subprocess.run(
                     [
@@ -2028,7 +2049,7 @@ class WsTestShardRebalanceTests(unittest.TestCase):
                         "-euo",
                         "pipefail",
                         "-c",
-                        f'{fn_src}\nparse_ws_shard_spec "$1"',
+                        f'{fn_src}\nparse_ws_test_shard_spec "$1"',
                         "parse",
                         bad,
                     ],
@@ -2038,51 +2059,9 @@ class WsTestShardRebalanceTests(unittest.TestCase):
                 )
                 self.assertNotEqual(proc.returncode, 0, bad)
 
-    def test_ws_test_slot_matches_covers_every_workload_exactly_once(self) -> None:
+    def test_heavy_filter_union_checks_toml_and_nextest_toml_lockstep(self) -> None:
         text = SCRIPT.read_text(encoding="utf-8")
         ws_body = case_branch(text, "ws-test")
-        fn_src = shell_function(text, "ws_test_slot_matches")
-        slot_blocks = self._extract_slot_blocks(ws_body)
-        offsets = [off for off, _ in slot_blocks]
-        self.assertEqual(len(offsets), 5, f"expected 5 slot blocks, got {offsets}")
-        self.assertEqual(len(set(offsets)), len(offsets), f"colliding offsets: {offsets}")
-        # Verify exact-once assignment across shard counts in (1,2,4,5,10,20).
-        offsets_str = " ".join(str(o) for o in offsets)
-        script = (
-            fn_src
-            + "\n"
-            + 'total="$1"\n'
-            + f"for off in {offsets_str}; do\n"
-            + '  matched=""\n'
-            + '  for ((idx = 1; idx <= total; idx++)); do\n'
-            + '    if ws_test_slot_matches "$idx" "$total" "$off"; then\n'
-            + '      matched+="${matched:+,}${idx}"\n'
-            + "    fi\n"
-            + "  done\n"
-            + '  echo "${off}=${matched}"\n'
-            + "done\n"
-        )
-        for total in (1, 2, 4, 5, 10, 20):
-            with self.subTest(total=total):
-                proc = subprocess.run(
-                    ["bash", "-euo", "pipefail", "-c", script, "slots", str(total)],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                assigned: dict[int, list[int]] = {}
-                for line in proc.stdout.strip().splitlines():
-                    off_s, idx_s = line.split("=", 1)
-                    idxs = [int(x) for x in idx_s.split(",") if x]
-                    self.assertEqual(len(idxs), 1, f"total={total} off={off_s}: {idxs}")
-                    assigned[int(off_s)] = idxs
-                if total == 20:
-                    slots_20 = {idxs[0] for idxs in assigned.values()}
-                    self.assertEqual(slots_20, {11, 12, 13, 14, 15})
-                    self.assertNotIn(1, slots_20)
-
-    def test_heavy_filter_union_and_nextest_toml_lockstep(self) -> None:
-        ws_body = case_branch(SCRIPT.read_text(encoding="utf-8"), "ws-test")
         # Extract every WS_HEAVY_* definition and verify union + execution.
         heavy_defs = dict(
             re.findall(r"^\s*(WS_HEAVY_[A-Z_]+)='([^']+)'$", ws_body, re.M)
@@ -2102,10 +2081,14 @@ class WsTestShardRebalanceTests(unittest.TestCase):
         self.assertEqual(len(union_vars), len(heavy_defs))
         self.assertIn('-E "not (${WS_HEAVY_ALL})"', ws_body)
 
-        slot_blocks = self._extract_slot_blocks(ws_body)
+        heavy_blocks = self._extract_heavy_blocks(ws_body)
+        heavy_names = [name for name, _ in heavy_blocks]
+        self.assertEqual(len(heavy_names), 5, f"expected 5 heavy blocks, got {heavy_names}")
+        self.assertEqual(len(set(heavy_names)), len(heavy_names))
+
         executed_vars: list[str] = []
         diff_blocks = 0
-        for _off, body in slot_blocks:
+        for _name, body in heavy_blocks:
             if "ci/check_mir_differential.py" in body:
                 diff_blocks += 1
             for var in re.findall(r'-E "\$\{(WS_HEAVY_[A-Z_]+)\}"', body):
@@ -2113,6 +2096,17 @@ class WsTestShardRebalanceTests(unittest.TestCase):
                 executed_vars.append(var)
         self.assertEqual(diff_blocks, 1)
         self.assertEqual(sorted(executed_vars), sorted(heavy_defs))
+
+        # Matrix in `ci/checks.toml` must cover every dedicated heavy shard and
+        # the full `1/N..N/N` partition range without gaps or duplicates.
+        checks_cfg = tomllib.loads(CHECKS_TOML.read_text(encoding="utf-8"))
+        checks_by_id = {c["id"]: c for c in checks_cfg["checks"]}
+        ws_matrix = checks_by_id["anneal-ws-test"]["matrix"]["shard"]
+        self.assertEqual(len(ws_matrix), len(set(ws_matrix)))
+        matrix_heavy = [s for s in ws_matrix if s.startswith("heavy-")]
+        matrix_parts = [s for s in ws_matrix if not s.startswith("heavy-")]
+        self.assertEqual(sorted(matrix_heavy), sorted(heavy_names))
+        self.assertEqual(matrix_parts, [f"{i}/20" for i in range(1, 21)])
 
         # Bidirectional lockstep with all threads-required = 4 overrides in
         # `.config/nextest.toml`.
@@ -2129,6 +2123,531 @@ class WsTestShardRebalanceTests(unittest.TestCase):
                     clause = clause[1:-1].strip()
                 nextest_clauses.add(clause)
         self.assertEqual(set(heavy_defs.values()), nextest_clauses)
+
+    def test_ws_meta_shard_spec_and_matrix_coverage(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        fn_src = shell_function(text, "parse_ws_meta_shard_spec")
+        for spec, expected in (("1/1", "1 1"), ("1/2", "1 2"), ("2/2", "2 2")):
+            with self.subTest(valid=spec):
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        f'{fn_src}\nparse_ws_meta_shard_spec "$1"\necho "$WS_META_SHARD_INDEX $WS_META_SHARD_TOTAL"',
+                        "parse",
+                        spec,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(proc.stdout.strip(), expected)
+
+        for bad in ("", "0/2", "3/2", "1/0", "01/2", "foo", "1/2/3"):
+            with self.subTest(invalid=bad):
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        f'{fn_src}\nparse_ws_meta_shard_spec "$1"',
+                        "parse",
+                        bad,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, bad)
+
+        ws_meta = case_branch(text, "ws-meta")
+        self.assertIn('WS_META_SHARD_SPEC="${WS_META_SHARD_SPEC:-1/1}"', ws_meta)
+        self.assertIn('parse_ws_meta_shard_spec "$WS_META_SHARD_SPEC"', ws_meta)
+        self.assertIn('--partition "count:${WS_META_SHARD_SPEC}"', ws_meta)
+        self.assertIn("if (( WS_META_SHARD_INDEX == 1 )); then", ws_meta)
+        self.assertIn(
+            "if (( WS_META_SHARD_INDEX == WS_META_SHARD_TOTAL )); then", ws_meta
+        )
+
+        checks_cfg = tomllib.loads(CHECKS_TOML.read_text(encoding="utf-8"))
+        checks_by_id = {c["id"]: c for c in checks_cfg["checks"]}
+        meta_matrix = checks_by_id["anneal-ws-meta"]["matrix"]["shard"]
+        self.assertEqual(meta_matrix, ["1/2", "2/2"])
+
+        # Lock `ws-meta` cold-compiling live Lean unit tests to the 240s /
+        # `threads-required = 2` override in `.config/nextest.toml`.
+        nextest_cfg = tomllib.loads(
+            (REPO_ROOT / ".config" / "nextest.toml").read_text(encoding="utf-8")
+        )
+        slow_2t_filters = [
+            ov["filter"]
+            for ov in nextest_cfg["profile"]["default"]["overrides"]
+            if ov.get("threads-required") == 2
+            and ov.get("slow-timeout") == {"period": "60s", "terminate-after": 4}
+        ]
+        self.assertTrue(slow_2t_filters, "missing 240s threads-required=2 override")
+        combined_2t = " | ".join(slow_2t_filters)
+        self.assertNotIn("pinned_dual_engine_", combined_2t)
+        for token in (
+            "target::tests::live_",
+            "target::tests::pinned_",
+            "colon_in_stage_dir_succeeds_across_tier2",
+            "unpinned_admission_tests",
+            "verify::tests::proof_failed_export_lean_lib_fails_closed_on_ledger_or_fs_error",
+            "stage::process_tests::unpinned_bazel_runfiles_admission_and_fail_closed_symlink_guards_end_to_end",
+        ):
+            self.assertIn(token, combined_2t)
+
+        # Verify the `test(/.../)` regexes cover every `target::tests::pinned_*`
+        # cold-Lean test (including standalone and forged-olean siblings), the
+        # live-Lean ledger-export test in `verify.rs`, and the full-sysroot
+        # Bazel-runfiles test in `stage.rs`, without matching unrelated fast
+        # `pinned_*` tests.
+        regexes = [
+            re.compile(m)
+            for flt in slow_2t_filters
+            for m in re.findall(r"test\(/([^/]+)/\)", flt)
+        ]
+        self.assertTrue(regexes, "expected test(/.../) regex in 240s override")
+        target_rs = (
+            REPO_ROOT / "trusted" / "cargo-anneal" / "src" / "target.rs"
+        ).read_text(encoding="utf-8")
+        pinned_target_tests = re.findall(
+            r"#\[test\]\s+fn\s+(pinned_[a-zA-Z0-9_]+)\s*\(", target_rs
+        )
+        self.assertGreaterEqual(
+            len(pinned_target_tests),
+            13,
+            f"expected >=13 #[test] fn pinned_* in target.rs, got {pinned_target_tests}",
+        )
+        for name in pinned_target_tests:
+            fqn = f"target::tests::{name}"
+            self.assertTrue(
+                any(rx.search(fqn) for rx in regexes),
+                f"240s override does not match {fqn}",
+            )
+        for required_fqn in (
+            "verify::tests::proof_failed_export_lean_lib_fails_closed_on_ledger_or_fs_error",
+            "stage::process_tests::unpinned_bazel_runfiles_admission_and_fail_closed_symlink_guards_end_to_end",
+        ):
+            self.assertTrue(
+                any(rx.search(required_fqn) for rx in regexes),
+                f"240s override does not match {required_fqn}",
+            )
+        for unrelated in (
+            "toolchain::unpinned_sysroot_tests::pinned_comparator_tools_reject_symlinks",
+            "stage::process_tests::pinned_admission_runs_version_and_prefix_inside_exec_seal",
+            "target::tests::merge_pinned_replay_enforces_parity_and_preserves_sorry_alternates",
+            "verify::tests::pinned_envelope_comparator_failures_classify_as_proof_or_tool_failed",
+        ):
+            self.assertFalse(
+                any(rx.search(unrelated) for rx in regexes),
+                f"240s override unexpectedly matched unrelated fast test {unrelated}",
+            )
+
+        # Serialize the ~2.85 GiB `/tmp` real-sysroot copy tests across nextest
+        # worker processes via a `max-threads = 1` test-group (preserving
+        # in-process `lock_sysroot_copy()` tmpfs headroom without setting
+        # `threads-required = 4`).
+        test_groups = nextest_cfg.get("test-groups", {})
+        self.assertIn("sysroot-copy", test_groups)
+        self.assertEqual(test_groups["sysroot-copy"].get("max-threads"), 1)
+        sysroot_copy_overrides = [
+            ov
+            for ov in nextest_cfg["profile"]["default"]["overrides"]
+            if ov.get("test-group") == "sysroot-copy"
+        ]
+        self.assertTrue(
+            sysroot_copy_overrides,
+            "missing [[profile.default.overrides]] assigning test-group = 'sysroot-copy'",
+        )
+        for ov in sysroot_copy_overrides:
+            self.assertNotEqual(ov.get("threads-required"), 4)
+        sysroot_copy_regexes = [
+            re.compile(m)
+            for ov in sysroot_copy_overrides
+            for m in re.findall(r"test\(/([^/]+)/\)", ov["filter"])
+        ]
+        self.assertTrue(sysroot_copy_regexes)
+        for sysroot_test in (
+            "target::unpinned_admission_tests::tool_admission_rejects_missing_tampered_or_symlinked_comparator_binary",
+            "target::unpinned_admission_tests::tool_admission_rejects_tampered_or_injected_lean_runtime_shared_lib",
+            "target::unpinned_admission_tests::tool_admission_rejects_tampered_real_lean_sysroot_before_inspector_runs",
+            "stage::process_tests::unpinned_bazel_runfiles_admission_and_fail_closed_symlink_guards_end_to_end",
+        ):
+            self.assertTrue(
+                any(rx.search(sysroot_test) for rx in sysroot_copy_regexes),
+                f"sysroot-copy test-group does not match {sysroot_test}",
+            )
+
+    def test_dogfood_shard_spec_and_matrix_coverage(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        fn_src = shell_function(text, "parse_dogfood_shard_spec")
+        valid_cases = (
+            ("all", "1 1 1 "),
+            ("starnix-and-spec", "1 0 1 "),
+            ("zerocopy-1/2", "0 1 0 1/2"),
+            ("zerocopy-2/2", "0 1 0 2/2"),
+        )
+        for spec, expected in valid_cases:
+            with self.subTest(valid=spec):
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        (
+                            f'{fn_src}\nparse_dogfood_shard_spec "$1"\n'
+                            'printf "%s %s %s %s" "$DOGFOOD_RUN_STARNIX" '
+                            '"$DOGFOOD_RUN_ZEROCOPY" "$DOGFOOD_RUN_SPEC" '
+                            '"$DOGFOOD_ZEROCOPY_SHARD"'
+                        ),
+                        "parse",
+                        spec,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(proc.stdout, expected)
+
+        for bad in (
+            "",
+            "zerocopy",
+            "zerocopy-0/2",
+            "zerocopy-3/2",
+            "zerocopy-01/2",
+            "starnix",
+            "unknown",
+        ):
+            with self.subTest(invalid=bad):
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        f'{fn_src}\nparse_dogfood_shard_spec "$1"',
+                        "parse",
+                        bad,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, bad)
+
+        # Verify `ci/checks.toml`'s `anneal-dogfood-full` matrix covers Starnix
+        # once, `anneal-spec` once, and the complete `1/N..N/N` zerocopy range.
+        checks_cfg = tomllib.loads(CHECKS_TOML.read_text(encoding="utf-8"))
+        checks_by_id = {c["id"]: c for c in checks_cfg["checks"]}
+        df_matrix = checks_by_id["anneal-dogfood-full"]["matrix"]["shard"]
+        starnix_runs = 0
+        spec_runs = 0
+        zc_slices: list[str] = []
+        for entry in df_matrix:
+            proc = subprocess.run(
+                [
+                    "bash",
+                    "-euo",
+                    "pipefail",
+                    "-c",
+                    (
+                        f'{fn_src}\nparse_dogfood_shard_spec "$1"\n'
+                        'printf "%s %s %s %s" "$DOGFOOD_RUN_STARNIX" '
+                        '"$DOGFOOD_RUN_ZEROCOPY" "$DOGFOOD_RUN_SPEC" '
+                        '"$DOGFOOD_ZEROCOPY_SHARD"'
+                    ),
+                    "parse",
+                    entry,
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parts = proc.stdout.split(" ")
+            starnix_runs += int(parts[0])
+            if int(parts[1]):
+                zc_slices.append(parts[3])
+            spec_runs += int(parts[2])
+        self.assertEqual(starnix_runs, 1)
+        self.assertEqual(spec_runs, 1)
+        self.assertEqual(zc_slices, ["1/2", "2/2"])
+
+    def test_ws_test_behavioral_dispatch_isolates_heavy_and_partition_shards(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        parse_fn = shell_function(text, "parse_ws_test_shard_spec")
+        ws_body = case_branch(text, "ws-test")
+        dispatch_start = ws_body.index("    WS_HEAVY_CORRESP=")
+        dispatch_body = ws_body[dispatch_start:]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_file = tmp_path / "cmds.log"
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            for tool in ("cargo",):
+                stub = bin_dir / tool
+                stub.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f"printf '{tool} %s\\n' \"$*\" >> '{log_file}'\n",
+                    encoding="utf-8",
+                )
+                stub.chmod(0o755)
+            # Replace `/usr/bin/python3` with a shell stub logging its args.
+            adapted = dispatch_body.replace(
+                "/usr/bin/python3", f"'{bin_dir}/py3'"
+            )
+            py_stub = bin_dir / "py3"
+            py_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'python3 %s\\n' \"$*\" >> '{log_file}'\n",
+                encoding="utf-8",
+            )
+            py_stub.chmod(0o755)
+
+            def run_dispatch(spec: str) -> list[str]:
+                log_file.unlink(missing_ok=True)
+                harness = (
+                    "set -euo pipefail\n"
+                    f"{parse_fn}\n"
+                    f'SHARD_SPEC="{spec}"\n'
+                    'parse_ws_test_shard_spec "$SHARD_SPEC"\n'
+                    f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                    f'CARGO_TARGET_DIR="{tmp_path}/target"\n'
+                    "FULL_OPT_ARGS=()\n"
+                    "build_differential_check_args() { DIFF_CHECK_ARGS=(--stub); }\n"
+                    f"{adapted}\n"
+                )
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                res = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", harness],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                return log_file.read_text(encoding="utf-8").splitlines()
+
+            part_cmds = run_dispatch("12/20")
+            self.assertEqual(len(part_cmds), 1)
+            self.assertIn("--partition count:12/20", part_cmds[0])
+            self.assertIn("not (", part_cmds[0])
+
+            batch_cmds = run_dispatch("heavy-batch")
+            self.assertEqual(len(batch_cmds), 1)
+            self.assertIn("-E binary(batch_verify)", batch_cmds[0])
+            self.assertNotIn("--partition", batch_cmds[0])
+
+            corresp_cmds = run_dispatch("heavy-corresp")
+            self.assertEqual(len(corresp_cmds), 1)
+            self.assertIn("pass2_module_isolation::correspondence", corresp_cmds[0])
+            self.assertNotIn("--partition", corresp_cmds[0])
+
+            cyclic_cmds = run_dispatch("heavy-cyclic")
+            self.assertEqual(len(cyclic_cmds), 1)
+            self.assertIn("sharded_cyclic_crate", cyclic_cmds[0])
+            self.assertNotIn("--partition", cyclic_cmds[0])
+
+            kp_cmds = run_dispatch("heavy-kernel-physics")
+            self.assertEqual(len(kp_cmds), 1)
+            self.assertIn("-E binary(kernel_physics)", kp_cmds[0])
+            self.assertNotIn("--partition", kp_cmds[0])
+
+            diff_cmds = run_dispatch("heavy-diff")
+            self.assertEqual(len(diff_cmds), 2)
+            self.assertIn("anneal-diff", diff_cmds[0])
+            self.assertIn("ci/check_mir_differential.py", diff_cmds[1])
+
+            all_cmds = run_dispatch("1/1")
+            # 1 diff build + 1 diff python + 4 heavy + 1 non-heavy partition.
+            self.assertEqual(len(all_cmds), 7)
+            self.assertIn("--partition count:1/1", all_cmds[-1])
+
+    def test_dogfood_behavioral_dispatch_isolates_starnix_zerocopy_and_spec(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        parse_fn = shell_function(text, "parse_dogfood_shard_spec")
+        df_body = case_branch(text, "dogfood-full")
+        dispatch_start = df_body.index("    if (( DOGFOOD_RUN_STARNIX )); then")
+        dispatch_body = df_body[dispatch_start:]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_file = tmp_path / "df.log"
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            bwrap_stub = bin_dir / "bwrap"
+            bwrap_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'bwrap %s\\n' \"$*\" >> '{log_file}'\n",
+                encoding="utf-8",
+            )
+            bwrap_stub.chmod(0o755)
+            starnix_dir = tmp_path / "starnix"
+            starnix_dir.mkdir()
+            cargo_home = tmp_path / "cargo-home"
+            cargo_home.mkdir()
+            (cargo_home / "config.toml").write_text("", encoding="utf-8")
+            vendor_dir = tmp_path / "vendor"
+            vendor_dir.mkdir()
+            fake_tool = bin_dir / "fake-tool"
+            fake_tool.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_tool.chmod(0o755)
+
+            adapted = (
+                dispatch_body.replace("/opt/anneal-cargo-vendor", str(vendor_dir))
+                .replace("/opt/anneal-nix/build-rustc", str(fake_tool))
+                .replace("/opt/anneal-nix/rust-toolchain/bin/cargo", str(fake_tool))
+            )
+
+            def run_df(spec: str) -> list[str]:
+                log_file.unlink(missing_ok=True)
+                harness = (
+                    "set -euo pipefail\n"
+                    f"{parse_fn}\n"
+                    f'DOGFOOD_SHARD="{spec}"\n'
+                    'parse_dogfood_shard_spec "$DOGFOOD_SHARD"\n'
+                    f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                    f'REPO_ROOT="{tmp_path}"\n'
+                    f'ZEROCOPY_ROOT="{tmp_path}/zc"\n'
+                    f'ANNEAL_STARNIX_SOURCE_DIR="{starnix_dir}"\n'
+                    f'ANNEAL_CARGO_HOME="{cargo_home}"\n'
+                    'ANNEAL_SYSROOT="/fake/sysroot"\n'
+                    'ANNEAL_TEST_INSTALL_ROOT="/fake/install"\n'
+                    'ANNEAL_TEST_TOOLS_ROOT="/fake/tools"\n'
+                    'ANNEAL_TEST_CARGO_ANNEAL="/fake/cargo-anneal"\n'
+                    'ANNEAL_CAPTURE="/fake/capture"\n'
+                    'ANNEAL_LEAN="/fake/lean"\n'
+                    'ANNEAL_TEST_JOBS="4"\n'
+                    f"{adapted}\n"
+                )
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", harness],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return log_file.read_text(encoding="utf-8").splitlines()
+
+            ss_cmds = run_df("starnix-and-spec")
+            self.assertEqual(len(ss_cmds), 3)
+            self.assertIn("ci/verify_starnix_e2e.py", ss_cmds[0])
+            self.assertIn("anneal-spec-lower", ss_cmds[1])
+            self.assertIn("ci/verify_anneal_spec_zerocopy.py", ss_cmds[2])
+
+            zc1_cmds = run_df("zerocopy-1/2")
+            self.assertEqual(len(zc1_cmds), 1)
+            self.assertIn("ci/verify_zerocopy.py", zc1_cmds[0])
+            self.assertIn("--shard 1/2", zc1_cmds[0])
+
+            zc2_cmds = run_df("zerocopy-2/2")
+            self.assertEqual(len(zc2_cmds), 1)
+            self.assertIn("ci/verify_zerocopy.py", zc2_cmds[0])
+            self.assertIn("--shard 2/2", zc2_cmds[0])
+
+            all_cmds = run_df("all")
+            self.assertEqual(len(all_cmds), 4)
+            self.assertIn("ci/verify_starnix_e2e.py", all_cmds[0])
+            self.assertIn("ci/verify_zerocopy.py", all_cmds[1])
+            self.assertNotIn("--shard", all_cmds[1])
+            self.assertIn("anneal-spec-lower", all_cmds[2])
+            self.assertIn("ci/verify_anneal_spec_zerocopy.py", all_cmds[3])
+
+    def test_ws_meta_behavioral_dispatch_splits_unit_tests_and_covers_all_steps(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        parse_fn = shell_function(text, "parse_ws_meta_shard_spec")
+        wm_body = case_branch(text, "ws-meta")
+        dispatch_start = wm_body.index("    if (( WS_META_SHARD_INDEX == 1 )); then")
+        dispatch_body = wm_body[dispatch_start:]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_file = tmp_path / "wm.log"
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            cargo_stub = bin_dir / "cargo"
+            cargo_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'cargo %s\\n' \"$*\" >> '{log_file}'\n",
+                encoding="utf-8",
+            )
+            cargo_stub.chmod(0o755)
+            rustc_stub = bin_dir / "rustc"
+            rustc_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'rustc %s\\n' \"$*\" >> '{log_file}'\n"
+                'out=""\n'
+                'while [[ $# -gt 0 ]]; do\n'
+                '  if [[ "$1" == "-o" ]]; then out="$2"; shift 2; else shift; fi\n'
+                'done\n'
+                'if [[ -n "$out" && "$out" != *.rlib ]]; then\n'
+                '  cat > "$out" <<\'BIN\'\n'
+                '#!/usr/bin/env bash\n'
+                'for arg in "$@"; do\n'
+                '  if [[ "$arg" == --allow-anneal-unstable=* || "$arg" == "--help" ]]; then exit 0; fi\n'
+                'done\n'
+                'exit 1\n'
+                'BIN\n'
+                '  chmod +x "$out"\n'
+                'fi\n',
+                encoding="utf-8",
+            )
+            rustc_stub.chmod(0o755)
+
+            def run_wm(spec: str) -> list[str]:
+                log_file.unlink(missing_ok=True)
+                harness = (
+                    "set -euo pipefail\n"
+                    f"{parse_fn}\n"
+                    f'WS_META_SHARD_SPEC="{spec}"\n'
+                    'parse_ws_meta_shard_spec "$WS_META_SHARD_SPEC"\n'
+                    f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                    f'RUSTC="{rustc_stub}"\n'
+                    "FULL_OPT_ARGS=()\n"
+                    f"{dispatch_body}\n"
+                )
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", harness],
+                    cwd=tmp_path,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return log_file.read_text(encoding="utf-8").splitlines()
+
+            s1 = run_wm("1/2")
+            self.assertTrue(any("--example regenerate_bundle" in c for c in s1))
+            self.assertTrue(any("--test cli --test inspect" in c for c in s1))
+            self.assertTrue(any("--partition count:1/2" in c for c in s1))
+            self.assertFalse(any("--doc" in c for c in s1))
+            self.assertFalse(any(c.startswith("rustc ") for c in s1))
+
+            s2 = run_wm("2/2")
+            self.assertFalse(any("--example regenerate_bundle" in c for c in s2))
+            self.assertFalse(any("--test cli --test inspect" in c for c in s2))
+            self.assertTrue(any("--partition count:2/2" in c for c in s2))
+            self.assertTrue(any("--doc" in c for c in s2))
+            self.assertTrue(any("-p anneal-core-verified" in c for c in s2))
+            self.assertTrue(any("tools/anneal-stage-elab/Cargo.toml" in c for c in s2))
+            self.assertTrue(any(c.startswith("rustc ") for c in s2))
+
+            s_all = run_wm("1/1")
+            self.assertTrue(any("--example regenerate_bundle" in c for c in s_all))
+            self.assertTrue(any("--partition count:1/1" in c for c in s_all))
+            self.assertTrue(any("--doc" in c for c in s_all))
+            self.assertTrue(any(c.startswith("rustc ") for c in s_all))
 
 
 if __name__ == "__main__":

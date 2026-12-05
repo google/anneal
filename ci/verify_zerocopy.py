@@ -2677,13 +2677,49 @@ def verify_units_batch(arguments, units, work_dir, workers):
     return results
 
 
+SHARD_SPEC_RE = re.compile(r"^([1-9][0-9]*)/([1-9][0-9]*)\Z")
+
+
+def parse_shard_spec(raw):
+    """Parse `<index>/<total>` (`1 <= index <= total`) strictly."""
+    if not isinstance(raw, str):
+        raise ValueError(f"expected <index>/<total> string, got {type(raw).__name__}")
+    match = SHARD_SPEC_RE.match(raw)
+    if match is None:
+        raise ValueError(f"expected <index>/<total> (positive integers), got {raw!r}")
+    index = int(match.group(1))
+    total = int(match.group(2))
+    if index > total:
+        raise ValueError(f"shard index {index} exceeds total {total} in {raw!r}")
+    return index, total
+
+
+def select_shard_units(units, shard_spec):
+    """Return deterministic round-robin slice `<index>/<total>` of `units`."""
+    index, total = parse_shard_spec(shard_spec)
+    selected = [
+        unit for pos, unit in enumerate(units) if pos % total == index - 1
+    ]
+    if not selected:
+        raise RuntimeError(
+            f"shard {shard_spec!r} selected 0 of {len(units)} proof units"
+        )
+    return selected
+
+
 def run_suite(arguments, work_dir, *, repo_root=None):
+    shard_spec = getattr(arguments, "shard", None)
+    selected_units = arguments.unit or None
+    if shard_spec is not None and selected_units:
+        raise ValueError("--shard cannot be combined with --unit")
     units = discover_units(
         arguments.proofs_dir,
         arguments.src_dir,
-        selected_units=arguments.unit or None,
+        selected_units=selected_units,
         repo_root=repo_root,
     )
+    if shard_spec is not None:
+        units = select_shard_units(units, shard_spec)
     cargo_toml = arguments.src_dir.resolve(strict=True).parent / "Cargo.toml"
     cargo_toml_version = (
         _extract_zerocopy_crate_version(cargo_toml)
@@ -2726,6 +2762,8 @@ def run_suite(arguments, work_dir, *, repo_root=None):
         "crate_version_drift": crate_version_drift,
         "elapsed_seconds": round(time.monotonic() - started, 3),
     }
+    if shard_spec is not None:
+        summary["shard"] = shard_spec
     (work_dir / "summary.json").write_text(
         json.dumps(summary, indent=2) + "\n", encoding="utf-8"
     )
@@ -2771,6 +2809,13 @@ def main(argv=None):
         help="Verify only the named proof unit subdirectory (repeatable)",
     )
     parser.add_argument(
+        "--shard",
+        help=(
+            "Verify only deterministic round-robin shard <index>/<total> "
+            "(1 <= index <= total) of discovered units; conflicts with --unit"
+        ),
+    )
+    parser.add_argument(
         "--artifacts-dir",
         type=Path,
         help="New directory retaining verification artifacts and summary",
@@ -2805,6 +2850,13 @@ def main(argv=None):
     )
 
     arguments = parser.parse_args(argv)
+    if arguments.shard is not None:
+        if arguments.unit:
+            parser.error("--shard cannot be combined with --unit")
+        try:
+            parse_shard_spec(arguments.shard)
+        except ValueError as exc:
+            parser.error(f"invalid --shard: {exc}")
     anneal_ci_lib.resolve_cli_tools(
         anneal_root,
         arguments,

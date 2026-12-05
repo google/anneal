@@ -1246,8 +1246,9 @@ blast radii remain documented below for durable architectural rationale.
   bundle `cargo-nextest` (`0.9.152`), as does `anneal-tc`, whose
   `anneal-ws-test` check (`anneal/ci/run_anneal_check.sh`) runs
   `cargo nextest run --workspace --locked --offline` without `--profile ci`,
-  `anneal-ws-meta` runs `nextest` for the `cargo-anneal-tests` CLI/inspect
-  suites, and `cargo test` is kept for doctests and `--lib --bin` suites
+  `anneal-ws-meta` shards `cargo-anneal --no-default-features --lib --bin`
+  across `nextest` partitions alongside the `cargo-anneal-tests` CLI/inspect
+  suites, and `cargo test` is kept for doctests and Ring-0 crate tests
   (`anneal/.config/nextest.toml` landed in `#4159`).
 - **Options Considered:**
   - **Option D3-A (Confirmed):** Pre-install pinned `cargo-nextest` inside

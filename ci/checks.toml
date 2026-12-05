@@ -803,6 +803,8 @@ inputs = [
   ] },
 ]
 command = ["./ci/run_anneal_check.sh", "ws-meta"]
+env = { WS_META_SHARD_SPEC = "${matrix.shard}" }
+matrix = { shard = ["1/2", "2/2"] }
 
 [[checks]]
 id = "anneal-ws-test"
@@ -859,6 +861,11 @@ matrix = { shard = [
   "6/20", "7/20", "8/20", "9/20", "10/20",
   "11/20", "12/20", "13/20", "14/20", "15/20",
   "16/20", "17/20", "18/20", "19/20", "20/20",
+  "heavy-diff",
+  "heavy-corresp",
+  "heavy-cyclic",
+  "heavy-batch",
+  "heavy-kernel-physics",
 ] }
 
 [[checks]]
@@ -953,4 +960,5 @@ inputs = [
   ] },
 ]
 command = ["./ci/run_anneal_check.sh", "dogfood-full"]
-env = { ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans" }
+env = { DOGFOOD_SHARD = "${matrix.shard}", ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans" }
+matrix = { shard = ["starnix-and-spec", "zerocopy-1/2", "zerocopy-2/2"] }

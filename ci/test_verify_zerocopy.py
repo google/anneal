@@ -4669,6 +4669,104 @@ impl NeverTrait for ! {
             self.assertEqual(seen_single, [("--prebuilt-dir", str(pb))])
             self.assertEqual(seen_batch, [("--prebuilt-dir", str(pb))])
 
+    def test_shard_spec_parsing_and_disjoint_complete_partition(self):
+        self.assertEqual(verify_zerocopy.parse_shard_spec("1/1"), (1, 1))
+        self.assertEqual(verify_zerocopy.parse_shard_spec("1/2"), (1, 2))
+        self.assertEqual(verify_zerocopy.parse_shard_spec("2/2"), (2, 2))
+        for bad in ("", "0/2", "3/2", "1/0", "01/2", "1/2\n", " 1/2", "a/b"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    verify_zerocopy.parse_shard_spec(bad)
+
+        units = [(Path(f"{i:02d}_unit"), {"idx": i}) for i in range(1, 6)]
+        s1 = verify_zerocopy.select_shard_units(units, "1/2")
+        s2 = verify_zerocopy.select_shard_units(units, "2/2")
+        names_1 = [u[0].name for u in s1]
+        names_2 = [u[0].name for u in s2]
+        self.assertEqual(names_1, ["01_unit", "03_unit", "05_unit"])
+        self.assertEqual(names_2, ["02_unit", "04_unit"])
+        self.assertEqual(set(names_1) & set(names_2), set())
+        self.assertEqual(sorted(names_1 + names_2), [u[0].name for u in units])
+
+        # Empty slice fails closed rather than vacuously passing.
+        with self.assertRaisesRegex(RuntimeError, "selected 0 of 2"):
+            verify_zerocopy.select_shard_units(units[:2], "3/3")
+
+    def test_main_rejects_shard_with_unit_or_malformed_shard(self):
+        with self.assertRaises(SystemExit) as cm:
+            verify_zerocopy.main(["--unit", "01_unit", "--shard", "1/2"])
+        self.assertEqual(cm.exception.code, 2)
+        with self.assertRaises(SystemExit) as cm:
+            verify_zerocopy.main(["--shard", "3/2"])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_run_suite_shards_units_and_records_shard_in_summary(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve(strict=True)
+            src_dir = root / "src"
+            src_dir.mkdir()
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "zerocopy"\nversion = "0.8.64"\n',
+                encoding="utf-8",
+            )
+            fake_units = [
+                (
+                    root / f"{i:02d}_unit",
+                    {
+                        "_unit_expected": {
+                            "compilation": {"env": {"CARGO_PKG_VERSION": "0.8.64"}}
+                        }
+                    },
+                )
+                for i in range(1, 5)
+            ]
+            seen_by_shard = {}
+            for shard_spec in ("1/2", "2/2"):
+                work_dir = root / f"work_{shard_spec.replace('/', '_')}"
+                work_dir.mkdir()
+                args = SimpleNamespace(
+                    proofs_dir=root / "proofs",
+                    src_dir=src_dir,
+                    unit=[],
+                    shard=shard_spec,
+                    jobs=2,
+                    batch=False,
+                )
+                with (
+                    mock.patch.object(
+                        verify_zerocopy, "discover_units", return_value=fake_units
+                    ),
+                    mock.patch.object(
+                        verify_zerocopy,
+                        "verify_unit",
+                        side_effect=lambda _a, u, _r, _w: (u.name, {"status": "ok"}),
+                    ),
+                ):
+                    summary = verify_zerocopy.run_suite(args, work_dir)
+                self.assertEqual(summary["shard"], shard_spec)
+                self.assertEqual(summary["unit_count"], 2)
+                seen_by_shard[shard_spec] = sorted(summary["units"].keys())
+                on_disk = json.loads(
+                    (work_dir / "summary.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(on_disk["shard"], shard_spec)
+
+            self.assertEqual(seen_by_shard["1/2"], ["01_unit", "03_unit"])
+            self.assertEqual(seen_by_shard["2/2"], ["02_unit", "04_unit"])
+
+            conflict_args = SimpleNamespace(
+                proofs_dir=root / "proofs",
+                src_dir=src_dir,
+                unit=["01_unit"],
+                shard="1/2",
+                jobs=1,
+                batch=False,
+            )
+            with self.assertRaisesRegex(ValueError, "--shard cannot be combined"):
+                verify_zerocopy.run_suite(conflict_args, root)
+
 
 if __name__ == "__main__":
     unittest.main()

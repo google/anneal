@@ -329,12 +329,35 @@ class CiCoreWorkflowCases:
             ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
         )
         self.assertEqual(
+            checks_by_id["anneal-ws-meta"]["matrix"]["shard"],
+            ["1/2", "2/2"],
+        )
+        self.assertEqual(
+            checks_by_id["anneal-ws-meta"]["env"],
+            {"WS_META_SHARD_SPEC": "${matrix.shard}"},
+        )
+        self.assertEqual(
             checks_by_id["anneal-ws-test"]["matrix"]["shard"],
-            [f"{i}/20" for i in range(1, 21)],
+            [
+                *(f"{i}/20" for i in range(1, 21)),
+                "heavy-diff",
+                "heavy-corresp",
+                "heavy-cyclic",
+                "heavy-batch",
+                "heavy-kernel-physics",
+            ],
         )
         self.assertEqual(
             checks_by_id["anneal-ws-test"]["env"].get("ANNEAL_ZEROCOPY_ROOT"),
             "/opt/zerocopy-dogfood/zerocopy",
+        )
+        self.assertEqual(
+            checks_by_id["anneal-dogfood-full"]["matrix"]["shard"],
+            ["starnix-and-spec", "zerocopy-1/2", "zerocopy-2/2"],
+        )
+        self.assertEqual(
+            checks_by_id["anneal-dogfood-full"]["env"].get("DOGFOOD_SHARD"),
+            "${matrix.shard}",
         )
         for cid, chk in checks_by_id.items():
             for inp in chk.get("inputs", []):
