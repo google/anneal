@@ -1015,14 +1015,15 @@ impl Ty {
     }
 
     /// Whether this type belongs to the Profile v2 fixed-size data fragment
-    /// (`Trusted.MirSemantics.isSupportedV2DataTy`): scalars, units, enums,
-    /// fixed arrays `[T; N]`, and admitted crate-local structs, all without
-    /// embedded refs, ptrs, or overflow pairs.
+    /// (`Trusted.MirSemantics.isSupportedV2DataTy`): scalars, units, C-like
+    /// and payload enums (`AdtEnum`), fixed arrays `[T; N]`, and admitted
+    /// crate-local structs, all without embedded refs, ptrs, or overflow pairs.
     pub fn is_supported_v2_data(&self) -> bool {
         match self {
             Self::Array { elem, .. } => elem.is_supported_v2_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_supported_v2_data),
             Self::OverflowPair(_) => false,
+            Self::AdtEnum(aty) => aty.variants().iter().all(Self::is_supported_v2_data),
             _ => self.is_supported_scalar_or_unit(),
         }
     }

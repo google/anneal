@@ -264,6 +264,33 @@ pub(super) fn parse_core_num_impl_method(path: &str) -> Option<(IntTy, &str)> {
     Some((ity, method))
 }
 
+/// Verify that `rustc`'s computed layout for `raw_ty` is sized and agrees in
+/// byte size with `ir_ty`'s modeled Profile v2 layout.
+fn verify_v2_layout_matches<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    path: &str,
+    raw_ty: ty::Ty<'tcx>,
+    ir_ty: &ir::Ty,
+    kind: &str,
+) -> Result<()> {
+    let Some((expected_size, _)) = ir_ty.v2_layout() else {
+        return Err(format!("unsupported {path} {kind} {ir_ty:?} lacks v2 layout"));
+    };
+    let layout = tcx
+        .layout_of(typing_env.as_query_input(raw_ty))
+        .map_err(|err| format!("failed to compute layout for {raw_ty:?}: {err}"))?;
+    if layout.is_unsized() || layout.size.bytes() as usize != expected_size {
+        return Err(format!(
+            "{path} {kind} layout (unsized={}, size={}) disagrees with \
+             modeled size {expected_size} for {ir_ty:?}",
+            layout.is_unsized(),
+            layout.size.bytes(),
+        ));
+    }
+    Ok(())
+}
+
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
 /// closed [`ir::CoreCallOp`] table, refusing every other callee.
 ///
@@ -283,15 +310,22 @@ pub(super) fn parse_core_num_impl_method(path: &str) -> Option<(IntTy, &str)> {
 ///   slices `[Int]`), or `usize` (over sized ref-free elements,
 ///   `SliceIndex<[T]>` in `library/core/src/slice/index.rs`);
 ///   `get_unchecked_mut` is not captured;
-/// - `<*const T>::add` and `<*mut T>::add`: `pub const unsafe fn add(self,
-///   count: usize) -> Self where T: Sized`;
+/// - `<*const T>::{add, cast}` and `<*mut T>::{add, cast}` (`add` requires
+///   `T: Sized`; `cast::<U>` preserves address and provenance for thin-to-thin
+///   and wide-to-thin slice casts to a sized pointee `U`);
 /// - `core::num` inherent integer methods `unchecked_sub` (`usize` only),
 ///   `is_multiple_of` / `next_multiple_of` / `div_ceil` / `next_power_of_two`
 ///   (unsigned), `checked_{add, mul, sub, shl}`, `saturating_add`,
 ///   `wrapping_{shl, shr}`, `leading_zeros`, `count_ones`, `trailing_zeros`,
-///   `overflowing_{add, sub, mul}`, `to_le_bytes`, and `from_le_bytes`;
+///   `overflowing_{add, sub, mul}`, `{to, from}_{le, be, ne}_bytes`;
 /// - `core::cmp::{min, max}` on integers, `core::mem::replace`,
-///   `core::mem::size_of` (types with a modeled Profile v2 layout),
+///   `core::mem::size_of` (sized Profile v2 layout types),
+///   `core::mem::zeroed` (sized non-heap-handle Profile v2 types; fails closed
+///   with `.unsupported` on invalid all-zero values),
+///   `core::mem::size_of_val<T: ?Sized>(val: &T)`
+///   (sized Profile v2 pointees plus unsized `str` and `[T]` over sized-no-ref
+///   or owned-data elements whose layout matches `rustc`),
+///   `core::str::<impl str>::as_bytes`,
 ///   `core::option::Option::<T>::{is_some, is_none, take, unwrap}`, and
 ///   structural `<[T; N] as core::cmp::PartialEq>::eq`.
 ///
@@ -304,12 +338,15 @@ pub(super) fn parse_core_num_impl_method(path: &str) -> Option<(IntTy, &str)> {
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/index.rs#L237-L616
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/mod.rs#L383-L405
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/index.rs#L73-L179
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/const_ptr.rs#L48-L50
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/const_ptr.rs#L811-L832
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mut_ptr.rs#L31-L33
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mut_ptr.rs#L909-L930
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/uint_macros.rs#L84-L4085
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/int_macros.rs#L76-L3887
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L1034-L1078
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/mem/mod.rs#L373-L932
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/str/mod.rs#L498-L501
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L632-L1903
 ///
 /// Disjointness invariant for `--exclude-trait`: every admitted `core_call_op`
@@ -392,6 +429,10 @@ pub(super) fn core_call_op<'tcx>(
             "unchecked_sub" if ity == usize_int => Ok(ir::CoreCallOp::UsizeUncheckedSub),
             "to_le_bytes" => Ok(ir::CoreCallOp::IntToLeBytes { int_ty: ity }),
             "from_le_bytes" => Ok(ir::CoreCallOp::IntFromLeBytes { int_ty: ity }),
+            "to_be_bytes" => Ok(ir::CoreCallOp::IntToBeBytes { int_ty: ity }),
+            "from_be_bytes" => Ok(ir::CoreCallOp::IntFromBeBytes { int_ty: ity }),
+            "to_ne_bytes" => Ok(ir::CoreCallOp::IntToNeBytes { int_ty: ity }),
+            "from_ne_bytes" => Ok(ir::CoreCallOp::IntFromNeBytes { int_ty: ity }),
             _ => Err(format!("unsupported core call `{path}`")),
         };
     }
@@ -507,33 +548,68 @@ pub(super) fn core_call_op<'tcx>(
                 ty: ty(tcx, arg_ty)?,
             })
         }
-        "core::mem::size_of" => {
+        "core::mem::size_of" | "core::mem::zeroed" => {
+            let is_zeroed = path == "core::mem::zeroed";
             let arg_ty = fn_args
                 .first()
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing type argument in {path}"))?;
             let ty_ir = ty(tcx, arg_ty)?;
-            if !ty_ir.is_sized() || !ty_ir.is_supported_v2_local() {
+            if !ty_ir.is_sized()
+                || !ty_ir.is_supported_v2_local()
+                || (is_zeroed
+                    && (ty_ir.has_heap_handle_v2() || matches!(ty_ir, ir::Ty::OverflowPair(_))))
+            {
                 return Err(format!("unsupported {path} type {ty_ir:?}"));
             }
-            let Some((expected_size, _)) = ty_ir.v2_layout() else {
-                return Err(format!(
-                    "unsupported {path} type {ty_ir:?} lacks v2 layout"
-                ));
-            };
-            let layout = tcx
-                .layout_of(typing_env.as_query_input(arg_ty))
-                .map_err(|err| format!("failed to compute layout for {arg_ty:?}: {err}"))?;
-            if layout.is_unsized() || layout.size.bytes() as usize != expected_size {
-                return Err(format!(
-                    "{path} layout (unsized={}, size={}) disagrees with \
-                     modeled size {expected_size} for {ty_ir:?}",
-                    layout.is_unsized(),
-                    layout.size.bytes(),
-                ));
-            }
-            Ok(ir::CoreCallOp::MemSizeOf { ty: ty_ir })
+            verify_v2_layout_matches(tcx, typing_env, &path, arg_ty, &ty_ir, "type")?;
+            Ok(if is_zeroed {
+                ir::CoreCallOp::MemZeroed { ty: ty_ir }
+            } else {
+                ir::CoreCallOp::MemSizeOf { ty: ty_ir }
+            })
         }
+        "core::mem::size_of_val" => {
+            let arg_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing type argument in {path}"))?;
+            let pt_ir = ty(tcx, arg_ty)?;
+            match (arg_ty.kind(), &pt_ir) {
+                (ty::Str, ir::Ty::Str) => {}
+                (ty::Slice(elem_raw), ir::Ty::Slice { elem }) => {
+                    if !elem.is_sized_no_ref() && !elem.is_owned_data() {
+                        return Err(format!(
+                            "unsupported {path} slice element type {elem:?}"
+                        ));
+                    }
+                    verify_v2_layout_matches(
+                        tcx,
+                        typing_env,
+                        &path,
+                        *elem_raw,
+                        elem,
+                        "slice element",
+                    )?;
+                }
+                _ => {
+                    if !pt_ir.is_sized()
+                        || (!pt_ir.is_supported_v2_pointee() && !pt_ir.is_owned_data())
+                    {
+                        return Err(format!("unsupported {path} pointee type {pt_ir:?}"));
+                    }
+                    verify_v2_layout_matches(tcx, typing_env, &path, arg_ty, &pt_ir, "pointee")?;
+                }
+            }
+            Ok(ir::CoreCallOp::MemSizeOfVal { pointee: pt_ir })
+        }
+        "core::str::<impl str>::as_bytes" => Ok(ir::CoreCallOp::StrAsBytes),
+        "core::ptr::const_ptr::<impl *const T>::cast" => Ok(ir::CoreCallOp::PtrCast {
+            mutability: ir::Mutability::Shared,
+        }),
+        "core::ptr::mut_ptr::<impl *mut T>::cast" => Ok(ir::CoreCallOp::PtrCast {
+            mutability: ir::Mutability::Mut,
+        }),
         "core::option::Option::<T>::is_some" => {
             let inner_ty = fn_args
                 .first()

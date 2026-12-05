@@ -434,6 +434,15 @@ fn ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut() {
     )
     .unwrap_err();
     assert!(err.contains("`*const T` to `*mut T`"), "{err}");
+    // Wide-to-thin metadata drop (`*const/*mut [T]` -> sized thin ptr).
+    check_cast_types(CastKind::PtrToPtr, &slice(Mutability::Shared), &const_u8, &const_u8)
+        .unwrap();
+    check_cast_types(CastKind::PtrToPtr, &slice(Mutability::Mut), &const_u8, &const_u8).unwrap();
+    check_cast_types(CastKind::PtrToPtr, &slice(Mutability::Mut), &mut_u8, &mut_u8).unwrap();
+    let err =
+        check_cast_types(CastKind::PtrToPtr, &slice(Mutability::Shared), &mut_u8, &mut_u8)
+            .unwrap_err();
+    assert!(err.contains("`*const T` to `*mut T`"), "{err}");
     for mutability in [Mutability::Shared, Mutability::Mut] {
         let reference = Ty::Ref {
             mutability,
@@ -7735,7 +7744,7 @@ fn core_scalar_slice_and_size_of_signature_guards() {
     );
     // Sized + `is_supported_v2_local()`, but `v2_layout().is_none()`
     // (`(u8, u16)` and `Option<&u8>`).
-    let local_tuple = Ty::Tuple { fields: vec![u8_ty(), u16_ty] };
+    let local_tuple = Ty::Tuple { fields: vec![u8_ty(), u16_ty.clone()] };
     assert!(
         local_tuple.is_sized()
             && local_tuple.is_supported_v2_local()
@@ -7745,7 +7754,7 @@ fn core_scalar_slice_and_size_of_signature_guards() {
         "sizeof_tuple_no_v2_layout",
         usize_ty(),
         vec![],
-        CoreCallOp::MemSizeOf { ty: local_tuple },
+        CoreCallOp::MemSizeOf { ty: local_tuple.clone() },
     );
     let opt_ref = Ty::Option {
         elem: Box::new(Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) }),
@@ -7775,8 +7784,174 @@ fn core_scalar_slice_and_size_of_signature_guards() {
     assert_invalid_call(
         "sizeof_non_empty_args",
         usize_ty(),
-        vec![u64_ty],
+        vec![u64_ty.clone()],
         CoreCallOp::MemSizeOf { ty: u8_ty() },
+    );
+
+    // 10. `MemZeroed`, `MemSizeOfVal`, `StrAsBytes`, `PtrCast`, and
+    // `Int{To,From}{Be,Ne}Bytes`.
+    assert!(call_body(u32_ty(), vec![], CoreCallOp::MemZeroed { ty: u32_ty() }).is_ok());
+    assert!(call_body(pair.clone(), vec![], CoreCallOp::MemZeroed { ty: pair.clone() }).is_ok());
+    assert_invalid_call(
+        "mem_zeroed_overflow_pair",
+        Ty::OverflowPair(u64_ity),
+        vec![],
+        CoreCallOp::MemZeroed { ty: Ty::OverflowPair(u64_ity) },
+    );
+    assert_invalid_call(
+        "mem_zeroed_tuple",
+        local_tuple.clone(),
+        vec![],
+        CoreCallOp::MemZeroed { ty: local_tuple },
+    );
+    assert_invalid_call(
+        "mem_zeroed_vec",
+        Ty::Vec { elem: Box::new(u8_ty()) },
+        vec![],
+        CoreCallOp::MemZeroed { ty: Ty::Vec { elem: Box::new(u8_ty()) } },
+    );
+
+    let shared_str_ty = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Str) };
+    let shared_u8_slice_ty = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+    };
+    let shared_u16_slice_ty = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u16_ty.clone()) }),
+    };
+    assert!(
+        call_body(
+            usize_ty(),
+            vec![shared_str_ty.clone()],
+            CoreCallOp::MemSizeOfVal { pointee: Ty::Str },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            usize_ty(),
+            vec![shared_u16_slice_ty.clone()],
+            CoreCallOp::MemSizeOfVal { pointee: Ty::Slice { elem: Box::new(u16_ty.clone()) } },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            usize_ty(),
+            vec![Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair.clone()) }],
+            CoreCallOp::MemSizeOfVal { pointee: pair },
+        )
+        .is_ok()
+    );
+    assert_invalid_call(
+        "size_of_val_mut_ref",
+        usize_ty(),
+        vec![Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(u32_ty()) }],
+        CoreCallOp::MemSizeOfVal { pointee: u32_ty() },
+    );
+
+    assert!(
+        call_body(shared_u8_slice_ty.clone(), vec![shared_str_ty.clone()], CoreCallOp::StrAsBytes)
+            .is_ok()
+    );
+    assert_invalid_call(
+        "str_as_bytes_bad_arg",
+        shared_u8_slice_ty,
+        vec![shared_u16_slice_ty],
+        CoreCallOp::StrAsBytes,
+    );
+
+    let raw_const_u16_slice = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u16_ty.clone()) }),
+    };
+    let raw_const_u8 = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(u8_ty()),
+    };
+    let raw_mut_u32 = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(u32_ty()),
+    };
+    let raw_mut_u8 = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(u8_ty()),
+    };
+    assert!(
+        call_body(
+            raw_const_u8.clone(),
+            vec![raw_const_u16_slice.clone()],
+            CoreCallOp::PtrCast { mutability: Mutability::Shared },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            raw_mut_u8.clone(),
+            vec![raw_mut_u32],
+            CoreCallOp::PtrCast { mutability: Mutability::Mut },
+        )
+        .is_ok()
+    );
+    assert_invalid_call(
+        "ptr_cast_mut_mismatch",
+        raw_const_u8,
+        vec![Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u32_ty()) }],
+        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+    );
+    assert_invalid_call(
+        "ptr_cast_const_to_mut_via_shared_op",
+        raw_mut_u8.clone(),
+        vec![Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty()) }],
+        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+    );
+    assert_invalid_call(
+        "ptr_cast_const_to_mut_via_mut_op",
+        raw_mut_u8,
+        vec![Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty()) }],
+        CoreCallOp::PtrCast { mutability: Mutability::Mut },
+    );
+    assert_invalid_call(
+        "ptr_cast_unsized_dst",
+        raw_const_u16_slice.clone(),
+        vec![raw_const_u16_slice],
+        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+    );
+
+    let u32_ity = IntTy { width: IntWidth::I32, signed: false };
+    let u32_bytes = Ty::Array { elem: Box::new(u8_ty()), len: 4 };
+    assert!(
+        call_body(
+            u32_bytes.clone(),
+            vec![u32_ty()],
+            CoreCallOp::IntToBeBytes { int_ty: u32_ity },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            u32_ty(),
+            vec![u32_bytes.clone()],
+            CoreCallOp::IntFromBeBytes { int_ty: u32_ity },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            u32_bytes.clone(),
+            vec![u32_ty()],
+            CoreCallOp::IntToNeBytes { int_ty: u32_ity },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            u32_ty(),
+            vec![u32_bytes],
+            CoreCallOp::IntFromNeBytes { int_ty: u32_ity },
+        )
+        .is_ok()
     );
 }
 

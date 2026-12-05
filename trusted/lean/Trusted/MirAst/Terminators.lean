@@ -142,16 +142,38 @@ Every other external `Call` remains `.unsupported`.
   (`.shared`) or `core::ptr::mut_ptr::<impl *mut T>::add` (`.mut`) with
   `T = pointee` (`ptrAddInMem`).
 - `.usizeUncheckedSub` is `core::num::<impl usize>::unchecked_sub`.
-- `.intToLeBytes width signed` and `.intFromLeBytes width signed` are
-  `core::num::<impl int>::to_le_bytes` and `from_le_bytes`
+- `.intToLeBytes width signed`, `.intFromLeBytes width signed`,
+  `.intToBeBytes width signed`, `.intFromBeBytes width signed`,
+  `.intToNeBytes width signed`, and `.intFromNeBytes width signed` are
+  `core::num::<impl int>::{to,from}_{le,be,ne}_bytes`
   (`library/core/src/num/{uint_macros,int_macros}.rs`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
   > "Returns the memory representation of this integer as a byte array in
   > little-endian byte order."
+  > "Returns the memory representation of this integer as a byte array in
+  > big-endian (network) byte order."
+  > "Returns the memory representation of this integer as a byte array in
+  > native byte order."
 - `.memSizeOf ty` is `core::mem::size_of::<T>()` for sized Profile v2 types
   (`library/core/src/mem/mod.rs:373-375`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+- `.memZeroed ty` is `core::mem::zeroed::<T>()` for sized, non-heap-handle
+  Profile v2 types (`library/core/src/mem/mod.rs:710-716`, same pin); fails
+  closed with `.unsupported` whenever all-zero bytes are invalid for `ty`
+  (covering both `rustc`'s `assert_zero_valid` `panic_nounwind` aborts and
+  lax-check UB cases).
+- `.memSizeOfVal pointee` is `core::mem::size_of_val<T: ?Sized>(val: &T)`
+  (`library/core/src/mem/mod.rs:401-404`, same pin), admitted for sized
+  Profile v2 pointees (returning `lay.size`), unsized `str` (byte length), and
+  unsized `[T]` (`len * size_of::<T>()` for sized-no-ref or owned-data
+  elements whose layout matches `rustc`).
+- `.strAsBytes` is `core::str::<impl str>::as_bytes(&self) -> &[u8]`
+  (`library/core/src/str/mod.rs:498-501`, same pin).
+- `.ptrCast mutability` is `core::ptr::const_ptr::<impl *const T>::cast::<U>`
+  (`.shared`, `library/core/src/ptr/const_ptr.rs:48-50`, same pin) or
+  `core::ptr::mut_ptr::<impl *mut T>::cast::<U>` (`.mut`,
+  `library/core/src/ptr/mut_ptr.rs:31-33`, same pin).
 - `.arrayEq elem len` is structural `<[T; N] as PartialEq>::eq`
   (`library/core/src/array/equality.rs`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -227,6 +249,10 @@ inductive CoreCallOp where
   | cmpMax (width : IntWidth) (signed : Bool)
   | memReplace (ty : MirTy)
   | memSizeOf (ty : MirTy)
+  | memZeroed (ty : MirTy)
+  | memSizeOfVal (pointee : MirTy)
+  | strAsBytes
+  | ptrCast (mutability : Mutability)
   | optionIsSome (inner : MirTy)
   | optionIsNone (inner : MirTy)
   | optionTake (inner : MirTy)
@@ -242,6 +268,10 @@ inductive CoreCallOp where
   | usizeUncheckedSub
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)
+  | intToBeBytes (width : IntWidth) (signed : Bool)
+  | intFromBeBytes (width : IntWidth) (signed : Bool)
+  | intToNeBytes (width : IntWidth) (signed : Bool)
+  | intFromNeBytes (width : IntWidth) (signed : Bool)
   | arrayEq (elem : MirTy) (len : Nat)
   | panicAbort
   | vecNew (elem : MirTy)

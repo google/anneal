@@ -216,18 +216,18 @@ theorem SymValV2.evalFrom_projIndex (args : List Val) (base : MemoryState)
       | some v => valProjIndex? len idx v
       | none => none := rfl
 
-theorem SymValV2.evalFrom_intToLeBytes (args : List Val) (base : MemoryState)
-    (w : IntWidth) (s : Bool) (x : SymValV2) :
-    (SymValV2.intToLeBytes w s x).evalFrom args base =
+theorem SymValV2.evalFrom_intToBytes (args : List Val) (base : MemoryState)
+    (endian : TargetEndian) (w : IntWidth) (s : Bool) (x : SymValV2) :
+    (SymValV2.intToBytes endian w s x).evalFrom args base =
       match x.evalFrom args base with
-      | some v => valIntToLeBytes? w s v
+      | some v => valIntToBytes? endian w s v
       | none => none := rfl
 
-theorem SymValV2.evalFrom_intFromLeBytes (args : List Val) (base : MemoryState)
-    (w : IntWidth) (s : Bool) (x : SymValV2) :
-    (SymValV2.intFromLeBytes w s x).evalFrom args base =
+theorem SymValV2.evalFrom_intFromBytes (args : List Val) (base : MemoryState)
+    (endian : TargetEndian) (w : IntWidth) (s : Bool) (x : SymValV2) :
+    (SymValV2.intFromBytes endian w s x).evalFrom args base =
       match x.evalFrom args base with
-      | some v => valIntFromLeBytes? w s v
+      | some v => valIntFromBytes? endian w s v
       | none => none := rfl
 
 theorem SymValV2.evalFrom_ptrAdd (args : List Val) (base : MemoryState)
@@ -340,18 +340,18 @@ theorem SymValV2.evalInMem_projIndex (args : List Val) (cm : CallerMemory)
       | some v => valProjIndex? len idx v
       | none => none := rfl
 
-theorem SymValV2.evalInMem_intToLeBytes (args : List Val) (cm : CallerMemory)
-    (w : IntWidth) (s : Bool) (x : SymValV2) :
-    (SymValV2.intToLeBytes w s x).evalInMem args cm =
+theorem SymValV2.evalInMem_intToBytes (args : List Val) (cm : CallerMemory)
+    (endian : TargetEndian) (w : IntWidth) (s : Bool) (x : SymValV2) :
+    (SymValV2.intToBytes endian w s x).evalInMem args cm =
       match x.evalInMem args cm with
-      | some v => valIntToLeBytes? w s v
+      | some v => valIntToBytes? endian w s v
       | none => none := rfl
 
-theorem SymValV2.evalInMem_intFromLeBytes (args : List Val) (cm : CallerMemory)
-    (w : IntWidth) (s : Bool) (x : SymValV2) :
-    (SymValV2.intFromLeBytes w s x).evalInMem args cm =
+theorem SymValV2.evalInMem_intFromBytes (args : List Val) (cm : CallerMemory)
+    (endian : TargetEndian) (w : IntWidth) (s : Bool) (x : SymValV2) :
+    (SymValV2.intFromBytes endian w s x).evalInMem args cm =
       match x.evalInMem args cm with
-      | some v => valIntFromLeBytes? w s v
+      | some v => valIntFromBytes? endian w s v
       | none => none := rfl
 
 theorem SymValV2.evalInMem_ptrAdd (args : List Val) (cm : CallerMemory)
@@ -893,7 +893,8 @@ private theorem mkProjField_nonAgg {idx : Nat} {sv : SymValV2}
   | tuple svs => exact False.elim (hNT svs rfl)
   | structVal st svs => exact False.elim (hNS st svs rfl)
   | arg _ | conc _ | boolNot _ | unOp _ _ | binOp _ _ _ | intCast _ _
-  | projField _ _ | projIndex _ _ _ | intToLeBytes _ _ _ | intFromLeBytes _ _ _
+  | projField _ _ | projIndex _ _ _
+  | intToBytes _ _ _ _ | intFromBytes _ _ _ _
   | array _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
   | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
   | discriminant _ _ _ => rfl
@@ -904,7 +905,8 @@ private theorem mkProjIndex_nonArray {len idx : Nat} {sv : SymValV2}
   cases sv with
   | array svs => exact False.elim (hNA svs rfl)
   | arg _ | conc _ | boolNot _ | unOp _ _ | binOp _ _ _ | intCast _ _
-  | projField _ _ | projIndex _ _ _ | intToLeBytes _ _ _ | intFromLeBytes _ _ _
+  | projField _ _ | projIndex _ _ _
+  | intToBytes _ _ _ _ | intFromBytes _ _ _ _
   | tuple _ | structVal _ _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _
   | sliceLen _ | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
   | discriminant _ _ _ => rfl
@@ -1105,7 +1107,7 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
                         (symMirTyEq_mirTyBeq hEq)⟩
                 | arg _ | conc _ | boolNot _ | unOp _ _ | binOp _ _ _
                 | intCast _ _ | projField _ _ | projIndex _ _ _
-                | intToLeBytes _ _ _ | intFromLeBytes _ _ _ | array _
+                | intToBytes _ _ _ _ | intFromBytes _ _ _ _ | array _
                 | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
                 | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
                 | discriminant _ _ _ =>
@@ -1181,7 +1183,7 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
                       rw [hGetV]
                 | arg _ | conc _ | boolNot _ | unOp _ _ | binOp _ _ _
                 | intCast _ _ | projField _ _ | projIndex _ _ _
-                | intToLeBytes _ _ _ | intFromLeBytes _ _ _ | tuple _
+                | intToBytes _ _ _ _ | intFromBytes _ _ _ _ | tuple _
                 | structVal _ _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _
                 | sliceLen _ | sliceConstElemPtr _ _ _ _ _ _
                 | sliceDynElemPtr _ _ _ _ | discriminant _ _ _ =>
@@ -2248,7 +2250,7 @@ theorem symEvalOperandWithTreesV2_sound {bodyLocals : List MirTy}
                                 | structVal _ _ | arg _ | conc _ | boolNot _
                                 | unOp _ _ | binOp _ _ _ | intCast _ _
                                 | projField _ _ | projIndex _ _ _
-                                | intToLeBytes _ _ _ | intFromLeBytes _ _ _
+                                | intToBytes _ _ _ _ | intFromBytes _ _ _ _
                                 | array _ | ptrAdd _ _ _ _ | load _ _ _
                                 | ptrToPtr _ _ _ | sliceLen _
                                 | sliceConstElemPtr _ _ _ _ _ _

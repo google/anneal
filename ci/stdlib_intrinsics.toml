@@ -31,7 +31,7 @@
 schema_version = 1
 
 # ---------------------------------------------------------------------------
-# Implemented Tier-2 Baseline (22 golden round-trip intrinsics)
+# Implemented Tier-2 Baseline (30 golden round-trip intrinsics)
 # ---------------------------------------------------------------------------
 
 [[intrinsics]]
@@ -149,6 +149,27 @@ params = [
 ]
 
 [[intrinsics]]
+id = "ptr_cast"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrCast"
+rust_variant = "PtrCast"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::cast",
+  "core::ptr::mut_ptr::<impl *mut T>::cast",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Casts raw pointer pointee type preserving provenance."
+params = [
+  { name = "mutability", kind = "mutability" },
+]
+
+[[intrinsics]]
 id = "mem_replace"
 tier = "tier2_intrinsic"
 status = "implemented"
@@ -183,6 +204,58 @@ tier1_ineligible_reason = "Calls compiler intrinsic intrinsics::size_of."
 params = [
   { name = "ty", kind = "ty" },
 ]
+
+[[intrinsics]]
+id = "mem_zeroed"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "memZeroed"
+rust_variant = "MemZeroed"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::zeroed"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Calls MaybeUninit::zeroed().assume_init() raw zero-init."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "mem_size_of_val"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "memSizeOfVal"
+rust_variant = "MemSizeOfVal"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::size_of_val"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Calls compiler intrinsic intrinsics::size_of_val."
+params = [
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "str_as_bytes"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "slice_intrinsic"
+lean_ctor = "strAsBytes"
+rust_variant = "StrAsBytes"
+rust_style = "unit"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::str::<impl str>::as_bytes"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Transmutes wide &str pointer into &[u8] slice ref."
+params = []
 
 [[intrinsics]]
 id = "num_leading_zeros"
@@ -286,6 +359,78 @@ can_panic = false
 diverges = false
 requires_unsafe = false
 tier1_ineligible_reason = "Transmutes little-endian byte array to integer."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "int_to_be_bytes"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "intToBeBytes"
+rust_variant = "IntToBeBytes"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::<impl int>::to_be_bytes"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Transmutes integer representation to big-endian bytes."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "int_from_be_bytes"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "intFromBeBytes"
+rust_variant = "IntFromBeBytes"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::<impl int>::from_be_bytes"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Transmutes big-endian byte array to integer."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "int_to_ne_bytes"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "intToNeBytes"
+rust_variant = "IntToNeBytes"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::<impl int>::to_ne_bytes"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Transmutes integer representation to native-endian bytes."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "int_from_ne_bytes"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "intFromNeBytes"
+rust_variant = "IntFromNeBytes"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::<impl int>::from_ne_bytes"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Transmutes native-endian byte array to integer."
 params = [
   { name = "int_ty", kind = "int_ty" },
 ]
@@ -694,7 +839,7 @@ params = [
 ]
 
 # ---------------------------------------------------------------------------
-# Explicit Exclusion Ledger (43 remaining live CoreCallOps: 22 + 43 = 65/65)
+# Explicit Exclusion Ledger (43 remaining live CoreCallOps: 30 + 43 = 73/73)
 # ---------------------------------------------------------------------------
 
 [[excluded]]

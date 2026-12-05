@@ -955,8 +955,8 @@ mutual
     | intCast (castTy : MirTy) (inner : SymValV2)
     | projField (idx : Nat) (inner : SymValV2)
     | projIndex (len idx : Nat) (inner : SymValV2)
-    | intToLeBytes (width : IntWidth) (signed : Bool) (inner : SymValV2)
-    | intFromLeBytes (width : IntWidth) (signed : Bool) (inner : SymValV2)
+    | intToBytes (endian : TargetEndian) (width : IntWidth) (signed : Bool) (inner : SymValV2)
+    | intFromBytes (endian : TargetEndian) (width : IntWidth) (signed : Bool) (inner : SymValV2)
     | tuple (elems : List SymValV2)
     | structVal (structTy : MirTy) (fields : List SymValV2)
     | array (elems : List SymValV2)
@@ -1058,13 +1058,13 @@ end
   | .adtVal _ _ => none
   | .bytes _ => none
 
-/-- Total `CoreCallOp.intToLeBytes` evaluator on `Val` with explicit arms (`0`
-`_sparseCasesOn`). -/
-@[expose] noncomputable def valIntToLeBytes? (w : IntWidth) (s : Bool) :
-    Val → Option Val
+/-- Total `CoreCallOp.intTo{Le,Be,Ne}Bytes` evaluator on `Val` parameterized by
+`endian` (`0` `_sparseCasesOn`). -/
+@[expose] noncomputable def valIntToBytes? (endian : TargetEndian)
+    (w : IntWidth) (s : Bool) : Val → Option Val
   | .scalar sv =>
     if IntWidth.beq sv.width w && (sv.signed == s) && sv.wf then
-      let bytes := leBytesOfNat w.byteSize sv.bits.toNat
+      let bytes := encodeUInt endian w.byteSize sv.bits.toNat
       some (.array (bytes.map (fun b =>
         .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩)))
     else none
@@ -1086,15 +1086,15 @@ end
   | .adtVal _ _ => none
   | .bytes _ => none
 
-/-- Total `CoreCallOp.intFromLeBytes` evaluator on `Val` with explicit arms (`0`
-`_sparseCasesOn`). -/
-@[expose] noncomputable def valIntFromLeBytes? (w : IntWidth) (s : Bool) :
-    Val → Option Val
+/-- Total `CoreCallOp.intFrom{Le,Be,Ne}Bytes` evaluator on `Val` parameterized
+by `endian` (`0` `_sparseCasesOn`). -/
+@[expose] noncomputable def valIntFromBytes? (endian : TargetEndian)
+    (w : IntWidth) (s : Bool) : Val → Option Val
   | .array vs =>
     if Nat.beq vs.length w.byteSize then
       match byteArrayVals? vs with
       | some bs =>
-        some (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 (natOfLeBytes bs))⟩)
+        some (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 (decodeUInt endian bs))⟩)
       | none => none
     else none
   | .bool _ => none
@@ -1318,13 +1318,13 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
       match ih with
       | some v => valProjIndex? len idx v
       | none => none)
-    (fun w s _ ih =>
+    (fun endian w s _ ih =>
       match ih with
-      | some v => valIntToLeBytes? w s v
+      | some v => valIntToBytes? endian w s v
       | none => none)
-    (fun w s _ ih =>
+    (fun endian w s _ ih =>
       match ih with
-      | some v => valIntFromLeBytes? w s v
+      | some v => valIntFromBytes? endian w s v
       | none => none)
     (fun _ ih =>
       match ih with
@@ -1441,13 +1441,13 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
       match ih with
       | some v => valProjIndex? len idx v
       | none => none)
-    (fun w s _ ih =>
+    (fun endian w s _ ih =>
       match ih with
-      | some v => valIntToLeBytes? w s v
+      | some v => valIntToBytes? endian w s v
       | none => none)
-    (fun w s _ ih =>
+    (fun endian w s _ ih =>
       match ih with
-      | some v => valIntFromLeBytes? w s v
+      | some v => valIntFromBytes? endian w s v
       | none => none)
     (fun _ ih =>
       match ih with
@@ -1591,10 +1591,10 @@ private noncomputable def symValListEvalRaw (args : List Val)
       match ih with | some v => valProjField? idx v | none => none)
     (fun len idx _ ih =>
       match ih with | some v => valProjIndex? len idx v | none => none)
-    (fun w s _ ih =>
-      match ih with | some v => valIntToLeBytes? w s v | none => none)
-    (fun w s _ ih =>
-      match ih with | some v => valIntFromLeBytes? w s v | none => none)
+    (fun endian w s _ ih =>
+      match ih with | some v => valIntToBytes? endian w s v | none => none)
+    (fun endian w s _ ih =>
+      match ih with | some v => valIntFromBytes? endian w s v | none => none)
     (fun _ ih =>
       match ih with | some vs => some (Val.tuple vs) | none => none)
     (fun _ _ ih =>
@@ -1984,10 +1984,11 @@ theorem symMemEvalFrom_callerScope (args : List Val) (cm : CallerMemory)
               | adtVal _ _ | bytes _ => cases hEq)
       (fun _ => trivial) (fun _ => trivial) (fun _ _ => trivial)
       (fun _ _ _ => trivial) (fun _ _ _ _ _ => trivial) (fun _ _ _ => trivial)
-      (fun _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial)
-      (fun _ _ _ _ => trivial) (fun _ _ => trivial) (fun _ _ _ => trivial)
-      (fun _ _ => trivial) (fun _ _ _ _ _ _ _ => trivial)
-      (fun _ _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ => trivial)
+      (fun _ _ _ => trivial) (fun _ _ _ _ => trivial)
+      (fun _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
+      (fun _ _ => trivial) (fun _ _ _ => trivial) (fun _ _ => trivial)
+      (fun _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
+      (fun _ _ _ _ => trivial) (fun _ _ => trivial)
       (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ _ _ => trivial)
       (fun _ _ _ _ => trivial) trivial (fun _ _ _ _ => trivial)
   exact fun {m memState} h => hGen m memState h

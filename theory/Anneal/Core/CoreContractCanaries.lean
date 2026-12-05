@@ -1542,6 +1542,184 @@ theorem canary_scalar_clone_core_call :
       [(.ref .shared .bool, .ptr pB)] uTy = .error .unsupported := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Canary: `intToBeBytes`/`intFromBeBytes`/`intToNeBytes`/`intFromNeBytes`,
+`memZeroed`, `memSizeOfVal`, `strAsBytes`, and `ptrCast` match Rust operational
+semantics on valid inputs and fail closed with `.undefined` or `.unsupported`
+on invalid targets or types. -/
+theorem canary_bytes_zeroed_size_of_val_str_and_cast :
+    let u16Ty := MirTy.int .i16 false
+    let u16SliceTy := MirTy.slice u16Ty
+    let u8SliceTy := MirTy.slice canaryU8Ty
+    let u16V : Val := .scalar ⟨.i16, false, BitVec.ofNat 128 0x1234⟩
+    let beBytes : List Val := [canaryU8Val 0x12, canaryU8Val 0x34]
+    let neBytes : List Val := [canaryU8Val 0x34, canaryU8Val 0x12]
+    let pairLay : StructLayout := { id := 0, size := 8, alignLog2 := 2, fieldOffsets := [0, 4] }
+    let pairTy : MirTy := .struct_ pairLay [canaryU8Ty, canaryU32Ty]
+    let sliceMem := mkCanarySliceMemAligned 1 [10, 0, 20, 0, 30, 0]
+    let strAlloc : Allocation :=
+      { allocId := 3
+      , alignLog2 := 0
+      , mutability := .shared
+      , bytes := [.init 97, .init 98, .init 99]
+      , live := true }
+    let pairAlloc : Allocation :=
+      { allocId := 4
+      , alignLog2 := 2
+      , mutability := .shared
+      , bytes := List.replicate 8 (.init 0 none)
+      , live := true }
+    let mem : MemoryState :=
+      { allocations := sliceMem.allocations ++ [strAlloc, pairAlloc]
+      , nextAllocId := 5 }
+    let pU16Slice : PtrVal := ⟨some 2, 0, .isize⟩
+    let pStr : PtrVal := ⟨some 3, 0, .isize⟩
+    let pPair : PtrVal := ⟨some 4, 0, .isize⟩
+    let pDangling : PtrVal := ⟨some 99, 0, .isize⟩
+    let pNull : PtrVal := ⟨none, 0, .isize⟩
+    execCoreCallWithMem MemoryState.empty (.intToBeBytes .i16 false)
+      [(u16Ty, u16V)] (.array canaryU8Ty 2) =
+      .ok (.array beBytes, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intFromBeBytes .i16 false)
+      [(.array canaryU8Ty 2, .array beBytes)] u16Ty =
+      .ok (u16V, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intToNeBytes .i16 false)
+      [(u16Ty, u16V)] (.array canaryU8Ty 2) =
+      .ok (.array neBytes, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intFromNeBytes .i16 false)
+      [(.array canaryU8Ty 2, .array neBytes)] u16Ty =
+      .ok (u16V, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.memZeroed (.int .i32 false)) [] canaryU32Ty =
+      .ok (.scalar ⟨.i32, false, 0⟩, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.memZeroed (.option canaryU64Ty)) []
+      (.option canaryU64Ty) =
+      .ok (.optionVal none, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.memZeroed pairTy) [] pairTy =
+      .ok (.tuple [canaryU8Val 0, .scalar ⟨.i32, false, 0⟩], MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.memZeroed (.rawPtr .shared canaryU8Ty)) []
+      (.rawPtr .shared canaryU8Ty) =
+      .ok (.ptr pNull, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.memZeroed (.ref .shared canaryU8Ty)) []
+      (.ref .shared canaryU8Ty) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty
+      (.memZeroed (.enum ⟨705, .i8, false, .scalar .i8 false, [1, 2]⟩)) []
+      (.enum ⟨705, .i8, false, .scalar .i8 false, [1, 2]⟩) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.memZeroed (.vec canaryU8Ty)) []
+      (.vec canaryU8Ty) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.memZeroed (.tuple [canaryU8Ty])) []
+      (.tuple [canaryU8Ty]) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.memZeroed (.tuple [canaryU32Ty, .bool])) []
+      (.tuple [canaryU32Ty, .bool]) = .error .unsupported ∧
+    execCoreCallWithMem mem (.memSizeOfVal u16SliceTy)
+      [(.ref .shared u16SliceTy, .slicePtr pU16Slice 3)] canaryUsizeTy =
+      .ok (canaryUsizeVal 6, mem) ∧
+    execCoreCallWithMem mem (.memSizeOfVal .str)
+      [(.ref .shared .str, .slicePtr pStr 3)] canaryUsizeTy =
+      .ok (canaryUsizeVal 3, mem) ∧
+    execCoreCallWithMem mem (.memSizeOfVal pairTy)
+      [(.ref .shared pairTy, .ptr pPair)] canaryUsizeTy =
+      .ok (canaryUsizeVal 8, mem) ∧
+    execCoreCallWithMem mem (.memSizeOfVal .str)
+      [(.ref .shared .str, .slicePtr pDangling 3)] canaryUsizeTy =
+      .error .undefined ∧
+    execCoreCallWithMem mem .strAsBytes
+      [(.ref .shared .str, .slicePtr pStr 3)] (.ref .shared u8SliceTy) =
+      .ok (.slicePtr pStr 3, mem) ∧
+    execCoreCallWithMem mem .strAsBytes
+      [(.ref .shared .str, .slicePtr pDangling 3)] (.ref .shared u8SliceTy) =
+      .error .undefined ∧
+    execCoreCallWithMem mem (.ptrCast .shared)
+      [(.rawPtr .shared u16SliceTy, .slicePtr pU16Slice 3)] (.rawPtr .shared canaryU8Ty) =
+      .ok (.ptr pU16Slice, mem) ∧
+    execCoreCallWithMem mem (.ptrCast .mut)
+      [(.rawPtr .mut canaryU32Ty, .ptr pStr)] (.rawPtr .mut canaryU8Ty) =
+      .ok (.ptr pStr, mem) ∧
+    execCoreCallWithMem mem (.ptrCast .shared)
+      [(.rawPtr .mut canaryU32Ty, .ptr pStr)] (.rawPtr .shared canaryU8Ty) =
+      .error .unsupported ∧
+    execCoreCallWithMem mem (.ptrCast .shared)
+      [(.rawPtr .shared canaryU32Ty, .ptr pStr)] (.rawPtr .mut canaryU8Ty) =
+      .error .unsupported ∧
+    execCoreCallWithMem mem (.ptrCast .mut)
+      [(.rawPtr .shared canaryU32Ty, .ptr pStr)] (.rawPtr .mut canaryU8Ty) =
+      .error .unsupported ∧
+    execCoreCallWithMem mem (.ptrCast .shared)
+      [(.rawPtr .shared u16SliceTy, .slicePtr pU16Slice 3)] (.rawPtr .shared u8SliceTy) =
+      .error .unsupported ∧
+    evalPtrToPtrCastV2 (.rawPtr .shared u16SliceTy) (.slicePtr pU16Slice 3)
+      (.rawPtr .shared canaryU8Ty) = .ok (.ptr pU16Slice) ∧
+    evalPtrToPtrCastV2 (.rawPtr .shared u16SliceTy) (.slicePtr pU16Slice 3)
+      (.rawPtr .mut canaryU8Ty) = .error .unsupported := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Canary: zero-sized `.struct_` and `.adtEnum` self-overlapping copies pass
+`checkAssignCopyHazardV2` while non-ZST `.struct_` self-overlapping copies
+fault `.undefined`, and a raw-pointer deref load of a payload `.adtEnum`
+(`isSupportedV2DataTy`) decodes valid discriminants and faults `.undefined` on
+invalid discriminants. -/
+theorem canary_zst_copy_hazard_and_raw_ptr_payload_enum :
+    let zstStructTy : MirTy :=
+      .struct_ { id := 700, size := 0, alignLog2 := 0, fieldOffsets := [] } []
+    let zstVarTy : MirTy :=
+      .struct_ { id := 702, size := 0, alignLog2 := 0, fieldOffsets := [] } []
+    let zstEnumLay : AdtEnumLayout :=
+      ⟨701, 0, 0, .i8, false, [0], 0, .i8, false, 0, 0, .single⟩
+    let zstEnumTy : MirTy := .adtEnum zstEnumLay [zstVarTy]
+    let badDirectZstEnumLay : AdtEnumLayout :=
+      ⟨704, 0, 0, .i8, false, [0], 0, .i8, false, 0, 0, .direct⟩
+    let badDirectZstEnumTy : MirTy := .adtEnum badDirectZstEnumLay [zstVarTy]
+    let pairLay : StructLayout :=
+      { id := 703, size := 8, alignLog2 := 2, fieldOffsets := [0, 4] }
+    let pairTy : MirTy := .struct_ pairLay [canaryU8Ty, canaryU32Ty]
+    let vPayload : MirTy :=
+      .struct_ { id := 711, size := 8, alignLog2 := 2, fieldOffsets := [4] }
+        [canaryU32Ty]
+    let vUnit : MirTy :=
+      .struct_ { id := 712, size := 8, alignLog2 := 2, fieldOffsets := [] } []
+    let payloadEnumLay : AdtEnumLayout :=
+      ⟨710, 8, 2, .i8, false, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    let payloadEnumTy : MirTy := .adtEnum payloadEnumLay [vPayload, vUnit]
+    let rawPtrEnumTy : MirTy := .rawPtr .mut payloadEnumTy
+    let validEnumBytes : List AllocByte :=
+      [.init 0, .uninit, .uninit, .uninit,
+       .init 42, .init 0, .init 0, .init 0]
+    let badTagEnumBytes : List AllocByte :=
+      [.init 2, .uninit, .uninit, .uninit,
+       .init 42, .init 0, .init 0, .init 0]
+    let mem : MemoryState := {
+      nextAllocId := 5
+      allocations := [
+        { allocId := 2, alignLog2 := 2, mutability := .mut,
+          bytes := List.replicate 8 (.init 0), live := true },
+        { allocId := 3, alignLog2 := 2, mutability := .mut,
+          bytes := validEnumBytes, live := true },
+        { allocId := 4, alignLog2 := 2, mutability := .mut,
+          bytes := badTagEnumBytes, live := true }
+      ]
+    }
+    let selfCopy : Rvalue := .use (.copy { localId := 0 })
+    let derefCopy : Rvalue :=
+      .use (.copy { localId := 0, projection := [.deref] })
+    let pValid : PtrVal := ⟨some 3, 0, .isize⟩
+    let pBadTag : PtrVal := ⟨some 4, 0, .isize⟩
+    layoutOfTyV2 zstEnumTy = some ⟨0, 0⟩ ∧
+    layoutOfTyV2 badDirectZstEnumTy = none ∧
+    copyReprOfTyV2 badDirectZstEnumTy = .memoryCopy ∧
+    checkAssignCopyHazardV2 [zstStructTy] [.indirect ⟨2, 0⟩] mem (.local 0)
+      zstStructTy selfCopy = .ok () ∧
+    checkAssignCopyHazardV2 [zstEnumTy] [.indirect ⟨2, 0⟩] mem (.local 0)
+      zstEnumTy selfCopy = .ok () ∧
+    checkAssignCopyHazardV2 [pairTy] [.indirect ⟨2, 0⟩] mem (.local 0)
+      pairTy selfCopy = .error .undefined ∧
+    isSupportedV2DataTy payloadEnumTy = true ∧
+    evalRvalueV2 [rawPtrEnumTy] [.immediate (some (.ptr pValid))] mem
+      payloadEnumTy derefCopy =
+      .ok (.adtVal 0 (.tuple [.scalar ⟨.i32, false, BitVec.ofNat 128 42⟩]),
+        [.immediate (some (.ptr pValid))], mem) ∧
+    evalRvalueV2 [rawPtrEnumTy] [.immediate (some (.ptr pBadTag))] mem
+      payloadEnumTy derefCopy = .error .undefined := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.Core
 
 end
