@@ -26,11 +26,12 @@ mod types;
 pub use self::{
     bundle::{parse_bundle, parse_type},
     expr::parse_expr,
-    expr_types::{ArithOp, BinaryOp, CastKind, RawExpr, RawExprKind, UnaryOp},
+    expr_types::{ArithOp, BinaryOp, CastKind, RawExpr, RawExprKind, RawVtableSlot, UnaryOp},
     stmt::{parse_stmt, RawStmt},
     types::{
-        MethodKind, RawAbiWitness, RawBundle, RawCtorInit, RawField, RawFunction, RawLangPolicy,
-        RawParam, RawPassing, RawRecord, RawSubobjectDtor, RawType,
+        MethodKind, RawAbiWitness, RawBundle, RawCtorInit, RawField, RawFunction,
+        RawJniNativeMethodEntry, RawJniNativeMethodTable, RawLangPolicy, RawParam, RawPassing,
+        RawRecord, RawSubobjectDtor, RawType,
     },
 };
 

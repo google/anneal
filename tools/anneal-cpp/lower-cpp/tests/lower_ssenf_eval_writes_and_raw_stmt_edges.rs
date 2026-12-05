@@ -120,6 +120,9 @@ fn make_call(
             param_is_ref,
             returns_ref: trivial_assign,
             trivial_assign,
+            is_variadic: false,
+            fixed_param_count: None,
+            vtable_slot: None,
         },
     )
 }

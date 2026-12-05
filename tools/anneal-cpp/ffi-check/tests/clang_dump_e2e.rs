@@ -423,11 +423,257 @@ int take_ok(int x);
     assert_eq!(fns["make_opaque"]["return_ty"]["kind"], "unsupported");
     assert_eq!(fns["make_opaque"]["abi_witness"]["cc"], "unknown");
 
-    // Pointers to incomplete records remain complete pointer ABI types.
+    // Pointers to incomplete records remain complete pointer ABI types and
+    // emit `{kind: "record", is_incomplete: true}` with no `records[]` entry;
+    // `anneal-ffi-check` admits them strictly behind opaque pointers and emits
+    // a valid `struct Opaque` C assertion prototype.
     assert_eq!(fns["take_opaque_ptr"]["abi_witness"]["cc"], "c");
     assert_eq!(fns["take_opaque_ptr"]["abi_witness"]["param_passing"][0]["kind"], "direct_ptr");
+    let ptr_ty = &fns["take_opaque_ptr"]["params"][0]["ty"];
+    assert_eq!(ptr_ty["kind"], "ptr");
+    assert_eq!(ptr_ty["pointee"]["kind"], "record");
+    assert_eq!(ptr_ty["pointee"]["id"], "struct.Opaque");
+    assert_eq!(ptr_ty["pointee"]["is_incomplete"], true);
+
+    let rust_opaque_json = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "records": [],
+      "enums": [],
+      "functions": [
+        {
+          "rust_name": "take_opaque_ptr",
+          "direction": "export",
+          "abi": "C",
+          "params": [
+            {
+              "name": "p",
+              "ty": {
+                "kind": "ptr",
+                "pointee": { "kind": "opaque", "name": "Opaque" },
+                "is_mut": true,
+                "non_null": false
+              }
+            }
+          ],
+          "return_ty": { "kind": "void" }
+        }
+      ]
+    }"#;
+    let bundle_str = std::str::from_utf8(&out.stdout).expect("valid utf-8 bundle json");
+    let outcome = anneal_ffi_check::verify_ffi_inputs(
+        bundle_str,
+        Some(rust_opaque_json),
+        None,
+        &std::collections::BTreeMap::new(),
+    )
+    .expect("verify_ffi_inputs parses incomplete-record pointer bundle");
+    assert!(
+        outcome.report.ok,
+        "opaque pointer to incomplete record must pass: {:?}",
+        outcome.report.diagnostics
+    );
+    let asserts = anneal_ffi_check::emit_c_asserts(&outcome)
+        .expect("emit_c_asserts handles incomplete opaque pointee");
+    assert!(
+        asserts.contains("struct Opaque *"),
+        "expected `struct Opaque *` in C assertions:\n{asserts}"
+    );
 
     assert_eq!(fns["take_ok"]["abi_witness"]["cc"], "c");
+}
+
+#[test]
+fn incomplete_record_pointer_accepted_only_as_opaque_and_emits_c_asserts() {
+    let bundle_json = r#"{
+      "schema_version": 1,
+      "tu_main_file": "opaque.h",
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "lang_policy": {
+        "is_cplusplus": false,
+        "lang_standard": "c11",
+        "pointer_width_bits": 64,
+        "char_is_signed": true,
+        "strict_aliasing": true,
+        "signed_overflow": "iso_ub",
+        "exceptions_enabled": false,
+        "fast_math": false,
+        "little_endian": true
+      },
+      "records": [],
+      "functions": [
+        {
+          "symbol": "take_opaque_ptr",
+          "unmangled_name": "take_opaque_ptr",
+          "is_extern_c": true,
+          "is_definition": false,
+          "is_variadic": false,
+          "has_prototype": true,
+          "return_ty": { "kind": "void" },
+          "params": [
+            {
+              "name": "p",
+              "ty": {
+                "kind": "ptr",
+                "pointee": { "kind": "record", "id": "struct.Opaque", "is_incomplete": true },
+                "is_const": false,
+                "is_restrict": false,
+                "may_alias": false
+              }
+            }
+          ],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "ignore" },
+            "param_passing": [ { "kind": "direct_ptr" } ]
+          },
+          "body_stmt": null
+        }
+      ]
+    }"#;
+    let rust_ok = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "records": [],
+      "enums": [],
+      "functions": [
+        {
+          "rust_name": "take_opaque_ptr",
+          "direction": "export",
+          "abi": "C",
+          "params": [
+            {
+              "name": "p",
+              "ty": {
+                "kind": "ptr",
+                "pointee": { "kind": "opaque", "name": "Opaque" },
+                "is_mut": true,
+                "non_null": false
+              }
+            }
+          ],
+          "return_ty": { "kind": "void" }
+        }
+      ]
+    }"#;
+    let ok_out = anneal_ffi_check::verify_ffi_inputs(
+        bundle_json,
+        Some(rust_ok),
+        None,
+        &std::collections::BTreeMap::new(),
+    )
+    .expect("incomplete opaque pointee bundle parses");
+    assert!(ok_out.report.ok, "{:?}", ok_out.report.diagnostics);
+    let asserts = anneal_ffi_check::emit_c_asserts(&ok_out).expect("emit_c_asserts succeeds");
+    assert!(asserts.contains("struct Opaque *"), "{asserts}");
+
+    // Binding an incomplete record behind a non-opaque Rust record fails
+    // closed.
+    let rust_bad = rust_ok.replace(
+        r#"{ "kind": "opaque", "name": "Opaque" }"#,
+        r#"{ "kind": "record", "name": "Opaque" }"#,
+    );
+    let bad_out = anneal_ffi_check::verify_ffi_inputs(
+        bundle_json,
+        Some(&rust_bad),
+        None,
+        &std::collections::BTreeMap::new(),
+    )
+    .expect("bad bundle parses");
+    assert!(!bad_out.report.ok, "non-opaque Rust record must fail closed against IncompleteRecord");
+
+    // Binding C++ `const Incomplete&` to immutable Rust `&Opaque` or mutable
+    // `Incomplete&` to `&mut Opaque` must fail closed (both `has_mutable`
+    // unattested and pointer-only incomplete-record restriction). Mutate the
+    // parsed JSON directly so multiline formatting cannot make the test
+    // vacuous, and assert the exact diagnostic codes.
+    let mut ref_bundle_val: serde_json::Value = serde_json::from_str(bundle_json).unwrap();
+    ref_bundle_val["lang_policy"]["is_cplusplus"] = serde_json::json!(true);
+    ref_bundle_val["lang_policy"]["lang_standard"] = serde_json::json!("c++20");
+    ref_bundle_val["functions"][0]["params"][0]["ty"] = serde_json::json!({
+        "kind": "ref",
+        "pointee": { "kind": "record", "id": "struct.Opaque", "is_incomplete": true },
+        "is_const": true,
+        "is_rvalue": false
+    });
+    let cpp_const_ref_bundle = serde_json::to_string(&ref_bundle_val).unwrap();
+    let mut rust_ref_val: serde_json::Value = serde_json::from_str(rust_ok).unwrap();
+    rust_ref_val["functions"][0]["params"][0]["ty"] = serde_json::json!({
+        "kind": "ptr",
+        "pointee": { "kind": "opaque", "name": "Opaque" },
+        "is_const": true,
+        "non_null": true
+    });
+    let rust_shared_ref = serde_json::to_string(&rust_ref_val).unwrap();
+    let const_ref_out = anneal_ffi_check::verify_ffi_inputs(
+        &cpp_const_ref_bundle,
+        Some(&rust_shared_ref),
+        None,
+        &std::collections::BTreeMap::new(),
+    )
+    .expect("const ref incomplete bundle parses");
+    assert!(
+        !const_ref_out.report.ok,
+        "const Incomplete& bound to &Opaque must fail closed: {:?}",
+        const_ref_out.report.diagnostics
+    );
+    assert!(
+        const_ref_out
+            .report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == anneal_ffi_check::DiagnosticCode::MissingAbiField),
+        "const Incomplete& must report MissingAbiField (has_mutable unattested): {:?}",
+        const_ref_out.report.diagnostics
+    );
+    assert!(
+        const_ref_out
+            .report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == anneal_ffi_check::DiagnosticCode::UnsupportedType),
+        "const Incomplete& must report UnsupportedType (incomplete behind ref): {:?}",
+        const_ref_out.report.diagnostics
+    );
+
+    ref_bundle_val["functions"][0]["params"][0]["ty"]["is_const"] = serde_json::json!(false);
+    let cpp_mut_ref_bundle = serde_json::to_string(&ref_bundle_val).unwrap();
+    rust_ref_val["functions"][0]["params"][0]["ty"]["is_const"] = serde_json::json!(false);
+    let rust_mut_ref = serde_json::to_string(&rust_ref_val).unwrap();
+    let mut_ref_out = anneal_ffi_check::verify_ffi_inputs(
+        &cpp_mut_ref_bundle,
+        Some(&rust_mut_ref),
+        None,
+        &std::collections::BTreeMap::new(),
+    )
+    .expect("mut ref incomplete bundle parses");
+    assert!(
+        !mut_ref_out.report.ok,
+        "Incomplete& bound to &mut Opaque must fail closed: {:?}",
+        mut_ref_out.report.diagnostics
+    );
+    assert!(
+        mut_ref_out
+            .report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == anneal_ffi_check::DiagnosticCode::UnsupportedType),
+        "Incomplete& must report UnsupportedType (incomplete behind ref): {:?}",
+        mut_ref_out.report.diagnostics
+    );
+    assert!(
+        !mut_ref_out
+            .report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == anneal_ffi_check::DiagnosticCode::PointerMutOrNullMismatch),
+        "Incomplete& test must actually exercise CppType::Ref, not ptr nullability: {:?}",
+        mut_ref_out.report.diagnostics
+    );
 }
 
 #[test]

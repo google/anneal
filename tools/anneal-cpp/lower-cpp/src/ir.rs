@@ -134,6 +134,91 @@ impl Ty {
             _ => None,
         }
     }
+
+    /// True for C `JNIEnv *` (`const struct JNINativeInterface[_] **`) or C++
+    /// `JNIEnv *` (`struct _JNIEnv *` / `struct JNIEnv_ *`).
+    pub fn is_jni_env_ptr(&self) -> bool {
+        match self.pointee() {
+            Some(Ty::Record(id)) => matches!(id.as_str(), "struct._JNIEnv" | "struct.JNIEnv_"),
+            Some(inner) => matches!(
+                inner.pointee(),
+                Some(Ty::Record(id))
+                    if matches!(
+                        id.as_str(),
+                        "struct.JNINativeInterface_" | "struct.JNINativeInterface"
+                    )
+            ),
+            None => false,
+        }
+    }
+
+    /// True for C `JavaVM *` (`const struct JNIInvokeInterface[_] **`) or C++
+    /// `JavaVM *` (`struct _JavaVM *` / `struct JavaVM_ *`).
+    pub fn is_java_vm_ptr(&self) -> bool {
+        match self.pointee() {
+            Some(Ty::Record(id)) => matches!(id.as_str(), "struct._JavaVM" | "struct.JavaVM_"),
+            Some(inner) => matches!(
+                inner.pointee(),
+                Some(Ty::Record(id))
+                    if matches!(
+                        id.as_str(),
+                        "struct.JNIInvokeInterface_" | "struct.JNIInvokeInterface"
+                    )
+            ),
+            None => false,
+        }
+    }
+
+    /// True for `const char *` (`is_char_like` 8-bit integer pointer with
+    /// `is_const == true`).
+    pub fn is_c_char_ptr(&self) -> bool {
+        matches!(self, Ty::Ptr(p, true, _, _) if matches!(&**p, Ty::Int(Width::W8, _, true)))
+    }
+
+    /// Deterministic, injective type-signature key used to monomorphize
+    /// C-variadic call sites into distinct fixed-arity `CppBody` stubs without
+    /// altering `Trusted.CppAst`.
+    pub fn monomorph_key(&self) -> String {
+        match self {
+            Ty::Void => "void".to_owned(),
+            Ty::Bool => "bool".to_owned(),
+            Ty::Int(w, s, c) => {
+                let prefix = match s {
+                    Sign::Signed => "i",
+                    Sign::Unsigned => "u",
+                };
+                let char_tag = if *c { "c" } else { "" };
+                format!("{prefix}{}{char_tag}", w.bits())
+            }
+            Ty::Ptr(p, is_const, is_restrict, may_alias) => {
+                let mut q = String::new();
+                if *is_const {
+                    q.push('c');
+                }
+                if *is_restrict {
+                    q.push('r');
+                }
+                if *may_alias {
+                    q.push('a');
+                }
+                format!("p{q}_{}", p.monomorph_key())
+            }
+            Ty::Array(elem, len) => format!("arr{len}_{}", elem.monomorph_key()),
+            Ty::Record(id) => {
+                let mut out = String::with_capacity(id.len() + 6);
+                out.push_str("rec");
+                let _ = write!(out, "{}_", id.len());
+                for b in id.bytes() {
+                    if b.is_ascii_alphanumeric() {
+                        out.push(b as char);
+                    } else {
+                        let _ = write!(out, "_{b:02x}_");
+                    }
+                }
+                out
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

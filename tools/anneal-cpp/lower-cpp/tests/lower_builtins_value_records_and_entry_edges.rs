@@ -80,6 +80,9 @@ fn call_fn(ty: RawType, sym: &str, args: Vec<RawExpr>) -> RawExpr {
         param_is_ref,
         returns_ref,
         trivial_assign: false,
+        is_variadic: false,
+        fixed_param_count: None,
+        vtable_slot: None,
     };
     expr(ty, returns_ref, kind)
 }
@@ -153,6 +156,9 @@ fn raw_fn(sym: &str, ret: RawType, ps: Vec<RawParam>, body: Option<Vec<RawStmt>>
         is_trivial: false,
         ctor_inits: vec![],
         subobject_dtors: vec![],
+        presumed_file: None,
+        qualified_name: None,
+        template_args: None,
     }
 }
 fn run(cxx: bool, recs: Vec<RawRecord>, fns: Vec<RawFunction>, ent: Option<&str>) -> ProgRes {
@@ -172,6 +178,7 @@ fn run(cxx: bool, recs: Vec<RawRecord>, fns: Vec<RawFunction>, ent: Option<&str>
         },
         records: recs,
         functions: fns,
+        jni_native_methods: vec![],
     };
     lower_bundle(&bundle, &Options { entry: ent.map(str::to_owned) })
 }

@@ -947,6 +947,16 @@ impl<'a> Checker<'a> {
             CppType::Array { elem, .. } => {
                 self.check_cpp_field_type_supported_rec(elem, subject, visited);
             }
+            CppType::IncompleteRecord { id } => self.push(
+                DiagnosticCode::UnsupportedType,
+                DiagnosticCategory::AggregateGeometry,
+                subject,
+                format!(
+                    "incomplete C/C++ record `{id}` cannot appear by value or \
+                     as a record field"
+                ),
+                "pass incomplete records strictly behind opaque pointers",
+            ),
             CppType::Record { id } => match self.cpp_records_by_id.get(id.as_str()) {
                 None => self.push(
                     DiagnosticCode::MissingCppRecord,
@@ -1495,7 +1505,7 @@ impl<'a> Checker<'a> {
             CppType::Record { id } => {
                 self.unique_cpp_record_by_id(id.as_str()).map(|r| r.size_bytes)
             }
-            CppType::Unsupported { .. } => None,
+            CppType::IncompleteRecord { .. } | CppType::Unsupported { .. } => None,
         }
     }
 
@@ -2563,6 +2573,18 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
+            (_, CppType::IncompleteRecord { id }) => {
+                self.push(
+                    DiagnosticCode::UnsupportedType,
+                    DiagnosticCategory::AggregateGeometry,
+                    subject,
+                    format!(
+                        "incomplete C/C++ record `{id}` cannot be bound as a \
+                         complete FFI type"
+                    ),
+                    "bind incomplete records strictly behind opaque pointers",
+                );
+            }
             (_, CppType::Unsupported { desc }) => {
                 self.push(
                     DiagnosticCode::UnsupportedType,
@@ -2687,6 +2709,13 @@ impl<'a> Checker<'a> {
                 visited.remove(crec.id.as_str());
                 status
             }
+            CppType::IncompleteRecord { id } => {
+                if self.bundle.lang_policy.is_cplusplus {
+                    MutableStatus::Unattested(id.clone())
+                } else {
+                    MutableStatus::Clean
+                }
+            }
             _ => MutableStatus::Clean,
         }
     }
@@ -2700,6 +2729,18 @@ impl<'a> Checker<'a> {
     ) {
         match cp {
             CppType::Record { .. } => {}
+            CppType::IncompleteRecord { .. } if allow_void => {}
+            CppType::IncompleteRecord { id } => self.push(
+                DiagnosticCode::UnsupportedType,
+                DiagnosticCategory::AggregateGeometry,
+                subject,
+                format!(
+                    "incomplete C/C++ record `{id}` cannot be bound behind a \
+                     C++ reference for opaque Rust handle `{opaque_name}`"
+                ),
+                "bind incomplete records strictly behind opaque raw pointers \
+                 (`*const T` / `*mut T`)",
+            ),
             CppType::Void if allow_void => {}
             CppType::Unsupported { desc } => self.push(
                 DiagnosticCode::UnsupportedType,
@@ -3316,6 +3357,18 @@ impl<'a> Checker<'a> {
             CppType::Array { elem, .. } => {
                 self.check_by_value_cpp_type_rec(elem, subject, visited);
             }
+            CppType::IncompleteRecord { id } => {
+                self.push(
+                    DiagnosticCode::UnsupportedType,
+                    DiagnosticCategory::AggregateGeometry,
+                    subject,
+                    format!(
+                        "by-value C/C++ record `{id}` is incomplete and has no \
+                         layout in RawCppBundle.records"
+                    ),
+                    "pass incomplete records strictly behind opaque pointers",
+                );
+            }
             CppType::Record { id } => {
                 let crec = match self.cpp_records_by_id.get(id.as_str()) {
                     Some(Some(crec)) => *crec,
@@ -3845,7 +3898,7 @@ impl<'a> Checker<'a> {
                 let sub = self.unique_cpp_record_by_id(id.as_str())?;
                 self.cpp_record_has_unaligned_subobject(base_offset_bytes, sub, visited)
             }
-            CppType::Unsupported { .. } => None,
+            CppType::IncompleteRecord { .. } | CppType::Unsupported { .. } => None,
         }
     }
 

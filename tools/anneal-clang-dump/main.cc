@@ -182,6 +182,8 @@ class BundleBuilder {
       Enums.push_back(enumJson(ED));
     }
 
+    json::Array JniNativeMethods = collectJniNativeMethodTables();
+
     json::Object Bundle;
     Bundle["schema_version"] = kSchemaVersion;
     Bundle["tu_main_file"] = mainFileBasename();
@@ -190,6 +192,9 @@ class BundleBuilder {
     Bundle["records"] = std::move(Records);
     Bundle["enums"] = std::move(Enums);
     Bundle["functions"] = std::move(Functions);
+    if (!JniNativeMethods.empty()) {
+      Bundle["jni_native_methods"] = std::move(JniNativeMethods);
+    }
     return json::Value(std::move(Bundle));
   }
 
@@ -289,8 +294,9 @@ class BundleBuilder {
     };
     if (Entries.empty()) {
       for (const clang::FunctionDecl *FD : All) {
+        clang::SourceLocation ExpLoc = SM.getExpansionLoc(FD->getLocation());
         if (FD->isImplicit() ||
-            !SM.isInMainFile(SM.getExpansionLoc(FD->getLocation()))) {
+            (!SM.isInMainFile(ExpLoc) && !isJniIncFile(SM, FD->getLocation()))) {
           continue;
         }
         if (AllowDeclRoots || FD->doesThisDeclarationHaveABody()) {
@@ -353,6 +359,26 @@ class BundleBuilder {
     return llvm::sys::path::filename(FE->getName()).str();
   }
 
+  // Returns the presumed basename when `Loc` comes from a non-system generated
+  // `*_jni.inc` header (either directly `#include`d or via `#line` markers in
+  // a post-preprocessed translation unit).
+  static std::optional<std::string> jniIncPresumedFile(
+      const clang::SourceManager &SM, clang::SourceLocation Loc) {
+    if (Loc.isInvalid()) return std::nullopt;
+    clang::SourceLocation ExpLoc = SM.getExpansionLoc(Loc);
+    if (ExpLoc.isInvalid() || SM.isInSystemHeader(ExpLoc)) return std::nullopt;
+    clang::PresumedLoc PLoc = SM.getPresumedLoc(ExpLoc);
+    if (!PLoc.isValid() || PLoc.getFilename() == nullptr) return std::nullopt;
+    llvm::StringRef FName = llvm::sys::path::filename(PLoc.getFilename());
+    if (!FName.ends_with("_jni.inc")) return std::nullopt;
+    return FName.str();
+  }
+
+  static bool isJniIncFile(const clang::SourceManager &SM,
+                           clang::SourceLocation Loc) {
+    return jniIncPresumedFile(SM, Loc).has_value();
+  }
+
   // ---------------------------------------------------------------------
   // Language policy seal
   // ---------------------------------------------------------------------
@@ -401,12 +427,7 @@ class BundleBuilder {
   // Types and records
   // ---------------------------------------------------------------------
 
-  std::string recordIdOf(const clang::RecordDecl *RD) {
-    RD = RD->getDefinition() != nullptr
-             ? llvm::cast<clang::RecordDecl>(RD->getDefinition())
-             : llvm::cast<clang::RecordDecl>(RD->getFirstDecl());
-    auto It = RecordIds.find(RD);
-    if (It != RecordIds.end()) return It->second;
+  std::string allocRecordId(const clang::RecordDecl *RD) {
     std::string Prefix = RD->isUnion() ? "union." : "struct.";
     std::string Name;
     if (Cxx && !RD->getName().empty()) {
@@ -431,8 +452,30 @@ class BundleBuilder {
       Unique = Id + "." + std::to_string(N);
     }
     UsedRecordIds.insert(Unique);
+    return Unique;
+  }
+
+  std::string recordIdOf(const clang::RecordDecl *RD) {
+    RD = RD->getDefinition() != nullptr
+             ? llvm::cast<clang::RecordDecl>(RD->getDefinition())
+             : llvm::cast<clang::RecordDecl>(RD->getFirstDecl());
+    auto It = RecordIds.find(RD);
+    if (It != RecordIds.end()) return It->second;
+    std::string Unique = allocRecordId(RD);
     RecordIds[RD] = Unique;
     RecordOrder.push_back(RD);
+    return Unique;
+  }
+
+  // Assigns a deterministic record id for a forward-declared incomplete record
+  // referenced behind a pointer (e.g. `struct _jobject *`) without enqueuing a
+  // layout entry into `records[]`.
+  std::string incompleteRecordIdOf(const clang::RecordDecl *RD) {
+    RD = llvm::cast<clang::RecordDecl>(RD->getFirstDecl());
+    auto It = IncompleteRecordIds.find(RD);
+    if (It != IncompleteRecordIds.end()) return It->second;
+    std::string Unique = allocRecordId(RD);
+    IncompleteRecordIds[RD] = Unique;
     return Unique;
   }
 
@@ -543,7 +586,7 @@ class BundleBuilder {
     return json::Value(std::move(O));
   }
 
-  json::Value typeJson(clang::QualType QT) {
+  json::Value typeJson(clang::QualType QT, bool AllowIncompleteRecord = false) {
     if (QT.isNull()) {
       json::Object O;
       O["kind"] = "unsupported";
@@ -616,7 +659,7 @@ class BundleBuilder {
       if (Pointee->isFunctionType()) return unsupportedType(QT);
       json::Object O;
       O["kind"] = "ptr";
-      O["pointee"] = typeJson(Pointee);
+      O["pointee"] = typeJson(Pointee, /*AllowIncompleteRecord=*/true);
       O["is_const"] = Ctx.getBaseElementType(Pointee).isConstQualified();
       O["is_restrict"] = Canon.isRestrictQualified();
       O["may_alias"] = typeHasMayAlias(Pointee);
@@ -631,7 +674,14 @@ class BundleBuilder {
     }
     if (const auto *RT = llvm::dyn_cast<clang::RecordType>(T)) {
       const clang::RecordDecl *RD = RT->getDecl();
-      if (RD->getDefinition() == nullptr) return unsupportedType(QT);
+      if (RD->getDefinition() == nullptr) {
+        if (!AllowIncompleteRecord) return unsupportedType(QT);
+        json::Object O;
+        O["kind"] = "record";
+        O["id"] = incompleteRecordIdOf(RD);
+        O["is_incomplete"] = true;
+        return json::Value(std::move(O));
+      }
       json::Object O;
       O["kind"] = "record";
       O["id"] = recordIdOf(RD);
@@ -1185,6 +1235,10 @@ class BundleBuilder {
     O["symbol"] = symbolOf(FD);
     O["unmangled_name"] = FD->getNameAsString();
     O["is_extern_c"] = FD->isExternC();
+    if (std::optional<std::string> PF =
+            jniIncPresumedFile(Ctx.getSourceManager(), FD->getLocation())) {
+      O["presumed_file"] = std::move(*PF);
+    }
     const clang::FunctionDecl *Def = nullptr;
     // An externalized callee is emitted as a declaration: its body (and
     // everything only its body reaches) is never traversed.
@@ -1727,8 +1781,240 @@ class BundleBuilder {
       case clang::CK_ToVoid: return "to_void";
       // Additive extension beyond the v1 enumerated set: `if (p)` / `!p`.
       case clang::CK_PointerToBoolean: return "ptr_to_bool";
+      // Additive metadata for out-of-TCB diagnostics and lowering; Lean
+      // emission fails closed until pointer-integer provenance semantics land.
+      case clang::CK_PointerToIntegral: return "pointer_to_int";
+      case clang::CK_IntegralToPointer: return "int_to_pointer";
       default: return nullptr;
     }
+  }
+
+  std::string varSymbolOf(const clang::VarDecl *VD) {
+    if (Mangler->shouldMangleDeclName(VD)) {
+      std::string Sym;
+      llvm::raw_string_ostream OS(Sym);
+      Mangler->mangleName(clang::GlobalDecl(VD), OS);
+      OS.flush();
+      return Sym;
+    }
+    return VD->getName().str();
+  }
+
+  // Extracts a UTF-8 ordinary string literal without interior NULs through
+  // decay/qualification/bitcast wrappers, returning nullopt otherwise.
+  static std::optional<std::string> extractConstStringLit(const clang::Expr *E) {
+    while (E != nullptr) {
+      E = E->IgnoreParens();
+      if (const auto *CE = llvm::dyn_cast<clang::CastExpr>(E)) {
+        auto K = CE->getCastKind();
+        if (K == clang::CK_ArrayToPointerDecay || K == clang::CK_NoOp ||
+            K == clang::CK_BitCast) {
+          E = CE->getSubExpr();
+          continue;
+        }
+      }
+      break;
+    }
+    const auto *SL = llvm::dyn_cast_or_null<clang::StringLiteral>(E);
+    if (SL == nullptr || (!SL->isOrdinary() && !SL->isUTF8())) {
+      return std::nullopt;
+    }
+    llvm::StringRef Bytes = SL->getBytes();
+    if (!llvm::json::isUTF8(Bytes) || Bytes.find('\0') != llvm::StringRef::npos) {
+      return std::nullopt;
+    }
+    return Bytes.str();
+  }
+
+  // Extracts a direct function symbol from a function-pointer initializer such
+  // as `(void *)&native_add` or `reinterpret_cast<void *>(native_add)`.
+  std::optional<std::string> extractDirectFnPtr(const clang::Expr *E) {
+    while (E != nullptr) {
+      E = E->IgnoreParens();
+      if (const auto *CE = llvm::dyn_cast<clang::CastExpr>(E)) {
+        auto K = CE->getCastKind();
+        if (K == clang::CK_FunctionToPointerDecay || K == clang::CK_BitCast ||
+            K == clang::CK_NoOp) {
+          E = CE->getSubExpr();
+          continue;
+        }
+      }
+      if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(E)) {
+        if (UO->getOpcode() == clang::UO_AddrOf) {
+          E = UO->getSubExpr();
+          continue;
+        }
+      }
+      break;
+    }
+    const auto *DRE = llvm::dyn_cast_or_null<clang::DeclRefExpr>(E);
+    if (DRE == nullptr) return std::nullopt;
+    const auto *FD = llvm::dyn_cast<clang::FunctionDecl>(DRE->getDecl());
+    if (FD == nullptr) return std::nullopt;
+    return symbolOf(FD);
+  }
+
+  class JniMethodTableCollector
+      : public clang::RecursiveASTVisitor<JniMethodTableCollector> {
+   public:
+    std::vector<const clang::VarDecl *> Vars;
+    bool VisitVarDecl(clang::VarDecl *VD) {
+      if (VD->getDeclContext()->isDependentContext() || VD->isImplicit() ||
+          !VD->hasInit()) {
+        return true;
+      }
+      if (VD->hasLocalStorage() || VD->isStaticLocal()) return true;
+      Vars.push_back(VD);
+      return true;
+    }
+  };
+
+  static bool isJniNativeMethodRecord(const clang::RecordDecl *RD) {
+    if (RD == nullptr) return false;
+    if (RD->getName() == "JNINativeMethod") return true;
+    if (const clang::TypedefNameDecl *TD = RD->getTypedefNameForAnonDecl()) {
+      return TD->getName() == "JNINativeMethod";
+    }
+    return false;
+  }
+
+  // Collects static `JNINativeMethod` table initializers so `anneal-lower-cpp`
+  // and `anneal-ffi-check` can verify `RegisterNatives` bindings fail-closed.
+  json::Array collectJniNativeMethodTables() {
+    JniMethodTableCollector C;
+    C.TraverseDecl(Ctx.getTranslationUnitDecl());
+    json::Array Tables;
+    std::set<std::string> SeenSymbols;
+    for (const clang::VarDecl *VD : C.Vars) {
+      clang::QualType QT = Ctx.getCanonicalType(VD->getType());
+      const auto *CAT = llvm::dyn_cast<clang::ConstantArrayType>(QT.getTypePtr());
+      if (CAT == nullptr) continue;
+      const auto *RT =
+          CAT->getElementType().getCanonicalType()->getAs<clang::RecordType>();
+      if (RT == nullptr || !isJniNativeMethodRecord(RT->getDecl())) continue;
+      const auto *Outer = llvm::dyn_cast<clang::InitListExpr>(
+          VD->getInit()->IgnoreParenImpCasts());
+      if (Outer == nullptr) continue;
+      std::string TableSym = varSymbolOf(VD);
+      if (!SeenSymbols.insert(TableSym).second) continue;
+
+      json::Array Entries;
+      const uint64_t DeclaredLen = CAT->getSize().getZExtValue();
+      bool AllResolved = Outer->getNumInits() == DeclaredLen;
+      for (const clang::Expr *Elem : Outer->inits()) {
+        const auto *Row = llvm::dyn_cast<clang::InitListExpr>(
+            Elem->IgnoreParenImpCasts());
+        json::Object EO;
+        if (Row == nullptr || Row->getNumInits() != 3) {
+          EO["java_name"] = nullptr;
+          EO["signature"] = nullptr;
+          EO["fn_symbol"] = nullptr;
+          EO["resolved"] = false;
+          AllResolved = false;
+          Entries.push_back(std::move(EO));
+          continue;
+        }
+        std::optional<std::string> JName = extractConstStringLit(Row->getInit(0));
+        std::optional<std::string> JSig = extractConstStringLit(Row->getInit(1));
+        std::optional<std::string> FnSym = extractDirectFnPtr(Row->getInit(2));
+        bool Resolved = JName.has_value() && JSig.has_value() && FnSym.has_value();
+        EO["java_name"] = JName ? json::Value(*JName) : json::Value(nullptr);
+        EO["signature"] = JSig ? json::Value(*JSig) : json::Value(nullptr);
+        EO["fn_symbol"] = FnSym ? json::Value(*FnSym) : json::Value(nullptr);
+        EO["resolved"] = Resolved;
+        if (!Resolved) AllResolved = false;
+        Entries.push_back(std::move(EO));
+      }
+      json::Object TO;
+      TO["table_symbol"] = std::move(TableSym);
+      const bool IsConstTable =
+          VD->getTLSKind() == clang::VarDecl::TLS_None &&
+          !VD->getType().isVolatileQualified() &&
+          !Ctx.getBaseElementType(VD->getType()).isVolatileQualified() &&
+          Ctx.getBaseElementType(VD->getType()).isConstQualified() &&
+          !hasMutableSubobject(VD->getType());
+      TO["is_const"] = IsConstTable;
+      TO["all_resolved"] = AllResolved;
+      TO["entries"] = std::move(Entries);
+      Tables.push_back(std::move(TO));
+    }
+    return Tables;
+  }
+
+  struct VtableSlotInfo {
+    json::Value Slot;
+    const clang::FunctionProtoType *Proto = nullptr;
+  };
+
+  // Extracts fixed-vtable slot metadata when an indirect call targets a
+  // function-pointer field of a record (`(*v)->Slot(...)` or `v->Slot(...)`).
+  std::optional<VtableSlotInfo> vtableSlotInfo(const clang::CallExpr *Call) {
+    const clang::Expr *Callee = Call->getCallee();
+    while (Callee != nullptr) {
+      Callee = Callee->IgnoreParens();
+      if (const auto *ICE = llvm::dyn_cast<clang::ImplicitCastExpr>(Callee)) {
+        auto K = ICE->getCastKind();
+        if (K == clang::CK_LValueToRValue ||
+            K == clang::CK_FunctionToPointerDecay || K == clang::CK_NoOp) {
+          Callee = ICE->getSubExpr();
+          continue;
+        }
+      }
+      break;
+    }
+    const auto *ME = llvm::dyn_cast_or_null<clang::MemberExpr>(Callee);
+    if (ME == nullptr) return std::nullopt;
+    const auto *FD = llvm::dyn_cast<clang::FieldDecl>(ME->getMemberDecl());
+    if (FD == nullptr) return std::nullopt;
+    clang::QualType RawFT = Ctx.getCanonicalType(FD->getType());
+    if (RawFT.isVolatileQualified()) return std::nullopt;
+    clang::QualType BaseQT = Ctx.getCanonicalType(ME->getBase()->getType());
+    if (BaseQT.isVolatileQualified()) return std::nullopt;
+    if (ME->isArrow()) {
+      const auto *BPT = BaseQT->getAs<clang::PointerType>();
+      if (BPT != nullptr && BPT->getPointeeType().isVolatileQualified()) {
+        return std::nullopt;
+      }
+    }
+    clang::QualType FT = RawFT.getUnqualifiedType();
+    const auto *PT = llvm::dyn_cast<clang::PointerType>(FT.getTypePtr());
+    if (PT == nullptr) return std::nullopt;
+    const auto *FPT = PT->getPointeeType()->getAs<clang::FunctionProtoType>();
+    if (FPT == nullptr || FPT->getCallConv() != clang::CC_C) {
+      return std::nullopt;
+    }
+
+    const clang::RecordDecl *RD = FD->getParent();
+    json::Object S;
+    S["record_id"] = RD->getDefinition() != nullptr ? recordIdOf(RD)
+                                                    : incompleteRecordIdOf(RD);
+    std::string RName = RD->getName().empty()
+                            ? (RD->getTypedefNameForAnonDecl() != nullptr
+                                   ? RD->getTypedefNameForAnonDecl()->getName().str()
+                                   : std::string())
+                            : RD->getName().str();
+    S["record_name"] = std::move(RName);
+    S["slot_name"] = FD->getName().str();
+    S["field_idx"] = static_cast<int64_t>(FD->getFieldIndex());
+    S["is_arrow"] = ME->isArrow();
+    S["base"] = exprJson(ME->getBase());
+    S["is_variadic"] = FPT->isVariadic();
+    S["fixed_param_count"] = static_cast<int64_t>(FPT->getNumParams());
+    json::Array ParamTys;
+    for (clang::QualType PQT : FPT->param_types()) {
+      ParamTys.push_back(typeJson(PQT));
+    }
+    S["param_tys"] = std::move(ParamTys);
+    S["return_ty"] = typeJson(FPT->getReturnType());
+    return VtableSlotInfo{json::Value(std::move(S)), FPT};
+  }
+
+  static json::Array protoParamIsRef(const clang::FunctionProtoType *FPT) {
+    json::Array A;
+    for (clang::QualType PT : FPT->param_types()) {
+      A.push_back(PT->isReferenceType());
+    }
+    return A;
   }
 
   json::Array paramIsRef(const clang::FunctionDecl *FD) {
@@ -1950,14 +2236,18 @@ class BundleBuilder {
         // Member operator: argument 0 is the object expression.
         ImplicitObj = Call->getArg(0);
         FirstArg = 1;
-      } else if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(
-                     Call->getCallee()->IgnoreParenImpCasts());
-                 ME != nullptr && !ME->isImplicitAccess()) {
-        // C++20 [expr.ref]p2: calling a static member function through an
-        // explicit object expression (`obj.static_fn()` / `ptr->static_fn()`)
-        // still evaluates the object expression; fail closed rather than
-        // dropping its side effects.
-        return unsupportedExpr(E, "static member call through an object expression");
+      } else if (Callee != nullptr) {
+        if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(
+                Call->getCallee()->IgnoreParenImpCasts());
+            ME != nullptr && !ME->isImplicitAccess() &&
+            llvm::isa<clang::CXXMethodDecl>(ME->getMemberDecl())) {
+          // C++20 [expr.ref]p2: calling a static member function through an
+          // explicit object expression (`obj.static_fn()` / `ptr->static_fn()`)
+          // still evaluates the object expression; fail closed rather than
+          // dropping its side effects.
+          return unsupportedExpr(
+              E, "static member call through an object expression");
+        }
       }
       if (Callee != nullptr) {
         O["callee_symbol"] = symbolOf(Callee);
@@ -1973,9 +2263,18 @@ class BundleBuilder {
         }
         O["param_is_ref"] = paramIsRef(Callee);
         O["returns_ref"] = Callee->getReturnType()->isReferenceType();
+        if (Callee->isVariadic()) {
+          O["is_variadic"] = true;
+          O["fixed_param_count"] = static_cast<int64_t>(Callee->getNumParams());
+        }
       } else {
         O["callee_symbol"] = nullptr;
         O["is_indirect"] = true;
+        if (std::optional<VtableSlotInfo> VS = vtableSlotInfo(Call)) {
+          O["param_is_ref"] = protoParamIsRef(VS->Proto);
+          O["returns_ref"] = VS->Proto->getReturnType()->isReferenceType();
+          O["vtable_slot"] = std::move(VS->Slot);
+        }
       }
       O["is_virtual"] = MD != nullptr && MD->isVirtual();
       if (ImplicitObj != nullptr) {
@@ -2038,15 +2337,7 @@ class BundleBuilder {
           // Additive extension beyond the v1 node set: a file-scope or
           // `extern` object with static storage duration.
           json::Object O = exprBase(E, "global_ref");
-          std::string Sym;
-          if (Mangler->shouldMangleDeclName(VD)) {
-            llvm::raw_string_ostream OS(Sym);
-            Mangler->mangleName(clang::GlobalDecl(VD), OS);
-            OS.flush();
-          } else {
-            Sym = VD->getName().str();
-          }
-          O["symbol"] = Sym;
+          O["symbol"] = varSymbolOf(VD);
           O["name"] = VD->getName().str();
           O["has_external_linkage"] = VD->hasExternalFormalLinkage();
           return json::Value(std::move(O));
@@ -2145,14 +2436,46 @@ class BundleBuilder {
         } else {
           PendingCallees.push_back(canonicalFn(Callee));
         }
+        if (Callee->isVariadic()) {
+          O["is_variadic"] = true;
+          O["fixed_param_count"] = static_cast<int64_t>(Callee->getNumParams());
+        }
       } else {
         O["callee_symbol"] = nullptr;
         O["is_indirect"] = true;
+        if (std::optional<VtableSlotInfo> VS = vtableSlotInfo(Call)) {
+          O["vtable_slot"] = std::move(VS->Slot);
+        }
       }
       json::Array Args;
       for (const clang::Expr *A : Call->arguments()) Args.push_back(exprJson(A));
       O["args"] = std::move(Args);
       return json::Value(std::move(O));
+    }
+    if (const auto *SL = llvm::dyn_cast<clang::StringLiteral>(E)) {
+      if (SL->isOrdinary() || SL->isUTF8()) {
+        llvm::StringRef Bytes = SL->getBytes();
+        bool IsAscii = true;
+        for (unsigned char C : Bytes) {
+          if (C >= 0x80 || C == 0) {
+            IsAscii = false;
+            break;
+          }
+        }
+        json::Object O = exprBase(E, "string_lit");
+        if (llvm::json::isUTF8(Bytes) &&
+            Bytes.find('\0') == llvm::StringRef::npos) {
+          O["value"] = Bytes.str();
+          O["is_valid_utf8"] = true;
+        } else {
+          O["value"] = nullptr;
+          O["is_valid_utf8"] = false;
+        }
+        O["byte_len"] = static_cast<int64_t>(Bytes.size());
+        O["is_ascii"] = IsAscii;
+        return json::Value(std::move(O));
+      }
+      return unsupportedExpr(E, "non-ordinary string literal");
     }
     if (const auto *ILE = llvm::dyn_cast<clang::InitListExpr>(E)) {
       // Semantic form: one initializer per element or named member, with
@@ -2216,6 +2539,7 @@ class BundleBuilder {
   std::vector<const clang::FunctionDecl *> PendingCallees;
 
   std::map<const clang::RecordDecl *, std::string> RecordIds;
+  std::map<const clang::RecordDecl *, std::string> IncompleteRecordIds;
   std::set<std::string> UsedRecordIds;
   std::vector<const clang::RecordDecl *> RecordOrder;
   unsigned AnonCounter = 0;

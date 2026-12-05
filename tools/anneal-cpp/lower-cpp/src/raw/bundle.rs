@@ -43,13 +43,43 @@ pub fn parse_bundle(text: &str) -> Result<RawBundle> {
     for f in get_arr(o, "functions", "bundle")? {
         functions.push(parse_function(f)?);
     }
+    let mut jni_native_methods = Vec::new();
+    if let Some(tables) = get_opt(o, "jni_native_methods") {
+        let arr = match tables.as_array() {
+            Some(a) => a,
+            None => return schema("bundle: field `jni_native_methods` must be an array"),
+        };
+        for t in arr {
+            jni_native_methods.push(parse_jni_native_method_table(t)?);
+        }
+    }
     Ok(RawBundle {
         tu_main_file: get_str(o, "tu_main_file", "bundle")?,
         target_triple: get_str(o, "target_triple", "bundle")?,
         lang_policy,
         records,
         functions,
+        jni_native_methods,
     })
+}
+
+fn parse_jni_native_method_table(v: &Value) -> Result<RawJniNativeMethodTable> {
+    let o = obj(v, "jni_native_method_table")?;
+    let table_symbol = get_str(o, "table_symbol", "jni_native_method_table")?;
+    let ctx = format!("jni_native_method_table `{table_symbol}`");
+    let is_const = get_bool_or(o, "is_const", false, &ctx)?;
+    let all_resolved = get_bool(o, "all_resolved", &ctx)?;
+    let mut entries = Vec::new();
+    for e in get_arr(o, "entries", &ctx)? {
+        let eo = obj(e, &ctx)?;
+        entries.push(RawJniNativeMethodEntry {
+            java_name: get_opt_str(eo, "java_name", &ctx)?,
+            signature: get_opt_str(eo, "signature", &ctx)?,
+            fn_symbol: get_opt_str(eo, "fn_symbol", &ctx)?,
+            resolved: get_bool(eo, "resolved", &ctx)?,
+        });
+    }
+    Ok(RawJniNativeMethodTable { table_symbol, is_const, all_resolved, entries })
 }
 
 fn parse_record(v: &Value) -> Result<RawRecord> {
@@ -127,7 +157,14 @@ pub fn parse_type(v: &Value) -> Result<RawType> {
             elem: Box::new(parse_type(field(o, "elem", "array type")?)?),
             len: get_u64(o, "len", "array type")?,
         },
-        "record" => RawType::Record { id: get_str(o, "id", "record type")? },
+        "record" => {
+            let id = get_str(o, "id", "record type")?;
+            if get_bool_or(o, "is_incomplete", false, "record type")? {
+                RawType::IncompleteRecord { id }
+            } else {
+                RawType::Record { id }
+            }
+        }
         "nullptr_t" => RawType::NullPtrT,
         "ref" => RawType::Ref {
             pointee: Box::new(parse_type(field(o, "pointee", "ref type")?)?),

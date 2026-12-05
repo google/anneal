@@ -109,6 +109,9 @@ fn raw_fn(sym: &str, ret: RawType, ret_p: RawPassing, body: Option<RawStmt>) -> 
         is_trivial: false,
         ctor_inits: vec![],
         subobject_dtors: vec![],
+        presumed_file: None,
+        qualified_name: None,
+        template_args: None,
     }
 }
 
@@ -119,6 +122,7 @@ fn mk_bundle(cxx: bool, records: Vec<RawRecord>, functions: Vec<RawFunction>) ->
         lang_policy: base_policy(cxx),
         records,
         functions,
+        jni_native_methods: vec![],
     }
 }
 

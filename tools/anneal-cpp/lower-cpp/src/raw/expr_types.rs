@@ -95,6 +95,28 @@ pub enum CastKind {
     ConstructorConversion,
     /// C++ conversion through a conversion function (sub is a member call).
     UserDefinedConversion,
+    /// Pointer-to-integer cast (`CK_PointerToIntegral`); parsed for metadata
+    /// and fails closed in Lean lowering until pointer-integer semantics land.
+    PointerToInt,
+    /// Integer-to-pointer cast (`CK_IntegralToPointer`); parsed for metadata
+    /// and fails closed in Lean lowering until pointer-integer semantics land.
+    IntToPointer,
+}
+
+/// Indirect call target designating a function-pointer field of a fixed vtable
+/// record (`(*v)->Slot(...)` or `v->Slot(...)`).
+#[derive(Debug, Clone)]
+pub struct RawVtableSlot {
+    pub record_id: String,
+    pub record_name: String,
+    pub slot_name: String,
+    pub field_idx: u32,
+    pub is_arrow: bool,
+    pub base: Box<RawExpr>,
+    pub is_variadic: bool,
+    pub fixed_param_count: u32,
+    pub param_tys: Option<Vec<RawType>>,
+    pub return_ty: Option<RawType>,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +189,20 @@ pub enum RawExprKind {
         returns_ref: bool,
         /// Trivial copy/move assignment operator (a byte copy).
         trivial_assign: bool,
+        /// Call targets a C-variadic function or vtable slot.
+        is_variadic: bool,
+        /// Number of fixed parameters before `...` (excluding C++ `this`).
+        fixed_param_count: Option<u32>,
+        /// Fixed-vtable slot metadata when `is_indirect` targets a record
+        /// function-pointer field.
+        vtable_slot: Option<Box<RawVtableSlot>>,
+    },
+    /// Ordinary or UTF-8 C/C++ string literal.
+    StringLit {
+        value: Option<String>,
+        is_valid_utf8: bool,
+        byte_len: u64,
+        is_ascii: bool,
     },
     InitList {
         inits: Vec<RawExpr>,

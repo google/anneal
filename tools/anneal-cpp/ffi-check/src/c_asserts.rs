@@ -496,6 +496,26 @@ fn format_c_base_type(
             );
             format_record_type_name(tag_name, meta.is_union, meta.is_anonymous_typedef, is_cxx)
         }
+        (RustType::Opaque { .. }, CppType::IncompleteRecord { id }) => {
+            let (is_union, tag_name) = if let Some(tag) = id.strip_prefix("struct.") {
+                (false, tag)
+            } else if let Some(tag) = id.strip_prefix("union.") {
+                (true, tag)
+            } else if let Some(tag) = id.strip_prefix("class.") {
+                if is_cxx {
+                    (false, tag)
+                } else {
+                    return Err(ParseError::Schema(format!(
+                        "cannot emit C opaque pointee type for C++ class `{id}`"
+                    )));
+                }
+            } else {
+                return Err(ParseError::Schema(format!(
+                    "cannot emit C opaque pointee type: unrecognized incomplete record id `{id}`"
+                )));
+            };
+            format_record_type_name(tag_name, is_union, false, is_cxx)
+        }
         _ => Err(ParseError::Schema(format!(
             "cannot emit C assertion type for Rust `{rty:?}` / C `{cty:?}`"
         ))),

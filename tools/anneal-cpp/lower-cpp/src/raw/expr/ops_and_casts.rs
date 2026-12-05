@@ -78,6 +78,8 @@ pub(super) fn cast_kind(s: &str) -> Option<CastKind> {
         "ptr_to_bool" => CastKind::PtrToBool,
         "constructor_conversion" => CastKind::ConstructorConversion,
         "user_defined_conversion" => CastKind::UserDefinedConversion,
+        "pointer_to_int" => CastKind::PointerToInt,
+        "int_to_pointer" => CastKind::IntToPointer,
         _ => return None,
     })
 }

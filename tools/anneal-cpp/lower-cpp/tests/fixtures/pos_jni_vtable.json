@@ -1,0 +1,2068 @@
+{
+  "enums": [],
+  "functions": [
+    {
+      "abi_witness": {
+        "cc": "c",
+        "param_passing": [
+          {
+            "kind": "direct_ptr"
+          },
+          {
+            "kind": "direct_ptr"
+          },
+          {
+            "bits": 32,
+            "kind": "direct_int"
+          },
+          {
+            "bits": 32,
+            "kind": "direct_int"
+          }
+        ],
+        "return_passing": {
+          "bits": 32,
+          "kind": "direct_int"
+        }
+      },
+      "body_stmt": {
+        "kind": "compound",
+        "stmts": [
+          {
+            "expr": {
+              "cast_kind": "to_void",
+              "is_implicit": false,
+              "kind": "cast",
+              "sub": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_param": true,
+                  "kind": "var_ref",
+                  "param_idx": 0,
+                  "ty": {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    }
+                  },
+                  "value_category": "lvalue",
+                  "var_id": 0
+                },
+                "ty": {
+                  "is_const": false,
+                  "is_restrict": false,
+                  "kind": "ptr",
+                  "may_alias": false,
+                  "pointee": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct.JNINativeInterface_",
+                      "kind": "record"
+                    }
+                  }
+                },
+                "value_category": "prvalue"
+              },
+              "ty": {
+                "kind": "void"
+              },
+              "value_category": "prvalue"
+            },
+            "kind": "expr_stmt"
+          },
+          {
+            "expr": {
+              "cast_kind": "to_void",
+              "is_implicit": false,
+              "kind": "cast",
+              "sub": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_param": true,
+                  "kind": "var_ref",
+                  "param_idx": 1,
+                  "ty": {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct._jobject",
+                      "is_incomplete": true,
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "lvalue",
+                  "var_id": 1
+                },
+                "ty": {
+                  "is_const": false,
+                  "is_restrict": false,
+                  "kind": "ptr",
+                  "may_alias": false,
+                  "pointee": {
+                    "id": "struct._jobject",
+                    "is_incomplete": true,
+                    "kind": "record"
+                  }
+                },
+                "value_category": "prvalue"
+              },
+              "ty": {
+                "kind": "void"
+              },
+              "value_category": "prvalue"
+            },
+            "kind": "expr_stmt"
+          },
+          {
+            "expr": {
+              "kind": "binary_op",
+              "lhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_param": true,
+                  "kind": "var_ref",
+                  "param_idx": 2,
+                  "ty": {
+                    "bits": 32,
+                    "c_spelling": "int",
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue",
+                  "var_id": 2
+                },
+                "ty": {
+                  "bits": 32,
+                  "c_spelling": "int",
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "op": "add",
+              "rhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_param": true,
+                  "kind": "var_ref",
+                  "param_idx": 3,
+                  "ty": {
+                    "bits": 32,
+                    "c_spelling": "int",
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue",
+                  "var_id": 3
+                },
+                "ty": {
+                  "bits": 32,
+                  "c_spelling": "int",
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "ty": {
+                "bits": 32,
+                "c_spelling": "int",
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue"
+            },
+            "kind": "return"
+          }
+        ]
+      },
+      "has_prototype": true,
+      "is_definition": true,
+      "is_extern_c": true,
+      "is_variadic": false,
+      "params": [
+        {
+          "is_const": false,
+          "name": "env",
+          "ty": {
+            "is_const": false,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": {
+              "is_const": true,
+              "is_restrict": false,
+              "kind": "ptr",
+              "may_alias": false,
+              "pointee": {
+                "id": "struct.JNINativeInterface_",
+                "kind": "record"
+              }
+            }
+          }
+        },
+        {
+          "is_const": false,
+          "name": "self",
+          "ty": {
+            "is_const": false,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": {
+              "id": "struct._jobject",
+              "is_incomplete": true,
+              "kind": "record"
+            }
+          }
+        },
+        {
+          "is_const": false,
+          "name": "a",
+          "ty": {
+            "bits": 32,
+            "c_spelling": "int",
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "is_const": false,
+          "name": "b",
+          "ty": {
+            "bits": 32,
+            "c_spelling": "int",
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "return_ty": {
+        "bits": 32,
+        "c_spelling": "int",
+        "is_char_like": false,
+        "kind": "int",
+        "signed": true
+      },
+      "symbol": "native_add",
+      "unmangled_name": "native_add"
+    },
+    {
+      "abi_witness": {
+        "cc": "c",
+        "param_passing": [
+          {
+            "kind": "direct_ptr"
+          },
+          {
+            "kind": "direct_ptr"
+          },
+          {
+            "kind": "direct_ptr"
+          },
+          {
+            "bits": 32,
+            "kind": "direct_int"
+          }
+        ],
+        "return_passing": {
+          "bits": 32,
+          "kind": "direct_int"
+        }
+      },
+      "body_stmt": {
+        "kind": "compound",
+        "stmts": [
+          {
+            "init": {
+              "args": [
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": true,
+                    "kind": "var_ref",
+                    "param_idx": 0,
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "id": "struct.JNINativeInterface_",
+                          "kind": "record"
+                        }
+                      }
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 0
+                  },
+                  "ty": {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "cast_kind": "noop",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "cast_kind": "array_to_pointer_decay",
+                    "is_implicit": true,
+                    "kind": "cast",
+                    "sub": {
+                      "byte_len": 18,
+                      "is_ascii": true,
+                      "is_valid_utf8": true,
+                      "kind": "string_lit",
+                      "ty": {
+                        "elem": {
+                          "bits": 8,
+                          "c_spelling": "char",
+                          "is_char_like": true,
+                          "kind": "int",
+                          "signed": true
+                        },
+                        "kind": "array",
+                        "len": 19
+                      },
+                      "value": "com/example/Widget",
+                      "value_category": "lvalue"
+                    },
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "bits": 8,
+                        "c_spelling": "char",
+                        "is_char_like": true,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "ty": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "bits": 8,
+                      "c_spelling": "char",
+                      "is_char_like": true,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  },
+                  "value_category": "prvalue"
+                }
+              ],
+              "callee_symbol": null,
+              "is_indirect": true,
+              "kind": "call",
+              "ty": {
+                "is_const": false,
+                "is_restrict": false,
+                "kind": "ptr",
+                "may_alias": false,
+                "pointee": {
+                  "id": "struct._jobject",
+                  "is_incomplete": true,
+                  "kind": "record"
+                }
+              },
+              "value_category": "prvalue",
+              "vtable_slot": {
+                "base": {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "kind": "paren",
+                    "sub": {
+                      "kind": "unary_op",
+                      "op": "deref",
+                      "sub": {
+                        "cast_kind": "lvalue_to_rvalue",
+                        "is_implicit": true,
+                        "kind": "cast",
+                        "sub": {
+                          "is_param": true,
+                          "kind": "var_ref",
+                          "param_idx": 0,
+                          "ty": {
+                            "is_const": false,
+                            "is_restrict": false,
+                            "kind": "ptr",
+                            "may_alias": false,
+                            "pointee": {
+                              "is_const": true,
+                              "is_restrict": false,
+                              "kind": "ptr",
+                              "may_alias": false,
+                              "pointee": {
+                                "id": "struct.JNINativeInterface_",
+                                "kind": "record"
+                              }
+                            }
+                          },
+                          "value_category": "lvalue",
+                          "var_id": 0
+                        },
+                        "ty": {
+                          "is_const": false,
+                          "is_restrict": false,
+                          "kind": "ptr",
+                          "may_alias": false,
+                          "pointee": {
+                            "is_const": true,
+                            "is_restrict": false,
+                            "kind": "ptr",
+                            "may_alias": false,
+                            "pointee": {
+                              "id": "struct.JNINativeInterface_",
+                              "kind": "record"
+                            }
+                          }
+                        },
+                        "value_category": "prvalue"
+                      },
+                      "ty": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "id": "struct.JNINativeInterface_",
+                          "kind": "record"
+                        }
+                      },
+                      "value_category": "lvalue"
+                    },
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "lvalue"
+                  },
+                  "ty": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct.JNINativeInterface_",
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                "field_idx": 0,
+                "fixed_param_count": 2,
+                "is_arrow": true,
+                "is_variadic": false,
+                "param_tys": [
+                  {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    }
+                  },
+                  {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "bits": 8,
+                      "c_spelling": "char",
+                      "is_char_like": true,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  }
+                ],
+                "record_id": "struct.JNINativeInterface_",
+                "record_name": "JNINativeInterface_",
+                "return_ty": {
+                  "is_const": false,
+                  "is_restrict": false,
+                  "kind": "ptr",
+                  "may_alias": false,
+                  "pointee": {
+                    "id": "struct._jobject",
+                    "is_incomplete": true,
+                    "kind": "record"
+                  }
+                },
+                "slot_name": "FindClass"
+              }
+            },
+            "is_const": false,
+            "kind": "decl_stmt",
+            "name": "cls",
+            "ty": {
+              "is_const": false,
+              "is_restrict": false,
+              "kind": "ptr",
+              "may_alias": false,
+              "pointee": {
+                "id": "struct._jobject",
+                "is_incomplete": true,
+                "kind": "record"
+              }
+            },
+            "var_id": 4
+          },
+          {
+            "init": {
+              "args": [
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": true,
+                    "kind": "var_ref",
+                    "param_idx": 0,
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "id": "struct.JNINativeInterface_",
+                          "kind": "record"
+                        }
+                      }
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 0
+                  },
+                  "ty": {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": false,
+                    "kind": "var_ref",
+                    "param_idx": null,
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct._jobject",
+                        "is_incomplete": true,
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 4
+                  },
+                  "ty": {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct._jobject",
+                      "is_incomplete": true,
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "cast_kind": "noop",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "cast_kind": "array_to_pointer_decay",
+                    "is_implicit": true,
+                    "kind": "cast",
+                    "sub": {
+                      "byte_len": 4,
+                      "is_ascii": true,
+                      "is_valid_utf8": true,
+                      "kind": "string_lit",
+                      "ty": {
+                        "elem": {
+                          "bits": 8,
+                          "c_spelling": "char",
+                          "is_char_like": true,
+                          "kind": "int",
+                          "signed": true
+                        },
+                        "kind": "array",
+                        "len": 5
+                      },
+                      "value": "step",
+                      "value_category": "lvalue"
+                    },
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "bits": 8,
+                        "c_spelling": "char",
+                        "is_char_like": true,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "ty": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "bits": 8,
+                      "c_spelling": "char",
+                      "is_char_like": true,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "cast_kind": "noop",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "cast_kind": "array_to_pointer_decay",
+                    "is_implicit": true,
+                    "kind": "cast",
+                    "sub": {
+                      "byte_len": 4,
+                      "is_ascii": true,
+                      "is_valid_utf8": true,
+                      "kind": "string_lit",
+                      "ty": {
+                        "elem": {
+                          "bits": 8,
+                          "c_spelling": "char",
+                          "is_char_like": true,
+                          "kind": "int",
+                          "signed": true
+                        },
+                        "kind": "array",
+                        "len": 5
+                      },
+                      "value": "(I)I",
+                      "value_category": "lvalue"
+                    },
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "bits": 8,
+                        "c_spelling": "char",
+                        "is_char_like": true,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "ty": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "bits": 8,
+                      "c_spelling": "char",
+                      "is_char_like": true,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  },
+                  "value_category": "prvalue"
+                }
+              ],
+              "callee_symbol": null,
+              "is_indirect": true,
+              "kind": "call",
+              "ty": {
+                "is_const": false,
+                "is_restrict": false,
+                "kind": "ptr",
+                "may_alias": false,
+                "pointee": {
+                  "id": "struct._jmethodID",
+                  "is_incomplete": true,
+                  "kind": "record"
+                }
+              },
+              "value_category": "prvalue",
+              "vtable_slot": {
+                "base": {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "kind": "paren",
+                    "sub": {
+                      "kind": "unary_op",
+                      "op": "deref",
+                      "sub": {
+                        "cast_kind": "lvalue_to_rvalue",
+                        "is_implicit": true,
+                        "kind": "cast",
+                        "sub": {
+                          "is_param": true,
+                          "kind": "var_ref",
+                          "param_idx": 0,
+                          "ty": {
+                            "is_const": false,
+                            "is_restrict": false,
+                            "kind": "ptr",
+                            "may_alias": false,
+                            "pointee": {
+                              "is_const": true,
+                              "is_restrict": false,
+                              "kind": "ptr",
+                              "may_alias": false,
+                              "pointee": {
+                                "id": "struct.JNINativeInterface_",
+                                "kind": "record"
+                              }
+                            }
+                          },
+                          "value_category": "lvalue",
+                          "var_id": 0
+                        },
+                        "ty": {
+                          "is_const": false,
+                          "is_restrict": false,
+                          "kind": "ptr",
+                          "may_alias": false,
+                          "pointee": {
+                            "is_const": true,
+                            "is_restrict": false,
+                            "kind": "ptr",
+                            "may_alias": false,
+                            "pointee": {
+                              "id": "struct.JNINativeInterface_",
+                              "kind": "record"
+                            }
+                          }
+                        },
+                        "value_category": "prvalue"
+                      },
+                      "ty": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "id": "struct.JNINativeInterface_",
+                          "kind": "record"
+                        }
+                      },
+                      "value_category": "lvalue"
+                    },
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "lvalue"
+                  },
+                  "ty": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct.JNINativeInterface_",
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                "field_idx": 1,
+                "fixed_param_count": 4,
+                "is_arrow": true,
+                "is_variadic": false,
+                "param_tys": [
+                  {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    }
+                  },
+                  {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct._jobject",
+                      "is_incomplete": true,
+                      "kind": "record"
+                    }
+                  },
+                  {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "bits": 8,
+                      "c_spelling": "char",
+                      "is_char_like": true,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  },
+                  {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "bits": 8,
+                      "c_spelling": "char",
+                      "is_char_like": true,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  }
+                ],
+                "record_id": "struct.JNINativeInterface_",
+                "record_name": "JNINativeInterface_",
+                "return_ty": {
+                  "is_const": false,
+                  "is_restrict": false,
+                  "kind": "ptr",
+                  "may_alias": false,
+                  "pointee": {
+                    "id": "struct._jmethodID",
+                    "is_incomplete": true,
+                    "kind": "record"
+                  }
+                },
+                "slot_name": "GetMethodID"
+              }
+            },
+            "is_const": false,
+            "kind": "decl_stmt",
+            "name": "mid",
+            "ty": {
+              "is_const": false,
+              "is_restrict": false,
+              "kind": "ptr",
+              "may_alias": false,
+              "pointee": {
+                "id": "struct._jmethodID",
+                "is_incomplete": true,
+                "kind": "record"
+              }
+            },
+            "var_id": 5
+          },
+          {
+            "init": {
+              "args": [
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": true,
+                    "kind": "var_ref",
+                    "param_idx": 0,
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "id": "struct.JNINativeInterface_",
+                          "kind": "record"
+                        }
+                      }
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 0
+                  },
+                  "ty": {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": true,
+                    "kind": "var_ref",
+                    "param_idx": 1,
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct._jobject",
+                        "is_incomplete": true,
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 1
+                  },
+                  "ty": {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct._jobject",
+                      "is_incomplete": true,
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": false,
+                    "kind": "var_ref",
+                    "param_idx": null,
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct._jmethodID",
+                        "is_incomplete": true,
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 5
+                  },
+                  "ty": {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct._jmethodID",
+                      "is_incomplete": true,
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": true,
+                    "kind": "var_ref",
+                    "param_idx": 3,
+                    "ty": {
+                      "bits": 32,
+                      "c_spelling": "int",
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 3
+                  },
+                  "ty": {
+                    "bits": 32,
+                    "c_spelling": "int",
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue"
+                }
+              ],
+              "callee_symbol": null,
+              "is_indirect": true,
+              "kind": "call",
+              "ty": {
+                "bits": 32,
+                "c_spelling": "int",
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue",
+              "vtable_slot": {
+                "base": {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "kind": "paren",
+                    "sub": {
+                      "kind": "unary_op",
+                      "op": "deref",
+                      "sub": {
+                        "cast_kind": "lvalue_to_rvalue",
+                        "is_implicit": true,
+                        "kind": "cast",
+                        "sub": {
+                          "is_param": true,
+                          "kind": "var_ref",
+                          "param_idx": 0,
+                          "ty": {
+                            "is_const": false,
+                            "is_restrict": false,
+                            "kind": "ptr",
+                            "may_alias": false,
+                            "pointee": {
+                              "is_const": true,
+                              "is_restrict": false,
+                              "kind": "ptr",
+                              "may_alias": false,
+                              "pointee": {
+                                "id": "struct.JNINativeInterface_",
+                                "kind": "record"
+                              }
+                            }
+                          },
+                          "value_category": "lvalue",
+                          "var_id": 0
+                        },
+                        "ty": {
+                          "is_const": false,
+                          "is_restrict": false,
+                          "kind": "ptr",
+                          "may_alias": false,
+                          "pointee": {
+                            "is_const": true,
+                            "is_restrict": false,
+                            "kind": "ptr",
+                            "may_alias": false,
+                            "pointee": {
+                              "id": "struct.JNINativeInterface_",
+                              "kind": "record"
+                            }
+                          }
+                        },
+                        "value_category": "prvalue"
+                      },
+                      "ty": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "id": "struct.JNINativeInterface_",
+                          "kind": "record"
+                        }
+                      },
+                      "value_category": "lvalue"
+                    },
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "lvalue"
+                  },
+                  "ty": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct.JNINativeInterface_",
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                "field_idx": 2,
+                "fixed_param_count": 3,
+                "is_arrow": true,
+                "is_variadic": true,
+                "param_tys": [
+                  {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    }
+                  },
+                  {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct._jobject",
+                      "is_incomplete": true,
+                      "kind": "record"
+                    }
+                  },
+                  {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct._jmethodID",
+                      "is_incomplete": true,
+                      "kind": "record"
+                    }
+                  }
+                ],
+                "record_id": "struct.JNINativeInterface_",
+                "record_name": "JNINativeInterface_",
+                "return_ty": {
+                  "bits": 32,
+                  "c_spelling": "int",
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "slot_name": "CallIntMethod"
+              }
+            },
+            "is_const": false,
+            "kind": "decl_stmt",
+            "name": "r",
+            "ty": {
+              "bits": 32,
+              "c_spelling": "int",
+              "is_char_like": false,
+              "kind": "int",
+              "signed": true
+            },
+            "var_id": 6
+          },
+          {
+            "init": {
+              "args": [
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": true,
+                    "kind": "var_ref",
+                    "param_idx": 0,
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "id": "struct.JNINativeInterface_",
+                          "kind": "record"
+                        }
+                      }
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 0
+                  },
+                  "ty": {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": false,
+                    "kind": "var_ref",
+                    "param_idx": null,
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct._jobject",
+                        "is_incomplete": true,
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 4
+                  },
+                  "ty": {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct._jobject",
+                      "is_incomplete": true,
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "cast_kind": "array_to_pointer_decay",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "has_external_linkage": false,
+                    "is_const": true,
+                    "kind": "global_ref",
+                    "name": "kMethods",
+                    "symbol": "kMethods",
+                    "ty": {
+                      "elem": {
+                        "id": "struct.JNINativeMethod",
+                        "kind": "record"
+                      },
+                      "kind": "array",
+                      "len": 1
+                    },
+                    "value_category": "lvalue"
+                  },
+                  "ty": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct.JNINativeMethod",
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "bits": 32,
+                  "kind": "int_lit",
+                  "signed": true,
+                  "ty": {
+                    "bits": 32,
+                    "c_spelling": "int",
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue",
+                  "value_str": "1"
+                }
+              ],
+              "callee_symbol": null,
+              "is_indirect": true,
+              "kind": "call",
+              "ty": {
+                "bits": 32,
+                "c_spelling": "int",
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue",
+              "vtable_slot": {
+                "base": {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "kind": "paren",
+                    "sub": {
+                      "kind": "unary_op",
+                      "op": "deref",
+                      "sub": {
+                        "cast_kind": "lvalue_to_rvalue",
+                        "is_implicit": true,
+                        "kind": "cast",
+                        "sub": {
+                          "is_param": true,
+                          "kind": "var_ref",
+                          "param_idx": 0,
+                          "ty": {
+                            "is_const": false,
+                            "is_restrict": false,
+                            "kind": "ptr",
+                            "may_alias": false,
+                            "pointee": {
+                              "is_const": true,
+                              "is_restrict": false,
+                              "kind": "ptr",
+                              "may_alias": false,
+                              "pointee": {
+                                "id": "struct.JNINativeInterface_",
+                                "kind": "record"
+                              }
+                            }
+                          },
+                          "value_category": "lvalue",
+                          "var_id": 0
+                        },
+                        "ty": {
+                          "is_const": false,
+                          "is_restrict": false,
+                          "kind": "ptr",
+                          "may_alias": false,
+                          "pointee": {
+                            "is_const": true,
+                            "is_restrict": false,
+                            "kind": "ptr",
+                            "may_alias": false,
+                            "pointee": {
+                              "id": "struct.JNINativeInterface_",
+                              "kind": "record"
+                            }
+                          }
+                        },
+                        "value_category": "prvalue"
+                      },
+                      "ty": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "id": "struct.JNINativeInterface_",
+                          "kind": "record"
+                        }
+                      },
+                      "value_category": "lvalue"
+                    },
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "lvalue"
+                  },
+                  "ty": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct.JNINativeInterface_",
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                "field_idx": 3,
+                "fixed_param_count": 4,
+                "is_arrow": true,
+                "is_variadic": false,
+                "param_tys": [
+                  {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.JNINativeInterface_",
+                        "kind": "record"
+                      }
+                    }
+                  },
+                  {
+                    "is_const": false,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct._jobject",
+                      "is_incomplete": true,
+                      "kind": "record"
+                    }
+                  },
+                  {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct.JNINativeMethod",
+                      "kind": "record"
+                    }
+                  },
+                  {
+                    "bits": 32,
+                    "c_spelling": "int",
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  }
+                ],
+                "record_id": "struct.JNINativeInterface_",
+                "record_name": "JNINativeInterface_",
+                "return_ty": {
+                  "bits": 32,
+                  "c_spelling": "int",
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "slot_name": "RegisterNatives"
+              }
+            },
+            "is_const": false,
+            "kind": "decl_stmt",
+            "name": "rc",
+            "ty": {
+              "bits": 32,
+              "c_spelling": "int",
+              "is_char_like": false,
+              "kind": "int",
+              "signed": true
+            },
+            "var_id": 7
+          },
+          {
+            "init": {
+              "args": [
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": true,
+                    "kind": "var_ref",
+                    "param_idx": 2,
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.OpsTable",
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 2
+                  },
+                  "ty": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct.OpsTable",
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": false,
+                    "kind": "var_ref",
+                    "param_idx": null,
+                    "ty": {
+                      "bits": 32,
+                      "c_spelling": "int",
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 6
+                  },
+                  "ty": {
+                    "bits": 32,
+                    "c_spelling": "int",
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue"
+                }
+              ],
+              "callee_symbol": null,
+              "is_indirect": true,
+              "kind": "call",
+              "ty": {
+                "bits": 32,
+                "c_spelling": "int",
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue",
+              "vtable_slot": {
+                "base": {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": true,
+                    "kind": "var_ref",
+                    "param_idx": 2,
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.OpsTable",
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 2
+                  },
+                  "ty": {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct.OpsTable",
+                      "kind": "record"
+                    }
+                  },
+                  "value_category": "prvalue"
+                },
+                "field_idx": 0,
+                "fixed_param_count": 2,
+                "is_arrow": true,
+                "is_variadic": false,
+                "param_tys": [
+                  {
+                    "is_const": true,
+                    "is_restrict": false,
+                    "kind": "ptr",
+                    "may_alias": false,
+                    "pointee": {
+                      "id": "struct.OpsTable",
+                      "kind": "record"
+                    }
+                  },
+                  {
+                    "bits": 32,
+                    "c_spelling": "int",
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  }
+                ],
+                "record_id": "struct.OpsTable",
+                "record_name": "OpsTable",
+                "return_ty": {
+                  "bits": 32,
+                  "c_spelling": "int",
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "slot_name": "compute"
+              }
+            },
+            "is_const": false,
+            "kind": "decl_stmt",
+            "name": "y",
+            "ty": {
+              "bits": 32,
+              "c_spelling": "int",
+              "is_char_like": false,
+              "kind": "int",
+              "signed": true
+            },
+            "var_id": 8
+          },
+          {
+            "expr": {
+              "kind": "binary_op",
+              "lhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_param": false,
+                  "kind": "var_ref",
+                  "param_idx": null,
+                  "ty": {
+                    "bits": 32,
+                    "c_spelling": "int",
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue",
+                  "var_id": 8
+                },
+                "ty": {
+                  "bits": 32,
+                  "c_spelling": "int",
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "op": "add",
+              "rhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_param": false,
+                  "kind": "var_ref",
+                  "param_idx": null,
+                  "ty": {
+                    "bits": 32,
+                    "c_spelling": "int",
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue",
+                  "var_id": 7
+                },
+                "ty": {
+                  "bits": 32,
+                  "c_spelling": "int",
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "ty": {
+                "bits": 32,
+                "c_spelling": "int",
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue"
+            },
+            "kind": "return"
+          }
+        ]
+      },
+      "has_prototype": true,
+      "is_definition": true,
+      "is_extern_c": true,
+      "is_variadic": false,
+      "params": [
+        {
+          "is_const": false,
+          "name": "env",
+          "ty": {
+            "is_const": false,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": {
+              "is_const": true,
+              "is_restrict": false,
+              "kind": "ptr",
+              "may_alias": false,
+              "pointee": {
+                "id": "struct.JNINativeInterface_",
+                "kind": "record"
+              }
+            }
+          }
+        },
+        {
+          "is_const": false,
+          "name": "obj",
+          "ty": {
+            "is_const": false,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": {
+              "id": "struct._jobject",
+              "is_incomplete": true,
+              "kind": "record"
+            }
+          }
+        },
+        {
+          "is_const": false,
+          "name": "ops",
+          "ty": {
+            "is_const": true,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": {
+              "id": "struct.OpsTable",
+              "kind": "record"
+            }
+          }
+        },
+        {
+          "is_const": false,
+          "name": "x",
+          "ty": {
+            "bits": 32,
+            "c_spelling": "int",
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "return_ty": {
+        "bits": 32,
+        "c_spelling": "int",
+        "is_char_like": false,
+        "kind": "int",
+        "signed": true
+      },
+      "symbol": "jni_c_dispatch",
+      "unmangled_name": "jni_c_dispatch"
+    }
+  ],
+  "jni_native_methods": [
+    {
+      "all_resolved": true,
+      "entries": [
+        {
+          "fn_symbol": "native_add",
+          "java_name": "add",
+          "resolved": true,
+          "signature": "(II)I"
+        }
+      ],
+      "is_const": true,
+      "table_symbol": "kMethods"
+    }
+  ],
+  "lang_policy": {
+    "c_long_bits": 64,
+    "char_is_signed": true,
+    "exceptions_enabled": false,
+    "fast_math": false,
+    "is_cplusplus": false,
+    "lang_standard": "c11",
+    "little_endian": true,
+    "pointer_width_bits": 64,
+    "signed_overflow": "iso_ub",
+    "strict_aliasing": true
+  },
+  "records": [
+    {
+      "align_bytes": 8,
+      "fields": [
+        {
+          "bit_width": null,
+          "is_const": false,
+          "name": "FindClass",
+          "offset_bits": 0,
+          "ty": {
+            "desc": "jclass (*)(JNIEnv *, const char *)",
+            "kind": "unsupported"
+          }
+        },
+        {
+          "bit_width": null,
+          "is_const": false,
+          "name": "GetMethodID",
+          "offset_bits": 64,
+          "ty": {
+            "desc": "jmethodID (*)(JNIEnv *, jclass, const char *, const char *)",
+            "kind": "unsupported"
+          }
+        },
+        {
+          "bit_width": null,
+          "is_const": false,
+          "name": "CallIntMethod",
+          "offset_bits": 128,
+          "ty": {
+            "desc": "jint (*)(JNIEnv *, jobject, jmethodID, ...)",
+            "kind": "unsupported"
+          }
+        },
+        {
+          "bit_width": null,
+          "is_const": false,
+          "name": "RegisterNatives",
+          "offset_bits": 192,
+          "ty": {
+            "desc": "jint (*)(JNIEnv *, jclass, const JNINativeMethod *, jint)",
+            "kind": "unsupported"
+          }
+        }
+      ],
+      "id": "struct.JNINativeInterface_",
+      "is_union": false,
+      "name": "JNINativeInterface_",
+      "size_bytes": 32
+    },
+    {
+      "align_bytes": 8,
+      "fields": [
+        {
+          "bit_width": null,
+          "is_const": false,
+          "name": "compute",
+          "offset_bits": 0,
+          "ty": {
+            "desc": "jint (*)(const struct OpsTable *, jint)",
+            "kind": "unsupported"
+          }
+        }
+      ],
+      "id": "struct.OpsTable",
+      "is_union": false,
+      "name": "OpsTable",
+      "size_bytes": 8
+    },
+    {
+      "align_bytes": 8,
+      "fields": [
+        {
+          "bit_width": null,
+          "is_const": false,
+          "name": "name",
+          "offset_bits": 0,
+          "ty": {
+            "is_const": true,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": {
+              "bits": 8,
+              "c_spelling": "char",
+              "is_char_like": true,
+              "kind": "int",
+              "signed": true
+            }
+          }
+        },
+        {
+          "bit_width": null,
+          "is_const": false,
+          "name": "signature",
+          "offset_bits": 64,
+          "ty": {
+            "is_const": true,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": {
+              "bits": 8,
+              "c_spelling": "char",
+              "is_char_like": true,
+              "kind": "int",
+              "signed": true
+            }
+          }
+        },
+        {
+          "bit_width": null,
+          "is_const": false,
+          "name": "fnPtr",
+          "offset_bits": 128,
+          "ty": {
+            "is_const": false,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": {
+              "kind": "void"
+            }
+          }
+        }
+      ],
+      "id": "struct.JNINativeMethod",
+      "is_anonymous_typedef": true,
+      "is_union": false,
+      "name": "JNINativeMethod",
+      "size_bytes": 24
+    }
+  ],
+  "schema_version": 1,
+  "target_triple": "x86_64-unknown-linux-gnu",
+  "tu_main_file": "pos_jni_vtable.c"
+}

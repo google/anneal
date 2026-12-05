@@ -9,17 +9,22 @@
 use std::process::ExitCode;
 
 use anneal_lower_common::digest;
-use anneal_lower_cpp::{lower_bundle_json_to_lean, EmitOptions};
+use anneal_lower_cpp::{lower_bundle_json_to_lean_with_options, LowerOptions, VtableLiftConfig};
 
-const USAGE: &str =
-    "usage: anneal-lower-cpp [--entry SYMBOL] [--namespace NS] [-o OUT.lean] BUNDLE.json
+const USAGE: &str = "usage: anneal-lower-cpp [--entry SYMBOL] [--namespace NS] [--lift-jni]
+                        [--lift-vtable RECORD:SLOT[=STUB]]...
+                        [--lift-vtable-variadic RECORD:SLOT[=STUB]]...
+                        [-o OUT.lean] BUNDLE.json
 
 Lowers a RawCppBundle (schema v1) to a Lean file defining
 `<NS>.program : Trusted.CppAst.CppProgram` (default NS: CapturedCpp).
 Exit status: 0 on success, 1 on usage/IO errors, 2 if lowering is refused.";
 
 fn main() -> ExitCode {
-    let mut opts = EmitOptions::default();
+    let mut lower_opts = LowerOptions::default();
+    let mut lift_jni = false;
+    let mut cli_vtable_slots: Vec<(String, bool)> = Vec::new();
+    let mut namespace = "CapturedCpp".to_owned();
     let mut input = None;
     let mut output = None;
     let mut args = std::env::args().skip(1);
@@ -29,8 +34,16 @@ fn main() -> ExitCode {
             None => Err(format!("missing value for {name}")),
         };
         let r = match a.as_str() {
-            "--entry" => value("--entry").map(|v| opts.lower.entry = Some(v)),
-            "--namespace" => value("--namespace").map(|v| opts.namespace = v),
+            "--entry" => value("--entry").map(|v| lower_opts.entry = Some(v)),
+            "--namespace" => value("--namespace").map(|v| namespace = v),
+            "--lift-jni" => {
+                lift_jni = true;
+                Ok(())
+            }
+            "--lift-vtable" => value("--lift-vtable").map(|v| cli_vtable_slots.push((v, false))),
+            "--lift-vtable-variadic" => {
+                value("--lift-vtable-variadic").map(|v| cli_vtable_slots.push((v, true)))
+            }
             "-o" | "--output" => value("-o").map(|v| output = Some(v)),
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -47,6 +60,20 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     }
+    if lift_jni {
+        let jni = VtableLiftConfig::jni();
+        lower_opts.vtables.jni_provenance = true;
+        lower_opts.vtables.slots.extend(jni.slots);
+        lower_opts.vtables.direct_variadics.extend(jni.direct_variadics);
+        lower_opts.vtables.tls_env_getters.extend(jni.tls_env_getters);
+        lower_opts.vtables.lazy_get_helpers.extend(jni.lazy_get_helpers);
+    }
+    for (spec, is_variadic) in &cli_vtable_slots {
+        if let Err(e) = lower_opts.vtables.add_cli_slot(spec, *is_variadic) {
+            eprintln!("anneal-lower-cpp: {e}\n{USAGE}");
+            return ExitCode::from(1);
+        }
+    }
     let Some(input) = input else {
         eprintln!("{USAGE}");
         return ExitCode::from(1);
@@ -58,7 +85,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let lean = match lower_bundle_json_to_lean(&text, &opts) {
+    let lean = match lower_bundle_json_to_lean_with_options(&text, &lower_opts, &namespace) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("anneal-lower-cpp: error: {e}");

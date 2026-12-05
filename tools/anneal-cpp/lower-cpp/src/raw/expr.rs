@@ -18,6 +18,34 @@ fn boxed_expr(o: &Map<String, Value>, key: &str, ctx: &str) -> Result<Box<RawExp
     Ok(Box::new(parse_expr(field(o, key, ctx)?)?))
 }
 
+fn parse_vtable_slot(v: &Value) -> Result<RawVtableSlot> {
+    let o = obj(v, "vtable_slot")?;
+    let ctx = "vtable_slot";
+    let param_tys = match o.get("param_tys") {
+        Some(Value::Array(arr)) => {
+            Some(arr.iter().map(parse_type).collect::<Result<Vec<RawType>>>()?)
+        }
+        Some(Value::Null) | None => None,
+        Some(_) => return crate::error::malformed("vtable_slot.param_tys: expected array"),
+    };
+    let return_ty = match o.get("return_ty") {
+        Some(Value::Null) | None => None,
+        Some(rt) => Some(parse_type(rt)?),
+    };
+    Ok(RawVtableSlot {
+        record_id: get_str(o, "record_id", ctx)?,
+        record_name: get_str(o, "record_name", ctx)?,
+        slot_name: get_str(o, "slot_name", ctx)?,
+        field_idx: get_u32(o, "field_idx", ctx)?,
+        is_arrow: get_bool(o, "is_arrow", ctx)?,
+        base: boxed_expr(o, "base", ctx)?,
+        is_variadic: get_bool_or(o, "is_variadic", false, ctx)?,
+        fixed_param_count: get_u32(o, "fixed_param_count", ctx)?,
+        param_tys,
+        return_ty,
+    })
+}
+
 pub fn parse_expr(v: &Value) -> Result<RawExpr> {
     let o = obj(v, "expr")?;
     let kind = get_str(o, "kind", "expr")?;
@@ -146,8 +174,26 @@ pub fn parse_expr(v: &Value) -> Result<RawExpr> {
                 param_is_ref: get_bool_list(o, "param_is_ref", ctx)?,
                 returns_ref: get_bool_or(o, "returns_ref", false, ctx)?,
                 trivial_assign: get_bool_or(o, "trivial_assign", false, ctx)?,
+                is_variadic: get_bool_or(o, "is_variadic", false, ctx)?,
+                fixed_param_count: match get_opt(o, "fixed_param_count") {
+                    Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                        Some(n) => Some(n),
+                        None => return schema("call: fixed_param_count must be a u32 or null"),
+                    },
+                    None => None,
+                },
+                vtable_slot: match get_opt(o, "vtable_slot") {
+                    Some(v) => Some(Box::new(parse_vtable_slot(v)?)),
+                    None => None,
+                },
             }
         }
+        "string_lit" => RawExprKind::StringLit {
+            value: get_opt_str(o, "value", ctx)?,
+            is_valid_utf8: get_bool_or(o, "is_valid_utf8", true, ctx)?,
+            byte_len: get_u64(o, "byte_len", ctx)?,
+            is_ascii: get_bool_or(o, "is_ascii", false, ctx)?,
+        },
         "init_list" => {
             let mut inits = Vec::new();
             for i in get_arr(o, "inits", ctx)? {

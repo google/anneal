@@ -20,9 +20,13 @@ pub mod ir;
 pub mod lower;
 pub mod raw;
 pub mod ssenf;
+pub mod vtable;
 
 pub use error::LowerError;
-pub use lower::Options;
+pub use lower::{LowerOptions, Options};
+pub use vtable::{
+    DirectVariadicRule, JniEnvOrigin, LazyGetKind, VtableLiftConfig, VtableSlotKind, VtableSlotRule,
+};
 
 /// Options for rendering the Lean file.
 #[derive(Debug, Clone)]
@@ -40,22 +44,40 @@ impl Default for EmitOptions {
 
 /// Parses and lowers a bundle, returning the `Trusted.CppAst` program.
 pub fn lower_bundle_json(text: &str, opts: &Options) -> Result<ir::Program, LowerError> {
+    lower_bundle_json_with_options(text, &LowerOptions::from(opts))
+}
+
+/// Parses and lowers a bundle with extended lowering options (including
+/// configurable fixed-vtable host-call lifting and variadic monomorphization).
+pub fn lower_bundle_json_with_options(
+    text: &str,
+    opts: &LowerOptions,
+) -> Result<ir::Program, LowerError> {
     let bundle = raw::parse_bundle(text)?;
-    lower::lower_bundle(&bundle, opts)
+    lower::lower_bundle_with_options(&bundle, opts)
 }
 
 /// Parses, lowers, and renders a bundle as the contents of
 /// `CapturedCpp.lean`.
 pub fn lower_bundle_json_to_lean(text: &str, opts: &EmitOptions) -> Result<String, LowerError> {
+    lower_bundle_json_to_lean_with_options(text, &LowerOptions::from(&opts.lower), &opts.namespace)
+}
+
+/// Parses, lowers with extended options, and renders a bundle as Lean source.
+pub fn lower_bundle_json_to_lean_with_options(
+    text: &str,
+    opts: &LowerOptions,
+    namespace: &str,
+) -> Result<String, LowerError> {
     let bundle = raw::parse_bundle(text)?;
-    let program = lower::lower_bundle(&bundle, &opts.lower)?;
-    if !is_lean_namespace(&opts.namespace) {
+    let program = lower::lower_bundle_with_options(&bundle, opts)?;
+    if !is_lean_namespace(namespace) {
         return Err(LowerError::Malformed {
-            detail: format!("`{}` is not a valid Lean namespace", opts.namespace),
+            detail: format!("`{namespace}` is not a valid Lean namespace"),
         });
     }
     Ok(program.lean(&ir::EmitMeta {
-        namespace: &opts.namespace,
+        namespace,
         tu_main_file: &bundle.tu_main_file,
         target_triple: &bundle.target_triple,
         lang_standard: &bundle.lang_policy.lang_standard,

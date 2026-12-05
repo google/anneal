@@ -15,6 +15,7 @@ impl<'a> Ssenf<'a> {
         match &e.kind {
             RawExprKind::IntLit { .. }
             | RawExprKind::BoolLit { .. }
+            | RawExprKind::StringLit { .. }
             | RawExprKind::SizeofOrAlignof { .. }
             | RawExprKind::CxxThis
             | RawExprKind::NullptrLit
@@ -114,9 +115,22 @@ impl<'a> Ssenf<'a> {
                 implicit_object,
                 implicit_object_is_ptr,
                 param_is_ref,
+                vtable_slot,
                 ..
             } => {
-                let mut fps = Vec::with_capacity(args.len() + 1);
+                let mut fps = Vec::with_capacity(args.len() + 2);
+                if let Some(vs) = vtable_slot {
+                    let fp = if vs.is_arrow {
+                        let mut fp = self.value(&vs.base)?;
+                        fp.mem_reads = true;
+                        fp
+                    } else {
+                        let (mut fp, loc) = self.lvalue(&vs.base)?;
+                        self.read(&mut fp, loc);
+                        fp
+                    };
+                    fps.push(fp);
+                }
                 if let Some(o) = implicit_object {
                     fps.push(if *implicit_object_is_ptr {
                         self.value(o)?

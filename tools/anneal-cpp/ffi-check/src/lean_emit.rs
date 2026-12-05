@@ -400,7 +400,9 @@ fn render_cpp_ty(ty: &CppType) -> Result<String, ParseError> {
             let e = render_cpp_ty(elem)?;
             format!("(CppTy.array {e} {len})")
         }
-        CppType::Record { id } => format!("(CppTy.record {})", lean_str(id)?),
+        CppType::Record { id } | CppType::IncompleteRecord { id } => {
+            format!("(CppTy.record {})", lean_str(id)?)
+        }
         CppType::NullPtrT => "(CppTy.ptr CppTy.void false false false)".to_owned(),
         CppType::Unsupported { desc } => {
             return Err(ParseError::Schema(format!(

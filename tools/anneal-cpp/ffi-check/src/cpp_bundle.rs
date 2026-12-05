@@ -72,6 +72,11 @@ pub enum CppType {
     Record {
         id: String,
     },
+    /// Forward-declared incomplete record emitted behind pointers with
+    /// `is_incomplete: true` and no layout entry in `RawCppBundle.records`.
+    IncompleteRecord {
+        id: String,
+    },
     NullPtrT,
     Unsupported {
         desc: String,
@@ -660,7 +665,14 @@ fn parse_cpp_type(v: &Value) -> Result<CppType, ParseError> {
             elem: Box::new(parse_cpp_type(req_field(o, "elem", "array type")?)?),
             len: req_u64(o, "len", "array type")?,
         }),
-        "record" => Ok(CppType::Record { id: req_str(o, "id", "record type")? }),
+        "record" => {
+            let id = req_str(o, "id", "record type")?;
+            if opt_bool(o, "is_incomplete", "record type")?.unwrap_or(false) {
+                Ok(CppType::IncompleteRecord { id })
+            } else {
+                Ok(CppType::Record { id })
+            }
+        }
         "nullptr_t" => Ok(CppType::NullPtrT),
         "unsupported" => Ok(CppType::Unsupported { desc: req_str(o, "desc", "unsupported type")? }),
         other => Err(ParseError::Schema(format!("cpp type: unknown kind `{other}`"))),

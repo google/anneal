@@ -157,6 +157,7 @@ pub fn children(e: &RawExpr) -> Vec<&RawExpr> {
     match &e.kind {
         RawExprKind::IntLit { .. }
         | RawExprKind::BoolLit { .. }
+        | RawExprKind::StringLit { .. }
         | RawExprKind::VarRef { .. }
         | RawExprKind::GlobalRef { .. }
         | RawExprKind::SizeofOrAlignof { .. }
@@ -178,9 +179,12 @@ pub fn children(e: &RawExpr) -> Vec<&RawExpr> {
         }
         RawExprKind::ArraySubscript { base, idx } => vec![base, idx],
         RawExprKind::Member { base, .. } => vec![base],
-        RawExprKind::Call { args, implicit_object, .. } => {
-            implicit_object.iter().map(|b| &**b).chain(args.iter()).collect()
-        }
+        RawExprKind::Call { args, implicit_object, vtable_slot, .. } => implicit_object
+            .iter()
+            .map(|b| &**b)
+            .chain(vtable_slot.iter().map(|vs| &*vs.base))
+            .chain(args.iter())
+            .collect(),
         RawExprKind::InitList { inits, .. } => inits.iter().collect(),
         RawExprKind::CompoundLiteral { init, .. } => vec![init],
     }

@@ -45,6 +45,12 @@ pub enum RawType {
     Record {
         id: String,
     },
+    /// Forward-declared incomplete record referenced behind a pointer (for
+    /// example `struct _jobject *`). Admitted only behind `Ptr`; any by-value,
+    /// array, reference, or layout-dependent use fails closed.
+    IncompleteRecord {
+        id: String,
+    },
     /// C++ `std::nullptr_t` (pointer-sized; its only value is the null
     /// pointer).
     NullPtrT,
@@ -152,6 +158,11 @@ pub struct RawSubobjectDtor {
 pub struct RawFunction {
     pub symbol: String,
     pub unmangled_name: String,
+    /// Optional C++ qualified name (`ns::Class::fn`) emitted in C++ mode.
+    pub qualified_name: Option<String>,
+    /// Optional Clang-printed template argument list (e.g.
+    /// `<base::android::MethodID::TYPE_STATIC>`) emitted in C++ mode.
+    pub template_args: Option<String>,
     pub is_definition: bool,
     pub is_variadic: bool,
     pub return_ty: RawType,
@@ -166,6 +177,27 @@ pub struct RawFunction {
     /// Member destructors (reverse declaration order), then base
     /// destructors.
     pub subobject_dtors: Vec<RawSubobjectDtor>,
+    /// Presumed header basename when the function originates in a generated
+    /// `*_jni.inc` header (via `#include` or post-preprocessed `#line`).
+    pub presumed_file: Option<String>,
+}
+
+/// One row of a static `JNINativeMethod` table emitted by `anneal-clang-dump`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawJniNativeMethodEntry {
+    pub java_name: Option<String>,
+    pub signature: Option<String>,
+    pub fn_symbol: Option<String>,
+    pub resolved: bool,
+}
+
+/// A file-scope `JNINativeMethod` registration table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawJniNativeMethodTable {
+    pub table_symbol: String,
+    pub is_const: bool,
+    pub all_resolved: bool,
+    pub entries: Vec<RawJniNativeMethodEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -175,4 +207,5 @@ pub struct RawBundle {
     pub lang_policy: RawLangPolicy,
     pub records: Vec<RawRecord>,
     pub functions: Vec<RawFunction>,
+    pub jni_native_methods: Vec<RawJniNativeMethodTable>,
 }

@@ -204,6 +204,103 @@ fn large_bodies_are_hoisted_into_bounded_chunks() {
     }
 }
 
+#[test]
+fn real_clang_c_jni_vtable_variadic_regnatives_incomplete_and_generic_ops_lifts() {
+    use anneal_lower_cpp::{lower_bundle_json_with_options, LowerOptions, VtableLiftConfig};
+
+    let json = fixture("pos_jni_vtable");
+    let opts = LowerOptions {
+        entry: Some("jni_c_dispatch".to_owned()),
+        vtables: VtableLiftConfig::jni().with_slot(
+            "struct.OpsTable",
+            "compute",
+            "OpsTable::compute",
+        ),
+    };
+    let prog = lower_bundle_json_with_options(&json, &opts)
+        .expect("real Clang C JNI + generic ops fixture must lower cleanly");
+    let ids: Vec<&str> = prog.bodies.iter().map(|b| b.identity.as_str()).collect();
+    assert!(ids.contains(&"jni_c_dispatch"), "missing entry: {ids:?}");
+    assert!(ids.contains(&"jni::FindClass"), "missing jni::FindClass stub: {ids:?}");
+    assert!(ids.contains(&"jni::GetMethodID"), "missing jni::GetMethodID stub: {ids:?}");
+    assert!(
+        ids.iter().any(|id| id.starts_with("jni::CallIntMethod")),
+        "missing monomorphized CallIntMethod stub: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"jni::RegisterNatives::kMethods"),
+        "missing lifted RegisterNatives table stub: {ids:?}"
+    );
+    assert!(ids.contains(&"OpsTable::compute"), "missing generic OpsTable::compute stub: {ids:?}");
+    assert!(
+        ids.iter().any(|id| id.starts_with("anneal.cstr.")),
+        "missing const string stub: {ids:?}"
+    );
+
+    // Lowering the whole TU (`entry: None`) also lowers the registered native
+    // callback `native_add`.
+    let full_opts = LowerOptions { entry: None, vtables: opts.vtables.clone() };
+    let full_prog = lower_bundle_json_with_options(&json, &full_opts)
+        .expect("real Clang C JNI TU must lower cleanly with entry: None");
+    let full_ids: Vec<&str> = full_prog.bodies.iter().map(|b| b.identity.as_str()).collect();
+    assert!(full_ids.contains(&"native_add"), "missing RegisterNatives callback: {full_ids:?}");
+
+    // Without `--lift-jni`, lowering fails closed on the JNI vtable call.
+    let no_jni = LowerOptions {
+        entry: Some("jni_c_dispatch".to_owned()),
+        vtables: VtableLiftConfig::default().with_slot(
+            "struct.OpsTable",
+            "compute",
+            "OpsTable::compute",
+        ),
+    };
+    assert!(
+        lower_bundle_json_with_options(&json, &no_jni).is_err(),
+        "real Clang C JNI fixture must fail closed without --lift-jni"
+    );
+}
+
+#[test]
+fn real_clang_cxx_jni_vtable_lazy_get_regnatives_and_jni_inc_lifts() {
+    use anneal_lower_cpp::{lower_bundle_json_with_options, LowerOptions, VtableLiftConfig};
+
+    let json = fixture("cxx_jni_vtable");
+    let opts = LowerOptions {
+        entry: Some("jni_cxx_dispatch".to_owned()),
+        vtables: VtableLiftConfig::jni(),
+    };
+    let prog = lower_bundle_json_with_options(&json, &opts)
+        .expect("real Clang C++ JNI + LazyGet + *_jni.inc fixture must lower cleanly");
+    let ids: Vec<&str> = prog.bodies.iter().map(|b| b.identity.as_str()).collect();
+    assert!(ids.contains(&"jni_cxx_dispatch"), "missing entry: {ids:?}");
+    assert!(
+        ids.iter().any(|id| id.contains("helper_from_jni_inc")),
+        "missing *_jni.inc helper: {ids:?}"
+    );
+    assert!(ids.contains(&"jni::FindClass"), "missing jni::FindClass stub: {ids:?}");
+    assert!(
+        ids.iter().any(|id| id.starts_with("jni::RegisterNatives::")),
+        "missing lifted RegisterNatives table stub: {ids:?}"
+    );
+    assert!(
+        ids.iter().any(|id| id.starts_with("jni::CallIntMethod")),
+        "missing monomorphized CallIntMethod stub: {ids:?}"
+    );
+    assert!(
+        ids.iter().any(|id| id.starts_with("jni::LazyGetMethodID::")),
+        "missing LazyGetMethodID stub: {ids:?}"
+    );
+
+    let full_opts = LowerOptions { entry: None, vtables: opts.vtables };
+    let full_prog = lower_bundle_json_with_options(&json, &full_opts)
+        .expect("real Clang C++ JNI TU must lower cleanly with entry: None");
+    let full_ids: Vec<&str> = full_prog.bodies.iter().map(|b| b.identity.as_str()).collect();
+    assert!(
+        full_ids.contains(&"native_cxx_cb"),
+        "missing RegisterNatives C++ callback: {full_ids:?}"
+    );
+}
+
 #[path = "pipeline/abi_and_bundle_guards.rs"]
 mod abi_and_bundle_guards;
 #[path = "pipeline/c_policy_and_globals.rs"]

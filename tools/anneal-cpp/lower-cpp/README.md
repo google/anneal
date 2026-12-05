@@ -20,7 +20,10 @@ from the `RawCppBundle` JSON written by
 file that defines `CapturedCpp.program : Trusted.CppAst.CppProgram`:
 
 ```text
-anneal-lower-cpp [--entry SYMBOL] [--namespace NS] [-o CapturedCpp.lean] bundle.json
+anneal-lower-cpp [--entry SYMBOL] [--namespace NS] [--lift-jni]
+                 [--lift-vtable RECORD:SLOT[=STUB]]...
+                 [--lift-vtable-variadic RECORD:SLOT[=STUB]]...
+                 [-o CapturedCpp.lean] bundle.json
 ```
 
 It exits with status 2 and a `LowerError` when it refuses a bundle. It never
@@ -156,6 +159,51 @@ validation, rather than trusting excluded-tool output directly.
   `UnsupportedConstruct`, and a polymorphic record is always rejected.
 - `restrict`-qualified pointer types fail closed in `lower_ty` with
   `UnsupportedConstruct` (matching `CppTy.noRestrict`).
+- Incomplete forward-declared records referenced strictly behind nullable
+  pointers (such as `struct _jobject *`) are admitted as opaque pointees
+  omitted from `records`; any by-value, array, reference, dereference, field,
+  `addrOf`, `ptrAdd`, or `ptrCast` target use fails closed with
+  `UnsupportedConstruct`.
+- Pointer-to-integer (`pointer_to_int`) and integer-to-pointer
+  (`int_to_pointer`) casts are parsed into the raw AST for out-of-TCB
+  diagnostics and always fail closed with `UnsupportedConstruct` during Lean
+  lowering.
+- **Fixed-vtable host-call lifting & variadic monomorphization** (`--lift-jni`,
+  `--lift-vtable`, `--lift-vtable-variadic`; disabled by default): lifts
+  allowlisted indirect vtable slot calls (`(*v)->Slot(...)` / `v->Slot(...)`)
+  to ordinary static `CppTerminator.call` external stubs without adding
+  function pointers or variadics to `Trusted.CppAst`. Variadic slots and
+  allowlisted external variadic callees monomorphize per call site with C
+  default argument promotions (`bool`, 8/16-bit ints -> `int32_t`). When a
+  lifted call dereferences a pointer whose pointee has a complete layout in
+  `prog.records` (such as `_JNIEnv*`, `JavaVM*`, or a complete wrapper record),
+  lowering emits both an explicit null-pointer branch (`unreachable`) and
+  `addrOf(deref(local))` so `Trusted.CppSemantics` checks null, lifetime,
+  bounds, and alignment; for opaque/incomplete vtable records omitted from
+  `prog.records` (because `Trusted.CppAst` excludes function-pointer fields),
+  lowering preserves null-pointer UB via the explicit branch guard and passes
+  the evaluated table pointer to the lifted external stub (as arg 0 via
+  receiver matching for JNI, or as synthetic leading parameter 0 for generic
+  vtable rules) so non-null validity, alignment, bounds, and non-null slot
+  preconditions are stated directly on that pointer in the stub contract.
+  Stub prefixes `jni::`, `anneal.cstr.`, and `anneal.global_load.` are reserved
+  and rejected on non-JNI generic vtable or direct-variadic rules (including
+  default `{record}::{slot}` derivations such as `struct.jni:FindClass`). With
+  `--lift-jni`,
+  `JNIEnv*` / `JavaVM*` provenance is enforced across four origins (entry
+  parameter, fused `JavaVM::GetEnv` / `AttachCurrentThread*` out-parameter
+  cast, allowlisted TLS getter, and non-escaping stack RAII wrappers),
+  `LazyGet` constant-string caches distinguish `TYPE_STATIC` vs `TYPE_INSTANCE`
+  (failing closed if indeterminate) and encode a deterministic hash of the
+  lookup `(name, descriptor)` into the lifted stub identity alongside `const`
+  `JNINativeMethod` `RegisterNatives` tables, and unmodeled slots (such as
+  `DefineClass` or `va_list` `*V` slots), arbitrary casts, pointer arithmetic,
+  vtable overwrites, and global `JNIEnv*` loads or escapes fail closed. For
+  real Android NDK / OpenJDK `jni.h` C++ headers where `_JNIEnv::Call*`,
+  `JNIEnv_::Call*`, and `NewObject` are inline `va_list` definitions, pass
+  `--externalize-callee=<Class>::<Method>` to `anneal-clang-dump` before
+  lowering; otherwise lowering fails closed with
+  `call to defined variadic function`.
 
 ## Output
 

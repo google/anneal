@@ -88,9 +88,16 @@ The extractor emits these additive fields and node kinds, consumed by
 `anneal-lower-cpp` and `anneal-ffi-check`:
 
 - Expression nodes: `global_ref` (`symbol`, `name`, `has_external_linkage`)
-  for objects with static storage duration; `cast_kind: "ptr_to_bool"`;
-  `is_implicit` on casts; `compute_lhs_ty` / `compute_result_ty` on compound
-  assignments; `is_builtin` on calls; `is_bitfield` on member accesses.
+  for objects with static storage duration; `string_lit` (`value`,
+  `is_valid_utf8`, `byte_len`, `is_ascii`) for ordinary and UTF-8 string
+  literals; `cast_kind: "ptr_to_bool"`, `"pointer_to_int"`, and
+  `"int_to_pointer"` (pointer-integer casts carry structured metadata for
+  out-of-TCB analysis while failing closed in `anneal-lower-cpp` Lean
+  emission); `is_implicit` on casts; `compute_lhs_ty` / `compute_result_ty`
+  on compound assignments; `is_builtin`, `is_variadic`, `fixed_param_count`,
+  and `vtable_slot` (`record_id`, `record_name`, `slot_name`, `field_idx`,
+  `is_arrow`, `base`, `is_variadic`, `fixed_param_count`, `param_tys`,
+  `return_ty`) on calls; `is_bitfield` on member accesses.
 - Statement nodes: `switch` (`cond`, `body`), `case` (`value_str`, `sub`),
   `default` (`sub`), and `decl_group` (`decls`). A declaration of several
   variables is flattened into consecutive `decl_stmt` nodes inside a block, or
@@ -116,8 +123,12 @@ The extractor emits these additive fields and node kinds, consumed by
   implicit `this` parameter slot.
 - Records: `is_packed`, `may_alias`, `is_anonymous_typedef` (when declared
   as `typedef struct { ... } Name;` without a struct/union tag), and
-  `qualified_name` (in C++ mode). Volatile-qualified types are emitted as
-  `unsupported` so that every volatile access fails closed.
+  `qualified_name` (in C++ mode). Incomplete forward-declared records behind
+  a pointer (such as `struct _jobject *`) emit a `record` type with
+  `"is_incomplete": true` and no layout entry in `records[]`, while
+  by-value, array, and reference uses remain `unsupported`. Volatile-qualified
+  types are emitted as `unsupported` so that every volatile access fails
+  closed.
 - Enums and integer types: top-level `enums[]` (`id`, `name`, optional
   `qualified_name` in C++ mode, optional `is_anonymous_typedef`, `bits`,
   `signed`, optional `underlying_is_bool` for C++ `bool`-backed enums,
@@ -128,8 +139,12 @@ The extractor emits these additive fields and node kinds, consumed by
   enums and exact C integer spellings. C++ `bool`-backed enums lower as
   `unsupported` in type positions so they never conflate with unrestricted
   integers.
-- Functions: `is_variadic` and `has_prototype` (`false` for unprototyped C
-  `FunctionNoProtoType` declarations such as `int f()`). ABI passing kinds
+- Functions and generated JNI headers: `is_variadic`, `has_prototype` (`false`
+  for unprototyped C `FunctionNoProtoType` declarations such as `int f()`),
+  and optional `presumed_file` for definitions originating in non-system
+  `*_jni.inc` headers (which are also collected as default roots when `--entry`
+  is omitted). Top-level `jni_native_methods[]` is emitted when file-scope
+  `JNINativeMethod` registration tables are present. ABI passing kinds
   `extend_int` (`bits`, `sign_ext`), `ignore`, `indirect` (`byval`),
   `direct_other`, and `other`, in addition to `direct_int` and `direct_ptr`.
 
