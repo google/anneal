@@ -572,6 +572,73 @@ pub(crate) fn write_executable_file(path: &Path, bytes: &[u8]) -> TestResult {
     }
 }
 
+/// Returns `true` when tests exercising the optional `rust-src` sysroot tree
+/// must fail closed instead of skipping (`ANNEAL_TEST_REQUIRE_RUST_SRC` or
+/// `ANNEAL_CI_STRICT` set to a non-empty value other than `"0"`).
+pub fn rust_src_required() -> bool {
+    rust_src_required_with_env(|key| std::env::var_os(key))
+}
+
+/// Environment-injectable variant of [`rust_src_required`] for deterministic
+/// unit testing without mutating global process state.
+pub fn rust_src_required_with_env(
+    get_env: impl Fn(&str) -> Option<OsString>,
+) -> bool {
+    let env_truthy = |name: &str| {
+        get_env(name).is_some_and(|v| !v.is_empty() && v != "0")
+    };
+    env_truthy("ANNEAL_TEST_REQUIRE_RUST_SRC") || env_truthy("ANNEAL_CI_STRICT")
+}
+
+/// Recursively copy every file of `from` into `to`, recording each copy.
+///
+/// Symlinks are followed: Anneal's Nix `symlinkJoin` test sysroot
+/// (`anneal/flake.nix`) is a tree of real directories whose files are symlinks
+/// into the store. A symlink may therefore resolve outside `from`; copying its
+/// target's contents keeps every staged path a regular file under `to`. A
+/// directory that resolves to one of its own ancestors would recurse forever,
+/// so it is refused, as are dangling links and special files, rather than
+/// silently staging an incomplete tree.
+pub fn stage_tree(from: &Path, to: &Path, staged: &mut Vec<PathBuf>) {
+    stage_dir(from, to, staged, &mut Vec::new());
+}
+
+fn stage_dir(
+    from: &Path,
+    to: &Path,
+    staged: &mut Vec<PathBuf>,
+    ancestors: &mut Vec<PathBuf>,
+) {
+    let resolved = from.canonicalize().unwrap();
+    assert!(
+        !ancestors.contains(&resolved),
+        "symlink cycle at {}",
+        from.display()
+    );
+    ancestors.push(resolved);
+    fs::create_dir_all(to).unwrap();
+    let mut entries: Vec<_> =
+        fs::read_dir(from).unwrap().map(|e| e.unwrap()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        // Unlike `DirEntry::file_type`, `fs::metadata` follows symlinks.
+        let kind = fs::metadata(&path)
+            .unwrap_or_else(|e| panic!("cannot stage {}: {e}", path.display()))
+            .file_type();
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            stage_dir(&path, &target, staged, ancestors);
+        } else if kind.is_file() {
+            fs::copy(&path, &target).unwrap();
+            staged.push(target);
+        } else {
+            panic!("cannot stage special file {}", path.display());
+        }
+    }
+    ancestors.pop();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -862,5 +929,71 @@ mod tests {
         )
         .unwrap();
         assert_eq!(env_outside_lean.prebuilt_dir, None);
+    }
+
+    #[test]
+    fn rust_src_required_respects_truthy_env_flags() {
+        assert!(!rust_src_required_with_env(|_| None));
+        assert!(!rust_src_required_with_env(|k| match k {
+            "ANNEAL_TEST_REQUIRE_RUST_SRC" => Some(OsString::from("")),
+            "ANNEAL_CI_STRICT" => Some(OsString::from("0")),
+            _ => None,
+        }));
+        assert!(rust_src_required_with_env(|k| match k {
+            "ANNEAL_TEST_REQUIRE_RUST_SRC" => Some(OsString::from("1")),
+            _ => None,
+        }));
+        assert!(rust_src_required_with_env(|k| match k {
+            "ANNEAL_CI_STRICT" => Some(OsString::from("true")),
+            _ => None,
+        }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_tree_copies_through_symlinked_files_and_directories() {
+        use std::os::unix::fs::symlink;
+
+        // A `symlinkJoin`-style tree: real directories, a file symlink, and a
+        // directory symlink, both resolving outside the staged root.
+        let store = tempfile::tempdir().unwrap();
+        fs::write(store.path().join("lib.rs"), "lib").unwrap();
+        fs::create_dir(store.path().join("dir")).unwrap();
+        fs::write(store.path().join("dir/nested.rs"), "nested").unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        let src = tree.path().join("src");
+        fs::create_dir(&src).unwrap();
+        symlink(store.path().join("lib.rs"), src.join("lib.rs")).unwrap();
+        symlink(store.path().join("dir"), src.join("linked")).unwrap();
+        fs::write(src.join("plain.rs"), "plain").unwrap();
+
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("staged");
+        let mut staged = Vec::new();
+        stage_tree(tree.path(), &to, &mut staged);
+
+        let expected: Vec<(PathBuf, &str)> = vec![
+            (to.join("src/lib.rs"), "lib"),
+            (to.join("src/linked/nested.rs"), "nested"),
+            (to.join("src/plain.rs"), "plain"),
+        ];
+        let paths: Vec<&PathBuf> = expected.iter().map(|(path, _)| path).collect();
+        assert_eq!(staged.iter().collect::<Vec<_>>(), paths);
+        for (path, contents) in &expected {
+            assert!(fs::symlink_metadata(path).unwrap().is_file(), "{path:?}");
+            assert_eq!(fs::read_to_string(path).unwrap(), *contents);
+        }
+        assert!(fs::symlink_metadata(to.join("src/linked")).unwrap().is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "symlink cycle")]
+    fn stage_tree_refuses_symlink_cycles() {
+        let tree = tempfile::tempdir().unwrap();
+        fs::create_dir(tree.path().join("a")).unwrap();
+        std::os::unix::fs::symlink(tree.path(), tree.path().join("a/loop")).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        stage_tree(tree.path(), &out.path().join("staged"), &mut Vec::new());
     }
 }

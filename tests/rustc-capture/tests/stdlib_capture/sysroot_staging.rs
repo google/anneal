@@ -6,92 +6,9 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
+use anneal_testkit::{rust_src_required, stage_tree};
+
 use super::*;
-
-/// Recursively copy every file of `from` into `to`, recording each copy.
-///
-/// Symlinks are followed: Anneal's Nix `symlinkJoin` test sysroot
-/// (`anneal/flake.nix`) is a tree of real directories whose files are
-/// symlinks into the store. A symlink may therefore resolve outside `from`;
-/// copying its target's contents keeps every staged path a regular file
-/// under `to`. A directory that resolves to one of its own ancestors would
-/// recurse forever, so it is refused, as are dangling links and special
-/// files, rather than silently staging an incomplete tree.
-fn stage_tree(from: &Path, to: &Path, staged: &mut Vec<PathBuf>) {
-    stage_dir(from, to, staged, &mut Vec::new());
-}
-
-fn stage_dir(from: &Path, to: &Path, staged: &mut Vec<PathBuf>, ancestors: &mut Vec<PathBuf>) {
-    let resolved = from.canonicalize().unwrap();
-    assert!(!ancestors.contains(&resolved), "symlink cycle at {}", from.display());
-    ancestors.push(resolved);
-    std::fs::create_dir_all(to).unwrap();
-    let mut entries: Vec<_> = std::fs::read_dir(from).unwrap().map(|e| e.unwrap()).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let path = entry.path();
-        // Unlike `DirEntry::file_type`, `fs::metadata` follows symlinks.
-        let kind = std::fs::metadata(&path)
-            .unwrap_or_else(|e| panic!("cannot stage {}: {e}", path.display()))
-            .file_type();
-        let target = to.join(entry.file_name());
-        if kind.is_dir() {
-            stage_dir(&path, &target, staged, ancestors);
-        } else if kind.is_file() {
-            std::fs::copy(&path, &target).unwrap();
-            staged.push(target);
-        } else {
-            panic!("cannot stage special file {}", path.display());
-        }
-    }
-    ancestors.pop();
-}
-
-#[test]
-fn stage_tree_copies_through_symlinked_files_and_directories() {
-    use std::os::unix::fs::symlink;
-
-    // A `symlinkJoin`-style tree: real directories, a file symlink, and a
-    // directory symlink, both resolving outside the staged root.
-    let store = tempfile::tempdir().unwrap();
-    std::fs::write(store.path().join("lib.rs"), "lib").unwrap();
-    std::fs::create_dir(store.path().join("dir")).unwrap();
-    std::fs::write(store.path().join("dir/nested.rs"), "nested").unwrap();
-    let tree = tempfile::tempdir().unwrap();
-    let src = tree.path().join("src");
-    std::fs::create_dir(&src).unwrap();
-    symlink(store.path().join("lib.rs"), src.join("lib.rs")).unwrap();
-    symlink(store.path().join("dir"), src.join("linked")).unwrap();
-    std::fs::write(src.join("plain.rs"), "plain").unwrap();
-
-    let out = tempfile::tempdir().unwrap();
-    let to = out.path().join("staged");
-    let mut staged = Vec::new();
-    stage_tree(tree.path(), &to, &mut staged);
-
-    let expected: Vec<(PathBuf, &str)> = vec![
-        (to.join("src/lib.rs"), "lib"),
-        (to.join("src/linked/nested.rs"), "nested"),
-        (to.join("src/plain.rs"), "plain"),
-    ];
-    let paths: Vec<&PathBuf> = expected.iter().map(|(path, _)| path).collect();
-    assert_eq!(staged.iter().collect::<Vec<_>>(), paths);
-    for (path, contents) in &expected {
-        assert!(std::fs::symlink_metadata(path).unwrap().is_file(), "{path:?}");
-        assert_eq!(std::fs::read_to_string(path).unwrap(), *contents);
-    }
-    assert!(std::fs::symlink_metadata(to.join("src/linked")).unwrap().is_dir());
-}
-
-#[test]
-#[should_panic(expected = "symlink cycle")]
-fn stage_tree_refuses_symlink_cycles() {
-    let tree = tempfile::tempdir().unwrap();
-    std::fs::create_dir(tree.path().join("a")).unwrap();
-    std::os::unix::fs::symlink(tree.path(), tree.path().join("a/loop")).unwrap();
-    let out = tempfile::tempdir().unwrap();
-    stage_tree(tree.path(), &out.path().join("staged"), &mut Vec::new());
-}
 
 #[test]
 fn verbatim_sysroot_core_captures_selected_scalar_functions() {
@@ -101,11 +18,8 @@ fn verbatim_sysroot_core_captures_selected_scalar_functions() {
         // `lib/rustlib/src`, and a rustup sysroot may lack the component.
         // Set `ANNEAL_TEST_REQUIRE_RUST_SRC=1` or `ANNEAL_CI_STRICT=1` to
         // fail closed instead of silently skipping.
-        let env_truthy =
-            |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0");
-        let required = env_truthy("ANNEAL_TEST_REQUIRE_RUST_SRC") || env_truthy("ANNEAL_CI_STRICT");
         assert!(
-            !required,
+            !rust_src_required(),
             "the selected sysroot {} lacks the `rust-src` tree \
              (fail-closed under ANNEAL_TEST_REQUIRE_RUST_SRC / ANNEAL_CI_STRICT)",
             sysroot().display()

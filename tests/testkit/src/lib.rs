@@ -67,7 +67,8 @@ pub use store_sim::{
 pub use toolchain::{
     ToolchainEnv, ToolchainMode, cargo_subcommand_invocation,
     default_lean_path, default_prebuilt_dir, default_prebuilt_dir_for_lean,
-    default_rust_sysroot, lean_prefix,
+    default_rust_sysroot, lean_prefix, rust_src_required,
+    rust_src_required_with_env, stage_tree,
 };
 pub use workspace::{
     Building, ExecutedRun, RawOutput, ReadOnlyTreeGuard, StagedWorkspace,

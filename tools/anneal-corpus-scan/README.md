@@ -75,7 +75,10 @@ coupled bundles (`2..=4`). Synthetic scanner/compiler errors
 Whenever a PR adds or removes a variant in the gated capture IR enums or Lean
 MIR AST inductives, or shifts cited line numbers past EOF in `trusted/` or
 `docs/`, update [`canonical_taxonomy_v1.json`](canonical_taxonomy_v1.json) and
-run `python3 -I -B ./ci/check_taxonomy_lockstep.py`.
+run `python3 -I -B ./ci/check_taxonomy_lockstep.py`. When adding or removing a
+`CoreCallOp`, also classify it in `ci/stdlib_intrinsics.toml` (as `implemented`
+or under `[[excluded]]`, flipping a `planned` entry to `implemented` when it
+lands) and run `python3 -I -B ./ci/gen_stdlib_intrinsics.py --check`.
 
 ## Running the `rustc` scanner driver
 

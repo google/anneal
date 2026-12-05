@@ -1,0 +1,956 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Declarative registry of Tier-2 trusted compiler, raw-memory, allocator, and
+# panic intrinsics (`CoreCallOp`). Pure-Rust `core`/`alloc` helpers belong in
+# Tier-1 0-TCB verified stdlib libraries (`theory/Anneal/Stdlib/`), NOT here.
+#
+# - `status = "implemented"` entries are verified in `--check` mode against
+#   `trusted/lean/Trusted/MirAst/Terminators.lean`,
+#   `trusted/rustc-capture/src/ir/terminators.rs` (both `pub enum CoreCallOp`
+#   and `Terminator::ast_nodes`), `trusted/rustc-capture/src/lean.rs`, and
+#   `tools/anneal-corpus-scan/canonical_taxonomy_v1.json`.
+# - `[[excluded]]` exhaustively accounts for every remaining live `CoreCallOp`
+#   in `Terminators.lean` and `ir/terminators.rs` (either `tier1_candidate`
+#   pure-Rust helpers or `existing_tier2_unmigrated` legacy contracts), so
+#   `--check` is two-way exhaustive and fails closed if any new `CoreCallOp` is
+#   added unclassified.
+# - `rust_paths` is informational human-facing metadata documenting the
+#   corresponding `core`/`alloc` paths (not checked against `extract/calls.rs`
+#   dispatch tables, which match polymorphic/index-dispatched paths).
+# - `status = "planned"` entries drive deterministic dry-run boilerplate
+#   generation (`ci/gen_stdlib_intrinsics.py`) for future batched `--tcb`
+#   intrinsic PR trains and fail `--check` once landed until flipped to
+#   `status = "implemented"`.
+
+schema_version = 1
+
+# ---------------------------------------------------------------------------
+# Implemented Tier-2 Baseline (22 golden round-trip intrinsics)
+# ---------------------------------------------------------------------------
+
+[[intrinsics]]
+id = "slice_len"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "slice_intrinsic"
+lean_ctor = "sliceLen"
+rust_variant = "SliceLen"
+rust_style = "unit"
+taxonomy_construct = "term_call_core_slice_ops"
+rust_paths = ["core::slice::<impl [T]>::len"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Reads wide-pointer slice metadata via ptr_metadata."
+params = []
+
+# Note: `trusted/rustc-capture/src/extract/calls.rs` intercepts
+# `core::slice::<impl [T]>::get_unchecked` and dispatches on index type `I`
+# matching the four `core::slice::index::SliceIndex` trait impls below.
+
+[[intrinsics]]
+id = "slice_get_unchecked_range_to"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "slice_intrinsic"
+lean_ctor = "sliceGetUncheckedRangeTo"
+rust_variant = "SliceGetUncheckedRangeTo"
+rust_style = "unit"
+taxonomy_construct = "term_call_core_slice_ops"
+rust_paths = [
+  "core::slice::index::<impl SliceIndex<[T]> for core::ops::RangeTo<usize>>::get_unchecked",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Performs unchecked subslice raw pointer provenance."
+params = []
+
+[[intrinsics]]
+id = "slice_get_unchecked_range_from"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "slice_intrinsic"
+lean_ctor = "sliceGetUncheckedRangeFrom"
+rust_variant = "SliceGetUncheckedRangeFrom"
+rust_style = "unit"
+taxonomy_construct = "term_call_core_slice_ops"
+rust_paths = [
+  "core::slice::index::<impl SliceIndex<[T]> for core::ops::RangeFrom<usize>>::get_unchecked",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Performs unchecked subslice raw pointer offset."
+params = []
+
+[[intrinsics]]
+id = "slice_get_unchecked_range"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "slice_intrinsic"
+lean_ctor = "sliceGetUncheckedRange"
+rust_variant = "SliceGetUncheckedRange"
+rust_style = "unit"
+taxonomy_construct = "term_call_core_slice_ops"
+rust_paths = [
+  "core::slice::index::<impl SliceIndex<[T]> for core::ops::Range<usize>>::get_unchecked",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Performs unchecked bounded slice pointer offset."
+params = []
+
+[[intrinsics]]
+id = "slice_get_unchecked_index"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "slice_intrinsic"
+lean_ctor = "sliceGetUncheckedIndex"
+rust_variant = "SliceGetUncheckedIndex"
+rust_style = "unit"
+taxonomy_construct = "term_call_core_slice_ops"
+rust_paths = [
+  "core::slice::index::<impl SliceIndex<[T]> for usize>::get_unchecked",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Performs unchecked element pointer arithmetic."
+params = []
+
+[[intrinsics]]
+id = "ptr_add"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrAdd"
+rust_variant = "PtrAdd"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::add",
+  "core::ptr::mut_ptr::<impl *mut T>::add",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Calls intrinsics::offset with provenance UB rules."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "mem_replace"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "memReplace"
+rust_variant = "MemReplace"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::replace"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Uses intrinsics::read_via_copy and write_via_move."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "mem_size_of"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "memSizeOf"
+rust_variant = "MemSizeOf"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::size_of"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Calls compiler intrinsic intrinsics::size_of."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "num_leading_zeros"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "numLeadingZeros"
+rust_variant = "NumLeadingZeros"
+rust_style = "tuple"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::<impl int>::leading_zeros"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Calls compiler intrinsic intrinsics::ctlz."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "num_count_ones"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "numCountOnes"
+rust_variant = "NumCountOnes"
+rust_style = "tuple"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::<impl int>::count_ones"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Calls compiler intrinsic intrinsics::ctpop."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "num_trailing_zeros"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "numTrailingZeros"
+rust_variant = "NumTrailingZeros"
+rust_style = "tuple"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::<impl int>::trailing_zeros"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Calls compiler intrinsic intrinsics::cttz."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "usize_unchecked_sub"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "usizeUncheckedSub"
+rust_variant = "UsizeUncheckedSub"
+rust_style = "unit"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::<impl usize>::unchecked_sub"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Calls intrinsics::unchecked_sub with UB on borrow."
+params = []
+
+[[intrinsics]]
+id = "int_to_le_bytes"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "intToLeBytes"
+rust_variant = "IntToLeBytes"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::<impl int>::to_le_bytes"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Transmutes integer representation to byte array."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "int_from_le_bytes"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "intFromLeBytes"
+rust_variant = "IntFromLeBytes"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::<impl int>::from_le_bytes"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Transmutes little-endian byte array to integer."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "panic_abort"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "panic_intrinsic"
+lean_ctor = "panicAbort"
+rust_variant = "PanicAbort"
+rust_style = "unit"
+taxonomy_construct = "term_call_panic_abort"
+rust_paths = [
+  "core::panicking::panic",
+  "core::panicking::panic_nounwind",
+]
+can_panic = true
+diverges = true
+requires_unsafe = false
+tier1_ineligible_reason = "Diverging panic runtime hook with abort semantics."
+params = []
+
+[[intrinsics]]
+id = "vec_new"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "alloc_intrinsic"
+lean_ctor = "vecNew"
+rust_variant = "VecNew"
+rust_style = "struct"
+taxonomy_construct = "term_call_alloc_vec_box"
+rust_paths = ["alloc::vec::Vec::new"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Constructs raw-pointer-backed Vec heap handle."
+params = [
+  { name = "elem", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "vec_with_capacity"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "alloc_intrinsic"
+lean_ctor = "vecWithCapacity"
+rust_variant = "VecWithCapacity"
+rust_style = "struct"
+taxonomy_construct = "term_call_alloc_vec_box"
+rust_paths = ["alloc::vec::Vec::with_capacity"]
+can_panic = true
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Invokes global allocator for raw heap buffer."
+params = [
+  { name = "elem", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "vec_len"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "alloc_intrinsic"
+lean_ctor = "vecLen"
+rust_variant = "VecLen"
+rust_style = "unit"
+taxonomy_construct = "term_call_alloc_vec_box"
+rust_paths = ["alloc::vec::Vec::len"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Reads private length field of abstract Vec model."
+params = []
+
+[[intrinsics]]
+id = "vec_push"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "alloc_intrinsic"
+lean_ctor = "vecPush"
+rust_variant = "VecPush"
+rust_style = "unit"
+taxonomy_construct = "term_call_alloc_vec_box"
+rust_paths = ["alloc::vec::Vec::push"]
+can_panic = true
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "May reallocate heap buffer via global allocator."
+params = []
+
+[[intrinsics]]
+id = "vec_reserve"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "alloc_intrinsic"
+lean_ctor = "vecReserve"
+rust_variant = "VecReserve"
+rust_style = "unit"
+taxonomy_construct = "term_call_alloc_vec_box"
+rust_paths = ["alloc::vec::Vec::reserve"]
+can_panic = true
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Grows heap allocation via RawVec allocator path."
+params = []
+
+[[intrinsics]]
+id = "box_new"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "alloc_intrinsic"
+lean_ctor = "boxNew"
+rust_variant = "BoxNew"
+rust_style = "struct"
+taxonomy_construct = "term_call_alloc_vec_box"
+rust_paths = ["alloc::boxed::Box::new"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Allocates unique heap block via exchange_malloc."
+params = [
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "box_deref"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "alloc_intrinsic"
+lean_ctor = "boxDeref"
+rust_variant = "BoxDeref"
+rust_style = "unit"
+taxonomy_construct = "term_call_alloc_vec_box"
+rust_paths = ["alloc::boxed::<impl Deref for Box<T>>::deref"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Projects Unique<T> heap allocation to shared ref."
+params = []
+
+# ---------------------------------------------------------------------------
+# Planned Tier-2 Compiler & Raw-Memory Intrinsics (14 future train entries)
+# ---------------------------------------------------------------------------
+
+[[intrinsics]]
+id = "ptr_offset"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "raw_ptr"
+lean_ctor = "ptrOffset"
+rust_variant = "PtrOffset"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::offset",
+  "core::ptr::mut_ptr::<impl *mut T>::offset",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Signed intrinsics::offset with in-bounds UB."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_sub"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "raw_ptr"
+lean_ctor = "ptrSub"
+rust_variant = "PtrSub"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::sub",
+  "core::ptr::mut_ptr::<impl *mut T>::sub",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Backward pointer arithmetic via intrinsics::offset."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_read"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "raw_ptr"
+lean_ctor = "ptrRead"
+rust_variant = "PtrRead"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::ptr::read"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Bitwise raw-pointer load via read_via_copy."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_write"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "raw_ptr"
+lean_ctor = "ptrWrite"
+rust_variant = "PtrWrite"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::ptr::write"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Raw-pointer store without dropping old pointee."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_copy_nonoverlapping"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "raw_ptr"
+lean_ctor = "ptrCopyNonoverlapping"
+rust_variant = "PtrCopyNonoverlapping"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::ptr::copy_nonoverlapping"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Direct memcpy intrinsic with disjointness UB."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_null"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "raw_ptr"
+lean_ctor = "ptrNull"
+rust_variant = "PtrNull"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::null",
+  "core::ptr::null_mut",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Synthesizes provenance-free zero-address raw ptr."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "slice_from_raw_parts"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "slice_intrinsic"
+lean_ctor = "sliceFromRawParts"
+rust_variant = "SliceFromRawParts"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_slice_ops"
+rust_paths = ["core::slice::from_raw_parts"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Forges shared &[T] wide reference from raw ptr."
+params = [
+  { name = "elem", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "slice_from_raw_parts_mut"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "slice_intrinsic"
+lean_ctor = "sliceFromRawPartsMut"
+rust_variant = "SliceFromRawPartsMut"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_slice_ops"
+rust_paths = ["core::slice::from_raw_parts_mut"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Forges mutable &mut [T] wide ref from raw ptr."
+params = [
+  { name = "elem", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "slice_as_ptr"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "slice_intrinsic"
+lean_ctor = "sliceAsPtr"
+rust_variant = "SliceAsPtr"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_slice_ops"
+rust_paths = ["core::slice::<impl [T]>::as_ptr"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Strips wide slice metadata into thin *const T."
+params = [
+  { name = "elem", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "slice_as_mut_ptr"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "slice_intrinsic"
+lean_ctor = "sliceAsMutPtr"
+rust_variant = "SliceAsMutPtr"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_slice_ops"
+rust_paths = ["core::slice::<impl [T]>::as_mut_ptr"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Strips wide slice metadata into thin *mut T."
+params = [
+  { name = "elem", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "maybe_uninit_assume_init"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "mem_intrinsic"
+lean_ctor = "maybeUninitAssumeInit"
+rust_variant = "MaybeUninitAssumeInit"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::maybe_uninit::MaybeUninit::assume_init"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Reads uninit union slot and asserts validity."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "non_null_new_unchecked"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "raw_ptr"
+lean_ctor = "nonNullNewUnchecked"
+rust_variant = "NonNullNewUnchecked"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::ptr::non_null::NonNull::new_unchecked"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Constructs NonNull<T> with non-null niche UB."
+params = [
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "hint_unreachable_unchecked"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "hint_intrinsic"
+lean_ctor = "hintUnreachableUnchecked"
+rust_variant = "HintUnreachableUnchecked"
+rust_style = "unit"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::hint::unreachable_unchecked"]
+can_panic = false
+diverges = true
+requires_unsafe = true
+tier1_ineligible_reason = "Calls intrinsics::unreachable (immediate UB)."
+params = []
+
+[[intrinsics]]
+id = "hint_black_box"
+tier = "tier2_intrinsic"
+status = "planned"
+category = "hint_intrinsic"
+lean_ctor = "hintBlackBox"
+rust_variant = "HintBlackBox"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::hint::black_box"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Calls compiler optimization barrier black_box."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+# ---------------------------------------------------------------------------
+# Explicit Exclusion Ledger (43 remaining live CoreCallOps: 22 + 43 = 65/65)
+# ---------------------------------------------------------------------------
+
+[[excluded]]
+lean_ctor = "sliceIndexRange"
+rust_variant = "SliceIndexRange"
+reason = "existing_tier2_unmigrated"
+note = "Legacy slice indexing contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "sliceIndexRangeFrom"
+rust_variant = "SliceIndexRangeFrom"
+reason = "existing_tier2_unmigrated"
+note = "Legacy slice indexing contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "sliceIsEmpty"
+rust_variant = "SliceIsEmpty"
+reason = "tier1_candidate"
+note = "Pure len == 0 helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceSplitAt"
+rust_variant = "SliceSplitAt"
+reason = "existing_tier2_unmigrated"
+note = "Legacy slice split contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "numIsMultipleOf"
+rust_variant = "NumIsMultipleOf"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numNextMultipleOf"
+rust_variant = "NumNextMultipleOf"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numDivCeil"
+rust_variant = "NumDivCeil"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numCheckedAdd"
+rust_variant = "NumCheckedAdd"
+reason = "tier1_candidate"
+note = "Partially modeled (unsigned u32/u64/usize, by-value) in Anneal.Stdlib.Num; not yet bridged to captured core MIR."
+
+[[excluded]]
+lean_ctor = "numCheckedMul"
+rust_variant = "NumCheckedMul"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numCheckedSub"
+rust_variant = "NumCheckedSub"
+reason = "tier1_candidate"
+note = "Partially modeled (unsigned u32/u64/usize, by-value) in Anneal.Stdlib.Num; not yet bridged to captured core MIR."
+
+[[excluded]]
+lean_ctor = "numCheckedShl"
+rust_variant = "NumCheckedShl"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numSaturatingAdd"
+rust_variant = "NumSaturatingAdd"
+reason = "tier1_candidate"
+note = "Partially modeled (unsigned u32/u64/usize, by-value) in Anneal.Stdlib.Num; not yet bridged to captured core MIR."
+
+[[excluded]]
+lean_ctor = "numWrappingShl"
+rust_variant = "NumWrappingShl"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numWrappingShr"
+rust_variant = "NumWrappingShr"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numNextPowerOfTwo"
+rust_variant = "NumNextPowerOfTwo"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numOverflowingAdd"
+rust_variant = "NumOverflowingAdd"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numOverflowingSub"
+rust_variant = "NumOverflowingSub"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numOverflowingMul"
+rust_variant = "NumOverflowingMul"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "cmpMin"
+rust_variant = "CmpMin"
+reason = "tier1_candidate"
+note = "Partially modeled (unsigned scalars, by-value) in Anneal.Stdlib.Ord; not yet bridged to captured core MIR."
+
+[[excluded]]
+lean_ctor = "cmpMax"
+rust_variant = "CmpMax"
+reason = "tier1_candidate"
+note = "Partially modeled (unsigned scalars, by-value) in Anneal.Stdlib.Ord; not yet bridged to captured core MIR."
+
+[[excluded]]
+lean_ctor = "optionIsSome"
+rust_variant = "OptionIsSome"
+reason = "tier1_candidate"
+note = "Partially modeled (by-value Option<uN>, not &Option<T>) in Anneal.Stdlib.Option; not yet bridged to captured core MIR."
+
+[[excluded]]
+lean_ctor = "optionIsNone"
+rust_variant = "OptionIsNone"
+reason = "tier1_candidate"
+note = "Partially modeled (by-value Option<uN>, not &Option<T>) in Anneal.Stdlib.Option; not yet bridged to captured core MIR."
+
+[[excluded]]
+lean_ctor = "optionTake"
+rust_variant = "OptionTake"
+reason = "tier1_candidate"
+note = "Pure Option helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "optionUnwrap"
+rust_variant = "OptionUnwrap"
+reason = "tier1_candidate"
+note = "Pure Option helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "tryBranchResult"
+rust_variant = "TryBranchResult"
+reason = "tier1_candidate"
+note = "Pure Try desugaring helper; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "tryBranchOption"
+rust_variant = "TryBranchOption"
+reason = "tier1_candidate"
+note = "Pure Try desugaring helper; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "fromResidualResult"
+rust_variant = "FromResidualResult"
+reason = "tier1_candidate"
+note = "Pure FromResidual helper; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "fromResidualOption"
+rust_variant = "FromResidualOption"
+reason = "tier1_candidate"
+note = "Pure FromResidual helper; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "defaultVal"
+rust_variant = "DefaultVal"
+reason = "tier1_candidate"
+note = "Pure Default helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "refIntPartialEq"
+rust_variant = "RefIntPartialEq"
+reason = "tier1_candidate"
+note = "Pure PartialEq helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "unitPartialEq"
+rust_variant = "UnitPartialEq"
+reason = "tier1_candidate"
+note = "Pure unit PartialEq helper; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "arrayEq"
+rust_variant = "ArrayEq"
+reason = "tier1_candidate"
+note = "Pure array equality helper; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "vecResize"
+rust_variant = "VecResize"
+reason = "existing_tier2_unmigrated"
+note = "Legacy alloc Vec contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "vecExtendFromSlice"
+rust_variant = "VecExtendFromSlice"
+reason = "existing_tier2_unmigrated"
+note = "Legacy alloc Vec contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "vecIndex"
+rust_variant = "VecIndex"
+reason = "existing_tier2_unmigrated"
+note = "Legacy alloc Vec contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "vecIndexMut"
+rust_variant = "VecIndexMut"
+reason = "existing_tier2_unmigrated"
+note = "Legacy alloc Vec contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "vecDeref"
+rust_variant = "VecDeref"
+reason = "existing_tier2_unmigrated"
+note = "Legacy alloc Vec contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "vecDerefMut"
+rust_variant = "VecDerefMut"
+reason = "existing_tier2_unmigrated"
+note = "Legacy alloc Vec contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "boxFromVec"
+rust_variant = "BoxFromVec"
+reason = "existing_tier2_unmigrated"
+note = "Legacy alloc Box contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "boxDerefMut"
+rust_variant = "BoxDerefMut"
+reason = "existing_tier2_unmigrated"
+note = "Legacy alloc Box contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "boxClone"
+rust_variant = "BoxClone"
+reason = "existing_tier2_unmigrated"
+note = "Legacy alloc Box contract pending full registry migration."
+
+[[excluded]]
+lean_ctor = "partialEqNe"
+rust_variant = "PartialEqNe"
+reason = "tier1_candidate"
+note = "Pure PartialEq::ne helper; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "scalarClone"
+rust_variant = "ScalarClone"
+reason = "tier1_candidate"
+note = "Pure scalar Clone helper; candidate for Tier-1 MIR lowering."
