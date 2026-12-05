@@ -284,6 +284,25 @@ class CiCoreWorkflowCases:
             audit_chk.get("env", {}).get("ANNEAL_CI_MIRI_CACHE_DIR"),
             "/ci-cache/miri",
         )
+        self.assertEqual(
+            audit_chk.get("env", {}).get("AUDIT_SHARD"),
+            "${matrix.shard}",
+        )
+        audit_shards = audit_chk.get("matrix", {}).get("shard", [])
+        self.assertEqual(
+            audit_shards,
+            [
+                "correspondence",
+                "pass1-1/4",
+                "pass1-2/4",
+                "pass1-3/4",
+                "pass1-4/4",
+                "pass2-canaries",
+            ],
+        )
+        # `correspondence` must sort lexicographically first so `ci-core`'s
+        # `winning_cache_updaters` selects the Pass 2 shard for `miri-v1`.
+        self.assertEqual(min(audit_shards), "correspondence")
         audit_lite_consumers = [
             c["id"]
             for c in self.checks_cfg["checks"]
@@ -447,6 +466,11 @@ class CiCoreWorkflowCases:
         )
         self.assertIsNotNone(audit_match)
         audit_body = audit_match.group(1)
+        parse_audit_match = re.search(
+            r"(?ms)^parse_audit_shard_spec\(\) \{\n.*?\n\}$", self.runner_script
+        )
+        self.assertIsNotNone(parse_audit_match)
+        parse_audit_fn = parse_audit_match.group(0)
 
         with tempfile.TemporaryDirectory(prefix="anneal-miri-cache-") as tmp:
             tmp_path = Path(tmp)
@@ -474,7 +498,8 @@ class CiCoreWorkflowCases:
             )
             harness = (
                 "set -euo pipefail\n"
-                "unset ANNEAL_MIRI_CACHE_DIR ANNEAL_TEST_ARCHIVE ANNEAL_TEST_CASE\n"
+                "unset ANNEAL_MIRI_CACHE_DIR ANNEAL_TEST_ARCHIVE ANNEAL_TEST_CASE AUDIT_SHARD\n"
+                f"{parse_audit_fn}\n"
                 "HOST_CPUS=4\n"
                 "detect_eff_mem_mib() { echo 15984; }\n"
                 "resolve_audit_compile_workers() { :; }\n"

@@ -258,6 +258,12 @@ pub struct AuditReport {
     pub correspondence_reachable_declarations: Option<u64>,
     #[serde(default, rename = "correspondenceAxioms")]
     pub correspondence_axioms: Option<Vec<String>>,
+    #[serde(default, rename = "compiledTheoryModules")]
+    pub compiled_theory_modules: Option<u64>,
+    #[serde(default, rename = "totalTheoryModules")]
+    pub total_theory_modules: Option<u64>,
+    #[serde(default, rename = "auditScope")]
+    pub audit_scope: Option<String>,
 }
 
 impl AuditReport {
@@ -546,7 +552,55 @@ mod tests {
         assert_audit_passed(&parsed_aud, 10, &["propext"]).unwrap();
         assert!(parsed_aud.vetted_modules.is_empty());
         assert!(parsed_aud.candidate_features.is_empty());
+        assert_eq!(parsed_aud.compiled_theory_modules, None);
+        assert_eq!(parsed_aud.total_theory_modules, None);
+        assert_eq!(parsed_aud.audit_scope, None);
         assert!(assert_audit_passed(&parsed_aud, 10, &[]).is_err());
+
+        let aud_sharded = br#"{
+            "graph": {},
+            "declarations": [],
+            "kernelDeclarations": 10,
+            "replayedDeclarations": 10,
+            "checkedAlternateProofs": 0,
+            "compilerOnlyNames": 0,
+            "reachableDeclarations": 10,
+            "axioms": ["propext"],
+            "replay": true,
+            "toolchain": "4.34.1",
+            "guarantee": "ok",
+            "vettedModules": [],
+            "candidateFeatures": {},
+            "compiledTheoryModules": 4,
+            "totalTheoryModules": 12,
+            "auditScope": "pass1-theory-shard:1/4"
+        }"#;
+        let parsed_sharded = AuditReport::from_json_slice(aud_sharded).unwrap();
+        assert_audit_passed(&parsed_sharded, 10, &["propext"]).unwrap();
+        assert_eq!(parsed_sharded.compiled_theory_modules, Some(4));
+        assert_eq!(parsed_sharded.total_theory_modules, Some(12));
+        assert_eq!(
+            parsed_sharded.audit_scope.as_deref(),
+            Some("pass1-theory-shard:1/4")
+        );
+
+        let aud_unknown = br#"{
+            "graph": {},
+            "declarations": [],
+            "kernelDeclarations": 10,
+            "replayedDeclarations": 10,
+            "checkedAlternateProofs": 0,
+            "compilerOnlyNames": 0,
+            "reachableDeclarations": 10,
+            "axioms": ["propext"],
+            "replay": true,
+            "toolchain": "4.34.1",
+            "guarantee": "ok",
+            "vettedModules": [],
+            "candidateFeatures": {},
+            "unexpectedField": true
+        }"#;
+        assert!(AuditReport::from_json_slice(aud_unknown).is_err());
 
         let aud_missing_tiers = br#"{
             "graph": {},

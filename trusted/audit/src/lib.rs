@@ -40,4 +40,7 @@ pub use miri_pin::{
     UpstreamSubPins, VendorFileEntry, VendorTree, ensure_miri_cache_outside_checkout,
     verify_source_lock_bytes, verify_sysroot_foundation_dir, verify_upstream_pin,
 };
-pub use repo_audit::{CandidateFeature, Checker, InspectorRequest, TrustTier, scan_lean_tree};
+pub use repo_audit::{
+    AuditScope, CandidateFeature, Checker, InspectorRequest, TrustTier, parse_theory_shard_spec,
+    scan_lean_tree, select_theory_shard_order, theory_transitive_closure_order,
+};

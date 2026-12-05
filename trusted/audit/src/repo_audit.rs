@@ -36,8 +36,9 @@ use walkdir::WalkDir;
 use crate::{
     cargo_boundary::check_checkout_cargo_hygiene,
     miri_pin::{
-        MiriClosureEntry, ensure_miri_cache_outside_checkout, prepare_nosymlink_cache_path,
-        remove_cache_file, verify_sysroot_foundation, verify_upstream_pin, write_cache_file,
+        MiriClosureEntry, UpstreamPin, ensure_miri_cache_outside_checkout,
+        prepare_nosymlink_cache_path, remove_cache_file, verify_sysroot_foundation,
+        verify_upstream_pin, write_cache_file,
     },
 };
 
@@ -228,6 +229,184 @@ fn scan_lean_tree_opts(
     Ok(modules)
 }
 
+/// Selects which Pass 1 / Pass 2 repository audit slice [`Checker::run`]
+/// compiles and kernel-replays while keeping full Cargo hygiene, full source
+/// staging, and full syntactic preflight active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AuditScope {
+    /// Default full repository audit: compiles and replays all `trusted/lean/`
+    /// and `theory/` modules, then runs Pass 2 correspondence when present or
+    /// required.
+    #[default]
+    Full,
+    /// Pass 1 theory-shard slice `index/total` (`1 <= index <= total`): runs
+    /// full Cargo hygiene, full Pass 1 staging/preflight across all
+    /// `trusted/lean/` and `theory/` modules, Pass 1 compile/replay over all
+    /// `trusted/lean/` plus the deterministic transitive import closure of
+    /// `theory/` family shard `index/total` (including `Anneal.MirWp` and
+    /// `Anneal.MirWp.Canaries` whenever
+    /// `TrustedBoundary.lean::verifyMirWpCoreTheorems` will fire), and skips
+    /// Pass 2.
+    ///
+    /// Note on sharded scope: cross-family constant name collisions between
+    /// unrelated `theory/` families that share neither `Trusted.*`,
+    /// `Anneal.MirWp*`, nor a common ancestor are only jointly imported under
+    /// [`AuditScope::Full`]; each shard still enforces full-tree preflight,
+    /// module-name uniqueness, and complete transitive-closure kernel replay.
+    Pass1TheoryShard { index: usize, total: usize },
+    /// Pass 2 correspondence slice: runs full Cargo hygiene, full Pass 1
+    /// staging/preflight, full cross-tree module uniqueness across Pass 1 and
+    /// Pass 2, Pass 1 compile/replay over all `trusted/lean/` plus only the
+    /// `theory/` transitive closure imported by `correspondence/` (and
+    /// `Anneal.MirWp`/`Anneal.MirWp.Canaries` whenever
+    /// `TrustedBoundary.lean::verifyMirWpCoreTheorems` will fire), and full
+    /// sandboxed Pass 2 correspondence verification.
+    CorrespondenceOnly,
+}
+
+/// Strictly parse a `<index>/<total>` shard specification
+/// (`1 <= index <= total` with no leading zeros or surrounding whitespace).
+pub fn parse_theory_shard_spec(raw: &str) -> Result<(usize, usize), String> {
+    let Some((idx_s, tot_s)) = raw.split_once('/') else {
+        return Err(format!("expected <index>/<total>, got {raw:?}"));
+    };
+    let is_pos_digits = |s: &str| {
+        !s.is_empty() && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit())
+    };
+    if !is_pos_digits(idx_s) || !is_pos_digits(tot_s) {
+        return Err(format!(
+            "expected positive integers without leading zeros in <index>/<total>, got {raw:?}"
+        ));
+    }
+    let index = idx_s
+        .parse::<usize>()
+        .map_err(|_| format!("shard index overflow in {raw:?}"))?;
+    let total = tot_s
+        .parse::<usize>()
+        .map_err(|_| format!("shard total overflow in {raw:?}"))?;
+    if index == 0 || total == 0 || index > total {
+        return Err(format!("shard index {index} out of range for total {total}"));
+    }
+    Ok((index, total))
+}
+
+/// Group Pass 1 `theory/` modules by their 2-segment family prefix
+/// (`Anneal.<Family>`, or the full module name if fewer than two segments) so
+/// closely coupled submodules share a shard and minimize redundant closure
+/// overlap.
+fn theory_family_key(module: &str) -> &str {
+    match module.find('.') {
+        Some(first) => match module[first + 1..].find('.') {
+            Some(second) => &module[..first + 1 + second],
+            None => module,
+        },
+        None => module,
+    }
+}
+
+/// Compute the upward-closed subset of `theory_order` reachable from `seeds`
+/// along `imports`, preserving topological order.
+pub fn theory_transitive_closure_order(
+    theory_order: &[String],
+    imports: &BTreeMap<String, Vec<ImportEdge>>,
+    seeds: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let available: BTreeSet<&str> = theory_order.iter().map(String::as_str).collect();
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+    let mut pending: Vec<String> = seeds.into_iter().collect();
+    while let Some(module) = pending.pop() {
+        if !available.contains(module.as_str()) || !needed.insert(module.clone()) {
+            continue;
+        }
+        if let Some(edges) = imports.get(&module) {
+            for edge in edges {
+                pending.push(edge.module.clone());
+            }
+        }
+    }
+    theory_order
+        .iter()
+        .filter(|m| needed.contains(m.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Seed `Anneal.MirWp` and `Anneal.MirWp.Canaries` (when present in
+/// `theory_order`) whenever `TrustedBoundary.lean::verifyMirWpCoreTheorems`
+/// will trigger: `force_mir_wp` (`require_mir_wp` or `Trusted.MirAst` /
+/// `Trusted.MirSemantics` loaded) or an initial closure containing
+/// `Anneal.PureLift`, `Anneal.MirWp`, or `Anneal.MirWp.Canaries`.
+fn augment_with_mir_wp_core(
+    theory_order: &[String],
+    imports: &BTreeMap<String, Vec<ImportEdge>>,
+    mut selected: Vec<String>,
+    force_mir_wp: bool,
+) -> Vec<String> {
+    let needs_core = force_mir_wp
+        || selected.iter().any(|m| {
+            matches!(
+                m.as_str(),
+                "Anneal.PureLift" | "Anneal.MirWp" | "Anneal.MirWp.Canaries"
+            )
+        });
+    if !needs_core {
+        return selected;
+    }
+    let mut added = false;
+    for core_mod in ["Anneal.MirWp", "Anneal.MirWp.Canaries"] {
+        if theory_order.iter().any(|m| m == core_mod) && !selected.iter().any(|m| m == core_mod) {
+            selected.push(core_mod.to_string());
+            added = true;
+        }
+    }
+    if added {
+        theory_transitive_closure_order(theory_order, imports, selected)
+    } else {
+        selected
+    }
+}
+
+/// Deterministically select the topological `theory/` compile/audit slice for
+/// Pass 1 shard `index/total` (`1 <= index <= total`). The union across
+/// `1..=total` covers 100% of `theory_order`, and every shard fails closed if
+/// `index`/`total` is invalid or `total` exceeds the number of discovered
+/// `theory/` module families (including an empty `theory/` tree).
+pub fn select_theory_shard_order(
+    theory_order: &[String],
+    imports: &BTreeMap<String, Vec<ImportEdge>>,
+    index: usize,
+    total: usize,
+    force_mir_wp: bool,
+) -> Result<Vec<String>, Failure> {
+    if index == 0 || total == 0 || index > total {
+        return Err(Failure::policy(
+            "audit",
+            format!("invalid theory shard {index}/{total}: expected 1 <= index <= total"),
+        ));
+    }
+    let mut families: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for module in theory_order {
+        families.entry(theory_family_key(module)).or_default().push(module.as_str());
+    }
+    if families.len() < total {
+        return Err(Failure::policy(
+            "audit",
+            format!(
+                "theory shard {index}/{total} is over-sharded: total shards ({total}) exceeds discovered module families (only {} families)",
+                families.len()
+            ),
+        ));
+    }
+    let mut seeds: Vec<String> = Vec::new();
+    for (pos, (_family, mods)) in families.into_iter().enumerate() {
+        if pos % total == index - 1 {
+            seeds.extend(mods.into_iter().map(str::to_string));
+        }
+    }
+    let initial = theory_transitive_closure_order(theory_order, imports, seeds);
+    Ok(augment_with_mir_wp_core(theory_order, imports, initial, force_mir_wp))
+}
+
 /// Holds validated repository source headers, topological build orders, and
 /// module-level trust tiers from [`Checker::preflight_and_order_modules`].
 struct OrderedPreflight {
@@ -238,12 +417,21 @@ struct OrderedPreflight {
     theory_order: Vec<String>,
 }
 
+/// Staged and Phase-1-preflighted Pass 2 correspondence trees prior to
+/// sandboxed Pass 2 compilation and kernel replay.
+struct PreparedCorrespondence {
+    corr_trusted_modules: BTreeMap<String, PathBuf>,
+    corr_theory_modules: BTreeMap<String, PathBuf>,
+    preflight: OrderedPreflight,
+}
+
 /// Audits repository trust boundaries across Pass 1 and Pass 2 while wrapping
 /// [`cargo_anneal::Checker`] with synchronized stage and cache lifecycles.
 pub struct Checker {
     inner: cargo_anneal::Checker,
     modules: BTreeMap<String, PathBuf>,
     theory_modules: BTreeMap<String, PathBuf>,
+    compiled_theory_modules: Vec<String>,
     pass1_imports: BTreeMap<String, Vec<ImportEdge>>,
     pass1_is_module: BTreeMap<String, bool>,
     expected_is_module: BTreeMap<String, bool>,
@@ -253,6 +441,7 @@ pub struct Checker {
     require_correspondence: bool,
     miri_cache_dir: Option<PathBuf>,
     require_mir_wp: bool,
+    audit_scope: AuditScope,
 }
 
 impl Checker {
@@ -271,6 +460,7 @@ impl Checker {
             inner,
             modules: BTreeMap::new(),
             theory_modules: BTreeMap::new(),
+            compiled_theory_modules: Vec::new(),
             pass1_imports: BTreeMap::new(),
             pass1_is_module: BTreeMap::new(),
             expected_is_module: BTreeMap::new(),
@@ -280,6 +470,7 @@ impl Checker {
             require_correspondence: false,
             miri_cache_dir,
             require_mir_wp: true,
+            audit_scope: AuditScope::Full,
         })
     }
 
@@ -296,6 +487,7 @@ impl Checker {
             inner,
             modules: BTreeMap::new(),
             theory_modules: BTreeMap::new(),
+            compiled_theory_modules: Vec::new(),
             pass1_imports: BTreeMap::new(),
             pass1_is_module: BTreeMap::new(),
             expected_is_module: BTreeMap::new(),
@@ -305,6 +497,7 @@ impl Checker {
             require_correspondence: false,
             miri_cache_dir: None,
             require_mir_wp: true,
+            audit_scope: AuditScope::Full,
         })
     }
 
@@ -348,6 +541,18 @@ impl Checker {
         &self.theory_modules
     }
 
+    /// Return the Pass 1 `theory/` modules compiled and replayed by the latest
+    /// [`Checker::run`] call (equals all `theory_modules` under
+    /// [`AuditScope::Full`]).
+    pub fn compiled_theory_modules(&self) -> &[String] {
+        &self.compiled_theory_modules
+    }
+
+    /// Configure the Pass 1 / Pass 2 sharding scope for [`Checker::run`].
+    pub fn set_audit_scope(&mut self, scope: AuditScope) {
+        self.audit_scope = scope;
+    }
+
     /// Return a shared reference to the [`AdmittedToolchain`], if admitted.
     pub fn admitted(&self) -> Result<&AdmittedToolchain, Failure> {
         self.inner.admitted()
@@ -363,6 +568,7 @@ impl Checker {
     pub fn reset_stage(&mut self) -> Result<(), Failure> {
         self.modules.clear();
         self.theory_modules.clear();
+        self.compiled_theory_modules.clear();
         self.pass1_imports.clear();
         self.pass1_is_module.clear();
         self.expected_is_module.clear();
@@ -384,6 +590,7 @@ impl Checker {
     pub fn run_target(&mut self, request: &TargetAuditRequest) -> Result<Json, Failure> {
         self.modules.clear();
         self.theory_modules.clear();
+        self.compiled_theory_modules.clear();
         self.pass1_imports.clear();
         self.pass1_is_module.clear();
         self.expected_is_module.clear();
@@ -818,6 +1025,14 @@ impl Checker {
     /// `trusted/lean/` + `theory/`, and Pass 2 correspondence when present or
     /// required).
     pub fn run(&mut self) -> Result<Json, Failure> {
+        if matches!(self.audit_scope, AuditScope::Pass1TheoryShard { .. })
+            && self.require_correspondence
+        {
+            return Err(Failure::policy(
+                "audit",
+                "cannot combine --pass1-theory-shard with --require-correspondence",
+            ));
+        }
         let root = self.inner.root().to_path_buf();
         if let Some(cache_dir) = &self.miri_cache_dir {
             ensure_miri_cache_outside_checkout(&root, cache_dir)?;
@@ -861,6 +1076,82 @@ impl Checker {
 
         self.pass1_imports = preflight.imports.clone();
         self.pass1_is_module = preflight.is_module.clone();
+
+        // For `CorrespondenceOnly`, authenticate the Miri pin and run Phase-1
+        // Pass 2 staging/preflight before compiling Pass 1 `theory/`, so Pass 1
+        // compiles only the transitive `theory/` closure actually imported by
+        // `correspondence/` (plus `Anneal.MirWp` + `Anneal.MirWp.Canaries`
+        // whenever `verifyMirWpCoreTheorems` will trigger) while still
+        // enforcing full cross-tree collision and Pass 1 preflight checks
+        // across every `theory/` file.
+        let mut prepared_corr_only: Option<(
+            PreparedCorrespondence,
+            PathBuf,
+            UpstreamPin,
+            BTreeMap<String, String>,
+        )> = None;
+        let force_mir_wp = self.require_mir_wp
+            || self.modules.contains_key("Trusted.MirAst")
+            || self.modules.contains_key("Trusted.MirSemantics");
+        let compiled_theory_order: Vec<String> = match self.audit_scope {
+            AuditScope::Full => preflight.theory_order.clone(),
+            AuditScope::Pass1TheoryShard { index, total } => select_theory_shard_order(
+                &preflight.theory_order,
+                &preflight.imports,
+                index,
+                total,
+                force_mir_wp,
+            )?,
+            AuditScope::CorrespondenceOnly => {
+                let vendor_dir = root.join("vendor/lean-miri");
+                let corr_trusted_dir = root.join("trusted/correspondence");
+                let corr_theory_dir = root.join("correspondence");
+                let vendor_exists =
+                    SafeFs::probe_symlink_metadata(&vendor_dir, "correspondence")?.is_some();
+                let corr_trusted_exists =
+                    SafeFs::probe_symlink_metadata(&corr_trusted_dir, "correspondence")?.is_some();
+                let corr_theory_exists =
+                    SafeFs::probe_symlink_metadata(&corr_theory_dir, "correspondence")?.is_some();
+                if !vendor_exists || !corr_trusted_exists || !corr_theory_exists {
+                    return Err(Failure::policy(
+                        "correspondence",
+                        "missing required correspondence directories (vendor/lean-miri, trusted/correspondence, correspondence)",
+                    ));
+                }
+                let pin = verify_upstream_pin(&vendor_dir)?;
+                let expected_sources = pin.expected_source_digests();
+                let prepared = self.stage_and_preflight_correspondence(
+                    &preflight.module_tiers,
+                    &pin.execution_machine_closure,
+                )?;
+                let seeds: Vec<String> = prepared
+                    .corr_theory_modules
+                    .keys()
+                    .chain(prepared.corr_trusted_modules.keys())
+                    .flat_map(|m| {
+                        prepared.preflight.imports[m]
+                            .iter()
+                            .map(|e| e.module.clone())
+                    })
+                    .filter(|m| self.theory_modules.contains_key(m))
+                    .collect();
+                let initial = theory_transitive_closure_order(
+                    &preflight.theory_order,
+                    &preflight.imports,
+                    seeds,
+                );
+                let selected = augment_with_mir_wp_core(
+                    &preflight.theory_order,
+                    &preflight.imports,
+                    initial,
+                    force_mir_wp,
+                );
+                prepared_corr_only = Some((prepared, vendor_dir, pin, expected_sources));
+                selected
+            }
+        };
+        self.compiled_theory_modules = compiled_theory_order.clone();
+
         let pass1_workers = default_compile_workers(4);
         self.inner.compile_lean_modules_parallel(
             &preflight.trusted_order,
@@ -874,7 +1165,7 @@ impl Checker {
         )?;
 
         self.inner.compile_lean_modules_parallel(
-            &preflight.theory_order,
+            &compiled_theory_order,
             &self.theory_modules,
             &preflight.imports,
             &preflight.is_module,
@@ -889,7 +1180,7 @@ impl Checker {
         // `.ir*` siblings so Pass 2's search-path pre-import gate never sees
         // non-sysroot IR parts.
         for (subdir, mods) in
-            [("lib", &preflight.trusted_order), ("theory-lib", &preflight.theory_order)]
+            [("lib", &preflight.trusted_order), ("theory-lib", &compiled_theory_order)]
         {
             let dir = self.inner.stage().join(subdir);
             for module in mods {
@@ -910,11 +1201,17 @@ impl Checker {
             }
         }
 
-        self.expected_is_module = preflight.is_module.clone();
+        let mut audit_expected_is_module = BTreeMap::new();
+        for module in self.modules.keys().chain(compiled_theory_order.iter()) {
+            if let Some(&flag) = preflight.is_module.get(module) {
+                audit_expected_is_module.insert(module.clone(), flag);
+            }
+        }
+        self.expected_is_module = audit_expected_is_module;
         self.require_all_is_module = true;
         let audit_req = InspectorRequest::Audit {
             trusted: self.modules.keys().cloned().collect(),
-            theory: self.theory_modules.keys().cloned().collect(),
+            theory: compiled_theory_order.clone(),
             module_tiers: preflight.module_tiers.clone(),
         };
         let audit_res = self.inspect(audit_req);
@@ -930,10 +1227,43 @@ impl Checker {
                     "kernel dependency closure, module-origin separation, and Cargo DAG boundary"
                 ),
             );
+            if let Some(scope_label) = match self.audit_scope {
+                AuditScope::Full => None,
+                AuditScope::Pass1TheoryShard { index, total } => {
+                    Some(format!("pass1-theory-shard:{index}/{total}"))
+                }
+                AuditScope::CorrespondenceOnly => Some("correspondence-only".to_string()),
+            } {
+                rep_obj.insert(
+                    "compiledTheoryModules".to_string(),
+                    json!(compiled_theory_order.len()),
+                );
+                rep_obj.insert(
+                    "totalTheoryModules".to_string(),
+                    json!(self.theory_modules.len()),
+                );
+                rep_obj.insert("auditScope".to_string(), json!(scope_label));
+            }
         }
 
         let mut combined_tiers = preflight.module_tiers.clone();
-        if let Some(corr_report) = self.run_correspondence(&preflight.module_tiers)?
+        let corr_report = match self.audit_scope {
+            AuditScope::Full => self.run_correspondence(&preflight.module_tiers)?,
+            AuditScope::Pass1TheoryShard { .. } => None,
+            AuditScope::CorrespondenceOnly => {
+                let (prepared, vendor_dir, pin, expected_sources) =
+                    prepared_corr_only.expect("prepared_corr_only populated for CorrespondenceOnly");
+                Some(self.finish_correspondence(
+                    prepared,
+                    &vendor_dir,
+                    &pin.commit,
+                    &pin.execution_machine_closure,
+                    &expected_sources,
+                    &compiled_theory_order,
+                )?)
+            }
+        };
+        if let Some(corr_report) = corr_report
             && let (Some(rep_obj), Some(corr_obj)) =
                 (report.as_object_mut(), corr_report.as_object())
         {
@@ -1046,6 +1376,26 @@ impl Checker {
         closure_entries: &[MiriClosureEntry],
         expected_sources: &BTreeMap<String, String>,
     ) -> Result<Json, Failure> {
+        let prepared = self.stage_and_preflight_correspondence(base_tiers, closure_entries)?;
+        let all_theory: Vec<String> = self.theory_modules.keys().cloned().collect();
+        self.finish_correspondence(
+            prepared,
+            vendor_dir,
+            miri_commit,
+            closure_entries,
+            expected_sources,
+            &all_theory,
+        )
+    }
+
+    /// Stage `trusted/correspondence/` and `correspondence/`, enforce unique
+    /// module ownership across Pass 1, Pass 2, and `vendor/lean-miri/`, and
+    /// run Phase-1 foundation `"preflight"` over Pass 2 sources.
+    fn stage_and_preflight_correspondence(
+        &mut self,
+        base_tiers: &BTreeMap<String, TrustTier>,
+        closure_entries: &[MiriClosureEntry],
+    ) -> Result<PreparedCorrespondence, Failure> {
         let root = self.inner.root().to_path_buf();
         let corr_trusted_dir = root.join("trusted/correspondence");
         let corr_theory_dir = root.join("correspondence");
@@ -1133,6 +1483,24 @@ impl Checker {
             false,
         )?;
         self.last_correspondence_tiers = Some(preflight.module_tiers.clone());
+        Ok(PreparedCorrespondence { corr_trusted_modules, corr_theory_modules, preflight })
+    }
+
+    /// Execute sysroot authentication, vendor Miri staging, Pass 2
+    /// compile-environment `"correspondence-preflight"`, sandboxed Pass 2
+    /// compilation, and `"correspondence-audit"` after
+    /// [`Self::stage_and_preflight_correspondence`].
+    fn finish_correspondence(
+        &mut self,
+        prepared: PreparedCorrespondence,
+        vendor_dir: &Path,
+        miri_commit: &str,
+        closure_entries: &[MiriClosureEntry],
+        expected_sources: &BTreeMap<String, String>,
+        compiled_theory_modules: &[String],
+    ) -> Result<Json, Failure> {
+        let PreparedCorrespondence { corr_trusted_modules, corr_theory_modules, preflight } =
+            prepared;
 
         // Authenticate the toolchain sysroot `.olean`/`.ir` manifest before
         // compiling any vendored or correspondence module against
@@ -1182,7 +1550,7 @@ impl Checker {
         let corr_pf_req = InspectorRequest::CorrespondencePreflight {
             search_path: search_dirs.clone(),
             trusted: self.modules.keys().cloned().collect(),
-            theory: self.theory_modules.keys().cloned().collect(),
+            theory: compiled_theory_modules.to_vec(),
             vendor_miri: closure_entries.iter().map(|e| e.module.clone()).collect(),
             base_trusted_sources: corr_base_trusted_sources,
             sources: corr_preflight_sources.clone(),
@@ -2485,5 +2853,94 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn parse_theory_shard_spec_and_selection_preserve_complete_closure() {
+        assert_eq!(parse_theory_shard_spec("1/1").unwrap(), (1, 1));
+        assert_eq!(parse_theory_shard_spec("1/4").unwrap(), (1, 4));
+        assert_eq!(parse_theory_shard_spec("4/4").unwrap(), (4, 4));
+        for bad in ["", "0/4", "5/4", "1/0", "01/4", "1/04", " 1/4", "1/4 ", "a/b"] {
+            assert!(parse_theory_shard_spec(bad).is_err(), "expected err for {bad:?}");
+        }
+
+        let theory_order = vec![
+            "Anneal.Common".to_string(),
+            "Anneal.MirWp".to_string(),
+            "Anneal.MirWp.Canaries".to_string(),
+            "Anneal.Alpha.Base".to_string(),
+            "Anneal.Alpha.Leaf".to_string(),
+            "Anneal.Beta.Leaf".to_string(),
+            "Anneal.Gamma.Leaf".to_string(),
+        ];
+        let mut imports: BTreeMap<String, Vec<ImportEdge>> = BTreeMap::new();
+        let edge = |m: &str| ImportEdge {
+            module: m.to_string(),
+            is_meta: false,
+            import_all: false,
+            is_exported: true,
+        };
+        imports.insert("Anneal.Common".to_string(), vec![]);
+        imports.insert("Anneal.MirWp".to_string(), vec![edge("Anneal.Common")]);
+        imports.insert("Anneal.MirWp.Canaries".to_string(), vec![edge("Anneal.MirWp")]);
+        imports.insert("Anneal.Alpha.Base".to_string(), vec![edge("Anneal.Common")]);
+        imports.insert("Anneal.Alpha.Leaf".to_string(), vec![edge("Anneal.Alpha.Base")]);
+        imports.insert("Anneal.Beta.Leaf".to_string(), vec![edge("Anneal.Alpha.Base")]);
+        imports.insert("Anneal.Gamma.Leaf".to_string(), vec![]);
+
+        // 5 distinct families (`Anneal.Alpha`, `Anneal.Beta`, `Anneal.Common`,
+        // `Anneal.Gamma`, `Anneal.MirWp`) across 4 shards.
+        let mut union: BTreeSet<String> = BTreeSet::new();
+        for idx in 1..=4 {
+            let slice =
+                select_theory_shard_order(&theory_order, &imports, idx, 4, true).unwrap();
+            assert!(slice.contains(&"Anneal.MirWp".to_string()));
+            assert!(slice.contains(&"Anneal.MirWp.Canaries".to_string()));
+            // Transitive closure & topological ordering invariant.
+            let mut seen = BTreeSet::new();
+            for m in &slice {
+                for dep in &imports[m] {
+                    assert!(
+                        seen.contains(&dep.module),
+                        "shard {idx}/4 missing/unordered dep {} before {m}",
+                        dep.module
+                    );
+                }
+                seen.insert(m.clone());
+            }
+            union.extend(slice);
+        }
+        assert_eq!(union, theory_order.iter().cloned().collect::<BTreeSet<_>>());
+
+        // Fail closed when total shards exceed discovered families, including
+        // an empty `theory/` tree.
+        let err = select_theory_shard_order(&theory_order, &imports, 1, 6, true).unwrap_err();
+        assert_eq!(err.code, 1);
+        assert!(err.message.contains("exceeds discovered module families"));
+        let err_empty = select_theory_shard_order(&[], &BTreeMap::new(), 1, 1, false).unwrap_err();
+        assert_eq!(err_empty.code, 1);
+        assert!(err_empty.message.contains("only 0 families"));
+
+        // Even with `force_mir_wp = false`, selecting a shard whose closure
+        // contains `Anneal.PureLift` or `Anneal.MirWp` automatically seeds
+        // both `Anneal.MirWp` and `Anneal.MirWp.Canaries` to satisfy
+        // `TrustedBoundary.lean::verifyMirWpCoreTheorems`.
+        let mut lift_order = theory_order.clone();
+        lift_order.push("Anneal.PureLift".to_string());
+        lift_order.push("Anneal.Zeta.UsesLift".to_string());
+        let mut lift_imports = imports.clone();
+        lift_imports.insert("Anneal.PureLift".to_string(), vec![]);
+        lift_imports.insert("Anneal.Zeta.UsesLift".to_string(), vec![edge("Anneal.PureLift")]);
+        let mut saw_lift_shard = false;
+        for idx in 1..=3 {
+            let slice =
+                select_theory_shard_order(&lift_order, &lift_imports, idx, 3, false).unwrap();
+            if slice.contains(&"Anneal.PureLift".to_string()) {
+                saw_lift_shard = true;
+                assert!(slice.contains(&"Anneal.MirWp".to_string()));
+                assert!(slice.contains(&"Anneal.MirWp.Canaries".to_string()));
+            }
+        }
+        assert!(saw_lift_shard);
     }
 }

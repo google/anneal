@@ -1181,6 +1181,7 @@ def _check_ci_wiring(repo_root: Path, errors: list[str]) -> None:
         "ci/fixtures/canaries/Pass2CanaryProofs.lean",
     )
     audit_chk = checks.get("anneal-audit")
+    audit_matrix_sharded = False
     if not isinstance(audit_chk, dict):
         errors.append("ci/checks.toml: missing check 'anneal-audit'")
     else:
@@ -1209,6 +1210,28 @@ def _check_ci_wiring(repo_root: Path, errors: list[str]) -> None:
                     errors.append(
                         f"ci/checks.toml: anneal-audit exclude masks {req_path!r}"
                     )
+        audit_matrix = audit_chk.get("matrix")
+        if audit_matrix is not None:
+            audit_matrix_sharded = True
+            shards = (
+                audit_matrix.get("shard")
+                if isinstance(audit_matrix, dict)
+                else None
+            )
+            if not isinstance(shards, list) or "pass2-canaries" not in shards:
+                errors.append(
+                    "ci/checks.toml: anneal-audit matrix.shard must include "
+                    "'pass2-canaries'"
+                )
+            audit_env = audit_chk.get("env")
+            if (
+                not isinstance(audit_env, dict)
+                or audit_env.get("AUDIT_SHARD") != "${matrix.shard}"
+            ):
+                errors.append(
+                    "ci/checks.toml: anneal-audit matrix check must set "
+                    'env.AUDIT_SHARD = "${matrix.shard}"'
+                )
 
     ci_tests = checks.get("anneal-ci-tests")
     if not isinstance(ci_tests, dict):
@@ -1276,18 +1299,37 @@ def _check_ci_wiring(repo_root: Path, errors: list[str]) -> None:
 
     audit_m = re.search(r"^\s*audit\)\n(.*?)^\s*;;", run_text, re.M | re.S)
     audit_body = _strip_shell_comments(audit_m.group(1)) if audit_m else ""
+    canary_invocations = re.findall(
+        r"(?:check_pass2_canaries\.py|run_pass2_canaries_check)\b[^\n]*",
+        audit_body,
+    )
     if (
-        not re.search(
-            r"(?:check_pass2_canaries\.py|run_pass2_canaries_check)\b[^\n]*"
-            r"--lean\b",
-            audit_body,
-        )
+        not canary_invocations
+        or any(not re.search(r"--lean\b", inv) for inv in canary_invocations)
         or "--allow-unsandboxed" in audit_body
     ):
         errors.append(
             "ci/run_anneal_check.sh: audit) must invoke Pass 2 canary "
             "verification with --lean and without --allow-unsandboxed"
         )
+    elif audit_matrix_sharded:
+        for branch_name in ("all", "pass2-canaries"):
+            br_m = re.search(
+                rf'(?:if|elif)\s+\[\[\s*"\$AUDIT_RUN_KIND"\s*==\s*"{branch_name}"'
+                r'\s*\]\];\s*then\n(.*?)(?=\n\s*(?:elif\b|else\b|fi\b))',
+                audit_body,
+                re.S,
+            )
+            br_body = br_m.group(1) if br_m else ""
+            if not re.search(
+                r"(?:check_pass2_canaries\.py|run_pass2_canaries_check)\b"
+                r"[^\n]*--lean\b",
+                br_body,
+            ):
+                errors.append(
+                    f"ci/run_anneal_check.sh: audit) branch {branch_name!r} "
+                    "must invoke Pass 2 canary verification with --lean"
+                )
 
 
 _BWRAP_CANDIDATES = (Path("/usr/bin/bwrap"), Path("/bin/bwrap"))

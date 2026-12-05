@@ -19,7 +19,7 @@ use clap::Parser;
 use clap::error::ErrorKind;
 
 use crate::cargo_boundary::check_cargo_boundary_only;
-use crate::{Checker, Failure, Json};
+use crate::{AuditScope, Checker, Failure, Json, parse_theory_shard_spec};
 
 #[derive(Parser)]
 #[command(
@@ -51,9 +51,42 @@ struct Cli {
     /// invoking Lean.
     #[arg(
         long,
-        conflicts_with_all = ["lean", "require_correspondence", "miri_cache_dir"]
+        conflicts_with_all = [
+            "lean",
+            "require_correspondence",
+            "miri_cache_dir",
+            "pass1_theory_shard",
+            "correspondence_only",
+        ]
     )]
     cargo_boundary_only: bool,
+
+    /// Audit all `trusted/lean/` modules plus deterministic Pass 1 `theory/`
+    /// family shard `<index>/<total>` (`1 <= index <= total`) and skip Pass 2.
+    /// Still runs full Cargo hygiene and full Pass 1 syntactic preflight over
+    /// every `theory/` module.
+    #[arg(
+        long,
+        value_name = "INDEX/TOTAL",
+        conflicts_with_all = [
+            "cargo_boundary_only",
+            "correspondence_only",
+            "require_correspondence",
+            "miri_cache_dir",
+        ]
+    )]
+    pass1_theory_shard: Option<String>,
+
+    /// Run Pass 2 correspondence verification alongside all `trusted/lean/`
+    /// modules and only the Pass 1 `theory/` transitive closure imported by
+    /// `correspondence/` (plus `Anneal.MirWp` and `Anneal.MirWp.Canaries`).
+    /// Still runs full Cargo hygiene, full Pass 1 preflight, and full
+    /// cross-tree module uniqueness checks. Implies `--require-correspondence`.
+    #[arg(
+        long,
+        conflicts_with_all = ["cargo_boundary_only", "pass1_theory_shard"]
+    )]
+    correspondence_only: bool,
 
     /// Optional directory outside `--anneal-root` for caching verified
     /// `Miri.*` `.olean` artifacts across runs (overrides
@@ -128,6 +161,15 @@ fn run(raw_args: Vec<OsString>) -> Result<u8, (u8, String)> {
             format!("Trusted check could not initialize staging directory: {e}"),
         )
     })?;
+    if let Some(ref raw_shard) = cli.pass1_theory_shard {
+        let (index, total) = parse_theory_shard_spec(raw_shard).map_err(|msg| {
+            (2, format!("invalid --pass1-theory-shard: {msg}"))
+        })?;
+        checker.set_audit_scope(AuditScope::Pass1TheoryShard { index, total });
+    } else if cli.correspondence_only {
+        checker.set_audit_scope(AuditScope::CorrespondenceOnly);
+        checker.set_require_correspondence(true);
+    }
     if cli.require_correspondence {
         checker.set_require_correspondence(true);
     }
@@ -175,14 +217,21 @@ fn run(raw_args: Vec<OsString>) -> Result<u8, (u8, String)> {
                 .filter(|m| !m.is_empty())
                 .map(|m| m.keys().cloned().collect::<Vec<_>>().join(", "))
                 .unwrap_or_else(|| "none".to_string());
+            let audit_scope = report.get("auditScope").and_then(Json::as_str).unwrap_or("full");
+            let compiled_theory = checker.compiled_theory_modules().len();
+            let total_theory = checker.theory_modules().len();
+            let theory_summary = if audit_scope == "full" {
+                format!("{total_theory} Theory modules")
+            } else {
+                format!("{compiled_theory}/{total_theory} Theory modules ({audit_scope})")
+            };
             println!(
                 "PASS: {guarantee}\n\
                  {trusted_count} Trusted modules ({vetted_count} vetted; \
                  candidate features: {candidate_summary}); \
-                 {} Theory modules; {k_decls} Trusted kernel declarations; \
+                 {theory_summary}; {k_decls} Trusted kernel declarations; \
                  {replayed} total replayed declarations; axioms={axioms}\n\
-                 {tc}",
-                checker.theory_modules().len()
+                 {tc}"
             );
             if let Some(miri_mods) = report.get("miriClosureModules").and_then(Json::as_u64) {
                 let miri_commit = report

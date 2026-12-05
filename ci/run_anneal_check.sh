@@ -406,6 +406,42 @@ resolve_audit_compile_workers() {
   fi
 }
 
+# Validate `AUDIT_SHARD` for `audit`: `all`, `correspondence`,
+# `pass1-<index>/<total>` (`1 <= index <= total`), or `pass2-canaries`.
+parse_audit_shard_spec() {
+  local spec="$1"
+  AUDIT_RUN_KIND=""
+  AUDIT_PASS1_SHARD=""
+  case "$spec" in
+    all|correspondence|pass2-canaries)
+      AUDIT_RUN_KIND="$spec"
+      return 0
+      ;;
+    pass1-*)
+      local pspec="${spec#pass1-}" idx total
+      # Bound to <= 18 digits (< 10^18 < 2^63 - 1) so `(( idx > total ))`
+      # never wraps 64-bit signed bash arithmetic on oversized specs.
+      if [[ ! "$pspec" =~ ^([1-9][0-9]{0,17})/([1-9][0-9]{0,17})$ ]]; then
+        echo "error: invalid AUDIT_SHARD pass1 slice: $spec" >&2
+        return 1
+      fi
+      idx="${BASH_REMATCH[1]}"
+      total="${BASH_REMATCH[2]}"
+      if (( idx > total )); then
+        echo "error: AUDIT_SHARD pass1 index exceeds total: $spec" >&2
+        return 1
+      fi
+      AUDIT_RUN_KIND="pass1"
+      AUDIT_PASS1_SHARD="$pspec"
+      return 0
+      ;;
+    *)
+      echo "error: invalid AUDIT_SHARD (expected all, correspondence, pass1-<i/n>, or pass2-canaries): $spec" >&2
+      return 1
+      ;;
+  esac
+}
+
 # Validate `SHARD_SPEC` for `ws-test`: either `<index>/<total>` (`1/1` runs all
 # heavy workloads plus all non-heavy tests; `i/N` with `N > 1` runs only
 # `count:i/N` of non-heavy tests) or one of the five dedicated heavy-workload
@@ -662,6 +698,8 @@ case "$MODE" in
     ;;
 
   audit)
+    AUDIT_SHARD="${AUDIT_SHARD-all}"
+    parse_audit_shard_spec "$AUDIT_SHARD"
     verify_bwrap_sandbox
     if [[ -z "${ANNEAL_COMPILE_WORKERS:-}" ]]; then
       EFF_MEM_MIB="$(detect_eff_mem_mib /proc/meminfo /sys/fs/cgroup /proc/self/cgroup)"
@@ -679,24 +717,42 @@ case "$MODE" in
     MIRI_CACHE="${ANNEAL_CI_MIRI_CACHE_DIR:-/ci-cache/miri}"
     AUDIT_CACHE_ARGS=()
     CANARY_CACHE_ARGS=()
-    if [[ -d "$MIRI_CACHE" && -w "$MIRI_CACHE" ]]; then
-      AUDIT_CACHE_ARGS=(--miri-cache-dir "$MIRI_CACHE")
-      CANARY_CACHE_ARGS=(--miri-cache-dir "$MIRI_CACHE")
-    elif [[ -d "$MIRI_CACHE" ]]; then
-      SCRATCH_MIRI_CACHE="${SCRATCH_ROOT}/miri-cache"
-      rm -rf "$SCRATCH_MIRI_CACHE"
-      cp -a "$MIRI_CACHE" "$SCRATCH_MIRI_CACHE"
-      chmod -R u+w "$SCRATCH_MIRI_CACHE"
-      AUDIT_CACHE_ARGS=(--miri-cache-dir "$SCRATCH_MIRI_CACHE")
-      CANARY_CACHE_ARGS=(--miri-cache-dir "$SCRATCH_MIRI_CACHE")
+    if [[ "$AUDIT_RUN_KIND" != "pass1" ]]; then
+      if [[ -d "$MIRI_CACHE" && -w "$MIRI_CACHE" ]]; then
+        AUDIT_CACHE_ARGS=(--miri-cache-dir "$MIRI_CACHE")
+        CANARY_CACHE_ARGS=(--miri-cache-dir "$MIRI_CACHE")
+      elif [[ -d "$MIRI_CACHE" ]]; then
+        SCRATCH_MIRI_CACHE="${SCRATCH_ROOT}/miri-cache"
+        rm -rf "$SCRATCH_MIRI_CACHE"
+        cp -a "$MIRI_CACHE" "$SCRATCH_MIRI_CACHE"
+        chmod -R u+w "$SCRATCH_MIRI_CACHE"
+        AUDIT_CACHE_ARGS=(--miri-cache-dir "$SCRATCH_MIRI_CACHE")
+        CANARY_CACHE_ARGS=(--miri-cache-dir "$SCRATCH_MIRI_CACHE")
+      fi
     fi
-    cargo "${HASH_OPT_ARGS[@]}" run --locked --offline -p anneal-audit -- \
-      --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean" \
-      --require-correspondence \
-      "${AUDIT_CACHE_ARGS[@]}"
-    run_pass2_canaries_check \
-      --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean" \
-      "${CANARY_CACHE_ARGS[@]}"
+    if [[ "$AUDIT_RUN_KIND" == "all" ]]; then
+      cargo "${HASH_OPT_ARGS[@]}" run --locked --offline -p anneal-audit -- \
+        --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean" \
+        --require-correspondence \
+        ${AUDIT_CACHE_ARGS[@]+"${AUDIT_CACHE_ARGS[@]}"}
+      run_pass2_canaries_check \
+        --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean" \
+        ${CANARY_CACHE_ARGS[@]+"${CANARY_CACHE_ARGS[@]}"}
+    elif [[ "$AUDIT_RUN_KIND" == "pass1" ]]; then
+      cargo "${HASH_OPT_ARGS[@]}" run --locked --offline -p anneal-audit -- \
+        --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean" \
+        --pass1-theory-shard "$AUDIT_PASS1_SHARD"
+    elif [[ "$AUDIT_RUN_KIND" == "correspondence" ]]; then
+      cargo "${HASH_OPT_ARGS[@]}" run --locked --offline -p anneal-audit -- \
+        --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean" \
+        --correspondence-only \
+        --require-correspondence \
+        ${AUDIT_CACHE_ARGS[@]+"${AUDIT_CACHE_ARGS[@]}"}
+    elif [[ "$AUDIT_RUN_KIND" == "pass2-canaries" ]]; then
+      run_pass2_canaries_check \
+        --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean" \
+        ${CANARY_CACHE_ARGS[@]+"${CANARY_CACHE_ARGS[@]}"}
+    fi
     ;;
 
   guard-mutation)
