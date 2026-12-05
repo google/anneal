@@ -248,3 +248,6 @@ fn max_receipt_bytes_fails_before_parse_across_formats_and_modes() {
         );
     }
 }
+
+#[path = "max_receipt_bytes/inspect_render_and_profile_edges.rs"]
+mod inspect_render_and_profile_edges;
