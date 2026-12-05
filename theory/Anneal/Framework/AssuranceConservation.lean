@@ -18,6 +18,7 @@ public import Init.Data.ByteArray.Bootstrap
 public import Init.Data.String.Bootstrap
 public import Trusted.Framework
 public import Trusted.Framework.Link
+public import Trusted.MirAst.Body
 public import Anneal.InitLemmas
 public import Anneal.Framework.StepWp
 
@@ -139,83 +140,32 @@ theorem not_mem_append {α : Type} {x : α} {l1 l2 : List α}
   | inl hL => exact h1 hL
   | inr hR => exact h2 hR
 
-private theorem list_concat_eq_append {α : Type} :
-    ∀ (xs : List α) (a : α), xs.concat a = xs ++ [a]
-  | [], _ => rfl
-  | x :: xs, a => congrArg (List.cons x) (list_concat_eq_append xs a)
-
-private theorem toByteArray_loop_toList :
-    ∀ (bs : List UInt8) (acc : ByteArray),
-      (List.toByteArray.loop bs acc).data.toList = acc.data.toList ++ bs
-  | [], acc => by
-    change acc.data.toList = acc.data.toList ++ []
-    rw [List.append_nil]
-  | b :: bs, acc => by
-    cases acc with
-    | mk arr =>
-      cases arr with
-      | mk xs =>
-        change (List.toByteArray.loop bs ⟨⟨xs.concat b⟩⟩).data.toList =
-          xs ++ (b :: bs)
-        rw [toByteArray_loop_toList bs ⟨⟨xs.concat b⟩⟩]
-        change xs.concat b ++ bs = xs ++ (b :: bs)
-        rw [list_concat_eq_append, List.append_assoc]
-        rfl
-
-/-- Total, recursion-free UTF-8 `String` concatenation over locked foundation
-primitives (`0` `._unsafe_rec`). -/
-@[expose] def strCat (a b : String) : String :=
-  ⟨a.toByteArray.append b.toByteArray,
-    match a.isValidUTF8, b.isValidUTF8 with
-    | ByteArray.IsValidUTF8.intro m1 hm1, ByteArray.IsValidUTF8.intro m2 hm2 =>
-      ⟨m1 ++ m2,
-        Eq.trans (congrArg (fun x => x.append b.toByteArray) hm1)
-          (Eq.trans (congrArg (fun y => (List.utf8Encode m1).append y) hm2)
-            (Eq.symm
-              (Eq.trans
-                (congrArg List.toByteArray
-                  (@List.flatMap_append _ _ m1 m2 String.utf8EncodeChar))
-                (@List.toByteArray_append'
-                  (m1.flatMap String.utf8EncodeChar)
-                  (m2.flatMap String.utf8EncodeChar)))))⟩⟩
-
-theorem strCat_bytes_eq (a b : String) :
-    (strCat a b).toByteArray.data.toList =
-      a.toByteArray.data.toList ++ b.toByteArray.data.toList := by
+theorem strCat_validUTF8 (a b : String) :
+    ByteArray.IsValidUTF8
+      ⟨⟨List.appendTR a.toByteArray.data.toList b.toByteArray.data.toList⟩⟩ := by
   cases a.isValidUTF8 with
   | intro m1 hm1 =>
     cases b.isValidUTF8 with
     | intro m2 hm2 =>
-      have hApp :
-          a.toByteArray.append b.toByteArray =
-            List.toByteArray ((m1 ++ m2).flatMap String.utf8EncodeChar) :=
-        Eq.trans (congrArg (fun x => x.append b.toByteArray) hm1)
-          (Eq.trans (congrArg (fun y => (List.utf8Encode m1).append y) hm2)
-            (Eq.symm
-              (Eq.trans
-                (congrArg List.toByteArray
-                  (@List.flatMap_append _ _ m1 m2 String.utf8EncodeChar))
-                (@List.toByteArray_append'
-                  (m1.flatMap String.utf8EncodeChar)
-                  (m2.flatMap String.utf8EncodeChar)))))
-      change (a.toByteArray.append b.toByteArray).data.toList =
-        a.toByteArray.data.toList ++ b.toByteArray.data.toList
-      rw [hApp, hm1, hm2]
-      change
-        (List.toByteArray.loop ((m1 ++ m2).flatMap String.utf8EncodeChar)
-          ByteArray.empty).data.toList =
-        (List.toByteArray.loop (m1.flatMap String.utf8EncodeChar)
-          ByteArray.empty).data.toList ++
-        (List.toByteArray.loop (m2.flatMap String.utf8EncodeChar)
-          ByteArray.empty).data.toList
-      rw [toByteArray_loop_toList, toByteArray_loop_toList,
-          toByteArray_loop_toList]
-      change
-        [] ++ (m1 ++ m2).flatMap String.utf8EncodeChar =
-          ([] ++ m1.flatMap String.utf8EncodeChar) ++
-            ([] ++ m2.flatMap String.utf8EncodeChar)
-      rw [List.nil_append, List.nil_append, List.nil_append,
-          List.flatMap_append]
+      refine ⟨m1 ++ m2, ByteArray.ext (Trusted.MirAst.arrayUInt8Ext ?_)⟩
+      change List.appendTR a.toByteArray.data.toList b.toByteArray.data.toList =
+        (List.utf8Encode (m1 ++ m2)).data.toList
+      rw [Trusted.MirAst.appendTREqAppend, hm1, hm2,
+        Trusted.MirAst.utf8Encode_data_toList m1,
+        Trusted.MirAst.utf8Encode_data_toList m2,
+        Trusted.MirAst.utf8Encode_data_toList (m1 ++ m2),
+        List.flatMap_append]
+
+/-- Total, recursion-free UTF-8 `String` concatenation over locked foundation
+primitives (`0` `._unsafe_rec`). -/
+@[expose] def strCat (a b : String) : String :=
+  ⟨⟨⟨List.appendTR a.toByteArray.data.toList b.toByteArray.data.toList⟩⟩,
+    strCat_validUTF8 a b⟩
+
+theorem strCat_bytes_eq (a b : String) :
+    (strCat a b).toByteArray.data.toList =
+      a.toByteArray.data.toList ++ b.toByteArray.data.toList :=
+  Trusted.MirAst.appendTREqAppend a.toByteArray.data.toList b.toByteArray.data.toList
 
 theorem strCat_byteLen_eq (a b : String) :
     (strCat a b).toByteArray.data.toList.length =
@@ -248,13 +198,8 @@ cones. -/
 
 theorem strOfChars_bytes_eq (cs : List Char) :
     (String.ofList cs).toByteArray.data.toList =
-      cs.flatMap String.utf8EncodeChar := by
-  change
-    (List.toByteArray.loop (cs.flatMap String.utf8EncodeChar)
-      ByteArray.empty).data.toList =
-    cs.flatMap String.utf8EncodeChar
-  rw [toByteArray_loop_toList]
-  exact List.nil_append _
+      cs.flatMap String.utf8EncodeChar :=
+  Trusted.MirAst.utf8Encode_data_toList cs
 
 theorem string_eq_of_byteList_eq {a b : String}
     (h : a.toByteArray.data.toList = b.toByteArray.data.toList) :
@@ -381,7 +326,7 @@ theorem pairTagStr_inj {a1 b1 a2 b2 : String}
   exact ⟨string_eq_of_byteList_eq hA, string_eq_of_byteList_eq hB⟩
 
 /-- Collision-free `List String` digest (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def listTagStr (xs : List String) : String :=
+@[expose] noncomputable def listTagStr (xs : List String) : String :=
   List.foldr pairTagStr emptyStr xs
 
 theorem listTagStr_inj :
@@ -2169,7 +2114,7 @@ theorem extAssumption_eq_of_beq {a b : ExtAssumption}
 
 /-- Return `true` iff `gaps` contains at least one `isBoundaryGap` entry
 (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def hasBoundaryGap (gaps : List DisclosedGap) : Bool :=
+@[expose] noncomputable def hasBoundaryGap (gaps : List DisclosedGap) : Bool :=
   List.foldr (fun g acc => isBoundaryGap g || acc) false gaps
 
 theorem hasBoundaryGap_of_mem :
@@ -2215,7 +2160,7 @@ structure AssuranceLedger where
   effectivePlugins : List ExtAssumption
 
 /-- Classify an `AssuranceLedger` into an `AssuranceVerdict`. -/
-@[expose] def classifyAssurance (L : AssuranceLedger) : AssuranceVerdict :=
+@[expose] noncomputable def classifyAssurance (L : AssuranceLedger) : AssuranceVerdict :=
   match L.taintedRun with
   | true => .tainted
   | false =>
@@ -3124,7 +3069,7 @@ structure InPlaceCertGate (In Out Wit : Type) (Pre : In → Prop)
     check x y w = true → y = extSem x
 
 /-- Map `enc` over `xs` via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def mapEncodeCalls {α : Type} (enc : α → String)
+@[expose] noncomputable def mapEncodeCalls {α : Type} (enc : α → String)
     (xs : List α) : List String :=
   List.foldr (fun x acc => enc x :: acc) [] xs
 
@@ -3140,7 +3085,7 @@ private theorem mapEncodeCalls_inj {α : Type} {enc : α → String}
     rw [hInj a b hHd, mapEncodeCalls_inj hInj hTl]
 
 /-- Collision-free serialized digest of a recorded call-site list `calls`. -/
-@[expose] def InPlaceCertGate.encodeCalls {In Out Wit : Type}
+@[expose] noncomputable def InPlaceCertGate.encodeCalls {In Out Wit : Type}
     {Pre : In → Prop} {extSem : In → Out}
     (g : InPlaceCertGate In Out Wit Pre extSem)
     (calls : List (In × Out)) : String :=
@@ -3177,7 +3122,7 @@ theorem gateBatchAdapterId_inj
 /-- Call-list-bound `ExtAssumptionKind.opGate` ledger entry for `g`,
 `callBatchId`, obligation goal tag `goalDigest`, and concrete recorded
 invocations `calls`. -/
-@[expose] def InPlaceCertGate.batchAssumption {In Out Wit : Type}
+@[expose] noncomputable def InPlaceCertGate.batchAssumption {In Out Wit : Type}
     {Pre : In → Prop} {extSem : In → Out}
     (g : InPlaceCertGate In Out Wit Pre extSem)
     (callBatchId goalDigest : String)
@@ -3233,7 +3178,7 @@ site `(x, y) ∈ calls` (`@List.rec`, `0` `._unsafe_rec`). -/
 recorded call site in `calls` (`List.foldr`, `0` `._unsafe_rec`, `0`
 `_sparseCasesOn`). Returns `false` if `wits.length ≠ calls.length` or if any
 recorded call fails `inPlaceGateBoundedCheck`. -/
-@[expose] def inPlaceGateCheckCalls {In Out Wit : Type} {Pre : In → Prop}
+@[expose] noncomputable def inPlaceGateCheckCalls {In Out Wit : Type} {Pre : In → Prop}
     {extSem : In → Out} (g : InPlaceCertGate In Out Wit Pre extSem)
     (calls : List (In × Out)) (wits : List Wit) : Bool :=
   List.foldr
@@ -3282,7 +3227,7 @@ theorem inPlaceGateCheckCalls_sound {In Out Wit : Type} {Pre : In → Prop}
 /-- Erase **at most the first** occurrence of `target` from `plugins`
 (`List.foldr`, `0` `._unsafe_rec`), preserving any duplicate `.opGate`
 assumptions contributed by other obligations or linked modules. -/
-@[expose] def eraseOneExtAssumption (target : ExtAssumption)
+@[expose] noncomputable def eraseOneExtAssumption (target : ExtAssumption)
     (plugins : List ExtAssumption) : List ExtAssumption :=
   List.foldr (eraseOneStep target) (fun _ => []) plugins false
 
@@ -3412,7 +3357,7 @@ inductive GateProvenance {In Out Wit : Type} {Pre : In → Prop}
 erases at most one occurrence of `asm` **only** when `prov` carries a
 `.ring0Pinned` witness, and otherwise preserves `plugins` intact while appending
 the caller-gate `.opGate` disclosure. -/
-@[expose] def gateDischargePlugins {In Out Wit : Type} {Pre : In → Prop}
+@[expose] noncomputable def gateDischargePlugins {In Out Wit : Type} {Pre : In → Prop}
     {extSem : In → Out}
     {isPinnedGate : InPlaceCertGate In Out Wit Pre extSem → Prop}
     {g : InPlaceCertGate In Out Wit Pre extSem}
@@ -3491,7 +3436,7 @@ structure GateObligation {In Out Wit : Type} {Pre : In → Prop}
   closed_over_calls : AllCallsSound extSem calls → Goal
 
 /-- The scoped `ExtAssumption` owned by `ob`. -/
-@[expose] def GateObligation.assumption {In Out Wit : Type} {Pre : In → Prop}
+@[expose] noncomputable def GateObligation.assumption {In Out Wit : Type} {Pre : In → Prop}
     {extSem : In → Out}
     {isPinnedGate : InPlaceCertGate In Out Wit Pre extSem → Prop}
     {g : InPlaceCertGate In Out Wit Pre extSem}
@@ -3510,7 +3455,7 @@ invocation in `ob.calls`:
   `ob.preLedger.effectivePlugins` intact and append the caller-gate `.opGate`
   disclosure, so no unpinned, cross-type, or permuted-encoder gate can erase
   another gate's call-bound assumption. -/
-@[expose] def GateObligation.discharge {In Out Wit : Type} {Pre : In → Prop}
+@[expose] noncomputable def GateObligation.discharge {In Out Wit : Type} {Pre : In → Prop}
     {extSem : In → Out}
     {isPinnedGate : InPlaceCertGate In Out Wit Pre extSem → Prop}
     {g : InPlaceCertGate In Out Wit Pre extSem}

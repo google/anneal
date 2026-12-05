@@ -70,7 +70,7 @@ open Anneal.InitLemmas
 
 /-- Lowers a list of `O0SsaInst`s by concatenation via `List.foldr` (`0`
 `._unsafe_rec`). -/
-@[expose] def lowerO0Insts (insts : List O0SsaInst) : List O0MachOp :=
+@[expose] noncomputable def lowerO0Insts (insts : List O0SsaInst) : List O0MachOp :=
   List.foldr (fun inst acc => lowerO0Inst inst ++ acc) [] insts
 
 theorem lowerO0Insts_cons (inst : O0SsaInst) (rest : List O0SsaInst) :
@@ -85,20 +85,20 @@ theorem lowerO0Insts_cons (inst : O0SsaInst) (rest : List O0SsaInst) :
   | .trapIfZero cond code cont => .trapIfSlotZero cond code cont
 
 /-- Lowers one `O0SsaBlock` into an `O0MachBlock`. -/
-@[expose] def lowerO0Block (b : O0SsaBlock) : O0MachBlock :=
+@[expose] noncomputable def lowerO0Block (b : O0SsaBlock) : O0MachBlock :=
   { label := b.label
   , ops := lowerO0Insts b.insts
   , term := lowerO0Term b.term }
 
 /-- Lowers a list of `O0SsaBlock`s via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def lowerO0Blocks (blks : List O0SsaBlock) : List O0MachBlock :=
+@[expose] noncomputable def lowerO0Blocks (blks : List O0SsaBlock) : List O0MachBlock :=
   List.foldr (fun b acc => lowerO0Block b :: acc) [] blks
 
 theorem lowerO0Blocks_cons (b : O0SsaBlock) (rest : List O0SsaBlock) :
     lowerO0Blocks (b :: rest) = lowerO0Block b :: lowerO0Blocks rest := rfl
 
 /-- Total `-O0` program lowerer (`0` failure paths). -/
-@[expose] def lowerO0Prog (prog : O0SsaProg) : O0MachProg :=
+@[expose] noncomputable def lowerO0Prog (prog : O0SsaProg) : O0MachProg :=
   { entry := prog.entry
   , blocks := lowerO0Blocks prog.blocks }
 

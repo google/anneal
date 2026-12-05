@@ -24,7 +24,7 @@ public import Anneal.MirMemComp.Codecs
 public section
 
 /-!
-# Computable MIR Memory & Codec Canaries (`Anneal.MirMemComp.Canaries`)
+# Kernel-Reducible MIR Memory & Codec Canaries (`Anneal.MirMemComp.Canaries`)
 
 End-to-end universal and concrete witnesses bridging `Anneal.MirMemComp`
 directly into `Trusted.MirSemantics.{allocateStack, readBytes, writeBytes,
@@ -351,9 +351,8 @@ and loading via `loadIndirect` returns `.ok (some v)`. -/
       (allocateStack MemoryState.empty lay).2 v = .ok m2 ∧
     loadIndirect m2 ty (allocateStack MemoryState.empty lay).2 = .ok (some v)
 
-/-- Computable stack-slot store/load round-trip mirror (`0` `noncomputable`).
--/
-@[expose] def execRoundtripIndirect (ty : MirTy) (v : Val) :
+/-- Kernel-reducible stack-slot store/load round-trip mirror. -/
+@[expose] noncomputable def execRoundtripIndirect (ty : MirTy) (v : Val) :
     Except FaultKind (Option Val) :=
   match execLayoutOfTy ty with
   | none => .error .unsupported
@@ -363,8 +362,8 @@ and loading via `loadIndirect` returns `.ok (some v)`. -/
     | .error k => .error k
     | .ok m2 => execLoadIndirect m2 ty pl
 
-/-- Any passing computable `execRoundtripIndirect ty v = .ok (some v)` witness
-certifies `RoundtripsIndirect ty v` directly over `Trusted.MirSemantics`
+/-- Any passing kernel-reducible `execRoundtripIndirect ty v = .ok (some v)`
+witness certifies `RoundtripsIndirect ty v` directly over `Trusted.MirSemantics`
 (`[propext]`). -/
 theorem roundtripsIndirect_of_exec (ty : MirTy) (v : Val)
     (h : execRoundtripIndirect ty v = .ok (some v)) :

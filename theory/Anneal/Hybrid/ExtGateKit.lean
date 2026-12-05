@@ -205,7 +205,7 @@ theorem dialectRulePack_entry_inhabited {Q Val Mem BlockRep : Type}
 
 /-- Look up and execute rule `ruleId` from `rules` (`List.foldr`, `0`
 `._unsafe_rec`). -/
-@[expose] def checkDialectRuleById {Q Val Mem BlockRep : Type}
+@[expose] noncomputable def checkDialectRuleById {Q Val Mem BlockRep : Type}
     {EntryPre : BlockRep → Q → Prop}
     {evalBlock : BlockRep → Q → ExecOutcome Val Mem → Prop}
     (rules : List (DialectRuleSpec Q Val Mem BlockRep EntryPre evalBlock))
@@ -243,7 +243,7 @@ structure RuleStepWitness (BlockRep : Type) where
 
 /-- Check a bounded chain of `RuleStepWitness` rewrites from `cur0` ending at
 `tgt` (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def checkDialectRuleChain {Q Val Mem BlockRep : Type}
+@[expose] noncomputable def checkDialectRuleChain {Q Val Mem BlockRep : Type}
     {UnitValid : BlockRep → Prop}
     {EntryPre : BlockRep → Q → Prop}
     {evalBlock : BlockRep → Q → ExecOutcome Val Mem → Prop}
@@ -304,7 +304,7 @@ theorem checkDialectRuleChain_sound {Q Val Mem BlockRep : Type}
 witness cap and proves `UnitValid tgt ∧ SemRefinesUnder (EntryPre src) ...` so
 the gate plugs directly into `Anneal.Backend.composePassGates` as `g1` or `g2`
 and into `liftContractAlongRefinement`. -/
-@[expose] def mkDialectRulePackGate {Q Val Mem BlockRep : Type}
+@[expose] noncomputable def mkDialectRulePackGate {Q Val Mem BlockRep : Type}
     {UnitValid : BlockRep → Prop}
     {EntryPre : BlockRep → Q → Prop}
     {evalBlock : BlockRep → Q → ExecOutcome Val Mem → Prop}

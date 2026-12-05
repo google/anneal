@@ -367,7 +367,7 @@ operand. -/
 /-- Collect all relocation offsets consumed by an extended decoded trace. -/
 @[expose] def consumedRelocOffsetsWordSimd
     (trace : List (Nat × Nat × WordSimdInsn)) : List Nat :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun entry acc =>
       match wordInsnConsumedRelocOff? entry.2.2 with
       | some off => off :: acc

@@ -215,7 +215,7 @@ theorem coreGuard_eq_of_beq {a b : CoreGuard} (h : CoreGuard.beq a b = true) :
     | nonzero _ =>
       dsimp only [CoreGuard.arg0] at hA0; rw [hA0]
 
-@[expose] def coreGuardListBeq (xs0 ys0 : List CoreGuard) : Bool :=
+@[expose] noncomputable def coreGuardListBeq (xs0 ys0 : List CoreGuard) : Bool :=
   List.foldr
     (fun x ih ys =>
       match ys with
@@ -264,7 +264,7 @@ theorem eq_of_coreGuardListBeq :
 
 /-- Evaluate a list of `CoreGuard`s sequentially left-to-right; any failure
 yields `.trap .assertFail` while `.poison` yields `.immediateUB`. -/
-@[expose] def evalCoreGuards (env : Nat → Nat) (arena : IdxTrie CoreNode)
+@[expose] noncomputable def evalCoreGuards (env : Nat → Nat) (arena : IdxTrie CoreNode)
     (gs : List CoreGuard) : ValOutcome Unit :=
   List.foldr
     (fun g ih =>
@@ -350,7 +350,7 @@ theorem guardToFact_sound (env : Nat → Nat) (arena : IdxTrie CoreNode) :
     exact (nat_blt_iff 0 v).1 hB
 
 /-- Collect all `CoreFact`s implied by a list of satisfied `CoreGuard`s. -/
-@[expose] def guardsToFacts (gs : List CoreGuard) : List CoreFact :=
+@[expose] noncomputable def guardsToFacts (gs : List CoreGuard) : List CoreFact :=
   List.foldr
     (fun g acc =>
       match guardToFact g with
@@ -816,12 +816,12 @@ theorem checkGuardSubsumedByFact_sound (env : Nat → Nat)
       rw [(nat_blt_iff 0 v).2 (hReq v hN)]
       exact Or.inl rfl
 
-@[expose] def checkGuardSubsumed (arena : IdxTrie CoreNode) (safe : IdxTrie Nat)
+@[expose] noncomputable def checkGuardSubsumed (arena : IdxTrie CoreNode) (safe : IdxTrie Nat)
     (fs : List CoreFact) (g : CoreGuard) : Bool :=
   checkGuardOperandsSafe arena safe g &&
   List.foldr (fun f acc => checkGuardSubsumedByFact arena f g || acc) false fs
 
-@[expose] def checkGuardsSubsumed (arena : IdxTrie CoreNode)
+@[expose] noncomputable def checkGuardsSubsumed (arena : IdxTrie CoreNode)
     (safe : IdxTrie Nat) (fs : List CoreFact) (gs : List CoreGuard) : Bool :=
   List.foldr (fun g acc => checkGuardSubsumed arena safe fs g && acc) true gs
 
@@ -896,10 +896,10 @@ structure DomTreeCert where
   rank      : IdxTrie Nat
   succs     : IdxTrie (List Nat)
 
-@[expose] def natMem (x : Nat) (xs : List Nat) : Bool :=
+@[expose] noncomputable def natMem (x : Nat) (xs : List Nat) : Bool :=
   List.foldr (fun y acc => Nat.beq x y || acc) false xs
 
-@[expose] def hasCfgEdge (succs : IdxTrie (List Nat)) (u v : Nat) : Bool :=
+@[expose] noncomputable def hasCfgEdge (succs : IdxTrie (List Nat)) (u v : Nat) : Bool :=
   match idxTrieGet succs u with
   | none => false
   | some vs => natMem v vs
@@ -954,7 +954,7 @@ inductive ValidRevPath (entry : Nat) (succs : IdxTrie (List Nat)) :
         | none => false
         | some rp => Nat.blt rp ru
 
-@[expose] def checkDomEdgesFrom (dt : DomTreeCert) (u : Nat) : Bool :=
+@[expose] noncomputable def checkDomEdgesFrom (dt : DomTreeCert) (u : Nat) : Bool :=
   match idxTrieGet dt.succs u with
   | none => true
   | some vs =>
@@ -968,7 +968,7 @@ inductive ValidRevPath (entry : Nat) (succs : IdxTrie (List Nat)) :
 
 /-- Verify a `DomTreeCert` in `O(log numBlocks)` stack depth (`checkRange16`).
 -/
-@[expose] def checkDomTree (dt : DomTreeCert) : Bool :=
+@[expose] noncomputable def checkDomTree (dt : DomTreeCert) : Bool :=
   Nat.blt dt.entry dt.numBlocks &&
   checkRange16 (fun u => checkDomNode dt u && checkDomEdgesFrom dt u)
     dt.numBlocks
@@ -1398,14 +1398,14 @@ holds its own proven entry facts. -/
   evalCoreBlockWithGuards outUnit.guardsOut outUnit.arenaOut outUnit.retId q.2
     out
 
-@[expose] def checkStrictDoms (dt : DomTreeCert) (bid : Nat)
+@[expose] noncomputable def checkStrictDoms (dt : DomTreeCert) (bid : Nat)
     (ancs : List Nat) : Bool :=
   List.foldr
     (fun d acc =>
       Nat.blt d dt.numBlocks && !Nat.beq d bid && dominates dt d bid && acc)
     true ancs
 
-@[expose] def collectDomFacts (cfg : DomCfg) (bid : Nat)
+@[expose] noncomputable def collectDomFacts (cfg : DomCfg) (bid : Nat)
     (ancs : List Nat) : List CoreFact :=
   extractCoreProvenFacts (getBlockFacts cfg bid) ++
   List.foldr
@@ -1466,7 +1466,7 @@ private theorem collectDomFacts_sound (src : DomBlockIn)
       (allCoreFactsHold_append (allCoreFactsHold_append hFactsD hGdsToF)
         (dropPrefixCoreFacts q.2 src.cfg.arena _ _ hTail))
 
-@[expose] def optCoreNodeBeq (o1 o2 : Option CoreNode) : Bool :=
+@[expose] noncomputable def optCoreNodeBeq (o1 o2 : Option CoreNode) : Bool :=
   match o1 with
   | none =>
     match o2 with
@@ -1501,7 +1501,7 @@ private theorem eq_of_optCoreNodeBeq {o1 o2 : Option CoreNode}
   | .ltPow2 nid _ => Nat.blt nid bound
   | .nonzero nid => Nat.blt nid bound
 
-@[expose] def checkCoreGuardsBounded (bound : Nat) (gs : List CoreGuard) :
+@[expose] noncomputable def checkCoreGuardsBounded (bound : Nat) (gs : List CoreGuard) :
     Bool :=
   List.foldr (fun g acc => checkCoreGuardBounded bound g && acc) true gs
 
@@ -1555,9 +1555,9 @@ private theorem evalCoreGuards_prefix_eq (env : Nat → Nat)
     dsimp only [evalCoreGuards, List.foldr]
     rw [evalCoreGuard_prefix_eq env a1 a2 hAgree (bool_and_left hB), hTail]
 
-/-- Pure computable check underlying `domSubsumeGate` (zero `Prop` arguments,
-fast under `BoolCertCut.seal _ _ rfl`). -/
-@[expose] def domSubsumeCheck {W : Type} (specs : List (OpenRuleSpec W))
+/-- Pure kernel-reducible check underlying `domSubsumeGate` (zero `Prop`
+arguments, fast under `BoolCertCut.seal _ _ rfl`). -/
+@[expose] noncomputable def domSubsumeCheck {W : Type} (specs : List (OpenRuleSpec W))
     (src : DomBlockIn) (out : DomBlockOut) (w : DomBlockWitness W) : Bool :=
   let facts := collectDomFacts src.cfg src.targetBid w.domAncestors
   let safe := markSafeList out.arenaOut w.safeNodes .leaf
@@ -1582,7 +1582,7 @@ fast under `BoolCertCut.seal _ _ rfl`). -/
 
 /-- `CertifiedGate` proving dominator-scoped guard elision + open-pack DAG
 optimization (`SemRefinesUnder (DomEntryPre src)`). -/
-@[expose] def domSubsumeGate {W : Type} (specs : List (OpenRuleSpec W))
+@[expose] noncomputable def domSubsumeGate {W : Type} (specs : List (OpenRuleSpec W))
     (hSpecs : OpenSpecsSound specs) (maxStepsPerNode : Nat) :
     CertifiedGate DomBlockIn DomBlockOut (DomBlockWitness W)
       (fun _ => True)
@@ -1658,7 +1658,7 @@ optimization (`SemRefinesUnder (DomEntryPre src)`). -/
         exact hS
 
 /-- Proof-free bounded cut predicate for `StepWp.BoolCertCut.seal _ _ rfl`. -/
-@[expose] def domSubsumeCutCheck {W : Type} (specs : List (OpenRuleSpec W))
+@[expose] noncomputable def domSubsumeCutCheck {W : Type} (specs : List (OpenRuleSpec W))
     (maxStepsPerNode : Nat)
     (p : DomBlockIn × DomBlockOut × DomBlockWitness W) : Bool :=
   Nat.ble (domBlockWitnessSize p.2.2)
@@ -1690,7 +1690,7 @@ at entry to a dominating block. -/
   | .shiftLt64 amtId => .ltPow2 amtId 6
   | .ltPow2 nid exp => .ltPow2 nid exp
 
-@[expose] def guardCondsToCtxFacts64 (gs : List GuardCond) : List CtxFact :=
+@[expose] noncomputable def guardCondsToCtxFacts64 (gs : List GuardCond) : List CtxFact :=
   List.foldr (fun g acc => guardCondToCtxFact64 g :: acc) [] gs
 
 /-- 64-bit `TreeCert`-native CFG pairing `DomTreeCert` with `IdxTrie DagNode`,
@@ -1744,7 +1744,7 @@ structure TreeDomWitness where
     (out : ExecOutcome Nat Unit) : Prop :=
   evalTreeBlockWithGuards u.guardsOut u.arenaOut srcBound u.retId q.2 out
 
-@[expose] def collectTreeDomCtxFacts (cfg : TreeDomCfg) (bid : Nat)
+@[expose] noncomputable def collectTreeDomCtxFacts (cfg : TreeDomCfg) (bid : Nat)
     (ancs : List Nat) : List CtxFact :=
   extractProvenFacts (getTreeDomFacts cfg bid) ++
   List.foldr
@@ -1910,7 +1910,7 @@ private theorem collectTreeDomCtxFacts_sound (src : TreeDomBlockIn)
         (allCtxFactsHold_append_vals _ hFactsD hGdsToF)
         (dropPrefixCtxFacts (valsOfPrefix q.2 src.cfg.arena src.cfg.srcBound) _ _ hTail))
 
-@[expose] def optDagNodeBeqDom (o1 o2 : Option DagNode) : Bool :=
+@[expose] noncomputable def optDagNodeBeqDom (o1 o2 : Option DagNode) : Bool :=
   match o1 with
   | none =>
     match o2 with
@@ -1937,7 +1937,7 @@ private theorem eq_of_optDagNodeBeqDom {o1 o2 : Option DagNode}
           rw [ssaOp_eq_of_beq (bool_and_left h),
               eq_of_natListBeq (bool_and_right h)]
 
-@[expose] def treeDomSubsumeCheck (src : TreeDomBlockIn)
+@[expose] noncomputable def treeDomSubsumeCheck (src : TreeDomBlockIn)
     (out : TreeCompiledBlockUnit) (w : TreeDomWitness) : Bool :=
   let ctxList := collectTreeDomCtxFacts src.cfg src.targetBid w.domAncestors
   checkDomTree src.cfg.dt &&
@@ -2024,7 +2024,7 @@ private theorem treeDom_buildCtxTrieAux_holds (env : Nat → Nat)
 
 /-- `CertifiedGate` bridging `TreeCert` (`IdxTrie DagNode`, `BinSeq TreeStep`)
 with `DomTreeCert` dominator guard/fact subsumption. -/
-@[expose] def treeDomSubsumeGate (maxStepsPerNode : Nat) :
+@[expose] noncomputable def treeDomSubsumeGate (maxStepsPerNode : Nat) :
     CertifiedGate TreeDomBlockIn TreeCompiledBlockUnit TreeDomWitness
       (fun _ => True)
       (fun src out =>
@@ -2119,7 +2119,7 @@ with `DomTreeCert` dominator guard/fact subsumption. -/
                 rw [hEvG, hSrcVal, hVsVo]; exact hResTgt
     exact hTreeUnit q.2 hCtx hNoUbSrc
 
-@[expose] def treeDomSubsumeCutCheck (maxStepsPerNode : Nat)
+@[expose] noncomputable def treeDomSubsumeCutCheck (maxStepsPerNode : Nat)
     (p : TreeDomBlockIn × TreeCompiledBlockUnit × TreeDomWitness) : Bool :=
   Nat.ble (treeDomWitnessSize p.2.2)
     (maxStepsPerNode * (p.1.cfg.srcBound + 1)) &&

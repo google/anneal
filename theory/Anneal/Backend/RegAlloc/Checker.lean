@@ -392,12 +392,12 @@ theorem updateVReg_ne (vregs : VReg → Nat) {v u : VReg} (hNe : u ≠ v) (val :
   | true => exact False.elim (hNe (nat_eq_of_beq hB))
 
 /-- Reads a list of virtual operands from `vregs`. -/
-@[expose] def readVOperands (vregs : VReg → Nat) (ops : List VOperand) : List Nat :=
+@[expose] noncomputable def readVOperands (vregs : VReg → Nat) (ops : List VOperand) : List Nat :=
   listMap (fun o => truncateWidth o.width (vregs o.vreg)) ops
 
 /-- Writes a list of output values into `vregs` along `ops` (`0`
 `._unsafe_rec`). -/
-@[expose] def writeVOperands (vregs : VReg → Nat) (ops : List VOperand)
+@[expose] noncomputable def writeVOperands (vregs : VReg → Nat) (ops : List VOperand)
     (vals : List Nat) : VReg → Nat :=
   List.foldr
     (fun o ih vr vs =>
@@ -420,7 +420,7 @@ theorem writeVOperands_cons (vregs : VReg → Nat) (o : VOperand)
   rfl
 
 /-- Executes one `VInst` on `(vregs, locals)`. -/
-@[expose] def execVInst (sem : MultiOpSemantics) (vregs : VReg → Nat)
+@[expose] noncomputable def execVInst (sem : MultiOpSemantics) (vregs : VReg → Nat)
     (locals : LocalSlot → Nat) (inst : VInst) :
     (VReg → Nat) × (LocalSlot → Nat) :=
   match inst with
@@ -455,13 +455,13 @@ theorem writeVOperands_cons (vregs : VReg → Nat) (o : VOperand)
       (vregs2, locals)
 
 /-- Executes a sequence of `VInst`s via `List.foldl` (`0` `._unsafe_rec`). -/
-@[expose] def execVInsts (sem : MultiOpSemantics) (vregs : VReg → Nat)
+@[expose] noncomputable def execVInsts (sem : MultiOpSemantics) (vregs : VReg → Nat)
     (locals : LocalSlot → Nat) (insts : List VInst) :
     (VReg → Nat) × (LocalSlot → Nat) :=
   List.foldl (fun p vi => execVInst sem p.1 p.2 vi) (vregs, locals) insts
 
 /-- Executes one basic-block step of `VFunc`, returning `VRetObs` on return. -/
-@[expose] def stepVFuncFull (sem : MultiOpSemantics) (vf : VFunc)
+@[expose] noncomputable def stepVFuncFull (sem : MultiOpSemantics) (vf : VFunc)
     (s : VState) : StepResult VState VRetObs :=
   match listNth vf.blocks s.block with
   | none => .stuck
@@ -478,18 +478,18 @@ theorem writeVOperands_cons (vregs : VReg → Nat) (o : VOperand)
 
 /-- Executes one basic-block step of `VFunc` with scalar `Nat` return
 observation. -/
-@[expose] def stepVFunc (sem : MultiOpSemantics) (vf : VFunc)
+@[expose] noncomputable def stepVFunc (sem : MultiOpSemantics) (vf : VFunc)
     (s : VState) : StepResult VState Nat :=
   match stepVFuncFull sem vf s with
   | .continue_ s' => .continue_ s'
   | .terminal obs => .terminal obs.retVal
   | .stuck => .stuck
 
-@[expose] def anVRegMachineFull (sem : MultiOpSemantics) (vf : VFunc) :
+@[expose] noncomputable def anVRegMachineFull (sem : MultiOpSemantics) (vf : VFunc) :
     Machine VState VRetObs where
   step := stepVFuncFull sem vf
 
-@[expose] def anVRegMachine (sem : MultiOpSemantics) (vf : VFunc) :
+@[expose] noncomputable def anVRegMachine (sem : MultiOpSemantics) (vf : VFunc) :
     Machine VState Nat where
   step := stepVFunc sem vf
 
@@ -613,12 +613,12 @@ structure AllocRetObs where
   List.foldl (fun p m => execEditMove p.1 p.2 m) (pregs, spills) ms
 
 /-- Reads a list of allocated operands from `(pregs, spills)`. -/
-@[expose] def readMOperands (pregs : PReg → Nat) (spills : SpillSlot → Nat)
+@[expose] noncomputable def readMOperands (pregs : PReg → Nat) (spills : SpillSlot → Nat)
     (ops : List MOperand) : List Nat :=
   listMap (fun o => readAllocWidth pregs spills o.alloc o.width) ops
 
 /-- Writes output values sequentially along `ops : List MOperand`. -/
-@[expose] def writeMOperands (pregs : PReg → Nat) (spills : SpillSlot → Nat)
+@[expose] noncomputable def writeMOperands (pregs : PReg → Nat) (spills : SpillSlot → Nat)
     (ops : List MOperand) (vals : List Nat) :
     (PReg → Nat) × (SpillSlot → Nat) :=
   List.foldr
@@ -670,7 +670,7 @@ caller-saved registers, 16-register physical file bound). -/
 both `abi.callerSaved` and the instruction's declared `callerSaved` are
 clobbered and `sem.evalCall` evaluates on the allocated argument value. For
 `multiOp`, `lateUses` are read strictly **after** `earlyDefs` and `clobbers`. -/
-@[expose] def execMInstOp (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
+@[expose] noncomputable def execMInstOp (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
     (abi : AbiConfig) (pregs : PReg → Nat) (spills : SpillSlot → Nat)
     (locals : LocalSlot → Nat) (op : MInstOp) :
     (PReg → Nat) × (SpillSlot → Nat) × (LocalSlot → Nat) :=
@@ -726,7 +726,7 @@ clobbered and `sem.evalCall` evaluates on the allocated argument value. For
       (ps3.1, ps3.2, locals)
 
 /-- Executes one `AllocatedInst` (`edits` followed by `op`). -/
-@[expose] def execAllocatedInst (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
+@[expose] noncomputable def execAllocatedInst (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
     (abi : AbiConfig) (pregs : PReg → Nat) (spills : SpillSlot → Nat)
     (locals : LocalSlot → Nat) (ai : AllocatedInst) :
     (PReg → Nat) × (SpillSlot → Nat) × (LocalSlot → Nat) :=
@@ -734,7 +734,7 @@ clobbered and `sem.evalCall` evaluates on the allocated argument value. For
   execMInstOp sem clobberVal abi ps1.1 ps1.2 locals ai.op
 
 /-- Executes a sequence of `AllocatedInst`s via `List.foldl`. -/
-@[expose] def execAllocatedInsts (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
+@[expose] noncomputable def execAllocatedInsts (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
     (abi : AbiConfig) (pregs : PReg → Nat) (spills : SpillSlot → Nat)
     (locals : LocalSlot → Nat) (ais : List AllocatedInst) :
     (PReg → Nat) × (SpillSlot → Nat) × (LocalSlot → Nat) :=
@@ -743,7 +743,7 @@ clobbered and `sem.evalCall` evaluates on the allocated argument value. For
 
 /-- Executes one basic-block step of `AllocFunc`, returning `AllocRetObs` at
 `ret`. -/
-@[expose] def stepAllocFuncFull (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
+@[expose] noncomputable def stepAllocFuncFull (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
     (abi : AbiConfig) (af : AllocFunc) (s : AllocState) :
     StepResult AllocState AllocRetObs :=
   match listNth af.blocks s.block with
@@ -771,7 +771,7 @@ clobbered and `sem.evalCall` evaluates on the allocated argument value. For
 
 /-- Executes one basic-block step of `AllocFunc` with scalar `Nat` observation.
  -/
-@[expose] def stepAllocFunc (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
+@[expose] noncomputable def stepAllocFunc (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
     (abi : AbiConfig) (af : AllocFunc) (s : AllocState) :
     StepResult AllocState Nat :=
   match stepAllocFuncFull sem clobberVal abi af s with
@@ -779,11 +779,11 @@ clobbered and `sem.evalCall` evaluates on the allocated argument value. For
   | .terminal obs => .terminal obs.retVal
   | .stuck => .stuck
 
-@[expose] def anAllocMachineFull (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
+@[expose] noncomputable def anAllocMachineFull (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
     (abi : AbiConfig) (af : AllocFunc) : Machine AllocState AllocRetObs where
   step := stepAllocFuncFull sem clobberVal abi af
 
-@[expose] def anAllocMachine (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
+@[expose] noncomputable def anAllocMachine (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
     (abi : AbiConfig) (af : AllocFunc) : Machine AllocState Nat where
   step := stepAllocFunc sem clobberVal abi af
 
@@ -801,12 +801,12 @@ clobbered and `sem.evalCall` evaluates on the allocated argument value. For
   | .spill _ => true
 
 /-- Checks whether every clobbered `PReg` lies within `numPRegs`. -/
-@[expose] def wfClobbers (numPRegs : Nat) (clobbers : List PReg) : Bool :=
+@[expose] noncomputable def wfClobbers (numPRegs : Nat) (clobbers : List PReg) : Bool :=
   listAll (fun r => Nat.blt r.idx numPRegs) clobbers
 
 /-- Checks that every required physical register in `req` appears in `actual`.
  -/
-@[expose] def pregListSubset (req actual : List PReg) : Bool :=
+@[expose] noncomputable def pregListSubset (req actual : List PReg) : Bool :=
   listAll (fun r => listAny (fun a => PReg.beq a r) actual) req
 
 /-- Checks operand allocation bounds and `OperandConstraint` (explicit 6-arm
@@ -845,7 +845,7 @@ rejected. -/
 
 /-- Gap 1 fix: unconditionally kills all width bindings in `m.into`'s family
 before copying width-matching bindings from `m.from_`. -/
-@[expose] def updateEditMove (st : SymState) (m : EditMove) : SymState :=
+@[expose] noncomputable def updateEditMove (st : SymState) (m : EditMove) : SymState :=
   let kept := killAllocFamily st m.into
   let copied :=
     listMap (fun b => { alloc := m.into, width := m.width, vreg := b.vreg })
@@ -855,7 +855,7 @@ before copying width-matching bindings from `m.from_`. -/
 
 /-- Validates and steps a sequence of `EditMove`s via `List.foldl`, rejecting
 out-of-bounds allocations and stack-to-stack moves. -/
-@[expose] def checkEditMoves (numPRegs numSpills : Nat) (st : SymState)
+@[expose] noncomputable def checkEditMoves (numPRegs numSpills : Nat) (st : SymState)
     (edits : List EditMove) : Option SymState :=
   List.foldl
     (fun acc m =>
@@ -872,14 +872,14 @@ out-of-bounds allocations and stack-to-stack moves. -/
 /-- Symbolic transfer for defining `v` in `dst` at width `w`: kills every width
 binding in `dst`'s family and every stale location holding `v`, then records
 `{ alloc := dst, width := w, vreg := v }`. -/
-@[expose] def updateDef (st : SymState) (dst : Allocation) (w : LaneView)
+@[expose] noncomputable def updateDef (st : SymState) (dst : Allocation) (w : LaneView)
     (v : VReg) : SymState :=
   { alloc := dst, width := w, vreg := v } ::
     listFilter (fun b => !(Allocation.beq b.alloc dst) && !(Nat.beq b.vreg v)) st
 
 /-- Checks that no two allocations in `xs` belong to the same physical
 allocation family (`0` `._unsafe_rec` via `List.foldr`). -/
-@[expose] def noDupAllocs (xs : List Allocation) : Bool :=
+@[expose] noncomputable def noDupAllocs (xs : List Allocation) : Bool :=
   List.foldr
     (fun a ih seen =>
       if listAny (fun s => Allocation.beq s a) seen then false
@@ -888,13 +888,13 @@ allocation family (`0` `._unsafe_rec` via `List.foldr`). -/
     xs []
 
 /-- Checks that no allocation in `defs_` aliases any allocation in `uses_`. -/
-@[expose] def allocsDisjoint (defs_ uses_ : List Allocation) : Bool :=
+@[expose] noncomputable def allocsDisjoint (defs_ uses_ : List Allocation) : Bool :=
   listAll (fun d => listAll (fun u => !(Allocation.beq d u)) uses_) defs_
 
 /-- Checks a list of `Use` operands against `vOps` and `st`, enforcing
 structural equality of `VOperand.constraint` and `MOperand.constraint`
 (`0` `._unsafe_rec`). -/
-@[expose] def checkUseOperands (numPRegs numSpills : Nat)
+@[expose] noncomputable def checkUseOperands (numPRegs numSpills : Nat)
     (earlyUseAllocs : List Allocation) (st : SymState)
     (vOps : List VOperand) (mOps : List MOperand) : Bool :=
   List.foldr
@@ -913,7 +913,7 @@ structural equality of `VOperand.constraint` and `MOperand.constraint`
 /-- Checks a list of `Def` operands against `vOps`, enforcing structural
 equality of `VOperand.constraint` and `MOperand.constraint` and updating `st`
 sequentially (`0` `._unsafe_rec`). -/
-@[expose] def checkDefOperands (numPRegs numSpills : Nat)
+@[expose] noncomputable def checkDefOperands (numPRegs numSpills : Nat)
     (earlyUseAllocs : List Allocation) (allowReuse : Bool) (st : SymState)
     (vOps : List VOperand) (mOps : List MOperand) : Option SymState :=
   List.foldr
@@ -930,7 +930,7 @@ sequentially (`0` `._unsafe_rec`). -/
     vOps st mOps
 
 /-- Validates scalar instruction ops, enforcing `vClobbers ⊆ mClobbers`. -/
-@[expose] def checkMScalarOp (numPRegs numSpills : Nat) (st : SymState)
+@[expose] noncomputable def checkMScalarOp (numPRegs numSpills : Nat) (st : SymState)
     (vi : VScalarOp) (op : MScalarOp) : Option SymState :=
   match vi, op with
   | .const vw vDst vVal vClobbers, .const mw mDst mVal clobbers =>
@@ -961,7 +961,7 @@ sequentially (`0` `._unsafe_rec`). -/
 
 /-- Validates arithmetic and local-slot instruction ops, enforcing
 `vClobbers ⊆ mClobbers`. -/
-@[expose] def checkMMemOp (numPRegs numSpills numLocals : Nat) (st : SymState)
+@[expose] noncomputable def checkMMemOp (numPRegs numSpills numLocals : Nat) (st : SymState)
     (vi : VMemOp) (op : MMemOp) : Option SymState :=
   match vi, op with
   | .binop vOp vw vDst vLhs vRhs vClobbers, .binop mOp mw mDst mLhs mRhs clobbers =>
@@ -998,7 +998,7 @@ and enforcing `abi.callerSaved ⊆ callerSaved` and `vClobbers ⊆ mClobbers`:
 - Enforces `Early` `Def` disjointness from `Early` `Use`s;
 - Enforces `noDupAllocs` across all `Def`s (`earlyDefs ++ lateDefs`);
 - Checks all `Late` `Use`s strictly after `Early` `Def`s and `clobbers`. -/
-@[expose] def checkMExtOp (abi : AbiConfig) (numPRegs numSpills : Nat)
+@[expose] noncomputable def checkMExtOp (abi : AbiConfig) (numPRegs numSpills : Nat)
     (st : SymState) (vi : VExtOp) (op : MExtOp) : Option SymState :=
   match vi, op with
   | .call vRetDst vArgSrc vCallTag, .call mRetDst mArgSrc mCallTag callerSaved =>
@@ -1035,7 +1035,7 @@ and enforcing `abi.callerSaved ⊆ callerSaved` and `vClobbers ⊆ mClobbers`:
   | .multiOp _ _ _ _ _ _, .call _ _ _ _ => none
 
 /-- Validates one `MInstOp` against `VInst`. -/
-@[expose] def checkMInstOp (abi : AbiConfig) (numPRegs numSpills numLocals : Nat)
+@[expose] noncomputable def checkMInstOp (abi : AbiConfig) (numPRegs numSpills numLocals : Nat)
     (st : SymState) (vi : VInst) (op : MInstOp) : Option SymState :=
   match vi, op with
   | .scalar sv, .scalar sm => checkMScalarOp numPRegs numSpills st sv sm
@@ -1049,7 +1049,7 @@ and enforcing `abi.callerSaved ⊆ callerSaved` and `vClobbers ⊆ mClobbers`:
   | .ext _, .mem _ => none
 
 /-- Validates one `AllocatedInst` (`edits` followed by `op`). -/
-@[expose] def checkAllocatedInst (abi : AbiConfig)
+@[expose] noncomputable def checkAllocatedInst (abi : AbiConfig)
     (numPRegs numSpills numLocals : Nat) (st : SymState)
     (vi : VInst) (ai : AllocatedInst) : Option SymState :=
   match checkEditMoves numPRegs numSpills st ai.edits with
@@ -1057,7 +1057,7 @@ and enforcing `abi.callerSaved ⊆ callerSaved` and `vClobbers ⊆ mClobbers`:
   | some st1 => checkMInstOp abi numPRegs numSpills numLocals st1 vi ai.op
 
 /-- Validates a lockstep sequence of instructions (`0` `._unsafe_rec`). -/
-@[expose] def checkAllocatedInsts (abi : AbiConfig)
+@[expose] noncomputable def checkAllocatedInsts (abi : AbiConfig)
     (numPRegs numSpills numLocals : Nat) (st : SymState)
     (vis : List VInst) (ais : List AllocatedInst) : Option SymState :=
   List.foldr
@@ -1072,7 +1072,7 @@ and enforcing `abi.callerSaved ⊆ callerSaved` and `vClobbers ⊆ mClobbers`:
     vis st ais
 
 /-- Validates a block terminator against `abi.retRequired` and `blockIn`. -/
-@[expose] def checkTerm (abi : AbiConfig) (numPRegs numSpills : Nat)
+@[expose] noncomputable def checkTerm (abi : AbiConfig) (numPRegs numSpills : Nat)
     (blockIn : List SymState) (st : SymState)
     (vt : VTerm) (mt : MTermOp) : Bool :=
   match vt, mt with
@@ -1119,7 +1119,7 @@ and enforcing `abi.callerSaved ⊆ callerSaved` and `vClobbers ⊆ mClobbers`:
   | .condBr _ _ _, .br _ _ => false
 
 /-- Validates a single basic block against its entry state certificate. -/
-@[expose] def checkBlock (abi : AbiConfig) (numPRegs numSpills numLocals : Nat)
+@[expose] noncomputable def checkBlock (abi : AbiConfig) (numPRegs numSpills numLocals : Nat)
     (blockIn : List SymState) (stEntry : SymState)
     (vblk : VBlock) (ablk : AllocatedBlock) : Bool :=
   match checkAllocatedInsts abi numPRegs numSpills numLocals stEntry vblk.insts ablk.insts with
@@ -1127,7 +1127,7 @@ and enforcing `abi.callerSaved ⊆ callerSaved` and `vClobbers ⊆ mClobbers`:
   | some stEnd => checkTerm abi numPRegs numSpills blockIn stEnd vblk.term ablk.term
 
 /-- Validates all blocks in lockstep (`0` `._unsafe_rec`). -/
-@[expose] def checkBlocks (abi : AbiConfig) (numPRegs numSpills numLocals : Nat)
+@[expose] noncomputable def checkBlocks (abi : AbiConfig) (numPRegs numSpills numLocals : Nat)
     (blockIn : List SymState) (sts : List SymState)
     (vbs : List VBlock) (abs_ : List AllocatedBlock) : Bool :=
   List.foldr
@@ -1147,7 +1147,7 @@ and enforcing `abi.callerSaved ⊆ callerSaved` and `vClobbers ⊆ mClobbers`:
 
 /-- Gap 4 fix: validates that `blockIn[entry]` exists and every binding it
 claims is present in the exact `abi.entryBindings` (no `Top` lattice state). -/
-@[expose] def checkEntryState (abi : AbiConfig) (entry : BlockId)
+@[expose] noncomputable def checkEntryState (abi : AbiConfig) (entry : BlockId)
     (blockIn : List SymState) : Bool :=
   match listNth blockIn entry with
   | none => false
@@ -1156,7 +1156,7 @@ claims is present in the exact `abi.entryBindings` (no `Top` lattice state). -/
 /-- Top-level linear forward symbolic register-allocation validator for a
 multi-block CFG function `(vf, af)` given `abi` and per-block entry state
 certificate `blockIn`. -/
-@[expose] def checkRegAlloc (abi : AbiConfig) (vf : VFunc) (af : AllocFunc)
+@[expose] noncomputable def checkRegAlloc (abi : AbiConfig) (vf : VFunc) (af : AllocFunc)
     (blockIn : List SymState) : Bool :=
   Nat.ble af.numPRegs abi.numPRegs &&
   Nat.beq vf.numLocals af.numLocals &&
@@ -1935,26 +1935,26 @@ bindings; omitted blocks default to `[]`. -/
 abbrev SparseBlockCert := List (BlockId × SymState)
 
 /-- Looks up block `b` in a `SparseBlockCert`, defaulting to `[]`. -/
-@[expose] def lookupSparseBlock (sparse : SparseBlockCert) (b : BlockId) : SymState :=
+@[expose] noncomputable def lookupSparseBlock (sparse : SparseBlockCert) (b : BlockId) : SymState :=
   match listFindOpt (fun p => Nat.beq p.1 b) sparse with
   | none => []
   | some (_, st) => st
 
 /-- Materializes a `SparseBlockCert` into a dense `List SymState` of length
 `numBlocks` via `@Nat.rec` (`0` `._unsafe_rec`). -/
-@[expose] def materializeSparseCertAux (sparse : SparseBlockCert) (n0 : Nat) :
+@[expose] noncomputable def materializeSparseCertAux (sparse : SparseBlockCert) (n0 : Nat) :
     Nat → List SymState :=
   @Nat.rec (fun _ => Nat → List SymState)
     (fun _ => [])
     (fun _ ih idx => lookupSparseBlock sparse idx :: ih (idx + 1))
     n0
 
-@[expose] def materializeSparseCert (numBlocks : Nat) (sparse : SparseBlockCert) :
+@[expose] noncomputable def materializeSparseCert (numBlocks : Nat) (sparse : SparseBlockCert) :
     List SymState :=
   materializeSparseCertAux sparse numBlocks 0
 
 /-- Compact multi-block CFG checker taking a `SparseBlockCert`. -/
-@[expose] def checkRegAllocCompact (abi : AbiConfig) (vf : VFunc) (af : AllocFunc)
+@[expose] noncomputable def checkRegAllocCompact (abi : AbiConfig) (vf : VFunc) (af : AllocFunc)
     (sparse : SparseBlockCert) : Bool :=
   checkRegAlloc abi vf af (materializeSparseCert vf.blocks.length sparse)
 
@@ -1975,7 +1975,7 @@ inductive TraceEvent where
   | assertHold (a : Allocation) (w : LaneView) (v : VReg)
 
 /-- Symbolic step for one `TraceEvent`. -/
-@[expose] def stepTraceSym (numPRegs numSpills : Nat) (st : SymState)
+@[expose] noncomputable def stepTraceSym (numPRegs numSpills : Nat) (st : SymState)
     (ev : TraceEvent) : Option SymState :=
   match ev with
   | .move m =>
@@ -1995,7 +1995,7 @@ inductive TraceEvent where
 
 /-- Checks a linear allocation trace in a single `List.foldl` pass (`0`
 `._unsafe_rec`). -/
-@[expose] def checkCompactTrace (numPRegs numSpills : Nat) (st0 : SymState)
+@[expose] noncomputable def checkCompactTrace (numPRegs numSpills : Nat) (st0 : SymState)
     (evs : List TraceEvent) : Option SymState :=
   List.foldl
     (fun acc ev =>

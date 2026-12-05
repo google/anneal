@@ -26,16 +26,15 @@ open Anneal.Framework.StepWp
 /-!
 # Reflective Linear `BitVec w` / `Nat` Offset Normalizer (`PureLift.BvLin`)
 
-Pass-1-portable (`prelude` + locked `Init.*` only, `0` `noncomputable`,
-`hasIR = true`, `0` `._unsafe_rec`, `0` axioms) sparse sorted linear polynomial
-normalizer for `BitVec w` and `Nat`-lifted pointer/offset arithmetic, sealed
-behind zero-`Prop`-argument `Anneal.Framework.StepWp.BoolCertCut`.
+Pass-1-portable (`prelude` + locked `Init.*` only, `0` `._unsafe_rec`, `0`
+axioms) sparse sorted linear polynomial normalizer for `BitVec w` and
+`Nat`-lifted pointer/offset arithmetic, sealed behind zero-`Prop`-argument
+`Anneal.Framework.StepWp.BoolCertCut`.
 
 Design attribution: inspired by `Lin.Poly` and `Lin.diffConst?` in Apache-2.0
 `google-deepmind/code-verification` (`arm64-semantics/ProofLib/BV/Linear.lean`),
 adapted to Anneal's 51-module `foundation-lock.json` foundation with zero
-`noncomputable` definitions, zero `@ite`/`Decidable` branches in the checker,
-and `BoolCertCut` reflection.
+`@ite`/`Decidable` branches in the checker, and `BoolCertCut` reflection.
 
 1. **Unified Atom Keys:** Even keys `2 * i` denote `BitVec w` atoms; odd keys
    `2 * i + 1` denote `Nat` atoms lifted via `BitVec.ofNat w`.
@@ -449,7 +448,7 @@ theorem bvOfInt_sub (w : Nat) (a b : Int) :
   rw [bvOfInt_add, bvOfInt_neg, bv_sub_eq_add_neg]
 
 /-- Canonical residue of `c : Int` modulo `2^w` in `[0, 2^w)` (`0`
-`noncomputable`, `hasIR = true`). -/
+`._unsafe_rec`). -/
 @[expose] def intModPow2 (c : Int) (w : Nat) : Nat :=
   let m := bvPow2 w
   match c with
@@ -528,12 +527,12 @@ private theorem int_eq_zero_of_isZero {c : Int} (h : intIsZero c = true) :
   | negSucc _ => cases h
 
 /-- Sparse sorted linear polynomial `const + ∑ (key_i * coeff_i)` with strictly
-ascending `Nat` variable keys (`0` `noncomputable`, `hasIR = true`). -/
+ascending `Nat` variable keys (`0` `._unsafe_rec`). -/
 structure LinPoly where
   const : Int
   terms : List (Nat × Int)
 
-@[expose] def insertTermFold (k : Nat) (c : Int) (ts : List (Nat × Int)) :
+@[expose] noncomputable def insertTermFold (k : Nat) (c : Int) (ts : List (Nat × Int)) :
     List (Nat × Int) × List (Nat × Int) :=
   List.foldr
     (fun (kv : Nat × Int) (acc : List (Nat × Int) × List (Nat × Int)) =>
@@ -550,16 +549,15 @@ structure LinPoly where
     ts
 
 /-- Inserts `(k, c)` into a strictly key-sorted coefficient list via
-`List.foldr` paramorphism (`0` `noncomputable`, `0` `._unsafe_rec`,
-`hasIR = true`). -/
-@[expose] def insertTerm (k : Nat) (c : Int) (ts : List (Nat × Int)) :
+`List.foldr` paramorphism (`0` `._unsafe_rec`). -/
+@[expose] noncomputable def insertTerm (k : Nat) (c : Int) (ts : List (Nat × Int)) :
     List (Nat × Int) :=
   (insertTermFold k c ts).1
 
-@[expose] def addTerms (xs ys : List (Nat × Int)) : List (Nat × Int) :=
+@[expose] noncomputable def addTerms (xs ys : List (Nat × Int)) : List (Nat × Int) :=
   List.foldr (fun kv acc => insertTerm kv.1 kv.2 acc) xs ys
 
-@[expose] def scaleTerms (k : Int) (ts : List (Nat × Int)) : List (Nat × Int) :=
+@[expose] noncomputable def scaleTerms (k : Int) (ts : List (Nat × Int)) : List (Nat × Int) :=
   List.foldr
     (fun (kv : Nat × Int) (acc : List (Nat × Int)) =>
       let sc := k * kv.2
@@ -577,19 +575,19 @@ structure LinPoly where
 @[expose] def LinPoly.ofVar (k : Nat) : LinPoly := { const := 0, terms := [(k, 1)] }
 
 /-- Adds two sparse linear polynomials. -/
-@[expose] def LinPoly.add (p q : LinPoly) : LinPoly :=
+@[expose] noncomputable def LinPoly.add (p q : LinPoly) : LinPoly :=
   { const := p.const + q.const, terms := addTerms p.terms q.terms }
 
 /-- Scales a sparse linear polynomial by `k : Int` (short-circuiting on `0`). -/
-@[expose] def LinPoly.scale (k : Int) (p : LinPoly) : LinPoly :=
+@[expose] noncomputable def LinPoly.scale (k : Int) (p : LinPoly) : LinPoly :=
   cond (intIsZero k) LinPoly.zero
     { const := k * p.const, terms := scaleTerms k p.terms }
 
 /-- Negates a sparse linear polynomial (`-p`). -/
-@[expose] def LinPoly.neg (p : LinPoly) : LinPoly := p.scale (Int.negSucc 0)
+@[expose] noncomputable def LinPoly.neg (p : LinPoly) : LinPoly := p.scale (Int.negSucc 0)
 
 /-- Subtracts two sparse linear polynomials (`p - q`). -/
-@[expose] def LinPoly.sub (p q : LinPoly) : LinPoly := p.add q.neg
+@[expose] noncomputable def LinPoly.sub (p q : LinPoly) : LinPoly := p.add q.neg
 
 /-- Linear expression AST over `BitVec w` atoms (key `2 * i`) and `Nat` atoms
 (key `2 * i + 1`, lifted via `BitVec.ofNat w`). -/
@@ -603,10 +601,10 @@ inductive LinExpr : Type where
   | neg (a : LinExpr)
   | scale (k : Int) (a : LinExpr)
 
-/-- Compiles a `LinExpr` into canonical sparse sorted `LinPoly` normal form
-via `@Nat.rec` up to AST depth `fuel` (`0` `noncomputable`, `0` `._unsafe_rec`,
-`hasIR = true`), failing closed (`none`) if AST depth exceeds `fuel`. -/
-@[expose] def LinExpr.toPolyAt (fuel : Nat) : LinExpr → Option LinPoly :=
+/-- Compiles a `LinExpr` into canonical sparse sorted `LinPoly` normal form via
+`@Nat.rec` up to AST depth `fuel` (`0` `._unsafe_rec`), failing closed (`none`)
+if AST depth exceeds `fuel`. -/
+@[expose] noncomputable def LinExpr.toPolyAt (fuel : Nat) : LinExpr → Option LinPoly :=
   @Nat.rec (fun _ => LinExpr → Option LinPoly)
     (fun _ => none)
     (fun _ ih e =>
@@ -680,8 +678,7 @@ private theorem lookupKey_odd {w : Nat} (env : BvLinEnv w) (i : Nat) :
 
 /-- Denotational evaluation of `LinExpr` to `BitVec w` under `env`. Marked
 `noncomputable` solely to avoid emitting compiler `._unsafe_rec` auxiliaries;
-all normalizers and reflective checkers below are computable (`hasIR = true`).
--/
+all normalizers and reflective checkers below are kernel-reducible. -/
 @[expose] noncomputable def LinExpr.evalBv {w : Nat} (env : BvLinEnv w) :
     LinExpr → BitVec w
   | .constInt c => bvOfInt w c
@@ -694,14 +691,14 @@ all normalizers and reflective checkers below are computable (`hasIR = true`).
   | .scale k a => bvScale k (a.evalBv env)
 
 /-- Evaluates a term list in `BitVec w` under `env` via `List.foldr` (`0`
-`noncomputable`, `0` `._unsafe_rec`, `hasIR = true`). -/
-@[expose] def evalTermsBv {w : Nat} (env : BvLinEnv w) (ts : List (Nat × Int)) :
+`._unsafe_rec`). -/
+@[expose] noncomputable def evalTermsBv {w : Nat} (env : BvLinEnv w) (ts : List (Nat × Int)) :
     BitVec w :=
   List.foldr (fun kv acc => bvScale kv.2 (env.lookupKey kv.1) + acc)
     (bvZero w) ts
 
 /-- Evaluates a `LinPoly` in `BitVec w` under `env`. -/
-@[expose] def LinPoly.evalBv {w : Nat} (env : BvLinEnv w) (p : LinPoly) : BitVec w :=
+@[expose] noncomputable def LinPoly.evalBv {w : Nat} (env : BvLinEnv w) (p : LinPoly) : BitVec w :=
   bvOfInt w p.const + evalTermsBv env p.terms
 
 private theorem insertTermFold_snd (k : Nat) (c : Int) :
@@ -943,9 +940,8 @@ theorem linExpr_toPolyAt_evalBv {w : Nat} (env : BvLinEnv w) :
 /-! ## 3. Constant-Offset Extraction (`diffConst?`) & `BoolCertCut` Checkers -/
 
 /-- Extracts the exact integer constant difference `a - b` whenever all linear
-variable terms cancel identically (`0` `noncomputable`, `0` `._unsafe_rec`,
-`hasIR = true`). -/
-@[expose] def LinExpr.diffConst? (a b : LinExpr) : Option Int :=
+variable terms cancel identically (`0` `._unsafe_rec`). -/
+@[expose] noncomputable def LinExpr.diffConst? (a b : LinExpr) : Option Int :=
   match (LinExpr.sub a b).toPolyAt 64 with
   | none => none
   | some p =>
@@ -954,9 +950,8 @@ variable terms cancel identically (`0` `noncomputable`, `0` `._unsafe_rec`,
     | _ :: _ => none
 
 /-- Extracts the canonical modular byte offset `(a - b) mod 2^w` whenever all
-linear variable terms cancel identically (`0` `noncomputable`, `0`
-`._unsafe_rec`, `hasIR = true`). -/
-@[expose] def LinExpr.diffConstMod? (w : Nat) (a b : LinExpr) : Option Nat :=
+linear variable terms cancel identically (`0` `._unsafe_rec`). -/
+@[expose] noncomputable def LinExpr.diffConstMod? (w : Nat) (a b : LinExpr) : Option Nat :=
   match LinExpr.diffConst? a b with
   | none => none
   | some c => some (intModPow2 c w)
@@ -1000,7 +995,7 @@ theorem linExpr_diffConstMod?_sound {w : Nat} (env : BvLinEnv w)
 
 /-- Exact width-polymorphic equality checker: accepts `(a, b)` iff `a - b`
 normalizes to constant `0` with no surviving variable terms. -/
-@[expose] def bvLinCheckEqExact (cert : LinExpr × LinExpr) : Bool :=
+@[expose] noncomputable def bvLinCheckEqExact (cert : LinExpr × LinExpr) : Bool :=
   match cert.1.diffConst? cert.2 with
   | some c => intIsZero c
   | none => false
@@ -1023,7 +1018,7 @@ theorem bvLin_eq_exact_of_boolCertCut {w : Nat} (env : BvLinEnv w)
 
 /-- Modular `BitVec w` equality checker: accepts `(w, a, b)` iff `a - b`
 normalizes to a constant divisible by `2^w`. -/
-@[expose] def bvLinCheckEqMod (cert : Nat × LinExpr × LinExpr) : Bool :=
+@[expose] noncomputable def bvLinCheckEqMod (cert : Nat × LinExpr × LinExpr) : Bool :=
   match cert.2.1.diffConstMod? cert.1 cert.2.2 with
   | some r => Nat.beq r 0
   | none => false
@@ -1045,7 +1040,7 @@ theorem bvLin_eq_mod_of_boolCertCut {w : Nat} (env : BvLinEnv w)
 
 /-- Constant pointer-offset checker: accepts `(w, a, b, delta)` iff
 `a - b ≡ delta (mod 2^w)` with zero surviving variable terms. -/
-@[expose] def bvLinCheckDiffConstMod (cert : Nat × LinExpr × LinExpr × Nat) : Bool :=
+@[expose] noncomputable def bvLinCheckDiffConstMod (cert : Nat × LinExpr × LinExpr × Nat) : Bool :=
   match cert.2.1.diffConstMod? cert.1 cert.2.2.1 with
   | some r => Nat.beq r (Nat.mod cert.2.2.2 (bvPow2 cert.1))
   | none => false
@@ -1068,7 +1063,7 @@ theorem bvLin_diffConst_mod_of_boolCertCut {w : Nat} (env : BvLinEnv w)
 
 /-- Modular `BitVec w` disequality checker: accepts `(w, a, b)` iff `a - b`
 reduces to a nonzero constant modulo `2^w`. -/
-@[expose] def bvLinCheckNeMod (cert : Nat × LinExpr × LinExpr) : Bool :=
+@[expose] noncomputable def bvLinCheckNeMod (cert : Nat × LinExpr × LinExpr) : Bool :=
   match cert.2.1.diffConst? cert.2.2 with
   | some c => !(Nat.beq (intModPow2 c cert.1) 0)
   | none => false

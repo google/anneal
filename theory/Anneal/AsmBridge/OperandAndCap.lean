@@ -25,8 +25,7 @@ open Anneal.AsmBridge.RegLeaves
 /-!
 # Inline-Asm Operand Timing, `clobber_abi`, & Hardware/Vector-ABI Capabilities
 
-Zero-TCB (`0` `noncomputable`, `0` `._unsafe_rec`, axioms `⊆ {propext}`)
-contracts for:
+Zero-TCB (`0` `._unsafe_rec`, axioms `⊆ {propext}`) contracts for:
 
 1. **Operand Timing & Register-Allocation Admissibility:**
    - `AsmOperandKind` distinguishing `.clobberEarly` (`out("r") _`, conflicts
@@ -111,7 +110,7 @@ private theorem ite_bool_false {α : Type} {b : Bool} {t e : α}
   !a || b
 
 /-- Pure `List.foldr` membership check on `List Nat` (`0` `._unsafe_rec`). -/
-@[expose] def capNatMem (x : Nat) (xs : List Nat) : Bool :=
+@[expose] noncomputable def capNatMem (x : Nat) (xs : List Nat) : Bool :=
   xs.foldr (fun y acc => Nat.beq x y || acc) false
 
 /-! ## Section 1: Target Architecture & Operand Timing Admissibility -/
@@ -209,7 +208,7 @@ structure AsmOperandSpec where
   | _, _ => false
 
 /-- Total `List.foldr` exact-length zip (`0` `._unsafe_rec`). -/
-@[expose] def zipExact {α β : Type} (xs : List α) (ys : List β) :
+@[expose] noncomputable def zipExact {α β : Type} (xs : List α) (ys : List β) :
     Option (List (α × β)) :=
   (xs.foldr
     (fun x go rem =>
@@ -245,13 +244,13 @@ Pure `.in_` operands may alias `.lateout` and `.clobberLate` (modeling
 
 /-- Check via `List.foldr` that `p` does not conflict with any element in
 `rest` (`0` `._unsafe_rec`). -/
-@[expose] def noConflictWith (p : AsmOperandSpec × PhysReg)
+@[expose] noncomputable def noConflictWith (p : AsmOperandSpec × PhysReg)
     (rest : List (AsmOperandSpec × PhysReg)) : Bool :=
   rest.foldr (fun q acc => !operandPairConflicts p q && acc) true
 
 /-- Check via `List.foldr` that every operand matches its assigned register
 bank and no two distinct operand positions conflict (`0` `._unsafe_rec`). -/
-@[expose] def allPairsAdmissible
+@[expose] noncomputable def allPairsAdmissible
     (pairs : List (AsmOperandSpec × PhysReg)) : Bool :=
   (pairs.foldr
     (fun p st =>
@@ -260,9 +259,9 @@ bank and no two distinct operand positions conflict (`0` `._unsafe_rec`). -/
       (bankOk && pairOk && st.1, p :: st.2))
     (true, [])).1
 
-/-- Computable Rust `[asm.register-operands]` register-allocation admissibility
-judgment (`0` `._unsafe_rec`). -/
-@[expose] def ValidRegAssignment (ops : List AsmOperandSpec)
+/-- Kernel-reducible Rust `[asm.register-operands]` register-allocation
+admissibility judgment (`0` `._unsafe_rec`). -/
+@[expose] noncomputable def ValidRegAssignment (ops : List AsmOperandSpec)
     (assign : List PhysReg) : Bool :=
   match zipExact ops assign with
   | none => false
@@ -281,7 +280,7 @@ structure RegParamTransition (State : Type) where
 
 /-- Check via `List.foldr` that every site assignment in `assignments` is a
 valid register assignment for `ops` (`0` `._unsafe_rec`). -/
-@[expose] def allAssignmentsValid (ops : List AsmOperandSpec)
+@[expose] noncomputable def allAssignmentsValid (ops : List AsmOperandSpec)
     (assignments : List (List PhysReg)) : Bool :=
   assignments.foldr (fun a acc => ValidRegAssignment ops a && acc) true
 
@@ -518,14 +517,14 @@ registers are callee-saved). -/
 
 /-- Whether `clobber_abi` under `spec` preserves vector leaf `leaf` of vector
 register `regIdx`. -/
-@[expose] def clobberAbiPreservesVecLeaf (spec : CalleeSavedSpec)
+@[expose] noncomputable def clobberAbiPreservesVecLeaf (spec : CalleeSavedSpec)
     (regIdx : Nat) (leaf : VecLeafId) : Bool :=
   capNatMem regIdx spec.vecRegs &&
   Nat.ble (vecLeafUpperBit leaf) spec.vecPreservedLo
 
 /-- Whether `clobber_abi` under `spec` preserves 512-bit `ZMM` leaf `leaf` of
 register `regIdx`. -/
-@[expose] def clobberAbiPreservesZmmLeaf (spec : CalleeSavedSpec)
+@[expose] noncomputable def clobberAbiPreservesZmmLeaf (spec : CalleeSavedSpec)
     (regIdx : Nat) (leaf : ZmmLeafId) : Bool :=
   capNatMem regIdx spec.vecRegs &&
   Nat.ble (zmmLeafUpperBit leaf) spec.vecPreservedLo
@@ -730,7 +729,7 @@ operand or clobber bound to concrete physical register `reg`, closing `rustc`'s
 
 /-- Check via `zipExact` and `List.foldr` that a full register assignment is
 both allocation-admissible and hardware/OS-state ready (`0` `._unsafe_rec`). -/
-@[expose] def asmAssignmentHardwareReady (arch : TargetArch)
+@[expose] noncomputable def asmAssignmentHardwareReady (arch : TargetArch)
     (cpu : CpuFeatureSet) (os : OsSimdState)
     (ops : List AsmOperandSpec) (assign : List PhysReg) : Bool :=
   ValidRegAssignment ops assign &&

@@ -77,13 +77,13 @@ theorem calleeSaveToken_inj {r1 r2 : PReg}
 
 /-- Initial width-tagged bindings seeding each `r ∈ calleeSaved` with its
 64-bit entry token `calleeSaveToken r`. -/
-@[expose] def initialCalleeSaveState (calleeSaved : List PReg) : SymState :=
+@[expose] noncomputable def initialCalleeSaveState (calleeSaved : List PReg) : SymState :=
   listMap (fun r => { alloc := .preg r, width := .w64, vreg := calleeSaveToken r })
     calleeSaved
 
 /-- Checks at return that every `r ∈ calleeSaved` holds `calleeSaveToken r`
 at `.w64`. -/
-@[expose] def checkCalleeSavedAtReturn (calleeSaved : List PReg)
+@[expose] noncomputable def checkCalleeSavedAtReturn (calleeSaved : List PReg)
     (st : SymState) : Bool :=
   listAll (fun r => hasVRegWidth st (.preg r) .w64 (calleeSaveToken r)) calleeSaved
 
@@ -91,7 +91,7 @@ at `.w64`. -/
 entry, requiring all `calleeSaved` tokens at every return terminator, enforcing
 `callerSaved` call clobbers, and bounding the trusted physical register file at
 `numPRegs`. -/
-@[expose] def calleeSaveAbi (entryParams : SymState)
+@[expose] noncomputable def calleeSaveAbi (entryParams : SymState)
     (calleeSaved : List PReg) (callerSaved : List PReg := [])
     (numPRegs : Nat := 16) : AbiConfig where
   entryBindings := entryParams ++ initialCalleeSaveState calleeSaved
@@ -139,7 +139,7 @@ theorem calleeSaveAbi_entry_compat (entryParams : SymState)
 
 /-- Checks that `r` does not appear in `rs` (e.g., caller-saved clobber list).
  -/
-@[expose] def pregNotIn (r : PReg) (rs : List PReg) : Bool :=
+@[expose] noncomputable def pregNotIn (r : PReg) (rs : List PReg) : Bool :=
   listAll (fun c => !(PReg.beq c r)) rs
 
 theorem applyPRegClobbers_preserves_non_clobbered (clobberVal : PReg → Nat)
@@ -265,7 +265,7 @@ theorem shrinkWrap_save_clobber_restore_preserves_value
 
 /-- Checks that virtual instruction `vi` never defines virtual register `tok`.
  -/
-@[expose] def vinstPreservesToken (tok : VReg) (vi : VInst) : Bool :=
+@[expose] noncomputable def vinstPreservesToken (tok : VReg) (vi : VInst) : Bool :=
   match vi with
   | .scalar sop =>
     match sop with
@@ -285,12 +285,12 @@ theorem shrinkWrap_save_clobber_restore_preserves_value
       listAll (fun o => !(Nat.beq o.vreg tok)) lateDefs
 
 /-- Checks that every instruction in block `blk` preserves `tok`. -/
-@[expose] def vblockPreservesToken (tok : VReg) (blk : VBlock) : Bool :=
+@[expose] noncomputable def vblockPreservesToken (tok : VReg) (blk : VBlock) : Bool :=
   listAll (vinstPreservesToken tok) blk.insts
 
 /-- Checks that no instruction anywhere in `vf` overwrites any
 `calleeSaveToken r` for `r ∈ calleeSaved`. -/
-@[expose] def vfuncPreservesTokens (calleeSaved : List PReg) (vf : VFunc) : Bool :=
+@[expose] noncomputable def vfuncPreservesTokens (calleeSaved : List PReg) (vf : VFunc) : Bool :=
   listAll (fun r => listAll (vblockPreservesToken (calleeSaveToken r)) vf.blocks)
     calleeSaved
 

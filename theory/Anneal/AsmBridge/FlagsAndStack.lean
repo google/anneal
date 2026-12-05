@@ -29,9 +29,8 @@ open Anneal.AsmBridge.OperandAndCap
 /-!
 # Three-Class Flag Discipline, Stack/Red-Zone Rules, & Footprint Observer
 
-Zero-TCB (`0` `noncomputable`, `0` `._unsafe_rec`, axioms `⊆ {propext}`)
-architectural flag, stack, exit-edge, and memory-footprint contracts for
-`core::arch::asm!`:
+Zero-TCB (`0` `._unsafe_rec`, axioms `⊆ {propext}`) architectural flag, stack,
+exit-edge, and memory-footprint contracts for `core::arch::asm!`:
 
 1. **Architecture-Scoped Three-Class Flag Discipline:**
    - **Class 1 (`CondFlags`):** Integer condition flags (`CF,PF,AF,ZF,SF,OF` /
@@ -77,7 +76,7 @@ architectural flag, stack, exit-edge, and memory-footprint contracts for
   | _, _ => false
 
 /-- Pure `List.foldr` membership check on `List Nat` (`0` `._unsafe_rec`). -/
-@[expose] def natMemList (x : Nat) (xs : List Nat) : Bool :=
+@[expose] noncomputable def natMemList (x : Nat) (xs : List Nat) : Bool :=
   xs.foldr (fun y acc => Nat.beq x y || acc) false
 
 /-! ## Section 1: Self-Contained Platform Stack Specification -/
@@ -259,11 +258,11 @@ structure InlineAsmOptions where
 
 /-- Whether `ops` contains at least one non-discarded value-producing output
 operand (`.outEarly`, `.lateout`, `.inout_`, `.inlateout`). -/
-@[expose] def hasValueOutputOperand (ops : List AsmOperandSpec) : Bool :=
+@[expose] noncomputable def hasValueOutputOperand (ops : List AsmOperandSpec) : Bool :=
   ops.foldr (fun o acc => o.kind.isValueOutput || acc) false
 
 /-- Whether `ops` contains any output-bearing or clobber operand. -/
-@[expose] def hasAnyOutputOperand (ops : List AsmOperandSpec) : Bool :=
+@[expose] noncomputable def hasAnyOutputOperand (ops : List AsmOperandSpec) : Bool :=
   ops.foldr (fun o acc => o.kind.isOutput || acc) false
 
 /-- Full operand- and label-aware Rust Reference (`Inline Assembly — Options`)
@@ -276,7 +275,7 @@ and `rustc` (`AsmMayUnwind`) site-validity check extending
   `inlateout`, and clobbers).
 - `options(may_unwind)` forbids `asm_goto` label operands (`numLabels = 0`),
   matching `rustc`'s `AsmMayUnwind` rejection. -/
-@[expose] def validInlineAsmSite (opts : InlineAsmOptions)
+@[expose] noncomputable def validInlineAsmSite (opts : InlineAsmOptions)
     (ops : List AsmOperandSpec) (numLabels : Nat) : Bool :=
   validInlineAsmOptions opts &&
   (!opts.pure_ || (hasValueOutputOperand ops && Nat.beq numLabels 0)) &&
@@ -451,7 +450,7 @@ structure AsmExitRecord where
 
 /-- Entry `SP` must be restored on every exit edge (both `.fallthrough` and
 every `.labelJump labelIdx`), checked via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def validAsmExitSp (entrySp : Nat)
+@[expose] noncomputable def validAsmExitSp (entrySp : Nat)
     (exits : List AsmExitRecord) : Bool :=
   exits.foldr (fun rec acc => Nat.beq rec.exitSp entrySp && acc) true
 
@@ -459,7 +458,7 @@ every `.labelJump labelIdx`), checked via `List.foldr` (`0` `._unsafe_rec`). -/
 `declaredLabels`:
 - `.fallthrough` is rejected whenever `opts.noreturn = true`.
 - `.labelJump lbl` is allowed iff `lbl` appears in `declaredLabels`. -/
-@[expose] def asmExitEdgePermitted (opts : InlineAsmOptions)
+@[expose] noncomputable def asmExitEdgePermitted (opts : InlineAsmOptions)
     (declaredLabels : List Nat) (edge : AsmExitEdge) : Bool :=
   match edge with
   | .fallthrough => !opts.noreturn
@@ -468,7 +467,7 @@ every `.labelJump labelIdx`), checked via `List.foldr` (`0` `._unsafe_rec`). -/
 /-- Full exit-edge check combining `validInlineAsmOptions`, `pure`/`may_unwind`
 label exclusion, `SP` restoration, `noreturn`, and declared-label discipline
 (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def validAsmExits (opts : InlineAsmOptions) (entrySp : Nat)
+@[expose] noncomputable def validAsmExits (opts : InlineAsmOptions) (entrySp : Nat)
     (declaredLabels : List Nat) (exits : List AsmExitRecord) : Bool :=
   let noLabels :=
     match declaredLabels with
@@ -523,18 +522,18 @@ theorem asm_noreturn_rejects_fallthrough_allows_declared_label :
     validAsmExits optsBadCombo1 entrySp [0] lblExit = false :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Pure computable lookup of a MIR `Allocation` in `MemoryState` (`List.foldr`,
-`0` `noncomputable`, `0` `._unsafe_rec`). -/
-@[expose] def lookupMirAlloc (allocId : AllocId)
+/-- Pure kernel-reducible lookup of a MIR `Allocation` in `MemoryState`
+(`List.foldr`, `0` `._unsafe_rec`). -/
+@[expose] noncomputable def lookupMirAlloc (allocId : AllocId)
     (m : MemoryState) : Option Allocation :=
   m.allocations.foldr
     (fun a acc => if Nat.beq a.allocId allocId then some a else acc)
     none
 
-/-- Pure computable MIR permission check for a byte range `[off, off + len)`
-within allocation `allocId` of `m`: allocation must be live, in-bounds, and
-mutable on writes. -/
-@[expose] def mirMemPermitsAccess (m : MemoryState) (allocId off len : Nat)
+/-- Pure kernel-reducible MIR permission check for a byte range
+`[off, off + len)` within allocation `allocId` of `m`: allocation must be live,
+in-bounds, and mutable on writes. -/
+@[expose] noncomputable def mirMemPermitsAccess (m : MemoryState) (allocId off len : Nat)
     (isWrite : Bool) : Bool :=
   match lookupMirAlloc allocId m with
   | none => false
@@ -589,7 +588,7 @@ anywhere in address space (both heap/`.rodata` below the stack and buffers
 above the caller frame), failing closed on NULL (`addr = 0`) and returning
 `true` iff some exposed allocation placement in `m` covers `[addr, addr + len)`
 with the required read/write permission. -/
-@[expose] def resolveExposedMirAccess (m : MemoryState)
+@[expose] noncomputable def resolveExposedMirAccess (m : MemoryState)
     (exposedAllocs : List ExposedMirAlloc) (addr len : Nat)
     (isWrite : Bool) : Bool :=
   Nat.blt 0 addr &&
@@ -628,7 +627,7 @@ structure AsmStackAccess where
     `entrySp + callerFrameBytes`).
 - Accesses touching `[entrySp, entrySp + callerFrameBytes)` or straddling
   stack-region boundaries fail closed. -/
-@[expose] def asmStackAccessValid (spec : AsmStackSpec)
+@[expose] noncomputable def asmStackAccessValid (spec : AsmStackSpec)
     (opts : InlineAsmOptions) (m : MemoryState)
     (entrySp curSp callerFrameBytes : Nat)
     (exposedAllocs : List ExposedMirAlloc) (acc : AsmStackAccess) : Bool :=
@@ -765,7 +764,7 @@ structure IsaAccessFootprint where
 
 /-- Total structural `List.foldr` footprint observer (`0` `partial`, `0`
 `._unsafe_rec`). -/
-@[expose] def observeIsaEffects
+@[expose] noncomputable def observeIsaEffects
     (events : List IsaEffectEvent) : IsaAccessFootprint :=
   events.foldr
     (fun ev fp =>
@@ -781,13 +780,13 @@ structure IsaAccessFootprint where
 
 /-- Check via `List.foldr` that a single interval `iv` is disjoint from every
 interval in `frames`. -/
-@[expose] def intervalDisjointFromList (iv : ByteInterval)
+@[expose] noncomputable def intervalDisjointFromList (iv : ByteInterval)
     (frames : List ByteInterval) : Bool :=
   frames.foldr (fun fr acc => byteIntervalsDisjoint iv fr && acc) true
 
 /-- Check via `List.foldr` that every interval in `ivs` is disjoint from every
 protected frame in `frames`. -/
-@[expose] def intervalsDisjointFromFrames (ivs frames : List ByteInterval) :
+@[expose] noncomputable def intervalsDisjointFromFrames (ivs frames : List ByteInterval) :
     Bool :=
   ivs.foldr (fun iv acc => intervalDisjointFromList iv frames && acc) true
 
@@ -799,7 +798,7 @@ requires `spec.redZoneBytes <= curSp` (no underflow) and lies strictly inside
 `[curSp - spec.redZoneBytes, entrySp)` (rejecting boundary-straddling accesses
 starting below `stackLo` or crossing `entrySp`, matching `asmStackAccessValid`)
 while enforcing `validInlineAsmOptions`, `nomem`, `readonly`, and `nostack`. -/
-@[expose] def isaFootprintSafe (spec : AsmStackSpec)
+@[expose] noncomputable def isaFootprintSafe (spec : AsmStackSpec)
     (opts : InlineAsmOptions) (entrySp curSp : Nat)
     (liveRustFrames : List ByteInterval) (fp : IsaAccessFootprint) : Bool :=
   let stackLo := entrySp - spec.stackHeadroomBytes

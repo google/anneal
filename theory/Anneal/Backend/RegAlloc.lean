@@ -48,13 +48,13 @@ open Anneal.Hybrid Anneal.Backend
 /-- Total witness size of a block-entry certificate, counting each outer block
 entry as well as every symbolic binding so empty-list padding cannot bypass
 `maxBindings`. -/
-@[expose] def blockInWitnessSize (blockIn : List SymState) : Nat :=
+@[expose] noncomputable def blockInWitnessSize (blockIn : List SymState) : Nat :=
   List.foldr (fun st acc => 1 + st.length + acc) 0 blockIn
 
 /-- Packages `checkRegAlloc` as an `Anneal.Hybrid.CertifiedGate` bounded by
 `maxBindings`, certifying forward behavioral refinement (`Refines`) for every
 accepted multi-block allocation. -/
-@[expose] def regAllocGate (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
+@[expose] noncomputable def regAllocGate (sem : MultiOpSemantics) (clobberVal : PReg → Nat)
     (abi : AbiConfig) (maxBindings : VFunc → Nat) :
     CertifiedGate VFunc AllocFunc (List SymState) (fun _ => True)
       (fun vf af =>

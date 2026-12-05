@@ -35,10 +35,8 @@ Constructive, zero-axiom (`[]`) resource algebra powering `VSepWpOrdRel`:
   `cellCapProp`, `cellAuthProp`) with commutative/associative separating
   conjunction.
 
-All definitions are computable (`0` `noncomputable`, `0` `._unsafe_rec`,
-`0` `omega`, `0` `decide`) and every authored declaration compiles with zero
-axioms (`[]`).
--/
+All definitions are kernel-reducible (`0` `._unsafe_rec`, `0` `omega`, `0`
+`decide`) and every authored declaration compiles with zero axioms (`[]`). -/
 
 namespace Anneal.WavefrontReclaim
 
@@ -69,7 +67,7 @@ private theorem bandRight {a b : Bool} (h : (a && b) = true) : b = true := by
   | true => match b with | false => false | true => true
 
 /-- Structural equality on `List Bool` bit paths. -/
-@[expose] def listBoolBeq (xs ys : List Bool) : Bool :=
+@[expose] noncomputable def listBoolBeq (xs ys : List Bool) : Bool :=
   (xs.foldr
     (fun x ih cur =>
       match cur with
@@ -147,7 +145,7 @@ inductive ResTrie (α : Type) where
   | node (val : Option α) (l : ResTrie α) (r : ResTrie α)
 
 /-- Looks up the optional resource stored at bit-path `path` in `t`. -/
-@[expose] def ResTrie.getBits {α : Type} (path : List Bool) (t : ResTrie α) :
+@[expose] noncomputable def ResTrie.getBits {α : Type} (path : List Bool) (t : ResTrie α) :
     Option α :=
   (path.foldr
     (fun b ih cur =>
@@ -164,7 +162,7 @@ inductive ResTrie (α : Type) where
 
 /-- Updates the optional resource at bit-path `path` in `t` via `f`, allocating
 intermediate nodes as needed. -/
-@[expose] def ResTrie.modifyBits {α : Type} (path : List Bool) (f : Option α →
+@[expose] noncomputable def ResTrie.modifyBits {α : Type} (path : List Bool) (f : Option α →
     Option α) (t : ResTrie α) : ResTrie α :=
   (path.foldr
     (fun b ih cur =>
@@ -297,7 +295,7 @@ indices to `0`). -/
 abbrev View : Type := List Nat
 
 /-- Reads index `idx` of view `v` (`0` when `idx ≥ v.length`). -/
-@[expose] def viewGet (v : View) (idx : Nat) : Nat :=
+@[expose] noncomputable def viewGet (v : View) (idx : Nat) : Nat :=
   v.foldr
     (fun x ih k => match k with | 0 => x | k' + 1 => ih k')
     (fun _ => 0) idx
@@ -324,8 +322,8 @@ abbrev Pos4 : Type := Bool × Bool × Bool × Bool
 @[expose] def pos4ToList (p : Pos4) : List Bool := [p.1, p.2.1, p.2.2.1,
     p.2.2.2]
 
-/-- Computable Boolean equality on `Pos4`. -/
-@[expose] def Pos4.beq (a b : Pos4) : Bool := listBoolBeq (pos4ToList a)
+/-- Kernel-reducible Boolean equality on `Pos4`. -/
+@[expose] noncomputable def Pos4.beq (a b : Pos4) : Bool := listBoolBeq (pos4ToList a)
     (pos4ToList b)
 
 /-- Reflexivity of `Pos4.beq`. -/
@@ -400,7 +398,7 @@ checked-out loan `c`. -/
 spatial cell `c`. -/
 @[expose] def cellPath (c : Pos4) : List Bool := false :: true :: pos4ToList c
 
-/-- Monadic `Option` bind (`0` `noncomputable`). -/
+/-- Monadic `Option` bind. -/
 @[expose] def optBind {α β : Type} (x : Option α) (f : α → Option β) : Option β
     :=
   match x with
@@ -455,7 +453,7 @@ inductive ResElem where
 /-- Partial commutative merge on `ResElem`: adds `.pool` and `.debt` ordinals
 via `cnfNatAdd`, rejects duplicate `.checkedOutLoan` tokens, and delegates
 `.cell` to `cellFragMerge`. -/
-@[expose] def resMerge (r1 r2 : ResElem) : Option ResElem :=
+@[expose] noncomputable def resMerge (r1 r2 : ResElem) : Option ResElem :=
   match r1 with
   | .pool f1 =>
     match r2 with
@@ -658,7 +656,7 @@ levels. -/
 
 /-- Pointwise partial commutative merge on `ResTrie ResElem` at depth `resFuel`
 (`7`). -/
-@[expose] def resTrieMerge (t1 t2 : ResTrie ResElem) : Option (ResTrie ResElem)
+@[expose] noncomputable def resTrieMerge (t1 t2 : ResTrie ResElem) : Option (ResTrie ResElem)
     :=
   resTrieMergeFuel resMerge resFuel t1 t2
 
@@ -809,7 +807,7 @@ private theorem resTrie_modifyBits_cons {α : Type} (b : Bool) (bs : List Bool)
             (match t with | .empty => .empty | .node _ _ r => r)) := rfl
 
 /-- Singleton `ResTrie ResElem` storing `e` at `path`. -/
-@[expose] def singleRes (path : List Bool) (e : ResElem) : ResTrie ResElem :=
+@[expose] noncomputable def singleRes (path : List Bool) (e : ResElem) : ResTrie ResElem :=
   ResTrie.modifyBits path (fun _ => some e) .empty
 
 /-- Merging `singleRes p elem` into a trie where `p` is absent inserts `elem` at
@@ -1128,7 +1126,7 @@ theorem vsep_assoc_rl (P Q R : VProp) : ventails (vsep P (vsep Q R)) (vsep
 
 /-- Combined resource trie owning both `debtPath ↦ .debt ord` and backing
 `poolPath ↦ .pool ord`. -/
-@[expose] def ordDebtTree (ord : CnfOrd) : ResTrie ResElem :=
+@[expose] noncomputable def ordDebtTree (ord : CnfOrd) : ResTrie ResElem :=
   ResTrie.modifyBits debtPath (fun _ => some (.debt ord)) (singleRes poolPath
     (.pool ord))
 
@@ -1142,26 +1140,26 @@ theorem ordDebtTree_decomp (ord : CnfOrd) :
     (singleRes poolPath (.pool ord)) rfl rfl
 
 /-- Ownership of pool ordinal capacity `cap` at `poolPath`. -/
-@[expose] def poolBackingProp (cap : CnfOrd) : VProp :=
+@[expose] noncomputable def poolBackingProp (cap : CnfOrd) : VProp :=
   vowns (singleRes poolPath (.pool cap))
 
 /-- Ownership of amortized ordinal debt `ord` together with its backing
 `poolPath` share (`ordDebtTree ord`). -/
-@[expose] def ordDebtProp (ord : CnfOrd) : VProp :=
+@[expose] noncomputable def ordDebtProp (ord : CnfOrd) : VProp :=
   vowns (ordDebtTree ord)
 
 /-- Exclusive ownership token for checked-out loan `lid` at scope `scopeId` with
 tracked value `val`. -/
-@[expose] def checkedOutLoanProp (lid : Pos4) (scopeId val : Nat) : VProp :=
+@[expose] noncomputable def checkedOutLoanProp (lid : Pos4) (scopeId val : Nat) : VProp :=
   vowns (singleRes (checkedLoanPath lid) (.checkedOutLoan scopeId val))
 
 /-- Duplicable capability assertion witnessing existence of spatial cell `cid`.
 -/
-@[expose] def cellCapProp (cid : Pos4) : VProp :=
+@[expose] noncomputable def cellCapProp (cid : Pos4) : VProp :=
   vowns (singleRes (cellPath cid) (.cell .capOnly))
 
 /-- Exclusive authority assertion tracking value `val` at spatial cell `cid`. -/
-@[expose] def cellAuthProp (cid : Pos4) (val : Nat) : VProp :=
+@[expose] noncomputable def cellAuthProp (cid : Pos4) (val : Nat) : VProp :=
   vowns (singleRes (cellPath cid) (.cell (.authOnly val)))
 
 /-- Looking up `p` in `singleRes p elem` returns `some elem`. -/

@@ -2293,7 +2293,7 @@ theorem encodeAddScaledCall_inj {c1 c2 : (Nat × Nat × Nat) × Nat}
   adapterId  := "c_abi_shim"
   coneSha256 := "sha256:c_abi_01"
 
-@[expose] def mismatchedBatchPlugin : ExtAssumption :=
+@[expose] noncomputable def mismatchedBatchPlugin : ExtAssumption :=
   zcAddScaledGate.batchAssumption "other_call_batch" "goal_add_scaled_2calls"
     [((64, 12, 8), 160), ((32, 4, 8), 64)]
 

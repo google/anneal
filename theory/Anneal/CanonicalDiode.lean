@@ -206,7 +206,7 @@ theorem PrefixCodec.whole_encDec {A T : Type} {p : PrefixCodec A T}
 /-! ## Part III: Framed sequences with a linear iteration budget -/
 
 /-- Concatenated encoding of a list of values. -/
-@[expose] def listEnc {A T : Type} (p : PrefixCodec A T) (as : List A) :
+@[expose] noncomputable def listEnc {A T : Type} (p : PrefixCodec A T) (as : List A) :
     List T :=
   List.foldr (fun a acc => p.enc a ++ acc) [] as
 
@@ -226,7 +226,7 @@ the front; running out of budget rejects. -/
 
 /-- Whole-input codec for lists of values, decoding with budget
 `bs.length + 1`. -/
-@[expose] def listCodec {A T : Type} (p : PrefixCodec A T) :
+@[expose] noncomputable def listCodec {A T : Type} (p : PrefixCodec A T) :
     Codec (List A) (List T) where
   enc := listEnc p
   dec bs := listDecFuel p (bs.length + 1) bs
@@ -524,7 +524,7 @@ theorem CanonicalDiode.filter_idempotent {A B : Type} {d : CanonicalDiode A B}
     rfl
 
 /-- Filter every message of a stream, failing if any message fails. -/
-@[expose] def CanonicalDiode.filterAll {A B : Type} (d : CanonicalDiode A B)
+@[expose] noncomputable def CanonicalDiode.filterAll {A B : Type} (d : CanonicalDiode A B)
     (pkts : List B) : Option (List B) :=
   List.foldr
     (fun raw acc => (d.filter raw).bind (fun out => acc.map (fun outs => out :: outs)))

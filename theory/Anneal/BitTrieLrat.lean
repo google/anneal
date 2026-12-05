@@ -54,7 +54,7 @@ theorem strictNat_eq {α : Type} (v : Nat) (k : Nat → α) :
 
 /-- Left fold implemented in continuation-passing style over `List.foldr` so no
 additional recursive auxiliary is generated. -/
-@[expose] def listFoldl {α β : Type} (f : β → α → β) (init : β) (xs : List α) : β :=
+@[expose] noncomputable def listFoldl {α β : Type} (f : β → α → β) (init : β) (xs : List α) : β :=
   List.foldr (fun (x : α) (k : β → β) (acc : β) => k (f acc x))
     (fun (acc : β) => acc) xs init
 
@@ -451,7 +451,7 @@ an integer-encoded literal. -/
   boolBeq (σ (litVar lit)) (litPos lit)
 
 /-- Evaluate a clause (disjunction of literals) under valuation `σ`. -/
-@[expose] def evalClause (σ : Valuation) (cls : Clause) : Bool :=
+@[expose] noncomputable def evalClause (σ : Valuation) (cls : Clause) : Bool :=
   List.foldr (fun lit acc => boolOr (evalLit σ lit) acc) false cls
 
 theorem evalClause_cons (σ : Valuation) (lit : Nat) (rest : Clause) :
@@ -459,7 +459,7 @@ theorem evalClause_cons (σ : Valuation) (lit : Nat) (rest : Clause) :
       boolOr (evalLit σ lit) (evalClause σ rest) := rfl
 
 /-- Evaluate a CNF formula (conjunction of clauses) under valuation `σ`. -/
-@[expose] def evalCnf (σ : Valuation) (cnf : List Clause) : Bool :=
+@[expose] noncomputable def evalCnf (σ : Valuation) (cnf : List Clause) : Bool :=
   List.foldr (fun cls acc => boolAnd (evalClause σ cls) acc) true cnf
 
 theorem evalCnf_cons (σ : Valuation) (cls : Clause) (rest : List Clause) :
@@ -497,7 +497,7 @@ inductive ClauseRupState where
 
 /-- Classify `cls` under partial assignment `assign` as `.allFalse`,
 `.unit uLit`, or `.satOrMulti`. -/
-@[expose] def evalClauseRUP (depth : Nat) (assign : Trie Bool) (cls : Clause) :
+@[expose] noncomputable def evalClauseRUP (depth : Nat) (assign : Trie Bool) (cls : Clause) :
     ClauseRupState :=
   List.foldr (stepLitRUP depth assign) .allFalse cls
 
@@ -512,7 +512,7 @@ inductive HintPropState where
   | conflict
   | invalidHint (badCid : Nat)
 
-@[expose] def stepRupHint (depth : Nat) (db : Trie Clause) (st : HintPropState)
+@[expose] noncomputable def stepRupHint (depth : Nat) (db : Trie Clause) (st : HintPropState)
     (cid : Nat) : HintPropState :=
   match st with
   | .conflict => .conflict
@@ -550,7 +550,7 @@ inductive HintPropState where
 /-- Seed the RUP propagation state with the negation of every literal in
 `target`, detecting complementary literals as an immediate `.conflict`. Keys
 deeper than `depth` remain unassigned, preventing false conflicts. -/
-@[expose] def initRupState (depth : Nat) (target : Clause) : HintPropState :=
+@[expose] noncomputable def initRupState (depth : Nat) (target : Clause) : HintPropState :=
   List.foldr (stepTargetLit depth) (.prop Trie.leaf) target
 
 theorem initRupState_nil (depth : Nat) :
@@ -561,13 +561,13 @@ theorem initRupState_cons (depth : Nat) (lit : Nat) (rest : Clause) :
       stepTargetLit depth lit (initRupState depth rest) := rfl
 
 /-- Fold `stepRupHint` across a hint list via CPS `listFoldl`. -/
-@[expose] def propagateHints (depth : Nat) (db : Trie Clause) (st : HintPropState)
+@[expose] noncomputable def propagateHints (depth : Nat) (db : Trie Clause) (st : HintPropState)
     (hints : List Nat) : HintPropState :=
   listFoldl (stepRupHint depth db) st hints
 
 /-- Verify whether `target` is implied by `db` using unit propagation along
 `hints` starting from the negated `target` literals. -/
-@[expose] def checkRupStep (depth : Nat) (db : Trie Clause) (target : Clause)
+@[expose] noncomputable def checkRupStep (depth : Nat) (db : Trie Clause) (target : Clause)
     (hints : List Nat) : HintPropState :=
   propagateHints depth db (initRupState depth target) hints
 
@@ -586,7 +586,7 @@ inductive RupVerdict where
 
 /-- Load initial `cnf` clauses at sequential IDs `0, 1, ...` into a radix-2
 trie of bounded depth `depth`. -/
-@[expose] def loadCnfTrie (depth : Nat) (cnf : List Clause) : Trie Clause :=
+@[expose] noncomputable def loadCnfTrie (depth : Nat) (cnf : List Clause) : Trie Clause :=
   (listFoldl
     (fun (st : Nat × Trie Clause) cls =>
       match st with
@@ -596,7 +596,7 @@ trie of bounded depth `depth`. -/
     (0, Trie.leaf) cnf).2
 
 /-- Erase every clause ID in `cids` from `db`. -/
-@[expose] def eraseIdsTrie (depth : Nat) (db : Trie Clause) (cids : List Nat) :
+@[expose] noncomputable def eraseIdsTrie (depth : Nat) (db : Trie Clause) (cids : List Nat) :
     Trie Clause :=
   listFoldl
     (fun cur cid => strictTrie (Trie.erase depth cur cid) (fun t' => t'))
@@ -612,7 +612,7 @@ inductive ProofLoopState where
 
 /-- Execute one `RupStep` on `ProofLoopState`, latching errors or tracking
 whether an empty clause has been derived. -/
-@[expose] def stepRupProof (depth : Nat) (st : ProofLoopState) (step : RupStep) :
+@[expose] noncomputable def stepRupProof (depth : Nat) (st : ProofLoopState) (step : RupStep) :
     ProofLoopState :=
   match st with
   | .failedBadHint s h => .failedBadHint s h
@@ -631,7 +631,7 @@ whether an empty clause has been derived. -/
 /-- Run the complete RUP-only LRAT proof `steps` starting from `cnf` with
 trie depth bound `depth`, returning `.unsatVerified` only when every step
 succeeds and at least one derived step records the empty clause `[]`. -/
-@[expose] def checkRupProof (depth : Nat) (cnf : List Clause) (steps : List RupStep) :
+@[expose] noncomputable def checkRupProof (depth : Nat) (cnf : List Clause) (steps : List RupStep) :
     RupVerdict :=
   match listFoldl (stepRupProof depth)
           (.active (loadCnfTrie depth cnf) false) steps with

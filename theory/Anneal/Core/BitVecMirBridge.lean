@@ -2675,7 +2675,7 @@ carrying optional provenance `prov`. -/
 
 /-- Extract the `BitVec 8` payload of every initialized `AllocByte`, skipping
 `.uninit` bytes. -/
-@[expose] def extractInitBvBytes (bs : List AllocByte) : List (BitVec 8) :=
+@[expose] noncomputable def extractInitBvBytes (bs : List AllocByte) : List (BitVec 8) :=
   bs.foldr
     (fun head acc =>
       match head with

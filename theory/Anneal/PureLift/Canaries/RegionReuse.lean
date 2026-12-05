@@ -253,7 +253,7 @@ theorem metaStd_getField_projectBranchVal (cond : StdVal) (branch : Bool)
         rw [projectBranchStdVal_pair]
         rfl
 
-@[expose] def metaStdValAlg : ValAlgebra StdVal :=
+@[expose] noncomputable def metaStdValAlg : ValAlgebra StdVal :=
   { stdValAlg with
     getField := metaStdGetField
     getField_projectBranchVal := metaStd_getField_projectBranchVal
@@ -478,7 +478,7 @@ theorem aggregate_shape_local_slot_and_guard_tests :
 /-- Install independent groups `0` and `1` over `*p.0` and `*p.1`, then end
 them in the order `gids`. Both groups deposit a value that no parent consumes.
 -/
-@[expose] def independentGroupsPlan (gids : List RegionGroupId) :
+@[expose] noncomputable def independentGroupsPlan (gids : List RegionGroupId) :
     FlowPlan StdVal :=
   .seq
     (.act (.callMultiRegion []
@@ -489,7 +489,7 @@ them in the order `gids`. Both groups deposit a value that no parent consumes.
 /-- Install parent `0` (requiring child `1`) over `*p.0`, child `1` over
 `*p.1.0`, and unrelated group `2` over `*p.1.1`, then end them in the order
 `gids`. Only the child deposits a value. -/
-@[expose] def childDepositPlan (gids : List RegionGroupId) : FlowPlan StdVal :=
+@[expose] noncomputable def childDepositPlan (gids : List RegionGroupId) : FlowPlan StdVal :=
   .seq
     (.act (.callMultiRegion []
       [ countingRegionSpec 0 [1] (.derefSub 0 [0]) []
@@ -499,7 +499,7 @@ them in the order `gids`. Both groups deposit a value that no parent consumes.
 
 /-- The value of loan `0` after running `plan` from the entry state of
 `params`, if the plan falls through. -/
-@[expose] def loan0After (params : List (ParamInput StdVal))
+@[expose] noncomputable def loan0After (params : List (ParamInput StdVal))
     (plan : FlowPlan StdVal) : Option StdVal :=
   match initFnState stdValAlg params with
   | .ok st0 =>

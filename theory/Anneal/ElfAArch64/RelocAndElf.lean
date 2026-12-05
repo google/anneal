@@ -20,12 +20,12 @@ public section
 namespace Anneal.ElfAArch64
 
 /-!
-# Computable ELF64 `EM_AARCH64` Object Parser & Relocation Gate
+# Kernel-Reducible ELF64 `EM_AARCH64` Object Parser & Relocation Gate
 (`Anneal.ElfAArch64.RelocAndElf`)
 
-Pure Pass-1 (`0` `._unsafe_rec`, `0` `partial`, `0` `noncomputable`, axioms
-`⊆ {propext}`) ELF64 little-endian `ET_REL` `EM_AARCH64` (183) object parser,
-section/relocation hygiene checker, and read-only `.rodata` resolver:
+Pure Pass-1 (`0` `._unsafe_rec`, `0` `partial`, axioms `⊆ {propext}`) ELF64
+little-endian `ET_REL` `EM_AARCH64` (183) object parser, section/relocation
+hygiene checker, and read-only `.rodata` resolver:
 
 - **Complete ELF64 header identity validation (`parseElf64Header?`):**
   enforces `\x7fELF`, `ELFCLASS64`, `ELFDATA2LSB`, `EI_VERSION = 1`,
@@ -396,7 +396,7 @@ structure RawShdr where
     count 0
 
 /-- Resolve section names against `.shstrtab`. -/
-@[expose] def resolveSections (shstrBytes : List UInt8)
+@[expose] noncomputable def resolveSections (shstrBytes : List UInt8)
     (raws : List RawShdr) : Option (List Elf64Section) :=
   List.foldr
     (fun r acc? =>
@@ -475,7 +475,7 @@ structure RawShdr where
 
 /-- Parse all `SHT_RELA` sections, rejecting malformed entry sizes or
 duplicate `SHT_RELA` sections targeting the same `shInfo` section. -/
-@[expose] def parseAllRelaSections? (bs : List UInt8)
+@[expose] noncomputable def parseAllRelaSections? (bs : List UInt8)
     (secs : List Elf64Section) (symtabIdx? : Option Nat) :
     Option (List Elf64RelaSection) :=
   let relaSecs := secs.filter (fun s => Nat.beq s.shType SHT_RELA)
@@ -510,7 +510,7 @@ duplicate `SHT_RELA` sections targeting the same `shInfo` section. -/
 `SHT_DYNSYM`, `SHT_REL`, `SHT_RELR`, `SHF_COMPRESSED` on `.shstrtab`/
 `.symtab`/`.strtab`/`SHT_RELA`, duplicate `SHT_SYMTAB`, duplicate `SHT_RELA`
 for the same target section, and any out-of-bounds table. -/
-@[expose] def parseElf64Object? (bs : List UInt8) : Option Elf64Object :=
+@[expose] noncomputable def parseElf64Object? (bs : List UInt8) : Option Elf64Object :=
   match parseElf64Header? bs with
   | none => none
   | some hdr =>
@@ -649,7 +649,7 @@ for the same target section, and any out-of-bounds table. -/
 
 /-- Raw-byte-bound object hygiene gate: parses `bs` as an ELF64 `EM_AARCH64`
 object and verifies zero forbidden sections, `IFUNC`, or `IRELATIVE`. -/
-@[expose] def objectHasNoForbiddenElfFeatures (bs : List UInt8) : Bool :=
+@[expose] noncomputable def objectHasNoForbiddenElfFeatures (bs : List UInt8) : Bool :=
   match parseElf64Object? bs with
   | none => false
   | some obj => parsedObjectHygieneOk obj
@@ -800,7 +800,7 @@ patch window `[e.rOffset, e.rOffset + relaPatchWidthBytes e.rType)` overlaps
 `[rela.rOffset, rela.rOffset + 4)` (or shares `rela.rOffset`), and validates
 `rela`'s `.rodata` target. Rejects fabricated, duplicate, overlapping, or
 cross-section relocations fail-closed. -/
-@[expose] def resolveAArch64RodataReloc (bs : List UInt8)
+@[expose] noncomputable def resolveAArch64RodataReloc (bs : List UInt8)
     (textSecIdx funcOff : Nat) (rela : Elf64Rela) : Option AArch64Reloc :=
   match parseElf64Object? bs with
   | none => none
@@ -836,7 +836,7 @@ instruction relocations, `8` for `ABS64`/`PREL64` and any unknown type) so
 preceding tail-call/4-byte relocations at `funcOff - 4` do not cause false
 rejections while preceding 8-byte literal-pool relocations overlapping
 `funcOff` are rejected fail-closed. -/
-@[expose] def extractParsedFuncRelocs? (obj : Elf64Object)
+@[expose] noncomputable def extractParsedFuncRelocs? (obj : Elf64Object)
     (textSecIdx funcOff funcSize : Nat) : Option (List AArch64Reloc) :=
   match listFind? (fun rs => Nat.beq rs.targetSec textSecIdx)
       obj.relaSections with
@@ -914,7 +914,7 @@ instructions cannot inherit an `ADRP` page base across it. -/
 
 /-- Collect byte offsets targeted by intra-function direct branches (`B`, `BL`,
 `B.cond`, `CBZ`/`CBNZ`, `TBZ`/`TBNZ`) in `tr`. -/
-@[expose] def streamBranchTargetOffsets (tr : List (Nat × DecodedInsn)) :
+@[expose] noncomputable def streamBranchTargetOffsets (tr : List (Nat × DecodedInsn)) :
     List Nat :=
   let addOff (cur : Nat) (off : Int) (acc : List Nat) : List Nat :=
     match Int.add (Int.ofNat cur) off with
@@ -942,7 +942,7 @@ Rejects any function containing both a `*_ABS_LO12_NC` relocation and an
 indirect branch (`BR`/`BLR`, non-`x30` `RET`, or any instruction that writes
 `x30` and could redirect `RET x30`) since an indirect target could bypass
 `ADRP`; unmodified `RET x30` returns to the caller. -/
-@[expose] def adrpLo12PairingOk (tr : List (Nat × DecodedInsn)) : Bool :=
+@[expose] noncomputable def adrpLo12PairingOk (tr : List (Nat × DecodedInsn)) : Bool :=
   let hasIndirectBranch :=
     listAny
       (fun e =>
@@ -1016,7 +1016,7 @@ indirect branch (`BR`/`BLR`, non-`x30` `RET`, or any instruction that writes
 Validates that `textSecIdx` is an executable `SHT_PROGBITS` section and that
 `[funcOff, funcOff + funcSize)` is non-empty, 4-byte-aligned, and in bounds
 before extracting relocations. -/
-@[expose] def extractFuncRodataRelocs? (bs : List UInt8)
+@[expose] noncomputable def extractFuncRodataRelocs? (bs : List UInt8)
     (textSecIdx funcOff funcSize : Nat) : Option (List AArch64Reloc) :=
   match parseElf64Object? bs with
   | none => none
@@ -1037,7 +1037,7 @@ before extracting relocations. -/
 `(textSecIdx, funcOff, funcSize)`. Verifies `textSecIdx` is a valid executable
 `SHT_PROGBITS` section (`SHF_ALLOC | SHF_EXECINSTR` only) and
 `funcOff + funcSize <= shSize`. -/
-@[expose] def funcTextBytes? (bs : List UInt8)
+@[expose] noncomputable def funcTextBytes? (bs : List UInt8)
     (textSecIdx funcOff funcSize : Nat) : Option (List UInt8) :=
   match parseElf64Object? bs with
   | none => none
@@ -1063,7 +1063,7 @@ undetermined), parses `bs`, verifies object-wide hygiene, extracts executable
 per-type conservative patch widths via `relaPatchWidthBytes`), enforces 1-to-1
 relocation coverage and intra-block `ADRP`->`LO12` pairing
 (`adrpLo12PairingOk`), and returns the decoded instruction stream. -/
-@[expose] def decodeFuncFromElf? (cfg : DecodeConfig) (bs : List UInt8)
+@[expose] noncomputable def decodeFuncFromElf? (cfg : DecodeConfig) (bs : List UInt8)
     (textSecIdx funcOff funcSize : Nat) :
     Option (List (Nat × DecodedInsn)) :=
   if !cfg.requireRelocForPcRel then none

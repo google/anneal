@@ -49,23 +49,23 @@ open Anneal.InitLemmas
 /-! ## 1. Total `List` Combinators (`0` `._unsafe_rec`, `0` `Quot.sound`) -/
 
 /-- Total boolean universal quantifier over a list via `List.foldr`. -/
-@[expose] def listAll {α : Type} (p : α → Bool) (xs : List α) : Bool :=
+@[expose] noncomputable def listAll {α : Type} (p : α → Bool) (xs : List α) : Bool :=
   List.foldr (fun x acc => p x && acc) true xs
 
 /-- Total boolean existential quantifier over a list via `List.foldr`. -/
-@[expose] def listAny {α : Type} (p : α → Bool) (xs : List α) : Bool :=
+@[expose] noncomputable def listAny {α : Type} (p : α → Bool) (xs : List α) : Bool :=
   List.foldr (fun x acc => p x || acc) false xs
 
 /-- Total list filter via `List.foldr`. -/
-@[expose] def listFilter {α : Type} (p : α → Bool) (xs : List α) : List α :=
+@[expose] noncomputable def listFilter {α : Type} (p : α → Bool) (xs : List α) : List α :=
   List.foldr (fun x acc => if p x then x :: acc else acc) [] xs
 
 /-- Total list map via `List.foldr`. -/
-@[expose] def listMap {α β : Type} (f : α → β) (xs : List α) : List β :=
+@[expose] noncomputable def listMap {α β : Type} (f : α → β) (xs : List α) : List β :=
   List.foldr (fun x acc => f x :: acc) [] xs
 
 /-- Total list lookup returning the first matching element via `List.foldr`. -/
-@[expose] def listFindOpt {α : Type} (p : α → Bool) (xs : List α) : Option α :=
+@[expose] noncomputable def listFindOpt {α : Type} (p : α → Bool) (xs : List α) : Option α :=
   List.foldr (fun x acc => if p x then some x else acc) none xs
 
 theorem listAll_mem {α : Type} {p : α → Bool} :
@@ -558,22 +558,22 @@ theorem symBinding_beq_iff (a b : SymBinding) : SymBinding.beq a b = true ↔ a 
 abbrev SymState := List SymBinding
 
 /-- Checks whether `alloc` is guaranteed to hold `vreg` at exact width `w`. -/
-@[expose] def hasVRegWidth (st : SymState) (a : Allocation) (w : LaneView)
+@[expose] noncomputable def hasVRegWidth (st : SymState) (a : Allocation) (w : LaneView)
     (v : VReg) : Bool :=
   listAny (fun b => SymBinding.beq b { alloc := a, width := w, vreg := v }) st
 
 /-- Checks whether every binding in `required` is present in `actual`. -/
-@[expose] def subState (required actual : SymState) : Bool :=
+@[expose] noncomputable def subState (required actual : SymState) : Bool :=
   listAll (fun b => listAny (fun c => SymBinding.beq c b) actual) required
 
 /-- Kills **all** symbolic bindings for `Allocation` `a` across **all** widths
 (`w8`, `w16`, `w32`, `w64`). When `a = .preg r`, this invalidates the entire
 architectural register family (`al`/`ax`/`eax`/`rax`). -/
-@[expose] def killAllocFamily (st : SymState) (a : Allocation) : SymState :=
+@[expose] noncomputable def killAllocFamily (st : SymState) (a : Allocation) : SymState :=
   listFilter (fun b => !(Allocation.beq b.alloc a)) st
 
 /-- Kills all width bindings in every physical register family in `rs`. -/
-@[expose] def killPRegFamilies (st : SymState) (rs : List PReg) : SymState :=
+@[expose] noncomputable def killPRegFamilies (st : SymState) (rs : List PReg) : SymState :=
   List.foldl (fun acc r => killAllocFamily acc (.preg r)) st rs
 
 /-- Semantic compatibility between virtual registers `vregs` and physical
@@ -841,11 +841,11 @@ inductive LaneVal where
   | .ymmHi128 => [.ymmHi]
 
 /-- Whether lane `l` lies inside slice `s`. -/
-@[expose] def laneInSlice (l : LaneId) (s : SubRegSlice) : Bool :=
+@[expose] noncomputable def laneInSlice (l : LaneId) (s : SubRegSlice) : Bool :=
   listAny (fun k => LaneId.beq k l) (sliceLanes s)
 
 /-- Whether lane `l` is zeroed as a side effect of writing `(s, m)`. -/
-@[expose] def zeroedByMode (s : SubRegSlice) (m : WriteMode) (l : LaneId) : Bool :=
+@[expose] noncomputable def zeroedByMode (s : SubRegSlice) (m : WriteMode) (l : LaneId) : Bool :=
   if laneInSlice l s then false
   else
     match m with
@@ -854,12 +854,12 @@ inductive LaneVal where
     | .zeroExtend256 => true
 
 /-- Whether writing `(s, m)` modifies lane `l` (either written or zeroed). -/
-@[expose] def touchedByWrite (s : SubRegSlice) (m : WriteMode) (l : LaneId) : Bool :=
+@[expose] noncomputable def touchedByWrite (s : SubRegSlice) (m : WriteMode) (l : LaneId) : Bool :=
   laneInSlice l s || zeroedByMode s m l
 
 /-- Applies a single `(SubRegSlice, WriteMode)` write from `payload` into `dst`.
  -/
-@[expose] def applyReg256Write (s : SubRegSlice) (m : WriteMode)
+@[expose] noncomputable def applyReg256Write (s : SubRegSlice) (m : WriteMode)
     (payload dst : Reg256) : Reg256 :=
   let step {w : Nat} (l : LaneId) (cur src : BitVec w) : BitVec w :=
     if laneInSlice l s then src
@@ -877,7 +877,7 @@ inductive LaneVal where
   , ymmHi := step .ymmHi dst.ymmHi payload.ymmHi }
 
 /-- Extracts the lane values of slice `s` from `r`. -/
-@[expose] def extractSlice (s : SubRegSlice) (r : Reg256) : List LaneVal :=
+@[expose] noncomputable def extractSlice (s : SubRegSlice) (r : Reg256) : List LaneVal :=
   listMap (fun l => readLane l r) (sliceLanes s)
 
 @[expose] def unpackU8 : LaneVal → BitVec 8
@@ -1122,7 +1122,7 @@ structure SimdAllocState where
   regs : PReg → Reg256
   stack : SpillSlot → Reg256
 
-@[expose] def readPhysLoc (st : SimdAllocState) : PhysLoc → List LaneVal
+@[expose] noncomputable def readPhysLoc (st : SimdAllocState) : PhysLoc → List LaneVal
   | .reg r sl => extractSlice sl (st.regs r)
   | .spill s sl => extractSlice sl (st.stack s)
 
@@ -1134,7 +1134,7 @@ structure SimdAllocState where
     SimdAllocState :=
   { st with stack := fun s' => if Nat.beq s' s then v else st.stack s' }
 
-@[expose] def writePhysLoc (st : SimdAllocState) (loc : PhysLoc) (m : WriteMode)
+@[expose] noncomputable def writePhysLoc (st : SimdAllocState) (loc : PhysLoc) (m : WriteMode)
     (vals : List LaneVal) : SimdAllocState :=
   match loc with
   | .reg r sl =>
@@ -1143,7 +1143,7 @@ structure SimdAllocState where
     updateSimdStack st s (applyReg256Write sl .preserveUpper (packSlice sl vals) (st.stack s))
 
 /-- Checks whether writing `(dst, m)` leaves every lane of `other` untouched. -/
-@[expose] def nonInterferingWrite (dst : PhysLoc) (m : WriteMode)
+@[expose] noncomputable def nonInterferingWrite (dst : PhysLoc) (m : WriteMode)
     (other : PhysLoc) : Bool :=
   match dst, other with
   | .reg r1 sl1, .reg r2 sl2 =>
@@ -1278,19 +1278,19 @@ abbrev SimdSymState := List (PhysLoc × VReg)
   ∀ loc v, (loc, v) ∈ sym → readPhysLoc st loc = extractSlice (locSlice loc) (ssa v)
 
 /-- Looks up the virtual register currently bound to `loc` in `sym`. -/
-@[expose] def lookupSimdSym (sym : SimdSymState) (loc : PhysLoc) : Option VReg :=
+@[expose] noncomputable def lookupSimdSym (sym : SimdSymState) (loc : PhysLoc) : Option VReg :=
   match listFindOpt (fun p => PhysLoc.beq p.1 loc) sym with
   | some (_, v) => some v
   | none => none
 
 /-- Removes all bindings whose lanes interfere with writing `(dst, m)`. -/
-@[expose] def killOverlapping (sym : SimdSymState) (dst : PhysLoc)
+@[expose] noncomputable def killOverlapping (sym : SimdSymState) (dst : PhysLoc)
     (m : WriteMode) : SimdSymState :=
   listFilter (fun p => nonInterferingWrite dst m p.1) sym
 
 /-- Repaired lane-aware symbolic move: unconditionally kills all overlapping
 lanes in `dst` under `m` before copying any tracked binding from `src`. -/
-@[expose] def stepSimdMove (sym : SimdSymState) (src dst : PhysLoc)
+@[expose] noncomputable def stepSimdMove (sym : SimdSymState) (src dst : PhysLoc)
     (m : WriteMode) : SimdSymState :=
   let cleaned := killOverlapping sym dst m
   match lookupSimdSym sym src with
@@ -1300,13 +1300,13 @@ lanes in `dst` under `m` before copying any tracked binding from `src`. -/
   | none => cleaned
 
 /-- Concrete lane-aware move execution. -/
-@[expose] def execSimdMove (st : SimdAllocState) (src dst : PhysLoc)
+@[expose] noncomputable def execSimdMove (st : SimdAllocState) (src dst : PhysLoc)
     (m : WriteMode) : SimdAllocState :=
   writePhysLoc st dst m (readPhysLoc st src)
 
 /-- Checks whether writing `(dst, m)` does not clobber any live binding in `sym`
 at a different location. -/
-@[expose] def checkWriteSafe (sym : SimdSymState) (dst : PhysLoc)
+@[expose] noncomputable def checkWriteSafe (sym : SimdSymState) (dst : PhysLoc)
     (m : WriteMode) : Bool :=
   listAll (fun p => PhysLoc.beq p.1 dst || nonInterferingWrite dst m p.1) sym
 

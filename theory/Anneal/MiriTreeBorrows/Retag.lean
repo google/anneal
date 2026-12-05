@@ -23,8 +23,8 @@ public section
 /-!
 # Miri Reborrow Pipeline & Protector Release (`Anneal.MiriTreeBorrows.Retag`)
 
-Computable, zero-axiom (`[]`) Miri reborrow and frame-exit protector pipeline
-aligned with `vendor/lean-miri/Miri/TreeBorrows/` (`RetagPolicy`,
+Kernel-reducible, zero-axiom (`[]`) Miri reborrow and frame-exit protector
+pipeline aligned with `vendor/lean-miri/Miri/TreeBorrows/` (`RetagPolicy`,
 `RetagPipeline`, `TreeState`, `GlobalState`) and
 `vendor/lean-miri/Miri/Interpreter/MachineHooks.lean`:
 
@@ -56,9 +56,8 @@ aligned with `vendor/lean-miri/Miri/TreeBorrows/` (`RetagPolicy`,
   `.skipChildrenOfAccessed` while all frame protectors stay active, and
   `miriEndCall` only after every release succeeds.
 
-All authored definitions are computable (`0` `noncomputable`, `0`
-`._unsafe_rec`, `0` `omega`, `0` `decide`) and compile with zero axioms (`[]`).
--/
+All authored definitions are kernel-reducible (`0` `._unsafe_rec`, `0` `omega`,
+`0` `decide`) and compile with zero axioms (`[]`). -/
 
 namespace Anneal.MiriTreeBorrows
 
@@ -66,7 +65,7 @@ open Trusted.MirAst Trusted.MirSemantics
 open Anneal.MirMemComp
 
 /-- Returns `true` iff `allocId` exists in `mem` with `live = true`. -/
-@[expose] def miriIsAllocLive (allocId : AllocId) (mem : MemoryState) : Bool :=
+@[expose] noncomputable def miriIsAllocLive (allocId : AllocId) (mem : MemoryState) : Bool :=
   match execFindAllocation allocId mem.allocations with
   | none => false
   | some a => a.live
@@ -160,7 +159,7 @@ registered, so that the distinct-frame-ID invariant is preserved. -/
    `size = 0`, `min(insideLoc.sifa, outsideLoc.sifa)` when `size > 0`, matching
    `TreeState.lean:616-745`) and inserts `newTag` (`insideLoc` inside
    `[off, off + size)`, `outsideLoc` outside). -/
-@[expose] def miriReborrowTag (mem : MemoryState) (st : MiriTbState)
+@[expose] noncomputable def miriReborrowTag (mem : MemoryState) (st : MiriTbState)
     (frameIdOpt : Option Nat) (allocId : AllocId) (newTag parentTag : Nat)
     (insidePerm outsidePerm : MiriPerm) (off size : Nat) :
     MiriTbResult MiriTbState :=
@@ -265,7 +264,7 @@ A mixed layout (frozen fields next to `UnsafeCell` bytes) is outside this
 model; it cannot be emulated by several calls, since each call needs a
 fresh `newTag`. `miriRegisterFnEntryArg_uniform_freeze` states the uniform
 selection. -/
-@[expose] def miriRegisterFnEntryArg (mem : MemoryState) (st : MiriTbState)
+@[expose] noncomputable def miriRegisterFnEntryArg (mem : MemoryState) (st : MiriTbState)
     (frameId : Nat) (allocId : AllocId) (newTag parentTag : Nat)
     (refKind : MiriRefKind) (frozen implicitWrites : Bool)
     (off size : Nat) : MiriTbResult MiriTbState :=
@@ -325,7 +324,7 @@ if `allocId` is absent from `mem` (`.deadOrMissingAlloc`), skips deallocated
 allocations (`live = false`), and releases each `(allocId, tag)` on live
 allocations via `List.foldl`, preserving partial `MiriTbState` mutations on
 failure. -/
-@[expose] def miriReleaseTagListForward (mem : MemoryState) (st : MiriTbState)
+@[expose] noncomputable def miriReleaseTagListForward (mem : MemoryState) (st : MiriTbState)
     (tags : List (AllocId × Nat)) : MiriTbResult MiriTbState :=
   tags.foldl
     (fun acc pair =>
@@ -342,7 +341,7 @@ failure. -/
     (.ok st)
 
 /-- Reversed-order release comparator (`tags.reverse`). -/
-@[expose] def miriReleaseTagListReverse (mem : MemoryState) (st : MiriTbState)
+@[expose] noncomputable def miriReleaseTagListReverse (mem : MemoryState) (st : MiriTbState)
     (tags : List (AllocId × Nat)) : MiriTbResult MiriTbState :=
   miriReleaseTagListForward mem st tags.reverse
 
@@ -360,7 +359,7 @@ failure. -/
 `.missingFrame frameId`, releases all `frame.protectedTags` in forward order
 while all protectors stay registered, and calls `miriEndCall` only if every
 release succeeds. -/
-@[expose] def miriExitCallFrame (mem : MemoryState) (st : MiriTbState)
+@[expose] noncomputable def miriExitCallFrame (mem : MemoryState) (st : MiriTbState)
     (frameId : Nat) : MiriTbResult MiriTbState :=
   match miriFindFrame? frameId st.frames with
   | none => .err st (.missingFrame frameId)

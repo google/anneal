@@ -38,7 +38,7 @@ private abbrev ltRfl {a b : Nat} (h : Nat.blt a b = true := by rfl) : a < b := (
 @[expose] def isUnicodeScalarNat (u : Nat) : Bool :=
   Nat.blt u 0xD800 || (Nat.ble 0xE000 u && Nat.ble u 0x10FFFF)
 /-- Boolean check that every element of `us` is a Unicode scalar value. -/
-@[expose] def allUnicodeScalarB (us : List Nat) : Bool :=
+@[expose] noncomputable def allUnicodeScalarB (us : List Nat) : Bool :=
   us.foldr (fun u acc => isUnicodeScalarNat u && acc) true
 /-- Propositional wrapper for `allUnicodeScalarB us = true`. -/
 @[expose] def AllUnicodeScalar (us : List Nat) : Prop := allUnicodeScalarB us = true
@@ -123,7 +123,7 @@ Standard Table 3-7). -/
       | true => [UInt8.ofNat (0xE0 + u2), bMid, bLast]
       | false => [UInt8.ofNat (0xF0 + Nat.div u2 64), UInt8.ofNat (0x80 + Nat.mod u2 64), bMid, bLast]
 /-- Encode a list of Unicode scalar values into UTF-8 bytes (`List.foldr`). -/
-@[expose] def encodeUtf8 (us : List Nat) : List UInt8 := us.foldr (fun u acc => encodeUtf8Scalar u ++ acc) []
+@[expose] noncomputable def encodeUtf8 (us : List Nat) : List UInt8 := us.foldr (fun u acc => encodeUtf8Scalar u ++ acc) []
 /-- `true` iff `b` is a UTF-8 continuation byte (`0x80..0xBF`). -/
 @[expose] def isUtf8ContByte (b : UInt8) : Bool := Nat.ble 0x80 b.toNat && Nat.blt b.toNat 0xC0
 /-- `true` iff `idx` is a UTF-8 code-point boundary in `bs`. -/
@@ -535,7 +535,7 @@ with `U+FFFD` replacement on unpaired surrogates). -/
 @[expose] def decodeUtf16Lossy (u16 : List UInt16) : List Nat :=
   let fin := u16.foldl utf16LossyStep (none, []); (match fin.1 with | none => fin.2 | some _ => 0xFFFD :: fin.2).reverse
 /-- Transcode `List UInt16` into valid UTF-8 (`U+FFFD` on lone surrogates). -/
-@[expose] def encodeUtf8LossyFromUtf16 (u16 : List UInt16) : List UInt8 := encodeUtf8 (decodeUtf16Lossy u16)
+@[expose] noncomputable def encodeUtf8LossyFromUtf16 (u16 : List UInt16) : List UInt8 := encodeUtf8 (decodeUtf16Lossy u16)
 
 private theorem bmp_nonSurrogate_isScalar (cu : UInt16)
     (hHi : isHighSurrogate cu.toNat = false) (hLo : isLowSurrogate cu.toNat = false) : isUnicodeScalarNat cu.toNat = true := by
@@ -548,7 +548,7 @@ private theorem bmp_nonSurrogate_isScalar (cu : UInt16)
     rw [(nat_ble_iff _ _).mpr ((nat_ble_false_iff _ _).mp hLo), (nat_ble_iff _ _).mpr (Nat.le_trans (Nat.le_of_lt (u16_toNat_lt cu)) leRfl)]; rfl
 private def utf16StateWf (st : Option Nat × List Nat) : Prop :=
   (match st.1 with | none => True | some hi => isHighSurrogate hi = true) ∧ allUnicodeScalarB st.2 = true
-private def utf16Pot (st : Option Nat × List Nat) : Nat := (encodeUtf8 st.2).length + match st.1 with | none => 0 | some _ => 3
+private noncomputable def utf16Pot (st : Option Nat × List Nat) : Nat := (encodeUtf8 st.2).length + match st.1 with | none => 0 | some _ => 3
 private theorem encodeUtf8_cons_len (u : Nat) (us : List Nat) :
     (encodeUtf8 (u :: us)).length = (encodeUtf8Scalar u).length + (encodeUtf8 us).length := List.length_append
 private theorem encodeUtf8Scalar_len_le_4 (u : Nat) : (encodeUtf8Scalar u).length ≤ 4 := by

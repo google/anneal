@@ -20,13 +20,13 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirTotal
 /-!
 # Mixed-`InitMask` Padded Aggregate & `[T; N]` Copy Laws (`Anneal.ByteRun.Copy`)
 
-Zero-axiom (`[]`), LCNF-computable (`0` `noncomputable`, `0` `._unsafe_rec`,
-`0` `omega`) run-decomposed untyped byte-copy algebra over
-`Trusted.MirSemantics.{MemoryState, Allocation, AllocByte, readBytes,
-writeBytes}`. `copyRangeComp` and `copyRepeatedlyComp` model untyped,
-overlap-tolerant (read-then-write) byte-range copies; they do not perform
-rustc's typed-copy padding/provenance reset (`validate_place`) or
-non-overlapping source/destination UB checks:
+Zero-axiom (`[]`), kernel-reducible (`0` `._unsafe_rec`, `0` `omega`)
+run-decomposed untyped byte-copy algebra over
+`Trusted.MirSemantics.{MemoryState, Allocation, AllocByte, readBytes, writeBytes}`.
+`copyRangeComp` and `copyRepeatedlyComp` model untyped, overlap-tolerant
+(read-then-write) byte-range copies; they do not perform rustc's typed-copy
+padding/provenance reset (`validate_place`) or non-overlapping
+source/destination UB checks:
 
 1. **Run-decomposed mixed `InitMask` & provenance layouts (`ByteRun`,
    `flattenByteRuns`, `repeatByteRuns`, `projectRunAtSplit`):** Models
@@ -1104,7 +1104,7 @@ inductive ByteRun where
   r.toAllocBytes.length
 
 /-- Flattens a contiguous list of `ByteRun`s into `List AllocByte`. -/
-@[expose] def flattenByteRuns (runs : List ByteRun) : List AllocByte :=
+@[expose] noncomputable def flattenByteRuns (runs : List ByteRun) : List AllocByte :=
   runs.foldr (fun r acc => r.toAllocBytes ++ acc) []
 
 /-- Repeats an aggregate run layout `n` times (`[T; n]`). -/
@@ -1112,7 +1112,7 @@ inductive ByteRun where
   repeatSlice n runs
 
 /-- Total byte length of `runs`. -/
-abbrev runsByteLen (runs : List ByteRun) : Nat :=
+noncomputable abbrev runsByteLen (runs : List ByteRun) : Nat :=
   (flattenByteRuns runs).length
 
 /-- Homomorphism of `flattenByteRuns` over `++`. -/
@@ -1151,11 +1151,11 @@ theorem projectRunAtSplit (pre : List ByteRun) (focus : ByteRun)
   rw [listDrop_append_exact (flattenByteRuns pre),
     listTake_append_exact focus.toAllocBytes (flattenByteRuns post)]
 
-/-- Computable untyped, overlap-tolerant (read-then-write) byte-range copy
+/-- Kernel-reducible untyped, overlap-tolerant (read-then-write) byte-range copy
 `[src, src + sz)` → `[dst, dst + sz)` backed by
-`Anneal.MirTotal.{readBytesComp, writeBytesComp}` (`sz = 0` rejected
-fail-closed with `.unsupported`). Does not reset typed padding/provenance or
-enforce non-overlapping source and destination ranges. -/
+`Anneal.MirTotal.{readBytesComp, writeBytesComp}` (`sz = 0` rejected fail-closed
+with `.unsupported`). Does not reset typed padding/provenance or enforce
+non-overlapping source and destination ranges. -/
 @[expose] def copyRangeComp (m : MemoryState) (src dst : MemPlace)
     (sz alignLog2 : Nat) : Except FaultKind MemoryState :=
   if Nat.beq sz 0 then
@@ -1165,9 +1165,9 @@ enforce non-overlapping source and destination ranges. -/
     | .error k => .error k
     | .ok bs => writeBytesComp m dst alignLog2 bs
 
-/-- Computable untyped, overlap-tolerant `N`-element repeat byte copy executing
-`n` sequential `copyRangeComp` element writes via `@Nat.rec` (`n = 0` or
-`elemSz = 0` rejected fail-closed with `.unsupported`). Does not reset typed
+/-- Kernel-reducible untyped, overlap-tolerant `N`-element repeat byte copy
+executing `n` sequential `copyRangeComp` element writes via `@Nat.rec` (`n = 0`
+or `elemSz = 0` rejected fail-closed with `.unsupported`). Does not reset typed
 padding/provenance or enforce non-overlap (`copyRepeatedlyComp_sound` requires
 source/destination disjointness as an explicit premise). -/
 @[expose] def copyRepeatedlyComp (m : MemoryState) (src dst : MemPlace)

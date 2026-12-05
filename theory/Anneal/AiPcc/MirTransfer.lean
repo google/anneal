@@ -37,7 +37,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirTotal
 /-!
 # Single-Step MIR Abstract Transfer & Soundness (`Anneal.AiPcc.MirTransfer`)
 
-Computable Pass-1 abstract transfer functions for MIR operands, rvalues,
+Kernel-reducible Pass-1 abstract transfer functions for MIR operands, rvalues,
 statements (`stepStmtAbs`), and terminators (`stepTermAbs`) over `MirAbsEnv`,
 together with kernel-checked 1-step fault-freedom and soundness theorems
 directly against `Trusted.MirSemantics.{evalStatement, evalTerminator}`.
@@ -3721,7 +3721,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
 failing closed (`none`) on any out-of-range case constant (`> 1`) reached
 before the first matching branch (matching
 `Trusted.MirSemantics.evalBoolSwitchBranches`). -/
-@[expose] def evalBoolSwitchTarget (discr : Bool) (otherwise : BasicBlockId)
+@[expose] noncomputable def evalBoolSwitchTarget (discr : Bool) (otherwise : BasicBlockId)
     (branches : List (BitVec 128 × BasicBlockId)) : Option BasicBlockId :=
   branches.foldr
     (fun p ih =>
@@ -3789,7 +3789,7 @@ private theorem evalBoolSwitchTarget_sound {discr : Bool}
 /-- Abstract `switchInt` successor computation for integer scalar discriminants
 (`s = false` unsigned, `s = true` signed), pruning statically impossible
 branches and refining copied discriminants on matched cases. -/
-@[expose] def evalIntSwitchEdges (s : Bool) (w : IntWidth) (a : AbsVal)
+@[expose] noncomputable def evalIntSwitchEdges (s : Bool) (w : IntWidth) (a : AbsVal)
     (srcReg? : Option LocalId) (env : MirAbsEnv) (otherwise : BasicBlockId)
     (branches : List (BitVec 128 × BasicBlockId)) :
     Option (List (BasicBlockId × MirAbsEnv)) :=
@@ -3997,7 +3997,7 @@ inductive TermAbsOutcome where
 
 /-- Abstract transfer for a basic block's terminator. Rejects `.unreachable`,
 cleanup `.return_`, uninitialized `_0`, and unsupported terminators. -/
-@[expose] def stepTermAbs (bodyLocals : List MirTy) (bb : BasicBlock) (env :
+@[expose] noncomputable def stepTermAbs (bodyLocals : List MirTy) (bb : BasicBlock) (env :
     MirAbsEnv) :
     Option TermAbsOutcome :=
   match bb.terminator with

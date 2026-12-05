@@ -23,9 +23,9 @@ namespace Anneal.ElfAArch64
 # AAPCS64 Width-Safety, Leaf/Loop ABI-SFI, and SIMD Stride/Bounds Gates
 (`Anneal.ElfAArch64.AbiAndStride`)
 
-Pure Pass-1 (`0` `._unsafe_rec`, `0` `partial`, `0` `noncomputable`, axioms
-`⊆ {propext}`) verification gates and soundness theorems over decoded
-`Anneal.ElfAArch64` streams and SIMD dispatch preconditions:
+Pure Pass-1 (`0` `._unsafe_rec`, `0` `partial`, axioms `⊆ {propext}`)
+verification gates and soundness theorems over decoded `Anneal.ElfAArch64`
+streams and SIMD dispatch preconditions:
 
 1. **AAPCS64 Upper-32-Bit Width-Safety (`checkAapcs64WidthSafety`,
    `checkCfgWidthInvs_sound`):**
@@ -183,7 +183,7 @@ structure WidthTable where
   else { t with b3 := t.b3.set (n - 24) st }
 
 /-- Set a list of registers in a `WidthTable` to `st`. -/
-@[expose] def WidthTable.setList (t : WidthTable) (rs : List Gpr)
+@[expose] noncomputable def WidthTable.setList (t : WidthTable) (rs : List Gpr)
     (st : RegWidthState) : WidthTable :=
   List.foldr (fun r acc => acc.set r st) t rs
 
@@ -239,7 +239,7 @@ nesting across CFG relaxation rounds). -/
   fun q => if q.beq r then st else env q
 
 /-- Set a list of registers in `env` to `st`. -/
-@[expose] def widthEnvSetList (env : WidthEnv) (rs : List Gpr)
+@[expose] noncomputable def widthEnvSetList (env : WidthEnv) (rs : List Gpr)
     (st : RegWidthState) : WidthEnv :=
   List.foldr (fun r acc => widthEnvSet acc r st) env rs
 
@@ -485,7 +485,7 @@ branch (including non-`x30` `RET`), or trap/syscall. -/
 (assuming all reads of `i` were satisfied). Because every architectural
 32-bit `W` write zero-extends `[63:32] := 0` and every valid 64-bit `X` write
 consumes only defined inputs, every written GPR becomes `.full64`. -/
-@[expose] def postWidthEnv (i : DecodedInsn) (env : WidthEnv) : WidthEnv :=
+@[expose] noncomputable def postWidthEnv (i : DecodedInsn) (env : WidthEnv) : WidthEnv :=
   widthEnvSetList env (insnGprWrites i) .full64
 
 /-! ## 3. CFG Width-Safety Checker & Soundness Theorem -/
@@ -504,7 +504,7 @@ from AAPCS64 signature `sig`:
    - `insnReadsWidthOk invs[pc] insns[pc] = true`, and
    - every CFG successor `s ∈ insnSuccPcs? pc insns.length insns[pc]`
      satisfies `invs[s] ≤ postWidthEnv insns[pc] invs[pc]`. -/
-@[expose] def checkCfgWidthInvs (sig : Aapcs64Sig) (insns : List DecodedInsn)
+@[expose] noncomputable def checkCfgWidthInvs (sig : Aapcs64Sig) (insns : List DecodedInsn)
     (invs : List WidthEnv) : Bool :=
   let n := insns.length
   if Nat.beq n 0 || !Nat.beq invs.length n then false
@@ -558,7 +558,7 @@ indices `1..n-1`. -/
       @Nat.rec (fun _ => List α) [] (fun _ ih => restVal :: ih) k
 
 /-- One Gauss-Seidel relaxation pass over materialized `WidthTable`s. -/
-@[expose] def relaxWidthTablePass (insns : List DecodedInsn)
+@[expose] noncomputable def relaxWidthTablePass (insns : List DecodedInsn)
     (tbls : List WidthTable) : List WidthTable :=
   let n := insns.length
   @Nat.rec (fun _ => Nat → List WidthTable → List WidthTable)
@@ -587,7 +587,7 @@ to 4 Gauss-Seidel forward passes (sufficient for straight-line code and common
 single/2-deep loops); this affects only completeness, never soundness, and
 callers with deeper nested loops may pass an explicit invariant table directly
 to `checkCfgWidthInvs`. -/
-@[expose] def inferCfgWidthInvs (sig : Aapcs64Sig)
+@[expose] noncomputable def inferCfgWidthInvs (sig : Aapcs64Sig)
     (insns : List DecodedInsn) : List WidthEnv :=
   let n := insns.length
   let initTbl :=
@@ -601,7 +601,7 @@ to `checkCfgWidthInvs`. -/
   finalTbls.map WidthTable.toEnv
 
 /-- Automatic CFG-aware AAPCS64 upper-32-bit width-safety gate. -/
-@[expose] def checkAapcs64WidthSafety (sig : Aapcs64Sig)
+@[expose] noncomputable def checkAapcs64WidthSafety (sig : Aapcs64Sig)
     (insns : List DecodedInsn) : Bool :=
   checkCfgWidthInvs sig insns (inferCfgWidthInvs sig insns)
 

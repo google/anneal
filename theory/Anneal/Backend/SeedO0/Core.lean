@@ -210,7 +210,7 @@ structure O0SsaProg where
 
 /-- Evaluates a sequence of `O0SsaInst`s via `List.foldr` (`0` `._unsafe_rec`).
 -/
-@[expose] def execO0SsaInsts (insts : List O0SsaInst)
+@[expose] noncomputable def execO0SsaInsts (insts : List O0SsaInst)
     (regs0 : Nat → Nat) : Sum Nat (Nat → Nat) :=
   List.foldr
     (fun inst ih regs =>
@@ -228,7 +228,7 @@ theorem execO0SsaInsts_cons (inst : O0SsaInst) (rest : List O0SsaInst)
       | .inr val => execO0SsaInsts rest (writeSlot regs inst.dst val) := rfl
 
 /-- Looks up an `O0SsaBlock` by label via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def findO0SsaBlock (label : Nat)
+@[expose] noncomputable def findO0SsaBlock (label : Nat)
     (blks : List O0SsaBlock) : Option O0SsaBlock :=
   List.foldr
     (fun b ih =>
@@ -246,7 +246,7 @@ theorem findO0SsaBlock_cons (label : Nat) (b : O0SsaBlock)
 
 /-- Fuel-bounded `-O0` SSA CFG interpreter via `@Nat.rec` (`0` `._unsafe_rec`).
 -/
-@[expose] def evalO0SsaFuel (prog : O0SsaProg) (fuel : Nat)
+@[expose] noncomputable def evalO0SsaFuel (prog : O0SsaProg) (fuel : Nat)
     (curLabel0 : Nat) (regs00 : Nat → Nat) : O0Outcome :=
   @Nat.rec (fun _ => Nat → (Nat → Nat) → O0Outcome)
     (fun _ _ => .exhausted)
@@ -363,7 +363,7 @@ structure O0MachProg where
       else .inr ⟨r0, r1, word64 (Nat.div (word64 r0) d), slots⟩
 
 /-- Executes a list of `O0MachOp`s via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def execO0MachOps (ops : List O0MachOp)
+@[expose] noncomputable def execO0MachOps (ops : List O0MachOp)
     (st0 : O0MachState) : Sum Nat O0MachState :=
   List.foldr
     (fun op ih st =>
@@ -394,7 +394,7 @@ theorem execO0MachOps_append :
     | inr st1 => exact execO0MachOps_append rest ys st1
 
 /-- Looks up an `O0MachBlock` by label via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def findO0MachBlock (label : Nat)
+@[expose] noncomputable def findO0MachBlock (label : Nat)
     (blks : List O0MachBlock) : Option O0MachBlock :=
   List.foldr
     (fun b ih =>
@@ -412,7 +412,7 @@ theorem findO0MachBlock_cons (label : Nat) (b : O0MachBlock)
 
 /-- Fuel-bounded `-O0` machine interpreter via `@Nat.rec` (`0` `._unsafe_rec`).
 -/
-@[expose] def evalO0MachFuel (prog : O0MachProg) (fuel : Nat)
+@[expose] noncomputable def evalO0MachFuel (prog : O0MachProg) (fuel : Nat)
     (curLabel0 : Nat) (st00 : O0MachState) : O0Outcome :=
   @Nat.rec (fun _ => Nat → O0MachState → O0Outcome)
     (fun _ _ => .exhausted)

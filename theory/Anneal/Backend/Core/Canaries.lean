@@ -218,7 +218,7 @@ theorem padding64_domEntryPre_satisfiable :
 
 /-- Non-vacuous `CertifiedGate` wrapper proving `domSubsumeGate` accepts
 `paddingDomSrc 64`. -/
-@[expose] def paddingNonVacuousGate :
+@[expose] noncomputable def paddingNonVacuousGate :
     NonVacuousGate DomBlockIn DomBlockOut (DomBlockWitness CoreRuleWitness)
       (fun _ => True)
       (fun src out =>

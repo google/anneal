@@ -207,7 +207,7 @@ private theorem list_eq_of_nthOpt_eq {α : Type} :
         fun k hk => hAt (k + 1) (Nat.succ_lt_succ hk)
       rw [hXY, list_eq_of_nthOpt_eq xs' ys' hTailLen hTailAt]
 
-@[expose] def checkArenaNodesEq (a1 a2 : List DagNode)
+@[expose] noncomputable def checkArenaNodesEq (a1 a2 : List DagNode)
     (n : Nat) : Bool :=
   List.foldr
     (fun p acc =>
@@ -269,7 +269,7 @@ private theorem checkArenaNodesEq_sound (a1 a2 : List DagNode) :
 `src.candidates` through `extractProvenFacts` before invoking `checkBlockOpt`,
 capping proof traces at `maxStepsPerNode * (arena.length + 1)` with gate
 precondition `True`. -/
-@[expose] def blockOptGate (maxStepsPerNode : Nat) :
+@[expose] noncomputable def blockOptGate (maxStepsPerNode : Nat) :
     CertifiedGate SourceBlockUnit CompiledBlockUnit (List DagStep)
       (fun _ => True)
       (fun src out =>
@@ -315,7 +315,7 @@ unchanged, proved sound directly without invoking `blockOptGate`. -/
 
 /-- Structural Boolean equality on `CompiledBlockUnit` for `verifiedPassToGate`.
 -/
-@[expose] def CompiledBlockUnit.beq (u1 u2 : CompiledBlockUnit) : Bool :=
+@[expose] noncomputable def CompiledBlockUnit.beq (u1 u2 : CompiledBlockUnit) : Bool :=
   guardListBeq u1.guardsOut u2.guardsOut &&
   Nat.beq u1.retId u2.retId &&
   Nat.beq u1.arenaOut.length u2.arenaOut.length &&

@@ -323,10 +323,10 @@ any live-out flag is written as architecturally undefined. -/
   else none
 
 /-- Backward flag-liveness pass over an instruction stream from `liveExit`
-(implemented via `List.foldr`, `0` `._unsafe_rec`). -/
+(implemented via `Anneal.InitLemmas.listFoldrComp`, `0` `._unsafe_rec`). -/
 @[expose] def backwardLiveFlags (liveExit : FlagMask)
     (insns : List DecodedInsn) : Option FlagMask :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun ins acc =>
       match acc with
       | none => none
@@ -499,21 +499,27 @@ theorem backwardLiveFlags_sound
   induction trace with
   | nil =>
     intro liveIn f1 f2 hLive hIn
-    dsimp only [List.map, backwardLiveFlags, List.foldr] at hLive
+    dsimp only [List.map, backwardLiveFlags, Anneal.InitLemmas.listFoldrComp] at hLive
     injection hLive with hEq
     subst hEq
     exact ⟨TraceStepReadsAgree.nil f1 f2, hIn⟩
   | cons hd tl ih =>
     intro liveIn f1 f2 hLive hIn
-    dsimp only [List.map, backwardLiveFlags, List.foldr] at hLive
+    dsimp only [List.map, backwardLiveFlags] at hLive
+    rw [Anneal.InitLemmas.listFoldrComp_eq_foldr] at hLive
+    dsimp only [List.foldr] at hLive
     cases hTail : backwardLiveFlags liveExit (tl.map FlagStep.ins) with
     | none =>
-      dsimp only [backwardLiveFlags] at hTail
-      rw [hTail] at hLive
+      have hTailF := hTail
+      dsimp only [backwardLiveFlags] at hTailF
+      rw [Anneal.InitLemmas.listFoldrComp_eq_foldr] at hTailF
+      rw [hTailF] at hLive
       nomatch hLive
     | some liveMid =>
-      dsimp only [backwardLiveFlags] at hTail
-      rw [hTail] at hLive
+      have hTailF := hTail
+      dsimp only [backwardLiveFlags] at hTailF
+      rw [Anneal.InitLemmas.listFoldrComp_eq_foldr] at hTailF
+      rw [hTailF] at hLive
       have hStep := stepFlagEval_deadFlagCollapse_sound
         (insnFlagEffect hd.ins) liveMid liveIn hd.detFn hd.respectsReads
         f1 f2 hd.nd hLive hIn
@@ -934,7 +940,7 @@ private theorem listAll_mem {α : Type} (p : α → Bool) :
   induction xs with
   | nil => nomatch hMem
   | cons y ys ih =>
-    dsimp only [listAll, List.foldr] at hAll
+    dsimp only [listAll, Anneal.InitLemmas.listFoldrComp] at hAll
     cases hMem with
     | head _ => exact sfiBandLeft hAll
     | tail _ htl => exact ih (sfiBandRight hAll) htl

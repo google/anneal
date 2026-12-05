@@ -1821,7 +1821,7 @@ that tag. -/
     TagPred W n0 bases t q
 
 /-- Every operand's tag flows into the tag listed at its position. -/
-@[expose] def ArgsTagOk (tg : LocalId → TagV2)
+@[expose] noncomputable def ArgsTagOk (tg : LocalId → TagV2)
     (ts : List TagV2) (os : List Operand) : Bool :=
   ts.foldr
     (fun t k => fun
@@ -1868,7 +1868,7 @@ theorem argsTag {tg : LocalId → TagV2} {W : PtrVal → Prop} {n0 : Nat}
 
 /-- A call is admitted if its callee has a tag list and every argument's
 tag flows into it. -/
-@[expose] def CallOkE (tg : LocalId → TagV2)
+@[expose] noncomputable def CallOkE (tg : LocalId → TagV2)
     (kd : DefId → Option (List TagV2)) (c : DefId) (args : List Operand) :
     Bool :=
   match kd c with

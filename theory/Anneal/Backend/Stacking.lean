@@ -1431,7 +1431,7 @@ deterministically with `.failed .stackOverflow`. -/
 
 /-- Sum of static frame-size certificates along a call chain (`List.foldr`,
 zero `._unsafe_rec`). -/
-@[expose] def totalFrameSize (cert : FnId → Nat) (calls : List FnId) : Nat :=
+@[expose] noncomputable def totalFrameSize (cert : FnId → Nat) (calls : List FnId) : Nat :=
   List.foldr (fun f acc => cert f + acc) 0 calls
 
 theorem totalFrameSize_nil (cert : FnId → Nat) :
@@ -1442,7 +1442,7 @@ theorem totalFrameSize_cons (cert : FnId → Nat) (f : FnId) (fs : List FnId) :
 
 /-- Allocates stack frames sequentially along a call chain using static
 frame-size certificate `cert` (`List.foldr`, zero `._unsafe_rec`). -/
-@[expose] def allocCallChain (cert : FnId → Nat) (stackLimit : Nat)
+@[expose] noncomputable def allocCallChain (cert : FnId → Nat) (stackLimit : Nat)
     (calls : List FnId) (sp0 : Nat) : StepResult Nat Unit :=
   List.foldr
     (fun (f : FnId) (ih : Nat → StepResult Nat Unit) (sp : Nat) =>
@@ -1590,7 +1590,7 @@ closed static bound. -/
 
 /-- Executes an arbitrary sequence of dynamic prologue stack checks along an
 indirect or recursive call chain (`List.foldr`, zero `._unsafe_rec`). -/
-@[expose] def execDynamicIndirectChain (stackLimit : Nat)
+@[expose] noncomputable def execDynamicIndirectChain (stackLimit : Nat)
     (frameSizes : List Nat) (sp0 : Nat) : StackStepResult Nat :=
   List.foldr
     (fun (fSize : Nat) (ih : Nat → StackStepResult Nat) (sp : Nat) =>
@@ -1612,7 +1612,7 @@ theorem execDynamicIndirectChain_cons (stackLimit fSize : Nat)
 
 /-- Sum of raw frame sizes for a dynamic prologue check sequence (`List.foldr`,
 zero `._unsafe_rec`). -/
-@[expose] def sumFrameSizes (frameSizes : List Nat) : Nat :=
+@[expose] noncomputable def sumFrameSizes (frameSizes : List Nat) : Nat :=
   List.foldr (fun fSize acc => fSize + acc) 0 frameSizes
 
 theorem sumFrameSizes_nil : sumFrameSizes [] = 0 := rfl

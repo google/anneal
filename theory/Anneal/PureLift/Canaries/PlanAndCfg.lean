@@ -29,7 +29,7 @@ namespace Anneal.PureLift
 
 
 /-- Initialize locals `1 ..= 10` to `.nat 1 ..= .nat 10` in order. -/
-@[expose] def highLocalPrefixPlan : FlowPlan StdVal :=
+@[expose] noncomputable def highLocalPrefixPlan : FlowPlan StdVal :=
   (List.range 10).foldr
     (fun i acc =>
       .seq (.act (.assign (.localSub (i + 1) []) (.constVal (.nat (i + 1)))))
@@ -38,7 +38,7 @@ namespace Anneal.PureLift
 
 /-- Symbolic branch merge preserves locals at index $\ge 8$ written by both
 branches. -/
-@[expose] def highLocalBranchPlan : FlowPlan StdVal :=
+@[expose] noncomputable def highLocalBranchPlan : FlowPlan StdVal :=
   .seq highLocalPrefixPlan
     (.seq
       (.branch (.use (.localSub 0 []))
@@ -48,7 +48,7 @@ branches. -/
 
 /-- A local appended in only one branch (local `11`) may be uninitialized after
 the join, so reading it fails. -/
-@[expose] def branchOnlyLocalPlan : FlowPlan StdVal :=
+@[expose] noncomputable def branchOnlyLocalPlan : FlowPlan StdVal :=
   .seq highLocalPrefixPlan
     (.seq
       (.branch (.use (.localSub 0 []))
@@ -225,7 +225,7 @@ theorem output_free_region_no_lockLid_collision (v0 v1 : Nat) :
 
 /-- `PrimAction.endLoanAtLocal` retires a freshly allocated reborrow on every
 iteration of a `.whileLoop`. -/
-@[expose] def loopReborrowWithEndLoanAtLocalPlan (fuel : Nat) : FlowPlan StdVal :=
+@[expose] noncomputable def loopReborrowWithEndLoanAtLocalPlan (fuel : Nat) : FlowPlan StdVal :=
   .whileLoop fuel
     (.binary stdLtBool (.derefSub 0 []) (.localSub 1 []))
     (.seq
@@ -243,7 +243,7 @@ theorem loop_reborrow_with_endLoanAtLocal_verified :
 
 /-- Two-block CFG used to check concrete `BasicBlock` execution against the
 equivalent straight-line plan run by `evalFnValue`. -/
-@[expose] def sampleTwoBlockCfg : List (BasicBlock StdVal) :=
+@[expose] noncomputable def sampleTwoBlockCfg : List (BasicBlock StdVal) :=
   [ ⟨.act (.assign (.localSub 1 []) (.constVal (.nat 20))), .goto 1⟩
   , ⟨.act (.assign (.localSub 1 []) (.unary stdInc (.localSub 1 []))),
      .ret (.use (.localSub 1 []))⟩
@@ -493,7 +493,7 @@ theorem blockCfg_terminators_and_certificate_tests :
       (.act (.assign (.derefSub 1 []) (.constVal (.nat 88))))
       (.act (.endLoan 1)))
 
-@[expose] def symbolicMixedEarlyReturnPlan : FlowPlan StdVal :=
+@[expose] noncomputable def symbolicMixedEarlyReturnPlan : FlowPlan StdVal :=
   .seq
     (.branch (.use (.localSub 0 []))
       (.seq

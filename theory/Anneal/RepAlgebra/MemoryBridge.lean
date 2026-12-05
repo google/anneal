@@ -106,7 +106,7 @@ structure SparseAlloc where
   cells     : List (Option AllocByte)
 
 /-- Combinator-based `List.foldr` presence lookup (`0` `._unsafe_rec`). -/
-@[expose] def cellPresentAt (cells : List (Option AllocByte))
+@[expose] noncomputable def cellPresentAt (cells : List (Option AllocByte))
     (idx : Nat) : Bool :=
   (cells.foldr
     (fun hd go i =>
@@ -121,7 +121,7 @@ structure SparseAlloc where
 /-- Structural `@Nat.rec` range-coverage check (`0` `._unsafe_rec`): enforces
 `off ≤ a.extent` when `len = 0` and checks every byte in `[off, off + len)` is
 mapped when `len > 0`. -/
-@[expose] def allocCoversRange (a : SparseAlloc) (off len : Nat) : Bool :=
+@[expose] noncomputable def allocCoversRange (a : SparseAlloc) (off len : Nat) : Bool :=
   (@Nat.rec (fun _ => Nat → Bool)
     (fun curOff => Nat.ble curOff a.extent)
     (fun rem ih curOff =>
@@ -132,7 +132,7 @@ mapped when `len > 0`. -/
 
 /-- Embeds a contiguous `Trusted.MirSemantics.Allocation` into `SparseAlloc`
 via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def allocToSparseAlloc (a : Allocation) : SparseAlloc :=
+@[expose] noncomputable def allocToSparseAlloc (a : Allocation) : SparseAlloc :=
   { extent := a.bytes.length
     alignLog2 := a.alignLog2
     cells := a.bytes.foldr (fun b acc => some b :: acc) [] }
@@ -422,8 +422,8 @@ structure ByteSubGetter where
 @[expose] def ByteSubGetter.toSubLens (G : ByteSubGetter) : ByteSubLens :=
   ⟨G.allocId, G.offset, G.size, G.alignLog2⟩
 
-/-- Computable read-only byte-slice read backed by
-`Anneal.MirTotal.readBytesComp` (`0` `noncomputable`, `0` `._unsafe_rec`). -/
+/-- Kernel-reducible read-only byte-slice read backed by
+`Anneal.MirTotal.readBytesComp` (`0` `._unsafe_rec`). -/
 @[expose] def byteSubGetterRead (G : ByteSubGetter) (m : MemoryState) :
     Option (List AllocByte) :=
   match readBytesComp m ⟨G.allocId, G.offset⟩ G.size G.alignLog2 with
@@ -458,7 +458,7 @@ theorem byteSubGetterRead_shared_ok (G : ByteSubGetter) (m : MemoryState)
     rw [hSz0, hAlign]
     rfl
   | false =>
-    rw [hLive, hBounds, hAlign]
+    rw [hLive, hBounds, hAlign, Anneal.InitLemmas.listTake_eq_take]
     rfl
 
 /-- `byteSubGetterRead` succeeds with `some []` on any aligned zero-sized
@@ -650,7 +650,7 @@ theorem byteSubGetterRead_put_disjoint (L_mut : ByteSubLens) (G : ByteSubGetter)
           !isAlignedComp a L_mut.offset L_mut.alignLog2) with
       | true => rw [ite_bool_true_mb hGuard] at hPut; nomatch hPut
       | false =>
-        rw [ite_bool_false_mb hGuard] at hPut
+        rw [ite_bool_false_mb hGuard, Anneal.InitLemmas.listTake_eq_take] at hPut
         have hG1 := bor_false_split hGuard
         have hG2 := bor_false_split hG1.1
         have hBoundsBs : isInBoundsComp a L_mut.offset bs.length = true := by
@@ -742,6 +742,8 @@ theorem byteSubGetterRead_put_disjoint (L_mut : ByteSubLens) (G : ByteSubGetter)
             | true => rfl
             | false =>
               dsimp only [a1]
+              rw [Anneal.InitLemmas.listTake_eq_take,
+                Anneal.InitLemmas.listTake_eq_take]
               have hDisjBs :
                   (Nat.ble (L_mut.offset + bs.length) G.offset ||
                     Nat.ble (G.offset + G.size) L_mut.offset) = true := by

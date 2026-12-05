@@ -49,12 +49,11 @@ unwind UB; intra-body edges assume `rustc` cleanup-edge validity without
 tracking per-frame unwinding state; and frame exit omits stack-local
 deallocation, unwind `_0` liveness checks, and Tree Borrows protector release.
 
-All definitions are computable (`0` `noncomputable`, `0` `._unsafe_rec`). The
-pure `UpdatesOnly`, `CallSpec`, and `evalCallExitStep` definitions and lemmas
-use zero axioms (`[]`); declarations depending on `evalStep` or
+All definitions are kernel-reducible (`0` `._unsafe_rec`). The pure
+`UpdatesOnly`, `CallSpec`, and `evalCallExitStep` definitions and lemmas use
+zero axioms (`[]`); declarations depending on `evalStep` or
 `evalPrimitiveOperand` in `Trusted.MirSemantics` use at most `[propext]` (`0`
-`Classical.choice`, `0` `Quot.sound`).
--/
+`Classical.choice`, `0` `Quot.sound`). -/
 
 namespace Anneal.CallStackUnwind
 
@@ -676,8 +675,8 @@ private theorem findAllocation_after_writeBytes_external (m m' : MemoryState)
     exact findAllocation_replaceAllocation_ne extId m.allocations _
       (by rw [hAllocId]; exact hNe)
 
-/-- Total structural `List.foldr` indexing (`0` `noncomputable`). -/
-@[expose] def getElemComp? {α : Type} (xs : List α) (idx : Nat) : Option α :=
+/-- Total structural `List.foldr` indexing. -/
+@[expose] noncomputable def getElemComp? {α : Type} (xs : List α) (idx : Nat) : Option α :=
   xs.foldr
     (fun x ih k =>
       match k with
@@ -935,15 +934,15 @@ structure CallImplBundle where
   /-- Entry frame local initializer from `(mutLens, argVals)`. -/
   mkLocals : ByteSubLens → List Val → List LocalSlot
 
-/-- Computable `DefId`-keyed lookup over a callee specification list. -/
-@[expose] def calleeLookup (specs : List CallSpec) (id : DefId) : Option
+/-- Kernel-reducible `DefId`-keyed lookup over a callee specification list. -/
+@[expose] noncomputable def calleeLookup (specs : List CallSpec) (id : DefId) : Option
     CallSpec :=
   specs.foldr
     (fun spec acc => if Nat.beq spec.calleeDefId id then some spec else acc)
     none
 
-/-- Computable `DefId`-keyed lookup over a callee implementation table. -/
-@[expose] def implLookup (entries : List (DefId × CallImplBundle × List
+/-- Kernel-reducible `DefId`-keyed lookup over a callee implementation table. -/
+@[expose] noncomputable def implLookup (entries : List (DefId × CallImplBundle × List
     CallSpec))
     (targetId : DefId) : Option (CallImplBundle × List CallSpec) :=
   entries.foldr
@@ -966,14 +965,14 @@ inductive CallContStep where
 
 /-- Checks that `bbIdx` refers to an existing basic block in `body` with
 `cleanup = true`. -/
-@[expose] def checkCleanupBlock (body : Body) (bbIdx : BasicBlockId) : Bool :=
+@[expose] noncomputable def checkCleanupBlock (body : Body) (bbIdx : BasicBlockId) : Bool :=
   match getElemComp? body.basicBlocks bbIdx with
   | none => false
   | some bb => bb.cleanup
 
 /-- Evaluates the caller-side continuation of a call or assert exit across all
 4 `CallCont4` regimes, failing closed on non-cleanup targets. -/
-@[expose] def evalCallExitStep (body : Body) (cont : CallCont4) (out :
+@[expose] noncomputable def evalCallExitStep (body : Body) (cont : CallCont4) (out :
     CalleeOutcome) :
     CallContStep :=
   match out with

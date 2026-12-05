@@ -158,7 +158,7 @@ theorem fillBody_get : Trusted.MirSemantics.getElem? fillProg.bodies 0 =
     some fillBody := rfl
 
 /-- `fill` is statically admitted. -/
-theorem fill_admitted : BodyStaticAdmittedV2 fillProg fillBody = true :=
+theorem fill_admitted : BodyStaticAdmittedV2 fillProg fillBody = true := by
   rfl
 
 /-! ## List and Arithmetic Helpers -/

@@ -3555,7 +3555,7 @@ theorem mirAbsSlot_le_sound {ty : MirTy} {locals : List LocalSlot}
     | dead | uint _ _ | bool _ | unit => nomatch hLe
 
 /-- Pointwise inclusion on `MirAbsEnv`. -/
-@[expose] def mirAbsEnvLe (e1 e2 : MirAbsEnv) : Bool :=
+@[expose] noncomputable def mirAbsEnvLe (e1 e2 : MirAbsEnv) : Bool :=
   e1.foldr
     (fun a ih ys =>
       match ys with
@@ -3644,7 +3644,7 @@ theorem mirAbsEnvLe_sound {tys : List MirTy} {e1 e2 : MirAbsEnv}
   | _, _ => none
 
 /-- Pointwise join on `MirAbsEnv`. -/
-@[expose] def mirAbsEnvJoin (e1 e2 : MirAbsEnv) : Option MirAbsEnv :=
+@[expose] noncomputable def mirAbsEnvJoin (e1 e2 : MirAbsEnv) : Option MirAbsEnv :=
   e1.foldr
     (fun a ih ys =>
       match ys with

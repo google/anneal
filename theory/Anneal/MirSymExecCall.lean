@@ -876,7 +876,7 @@ theorem symCall_step {callerBody : Body} {bb : BasicBlock} {f : SymFrame}
       | mk argVals ls' =>
         rw [hA] at h
         dsimp only at h
-        rw [evalCallArgsBy_eq MirTy.beq (fun _ _ => rfl)]
+        rw [Anneal.InitLemmas.listTake_eq_take, evalCallArgsBy_eq MirTy.beq (fun _ _ => rfl)]
         rw [SymFrame.toFrame_locals]
         rw [symCallArgs_sound env _ hA]
         dsimp only
@@ -1396,7 +1396,7 @@ theorem forceOptionHead_eq {β α : Type} (o : Option β) (k : Option β → α)
 
 /-- Rebuild the spine of `xs`, forcing each element with `fe`, before passing
 it to `k`. -/
-@[expose] def forceListWith {β α : Type}
+@[expose] noncomputable def forceListWith {β α : Type}
     (fe : β → (β → List β → α) → List β → α) (xs : List β)
     (k : List β → α) : α :=
   List.foldr
@@ -1445,7 +1445,7 @@ theorem forceSymSlot_eq {α : Type} (sl : SymSlot)
     | some v => exact forceSymVal_eq v (fun v' => k (.immediate (some v')) tl)
 
 /-- Rebuild a frame's block, statement index, and slots. -/
-@[expose] def forceSymState {α : Type} (s : SymState) (k : SymState → α) : α :=
+@[expose] noncomputable def forceSymState {α : Type} (s : SymState) (k : SymState → α) : α :=
   match s with
   | ⟨b, i, ls⟩ =>
     forceNatHead b fun b' => forceNatHead i fun i' =>
@@ -1480,7 +1480,7 @@ theorem forceFrameMeta_eq {α : Type} (m : FrameMeta) (k : FrameMeta → α) :
       ((forceOptionHead_eq dst _).trans (forceOptionHead_eq tgt _)))
 
 /-- Rebuild a frame as a list element. -/
-@[expose] def forceSymFrame {α : Type} (f : SymFrame)
+@[expose] noncomputable def forceSymFrame {α : Type} (f : SymFrame)
     (k : SymFrame → List SymFrame → α) (tl : List SymFrame) : α :=
   match f with
   | ⟨c, h⟩ => forceSymState c fun c' => forceFrameMeta h fun h' => k ⟨c', h'⟩ tl
@@ -1506,7 +1506,7 @@ theorem forceSymCond_eq {α : Type} (c : SymCond)
   cases c; rfl
 
 /-- Rebuild a call stack and its side conditions. -/
-@[expose] def forceSymProg {α : Type} (s : SymProg) (k : SymProg → α) : α :=
+@[expose] noncomputable def forceSymProg {α : Type} (s : SymProg) (k : SymProg → α) : α :=
   match s with
   | ⟨fs, cs⟩ =>
     forceListWith forceSymFrame fs fun fs' =>

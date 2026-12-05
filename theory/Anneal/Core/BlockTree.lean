@@ -31,8 +31,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirTotal
 /-!
 # Logarithmic Radix-2 and Dense `Chunk8` Basic-Block Trees (`Core.BlockTree`)
 
-Provides total, LCNF-computable (`0` `noncomputable`, `0` `._unsafe_rec`)
-indexed lookup tables:
+Provides total, kernel-reducible (`0` `._unsafe_rec`) indexed lookup tables:
 
 1. Radix-2 binary trie (`PTree α` and `BlockTree α`) supporting `O(log N)` trie
    lookup and single-pass functional update (`ptreeModifyAt`), `O(N log N)`
@@ -67,7 +66,7 @@ private theorem ite_bool_false {α : Type} {b : Bool} {t e : α}
   subst hb
   rfl
 
-/-- Computable `2^n` via `@Nat.rec` (`0` `noncomputable`). -/
+/-- Computable `2^n` via `@Nat.rec`. -/
 @[expose] def pow2 (n : Nat) : Nat :=
   @Nat.rec (fun _ => Nat) 1 (fun _ ih => 2 * ih) n
 
@@ -242,7 +241,7 @@ inductive PTree (α : Type) : Type where
   | leaf : Option α → PTree α
   | node : PTree α → PTree α → PTree α
 
-/-- Top-down strided radix-2 tabulation helper (`0` `noncomputable`). -/
+/-- Top-down strided radix-2 tabulation helper. -/
 @[expose] def ptreeTabulateAt {α : Type} (depth : Nat) :
     Nat → Nat → (Nat → Option α) → PTree α :=
   @Nat.rec (fun _ => Nat → Nat → (Nat → Option α) → PTree α)
@@ -632,7 +631,7 @@ theorem le_pow2_compLog2Depth (n : Nat) : n ≤ pow2 (compLog2Depth n) := by
 
 /-- Splits `xs` in one pass into `(evens, odds)` (`evens[k] = xs[2*k]`,
 `odds[k] = xs[2*k + 1]`). -/
-@[expose] def unzipEvenOdd {α : Type} (xs : List α) : List α × List α :=
+@[expose] noncomputable def unzipEvenOdd {α : Type} (xs : List α) : List α × List α :=
   List.foldr (fun x eo => (x :: eo.2, eo.1)) ([], []) xs
 
 private theorem getElem?_unzipEvenOdd {α : Type} :
@@ -669,7 +668,7 @@ private theorem length_unzipEvenOdd_bounds {α : Type} :
 /-- Builds a radix-2 `PTree α` of height `depth` directly from `xs` by
 splitting even and odd indices at each level (`O(|xs| log |xs|)` total work,
 pruning empty subtrees to `.empty` without per-leaf list rescans). -/
-@[expose] def ptreeFromListAt {α : Type} (depth : Nat) : List α → PTree α :=
+@[expose] noncomputable def ptreeFromListAt {α : Type} (depth : Nat) : List α → PTree α :=
   @Nat.rec (fun _ => List α → PTree α)
     (fun xs =>
       match xs with
@@ -756,7 +755,7 @@ structure BlockTree (α : Type) where
 /-- Lazy right-fold list length (`O(k)` WHNF prefix inspection under `Nat.ble`,
 avoiding `List.length`'s strict tail-recursive full-list scan during
 elaboration). -/
-@[expose] def compListLength {α : Type} (xs : List α) : Nat :=
+@[expose] noncomputable def compListLength {α : Type} (xs : List α) : Nat :=
   List.foldr (fun _ k => Nat.succ k) 0 xs
 
 /-- Exact agreement between `compListLength` and `List.length`. -/
@@ -767,12 +766,12 @@ theorem compListLength_eq {α : Type} :
 
 /-- Tabulates `xs` into a `BlockTree α` at explicit depth `depth` via
 single-pass even/odd list splitting (`ptreeFromListAt`). -/
-@[expose] def BlockTree.ofListAt {α : Type} (xs : List α) (depth : Nat) : BlockTree α :=
+@[expose] noncomputable def BlockTree.ofListAt {α : Type} (xs : List α) (depth : Nat) : BlockTree α :=
   { depth := depth, tree := ptreeFromListAt depth xs }
 
 /-- Tabulates `xs` into a `BlockTree α` at depth
 `compLog2Depth (compListLength xs)`. -/
-@[expose] def BlockTree.ofList {α : Type} (xs : List α) : BlockTree α :=
+@[expose] noncomputable def BlockTree.ofList {α : Type} (xs : List α) : BlockTree α :=
   BlockTree.ofListAt xs (compLog2Depth (compListLength xs))
 
 /-- Looks up index `idx` in `bt` in `O(bt.depth)` trie steps. -/
@@ -931,8 +930,8 @@ private theorem evalMirStepIndexed_eq_evalMirStepBy
                   | false => rfl
                   | true => cases bb.terminator <;> rfl
 
-/-- Single-body MIR step evaluator (`0` `noncomputable`) indexing basic blocks
-via `bt.lookup` (`O(bt.depth)` trie steps on a normalized `BlockTree`). -/
+/-- Single-body MIR step evaluator indexing basic blocks via `bt.lookup`
+(`O(bt.depth)` trie steps on a normalized `BlockTree`). -/
 @[expose] def evalMirStepBlockTreeBy (tyEq : MirTy → MirTy → Bool)
     (bt : BlockTree BasicBlock) (body : Body) (s : State) :
     StepResult State TerminalOut :=
@@ -1388,7 +1387,7 @@ theorem Chunk8.get_set_ne {α : Type} (c : Chunk8 α) {r j : Nat}
   chunk8_get_set_ne_lt8 c v hNe
 
 /-- Extracts the leading up-to-8 elements of `xs` into a `Chunk8 α` and returns
-the remaining suffix (`0` `noncomputable`). -/
+the remaining suffix. -/
 @[expose] def takeChunk8 {α : Type} (xs : List α) : Chunk8 α × List α :=
   match xs with
   | [] => (Chunk8.empty, [])
@@ -1408,8 +1407,8 @@ the remaining suffix (`0` `noncomputable`). -/
     (⟨some x0, some x1, some x2, some x3, some x4, some x5, some x6, some x7⟩,
       rest)
 
-/-- Fuel-bounded single-pass chunk packer via `@Nat.rec` (`0` `noncomputable`,
-`0` `brecOn`), terminating immediately on `[]`. -/
+/-- Fuel-bounded single-pass chunk packer via `@Nat.rec` (`0` `brecOn`),
+terminating immediately on `[]`. -/
 @[expose] def packChunk8Fuel {α : Type} (fuel : Nat) : List α → List (Chunk8 α) :=
   @Nat.rec (fun _ => List α → List (Chunk8 α))
     (fun _ => [])
@@ -1422,7 +1421,7 @@ the remaining suffix (`0` `noncomputable`). -/
     fuel
 
 /-- Packs `xs` into `⌈xs.length / 8⌉` `Chunk8 α` leaves in one linear pass. -/
-@[expose] def packChunk8 {α : Type} (xs : List α) : List (Chunk8 α) :=
+@[expose] noncomputable def packChunk8 {α : Type} (xs : List α) : List (Chunk8 α) :=
   packChunk8Fuel (Nat.div (compListLength xs + 7) 8) xs
 
 private theorem nat_le_eight_mul_div_add7 (n : Nat) :
@@ -1814,7 +1813,7 @@ private theorem natMax2_le {a b c : Nat} (ha : a ≤ c) (hb : b ≤ c) :
   | false => exact ha
 
 /-- Fuel-bounded constructor height of a `Chunk8Tree α` via `@Nat.rec` (`0`
-`noncomputable`, `0` `._unsafe_rec`, `hasIR = true`). -/
+`._unsafe_rec`). -/
 @[expose] def Chunk8Tree.heightAt {α : Type} (fuel : Nat) : Chunk8Tree α → Nat :=
   @Nat.rec (fun _ => Chunk8Tree α → Nat)
     (fun _ => 0)
@@ -1827,8 +1826,8 @@ private theorem natMax2_le {a b c : Nat} (ha : a ≤ c) (hb : b ≤ c) :
 
 /-- Builds a balanced `Chunk8Tree α` of spine depth `depth` directly from a
 packed `List (Chunk8 α)` via single-pass even/odd splitting (`0`
-`noncomputable`, `0` `._unsafe_rec`, `hasIR = true`). -/
-@[expose] def chunk8TreeFromChunksAt {α : Type} (depth : Nat) :
+`._unsafe_rec`). -/
+@[expose] noncomputable def chunk8TreeFromChunksAt {α : Type} (depth : Nat) :
     List (Chunk8 α) → Chunk8Tree α :=
   @Nat.rec (fun _ => List (Chunk8 α) → Chunk8Tree α)
     (fun cs =>
@@ -1956,7 +1955,7 @@ theorem chunk8TreeLookupChunkAt_fromChunksAt {α : Type} :
 
 /-- Single-pass `O(depth)` functional update of slot `(chunkIdx, rem)` in a
 `Chunk8Tree α`, allocating missing spine nodes and `Chunk8.empty` leaves on
-demand (`0` `noncomputable`). -/
+demand. -/
 @[expose] def chunk8TreeModifyAt {α : Type} (depth : Nat) :
     Chunk8Tree α → Nat → Nat → Option α → Chunk8Tree α :=
   @Nat.rec (fun _ => Chunk8Tree α → Nat → Nat → Option α → Chunk8Tree α)
@@ -2213,13 +2212,13 @@ structure Chunk8BlockTree (α : Type) where
 
 /-- Tabulates `xs` into a `Chunk8BlockTree α` at explicit spine depth `depth`.
 -/
-@[expose] def Chunk8BlockTree.ofListAt {α : Type} (xs : List α) (depth : Nat) :
+@[expose] noncomputable def Chunk8BlockTree.ofListAt {α : Type} (xs : List α) (depth : Nat) :
     Chunk8BlockTree α :=
   { depth := depth, tree := chunk8TreeFromChunksAt depth (packChunk8 xs) }
 
 /-- Tabulates `xs` into a `Chunk8BlockTree α` at minimal logarithmic spine
 depth `compLog2Depth (Nat.div (compListLength xs + 7) 8)`. -/
-@[expose] def Chunk8BlockTree.ofList {α : Type} (xs : List α) : Chunk8BlockTree α :=
+@[expose] noncomputable def Chunk8BlockTree.ofList {α : Type} (xs : List α) : Chunk8BlockTree α :=
   let chunks := packChunk8 xs
   { depth := compLog2Depth (compListLength chunks)
     tree := chunk8TreeFromChunksAt (compLog2Depth (compListLength chunks))
@@ -2478,7 +2477,7 @@ standalone radix-8 `MaskTree` implementations). -/
 abbrev MaskTree : Type := Chunk8BlockTree Bool
 
 /-- Builds a `MaskTree` from a boolean list. -/
-@[expose] def MaskTree.ofList (xs : List Bool) : MaskTree :=
+@[expose] noncomputable def MaskTree.ofList (xs : List Bool) : MaskTree :=
   Chunk8BlockTree.ofList xs
 
 /-- Looks up boolean mask bit `idx` (`false` when out of bounds). -/
@@ -2496,8 +2495,8 @@ theorem MaskTree.get_ofList (xs : List Bool) (idx : Nat) :
   unfold MaskTree.get MaskTree.ofList
   rw [Chunk8BlockTree.ofList_lookup_eq xs idx]
 
-/-- Single-body MIR step evaluator (`0` `noncomputable`) indexing basic blocks
-via `Chunk8BlockTree BasicBlock`. -/
+/-- Single-body MIR step evaluator indexing basic blocks via
+`Chunk8BlockTree BasicBlock`. -/
 @[expose] def evalMirStepChunk8By (tyEq : MirTy → MirTy → Bool)
     (bt : Chunk8BlockTree BasicBlock) (body : Body) (s : State) :
     StepResult State TerminalOut :=

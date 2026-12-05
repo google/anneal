@@ -188,7 +188,7 @@ theorem silentStuckExecModel_not_modelTotal :
 /-! ## 2. Trap 2 Counterexamples: Naive Global Erasure vs. `dagEffectiveGaps` -/
 
 /-- Naive unordered global stub erasure across concatenated gap lists. -/
-@[expose] def eraseGlobalStub (sym : String) (gaps : List DisclosedGap) :
+@[expose] noncomputable def eraseGlobalStub (sym : String) (gaps : List DisclosedGap) :
     List DisclosedGap :=
   List.foldr
     (fun g acc =>

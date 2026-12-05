@@ -26,7 +26,7 @@ public section
 # Shared Foundation-Locked `Init` Lemmas (`Anneal.InitLemmas`)
 
 Pass-1-portable (`prelude` + locked `Init.*` only, zero `._unsafe_rec`,
-admitted theory tactics only) lemma pack consolidating seven high-frequency
+admitted theory tactics only) lemma pack consolidating eight high-frequency
 helper clusters across `anneal/theory/` and `anneal/correspondence/`:
 
 1. `Bool` connectives and `ite`/`dite` branch reduction from propositional
@@ -43,6 +43,9 @@ helper clusters across `anneal/theory/` and `anneal/correspondence/`:
    `Anneal.BitVec`).
 7. Fixed-width `UInt8`/`UInt16`/`UInt32`/`UInt64` extensionality, bounded
    `toNat`/`ofNat`, and nonzero lemmas over `Init.Data.UInt.BasicAux`.
+8. Computable `@Nat.rec`-backed `List` combinators (`listFoldrComp`,
+   `listZipComp`) with `List.foldr`/`List.zip`/`List.take` equivalence lemmas
+   for Lean 4.35/4.37 `#eval` portability.
 -/
 
 namespace Anneal.InitLemmas
@@ -199,7 +202,7 @@ theorem nat_beq_iff (a b : Nat) : Nat.beq a b = true ↔ a = b :=
   beq_iff_of_refl_and_eq Nat.beq nat_beq_refl (fun h => nat_eq_of_beq h) a b
 
 /-- Structural Boolean equality on `List Nat` defined via `List.foldr`. -/
-@[expose] def natListBeq (xs ys : List Nat) : Bool :=
+@[expose] noncomputable def natListBeq (xs ys : List Nat) : Bool :=
   List.foldr
     (fun (x : Nat) (ih : List Nat → Bool) (ys' : List Nat) =>
       match ys' with
@@ -1204,6 +1207,94 @@ theorem canary_uint_edge :
     u16_ofNat_ne_zero (by decide) (by decide),
     u32_ofNat_ne_zero (by decide) (by decide),
     u64_ofNat_ne_zero (by decide) (by decide)⟩
+
+/-! ## 9. Computable Locked-Foundation `List` Combinators (`0` `._unsafe_rec`)
+
+In Lean 4.37+, `List.foldr`, `List.take`, and `List.zip` in
+`Init.Data.List.Basic` require `Init.Data.List.Impl` for code generation.
+These `@Nat.rec`-backed combinators (alongside `listTake` above) stay
+computable across Lean 4.35 and 4.37+ with zero `._unsafe_rec` auxiliaries
+under the locked 51-module Pass-1 foundation so the `#eval`-backed theory
+evaluators (`Anneal.MirTotal.{Ops,StepCore}`, `Anneal.MirTyEq`,
+`Anneal.IsaOracleDriver` via `Anneal.ElfX86.PrefixDecode`, `WordSimd`,
+`RelocAndElf`, `DeadFlagAndSfi`, `BoundedLoopCert`, `ScalarEval`, and
+`Anneal.ElfAArch64.Decode`) remain executable without `noncomputable`. -/
+
+/-- Computable `@Nat.rec`-backed right fold over `List α` (`0` `._unsafe_rec`).
+-/
+@[expose] def listFoldrComp {α β : Type} (f : α → β → β) (init : β)
+    (xs : List α) : β :=
+  @Nat.rec (fun _ => List α → β)
+    (fun _ => init)
+    (fun _ ih cur => match cur with | [] => init | x :: rest => f x (ih rest))
+    xs.length xs
+
+private theorem listFoldrCompAux_eq {α β : Type} (f : α → β → β) (init : β) :
+    ∀ (n : Nat) (xs : List α), xs.length = n →
+      @Nat.rec (fun _ => List α → β)
+        (fun _ => init)
+        (fun _ ih cur =>
+          match cur with | [] => init | x :: rest => f x (ih rest))
+        n xs = List.foldr f init xs
+  | 0, [], _ => rfl
+  | 0, _ :: _, h => by cases h
+  | _ + 1, [], h => by cases h
+  | n + 1, x :: xs, h =>
+    congrArg (f x) (listFoldrCompAux_eq f init n xs (Nat.succ.inj h))
+
+theorem listFoldrComp_eq_foldr {α β : Type} (f : α → β → β) (init : β)
+    (xs : List α) : listFoldrComp f init xs = List.foldr f init xs :=
+  listFoldrCompAux_eq f init xs.length xs rfl
+
+theorem listFoldrComp_cons {α β : Type} (f : α → β → β) (init : β) (x : α)
+    (xs : List α) :
+    listFoldrComp f init (x :: xs) = f x (listFoldrComp f init xs) := by
+  rw [listFoldrComp_eq_foldr, listFoldrComp_eq_foldr]
+  rfl
+
+theorem listTake_eq_take {α : Type} :
+    ∀ (n : Nat) (xs : List α), listTake n xs = List.take n xs
+  | 0, _ => rfl
+  | _ + 1, [] => rfl
+  | n + 1, x :: xs => congrArg (List.cons x) (listTake_eq_take n xs)
+
+/-- Computable `@Nat.rec`-backed list zip (`0` `._unsafe_rec`, `0` extra
+`_sparseCasesOn`). -/
+@[expose] def listZipComp {α β : Type} (xs : List α) (ys : List β) :
+    List (α × β) :=
+  @Nat.rec (fun _ => List α → List β → List (α × β))
+    (fun _ _ => [])
+    (fun _ ih curX curY =>
+      match curX with
+      | [] => []
+      | x :: rx =>
+        match curY with
+        | [] => []
+        | y :: ry => (x, y) :: ih rx ry)
+    xs.length xs ys
+
+private theorem listZipCompAux_eq {α β : Type} :
+    ∀ (n : Nat) (xs : List α) (ys : List β), xs.length = n →
+      @Nat.rec (fun _ => List α → List β → List (α × β))
+        (fun _ _ => [])
+        (fun _ ih curX curY =>
+          match curX with
+          | [] => []
+          | x :: rx =>
+            match curY with
+            | [] => []
+            | y :: ry => (x, y) :: ih rx ry)
+        n xs ys = List.zip xs ys
+  | 0, [], _, _ => rfl
+  | 0, _ :: _, _, h => by cases h
+  | _ + 1, [], _, h => by cases h
+  | _ + 1, _ :: _, [], _ => rfl
+  | n + 1, x :: xs, y :: ys, h =>
+    congrArg (List.cons (x, y)) (listZipCompAux_eq n xs ys (Nat.succ.inj h))
+
+theorem listZipComp_eq_zip {α β : Type} (xs : List α) (ys : List β) :
+    listZipComp xs ys = List.zip xs ys :=
+  listZipCompAux_eq xs.length xs ys rfl
 
 end Anneal.InitLemmas
 

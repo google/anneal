@@ -52,7 +52,7 @@ models:
      `BodySatisfiesSafeContractV2` postconditions paired with termination
      witnesses to discharge `ExecUbRefines` on defined and UB base queries.
 2. **C11-Side `Anneal.CppEquiv` & `c_ptr_len_to_slice` `InputAdapter` Bridge:**
-   - Computable C11-to-Rust byte and allocation translators
+   - Kernel-reducible C11-to-Rust byte and allocation translators
      (`cppByteToAllocByte`, `cppBytesToAllocBytes`, `cppAllocToRustAlloc`,
      `cppMemToCallerMem`) and reusable `InputAdapter.ofPartialFn` adapters
      (`cPtrLenToSliceAdapter` for `(ptr, len) <-> &[u8]` / `&mut [u8]` and
@@ -365,30 +365,31 @@ theorem execUbRefines_of_bodySatisfiesSafeContractV2_on_baseUB
 /-! ## Part II: C11-Side `Anneal.CppEquiv` & `c_ptr_len_to_slice` Bridges -/
 
 /-- Computable byte translation from `CppByte` to `AllocByte` (`0`
-`noncomputable`, `0` `._unsafe_rec`). Pointer fragments collapse to `.uninit`
-because byte-slice adapters restrict to initialized provenance-free data bytes
-via `cppBytesAllData`. -/
+`._unsafe_rec`). Pointer fragments collapse to `.uninit` because byte-slice
+adapters restrict to initialized provenance-free data bytes via
+`cppBytesAllData`. -/
 @[expose] def cppByteToAllocByte : CppByte → AllocByte
   | .uninit => .uninit
   | .data b => .init b none
   | .ptrFrag _ _ _ _ _ => .uninit
 
-/-- Computable byte-list translation via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def cppBytesToAllocBytes (bs : List CppByte) : List AllocByte :=
+/-- Kernel-reducible byte-list translation via `List.foldr` (`0`
+`._unsafe_rec`). -/
+@[expose] noncomputable def cppBytesToAllocBytes (bs : List CppByte) : List AllocByte :=
   bs.foldr (fun b acc => cppByteToAllocByte b :: acc) []
 
-/-- Computable check that every byte in `bs` is initialized provenance-free
-data (`.data _`). -/
-@[expose] def cppBytesAllData (bs : List CppByte) : Bool :=
+/-- Kernel-reducible check that every byte in `bs` is initialized
+provenance-free data (`.data _`). -/
+@[expose] noncomputable def cppBytesAllData (bs : List CppByte) : Bool :=
   bs.foldr (fun b acc =>
     match b with
     | .data _ => acc
     | .uninit => false
     | .ptrFrag _ _ _ _ _ => false) true
 
-/-- Computable allocation lookup mirroring `Trusted.CppSemantics.findAlloc?`
-(`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def findCppAlloc (aid : Nat) (allocs : List CppAlloc) :
+/-- Kernel-reducible allocation lookup mirroring
+`Trusted.CppSemantics.findAlloc?` (`List.foldr`, `0` `._unsafe_rec`). -/
+@[expose] noncomputable def findCppAlloc (aid : Nat) (allocs : List CppAlloc) :
     Option CppAlloc :=
   allocs.foldr
     (fun a acc => if Nat.beq a.allocId aid then some a else acc)
@@ -423,17 +424,18 @@ alignments fail closed). -/
   | 4096 => 12
   | _ => 0
 
-/-- Computable translation of a C11 `CppAlloc` into a Rust Profile v2
+/-- Kernel-reducible translation of a C11 `CppAlloc` into a Rust Profile v2
 `Allocation` preserving `allocId`, mutability, liveness, and bytes. -/
-@[expose] def cppAllocToRustAlloc (a : CppAlloc) : Allocation where
+@[expose] noncomputable def cppAllocToRustAlloc (a : CppAlloc) : Allocation where
   allocId := a.allocId
   alignLog2 := cppAlignLog2 a.alignBytes
   mutability := if a.isConst then .shared else .mut
   bytes := cppBytesToAllocBytes a.bytes
   live := a.live
 
-/-- Computable translation of a C11 `CppMemory` into a Rust `CallerMemory`. -/
-@[expose] def cppMemToCallerMem (m : CppMemory) : CallerMemory where
+/-- Kernel-reducible translation of a C11 `CppMemory` into a Rust
+`CallerMemory`. -/
+@[expose] noncomputable def cppMemToCallerMem (m : CppMemory) : CallerMemory where
   allocations := m.allocs.foldr (fun a acc => cppAllocToRustAlloc a :: acc) []
 
 /-- Length preservation for `cppBytesToAllocBytes`. -/
@@ -512,9 +514,9 @@ backing slice is live, in-bounds, mutability-compatible, and initialized. -/
     q.args = [.ptr (some aid) addr sr, .int .w64 .unsigned len] ∧
     CppPtrLenSliceValid policy q.mem aid addr len sr reqMut
 
-/-- Computable partial translation from a C11 `(ptr, len)` `CppQuery` to a Rust
-Profile v2 `(&[u8])` / `(&mut [u8])` `Query`. -/
-@[expose] def cPtrLenToSliceQuery (q : CppQuery) : Query :=
+/-- Kernel-reducible partial translation from a C11 `(ptr, len)` `CppQuery` to a
+Rust Profile v2 `(&[u8])` / `(&mut [u8])` `Query`. -/
+@[expose] noncomputable def cPtrLenToSliceQuery (q : CppQuery) : Query :=
   match q.args with
   | [.ptr (some aid) addr _, .int .w64 .unsigned len] =>
     let off :=
@@ -528,7 +530,7 @@ Profile v2 `(&[u8])` / `(&mut [u8])` `Query`. -/
 /-- Reusable `InputAdapter.ofPartialFn` (`Anneal.SafeTwin.V2:83`) mapping C11
 `(const uint8_t *ptr, size_t len)` or `(uint8_t *ptr, size_t len)` to a Rust
 `&[u8]` or `&mut [u8]` slice. -/
-@[expose] def cPtrLenToSliceAdapter (policy : CppLangPolicy)
+@[expose] noncomputable def cPtrLenToSliceAdapter (policy : CppLangPolicy)
     (reqMut : Mutability) : InputAdapter CppQuery Query :=
   InputAdapter.ofPartialFn (CPtrLenSliceDom policy reqMut) cPtrLenToSliceQuery
 
@@ -623,9 +625,9 @@ mapped to disjoint Rust `(&[u8], &mut [u8])` slices (`srcAid ≠ dstAid`). -/
     CppPtrLenSliceValid policy q.mem srcAid srcAddr srcLen srcSr .shared ∧
     CppPtrLenSliceValid policy q.mem dstAid dstAddr dstLen dstSr .mut
 
-/-- Computable translation from C11 `(in_ptr, in_len, out_ptr, out_len)` to
-Rust `(&[u8], &mut [u8])`. -/
-@[expose] def cInOutBufsToSlicesQuery (q : CppQuery) : Query :=
+/-- Kernel-reducible translation from C11 `(in_ptr, in_len, out_ptr, out_len)`
+to Rust `(&[u8], &mut [u8])`. -/
+@[expose] noncomputable def cInOutBufsToSlicesQuery (q : CppQuery) : Query :=
   match q.args with
   | [.ptr (some srcAid) srcAddr _, .int .w64 .unsigned srcLen,
      .ptr (some dstAid) dstAddr _, .int .w64 .unsigned dstLen] =>
@@ -648,7 +650,7 @@ Rust `(&[u8], &mut [u8])`. -/
 
 /-- Reusable `InputAdapter.ofPartialFn` mapping disjoint C11 input/output
 buffers `(src, src_len, dst, dst_len)` to Rust `(&[u8], &mut [u8])`. -/
-@[expose] def cInOutBufsToSlicesAdapter (policy : CppLangPolicy) :
+@[expose] noncomputable def cInOutBufsToSlicesAdapter (policy : CppLangPolicy) :
     InputAdapter CppQuery Query :=
   InputAdapter.ofPartialFn (CInOutBufsDom policy) cInOutBufsToSlicesQuery
 

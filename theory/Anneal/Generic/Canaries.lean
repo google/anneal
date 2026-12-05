@@ -2395,7 +2395,7 @@ theorem canary_day1_erasure_unsafe_noop_u64 :
 (Rust `()` uses `OpenMirTy.unit`). -/
 theorem canary_tuple_nil_not_admitted :
     evalOpenTySpec genericIdProgram.traitRegistry normFuel
-      emptyOpenExecEnv.typeSpecs (.tuple []) = none :=
+      emptyOpenExecEnv.typeSpecs (.tuple []) = none := by
   rfl
 
 /-- Canary 9b: `checkOpenVal` guards `checkVal` on `isSupportedScalarOrUnitTy`

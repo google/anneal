@@ -329,7 +329,7 @@ theorem divCeil_eq_succ_sub {n k : Nat} (hn : 0 < n) (hk : 0 < k) :
 /-- Fuel-bounded structural list chunking. Using `@Nat.rec` avoids compiler
 `_unsafe_rec` auxiliaries while remaining `rfl`-reducible on `0` and
 `fuel + 1`. -/
-@[expose] def chunksOfAux {α : Type u} (k : Nat) (fuel : Nat) (xs : List α) :
+@[expose] noncomputable def chunksOfAux {α : Type u} (k : Nat) (fuel : Nat) (xs : List α) :
     List (List α) :=
   @Nat.rec (fun _ => List α → List (List α))
     (fun _ => [])
@@ -400,7 +400,7 @@ theorem chunksOfAux_fuel_irrel {α : Type u} {k : Nat} (hk : 0 < k) :
 /-- Partition `xs` into contiguous chunks of size `k` (with a possibly shorter
 final chunk when `k` does not divide `xs.length`). Returns `[]` when `k = 0`.
 -/
-@[expose] def chunksOf {α : Type u} (k : Nat) (xs : List α) : List (List α) :=
+@[expose] noncomputable def chunksOf {α : Type u} (k : Nat) (xs : List α) : List (List α) :=
   if k = 0 then [] else chunksOfAux k xs.length xs
 
 /-- Chunking with size `0` always yields `[]`. -/

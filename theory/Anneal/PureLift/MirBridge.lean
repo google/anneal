@@ -64,14 +64,14 @@ transformation to the authoritative post-cleanup runtime MIR syntax
    an explicit per-input `MirRunsTo` simulation proof `hSim`, since no
    automatic MIR-to-`PureLift` simulation theorem is claimed here) to
    multi-body `BodyVerified` at arbitrary `defId`.
-3. **Certified Computable MIR Helpers, Straight-Line Lifter, and `lean-miri`
-   Transfer (`liftStraightLineMir`, `MirStraightLineLiftsTo`,
+3. **Certified Kernel-Reducible MIR Helpers, Straight-Line Lifter, and
+   `lean-miri` Transfer (`liftStraightLineMir`, `MirStraightLineLiftsTo`,
    `mir_pure_lift_correspondence_transfer`,
    `mir_fault_correspondence_transfer`):** proves kernel agreement theorems
    (`mirBodyStaticAdmitted_eq`, `mirCheckVal_eq`, `mirEvalConstLit_eq`,
    `mirEvalBinOpVal_eq`, `mirEvalUnOpVal_eq`, `mirEvalIntToIntCast_eq`,
-   `mirLiveUninitSlot_eq`) certifying those computable `mir*` evaluators against
-   `Trusted.MirSemantics` (the lifter's other mirrors—`mirTyBeq`,
+   `mirLiveUninitSlot_eq`) certifying those kernel-reducible `mir*` evaluators
+   against `Trusted.MirSemantics` (the lifter's other mirrors—`mirTyBeq`,
    `mirIsPrimitiveReadableTy`, `mirHasStorageAnnotation`, `mirEvalDiscrVal`,
    and `mirEvalOrderingDiscrVal`—have no agreement theorem; every transfer
    still checks the run against `Trusted.MirSemantics` through `hSim` or
@@ -105,11 +105,11 @@ transformation to the authoritative post-cleanup runtime MIR syntax
      `liftStraightLineMir`, paired with coupled invalid-enum-tag UB rejection.
 -/
 
-/-! ## Computable List Lookup and Update (`mirListGet?` / `mirListSet?`) -/
+/-! ## Kernel-Reducible List Lookup and Update (`mirListGet?` / `mirListSet?`) -/
 
 /-- Total list lookup by index via `List.foldr`, emitting zero compiler
 `_unsafe_rec` helpers while reducing by `rfl` on concrete lists. -/
-@[expose] def mirListGet? {α : Type} (xs : List α) (idx : Nat) : Option α :=
+@[expose] noncomputable def mirListGet? {α : Type} (xs : List α) (idx : Nat) : Option α :=
   xs.foldr
     (fun x ih k =>
       match k with
@@ -351,7 +351,7 @@ theorem setElem?_setElem?_comm {α : Type} :
 /-- True iff `v` has tuple nesting depth at most `d` (`d = 0` admits all
 non-tuple `Val` leaves; `d + 1` admits `.tuple fields` whose elements each have
 tuple nesting depth at most `d`). Defined via `natFold` and `List.foldr`. -/
-@[expose] def valDepthOk (d : Nat) (v : Val) : Bool :=
+@[expose] noncomputable def valDepthOk (d : Nat) (v : Val) : Bool :=
   natFold
     (fun x =>
       match x with
@@ -427,7 +427,7 @@ theorem valDepthOk_mono :
 
 /-- Read field `f` of a `Val.tuple` aggregate admitting child values up to
 tuple nesting depth `d` (aggregate depth `d + 1` at the enclosing tuple). -/
-@[expose] def getMirFieldAt (d : Nat) (f : FieldIdx) : Val → Option Val
+@[expose] noncomputable def getMirFieldAt (d : Nat) (f : FieldIdx) : Val → Option Val
   | .tuple fields =>
     match mirListGet? fields f with
     | some c => if valDepthOk d c then some c else none
@@ -436,7 +436,7 @@ tuple nesting depth `d` (aggregate depth `d + 1` at the enclosing tuple). -/
 
 /-- Update field `f` of a `Val.tuple` aggregate to `child` when `valDepthOk d
 child` holds. -/
-@[expose] def setMirFieldAt (d : Nat) (f : FieldIdx) (v child : Val) : Option Val :=
+@[expose] noncomputable def setMirFieldAt (d : Nat) (f : FieldIdx) (v child : Val) : Option Val :=
   match v with
   | .tuple fields =>
     if valDepthOk d child then
@@ -754,11 +754,11 @@ theorem mirAsBool_ne_none (v : Val) : mirAsBool v ≠ none := by
 
 /-- Encode a `SubPath` as provenance-tagged `AllocByte` entries inside
 `Val.bytes` for `PureLift` first-order reference handle tracking. -/
-@[expose] def encodeSubPathBytes (path : SubPath) : List AllocByte :=
+@[expose] noncomputable def encodeSubPathBytes (path : SubPath) : List AllocByte :=
   path.foldr (fun f ih => .init 0 (some f) :: ih) []
 
 /-- Decode a `SubPath` from provenance-tagged `AllocByte` entries. -/
-@[expose] def decodeSubPathBytes (bytes : List AllocByte) : Option SubPath :=
+@[expose] noncomputable def decodeSubPathBytes (bytes : List AllocByte) : Option SubPath :=
   bytes.foldr
     (fun b0 ih =>
       match b0 with
@@ -783,15 +783,15 @@ theorem decodeSubPathBytes_encodeSubPathBytes :
     rw [decodeSubPathBytes_encodeSubPathBytes rest]
 
 /-- Encode a mutable borrow handle `(lid, path)` as a `Val.bytes` leaf. -/
-@[expose] def mirEncodeRef (lid : LoanId) (path : SubPath) : Val :=
+@[expose] noncomputable def mirEncodeRef (lid : LoanId) (path : SubPath) : Val :=
   .bytes (.init 0 (some lid) :: encodeSubPathBytes path)
 
 /-- Encode a shared borrow handle `(lid, path)` as a `Val.bytes` leaf. -/
-@[expose] def mirEncodeSharedRef (lid : LoanId) (path : SubPath) : Val :=
+@[expose] noncomputable def mirEncodeSharedRef (lid : LoanId) (path : SubPath) : Val :=
   .bytes (.init 1 (some lid) :: encodeSubPathBytes path)
 
 /-- Decode a borrow handle `(lid, path)` from a `Val.bytes` leaf. -/
-@[expose] def mirDecodeRef : Val → Option (LoanId × SubPath)
+@[expose] noncomputable def mirDecodeRef : Val → Option (LoanId × SubPath)
   | .bytes (.init tag (some lid) :: rest) =>
     if tag == 0 || tag == 1 then
       match decodeSubPathBytes rest with
@@ -841,7 +841,7 @@ theorem mir_decodeRef_getField {d : Nat} (f : FieldIdx) (v : Val)
   | tuple _ => nomatch hDec
 
 /-- Rename `oldLid` to `newLid` in an encoded borrow-handle byte list. -/
-@[expose] def remapMirBytes (oldLid newLid : LoanId) (data : List AllocByte) :
+@[expose] noncomputable def remapMirBytes (oldLid newLid : LoanId) (data : List AllocByte) :
     List AllocByte :=
   match data with
   | .init tag (some lid) :: rest =>
@@ -856,7 +856,7 @@ theorem mir_decodeRef_getField {d : Nat} (f : FieldIdx) (v : Val)
 
 /-- Depth-indexed loan-ID remapping across `Val` via `natFold` and
 `List.foldr`. -/
-@[expose] def remapMirValAt (oldLid newLid : LoanId) (d : Nat) (v : Val) : Val :=
+@[expose] noncomputable def remapMirValAt (oldLid newLid : LoanId) (d : Nat) (v : Val) : Val :=
   natFold
     (fun x =>
       match x with
@@ -875,7 +875,7 @@ theorem mir_decodeRef_getField {d : Nat} (f : FieldIdx) (v : Val)
 
 /-- Rename loan `oldLid` to `newLid` in every encoded reference handle inside
 `v` up to child tuple depth `d` (enclosing tuple depth `d + 1`). -/
-@[expose] def remapMirValAtDepth (d : Nat) (oldLid newLid : LoanId) (v : Val) : Val :=
+@[expose] noncomputable def remapMirValAtDepth (d : Nat) (oldLid newLid : LoanId) (v : Val) : Val :=
   remapMirValAt oldLid newLid (d + 1) v
 
 theorem mirListGet?_foldr_map {α : Type} (g : α → α) :
@@ -1052,7 +1052,7 @@ theorem mir_decodeRef_remapRefInVal {d : Nat} (oldLid newLid : LoanId)
               rfl
 
 /-- Remap child value `c` at tuple depth `d` when `valDepthOk d c` holds. -/
-@[expose] def remapChildAt (d : Nat) (oldLid newLid : LoanId) (c : Val) : Val :=
+@[expose] noncomputable def remapChildAt (d : Nat) (oldLid newLid : LoanId) (c : Val) : Val :=
   if valDepthOk d c then remapMirValAt oldLid newLid d c else c
 
 theorem remapChildAt_of_false {d : Nat} (oldLid newLid : LoanId) (c : Val)
@@ -1187,7 +1187,7 @@ theorem mir_remapRefInVal_leaf {d : Nat} (oldLid newLid : LoanId) (v : Val)
 
 /-- Depth-indexed structural size bound on `Val` via `natFold` and
 `List.foldr`. -/
-@[expose] def valSizeBoundAt (d : Nat) (v : Val) : Nat :=
+@[expose] noncomputable def valSizeBoundAt (d : Nat) (v : Val) : Nat :=
   natFold
     (fun _ => 1)
     (fun _ ih x =>
@@ -1198,7 +1198,7 @@ theorem mir_remapRefInVal_leaf {d : Nat} (oldLid newLid : LoanId) (v : Val)
 
 /-- Strict upper bound on field indices and aggregate nesting depth of `v` up
 to child tuple depth `d` (enclosing tuple depth `d + 1`). -/
-@[expose] def valSizeBoundAtDepth (d : Nat) (v : Val) : Nat :=
+@[expose] noncomputable def valSizeBoundAtDepth (d : Nat) (v : Val) : Nat :=
   valSizeBoundAt (d + 1) v
 
 theorem valSizeBoundAt_eq_succ :
@@ -1334,7 +1334,7 @@ theorem mir_getField_lt_sizeBound {d : Nat} (f : FieldIdx) (v c : Val)
 /-- Depth-parametric instantiation of `PureLift.ValAlgebra` for
 `Trusted.MirSemantics.Val` at arbitrary child tuple depth `d : Nat` (enclosing
 tuple depth `d + 1`). -/
-@[expose] def mirValAlgAt (d : Nat) : ValAlgebra Val where
+@[expose] noncomputable def mirValAlgAt (d : Nat) : ValAlgebra Val where
   defaultVal := .unit
   asBool := mirAsBool
   zipVal := mirZipVal
@@ -1377,7 +1377,7 @@ tuple depth `d + 1`). -/
 
 /-- Default instantiation of `PureLift.ValAlgebra` for
 `Trusted.MirSemantics.Val` (`d = 7`, aggregate depth `8`). -/
-@[expose] def mirValAlg : ValAlgebra Val := mirValAlgAt 7
+@[expose] noncomputable def mirValAlg : ValAlgebra Val := mirValAlgAt 7
 
 /-- `fieldLens (mirValAlgAt d) f` satisfies the three bidirectional lens laws
 for every depth bound `d : Nat` and field index `f : FieldIdx`. -/
@@ -1462,7 +1462,7 @@ theorem reachesFault_of_mirRunsFault (p : Program) (q : Query) (fuel : Nat)
 matching `Trusted.MirSemantics` v1 top-level entry execution where
 `callerMem = ⟨[]⟩` and reference/tuple parameter types are outside the
 supported entry fragment. -/
-@[expose] def mirAllByValParams (params : List (ParamInput Val)) : Bool :=
+@[expose] noncomputable def mirAllByValParams (params : List (ParamInput Val)) : Bool :=
   params.foldr
     (fun p ih =>
       (match p.mode with
@@ -1471,12 +1471,12 @@ supported entry fragment. -/
     true
 
 /-- Extract the runtime argument values from a `PureLift` parameter list. -/
-@[expose] def mirParamVals (params : List (ParamInput Val)) : List Val :=
+@[expose] noncomputable def mirParamVals (params : List (ParamInput Val)) : List Val :=
   params.foldr (fun p ih => p.val :: ih) []
 
 /-- Lift a list of runtime MIR entry arguments into `.byVal` `PureLift`
 parameter descriptors via `List.foldr`. -/
-@[expose] def mirByValParams (args : List Val) : List (ParamInput Val) :=
+@[expose] noncomputable def mirByValParams (args : List Val) : List (ParamInput Val) :=
   args.foldr (fun v acc => ⟨.byVal, v⟩ :: acc) []
 
 theorem mirAllByValParams_byValParams :
@@ -1847,14 +1847,14 @@ theorem mir_pure_lift_correspondence_transfer
     have hAB : Behavior p q tOut := (hRef.2.1 tOut).mpr hRB
     exact hSat.2 tOut hAB
 
-/-! ## Computable MIR Type, Constant, and Operator Evaluation Helpers -/
+/-! ## Kernel-Reducible MIR Type, Constant, and Operator Evaluation Helpers -/
 
 /-- Universal list predicate via `List.foldr`. -/
-@[expose] def mirListAll {α : Type} (pred : α → Bool) (xs : List α) : Bool :=
+@[expose] noncomputable def mirListAll {α : Type} (pred : α → Bool) (xs : List α) : Bool :=
   xs.foldr (fun x ih => pred x && ih) true
 
 /-- Existential list predicate via `List.foldr`. -/
-@[expose] def mirListAny {α : Type} (pred : α → Bool) (xs : List α) : Bool :=
+@[expose] noncomputable def mirListAny {α : Type} (pred : α → Bool) (xs : List α) : Bool :=
   xs.foldr (fun x ih => pred x || ih) false
 
 /-- Computable structural equality on `IntWidth`. -/
@@ -1873,8 +1873,8 @@ theorem mir_pure_lift_correspondence_transfer
   | .mut, .mut => true
   | _, _ => false
 
-/-- Computable elementwise equality on `List Nat` via `List.foldr`. -/
-@[expose] def mirNatListBeq (xs ys : List Nat) : Bool :=
+/-- Kernel-reducible elementwise equality on `List Nat` via `List.foldr`. -/
+@[expose] noncomputable def mirNatListBeq (xs ys : List Nat) : Bool :=
   xs.foldr
     (fun x ih rs =>
       match rs with
@@ -1883,12 +1883,13 @@ theorem mir_pure_lift_correspondence_transfer
     (fun rs => rs.isEmpty)
     ys
 
-/-- Computable non-membership test on `List Nat`. -/
-@[expose] def mirNatNotElem (x : Nat) (ys : List Nat) : Bool :=
+/-- Kernel-reducible non-membership test on `List Nat`. -/
+@[expose] noncomputable def mirNatNotElem (x : Nat) (ys : List Nat) : Bool :=
   mirListAll (fun y => !Nat.beq x y) ys
 
-/-- Computable pairwise-distinctness test on `List Nat` via `List.foldr`. -/
-@[expose] def mirNatListPairwiseNe (xs : List Nat) : Bool :=
+/-- Kernel-reducible pairwise-distinctness test on `List Nat` via `List.foldr`.
+-/
+@[expose] noncomputable def mirNatListPairwiseNe (xs : List Nat) : Bool :=
   (xs.foldr
     (fun x (acc : List Nat × Bool) =>
       (x :: acc.1, mirNatNotElem x acc.1 && acc.2))
@@ -1900,16 +1901,17 @@ theorem mir_pure_lift_correspondence_transfer
   | .scalar w₁ s₁, .scalar w₂ s₂ => mirIntWidthBeq w₁ w₂ && (s₁ == s₂)
   | _, _ => false
 
-/-- Computable structural equality on `EnumTy`. -/
-@[expose] def mirEnumTyBeq (a b : EnumTy) : Bool :=
+/-- Kernel-reducible structural equality on `EnumTy`. -/
+@[expose] noncomputable def mirEnumTyBeq (a b : EnumTy) : Bool :=
   Nat.beq a.id b.id &&
     mirIntWidthBeq a.discrWidth b.discrWidth &&
     (a.discrSigned == b.discrSigned) &&
     mirEnumTagReprBeq a.tagRepr b.tagRepr &&
     mirNatListBeq a.discriminants b.discriminants
 
-/-- Computable structural equality on `MirTy` via `natFold` and `List.foldr`. -/
-@[expose] def mirTyBeqAt (d : Nat) (a b : MirTy) : Bool :=
+/-- Kernel-reducible structural equality on `MirTy` via `natFold` and
+`List.foldr`. -/
+@[expose] noncomputable def mirTyBeqAt (d : Nat) (a b : MirTy) : Bool :=
   natFold
     (fun x y =>
       match x, y with
@@ -1955,8 +1957,8 @@ theorem mir_pure_lift_correspondence_transfer
       | _, _ => false)
     d a b
 
-/-- Computable structural equality on `MirTy` up to nesting depth 8. -/
-@[expose] def mirTyBeq (a b : MirTy) : Bool :=
+/-- Kernel-reducible structural equality on `MirTy` up to nesting depth 8. -/
+@[expose] noncomputable def mirTyBeq (a b : MirTy) : Bool :=
   mirTyBeqAt 8 a b
 
 /-- Unsigned modulus $2^{\text{bitWidth}}$ for `IntWidth`. -/
@@ -2047,9 +2049,9 @@ theorem mir_pure_lift_correspondence_transfer
       mirTruncateBits tagW tagBits
   mirTruncateBits discrW extended
 
-/-- Computable static admission check for fieldless `EnumTy` descriptors,
+/-- Kernel-reducible static admission check for fieldless `EnumTy` descriptors,
 matching `Trusted.MirSemantics.enumAdmitted`. -/
-@[expose] def mirEnumAdmitted (ety : EnumTy) : Bool :=
+@[expose] noncomputable def mirEnumAdmitted (ety : EnumTy) : Bool :=
   !ety.discriminants.isEmpty &&
     Nat.blt ety.discriminants.length (Nat.pow 2 32) &&
     mirListAll (fun d => Nat.blt d (mirModulus ety.discrWidth))
@@ -2064,15 +2066,15 @@ matching `Trusted.MirSemantics.enumAdmitted`. -/
           (mirTruncateBits tagW dBits) == dBits)
         ety.discriminants
 
-/-- Computable check for admitted 0-byte ZST 1-variant fieldless enums. -/
-@[expose] def mirIsZstEnumTy (ety : EnumTy) : Bool :=
+/-- Kernel-reducible check for admitted 0-byte ZST 1-variant fieldless enums. -/
+@[expose] noncomputable def mirIsZstEnumTy (ety : EnumTy) : Bool :=
   match ety.tagRepr with
   | .zeroSized => mirEnumAdmitted ety
   | .scalar _ _ => false
 
-/-- Computable linear search from `idx` for the variant index matching
+/-- Kernel-reducible linear search from `idx` for the variant index matching
 `discrBits`. -/
-@[expose] def mirFindDiscrVariantAux (discrBits : BitVec 128) (ds : List Nat)
+@[expose] noncomputable def mirFindDiscrVariantAux (discrBits : BitVec 128) (ds : List Nat)
     (idx : Nat) : Option Nat :=
   ds.foldr
     (fun d ih cur =>
@@ -2083,8 +2085,9 @@ matching `Trusted.MirSemantics.enumAdmitted`. -/
     (fun _ => none)
     idx
 
-/-- Computable linear search for the variant index matching `discrBits`. -/
-@[expose] def mirFindDiscrVariant? (discrBits : BitVec 128) (ds : List Nat) :
+/-- Kernel-reducible linear search for the variant index matching `discrBits`.
+-/
+@[expose] noncomputable def mirFindDiscrVariant? (discrBits : BitVec 128) (ds : List Nat) :
     Option Nat :=
   mirFindDiscrVariantAux discrBits ds 0
 
@@ -2122,9 +2125,9 @@ matching `Trusted.MirSemantics.enumAdmitted`. -/
   | .tuple [.int _ _, .bool] => true
   | _ => false
 
-/-- Computable intrinsic runtime type check matching
+/-- Kernel-reducible intrinsic runtime type check matching
 `Trusted.MirSemantics.Val.ty?`. -/
-@[expose] def mirValTy? : Val → Option MirTy
+@[expose] noncomputable def mirValTy? : Val → Option MirTy
   | .scalar sv =>
     if mirScalarWf sv then some (.int sv.width sv.signed) else none
   | .bool _ => some .bool
@@ -2141,15 +2144,16 @@ matching `Trusted.MirSemantics.enumAdmitted`. -/
     else none
   | _ => none
 
-/-- Computable value-type check matching `Trusted.MirSemantics.checkVal`. -/
-@[expose] def mirCheckVal (v : Val) (ty : MirTy) : Bool :=
+/-- Kernel-reducible value-type check matching `Trusted.MirSemantics.checkVal`.
+-/
+@[expose] noncomputable def mirCheckVal (v : Val) (ty : MirTy) : Bool :=
   match mirValTy? v with
   | some vTy => mirTyBeq vTy ty
   | none => false
 
-/-- Computable local-type support check matching
+/-- Kernel-reducible local-type support check matching
 `Trusted.MirSemantics.isSupportedScalarOrUnitTy`. -/
-@[expose] def mirIsSupportedScalarOrUnitTy : MirTy → Bool
+@[expose] noncomputable def mirIsSupportedScalarOrUnitTy : MirTy → Bool
   | .bool | .int _ _ | .char | .ordering | .unit | .never => true
   | .enum ety => mirEnumAdmitted ety
   | .tuple fs => mirIsOverflowPairTy (.tuple fs)
@@ -2168,9 +2172,9 @@ matching `Trusted.MirSemantics.enumAdmitted`. -/
   | .bool | .int _ _ | .char => true
   | _ => false
 
-/-- Computable initial live-uninitialized slot state matching
+/-- Kernel-reducible initial live-uninitialized slot state matching
 `Trusted.MirSemantics.liveUninitSlot`. -/
-@[expose] def mirLiveUninitSlot : MirTy → LocalSlot
+@[expose] noncomputable def mirLiveUninitSlot : MirTy → LocalSlot
   | .unit => .immediate (some .unit)
   | .enum ety =>
     if mirIsZstEnumTy ety then .immediate (some (.enumVal ety 0))
@@ -2182,16 +2186,16 @@ matching `Trusted.MirSemantics.enumAdmitted`. -/
   | .storageLive id | .storageDead id => Nat.beq id localId
   | _ => false
 
-/-- Computable check for whether `body` contains a `StorageLive` or
+/-- Kernel-reducible check for whether `body` contains a `StorageLive` or
 `StorageDead` annotation on `localId`. -/
-@[expose] def mirHasStorageAnnotation (body : Body) (localId : LocalId) : Bool :=
+@[expose] noncomputable def mirHasStorageAnnotation (body : Body) (localId : LocalId) : Bool :=
   mirListAny
     (fun bb => mirListAny (mirStmtHasStorageMarker localId) bb.statements)
     body.basicBlocks
 
-/-- Computable bounds check on all `StorageLive` and `StorageDead` annotations
-in `body`. -/
-@[expose] def mirStorageAnnotationsInBounds (body : Body) : Bool :=
+/-- Kernel-reducible bounds check on all `StorageLive` and `StorageDead`
+annotations in `body`. -/
+@[expose] noncomputable def mirStorageAnnotationsInBounds (body : Body) : Bool :=
   let numLocals := body.locals.length
   mirListAll
     (fun bb =>
@@ -2203,9 +2207,9 @@ in `body`. -/
         bb.statements)
     body.basicBlocks
 
-/-- Computable discriminant destination type check matching
+/-- Kernel-reducible discriminant destination type check matching
 `Trusted.MirSemantics.discriminantTypesValid`. -/
-@[expose] def mirDiscriminantTypesValid (body : Body) : Bool :=
+@[expose] noncomputable def mirDiscriminantTypesValid (body : Body) : Bool :=
   mirListAll
     (fun bb =>
       mirListAll
@@ -2239,10 +2243,10 @@ in `body`. -/
         bb.statements)
     body.basicBlocks
 
-/-- Computable cast destination type check matching
+/-- Kernel-reducible cast destination type check matching
 `Trusted.MirSemantics.castTypesValid` (exactly when every local type is
 supported; see `mirCastTypesValid_eq`). -/
-@[expose] def mirCastTypesValid (body : Body) : Bool :=
+@[expose] noncomputable def mirCastTypesValid (body : Body) : Bool :=
   mirListAll
     (fun bb =>
       mirListAll
@@ -2262,7 +2266,7 @@ supported; see `mirCastTypesValid_eq`). -/
         bb.statements)
     body.basicBlocks
 
-@[expose] def mirLocalOperandMatchesTy (locals : List MirTy)
+@[expose] noncomputable def mirLocalOperandMatchesTy (locals : List MirTy)
     (opnd : Operand) (expected : MirTy) : Bool :=
   match opnd with
   | .copy p | .move p =>
@@ -2274,10 +2278,10 @@ supported; see `mirCastTypesValid_eq`). -/
       true
   | .constant _ => true
 
-/-- Computable mirror of `Trusted.MirSemantics.assignTypesValid`
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.assignTypesValid`
 (agreement holds whenever every local type is supported; see
 `mirAssignTypesValid_eq`). -/
-@[expose] def mirAssignTypesValid (body : Body) : Bool :=
+@[expose] noncomputable def mirAssignTypesValid (body : Body) : Bool :=
   mirListAll
     (fun bb =>
       mirListAll
@@ -2316,9 +2320,9 @@ supported; see `mirCastTypesValid_eq`). -/
         bb.statements)
     body.basicBlocks
 
-/-- Computable assertion condition type check matching
+/-- Kernel-reducible assertion condition type check matching
 `Trusted.MirSemantics.assertConditionTypesValid`. -/
-@[expose] def mirAssertConditionTypesValid (body : Body) : Bool :=
+@[expose] noncomputable def mirAssertConditionTypesValid (body : Body) : Bool :=
   mirListAll
     (fun bb =>
       match bb.terminator with
@@ -2335,9 +2339,9 @@ supported; see `mirCastTypesValid_eq`). -/
       | _ => true)
     body.basicBlocks
 
-/-- Computable single-body static admission check matching
+/-- Kernel-reducible single-body static admission check matching
 `Trusted.MirSemantics.singleBodyStaticAdmitted`. -/
-@[expose] def mirSingleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
+@[expose] noncomputable def mirSingleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 1 &&
     !body.identity.toByteArray.data.toList.isEmpty &&
@@ -2351,14 +2355,14 @@ supported; see `mirCastTypesValid_eq`). -/
     mirListAll mirIsSupportedScalarOrUnitTy body.locals &&
     Anneal.MirTotal.callsAdmittedBy mirTyBeq p body
 
-/-- Computable call-body static admission check matching
+/-- Kernel-reducible call-body static admission check matching
 `Trusted.MirSemantics.callBodyStaticAdmitted`. -/
-@[expose] def mirCallBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
+@[expose] noncomputable def mirCallBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
   mirSingleBodyStaticAdmitted p body && mirAssignTypesValid body
 
-/-- Computable static body admission check matching the 2-argument
+/-- Kernel-reducible static body admission check matching the 2-argument
 `Trusted.MirSemantics.BodyStaticAdmitted`. -/
-@[expose] def mirBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
+@[expose] noncomputable def mirBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
   mirSingleBodyStaticAdmitted p body &&
     (if Anneal.MirTotal.bodyHasAnyCallComp body then
       mirAssignTypesValid body && mirListAll (mirCallBodyStaticAdmitted p) p.bodies
@@ -2366,11 +2370,11 @@ supported; see `mirCastTypesValid_eq`). -/
       true) &&
     !body.isExternal
 
-/-- Computable constant-literal evaluator matching
+/-- Kernel-reducible constant-literal evaluator matching
 `Trusted.MirSemantics.evalConstLit` (preserving the exact distinction between
 static `.error .unsupported` ill-typed constants and runtime `.error .undefined`
 UB bit patterns). -/
-@[expose] def mirEvalConstLit : MirTy → ConstLit → Except FaultKind Val
+@[expose] noncomputable def mirEvalConstLit : MirTy → ConstLit → Except FaultKind Val
   | .int w s, .scalar bits =>
     if mirTruncateBits w bits != bits then
       .error .unsupported
@@ -2417,9 +2421,10 @@ UB bit patterns). -/
         | none => .error .undefined
   | _, _ => .error .unsupported
 
-/-- Computable fieldless-enum discriminant reader mirroring the `.discriminant`
-arm of `Trusted.MirSemantics.evalRvalue` (no agreement theorem). -/
-@[expose] def mirEvalDiscrVal (ety : EnumTy) : Val → Option Val
+/-- Kernel-reducible fieldless-enum discriminant reader mirroring the
+`.discriminant` arm of `Trusted.MirSemantics.evalRvalue` (no agreement theorem).
+-/
+@[expose] noncomputable def mirEvalDiscrVal (ety : EnumTy) : Val → Option Val
   | .enumVal ety' v =>
     if mirEnumTyBeq ety ety' && Nat.blt v ety.discriminants.length then
       match mirListGet? ety.discriminants v with
@@ -2664,7 +2669,7 @@ agreement theorem). -/
       none
   | _, _ => none
 
-/-! ### Kernel Agreement Certifying Computable `mir*` Helpers Against
+/-! ### Kernel Agreement Certifying Kernel-Reducible `mir*` Helpers Against
 `Trusted.MirSemantics` -/
 
 theorem mirListAll_eq {α : Type} (p q : α → Bool)
@@ -3178,7 +3183,7 @@ theorem listAll_getElem? {α : Type} (pred : α → Bool) :
       rw [hP] at hAll
       exact listAll_getElem? pred ys i x hAll hGet
 
-/-- Agreement between computable `mirCastTypesValid` and
+/-- Agreement between kernel-reducible `mirCastTypesValid` and
 `Trusted.MirSemantics.castTypesValid` on bodies whose local types are all
 supported (`isSupportedScalarOrUnitTy`), which `BodyStaticAdmitted` also
 requires. -/
@@ -3246,7 +3251,7 @@ private theorem mirLocalOperandMatchesTy_eq (locals : List MirTy)
           (listAll_getElem? isSupportedScalarOrUnitTy locals p.localId srcTy
             hSup hGet)
 
-/-- Exact kernel agreement between computable `mirAssignTypesValid` and
+/-- Exact kernel agreement between kernel-reducible `mirAssignTypesValid` and
 `Trusted.MirSemantics.assignTypesValid` on bodies whose local types are all
 supported. -/
 theorem mirAssignTypesValid_eq (body : Body)
@@ -3388,6 +3393,7 @@ private theorem mirCallsAdmitted_eq (p : Program) (body : Body)
       unfold Anneal.MirTotal.callTargetAdmittedBy callTargetAdmitted
       rw [Anneal.MirTotal.moveDefinitelyDisjointComp_eq,
         Anneal.MirTotal.compGetElem?_eq, Anneal.MirTotal.compGetElem?_eq,
+        Anneal.InitLemmas.listTake_eq_take,
         mirCallArgsMatchBody_eq body.locals hSup]
       cases hDst : Trusted.MirSemantics.getElem? body.locals dst.localId with
       | none => rfl
@@ -3407,6 +3413,7 @@ private theorem mirCallsAdmitted_eq (p : Program) (body : Body)
     rw [Anneal.MirTotal.sysrootNumBodyComp_eq,
       Anneal.MirTotal.moveDefinitelyDisjointComp_eq,
       Anneal.MirTotal.compGetElem?_eq, Anneal.MirTotal.compGetElem?_eq,
+      Anneal.InitLemmas.listTake_eq_take,
       mirCallArgsMatchBody_eq body.locals hSup]
     cases hDst : Trusted.MirSemantics.getElem? body.locals dst.localId with
     | none => rfl
@@ -3426,7 +3433,7 @@ theorem mirTyBeq_bool_eq (a : MirTy) :
     mirTyBeq a .bool = MirTy.beq a .bool := by
   cases a <;> rfl
 
-/-- Agreement between computable `mirAssertConditionTypesValid` and
+/-- Agreement between kernel-reducible `mirAssertConditionTypesValid` and
 `Trusted.MirSemantics.assertConditionTypesValid`. -/
 theorem mirAssertConditionTypesValid_eq (body : Body) :
     mirAssertConditionTypesValid body = assertConditionTypesValid body := by
@@ -3488,7 +3495,7 @@ private theorem mirCallBodyStaticAdmitted_eq (p : Program) (body : Body) :
     let ⟨_, hSup⟩ := hAnd h1
     rw [Bool.true_and, Bool.true_and, mirAssignTypesValid_eq body hSup]
 
-/-- Exact kernel agreement between computable `mirBodyStaticAdmitted` and
+/-- Exact kernel agreement between kernel-reducible `mirBodyStaticAdmitted` and
 `Trusted.MirSemantics.BodyStaticAdmitted`. -/
 theorem mirBodyStaticAdmitted_eq (p : Program) (body : Body) :
     mirBodyStaticAdmitted p body = BodyStaticAdmitted p body := by
@@ -3534,7 +3541,7 @@ theorem mirOrderingTagBits_eq (ord : OrderingVal) :
 theorem mirOrderingOfTagBits_eq (bits : Nat) :
     mirOrderingOfTagBits bits = orderingOfTagBits bits := rfl
 
-/-- Exact kernel agreement between computable `mirEvalConstLit` and
+/-- Exact kernel agreement between kernel-reducible `mirEvalConstLit` and
 `Trusted.MirSemantics.evalConstLit`. -/
 theorem mirEvalConstLit_eq (ty : MirTy) (lit : ConstLit) :
     mirEvalConstLit ty lit = evalConstLit ty lit := by
@@ -3865,7 +3872,7 @@ directly inside `PureLift`'s loan graph:
 lists `[p1, p2, p3, p4, ...]` into `[.seq p1 p2, .seq p3 p4, ...]` and
 odd-length lists into `[p1, .seq p2 p3, ...]`) in a single pass while
 preserving left-to-right sequencing order. -/
-@[expose] def mergePlanPairs (ps : List (FlowPlan Val)) : List (FlowPlan Val) :=
+@[expose] noncomputable def mergePlanPairs (ps : List (FlowPlan Val)) : List (FlowPlan Val) :=
   let step :=
     ps.foldr
       (fun p (acc : Option (FlowPlan Val) × List (FlowPlan Val)) =>
@@ -3880,7 +3887,7 @@ preserving left-to-right sequencing order. -/
 /-- Assemble a list of `PrimAction Val` steps into a balanced `.seq` tree via
 bottom-up pairwise merging (`natFold` + `List.foldr`) so evaluation closure
 depth scales logarithmically without duplicating recursive continuations. -/
-@[expose] def actionsToPlan (acts : List (PrimAction Val)) : FlowPlan Val :=
+@[expose] noncomputable def actionsToPlan (acts : List (PrimAction Val)) : FlowPlan Val :=
   let plans0 : List (FlowPlan Val) :=
     acts.foldr (fun a acc => .act a :: acc) []
   let merged : List (FlowPlan Val) :=
@@ -3939,7 +3946,7 @@ structure SlotCapState where
   hasInit : Bool
 
 /-- Read `SlotCapState` for MIR local `l` (defaulting to inactive). -/
-@[expose] def getSlotCap (caps : List SlotCapState) (l : Nat) : SlotCapState :=
+@[expose] noncomputable def getSlotCap (caps : List SlotCapState) (l : Nat) : SlotCapState :=
   match mirListGet? caps l with
   | some c => c
   | none => ⟨false, false⟩
@@ -3952,7 +3959,7 @@ structure SlotCapState where
   | none => caps
 
 /-- Retire an active `mirInitCap` loan on `l` and mark `l` dead. -/
-@[expose] def retireSlotCapActions (numLocals l : Nat) (caps : List SlotCapState) :
+@[expose] noncomputable def retireSlotCapActions (numLocals l : Nat) (caps : List SlotCapState) :
     List (PrimAction Val) × List SlotCapState :=
   let c := getSlotCap caps l
   let initActs : List (PrimAction Val) :=
@@ -3961,7 +3968,7 @@ structure SlotCapState where
 
 /-- Allocate fresh live storage for MIR local `l` of type `ty`, matching
 `Trusted.MirSemantics.liveUninitSlot ty`. -/
-@[expose] def allocLiveUninitActions (argCnt numLocals l : Nat) (ty : MirTy) :
+@[expose] noncomputable def allocLiveUninitActions (argCnt numLocals l : Nat) (ty : MirTy) :
     List (PrimAction Val) × SlotCapState :=
   match mirLiveUninitSlot ty with
   | .immediate (some zstVal) =>
@@ -3976,7 +3983,7 @@ structure SlotCapState where
 entry in lockstep with `Trusted.MirSemantics.initLocalsLoop` (enforcing
 `mirCheckVal` on parameter slots `1 .. argCnt` so standalone `evalFnValue`
 calls fail closed on ill-typed or uninhabited `MirTy.never` arguments). -/
-@[expose] def mirInitEntryLocalsLoop (body : Body) (argCnt numLocals idx : Nat)
+@[expose] noncomputable def mirInitEntryLocalsLoop (body : Body) (argCnt numLocals idx : Nat)
     (tys : List MirTy) : List (PrimAction Val) × List SlotCapState :=
   tys.foldr
     (fun ty ih curIdx =>
@@ -4001,7 +4008,7 @@ calls fail closed on ill-typed or uninhabited `MirTy.never` arguments). -/
 
 /-- Retire all remaining active local capability loans across `idx .. idx +
 count - 1` at `Return` via `natFold`. -/
-@[expose] def retireRangeActions (numLocals idx count : Nat)
+@[expose] noncomputable def retireRangeActions (numLocals idx count : Nat)
     (caps : List SlotCapState) : List (PrimAction Val) :=
   natFold
     (fun _ _ => [])
@@ -4014,7 +4021,7 @@ count - 1` at `Return` via `natFold`. -/
 `mirIsPrimitiveReadableTy` when `requirePrimitive = true`, rejecting static
 `.unsupported` constants with `none`, mapping runtime `.undefined` constant UB
 to `.fail`, and retiring `mirInitCap` on non-ZST `Operand.move`. -/
-@[expose] def liftMirOperand (bodyLocals : List MirTy) (numLocals scratch : Nat)
+@[expose] noncomputable def liftMirOperand (bodyLocals : List MirTy) (numLocals scratch : Nat)
     (requirePrimitive : Bool) (caps : List SlotCapState) (opnd : Operand) :
     Option (MirTy × List (PrimAction Val) × List SlotCapState) :=
   match opnd with
@@ -4071,7 +4078,7 @@ to `.fail`, and retiring `mirInitCap` on non-ZST `Operand.move`. -/
 /-- Lift an `Rvalue` (including `Rvalue.cast` with `CastKind.intToInt` and
 `Rvalue.discriminant` on admitted fieldless enums and `core::cmp::Ordering`) so
 its evaluated result lands in `mirOp1Slot numLocals`. -/
-@[expose] def liftMirRvalue (numLocals : Nat) (bodyLocals : List MirTy) (dstTy : MirTy)
+@[expose] noncomputable def liftMirRvalue (numLocals : Nat) (bodyLocals : List MirTy) (dstTy : MirTy)
     (caps : List SlotCapState) (rval : Rvalue) :
     Option (List (PrimAction Val) × List SlotCapState) :=
   match rval with
@@ -4154,7 +4161,7 @@ its evaluated result lands in `mirOp1Slot numLocals`. -/
 `dstTy`, checking `mirCheckVal` and requiring `dstLocal` to have active storage
 (writing through `mirInitCap` when dead so `PureLift` rejects writes to dead
 locals). -/
-@[expose] def writeDstLocalActions (argCnt numLocals dstLocal : Nat) (dstTy : MirTy)
+@[expose] noncomputable def writeDstLocalActions (argCnt numLocals dstLocal : Nat) (dstTy : MirTy)
     (caps : List SlotCapState) : List (PrimAction Val) × List SlotCapState :=
   let checkedRhs : RvalOp Val :=
     .unary (fun v => if mirCheckVal v dstTy then some v else none)
@@ -4169,7 +4176,7 @@ locals). -/
      setSlotCap caps dstLocal ⟨true, true⟩)
 
 /-- Lift a single `StatementKind` in a straight-line MIR basic block. -/
-@[expose] def liftMirStmt (argCnt numLocals : Nat) (bodyLocals : List MirTy)
+@[expose] noncomputable def liftMirStmt (argCnt numLocals : Nat) (bodyLocals : List MirTy)
     (caps : List SlotCapState) (stmt : StatementKind) :
     Option (List (PrimAction Val) × List SlotCapState) :=
   match stmt with
@@ -4200,7 +4207,7 @@ locals). -/
 
 /-- Lift a sequence of MIR statements into `PrimAction Val` steps via
 `List.foldr`. -/
-@[expose] def liftMirStmtList (argCnt numLocals : Nat) (bodyLocals : List MirTy)
+@[expose] noncomputable def liftMirStmtList (argCnt numLocals : Nat) (bodyLocals : List MirTy)
     (caps : List SlotCapState) (stmts : List StatementKind) :
     Option (List (PrimAction Val) × List SlotCapState) :=
   stmts.foldr
@@ -4217,7 +4224,7 @@ locals). -/
 /-- Algorithmically translate a single-block straight-line
 `Trusted.MirAst.Program` (`bb0` terminating with `TerminatorKind.return_`) into
 `(plan, retExpr)`. -/
-@[expose] def liftStraightLineMir (p : Program) :
+@[expose] noncomputable def liftStraightLineMir (p : Program) :
     Option (FlowPlan Val × RvalOp Val) :=
   match mirListGet? p.bodies p.entryDefId with
   | none => none
@@ -4256,7 +4263,7 @@ locals). -/
 /-- Unpack `liftStraightLineMir p` with a dummy fallback; coupling predicates
 always require `liftStraightLineMir p = some (plan, retExpr)`, which refutes the
 `none` case. -/
-@[expose] def liftedPlanOrSkip (p : Program) : FlowPlan Val × RvalOp Val :=
+@[expose] noncomputable def liftedPlanOrSkip (p : Program) : FlowPlan Val × RvalOp Val :=
   match liftStraightLineMir p with
   | some pair => pair
   | none => (.skip, .constVal .unit)

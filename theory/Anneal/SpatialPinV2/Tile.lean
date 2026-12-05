@@ -60,10 +60,9 @@ ceiling-shift bounds, and interlaced `MBAFF` field-row bounds over
    - `fieldActiveRows`, `fieldActiveRows_sum`, `mbaff_fieldRow_inBounds`, and
      `mbaff_bottom_ceil_oob_odd` (catching odd-height bottom-field OOB).
 
-All authored definitions are computable (`0` `noncomputable`, `0`
-`._unsafe_rec`, `0` `omega`, `0` `decide`) and every authored declaration
-compiles using at most `[propext]` (`0` `Classical.choice`, `0` `Quot.sound`).
--/
+All authored definitions are kernel-reducible (`0` `._unsafe_rec`, `0` `omega`,
+`0` `decide`) and every authored declaration compiles using at most `[propext]`
+(`0` `Classical.choice`, `0` `Quot.sound`). -/
 
 namespace Anneal.SpatialPinV2
 
@@ -146,22 +145,23 @@ private theorem natEq_of_beq_sp : ∀ {a b : Nat}, Nat.beq a b = true → a = b
   | _ + 1, 0, h => Bool.noConfusion h
   | _ + 1, _ + 1, h => congrArg Nat.succ (natEq_of_beq_sp h)
 
-/-- Computable lookup in a `List CodecMeta` registry by `codecId` via
+/-- Kernel-reducible lookup in a `List CodecMeta` registry by `codecId` via
 `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def lookupCodecMeta (reg : List CodecMeta) (id : Nat) :
+@[expose] noncomputable def lookupCodecMeta (reg : List CodecMeta) (id : Nat) :
     Option CodecMeta :=
   List.foldr
     (fun m acc => if Nat.beq m.codecId id then some m else acc)
     none reg
 
-/-- Computable membership test for `codecId` in a `List CodecMeta` registry via
-`List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def registryHasId (reg : List CodecMeta) (id : Nat) : Bool :=
+/-- Kernel-reducible membership test for `codecId` in a `List CodecMeta`
+registry via `List.foldr` (`0` `._unsafe_rec`). -/
+@[expose] noncomputable def registryHasId (reg : List CodecMeta) (id : Nat) : Bool :=
   List.foldr (fun m ih => Nat.beq m.codecId id || ih) false reg
 
-/-- Computable uniqueness check on a `List CodecMeta` registry via `List.foldr`
-(`0` `._unsafe_rec`): returns `true` iff no two entries share a `codecId`. -/
-@[expose] def checkRegistryUniqueIds (reg : List CodecMeta) : Bool :=
+/-- Kernel-reducible uniqueness check on a `List CodecMeta` registry via
+`List.foldr` (`0` `._unsafe_rec`): returns `true` iff no two entries share a
+`codecId`. -/
+@[expose] noncomputable def checkRegistryUniqueIds (reg : List CodecMeta) : Bool :=
   (List.foldr
     (fun m acc =>
       (!registryHasId acc.2 m.codecId && acc.1, m :: acc.2))

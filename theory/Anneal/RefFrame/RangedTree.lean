@@ -23,10 +23,9 @@ open Anneal.ByteSubLens
 /-!
 # Ranged Tree Borrows Frame Protectors & Commutation (`RangedTree`)
 
-Provides an LCNF-computable (`0` `noncomputable`, `0` `._unsafe_rec`, `0`
-`omega`) ranged Tree Borrows access and frame-exit protector model (all
-authored declarations compile with zero axioms `[]`; Lean-synthesized `.injEq`
-helpers use `propext`):
+Provides a kernel-reducible (`0` `._unsafe_rec`, `0` `omega`) ranged Tree
+Borrows access and frame-exit protector model (all authored declarations compile
+with zero axioms `[]`; Lean-synthesized `.injEq` helpers use `propext`):
 
 1. **3-arm `TbPermission.associatedAccess` & `TbLocationState.performAccess`:**
    Matches Miri's 6-state permission tables and `.Cell => none`,
@@ -59,8 +58,7 @@ helpers use `propext`):
    `RangedBorrowTree` commute to the identical tree state.
 -/
 
-/-- Structural `@Nat.rec` eliminator (`0` `noncomputable`, `0` `._unsafe_rec`).
--/
+/-- Structural `@Nat.rec` eliminator (`0` `._unsafe_rec`). -/
 @[expose] def natFold {α : Type} (zero : α) (succ : Nat → α → α) (n : Nat) : α
     :=
   @Nat.rec (fun _ => α) zero succ n
@@ -242,14 +240,14 @@ structure TbTopoNode where
   [⟨0, none⟩, ⟨1, some 0⟩, ⟨2, some 0⟩]
 
 /-- Looks up `tag` in `topo` via `List.foldr`. -/
-@[expose] def findTopoNode (tag : Nat) (topo : List TbTopoNode) : Option
+@[expose] noncomputable def findTopoNode (tag : Nat) (topo : List TbTopoNode) : Option
     TbTopoNode :=
   topo.foldr (fun nd acc => if Nat.beq nd.tag tag then some nd else acc) none
 
-/-- Computable bounded ancestor walk (`0` `noncomputable`, `0` `._unsafe_rec`):
-returns `true` iff `ancTag == curTag` or `ancTag` is reached within `fuel`
-`parentTag` steps from `curTag`. -/
-@[expose] def tbIsAncestorOrSelf (topo : List TbTopoNode) (fuel ancTag curTag :
+/-- Kernel-reducible bounded ancestor walk (`0` `._unsafe_rec`): returns `true`
+iff `ancTag == curTag` or `ancTag` is reached within `fuel` `parentTag` steps
+from `curTag`. -/
+@[expose] noncomputable def tbIsAncestorOrSelf (topo : List TbTopoNode) (fuel ancTag curTag :
     Nat) :
     Bool :=
   (natFold
@@ -265,8 +263,8 @@ returns `true` iff `ancTag == curTag` or `ancTag` is reached within `fuel`
           | some pTag => ih pTag)
     fuel) curTag
 
-/-- Computable `Nat` list membership test. -/
-@[expose] def natListMem (x : Nat) (xs : List Nat) : Bool :=
+/-- Kernel-reducible `Nat` list membership test. -/
+@[expose] noncomputable def natListMem (x : Nat) (xs : List Nat) : Bool :=
   xs.foldr (fun y acc => Nat.beq x y || acc) false
 
 /-- Contiguous byte-range segment `[offset, offset + length)` carrying per-tag
@@ -285,7 +283,7 @@ structure RangedBorrowTree where
   segments : List RangeSegment
 
 /-- Looks up `tag`'s `TbLocationState` inside a segment's `nodeStates`. -/
-@[expose] def lookupLocState (tag : Nat) (states : List (Nat × TbLocationState))
+@[expose] noncomputable def lookupLocState (tag : Nat) (states : List (Nat × TbLocationState))
     :
     Option TbLocationState :=
   states.foldr
@@ -293,7 +291,7 @@ structure RangedBorrowTree where
     none
 
 /-- Checks that every tag in `topo` has an entry in `states`. -/
-@[expose] def segCoversTopology (topo : List TbTopoNode)
+@[expose] noncomputable def segCoversTopology (topo : List TbTopoNode)
     (states : List (Nat × TbLocationState)) : Bool :=
   topo.foldr
     (fun nd acc =>
@@ -317,7 +315,7 @@ inductive SegFoldStatus where
   | invErr (nodeTag : Nat)
 
 /-- Updates every entry matching `tag` in `states` to `st'`. -/
-@[expose] def updateLocState (tag : Nat) (st' : TbLocationState)
+@[expose] noncomputable def updateLocState (tag : Nat) (st' : TbLocationState)
     (states : List (Nat × TbLocationState)) : List (Nat × TbLocationState) :=
   states.foldr
     (fun entry acc =>
@@ -326,7 +324,7 @@ inductive SegFoldStatus where
 
 /-- Bounded ancestor-chain walk from `curTag` to a `parentTag = none` root,
 returning `none` on missing topology nodes or exhausted `fuel`. -/
-@[expose] def ancestorChain? (topo : List TbTopoNode) (fuel curTag : Nat) :
+@[expose] noncomputable def ancestorChain? (topo : List TbTopoNode) (fuel curTag : Nat) :
     Option (List Nat) :=
   (natFold
     (fun _ => none)
@@ -344,7 +342,7 @@ returning `none` on missing topology nodes or exhausted `fuel`. -/
 
 /-- Short-circuiting single-node transition step inside `performSegmentAccess`.
 -/
-@[expose] def stepSegNode (protectedTags : List Nat) (kind : TbAccessKind)
+@[expose] noncomputable def stepSegNode (protectedTags : List Nat) (kind : TbAccessKind)
     (rel : TbAccessRelatedness)
     (acc : List (Nat × TbLocationState) × SegFoldStatus) (ndTag : Nat) :
     List (Nat × TbLocationState) × SegFoldStatus :=
@@ -368,7 +366,7 @@ short-circuiting order (`actorTag` and its ancestors before foreign nodes),
 failing closed with `.missingState` if `actorTag` is absent from `topo` or any
 topology or ancestor-chain tag lacks an entry in `seg.nodeStates`, and leaving
 unvisited nodes untouched after the first error. -/
-@[expose] def performSegmentAccess (topo : List TbTopoNode) (protectedTags :
+@[expose] noncomputable def performSegmentAccess (topo : List TbTopoNode) (protectedTags :
     List Nat)
     (seg : RangeSegment) (actorTag : Nat) (kind : TbAccessKind)
     (mode : TbChildrenVisitMode) : SegmentAccessOutcome :=
@@ -419,7 +417,7 @@ unvisited nodes untouched after the first error. -/
 
 /-- Splits any segment straddling `cut` into `[offset, cut)` and
 `[cut, offset + length)`. -/
-@[expose] def splitSegmentsAt (cut : Nat) (segs : List RangeSegment) :
+@[expose] noncomputable def splitSegmentsAt (cut : Nat) (segs : List RangeSegment) :
     List RangeSegment :=
   segs.foldr
     (fun seg acc =>
@@ -449,7 +447,7 @@ structure RangedAccessResult where
 leaving disjoint segments (`Anneal.ByteSubLens.rangesDisjoint`) untouched,
 enforcing contiguous non-overlapping tiling (`seg.offset = off + covered`),
 and tracking covered byte length. -/
-@[expose] def stepRangedSegment (topo : List TbTopoNode) (protTags : List Nat)
+@[expose] noncomputable def stepRangedSegment (topo : List TbTopoNode) (protTags : List Nat)
     (off len actorTag : Nat) (kind : TbAccessKind) (mode : TbChildrenVisitMode)
     (acc : List RangeSegment × Nat × RangedAccessStatus) (seg : RangeSegment) :
     List RangeSegment × Nat × RangedAccessStatus :=
@@ -483,7 +481,7 @@ gaps or overlap and every topology/local-chain tag to appear in each touched
 segment; otherwise this returns `.UncoveredOrMissingTag`. Zero-length accesses
 on a known tag return `.Completed`. (`.SkipChildrenOfAccessed` is intended only
 for protector-exit accesses.) -/
-@[expose] def performRangedAccess (tree : RangedBorrowTree) (off len actorTag :
+@[expose] noncomputable def performRangedAccess (tree : RangedBorrowTree) (off len actorTag :
     Nat)
     (kind : TbAccessKind) (mode : TbChildrenVisitMode) : RangedAccessResult :=
   match findTopoNode actorTag tree.topology with
@@ -526,7 +524,7 @@ structure ProtectorReleaseResult where
 for `calleeTag` across all `accessed = true` segments while keeping all
 co-frame tags in `tree.protectedTags`. Fails closed with `.MissingTag` when
 `tree.segments` is empty or any segment omits a topology tag. -/
-@[expose] def releaseProtectorKeepProtected (tree : RangedBorrowTree) (calleeTag
+@[expose] noncomputable def releaseProtectorKeepProtected (tree : RangedBorrowTree) (calleeTag
     : Nat) :
     ProtectorReleaseResult :=
   match findTopoNode calleeTag tree.topology with
@@ -574,7 +572,7 @@ co-frame tags in `tree.protectedTags`. Fails closed with `.MissingTag` when
 
 /-- Removes `frameTags` from `tree.protectedTags` after implicit exit accesses
 succeed. -/
-@[expose] def endCallRemoveProtectors (tree : RangedBorrowTree) (frameTags :
+@[expose] noncomputable def endCallRemoveProtectors (tree : RangedBorrowTree) (frameTags :
     List Nat) :
     RangedBorrowTree :=
   { tree with
@@ -585,7 +583,7 @@ succeed. -/
 `tree.protectedTags` (failing closed with `.MissingTag`), runs
 `releaseProtectorKeepProtected` across `frameTags` while all `frameTags` remain
 protected, then strips `frameTags` via `endCallRemoveProtectors`. -/
-@[expose] def exitFrameWithProtectors (tree : RangedBorrowTree) (frameTags :
+@[expose] noncomputable def exitFrameWithProtectors (tree : RangedBorrowTree) (frameTags :
     List Nat) :
     ProtectorReleaseResult :=
   let relOut :=

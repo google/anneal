@@ -81,7 +81,7 @@ compositional `Anneal.Core.FixedByteCodec` codecs:
   (layoutOfTyV2 ty).map LayoutData.size
 
 /-- Sum of a list of natural numbers via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def sumNats (xs : List Nat) : Nat :=
+@[expose] noncomputable def sumNats (xs : List Nat) : Nat :=
   xs.foldr Nat.add 0
 
 @[simp] theorem sumNats_nil : sumNats [] = 0 := rfl
@@ -1513,19 +1513,19 @@ end ReprCSchema
 /-! ## 4. Raw Little-Endian Byte Decoders and Descriptor Canaries -/
 
 /-- Pure little-endian `BitVec (sz * 8)` decoder over raw `List UInt8`. -/
-@[expose] def decodeRawLeBits (sz : Nat) (bs : List UInt8) : BitVec (sz * 8) :=
+@[expose] noncomputable def decodeRawLeBits (sz : Nat) (bs : List UInt8) : BitVec (sz * 8) :=
   BitVec.ofNat (sz * 8) (fromLeBytes (bs.map UInt8.toBitVec))
 
 /-- Pure little-endian `u16` decoder from a 2-byte `List UInt8`. -/
-@[expose] def decodeLe16 (bs : List UInt8) : BitVec 16 :=
+@[expose] noncomputable def decodeLe16 (bs : List UInt8) : BitVec 16 :=
   decodeRawLeBits 2 bs
 
 /-- Pure little-endian `u32` decoder from a 4-byte `List UInt8`. -/
-@[expose] def decodeLe32 (bs : List UInt8) : BitVec 32 :=
+@[expose] noncomputable def decodeLe32 (bs : List UInt8) : BitVec 32 :=
   decodeRawLeBits 4 bs
 
 /-- Pure little-endian `u64` decoder from an 8-byte `List UInt8`. -/
-@[expose] def decodeLe64 (bs : List UInt8) : BitVec 64 :=
+@[expose] noncomputable def decodeLe64 (bs : List UInt8) : BitVec 64 :=
   decodeRawLeBits 8 bs
 
 theorem uintBvCodec_little_decode_rawAllocBytes (sz : Nat) (hPos : 0 < sz)
@@ -1631,7 +1631,7 @@ structure PackedDescVal where
 
 /-- Pure fieldwise little-endian decoder for `SplitDescVal` over 16 raw bytes.
 -/
-@[expose] def decodeSplitDesc (bs : List UInt8) : SplitDescVal :=
+@[expose] noncomputable def decodeSplitDesc (bs : List UInt8) : SplitDescVal :=
   { addr := decodeLe64 (bs.take 8)
   , len := decodeLe32 ((bs.drop 8).take 4)
   , flags := decodeLe16 ((bs.drop 12).take 2)
@@ -1639,7 +1639,7 @@ structure PackedDescVal where
 
 /-- Pure fieldwise little-endian decoder for `PackedDescVal` over 16 raw bytes.
 -/
-@[expose] def decodePackedDesc (bs : List UInt8) : PackedDescVal :=
+@[expose] noncomputable def decodePackedDesc (bs : List UInt8) : PackedDescVal :=
   { addr := decodeLe64 (bs.take 8)
   , len := decodeLe32 ((bs.drop 8).take 4)
   , id := decodeLe16 ((bs.drop 12).take 2)

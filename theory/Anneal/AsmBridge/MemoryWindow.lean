@@ -30,9 +30,9 @@ open Anneal.AsmBridge.FlagsAndStack
 /-!
 # Exposed MIR Memory Windows, Byte-Bridge Soundness, & 2D Strided Patches
 
-Zero-TCB (`0` `noncomputable`, `0` `._unsafe_rec`, axioms `⊆ {propext}`)
-memory-window isolation and byte-level read/write bridge built directly atop
-live `Trusted.MirModel` and `Trusted.MirSemantics.Memory`:
+Zero-TCB (`0` `._unsafe_rec`, axioms `⊆ {propext}`) memory-window isolation and
+byte-level read/write bridge built directly atop live `Trusted.MirModel` and
+`Trusted.MirSemantics.Memory`:
 
 1. **Return-Address Slot & Stack-Scratch Isolation (`ExposedWindowMapWf`):**
    Checks via `List.foldr` explicit `distinctExposedAllocIds`, live MIR
@@ -193,13 +193,13 @@ caller frame / return-address slot. -/
 
 /-- Membership check for `allocId` in an `ExposedMirAlloc` list (`List.foldr`,
 `0` `._unsafe_rec`). -/
-@[expose] def allocIdInExposedMap (id : AllocId)
+@[expose] noncomputable def allocIdInExposedMap (id : AllocId)
     (map : List ExposedMirAlloc) : Bool :=
   map.foldr (fun exp acc => Nat.beq exp.allocId id || acc) false
 
 /-- Explicit duplicate-free `allocId` invariant on `map` (`List.foldr`, `0`
 `._unsafe_rec`). -/
-@[expose] def distinctExposedAllocIds (map : List ExposedMirAlloc) : Bool :=
+@[expose] noncomputable def distinctExposedAllocIds (map : List ExposedMirAlloc) : Bool :=
   (map.foldr
     (fun exp st =>
       (!allocIdInExposedMap exp.allocId st.2 && st.1, exp :: st.2))
@@ -207,7 +207,7 @@ caller frame / return-address slot. -/
 
 /-- Resolve an `ExposedMirAlloc` entry to its live `ByteInterval`
 `[baseAddr, baseAddr + a.bytes.length)` in `m`. -/
-@[expose] def exposedAllocInterval (m : MemoryState)
+@[expose] noncomputable def exposedAllocInterval (m : MemoryState)
     (exp : ExposedMirAlloc) : Option ByteInterval :=
   match lookupMirAlloc exp.allocId m with
   | none => none
@@ -216,7 +216,7 @@ caller frame / return-address slot. -/
 
 /-- Check via `List.foldr` that placement `(id, iv)` is distinct in `allocId`
 and byte-disjoint from every entry in `seen` (`0` `._unsafe_rec`). -/
-@[expose] def exposedDisjointFromSeen (id : AllocId) (iv : ByteInterval)
+@[expose] noncomputable def exposedDisjointFromSeen (id : AllocId) (iv : ByteInterval)
     (seen : List (AllocId × ByteInterval)) : Bool :=
   seen.foldr
     (fun s acc =>
@@ -236,7 +236,7 @@ strictly below `2^spec.pointerBits`, and aligned to `2^alignLog2` (requiring
 /-- Entry-level liveness, non-NULL/alignment/pointer-width validity,
 protected-window disjointness, and pairwise disjointness check (`List.foldr`,
 `0` `._unsafe_rec`). -/
-@[expose] def exposedEntriesWf (m : MemoryState) (spec : AsmStackSpec)
+@[expose] noncomputable def exposedEntriesWf (m : MemoryState) (spec : AsmStackSpec)
     (protWin : ByteInterval) (map : List ExposedMirAlloc) : Bool :=
   (map.foldr
     (fun exp st =>
@@ -275,7 +275,7 @@ protected-window disjointness, and pairwise disjointness check (`List.foldr`,
    `asm!` without per-slot frame splitting, while heap/`.rodata` below the stack
    and buffers above the protected caller frame are admitted).
 5. All exposed entries are pairwise byte-disjoint in address space. -/
-@[expose] def ExposedWindowMapWf (m : MemoryState) (spec : AsmStackSpec)
+@[expose] noncomputable def ExposedWindowMapWf (m : MemoryState) (spec : AsmStackSpec)
     (entrySp retSlotBytes : Nat) (map : List ExposedMirAlloc) : Bool :=
   stackRegionFitsPointerBits spec entrySp retSlotBytes &&
   distinctExposedAllocIds map &&
@@ -316,7 +316,7 @@ theorem exposedWindow_rejects_return_addr_overlap :
 /-! ## Section 2: `AllocByte` Fail-Closed Read & Provenance-Stripping Write -/
 
 /-- Total `List.foldr` byte lookup (`0` `._unsafe_rec`). -/
-@[expose] def getAllocByteAt (bs : List AllocByte) (idx : Nat) :
+@[expose] noncomputable def getAllocByteAt (bs : List AllocByte) (idx : Nat) :
     Option AllocByte :=
   (bs.foldr
     (fun b go k =>
@@ -326,7 +326,7 @@ theorem exposedWindow_rejects_return_addr_overlap :
     (fun _ => none)) idx
 
 /-- Total `List.foldr` single-byte replacement (`0` `._unsafe_rec`). -/
-@[expose] def setAllocByteAt (bs : List AllocByte) (idx : Nat)
+@[expose] noncomputable def setAllocByteAt (bs : List AllocByte) (idx : Nat)
     (v : AllocByte) : Option (List AllocByte) :=
   (bs.foldr
     (fun b (st : List AllocByte × (Nat → Option (List AllocByte))) =>
@@ -357,7 +357,7 @@ theorem replicateAllocByte_length (n : Nat) (b : AllocByte) :
 /-- Resolve raw machine address `addr` against `map` in `m`, returning the
 covering `(Allocation, byteOffset)` iff `baseAddr <= addr < baseAddr + len`
 (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def resolveAddrInMap (m : MemoryState)
+@[expose] noncomputable def resolveAddrInMap (m : MemoryState)
     (map : List ExposedMirAlloc) (addr : Nat) : Option (Allocation × Nat) :=
   map.foldr
     (fun exp acc =>
@@ -375,7 +375,7 @@ covering `(Allocation, byteOffset)` iff `baseAddr <= addr < baseAddr + len`
 only when `addr` resolves to a live allocation in-bounds at
 `AllocByte.init b _`, returning `none` (UB) on `AllocByte.uninit`, dead, OOB,
 or unmapped addresses. -/
-@[expose] def readExposedMachineByte (m : MemoryState)
+@[expose] noncomputable def readExposedMachineByte (m : MemoryState)
     (map : List ExposedMirAlloc) (addr : Nat) : Option UInt8 :=
   match resolveAddrInMap m map addr with
   | none => none
@@ -392,7 +392,7 @@ returning the covering live `(Allocation, byteOffset)` iff `a.live`,
 `baseAddr <= addr`, and `(addr - baseAddr) + len <= a.bytes.length`
 (`List.foldr`, `0` `._unsafe_rec`), matching `resolveExposedMirAccess` for
 both `len = 0` and `len > 0`. -/
-@[expose] def resolveSpanInMap (m : MemoryState)
+@[expose] noncomputable def resolveSpanInMap (m : MemoryState)
     (map : List ExposedMirAlloc) (addr len : Nat) :
     Option (Allocation × Nat) :=
   map.foldr
@@ -412,7 +412,7 @@ both `len = 0` and `len > 0`. -/
 single allocation byte list via `@Nat.rec` (`0` `._unsafe_rec`), failing closed
 on `.uninit` or out-of-bounds offsets (including `len = 0` with
 `off > bs.length`). -/
-@[expose] def readInitBytesFromAlloc (bs : List AllocByte) (off len : Nat) :
+@[expose] noncomputable def readInitBytesFromAlloc (bs : List AllocByte) (off len : Nat) :
     Option (List UInt8) :=
   if !Nat.ble (off + len) bs.length then
     none
@@ -435,7 +435,7 @@ ONCE inside a single live exposed allocation (`off + len <= a.bytes.length`),
 and never short-circuiting `len = 0` (matching `resolveExposedMirAccess` and
 `asmStackAccessValid` for all `len`, including `len = 0`, and rejecting loads
 across two adjacent allocations). -/
-@[expose] def readExposedMachineBytes (spec : AsmStackSpec) (m : MemoryState)
+@[expose] noncomputable def readExposedMachineBytes (spec : AsmStackSpec) (m : MemoryState)
     (map : List ExposedMirAlloc) (addr len : Nat) : Option (List UInt8) :=
   if !addrRangeFitsPointerBits spec addr len then
     none
@@ -447,7 +447,7 @@ across two adjacent allocations). -/
 
 /-- Pure `List.foldr` allocation replacement in `MemoryState` (`0`
 `._unsafe_rec`). -/
-@[expose] def updateMirAlloc (a' : Allocation) (m : MemoryState) :
+@[expose] noncomputable def updateMirAlloc (a' : Allocation) (m : MemoryState) :
     MemoryState :=
   { m with
     allocations :=
@@ -464,7 +464,7 @@ across two adjacent allocations). -/
 /-- Commit a single raw machine byte write `(addr, b)` into exposed MIR memory:
 - fails closed (`none`) on unmapped, OOB, dead, or `.shared` allocations;
 - strips pointer provenance by writing `AllocByte.init b none`. -/
-@[expose] def commitOneMachineByteWrite (m : MemoryState)
+@[expose] noncomputable def commitOneMachineByteWrite (m : MemoryState)
     (map : List ExposedMirAlloc) (w : Nat × UInt8) : Option MemoryState :=
   match resolveAddrInMap m map w.1 with
   | none => none
@@ -478,7 +478,7 @@ across two adjacent allocations). -/
 
 /-- Commit a sequence of raw machine byte writes into exposed MIR memory via
 `List.foldl` (`0` `._unsafe_rec`). -/
-@[expose] def commitMachineByteWrites (m : MemoryState)
+@[expose] noncomputable def commitMachineByteWrites (m : MemoryState)
     (map : List ExposedMirAlloc) (writes : List (Nat × UInt8)) :
     Option MemoryState :=
   writes.foldl
@@ -490,7 +490,7 @@ across two adjacent allocations). -/
 
 /-- Build consecutive `(addr + i, b_i)` write events from a base address and
 byte list (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def mkByteWrites (baseAddr : Nat) (bs : List UInt8) :
+@[expose] noncomputable def mkByteWrites (baseAddr : Nat) (bs : List UInt8) :
     List (Nat × UInt8) :=
   (bs.foldr
     (fun b go cur => (cur, b) :: go (cur + 1))
@@ -1220,7 +1220,7 @@ pixels per row) for sub-block index `idx` (`0..15`, `r = idx / 4`,
 
 /-- Pairwise disjointness of two strided patch interval lists (`0`
 `._unsafe_rec`). -/
-@[expose] def patchesDisjoint (p1 p2 : List ByteInterval) : Bool :=
+@[expose] noncomputable def patchesDisjoint (p1 p2 : List ByteInterval) : Bool :=
   intervalsDisjointFromFrames p1 p2
 
 /-- Enumerate all `n` sub-block patches `[0 .. n - 1]` via `@Nat.rec` (`0`
@@ -1234,7 +1234,7 @@ pixels per row) for sub-block index `idx` (`0..15`, `r = idx / 4`,
 
 /-- Check via `List.foldr` that every pair of distinct patches in `ps` is
 byte-disjoint (`0` `._unsafe_rec`). -/
-@[expose] def allPatchesPairwiseDisjoint
+@[expose] noncomputable def allPatchesPairwiseDisjoint
     (ps : List (List ByteInterval)) : Bool :=
   (ps.foldr
     (fun p st =>
@@ -1242,9 +1242,9 @@ byte-disjoint (`0` `._unsafe_rec`). -/
       (okHere && st.1, p :: st.2))
     (true, [])).1
 
-/-- Computable disjointness check across all 16 (`4 x 4`) sub-blocks of a
+/-- Kernel-reducible disjointness check across all 16 (`4 x 4`) sub-blocks of a
 macroblock at `(base, strideBytes)`. -/
-@[expose] def allSubBlocksDisjoint (base strideBytes : Nat) : Bool :=
+@[expose] noncomputable def allSubBlocksDisjoint (base strideBytes : Nat) : Bool :=
   allPatchesPairwiseDisjoint (allSubBlockPatches base strideBytes 16)
 
 private theorem row_addr_eq (base stride r c k : Nat) :

@@ -36,7 +36,7 @@ AV1 IntraBC / raster superblock sweeps) over `Trusted.MirSemantics.AllocByte`:
 2. **Four-Zone In-Place Stencil Framing (`StencilZone`,
    `OverlapKernelSound`, `[]` zero axioms):**
    - Four-constructor `StencilZone` (`.readOnly`, `.readWrite`, `.writeOnly`,
-     `.frame`) with computable `classifyZone inR inW a` and
+     `.frame`) with kernel-reducible `classifyZone inR inW a` and
      `classifyZone_complete`.
    - `OverlapKernelSound inR inW kernel`: preserves all non-written bytes
      (`.readOnly` and `.frame`), determines all written bytes (`inW`) strictly
@@ -53,11 +53,9 @@ AV1 IntraBC / raster superblock sweeps) over `Trusted.MirSemantics.AllocByte`:
      inW k` via `List.foldr` (`0` `._unsafe_rec`) while framing all untouched
      coordinates.
 
-All authored definitions are computable (`0` `noncomputable`, `0`
-`._unsafe_rec`, `0` `omega`, `0` `decide`) and every authored declaration
-compiles with zero axioms (`[]`; Lean's auto-generated `.injEq` helpers use
-`[propext]`).
--/
+All authored definitions are kernel-reducible (`0` `._unsafe_rec`, `0` `omega`,
+`0` `decide`) and every authored declaration compiles with zero axioms (`[]`;
+Lean's auto-generated `.injEq` helpers use `[propext]`). -/
 
 namespace Anneal.SpatialPinV2
 
@@ -270,13 +268,13 @@ structure CausalStep where
 /-- Runs `steps` sequentially from left to right using `List.foldr` over
 reversed composition (`0` `._unsafe_rec`): `runCausalSteps [s₁, s₂] m =
 s₂.kernel (s₁.kernel m)`. -/
-@[expose] def runCausalSteps (steps : List CausalStep)
+@[expose] noncomputable def runCausalSteps (steps : List CausalStep)
     (m : Nat → AllocByte) : Nat → AllocByte :=
   List.foldr (fun s ih m' => ih (s.kernel m')) (fun m' => m') steps m
 
 /-- Cumulative initialized-coordinate mask after executing `steps` starting
 from initial prefix `pfx₀` (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def causalPrefixAfter (steps : List CausalStep)
+@[expose] noncomputable def causalPrefixAfter (steps : List CausalStep)
     (pfx₀ : Nat → Bool) : Nat → Bool :=
   List.foldr
     (fun s ih pfx => ih (fun a => pfx a || s.inW a))

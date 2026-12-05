@@ -57,7 +57,7 @@ open Anneal.CanonicalDiode
 /-! ## Frame codec -/
 
 /-- Each payload bit `b` becomes `[true, b]`; a final `false` ends the frame. -/
-@[expose] def frameEnc (bits : List Bool) : List Bool :=
+@[expose] noncomputable def frameEnc (bits : List Bool) : List Bool :=
   List.foldr (fun b acc => true :: b :: acc) [false] bits
 
 /-- Frame decoder with an explicit iteration budget. -/
@@ -82,7 +82,7 @@ consumes at least one bit. -/
   frameDecFuel bs.length bs
 
 /-- The frame codec as a prefix codec over bits. -/
-@[expose] def frameCodec : PrefixCodec (List Bool) Bool where
+@[expose] noncomputable def frameCodec : PrefixCodec (List Bool) Bool where
   enc := frameEnc
   dec := frameDec
 
@@ -189,7 +189,7 @@ theorem frameCodec_prefixFree : PrefixFree frameCodec :=
 /-! ## Frame streams -/
 
 /-- Concatenated frames, decoded with the linear iteration budget. -/
-@[expose] def frameStream : Codec (List (List Bool)) (List Bool) :=
+@[expose] noncomputable def frameStream : Codec (List (List Bool)) (List Bool) :=
   listCodec frameCodec
 
 theorem frameStream_decEnc : DecEnc frameStream :=
@@ -213,14 +213,14 @@ theorem frameStream_linear {fuel : Nat} {bs : List Bool}
 
 /-- Greedy frame decoder that stops at the first position where no frame
 parses and drops the remaining bits. -/
-@[expose] def lenientFuel (fuel : Nat) : List Bool → List (List Bool) :=
+@[expose] noncomputable def lenientFuel (fuel : Nat) : List Bool → List (List Bool) :=
   Nat.rec (motive := fun _ => List Bool → List (List Bool))
     (fun _ => [])
     (fun _ ih bs => (frameCodec.dec bs).elim [] (fun r => r.1 :: ih r.2))
     fuel
 
 /-- Lenient upstream parser: accepts every input. -/
-@[expose] def lenientParse (bs : List Bool) : Option (List (List Bool)) :=
+@[expose] noncomputable def lenientParse (bs : List Bool) : Option (List (List Bool)) :=
   some (lenientFuel (bs.length + 1) bs)
 
 theorem lenientFuel_succ (f : Nat) (bs : List Bool) :
@@ -247,7 +247,7 @@ theorem lenientParse_frameStream_enc (msgs : List (List Bool)) :
     (Nat.lt_succ_of_le (length_le_listEnc_length frameCodec_nonEmptyEnc msgs)))
 
 /-- Canonical filter re-emitting the lenient parse through `frameStream`. -/
-@[expose] def diode : CanonicalDiode (List (List Bool)) (List Bool) where
+@[expose] noncomputable def diode : CanonicalDiode (List (List Bool)) (List Bool) where
   parse := lenientParse
   canon := frameStream
 
@@ -255,10 +255,10 @@ theorem lenientParse_frameStream_enc (msgs : List (List Bool)) :
 @[expose] def msgs : List (List Bool) := [[true], [false, true]]
 
 /-- Canonical wire form of `msgs`. -/
-@[expose] def raw1 : List Bool := frameStream.enc msgs
+@[expose] noncomputable def raw1 : List Bool := frameStream.enc msgs
 
 /-- `raw1` followed by one trailing bit that does not form a frame. -/
-@[expose] def raw2 : List Bool := raw1 ++ [true]
+@[expose] noncomputable def raw2 : List Bool := raw1 ++ [true]
 
 theorem raw1_eq : raw1 = [true, true, false, true, false, true, true, false] :=
   rfl
@@ -307,7 +307,7 @@ theorem canary_diode_collapses_trailing_bits :
     CanonicalDiode.filter_idempotent lenientParse_frameStream_enc h2⟩
 
 /-- Canonical wire form of a single frame with payload `[false]`. -/
-@[expose] def raw3 : List Bool := frameStream.enc [[false]]
+@[expose] noncomputable def raw3 : List Bool := frameStream.enc [[false]]
 
 /-- `raw1` and `raw3` parse to distinct ASTs, so `CanonicalDiode.filter_eq_iff`
 forces their filtered outputs apart. -/

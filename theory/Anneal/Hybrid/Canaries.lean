@@ -83,7 +83,7 @@ open Trusted.Framework Anneal.Hybrid
     sound := fun _ _ _ _ _ h => Nat.eq_of_beq_eq_true h }
 
 /-- Take the first producer that returns any candidate, before checking. -/
-@[expose] def naivePreGateChoice {E Y W : Type} (rs : List (RawOutcome E Y W)) :
+@[expose] noncomputable def naivePreGateChoice {E Y W : Type} (rs : List (RawOutcome E Y W)) :
     RawOutcome E Y W :=
   List.foldr
     (fun r acc =>
@@ -548,7 +548,7 @@ theorem canary_hasAcceptedWitness_requires_bodyAt :
 
 /-- A portfolio whose first producer is wrong and whose second proposes `x`,
 with stronger effect guarantees. -/
-@[expose] def portfolio : HybridComponent Nat Unit Nat :=
+@[expose] noncomputable def portfolio : HybridComponent Nat Unit Nat :=
   { mask := totalMask
     run := fun x =>
       firstAccepted eqGate x [.candidate (x + 1) (), .candidate x ()] }

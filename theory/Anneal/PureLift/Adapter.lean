@@ -271,7 +271,7 @@ structure M3Mach (Val : Type) where
 
 /-- True iff neither `p1` nor `p2` is a prefix of the other, witnessing
 non-overlapping sub-place paths within the same allocation slot. -/
-@[expose] def subPathDisjoint (p1 p2 : SubPath) : Bool :=
+@[expose] noncomputable def subPathDisjoint (p1 p2 : SubPath) : Bool :=
   listFold
     (fun _ => false)
     (fun x _ ih ys =>
@@ -284,7 +284,7 @@ non-overlapping sub-place paths within the same allocation slot. -/
 `none` if no cell matches, if multiple cells share `(aid, off, path)`, or if
 another cell at `(aid, off)` has a prefix-overlapping sub-path
 (`!subPathDisjoint c.subPath path`). -/
-@[expose] def m3LookupCell {Val : Type} (aid : AllocId) (off : Offset) (path : SubPath)
+@[expose] noncomputable def m3LookupCell {Val : Type} (aid : AllocId) (off : Offset) (path : SubPath)
     (cells : List (M3Cell Val)) : Option (M3Cell Val) :=
   match
     cells.foldr
@@ -367,7 +367,7 @@ lid` for `.activeMut`, `.shared [lid]` for `.activeShared`). A place under an
 (`.split`) is still shared as a whole, so it is also `.shared [lid]`:
 `m3SpatialModel` then requires a frozen cell, not the unique one it requires
 for `.split`. -/
-@[expose] def effectiveBoundLoanPerm {Val : Type} (lid : LoanId) (phase : LoanPhase Val)
+@[expose] noncomputable def effectiveBoundLoanPerm {Val : Type} (lid : LoanId) (phase : LoanPhase Val)
     (cellPerm : PermTree) : PermTree :=
   match getPathPerm [] cellPerm with
   | .unborrowed =>

@@ -174,13 +174,13 @@ theorem scaleDialect_wellTyped_and_beq_canary (env : Nat → Nat) (q : Nat) :
   rules        := [mulToShlRule]
   entryInhabit := fun _ _ => ⟨0, Nat.zero_le 1024⟩
 
-@[expose] def pass1Gate :=
+@[expose] noncomputable def pass1Gate :=
   mkDialectRulePackGate pack1 (fun _ => 2) ExtDialectOp.beq
     (fun _ _ h => extDialectOp_eq_of_beq h)
     (fun _ _ _ _ h => h)
     (fun _ _ _ _ _ h => h)
 
-@[expose] def pass2Gate :=
+@[expose] noncomputable def pass2Gate :=
   mkDialectRulePackGate pack2 (fun _ => 2) ExtDialectOp.beq
     (fun _ _ h => extDialectOp_eq_of_beq h)
     (fun _ _ _ _ h => h)
@@ -189,7 +189,7 @@ theorem scaleDialect_wellTyped_and_beq_canary (env : Nat → Nat) (q : Nat) :
 /-- Sequential 2-pass pipeline composed directly via
 `Anneal.Backend.composePassGates`: `.ext 7 1 4 -> .core .mulWrap ->
 .core .shl`. -/
-@[expose] def twoPassPipelineGate :
+@[expose] noncomputable def twoPassPipelineGate :
     CertifiedGate ExtDialectOp ExtDialectOp
       (ExtDialectOp × List (RuleStepWitness ExtDialectOp) ×
         List (RuleStepWitness ExtDialectOp))

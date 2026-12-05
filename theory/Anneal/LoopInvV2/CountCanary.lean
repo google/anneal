@@ -564,7 +564,7 @@ end Loop
 /-! ## Specification -/
 
 /-- `count` is statically admitted. -/
-theorem count_admitted : BodyStaticAdmittedV2 countProg countBody = true :=
+theorem count_admitted : BodyStaticAdmittedV2 countProg countBody = true := by
   rfl
 
 /-- A valid query passes one `usize` argument `n < 2^64`. -/

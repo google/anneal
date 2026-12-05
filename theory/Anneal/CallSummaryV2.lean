@@ -60,7 +60,7 @@ abbrev calleeFrameV2 (callee : DefId) (locals : List LocalSlot) (dst : Place)
     retDst? := some dst, retTarget? := some t }
 
 /-- The parameter types of `calleeBody`. -/
-abbrev paramTysV2 (calleeBody : Body) : List MirTy :=
+noncomputable abbrev paramTysV2 (calleeBody : Body) : List MirTy :=
   (calleeBody.locals.drop 1).take calleeBody.argumentCount
 
 /-- A `.call` terminator pushes the callee's entry frame. The hypotheses are

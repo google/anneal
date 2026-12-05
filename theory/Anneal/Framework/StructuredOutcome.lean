@@ -123,7 +123,7 @@ early exits (`brk`, `cont`, `ret`, `raised`) with their mutated heap intact. -/
 
 /-- Fold a statement block left-to-right via `List.foldr` (`0` `._unsafe_rec`).
 -/
-@[expose] def seqStmtList {Val Exc Heap : Type}
+@[expose] noncomputable def seqStmtList {Val Exc Heap : Type}
     (stmts : List (Heap → StmtOut Val Exc Heap)) (h : Heap) :
     StmtOut Val Exc Heap :=
   List.foldr seqStmt StmtOut.normal stmts h
@@ -275,7 +275,7 @@ abbrev DeferAction (Exc Heap : Type) := Option Exc → Heap → Option Exc × He
 
 /-- Drain `defers` in LIFO order (list head = most-recently pushed `defer` runs
 first) via `List.foldr` state-transformer composition (`0` `._unsafe_rec`). -/
-@[expose] def drainLifoDefers {Exc Heap : Type}
+@[expose] noncomputable def drainLifoDefers {Exc Heap : Type}
     (defers : List (DeferAction Exc Heap))
     (pending : Option Exc) (h : Heap) : Option Exc × Heap :=
   List.foldr
@@ -304,7 +304,7 @@ first) via `List.foldr` state-transformer composition (`0` `._unsafe_rec`). -/
 
 /-- Finalize a function body outcome by draining `defers` in LIFO order,
 converting a recovered `.raised` panic into `.ret recoverRet`. -/
-@[expose] def finalizeWithDefers {Val Exc Heap : Type}
+@[expose] noncomputable def finalizeWithDefers {Val Exc Heap : Type}
     (bodyOut : StmtOut Val Exc Heap)
     (defers : List (DeferAction Exc Heap))
     (recoverRet : Val) : StmtOut Val Exc Heap :=

@@ -1275,7 +1275,7 @@ private theorem valsOfPrefixAux_eq_of_agree (env : Nat → Nat)
   AllCtxFactsHold (valsOfPrefix env src.arena src.srcBound)
     (extractProvenFacts src.candidates)
 
-@[expose] def optDagNodeBeq (o1 o2 : Option DagNode) : Bool :=
+@[expose] noncomputable def optDagNodeBeq (o1 o2 : Option DagNode) : Bool :=
   match o1 with
   | none =>
     match o2 with
@@ -1307,16 +1307,16 @@ private theorem eq_of_optDagNodeBeq {o1 o2 : Option DagNode}
   | .addNoOverflow lid rid => Nat.blt lid bound && Nat.blt rid bound
   | .subNoUnderflow lid rid => Nat.blt lid bound && Nat.blt rid bound
 
-@[expose] def checkAllCtxFactsBounded (bound : Nat)
+@[expose] noncomputable def checkAllCtxFactsBounded (bound : Nat)
     (cs : List CtxFact) : Bool :=
   List.foldr (fun f acc => checkCtxFactBounded bound f && acc) true cs
 
-@[expose] def buildCtxTrieAux (cs0 : List CtxFact) (idx0 : Nat)
+@[expose] noncomputable def buildCtxTrieAux (cs0 : List CtxFact) (idx0 : Nat)
     (t0 : IdxTrie CtxFact) : IdxTrie CtxFact :=
   List.foldr (fun f ih idx t => ih (idx + 1) (idxTrieSet t idx f))
     (fun _ t => t) cs0 idx0 t0
 
-@[expose] def buildCtxTrie (cs : List CtxFact) : IdxTrie CtxFact :=
+@[expose] noncomputable def buildCtxTrie (cs : List CtxFact) : IdxTrie CtxFact :=
   buildCtxTrieAux cs 0 .leaf
 
 private theorem treeCtxFact_of_prefix (env : Nat → Nat)
@@ -1369,7 +1369,7 @@ private theorem buildCtxTrieAux_holds (env : Nat → Nat)
 permitting candidate arenas to synthesize new target nodes at `≥ srcBound`.
 `wSize := binSeqSize` counts `.single` step leaves while total traversal work is
 bounded by `binSeqFoldOpt`'s `fuel = 17` cap (`depth ≤ 16`). -/
-@[expose] def treeBlockOptGate (maxStepsPerNode : Nat) :
+@[expose] noncomputable def treeBlockOptGate (maxStepsPerNode : Nat) :
     CertifiedGate TreeSourceBlockUnit TreeCompiledBlockUnit
       (BinSeq (Nat × TreeStep))
       (fun _ => True)

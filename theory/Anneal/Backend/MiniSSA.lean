@@ -120,7 +120,7 @@ theorem ssaParam_eq_of_beq {a b : SsaParam} (h : SsaParam.beq a b = true) :
       dsimp only [SsaParam.beq] at h
       rw [nat_eq_of_beq (bool_and_left h), ssaTy_eq_of_beq (bool_and_right h)]
 
-@[expose] def ssaParamListBeq (xs0 ys0 : List SsaParam) : Bool :=
+@[expose] noncomputable def ssaParamListBeq (xs0 ys0 : List SsaParam) : Bool :=
   List.foldr
     (fun x ih ys =>
       match ys with
@@ -150,13 +150,13 @@ theorem eq_of_ssaParamListBeq :
   | some v => v
 
 /-- Look up an argument register list left-to-right (`List.foldr`). -/
-@[expose] def lookupSsaRegs (locals : IdxTrie (ValOutcome Nat))
+@[expose] noncomputable def lookupSsaRegs (locals : IdxTrie (ValOutcome Nat))
     (regs : List Nat) : List (ValOutcome Nat) :=
   List.foldr (fun r acc => getSsaReg locals r :: acc) [] regs
 
 /-- Bind formal block parameters against incoming block arguments (`none` on
 arity mismatch; `List.foldr`, `0` `._unsafe_rec`, `0` wildcards). -/
-@[expose] def bindBlockParams (params : List SsaParam)
+@[expose] noncomputable def bindBlockParams (params : List SsaParam)
     (args : List (ValOutcome Nat)) : Option (IdxTrie (ValOutcome Nat)) :=
   List.foldr
     (fun p ih remaining =>
@@ -297,7 +297,7 @@ structure SsaFunc where
 
 /-- Execute one `SsaInst` over `(env, locals)`. Traps and UB halt immediately
 while `.ok` and `.poison` are recorded in `locals[dst]`. -/
-@[expose] def execSsaInst (env : Nat → Nat) (inst : SsaInst)
+@[expose] noncomputable def execSsaInst (env : Nat → Nat) (inst : SsaInst)
     (locals : IdxTrie (ValOutcome Nat)) :
     ValOutcome (IdxTrie (ValOutcome Nat)) :=
   match inst with
@@ -312,7 +312,7 @@ while `.ok` and `.poison` are recorded in `locals[dst]`. -/
 
 /-- Execute an instruction list left-to-right via `List.foldr` (`0`
 `._unsafe_rec`, `0` wildcards). -/
-@[expose] def execSsaInsts (env : Nat → Nat) (insts : List SsaInst)
+@[expose] noncomputable def execSsaInsts (env : Nat → Nat) (insts : List SsaInst)
     (locals0 : IdxTrie (ValOutcome Nat)) :
     ValOutcome (IdxTrie (ValOutcome Nat)) :=
   List.foldr
@@ -409,7 +409,7 @@ theorem execSsaInsts_noTrapOrUB (env : Nat → Nat) :
         (execSsaInst_noTrapOrUB env i hL hStep) hEx
 
 /-- Evaluate an `SsaTerm` into `Trusted.MirSemantics.StepResult`. -/
-@[expose] def evalSsaTerm (locals : IdxTrie (ValOutcome Nat)) :
+@[expose] noncomputable def evalSsaTerm (locals : IdxTrie (ValOutcome Nat)) :
     SsaTerm → StepResult (Nat × List (ValOutcome Nat)) (ValOutcome Nat)
   | .ret r => .done (getSsaReg locals r)
   | .jump target args => .step (target, lookupSsaRegs locals args)
@@ -424,7 +424,7 @@ theorem execSsaInsts_noTrapOrUB (env : Nat → Nat) :
     | .immediateUB => .done .immediateUB
 
 /-- Execute one complete basic-block step of `SsaFunc`. -/
-@[expose] def ssaStep (fn : SsaFunc) (env : Nat → Nat)
+@[expose] noncomputable def ssaStep (fn : SsaFunc) (env : Nat → Nat)
     (st : Nat × List (ValOutcome Nat)) :
     StepResult (Nat × List (ValOutcome Nat)) (ValOutcome Nat) :=
   match idxTrieGet fn.blocks st.1 with
@@ -440,7 +440,7 @@ theorem execSsaInsts_noTrapOrUB (env : Nat → Nat) :
       | .immediateUB => .done .immediateUB
 
 /-- Fuel-bounded CFG runner (`@Nat.rec`, `none` means fuel exhausted). -/
-@[expose] def evalSsaCfgFuel (fn : SsaFunc) (env : Nat → Nat) (fuel : Nat)
+@[expose] noncomputable def evalSsaCfgFuel (fn : SsaFunc) (env : Nat → Nat) (fuel : Nat)
     (st : Nat × List (ValOutcome Nat)) : Option (ValOutcome Nat) :=
   @Nat.rec (fun _ => (Nat × List (ValOutcome Nat)) → Option (ValOutcome Nat))
     (fun _ => none)
@@ -756,15 +756,15 @@ theorem execSsaInsts_wellTyped (env : Nat → Nat) (wMap : Nat → Nat) :
   | .jump target _ => [target]
   | .brIf _ th _ el _ => [th, el]
 
-@[expose] def checkSsaBlockEdges (dt : DomTreeCert) (u : Nat)
+@[expose] noncomputable def checkSsaBlockEdges (dt : DomTreeCert) (u : Nat)
     (b : SsaBlock) : Bool :=
   List.foldr
     (fun v acc => Nat.blt v dt.numBlocks && hasCfgEdge dt.succs u v && acc)
     true (ssaTermSuccs b.term)
 
-/-- Computable certificate ensuring `fn` agrees structurally with `dt` and that
-`checkDomTree dt = true`. -/
-@[expose] def checkSsaDomTree (fn : SsaFunc) (dt : DomTreeCert) : Bool :=
+/-- Kernel-reducible certificate ensuring `fn` agrees structurally with `dt` and
+that `checkDomTree dt = true`. -/
+@[expose] noncomputable def checkSsaDomTree (fn : SsaFunc) (dt : DomTreeCert) : Bool :=
   Nat.beq fn.entry dt.entry &&
   Nat.beq fn.numBlocks dt.numBlocks &&
   checkDomTree dt &&
@@ -1422,13 +1422,13 @@ structure CoreWindowScan where
   startedGuards : Bool
   remGuards     : List CoreGuard
 
-@[expose] def allLtBound (bound : Nat) (xs : List Nat) : Bool :=
+@[expose] noncomputable def allLtBound (bound : Nat) (xs : List Nat) : Bool :=
   List.foldr (fun x acc => Nat.blt x bound && acc) true xs
 
 @[expose] def coreWindowInvalid : CoreWindowScan :=
   { valid := false, nextId := 0, startedGuards := false, remGuards := [] }
 
-@[expose] def coreWindowScanStep (arena : IdxTrie CoreNode)
+@[expose] noncomputable def coreWindowScanStep (arena : IdxTrie CoreNode)
     (st : CoreWindowScan) (inst : SsaInst) : CoreWindowScan :=
   match st.valid with
   | false => coreWindowInvalid
@@ -1461,7 +1461,7 @@ structure CoreWindowScan where
             remGuards := rest }
         | false => coreWindowInvalid
 
-@[expose] def checkSsaInstsCoreWindow (arena : IdxTrie CoreNode) (bound : Nat)
+@[expose] noncomputable def checkSsaInstsCoreWindow (arena : IdxTrie CoreNode) (bound : Nat)
     (expGuards : List CoreGuard) (insts : List SsaInst) : Bool :=
   let st0 : CoreWindowScan :=
     { valid := true, nextId := 0, startedGuards := false, remGuards := expGuards }
@@ -1469,7 +1469,7 @@ structure CoreWindowScan where
   stEnd.valid && Nat.beq stEnd.nextId bound &&
     coreGuardListBeq stEnd.remGuards []
 
-@[expose] def checkSsaBlockCoreRet (arena : IdxTrie CoreNode) (bound : Nat)
+@[expose] noncomputable def checkSsaBlockCoreRet (arena : IdxTrie CoreNode) (bound : Nat)
     (expGuards : List CoreGuard) (retId : Nat) (blk : SsaBlock) : Bool :=
   ssaParamListBeq blk.params [] &&
   checkSsaInstsCoreWindow arena bound expGuards blk.insts &&

@@ -487,7 +487,8 @@ theorem caller_from_call {n : Nat} (hn : n < Nat.pow 2 64) :
 
 /-- `call_bump` is statically admitted. -/
 theorem callBump_admitted :
-    BodyStaticAdmittedV2 callBumpProg callBumpBody = true := rfl
+    BodyStaticAdmittedV2 callBumpProg callBumpBody = true := by
+  rfl
 
 /-- **Canary.** For every `n < 2^64`, `call_bump` on `n` (with no caller
 memory) satisfies `SatisfiesPostV2` (hence `WellFormedV2`), never diverges,

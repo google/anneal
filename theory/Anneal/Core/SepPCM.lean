@@ -29,8 +29,8 @@ open Trusted.MirAst Trusted.MirSemantics
 /-!
 # Constructive Partial Commutative Monoids and Byte Heaplets (`Core.SepPCM`)
 
-Provides a constructive, LCNF-computable (`0` `noncomputable`, `0`
-`._unsafe_rec`, `0` `Quot.sound`) separation algebra core:
+Provides a constructive, kernel-reducible (`0` `._unsafe_rec`, `0` `Quot.sound`)
+separation algebra core:
 
 1. `ExplPCM M`: Explicit Partial Commutative Monoids with Kleene-associative
    partial composition `op : M → M → Option M` and partial cancellativity.
@@ -45,8 +45,8 @@ Provides a constructive, LCNF-computable (`0` `noncomputable`, `0`
    (`ByteFootprint`, `MemDisjointFrame`) directly over `MemoryState`.
 4. `SepAtomTree`, `SepExpr`, `AtomBag`, and reflective `SepAC` multiset-frame
    cancellation built on `BoolCertCut` (`O(log N)` Braun atom lookup plus
-   `O(log N)` radix-2 multiplicity bag `add`/`cancel`/`beq`, `0`
-   `noncomputable`, `hasIR = true`, zero extra axioms).
+   `O(log N)` radix-2 multiplicity bag `add`/`cancel`/`beq`, `0` `._unsafe_rec`,
+   zero extra axioms).
 -/
 
 /-! ## Option Combinators -/
@@ -433,8 +433,8 @@ theorem addrLt_trichotomy (a b : ByteAddr) :
               subst eOff
               exact .inr (.inl rfl)
 
-/-- Association-list lookup over `ByteAddr` keys (`0` `noncomputable`). -/
-@[expose] def lookupEntries {V : Type} (xs : List (ByteAddr × V)) (k : ByteAddr) :
+/-- Association-list lookup over `ByteAddr` keys. -/
+@[expose] noncomputable def lookupEntries {V : Type} (xs : List (ByteAddr × V)) (k : ByteAddr) :
     Option V :=
   List.foldr
     (fun (kv : ByteAddr × V) (rest : Option V) =>
@@ -652,7 +652,7 @@ private theorem mergeDisjointFuel_eq {V : Type} :
 
 /-- Merges two strictly sorted `ByteAddr` entry lists in linear `O(|xs| + |ys|)`
 time (in both LCNF and WHNF), returning `none` on any key collision (`0`
-`noncomputable`, `0` `._unsafe_rec`). -/
+`._unsafe_rec`). -/
 @[expose] def mergeDisjointEntries {V : Type} (xs ys : List (ByteAddr × V)) :
     Option (List (ByteAddr × V)) :=
   mergeDisjointFuel (xs.length + ys.length + 1) xs ys
@@ -1015,8 +1015,8 @@ private theorem mergeDisjointEntries_complete {V : Type}
 
 /-! ## `SortedAssocMap V` and `ByteHeaplet` PCM Instances -/
 
-/-- Boolean strictly-ascending lower-bounded key check (`0` `noncomputable`). -/
-@[expose] def boundedEntriesBool {V : Type} (xs : List (ByteAddr × V)) :
+/-- Boolean strictly-ascending lower-bounded key check. -/
+@[expose] noncomputable def boundedEntriesBool {V : Type} (xs : List (ByteAddr × V)) :
     ByteAddr → Bool :=
   List.foldr
     (fun (kv : ByteAddr × V) (ih : ByteAddr → Bool) (lo : ByteAddr) =>
@@ -1042,8 +1042,8 @@ private theorem boundedEntriesBool_iff {V : Type}
       exact ⟨fun hb => ⟨rfl, (ih kv.1).mp hb⟩,
              fun h => (ih kv.1).mpr h.2⟩
 
-/-- Boolean strictly-ascending key check (`0` `noncomputable`). -/
-@[expose] def isStrictlySortedBool {V : Type} (xs : List (ByteAddr × V)) : Bool :=
+/-- Boolean strictly-ascending key check. -/
+@[expose] noncomputable def isStrictlySortedBool {V : Type} (xs : List (ByteAddr × V)) : Bool :=
   match xs with
   | [] => true
   | kv :: tl => boundedEntriesBool tl kv.1
@@ -1055,7 +1055,7 @@ theorem isStrictlySortedBool_iff {V : Type}
   | nil => exact ⟨fun _ => True.intro, fun _ => rfl⟩
   | cons kv tl => exact boundedEntriesBool_iff tl kv.1
 
-/-- Canonical strictly sorted map over `ByteAddr` keys (`0` `noncomputable`). -/
+/-- Canonical strictly sorted map over `ByteAddr` keys. -/
 structure SortedAssocMap (V : Type) where
   entries : List (ByteAddr × V)
   sorted : IsStrictlySorted entries
@@ -1080,7 +1080,7 @@ private theorem sortedAssocMap_ext {V : Type} {a b : SortedAssocMap V}
   { entries := [(addr, val)], sorted := True.intro }
 
 /-- Key lookup on `SortedAssocMap V`. -/
-@[expose] def SortedAssocMap.lookup {V : Type} (m : SortedAssocMap V) (addr : ByteAddr) :
+@[expose] noncomputable def SortedAssocMap.lookup {V : Type} (m : SortedAssocMap V) (addr : ByteAddr) :
     Option V :=
   lookupEntries m.entries addr
 
@@ -1089,7 +1089,7 @@ private theorem sortedAssocMap_ext {V : Type} {a b : SortedAssocMap V}
   | true, h => some ⟨zs, (isStrictlySortedBool_iff zs).mp h⟩
   | false, _ => none
 
-@[expose] def mkSortedAssocMap? {V : Type}
+@[expose] noncomputable def mkSortedAssocMap? {V : Type}
     (opt : Option (List (ByteAddr × V))) : Option (SortedAssocMap V) :=
   match opt with
   | none => none
@@ -1112,8 +1112,8 @@ private theorem mkSortedAssocMap?_some {V : Type}
   mkSortedFromFlag_true zs hs (isStrictlySortedBool zs) rfl
     ((isStrictlySortedBool_iff zs).mpr hs)
 
-/-- Disjoint merge on `SortedAssocMap V` (`0` `noncomputable`). -/
-@[expose] def SortedAssocMap.merge {V : Type} (a b : SortedAssocMap V) :
+/-- Disjoint merge on `SortedAssocMap V`. -/
+@[expose] noncomputable def SortedAssocMap.merge {V : Type} (a b : SortedAssocMap V) :
     Option (SortedAssocMap V) :=
   mkSortedAssocMap? (mergeDisjointEntries a.entries b.entries)
 
@@ -1129,7 +1129,7 @@ private theorem orElseOpt_assoc {V : Type} (x y z : Option V) :
 
 /-- Constructive `ExplPCM` instance on `SortedAssocMap V` (`propext`-only; `0`
 `Quot.sound`, `0` `Classical.choice`). -/
-@[expose] def sortedAssocPCM (V : Type) : ExplPCM (SortedAssocMap V) where
+@[expose] noncomputable def sortedAssocPCM (V : Type) : ExplPCM (SortedAssocMap V) where
   unit := SortedAssocMap.empty V
   op := SortedAssocMap.merge
   op_comm := fun a b => by
@@ -1345,7 +1345,7 @@ abbrev ByteHeaplet : Type := SortedAssocMap AllocByte
 
 /-- Constructive `ExplPCM` over `ByteHeaplet` (`propext`-only; `0` `Quot.sound`,
 `0` `Classical.choice`). -/
-@[expose] def byteHeapletPCM : ExplPCM ByteHeaplet := sortedAssocPCM AllocByte
+@[expose] noncomputable def byteHeapletPCM : ExplPCM ByteHeaplet := sortedAssocPCM AllocByte
 
 /-- Singleton byte points-to assertion `addr ↦ val`. -/
 @[expose] def bytePointsTo (addr : ByteAddr) (val : AllocByte) :
@@ -1469,7 +1469,7 @@ structure ByteRange where
 /-- Finite write footprint represented as a list of `ByteRange`s. -/
 abbrev ByteFootprint : Type := List ByteRange
 
-/-- Computable footprint membership test (`0` `noncomputable`). -/
+/-- Computable footprint membership test. -/
 @[expose] def ByteFootprint.contains (fp : ByteFootprint) (addr : ByteAddr) : Bool :=
   fp.any (fun r => r.contains addr)
 
@@ -1545,19 +1545,19 @@ theorem MemDisjointFrame.trans {fp : ByteFootprint}
 /-! ## Constructive Reflective `SepAC` Frame Canceler (`BoolCertCut`) -/
 
 /-- Balanced Braun binary tree mapping `Nat` atom indices to `SepProp M`
-assertions (`O(log N)` lookup, `0` `noncomputable`).
+assertions (`O(log N)` lookup).
 
 Inspired by `SepAtomTree` in Apache-2.0 `google-deepmind/code-verification`
 (`arm64-semantics/ProofLib/SepLogic.lean`), using single-argument structural
-recursion on `SepAtomTree` and `cond` so Lean compiles directly with
-`hasIR = true` and zero `noncomputable` definitions. -/
+recursion on `SepAtomTree` and `cond` so Lean compiles directly with `0`
+`._unsafe_rec`. -/
 inductive SepAtomTree (M : Type) : Type where
   | empty : SepAtomTree M
   | node (val : SepProp M) (left right : SepAtomTree M) : SepAtomTree M
 
-/-- `O(depth)` Braun-tree lookup via `@Nat.rec` (`0` `noncomputable`, `0`
-`._unsafe_rec`, `hasIR = true`): index `0` at root, `2*k + 1` in `left` at `k`,
-`2*k + 2` in `right` at `k`; out-of-bounds returns `sepEmp pcm`. -/
+/-- `O(depth)` Braun-tree lookup via `@Nat.rec` (`0` `._unsafe_rec`): index `0`
+at root, `2*k + 1` in `left` at `k`, `2*k + 2` in `right` at `k`; out-of-bounds
+returns `sepEmp pcm`. -/
 @[expose] def SepAtomTree.getAt {M : Type} (pcm : ExplPCM M) (depth : Nat) :
     SepAtomTree M → Nat → SepProp M :=
   @Nat.rec (fun _ => SepAtomTree M → Nat → SepProp M)
@@ -1578,15 +1578,15 @@ inductive SepAtomTree (M : Type) : Type where
     depth
 
 /-- `O(log N)` Braun-tree lookup covering up to `2^20` atoms (`0`
-`noncomputable`, `0` `._unsafe_rec`, `hasIR = true`). -/
+`._unsafe_rec`). -/
 @[expose] def SepAtomTree.get {M : Type} (pcm : ExplPCM M) (t : SepAtomTree M)
     (idx : Nat) : SepProp M :=
   SepAtomTree.getAt pcm 20 t idx
 
-@[expose] def sepUnzipEvenOdd {α : Type} (xs : List α) : List α × List α :=
+@[expose] noncomputable def sepUnzipEvenOdd {α : Type} (xs : List α) : List α × List α :=
   List.foldr (fun x eo => (x :: eo.2, eo.1)) ([], []) xs
 
-@[expose] def sepAtomTreeOfListFuel {M : Type} (fuel : Nat) :
+@[expose] noncomputable def sepAtomTreeOfListFuel {M : Type} (fuel : Nat) :
     List (SepProp M) → SepAtomTree M :=
   @Nat.rec (fun _ => List (SepProp M) → SepAtomTree M)
     (fun _ => .empty)
@@ -1599,7 +1599,7 @@ inductive SepAtomTree (M : Type) : Type where
     fuel
 
 /-- Builds a balanced `SepAtomTree M` from a list of separation assertions. -/
-@[expose] def SepAtomTree.ofList {M : Type} (xs : List (SepProp M)) : SepAtomTree M :=
+@[expose] noncomputable def SepAtomTree.ofList {M : Type} (xs : List (SepProp M)) : SepAtomTree M :=
   sepAtomTreeOfListFuel xs.length xs
 
 /-- Reflected separation-logic formula AST over `Nat` atom indices. -/
@@ -1610,7 +1610,7 @@ inductive SepExpr : Type where
 
 /-- Propositional denotation of `SepExpr` against `env : SepAtomTree M` over
 `pcm`. Marked `noncomputable` solely to avoid emitting compiler `._unsafe_rec`
-auxiliaries; all reflective checkers below are computable (`hasIR = true`). -/
+auxiliaries; all reflective checkers below are kernel-reducible. -/
 @[expose] noncomputable def SepExpr.eval {M : Type} (pcm : ExplPCM M)
     (env : SepAtomTree M) : SepExpr → SepProp M
   | .emp => sepEmp pcm
@@ -1649,8 +1649,7 @@ private theorem sepConj_left_comm {M : Type} (pcm : ExplPCM M)
       (sepEquiv_conj_congr pcm (sepConj_comm pcm P Q) (sepEquiv_refl R))
       (sepConj_assoc pcm Q P R))
 
-/-- Canonical binary radix-2 atom-multiplicity bag (`0` `noncomputable`,
-`0` `._unsafe_rec`, `hasIR = true`).
+/-- Canonical binary radix-2 atom-multiplicity bag (`0` `._unsafe_rec`).
 
 Why a radix-2 multiplicity bag instead of a sorted linked list: comparing or
 merging 256-element `List Nat`s reaches Lean's default `maxRecDepth = 512`
@@ -1674,9 +1673,8 @@ canceled bags compare equal to `.empty` structurally. -/
   | _ + 1 => .node l c r
 
 /-- Fuel-bounded structural equality on `AtomBag` via `@Nat.rec` (`0`
-`noncomputable`, `0` `._unsafe_rec`, `hasIR = true`). Returns `false` on any
-`.node` at fuel `0` so `beqAt fuel a b = true` unconditionally implies `a = b`.
--/
+`._unsafe_rec`). Returns `false` on any `.node` at fuel `0` so
+`beqAt fuel a b = true` unconditionally implies `a = b`. -/
 @[expose] def AtomBag.beqAt (fuel : Nat) : AtomBag → AtomBag → Bool :=
   @Nat.rec (fun _ => AtomBag → AtomBag → Bool)
     (fun a b =>
@@ -1721,8 +1719,7 @@ private theorem atomBag_eq_of_beqAt :
           atomBag_eq_of_beqAt h]
 
 /-- Fuel-bounded pointwise multiset addition on `AtomBag` via `@Nat.rec` (`0`
-`noncomputable`, `0` `._unsafe_rec`, `hasIR = true`), failing closed (`none`)
-if two `.node`s exceed `fuel`. -/
+`._unsafe_rec`), failing closed (`none`) if two `.node`s exceed `fuel`. -/
 @[expose] def AtomBag.addAt (fuel : Nat) : AtomBag → AtomBag → Option AtomBag :=
   @Nat.rec (fun _ => AtomBag → AtomBag → Option AtomBag)
     (fun a b =>
@@ -1744,8 +1741,8 @@ if two `.node`s exceed `fuel`. -/
     fuel
 
 /-- Fuel-bounded pointwise multiset common-atom cancellation on `AtomBag` via
-`@Nat.rec` (`0` `noncomputable`, `0` `._unsafe_rec`, `hasIR = true`), returning
-`some (lhsRem, rhsRem)` with all shared multiplicities canceled. -/
+`@Nat.rec` (`0` `._unsafe_rec`), returning `some (lhsRem, rhsRem)` with all
+shared multiplicities canceled. -/
 @[expose] def AtomBag.cancelAt (fuel : Nat) :
     AtomBag → AtomBag → Option (AtomBag × AtomBag) :=
   @Nat.rec (fun _ => AtomBag → AtomBag → Option (AtomBag × AtomBag))
@@ -1785,14 +1782,13 @@ if two `.node`s exceed `fuel`. -/
     fuel
 
 /-- Builds the singleton `AtomBag` for atom index `idx` (exact for all
-`idx < 2^20 - 1 = 1,048,575`, `0` `noncomputable`, `0` `._unsafe_rec`). -/
+`idx < 2^20 - 1 = 1,048,575`, `0` `._unsafe_rec`). -/
 @[expose] def AtomBag.singleton (idx : Nat) : AtomBag :=
   bagSingletonFuel 20 (idx + 1)
 
-/-- Compiles a `SepExpr` into its canonical `AtomBag` multiset via `@Nat.rec`
-up to AST depth `fuel` (`0` `noncomputable`, `0` `._unsafe_rec`,
-`hasIR = true`), failing closed (`none`) if AST depth exceeds `fuel` or any
-atom index reaches `2^20 - 1`. -/
+/-- Compiles a `SepExpr` into its canonical `AtomBag` multiset via `@Nat.rec` up
+to AST depth `fuel` (`0` `._unsafe_rec`), failing closed (`none`) if AST depth
+exceeds `fuel` or any atom index reaches `2^20 - 1`. -/
 @[expose] def SepExpr.toBagAt (fuel : Nat) : SepExpr → Option AtomBag :=
   @Nat.rec (fun _ => SepExpr → Option AtomBag)
     (fun _ => none)
@@ -2216,8 +2212,7 @@ structure SepACEquivCert where
   rhs : SepExpr
 
 /-- Computable reflective AC-equivalence checker for `SepExpr` (`0`
-`noncomputable`, `0` `._unsafe_rec`, `hasIR = true`, `O(log N)` radix-bag
-depth). -/
+`._unsafe_rec`, `O(log N)` radix-bag depth). -/
 @[expose] def sepACCheckEquiv (cert : SepACEquivCert) : Bool :=
   match cert.lhs.toBagAt 32 with
   | none => false
@@ -2258,8 +2253,8 @@ structure SepACCancelCert where
   lhsRem : SepExpr
   rhsRem : SepExpr
 
-/-- Computable reflective multiset-frame canceler checker (`0` `noncomputable`,
-`0` `._unsafe_rec`, `hasIR = true`, `O(log N)` radix-bag depth). -/
+/-- Computable reflective multiset-frame canceler checker (`0` `._unsafe_rec`,
+`O(log N)` radix-bag depth). -/
 @[expose] def sepACCheckCancel (cert : SepACCancelCert) : Bool :=
   match cert.lhs.toBagAt 32 with
   | none => false

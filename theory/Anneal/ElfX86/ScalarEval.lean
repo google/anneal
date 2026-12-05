@@ -958,7 +958,7 @@ without dereferencing `[rsp]` or transferring control to the caller. -/
 (`0` `._unsafe_rec`). -/
 @[expose] def evalSeq (insns : List (Nat × ScalarInsn)) (st : ScalarState) :
     Option ScalarState :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun item cont s =>
       match stepScalar s item.2 item.1 with
       | none => none
@@ -2483,7 +2483,9 @@ private theorem writeGpOpnd_reg_preserved (st st' : ScalarState)
 private theorem beq_false_of_listAny_singleton {g r : Gpr}
     (h : listAny (fun x => Gpr.beq x r) [g] = false) :
     Gpr.beq g r = false := by
-  dsimp only [listAny, List.foldr] at h
+  dsimp only [listAny] at h
+  rw [Anneal.InitLemmas.listFoldrComp_cons] at h
+  dsimp only [Anneal.InitLemmas.listFoldrComp] at h
   cases hb : Gpr.beq g r with
   | false => rfl
   | true => rw [hb] at h; nomatch h
@@ -2491,7 +2493,10 @@ private theorem beq_false_of_listAny_singleton {g r : Gpr}
 private theorem beq_false_of_listAny_pair {g1 g2 r : Gpr}
     (h : listAny (fun x => Gpr.beq x r) [g1, g2] = false) :
     Gpr.beq g1 r = false ∧ Gpr.beq g2 r = false := by
-  dsimp only [listAny, List.foldr] at h
+  dsimp only [listAny] at h
+  rw [Anneal.InitLemmas.listFoldrComp_cons,
+    Anneal.InitLemmas.listFoldrComp_cons] at h
+  dsimp only [Anneal.InitLemmas.listFoldrComp] at h
   cases h1 : Gpr.beq g1 r with
   | true => rw [h1] at h; nomatch h
   | false =>
@@ -2752,8 +2757,10 @@ private theorem listAny_beq_false_of_listAll_not_cs (gs : List Gpr) (r : Gpr)
   induction gs with
   | nil => rfl
   | cons g rest ih =>
-    dsimp only [listAll, List.foldr] at hAll
-    dsimp only [listAny, List.foldr]
+    dsimp only [listAll] at hAll
+    rw [Anneal.InitLemmas.listFoldrComp_cons] at hAll
+    dsimp only [listAny]
+    rw [Anneal.InitLemmas.listFoldrComp_cons]
     have hNe : Gpr.beq g r = false := by
       cases hb : Gpr.beq g r with
       | false => rfl
@@ -2789,8 +2796,10 @@ theorem evalSeq_calleeSaved_preserved (insns : List (Nat × ScalarInsn))
   | cons hd tl ih =>
     cases hd with
     | mk len ins =>
-      dsimp only [evalSeq, List.foldr] at hEval
-      dsimp only [listAll, List.foldr] at hPres
+      dsimp only [evalSeq] at hEval
+      rw [Anneal.InitLemmas.listFoldrComp_cons] at hEval
+      dsimp only [listAll] at hPres
+      rw [Anneal.InitLemmas.listFoldrComp_cons] at hPres
       cases hStep : stepScalar st ins len with
       | none => rw [hStep] at hEval; nomatch hEval
       | some st1 =>
@@ -2806,8 +2815,10 @@ private theorem listFind_satisfies_listAll {α : Type} (p q : α → Bool)
   induction xs with
   | nil => nomatch hFind
   | cons hd tl ih =>
-    dsimp only [listFind?, List.foldr] at hFind
-    dsimp only [listAll, List.foldr] at hAll
+    dsimp only [listFind?] at hFind
+    rw [Anneal.InitLemmas.listFoldrComp_cons] at hFind
+    dsimp only [listAll] at hAll
+    rw [Anneal.InitLemmas.listFoldrComp_cons] at hAll
     cases hp : p hd with
     | true =>
       rw [wsIteTrue hp] at hFind; injection hFind with hEq; subst hEq
@@ -2877,8 +2888,10 @@ theorem evalSeq_append (xs ys : List (Nat × ScalarInsn))
   | cons hd tl ih =>
     cases hd with
     | mk len ins =>
-      dsimp only [List.cons_append, evalSeq, List.foldr] at h1
-      dsimp only [List.cons_append, evalSeq, List.foldr]
+      dsimp only [List.cons_append, evalSeq] at h1
+      rw [Anneal.InitLemmas.listFoldrComp_cons] at h1
+      dsimp only [List.cons_append, evalSeq]
+      rw [Anneal.InitLemmas.listFoldrComp_cons]
       cases hStep : stepScalar st ins len with
       | none => rw [hStep] at h1; nomatch h1
       | some stNext =>

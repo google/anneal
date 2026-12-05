@@ -22,9 +22,8 @@ open Anneal.InitLemmas
 /-!
 # Constructive `< ω^ω` Cantor Normal Form Ordinals (`Anneal.CnfOrd.Ord`)
 
-Zero-axiom (`[]`), foundation-only (`prelude` + `Init.*`), LCNF-computable
-(`0` `noncomputable`, `0` `._unsafe_rec`, `0` `omega`) Cantor Normal Form
-ordinal algebra below `ω^ω`:
+Zero-axiom (`[]`), foundation-only (`prelude` + `Init.*`), kernel-reducible (`0`
+`._unsafe_rec`, `0` `omega`) Cantor Normal Form ordinal algebra below `ω^ω`:
 
 1. **Canonical representation & strict linear order (`CnfOrd`, `isCanonicalCnf`,
    `cnfCmp`, `cnfLt`, `cnfBle`, `cnf_eq_of_coeff_eq`, `cnfLt_of_coeff_drop`):**
@@ -115,7 +114,7 @@ private theorem natBle_of_lt_false (a b : Nat) (h : Nat.blt a b = false) :
 private theorem natBlt_irrefl (a : Nat) : Nat.blt a a = false :=
   (nat_blt_false_iff a a).mpr (Nat.le_refl a)
 
-@[expose] def listFoldAux {α β : Type} (nil : β) (cons : α → List α → β → β)
+@[expose] noncomputable def listFoldAux {α β : Type} (nil : β) (cons : α → List α → β → β)
     (xs : List α) : List α × β :=
   List.foldr (fun x acc => (x :: acc.1, cons x acc.1 acc.2)) ([], nil) xs
 
@@ -126,7 +125,7 @@ private theorem listFoldAux_fst {α β : Type} (nil : β)
   | nil => rfl
   | cons x _ ih => exact congrArg (List.cons x) ih
 
-@[expose] def listFold {α β : Type} (nil : β) (cons : α → List α → β → β)
+@[expose] noncomputable def listFold {α β : Type} (nil : β) (cons : α → List α → β → β)
     (xs : List α) : β :=
   (listFoldAux nil cons xs).2
 
@@ -255,12 +254,12 @@ representing `∑_i ω^{exp_i} · coeff_i`. -/
 abbrev CnfOrd : Type := List (Nat × Nat)
 
 /-- `true` iff every term exponent in `xs` is strictly below `bound`. -/
-@[expose] def cnfAllBelow (bound : Nat) (xs : CnfOrd) : Bool :=
+@[expose] noncomputable def cnfAllBelow (bound : Nat) (xs : CnfOrd) : Bool :=
   xs.foldr (fun p ih => natLt p.1 bound && ih) true
 
 /-- `true` iff `xs` is in canonical Cantor Normal Form: strictly descending
 exponents `e_0 > e_1 > ...` and strictly positive coefficients `c_i > 0`. -/
-@[expose] def isCanonicalCnf (xs : CnfOrd) : Bool :=
+@[expose] noncomputable def isCanonicalCnf (xs : CnfOrd) : Bool :=
   listFold true (fun p tl ih => natLt 0 p.2 && cnfAllBelow p.1 tl && ih) xs
 
 /-- Unfolding equation for `isCanonicalCnf (p :: tl)`. -/
@@ -337,7 +336,7 @@ private theorem termCmpTransLtBle (a b c : Nat × Nat)
         rw [hac2]
 
 /-- Lexicographic three-way comparison on `CnfOrd` term lists. -/
-@[expose] def cnfCmp (xs ys : CnfOrd) : Cmp3 :=
+@[expose] noncomputable def cnfCmp (xs ys : CnfOrd) : Cmp3 :=
   (xs.foldr
     (fun a ih rem =>
       match rem with
@@ -353,14 +352,14 @@ private theorem termCmpTransLtBle (a b c : Nat × Nat)
       | _ :: _ => .lt)) ys
 
 /-- Strict `< ω^ω` Cantor Normal Form ordinal ordering. -/
-@[expose] def cnfLt (xs ys : CnfOrd) : Bool :=
+@[expose] noncomputable def cnfLt (xs ys : CnfOrd) : Bool :=
   match cnfCmp xs ys with
   | .lt => true
   | .eq => false
   | .gt => false
 
 /-- Reflexive `≤` ordering on `CnfOrd`. -/
-@[expose] def cnfBle (xs ys : CnfOrd) : Bool :=
+@[expose] noncomputable def cnfBle (xs ys : CnfOrd) : Bool :=
   match cnfCmp xs ys with
   | .lt => true
   | .eq => true
@@ -576,7 +575,7 @@ theorem cnfBle_antisymm (a b : CnfOrd)
 /-! ## 3. Coefficient Extraction & Highest-Differing-Exponent Descent -/
 
 /-- Total coefficient of `ω^q` in `xs`. -/
-@[expose] def cnfCoeffAt (q : Nat) (xs : CnfOrd) : Nat :=
+@[expose] noncomputable def cnfCoeffAt (q : Nat) (xs : CnfOrd) : Nat :=
   xs.foldr
     (fun p acc => match Nat.beq p.1 q with | true => p.2 + acc | false => acc)
     0
@@ -861,7 +860,7 @@ theorem cnfLt_of_coeff_drop (xs ys : CnfOrd)
 
 /-- Inserts or merges `ω^e · c` into canonical CNF list `xs` (skipping `c = 0`).
 -/
-@[expose] def cnfAddTerm (e c : Nat) (xs : CnfOrd) : CnfOrd :=
+@[expose] noncomputable def cnfAddTerm (e c : Nat) (xs : CnfOrd) : CnfOrd :=
   match c with
   | 0 => xs
   | c' + 1 =>
@@ -875,15 +874,15 @@ theorem cnfLt_of_coeff_drop (xs ys : CnfOrd)
       xs
 
 /-- Normalizes an arbitrary `(exp, coeff)` term list into canonical `CnfOrd`. -/
-@[expose] def cnfNorm (xs : CnfOrd) : CnfOrd :=
+@[expose] noncomputable def cnfNorm (xs : CnfOrd) : CnfOrd :=
   xs.foldr (fun p acc => cnfAddTerm p.1 p.2 acc) []
 
 /-- Hessenberg natural addition `xs ⊕ ys` on `CnfOrd`. -/
-@[expose] def cnfNatAdd (xs ys : CnfOrd) : CnfOrd :=
+@[expose] noncomputable def cnfNatAdd (xs ys : CnfOrd) : CnfOrd :=
   xs.foldr (fun p acc => cnfAddTerm p.1 p.2 acc) (cnfNorm ys)
 
 /-- Alias for Hessenberg natural addition `cnfNatAdd`. -/
-abbrev cnfAddOrd : CnfOrd → CnfOrd → CnfOrd := cnfNatAdd
+noncomputable abbrev cnfAddOrd : CnfOrd → CnfOrd → CnfOrd := cnfNatAdd
 
 private theorem cnfAllBelow_cnfAddTerm (b e c : Nat) (xs : CnfOrd)
     (heb : natLt e b = true) (hxs : cnfAllBelow b xs = true) :

@@ -143,7 +143,7 @@ inductive OriginTag where
 
 /-- Return `true` iff `gaps` contains at least one `isBoundaryAssumption` entry
 (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def hasBoundaryAssumption (gaps : List DisclosedGap) : Bool :=
+@[expose] noncomputable def hasBoundaryAssumption (gaps : List DisclosedGap) : Bool :=
   List.foldr (fun g acc => isBoundaryAssumption g || acc) false gaps
 
 /-- Three-tier verification verdict separating operational run taint (`tainted`)
@@ -156,7 +156,7 @@ inductive ExtVerdict where
 
 /-- Classify a verification run from operational taint, Ring-0 `DisclosedGap`
 entries, and out-of-tree `ExtPluginDisclosure` records. -/
-@[expose] def classifyExtVerdict (taintedRun : Bool)
+@[expose] noncomputable def classifyExtVerdict (taintedRun : Bool)
     (gaps : List DisclosedGap)
     (extPlugins : List ExtPluginDisclosure) : ExtVerdict :=
   match taintedRun with
@@ -199,13 +199,13 @@ match, `0` `_sparseCasesOn`). -/
 
 /-- Return `true` iff `cone` contains any `OriginTag.extensionModel` tag
 (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def coneHasExtension (cone : List OriginTag) : Bool :=
+@[expose] noncomputable def coneHasExtension (cone : List OriginTag) : Bool :=
   List.foldr (fun t acc => isExtensionOrigin t || acc) false cone
 
 /-- Splice `replacementCone` in place of every
 `OriginTag.extensionModel targetId targetSha` occurrence in `cone`
 (`List.foldr`, `0` `._unsafe_rec`, exhaustive 6-arm match). -/
-@[expose] def spliceExtOriginCone (targetId targetSha : String)
+@[expose] noncomputable def spliceExtOriginCone (targetId targetSha : String)
     (replacementCone cone : List OriginTag) : List OriginTag :=
   List.foldr
     (fun t acc =>
@@ -223,7 +223,7 @@ match, `0` `_sparseCasesOn`). -/
 
 /-- Erase disclosures matching `(targetId, targetSha)` from `extPlugins`
 (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def eraseGraduatedPlugin (targetId targetSha : String)
+@[expose] noncomputable def eraseGraduatedPlugin (targetId targetSha : String)
     (extPlugins : List ExtPluginDisclosure) : List ExtPluginDisclosure :=
   List.foldr
     (fun p acc =>
@@ -828,13 +828,13 @@ theorem extStubDischarged_transfers_return
   Nat.beq (claimShapeTag a) (claimShapeTag b)
 
 /-- Check whether `cs` occurs in `xs` (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def claimShapeListContains (cs : ClaimShape)
+@[expose] noncomputable def claimShapeListContains (cs : ClaimShape)
     (xs : List ClaimShape) : Bool :=
   List.foldr (fun x acc => claimShapeEq x cs || acc) false xs
 
 /-- Check whether every shape in `xs` occurs in `ys` (`List.foldr`, `0`
 `._unsafe_rec`). -/
-@[expose] def claimShapesSubset (xs ys : List ClaimShape) : Bool :=
+@[expose] noncomputable def claimShapesSubset (xs ys : List ClaimShape) : Bool :=
   List.foldr (fun x acc => claimShapeListContains x ys && acc) true xs
 
 /-- Universe-monomorphic (`Type 0`) summary of one language node in a multi-hop
@@ -1318,7 +1318,7 @@ theorem edgeBackedBySimConv_blocked_of_vacuous_stub
       exact hEmpty qa0 hDom0
 
 /-- Structural list indexing via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def dagNthOpt {α : Type} (xs0 : List α) (n0 : Nat) : Option α :=
+@[expose] noncomputable def dagNthOpt {α : Type} (xs0 : List α) (n0 : Nat) : Option α :=
   List.foldr
     (fun x ih n =>
       match n with
@@ -1328,7 +1328,7 @@ theorem edgeBackedBySimConv_blocked_of_vacuous_stub
     xs0 n0
 
 /-- Check whether `s` occurs in `xs` (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def strListContains (s : String) (xs : List String) : Bool :=
+@[expose] noncomputable def strListContains (s : String) (xs : List String) : Bool :=
   List.foldr (fun x acc => (x == s) || acc) false xs
 
 /-- Check strict forward topological ordering (`callerIdx < calleeIdx < n`),
@@ -1336,7 +1336,7 @@ non-empty `simConv` provenance, caller non-existential claim discipline
 (`refIds.isEmpty` and `existsWitness ∉ callerNode.claimShapes`), transitive
 claim-shape propagation (`callerNode.claimShapes ⊆ calleeNode.claimShapes`), and
 per-endpoint stub/entry membership across an edge. -/
-@[expose] def checkDagEdgeValid (nodes : List DagNodeSummary)
+@[expose] noncomputable def checkDagEdgeValid (nodes : List DagNodeSummary)
     (e : DagLinkEdge) : Bool :=
   (Nat.blt e.callerIdx e.calleeIdx &&
    Nat.blt e.calleeIdx nodes.length) &&
@@ -1356,13 +1356,13 @@ per-endpoint stub/entry membership across an edge. -/
       !strListContains e.sym calleeNode.stubIds
 
 /-- Check that every edge in `edges` satisfies `checkDagEdgeValid nodes`. -/
-@[expose] def checkDagEdgesValid (nodes : List DagNodeSummary)
+@[expose] noncomputable def checkDagEdgesValid (nodes : List DagNodeSummary)
     (edges : List DagLinkEdge) : Bool :=
   List.foldr (fun e acc => checkDagEdgeValid nodes e && acc) true edges
 
 /-- `true` iff `edges` contains a discharge edge originating at `nodeIdx` for
 symbol `sym`. -/
-@[expose] def dischargedForNode (nodeIdx : Nat) (sym : String)
+@[expose] noncomputable def dischargedForNode (nodeIdx : Nat) (sym : String)
     (edges : List DagLinkEdge) : Bool :=
   List.foldr
     (fun e acc => (Nat.beq e.callerIdx nodeIdx && (e.sym == sym)) || acc)
@@ -1370,7 +1370,7 @@ symbol `sym`. -/
 
 /-- Exhaustive 11-arm single-gap filter erasing `.assumedExternalCallee id`
 strictly when `dischargedForNode nodeIdx id edges = true`. -/
-@[expose] def filterLocalGap (nodeIdx : Nat) (edges : List DagLinkEdge)
+@[expose] noncomputable def filterLocalGap (nodeIdx : Nat) (edges : List DagLinkEdge)
     (g : DisclosedGap) (acc : List DisclosedGap) : List DisclosedGap :=
   match g with
   | .unbridgedSemantics p => .unbridgedSemantics p :: acc
@@ -1390,12 +1390,12 @@ strictly when `dischargedForNode nodeIdx id edges = true`. -/
 
 /-- Compute remaining disclosed gaps for node `nodeIdx` after local stub
 erasure. -/
-@[expose] def localRemainingGaps (nodeIdx : Nat) (edges : List DagLinkEdge)
+@[expose] noncomputable def localRemainingGaps (nodeIdx : Nat) (edges : List DagLinkEdge)
     (gaps : List DisclosedGap) : List DisclosedGap :=
   List.foldr (filterLocalGap nodeIdx edges) [] gaps
 
 /-- Aggregate `localRemainingGaps` across `nodes` starting at index `idx0`. -/
-@[expose] def dagEffectiveGapsFrom (edges : List DagLinkEdge)
+@[expose] noncomputable def dagEffectiveGapsFrom (edges : List DagLinkEdge)
     (nodes0 : List DagNodeSummary) (idx0 : Nat) : List DisclosedGap :=
   List.foldr
     (fun node ih idx =>
@@ -1404,13 +1404,13 @@ erasure. -/
     nodes0 idx0
 
 /-- Total remaining disclosed gaps across a multi-hop verification DAG. -/
-@[expose] def dagEffectiveGaps (nodes : List DagNodeSummary)
+@[expose] noncomputable def dagEffectiveGaps (nodes : List DagNodeSummary)
     (edges : List DagLinkEdge) : List DisclosedGap :=
   dagEffectiveGapsFrom edges nodes 0
 
 /-- Machine-readable `ExtPluginKind.simConv` disclosure ledger emitted by
 discharged `ExtSimConv` edges (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def dagEdgeSimPlugins (edges : List DagLinkEdge) :
+@[expose] noncomputable def dagEdgeSimPlugins (edges : List DagLinkEdge) :
     List ExtPluginDisclosure :=
   List.foldr
     (fun e acc =>

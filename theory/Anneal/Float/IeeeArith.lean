@@ -334,7 +334,7 @@ inductive FloatArithMode : Type where
 
 /-- Quieted NaN candidates converted to `target` from each NaN input
 (`List.foldr` avoids emitting `._unsafe_rec` in Pass-1 `anneal/theory/`). -/
-@[expose] def nanChoicesQuieted (target : IeeeFormat)
+@[expose] noncomputable def nanChoicesQuieted (target : IeeeFormat)
     (inputs : List (IeeeFormat × Nat)) : List Nat :=
   List.foldr
     (fun inp tail =>
@@ -349,7 +349,7 @@ inductive FloatArithMode : Type where
 /-- Unchanged signaling NaN candidates converted to `target` when the lower
 payload bits remain nonzero (`lower ≠ 0` prevents collapsing narrowed SNaNs to
 `±∞`; `List.foldr` avoids `._unsafe_rec`). -/
-@[expose] def nanChoicesSignaling (target : IeeeFormat)
+@[expose] noncomputable def nanChoicesSignaling (target : IeeeFormat)
     (inputs : List (IeeeFormat × Nat)) : List Nat :=
   List.foldr
     (fun inp tail =>
@@ -369,7 +369,7 @@ payload bits remain nonzero (`lower ≠ 0` prevents collapsing narrowed SNaNs to
 
 /-- Expand each candidate NaN into `[cand, -cand]` (independent sign choice;
 `List.foldr` avoids `._unsafe_rec`). -/
-@[expose] def expandNanSigns (target : IeeeFormat)
+@[expose] noncomputable def expandNanSigns (target : IeeeFormat)
     (cands : List Nat) : List Nat :=
   List.foldr
     (fun cand tail => cand :: evalFloatNeg target cand :: tail)
@@ -378,7 +378,7 @@ payload bits remain nonzero (`lower ≠ 0` prevents collapsing narrowed SNaNs to
 
 /-- Ordered list of admissible NaN bit patterns matching
 `Miri.Interpreter.FloatBits.nanChoices`. -/
-@[expose] def nanChoices (target : IeeeFormat)
+@[expose] noncomputable def nanChoices (target : IeeeFormat)
     (inputs : List (IeeeFormat × Nat)) (mode : FloatArithMode) : List Nat :=
   match mode with
   | .deterministic => [preferredNaNBits target]
@@ -389,7 +389,7 @@ payload bits remain nonzero (`lower ≠ 0` prevents collapsing narrowed SNaNs to
     expandNanSigns target cands
 
 /-- Boolean list membership on `Nat` (`List.foldr` avoids `._unsafe_rec`). -/
-@[expose] def natListMem (x : Nat) (ys : List Nat) : Bool :=
+@[expose] noncomputable def natListMem (x : Nat) (ys : List Nat) : Bool :=
   List.foldr (fun y acc => Nat.beq x y || acc) false ys
 
 /-- Relational specification of Rust `as` float-to-float casts

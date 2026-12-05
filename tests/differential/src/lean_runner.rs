@@ -294,10 +294,17 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Anneal.MirWp.Execution",
         ],
     },
+    LeanDagSpec { module: "Anneal.InitLemmas", rel_tree: "theory", deps: &[] },
     LeanDagSpec {
         module: "Anneal.MirTotal.Ops",
         rel_tree: "theory",
-        deps: &["Trusted", "Trusted.MirAst", "Trusted.MirModel", "Trusted.MirSemantics"],
+        deps: &[
+            "Anneal.InitLemmas",
+            "Trusted",
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics",
+        ],
     },
     LeanDagSpec {
         module: "Anneal.MirTotal.StepCore",
@@ -4062,6 +4069,7 @@ fn module_needs_eval_ir(module: &str) -> bool {
         || module.starts_with("Trusted.MirAst.")
         || module == "Trusted.MirModel"
         || module == "Trusted.MirSemantics.State"
+        || module == "Anneal.InitLemmas"
         || module == "Anneal.MirTotal"
         || module.starts_with("Anneal.MirTotal.")
         || module.starts_with("TestRoot.")

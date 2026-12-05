@@ -175,12 +175,12 @@ theorem canary_bridge_lens_laws_and_rejections :
 
 /-! ## 2. Padded `(u16, u8, padUninit 1)` vs. Unpadded `(u16, u8, u8)` -/
 
-@[expose] def paddedU16U8Codec (endian : TargetEndian) :
+@[expose] noncomputable def paddedU16U8Codec (endian : TargetEndian) :
     FixedByteCodec (BitVec 16 × BitVec 8) 4 :=
   FixedByteCodec.padRight
     (FixedByteCodec.prod (u16Codec endian) (u8Codec endian)) 1
 
-@[expose] def unpaddedU16U8U8Codec (endian : TargetEndian) :
+@[expose] noncomputable def unpaddedU16U8U8Codec (endian : TargetEndian) :
     FixedByteCodec (BitVec 16 × (BitVec 8 × BitVec 8)) 4 :=
   FixedByteCodec.prod (u16Codec endian)
     (FixedByteCodec.prod (u8Codec endian) (u8Codec endian))
@@ -346,16 +346,16 @@ theorem lensU8_roundtrip (v : LensTestVal) (x : BitVec 8)
         rfl
     | ref _ _ | branch _ _ _ _ | choice _ _ _ _ _ _ => nomatch h
 
-@[expose] def spatialU32Codec : SpatialCodec LensTestVal :=
+@[expose] noncomputable def spatialU32Codec : SpatialCodec LensTestVal :=
   spatialCodecOfFixedByteCodec 201 (u32Codec .little)
     (uintBvCodec_noProvCodec .little 4 (by decide))
     lensU32ToVal lensValToU32 lensU32_roundtrip
 
-@[expose] def spatialBoolCodec : SpatialCodec LensTestVal :=
+@[expose] noncomputable def spatialBoolCodec : SpatialCodec LensTestVal :=
   spatialCodecOfFixedByteCodec 202 boolCodec
     boolCodec_noProvCodec lensBoolToVal lensValToBool lensBool_roundtrip
 
-@[expose] def spatialPadU8Codec : SpatialCodec LensTestVal :=
+@[expose] noncomputable def spatialPadU8Codec : SpatialCodec LensTestVal :=
   spatialCodecOfFixedByteCodec 203
     (FixedByteCodec.padRight (u8Codec .little) 1)
     (FixedByteCodec.padRight_noProvCodec 1

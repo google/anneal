@@ -304,7 +304,7 @@ with `weightTag := some 0`. -/
 
 /-- Naive single-context stream filter that overwrites the single shared
 context `cur` with the output serializer's post-state (`0` `._unsafe_rec`). -/
-@[expose] def naiveSingleContextStream
+@[expose] noncomputable def naiveSingleContextStream
     (t : DualContextTranscoder PpsCtx PpsCtx MediaUnit MediaWire)
     (ctx : PpsCtx) (pkts : List MediaWire) : Option (PpsCtx × List MediaWire) :=
   List.foldr

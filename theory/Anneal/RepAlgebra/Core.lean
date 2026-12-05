@@ -22,7 +22,7 @@ become `abbrev`s of `Trusted.Layout.*` (with `TargetEndian` aliased to
 `Trusted.MirAst.TargetEndian`) and are deleted.
 
 1. **Declarative divisibility and alignment rounding (`IsDvd`, `IsRoundUp`):**
-   Algorithm-neutral relational contracts paired with computable `alignUp`
+   Algorithm-neutral relational contracts paired with kernel-reducible `alignUp`
    equivalence proofs in `Anneal.RepAlgebra.RoundUp`.
 2. **Explicit target storage parameters (`TargetStorageSpec`):**
    Supplies `storageUnitBits`, `pointerBits`, `endian`, `allocMaxUnits`,
@@ -190,7 +190,7 @@ abbrev FieldIdx := Nat
 abbrev ArrayElemIdx := Nat
 
 /-- Non-recursive total list lookup via `List.foldr` (`0` `._unsafe_rec`). -/
-def listGet? {α : Type} (xs : List α) (idx : Nat) : Option α :=
+noncomputable def listGet? {α : Type} (xs : List α) (idx : Nat) : Option α :=
   List.foldr
     (fun x rest i =>
       match i with
@@ -208,12 +208,12 @@ structure StructFieldSpan where
 
 /-- Project a list of `StructFieldSpan` values to raw `(offset, size)` pairs
 via `List.foldr` (`0` `._unsafe_rec`). -/
-def structFieldNatSpans (spans : List StructFieldSpan) : List (Nat × Nat) :=
+noncomputable def structFieldNatSpans (spans : List StructFieldSpan) : List (Nat × Nat) :=
   List.foldr (fun sp acc => (sp.offset, sp.size) :: acc) [] spans
 
 /-- Return `true` when `(offset, size)` span `a` is disjoint from every span in
 `xs`, ignoring zero-sized spans (`0` `._unsafe_rec`). -/
-def natSpanDisjointWith (a : Nat × Nat) (xs : List (Nat × Nat)) : Bool :=
+noncomputable def natSpanDisjointWith (a : Nat × Nat) (xs : List (Nat × Nat)) : Bool :=
   List.foldr
     (fun b acc =>
       (Nat.beq a.2 0 || Nat.beq b.2 0 ||
@@ -223,7 +223,7 @@ def natSpanDisjointWith (a : Nat × Nat) (xs : List (Nat × Nat)) : Bool :=
 
 /-- Pairwise disjointness of all non-zero-sized `(offset, size)` spans in `xs`
 via `List.foldr` (`0` `._unsafe_rec`). -/
-def natSpansPairwiseDisjoint (xs : List (Nat × Nat)) : Bool :=
+noncomputable def natSpansPairwiseDisjoint (xs : List (Nat × Nat)) : Bool :=
   (List.foldr
     (fun a acc => (natSpanDisjointWith a acc.2 && acc.1, a :: acc.2))
     (true, []) xs).1
@@ -249,7 +249,7 @@ structure ValidStructFieldSpans (extent alignLog2 : Nat)
 
 /-- Build a `Geometry FieldIdx` for a struct from its total byte `size`,
 alignment exponent `alignLog2`, and declaration-order `fieldOffsets`. -/
-def structGeometry (size alignLog2 : Nat)
+noncomputable def structGeometry (size alignLog2 : Nat)
     (fieldOffsets : List Nat) : Geometry FieldIdx :=
   { extent := size
     alignLog2 := alignLog2

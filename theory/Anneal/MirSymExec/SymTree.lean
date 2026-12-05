@@ -157,7 +157,7 @@ structure SymCallCut where
 
 /-- Look up the first matching `SymCallCut` for `callee` (`0` `._unsafe_rec`).
 -/
-@[expose] def findCallCut? (cuts : List SymCallCut) (callee : DefId) :
+@[expose] noncomputable def findCallCut? (cuts : List SymCallCut) (callee : DefId) :
     Option (List SymVal → Option (SymVal × List SymCond)) :=
   cuts.foldr
     (fun c acc => if Nat.beq c.callee callee then some c.summary else acc)

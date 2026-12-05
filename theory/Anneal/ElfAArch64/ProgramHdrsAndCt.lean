@@ -116,7 +116,7 @@ structure Elf64ProgramImage where
 /-! ## 2. Total Helpers (`0` `._unsafe_rec`) -/
 
 /-- Structural list filter via `List.foldr`. -/
-@[expose] def listFilter {α : Type} (p : α → Bool) (xs : List α) :
+@[expose] noncomputable def listFilter {α : Type} (p : α → Bool) (xs : List α) :
     List α :=
   List.foldr (fun x acc => if p x then x :: acc else acc) [] xs
 
@@ -363,7 +363,7 @@ not this predicate, keeps control flow off them. -/
   vaDisjoint && offDisjoint
 
 /-- Pairwise disjointness across all `PT_LOAD` segments via `List.foldr`. -/
-@[expose] def ptLoadPairwiseDisjoint (segs : List Elf64ProgramHdr) : Bool :=
+@[expose] noncomputable def ptLoadPairwiseDisjoint (segs : List Elf64ProgramHdr) : Bool :=
   (List.foldr (fun s st =>
     (s :: st.1, listAll (ptLoadPairDisjoint s) st.1 && st.2))
     ([], true) segs).2
@@ -377,7 +377,7 @@ executable `PT_LOAD` segment. -/
     execSegs
 
 /-- Extract `(seg, fileBytes)` pairs for exec `PT_LOAD`s (`List.foldr`). -/
-@[expose] def extractExecPayloads? (bs : List UInt8)
+@[expose] noncomputable def extractExecPayloads? (bs : List UInt8)
     (segs : List Elf64ProgramHdr) :
     Option (List (Elf64ProgramHdr × List UInt8)) :=
   List.foldr (fun s acc =>
@@ -394,7 +394,7 @@ program header table, enforcing `W^X`, pairwise disjoint `PT_LOAD` segments,
 exactly one `PT_GNU_STACK` with flags in `{PF_R, PF_R | PF_W}`, zero
 `PT_INTERP`/`PT_DYNAMIC`, at least one 4-byte-aligned executable `PT_LOAD`, and
 4-byte-aligned entry containment. -/
-@[expose] def parseElf64ProgramHdrs? (bs : List UInt8) :
+@[expose] noncomputable def parseElf64ProgramHdrs? (bs : List UInt8) :
     Option Elf64ProgramImage :=
   match parseElf64ImageHeader? bs with
   | none => none
@@ -604,7 +604,7 @@ other than direct `BL`, preventing intra-image `RET x30` redirection. -/
   | _ => none
 
 /-- Decode all executable `PT_LOAD` payloads via structural `List.foldr`. -/
-@[expose] def decodeAllExecPayloads? (cfg : DecodeConfig)
+@[expose] noncomputable def decodeAllExecPayloads? (cfg : DecodeConfig)
     (ps : List (Elf64ProgramHdr × List UInt8)) :
     Option (List (Elf64ProgramHdr × List (Nat × DecodedInsn))) :=
   List.foldr
@@ -619,7 +619,7 @@ other than direct `BL`, preventing intra-image `RET x30` redirection. -/
 
 /-- Collect all decoded instruction start virtual addresses `(seg.pVaddr + e.1)`
 across every executable segment trace. -/
-@[expose] def collectAllStartVas
+@[expose] noncomputable def collectAllStartVas
     (traces : List (Elf64ProgramHdr × List (Nat × DecodedInsn))) : List Nat :=
   List.foldr
     (fun pair acc =>
@@ -639,7 +639,7 @@ transfer (`insnIsUncondTerm`), preventing fallthrough past the payload end. -/
 
 /-- Check `FEAT_DIT` preamble (`NOP`/`BTI` only until `MSR DIT, #1`) starting
 strictly from the instruction at `eEntry` inside its containing segment. -/
-@[expose] def entryDitPreambleOk (eEntry : Nat)
+@[expose] noncomputable def entryDitPreambleOk (eEntry : Nat)
     (seg : Elf64ProgramHdr) (tr : List (Nat × DecodedInsn)) : Bool :=
   let entryRel := eEntry - seg.pVaddr
   let tailTr := listFilter (fun e => Nat.ble entryRel e.1) tr
@@ -675,7 +675,7 @@ unconditional termination on every exec payload), aligns `e_entry` to a decoded
 boundary, enforces zero `SVC`/`HVC`/`SMC`/traps and `FEAT_DIT` constant-time
 opcodes, and (when `requireDitPreamble = true`) enforces `MSR DIT, #1` from
 `e_entry`. -/
-@[expose] def checkElf64ImageZeroSvcAndFeatDit
+@[expose] noncomputable def checkElf64ImageZeroSvcAndFeatDit
     (requireDitPreamble : Bool := false)
     (cfg : DecodeConfig := featDitImageDecodeCfg) (bs : List UInt8) :
     Option Elf64ProgramImage :=

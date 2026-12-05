@@ -162,7 +162,7 @@ in `setVspFromReg`. -/
 was not popped directly (ARM EHABI §9.3), and failing closed on `.refuse`,
 empty/unsorted `popRegs`, reserved register encodings, or stack underflow
 (`List.foldr`, zero `._unsafe_rec`). -/
-@[expose] def execArmUnwindOpsAux (ops : List ArmUnwindOp) (st0 : ArmState)
+@[expose] noncomputable def execArmUnwindOpsAux (ops : List ArmUnwindOp) (st0 : ArmState)
     (wrotePc0 : Bool) : ArmUnwindOutcome :=
   List.foldr
     (fun op ih st wrotePc =>
@@ -174,7 +174,7 @@ empty/unsorted `popRegs`, reserved register encodings, or stack underflow
     (fun st wrotePc => .unwound (finalizeArmUnwind st wrotePc))
     ops st0 wrotePc0
 
-@[expose] def execArmUnwindOps (ops : List ArmUnwindOp) (st0 : ArmState) :
+@[expose] noncomputable def execArmUnwindOps (ops : List ArmUnwindOp) (st0 : ArmState) :
     ArmUnwindOutcome :=
   execArmUnwindOpsAux ops st0 false
 
@@ -197,7 +197,7 @@ structure ExidxEntry where
 
 /-- Verifies `.ARM.exidx` entries are non-empty, sorted, and non-overlapping.
  -/
-@[expose] def exidxTableSortedAux (prevEnd : Nat) (entries : List ExidxEntry) :
+@[expose] noncomputable def exidxTableSortedAux (prevEnd : Nat) (entries : List ExidxEntry) :
     Bool :=
   List.foldr
     (fun e ih cur =>
@@ -205,11 +205,11 @@ structure ExidxEntry where
     (fun _ => true)
     entries prevEnd
 
-@[expose] def exidxTableSorted (entries : List ExidxEntry) : Bool :=
+@[expose] noncomputable def exidxTableSorted (entries : List ExidxEntry) : Bool :=
   exidxTableSortedAux 0 entries
 
 /-- Looks up the `.ARM.exidx` entry covering `pc`. -/
-@[expose] def lookupExidxEntry (entries : List ExidxEntry) (pc : Nat) :
+@[expose] noncomputable def lookupExidxEntry (entries : List ExidxEntry) (pc : Nat) :
     Option ExidxEntry :=
   List.foldr
     (fun e ih =>
@@ -276,7 +276,7 @@ theorem lookupExidxEntry_unique_of_sorted (pc : Nat) :
 
 /-- Looks up an `.ARM.extab` opcode list by index (`List.foldr`, `0`
 `._unsafe_rec`). -/
-@[expose] def lookupExtab (extab : List (List ArmUnwindOp)) (idx : Nat) :
+@[expose] noncomputable def lookupExtab (extab : List (List ArmUnwindOp)) (idx : Nat) :
     Option (List ArmUnwindOp) :=
   List.foldr
     (fun ops ih k =>
@@ -289,7 +289,7 @@ theorem lookupExidxEntry_unique_of_sorted (pc : Nat) :
 /-- Full `.ARM.exidx` + `.ARM.extab` unwind resolution at `pc`. Fails closed
 with `.refused` if the table is not sorted, `pc` is uncovered, or an opcode
 refuses. -/
-@[expose] def unwindArmExidx (entries : List ExidxEntry)
+@[expose] noncomputable def unwindArmExidx (entries : List ExidxEntry)
     (extab : List (List ArmUnwindOp)) (pc : Nat) (st : ArmState) :
     ArmUnwindOutcome :=
   match exidxTableSorted entries with

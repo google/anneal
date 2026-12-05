@@ -46,7 +46,7 @@ open Anneal.InitLemmas
 
 /-- Structural `List` indexing via `List.foldr` emitting zero `._unsafe_rec`
 auxiliaries. -/
-@[expose] def listNthOpt {α : Type} (xs0 : List α) (n0 : Nat) : Option α :=
+@[expose] noncomputable def listNthOpt {α : Type} (xs0 : List α) (n0 : Nat) : Option α :=
   List.foldr
     (fun x ih n =>
       match n with
@@ -100,7 +100,7 @@ structure CandidateFact where
 
 /-- Retain strictly `TrustTier.proven` facts (`List.foldr`, `0` `._unsafe_rec`).
 -/
-@[expose] def extractProvenFacts (cs : List CandidateFact) : List CtxFact :=
+@[expose] noncomputable def extractProvenFacts (cs : List CandidateFact) : List CtxFact :=
   List.foldr
     (fun c acc =>
       match c.tier with
@@ -147,8 +147,9 @@ theorem extractProvenFacts_mem_proven :
     (ctx : List CtxFact) : Prop :=
   ∀ idx f, listNthOpt ctx idx = some f → CtxFactHolds vals f
 
-/-- Executable Boolean witness checker for concrete satisfiability proofs. -/
-@[expose] def evalCtxFactConcrete (vals : List (PoisonOr Nat)) :
+/-- Kernel-reducible Boolean witness checker for concrete satisfiability
+proofs. -/
+@[expose] noncomputable def evalCtxFactConcrete (vals : List (PoisonOr Nat)) :
     CtxFact → Bool
   | .ltPow2 nid exp =>
     match listNthOpt vals nid with
@@ -184,7 +185,7 @@ theorem extractProvenFacts_mem_proven :
           | .poison => false
           | .val wb => Nat.ble wb wa
 
-@[expose] def evalCtxFactsConcrete (vals : List (PoisonOr Nat))
+@[expose] noncomputable def evalCtxFactsConcrete (vals : List (PoisonOr Nat))
     (ctx : List CtxFact) : Bool :=
   List.foldr (fun f acc => evalCtxFactConcrete vals f && acc) true ctx
 
@@ -368,7 +369,7 @@ theorem guardCond_eq_of_beq :
   | .ltPow2 _ _, .subNoUnderflow _ _, h
   | .ltPow2 _ _, .shiftLt64 _, h => nomatch h
 
-@[expose] def guardListBeq (gs1 gs2 : List GuardCond) : Bool :=
+@[expose] noncomputable def guardListBeq (gs1 gs2 : List GuardCond) : Bool :=
   List.foldr
     (fun g1 ih ys =>
       match ys with
@@ -397,7 +398,7 @@ theorem eq_of_guardListBeq :
 /-- Evaluate one `GuardCond` against `vals`: `none` if an operand is missing or
 `.poison` (branching on poison), `some false` on panic abort, `some true` when
 satisfied. -/
-@[expose] def evalGuard (vals : List (PoisonOr Nat)) : GuardCond → Option Bool
+@[expose] noncomputable def evalGuard (vals : List (PoisonOr Nat)) : GuardCond → Option Bool
   | .addNoOverflow lid rid =>
     match listNthOpt vals lid with
     | none => none
@@ -440,7 +441,7 @@ satisfied. -/
       | .val a => some (Nat.blt a (Nat.pow 2 exp))
 
 /-- Evaluate sequential assertion guards left to right (`0` `._unsafe_rec`). -/
-@[expose] def evalGuards (vals : List (PoisonOr Nat))
+@[expose] noncomputable def evalGuards (vals : List (PoisonOr Nat))
     (gs0 : List GuardCond) : Option Bool :=
   List.foldr
     (fun g acc =>
@@ -453,7 +454,7 @@ satisfied. -/
     (some true)
     gs0
 
-@[expose] def hasAddNoOverflowFact (lid rid : Nat)
+@[expose] noncomputable def hasAddNoOverflowFact (lid rid : Nat)
     (ctx : List CtxFact) : Bool :=
   List.foldr
     (fun f acc =>
@@ -464,7 +465,7 @@ satisfied. -/
       hit || acc)
     false ctx
 
-@[expose] def hasSubNoUnderflowFact (lid rid : Nat)
+@[expose] noncomputable def hasSubNoUnderflowFact (lid rid : Nat)
     (ctx : List CtxFact) : Bool :=
   List.foldr
     (fun f acc =>
@@ -475,7 +476,7 @@ satisfied. -/
       hit || acc)
     false ctx
 
-@[expose] def hasLtPow2BoundFact (nid maxExp : Nat)
+@[expose] noncomputable def hasLtPow2BoundFact (nid maxExp : Nat)
     (ctx : List CtxFact) : Bool :=
   List.foldr
     (fun f acc =>
@@ -585,7 +586,7 @@ theorem hasLtPow2BoundFact_sound (nid maxExp : Nat)
         (fun i fc hi => hAll (i + 1) fc hi) hHas
 
 /-- Check whether a single `GuardCond` is entailed by `ctx`. -/
-@[expose] def checkGuardDischarged (g : GuardCond)
+@[expose] noncomputable def checkGuardDischarged (g : GuardCond)
     (ctx : List CtxFact) : Bool :=
   match g with
   | .addNoOverflow lid rid => hasAddNoOverflowFact lid rid ctx
@@ -594,7 +595,7 @@ theorem hasLtPow2BoundFact_sound (nid maxExp : Nat)
   | .ltPow2 nid exp => hasLtPow2BoundFact nid exp ctx
 
 /-- Check that every runtime assertion in `gs` is entailed by `ctx`. -/
-@[expose] def checkGuardsDischarged (gs : List GuardCond)
+@[expose] noncomputable def checkGuardsDischarged (gs : List GuardCond)
     (ctx : List CtxFact) : Bool :=
   List.foldr (fun g acc => checkGuardDischarged g ctx && acc) true gs
 

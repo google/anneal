@@ -4103,7 +4103,7 @@ theorem forceOptionHead_eq {β α : Type} (o : Option β) (k : Option β → α)
 
 /-- Rebuild the spine of `xs`, forcing each element with `fe`, before passing
 it to `k`. -/
-@[expose] def forceListWith {β α : Type}
+@[expose] noncomputable def forceListWith {β α : Type}
     (fe : β → (β → List β → α) → List β → α) (xs : List β)
     (k : List β → α) : α :=
   List.foldr
@@ -4152,7 +4152,7 @@ theorem forceSymSlot_eq {α : Type} (sl : SymSlot)
     | some v => exact forceSymVal_eq v (fun v' => k (.immediate (some v')) tl)
 
 /-- Rebuild a state's block, statement index, and slots. -/
-@[expose] def forceSymState {α : Type} (s : SymState) (k : SymState → α) : α :=
+@[expose] noncomputable def forceSymState {α : Type} (s : SymState) (k : SymState → α) : α :=
   match s with
   | ⟨b, i, ls⟩ =>
     forceNatHead b fun b' => forceNatHead i fun i' =>

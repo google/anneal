@@ -57,7 +57,7 @@ open Anneal.InitLemmas Anneal.MirWp Anneal.CnfOrd
 /-! ## 1. Canonical Two-Term Ordinals (`ω^1 · outer + ω^0 · inner`) -/
 
 /-- Canonical `CnfOrd` encoding `ω^1 * outer + ω^0 * inner`. -/
-@[expose] def cnfLex2 (outer inner : Nat) : CnfOrd :=
+@[expose] noncomputable def cnfLex2 (outer inner : Nat) : CnfOrd :=
   cnfNorm [(1, outer), (0, inner)]
 
 /-- `cnfLex2 outer inner` is always canonical. -/

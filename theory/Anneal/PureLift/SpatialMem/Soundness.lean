@@ -57,12 +57,12 @@ authentication, single-cause guard isolation, and pinned pure-mutation blocking.
 /-! ### `MemoryState` Allocation and Cross-Allocation Framing -/
 
 /-- True iff every allocation ID in `allocs` is strictly below `bound`. -/
-@[expose] def memAllocIdsLt (allocs : List Allocation) (bound : AllocId) : Bool
+@[expose] noncomputable def memAllocIdsLt (allocs : List Allocation) (bound : AllocId) : Bool
     :=
   allocs.foldr (fun a acc => Nat.blt a.allocId bound && acc) true
 
 /-- True iff every initialized provenance ID in `bs` is below `bound`. -/
-@[expose] def bytesProvIdsLt (bs : List AllocByte) (bound : AllocId) : Bool :=
+@[expose] noncomputable def bytesProvIdsLt (bs : List AllocByte) (bound : AllocId) : Bool :=
   bs.foldr
     (fun b acc =>
       match b with
@@ -71,7 +71,7 @@ authentication, single-cause guard isolation, and pinned pure-mutation blocking.
     true
 
 /-- True iff every provenance ID across `allocs` is strictly below `bound`. -/
-@[expose] def memProvIdsLt (allocs : List Allocation) (bound : AllocId) : Bool
+@[expose] noncomputable def memProvIdsLt (allocs : List Allocation) (bound : AllocId) : Bool
     :=
   allocs.foldr (fun a acc => bytesProvIdsLt a.bytes bound && acc) true
 
@@ -475,7 +475,7 @@ private theorem natBeq_zero_of_pos {n : Nat} (h : 0 < n) : Nat.beq n 0 = false :
 /-- Test fixture helper building an authenticated `BodySpatialCtx` whose
 captured `Body.locals` and `adtLocals` side-table match `specs` under
 `idStr`. -/
-@[expose] def mkBodyCtxOfSpecs (idStr : String)
+@[expose] noncomputable def mkBodyCtxOfSpecs (idStr : String)
     (specs : List SpatialTargetSpec) : BodySpatialCtx :=
   { body :=
       { argumentCount := 0
@@ -493,48 +493,48 @@ captured `Body.locals` and `adtLocals` side-table match `specs` under
         0 }
 
 /-- Soundness test fixture `u8U32Ctx1`. -/
-@[expose] def u8U32Ctx1 : BodySpatialCtx :=
+@[expose] noncomputable def u8U32Ctx1 : BodySpatialCtx :=
   mkBodyCtxOfSpecs "u8_u32_1" [paddedU8U32MemCodec.targetTy]
 
 /-- Soundness test fixture `u8U32Ctx2`. -/
-@[expose] def u8U32Ctx2 : BodySpatialCtx :=
+@[expose] noncomputable def u8U32Ctx2 : BodySpatialCtx :=
   mkBodyCtxOfSpecs "u8_u32_2" [.mirTy .unit, paddedU8U32MemCodec.targetTy]
 
 /-- Authenticated `BodySpatialCtx` fixture for `paddedU8U32MemCodec`. -/
-@[expose] def sampleBodyCtx : BodySpatialCtx :=
+@[expose] noncomputable def sampleBodyCtx : BodySpatialCtx :=
   mkBodyCtxOfSpecs "sample_u8_u32"
     [.mirTy .unit, paddedU8U32MemCodec.targetTy,
      .mirTy (.ref .mut paddedU8U32MemCodec.targetTy.toCapturedMirTy)]
 
 /-- Soundness test fixture `provBodyCtx`. -/
-@[expose] def provBodyCtx (expectedProv : AllocId) : BodySpatialCtx :=
+@[expose] noncomputable def provBodyCtx (expectedProv : AllocId) : BodySpatialCtx :=
   mkBodyCtxOfSpecs "prov_ptr"
     [.mirTy .unit, (provPtrPaddedMemCodec expectedProv).targetTy]
 
 /-- Soundness test fixture `zstBodyCtx`. -/
-@[expose] def zstBodyCtx : BodySpatialCtx :=
+@[expose] noncomputable def zstBodyCtx : BodySpatialCtx :=
   mkBodyCtxOfSpecs "zst_2" [.mirTy .unit, .mirTy .unit]
 
 /-- Soundness test fixture `u32SyncCtx`. -/
-@[expose] def u32SyncCtx : BodySpatialCtx :=
+@[expose] noncomputable def u32SyncCtx : BodySpatialCtx :=
   mkBodyCtxOfSpecs "u32_sync"
     [.mirTy .unit, .mirTy (.int .i32 false),
      .mirTy (.ref .mut (.int .i32 false))]
 
 /-- Soundness test fixture `immBoolU32Ctx`. -/
-@[expose] def immBoolU32Ctx : BodySpatialCtx :=
+@[expose] noncomputable def immBoolU32Ctx : BodySpatialCtx :=
   mkBodyCtxOfSpecs "imm_bool_u32" [.mirTy .bool, .mirTy (.int .i32 false)]
 
 /-- Soundness test fixture `immBoolRefCtx`. -/
-@[expose] def immBoolRefCtx : BodySpatialCtx :=
+@[expose] noncomputable def immBoolRefCtx : BodySpatialCtx :=
   mkBodyCtxOfSpecs "imm_bool_ref" [.mirTy .bool, .mirTy (.ref .mut .unit)]
 
 /-- Soundness test fixture `unitU32Ctx`. -/
-@[expose] def unitU32Ctx : BodySpatialCtx :=
+@[expose] noncomputable def unitU32Ctx : BodySpatialCtx :=
   mkBodyCtxOfSpecs "unit_u32" [.mirTy .unit, .mirTy (.int .i32 false)]
 
 /-- Soundness test fixture `deallocReg0Ctx`. -/
-@[expose] def deallocReg0Ctx : BodySpatialCtx :=
+@[expose] noncomputable def deallocReg0Ctx : BodySpatialCtx :=
   mkBodyCtxOfSpecs "dealloc_reg0" [u8U32TargetSpec, .mirTy .unit]
 
 /-- Generic unmodified `freezePaddedToMem` / `reabsorbPaddedFromMem` round-trip
@@ -1937,7 +1937,7 @@ theorem paddedStruct_mem_freeze_mutate_reabsorb_sound
 private theorem execMemoryEmpty_eq : execMemoryEmpty = MemoryState.empty := rfl
 
 /-- Initial `PaddedSymMemState` fixture for `sampleU8U32Init`. -/
-@[expose] def mkSampleU8U32InitState : PaddedSymMemState :=
+@[expose] noncomputable def mkSampleU8U32InitState : PaddedSymMemState :=
   let v := paddedU8U32MemCodec.encodeToSymVal sampleU8U32Init
   { sym :=
       { locals := [⟨.unit, .unborrowed⟩, ⟨v, .mutLocked 0⟩, ⟨mirEncodeRef 0 [], .unborrowed⟩]
@@ -2076,7 +2076,7 @@ theorem padded_padding_non_uniqueness_and_decodeVal_uninit_test :
     rfl, rfl, rfl, hNeR12, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Soundness test fixture `mkProvInitState`. -/
-@[expose] def mkProvInitState (expectedProv : AllocId) : PaddedSymMemState :=
+@[expose] noncomputable def mkProvInitState (expectedProv : AllocId) : PaddedSymMemState :=
   let initS : ProvPtrStruct := ⟨0x10, BitVec.ofNat 64 0x1000⟩
   let v := (provPtrPaddedMemCodec expectedProv).encodeToSymVal initS
   { sym :=
@@ -2178,23 +2178,23 @@ theorem padded_pinned_loan_blocks_pure_mutation_until_reabsorb_test :
   exact Bool.noConfusion (congrArg (Nat.beq 0x11) hBits)
 
 /-- Negative codec fixture with short `encodeValToMem` output. -/
-@[expose] def badShortEncodeCodec : TypedSpatialMemCodec U8U32Struct :=
+@[expose] noncomputable def badShortEncodeCodec : TypedSpatialMemCodec U8U32Struct :=
   { paddedU8U32MemCodec with
     padMask := [false]
     encodeValToMem := fun s => [AllocByte.init s.aByte none] }
 
 /-- Negative codec fixture with short `padMask`. -/
-@[expose] def badShortMaskCodec : TypedSpatialMemCodec U8U32Struct :=
+@[expose] noncomputable def badShortMaskCodec : TypedSpatialMemCodec U8U32Struct :=
   { paddedU8U32MemCodec with
     padMask := [false] }
 
 /-- Negative codec fixture encoding `.uninit` bytes. -/
-@[expose] def badFreezeUninitCodec : TypedSpatialMemCodec U8U32Struct :=
+@[expose] noncomputable def badFreezeUninitCodec : TypedSpatialMemCodec U8U32Struct :=
   { paddedU8U32MemCodec with
     encodeValToMem := fun _ => List.replicate 8 .uninit }
 
 /-- Negative codec fixture encoding mismatched provenance. -/
-@[expose] def badFreezeProvCodec : TypedSpatialMemCodec ProvPtrStruct :=
+@[expose] noncomputable def badFreezeProvCodec : TypedSpatialMemCodec ProvPtrStruct :=
   { provPtrPaddedMemCodec 7 with
     encodeValToMem := provPtrEncode 99 }
 
@@ -2239,7 +2239,7 @@ theorem padded_pinned_loan_blocks_pure_mutation_until_reabsorb_test :
       | _ => none }
 
 /-- Negative codec fixture forging pointer provenance. -/
-@[expose] def badForgingProvCodec : TypedSpatialMemCodec Unit :=
+@[expose] noncomputable def badForgingProvCodec : TypedSpatialMemCodec Unit :=
   { codecId := 8038
     targetTy := .mirTy (.rawPtr .mut (.int .i8 false))
     layout := ⟨8, 3⟩
@@ -2304,13 +2304,13 @@ theorem padded_pinned_loan_blocks_pure_mutation_until_reabsorb_test :
     decodeFromSymVal := fun _ => none }
 
 /-- Permissive `provCheck` pointer codec fixture. -/
-@[expose] def permissiveProvPtrCodec : TypedSpatialMemCodec ProvPtrStruct :=
+@[expose] noncomputable def permissiveProvPtrCodec : TypedSpatialMemCodec ProvPtrStruct :=
   { provPtrPaddedMemCodec 7 with
     codecId := 8039
     provCheck := fun _ => true }
 
 /-- Soundness test fixture `permissiveUninitLawfulDecode`. -/
-@[expose] def permissiveUninitLawfulDecode (bs : List AllocByte) :
+@[expose] noncomputable def permissiveUninitLawfulDecode (bs : List AllocByte) :
     Option U8U32Struct :=
   if !nonPadBytesInitialized u8PadU32Mask bs then
     some sampleU8U32Init
@@ -2318,7 +2318,7 @@ theorem padded_pinned_loan_blocks_pure_mutation_until_reabsorb_test :
     paddedU8U32Decode bs
 
 /-- Soundness test fixture `permissiveUninitLawfulCodec`. -/
-@[expose] def permissiveUninitLawfulCodec : TypedSpatialMemCodec U8U32Struct :=
+@[expose] noncomputable def permissiveUninitLawfulCodec : TypedSpatialMemCodec U8U32Struct :=
   { paddedU8U32MemCodec with
     codecId := 8035
     decodeValFromMem := permissiveUninitLawfulDecode }
@@ -2357,7 +2357,7 @@ theorem permissiveUninitLawfulCodec_lawful :
   else List.replicate 8 (.init 0 (some 2))
 
 /-- Byte decoder for `twoValBorrowCodec`. -/
-@[expose] def twoValBorrowDecode (bs : List AllocByte) : Option Bool :=
+@[expose] noncomputable def twoValBorrowDecode (bs : List AllocByte) : Option Bool :=
   if allocBytesListBeq bs (List.replicate 8 (.init 1 (some 5))) then
     some true
   else if allocBytesListBeq bs (List.replicate 8 (.init 0 (some 2))) then
@@ -2366,7 +2366,7 @@ theorem permissiveUninitLawfulCodec_lawful :
     none
 
 /-- Symbolic encoder for `twoValBorrowCodec`. -/
-@[expose] def twoValBorrowToSymVal (b : Bool) : Val :=
+@[expose] noncomputable def twoValBorrowToSymVal (b : Bool) : Val :=
   if b then mirEncodeRef 5 [] else mirEncodeRef 2 []
 
 /-- Symbolic decoder for `twoValBorrowCodec`. -/
@@ -2378,7 +2378,7 @@ theorem permissiveUninitLawfulCodec_lawful :
   | _ => none
 
 /-- Negative codec fixture smuggling borrow handles. -/
-@[expose] def twoValBorrowCodec : TypedSpatialMemCodec Bool :=
+@[expose] noncomputable def twoValBorrowCodec : TypedSpatialMemCodec Bool :=
   { codecId := 8033
     targetTy := .mirTy (.ref .mut .unit)
     layout := ⟨8, 3⟩
@@ -2390,7 +2390,7 @@ theorem permissiveUninitLawfulCodec_lawful :
     decodeFromSymVal := twoValBorrowFromSymVal }
 
 /-- Soundness test fixture `tamperedBorrowInjectingWitness`. -/
-@[expose] def tamperedBorrowInjectingWitness : SpatialCodec Val where
+@[expose] noncomputable def tamperedBorrowInjectingWitness : SpatialCodec Val where
   codecId := paddedU8U32MemCodec.codecId
   encode v := (paddedLoanWitnessCodec paddedU8U32MemCodec 1 ⟨1, 0⟩).encode v
   decode cells :=
@@ -2506,7 +2506,7 @@ theorem unitCanonicalZstCodec_lawful :
     | _ => none
 
 /-- Negative pointer codec rewriting decoded offsets. -/
-@[expose] def badLenientPtrOffsetCodec : TypedSpatialMemCodec ProvPtrStruct :=
+@[expose] noncomputable def badLenientPtrOffsetCodec : TypedSpatialMemCodec ProvPtrStruct :=
   { provPtrPaddedMemCodec 7 with
     codecId := 8043
     decodeValFromMem := fun bs =>

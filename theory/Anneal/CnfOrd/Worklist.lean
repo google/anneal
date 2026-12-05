@@ -21,9 +21,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.Framework.StepWp Anneal.MirWp
 /-!
 # `< ω^ω` MIR Loop Induction & Multi-Rank Worklists (`Anneal.CnfOrd.Worklist`)
 
-Connects constructive `< ω^ω` Cantor Normal Form accessibility (`cnfAcc_all`)
-to two multi-rank termination surfaces (`0` `noncomputable`, `0` `._unsafe_rec`,
-`0` `omega`):
+Connects constructive `< ω^ω` Cantor Normal Form accessibility (`cnfAcc_all`) to
+two multi-rank termination surfaces (`0` `._unsafe_rec`, `0` `omega`):
 
 1. **`< ω^ω` MIR CFG loop induction (`wpLoop_cnfOrd_exists`,
    `wpLoop_cnfNorm_exists`, `execLoop_cnfNorm_exists`):** Generalizes
@@ -222,7 +221,7 @@ private theorem natLt_add_left_of_ltW (a b r : Nat) (h : natLt a b = true) :
   rw [Nat.add_comm a r, Nat.add_comm b r]
   exact natBle_add_mono_leftW r (a + 1) b h
 
-@[expose] def listFoldAuxW {α β : Type} (nil : β) (cons : α → List α → β → β)
+@[expose] noncomputable def listFoldAuxW {α β : Type} (nil : β) (cons : α → List α → β → β)
     (xs : List α) : List α × β :=
   List.foldr (fun x acc => (x :: acc.1, cons x acc.1 acc.2)) ([], nil) xs
 
@@ -233,7 +232,7 @@ private theorem listFoldAuxW_fst {α β : Type} (nil : β)
   | nil => rfl
   | cons x _ ih => exact congrArg (List.cons x) ih
 
-@[expose] def listFoldW {α β : Type} (nil : β) (cons : α → List α → β → β)
+@[expose] noncomputable def listFoldW {α β : Type} (nil : β) (cons : α → List α → β → β)
     (xs : List α) : β :=
   (listFoldAuxW nil cons xs).2
 
@@ -267,20 +266,20 @@ structure WorklistPool where
   (match Nat.beq (t.rank + t.rank) q with | true => t.remYields | false => 0)
 
 /-- Total exponent-`q` weight across a task list. -/
-@[expose] def tasksWeightAt (q : Nat) (qs : List RankedTask) : Nat :=
+@[expose] noncomputable def tasksWeightAt (q : Nat) (qs : List RankedTask) : Nat :=
   qs.foldr (fun t acc => taskWeightAt q t + acc) 0
 
 /-- Hessenberg CNF contribution of task `t` added onto `acc`. -/
-@[expose] def taskMeasure (t : RankedTask) (acc : CnfOrd) : CnfOrd :=
+@[expose] noncomputable def taskMeasure (t : RankedTask) (acc : CnfOrd) : CnfOrd :=
   cnfAddTerm (t.rank + t.rank + 1) 1
     (cnfAddTerm (t.rank + t.rank) t.remYields acc)
 
 /-- Hessenberg CNF measure of task queue `qs` folded onto `init`. -/
-@[expose] def queueMeasure (qs : List RankedTask) (init : CnfOrd) : CnfOrd :=
+@[expose] noncomputable def queueMeasure (qs : List RankedTask) (init : CnfOrd) : CnfOrd :=
   qs.foldr taskMeasure init
 
 /-- Canonical `< ω^ω` Cantor Normal Form ordinal measure of `WorklistPool`. -/
-@[expose] def poolMeasure (w : WorklistPool) : CnfOrd :=
+@[expose] noncomputable def poolMeasure (w : WorklistPool) : CnfOrd :=
   queueMeasure w.fifoQueue (queueMeasure w.stealDeque [])
 
 private theorem tasksWeightAt_append (q : Nat) (xs ys : List RankedTask) :
@@ -734,7 +733,7 @@ theorem worklist_terminates_all (pol : SpawnPolicy)
 
 /-- `true` iff `ranks` is a strictly descending rank tower
 `r_0 > r_1 > ... > r_d`. -/
-@[expose] def isStrictlyDescendingTower (ranks : List Nat) : Bool :=
+@[expose] noncomputable def isStrictlyDescendingTower (ranks : List Nat) : Bool :=
   listFoldW true
     (fun r tl ih =>
       match tl with
@@ -744,7 +743,7 @@ theorem worklist_terminates_all (pol : SpawnPolicy)
 
 /-- Builds a multi-tier `SpawnPolicy` stepping down a strictly descending rank
 tower `ranks` with uniform `(fanout, childYields)` at each hop. -/
-@[expose] def towerLookupNext (ranks : List Nat) (fanout childYields qRank : Nat) :
+@[expose] noncomputable def towerLookupNext (ranks : List Nat) (fanout childYields qRank : Nat) :
     Nat × Nat × Nat :=
   listFoldW (0, 0, 0)
     (fun r tl ih =>

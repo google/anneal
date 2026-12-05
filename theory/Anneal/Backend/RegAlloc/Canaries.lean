@@ -651,7 +651,7 @@ path (Block 1, untouched `r3`) or slow path (Block 2, uses `r3` across call). -/
       term := .ret 4 }
   ]
 
-@[expose] def shrinkWrapAbi : AbiConfig :=
+@[expose] noncomputable def shrinkWrapAbi : AbiConfig :=
   calleeSaveAbi [{ alloc := .preg r0, width := .w64, vreg := 0 }] [r3] [r0, r1]
 
 @[expose] def shrinkWrapBlockIn : List SymState :=

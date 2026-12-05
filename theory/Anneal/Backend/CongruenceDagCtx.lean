@@ -70,7 +70,7 @@ inductive DagStep where
   | dirRule (r : DirRefineRule) (subst : List Nat) (lhs rhs : Nat)
 
 /-- Check that every child index in `args` is strictly `< bound`. -/
-@[expose] def checkArgsBefore (bound : Nat) (args : List Nat) : Bool :=
+@[expose] noncomputable def checkArgsBefore (bound : Nat) (args : List Nat) : Bool :=
   List.foldr (fun a acc => Nat.blt a bound && acc) true args
 
 theorem checkArgsBefore_lt {bound : Nat} :
@@ -83,24 +83,24 @@ theorem checkArgsBefore_lt {bound : Nat} :
     | tail _ hTl => exact checkArgsBefore_lt xs (bool_and_right hChk) a hTl
 
 /-- Check topological ordering across `ds` starting at node index `idx`. -/
-@[expose] def checkArenaTopoAux (ds0 : List DagNode) (idx0 : Nat) : Bool :=
+@[expose] noncomputable def checkArenaTopoAux (ds0 : List DagNode) (idx0 : Nat) : Bool :=
   List.foldr
     (fun d ih idx => checkArgsBefore idx d.args && ih (idx + 1))
     (fun _ => true)
     ds0 idx0
 
 /-- Check that `arena` is topologically ordered (`arg < nodeId`). -/
-@[expose] def checkArenaTopo (arena : List DagNode) : Bool :=
+@[expose] noncomputable def checkArenaTopo (arena : List DagNode) : Bool :=
   checkArenaTopoAux arena 0
 
 /-- Evaluate one `DagNode` from already-computed prefix values `vals`. -/
-@[expose] def evalNodeFromVals (env : Nat → Nat) (vals : List (PoisonOr Nat))
+@[expose] noncomputable def evalNodeFromVals (env : Nat → Nat) (vals : List (PoisonOr Nat))
     (d : DagNode) : PoisonOr Nat :=
   evalSsaOp env d.op
     (List.map (fun aid => (listNthOpt vals aid).getD .poison) d.args)
 
 /-- Forward topological fold computing one `PoisonOr Nat` per `DagNode`. -/
-@[expose] def evalArenaAux (env : Nat → Nat) (ds0 : List DagNode)
+@[expose] noncomputable def evalArenaAux (env : Nat → Nat) (ds0 : List DagNode)
     (vals0 : List (PoisonOr Nat)) : List (PoisonOr Nat) :=
   List.foldr
     (fun d ih vals => ih (vals ++ [evalNodeFromVals env vals d]))
@@ -114,12 +114,12 @@ theorem evalArenaAux_cons (env : Nat → Nat) (d : DagNode) (ds : List DagNode)
   rfl
 
 /-- Evaluate all nodes in `arena` under variable assignment `env`. -/
-@[expose] def evalArena (env : Nat → Nat) (arena : List DagNode) :
+@[expose] noncomputable def evalArena (env : Nat → Nat) (arena : List DagNode) :
     List (PoisonOr Nat) :=
   evalArenaAux env arena []
 
 /-- Look up the evaluated value of node `nid` (`.poison` if out of bounds). -/
-@[expose] def evalArenaNode (env : Nat → Nat) (arena : List DagNode)
+@[expose] noncomputable def evalArenaNode (env : Nat → Nat) (arena : List DagNode)
     (nid : Nat) : PoisonOr Nat :=
   (listNthOpt (evalArena env arena) nid).getD .poison
 
@@ -267,7 +267,7 @@ matches so Lean compiles directly to primitive `.casesOn` recursors (`0`
 
 /-- Extract a constant literal node's raw value if `nid` is `.lit v` with `[]`.
 -/
-@[expose] def getLitNode (arena : List DagNode) (nid : Nat) : Option Nat :=
+@[expose] noncomputable def getLitNode (arena : List DagNode) (nid : Nat) : Option Nat :=
   match listNthOpt arena nid with
   | none => none
   | some d =>
@@ -326,7 +326,7 @@ theorem getLitNode_eval (env : Nat → Nat) (arena : List DagNode)
       | freeze _ => intro h; cases h
 
 /-- Check congruence child proofs left to right, joining their polarities. -/
-@[expose] def checkCongChildren (as0 : List Nat) (proved : List ProvedClaim)
+@[expose] noncomputable def checkCongChildren (as0 : List Nat) (proved : List ProvedClaim)
     (bs0 : List Nat) (ps0 : List Nat) : Option RelKind :=
   List.foldr
     (fun a ih bs ps =>
@@ -386,7 +386,7 @@ theorem checkCongChildren_cons (a : Nat) (asRest : List Nat)
   rfl
 
 /-- Verify a bidirectional `BiEqRule` step against `arena` and `ctx`. -/
-@[expose] def checkBiRule (arena : List DagNode) (ctx : List CtxFact)
+@[expose] noncomputable def checkBiRule (arena : List DagNode) (ctx : List CtxFact)
     (r : BiEqRule) (subst : List Nat) (lhsId rhsId : Nat) : Bool :=
   match listNthOpt arena lhsId with
   | none => false
@@ -598,7 +598,7 @@ theorem checkCongChildren_cons (a : Nat) (asRest : List Nat)
                   natListBeq nr.args [aId, bId]
 
 /-- Verify a directional `DirRefineRule` step against `arena`. -/
-@[expose] def checkDirRule (arena : List DagNode)
+@[expose] noncomputable def checkDirRule (arena : List DagNode)
     (r : DirRefineRule) (subst : List Nat) (lhsId rhsId : Nat) : Bool :=
   match listNthOpt arena lhsId with
   | none => false
@@ -663,7 +663,7 @@ theorem checkCongChildren_cons (a : Nat) (asRest : List Nat)
               SsaOp.beq nr.op .subWrap && natListBeq nr.args [aId, bId]
 
 /-- Check one `DagStep`, returning the newly established `ProvedClaim`. -/
-@[expose] def verifyStep (arena : List DagNode) (ctx : List CtxFact)
+@[expose] noncomputable def verifyStep (arena : List DagNode) (ctx : List CtxFact)
     (proved : List ProvedClaim) (step : DagStep) : Option ProvedClaim :=
   match step with
   | .refl n =>
@@ -716,7 +716,7 @@ theorem checkCongChildren_cons (a : Nat) (asRest : List Nat)
     | true => some ⟨.refines, n1, n2⟩
 
 /-- Linear fold over `steps` (`List.foldl`, `0` `._unsafe_rec`). -/
-@[expose] def verifySteps (arena : List DagNode) (ctx : List CtxFact)
+@[expose] noncomputable def verifySteps (arena : List DagNode) (ctx : List CtxFact)
     (steps : List DagStep) : Option (List ProvedClaim) :=
   List.foldl
     (fun accOpt step =>
@@ -731,7 +731,7 @@ theorem checkCongChildren_cons (a : Nat) (asRest : List Nat)
 /-- Complete DAG congruence goal check: verifies topological acyclicity of
 `arena`, replays `steps`, and confirms the final claim establishes `reqRel`
 between `lhsId` and `rhsId`. -/
-@[expose] def verifyDagGoal (arena : List DagNode) (ctx : List CtxFact)
+@[expose] noncomputable def verifyDagGoal (arena : List DagNode) (ctx : List CtxFact)
     (steps : List DagStep) (lhsId rhsId : Nat) (reqRel : RelKind) : Bool :=
   checkArenaTopo arena &&
   match verifySteps arena ctx steps with
@@ -1692,7 +1692,7 @@ followed by DAG expression `retId`:
 
 /-- Combined Boolean checker verifying both assertion-guard discharge and
 two-polarity `CongruenceDagCtx` expression refinement. -/
-@[expose] def checkBlockOpt (guards : List GuardCond) (arena : List DagNode)
+@[expose] noncomputable def checkBlockOpt (guards : List GuardCond) (arena : List DagNode)
     (ctx : List CtxFact) (steps : List DagStep)
     (srcRetId optRetId : Nat) : Bool :=
   checkGuardsDischarged guards ctx &&

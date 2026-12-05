@@ -20,10 +20,9 @@ namespace Anneal.PureLift
 /-!
 # First-Order Sub-Place Permission Trie (`PermTree`)
 
-Tracks fine-grained read and write permissions across aggregate sub-places
-using `List.foldr` (`listFold`), allowing fast, unbounded `whnf` reduction
-inside the Lean 4 kernel without `noncomputable` declarations or compiler-only
-`_unsafe_rec` definitions.
+Tracks fine-grained read and write permissions across aggregate sub-places using
+`List.foldr` (`listFold`), allowing fast, unbounded `whnf` reduction inside the
+Lean 4 kernel without compiler-only `_unsafe_rec` definitions.
 
 Key design invariants:
 - `.shared (loans : List LoanId)` records the deduplicated list of active
@@ -60,11 +59,11 @@ inductive PermTree where
   | split (entries : List (SubPath × SubPerm)) : PermTree
 
 /-- True iff `lid` occurs in `xs`. -/
-@[expose] def elemLoanId (lid : LoanId) (xs : List LoanId) : Bool :=
+@[expose] noncomputable def elemLoanId (lid : LoanId) (xs : List LoanId) : Bool :=
   xs.foldr (fun x ih => x == lid || ih) false
 
 /-- Canonicalize `xs` as a deduplicated list of loan identifiers. -/
-@[expose] def dedupLoanIds (xs : List LoanId) : List LoanId :=
+@[expose] noncomputable def dedupLoanIds (xs : List LoanId) : List LoanId :=
   match xs with
   | [] => []
   | [x] => [x]
@@ -72,21 +71,21 @@ inductive PermTree where
     xs.foldr (fun x ih => if elemLoanId x ih then ih else x :: ih) []
 
 /-- Merge two lists of loan identifiers without duplicates. -/
-@[expose] def mergeLoanIds (xs ys : List LoanId) : List LoanId :=
+@[expose] noncomputable def mergeLoanIds (xs ys : List LoanId) : List LoanId :=
   xs.foldr (fun x ih => if elemLoanId x ih then ih else x :: ih)
     (dedupLoanIds ys)
 
 /-- Remove all occurrences of `lid` from a list of loan identifiers. -/
-@[expose] def removeLoanId (lid : LoanId) (xs : List LoanId) : List LoanId :=
+@[expose] noncomputable def removeLoanId (lid : LoanId) (xs : List LoanId) : List LoanId :=
   xs.foldr (fun x ih => if x == lid then ih else x :: ih) []
 
 /-- Replace `oldLid` with `newLid` in `xs`, deduplicating the result. -/
-@[expose] def replaceLoanId (oldLid newLid : LoanId) (xs : List LoanId) : List LoanId :=
+@[expose] noncomputable def replaceLoanId (oldLid newLid : LoanId) (xs : List LoanId) : List LoanId :=
   dedupLoanIds
     (xs.foldr (fun x ih => (if x == oldLid then newLid else x) :: ih) [])
 
 /-- Structural equality on lists of loan identifiers. -/
-@[expose] def loanIdListEq (xs ys : List LoanId) : Bool :=
+@[expose] noncomputable def loanIdListEq (xs ys : List LoanId) : Bool :=
   xs.foldr
     (fun a ih bs =>
       match bs with
@@ -99,11 +98,11 @@ inductive PermTree where
     ys
 
 /-- Structural equality on `SubPath` lists. -/
-abbrev subPathEq (p1 p2 : SubPath) : Bool :=
+noncomputable abbrev subPathEq (p1 p2 : SubPath) : Bool :=
   loanIdListEq p1 p2
 
 /-- True iff `p1` is a prefix of `p2`. -/
-@[expose] def subPathPrefix (p1 p2 : SubPath) : Bool :=
+@[expose] noncomputable def subPathPrefix (p1 p2 : SubPath) : Bool :=
   p1.foldr
     (fun x ih ys =>
       match ys with
@@ -114,7 +113,7 @@ abbrev subPathEq (p1 p2 : SubPath) : Bool :=
 
 /-- Strip prefix `pref` from `full`, returning `some relSuffix` when `pref` is a
 prefix of `full`. -/
-@[expose] def stripSubPathPrefix (pref full : SubPath) : Option SubPath :=
+@[expose] noncomputable def stripSubPathPrefix (pref full : SubPath) : Option SubPath :=
   pref.foldr
     (fun x ih ys =>
       match ys with
@@ -124,12 +123,12 @@ prefix of `full`. -/
     full
 
 /-- True iff `p1` and `p2` overlap (one is a prefix of the other). -/
-@[expose] def subPathOverlaps (p1 p2 : SubPath) : Bool :=
+@[expose] noncomputable def subPathOverlaps (p1 p2 : SubPath) : Bool :=
   subPathPrefix p1 p2 || subPathPrefix p2 p1
 
 /-- Normalize a `SubPerm` from its active mutable and shared loan lists,
 returning `none` when both lists are empty. -/
-@[expose] def mkSubPermOpt (mutLoans : List LoanId) (sharedLoans : List LoanId) :
+@[expose] noncomputable def mkSubPermOpt (mutLoans : List LoanId) (sharedLoans : List LoanId) :
     Option SubPerm :=
   let m := dedupLoanIds mutLoans
   let s := dedupLoanIds sharedLoans
@@ -141,14 +140,14 @@ returning `none` when both lists are empty. -/
 
 /-- Normalize a `SubPerm`, deduplicating its loan IDs and returning `none` when
 it holds no active loans (such as `.shared []` or `.mutJoined [] []`). -/
-@[expose] def normalizeSubPerm (sp : SubPerm) : Option SubPerm :=
+@[expose] noncomputable def normalizeSubPerm (sp : SubPerm) : Option SubPerm :=
   match sp with
   | .shared ls => mkSubPermOpt [] ls
   | .mutLocked l => some (.mutLocked l)
   | .mutJoined m s => mkSubPermOpt m s
 
 /-- Merge two `SubPerm` states at the same sub-place path. -/
-@[expose] def unionSubPerm (sp1 sp2 : SubPerm) : SubPerm :=
+@[expose] noncomputable def unionSubPerm (sp1 sp2 : SubPerm) : SubPerm :=
   let (m1, s1) : List LoanId × List LoanId :=
     match sp1 with
     | .shared ls => ([], ls)
@@ -165,7 +164,7 @@ it holds no active loans (such as `.shared []` or `.mutJoined [] []`). -/
 
 /-- Insert or merge `(path, sp)` into a list of `(SubPath × SubPerm)` entries,
 ignoring `sp` if `normalizeSubPerm sp` is `none`. -/
-@[expose] def insertSubPermEntry (path : SubPath) (sp : SubPerm)
+@[expose] noncomputable def insertSubPermEntry (path : SubPath) (sp : SubPerm)
     (entries : List (SubPath × SubPerm)) : List (SubPath × SubPerm) :=
   match normalizeSubPerm sp with
   | none => entries
@@ -190,7 +189,7 @@ ignoring `sp` if `normalizeSubPerm sp` is `none`. -/
 /-- Prepend or merge `(path, sp)` into a normalized list of `(SubPath × SubPerm)`
 entries, deduplicating loan IDs in `sp` via `normalizeSubPerm` and merging into
 an existing entry at `path` if one is already present in `entries`. -/
-@[expose] def prependOrMergeSubPermEntry (path : SubPath) (sp : SubPerm)
+@[expose] noncomputable def prependOrMergeSubPermEntry (path : SubPath) (sp : SubPerm)
     (entries : List (SubPath × SubPerm)) : List (SubPath × SubPerm) :=
   match normalizeSubPerm sp with
   | none => entries
@@ -212,7 +211,7 @@ an existing entry at `path` if one is already present in `entries`. -/
 /-- Extract the normalized `(SubPath × SubPerm)` entry list of a `PermTree`,
 filtering out any degenerate empty `.shared []` or `.mutJoined [] []` entries
 and merging any duplicate sub-paths inside hand-constructed `.split` trees. -/
-@[expose] def toEntries : PermTree → List (SubPath × SubPerm)
+@[expose] noncomputable def toEntries : PermTree → List (SubPath × SubPerm)
   | .unborrowed => []
   | .shared ls =>
     match mkSubPermOpt [] ls with
@@ -240,14 +239,14 @@ and merging any duplicate sub-paths inside hand-constructed `.split` trees. -/
 
 /-- Normalize a list of `(SubPath × SubPerm)` entries into a canonical
 `PermTree`. -/
-@[expose] def fromEntries (entries : List (SubPath × SubPerm)) : PermTree :=
+@[expose] noncomputable def fromEntries (entries : List (SubPath × SubPerm)) : PermTree :=
   fromCleanEntries
     (entries.foldr
       (fun entry acc => insertSubPermEntry entry.1 entry.2 acc)
       [])
 
 /-- Normalize a leaf permission from its active mutable and shared loan sets. -/
-@[expose] def mkLeafPerm (mutLoans : List LoanId) (sharedLoans : List LoanId) :
+@[expose] noncomputable def mkLeafPerm (mutLoans : List LoanId) (sharedLoans : List LoanId) :
     PermTree :=
   match mkSubPermOpt mutLoans sharedLoans with
   | none => .unborrowed
@@ -262,16 +261,16 @@ and merging any duplicate sub-paths inside hand-constructed `.split` trees. -/
   | .mutJoined m _ => m.isEmpty
 
 /-- True iff no active shared or mutable loans lock any part of the tree. -/
-@[expose] def isUnborrowed (t : PermTree) : Bool :=
+@[expose] noncomputable def isUnborrowed (t : PermTree) : Bool :=
   (toEntries t).isEmpty
 
 /-- True iff every sub-place of the tree permits read access (i.e., no sub-place
 has an active mutable lock). -/
-@[expose] def canReadTree (t : PermTree) : Bool :=
+@[expose] noncomputable def canReadTree (t : PermTree) : Bool :=
   (toEntries t).foldr (fun entry ih => subPermCanRead entry.2 && ih) true
 
 /-- Project the permission subtree at nested `SubPath`. -/
-@[expose] def getPathPerm (path : SubPath) (t : PermTree) : PermTree :=
+@[expose] noncomputable def getPathPerm (path : SubPath) (t : PermTree) : PermTree :=
   match path with
   | [] => fromCleanEntries (toEntries t)
   | _ :: _ =>
@@ -288,16 +287,16 @@ has an active mutable lock). -/
 
 /-- Project the permission subtree for immediate field `f` from an aggregate
 `PermTree`. -/
-@[expose] def getChildPerm (f : FieldIdx) (t : PermTree) : PermTree :=
+@[expose] noncomputable def getChildPerm (f : FieldIdx) (t : PermTree) : PermTree :=
   getPathPerm [f] t
 
 /-- Remove any loan IDs in `toRemove` from `xs`. -/
-@[expose] def removeLoanIdList (toRemove xs : List LoanId) : List LoanId :=
+@[expose] noncomputable def removeLoanIdList (toRemove xs : List LoanId) : List LoanId :=
   toRemove.foldr (fun lid acc => removeLoanId lid acc) xs
 
 /-- Strip loan IDs already present in an inherited root `SubPerm` from a child
 `SubPerm` so `setChildPerm` does not duplicate root-level locks into `[f]`. -/
-@[expose] def stripInheritedSubPerm (inherited : SubPerm) (sp : SubPerm) :
+@[expose] noncomputable def stripInheritedSubPerm (inherited : SubPerm) (sp : SubPerm) :
     Option SubPerm :=
   let (inhMut, inhSh) : List LoanId × List LoanId :=
     match inherited with
@@ -315,7 +314,7 @@ has an active mutable lock). -/
 
 /-- Extract the permission entry at exact `targetPath` in `entries`, if present.
 -/
-@[expose] def findSubPermAtPath (targetPath : SubPath)
+@[expose] noncomputable def findSubPermAtPath (targetPath : SubPath)
     (entries : List (SubPath × SubPerm)) : Option SubPerm :=
   entries.foldr
     (fun entry ih =>
@@ -323,7 +322,7 @@ has an active mutable lock). -/
     none
 
 /-- Extract the root `[]` permission entry of `entries`, if present. -/
-@[expose] def findRootSubPerm (entries : List (SubPath × SubPerm)) : Option SubPerm :=
+@[expose] noncomputable def findRootSubPerm (entries : List (SubPath × SubPerm)) : Option SubPerm :=
   findSubPermAtPath [] entries
 
 /-- Split a `SubPerm` into its mutable and shared loan ID lists. -/
@@ -335,7 +334,7 @@ has an active mutable lock). -/
 
 /-- True iff every mutable and shared loan ID of `inherited` also appears in the
 same role in `sp`. -/
-@[expose] def subPermContainsLoans (inherited sp : SubPerm) : Bool :=
+@[expose] noncomputable def subPermContainsLoans (inherited sp : SubPerm) : Bool :=
   let (inhMut, inhSh) := subPermLoanParts inherited
   let (curMut, curSh) := subPermLoanParts sp
   inhMut.all (fun l => elemLoanId l curMut) &&
@@ -355,7 +354,7 @@ loan. Otherwise a transformed child (for example,
 `renameLoanPerm 1 2 (getChildPerm 0 (.shared [1]))`) could not be told apart
 from a child that holds an explicit extra loan, and releasing the inherited loan
 would leave a phantom descendant lock. -/
-@[expose] def setChildPerm (f : FieldIdx) (newChild : PermTree) (t : PermTree) :
+@[expose] noncomputable def setChildPerm (f : FieldIdx) (newChild : PermTree) (t : PermTree) :
     Option PermTree :=
   let tEntries := toEntries t
   let rootSpOpt := findRootSubPerm tEntries
@@ -396,7 +395,7 @@ would leave a phantom descendant lock. -/
     none
 
 /-- Check whether `SubPath` can be read under `PermTree`. -/
-@[expose] def canReadPath (path : SubPath) (t : PermTree) : Bool :=
+@[expose] noncomputable def canReadPath (path : SubPath) (t : PermTree) : Bool :=
   (toEntries t).foldr
     (fun entry ih =>
       if subPathOverlaps entry.1 path then
@@ -407,7 +406,7 @@ would leave a phantom descendant lock. -/
 
 /-- Check whether `SubPath` can be mutably written or mutably borrowed under
 `PermTree`. -/
-@[expose] def canWritePath (path : SubPath) (t : PermTree) : Bool :=
+@[expose] noncomputable def canWritePath (path : SubPath) (t : PermTree) : Bool :=
   (toEntries t).foldr
     (fun entry ih =>
       if subPathOverlaps entry.1 path then false else ih)
@@ -416,7 +415,7 @@ would leave a phantom descendant lock. -/
 /-- Acquire permission of `kind` for loan `lid` at `SubPath`, returning `none`
 if an incompatible borrow already locks an ancestor, target, or descendant
 sub-place. -/
-@[expose] def acquirePerm (kind : BorrowKind) (lid : LoanId)
+@[expose] noncomputable def acquirePerm (kind : BorrowKind) (lid : LoanId)
     (path : SubPath) (t : PermTree) : Option PermTree :=
   match kind with
   | .shared =>
@@ -436,7 +435,7 @@ sub-place. -/
 
 /-- Release all locks held by `lid` anywhere in `PermTree`, normalizing empty
 `.shared`, `.mutJoined`, and `.split` nodes back to `.unborrowed`. -/
-@[expose] def releaseLoanPerm (lid : LoanId) (t : PermTree) : PermTree :=
+@[expose] noncomputable def releaseLoanPerm (lid : LoanId) (t : PermTree) : PermTree :=
   fromCleanEntries
     ((toEntries t).foldr
       (fun entry ih =>
@@ -453,7 +452,7 @@ sub-place. -/
       [])
 
 /-- Rename loan identifier `oldLid` to `newLid` throughout `PermTree`. -/
-@[expose] def renameLoanPerm (oldLid newLid : LoanId) (t : PermTree) : PermTree :=
+@[expose] noncomputable def renameLoanPerm (oldLid newLid : LoanId) (t : PermTree) : PermTree :=
   fromCleanEntries
     ((toEntries t).foldr
       (fun entry ih =>
@@ -473,14 +472,14 @@ sub-place. -/
 
 /-- Conservative permission join across two control-flow branches, preserving
 all active shared and mutable loans from both branches without duplication. -/
-@[expose] def unionPerm (t1 t2 : PermTree) : PermTree :=
+@[expose] noncomputable def unionPerm (t1 t2 : PermTree) : PermTree :=
   fromCleanEntries
     ((toEntries t2).foldr
       (fun entry acc => insertSubPermEntry entry.1 entry.2 acc)
       (toEntries t1))
 
 /-- True iff `PermTree` records `lid` as an active mutable loan at `path`. -/
-@[expose] def hasMutLoanAtPath (lid : LoanId) (path : SubPath) (t : PermTree) : Bool :=
+@[expose] noncomputable def hasMutLoanAtPath (lid : LoanId) (path : SubPath) (t : PermTree) : Bool :=
   (toEntries t).foldr
     (fun entry ih =>
       let here : Bool :=
@@ -495,7 +494,7 @@ all active shared and mutable loans from both branches without duplication. -/
     false
 
 /-- True iff `PermTree` records `lid` as an active shared loan at `path`. -/
-@[expose] def hasSharedLoanAtPath (lid : LoanId) (path : SubPath) (t : PermTree) :
+@[expose] noncomputable def hasSharedLoanAtPath (lid : LoanId) (path : SubPath) (t : PermTree) :
     Bool :=
   (toEntries t).foldr
     (fun entry ih =>
@@ -512,7 +511,7 @@ all active shared and mutable loans from both branches without duplication. -/
 
 /-- True iff `PermTree` records `lid` (either mutable or shared) at any entry
 whose path overlaps `path`. -/
-@[expose] def hasAnyLoanOverlappingPath (lid : LoanId) (path : SubPath) (t : PermTree) :
+@[expose] noncomputable def hasAnyLoanOverlappingPath (lid : LoanId) (path : SubPath) (t : PermTree) :
     Bool :=
   (toEntries t).foldr
     (fun entry ih =>
@@ -530,7 +529,7 @@ whose path overlaps `path`. -/
 /-- Release loan identifier `lid` only from the entry at `targetPath` in `t`,
 leaving other disjoint sub-paths in `t` untouched so multi-leaf writebacks to
 the same owner validate and release each leaf path independently. -/
-@[expose] def releaseLoanPermAtPath (lid : LoanId) (targetPath : SubPath)
+@[expose] noncomputable def releaseLoanPermAtPath (lid : LoanId) (targetPath : SubPath)
     (t : PermTree) : PermTree :=
   fromCleanEntries
     ((toEntries t).foldr

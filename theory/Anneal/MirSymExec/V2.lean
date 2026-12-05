@@ -1087,7 +1087,7 @@ inductive SymTreeV2 where
 
 /-! ## 3. Stage A — Kernel-Reducible Profile v2 Symbolic Executor -/
 
-@[expose] def natElem (x : Nat) (xs : List Nat) : Bool :=
+@[expose] noncomputable def natElem (x : Nat) (xs : List Nat) : Bool :=
   xs.foldr (fun y acc => Nat.beq x y || acc) false
 
 /-- Total list element lookup matching `Trusted.MirSemantics.getElem?`. -/
