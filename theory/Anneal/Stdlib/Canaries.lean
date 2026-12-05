@@ -14,6 +14,8 @@ public import Anneal.Stdlib.Result
 public import Anneal.Stdlib.Ord
 public import Anneal.Stdlib.Num
 public import Anneal.Stdlib.Range
+public import Anneal.Stdlib.Slice
+public import Anneal.Stdlib.Convert
 
 public section
 
@@ -22,13 +24,15 @@ namespace Anneal.Stdlib.Canaries
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 open Anneal.Stdlib Anneal.Stdlib.Option Anneal.Stdlib.Result
 open Anneal.Stdlib.Ord Anneal.Stdlib.Num Anneal.Stdlib.Range
+open Anneal.Stdlib.Slice Anneal.Stdlib.Convert
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
 
-Positive and boundary concrete witnesses exercising every Tier-1 hand-written
-stdlib MIR model directly through `execProgV2` (`Option`, `Result`, `Ord`,
-`u32`/`u64`/`usize` arithmetic, and `Range::contains`).
+Positive, boundary, and negative soundness witnesses exercising every Tier-1
+hand-written stdlib MIR model directly through `execProgV2` (`Option`,
+`Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`, `Slice`,
+and `Convert` / `Ordering` / `mem`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -236,6 +240,283 @@ theorem canary_range_helpers :
      (checkValV2_mkUint .isize 5),
    rangeContains_exec emptyCm 5 2 (mkUint .isize 3) emptyCm_valid
      (checkValV2_mkUint .isize 3)⟩
+
+/-- Three-byte initialized caller allocation `[10, 20, 30]` at `allocId = 1`.
+-/
+@[expose] noncomputable def slice3Alloc : Allocation :=
+  { allocId := 1
+    bytes := [.init 10, .init 20, .init 30]
+    alignLog2 := 0
+    mutability := .shared
+    live := true }
+
+@[expose] noncomputable def slice3Cm : CallerMemory := ⟨[slice3Alloc]⟩
+
+private theorem slice3Cm_valid : validCallerMemory slice3Cm = true := rfl
+
+private theorem slice3_ref_valid :
+    refValidInMem (entryMemoryWithCaller slice3Cm) .shared
+      (.slice (.int .i8 false)) (.slicePtr ⟨some 1, 0, .isize⟩ 3) = .ok () :=
+  rfl
+
+private theorem slice0_ref_valid :
+    refValidInMem (entryMemoryWithCaller slice3Cm) .shared
+      (.slice (.int .i8 false)) (.slicePtr ⟨some 1, 0, .isize⟩ 0) = .ok () :=
+  rfl
+
+/-- Canary 6: `Slice` helpers (`is_empty`, `get`, `first`, `last`) across empty
+and non-empty `[10, 20, 30]` byte slices. -/
+theorem canary_slice_helpers :
+    PureStdlibResultV2 (sliceIsEmptyBody (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 0], callerMem := slice3Cm }
+      (.bool true) ∧
+    PureStdlibResultV2 (sliceIsEmptyBody (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3], callerMem := slice3Cm }
+      (.bool false) ∧
+    PureStdlibResultV2 sliceGetCopiedU8Body
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .scalar (mkUint .isize 1)],
+        callerMem := slice3Cm }
+      (.optionVal (some (.scalar (mkUint .i8 20)))) ∧
+    PureStdlibResultV2 sliceGetCopiedU8Body
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .scalar (mkUint .isize 3)],
+        callerMem := slice3Cm }
+      (.optionVal none) ∧
+    PureStdlibResultV2 sliceFirstCopiedU8Body
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3], callerMem := slice3Cm }
+      (.optionVal (some (.scalar (mkUint .i8 10)))) ∧
+    PureStdlibResultV2 sliceLastCopiedU8Body
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3], callerMem := slice3Cm }
+      (.optionVal (some (.scalar (mkUint .i8 30)))) ∧
+    PureStdlibResultV2 sliceFirstCopiedU8Body
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 0], callerMem := slice3Cm }
+      (.optionVal none) ∧
+    PureStdlibResultV2 sliceLastCopiedU8Body
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 0], callerMem := slice3Cm }
+      (.optionVal none) := by
+  have h1Lt3 : uintVal (mkUint .isize 1) < (3 : UInt64).toNat := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+    decide
+  have h3Le3 : (3 : UInt64).toNat ≤ uintVal (mkUint .isize 3) := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+    decide
+  have h1Eq : uintVal (mkUint .isize 1) = 1 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  exact ⟨sliceIsEmpty_exec (.int .i8 false) slice3Cm ⟨some 1, 0, .isize⟩ 0
+      rfl slice3Cm_valid rfl slice0_ref_valid rfl,
+    sliceIsEmpty_exec (.int .i8 false) slice3Cm ⟨some 1, 0, .isize⟩ 3
+      rfl slice3Cm_valid rfl slice3_ref_valid rfl,
+    sliceGetCopiedU8_exec_some slice3Cm ⟨some 1, 0, .isize⟩ 3
+      (mkUint .isize 1) 1 slice3Alloc 20
+      slice3Cm_valid rfl (checkValV2_mkUint .isize 1) slice3_ref_valid rfl
+      h1Lt3 rfl rfl rfl (by rw [h1Eq]; rfl) (by rw [h1Eq]; rfl),
+    sliceGetCopiedU8_exec_none slice3Cm ⟨some 1, 0, .isize⟩ 3
+      (mkUint .isize 3) slice3Cm_valid rfl (checkValV2_mkUint .isize 3)
+      slice3_ref_valid rfl h3Le3,
+    sliceFirstCopiedU8_exec_some slice3Cm ⟨some 1, 0, .isize⟩ 3
+      1 slice3Alloc 10 slice3Cm_valid rfl slice3_ref_valid rfl
+      (by decide) rfl rfl rfl rfl rfl,
+    sliceLastCopiedU8_exec_some slice3Cm ⟨some 1, 0, .isize⟩ 3
+      1 slice3Alloc 30 slice3Cm_valid rfl slice3_ref_valid rfl
+      (by decide) rfl rfl rfl rfl rfl,
+    sliceFirstCopiedU8_exec_none slice3Cm ⟨some 1, 0, .isize⟩ 0
+      slice3Cm_valid rfl slice0_ref_valid rfl rfl,
+    sliceLastCopiedU8_exec_none slice3Cm ⟨some 1, 0, .isize⟩ 0
+      slice3Cm_valid rfl slice0_ref_valid rfl rfl⟩
+
+/-- Canary 7: `Convert` / `Ordering` / `mem` positive & boundary witnesses. -/
+theorem canary_convert_helpers :
+    PureStdlibResultV2 orderingReverseBody
+      { args := [.ordering .less], callerMem := emptyCm }
+      (.ordering .greater) ∧
+    PureStdlibResultV2 orderingThenBody
+      { args := [.ordering .equal, .ordering .less], callerMem := emptyCm }
+      (.ordering .less) ∧
+    PureStdlibResultV2 orderingIsEqBody
+      { args := [.ordering .equal], callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 orderingIsNeBody
+      { args := [.ordering .less], callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 orderingIsLtBody
+      { args := [.ordering .less], callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 orderingIsGtBody
+      { args := [.ordering .greater], callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 (convertIdentityBody (.int .i64 false))
+      { args := [.scalar (mkUint .i64 42)], callerMem := emptyCm }
+      (.scalar (mkUint .i64 42)) ∧
+    PureStdlibResultV2 (uintFromBody .i32 .i64)
+      { args := [.scalar (mkUint .i32 42)], callerMem := emptyCm }
+      (.scalar (mkUint .i64 42)) ∧
+    PureStdlibResultV2 (uintTryFromBody .i64 .i32)
+      { args := [.scalar (mkUint .i64 42)], callerMem := emptyCm }
+      (.optionVal (some (.scalar (mkUint .i32 42)))) ∧
+    PureStdlibResultV2 (uintTryFromBody .i64 .i32)
+      { args := [.scalar (mkUint .i64 (uintMod .i32))], callerMem := emptyCm }
+      (.optionVal none) ∧
+    PureStdlibResultV2 (memSwapPairBody .i64)
+      { args := [.scalar (mkUint .i64 1), .scalar (mkUint .i64 2)],
+        callerMem := emptyCm }
+      (.tuple [.scalar (mkUint .i64 2), .scalar (mkUint .i64 1)]) ∧
+    PureStdlibResultV2 (memTakeUintBody .i64)
+      { args := [.scalar (mkUint .i64 99)], callerMem := emptyCm }
+      (.tuple [.scalar (mkUint .i64 99), .scalar (mkUint .i64 0)]) := by
+  have hFrom := uintFrom_exec .i32 .i64 emptyCm (mkUint .i32 42)
+    emptyCm_valid (by decide) (checkValV2_mkUint .i32 42)
+  have hTryOk := uintTryFrom_exec .i64 .i32 emptyCm (mkUint .i64 42)
+    emptyCm_valid (by decide) (checkValV2_mkUint .i64 42)
+  have hTryOv := uintTryFrom_exec .i64 .i32 emptyCm (mkUint .i64 (uintMod .i32))
+    emptyCm_valid (by decide) (checkValV2_mkUint .i64 (uintMod .i32))
+  have h42_32 : uintVal (mkUint .i32 42) = 42 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have h42_64 : uintVal (mkUint .i64 42) = 42 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hMod32 : uintVal (mkUint .i64 (uintMod .i32)) = uintMod .i32 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  rw [h42_32] at hFrom
+  rw [h42_64] at hTryOk
+  have hTryOkEq : Convert.optUintVal .i32 (specUintTryFrom .i32 42) =
+      .optionVal (some (.scalar (mkUint .i32 42))) := by
+    unfold specUintTryFrom Convert.optUintVal
+    have hLt : Nat.blt 42 (uintMod .i32) = true := by decide
+    rw [hLt]; rfl
+  rw [hTryOkEq] at hTryOk
+  rw [hMod32] at hTryOv
+  have hTryOvEq : Convert.optUintVal .i32 (specUintTryFrom .i32 (uintMod .i32)) =
+      .optionVal none := by
+    unfold specUintTryFrom Convert.optUintVal
+    have hNlt : Nat.blt (uintMod .i32) (uintMod .i32) = false :=
+      (Anneal.InitLemmas.nat_blt_false_iff _ _).mpr (Nat.le_refl _)
+    rw [hNlt]; rfl
+  rw [hTryOvEq] at hTryOv
+  exact ⟨orderingReverse_exec emptyCm .less emptyCm_valid,
+    orderingThen_exec emptyCm .equal .less emptyCm_valid,
+    orderingIsEq_exec emptyCm .equal emptyCm_valid,
+    orderingIsNe_exec emptyCm .less emptyCm_valid,
+    orderingIsLt_exec emptyCm .less emptyCm_valid,
+    orderingIsGt_exec emptyCm .greater emptyCm_valid,
+    convertIdentity_exec_uint .i64 emptyCm (mkUint .i64 42)
+      emptyCm_valid (checkValV2_mkUint .i64 42),
+    hFrom.1, hTryOk, hTryOv,
+    memSwapPair_exec .i64 emptyCm (mkUint .i64 1) (mkUint .i64 2)
+      emptyCm_valid (checkValV2_mkUint .i64 1) (checkValV2_mkUint .i64 2),
+    memTakeUint_exec .i64 emptyCm (mkUint .i64 99)
+      emptyCm_valid (checkValV2_mkUint .i64 99)⟩
+
+/-! ## Negative Soundness Canaries (Determinism / Non-Vacuity) -/
+
+private inductive ReachesV2Head (p : Program) : State → State → Prop where
+  | refl (s : State) : ReachesV2Head p s s
+  | head {s₁ s₂ s₃ : State} :
+      StepV2 p s₁ (.step s₂) → ReachesV2Head p s₂ s₃ → ReachesV2Head p s₁ s₃
+
+private theorem reachesV2Head_trans {p : Program} {a b c : State}
+    (h1 : ReachesV2Head p a b) (h2 : ReachesV2Head p b c) :
+    ReachesV2Head p a c := by
+  induction h1 with
+  | refl _ => exact h2
+  | head hSt _ ih => exact .head hSt (ih h2)
+
+private theorem reachesV2_to_head {p : Program} {a b : State}
+    (h : ReachesV2 p a b) : ReachesV2Head p a b := by
+  induction h with
+  | refl => exact .refl _
+  | tail _ hSt ih => exact reachesV2Head_trans ih (.head hSt (.refl _))
+
+private theorem stepV2_det {p : Program} {s : State}
+    {r1 r2 : StepResult State TerminalOut}
+    (h1 : StepV2 p s r1) (h2 : StepV2 p s r2) : r1 = r2 := by
+  let ⟨c1, hV1, hE1⟩ := h1
+  let ⟨c2, hV2, hE2⟩ := h2
+  have hC : c1 = c2 := by rw [hV1, hV2]
+  subst hC
+  rw [← hE1, hE2]
+
+private theorem reachesV2Head_det_done {p : Program} {s0 s1 : State}
+    {o1 o2 : TerminalOut}
+    (hR1 : ReachesV2Head p s0 s1) :
+    ∀ {s2 : State},
+      StepV2 p s1 (.done o1) →
+      ReachesV2Head p s0 s2 →
+      StepV2 p s2 (.done o2) →
+      o1 = o2 := by
+  induction hR1 with
+  | refl s =>
+    intro s2 hD1 hR2 hD2
+    cases hR2 with
+    | refl =>
+      have hEq := stepV2_det hD1 hD2
+      injection hEq
+    | head hSt _ =>
+      have hEq := stepV2_det hD1 hSt
+      cases hEq
+  | head hSt1 _ ih =>
+    intro s2 hD1 hR2 hD2
+    cases hR2 with
+    | refl =>
+      have hEq := stepV2_det hSt1 hD2
+      cases hEq
+    | head hSt2 hRest2 =>
+      have hEq := stepV2_det hSt1 hSt2
+      injection hEq with hMid
+      subst hMid
+      exact ih hD1 hRest2 hD2
+
+private theorem pureStdlibResultV2_ret_unique {b : Body} {q : Query}
+    {v1 v2 : Val}
+    (h1 : PureStdlibResultV2 b q v1) (h2 : PureStdlibResultV2 b q v2) :
+    v1 = v2 := by
+  let ⟨hWf1, hBeh1, _⟩ := h1
+  let ⟨_, hBeh2, _⟩ := h2
+  let ⟨⟨s0, hInit, _⟩, _⟩ := hWf1
+  unfold BehaviorV2 ReachesResultV2 at hBeh1 hBeh2
+  rw [hInit] at hBeh1 hBeh2
+  let ⟨s1, hR1, hD1⟩ := hBeh1
+  let ⟨s2, hR2, hD2⟩ := hBeh2
+  have hOut : TerminalOut.returned ⟨v1, q.callerMem⟩ =
+      TerminalOut.returned ⟨v2, q.callerMem⟩ :=
+    reachesV2Head_det_done (reachesV2_to_head hR1) hD1
+      (reachesV2_to_head hR2) hD2
+  injection hOut with hRet
+  injection hRet
+
+/-- Canary 8 (Negative soundness): falsified postconditions for `Slice` and
+`Convert` (`Ordering::reverse`, overflowing `TryFrom`, non-empty `is_empty`,
+and `mem::swap` on distinct values) are provably refutable. -/
+theorem canary_negative_soundness :
+    (¬ PureStdlibResultV2 orderingReverseBody
+        { args := [.ordering .less], callerMem := emptyCm }
+        (.ordering .less)) ∧
+    (¬ PureStdlibResultV2 (uintTryFromBody .i64 .i32)
+        { args := [.scalar (mkUint .i64 (uintMod .i32))], callerMem := emptyCm }
+        (.optionVal (some (.scalar (mkUint .i32 0))))) ∧
+    (¬ PureStdlibResultV2 (sliceIsEmptyBody (.int .i8 false))
+        { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3], callerMem := slice3Cm }
+        (.bool true)) ∧
+    (¬ PureStdlibResultV2 (memSwapPairBody .i64)
+        { args := [.scalar (mkUint .i64 1), .scalar (mkUint .i64 2)],
+          callerMem := emptyCm }
+        (.tuple [.scalar (mkUint .i64 1), .scalar (mkUint .i64 2)])) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_convert_helpers.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_convert_helpers.2.2.2.2.2.2.2.2.2.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_slice_helpers.2.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_convert_helpers.2.2.2.2.2.2.2.2.2.2.1 hBad
+    injection hEq with hList
+    injection hList with hHead _
+    injection hHead with hSv
+    have hVal : uintVal (mkUint .i64 2) = uintVal (mkUint .i64 1) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
 
 end Anneal.Stdlib.Canaries
 

@@ -14,5 +14,7 @@ public import Anneal.Stdlib.Result
 public import Anneal.Stdlib.Ord
 public import Anneal.Stdlib.Num
 public import Anneal.Stdlib.Range
+public import Anneal.Stdlib.Slice
+public import Anneal.Stdlib.Convert
 -- `Anneal.Stdlib.Canaries` is decoupled from this runtime umbrella and
 -- audited separately.
