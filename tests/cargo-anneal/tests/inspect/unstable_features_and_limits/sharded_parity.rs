@@ -246,3 +246,6 @@ fn sharded_audit_sources_render_and_diff_parity() {
     let has = |f, t| ch.iter().any(|c| c["field"] == f && c["tier"] == t && c["base"] == "<none>");
     assert!(has("capture_shards_sha256", "tier_b") && has("shards", "tier_c"));
 }
+
+#[path = "sharded_parity/inspect_sharded_and_census_schema_edges.rs"]
+mod inspect_sharded_and_census_schema_edges;
