@@ -4990,6 +4990,38 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             Some(V1_TERMINATOR),
         ),
         (
+            "CoreCallOp::IntToBeBytes",
+            core_call(CoreCallOp::IntToBeBytes {
+                int_ty: IntTy { width: IntWidth::I8, signed: false },
+            }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::IntFromBeBytes",
+            core_call(CoreCallOp::IntFromBeBytes {
+                int_ty: IntTy { width: IntWidth::I8, signed: false },
+            }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::IntToNeBytes",
+            core_call(CoreCallOp::IntToNeBytes {
+                int_ty: IntTy { width: IntWidth::I8, signed: false },
+            }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::IntFromNeBytes",
+            core_call(CoreCallOp::IntFromNeBytes {
+                int_ty: IntTy { width: IntWidth::I8, signed: false },
+            }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
             "CoreCallOp::ArrayEq",
             core_call(CoreCallOp::ArrayEq { elem: U8_TY, len: 1 }),
             CORE_CALL,

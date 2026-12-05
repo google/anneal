@@ -475,7 +475,11 @@ fn rust_ty_str(ty: &Ty) -> String {
         Ty::Unit => "()".into(),
         Ty::Never => "!".into(),
         Ty::Int(ity) => ity.width.rust_name(ity.signed).into(),
+        Ty::NonZero(ity) => format!("core::num::NonZero<{}>", ity.width.rust_name(ity.signed)),
+        Ty::Float { width } => width.rust_name().into(),
         Ty::Enum(ety) => format!("/* enum#{} */ _", ety.id),
+        Ty::Struct(st) => format!("/* struct#{} */ _", st.layout.id),
+        Ty::AdtEnum(aety) => format!("/* adt_enum#{} */ _", aety.layout.id),
         Ty::OverflowPair(ity) => format!("({}, bool)", ity.width.rust_name(ity.signed)),
         Ty::Tuple { fields } => {
             if fields.len() == 1 {
@@ -501,11 +505,15 @@ fn rust_ty_str(ty: &Ty) -> String {
         }
         Ty::Slice { elem } => format!("[{}]", rust_ty_str(elem)),
         Ty::Str => "str".into(),
+        Ty::Vec { elem } => format!("Vec<{}>", rust_ty_str(elem)),
+        Ty::Box { pointee } => format!("Box<{}>", rust_ty_str(pointee)),
         Ty::RangeTo { elem } => format!("core::ops::RangeTo<{}>", rust_ty_str(elem)),
         Ty::RangeFrom { elem } => format!("core::ops::RangeFrom<{}>", rust_ty_str(elem)),
         Ty::Range { elem } => format!("core::ops::Range<{}>", rust_ty_str(elem)),
         Ty::Option { elem } => format!("Option<{}>", rust_ty_str(elem)),
         Ty::Array { elem, len } => format!("[{}; {len}]", rust_ty_str(elem)),
+        Ty::RecAdt { id, .. } => format!("/* rec_adt#{id} */ _"),
+        Ty::RecSelf { id } => format!("/* rec_self#{id} */ _"),
         Ty::Unsupported => "_".into(),
     }
 }

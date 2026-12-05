@@ -54,7 +54,10 @@ fn format_ty(ty: &Ty) -> String {
         Ty::Unit => "()".into(),
         Ty::Never => "!".into(),
         Ty::Int(ity) => ity.width.rust_name(ity.signed).into(),
+        Ty::NonZero(ity) => format!("NonZero<{}>", ity.width.rust_name(ity.signed)),
+        Ty::Float { width } => width.rust_name().into(),
         Ty::Enum(ety) => format!("enum#{}", ety.id),
+        Ty::Struct(sty) => format!("struct#{}", sty.layout.id),
         Ty::OverflowPair(ity) => format!("({}, bool)", ity.width.rust_name(ity.signed)),
         Ty::Tuple { fields } => {
             let inner: Vec<String> = fields.iter().map(format_ty).collect();
@@ -76,11 +79,16 @@ fn format_ty(ty: &Ty) -> String {
         }
         Ty::Slice { elem } => format!("[{}]", format_ty(elem)),
         Ty::Str => "str".into(),
+        Ty::Vec { elem } => format!("Vec<{}>", format_ty(elem)),
+        Ty::Box { pointee } => format!("Box<{}>", format_ty(pointee)),
         Ty::RangeTo { elem } => format!("RangeTo<{}>", format_ty(elem)),
         Ty::RangeFrom { elem } => format!("RangeFrom<{}>", format_ty(elem)),
         Ty::Range { elem } => format!("Range<{}>", format_ty(elem)),
         Ty::Option { elem } => format!("Option<{}>", format_ty(elem)),
         Ty::Array { elem, len } => format!("[{}; {len}]", format_ty(elem)),
+        Ty::RecAdt { id, .. } => format!("rec_adt#{id}"),
+        Ty::RecSelf { id } => format!("rec_self#{id}"),
+        Ty::AdtEnum(aty) => format!("adt_enum#{}", aty.layout.id),
         Ty::Unsupported => "<unsupported>".into(),
     }
 }

@@ -325,13 +325,16 @@ fn rvalue_mentions_local_v2(rv: &Rvalue, lid: u32) -> bool {
         | Rvalue::Ref { place, .. }
         | Rvalue::AddressOf { place, .. }
         | Rvalue::FakeAddressOf { place } => place_mentions_local_v2(place, lid),
-        Rvalue::AggregateTuple { fields } | Rvalue::Aggregate { fields, .. } => {
+        Rvalue::AggregateTuple { fields }
+        | Rvalue::AggregateStruct { fields, .. }
+        | Rvalue::AggregateAdtEnum { fields, .. }
+        | Rvalue::Aggregate { fields, .. } => {
             fields.iter().any(|op| operand_mentions_local_v2(op, lid))
         }
         Rvalue::AggregateArray { elems, .. } => {
             elems.iter().any(|op| operand_mentions_local_v2(op, lid))
         }
-        Rvalue::Unsupported => false,
+        Rvalue::AggregateOrdering { .. } | Rvalue::Unsupported => false,
     }
 }
 
@@ -349,10 +352,13 @@ fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool {
                 || place_mentions_local_v2(dst, lid)
         }
         Terminator::Call { args, dst_local, dst_projection, .. }
-        | Terminator::SysrootCall { args, dst_local, dst_projection, .. } => {
+        | Terminator::SysrootCall { args, dst_local, dst_projection, .. }
+        | Terminator::CallNe { args, dst_local, dst_projection, .. }
+        | Terminator::CallVia { args, dst_local, dst_projection, .. } => {
             args.iter().any(|op| operand_mentions_local_v2(op, lid))
                 || place_parts_mention_local_v2(*dst_local, dst_projection, lid)
         }
+        Terminator::Drop { place, .. } => place_mentions_local_v2(place, lid),
     }
 }
 
@@ -414,6 +420,11 @@ pub fn is_fake_ptr_metadata_local_v2(body: &Body, lid: usize) -> bool {
                 }
             } else {
                 match stmt {
+                    Statement::PlaceMentionPlace { place } => {
+                        if place_mentions_local_v2(place, lid_u32) {
+                            return false;
+                        }
+                    }
                     Statement::StorageLive { .. }
                     | Statement::StorageDead { .. }
                     | Statement::Nop
@@ -1087,6 +1098,9 @@ impl MachineState {
             }
             Terminator::CoreCall { .. }
             | Terminator::Assert { .. }
+            | Terminator::CallNe { .. }
+            | Terminator::CallVia { .. }
+            | Terminator::Drop { .. }
             | Terminator::UnwindResume
             | Terminator::Unsupported => {
                 StepOutcome::Fault(FaultDetail::unsupported("unmodeled Profile v1 MIR terminator"))
@@ -1386,6 +1400,11 @@ impl MachineState {
                 } else {
                     format!("assign_place(*_{local})")
                 }
+            }
+            Statement::PlaceMentionPlace { .. } => {
+                return StepOutcome::Fault(FaultDetail::unsupported(
+                    "PlaceMentionPlace is unsupported in Profile v2",
+                ));
             }
             _ => {
                 return StepOutcome::Fault(FaultDetail::unsupported("unmodeled MIR statement"));
@@ -1727,6 +1746,9 @@ impl MachineState {
             | Terminator::UnwindResume
             | Terminator::Call { .. }
             | Terminator::SysrootCall { .. }
+            | Terminator::CallNe { .. }
+            | Terminator::CallVia { .. }
+            | Terminator::Drop { .. }
             | Terminator::Unsupported => {
                 StepOutcome::Fault(FaultDetail::unsupported("unmodeled Profile v2 MIR terminator"))
             }
@@ -2452,14 +2474,21 @@ fn calls_admitted(program: &Program, body: &Body) -> bool {
                 *unwind,
             )
         }
+        Terminator::CallNe { .. } | Terminator::CallVia { .. } => false,
         _ => true,
     })
 }
 
 fn body_has_any_call(body: &Body) -> bool {
-    body.blocks
-        .iter()
-        .any(|bb| matches!(bb.terminator, Terminator::Call { .. } | Terminator::SysrootCall { .. }))
+    body.blocks.iter().any(|bb| {
+        matches!(
+            bb.terminator,
+            Terminator::Call { .. }
+                | Terminator::SysrootCall { .. }
+                | Terminator::CallNe { .. }
+                | Terminator::CallVia { .. }
+        )
+    })
 }
 
 fn single_body_static_admitted_v1(program: &Program, body: &Body) -> bool {
@@ -3728,6 +3757,14 @@ fn copy_repr_of_ty_v2(ty: &Ty) -> CopyReprV2 {
         // `Option<T>` stays `MemoryCopy` (the strictest class), matching
         // `copyReprOfTyV2`: a `None` payload is uninit.
         Ty::OverflowPair(_)
+        | Ty::NonZero(_)
+        | Ty::Float { .. }
+        | Ty::Struct(_)
+        | Ty::Vec { .. }
+        | Ty::Box { .. }
+        | Ty::RecAdt { .. }
+        | Ty::RecSelf { .. }
+        | Ty::AdtEnum(_)
         | Ty::Option { .. }
         | Ty::Slice { .. }
         | Ty::Str
@@ -3878,7 +3915,15 @@ fn overlap_abi_repr_v2(ty: &Ty) -> OverlapAbiReprV2 {
                 TupleOverlapPayloadV2::Memory => OverlapAbiReprV2::Memory { align_log2: max_align },
             }
         }
-        Ty::Slice { .. }
+        Ty::Struct(_)
+        | Ty::NonZero(_)
+        | Ty::Float { .. }
+        | Ty::Vec { .. }
+        | Ty::Box { .. }
+        | Ty::RecAdt { .. }
+        | Ty::RecSelf { .. }
+        | Ty::AdtEnum(_)
+        | Ty::Slice { .. }
         | Ty::Str
         | Ty::RangeTo { .. }
         | Ty::RangeFrom { .. }
@@ -4330,6 +4375,9 @@ fn check_assign_copy_hazard_v2(
         | Rvalue::Cast { .. }
         | Rvalue::Discriminant { .. }
         | Rvalue::AggregateArray { .. }
+        | Rvalue::AggregateStruct { .. }
+        | Rvalue::AggregateOrdering { .. }
+        | Rvalue::AggregateAdtEnum { .. }
         | Rvalue::Repeat { .. }
         | Rvalue::AggregateRangeTo { .. }
         | Rvalue::AggregateRangeFrom { .. }
@@ -6105,8 +6153,19 @@ fn eval_rvalue_v2(
                 _ => Err(FaultDetail::unsupported("invalid AggregateOption variant/payload")),
             }
         }
-        Rvalue::Cast { cast_kind: CastKind::Unsize | CastKind::Unsupported, .. }
+        Rvalue::Cast {
+            cast_kind:
+                CastKind::Unsize
+                | CastKind::BoxAsRawPtr
+                | CastKind::BoxAsRef
+                | CastKind::Transmute
+                | CastKind::Unsupported,
+            ..
+        }
         | Rvalue::Aggregate { .. }
+        | Rvalue::AggregateStruct { .. }
+        | Rvalue::AggregateOrdering { .. }
+        | Rvalue::AggregateAdtEnum { .. }
         | Rvalue::AggregateRange { .. }
         | Rvalue::AggregateArray { .. }
         | Rvalue::Repeat { .. }

@@ -24,6 +24,14 @@ use serde::{
     ser::{SerializeMap, SerializeSeq},
 };
 
+mod adt;
+mod call_via;
+
+pub use self::{
+    adt::{AdtEnumLayout, AdtEnumTy, AdtTagEncoding, StructLayout, StructTy},
+    call_via::CallVia,
+};
+
 /// Capture JSON schema version produced by `anneal-rustc-capture`.
 pub const CAPTURE_SCHEMA_VERSION: u32 = 5;
 
@@ -69,7 +77,7 @@ pub(crate) fn deserialize_u128_decimal<'de, D: Deserializer<'de>>(
     deserializer.deserialize_any(U128Visitor)
 }
 
-fn serialize_u128_slice_decimal<S: Serializer>(
+pub(crate) fn serialize_u128_slice_decimal<S: Serializer>(
     vals: &[u128],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -80,7 +88,7 @@ fn serialize_u128_slice_decimal<S: Serializer>(
     seq.end()
 }
 
-fn deserialize_u128_vec_decimal<'de, D: Deserializer<'de>>(
+pub(crate) fn deserialize_u128_vec_decimal<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<u128>, D::Error> {
     struct U128VecVisitor;
@@ -206,6 +214,24 @@ impl IntWidth {
     }
 }
 
+/// Binary floating-point widths matching `Trusted.MirAst.FloatWidth`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FloatWidth {
+    F32,
+    F64,
+}
+
+impl FloatWidth {
+    /// Canonical Rust floating-point type name.
+    pub const fn rust_name(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+        }
+    }
+}
+
 /// Integer type descriptor `(width, signed)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IntTy {
@@ -264,6 +290,7 @@ pub enum Ty {
     Never,
     Int(IntTy),
     Enum(EnumTy),
+    Struct(StructTy),
     OverflowPair(IntTy),
     Tuple {
         fields: Vec<Ty>,
@@ -280,6 +307,12 @@ pub enum Ty {
         elem: Box<Ty>,
     },
     Str,
+    Vec {
+        elem: Box<Ty>,
+    },
+    Box {
+        pointee: Box<Ty>,
+    },
     RangeTo {
         elem: Box<Ty>,
     },
@@ -298,6 +331,20 @@ pub enum Ty {
         elem: Box<Ty>,
         len: u64,
     },
+    RecAdt {
+        id: u32,
+        defn: Box<Ty>,
+    },
+    RecSelf {
+        id: u32,
+    },
+    /// `core::num::NonZero<T>`; captured, but not yet evaluated.
+    NonZero(IntTy),
+    /// `f32` or `f64`; captured, but not yet evaluated.
+    Float {
+        width: FloatWidth,
+    },
+    AdtEnum(Box<AdtEnumTy>),
     Unsupported,
 }
 
@@ -340,6 +387,19 @@ impl Ty {
                 fs_a.len() == fs_b.len()
                     && fs_a.iter().zip(fs_b.iter()).all(|(a, b)| a.structural_eq(b))
             }
+            (Self::Struct(a), Self::Struct(b)) => {
+                a.layout == b.layout
+                    && a.fields.len() == b.fields.len()
+                    && a.fields.iter().zip(b.fields.iter()).all(|(x, y)| x.structural_eq(y))
+            }
+            (Self::AdtEnum(a), Self::AdtEnum(b)) => {
+                a.layout == b.layout
+                    && a.variants.len() == b.variants.len()
+                    && a.variants.iter().zip(b.variants.iter()).all(|(x, y)| x.structural_eq(y))
+            }
+            (Self::RecAdt { id: i_a, defn: d_a }, Self::RecAdt { id: i_b, defn: d_b }) => {
+                i_a == i_b && d_a.structural_eq(d_b)
+            }
             (
                 Self::Ref { mutability: m_a, pointee: p_a },
                 Self::Ref { mutability: m_b, pointee: p_b },
@@ -349,6 +409,8 @@ impl Ty {
                 Self::RawPtr { mutability: m_b, pointee: p_b },
             ) => m_a == m_b && p_a.structural_eq(p_b),
             (Self::Slice { elem: e_a }, Self::Slice { elem: e_b })
+            | (Self::Vec { elem: e_a }, Self::Vec { elem: e_b })
+            | (Self::Box { pointee: e_a }, Self::Box { pointee: e_b })
             | (Self::RangeTo { elem: e_a }, Self::RangeTo { elem: e_b })
             | (Self::RangeFrom { elem: e_a }, Self::RangeFrom { elem: e_b })
             | (Self::Range { elem: e_a }, Self::Range { elem: e_b })
@@ -369,16 +431,25 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::Vec { .. }
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
             | Self::Range { .. } => true,
-            Self::Ref { .. } | Self::Unsupported => false,
+            Self::Ref { .. }
+            | Self::Box { .. }
+            | Self::RecAdt { .. }
+            | Self::RecSelf { .. }
+            | Self::Unsupported => false,
             Self::Tuple { fields } => fields.iter().all(Self::is_retag_noop),
+            Self::Struct(sty) => sty.fields.iter().all(Self::is_retag_noop),
+            Self::AdtEnum(aty) => aty.variants.iter().all(Self::is_retag_noop),
             Self::Option { elem } => elem.is_retag_noop(),
             Self::Array { elem, .. } => elem.is_retag_noop(),
         }
@@ -389,6 +460,7 @@ impl Ty {
         match self {
             Self::Slice { .. } | Self::Str | Self::Unsupported => false,
             Self::Tuple { fields } => fields.iter().all(Self::is_sized),
+            Self::Struct(sty) => sty.fields.iter().all(Self::is_sized),
             Self::Array { elem, .. } => elem.is_sized(),
             Self::Bool
             | Self::Char
@@ -396,10 +468,17 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
             | Self::RawPtr { .. }
+            | Self::Vec { .. }
+            | Self::Box { .. }
+            | Self::RecAdt { .. }
+            | Self::RecSelf { .. }
+            | Self::AdtEnum(_)
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
             | Self::Range { .. }
@@ -407,52 +486,68 @@ impl Ty {
         }
     }
 
-    /// Whether `self` is a reference or a tuple/array containing one, matching
-    /// `Trusted.MirSemantics.tyHasRefV2`.
+    /// Whether `self` is a reference, `Box`, `Vec`, or composite containing
+    /// one, matching `Trusted.MirSemantics.tyHasRefV2`.
     pub fn has_ref_v2(&self) -> bool {
         match self {
-            Self::Ref { .. } => true,
-            Self::Array { elem, .. } | Self::Option { elem } => elem.has_ref_v2(),
+            Self::Ref { .. } | Self::Box { .. } | Self::Vec { .. } => true,
+            Self::Array { elem, .. }
+            | Self::Option { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem } => elem.has_ref_v2(),
             Self::Tuple { fields } => fields.iter().any(Self::has_ref_v2),
+            Self::Struct(sty) => sty.fields.iter().any(Self::has_ref_v2),
+            Self::AdtEnum(aty) => aty.variants.iter().any(Self::has_ref_v2),
+            Self::RecAdt { defn, .. } => defn.has_ref_v2(),
             Self::Bool
             | Self::Char
             | Self::Ordering
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
-            | Self::RangeTo { .. }
-            | Self::RangeFrom { .. }
-            | Self::Range { .. }
+            | Self::RecSelf { .. }
             | Self::Unsupported => false,
         }
     }
 
-    /// Whether `self` is a raw pointer or a tuple/array containing one,
-    /// matching `Trusted.MirSemantics.tyHasRawPtrV2`.
+    /// Whether `self` is a raw pointer or composite containing one, matching
+    /// `Trusted.MirSemantics.tyHasRawPtrV2`.
     pub fn has_raw_ptr_v2(&self) -> bool {
         match self {
             Self::RawPtr { .. } => true,
-            Self::Array { elem, .. } | Self::Option { elem } => elem.has_raw_ptr_v2(),
+            Self::Array { elem, .. }
+            | Self::Option { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem }
+            | Self::Vec { elem } => elem.has_raw_ptr_v2(),
+            Self::Box { pointee } => pointee.has_raw_ptr_v2(),
             Self::Tuple { fields } => fields.iter().any(Self::has_raw_ptr_v2),
+            Self::Struct(sty) => sty.fields.iter().any(Self::has_raw_ptr_v2),
+            Self::AdtEnum(aty) => aty.variants.iter().any(Self::has_raw_ptr_v2),
+            Self::RecAdt { defn, .. } => defn.has_raw_ptr_v2(),
             Self::Bool
             | Self::Char
             | Self::Ordering
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
             | Self::Slice { .. }
             | Self::Str
-            | Self::RangeTo { .. }
-            | Self::RangeFrom { .. }
-            | Self::Range { .. }
+            | Self::RecSelf { .. }
             | Self::Unsupported => false,
         }
     }
@@ -612,6 +707,10 @@ pub enum CastKind {
     IntToPtr,
     /// `PointerCoercion::Unsize`; captured, but not yet evaluated.
     Unsize,
+    BoxAsRawPtr,
+    BoxAsRef,
+    /// `CastKind::Transmute`; captured, but not yet evaluated.
+    Transmute,
     Unsupported,
 }
 
@@ -714,6 +813,10 @@ pub enum Rvalue {
         elem_ty: Ty,
         elems: Vec<Operand>,
     },
+    AggregateStruct {
+        ty: Ty,
+        fields: Vec<Operand>,
+    },
     /// `Rvalue::Repeat`; captured, but not yet evaluated.
     Repeat {
         operand: Operand,
@@ -742,6 +845,14 @@ pub enum Rvalue {
         inner_ty: Ty,
         #[serde(default)]
         payload: Option<Box<Operand>>,
+    },
+    AggregateOrdering {
+        tag_bits: u8,
+    },
+    AggregateAdtEnum {
+        ty: Ty,
+        variant_idx: usize,
+        fields: Vec<Operand>,
     },
     Aggregate {
         aggregate_kind: AggregateKind,
@@ -785,6 +896,9 @@ pub enum Statement {
         local: u32,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         projection: Vec<ProjectionElem>,
+    },
+    PlaceMentionPlace {
+        place: Place,
     },
     Nop,
     Unsupported,
@@ -968,6 +1082,8 @@ pub enum CoreCallOp {
     SliceLen,
     SliceGetUncheckedRangeTo,
     SliceGetUncheckedRangeFrom,
+    SliceGetUncheckedRange,
+    SliceGetUncheckedIndex,
     /// `<[T]>::index(Range)`; captured, but not yet evaluated.
     SliceIndexRange {
         mutability: Mutability,
@@ -989,9 +1105,12 @@ pub enum CoreCallOp {
     },
     /// `{integer}::is_multiple_of`; captured, but not yet evaluated.
     NumIsMultipleOf(IntTy),
+    NumNextMultipleOf(IntTy),
+    NumDivCeil(IntTy),
     NumCheckedAdd(IntTy),
     NumCheckedMul(IntTy),
     NumCheckedSub(IntTy),
+    NumCheckedShl(IntTy),
     /// `{integer}::saturating_add`; captured, but not yet evaluated.
     NumSaturatingAdd(IntTy),
     /// `{integer}::wrapping_shl`; captured, but not yet evaluated.
@@ -1000,10 +1119,22 @@ pub enum CoreCallOp {
     NumWrappingShr(IntTy),
     /// `{integer}::leading_zeros`; captured, but not yet evaluated.
     NumLeadingZeros(IntTy),
+    NumCountOnes(IntTy),
+    NumTrailingZeros(IntTy),
+    NumNextPowerOfTwo(IntTy),
+    /// `{integer}::is_power_of_two`; captured, but not yet evaluated.
+    NumIsPowerOfTwo(IntTy),
+    /// `core::num::NonZero::get`; captured, but not yet evaluated.
+    NonZeroGet(IntTy),
+    /// `core::num::NonZero::new`; captured, but not yet evaluated.
+    NonZeroNew(IntTy),
+    /// `core::num::NonZero::new_unchecked`; captured, but not yet evaluated.
+    NonZeroNewUnchecked(IntTy),
     /// `{integer}::overflowing_add`; captured, but not yet evaluated.
     NumOverflowingAdd(IntTy),
     /// `{integer}::overflowing_sub`; captured, but not yet evaluated.
     NumOverflowingSub(IntTy),
+    NumOverflowingMul(IntTy),
     /// `core::cmp::min`; captured, but not yet evaluated.
     CmpMin(IntTy),
     /// `core::cmp::max`; captured, but not yet evaluated.
@@ -1011,6 +1142,23 @@ pub enum CoreCallOp {
     /// `core::mem::replace`; captured, but not yet evaluated.
     MemReplace {
         ty: Ty,
+    },
+    MemSizeOf {
+        ty: Ty,
+    },
+    /// `core::mem::zeroed`; captured, but not yet evaluated.
+    MemZeroed {
+        ty: Ty,
+    },
+    /// `core::mem::size_of_val`; captured, but not yet evaluated.
+    MemSizeOfVal {
+        pointee: Ty,
+    },
+    /// `str::as_bytes`; captured, but not yet evaluated.
+    StrAsBytes,
+    /// `core::ptr::cast`; captured, but not yet evaluated.
+    PtrCast {
+        mutability: Mutability,
     },
     /// `Option::is_some` through `&Option<T>`; captured, but not yet
     /// evaluated (`Option` values are immediate-only in this evaluator).
@@ -1029,6 +1177,37 @@ pub enum CoreCallOp {
     },
     OptionUnwrap {
         inner: Ty,
+    },
+    TryBranchResult {
+        ok: Ty,
+        err: Ty,
+    },
+    TryBranchOption {
+        inner: Ty,
+    },
+    FromResidualResult {
+        ok: Ty,
+        err: Ty,
+    },
+    FromResidualOption {
+        inner: Ty,
+    },
+    DefaultVal {
+        ty: Ty,
+    },
+    RefIntPartialEq {
+        int_ty: IntTy,
+        is_ne: bool,
+    },
+    /// `<int as core::cmp::Ord>::cmp`; captured, but not yet evaluated.
+    RefIntOrdCmp {
+        int_ty: IntTy,
+    },
+    UnitPartialEq {
+        is_ne: bool,
+    },
+    ScalarClone {
+        ty: Ty,
     },
     PtrAdd {
         mutability: Mutability,
@@ -1056,9 +1235,32 @@ pub enum CoreCallOp {
     PtrCopyFromNonoverlapping {
         elem: Ty,
     },
+    /// `core::ptr::NonNull::new_unchecked`; captured, but not yet evaluated.
+    NonNullNewUnchecked {
+        pointee: Ty,
+    },
     UsizeUncheckedSub,
     /// `{integer}::to_le_bytes`; captured, but not yet evaluated.
     IntToLeBytes {
+        int_ty: IntTy,
+    },
+    IntFromLeBytes {
+        int_ty: IntTy,
+    },
+    /// `{integer}::to_be_bytes`; captured, but not yet evaluated.
+    IntToBeBytes {
+        int_ty: IntTy,
+    },
+    /// `{integer}::from_be_bytes`; captured, but not yet evaluated.
+    IntFromBeBytes {
+        int_ty: IntTy,
+    },
+    /// `{integer}::to_ne_bytes`; captured, but not yet evaluated.
+    IntToNeBytes {
+        int_ty: IntTy,
+    },
+    /// `{integer}::from_ne_bytes`; captured, but not yet evaluated.
+    IntFromNeBytes {
         int_ty: IntTy,
     },
     /// `<[T; N] as PartialEq>::eq`; captured, but not yet evaluated.
@@ -1066,9 +1268,34 @@ pub enum CoreCallOp {
         elem: Ty,
         len: u64,
     },
+    VecNew {
+        elem: Ty,
+    },
+    VecWithCapacity {
+        elem: Ty,
+    },
+    VecLen,
+    VecPush,
+    VecResize,
+    VecExtendFromSlice,
+    VecIndex,
+    VecIndexMut,
+    VecDeref,
+    VecDerefMut,
+    VecReserve,
+    BoxFromVec,
+    BoxDeref,
+    BoxDerefMut,
+    BoxClone,
+    BoxNew {
+        pointee: Ty,
+    },
     /// Diverging `core::panicking::{panic, panic_nounwind}` taking a shared
     /// `&str` message (`target = None`).
     PanicAbort,
+    PartialEqNe {
+        ty: Ty,
+    },
 }
 
 /// Pinned `core::num` arithmetic operation executed in Profile v1,
@@ -1144,6 +1371,32 @@ pub enum Terminator {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dst_projection: Vec<ProjectionElem>,
         target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    CallNe {
+        eq_callee: u32,
+        args: Vec<Operand>,
+        #[serde(rename = "dst", alias = "dst_local")]
+        dst_local: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dst_projection: Vec<ProjectionElem>,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    CallVia {
+        via: CallVia,
+        callee: u32,
+        args: Vec<Operand>,
+        #[serde(rename = "dst", alias = "dst_local")]
+        dst_local: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dst_projection: Vec<ProjectionElem>,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    Drop {
+        place: Place,
+        target: u32,
         unwind: UnwindAction,
     },
     Unsupported,
