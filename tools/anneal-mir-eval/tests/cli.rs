@@ -118,3 +118,6 @@ fn cli_signed_hex_range_and_unit_arg_type_checks() {
 fn cli_eval_and_probe_emit_structured_fault_locations() {
     args_and_fault_locations::cli_eval_and_probe_emit_structured_fault_locations();
 }
+
+#[path = "cli/cli_and_ir_schema_edges.rs"]
+mod cli_and_ir_schema_edges;
