@@ -13,7 +13,7 @@ on:
     branches:
       - main
   schedule:
-    - cron: '17 04 * * *'
+    - cron: '17 04,16 * * *'
   workflow_dispatch: {}
 
 permissions: {}
@@ -188,6 +188,20 @@ jobs:
             --root "$install_root" \
             >> "$GITHUB_ENV"
 
+      - name: Fetch pinned zerocopy dogfood snapshot
+        id: fetch-zerocopy
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          ZEROCOPY_DEST: ${{ runner.temp }}/zerocopy-dogfood
+        run: |
+          set -euo pipefail
+          rm -rf "$ZEROCOPY_DEST"
+          /usr/bin/python3 -I -B ci/scripts/fetch_zerocopy_dogfood.py \
+            ci/pins/zerocopy-dogfood.json "$ZEROCOPY_DEST"
+
       - name: Collect and validate performance metrics
         id: collect
         env:
@@ -197,18 +211,52 @@ jobs:
           ACTIONS_RUNTIME_URL: ''
           PROFILE_NAME: github-ubuntu-24.04-x86_64
           RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
+          PROOF_UNITS_PATH: ${{ runner.temp }}/anneal-proof-units.json
+          SEMANTICS_DETAIL_PATH: ${{ runner.temp }}/anneal-semantics-detail.json
+          ZEROCOPY_ROOT: ${{ runner.temp }}/zerocopy-dogfood/zerocopy
+          REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
-          /usr/bin/python3 -I -B ci/perf_tracking.py collect \
-            --profile "$PROFILE_NAME" \
-            --cli target/release/cargo-anneal \
-            --auditor target/release/anneal-audit \
-            --install-root "$ANNEAL_TEST_INSTALL_ROOT" \
-            --omnibus-archive target/anneal-exocrate.tar.zst \
-            --verify-repeats 3 \
-            --cold-no-cache-repeats 1 \
-            --output "$RECORD_PATH"
+          collect_out="${RUNNER_TEMP}/anneal-perf-out"
+          collect_tmp="${RUNNER_TEMP}/anneal-perf-tmp"
+          cleanup_collect() {
+            rm -rf "$collect_tmp" "$collect_out"
+          }
+          trap cleanup_collect EXIT
+          rm -rf "$collect_out" "$collect_tmp"
+          mkdir -p "$collect_out" "$collect_tmp" "$collect_tmp/home" "$collect_tmp/xdg"
+          bwrap --unshare-all --die-with-parent --new-session --clearenv \
+            --cap-drop ALL --tmpfs / --dev /dev --proc /proc --chdir "$PWD" \
+            --bind "$collect_tmp" /tmp \
+            --setenv HOME /tmp/home --setenv TMPDIR /tmp \
+            --setenv XDG_CACHE_HOME /tmp/xdg --setenv GIT_OPTIONAL_LOCKS 0 \
+            --setenv PATH /usr/bin:/bin \
+            --setenv ANNEAL_TEST_INSTALL_ROOT "$ANNEAL_TEST_INSTALL_ROOT" \
+            --setenv LD_LIBRARY_PATH "${LD_LIBRARY_PATH:-$ANNEAL_SYSROOT/lib}" \
+            --ro-bind /usr /usr --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
+            --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
+            --ro-bind-try /nix/store /nix/store --ro-bind "$PWD" "$PWD" \
+            --ro-bind "$ANNEAL_TEST_INSTALL_ROOT" "$ANNEAL_TEST_INSTALL_ROOT" \
+            --ro-bind "$ZEROCOPY_ROOT" "$ZEROCOPY_ROOT" \
+            --bind "$collect_out" "$collect_out" \
+            -- /usr/bin/python3 -I -B ci/perf_tracking.py collect \
+              --profile "$PROFILE_NAME" --cli target/release/cargo-anneal \
+              --auditor target/release/anneal-audit \
+              --install-root "$ANNEAL_TEST_INSTALL_ROOT" \
+              --omnibus-archive target/anneal-exocrate.tar.zst \
+              --zerocopy-root "$ZEROCOPY_ROOT" --repo "$REPO_SLUG" \
+              --verify-repeats 3 --cold-no-cache-repeats 1 \
+              --proof-units-out "$collect_out/anneal-proof-units.json" \
+              --semantics-detail-out "$collect_out/anneal-semantics-detail.json" \
+              --output "$collect_out/anneal-perf-record.json"
+          mv -f "$collect_out/anneal-perf-record.json" "$RECORD_PATH"
+          mv -f "$collect_out/anneal-proof-units.json" "$PROOF_UNITS_PATH"
+          mv -f "$collect_out/anneal-semantics-detail.json" "$SEMANTICS_DETAIL_PATH"
           /usr/bin/python3 -I -B ci/perf_tracking.py validate "$RECORD_PATH"
+          /usr/bin/python3 -I -B ci/perf_tracking.py validate-proof-units \
+            "$PROOF_UNITS_PATH"
+          /usr/bin/python3 -I -B ci/perf_tracking.py validate-semantics-detail \
+            "$SEMANTICS_DETAIL_PATH"
 
       - name: Prepare telemetry and dashboard
         id: prepare-publish
@@ -219,6 +267,8 @@ jobs:
           ACTIONS_RUNTIME_URL: ''
           REPO_REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
           RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
+          PROOF_UNITS_PATH: ${{ runner.temp }}/anneal-proof-units.json
+          SEMANTICS_DETAIL_PATH: ${{ runner.temp }}/anneal-semantics-detail.json
           HISTORY_PATH: ${{ runner.temp }}/anneal-perf-records.jsonl
           STAGE_ARCHIVE: ${{ runner.temp }}/anneal-perf-stage.tar.gz
           PROFILE_NAME: github-ubuntu-24.04-x86_64
@@ -248,12 +298,16 @@ jobs:
 
           base_sha=""
           base_records_oid=""
+          base_proof_units_oid=""
+          base_semantics_oid=""
           base_dashboard_oid=""
           if [ "$ls_rc" -eq 0 ]; then
             git -C "$work_dir/repo" fetch --quiet --depth=1 origin benchmark-data
             git -C "$work_dir/repo" checkout --quiet -B benchmark-data FETCH_HEAD
             base_sha="$(git -C "$work_dir/repo" rev-parse HEAD)"
             base_records_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:anneal/records.jsonl' || true)"
+            base_proof_units_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:anneal/proof-units.json' || true)"
+            base_semantics_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:anneal/semantics-detail.jsonl' || true)"
             base_dashboard_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:dashboard/anneal' || true)"
           elif [ "$ls_rc" -eq 2 ]; then
             git -C "$work_dir/repo" checkout --quiet --orphan benchmark-data
@@ -268,6 +322,12 @@ jobs:
           /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
             /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" append \
             "$work_dir/repo/anneal/records.jsonl" "$RECORD_PATH"
+          /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
+            /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" write-proof-units \
+            --main-only "$work_dir/repo/anneal/proof-units.json" "$PROOF_UNITS_PATH"
+          /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
+            /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" append-semantics-detail \
+            "$work_dir/repo/anneal/semantics-detail.jsonl" "$SEMANTICS_DETAIL_PATH"
           /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
             /usr/bin/python3 -I -B "$anneal_ci_dir/render_perf_dashboard.py" \
             --records "$work_dir/repo/anneal/records.jsonl" \
@@ -284,19 +344,26 @@ jobs:
               > "$GITHUB_STEP_SUMMARY"
           fi
 
-          git -C "$work_dir/repo" add -A -- anneal/records.jsonl dashboard/anneal
+          git -C "$work_dir/repo" add -A -- \
+            anneal/records.jsonl anneal/semantics-detail.jsonl dashboard/anneal
+          if [ -f "$work_dir/repo/anneal/proof-units.json" ]; then
+            git -C "$work_dir/repo" add -A -- anneal/proof-units.json
+          fi
           set +e
           git -C "$work_dir/repo" diff --cached --quiet
           diff_rc=$?
           set -e
           printf '%s\n' "$base_sha" > "$stage_dir/base_sha"
           printf '%s\n' "$base_records_oid" > "$stage_dir/base_records_oid"
+          printf '%s\n' "$base_proof_units_oid" > "$stage_dir/base_proof_units_oid"
+          printf '%s\n' "$base_semantics_oid" > "$stage_dir/base_semantics_oid"
           printf '%s\n' "$base_dashboard_oid" > "$stage_dir/base_dashboard_oid"
 
           if [ "$diff_rc" -eq 0 ]; then
             printf '0\n' > "$stage_dir/has_changes"
             /usr/bin/tar -czf "$STAGE_ARCHIVE" -C "$stage_dir" \
-              has_changes base_sha base_records_oid base_dashboard_oid
+              has_changes base_sha base_records_oid base_proof_units_oid \
+              base_semantics_oid base_dashboard_oid
           elif [ "$diff_rc" -eq 1 ]; then
             bad_out="$(find "$work_dir/repo/anneal" "$work_dir/repo/dashboard/anneal" ! -type f ! -type d -print -quit)"
             if [ -n "$bad_out" ]; then
@@ -305,10 +372,17 @@ jobs:
             fi
             mkdir -p "$stage_dir/anneal" "$stage_dir/dashboard/anneal"
             cp -f "$work_dir/repo/anneal/records.jsonl" "$stage_dir/anneal/records.jsonl"
+            cp -f "$work_dir/repo/anneal/semantics-detail.jsonl" \
+              "$stage_dir/anneal/semantics-detail.jsonl"
+            if [ -f "$work_dir/repo/anneal/proof-units.json" ]; then
+              cp -f "$work_dir/repo/anneal/proof-units.json" \
+                "$stage_dir/anneal/proof-units.json"
+            fi
             cp -R "$work_dir/repo/dashboard/anneal/." "$stage_dir/dashboard/anneal/"
             printf '1\n' > "$stage_dir/has_changes"
             /usr/bin/tar -czf "$STAGE_ARCHIVE" -C "$stage_dir" \
-              has_changes base_sha base_records_oid base_dashboard_oid anneal dashboard
+              has_changes base_sha base_records_oid base_proof_units_oid \
+              base_semantics_oid base_dashboard_oid anneal dashboard
           else
             exit "$diff_rc"
           fi
@@ -507,7 +581,8 @@ jobs:
             echo "non-regular entry in staged telemetry payload: $bad_stage" >&2
             exit 1
           fi
-          for meta in has_changes base_sha base_records_oid base_dashboard_oid; do
+          for meta in has_changes base_sha base_records_oid base_proof_units_oid \
+            base_semantics_oid base_dashboard_oid; do
             if [ ! -f "$stage_dir/$meta" ]; then
               echo "missing staged metadata file: $stage_dir/$meta" >&2
               exit 1
@@ -526,14 +601,19 @@ jobs:
 
           base_sha="$(/usr/bin/cat "$stage_dir/base_sha")"
           base_records_oid="$(/usr/bin/cat "$stage_dir/base_records_oid")"
+          base_proof_units_oid="$(/usr/bin/cat "$stage_dir/base_proof_units_oid")"
+          base_semantics_oid="$(/usr/bin/cat "$stage_dir/base_semantics_oid")"
           base_dashboard_oid="$(/usr/bin/cat "$stage_dir/base_dashboard_oid")"
-          for oid in "$base_sha" "$base_records_oid" "$base_dashboard_oid"; do
+          for oid in "$base_sha" "$base_records_oid" "$base_proof_units_oid" \
+            "$base_semantics_oid" "$base_dashboard_oid"; do
             if [ -n "$oid" ] && [[ ! "$oid" =~ ^[0-9a-f]{40}$ ]]; then
               echo "invalid staged git object id: $oid" >&2
               exit 1
             fi
           done
-          if [ ! -f "$stage_dir/anneal/records.jsonl" ] || [ ! -d "$stage_dir/dashboard/anneal" ]; then
+          if [ ! -f "$stage_dir/anneal/records.jsonl" ] \
+            || [ ! -f "$stage_dir/anneal/semantics-detail.jsonl" ] \
+            || [ ! -d "$stage_dir/dashboard/anneal" ]; then
             echo "incomplete staged telemetry payload in $stage_dir" >&2
             exit 1
           fi
@@ -571,11 +651,15 @@ jobs:
             set -e
 
             fetch_records_oid=""
+            fetch_proof_units_oid=""
+            fetch_semantics_oid=""
             fetch_dashboard_oid=""
             if [ "$ls_rc" -eq 0 ]; then
               safe_git -C "$publish_dir/repo" fetch --quiet --depth=1 origin benchmark-data
               safe_git -C "$publish_dir/repo" checkout --quiet -B benchmark-data FETCH_HEAD
               fetch_records_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:anneal/records.jsonl' || true)"
+              fetch_proof_units_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:anneal/proof-units.json' || true)"
+              fetch_semantics_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:anneal/semantics-detail.jsonl' || true)"
               fetch_dashboard_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:dashboard/anneal' || true)"
             elif [ "$ls_rc" -eq 2 ]; then
               if [ -n "$base_sha" ]; then
@@ -590,13 +674,25 @@ jobs:
             fi
 
             /usr/bin/mkdir -p "$publish_dir/repo/anneal" "$publish_dir/repo/dashboard"
-            /usr/bin/rm -f "$publish_dir/repo/anneal/records.jsonl"
+            /usr/bin/rm -f "$publish_dir/repo/anneal/records.jsonl" \
+              "$publish_dir/repo/anneal/semantics-detail.jsonl"
             /usr/bin/cp -f "$stage_dir/anneal/records.jsonl" "$publish_dir/repo/anneal/records.jsonl"
+            /usr/bin/cp -f "$stage_dir/anneal/semantics-detail.jsonl" \
+              "$publish_dir/repo/anneal/semantics-detail.jsonl"
+            if [ -f "$stage_dir/anneal/proof-units.json" ]; then
+              /usr/bin/rm -f "$publish_dir/repo/anneal/proof-units.json"
+              /usr/bin/cp -f "$stage_dir/anneal/proof-units.json" \
+                "$publish_dir/repo/anneal/proof-units.json"
+            fi
             /usr/bin/rm -rf "$publish_dir/repo/dashboard/anneal"
             /usr/bin/mkdir -p "$publish_dir/repo/dashboard/anneal"
             /usr/bin/cp -R "$stage_dir/dashboard/anneal/." "$publish_dir/repo/dashboard/anneal/"
 
-            safe_git -C "$publish_dir/repo" add -A -- anneal/records.jsonl dashboard/anneal
+            safe_git -C "$publish_dir/repo" add -A -- \
+              anneal/records.jsonl anneal/semantics-detail.jsonl dashboard/anneal
+            if [ -f "$publish_dir/repo/anneal/proof-units.json" ]; then
+              safe_git -C "$publish_dir/repo" add -A -- anneal/proof-units.json
+            fi
             set +e
             safe_git -C "$publish_dir/repo" diff --cached --quiet
             diff_rc=$?
@@ -608,8 +704,13 @@ jobs:
             if [ "$diff_rc" -ne 1 ]; then
               exit "$diff_rc"
             fi
-            if [ "$ls_rc" -eq 0 ] && { [ "$fetch_records_oid" != "$base_records_oid" ] || [ "$fetch_dashboard_oid" != "$base_dashboard_oid" ]; }; then
-              echo "Remote benchmark-data modified anneal/records.jsonl or dashboard/anneal concurrently; refusing to overwrite without re-rendering" >&2
+            if [ "$ls_rc" -eq 0 ] && {
+              [ "$fetch_records_oid" != "$base_records_oid" ] ||
+              [ "$fetch_proof_units_oid" != "$base_proof_units_oid" ] ||
+              [ "$fetch_semantics_oid" != "$base_semantics_oid" ] ||
+              [ "$fetch_dashboard_oid" != "$base_dashboard_oid" ];
+            }; then
+              echo "Remote benchmark-data modified anneal/records.jsonl, anneal/proof-units.json, anneal/semantics-detail.jsonl, or dashboard/anneal concurrently; refusing to overwrite without re-rendering" >&2
               exit 1
             fi
 

@@ -57,9 +57,11 @@ enforcement, and interactive static dashboard pipeline.
    `mm_struct` high-water RSS from contaminating small child measurements via
    `exec_mm_put_old`.
 5. **Zero-SaaS, Zero-CDN Self-Contained Dashboard:** Historical records reside
-   as canonical append-only JSON Lines (`anneal/records.jsonl`) on
-   `benchmark-data` alongside a generated, zero-CDN static HTML/JS/CSS bundle
-   under `dashboard/anneal/` (published automatically to
+   as canonical append-only JSON Lines (`anneal/records.jsonl`), latest
+   `main` proof-unit snapshots (`anneal/proof-units.json`), and per-commit
+   semantics rows (`anneal/semantics-detail.jsonl`) on `benchmark-data`
+   alongside a generated, zero-CDN static HTML/JS/CSS bundle under
+   `dashboard/anneal/` (published automatically to
    `https://google.github.io/anneal/bench/anneal/` by
    `.github/workflows/docs.yml`).
 
@@ -110,6 +112,8 @@ enforcement, and interactive static dashboard pipeline.
                                                    │ Orphan Branch: refs/heads/benchmark-data          │
                                                    │ ├── dashboard/{index.html,data.js} (kept)         │
                                                    │ ├── anneal/records.jsonl   (canonical log)        │
+                                                   │ ├── anneal/proof-units.json (latest main)         │
+                                                   │ ├── anneal/semantics-detail.jsonl (v2 snapshots)  │
                                                    │ └── dashboard/anneal/                             │
                                                    │     ├── index.html (zero-CDN SPA + inline)        │
                                                    │     └── data.json  (columnar series + reg)        │
@@ -132,11 +136,15 @@ enforcement, and interactive static dashboard pipeline.
 and copies `../temp-bench/dashboard/*` into `target/doc/bench/` prior to
 `actions/upload-pages-artifact`. Because `benchmark-data` already hosts
 `dashboard/index.html` and `dashboard/data.js` at the `dashboard/` root, Anneal
-namespaces all persisted artifacts strictly under two disjoint paths:
+namespaces all persisted artifacts strictly under two disjoint path prefixes:
 
-- `anneal/records.jsonl`: canonical append-only per-commit telemetry log
-  (outside `dashboard/`, so raw historical logs do not bloat the deployed Pages
-  artifact);
+- `anneal/`: raw telemetry logs and snapshots outside `dashboard/` so historical
+  files do not bloat the deployed GitHub Pages artifact:
+  - `anneal/records.jsonl`: canonical append-only per-commit metric log;
+  - `anneal/proof-units.json`: latest `main` per-proof-unit verification and
+    provenance snapshot (`anneal-proof-units/v1`);
+  - `anneal/semantics-detail.jsonl`: per-commit build provenance,
+    trusted-tree digest, and proof-unit rollup (`anneal-semantic-detail/v2`);
 - `dashboard/anneal/{index.html,data.json}`: self-contained static dashboard
   mounted at `/bench/anneal/` on GitHub Pages. `.github/workflows/docs.yml`
   copies `dashboard/*` into `target/doc/bench/` and triggers on
@@ -438,7 +446,7 @@ zero npm build steps and zero external runtime URLs:
 `action-validator`:
 
 - **Triggers:**
-  `on: { push: { branches: [main] }, schedule: [{ cron: '17 04 * * *' }],`
+  `on: { push: { branches: [main] }, schedule: [{ cron: '17 04,16 * * *' }],`
   `workflow_dispatch: {} }` — never `pull_request` or `pull_request_target`.
 - **Permissions & Two-Job Isolation:** Workflow-level `permissions: {}`; two
   jobs both gated by
@@ -447,12 +455,18 @@ zero npm build steps and zero external runtime URLs:
   1. `collect` runs with `permissions: { contents: read }`, checks out
      `ref: refs/heads/main` (`fetch-depth: 0`, `persist-credentials: false`),
      installs Nix with `github-token: ''` so no token is written to
-     `/etc/nix/nix.conf`, builds/collects metrics, prepares the updated
-     `anneal/records.jsonl` and `dashboard/anneal/` into a gzipped tarball
-     (`anneal-perf-stage.tar.gz`) with its SHA-256 digest and base git object
-     IDs, uploads it via `./.github/actions/upload-file-artifact`, and evaluates
-     `perf_tracking.py check-budgets` (`continue-on-error: true`) so its outcome
-     is carried to the publish job.
+     `/etc/nix/nix.conf`, fetches the SHA-256-pinned `google/zerocopy`
+     snapshot in `ci/pins/zerocopy-dogfood.json` via
+     `ci/scripts/fetch_zerocopy_dogfood.py` into
+     `$RUNNER_TEMP/zerocopy-dogfood`, runs `perf_tracking.py collect` inside a
+     read-only `bwrap` sandbox (with only `$collect_out` and a disk-backed
+     `$RUNNER_TEMP` `/tmp` bind writable), prepares updated
+     `anneal/records.jsonl`, `anneal/proof-units.json`,
+     `anneal/semantics-detail.jsonl`, and `dashboard/anneal/` into a gzipped
+     tarball (`anneal-perf-stage.tar.gz`) with its SHA-256 digest and base git
+     object IDs, uploads it via `./.github/actions/upload-file-artifact`, and
+     evaluates `perf_tracking.py check-budgets` (`continue-on-error: true`) so
+     its outcome is carried to the publish job.
   2. `collect-and-publish` (`needs: collect`, named
      `Collect and publish performance telemetry` for
      `.github/workflows/docs.yml`) runs on a fresh runner with
@@ -471,29 +485,26 @@ zero npm build steps and zero external runtime URLs:
   `--first-parent` history, aligns local `main` to `github.sha`, and checks
   `trusted/root-manifest.sha256` plus symlink/override guards before building
   or invoking Anneal binaries. After `perf_tracking.py collect` and
-  `perf_tracking.py validate` succeed, `prepare-publish` renders
-  `dashboard/anneal/`, writes the Markdown summary to `$GITHUB_STEP_SUMMARY`
-  (with `GITHUB_ENV`, `GITHUB_PATH`, and `GITHUB_OUTPUT` unset for the Python
-  subprocesses), and copies the updated `records.jsonl` to `HISTORY_PATH`
-  inside `$RUNNER_TEMP`; `Check performance budgets` (`continue-on-error: true`)
-  then evaluates `perf_tracking.py check-budgets --history "$HISTORY_PATH"`. In
-  `collect-and-publish`, `Publish telemetry and dashboard` runs first—using
-  `/usr/bin/env -i` allowlisted `/usr/bin/git` calls with `GIT_CONFIG_VALUE_0`
-  scoped strictly to `git push`, treating already-landed payloads as idempotent
-  on retry, retrying disjoint sibling `benchmark-data` updates up to 5 times,
-  and failing closed if `anneal/records.jsonl` or `dashboard/anneal` diverged
+  `validate`/`validate-proof-units`/`validate-semantics-detail` succeed,
+  `prepare-publish` runs `append`, `write-proof-units --main-only`,
+  `append-semantics-detail`, and `render_perf_dashboard.py`, writes the Markdown
+  summary to `$GITHUB_STEP_SUMMARY` (with `GITHUB_ENV`, `GITHUB_PATH`, and
+  `GITHUB_OUTPUT` unset for the Python subprocesses), and copies the updated
+  `records.jsonl` to `HISTORY_PATH` inside `$RUNNER_TEMP`; `Check performance`
+  `budgets` (`continue-on-error: true`) then evaluates
+  `perf_tracking.py check-budgets --history "$HISTORY_PATH"` (including Tier A
+  ceilings and the `T_proof` trailing-median gate over the fetched
+  `zerocopy/proofs/` units). In `collect-and-publish`,
+  `Publish telemetry and dashboard` runs first—using `/usr/bin/env -i`
+  allowlisted `/usr/bin/git` calls with `GIT_CONFIG_VALUE_0` scoped strictly
+  to `git push`, treating already-landed payloads as idempotent on retry,
+  retrying disjoint sibling `benchmark-data` updates up to 5 times, and failing
+  closed if `anneal/records.jsonl`, `anneal/proof-units.json`,
+  `anneal/semantics-detail.jsonl`, or `dashboard/anneal` diverged
   concurrently—so budget breaches remain visible in red on `dashboard/anneal/`.
   A final `Enforce performance budgets` step (with no `GH_TOKEN`) then checks
   `needs.collect.outputs.budget_outcome` and fails CI if any Tier A
-  ceiling/floor or trailing-median regression gate was violated. Because
-  standalone `google/anneal` does not check in `zerocopy/proofs/`, the
-  `Collect and validate performance metrics` step currently aborts on the
-  missing `zerocopy/proofs/` directory in standalone `anneal-perf.yml` runs
-  (before `Prepare telemetry and dashboard`, `Publish telemetry and dashboard`,
-  and `Check performance budgets` run); Tier A ceilings and the `T_proof`
-  trailing-median gate execute once the workflow runs against a checkout
-  containing `zerocopy/proofs/` (or is pointed at one via `--repo-root` /
-  `--categories`).
+  ceiling/floor or trailing-median regression gate was violated.
 - **GitHub Pages Redeployment (`.github/workflows/docs.yml`):** `docs.yml`
   listens on `workflow_run` (`completed`, `branches: [main]`) for
   `Anneal Performance Tracking` in addition to `CI (Trusted)`. When triggered
@@ -506,3 +517,26 @@ zero npm build steps and zero external runtime URLs:
   matches `refs/heads/main` before building the site and copying
   `benchmark-data/dashboard/*` read-only (`persist-credentials: false`) to
   GitHub Pages.
+
+### 6.3 Proof-Unit and Semantics Snapshots (`v1` and `v2`)
+
+Alongside `anneal/records.jsonl`, `anneal-perf.yml` emits two fail-closed
+validated snapshots:
+
+- **`anneal/proof-units.json` (`anneal-proof-units/v1`):** Updated via
+  `write-proof-units --main-only` (keeping the newest `main` snapshot without
+  regression). Records each unit's `unit_role` (`anneal_builtin` or
+  `downstream_canary`), verification status, manifest validity, specification
+  and theorem names, source line counts, stripped `dsimp` and `rfl` counts,
+  admitted axioms, verified function and census counts, peak RSS, wall time,
+  `model_manifest_sha256`, and `olean_bytes` (`.olean*` footprint populated for
+  `scalar` via an isolated post-timing `--export-lean-lib` pass, and `null`
+  when `zerocopy_proofs` runs without `--export-lean-lib` to keep timed
+  verification passes unmodified).
+- **`anneal/semantics-detail.jsonl` (`anneal-semantic-detail/v2`):** Upserted
+  per `(commit_sha, env_profile, stability_channel)` via
+  `append-semantics-detail`. Records strictly measured facts: `assurance_tier`
+  (`alpha_unaudited`), `alpha_notice`, `measured_categories`, `overall_status`,
+  `trusted/` tracked-file SHA-256 digest, `vendor/lean-miri/UPSTREAM_PIN.json`
+  patch count, `prototype_meta`, and `measured_proof_units` counts (including
+  `lean_export_included_in_collect`), omitting unmeasured checks.
