@@ -258,3 +258,6 @@ fn correspondence_provenance_diff_classifies_tier_a_and_tier_b_changes() {
     run_d(&v3_c, &v3_q, 1, "tier_a", a1);
     run_d(&v1_a, &v3_c, 0, "tier_b", &[".schema_version"]);
 }
+
+#[path = "correspondence_provenance/diff_receipts_edges.rs"]
+mod diff_receipts_edges;
