@@ -315,7 +315,7 @@ Notes on Profile v2 coverage and traps:
   overflowing, saturating, and wrapping scalar arithmetic, `is_multiple_of`,
   `next_multiple_of`, `div_ceil`, `next_power_of_two`, `count_ones`,
   `leading_zeros`, `trailing_zeros`, `from_le_bytes`, `core::cmp::{min, max}`,
-  `core::mem::replace`, `core::mem::size_of`,
+  the default `Ord::min` on `usize`, `core::mem::replace`, `core::mem::size_of`,
   `Option::{is_some, is_none, take, unwrap}`, `?` on `Result` and `Option`
   (`Try::branch` into a `ControlFlow` and `FromResidual::from_residual` of
   the residual, where the error type must not change, so `From` is the

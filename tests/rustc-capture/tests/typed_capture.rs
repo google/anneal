@@ -6576,6 +6576,48 @@ pub fn two_mut_slice_pats(a: &mut [u8], b: &mut [u32], v: u32) -> u32 {
 }
 
 #[test]
+fn default_ord_min_captures_primitive_usize_as_unsigned_minimum() {
+    let fixture = Capture::new(
+        b"pub fn selected(a: usize, b: usize) -> usize {
+            <usize as core::cmp::Ord>::min(a, b)
+        }",
+    );
+    let output = fixture.selected_command().output().expect("capture usize minimum");
+    assert!(output.status.success(), "{output:?}");
+    let manifest = fixture.manifest();
+    let blocks = manifest["program"]["bodies"][0]["blocks"]
+        .as_array()
+        .expect("selected body blocks");
+    let expected = serde_json::json!({"kind": "cmp_min", "width": "isize", "signed": false});
+    assert!(
+        blocks.iter().any(|block| {
+            let term = &block["terminator"];
+            term["kind"] == "core_call" && term["op"] == expected
+        }),
+        "expected unsigned size-width minimum in {manifest}"
+    );
+}
+
+#[test]
+fn default_ord_min_refuses_nonprimitive_self() {
+    let fixture = Capture::new(
+        b"#[derive(PartialEq, Eq, PartialOrd, Ord)]
+          pub struct Ranked(pub usize);
+
+          pub fn selected(a: Ranked, b: Ranked) -> Ranked {
+              <Ranked as core::cmp::Ord>::min(a, b)
+          }",
+    );
+    let output = fixture.selected_command().output().expect("capture inherited minimum");
+    assert_refused(
+        "nonprimitive default Ord::min",
+        &fixture,
+        &output,
+        "unsupported core/alloc call `core::cmp::Ord::min`",
+    );
+}
+
+#[test]
 fn captures_core_contracts_range_scalar_slice_mem_and_option() {
     let src = b"\
         pub fn slice_ranges<'a>(s: &'a [u8], a: usize, b: usize) -> (&'a [u8], &'a [u8]) {\n\

@@ -3240,7 +3240,8 @@ fn parse_core_num_impl_method(path: &str) -> Option<(IntTy, &str)> {
 ///   (unsigned), `checked_{add, mul, sub, shl}`, `saturating_add`,
 ///   `wrapping_{shl, shr}`, `leading_zeros`, `count_ones`, `trailing_zeros`,
 ///   `overflowing_{add, sub, mul}`, `to_le_bytes`, and `from_le_bytes`;
-/// - `core::cmp::{min, max}` on integers, `core::mem::replace`,
+/// - `core::cmp::{min, max}` on integers, the default `Ord::min` on `usize`,
+///   `core::mem::replace`,
 ///   `core::mem::size_of` (types with a modeled Profile v2 layout),
 ///   `core::option::Option::<T>::{is_some, is_none, take, unwrap}`, and
 ///   structural `<[T; N] as core::cmp::PartialEq>::eq`.
@@ -3279,6 +3280,23 @@ fn core_call_op<'tcx>(
     }
     if let Some(op) = try_verify_sysroot_partial_eq_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
+    }
+    // The pinned default `Ord::min` returns
+    // `if other < self { other } else { self }`. The primitive `usize`
+    // impl inherits that method and its `PartialOrd::lt` uses `*self < *other`.
+    // Require rustc to resolve this exact default instance with primitive
+    // `Self` before using the existing integer comparison contract.
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L1069-L1078
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L1912-L1917
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L1993-L2080
+    if core_def_path(tcx, def_id).as_deref() == Some("core::cmp::Ord::min")
+        && fn_args.len() == 1
+        && fn_args[0].as_type() == Some(tcx.types.usize)
+        && let Ok(Some(instance)) = ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args)
+        && matches!(instance.def, ty::InstanceKind::Item(item) if item == def_id)
+        && instance.args == fn_args
+    {
+        return int_ty(tcx.types.usize).map(ir::CoreCallOp::CmpMin);
     }
     // `Index`/`IndexMut` on slices, `PartialEq::eq` on arrays, and every
     // `PartialEq::ne` are classified below by their trait method and generic
