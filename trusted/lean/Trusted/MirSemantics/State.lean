@@ -745,7 +745,7 @@ mutual
     | .recAdt _ defn => tyHasRefV2 defn
     | .vec _ => true
     -- A back edge is under a `Box` or `Vec` of its binder, already counted.
-    | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
+    | .bool | .int _ _ | .nonZero _ _ | .unit | .never | .char | .ordering | .enum _
     | .rawPtr _ _ | .slice _ | .str | .recSelf _ | .unsupported => false
 
   noncomputable def tyListHasRefV2 : List MirTy → Bool

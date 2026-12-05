@@ -8520,4 +8520,23 @@ theorem refute_step_v2_moved_enum_discr_overwrite :
       some (.immPath 2 []) :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `core_nonzero_get_checks_val`: `nonZeroGet` faults `.undefined` when
+its `MirTy.nonZero` argument holds an invalid zero scalar. -/
+theorem refute_core_nonzero_get_checks_val :
+    execCoreContractOpInfallible MemoryState.empty (.nonZeroGet .i32 false)
+        [(.nonZero .i32 false, .scalar ⟨.i32, false, BitVec.ofNat 128 0⟩)]
+        (.int .i32 false) =
+      .error .undefined :=
+  rfl
+
+/-- Guard `core_nonzero_new_unchecked_rejects_zero`: `nonZeroNewUnchecked`
+faults `.undefined` on zero integer input. -/
+theorem refute_core_nonzero_new_unchecked_rejects_zero :
+    execCoreContractOpInfallible MemoryState.empty
+        (.nonZeroNewUnchecked .i32 false)
+        [(.int .i32 false, .scalar ⟨.i32, false, BitVec.ofNat 128 0⟩)]
+        (.nonZero .i32 false) =
+      .error .undefined :=
+  rfl
+
 end GuardMutation

@@ -3610,9 +3610,6 @@ pub struct LoweredFn {
     /// Whether `may_panic` explicitly permits `.aborted` outcomes in Profile v2
     /// `SafeContractV2` (`{ allowAbort := true }` vs `EffectMaskV2.noAbort`).
     pub allow_abort: bool,
-    /// Span of `may_unwind`, if present, so Profile v2 `SafeContractV2`
-    /// (`--panic abort` only) can reject it fail-closed.
-    pub may_unwind_span: Option<Span>,
 }
 
 fn conj(parts: &[String]) -> Option<String> {
@@ -3637,14 +3634,35 @@ pub fn lower_fn(
     helpers: &BTreeMap<String, HelperSig>,
     runtime: &Uses,
 ) -> Result<LoweredFn, Vec<Diagnostic>> {
-    lower_fn_with_quant_uses(f, helpers, runtime, &[])
+    lower_fn_with_quant_uses_and_mode(
+        f,
+        helpers,
+        runtime,
+        &[],
+        Some((crate::Format::V1, crate::PanicStrategy::Abort)),
+    )
 }
 
-pub(crate) fn lower_fn_with_quant_uses(
+pub(crate) fn lower_fn_with_mode(
+    f: &SpecFn,
+    helpers: &BTreeMap<String, HelperSig>,
+    runtime: &Uses,
+    format: crate::Format,
+    panic: crate::PanicStrategy,
+) -> Result<LoweredFn, Vec<Diagnostic>> {
+    lower_fn_with_quant_uses_and_mode(f, helpers, runtime, &[], Some((format, panic)))
+}
+
+/// Lowers and checks `f`. When `mode` is `None` (whole-file checking of
+/// unselected items), format- and panic-strategy-specific effect diagnostics
+/// are deferred so mixed-format crate sources remain valid; selected items are
+/// always re-checked with `Some((format, panic))`.
+pub(crate) fn lower_fn_with_quant_uses_and_mode(
     f: &SpecFn,
     helpers: &BTreeMap<String, HelperSig>,
     runtime: &Uses,
     quant_uses: &[QuantUse],
+    mode: Option<(crate::Format, crate::PanicStrategy)>,
 ) -> Result<LoweredFn, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     for p in &f.params {
@@ -3668,11 +3686,12 @@ pub(crate) fn lower_fn_with_quant_uses(
     let mut ensures = Vec::new();
     let (mut terminates, mut no_unwind) = (DEFAULT_TERMINATES, DEFAULT_NO_UNWIND);
     let mut allow_abort = false;
-    let mut may_unwind_span: Option<Span> = None;
     let mut terminates_claim: Option<&'static str> = None;
     let mut may_diverge_span: Option<Span> = None;
     let mut no_unwind_claim: Option<&'static str> = None;
     let mut may_unwind_claim: Option<(&'static str, Span)> = None;
+    let mut no_abort_claim: Option<&'static str> = None;
+    let mut may_abort_claim: Option<(&'static str, Span)> = None;
     let mut max_steps: Option<(&Expr, Span)> = None;
     let mut targets = 0;
     let mut claims = 0;
@@ -3711,9 +3730,10 @@ pub(crate) fn lower_fn_with_quant_uses(
             }
             Clause::Effect(e) => match e {
                 Effect::Total => {
-                    (terminates, no_unwind) = (true, true);
+                    (terminates, no_unwind, allow_abort) = (true, true, false);
                     terminates_claim.get_or_insert("total");
                     no_unwind_claim.get_or_insert("total");
+                    no_abort_claim.get_or_insert("total");
                 }
                 Effect::Terminates => {
                     terminates = true;
@@ -3721,25 +3741,94 @@ pub(crate) fn lower_fn_with_quant_uses(
                 }
                 Effect::NoPanic => {
                     no_unwind = true;
+                    allow_abort = false;
                     no_unwind_claim.get_or_insert("no_panic");
+                    no_abort_claim.get_or_insert("no_panic");
                 }
                 Effect::NoUnwind => {
                     no_unwind = true;
                     no_unwind_claim.get_or_insert("no_unwind");
+                }
+                Effect::NoAbort => {
+                    if matches!(mode, Some((format, _)) if format != crate::Format::V2Specs) {
+                        errors.push(
+                            Diagnostic::new(
+                                "E_ANNEAL_UNSUPPORTED_CLAUSE",
+                                c.span,
+                                "`no_abort` is not supported under `--format v1` or `--format \
+                                 v2-module`",
+                            )
+                            .help("use `--format v2-specs`"),
+                        );
+                    } else {
+                        allow_abort = false;
+                        no_abort_claim.get_or_insert("no_abort");
+                    }
                 }
                 Effect::MayDiverge => {
                     terminates = false;
                     may_diverge_span.get_or_insert(c.span);
                 }
                 Effect::MayUnwind => {
-                    no_unwind = false;
-                    may_unwind_span.get_or_insert(c.span);
-                    may_unwind_claim.get_or_insert(("may_unwind", c.span));
+                    if matches!(mode, Some((crate::Format::V2Specs, crate::PanicStrategy::Abort))) {
+                        errors.push(
+                            Diagnostic::new(
+                                "E_ANNEAL_MAY_UNWIND_UNDER_ABORT",
+                                c.span,
+                                "`may_unwind` is not supported by `--format v2-specs` under \
+                                 `--panic abort`",
+                            )
+                            .help(
+                                "use `may_panic` to permit `.aborted` outcomes or `--panic \
+                                 unwind` for unwinding contracts",
+                            ),
+                        );
+                    } else {
+                        no_unwind = false;
+                        may_unwind_claim.get_or_insert(("may_unwind", c.span));
+                    }
                 }
-                Effect::MayPanic => {
-                    no_unwind = false;
-                    allow_abort = true;
-                    may_unwind_claim.get_or_insert(("may_panic", c.span));
+                Effect::MayPanic => match mode {
+                    Some((crate::Format::V2Specs, crate::PanicStrategy::Abort)) => {
+                        allow_abort = true;
+                        may_abort_claim.get_or_insert(("may_panic", c.span));
+                    }
+                    Some((crate::Format::V2Specs, crate::PanicStrategy::Unwind)) => {
+                        no_unwind = false;
+                        allow_abort = true;
+                        may_unwind_claim.get_or_insert(("may_panic", c.span));
+                        may_abort_claim.get_or_insert(("may_panic", c.span));
+                    }
+                    None => {
+                        // Mode-neutral whole-file check: `may_panic` conflicts
+                        // with `no_panic`/`total`/`no_abort`, while leaving
+                        // `may_panic, no_unwind` valid until the selected
+                        // item's panic strategy is checked.
+                        no_unwind = false;
+                        allow_abort = true;
+                        may_abort_claim.get_or_insert(("may_panic", c.span));
+                    }
+                    Some(_) => {
+                        no_unwind = false;
+                        allow_abort = true;
+                        may_unwind_claim.get_or_insert(("may_panic", c.span));
+                    }
+                },
+                Effect::MayAbort => {
+                    if matches!(mode, Some((format, _)) if format != crate::Format::V2Specs) {
+                        errors.push(
+                            Diagnostic::new(
+                                "E_ANNEAL_UNSUPPORTED_CLAUSE",
+                                c.span,
+                                "`may_abort` is not supported under `--format v1` or `--format \
+                                 v2-module`",
+                            )
+                            .help("use `--format v2-specs`"),
+                        );
+                    } else {
+                        allow_abort = true;
+                        may_abort_claim.get_or_insert(("may_abort", c.span));
+                    }
                 }
             },
             Clause::Target(_) => {
@@ -3793,22 +3882,47 @@ pub(crate) fn lower_fn_with_quant_uses(
             format!("`{neg_name}` conflicts with `{pos_name}` in the same contract"),
         ));
     }
+    if let (Some(pos_name), Some((neg_name, ma_span))) = (no_abort_claim, may_abort_claim) {
+        let already_reported = neg_name == "may_panic"
+            && may_unwind_claim.is_some_and(|(mw_name, _)| mw_name == "may_panic")
+            && no_unwind_claim.is_some();
+        if !already_reported {
+            errors.push(Diagnostic::new(
+                "E_ANNEAL_CONFLICTING_EFFECTS",
+                ma_span,
+                format!("`{neg_name}` conflicts with `{pos_name}` in the same contract"),
+            ));
+        }
+    }
     if f.ret == Ty::Never
         && terminates
         && no_unwind
+        && !allow_abort
         && requires.is_empty()
         && safety_only.is_empty()
     {
+        let never_help = match mode {
+            Some((crate::Format::V2Specs, crate::PanicStrategy::Abort)) => {
+                "add `may_panic` (or `may_abort`) for a panic/abort sink, `may_diverge` for an \
+                 infinite loop, or `requires`/`safety_requires` if entry is constrained"
+            }
+            Some((crate::Format::V2Specs, crate::PanicStrategy::Unwind)) | None => {
+                "add `may_panic`, `may_unwind`, or `may_abort` for a panic/abort sink, \
+                 `may_diverge` for an infinite loop, or `requires`/`safety_requires` if entry is \
+                 constrained"
+            }
+            Some(_) => {
+                "add `may_panic` (or `may_unwind`) for a panic sink, `may_diverge` for an \
+                 infinite loop, or `requires`/`safety_requires` if entry is constrained"
+            }
+        };
         errors.push(
             Diagnostic::new(
                 "E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS",
                 f.attr_span,
                 "`-> !` function cannot return normally",
             )
-            .help(
-                "add `may_panic` (or `may_unwind`) for a panic sink, `may_diverge` for an \
-                 infinite loop, or `requires`/`safety_requires` if entry is constrained",
-            ),
+            .help(never_help),
         );
     }
     let mut facts = Vec::new();
@@ -3929,7 +4043,6 @@ pub(crate) fn lower_fn_with_quant_uses(
         terminates,
         no_unwind,
         allow_abort,
-        may_unwind_span,
     })
 }
 

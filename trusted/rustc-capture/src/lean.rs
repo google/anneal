@@ -227,6 +227,11 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             ity.width.lean_name(),
             ity.signed
         ),
+        Ty::NonZero(ity) => format!(
+            "(Trusted.MirAst.MirTy.nonZero Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
         Ty::OverflowPair(ity) => format!(
             "(Trusted.MirAst.MirTy.tuple [(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.{} {}), Trusted.MirAst.MirTy.bool])",
             ity.width.lean_name(),
@@ -763,6 +768,25 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         ),
         CoreCallOp::NumNextPowerOfTwo(ity) => format!(
             "(Trusted.MirAst.CoreCallOp.numNextPowerOfTwo Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumIsPowerOfTwo(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numIsPowerOfTwo Trusted.MirAst.IntWidth.{})",
+            ity.width.lean_name()
+        ),
+        CoreCallOp::NonZeroGet(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.nonZeroGet Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NonZeroNew(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.nonZeroNew Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NonZeroNewUnchecked(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.nonZeroNewUnchecked Trusted.MirAst.IntWidth.{} {})",
             ity.width.lean_name(),
             ity.signed
         ),

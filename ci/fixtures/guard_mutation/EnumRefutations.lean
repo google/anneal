@@ -641,4 +641,13 @@ theorem refute_enum_v2_vec_cap_valid :
         (.vec (.int .i8 false)) = true :=
   ⟨rfl, rfl⟩
 
+/-- Guard `enum_v2_check_val_nonzero_zero`: `checkValV2` rejects the zero bit
+pattern for `MirTy.nonZero` while accepting non-zero scalars. -/
+theorem refute_enum_v2_check_val_nonzero_zero :
+    checkValV2 (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩)
+        (.nonZero .i32 false) = false ∧
+    checkValV2 (.scalar ⟨.i32, false, BitVec.ofNat 128 1⟩)
+        (.nonZero .i32 false) = true :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

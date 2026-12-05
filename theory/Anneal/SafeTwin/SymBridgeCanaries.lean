@@ -753,7 +753,7 @@ theorem canary_symBridge_cpp_to_mirV2_slice_first_byte :
             have hEqOut := hPostR b rfl
             rw [hEqOut]
             exact ⟨b, ⟨_, rfl⟩, ⟨_, rfl⟩⟩
-          | unwound _ => exact False.elim hPostR
+          | unwound _ => cases hPostR.1
           | aborted _ => cases hPostR.1)
   have hNullUB : CppFaultsUB canaryCppFirstByteUncheckedProg qNull := by
     let s0Null : CppState := {
@@ -1137,7 +1137,7 @@ theorem canary_symBridge_mirSymExecV2_flag_select_changeSlice :
           subst hx
           rw [hPostR false x rfl]
           exact ⟨_, rfl⟩
-        | unwound _ => exact False.elim hPostR
+        | unwound _ => cases hPostR.1
         | aborted _ => cases hPostR.1
   have hNvC : NonVacuousEntry (CppProfileRung0 sbCppPolicy [])
       canaryCppFlagSecondBody dBase :=

@@ -286,11 +286,13 @@ target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2DataTy rejects overflow pairs as pointees or array elements"
 anchor = """
   noncomputable def isSupportedV2DataTy : MirTy → Bool
+    | .nonZero _ _ => true
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
     | ty => !isOverflowPairTy ty && isSupportedScalarOrUnitTy ty"""
 replacement = """
   noncomputable def isSupportedV2DataTy : MirTy → Bool
+    | .nonZero _ _ => true
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
     | ty => true && isSupportedScalarOrUnitTy ty"""
@@ -686,4 +688,19 @@ anchor = "      IntWidth.beq p.width .isize && Nat.blt cap.toNat (Nat.pow 2 63)"
 replacement = "      IntWidth.beq p.width .isize"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_vec_cap_valid"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_check_val_nonzero_zero"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "checkValV2 rejects zero bit pattern for MirTy.nonZero"
+anchor = """
+    | .scalar sv, .nonZero w s =>
+      checkVal (.scalar sv) (.int w s) && !Nat.beq sv.bits.toNat 0"""
+replacement = """
+    | .scalar sv, .nonZero w s =>
+      checkVal (.scalar sv) (.int w s)"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_check_val_nonzero_zero"
 needs_wf_helper = true

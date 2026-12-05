@@ -2336,7 +2336,9 @@ noncomputable def evalOperandToSlotV2 (bodyLocals : List MirTy)
   | .constant c =>
     match c.lit with
     | .scalar _ =>
-      match evalConstLit c.ty c.lit with
+      match (match c.ty with
+        | .nonZero _ _ => evalConstLitV2 c.ty c.lit
+        | _ => evalConstLit c.ty c.lit) with
       | .ok v => .ok (c.ty, some v, locals, mem)
       | .error k => .error k
     | .zeroSized =>
@@ -4139,7 +4141,7 @@ mutual
   noncomputable def copyReprOfTyV2 : MirTy → CopyReprV2
     | .unit | .never => .zst 0
     | .bool | .ordering => .scalar 0
-    | .int w _ => .scalar (intLayout w).alignLog2
+    | .int w _ | .nonZero w _ => .scalar (intLayout w).alignLog2
     | .char => .scalar 2
     | .enum ety =>
       if !enumAdmitted ety then
@@ -5252,6 +5254,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
   | .numWrappingShl _ _ | .numWrappingShr _ _ | .numLeadingZeros _ _
   | .numCountOnes _ _ | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _
+  | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
+  | .nonZeroNewUnchecked _ _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .memReplace _ | .optionIsSome _
   | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _

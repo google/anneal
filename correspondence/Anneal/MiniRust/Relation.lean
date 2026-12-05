@@ -340,6 +340,16 @@ theorem mirTy_eq_of_beq : ∀ {a b : MirTy}, MirTy.beq a b = true → a = b
         rw [hl] at h
         rw [adtEnumLayout_eq_of_beq hl, mirTyList_eq_of_beq h]
     | _ => cases h
+  | .nonZero w1 s1, b, h => by
+    cases b with
+    | nonZero w2 s2 =>
+      dsimp only [MirTy.beq] at h
+      cases hw : IntWidth.beq w1 w2 with
+      | false => rw [hw] at h; cases h
+      | true =>
+        rw [hw] at h
+        rw [intWidth_eq_of_beq hw, bool_eq_of_beq h]
+    | _ => cases h
   | .unsupported, b, h => by cases b <;> first | rfl | cases h
 
 theorem mirTyList_eq_of_beq : ∀ {l1 l2 : List MirTy}, MirTy.beqList l1 l2 = true → l1 = l2
@@ -1884,7 +1894,8 @@ theorem mrDecode_replicate_uninit_none (ty : MirTy)
   | ordering => rfl
   | never => rfl
   | unit => cases hnonZst
-  | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => cases hty
+  | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+  | nonZero _ _ => cases hty
   | enum ety =>
     dsimp only [isSupportedScalarOrUnitTy] at hty
     dsimp only [isInhabitedZstTy, isZstEnumTy] at hnonZst
@@ -1993,7 +2004,7 @@ theorem translateTy_validSize_and_alignPos (ty : MirTy)
       | _ => cases hty
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ =>
     cases hty
 
 /-! ## State Relation (`StateRel`) and Memory Invariants -/
@@ -2479,7 +2490,7 @@ theorem liveUninitSlot_isImmediate (ty : MirTy) :
   | ref _ _ => exact ⟨none, rfl⟩
   | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ => exact ⟨none, rfl⟩
+  | recSelf _ | adtEnum _ _ | nonZero _ _ => exact ⟨none, rfl⟩
   | tuple _ => exact ⟨none, rfl⟩
   | unsupported => exact ⟨none, rfl⟩
 
@@ -2580,7 +2591,7 @@ theorem liveUninitSlot_slotRel (exact : Bool) (mem : MrMemory) (ty : MirTy)
       rfl, hlive, rfl, fun _ => rfl⟩
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ =>
     cases hty
 
 theorem localMapRemove_of_none (k : LocalName) (m : LocalMap)

@@ -241,7 +241,7 @@ pub(super) fn operand<'tcx>(
                 | ir::Ty::RecSelf { .. } => {
                     return Err(format!("constants of compound/pointer type {t:?} are unsupported"));
                 }
-                ir::Ty::Int(ity) => ity.width.bits(),
+                ir::Ty::Int(ity) | ir::Ty::NonZero(ity) => ity.width.bits(),
                 ir::Ty::Enum(ety) => match ety.tag_repr() {
                     ir::EnumTagRepr::ZeroSized => {
                         if matches!(const_val, mir::ConstValue::ZeroSized) {

@@ -1866,4 +1866,11 @@ theorem canary_bytes_ref_slice_enum_padding_uninit :
          .uninit, .uninit, .uninit, .uninit] 2 = .ok () :=
   rfl
 
+/-- Guard `bytes_v2_eval_const_lit_nonzero_zero`: `evalConstLitV2` faults
+`.undefined` on the all-zero bit pattern for `MirTy.nonZero`. -/
+theorem refute_bytes_v2_eval_const_lit_nonzero_zero :
+    evalConstLitV2 (.nonZero .i32 false) (.scalar (BitVec.ofNat 128 0)) =
+      .error .undefined :=
+  rfl
+
 end GuardMutation

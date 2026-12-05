@@ -240,3 +240,18 @@ pub enum N { A(char, u8), B }
 pub fn selected(n: &mut N) { if let N::A(c, _) = n { *c = 'a'; } }
 """
 expected_baseline_diagnostic = "mutable borrow through a downcast"
+
+[[guards]]
+guard_id = "extract_validate_constant_nonzero_zero"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "validate_constant rejects zero scalar bit patterns for Ty::NonZero"
+anchor = """
+            if *bits == 0 {
+                return Err("NonZero constant must be non-zero".into());
+            }"""
+replacement = """
+            if false {
+                return Err("NonZero constant must be non-zero".into());
+            }"""
+unit_test_name = "ir::tests::core_scalar_slice_and_size_of_signature_guards"

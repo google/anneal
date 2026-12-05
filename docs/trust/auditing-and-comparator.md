@@ -345,7 +345,7 @@ dedicated negative refutation fixtures outside `trusted/`):
    across all eleven guard-bearing `Trusted/MirSemantics/` modules
    (`CoreContracts.lean`, `AllocContracts.lean`, `Ops.lean`, `Enum.lean`,
    `Layout.lean`, `Memory.lean`, `Bytes.lean`, `State.lean`, `Step.lean`,
-   `Boundary.lean`, and `Contract.lean`, `755` guards; the twelfth file,
+   `Boundary.lean`, and `Contract.lean`, `762` guards; the twelfth file,
    `CanaryFixtures.lean`, is explicitly excluded as fixture/helper data
    verified directly by Pass 1 `Trusted.MirSemantics` canaries—Pass 2
    `lean-miri` correspondence canaries live outside `trusted/` in
@@ -353,8 +353,8 @@ dedicated negative refutation fixtures outside `trusted/`):
    alongside auditor header-import (`audit_headers`,
    `12` guards across `TrustedBoundary.lean` and `SpecPreflight.lean`) and
    boundary (`audit_boundary`, `71` `"spec-preflight"`, `"target-audit"`, and
-   Pass-1 `"audit"` guards) checks in `TrustedBoundary.lean` (`838` Lean guards
-   in total), plus `extract_guards` (`97` `rustc-capture` guards; `935` total
+   Pass-1 `"audit"` guards) checks in `TrustedBoundary.lean` (`845` Lean guards
+   in total), plus `extract_guards` (`98` `rustc-capture` guards; `943` total
    cataloged guards). Each catalog entry pins a unique source anchor and its
    exact guard-weakening mutation.
 2. **Isolated single-guard mutation:** Copies the relevant files into an

@@ -584,13 +584,16 @@ noncomputable def UnitTheoremV2 (c : CrateV2) : Prop :=
   c.program.scope = .unit ∧ ProgramVerifiedV2 c.program c.specs
 
 /-- Allowed terminal-effect mask for Profile v2 postcondition contracts
-(fail-closed by default: aborting paths are forbidden unless explicitly
-enabled with `allowAbort := true`). -/
+(fail-closed by default: unwinding and aborting paths are forbidden unless
+explicitly enabled; termination is expressed separately via `¬ DivergesV2`). -/
 structure EffectMaskV2 where
   allowAbort : Bool := false
+  noUnwind : Bool := true
 
-/-- Effect mask that rejects aborting paths (`allowAbort := false`). -/
-def EffectMaskV2.noAbort : EffectMaskV2 := { allowAbort := false }
+/-- Effect mask that rejects unwinding and aborting paths
+(`allowAbort := false`, `noUnwind := true`). -/
+def EffectMaskV2.noAbort : EffectMaskV2 :=
+  { allowAbort := false, noUnwind := true }
 
 /-- Profile v2 contract specification for partial-domain functions. The six
 contract vocabulary declarations (`EffectMaskV2`, `EffectMaskV2.noAbort`,
@@ -599,23 +602,27 @@ contract vocabulary declarations (`EffectMaskV2`, `EffectMaskV2.noAbort`,
 `Trusted.MirSemantics.SafeContractSoundnessClaimV2` and instantiated by user
 specifications in `SpecsV2.property`:
 - `behaviorPre q`: behavioral / non-panic domain precondition;
-- `effects`: terminal-effect mask controlling whether `.aborted` is permitted
-  (defaults fail-closed to `{ allowAbort := false }`);
+- `effects`: terminal-effect mask controlling whether `.unwound` / `.aborted`
+  are permitted (defaults fail-closed to `EffectMaskV2.noAbort`);
 - `postReturn q out`: postcondition when execution returns `out`;
 - `postAbort q callerMem`: postcondition on post-mutation `CallerMemory` when
-  execution aborts under `--panic abort` (defaults fail-closed to `False`). -/
+  execution aborts (defaults fail-closed to `False`);
+- `postUnwind q callerMem`: postcondition on post-mutation `CallerMemory` when
+  execution unwinds under `--panic unwind` (defaults fail-closed to `False`). -/
 structure SafeContractV2 where
   behaviorPre : Query → Prop := fun _ => True
   effects : EffectMaskV2 := { allowAbort := false }
   postReturn : Query → Out → Prop := fun _ _ => True
   postAbort : Query → CallerMemory → Prop := fun _ _ => False
+  postUnwind : Query → CallerMemory → Prop := fun _ _ => False
 
 /-- Terminal-outcome predicate induced by `contract : SafeContractV2` on entry
 query `q`. -/
 noncomputable def SafeContractV2.post (contract : SafeContractV2)
     (q : Query) : TerminalOut → Prop
   | .returned out => contract.postReturn q out
-  | .unwound _ => False
+  | .unwound callerMem =>
+    contract.effects.noUnwind = false ∧ contract.postUnwind q callerMem
   | .aborted callerMem =>
     contract.effects.allowAbort = true ∧ contract.postAbort q callerMem
 

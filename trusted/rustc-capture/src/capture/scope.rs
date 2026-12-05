@@ -373,6 +373,19 @@ pub(super) fn const_ty_is_pure_value<'tcx>(
             Ok(())
         }
         ty::Adt(adt, args)
+            if args.len() == 1
+                && adt.is_struct()
+                && matches!(
+                    extract::core_def_path(tcx, adt.did()).as_deref(),
+                    Some("core::num::nonzero::NonZero" | "core::num::NonZero")
+                ) =>
+        {
+            match args[0].as_type().map(|inner| inner.kind()) {
+                Some(ty::Int(_) | ty::Uint(_)) => Ok(()),
+                _ => Err(format!("{context}: unsupported NonZero constant element type {ty:?}")),
+            }
+        }
+        ty::Adt(adt, args)
             if adt.is_enum()
                 && ((adt.did().is_local() && args.is_empty())
                     || (args.len() == 2

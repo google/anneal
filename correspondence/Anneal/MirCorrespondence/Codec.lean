@@ -209,6 +209,10 @@ mutual
       change (AdtEnumLayout.beq l l && MirTy.beqList vs vs) = true
       rw [Anneal.MirWp.AdtEnumLayout.beq_iff.mpr rfl, MirTy.beqList_refl vs]
       rfl
+    | nonZero w s =>
+      change (IntWidth.beq w w && (s == s)) = true
+      rw [IntWidth.beq_refl]
+      cases s <;> rfl
     | unsupported => rfl
 
   theorem MirTy.beqList_refl
@@ -346,6 +350,15 @@ mutual
         cases h_l : AdtEnumLayout.beq l₁ l₂ <;> rw [h_l] at h
         · cases h
         · rw [Anneal.MirWp.AdtEnumLayout.beq_iff.mp h_l, MirTy.eq_of_beqList h]
+      | _ => cases h
+    | nonZero w₁ s₁ =>
+      cases b with
+      | nonZero w₂ s₂ =>
+        change (IntWidth.beq w₁ w₂ && (s₁ == s₂)) = true at h
+        cases h_w : IntWidth.beq w₁ w₂ <;> rw [h_w] at h
+        · cases h
+        · rw [IntWidth.eq_of_beq h_w]
+          cases s₁ <;> cases s₂ <;> first | rfl | cases h
       | _ => cases h
     | unsupported => cases b <;> first | rfl | cases h
 
@@ -802,6 +815,10 @@ mutual
     | adtEnum l vs =>
       dsimp only [collectTy]
       exact ⟨subTable_insertTy (.adtEnum l vs) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | nonZero w s =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.nonZero w s) acc,
         fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
 
   theorem collectTyList_spec (acc : List MirTy) (tys : List MirTy) :
@@ -1391,6 +1408,9 @@ mutual
     | adtEnum l vs =>
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy (.adtEnum l vs) acc h
+    | nonZero w s =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.nonZero w s) acc h
 
   theorem collectTyList_canonical (acc : List MirTy) (tys : List MirTy)
       (h : typesAreCanonical acc = true) :

@@ -831,7 +831,7 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
         | unsupported | array _ _ | option _ | range _ | str | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+        | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
           cases hCall
       | none =>
         rw [hPt, hLen] at hCall
@@ -840,7 +840,7 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
         | array _ _ | option _ | range _ | str | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+        | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | unsupported =>
           dsimp only at hCall
           cases hUn : isUnsizedTy _ with
           | true => rw [hUn] at hCall; cases hCall
@@ -890,6 +890,8 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
         exact .inr ⟨.struct_ l fs, (fun _ h => by cases h), rfl⟩
       | adtEnum l vs =>
         exact .inr ⟨.adtEnum l vs, (fun _ h => by cases h), rfl⟩
+      | nonZero w s =>
+        exact .inr ⟨.nonZero w s, (fun _ h => by cases h), rfl⟩
     cases hPtCases with
     | inl hS =>
       cases hS with

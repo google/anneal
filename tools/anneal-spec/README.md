@@ -84,18 +84,24 @@ cargo run -p anneal-spec-lower -- --src-root SRC --out-dir OUT FILE...
 cargo run -p anneal-spec-lower -- --src-root SRC --check OUT FILE...
 ```
 
-Every item is checked, but `--target PATH` (repeatable) and `--claim C` lower
-only the selected items, together with the `#[anneal::pure]` helpers they
-reach. `--list-targets` prints every specified item, its claim, file, and kind
-(`inline` or `external`) as JSON, without type-checking clauses.
+Unselected items still undergo mode-independent checks (parsing, type-checking,
+and mode-independent effect conflicts), while format- and
+panic-strategy-specific effect diagnostics apply only to selected items (or to
+every item when no selection is given). `--target PATH` (repeatable) and
+`--claim C` lower only the selected items, together with the `#[anneal::pure]`
+helpers they reach. `--list-targets` prints every specified item, its claim,
+file, and kind (`inline` or `external`) as JSON, without type-checking clauses.
 `--format v2-module --crate-slug S --claim C` writes the selection as the Lean
 module `OUT/Specs/S/C.lean` in namespace `Specs.S.C` (spelled
 `Specs.«S».«C»`), with no span map: it records no Rust source positions, so
 edits elsewhere in the Rust file leave it unchanged. `--format v2-specs`
 writes `Spec.lean` and `spec_span_map.json` (without a `MirEnvelopeSpec`
 `spec-surface.golden.json`) targeting Profile v2 `SpecsV2` and
-`SafeContractV2` (`EffectMaskV2.noAbort` by default or
-`{ allowAbort := true }` under `may_panic`, `postReturn` from `ensures`,
+`SafeContractV2` (`EffectMaskV2.noAbort` by default, `{ allowAbort := true }`
+under `may_abort` or `--panic abort` + `may_panic`,
+`{ noUnwind := false, allowAbort := false }` under `--panic unwind` +
+`may_unwind`, or `{ noUnwind := false, allowAbort := true }` under
+`--panic unwind` + `may_panic`, with `postReturn` from `ensures`,
 `¬ DivergesV2` / `max_steps` bounds, signature/`isUnsafe` pinning, direct
 `DefId` binding when `--capture-json` resolves each item, and explicit
 non-vacuity checks). The default `--format v1` writes `Spec.lean`
@@ -110,7 +116,7 @@ When `--capture-json` is given, every specified item must match a captured
 | `requires(P)` | Behavioral precondition. On an `unsafe fn` it is also the caller's safety obligation. On a safe `fn` it can never excuse undefined behavior. |
 | `safety_requires(P)` | Caller safety obligation of an `unsafe fn` that does not restrict the behavioral domain. Rejected on safe functions. |
 | `ensures(\|ret\| Q)` | Postcondition on normal return. |
-| `terminates`, `may_diverge`, `may_unwind`, `may_panic`, `no_unwind`, `no_panic`, `total` | Effect mask. Under `--format v1` / `v2-module`, total normal return (`terminates := true`, `noUnwind := true`) is the default, `may_diverge` permits divergence (`terminates := false`) while keeping `noUnwind := true`, `may_unwind` / `may_panic` permit unwinding (`noUnwind := false`), and every contract rules out aborting. Under `--format v2-specs` (Profile v2 `SafeContractV2`, which models `--panic abort`), aborting is ruled out by default (`effects := EffectMaskV2.noAbort`, `postAbort := fun _ _ => False`), `may_panic` permits unconstrained aborts (`effects := { allowAbort := true }`, `postAbort := fun _ _ => True`), and `may_unwind` is rejected. Positive synonyms (`total`, `terminates`, `no_unwind`, `no_panic`) are idempotent. Contradicting `may_diverge` with `terminates`/`total` or `may_unwind`/`may_panic` with `no_unwind`/`no_panic`/`total` is rejected. Bare specs on `-> !` without a precondition or effect opt-out are rejected. `no_abort` is rejected because aborting is already ruled out in `v1` / `v2-module` and by default in `v2-specs` (use `no_panic` or omit it). |
+| `terminates`, `may_diverge`, `may_unwind`, `may_panic`, `may_abort`, `no_unwind`, `no_panic`, `no_abort`, `total` | Effect mask. Under `--format v1` / `v2-module`, total normal return (`terminates := true`, `noUnwind := true`) is the default, `may_diverge` permits divergence (`terminates := false`) while keeping `noUnwind := true`, `may_unwind` / `may_panic` permit unwinding (`noUnwind := false`), every contract rules out aborting, and `may_abort` / `no_abort` are rejected. Under `--format v2-specs` (Profile v2 `SafeContractV2`, parameterized by `--panic abort\|unwind`, default `abort`), both aborting and unwinding are ruled out by default (`effects := EffectMaskV2.noAbort`, `postAbort := fun _ _ => False`), `may_abort` permits unconstrained aborts (`allowAbort := true`, `postAbort := fun _ _ => True`), `may_unwind` permits unwinding (`noUnwind := false`, `postUnwind := fun _ _ => True`; rejected under `--panic abort`), `may_panic` permits aborts under `--panic abort` and both unwinding and aborts under `--panic unwind`, and `no_abort` explicitly rules out aborts. (Under `--panic unwind`, Profile v2 currently fails closed with `.fault .unsupported` on every panic, so `noUnwind := false` and `postUnwind` only become usable for panicking paths once unwinding semantics are modeled.) Positive synonyms (`total`, `terminates`, `no_unwind`, `no_panic`, `no_abort`) are idempotent. Contradicting `may_diverge` with `terminates`/`total`, `may_unwind` (or `may_panic` under `--panic unwind` / `v1` / `v2-module`) with `no_unwind`/`no_panic`/`total`, or `may_abort` (or `may_panic` under `v2-specs`) with `no_abort`/`no_panic`/`total` is rejected. Bare specs on `-> !` without a precondition or effect opt-out are rejected. |
 | `max_steps = E` | Upper bound (`Nat`) on deterministic MIR `Step` transitions over unsigned entry arguments (an algorithmic step budget, not physical wall-clock time or hardware cycles). Implies `terminates`, rejects `may_diverge`, and rejects signed values, unary `-`, and subtraction `-` so bounds never silently clamp below zero. |
 | `target = "path"` | Overrides the derived item path, in both attachment forms. Required on inherent `impl` methods. Only characters of a Rust item path are accepted. |
 | `claim = "C"` | Puts the item in verification claim `C`, which `--claim C` selects. `C` is 1 to 64 ASCII letters, digits, and `_`, starting with a letter, and not an Anneal module root, a reserved Lean name, or a name such as `panic` that specifications may not use. Without it, an item is alone in the claim derived from its path: `::` becomes `__`, `<T as Tr>` becomes `impl_Tr_for_T` (`impl_Tr_for_unit` for `()`), any other character becomes `_`, and a `c_` prefix is added if the result does not start with a letter. A derived claim may not coincide with another item's claim (`<usize as PointerMetadata>::from_elem_count` is in `impl_PointerMetadata_for_usize__from_elem_count`). |
@@ -489,7 +495,7 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_PURE_RECURSION` | recursive helpers |
 | `E_ANNEAL_UNSUPPORTED_CLAUSE` / `E_ANNEAL_UNKNOWN_CLAUSE` / `E_ANNEAL_UNKNOWN_ATTRIBUTE` / `E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE` | clauses outside profile v1 or unknown `#[anneal::feature(<id>)]` identifiers |
 | `E_ANNEAL_UNSUPPORTED_TYPE` / `E_ANNEAL_SPEC_UNSUPPORTED_EXPR` | types, expressions, and `match` patterns outside profile v1 |
-| `E_ANNEAL_DUPLICATE_TARGET` / `E_ANNEAL_DUPLICATE_CLAUSE` / `E_ANNEAL_DUPLICATE_HELPER` / `E_ANNEAL_CONFLICTING_EFFECTS` / `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` | duplicates, conflicting effect qualifiers, and bare `-> !` total-normal specs |
+| `E_ANNEAL_DUPLICATE_TARGET` / `E_ANNEAL_DUPLICATE_CLAUSE` / `E_ANNEAL_DUPLICATE_HELPER` / `E_ANNEAL_CONFLICTING_EFFECTS` / `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` / `E_ANNEAL_MAY_UNWIND_UNDER_ABORT` | duplicates, conflicting effect qualifiers, bare `-> !` total-normal specs, and `may_unwind` under `--panic abort` |
 | `E_ANNEAL_IGNORED_ATTRIBUTE` | an `anneal::` item in a position the lowering does not read |
 | `E_ANNEAL_BARE_OR_COMPOUND_CFG` | any use of the `anneal` cfg other than `cfg_attr(anneal, ..)` enabling `anneal::` specification attributes, and the identifier `anneal` anywhere but there or in an `anneal::` path |
 | `E_ANNEAL_CLAIM_COLLISION` | a claim derived from an item's path that equals another item's claim |

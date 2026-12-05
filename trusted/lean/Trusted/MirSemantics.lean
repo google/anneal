@@ -308,8 +308,9 @@ noncomputable def ExecSoundnessClaimV2
 1. `execProgV2` establishes `SatisfiesSafeContractV2` for any `contract` whose
    `SafeContractV2.post` holds on the fuel-bounded execution result;
 2. `BodySatisfiesSafeContractV2` follows from per-query `execProgV2` witnesses;
-3. `EffectMaskV2.noAbort` forbids `.aborted` outcomes in `SafeContractV2.post`
-   for every `SafeContractV2` using `effects := EffectMaskV2.noAbort`.
+3. `allowAbort = false` forbids `.aborted` outcomes in `SafeContractV2.post`;
+4. `noUnwind = true` forbids `.unwound` outcomes in `SafeContractV2.post`;
+5. `EffectMaskV2.noAbort` forbids both `.aborted` and `.unwound` outcomes.
 
 `TrustedBoundary.lean` requires this claim to name all six vocabulary
 declarations (`EffectMaskV2`, `EffectMaskV2.noAbort`, `SafeContractV2`,
@@ -329,12 +330,32 @@ noncomputable def SafeContractSoundnessClaimV2
         execProgFn (entryProgForBody p defId) fuel q (contract.post q)) →
     BodySatisfiesSafeContractV2 p defId body contract) ∧
   (∀ (mask : EffectMaskV2) (pre : Query → Prop) (postRet : Query → Out → Prop)
+      (postUnw : Query → CallerMemory → Prop)
       (postAb : Query → CallerMemory → Prop) (q : Query) (cm : CallerMemory),
-    mask = EffectMaskV2.noAbort →
+    mask.allowAbort = false →
     ¬ SafeContractV2.post
         { behaviorPre := pre, effects := mask,
-          postReturn := postRet, postAbort := postAb }
-        q (.aborted cm))
+          postReturn := postRet, postUnwind := postUnw, postAbort := postAb }
+        q (.aborted cm)) ∧
+  (∀ (mask : EffectMaskV2) (pre : Query → Prop) (postRet : Query → Out → Prop)
+      (postUnw : Query → CallerMemory → Prop)
+      (postAb : Query → CallerMemory → Prop) (q : Query) (cm : CallerMemory),
+    mask.noUnwind = true →
+    ¬ SafeContractV2.post
+        { behaviorPre := pre, effects := mask,
+          postReturn := postRet, postUnwind := postUnw, postAbort := postAb }
+        q (.unwound cm)) ∧
+  (∀ (pre : Query → Prop) (postRet : Query → Out → Prop)
+      (postUnw : Query → CallerMemory → Prop)
+      (postAb : Query → CallerMemory → Prop) (q : Query) (cm : CallerMemory),
+    (¬ SafeContractV2.post
+        { behaviorPre := pre, effects := EffectMaskV2.noAbort,
+          postReturn := postRet, postUnwind := postUnw, postAbort := postAb }
+        q (.aborted cm)) ∧
+    (¬ SafeContractV2.post
+        { behaviorPre := pre, effects := EffectMaskV2.noAbort,
+          postReturn := postRet, postUnwind := postUnw, postAbort := postAb }
+        q (.unwound cm)))
 
 /-- Trusted claim for `Anneal.MirWp.canary_positive_add_anneal`. -/
 noncomputable def CanaryPositiveAddAnnealClaim : Prop :=

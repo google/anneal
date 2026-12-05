@@ -398,6 +398,21 @@ noncomputable def deinitIndirect (mem : MemoryState) (ty : MirTy)
 
 /-! ## Profile v2 Byte Codec, Indirect Access, and Reference Validity -/
 
+/-- Profile v2 constant literal evaluator: extends `evalConstLit` with
+`MirTy.nonZero` scalar literals, faulting with `.error .undefined` on the
+all-zero bit pattern. -/
+noncomputable def evalConstLitV2 (ty : MirTy) (lit : ConstLit) :
+    Except FaultKind Val :=
+  match ty, lit with
+  | .nonZero w s, .scalar bits =>
+    if truncateBits w bits != bits then
+      .error .unsupported
+    else if Nat.beq bits.toNat 0 then
+      .error .undefined
+    else
+      .ok (.scalar ⟨w, s, truncateBits w bits⟩)
+  | _, _ => evalConstLit ty lit
+
 /-- Accumulate uniform provenance across remaining bytes of an encoded pointer.
 -/
 noncomputable def provMatch :
@@ -832,6 +847,9 @@ mutual
           encodeStructFieldsV2 endian (List.replicate l.size .uninit)
             l.fieldOffsets fs vs
       | .recAdt _ defn, v => encodeValV2 endian defn v
+      | .nonZero w _, .scalar sv =>
+        .ok ((encodeUInt endian w.byteSize sv.bits.toNat).map
+          (fun b => AllocByte.init b none))
       -- A payload enum encodes its variant's payload struct, then its tag
       -- (`adtFinishEncodeV2`).
       | .adtEnum l vs, .adtVal i p =>
@@ -1088,6 +1106,17 @@ mutual
           | .error k => .error k
           | .ok none => .ok none
           | .ok (some vs) => .ok (some (.tuple vs))
+    | .nonZero w s, bytes =>
+      if !Nat.beq bytes.length w.byteSize then
+        .error .unsupported
+      else
+        match initBytes? bytes with
+        | none => .ok none
+        | some raw =>
+          match evalConstLitV2 (.nonZero w s)
+              (.scalar (BitVec.ofNat 128 (decodeUInt endian raw))) with
+          | .ok v => .ok (some v)
+          | .error k => .error k
     | .recAdt _ defn, bytes => decodeValV2 endian defn bytes
     | .recSelf _, _ => .error .unsupported
     -- A payload enum reads its variant from its tag (`adtDecodeVariantV2`),

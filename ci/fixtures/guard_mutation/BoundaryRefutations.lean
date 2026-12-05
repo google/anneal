@@ -235,6 +235,28 @@ theorem refute_boundary_v2_safe_contract_post_abort_default :
     ((hSat.2.2 queryEmpty ⟨rfl, rfl, rfl, rfl, rfl⟩ trivial).2
       (.aborted queryEmpty.callerMem) ⟨_, ReachesV2.refl _, ⟨0, rfl, rfl⟩⟩).2
 
+/-- Guard `boundary_v2_effect_mask_no_unwind_default`: `EffectMaskV2` defaults
+`noUnwind` to `true`. -/
+theorem refute_boundary_v2_effect_mask_no_unwind_default :
+    ({} : EffectMaskV2).noUnwind = true :=
+  rfl
+
+/-- Guard `boundary_v2_safe_contract_post_unwind_default`: `SafeContractV2`
+defaults `postUnwind` to `False`, rejecting unwinding paths even when
+`noUnwind := false`. -/
+theorem refute_boundary_v2_safe_contract_post_unwind_default :
+    ¬ ({ effects := { noUnwind := false } } : SafeContractV2).post
+      queryEmpty (.unwound queryEmpty.callerMem) :=
+  fun h => h.2
+
+/-- Guard `boundary_v2_safe_contract_unwound_gate`: `SafeContractV2.post`
+rejects `.unwound` outcomes when `effects.noUnwind = true` even when
+`postUnwind := True`. -/
+theorem refute_boundary_v2_safe_contract_unwound_gate :
+    ¬ ({ postUnwind := fun _ _ => True } : SafeContractV2).post
+      queryEmpty (.unwound queryEmpty.callerMem) :=
+  fun h => Bool.noConfusion h.1
+
 /-- Profile v2 body where parameter `_2` (`2 <= argumentCount`) is written by
 `.fakeAddressOf` and read by `.ptrMetadata`, which `isFakePtrMetadataLocalV2`
 must reject because caller parameters are never synthetic temporaries. -/
