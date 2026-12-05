@@ -641,4 +641,47 @@ theorem refute_enum_v2_vec_cap_valid :
         (.vec (.int .i8 false)) = true :=
   ⟨rfl, rfl⟩
 
+/-- A `u8` value. -/
+noncomputable def srU8 (n : Nat) : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 n⟩
+
+/-- The definition of `enum T { Leaf(u8), Node(Box<T>) }` with layout id 5, a
+direct `u8` tag at 0, and back edge `.recSelf i`. -/
+noncomputable def srDefn (i : Nat) : MirTy :=
+  .adtEnum ⟨5, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨51, 16, 3, [1]⟩ [.int .i8 false],
+     .struct_ ⟨52, 16, 3, [8]⟩ [.box (.recSelf i)]]
+
+/-- The closed recursive payload enum `T`. -/
+noncomputable def srTy : MirTy := .recAdt 5 (srDefn 5)
+
+/-- Guard `enum_rec_adt_head_enum_id`: a recursive payload enum binder must
+carry its enum's layout id, so `T` is well formed and a binder `6` over the
+enum with layout id `5` is not. -/
+theorem refute_enum_rec_adt_head_enum_id :
+    recTyWfV2 none srTy = true ∧
+    recTyWfV2 none (.recAdt 6 (srDefn 6)) = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `enum_adt_variants_rec_unfold`: the payload of `T::Node` is a `Box`
+of the closed `T`, not of the open back edge. -/
+theorem refute_enum_adt_variants_rec_unfold :
+    adtVariantPayloadV2 srTy 1 = some (.struct_ ⟨52, 16, 3, [8]⟩ [.box srTy]) :=
+  rfl
+
+/-- Zero-sized single-variant payload enum `enum Zst { A(()) }` for
+`ConstLit.zeroSized` guards. -/
+noncomputable def zstAdtEnumTy : MirTy :=
+  .adtEnum ⟨97, 0, 0, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨98, 0, 0, [0]⟩ [.unit]]
+
+/-- Guard `enum_rec_keys_plain_adt_enum`: a plain payload enum reusing the
+layout id of a recursive binder makes the binders incoherent. -/
+theorem refute_enum_rec_keys_plain_adt_enum :
+    recTysAdmittedV2 [srTy] = true ∧
+    recTysAdmittedV2 [srTy,
+      .adtEnum ⟨5, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+        [.struct_ ⟨51, 16, 3, [1]⟩ [.int .i8 false],
+         .struct_ ⟨52, 16, 3, [8]⟩ [.box (.int .i8 false)]]] = false :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

@@ -272,4 +272,218 @@ theorem refute_state_init_annotated_local_starts_dead :
     ¬ WellFormed progReadBeforeStorageLive queryEmpty :=
   refutes_wf_of_execFault (fuel := 1) rfl
 
+
+/-- Single-frame program invoking `u16::unchecked_add(65535, 1)` via
+`TerminatorKind.sysrootCall`. -/
+noncomputable def progSysrootAddUbRefute : Program where
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 1
+  bodies := [
+    {
+      identity := "entry"
+      argumentCount := 0
+      locals := [.int .i16 false]
+      basicBlocks := [
+        {
+          statements := []
+          terminator := .sysrootCall
+            { kind := .uncheckedAdd, width := .i16, signed := false }
+            [.constant ⟨.int .i16 false, .scalar (BitVec.ofNat 128 65535)⟩,
+             .constant ⟨.int .i16 false, .scalar (BitVec.ofNat 128 1)⟩]
+            ⟨0, []⟩ (some 1) .continue_
+        },
+        {
+          statements := []
+          terminator := .return_
+        }
+      ]
+    }
+  ]
+
+/-- Guard `state_sysroot_unchecked_add_ub`: `sysrootNumBinOp .uncheckedAdd` maps
+to `.addUnchecked`, so overflowing `u16::unchecked_add` faults `.undefined`. -/
+theorem refute_state_sysroot_unchecked_add_ub :
+    ReachesResult progSysrootAddUbRefute queryEmpty (.fault .undefined) ∧
+    ¬ WellFormed progSysrootAddUbRefute queryEmpty :=
+  refutes_wf_of_execFault (fuel := 4) rfl
+
+/-- Single-frame program invoking `u16::unchecked_sub(0, 1)` via
+`TerminatorKind.sysrootCall`. -/
+noncomputable def progSysrootSubUbRefute : Program where
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 1
+  bodies := [
+    {
+      identity := "entry"
+      argumentCount := 0
+      locals := [.int .i16 false]
+      basicBlocks := [
+        {
+          statements := []
+          terminator := .sysrootCall
+            { kind := .uncheckedSub, width := .i16, signed := false }
+            [.constant ⟨.int .i16 false, .scalar (BitVec.ofNat 128 0)⟩,
+             .constant ⟨.int .i16 false, .scalar (BitVec.ofNat 128 1)⟩]
+            ⟨0, []⟩ (some 1) .continue_
+        },
+        {
+          statements := []
+          terminator := .return_
+        }
+      ]
+    }
+  ]
+
+/-- Guard `state_sysroot_unchecked_sub_ub`: `sysrootNumBinOp .uncheckedSub` maps
+to `.subUnchecked`, so underflowing `u16::unchecked_sub` faults `.undefined`. -/
+theorem refute_state_sysroot_unchecked_sub_ub :
+    ReachesResult progSysrootSubUbRefute queryEmpty (.fault .undefined) ∧
+    ¬ WellFormed progSysrootSubUbRefute queryEmpty :=
+  refutes_wf_of_execFault (fuel := 4) rfl
+
+/-- Single-frame program invoking `u16::unchecked_mul(256, 256)` via
+`TerminatorKind.sysrootCall`. -/
+noncomputable def progSysrootMulUbRefute : Program where
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 1
+  bodies := [
+    {
+      identity := "entry"
+      argumentCount := 0
+      locals := [.int .i16 false]
+      basicBlocks := [
+        {
+          statements := []
+          terminator := .sysrootCall
+            { kind := .uncheckedMul, width := .i16, signed := false }
+            [.constant ⟨.int .i16 false, .scalar (BitVec.ofNat 128 256)⟩,
+             .constant ⟨.int .i16 false, .scalar (BitVec.ofNat 128 256)⟩]
+            ⟨0, []⟩ (some 1) .continue_
+        },
+        {
+          statements := []
+          terminator := .return_
+        }
+      ]
+    }
+  ]
+
+/-- Guard `state_sysroot_unchecked_mul_ub`: `sysrootNumBinOp .uncheckedMul` maps
+to `.mulUnchecked`, so overflowing `u16::unchecked_mul` faults `.undefined`. -/
+theorem refute_state_sysroot_unchecked_mul_ub :
+    ReachesResult progSysrootMulUbRefute queryEmpty (.fault .undefined) ∧
+    ¬ WellFormed progSysrootMulUbRefute queryEmpty :=
+  refutes_wf_of_execFault (fuel := 4) rfl
+
+/-- Two-frame program in which a safe entry body calls an intra-crate
+`unsafe fn` that returns normally. -/
+noncomputable def progUnsafeCalleeRefute : Program where
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 1
+  bodies := [
+    {
+      identity := "entry"
+      argumentCount := 0
+      locals := [u32Ty]
+      basicBlocks := [
+        {
+          statements := []
+          terminator := .call 1 [] ⟨0, []⟩ (some 1) .continue_
+        },
+        {
+          statements := []
+          terminator := .return_
+        }
+      ]
+    },
+    {
+      identity := "callee"
+      isUnsafe := true
+      argumentCount := 0
+      locals := [u32Ty]
+      basicBlocks := [
+        {
+          statements := [
+            .assign ⟨0, []⟩
+              (.use (.constant ⟨u32Ty, .scalar (BitVec.ofNat 128 7)⟩))]
+          terminator := .return_
+        }
+      ]
+    }
+  ]
+
+/-- Guard `state_calls_admitted_unsafe_callee`: `callsAdmitted` rejects an
+intra-crate `.call` to an `unsafe fn`, so `initState` fails closed with
+`.unsupported` instead of running the callee without its safety contract. -/
+theorem refute_state_calls_admitted_unsafe_callee :
+    ReachesResult progUnsafeCalleeRefute queryEmpty (.fault .unsupported) ∧
+    ¬ WellFormed progUnsafeCalleeRefute queryEmpty :=
+  refutes_wf_of_execFault (fuel := 4) rfl
+
+/-- Guard `state_v2_init_uses_entry_memory_for_args`: end-to-end Profile v2
+`Program` execution where the caller passes a dangling raw pointer
+`p : *const u8 = ⟨some 2, 0, .isize⟩` with empty `callerMem`, and the callee
+promotes a stack local `_2 : u8 = 42` via `&raw const _2` before reading `*p`.
+`initStateV2` must advance `nextAllocId` past `2` via `entryMemoryForArgsV2` so
+`_2` receives `allocId = 3` and reading dangling `*p` faults `.fault .undefined`
+(whereas falling back to `entryMemoryWithCaller` assigns `allocId = 2` to `_2`
+and unsoundly returns `42`). -/
+theorem refute_state_v2_init_uses_entry_memory_for_args :
+    let rawU8Const : MirTy := .rawPtr .shared u8Ty
+    let prog : Program := {
+      scope := .unit
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      bodies := [{
+        argumentCount := 1
+        locals := [u8Ty, rawU8Const, u8Ty, rawU8Const]
+        basicBlocks := [{
+          statements := [
+            .storageLive 2,
+            .assign { localId := 2, projection := [] }
+              (.use (.constant ⟨u8Ty, .scalar (BitVec.ofNat 128 42)⟩)),
+            .storageLive 3,
+            .assign { localId := 3, projection := [] }
+              (.addressOf .shared { localId := 2, projection := [] }),
+            .assign { localId := 0, projection := [] }
+              (.use (.copy { localId := 1, projection := [.deref] }))
+          ]
+          terminator := .return_
+        }]
+        isUnsafe := true
+        identity := "guard_mutation::dangling_raw_ptr_vs_stack_alloc"
+      }]
+    }
+    (match initStateV2 prog
+        { args := [.ptr ⟨some 2, 0, .isize⟩], callerMem := { allocations := [] } } with
+     | .ok s0 =>
+       match evalStepV2 prog s0 with
+       | .step s1 =>
+         match evalStepV2 prog s1 with
+         | .step s2 =>
+           match evalStepV2 prog s2 with
+           | .step s3 =>
+             match evalStepV2 prog s3 with
+             | .step s4 => evalStepV2 prog s4 = .fault .undefined
+             | _ => False
+           | _ => False
+         | _ => False
+       | _ => False
+     | .error _ => False) :=
+  rfl
+
+/-- Guard `state_v2_vec_counts_as_ref`: a `Vec` local counts as a reference,
+so a body holding one may not also hold a raw pointer that could reach the
+model-internal handle bytes. -/
+theorem refute_state_v2_vec_counts_as_ref :
+    bodyMixesRefsAndRawPtrsV2
+        { argumentCount := 0,
+          locals := [.unit, .vec (.int .i8 false), .rawPtr .shared (.int .i8 false)],
+          basicBlocks := [] } = true :=
+  rfl
+
 end GuardMutation

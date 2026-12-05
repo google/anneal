@@ -1,0 +1,266 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+prelude
+import Init.NotationExtra
+import Trusted.MirAst
+import Trusted.MirModel
+import Trusted.MirSemantics.Step.CoreDispatchV2
+import StepCoreDispatchSanity
+
+/-!
+# Leaf Guard Refutations for `Trusted.MirSemantics.Step.CoreDispatchV2`
+
+Direct-call negative refutations decoupled from `Boundary.lean` and
+`GuardRefuteBase.lean`.
+-/
+
+namespace GuardMutation
+
+open Trusted.MirAst Trusted.MirSemantics
+
+/-- Read-only 2-byte allocation with id `1` holding initialized bytes, for
+the `get_unchecked` input-mutability refutations. -/
+noncomputable def sharedInit2Mem : MemoryState :=
+  { allocations := [{
+      allocId := 1
+      alignLog2 := 0
+      mutability := .shared
+      bytes := [.init 0 none, .init 0 none]
+      live := true
+    }], nextAllocId := 2 }
+
+/-- Guard `step_v2_get_unchecked_range_to_in_mut`: `get_unchecked(..1)` on a
+`&mut [u8]` input over a `.shared` allocation faults with `.undefined` even
+though the result is `&[u8]`, because the input is validated at its own
+mutability. -/
+theorem refute_step_v2_get_unchecked_range_to_in_mut :
+    (match execCoreCallOp sharedInit2Mem .sliceGetUncheckedRangeTo
+        [(.ref .mut (.slice (.int .i8 false)), .slicePtr ⟨some 1, 0, .isize⟩ 2),
+          (.rangeTo (.int .isize false), .rangeTo 1)]
+        (.ref .shared (.slice (.int .i8 false))) with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_get_unchecked_range_from_in_mut`: `get_unchecked(1..)` on a
+`&mut [u8]` input over a `.shared` allocation faults with `.undefined` even
+though the result is `&[u8]`. -/
+theorem refute_step_v2_get_unchecked_range_from_in_mut :
+    (match execCoreCallOp sharedInit2Mem .sliceGetUncheckedRangeFrom
+        [(.ref .mut (.slice (.int .i8 false)), .slicePtr ⟨some 1, 0, .isize⟩ 2),
+          (.rangeFrom (.int .isize false), .rangeFrom 1)]
+        (.ref .shared (.slice (.int .i8 false))) with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_get_unchecked_range_in_mut`: `get_unchecked(0..1)` on a
+`&mut [u8]` input over a `.shared` allocation faults with `.undefined` even
+though the result is `&[u8]`. -/
+theorem refute_step_v2_get_unchecked_range_in_mut :
+    (match execCoreCallOp sharedInit2Mem .sliceGetUncheckedRange
+        [(.ref .mut (.slice (.int .i8 false)), .slicePtr ⟨some 1, 0, .isize⟩ 2),
+          (.range (.int .isize false), .range 0 1)]
+        (.ref .shared (.slice (.int .i8 false))) with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+
+
+/-- Guard `step_v2_get_unchecked_range_from_elem_stride`: `get_unchecked(1..)`
+on `&[u16]` advances the slice pointer by `w.byteSize = 2` bytes per element. -/
+theorem refute_step_v2_get_unchecked_range_from_elem_stride :
+    execCoreCallOp sharedInitU16x2Mem .sliceGetUncheckedRangeFrom
+      [(.ref .shared (.slice (.int .i16 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 2),
+       (.rangeFrom (.int .isize false), .rangeFrom 1)]
+      (.ref .shared (.slice (.int .i16 false))) =
+      .ok (.slicePtr ⟨some 1, 2, .isize⟩ 1) :=
+  rfl
+
+/-- Guard `step_v2_get_unchecked_range_elem_stride`: `get_unchecked(1..2)`
+on `&[u16]` advances the slice pointer by `w.byteSize = 2` bytes per element. -/
+theorem refute_step_v2_get_unchecked_range_elem_stride :
+    execCoreCallOp sharedInitU16x2Mem .sliceGetUncheckedRange
+      [(.ref .shared (.slice (.int .i16 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 2),
+       (.range (.int .isize false), .range 1 2)]
+      (.ref .shared (.slice (.int .i16 false))) =
+      .ok (.slicePtr ⟨some 1, 2, .isize⟩ 1) :=
+  rfl
+
+/-- Guard `step_v2_mem_size_of_unsupported_local_ty`: `core::mem::size_of`
+rejects `[&u8; 2]` (not `isSupportedV2LocalTy`) as `.unsupported` even though
+`layoutOfArrayV2` has pointer layout support. -/
+theorem refute_step_v2_mem_size_of_unsupported_local_ty :
+    execCoreCallOp MemoryState.empty
+      (.memSizeOf (.array (.ref .shared (.int .i8 false)) 2)) []
+      (.int .isize false) = .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_mem_size_of_isize_max`: `core::mem::size_of` on
+`[u8; 2^63]` (whose `layoutOfTyV2` size is `isize::MAX + 1`) fails closed with
+`.unsupported` instead of truncating to an `isize`-wide `usize`, while
+`[u8; 4]` still reports `4`. -/
+theorem refute_step_v2_mem_size_of_isize_max :
+    execCoreCallOp MemoryState.empty
+      (.memSizeOf (.array (.int .i8 false) (Nat.pow 2 63))) []
+      (.int .isize false) = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty
+      (.memSizeOf (.array (.int .i8 false) 4)) []
+      (.int .isize false) = .ok (.scalar ⟨.isize, false, 4⟩) :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_int_from_le_bytes_array_len`: `intFromLeBytes` rejects a
+byte array whose length disagrees with `w.byteSize` as `.unsupported`. -/
+theorem refute_step_v2_int_from_le_bytes_array_len :
+    execCoreCallOp MemoryState.empty (.intFromLeBytes .i16 false)
+      [(.array (.int .i8 false) 1, .array [.scalar ⟨.i8, false, 0x34⟩])]
+      (.int .i16 false) = .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_array_eq_dangling_ref`: `CoreCallOp.arrayEq` validates
+reference operands via `refValidInMem`, faulting `.undefined` on `&mut [u8; 2]`
+over a `.shared` allocation (so skipping validation flips to `.ok true`). -/
+theorem refute_step_v2_array_eq_dangling_ref :
+    (match execCoreCallOp
+        { allocations := [{
+            allocId := 1
+            alignLog2 := 0
+            mutability := .shared
+            bytes := [.init 1 none, .init 2 none]
+            live := true
+          }], nextAllocId := 2 }
+        (.arrayEq (.int .i8 false) 2)
+        [(.ref .mut (.array (.int .i8 false) 2), .ptr ⟨some 1, 0, .isize⟩),
+         (.ref .shared (.array (.int .i8 false) 2), .ptr ⟨some 1, 0, .isize⟩)]
+        .bool with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_core_call_partial_eq_ne_routed`:
+`execCoreCallOpWithMemOutcome` routes `CoreCallOp.partialEqNe` to
+`execCoreCallOp`, so `ne` on two equal `[u8; 2]` values returns `false`
+(dropping the route falls through to the `core` contracts, which fault
+`.unsupported`). -/
+theorem refute_step_v2_core_call_partial_eq_ne_routed :
+    (match execCoreCallOpWithMemOutcome
+        { allocations := [{
+            allocId := 1
+            alignLog2 := 0
+            mutability := .shared
+            bytes := [.init 1 none, .init 2 none]
+            live := true
+          }], nextAllocId := 2 }
+        (.partialEqNe (.array (.int .i8 false) 2))
+        [(.ref .shared (.array (.int .i8 false) 2), .ptr ⟨some 1, 0, .isize⟩),
+         (.ref .shared (.array (.int .i8 false) 2), .ptr ⟨some 1, 0, .isize⟩)]
+        .bool with
+     | .ok (.bool false) _ => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_core_panic_abort_ref_valid`:
+`validatePanicAbortArgs` re-validates `refValidInMem` on `&str` arguments
+passed to `.coreCall .panicAbort`, faulting `.error .undefined` on a dangling
+`&str` slice pointer. -/
+theorem refute_step_v2_core_panic_abort_ref_valid :
+    let danglingStr : Val := .slicePtr ⟨some 99, 0, .isize⟩ 0
+    validatePanicAbortArgs MemoryState.empty [(.ref .shared .str, danglingStr)] =
+      .error .undefined :=
+  rfl
+
+/-- Guard `step_v2_core_panic_abort_non_utf8_unsupported`:
+`validatePanicAbortArgs` rejects initialized non-UTF-8 `&str` bytes passed to
+`.coreCall .panicAbort` as `.error .unsupported`. -/
+theorem refute_step_v2_core_panic_abort_non_utf8_unsupported :
+    let badUtf8Mem : MemoryState := {
+      nextAllocId := 3
+      allocations := [{
+        allocId := 2
+        bytes := [.init 0xff none]
+        alignLog2 := 0
+        mutability := .shared
+        live := true
+      }]
+    }
+    let badStr : Val := .slicePtr ⟨some 2, 0, .isize⟩ 1
+    validatePanicAbortArgs badUtf8Mem [(.ref .shared .str, badStr)] =
+      .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_get_unchecked_index_in_mut`: `get_unchecked(idx)` on a
+`&mut [u8]` input over a `.shared` allocation faults with `.undefined` even
+when returning `&u8`. -/
+theorem refute_step_v2_get_unchecked_index_in_mut :
+    execCoreCallOp sharedInit2Mem .sliceGetUncheckedIndex
+      [(.ref .mut (.slice (.int .i8 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 2),
+       (.int .isize false, .scalar ⟨.isize, false, 0⟩)]
+      (.ref .shared (.int .i8 false)) = .error .undefined :=
+  rfl
+
+/-- Guard `step_v2_get_unchecked_index_oob`: `get_unchecked(idx)` faults with
+`.undefined` when `idx >= len`. -/
+theorem refute_step_v2_get_unchecked_index_oob :
+    execCoreCallOp sharedInit2Mem .sliceGetUncheckedIndex
+      [(.ref .shared (.slice (.int .i8 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 2),
+       (.int .isize false, .scalar ⟨.isize, false, 2⟩)]
+      (.ref .shared (.int .i8 false)) = .error .undefined :=
+  rfl
+
+/-- Guard `step_v2_get_unchecked_index_elem_stride`: `get_unchecked(1)` on
+`&[u16]` advances the element pointer by `lay.size = 2`. -/
+theorem refute_step_v2_get_unchecked_index_elem_stride :
+    execCoreCallOp sharedInitU16x2Mem .sliceGetUncheckedIndex
+      [(.ref .shared (.slice (.int .i16 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 2),
+       (.int .isize false, .scalar ⟨.isize, false, 1⟩)]
+      (.ref .shared (.int .i16 false)) =
+      .ok (.ptr ⟨some 1, 2, .isize⟩) :=
+  rfl
+
+/-- Guard `step_v2_usize_unchecked_sub_underflow`: `usize::unchecked_sub(0, 1)`
+faults with `.undefined` instead of silently saturating `0 - 1 = 0`. -/
+theorem refute_step_v2_usize_unchecked_sub_underflow :
+    execCoreCallOp MemoryState.empty .usizeUncheckedSub
+      [(.int .isize false, v2UsizeVal 0), (.int .isize false, v2UsizeVal 1)]
+      (.int .isize false) = .error .undefined :=
+  rfl
+
+/-- Anti-overreach canary: the same `get_unchecked` calls (`RangeTo`,
+`RangeFrom`, and `Range`) on a `&[u8]` input over `.shared` succeed. -/
+theorem positive_step_v2_get_unchecked_shared_input :
+    (match execCoreCallOp sharedInit2Mem .sliceGetUncheckedRangeTo
+        [(.ref .shared (.slice (.int .i8 false)),
+            .slicePtr ⟨some 1, 0, .isize⟩ 2),
+          (.rangeTo (.int .isize false), .rangeTo 1)]
+        (.ref .shared (.slice (.int .i8 false))) with
+     | .ok _ => True
+     | .error _ => False) ∧
+    (match execCoreCallOp sharedInit2Mem .sliceGetUncheckedRangeFrom
+        [(.ref .shared (.slice (.int .i8 false)),
+            .slicePtr ⟨some 1, 0, .isize⟩ 2),
+          (.rangeFrom (.int .isize false), .rangeFrom 1)]
+        (.ref .shared (.slice (.int .i8 false))) with
+     | .ok _ => True
+     | .error _ => False) ∧
+    (match execCoreCallOp sharedInit2Mem .sliceGetUncheckedRange
+        [(.ref .shared (.slice (.int .i8 false)),
+            .slicePtr ⟨some 1, 0, .isize⟩ 2),
+          (.range (.int .isize false), .range 0 1)]
+        (.ref .shared (.slice (.int .i8 false))) with
+     | .ok _ => True
+     | .error _ => False) :=
+  ⟨trivial, trivial, trivial⟩
+
+end GuardMutation

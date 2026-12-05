@@ -48,10 +48,13 @@ class ScaffoldMirGapTests(unittest.TestCase):
                     issue_number=90,
                 )
 
-            # Seed real TOML guard catalog and StepRefutations.lean.
-            cat_p = root / "ci/guard_mutation/mir_step.toml"
-            shutil.copy2(ANNEAL_ROOT / "ci/guard_mutation/mir_step.toml", cat_p)
-            ref_p = root / "ci/fixtures/guard_mutation/StepRefutations.lean"
+            # Seed per-cluster TOML guard catalog and leaf refutation module.
+            cat_p = root / "ci/guard_mutation/mir_step_core_dispatch_v2.toml"
+            shutil.copy2(
+                ANNEAL_ROOT / "ci/guard_mutation/mir_step_core_dispatch_v2.toml",
+                cat_p,
+            )
+            ref_p = root / "ci/fixtures/guard_mutation/StepCoreDispatchRefutations.lean"
             ref_p.write_text("namespace GuardMutation\n\nend GuardMutation\n", encoding="utf-8")
 
             floor_before = (root / "tests/corpora/miri_ub/floor.json").read_text(encoding="utf-8")
@@ -75,8 +78,21 @@ class ScaffoldMirGapTests(unittest.TestCase):
             self.assertEqual(len(cat_after["guards"]), count_before + 1)
             new_guard = cat_after["guards"][-1]
             self.assertEqual(new_guard["guard_id"], "step_v2_endian_from_be_bytes")
-            self.assertEqual(new_guard["fixture_module"], "StepRefutations")
-            self.assertTrue(new_guard["needs_wf_helper"])
+            self.assertEqual(
+                new_guard["target_file"],
+                "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean",
+            )
+            self.assertEqual(
+                new_guard["target_module"],
+                "Trusted/MirSemantics/Step/CoreDispatchV2",
+            )
+            self.assertEqual(
+                new_guard["fixture_module"], "StepCoreDispatchRefutations"
+            )
+            self.assertEqual(
+                new_guard["sanity_module"], "StepCoreDispatchSanity"
+            )
+            self.assertFalse(new_guard["needs_wf_helper"])
             self.assertIn("theorem refute_step_v2_endian_from_be_bytes", ref_p.read_text(encoding="utf-8"))
 
             # V2Coverage validator accepts the newly generated fragment without
@@ -120,6 +136,13 @@ class ScaffoldMirGapTests(unittest.TestCase):
             )
 
             # Cross-cluster op collision is rejected before any writes.
+            rval_cat = root / "ci/guard_mutation/mir_step_rvalues_v2.toml"
+            shutil.copy2(
+                ANNEAL_ROOT / "ci/guard_mutation/mir_step_rvalues_v2.toml",
+                rval_cat,
+            )
+            rval_ref = root / "ci/fixtures/guard_mutation/StepRvaluesRefutations.lean"
+            rval_ref.write_text("namespace GuardMutation\n\nend GuardMutation\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "V2Coverage op 'atomic_check' already exists"):
                 scaffold_mir_gap.scaffold_mir_gap(
                     anneal_root=root,
@@ -127,6 +150,28 @@ class ScaffoldMirGapTests(unittest.TestCase):
                     gap_id="atomic_check",
                     issue_number=92,
                 )
+
+            # Non-leaf cluster emits PositiveSanity + needs_wf_helper = true.
+            calls_cat = root / "ci/guard_mutation/mir_step_calls_term_v2.toml"
+            shutil.copy2(
+                ANNEAL_ROOT / "ci/guard_mutation/mir_step_calls_term_v2.toml",
+                calls_cat,
+            )
+            calls_ref = root / "ci/fixtures/guard_mutation/StepCallsTermRefutations.lean"
+            calls_ref.write_text("namespace GuardMutation\n\nend GuardMutation\n", encoding="utf-8")
+            scaffold_mir_gap.scaffold_mir_gap(
+                anneal_root=root,
+                cluster="CallsTermV2",
+                gap_id="calls_term_probe",
+                issue_number=95,
+            )
+            calls_after = tomllib.loads(calls_cat.read_text(encoding="utf-8"))
+            calls_guard = calls_after["guards"][-1]
+            self.assertEqual(
+                calls_guard["fixture_module"], "StepCallsTermRefutations"
+            )
+            self.assertEqual(calls_guard["sanity_module"], "PositiveSanity")
+            self.assertTrue(calls_guard["needs_wf_helper"])
 
             # Cross-shard guard_id collision is rejected before any writes.
             other_shard = root / "ci/guard_mutation/other_shard.toml"
@@ -161,6 +206,35 @@ class ScaffoldMirGapTests(unittest.TestCase):
             ]
             self.assertEqual(len(emoji_guards), 1)
             self.assertEqual(emoji_guards[0]["description"], emoji_desc)
+
+    def test_cluster_specs_match_real_shards_and_cones(self) -> None:
+        import check_guard_mutation
+
+        for cluster, spec in scaffold_mir_gap.CLUSTER_SPECS.items():
+            cat_p = ANNEAL_ROOT / "ci/guard_mutation" / str(spec["cluster_catalog"])
+            tgt_p = ANNEAL_ROOT / str(spec["cluster_target_file"])
+            fix_p = (
+                ANNEAL_ROOT
+                / "ci/fixtures/guard_mutation"
+                / f"{spec['cluster_fixture_module']}.lean"
+            )
+            san_p = (
+                ANNEAL_ROOT
+                / "ci/fixtures/guard_mutation"
+                / f"{spec['sanity_module']}.lean"
+            )
+            self.assertTrue(cat_p.is_file(), f"{cluster}: missing {cat_p}")
+            self.assertTrue(tgt_p.is_file(), f"{cluster}: missing {tgt_p}")
+            self.assertTrue(fix_p.is_file(), f"{cluster}: missing {fix_p}")
+            self.assertTrue(san_p.is_file(), f"{cluster}: missing {san_p}")
+            target_mod = str(spec["cluster_target_module"])
+            downstream = check_guard_mutation.SEMANTICS_DOWNSTREAM[target_mod]
+            if downstream == (target_mod,):
+                self.assertFalse(spec["needs_wf_helper"], cluster)
+                self.assertNotEqual(spec["sanity_module"], "PositiveSanity", cluster)
+            else:
+                self.assertTrue(spec["needs_wf_helper"], cluster)
+                self.assertEqual(spec["sanity_module"], "PositiveSanity", cluster)
 
 
 if __name__ == "__main__":

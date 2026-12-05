@@ -963,10 +963,11 @@ noncomputable def aVTy : MirTy :=
   .adtEnum ⟨7, 24, 3, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
     [.struct_ ⟨71, 24, 3, [0]⟩ [.vec (.int .i8 false)]]
 
-/-- Guards `state_adt_has_ref` and `alloc_adt_needs_drop`: a payload enum
-holding a `Vec` counts as holding a reference (no raw pointers may share its
-body) and has drop glue, and one holding a raw pointer counts as holding one
-(guard `mem_v2_adt_raw_ptr_ty`, refuted in `MemoryRefutations`). -/
+/-- Guard `state_adt_has_ref`: a payload enum holding a `Vec` counts as holding
+a reference (no raw pointers may share its body); the remaining conjuncts are
+canaries for `tyHasRawPtrV2` (guard `mem_v2_adt_raw_ptr_ty`, refuted in
+`MemoryRefutations`) and `tyNeedsDropV2` (guard `alloc_adt_needs_drop`, refuted
+in `AllocRefutations`). -/
 theorem refute_state_adt_ref_and_drop :
     tyHasRefV2 aVTy = true ∧
     tyHasRawPtrV2 (.adtEnum ⟨8, 8, 3, .isize, true, [0], 0, .i8, false, 0, 0,
@@ -1865,5 +1866,273 @@ theorem canary_bytes_ref_slice_enum_padding_uninit :
          .init 1 none, .init 0 none, .init 7 none, .init 0 none,
          .uninit, .uninit, .uninit, .uninit] 2 = .ok () :=
   rfl
+
+/-- Guard `bytes_v2_ptr_or_ref_alloc_ids_option`: returning `Some` of a
+`*const u8` or a `&u8` into a callee-allocated `.rodata` allocation faults
+with `.fault .unsupported`, because `ptrOrRefAllocIds` looks through the
+`Option` payload. -/
+theorem refute_step_v2_return_rodata_option_ptr :
+    let roMem : MemoryState := {
+      allocations := [{
+        allocId := 1
+        alignLog2 := 0
+        mutability := .shared
+        bytes := [.init 1 none]
+        live := true
+      }]
+      nextAllocId := 2
+    }
+    let bb : BasicBlock :=
+      { statements := [], terminator := .return_, cleanup := false }
+    let ptrBody : Body := {
+      argumentCount := 0
+      locals := [.option (.rawPtr .shared (.int .i8 false))]
+      basicBlocks := [bb]
+    }
+    let refBody : Body := {
+      argumentCount := 0
+      locals := [.option (.ref .shared (.int .i8 false))]
+      basicBlocks := [bb]
+    }
+    let frame : FrameState := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals :=
+        [.immediate (some (.optionVal (some (.ptr ⟨some 1, 0, .isize⟩))))]
+    }
+    (match evalTerminatorV2 ptrBody bb frame roMem { allocations := [] } with
+     | .fault .unsupported => True
+     | _ => False) ∧
+    (match evalTerminatorV2 refBody bb frame roMem { allocations := [] } with
+     | .fault .unsupported => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-- Guard `bytes_v2_slice_uninhabited_elem`: `refValidInMem` rejects
+positive-length `&[!]` and `&mut [!]` slices (both provenance-free dangling
+pointers and provenance-backed allocations) with `.error .undefined`. -/
+theorem refute_bytes_v2_slice_uninhabited_elem :
+    let mutMem : MemoryState := {
+      allocations := [{
+        allocId := 2
+        alignLog2 := 0
+        mutability := .mut
+        bytes := []
+        live := true
+      }]
+      nextAllocId := 3
+    }
+    refValidInMem MemoryState.empty .shared (.slice .never)
+      (.slicePtr ⟨none, 1, .isize⟩ 1) = .error .undefined ∧
+    refValidInMem MemoryState.empty .mut (.slice .never)
+      (.slicePtr ⟨none, 1, .isize⟩ 2) = .error .undefined ∧
+    refValidInMem mutMem .shared (.slice .never)
+      (.slicePtr ⟨some 2, 0, .isize⟩ 1) = .error .undefined ∧
+    refValidInMem mutMem .mut (.slice .never)
+      (.slicePtr ⟨some 2, 0, .isize⟩ 1) = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Helper memory holding a live outer `&u32` slot (allocId 2) pointing to a
+live initialized `u32` (allocId 1, value `7`) and a second outer slot
+(allocId 3) pointing to a dead `u32` allocation (allocId 4). -/
+private noncomputable def nestedU32Mem : MemoryState :=
+  let liveInnerPtrBytes : List AllocByte :=
+    [.init 0 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1),
+     .init 0 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1)]
+  let deadInnerPtrBytes : List AllocByte :=
+    [.init 0 (some 4), .init 0 (some 4), .init 0 (some 4), .init 0 (some 4),
+     .init 0 (some 4), .init 0 (some 4), .init 0 (some 4), .init 0 (some 4)]
+  { allocations := [
+      { allocId := 1, alignLog2 := 2, mutability := .shared,
+        bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none],
+        live := true },
+      { allocId := 2, alignLog2 := 3, mutability := .mut,
+        bytes := liveInnerPtrBytes, live := true },
+      { allocId := 3, alignLog2 := 3, mutability := .shared,
+        bytes := deadInnerPtrBytes, live := true },
+      { allocId := 4, alignLog2 := 2, mutability := .shared,
+        bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none],
+        live := false }
+    ],
+    nextAllocId := 5 }
+
+/-- Guard `bytes_v2_ref_valid_shared_int_ref_mut_only_shared`: `refValidInMem`
+rejects `&mut (&u32)` with `.unsupported` even on a live `.mut` outer
+allocation holding a valid inner `&u32`. -/
+theorem refute_bytes_v2_ref_valid_shared_int_ref_mut_only_shared :
+    (match refValidInMem nestedU32Mem .mut (.ref .shared (.int .i32 false))
+        (.ptr ⟨some 2, 0, .isize⟩) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_v2_ref_valid_nested_inner_ref`: `refValidInMem` on a live
+`&&u32` whose inner `&u32` points to a dead allocation faults `.undefined`. -/
+theorem refute_bytes_v2_ref_valid_nested_inner_ref :
+    (match refValidInMem nestedU32Mem .shared (.ref .shared (.int .i32 false))
+        (.ptr ⟨some 3, 0, .isize⟩) with
+     | .error .undefined => True
+     | _ => False) ∧
+    (match refValidInMem nestedU32Mem .shared (.ref .shared (.int .i32 false))
+        (.ptr ⟨some 2, 0, .isize⟩) with
+     | .ok () => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-- Allocation 1 holds a live `bool`; allocation 2 a `&bool` pointing at it
+and allocation 3 a `&bool` pointing at the missing allocation 9. -/
+private noncomputable def nestedBoolMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .shared,
+      bytes := [.init 1 none], live := true },
+    { allocId := 2, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 1)), live := true },
+    { allocId := 3, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 9)), live := true }]
+  nextAllocId := 4
+}
+
+/-- Guard `bytes_v2_ref_valid_nested_inner`: a `&&bool` is valid only if the
+`&bool` it points at is, so one whose inner reference dangles is invalid. -/
+theorem refute_bytes_v2_ref_valid_nested_inner :
+    refValidInMem nestedBoolMem .shared (.ref .shared .bool)
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedBoolMem .shared (.ref .shared .bool)
+        (.ptr ⟨some 2, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `bytes_v2_ref_valid_nested_shared_only`: a two-level reference is
+only ever shared, so `&mut &bool` validity is `.unsupported` even over valid
+memory. -/
+theorem refute_bytes_v2_ref_valid_nested_shared_only :
+    (match refValidInMem nestedBoolMem .mut (.ref .shared .bool)
+        (.ptr ⟨some 2, 0, .isize⟩) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Allocation 1 holds a live `bool` in mutable memory and allocation 4 one in
+shared memory; allocation 2 holds a reference to allocation 1 and allocation 3
+one to allocation 4. -/
+private noncomputable def nestedMutBoolMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 1 none], live := true },
+    { allocId := 2, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 1)), live := true },
+    { allocId := 3, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 4)), live := true },
+    { allocId := 4, alignLog2 := 0, mutability := .shared,
+      bytes := [.init 1 none], live := true }]
+  nextAllocId := 5
+}
+
+/-- Guard `bytes_v2_ref_valid_nested_inner_mut_alloc`: a `& &mut bool` whose
+inner reference points into shared memory is invalid, while one pointing into
+mutable memory is valid, and a `& &mut ()` (ZST pointee) pointing into live
+shared memory is valid (matching `refValidInMem` for `&mut ()`). -/
+theorem refute_bytes_v2_ref_valid_nested_inner_mut_alloc :
+    refValidInMem nestedMutBoolMem .shared (.ref .mut .bool)
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedMutBoolMem .shared (.ref .mut .bool)
+        (.ptr ⟨some 2, 0, .isize⟩) = .ok () ∧
+    refValidInMem nestedMutBoolMem .shared (.ref .mut .unit)
+        (.ptr ⟨some 3, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `bytes_v2_ref_valid_nested_inner_mut_checked`: the mutable-memory
+check applies to an inner `&mut bool` but not to an inner `&bool`, which may
+point into shared memory. -/
+theorem refute_bytes_v2_ref_valid_nested_inner_mut_checked :
+    refValidInMem nestedMutBoolMem .shared (.ref .mut .bool)
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedMutBoolMem .shared (.ref .shared .bool)
+        (.ptr ⟨some 3, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl⟩
+
+/-- Allocation 1 is the shared-memory heap buffer of the `Box<bool>` handle in
+allocation 5, and allocation 6 holds a reference to that handle. -/
+private noncomputable def nestedBoxMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .shared,
+      bytes := [.init 1 none], live := true },
+    { allocId := 5, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 1)), live := true },
+    { allocId := 6, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 5)), live := true }]
+  nextAllocId := 7
+}
+
+/-- Guard `bytes_v2_ref_valid_nested_inner_mut_heap`: the inner `&mut Box<bool>`
+of a `& &mut Box<bool>` must own a mutable heap buffer, as `&mut Box<bool>`
+must, so one whose buffer is in shared memory is invalid, while the inner
+`&Box<bool>` of a `&&Box<bool>` may own a shared one. -/
+theorem refute_bytes_v2_ref_valid_nested_inner_mut_heap :
+    refValidInMem nestedBoxMem .shared (.ref .mut (.box .bool))
+        (.ptr ⟨some 6, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedBoxMem .shared (.ref .shared (.box .bool))
+        (.ptr ⟨some 6, 0, .isize⟩) = .ok () ∧
+    refValidInMem nestedBoxMem .mut (.box .bool) (.ptr ⟨some 5, 0, .isize⟩) =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Reading `*x` of a `& &mut bool` local re-validates the inner `&mut bool`:
+it faults when that reference points into shared memory or dangles. -/
+theorem refute_step_v2_deref_copy_mut_ref_invalid :
+    (match readPlaceV2 [.unit, .ref .shared (.ref .mut .bool)]
+        [.immediate none, .immediate (some (.ptr ⟨some 3, 0, .isize⟩))]
+        nestedMutBoolMem false ⟨1, [.deref]⟩ with
+     | .error .undefined => True
+     | _ => False) ∧
+    (match readPlaceV2 [.unit, .ref .shared (.ref .mut .bool)]
+        [.immediate none, .immediate (some (.ptr ⟨some 3, 0, .isize⟩))]
+        nestedBoolMem false ⟨1, [.deref]⟩ with
+     | .error .undefined => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-- Anti-overreach canary: reading `*x` of a `& &mut bool` local copies out
+the valid inner `&mut bool`, as a match guard on `&mut self` does. -/
+theorem positive_step_v2_deref_copy_mut_ref :
+    (match readPlaceV2 [.unit, .ref .shared (.ref .mut .bool)]
+        [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+        nestedMutBoolMem false ⟨1, [.deref]⟩ with
+     | .ok (ty, some (.ptr p), _, _) =>
+       MirTy.beq ty (.ref .mut .bool) &&
+         (match p.allocId with | some 1 => true | _ => false)
+     | _ => false) = true :=
+  rfl
+
+/-- Anti-overreach canary: reading `*x` of a `&&bool` local copies out the
+valid inner `&bool`. -/
+theorem positive_step_v2_deref_copy_shared_ref :
+    (match readPlaceV2 [.unit, .ref .shared (.ref .shared .bool)]
+        [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+        nestedBoolMem false ⟨1, [.deref]⟩ with
+     | .ok (ty, some (.ptr p), _, _) =>
+       MirTy.beq ty (.ref .shared .bool) &&
+         (match p.allocId with | some 1 => true | _ => false)
+     | _ => false) = true :=
+  rfl
+
+/-- Canary: no place dereferences twice, so `&**x` of a `&&bool` local is not
+an address Profile v2 computes. -/
+theorem canary_step_v2_place_addr_double_deref :
+    (match placeAddrV2 [.unit, .ref .shared (.ref .shared .bool)]
+        [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+        nestedBoolMem true 1 [.deref, .deref] with
+     | .error _ => True
+     | .ok _ => False) :=
+  trivial
+
+/-- Anti-overreach canary: empty `&[] : &[!]` (`len = 0`) and positive-length
+inhabited ZST `&[()]` slices remain valid under `refValidInMem`. -/
+theorem positive_bytes_v2_slice_empty_never_and_zst_unit :
+    refValidInMem MemoryState.empty .shared (.slice .never)
+      (.slicePtr ⟨none, 1, .isize⟩ 0) = .ok () ∧
+    refValidInMem MemoryState.empty .shared (.slice .unit)
+      (.slicePtr ⟨none, 1, .isize⟩ 3) = .ok () :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

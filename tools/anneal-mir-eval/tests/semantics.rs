@@ -2583,7 +2583,8 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
     // 3. `*_1 = Discriminant(_2)` with `_1: &mut u32` and initialized enum `_2`
     //    reaches `write_place_dest_v2` and faults `Unsupported` (`u8 != u32`),
     //    while uninitialized `_2` faults `Undefined` in
-    //    `eval_discriminant_rvalue` (matching `Step.lean:1561-1583`).
+    //    `eval_discriminant_rvalue` (matching
+    //    `Step/RvaluesV2.lean#evalRvalueV2`).
     let deref_discr_init_body = Body {
         arg_count: 2,
         is_unsafe: false,
@@ -4691,8 +4692,8 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
     }
 
     // 4. Schema-5 `AggregateTuple { fields: [] }` into `Ty::Unit` fails closed
-    //    `Unsupported` (matching `Step.lean:1586-1597`), and Profile v2 fails
-    //    closed on `TargetEndian::Big`.
+    //    `Unsupported` (matching `Step/RvaluesV2.lean#evalRvalueV2`), and
+    //    Profile v2 fails closed on `TargetEndian::Big`.
     let agg_unit_prog = Program {
         scope: Scope::Crate,
         entry_def_id: 0,

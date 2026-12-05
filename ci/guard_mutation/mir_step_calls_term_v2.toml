@@ -1,0 +1,1219 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/Step/CallsTermV2.lean`.
+
+[[guards]]
+guard_id = "step_v2_return_dangling_stack_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .return_ rejects returning a reference to a callee stack local as UB"
+anchor = '''
+          else if !refsStayInCallerMem callerMem retTy retVal ||
+              !refsValidInMem mem retTy retVal ||
+              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+            .fault .undefined'''
+replacement = '''
+          else if false ||
+              !refsValidInMem mem retTy retVal ||
+              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+            .fault .undefined'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_return_dangling_stack_ref"
+
+[[guards]]
+guard_id = "step_v2_assert_failure_faults"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .assert faults instead of continuing when an overflow check fails"
+anchor = '''
+        if b == expected then
+          jumpToBlock { frame with locals := locals1 } mem1 callerMem target
+        else
+          evalAssertFailure msg panicStrategy unwind
+            (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+replacement = '''
+        if true then
+          jumpToBlock { frame with locals := locals1 } mem1 callerMem target
+        else
+          evalAssertFailure msg panicStrategy unwind
+            (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_assert_failure_faults"
+
+[[guards]]
+guard_id = "step_v2_return_rodata_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .return_ faults .unsupported when returning a callee .rodata ref or raw pointer"
+anchor = '''
+          if hasEscapingRodataPtr callerMem mem retTy retVal then
+            .fault .unsupported'''
+replacement = '''
+          if false then
+            .fault .unsupported'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_return_rodata_unsupported"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assert_abort_extract_caller_mem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .assert abort preserves pre-abort caller memory mutations"
+anchor = '''
+        else
+          evalAssertFailure msg panicStrategy unwind
+            (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+replacement = '''
+        else
+          evalAssertFailure msg panicStrategy unwind callerMem hasLocalPanicHandler'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_assert_abort_extract_caller_mem"
+
+[[guards]]
+guard_id = "step_v2_assert_non_bool_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .assert refuses non-bool condition operands with .fault .unsupported"
+anchor = '''
+        else
+          evalAssertFailure msg panicStrategy unwind
+            (extractCallerMemory callerMem mem1) hasLocalPanicHandler
+            overflowChecks
+      | _ => .fault .unsupported'''
+replacement = '''
+        else
+          evalAssertFailure msg panicStrategy unwind
+            (extractCallerMemory callerMem mem1) hasLocalPanicHandler
+            overflowChecks
+      | _ =>
+        jumpToBlock { frame with locals := locals1 } mem1 callerMem target'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_assert_non_bool_unsupported"
+
+[[guards]]
+guard_id = "step_v2_core_panic_abort_extract_caller_mem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .coreCall .panicAbort preserves pre-abort caller memory mutations"
+anchor = '''
+          match validatePanicAbortArgs mem1 typedArgs with
+          | .error k => .fault k
+          | .ok () =>
+            evalCorePanicAbort panicStrategy unwind
+              (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+replacement = '''
+          match validatePanicAbortArgs mem1 typedArgs with
+          | .error k => .fault k
+          | .ok () =>
+            evalCorePanicAbort panicStrategy unwind callerMem hasLocalPanicHandler'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_core_panic_abort_extract_caller_mem"
+
+[[guards]]
+guard_id = "step_v2_core_panic_abort_eval_args"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .coreCall .panicAbort evaluates its &str argument before aborting so uninitialized local or rodata operands fault .undefined"
+anchor = '''
+        match evalArgOperandsV2 body.locals frame.locals mem args with
+        | .error k => .fault k
+        | .ok (typedArgs, _, mem1) =>'''
+replacement = '''
+        match evalArgOperandsV2 body.locals frame.locals mem args with
+        | .error _ =>
+          evalCorePanicAbort panicStrategy unwind
+            (extractCallerMemory callerMem mem) hasLocalPanicHandler
+        | .ok (typedArgs, _, mem1) =>'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_core_panic_abort_eval_args"
+
+[[guards]]
+guard_id = "step_v2_core_panic_abort_dead_dst_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .coreCall .panicAbort rejects dead ! destination locals as .fault .unsupported before aborting"
+anchor = '''
+      | some .never, some (.immediate _)
+      | some .never, some (.indirect _) =>'''
+replacement = '''
+      | some .never, some (.immediate _)
+      | some .never, some (.indirect _)
+      | some .never, some .dead =>'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_core_panic_abort_dead_dst_unsupported"
+
+[[guards]]
+guard_id = "step_v2_return_to_caller_dangling"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalReturnToCallerV2 rejects returning a reference into the popped callee frame as UB"
+anchor = '''
+          if !refsValidInMem mem1 retTy retVal ||
+              !spansPairwiseDisjoint (valueAccessSpans mem1 retTy retVal) then
+            .fault .undefined'''
+replacement = '''
+          if false ||
+              !spansPairwiseDisjoint (valueAccessSpans mem1 retTy retVal) then
+            .fault .undefined'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_return_to_caller_dangling"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_arg_invalid_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallV2 rejects invalid reference arguments as UB"
+anchor = '''
+                  else if !refsValidInMemList mem1 paramTys argVals ||
+                      !spansPairwiseDisjoint
+                        (valueAccessSpansList mem1 paramTys argVals) then
+                    .fault .undefined'''
+replacement = '''
+                  else if false ||
+                      !spansPairwiseDisjoint
+                        (valueAccessSpansList mem1 paramTys argVals) then
+                    .fault .undefined'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_arg_invalid_ref"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_dead_destination"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallV2 faults UB on a dead call destination before pushing the callee frame"
+anchor = '''
+                | some .dead => .fault .undefined
+                | some _ =>
+                  let argVals := argValues typedArgs'''
+replacement = '''
+                | some _ =>
+                  let argVals := argValues typedArgs'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_dead_destination"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_unsafe_callee"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "bodyCallAdmittedV2 refuses intra-crate calls to unsafe callees"
+anchor = '''
+noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
+  !callee.isExternal &&
+    !callee.isUnsafe &&'''
+replacement = '''
+noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
+  !callee.isExternal &&
+    true &&'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_unsafe_callee"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_moves_disjoint"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallV2 refuses calls whose move arguments and destination are not definitely disjoint"
+anchor = "    if !moveDefinitelyDisjoint args dst then"
+replacement = "    if false then"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_moves_disjoint"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_arg_move_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallV2 refuses to move an in-memory local into a call, which upstream passes in place and protects"
+anchor = '''
+    | .move place => localIsIndirectV2 locals place.localId
+'''
+replacement = '''
+    | .move place => false
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_arg_move_indirect"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_arg_copy_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallV2 refuses to copy an in-memory local into a call that also moves an argument"
+anchor = '''
+    | .copy place => hasMove && localIsIndirectV2 locals place.localId
+'''
+replacement = '''
+    | .copy place => false
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_arg_copy_indirect"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_dst_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallV2 refuses a call whose destination lives in memory, which upstream protects"
+anchor = '''
+    if !moveDefinitelyDisjoint args dst then
+      .fault .unsupported
+    else if callInPlaceArgsV2 frame.locals args then
+      .fault .unsupported
+    else if localIsIndirectV2 frame.locals dst.localId then
+'''
+replacement = '''
+    if !moveDefinitelyDisjoint args dst then
+      .fault .unsupported
+    else if callInPlaceArgsV2 frame.locals args then
+      .fault .unsupported
+    else if false then
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_dst_indirect"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_return_aliased_mut_refs"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .return_ rejects returning overlapping mutable reference spans as UB"
+anchor = '''
+          else if !refsStayInCallerMem callerMem retTy retVal ||
+              !refsValidInMem mem retTy retVal ||
+              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+            .fault .undefined'''
+replacement = '''
+          else if !refsStayInCallerMem callerMem retTy retVal ||
+              !refsValidInMem mem retTy retVal ||
+              false then
+            .fault .undefined'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_return_aliased_mut_refs"
+
+[[guards]]
+guard_id = "step_v2_return_invalid_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .return_ rejects returning a reference to an invalid pointee in caller memory as UB"
+anchor = '''
+          else if !refsStayInCallerMem callerMem retTy retVal ||
+              !refsValidInMem mem retTy retVal ||
+              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+            .fault .undefined'''
+replacement = '''
+          else if !refsStayInCallerMem callerMem retTy retVal ||
+              false ||
+              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+            .fault .undefined'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_return_invalid_ref"
+
+[[guards]]
+guard_id = "step_v2_core_call_dead_destination"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 returning .coreCall faults .undefined on a dead destination local before dispatching contract panics"
+anchor = '''
+          match getElem? locals1 dst.localId with
+          | none => .fault .unsupported
+          | some .dead => .fault .undefined
+          | some _ =>'''
+replacement = '''
+          match getElem? locals1 dst.localId with
+          | none => .fault .unsupported
+          | some _ =>'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_core_call_dead_destination"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_panic_dispatch"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 routes a returning core call panic through evalCorePanicAbort, so it stays .unsupported under --panic unwind"
+anchor = '''
+            | .panicked =>
+              evalCorePanicAbort panicStrategy unwind
+                (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+replacement = '''
+            | .panicked =>
+              .done (.aborted (extractCallerMemory callerMem mem1))'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_core_call_panic_dispatch"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_panic_caller_mem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 reports post-call caller memory when a returning core call panic aborts"
+anchor = '''
+            | .panicked =>
+              evalCorePanicAbort panicStrategy unwind
+                (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+replacement = '''
+            | .panicked =>
+              evalCorePanicAbort panicStrategy unwind
+                callerMem hasLocalPanicHandler'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_core_call_panic_caller_mem"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_sysroot_call_target_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 .sysrootCall enforces callTargetAdmitted (rejecting cleanup unwinds and move/dst aliasing)"
+anchor = '''
+  | .sysrootCall op args dst (some target) unwind =>
+    if !callTargetAdmitted body bb (sysrootNumBody op) args dst
+        (some target) unwind then'''
+replacement = '''
+  | .sysrootCall op args dst (some target) unwind =>
+    if false then'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_sysroot_call_target_admitted"
+
+[[guards]]
+guard_id = "step_v2_call_nested_ref_signature"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "bodyCallAdmittedV2 refuses intra-crate calls to callees with &&int in their signature"
+anchor = '''
+    bodyFakeAddressOfValidV2 callee &&
+    !bodyHasNestedRefSignatureV2 callee'''
+replacement = '''
+    bodyFakeAddressOfValidV2 callee &&
+    true'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_nested_ref_signature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_runs_glue_immediate"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of an immediate local with drop glue runs dropGlueV2"
+anchor = '''
+            if !tyNeedsDropV2 ty then
+              .ok mem
+            else
+              match optVal with'''
+replacement = '''
+            if true then
+              .ok mem
+            else
+              match optVal with'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_runs_glue_immediate"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deinit_immediate"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop deinitializes an immediate local"
+anchor = "            match setElem? frame.locals place.localId (liveUninitSlot ty) with"
+replacement = "            match setElem? frame.locals place.localId (.immediate optVal) with"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deinit_immediate"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_uninit_immediate"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of an uninitialized immediate local with drop glue faults"
+anchor = '''
+              | none => .error .unsupported
+              | some v => dropGlueV2 mem ty v'''
+replacement = '''
+              | none => .ok mem
+              | some v => dropGlueV2 mem ty v'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_uninit_immediate"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_runs_glue_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of an in-memory local with drop glue runs dropGlueV2"
+anchor = '''
+            if !tyNeedsDropV2 ty then
+              .ok mem
+            else
+              match loadIndirectV2 mem ty mplace with'''
+replacement = '''
+            if true then
+              .ok mem
+            else
+              match loadIndirectV2 mem ty mplace with'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_runs_glue_indirect"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deinit_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop deinitializes an in-memory local"
+anchor = "            match deinitIndirectV2 mem1 ty mplace with"
+replacement = "            match (Except.ok mem1 : Except FaultKind MemoryState) with"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deinit_indirect"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_uninit_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of an uninitialized in-memory local with drop glue faults"
+anchor = '''
+              | .ok none => .error .unsupported
+              | .ok (some v) => dropGlueV2 mem ty v'''
+replacement = '''
+              | .ok none => .ok mem
+              | .ok (some v) => dropGlueV2 mem ty v'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_uninit_indirect"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deref_runs_glue"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop through a mutable reference runs dropGlueV2"
+anchor = "            match dropGlueV2 mem pt v with"
+replacement = "            match (Except.ok mem : Except FaultKind MemoryState) with"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deref_runs_glue"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deref_deinit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop through a mutable reference deinitializes the pointee"
+anchor = '''
+              match deinitIndirectV2 mem1 pt
+                  ⟨aid, selfPtr.offsetBytes.toNat⟩ with'''
+replacement = '''
+              match deinitIndirectV2 mem1 .unit
+                  ⟨aid, selfPtr.offsetBytes.toNat⟩ with'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deref_deinit"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deref_non_handle"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop through a reference to a pointee without drop glue faults"
+anchor = '''
+    else if !tyNeedsDropV2 leafTy then
+      .error .unsupported'''
+replacement = '''
+    else if false then
+      .error .unsupported'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deref_non_handle"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deref_dead"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop through a dead reference local faults with .undefined"
+anchor = '''
+          | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
+          | .immediate optVal => .ok optVal
+          | .indirect mplace => loadIndirectV2 mem (.ref .mut pt) mplace'''
+replacement = '''
+          | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .unsupported
+          | .immediate optVal => .ok optVal
+          | .indirect mplace => loadIndirectV2 mem (.ref .mut pt) mplace'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deref_dead"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deref_box"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop through a mutable reference to a Box runs its drop glue"
+anchor = "              | .ok b => .ok (.boxPtr b.ptr b.len)"
+replacement = "              | .ok _ => .error .unsupported"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deref_box"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_rec_wf"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "bodyCallAdmittedV2 rejects callees with ill-formed recursive types"
+anchor = '''
+    !bodyHasNestedRefSignatureV2 callee &&
+    callee.locals.all (recTyWfV2 none)'''
+replacement = '''
+    !bodyHasNestedRefSignatureV2 callee &&
+    true'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_rec_wf"
+
+[[guards]]
+guard_id = "step_v2_call_via_in_place_args"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 refuses calls whose arguments trigger unmodeled in-place passing (callInPlaceArgsV2)"
+anchor = '''
+    if !(moveDefinitelyDisjoint args dst) then
+      .fault .unsupported
+    else if callInPlaceArgsV2 frame.locals args then
+'''
+replacement = '''
+    if !(moveDefinitelyDisjoint args dst) then
+      .fault .unsupported
+    else if false then
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_in_place_args"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_via_indirect_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 refuses a call whose destination lives in memory (localIsIndirectV2)"
+anchor = '''
+    if !(moveDefinitelyDisjoint args dst) then
+      .fault .unsupported
+    else if callInPlaceArgsV2 frame.locals args then
+      .fault .unsupported
+    else if localIsIndirectV2 frame.locals dst.localId then
+'''
+replacement = '''
+    if !(moveDefinitelyDisjoint args dst) then
+      .fault .unsupported
+    else if callInPlaceArgsV2 frame.locals args then
+      .fault .unsupported
+    else if false then
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_indirect_dst"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_via_ref_eq_negates"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalReturnToCallerV2 negates the callee's result for a CallVia.refPartialEq true (ne) call"
+anchor = '''
+                    | .callVia (.refPartialEq negate) _ _ _ _ _, .bool b =>
+                      .ok (.bool (if negate then !b else b))'''
+replacement = '''
+                    | .callVia (.refPartialEq negate) _ _ _ _ _, .bool b =>
+                      .ok (.bool b)'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_ref_eq_negates"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_via_ref_eq_bool_sig"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 refuses a CallVia.refPartialEq call whose callee or destination is not bool"
+anchor = '''
+              if !MirTy.beq retTy .bool || !MirTy.beq dstTy .bool ||
+                  !Nat.beq args.length 2 then'''
+replacement = '''
+              if false ||
+                  !Nat.beq args.length 2 then'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_ref_eq_bool_sig"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_via_outer_ref_validity"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 validates the whole &&A arguments of the forwarding call as UB before dereferencing them"
+anchor = '''
+                    if !refsValidInMemList mem1 outerTys outerVals ||
+                        !spansPairwiseDisjoint
+                          (refAccessSpansList outerTys outerVals) then
+                      .fault .undefined
+                    else
+                      match derefSharedRefArgsV2 mem1 outerArgs with'''
+replacement = '''
+                    if false ||
+                        !spansPairwiseDisjoint
+                          (refAccessSpansList outerTys outerVals) then
+                      .fault .undefined
+                    else
+                      match derefSharedRefArgsV2 mem1 outerArgs with'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_outer_ref_validity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_via_deref_inner_arg"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "derefSharedRefArgsV2 passes the loaded inner &A (*a) to the callee, not the outer &&A"
+anchor = "        | .ok vs => .ok ((.ref .shared pt, inner) :: vs)"
+replacement = "        | .ok vs => .ok ((.ref .shared pt, .ptr p) :: vs)"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_deref_inner_arg"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_via_box_clone_writes_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 holds the newly allocated Box in dst while the CallVia.boxClone callee runs"
+anchor = '''
+                              match writePlaceV2 body.locals locals1 mem2 dst
+                                  (.box pointee) (.boxPtr newPtr none) with'''
+replacement = '''
+                              match (Except.ok (locals1, mem2) :
+                                  Except FaultKind
+                                    (List LocalSlot × MemoryState)) with'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_box_clone_writes_dst"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_via_box_clone_ret_sig"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 refuses a CallVia.boxClone call whose callee does not return the pointee type"
+anchor = "              if !MirTy.beq retTy pointee || !MirTy.beq dstTy (.box pointee) ||"
+replacement = "              if false || !MirTy.beq dstTy (.box pointee) ||"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_box_clone_ret_sig"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_via_box_clone_arg_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 refuses a CallVia.boxClone argument &Box<T> whose T is not the pointee type"
+anchor = "                        if !MirTy.beq pt pointee then"
+replacement = "                        if false then"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_box_clone_arg_pointee"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_via_box_clone_zst_dangling"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 gives a zero-sized CallVia.boxClone a dangling box pointer instead of allocating"
+anchor = '''
+                                if Nat.beq lay.size 0 then
+                                  (mem1, danglingAligned lay.alignLog2)'''
+replacement = '''
+                                if false then
+                                  (mem1, danglingAligned lay.alignLog2)'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_box_clone_zst_dangling"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_box_clone_store_checks_ret"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "storeBoxCloneResultV2 refuses a returned value that is not a valid pointee"
+anchor = "      !dst.projection.isEmpty || !checkValV2 retVal pointee then"
+replacement = "      !dst.projection.isEmpty || false then"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_box_clone_store_checks_ret"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_box_clone_store_writes_result"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "storeBoxCloneResultV2 writes the callee's result into the cloned Box's buffer"
+anchor = '''
+        if Nat.beq lay.size 0 then
+          .ok mem
+        else
+          match p.allocId,'''
+replacement = '''
+        if true then
+          .ok mem
+        else
+          match p.allocId,'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_box_clone_store_writes_result"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deref_field_runs_glue"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of a field through a mutable reference runs dropGlueV2"
+anchor = "            match dropGlueV2 mem leafTy v with"
+replacement = "            match (Except.ok mem : Except FaultKind MemoryState) with"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deref_field_runs_glue"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deref_field_deinit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of a field through a mutable reference deinitializes it"
+anchor = "            | .ok mem1 => deinitIndirectV2 mem1 leafTy leaf"
+replacement = "            | .ok mem1 => .ok mem1"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deref_field_deinit"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deref_field_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop through a mutable reference requires the whole pointee in bounds"
+anchor = '''
+        if !a.live || !Mutability.beq a.mutability .mut ||
+            !isInBounds a pv.offsetBytes.toNat ptLay.size ||
+            !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
+          .error .undefined
+        else
+          let leaf : MemPlace'''
+replacement = '''
+        if !a.live || !Mutability.beq a.mutability .mut ||
+            false ||
+            !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
+          .error .undefined
+        else
+          let leaf : MemPlace'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deref_field_bounds"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deref_generic_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop through a reference to a non-handle pointee uses dropDerefPlaceV2"
+anchor = "      if !isDropHandleRefV2 body.locals place.localId then"
+replacement = "      if false then"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deref_generic_pointee"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_deref_index_resolves"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop through a mutable reference resolves index locals first"
+anchor = '''
+        | .ok resolved =>
+          match dropDerefPlaceV2 mem pt pv resolved with'''
+replacement = '''
+        | .ok resolved =>
+          match dropDerefPlaceV2 mem pt pv rest with'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_deref_index_resolves"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_tuple_field_runs_glue"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of a tuple field runs dropGlueV2"
+anchor = "          match dropGlueV2 mem1 fTy v with"
+replacement = "          match (Except.ok mem1 : Except FaultKind MemoryState) with"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_tuple_field_runs_glue"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_tuple_field_moves"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of a tuple field moves it out of the tuple"
+anchor = "      match readPlaceV2 bodyLocals locals mem true place with"
+replacement = "      match readPlaceV2 bodyLocals locals mem false place with"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_tuple_field_moves"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_tuple_field_no_glue"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of a tuple field without drop glue faults"
+anchor = "        if !isSupportedV2LocalTy fTy || !tyNeedsDropV2 fTy then"
+replacement = "        if !isSupportedV2LocalTy fTy then"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_tuple_field_no_glue"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_local_place"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of a field and element place of a local runs in memory"
+anchor = '''
+  | _ :: _ => dropLocalPlaceV2 bodyLocals locals mem place
+'''
+replacement = '''
+  | _ :: _ => .error .unsupported
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_local_place"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_local_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of a field of a struct local runs in memory"
+anchor = '''
+    | _, _ => dropLocalPlaceV2 bodyLocals locals mem place
+'''
+replacement = '''
+    | _, _ => .error .unsupported
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_local_field"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_local_keeps_promotion"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of a local's field keeps the local in its stack allocation"
+anchor = '''
+            ⟨some mp.allocId, 0, .isize⟩ resolved with
+        | .ok mem2 => .ok (locals1, mem2)
+'''
+replacement = '''
+            ⟨some mp.allocId, 0, .isize⟩ resolved with
+        | .ok mem2 => .ok (locals, mem2)
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_local_keeps_promotion"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_local_index_resolves"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of an element of a local resolves index locals first"
+anchor = '''
+        match dropDerefPlaceV2 mem1 lt
+            ⟨some mp.allocId, 0, .isize⟩ resolved with
+'''
+replacement = '''
+        match dropDerefPlaceV2 mem1 lt
+            ⟨some mp.allocId, 0, .isize⟩
+            place.projection with
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_local_place"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_local_downcast"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop of a variant field of a local runs its glue in place"
+anchor = '''
+      if projsHaveDowncastV2 resolved then
+'''
+replacement = '''
+      if false then
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_local_downcast"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_drop_tuple_path"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A drop of a field chain of a tuple local moves it out first"
+anchor = '''
+  | .field _ _ :: _ =>
+    match getElem? bodyLocals place.localId, getElem? locals place.localId with
+'''
+replacement = '''
+  | [.field _ _] =>
+    match getElem? bodyLocals place.localId, getElem? locals place.localId with
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_drop_tuple_path"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_mem_replace_owned_src_move"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "`mem::replace` of a type owning heap buffers requires a moved or constant source operand"
+anchor = '''
+       | [_, .move _] | [_, .constant _] => true
+       | _ => !tyHasHeapHandleV2 ty)
+'''
+replacement = '''
+       | [_, .move _] | [_, .constant _] => true
+       | _ => true)
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_core_mem_replace_owned_src_move"
+
+[[guards]]
+guard_id = "core_mem_replace_dst_disjoint"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "`mem::replace` moved operands and destination are pairwise distinct locals"
+anchor = '''
+    moveDefinitelyDisjoint args dst &&
+      !localIsIndirectV2 locals dst.localId &&
+'''
+replacement = '''
+    true &&
+      !localIsIndirectV2 locals dst.localId &&
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_core_mem_replace_dst_disjoint"
+
+[[guards]]
+guard_id = "core_mem_replace_dst_not_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "`mem::replace` refuses a destination local that lives in memory, where `*dest` may point"
+anchor = '''
+      !localIsIndirectV2 locals dst.localId &&
+'''
+replacement = '''
+      true &&
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_core_mem_replace_dst_not_indirect"
+
+[[guards]]
+guard_id = "core_option_take_dst_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "`Option::take` refuses an aliased or in-memory destination local"
+anchor = '''
+    moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
+'''
+replacement = '''
+    true
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_core_option_take_dst_admitted"
+
+[[guards]]
+guard_id = "step_v2_core_call_operands_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "a returning `.coreCall` checks its operands with `coreCallOperandsAdmittedV2`"
+anchor = '''
+        !coreCallOperandsAdmittedV2 frame.locals op args dst then
+'''
+replacement = '''
+        false then
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_core_mem_replace_owned_src_move"
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_ret_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 requires a CallVia.partialOrd callee to return Option<Ordering>"
+anchor = '''
+              if !isOptionOrderingTyV2 retTy || !MirTy.beq dstTy .bool ||
+'''
+replacement = '''
+              if false || !MirTy.beq dstTy .bool ||
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_ret_ty"
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 requires a CallVia.partialOrd destination of type bool"
+anchor = '''
+              if !isOptionOrderingTyV2 retTy || !MirTy.beq dstTy .bool ||
+'''
+replacement = '''
+              if !isOptionOrderingTyV2 retTy || false ||
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_dst_ty"
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_arg_count"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 requires two arguments for CallVia.partialOrd"
+anchor = '''
+              if !isOptionOrderingTyV2 retTy || !MirTy.beq dstTy .bool ||
+                  !Nat.beq args.length 2 then
+'''
+replacement = '''
+              if !isOptionOrderingTyV2 retTy || !MirTy.beq dstTy .bool ||
+                  false then
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_arg_count"
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_shared_refs"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 requires CallVia.partialOrd arguments to be shared references"
+anchor = '''
+                    match typedArgs with
+                    | [(.ref .shared ty1, _), (.ref .shared ty2, _)] =>
+'''
+replacement = '''
+                    match typedArgs with
+                    | [(ty1, _), (ty2, _)] =>
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_shared_refs"
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_arg_ty_match"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallViaV2 requires CallVia.partialOrd shared-reference arguments to have identical pointee types"
+anchor = '''
+                      if !MirTy.beq ty1 ty2 then
+                        .fault .unsupported
+                      else
+                        enterCalleeV2 frame callers callerMem callee calleeBody
+                          typedArgs locals1 mem1 dst target
+'''
+replacement = '''
+                      if false then
+                        .fault .unsupported
+                      else
+                        enterCalleeV2 frame callers callerMem callee calleeBody
+                          typedArgs locals1 mem1 dst target
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_arg_ty_match"
+
+[[guards]]
+guard_id = "step_v2_option_ordering_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "isOptionOrderingTyV2 requires the Option<Ordering> variant shape"
+anchor = '''
+  | .adtEnum _ vs => adtOptionShapeV2 .ordering vs
+'''
+replacement = '''
+  | .adtEnum _ _ => true
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_option_ordering_ty"
+
+[[guards]]
+guard_id = "step_v2_partial_ord_result_none"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "partialOrdResultV2 maps None to false"
+anchor = '''
+  | .adtVal 0 (.tuple []) => .ok (.bool false)
+'''
+replacement = '''
+  | .adtVal 0 (.tuple []) => .ok (.bool true)
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_partial_ord_result"
+
+[[guards]]
+guard_id = "step_v2_partial_ord_result_less"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "partialOrdResultV2 maps Some(Less) to !greater"
+anchor = '''
+  | .adtVal 1 (.tuple [.ordering .less]) => .ok (.bool !greater)
+'''
+replacement = '''
+  | .adtVal 1 (.tuple [.ordering .less]) => .ok (.bool greater)
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_partial_ord_result"
+
+[[guards]]
+guard_id = "step_v2_partial_ord_result_equal"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "partialOrdResultV2 maps Some(Equal) to orEqual"
+anchor = '''
+  | .adtVal 1 (.tuple [.ordering .equal]) => .ok (.bool orEqual)
+'''
+replacement = '''
+  | .adtVal 1 (.tuple [.ordering .equal]) => .ok (.bool !orEqual)
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_partial_ord_result"
+
+[[guards]]
+guard_id = "step_v2_partial_ord_result_greater"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "partialOrdResultV2 maps Some(Greater) to greater"
+anchor = '''
+  | .adtVal 1 (.tuple [.ordering .greater]) => .ok (.bool greater)
+'''
+replacement = '''
+  | .adtVal 1 (.tuple [.ordering .greater]) => .ok (.bool !greater)
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_partial_ord_result"
+
+[[guards]]
+guard_id = "step_v2_partial_ord_result_other"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "partialOrdResultV2 refuses a value that is not an Option<Ordering>"
+anchor = '''
+  | .adtVal 1 (.tuple [.ordering .greater]) => .ok (.bool greater)
+  | _ => .error .unsupported
+'''
+replacement = '''
+  | .adtVal 1 (.tuple [.ordering .greater]) => .ok (.bool greater)
+  | _ => .ok (.bool false)
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_partial_ord_result"
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_return"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalReturnToCallerV2 maps the partial_cmp result of a CallVia.partialOrd call to a bool"
+anchor = '''
+                      partialOrdResultV2 greater orEqual v
+'''
+replacement = '''
+                      .ok v
+'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_return"

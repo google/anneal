@@ -1,0 +1,88 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/Step/EvalStep.lean`.
+
+[[guards]]
+guard_id = "step_force_alloc_dead_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "forceAllocation rejects .dead local as UB"
+anchor = '''
+      match getElem? body.locals localId, getElem? frame.locals localId with
+      | some _, some .dead => .error .undefined'''
+replacement = '''
+      match getElem? body.locals localId, getElem? frame.locals localId with
+      | some _, some .dead => .ok (s, ⟨0, 0⟩)'''
+fixture_module = "StepEvalRefutations"
+theorem_name = "refute_step_force_alloc_dead_local"
+
+[[guards]]
+guard_id = "step_nonroot_return_uninit_or_dead"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "evalNonRootReturn rejects uninitialized or dead callee _0 as UB"
+anchor = '''
+      | some (.immediate (some retVal)) => .ok retVal
+      | some (.immediate none) | some .dead => .error .undefined'''
+replacement = '''
+      | some (.immediate (some retVal)) => .ok retVal
+      | some (.immediate none) | some .dead =>
+        .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩)'''
+fixture_module = "StepEvalRefutations"
+theorem_name = "refute_step_nonroot_return_uninit_or_dead"
+
+[[guards]]
+guard_id = "step_nonroot_return_none_target"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "evalNonRootReturn faults UB when callee returns to target = none"
+anchor = '''
+                match callee.retTarget? with
+                | none => .fault .undefined
+                | some tgt =>'''
+replacement = '''
+                match callee.retTarget? with
+                | none => .done (.returned ⟨.unit, ⟨[]⟩⟩)
+                | some tgt =>'''
+fixture_module = "StepEvalRefutations"
+theorem_name = "refute_step_nonroot_return_none_target"
+
+[[guards]]
+guard_id = "step_nonroot_return_indirect_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "evalNonRootReturn fails closed on .indirect callee locals"
+anchor = "  if bb.cleanup || localsHaveIndirect callee.locals then"
+replacement = "  if bb.cleanup then"
+fixture_module = "StepEvalRefutations"
+theorem_name = "refute_step_nonroot_return_indirect_local"
+
+[[guards]]
+guard_id = "step_oob_block_idx_faults"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "evalStep faults .unsupported on out-of-bounds blockIdx"
+anchor = '''
+      match getElem? body.basicBlocks frame.blockIdx with
+      | none => .fault .unsupported
+      | some bb =>
+        match getElem? bb.statements frame.stmtIdx with
+        | some stmt =>
+          attachCallers callers
+            (evalStatement body frame s.mem s.callerMem stmt)'''
+replacement = '''
+      match getElem? body.basicBlocks frame.blockIdx with
+      | none => .done (.returned ⟨.unit, s.callerMem⟩)
+      | some bb =>
+        match getElem? bb.statements frame.stmtIdx with
+        | some stmt =>
+          attachCallers callers
+            (evalStatement body frame s.mem s.callerMem stmt)'''
+fixture_module = "StepEvalRefutations"
+theorem_name = "refute_step_oob_block_idx_faults"

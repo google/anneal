@@ -342,15 +342,20 @@ methodology introduces **`ci/check_guard_mutation.py`** (alongside
 dedicated negative refutation fixtures outside `trusted/`):
 
 1. **Explicit guard catalog:** Enumerates individual UB and admission guards
-   across all eleven guard-bearing `Trusted/MirSemantics/` modules
+   across all seventeen guard-bearing `Trusted/MirSemantics/` modules
    (`CoreContracts.lean`, `AllocContracts.lean`, `Ops.lean`, `Enum.lean`,
-   `Layout.lean`, `Memory.lean`, `Bytes.lean`, `State.lean`, `Step.lean`,
-   `Boundary.lean`, and `Contract.lean`, `755` guards; the twelfth file,
-   `CanaryFixtures.lean`, is explicitly excluded as fixture/helper data
+   `Layout.lean`, `Memory.lean`, `Bytes.lean`, `State.lean`, the seven
+   `Step/*.lean` submodules `Step/V1Core.lean`, `Step/PlacesV2.lean`,
+   `Step/CoreDispatchV2.lean`, `Step/RvaluesV2.lean`, `Step/AssignV2.lean`,
+   `Step/CallsTermV2.lean`, and `Step/EvalStep.lean`, `Boundary.lean`, and
+   `Contract.lean`, `755` guards; the two excluded files in
+   `NON_GUARD_SEMANTICS_MODULES` are `CanaryFixtures.lean`, fixture/helper data
    verified directly by Pass 1 `Trusted.MirSemantics` canaries—Pass 2
    `lean-miri` correspondence canaries live outside `trusted/` in
-   `ci/fixtures/canaries/`, verified by `ci/check_pass2_canaries.py`)
-   alongside auditor header-import (`audit_headers`,
+   `ci/fixtures/canaries/`, verified by `ci/check_pass2_canaries.py`—and
+   `Step.lean`, a `public import` stability barrel re-exporting `Step/*.lean`
+   that `validate_catalog_invariants` statically enforces stays
+   declaration-free) alongside auditor header-import (`audit_headers`,
    `12` guards across `TrustedBoundary.lean` and `SpecPreflight.lean`) and
    boundary (`audit_boundary`, `71` `"spec-preflight"`, `"target-audit"`, and
    Pass-1 `"audit"` guards) checks in `TrustedBoundary.lean` (`838` Lean guards

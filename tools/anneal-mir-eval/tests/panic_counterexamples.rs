@@ -430,7 +430,7 @@ fn option_unwrap_and_checked_arith_abort_parity() {
     ));
 
     // Dead destination local on panicking OptionUnwrap(None) faults UB before
-    // aborting, matching `Step.lean:5493`.
+    // aborting, matching `Step/CallsTermV2.lean#evalTerminatorV2`.
     let mut dead_dst_prog = abort_v2_program(
         Body {
             arg_count: 1,

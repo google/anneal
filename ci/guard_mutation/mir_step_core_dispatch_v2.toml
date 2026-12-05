@@ -1,0 +1,314 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/Step/CoreDispatchV2.lean`.
+
+[[guards]]
+guard_id = "step_v2_get_unchecked_range_to_in_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp validates the get_unchecked(..end) input slice at its own mutability"
+anchor = '''
+        match refValidInMem m inMut (.slice (.int w s)) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          sliceGetUncheckedCheck m p len.toNat 0 endOff.toNat w.byteSize'''
+replacement = '''
+        match refValidInMem m outMut (.slice (.int w s)) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          sliceGetUncheckedCheck m p len.toNat 0 endOff.toNat w.byteSize'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_get_unchecked_range_to_in_mut"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_get_unchecked_range_from_in_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp validates the get_unchecked(start..) input slice at its own mutability"
+anchor = '''
+        match refValidInMem m inMut (.slice (.int w s)) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          sliceGetUncheckedCheck m p len.toNat startOff.toNat len.toNat
+            w.byteSize'''
+replacement = '''
+        match refValidInMem m outMut (.slice (.int w s)) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          sliceGetUncheckedCheck m p len.toNat startOff.toNat len.toNat
+            w.byteSize'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_get_unchecked_range_from_in_mut"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_get_unchecked_range_in_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp validates the get_unchecked(start..end) input slice at its own mutability"
+anchor = '''
+        match refValidInMem m inMut (.slice (.int w s)) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          sliceGetUncheckedCheck m p len.toNat startOff.toNat endOff.toNat
+            w.byteSize'''
+replacement = '''
+        match refValidInMem m outMut (.slice (.int w s)) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          sliceGetUncheckedCheck m p len.toNat startOff.toNat endOff.toNat
+            w.byteSize'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_get_unchecked_range_in_mut"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_get_unchecked_range_from_elem_stride"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp scales get_unchecked(start..) pointer offset by the slice element byte size"
+anchor = '''
+          sliceGetUncheckedCheck m p len.toNat startOff.toNat len.toNat
+            w.byteSize'''
+replacement = '''
+          sliceGetUncheckedCheck m p len.toNat startOff.toNat len.toNat
+            1'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_get_unchecked_range_from_elem_stride"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_get_unchecked_range_elem_stride"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp scales get_unchecked(start..end) pointer offset by the slice element byte size"
+anchor = '''
+          sliceGetUncheckedCheck m p len.toNat startOff.toNat endOff.toNat
+            w.byteSize'''
+replacement = '''
+          sliceGetUncheckedCheck m p len.toNat startOff.toNat endOff.toNat
+            1'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_get_unchecked_range_elem_stride"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_mem_size_of_unsupported_local_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .memSizeOf enforces isSupportedV2LocalTy rather than evaluating layoutOfTyV2 on unsupported local types"
+anchor = '''
+  | .memSizeOf ty, [] =>
+    if !MirTy.beq dstTy (.int .isize false) || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty then'''
+replacement = '''
+  | .memSizeOf ty, [] =>
+    if !MirTy.beq dstTy (.int .isize false) || isUnsizedTy ty ||
+        false then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_mem_size_of_unsupported_local_ty"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_mem_size_of_isize_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .memSizeOf rejects layouts of isize::MAX + 1 bytes or more instead of truncating them"
+anchor = '''
+        if !Nat.blt lay.size isizeMaxBytes then
+          .error .unsupported'''
+replacement = '''
+        if false then
+          .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_mem_size_of_isize_max"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_int_from_le_bytes_array_len"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .intFromLeBytes requires the byte array length to equal w.byteSize"
+anchor = '''
+  | .intFromLeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>
+    if !Nat.beq len w.byteSize || !Nat.beq vs.length w.byteSize ||
+        !MirTy.beq dstTy (.int w s) then'''
+replacement = '''
+  | .intFromLeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>
+    if false ||
+        !MirTy.beq dstTy (.int w s) then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_from_le_bytes_array_len"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_get_unchecked_index_in_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp validates the get_unchecked(idx) input slice at its own mutability"
+anchor = '''
+        match refValidInMem m inMut (.slice elem) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          let idx := (truncateBits .isize idxSv.bits).toNat'''
+replacement = '''
+        match refValidInMem m outMut (.slice elem) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () =>
+          let idx := (truncateBits .isize idxSv.bits).toNat'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_get_unchecked_index_in_mut"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_get_unchecked_index_oob"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .sliceGetUncheckedIndex rejects idx >= len as .undefined"
+anchor = '''
+          let idx := (truncateBits .isize idxSv.bits).toNat
+          if !Nat.blt idx len.toNat then
+            .error .undefined'''
+replacement = '''
+          let idx := (truncateBits .isize idxSv.bits).toNat
+          if false then
+            .error .undefined'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_get_unchecked_index_oob"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_get_unchecked_index_elem_stride"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .sliceGetUncheckedIndex advances the element pointer by lay.size"
+anchor = '''
+              match ptrAddInMem m lay.size p idx with
+              | .error k => .error k
+              | .ok p' => .ok (.ptr p')'''
+replacement = '''
+              match ptrAddInMem m 1 p idx with
+              | .error k => .error k
+              | .ok p' => .ok (.ptr p')'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_get_unchecked_index_elem_stride"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_array_eq_dangling_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "CoreCallOp.arrayEq validates reference operands via refValidInMem"
+anchor = '''
+      match refValidInMem m m1 (.array elem len) (.ptr p1),
+          refValidInMem m m2 (.array elem len) (.ptr p2) with
+      | .error k, _ => .error k'''
+replacement = '''
+      match (Except.ok () : Except FaultKind Unit),
+          refValidInMem m m2 (.array elem len) (.ptr p2) with
+      | .error k, _ => .error k'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_array_eq_dangling_ref"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_partial_eq_ne_routed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallWithMemOutcome routes CoreCallOp.partialEqNe to execCoreCallOp"
+anchor = '''
+  | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
+  | .arrayEq _ _
+  | .partialEqNe _ =>
+    match execCoreCallOp m op args dstTy with
+    | .ok v => .ok v m
+    | .error k => .fault k
+  | .sliceIndexRange _ _'''
+replacement = '''
+  | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
+  | .arrayEq _ _ =>
+    match execCoreCallOp m op args dstTy with
+    | .ok v => .ok v m
+    | .error k => .fault k
+  | .partialEqNe _ | .sliceIndexRange _ _'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_call_partial_eq_ne_routed"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_panic_abort_ref_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "validatePanicAbortArgs re-validates refValidInMem on local &str operands passed to CoreCallOp.panicAbort"
+anchor = '''
+  | [(.ref .shared .str, .slicePtr p len)] =>
+    if !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match refValidInMem m .shared .str (.slicePtr p len) with'''
+replacement = '''
+  | [(.ref .shared .str, .slicePtr p len)] =>
+    if !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match Except.ok () with'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_panic_abort_ref_valid"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_panic_abort_non_utf8_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "validatePanicAbortArgs rejects non-UTF-8 &str operands passed to CoreCallOp.panicAbort as .error .unsupported"
+anchor = '''
+        if !strSliceUtf8InMem m p len then
+          .error .unsupported
+        else
+          .ok ()'''
+replacement = '''
+        if false then
+          .error .unsupported
+        else
+          .ok ()'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_panic_abort_non_utf8_unsupported"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_usize_unchecked_sub_underflow"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .usizeUncheckedSub rejects rhs > lhs as UB rather than saturating Nat subtraction to 0"
+anchor = '''
+    else if !Nat.ble rSv.bits.toNat lSv.bits.toNat then
+      .error .undefined'''
+replacement = '''
+    else if false then
+      .error .undefined'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_usize_unchecked_sub_underflow"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

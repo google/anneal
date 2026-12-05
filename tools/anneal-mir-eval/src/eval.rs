@@ -2518,7 +2518,7 @@ fn tuple_field_tys(ty: &Ty) -> Option<Vec<Ty>> {
 }
 
 // =============================================================================
-// Profile v1 Expression & Place Helpers (`Step.lean:100-406`)
+// Profile v1 Expression & Place Helpers (`Step/V1Core.lean`)
 // =============================================================================
 
 fn eval_operand_to_slot_v1<F>(
@@ -2771,7 +2771,8 @@ fn write_place_v1(
 }
 
 // =============================================================================
-// Profile v2 Expression, Place, & CoreCall Helpers (`Step.lean:755-1936`)
+// Profile v2 Expression, Place, & CoreCall Helpers
+// (`Step/{PlacesV2,RvaluesV2,AssignV2,CoreDispatchV2}.lean`)
 // =============================================================================
 
 #[derive(Clone, Debug)]
@@ -2783,7 +2784,7 @@ enum PlaceDestV2 {
 }
 
 /// Bounds-checked index offset for `ProjectionElem::ConstantIndex`, matching
-/// `Trusted.MirSemantics.constantIndexOffset` (`Step.lean:1159-1173`).
+/// `Trusted.MirSemantics.constantIndexOffset` (`Step/PlacesV2.lean`).
 fn constant_index_offset(
     len: u64,
     offset: u64,
@@ -2816,7 +2817,7 @@ fn constant_index_offset(
 }
 
 /// Read the `usize` index local of `ProjectionElem::Index`, matching
-/// `Trusted.MirSemantics.readIndexLocalV2` (`Step.lean:1528-1545`).
+/// `Trusted.MirSemantics.readIndexLocalV2` (`Step/PlacesV2.lean`).
 fn read_index_local_v2(
     body_locals: &[Ty],
     locals: &[LocalSlot],
@@ -2866,7 +2867,7 @@ fn read_index_local_v2(
 
 /// Replace every `ProjectionElem::Index { local }` with the equivalent
 /// `ConstantIndex { offset: i, min_length: i + 1, from_end: false }`, matching
-/// `Trusted.MirSemantics.resolveIndexProjsV2` (`Step.lean:1565-1589`).
+/// `Trusted.MirSemantics.resolveIndexProjsV2` (`Step/PlacesV2.lean`).
 fn resolve_index_projs_v2(
     body_locals: &[Ty],
     locals: &[LocalSlot],
@@ -2895,7 +2896,7 @@ fn resolve_index_projs_v2(
 }
 
 /// Step a static `Ty` along `Field`, `ConstantIndex`, and `Index` projections,
-/// matching `Trusted.MirSemantics.stepProjectedTyV2` (`Step.lean:1457-1485`).
+/// matching `Trusted.MirSemantics.stepProjectedTyV2` (`Step/PlacesV2.lean`).
 fn step_projected_ty_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<Ty> {
     let mut cur = ty.clone();
     for elem in projs {
@@ -2934,7 +2935,7 @@ fn step_projected_ty_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<Ty> {
 
 /// Step the static `Ty` of an unsized slice pointee `[T]` along a leading
 /// element projection and trailing projections, matching
-/// `Trusted.MirSemantics.sliceProjectedTyV2` (`Step.lean:1490-1494`).
+/// `Trusted.MirSemantics.sliceProjectedTyV2` (`Step/PlacesV2.lean`).
 fn slice_projected_ty_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<Ty> {
     let Ty::Slice { elem } = ty else {
         return None;
@@ -2949,7 +2950,7 @@ fn slice_projected_ty_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<Ty> {
 
 /// Project a memory-backed `Ty` along `Field` and `ConstantIndex` projections,
 /// matching `Trusted.MirSemantics.projectMemoryLayoutV2`
-/// (`Step.lean:1316-1370`).
+/// (`Step/PlacesV2.lean#projectMemoryLayoutV2`).
 fn project_memory_layout_v2(
     base_ty: &Ty,
     projs: &[ProjectionElem],
@@ -3039,7 +3040,7 @@ fn project_memory_layout_v2(
 
 /// Resolve the element place `(*p)[i].rest` of a slice `[elem]` addressed by
 /// `(ptr, len)` after `resolve_index_projs_v2`, matching
-/// `Trusted.MirSemantics.sliceElemAddrV2` (`Step.lean:1599-1624`).
+/// `Trusted.MirSemantics.sliceElemAddrV2` (`Step/PlacesV2.lean`).
 fn slice_elem_addr_v2(
     mem: &MemoryState,
     elem_ty: &Ty,
@@ -6700,7 +6701,7 @@ mod overlapping_copy_class_tests {
 
     #[test]
     fn chained_deref_ref_leaf_matches_lean_without_eager_ref_check() {
-        // `readDerefProjectedV2` and `readDerefSliceV2` (`Step.lean:1629-1798`)
+        // `readDerefProjectedV2` and `readDerefSliceV2` (`Step/PlacesV2.lean`)
         // return `loadIndirectV2`'s result directly without running
         // `refsValidInMem` on a projected reference leaf.
         let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });

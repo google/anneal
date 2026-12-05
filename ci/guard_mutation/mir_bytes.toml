@@ -5,7 +5,8 @@
 # license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
 # This file may not be copied, modified, or distributed except according to
 # those terms.
-# MIR semantics guards for Trusted/MirSemantics/Bytes.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/Bytes.lean`.
 
 [[guards]]
 guard_id = "bytes_adt_single_index"
@@ -42,14 +43,14 @@ guard_id = "bytes_refs_valid_ref_enum_shape"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem refuses a payload enum payload that is not a tuple of the variant's fields"
-anchor = """
+anchor = '''
           | _ => false
         | _ => false
-      else"""
-replacement = """
+      else'''
+replacement = '''
           | _ => false
         | _ => true
-      else"""
+      else'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_refs_valid_ref_enum_shape"
 
@@ -88,11 +89,11 @@ guard_id = "bytes_v2_ref_valid_nested_inner"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem checks the inner reference of a `&&T`"
-anchor = """
+anchor = '''
               ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                innerPt innerP"""
+                innerPt innerP'''
 replacement = "              (Except.ok () : Except FaultKind Unit)"
-fixture_module = "StepRefutations"
+fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner"
 
 [[guards]]
@@ -100,13 +101,13 @@ guard_id = "bytes_v2_ref_valid_nested_shared_only"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem admits a `&&T` only as a shared reference"
-anchor = """
+anchor = '''
     if !Mutability.beq reqMut .shared ||
-        !isNestedRefInnerPointeeV2 innerPt then"""
-replacement = """
+        !isNestedRefInnerPointeeV2 innerPt then'''
+replacement = '''
     if false ||
-        !isNestedRefInnerPointeeV2 innerPt then"""
-fixture_module = "StepRefutations"
+        !isNestedRefInnerPointeeV2 innerPt then'''
+fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_shared_only"
 
 [[guards]]
@@ -114,14 +115,14 @@ guard_id = "bytes_v2_ref_valid_nested_inner_mut_alloc"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem requires the inner `&mut T` of a `& &mut T` to point into a mutable allocation"
-anchor = """
+anchor = '''
           else if isMut && Nat.blt 0 lay.size &&
               !Mutability.beq a.mutability .mut then
-            .error .undefined"""
-replacement = """
+            .error .undefined'''
+replacement = '''
           else if false then
-            .error .undefined"""
-fixture_module = "StepRefutations"
+            .error .undefined'''
+fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner_mut_alloc"
 
 [[guards]]
@@ -129,13 +130,13 @@ guard_id = "bytes_v2_ref_valid_nested_inner_mut_checked"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem applies the mutable-allocation check to an inner `&mut T`"
-anchor = """
+anchor = '''
               ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                innerPt innerP"""
-replacement = """
+                innerPt innerP'''
+replacement = '''
               ptrValidInMemFromV2 m false [aid]
-                innerPt innerP"""
-fixture_module = "StepRefutations"
+                innerPt innerP'''
+fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner_mut_checked"
 
 [[guards]]
@@ -143,13 +144,13 @@ guard_id = "bytes_v2_ref_valid_nested_inner_mut_heap"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem requires the inner `&mut T` of a `& &mut T` to own mutable heap buffers"
-anchor = """
+anchor = '''
             | .ok (some decVal) =>
-              recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal"""
-replacement = """
+              recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal'''
+replacement = '''
             | .ok (some decVal) =>
-              recOwnedValidFromV2 m false (aid :: outerVis) pointee decVal"""
-fixture_module = "StepRefutations"
+              recOwnedValidFromV2 m false (aid :: outerVis) pointee decVal'''
+fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner_mut_heap"
 
 [[guards]]
@@ -157,14 +158,14 @@ guard_id = "bytes_array_owned_each_elem"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "ownedValidInMem/recOwnedWalkV2 checks every element of an array of owned data"
-anchor = """
+anchor = '''
           recAllValsV2
             (fun vis' v => recOwnedWalkV2 m isMut heapRec self vis' elem v)
-            vis vs"""
-replacement = """
+            vis vs'''
+replacement = '''
           recAllValsV2
             (fun vis' v => recOwnedWalkV2 m isMut heapRec self vis' elem v)
-            vis (match vs with | v :: _ => [v] | [] => [])"""
+            vis (match vs with | v :: _ => [v] | [] => [])'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_array_owned_each_elem"
 
@@ -173,16 +174,16 @@ guard_id = "bytes_array_owned_len"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "ownedValidInMem/recOwnedWalkV2 requires an array of owned data to have its length"
-anchor = """
+anchor = '''
         if !Nat.beq vs.length n then
           .error .undefined
         else
-          recAllValsV2"""
-replacement = """
+          recAllValsV2'''
+replacement = '''
         if false then
           .error .undefined
         else
-          recAllValsV2"""
+          recAllValsV2'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_array_owned_len"
 
@@ -201,12 +202,12 @@ guard_id = "bytes_array_owned_shape"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "ownedValidInMem/recOwnedWalkV2 rejects a non-array value at an array type"
-anchor = """
+anchor = '''
     | _, .option _, _ | _, .array _ _, _ | _, .adtEnum _ _, _ =>
-      .error .undefined"""
-replacement = """
+      .error .undefined'''
+replacement = '''
     | _, .option _, _ | _, .adtEnum _ _, _ =>
-      .error .undefined"""
+      .error .undefined'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_array_owned_shape"
 
@@ -215,16 +216,16 @@ guard_id = "bytes_invalid_bool_value"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "bool scalar outside {0, 1} faults UB"
-anchor = """
+anchor = '''
       else if v == 1 then
         .ok (.bool true)
       else
-        .error .undefined"""
-replacement = """
+        .error .undefined'''
+replacement = '''
       else if v == 1 then
         .ok (.bool true)
       else
-        .ok (.bool true)"""
+        .ok (.bool true)'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_invalid_bool_value"
 
@@ -233,16 +234,16 @@ guard_id = "bytes_invalid_char_surrogate"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "evalConstLit char rejects non-Unicode scalar values as UB"
-anchor = """
+anchor = '''
     else if isUnicodeScalar bits.toNat then
       .ok (.char (Char.ofNat bits.toNat))
     else
-      .error .undefined"""
-replacement = """
+      .error .undefined'''
+replacement = '''
     else if true then
       .ok (.char (Char.ofNat bits.toNat))
     else
-      .error .undefined"""
+      .error .undefined'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_invalid_char_surrogate"
 
@@ -251,14 +252,14 @@ guard_id = "bytes_invalid_ordering_tag"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "Ordering tag outside {-1_i8, 0, 1} faults UB"
-anchor = """
+anchor = '''
       match orderingOfTagBits bits.toNat with
       | some ord => .ok (.ordering ord)
-      | none => .error .undefined"""
-replacement = """
+      | none => .error .undefined'''
+replacement = '''
       match orderingOfTagBits bits.toNat with
       | some ord => .ok (.ordering ord)
-      | none => .ok (.ordering .equal)"""
+      | none => .ok (.ordering .equal)'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_invalid_ordering_tag"
 
@@ -267,14 +268,14 @@ guard_id = "bytes_invalid_enum_tag"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "Fieldless enum tag not matching any discriminant faults UB"
-anchor = """
+anchor = '''
         match findDiscrVariant? discrBits ety.discriminants with
         | some v => .ok (.enumVal ety v)
-        | none => .error .undefined"""
-replacement = """
+        | none => .error .undefined'''
+replacement = '''
         match findDiscrVariant? discrBits ety.discriminants with
         | some v => .ok (.enumVal ety v)
-        | none => .ok (.enumVal ety 0)"""
+        | none => .ok (.enumVal ety 0)'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_invalid_enum_tag"
 
@@ -283,17 +284,17 @@ guard_id = "bytes_uninit_memory_read"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "initBytes? rejects uninitialized bytes rather than zeroing"
-anchor = """
+anchor = '''
 noncomputable def initBytes? : List AllocByte → Option (List UInt8)
   | [] => some []
-  | .uninit :: _ => none"""
-replacement = """
+  | .uninit :: _ => none'''
+replacement = '''
 noncomputable def initBytes? : List AllocByte → Option (List UInt8)
   | [] => some []
   | .uninit :: rest =>
     match initBytes? rest with
     | some bs => some (0 :: bs)
-    | none => none"""
+    | none => none'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_uninit_memory_read"
 
@@ -302,14 +303,14 @@ guard_id = "bytes_const_int_width_overflow"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "evalConstLit int rejects scalar bits exceeding width"
-anchor = """
+anchor = '''
   | .int w s, .scalar bits =>
     if truncateBits w bits != bits then
-      .error .unsupported"""
-replacement = """
+      .error .unsupported'''
+replacement = '''
   | .int w s, .scalar bits =>
     if false then
-      .error .unsupported"""
+      .error .unsupported'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_const_int_width_overflow"
 
@@ -318,14 +319,14 @@ guard_id = "bytes_const_bool_width_overflow"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "evalConstLit bool rejects scalar bits exceeding 1 byte"
-anchor = """
+anchor = '''
   | .bool, .scalar bits =>
     if truncateBits .i8 bits != bits then
-      .error .unsupported"""
-replacement = """
+      .error .unsupported'''
+replacement = '''
   | .bool, .scalar bits =>
     if false then
-      .error .unsupported"""
+      .error .unsupported'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_const_bool_width_overflow"
 
@@ -334,14 +335,14 @@ guard_id = "bytes_const_char_width_overflow"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "evalConstLit char >32-bit lockstep-classifies as .unsupported"
-anchor = """
+anchor = '''
   | .char, .scalar bits =>
     if truncateBits .i32 bits != bits then
-      .error .unsupported"""
-replacement = """
+      .error .unsupported'''
+replacement = '''
   | .char, .scalar bits =>
     if false then
-      .error .unsupported"""
+      .error .unsupported'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_const_char_width_overflow"
 
@@ -350,14 +351,14 @@ guard_id = "bytes_const_ordering_width_overflow"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "evalConstLit ordering >8-bit lockstep-classifies as .unsupported"
-anchor = """
+anchor = '''
   | .ordering, .scalar bits =>
     if truncateBits .i8 bits != bits then
-      .error .unsupported"""
-replacement = """
+      .error .unsupported'''
+replacement = '''
   | .ordering, .scalar bits =>
     if false then
-      .error .unsupported"""
+      .error .unsupported'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_const_ordering_width_overflow"
 
@@ -366,12 +367,12 @@ guard_id = "bytes_const_zst_enum_requires_zst"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "evalConstLit enum zeroSized requires isZstEnumTy"
-anchor = """
+anchor = '''
   | .enum ety, .zeroSized =>
-    if isZstEnumTy ety then .ok (.enumVal ety 0) else .error .unsupported"""
-replacement = """
+    if isZstEnumTy ety then .ok (.enumVal ety 0) else .error .unsupported'''
+replacement = '''
   | .enum ety, .zeroSized =>
-    .ok (.enumVal ety 0)"""
+    .ok (.enumVal ety 0)'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_const_zst_enum_requires_zst"
 
@@ -380,12 +381,12 @@ guard_id = "bytes_const_scalar_lit_on_zst_enum"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "evalConstLit rejects ConstLit.scalar on .zeroSized enum"
-anchor = """
+anchor = '''
     match ety.tagRepr with
-    | .zeroSized => .error .unsupported"""
-replacement = """
+    | .zeroSized => .error .unsupported'''
+replacement = '''
     match ety.tagRepr with
-    | .zeroSized => .ok (.enumVal ety 0)"""
+    | .zeroSized => .ok (.enumVal ety 0)'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_const_scalar_lit_on_zst_enum"
 
@@ -404,12 +405,12 @@ guard_id = "bytes_const_mismatched_lit_kind"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "evalConstLit rejects mismatched type/literal combinations"
-anchor = """
+anchor = '''
         | none => .error .undefined
-  | _, _ => .error .unsupported"""
-replacement = """
+  | _, _ => .error .unsupported'''
+replacement = '''
         | none => .error .undefined
-  | _, _ => .ok .unit"""
+  | _, _ => .ok .unit'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_const_mismatched_lit_kind"
 
@@ -418,16 +419,16 @@ guard_id = "bytes_encode_val_checks_type"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "encodeVal rejects invalid values (function-level defense-in-depth)"
-anchor = """
+anchor = '''
 noncomputable def encodeVal (endian : TargetEndian) (ty : MirTy) (v : Val) :
     Except FaultKind (List AllocByte) :=
   if !checkVal v ty then
-    .error .unsupported"""
-replacement = """
+    .error .unsupported'''
+replacement = '''
 noncomputable def encodeVal (endian : TargetEndian) (ty : MirTy) (v : Val) :
     Except FaultKind (List AllocByte) :=
   if false then
-    .error .unsupported"""
+    .error .unsupported'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_encode_val_checks_type"
 
@@ -456,12 +457,12 @@ guard_id = "bytes_decode_length_mismatch"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "decodeVal checks byte length (function-level defense-in-depth)"
-anchor = """
+anchor = '''
       if !Nat.beq bytes.length layout.size then
-        .error .unsupported"""
-replacement = """
+        .error .unsupported'''
+replacement = '''
       if false then
-        .error .unsupported"""
+        .error .unsupported'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_decode_length_mismatch"
 
@@ -470,12 +471,12 @@ guard_id = "bytes_decode_overflow_pair_length_mismatch"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "decodeVal checks overflow-pair size (function-level defense-in-depth)"
-anchor = """
+anchor = '''
     if !Nat.beq bytes.length (overflowPairLayout w).size then
-      .error .unsupported"""
-replacement = """
+      .error .unsupported'''
+replacement = '''
     if false then
-      .error .unsupported"""
+      .error .unsupported'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_decode_overflow_pair_length_mismatch"
 
@@ -484,12 +485,12 @@ guard_id = "bytes_decode_overflow_pair_uninit_bool"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "decodeVal returns .ok none when overflow-pair bytes are uninit"
-anchor = """
+anchor = '''
           | .ok boolVal => .ok (some (.tuple [intVal, boolVal]))
-      | _, _ => .ok none"""
-replacement = """
+      | _, _ => .ok none'''
+replacement = '''
           | .ok boolVal => .ok (some (.tuple [intVal, boolVal]))
-      | _, _ => .ok (some (.tuple [.scalar ⟨w, s, BitVec.ofNat 128 0⟩, .bool false]))"""
+      | _, _ => .ok (some (.tuple [.scalar ⟨w, s, BitVec.ofNat 128 0⟩, .bool false]))'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_decode_overflow_pair_uninit_bool"
 
@@ -548,12 +549,12 @@ guard_id = "bytes_utf8_invalid_lead"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "validUtf8Go rejects lone continuation bytes and leads 0xF5..=0xFF"
-anchor = """
+anchor = '''
     else if Nat.beq n 0xF4 then validUtf8Go 3 0x80 0x8F rest
-    else false"""
-replacement = """
+    else false'''
+replacement = '''
     else if Nat.beq n 0xF4 then validUtf8Go 3 0x80 0x8F rest
-    else true"""
+    else true'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_utf8_invalid_lead"
 
@@ -594,7 +595,7 @@ target_module = "Trusted/MirSemantics/Bytes"
 description = "ptrOrRefAllocIds recurses into a Some payload, so returning an Option of a pointer into callee .rodata faults .unsupported"
 anchor = "    | .option inner, .optionVal (some innerV) => ptrOrRefAllocIds inner innerV"
 replacement = "    | .option _, .optionVal (some _) => []"
-fixture_module = "StepRefutations"
+fixture_module = "BytesRefutations"
 theorem_name = "refute_step_v2_return_rodata_option_ptr"
 needs_wf_helper = false
 
@@ -603,13 +604,13 @@ guard_id = "bytes_v2_slice_uninhabited_elem"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem rejects positive-length slices of uninhabited ZST or nested uninhabited element types as UB"
-anchor = """
+anchor = '''
           if Nat.blt 0 len.toNat && !isInhabitedV2Ty elem then
-            .error .undefined"""
-replacement = """
+            .error .undefined'''
+replacement = '''
           if Nat.blt 0 len.toNat && false then
-            .error .undefined"""
-fixture_module = "StepRefutations"
+            .error .undefined'''
+fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_slice_uninhabited_elem"
 needs_wf_helper = false
 
@@ -628,9 +629,9 @@ guard_id = "bytes_owned_struct_fields_validated"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "recOwnedWalkV2 validates the buffers owned by struct fields"
-anchor = """
+anchor = '''
     | vis, .struct_ _ fs, .tuple vs =>
-      recOwnedWalkListV2 m isMut heapRec self vis fs vs"""
+      recOwnedWalkListV2 m isMut heapRec self vis fs vs'''
 replacement = "    | vis, .struct_ _ _, .tuple _ => .ok vis"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_owned_struct_fields_validated"
@@ -640,9 +641,9 @@ guard_id = "bytes_owned_option_some_validated"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "recOwnedWalkV2 validates the handle inside Some"
-anchor = """
+anchor = '''
     | vis, .option inner, .optionVal (some v) =>
-      recOwnedWalkV2 m isMut heapRec self vis inner v"""
+      recOwnedWalkV2 m isMut heapRec self vis inner v'''
 replacement = "    | vis, .option _, .optionVal (some _) => .ok vis"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_owned_option_some_validated"
@@ -662,14 +663,14 @@ guard_id = "bytes_slice_owned_elems_validated"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem validates buffers owned by slice elements"
-anchor = """
+anchor = '''
                         match recAllValsV2
                             (fun vis v =>
                               recOwnedValidAtV2 m isMut
                                 (m.allocations.length + 2) vis elem v)
                             [a.allocId] vs with
                         | .ok _ => .ok ()
-                        | .error k => .error k"""
+                        | .error k => .error k'''
 replacement = "                        .ok ()"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_slice_owned_elems_validated"
@@ -679,12 +680,12 @@ guard_id = "bytes_option_box_null_some_refused"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "encodeValV2 refuses Some of a null Box (it would encode as None)"
-anchor = """
+anchor = '''
           if p.allocId.isNone && Nat.beq p.offsetBytes.toNat 0 then
-            .error .unsupported"""
-replacement = """
+            .error .unsupported'''
+replacement = '''
           if false then
-            .error .unsupported"""
+            .error .unsupported'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_option_box_null_some_refused"
 
@@ -693,12 +694,12 @@ guard_id = "bytes_option_box_null_decode_refused"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "decodeValV2 refuses a null Box under Some (mixed-provenance zero bytes), which encodeValV2 would refuse to re-encode"
-anchor = """
+anchor = '''
             if p.allocId.isNone && Nat.beq p.offsetBytes.toNat 0 then
-              .ok none"""
-replacement = """
+              .ok none'''
+replacement = '''
             if false then
-              .ok none"""
+              .ok none'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_option_box_null_decode_refused"
 
@@ -707,14 +708,14 @@ guard_id = "bytes_vec_decode_high_bit_cap"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "decodeVecHandleV2 rejects Vec capacity words >= 2^63 (UsizeNoHighBit)"
-anchor = """
+anchor = '''
     let capNat := decodeUInt endian cRaw
     if !Nat.blt capNat isizeMaxBytes then
-      none"""
-replacement = """
+      none'''
+replacement = '''
     let capNat := decodeUInt endian cRaw
     if false then
-      none"""
+      none'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_vec_decode_high_bit_cap"
 
@@ -733,12 +734,12 @@ guard_id = "bytes_heap_buf_zst_len_unbounded"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "heapBufValidInMem skips len <= cap for ZSTs (lay.size = 0) so ValidEntryArgsV2 admits valid Rust Vec<ZST> with len >= 2^63"
-anchor = """
+anchor = '''
       if !Nat.beq lay.size 0 && !Nat.ble len.toNat cap.toNat then
-        .error .undefined"""
-replacement = """
+        .error .undefined'''
+replacement = '''
       if !Nat.ble len.toNat cap.toNat then
-        .error .undefined"""
+        .error .undefined'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_heap_buf_zst_len_unbounded"
 
@@ -777,14 +778,14 @@ guard_id = "bytes_vec_encode_order"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "encodeVecHandleV2 writes the capacity word first"
-anchor = """
+anchor = '''
   (encodeUInt endian 8 cap.toNat).map (fun b => AllocByte.init b none) ++
     (encodeUInt endian 8 p.offsetBytes.toNat).map
-      (fun b => AllocByte.init b p.allocId) ++"""
-replacement = """
+      (fun b => AllocByte.init b p.allocId) ++'''
+replacement = '''
   (encodeUInt endian 8 p.offsetBytes.toNat).map
       (fun b => AllocByte.init b p.allocId) ++
-    (encodeUInt endian 8 cap.toNat).map (fun b => AllocByte.init b none) ++"""
+    (encodeUInt endian 8 cap.toNat).map (fun b => AllocByte.init b none) ++'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_vec_word_order"
 
@@ -793,9 +794,9 @@ guard_id = "bytes_adt_untagged_check"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "adtFinishEncodeV2 requires the encoded bytes to read back as the encoded variant"
-anchor = """
+anchor = '''
     | .ok (some w) => if Nat.beq w v then .ok bytes else .error .unsupported
-    | _ => .error .unsupported"""
+    | _ => .error .unsupported'''
 replacement = "    | _ => .ok bytes"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_untagged_check"
@@ -805,11 +806,11 @@ guard_id = "bytes_adt_direct_unknown_tag"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "adtDecodeVariantV2 maps a direct tag only to a variant with that discriminant"
-anchor = """
+anchor = '''
             .ok (findDiscrVariant?
               (tagBitsToDiscrBits l.tagWidth l.tagSigned l.discrWidth
                 (BitVec.ofNat 128 tag))
-              l.discriminants)"""
+              l.discriminants)'''
 replacement = "            .ok (some (Nat.mod tag l.discriminants.length))"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_direct_unknown_tag"
@@ -819,9 +820,9 @@ guard_id = "bytes_adt_niche_valid_range"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "adtDecodeVariantV2 requires a non-niche tag to be in the tag's valid range"
-anchor = """
+anchor = '''
           else if inRange then .ok (some u)
-          else .ok none"""
+          else .ok none'''
 replacement = "          else .ok (some u)"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_niche_valid_range"
@@ -851,15 +852,15 @@ guard_id = "bytes_adt_tag_provenance"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "adtDecodeVariantV2 accepts a tag with provenance only for a pointer niche {0}"
-anchor = """
+anchor = '''
           if IntWidth.beq l.tagWidth .isize && Nat.beq start 0 &&
               Nat.beq first last then
             .ok (some u)
           else .error .unsupported
-        | _, _ => .error .unsupported"""
-replacement = """
+        | _, _ => .error .unsupported'''
+replacement = '''
           .ok (some u)
-        | _, _ => .ok (some 0)"""
+        | _, _ => .ok (some 0)'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_tag_provenance"
 
@@ -868,9 +869,9 @@ guard_id = "bytes_adt_owned_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "recOwnedWalkV2 validates and alias-checks a payload enum's active variant"
-anchor = """
+anchor = '''
     | vis, .adtEnum _ vs, .adtVal i p =>
-      recOwnedWalkNthV2 m isMut heapRec self vis p i vs"""
+      recOwnedWalkNthV2 m isMut heapRec self vis p i vs'''
 replacement = "    | vis, .adtEnum _ _, .adtVal _ _ => .ok vis"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_owned_valid"
@@ -880,9 +881,9 @@ guard_id = "bytes_adt_nested_owned_spans"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "nestedOwnedWalkSpansV2 walks .adtEnum variants to collect depth>=2 heap spans"
-anchor = """
+anchor = '''
     | .adtEnum _ vs, .adtVal i p =>
-      nestedOwnedWalkSpansNthV2 m heapRec inHeap isMut self p i vs"""
+      nestedOwnedWalkSpansNthV2 m heapRec inHeap isMut self p i vs'''
 replacement = "    | .adtEnum _ _, _ => []"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_nested_owned_spans"
@@ -892,9 +893,9 @@ guard_id = "bytes_adt_rec_handle_spans"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "ownedHandleWalkAccessSpans walks .adtEnum variants inside .recAdt binders"
-anchor = """
+anchor = '''
     | .adtEnum _ vs, .adtVal i p =>
-      ownedHandleWalkAccessSpansNth self p i vs"""
+      ownedHandleWalkAccessSpansNth self p i vs'''
 replacement = "    | .adtEnum _ _, _ => []"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_rec_handle_spans"
@@ -904,14 +905,14 @@ guard_id = "bytes_adt_refs_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem validates a payload enum as owned data"
-anchor = """
+anchor = '''
       else
         match ownedValidInMem m true (.adtEnum l vs) v with
         | .ok () => true
-        | .error _ => false"""
-replacement = """
+        | .error _ => false'''
+replacement = '''
       else
-        true"""
+        true'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_owned_valid"
 
@@ -930,16 +931,16 @@ guard_id = "bytes_v2_span_disjoint_overlap"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "spanDisjoint rejects overlapping mutable byte spans"
-anchor = """
+anchor = '''
   if !(m1 || m2) || Nat.beq n1 0 || Nat.beq n2 0 || !Nat.beq id1 id2 then
     true
   else
-    Nat.ble (s1 + n1) s2 || Nat.ble (s2 + n2) s1"""
-replacement = """
+    Nat.ble (s1 + n1) s2 || Nat.ble (s2 + n2) s1'''
+replacement = '''
   if !(m1 || m2) || Nat.beq n1 0 || Nat.beq n2 0 || !Nat.beq id1 id2 then
     true
   else
-    true"""
+    true'''
 fixture_module = "ProfileV2Refutations"
 theorem_name = "refute_bytes_v2_span_disjoint_overlap"
 needs_wf_helper = false
@@ -949,16 +950,16 @@ guard_id = "bytes_v2_span_disjoint_mut_vs_shared"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "spanDisjoint rejects &mut overlapping & (not only &mut vs &mut)"
-anchor = """
+anchor = '''
   if !(m1 || m2) || Nat.beq n1 0 || Nat.beq n2 0 || !Nat.beq id1 id2 then
     true
   else
-    Nat.ble (s1 + n1) s2 || Nat.ble (s2 + n2) s1"""
-replacement = """
+    Nat.ble (s1 + n1) s2 || Nat.ble (s2 + n2) s1'''
+replacement = '''
   if !(m1 && m2) || Nat.beq n1 0 || Nat.beq n2 0 || !Nat.beq id1 id2 then
     true
   else
-    Nat.ble (s1 + n1) s2 || Nat.ble (s2 + n2) s1"""
+    Nat.ble (s1 + n1) s2 || Nat.ble (s2 + n2) s1'''
 fixture_module = "ProfileV2Refutations"
 theorem_name = "refute_bytes_v2_span_disjoint_mut_vs_shared"
 needs_wf_helper = false
@@ -968,14 +969,14 @@ guard_id = "bytes_v2_ref_valid_null_zst"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem rejects null thin reference even for ZST pointee"
-anchor = """
+anchor = '''
         | none =>
           if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size then
-            .error .undefined"""
-replacement = """
+            .error .undefined'''
+replacement = '''
         | none =>
           if false || Nat.blt 0 lay.size then
-            .error .undefined"""
+            .error .undefined'''
 fixture_module = "ProfileV2Refutations"
 theorem_name = "refute_bytes_v2_ref_valid_null_zst"
 needs_wf_helper = false
@@ -985,13 +986,13 @@ guard_id = "bytes_v2_ref_valid_readonly_mut"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem rejects non-zero-sized thin &mut T into a .shared allocation as UB"
-anchor = """
+anchor = '''
             else if Mutability.beq reqMut .mut && Nat.blt 0 lay.size &&
                 !Mutability.beq a.mutability .mut then
-              .error .undefined"""
-replacement = """
+              .error .undefined'''
+replacement = '''
             else if false then
-              .error .undefined"""
+              .error .undefined'''
 fixture_module = "ProfileV2Refutations"
 theorem_name = "refute_bytes_v2_ref_valid_readonly_mut"
 needs_wf_helper = false
@@ -1001,14 +1002,14 @@ guard_id = "bytes_v2_ref_valid_readonly_zst"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem accepts zero-sized thin &mut T into a .shared .rodata allocation"
-anchor = """
+anchor = '''
             else if Mutability.beq reqMut .mut && Nat.blt 0 lay.size &&
                 !Mutability.beq a.mutability .mut then
-              .error .undefined"""
-replacement = """
+              .error .undefined'''
+replacement = '''
             else if Mutability.beq reqMut .mut && true &&
                 !Mutability.beq a.mutability .mut then
-              .error .undefined"""
+              .error .undefined'''
 fixture_module = "ProfileV2Refutations"
 theorem_name = "refute_bytes_v2_ref_valid_readonly_zst"
 needs_wf_helper = false
@@ -1018,14 +1019,14 @@ guard_id = "bytes_v2_ref_valid_uninit_pointee"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem rejects thin reference to uninitialized pointee as UB"
-anchor = """
+anchor = '''
               | .ok none => .error .undefined
               | .error k => .error k
-  | _, _ => .error .unsupported"""
-replacement = """
+  | _, _ => .error .unsupported'''
+replacement = '''
               | .ok none => .ok ()
               | .error k => .error k
-  | _, _ => .error .unsupported"""
+  | _, _ => .error .unsupported'''
 fixture_module = "ProfileV2Refutations"
 theorem_name = "refute_bytes_v2_ref_valid_uninit_pointee"
 needs_wf_helper = false
@@ -1035,12 +1036,12 @@ guard_id = "bytes_v2_array_elem_layout"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "encodeValV2 refuses arrays whose element type has no layoutOfTyV2"
-anchor = """
+anchor = '''
       if !(layoutOfTyV2 elem).isSome || !Nat.beq vs.length len then
-"""
-replacement = """
+'''
+replacement = '''
       if !Nat.beq vs.length len then
-"""
+'''
 fixture_module = "ProfileV2Refutations"
 theorem_name = "refute_bytes_v2_array_elem_layout"
 needs_wf_helper = false
@@ -1050,17 +1051,17 @@ guard_id = "bytes_zero_cap_ptr_null"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "zeroCapPtrValidInMem rejects a null provenance-free pointer for an empty heap buffer"
-anchor = """
+anchor = '''
     let align := Nat.pow 2 alignLog2
     if Nat.beq p.offsetBytes.toNat 0 ||
-        !Nat.beq (Nat.mod p.offsetBytes.toNat align) 0 then"""
-replacement = """
+        !Nat.beq (Nat.mod p.offsetBytes.toNat align) 0 then'''
+replacement = '''
     let align := Nat.pow 2 alignLog2
     if false ||
-        !Nat.beq (Nat.mod p.offsetBytes.toNat align) 0 then"""
+        !Nat.beq (Nat.mod p.offsetBytes.toNat align) 0 then'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_bytes_zero_cap_ptr_null"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -1068,19 +1069,19 @@ guard_id = "bytes_heap_buf_len_gt_cap"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "heapBufValidInMem rejects len > cap as UB for non-ZSTs"
-anchor = """
+anchor = '''
       if !Nat.beq lay.size 0 && !Nat.ble len.toNat cap.toNat then
         .error .undefined
       else
-        let capBytes := cap.toNat * lay.size"""
-replacement = """
+        let capBytes := cap.toNat * lay.size'''
+replacement = '''
       if false then
         .error .undefined
       else
-        let capBytes := cap.toNat * lay.size"""
+        let capBytes := cap.toNat * lay.size'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_bytes_heap_buf_len_gt_cap"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -1088,15 +1089,15 @@ guard_id = "bytes_heap_buf_dead_alloc"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "heapBufValidInMem rejects a buffer in a dead (live = false) allocation as UB"
-anchor = """
+anchor = '''
               if !a.live || !isInBounds a p.offsetBytes.toNat capBytes ||
-"""
-replacement = """
+'''
+replacement = '''
               if false || !isInBounds a p.offsetBytes.toNat capBytes ||
-"""
+'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_bytes_heap_buf_dead_alloc"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -1104,15 +1105,15 @@ guard_id = "bytes_heap_buf_cap_oob"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "heapBufValidInMem rejects cap * size bytes past the end of the allocation as UB"
-anchor = """
+anchor = '''
               if !a.live || !isInBounds a p.offsetBytes.toNat capBytes ||
-"""
-replacement = """
+'''
+replacement = '''
               if !a.live || false ||
-"""
+'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_bytes_heap_buf_cap_oob"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -1120,17 +1121,17 @@ guard_id = "bytes_heap_buf_uninit"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "heapBufValidInMem rejects uninitialized bytes in the len prefix as UB"
-anchor = """
+anchor = '''
                 if isIntMirTy elem then
                   if !isSliceAllInit initSlice then
-                    .error .undefined"""
-replacement = """
+                    .error .undefined'''
+replacement = '''
                 if isIntMirTy elem then
                   if false then
-                    .error .undefined"""
+                    .error .undefined'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_bytes_heap_buf_uninit"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -1138,15 +1139,15 @@ guard_id = "bytes_owned_heap_buf_size"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "ownedHeapBufValidInMem requires the allocation size to be exactly cap * size bytes"
-anchor = """
+anchor = '''
                 !Nat.beq a.bytes.length (cap.toNat * lay.size) ||
-"""
-replacement = """
+'''
+replacement = '''
                 false ||
-"""
+'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_bytes_owned_heap_buf_size"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -1158,7 +1159,7 @@ anchor = "  | .slice elem, some len => ownedHeapBufValidInMem m isMut elem p len
 replacement = "  | .slice elem, some len => heapBufValidInMem m isMut elem p len len"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_bytes_box_pointee_slice_owned"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -1166,13 +1167,13 @@ guard_id = "bytes_v2_ref_valid_shared_int_ref_mut_only_shared"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem admits &(&int) only at .shared mutability"
-anchor = """
+anchor = '''
   | .ref .shared (.int w s), .ptr p =>
-    if !Mutability.beq reqMut .shared then"""
-replacement = """
+    if !Mutability.beq reqMut .shared then'''
+replacement = '''
   | .ref .shared (.int w s), .ptr p =>
-    if false then"""
-fixture_module = "StepRefutations"
+    if false then'''
+fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_shared_int_ref_mut_only_shared"
 
 [[guards]]
@@ -1180,13 +1181,13 @@ guard_id = "bytes_v2_ref_valid_nested_inner_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem validates the inner &int behind a &&int"
-anchor = """
+anchor = '''
             | .ok (some (.ptr innerP)) =>
-              sharedIntRefValidInMem m w s innerP"""
-replacement = """
+              sharedIntRefValidInMem m w s innerP'''
+replacement = '''
             | .ok (some (.ptr _)) =>
-              .ok ()"""
-fixture_module = "StepRefutations"
+              .ok ()'''
+fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner_ref"
 
 [[guards]]
@@ -1194,12 +1195,12 @@ guard_id = "bytes_v2_rec_self_decode"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "decodeValV2 faults on an inline recursive occurrence"
-anchor = """
+anchor = '''
     | .recSelf _, _ => .error .unsupported
-    -- A payload enum reads its variant"""
-replacement = """
+    -- A payload enum reads its variant'''
+replacement = '''
     | .recSelf _, _ => .ok (some .unit)
-    -- A payload enum reads its variant"""
+    -- A payload enum reads its variant'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_rec_self_decode"
 
@@ -1208,9 +1209,9 @@ guard_id = "bytes_v2_rec_owned_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "recOwnedWalkV2 unfolds .recAdt binders during owned-data validation"
-anchor = """
+anchor = '''
     | vis, .recAdt j defn, v =>
-      recOwnedWalkV2 m isMut heapRec (some (j, defn)) vis defn v"""
+      recOwnedWalkV2 m isMut heapRec (some (j, defn)) vis defn v'''
 replacement = "    | vis, .recAdt _ _, _ => .ok vis"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_rec_owned_valid"
@@ -1230,12 +1231,12 @@ guard_id = "bytes_v2_rec_walk_fuel"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "recOwnedValidAtV2 fails closed when its heap fuel runs out"
-anchor = """
+anchor = '''
   | 0 => fun _ _ _ => .error .unsupported
-  | fuel + 1 => recOwnedWalkV2 m isMut (recOwnedValidAtV2 m isMut fuel) none"""
-replacement = """
+  | fuel + 1 => recOwnedWalkV2 m isMut (recOwnedValidAtV2 m isMut fuel) none'''
+replacement = '''
   | 0 => fun vis _ _ => .ok vis
-  | fuel + 1 => recOwnedWalkV2 m isMut (recOwnedValidAtV2 m isMut fuel) none"""
+  | fuel + 1 => recOwnedWalkV2 m isMut (recOwnedValidAtV2 m isMut fuel) none'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_rec_walk_fuel"
 
@@ -1254,12 +1255,12 @@ guard_id = "bytes_v2_rec_refs_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem checks a by-value recursive struct's owned data"
-anchor = """
+anchor = '''
     | .recAdt id defn, v =>
-      match ownedValidInMem m true (.recAdt id defn) v with"""
-replacement = """
+      match ownedValidInMem m true (.recAdt id defn) v with'''
+replacement = '''
     | .recAdt _ _, _ =>
-      match (Except.ok () : Except FaultKind Unit) with"""
+      match (Except.ok () : Except FaultKind Unit) with'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_rec_refs_valid"
 
@@ -1278,14 +1279,14 @@ guard_id = "bytes_v2_owned_nested_alias"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "ownedValidInMem enforces allocation-ID disjointness across nested handles"
-anchor = """
+anchor = '''
 noncomputable def ownedValidInMem (m : MemoryState) (isMut : Bool)
     (ty : MirTy) (v : Val) : Except FaultKind Unit :=
-  recOwnedValidV2 m isMut ty v"""
-replacement = """
+  recOwnedValidV2 m isMut ty v'''
+replacement = '''
 noncomputable def ownedValidInMem (_m : MemoryState) (_isMut : Bool)
     (_ty : MirTy) (_v : Val) : Except FaultKind Unit :=
-  .ok ()"""
+  .ok ()'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_owned_nested_alias"
 needs_wf_helper = false
@@ -1295,10 +1296,10 @@ guard_id = "bytes_v2_owned_array_alias"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "recOwnedWalkV2 threads visited AllocIds across array elements"
-anchor = """
+anchor = '''
           recAllValsV2
             (fun vis' v => recOwnedWalkV2 m isMut heapRec self vis' elem v)
-            vis vs"""
+            vis vs'''
 replacement = "          .ok vis"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_owned_array_alias"
@@ -1309,12 +1310,12 @@ guard_id = "bytes_v2_slice_owned_alias"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem threads visited AllocIds across owned-handle slice elements"
-anchor = """
+anchor = '''
                               recOwnedValidAtV2 m isMut
-                                (m.allocations.length + 2) vis elem v"""
-replacement = """
+                                (m.allocations.length + 2) vis elem v'''
+replacement = '''
                               recOwnedValidAtV2 m isMut
-                                (m.allocations.length + 2) [] elem v"""
+                                (m.allocations.length + 2) [] elem v'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_slice_owned_alias"
 needs_wf_helper = false
@@ -1335,11 +1336,11 @@ guard_id = "bytes_v2_nested_owned_spans"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "valueAccessSpans includes strictly nested owned heap-buffer spans in m"
-anchor = """
+anchor = '''
   if !tyHasNestedHeapHandleV2 ty then
     refAccessSpans ty v
   else
-    nestedOwnedAccessSpans m ty v ++ refAccessSpans ty v"""
+    nestedOwnedAccessSpans m ty v ++ refAccessSpans ty v'''
 replacement = "  refAccessSpans ty v"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_nested_owned_spans"
@@ -1350,16 +1351,16 @@ guard_id = "bytes_v2_owned_zst_vec_cap_high_bit"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "recOwnedWalkV2 enforces Vec cap < 2^63 (RawVecInner.cap UsizeNoHighBit) even for ZST elements"
-anchor = """
+anchor = '''
       | some e' =>
         -- Upstream `RawVecInner.cap : UsizeNoHighBit` requires `cap < 2^63`
         -- even for zero-sized elements (`lay.size = 0`).
         if !Nat.blt cap.toNat isizeMaxBytes then
-          .error .undefined"""
-replacement = """
+          .error .undefined'''
+replacement = '''
       | some e' =>
         if false then
-          .error .undefined"""
+          .error .undefined'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_owned_zst_vec_cap_high_bit"
 needs_wf_helper = false
@@ -1380,18 +1381,18 @@ guard_id = "bytes_v2_ref_valid_self_alias_slice"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem seeds the slice owned-buffer walk with [a.allocId] so slice elements cannot own the slice backing allocation"
-anchor = """
+anchor = '''
                         match recAllValsV2
                             (fun vis v =>
                               recOwnedValidAtV2 m isMut
                                 (m.allocations.length + 2) vis elem v)
-                            [a.allocId] vs with"""
-replacement = """
+                            [a.allocId] vs with'''
+replacement = '''
                         match recAllValsV2
                             (fun vis v =>
                               recOwnedValidAtV2 m isMut
                                 (m.allocations.length + 2) vis elem v)
-                            [] vs with"""
+                            [] vs with'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_self_alias_slice"
 needs_wf_helper = false
@@ -1401,12 +1402,12 @@ guard_id = "bytes_v2_ptr_valid_self_alias_nested"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "ptrValidInMemFromV2 seeds the owned-buffer visited list with aid :: outerVis so an inner &&T / & &mut T pointee cannot own its own handle allocation"
-anchor = """
+anchor = '''
             | .ok (some decVal) =>
-              recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal"""
-replacement = """
+              recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal'''
+replacement = '''
             | .ok (some decVal) =>
-              recOwnedValidFromV2 m isMut outerVis pointee decVal"""
+              recOwnedValidFromV2 m isMut outerVis pointee decVal'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ptr_valid_self_alias_nested"
 needs_wf_helper = false
@@ -1416,12 +1417,12 @@ guard_id = "bytes_v2_ref_valid_nested_outer_alias"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem passes [aid] into ptrValidInMemFromV2 so a two-level &&T / & &mut T pointee cannot own the outer reference allocation in a 2-cycle"
-anchor = """
+anchor = '''
               ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                innerPt innerP"""
-replacement = """
+                innerPt innerP'''
+replacement = '''
               ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) []
-                innerPt innerP"""
+                innerPt innerP'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_outer_alias"
 needs_wf_helper = false
@@ -1431,12 +1432,11 @@ guard_id = "bytes_v2_nested_spans_ref_ptr"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "nestedOwnedRefSpansV2 traverses .ref pointer pointees so valueAccessSpansList rejects cross-argument aliasing with heap buffers behind references"
-anchor = """
+anchor = '''
           | .ok (some decVal) =>
             let refMut := isMut && Mutability.beq reqMut .mut
-            heapRec refMut pt decVal"""
-replacement = """
-          | .ok (some _) => []"""
+            heapRec refMut pt decVal'''
+replacement = "          | .ok (some _) => []"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_nested_spans_ref_ptr"
 needs_wf_helper = false
@@ -1446,12 +1446,11 @@ guard_id = "bytes_v2_nested_spans_ref_slice"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "nestedOwnedRefSpansV2 traverses .ref slice elements so valueAccessSpansList rejects cross-argument aliasing with heap buffers behind slice references"
-anchor = """
+anchor = '''
             | .ok vs =>
               let refMut := isMut && Mutability.beq reqMut .mut
-              collectValSpansV2 (heapRec refMut elem) vs"""
-replacement = """
-            | .ok _ => []"""
+              collectValSpansV2 (heapRec refMut elem) vs'''
+replacement = "            | .ok _ => []"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_nested_spans_ref_slice"
 needs_wf_helper = false
@@ -1461,13 +1460,13 @@ guard_id = "bytes_v2_nested_spans_ref_mut_narrow"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "nestedOwnedRefSpansV2 narrows mutability behind shared references so safe shared aliasing (&Vec<T>, &[T]) remains admitted"
-anchor = """
+anchor = '''
           | .ok (some decVal) =>
             let refMut := isMut && Mutability.beq reqMut .mut
-            heapRec refMut pt decVal"""
-replacement = """
+            heapRec refMut pt decVal'''
+replacement = '''
           | .ok (some decVal) =>
-            heapRec isMut pt decVal"""
+            heapRec isMut pt decVal'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_nested_spans_ref_mut_narrow"
 needs_wf_helper = false

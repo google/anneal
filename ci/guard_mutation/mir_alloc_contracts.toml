@@ -5,7 +5,9 @@
 # license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
 # This file may not be copied, modified, or distributed except according to
 # those terms.
-# MIR semantics guards for Trusted/MirSemantics/AllocContracts.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/AllocContracts.lean`.
+
 [[guards]]
 guard_id = "alloc_adt_needs_drop"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
@@ -13,8 +15,10 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "tyNeedsDropV2 gives a payload enum the drop glue of its variants"
 anchor = "    | .adtEnum _ vs => tyNeedsDropV2List vs"
 replacement = "    | .adtEnum _ _ => false"
-fixture_module = "BytesRefutations"
-theorem_name = "refute_state_adt_ref_and_drop"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_adt_needs_drop"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
 
 [[guards]]
 guard_id = "alloc_vec_grow_zst_pin"
@@ -23,8 +27,10 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "vecGrowCap pins a ZST capacity below isize::MAX (UsizeNoHighBit)"
 anchor = "    if Nat.blt minCap isizeMaxBytes then some (isizeMaxBytes - 1) else none"
 replacement = "    some minCap"
-fixture_module = "StepRefutations"
+fixture_module = "AllocZstPinRefutations"
 theorem_name = "refute_alloc_vec_grow_zst_pin"
+sanity_module = "AllocZstPinSanity"
+needs_wf_helper = false
 
 [[guards]]
 guard_id = "alloc_vec_with_capacity_zero_bytes_cap"
@@ -33,8 +39,10 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "Vec::with_capacity stores capacity 0 when it allocates no bytes"
 anchor = "        .ok (.vec (danglingAligned lay.alignLog2) 0 0) m"
 replacement = "        .ok (.vec (danglingAligned lay.alignLog2) cap 0) m"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_with_capacity_zero_bytes_cap"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
 
 [[guards]]
 guard_id = "alloc_resize_data_only"
@@ -43,26 +51,30 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecResizeOutcome admits only data elements"
 anchor = "  if !isSupportedV2DataTy elem || !checkValV2 value elem then"
 replacement = "  if !checkValV2 value elem then"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_resize_data_only"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
 
 [[guards]]
 guard_id = "alloc_extend_from_slice_data_only"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecExtendFromSliceOutcome admits only data elements"
-anchor = """
+anchor = '''
   if !isSupportedV2DataTy elem then
     .fault .unsupported
   else
-    match readVecFromRef m true elem selfPtr,"""
-replacement = """
+    match readVecFromRef m true elem selfPtr,'''
+replacement = '''
   if false then
     .fault .unsupported
   else
-    match readVecFromRef m true elem selfPtr,"""
-fixture_module = "StepRefutations"
+    match readVecFromRef m true elem selfPtr,'''
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_extend_from_slice_data_only"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
 
 [[guards]]
 guard_id = "alloc_box_clone_data_only"
@@ -71,49 +83,53 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalBoxClone admits only data pointees"
 anchor = "        if isUnsizedTy pt || !isSupportedV2DataTy pt then"
 replacement = "        if isUnsizedTy pt then"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_box_clone_data_only"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
 
 [[guards]]
 guard_id = "alloc_box_clone_slice_data_only"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalBoxClone admits only data slice elements"
-anchor = """
+anchor = '''
         if !isSupportedV2DataTy elem then
           .error .unsupported
         else
-          match layoutOfTyV2 elem with"""
-replacement = """
+          match layoutOfTyV2 elem with'''
+replacement = '''
         if false then
           .error .unsupported
         else
-          match layoutOfTyV2 elem with"""
-fixture_module = "StepRefutations"
+          match layoutOfTyV2 elem with'''
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_box_clone_slice_data_only"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
 
 [[guards]]
 guard_id = "alloc_vec_valid_unsupported_elem"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "vecValidInMem refuses an element type that is not owned data (isOwnedDataTyV2) with .unsupported"
-anchor = """
+anchor = '''
   if !isOwnedDataTyV2 v.elem then
     .error .unsupported
   else if !Nat.blt v.cap.toNat isizeMaxBytes then
     .error .undefined
   else
-    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len"""
-replacement = """
+    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len'''
+replacement = '''
   if false then
     .error .unsupported
   else if !Nat.blt v.cap.toNat isizeMaxBytes then
     .error .undefined
   else
-    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len"""
+    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_valid_unsupported_elem"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -121,19 +137,19 @@ guard_id = "alloc_vec_valid_zst_cap_high_bit"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "vecValidInMem enforces cap < 2^63 (RawVecInner.cap UsizeNoHighBit) even for ZST elements"
-anchor = """
+anchor = '''
   else if !Nat.blt v.cap.toNat isizeMaxBytes then
     .error .undefined
   else
-    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len"""
-replacement = """
+    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len'''
+replacement = '''
   else if false then
     .error .undefined
   else
-    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len"""
+    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_valid_zst_cap_high_bit"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -141,17 +157,17 @@ guard_id = "alloc_ensure_vec_cap_zst_unbounded"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "ensureVecCapacityOutcome allows ZST Vec growth up to 2^64 - 1 without mutating self.cap (matching RawVecInner::capacity(0) = usize::MAX)"
-anchor = """
+anchor = '''
   else if Nat.beq lay.size 0 then
     -- Upstream `RawVecInner::capacity(0)` is `usize::MAX`: ZST buffers never
     -- allocate or mutate `self.cap`, overflowing only at `2^64`.
-    if !Nat.blt minCap (Nat.pow 2 64) then"""
-replacement = """
+    if !Nat.blt minCap (Nat.pow 2 64) then'''
+replacement = '''
   else if false then
-    if !Nat.blt minCap (Nat.pow 2 64) then"""
+    if !Nat.blt minCap (Nat.pow 2 64) then'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_ensure_vec_cap_zst_unbounded"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -159,21 +175,21 @@ guard_id = "alloc_box_valid_unsupported_slice_elem"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "boxValidInMem refuses Box<[T]> whose element type is not owned data (isOwnedDataTyV2) with .unsupported"
-anchor = """
+anchor = '''
   | .slice elem =>
     if !isOwnedDataTyV2 elem then
       .error .unsupported
     else
-      boxPointeeValidInMem m isMut b.pointee b.ptr b.len"""
-replacement = """
+      boxPointeeValidInMem m isMut b.pointee b.ptr b.len'''
+replacement = '''
   | .slice elem =>
     if false then
       .error .unsupported
     else
-      boxPointeeValidInMem m isMut b.pointee b.ptr b.len"""
+      boxPointeeValidInMem m isMut b.pointee b.ptr b.len'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_box_valid_unsupported_slice_elem"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -181,17 +197,17 @@ guard_id = "alloc_vec_grow_cap_doubled_overflow"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "vecGrowCap fails when the amortized doubled capacity exceeds isize::MAX bytes (isizeMaxBytes)"
-anchor = """
+anchor = '''
     if Nat.blt (doubled * elemSize) isizeMaxBytes &&
         Nat.blt doubled u64Bound then
-      some doubled"""
-replacement = """
+      some doubled'''
+replacement = '''
     if true &&
         Nat.blt doubled u64Bound then
-      some doubled"""
+      some doubled'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_grow_cap_doubled_overflow"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -199,17 +215,17 @@ guard_id = "alloc_vec_with_capacity_overflow"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecWithCapacityOutcome panics (capacity overflow) when capacity * size exceeds isize::MAX"
-anchor = """
+anchor = '''
       let totalBytes := cap.toNat * lay.size
       if !Nat.blt totalBytes isizeMaxBytes then
-        .panicked"""
-replacement = """
+        .panicked'''
+replacement = '''
       let totalBytes := cap.toNat * lay.size
       if false then
-        .panicked"""
+        .panicked'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_with_capacity_overflow"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -217,15 +233,15 @@ guard_id = "alloc_vec_index_oob"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecIndexOutcome panics (bounds check) when idx >= len, even inside the capacity"
-anchor = """
+anchor = '''
     if !Nat.blt idx.toNat v.len.toNat then
-      .panicked"""
-replacement = """
+      .panicked'''
+replacement = '''
     if false then
-      .panicked"""
+      .panicked'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_index_oob"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -233,15 +249,15 @@ guard_id = "alloc_vec_with_capacity_overflow_panics"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecWithCapacityOutcome reports a capacity overflow as a panic, which aborts under --panic abort, not a fault"
-anchor = """
+anchor = '''
       if !Nat.blt totalBytes isizeMaxBytes then
-        .panicked"""
-replacement = """
+        .panicked'''
+replacement = '''
       if !Nat.blt totalBytes isizeMaxBytes then
-        .fault .unsupported"""
+        .fault .unsupported'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_with_capacity_overflow_panics"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -249,15 +265,15 @@ guard_id = "alloc_vec_index_oob_panics"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecIndexOutcome reports an out-of-bounds index as a panic, not a fault"
-anchor = """
+anchor = '''
     if !Nat.blt idx.toNat v.len.toNat then
-      .panicked"""
-replacement = """
+      .panicked'''
+replacement = '''
     if !Nat.blt idx.toNat v.len.toNat then
-      .fault .unsupported"""
+      .fault .unsupported'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_index_oob_panics"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -265,15 +281,15 @@ guard_id = "alloc_vec_grow_capacity_overflow_panics"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "ensureVecCapacityOutcome reports a failed vecGrowCap as a panic (none), not a fault"
-anchor = """
+anchor = '''
     match vecGrowCap lay.size v.cap.toNat minCap with
-    | none => none"""
-replacement = """
+    | none => none'''
+replacement = '''
     match vecGrowCap lay.size v.cap.toNat minCap with
-    | none => some (.error .unsupported)"""
+    | none => some (.error .unsupported)'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_grow_capacity_overflow_panics"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -281,15 +297,15 @@ guard_id = "alloc_vec_reserve_len_overflow_panics"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecReserveOutcome reports an overflowing len + additional as a panic, not a fault"
-anchor = """
+anchor = '''
     if !Nat.blt minCap (Nat.pow 2 64) then
-      .panicked"""
-replacement = """
+      .panicked'''
+replacement = '''
     if !Nat.blt minCap (Nat.pow 2 64) then
-      .fault .unsupported"""
+      .fault .unsupported'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_reserve_len_overflow_panics"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -297,15 +313,15 @@ guard_id = "alloc_vec_extend_len_overflow_panics"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecExtendFromSliceOutcome reports an overflowing len + srcLen as a panic, not a fault"
-anchor = """
+anchor = '''
       if !Nat.blt newLen (Nat.pow 2 64) then
-        .panicked"""
-replacement = """
+        .panicked'''
+replacement = '''
       if !Nat.blt newLen (Nat.pow 2 64) then
-        .fault .unsupported"""
+        .fault .unsupported'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_extend_len_overflow_panics"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -317,7 +333,7 @@ anchor = "  | some aid => deallocateStack m ⟨aid, p.offsetBytes.toNat⟩"
 replacement = "  | some _ => .ok m"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_retire_heap_buffer"
-sanity_module = "AllocSanity"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -325,14 +341,15 @@ guard_id = "alloc_v2_drop_vec_retire"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropVecV2 frees a Vec buffer with nonzero element size and capacity"
-anchor = """
+anchor = '''
       if Nat.beq lay.size 0 || Nat.beq cap.toNat 0 then
-        .ok m1"""
-replacement = """
+        .ok m1'''
+replacement = '''
       if true then
-        .ok m1"""
-fixture_module = "StepRefutations"
+        .ok m1'''
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_vec_retire"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -340,14 +357,15 @@ guard_id = "alloc_v2_drop_box_retire"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropBoxV2 frees a non-zero-sized Box allocation"
-anchor = """
+anchor = '''
       if Nat.beq (count * lay.size) 0 then
-        .ok m1"""
-replacement = """
+        .ok m1'''
+replacement = '''
       if true then
-        .ok m1"""
-fixture_module = "StepRefutations"
+        .ok m1'''
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_box_retire"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -357,8 +375,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropVecV2 validates the Vec handle before freeing its buffer"
 anchor = "  match vecValidInMem m true ⟨elem, ptr, cap, len⟩, layoutOfTyV2 elem with"
 replacement = "  match (Except.ok () : Except FaultKind Unit), layoutOfTyV2 elem with"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_vec_valid"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -368,8 +387,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropBoxV2 validates the Box handle before freeing its allocation"
 anchor = "  match boxValidInMem m true ⟨pointee, ptr, optLen⟩, layoutOfTyV2 elemTy with"
 replacement = "  match (Except.ok () : Except FaultKind Unit), layoutOfTyV2 elemTy with"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_box_valid"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -379,8 +399,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueFieldsV2 drops every remaining field in order"
 anchor = "      | .ok m1 => dropGlueFieldsV2 m1 ts vs"
 replacement = "      | .ok m1 => .ok m1"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_fields"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -390,8 +411,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueV2 drops every element of an array with drop glue"
 anchor = "        dropValsV2 (fun m' v' => dropGlueV2 m' elem v') m vs"
 replacement = "        dropValsV2 (fun m' _ => .ok m') m vs"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_array_elems"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -401,8 +423,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueV2 refuses a value whose shape does not match a type with drop glue"
 anchor = "    | ty, _ => if tyNeedsDropV2 ty then .error .unsupported else .ok m"
 replacement = "    | ty, _ => if tyNeedsDropV2 ty && false then .error .unsupported else .ok m"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_shape_mismatch_refused"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -412,8 +435,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueV2 drops the payload of a Some Option"
 anchor = "    | .option inner, .optionVal (some v) => dropGlueV2 m inner v"
 replacement = "    | .option inner, .optionVal (some v) => .ok m"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_option_some"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -423,8 +447,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueV2 drops the fields of a struct owning heap buffers"
 anchor = "    | .struct_ _ ts, .tuple vs => dropGlueFieldsV2 m ts vs"
 replacement = "    | .struct_ _ ts, .tuple vs => .ok m"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_step_v2_drop_owned_struct_frees_buffers"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -434,8 +459,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueV2 drops the fields of a payload enum's active variant"
 anchor = "    | .adtEnum _ vs, .adtVal i p => dropGlueNthV2 m vs i p"
 replacement = "    | .adtEnum _ vs, .adtVal i p => .ok m"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_adt_drop_active_variant"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -445,8 +471,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueNthV2 runs the glue of the active variant's payload, not the first variant's"
 anchor = "    | _ :: ts, i + 1, v => dropGlueNthV2 m ts i v"
 replacement = "    | t :: _, i + 1, v => dropGlueV2 m t v"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_adt_drop_nth_variant"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -456,8 +483,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "tyNeedsDropV2 gives recursive types drop glue, so the glue of their heap elements runs"
 anchor = "    | .recAdt _ _ | .recSelf _ => true"
 replacement = "    | .recAdt _ _ | .recSelf _ => false"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_rec_needs_drop"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -465,14 +493,15 @@ guard_id = "alloc_rec_drop_arm"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueV2 runs the fuelled glue of a recursive value"
-anchor = """
+anchor = '''
     | .recAdt j defn, v =>
-      dropGlueFuelV2 (m.allocations.length + 2) m (.recAdt j defn) v"""
-replacement = """
+      dropGlueFuelV2 (m.allocations.length + 2) m (.recAdt j defn) v'''
+replacement = '''
     | .recAdt j defn, v =>
-      .error .unsupported"""
-fixture_module = "StepRefutations"
+      .error .unsupported'''
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_rec_needs_drop"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -482,8 +511,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueRecV2 binds back edges to the innermost recursive binder"
 anchor = "    | .recAdt j defn, v => dropGlueRecV2 heapRec (some (j, defn)) m defn v"
 replacement = "    | .recAdt j defn, v => dropGlueRecV2 heapRec none m defn v"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_rec_needs_drop"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -493,8 +523,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueRecV2 drops a recursive Box's pointee before freeing it"
 anchor = "      | some pt => dropBoxV2 (fun m' v' => heapRec m' pt v') m pt ptr optLen"
 replacement = "      | some pt => dropBoxV2 (fun m' _ => .ok m') m pt ptr optLen"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_rec_needs_drop"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -504,8 +535,9 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueRecV2 drops each element of a recursive Vec's buffer"
 anchor = "      | some e => dropVecV2 (fun m' v' => heapRec m' e v') m e ptr cap len"
 replacement = "      | some e => dropVecV2 (fun m' _ => .ok m') m e ptr cap len"
-fixture_module = "StepRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_rec_drop_vec_elems"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -513,12 +545,13 @@ guard_id = "alloc_rec_drop_fuel"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueFuelV2 faults when out of fuel instead of skipping glue"
-anchor = """
+anchor = '''
   | 0, _, _, _ => .error .unsupported
-  | fuel + 1, m, ty, v =>"""
-replacement = """
+  | fuel + 1, m, ty, v =>'''
+replacement = '''
   | 0, m, _, _ => .ok m
-  | fuel + 1, m, ty, v =>"""
-fixture_module = "StepRefutations"
+  | fuel + 1, m, ty, v =>'''
+fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_rec_drop_fuel"
+sanity_module = "AllocContractsSanity"
 needs_wf_helper = false

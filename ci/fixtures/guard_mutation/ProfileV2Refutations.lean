@@ -12,24 +12,10 @@ import GuardRefuteBase
 import PositiveSanity
 
 /-!
-# Additional Profile v2 Refutations for `Bytes`, `State`, and `Step`
+# Profile v2 Bytes and State Guard Refutations
 
-Closes high-consequence Profile v2 UB guard blind spots across
-`Trusted/MirSemantics/{Bytes,State,Step}.lean`:
-- Silent Lean `Nat`-subtraction saturation UB (`usize::unchecked_sub` underflow
-  and negative `evalPtrOffsetV2` underflow before allocation byte `0`),
-- Return-time and entry-time mutable-reference aliasing (`spansPairwiseDisjoint`
-  and `spanDisjoint` `&mut`/`&mut` + `&mut`/`&` exclusion) and return-time
-  reference validity (`refsValidInMem`),
-- Negative `evalPtrOffsetV2` guards (starting out-of-bounds, provenance-free
-  pointer, and dead allocation),
-- Thin-reference `&T` / `&mut T` validity (`refValidInMem`: null ZST, `&mut`
-  over `.shared`, and uninitialized pointee bytes),
-- `UseRetag` reference re-validation and provenance-free non-ZST dereference
-  reads and writes.
-Shared allocation and value helpers, and the anti-overreach positive canaries
-for these guards, live in `PositiveSanity.lean`, which the runner compiles and
-requires to pass on every mutant before this module.
+Holds Profile v2 `Bytes` and `State` refutations (Step-cluster refutations
+were relocated to dedicated `Step*Refutations.lean` leaf modules).
 -/
 
 namespace GuardMutation
@@ -48,23 +34,6 @@ noncomputable def v2MutUninit1Alloc : Allocation := {
   bytes := [.uninit]
   live := true
 }
-
-/-- Live mutable 1-byte allocation holding invalid `bool` byte `2`. -/
-noncomputable def v2InvalidBoolAlloc : Allocation := {
-  allocId := 1
-  alignLog2 := 0
-  mutability := .mut
-  bytes := [.init 2 none]
-  live := true
-}
-
-/-- Deallocated (`live = false`) 4-byte allocation with id `1`. -/
-noncomputable def v2DeadAlloc : Allocation :=
-  { v2MutInit4Alloc with live := false }
-
--- ---------------------------------------------------------------------------
--- Trusted/MirSemantics/Bytes.lean Profile v2 guards
--- ---------------------------------------------------------------------------
 
 /-- Guard `bytes_v2_span_disjoint_overlap`: overlapping mutable spans fail
 `spansPairwiseDisjoint`. -/
@@ -161,125 +130,8 @@ theorem refute_state_v2_init_aliased_entry_refs :
   trivial
 
 -- ---------------------------------------------------------------------------
--- Trusted/MirSemantics/Step.lean Profile v2 guards
+-- Trusted/MirSemantics/Bytes.lean Profile v2 array-element layout guard
 -- ---------------------------------------------------------------------------
-
-/-- Guard `step_v2_usize_unchecked_sub_underflow`: `usize::unchecked_sub(0, 1)`
-faults with `.undefined` instead of silently saturating `0 - 1 = 0`. -/
-theorem refute_step_v2_usize_unchecked_sub_underflow :
-    execCoreCallOp MemoryState.empty .usizeUncheckedSub
-      [(.int .isize false, v2UsizeVal 0), (.int .isize false, v2UsizeVal 1)]
-      (.int .isize false) = .error .undefined :=
-  rfl
-
-/-- Guard `step_v2_ptr_offset_neg_underflow`: negative `evalPtrOffsetV2`
-stepping before byte `0` of a live allocation (`offset = 1`, `count = -2`)
-faults with `.undefined` instead of silently saturating `1 - 2 = 0`. -/
-theorem refute_step_v2_ptr_offset_neg_underflow :
-    evalPtrOffsetV2 (v2MemOf v2MutInit4Alloc) 1 ⟨some 1, 1, .isize⟩
-      (v2IsizeBits (Nat.pow 2 64 - 2)) = .error .undefined :=
-  rfl
-
-/-- Guard `step_v2_ptr_offset_neg_start_oob`: negative `evalPtrOffsetV2`
-starting past the end of a live 4-byte allocation (`offset = 6`, `count = -1`)
-faults with `.undefined` even though `delta <= offset`. -/
-theorem refute_step_v2_ptr_offset_neg_start_oob :
-    evalPtrOffsetV2 (v2MemOf v2MutInit4Alloc) 1 ⟨some 1, 6, .isize⟩
-      (v2IsizeBits (Nat.pow 2 64 - 1)) = .error .undefined :=
-  rfl
-
-/-- Guard `step_v2_ptr_offset_neg_null`: negative `evalPtrOffsetV2` on a
-provenance-free pointer faults with `.undefined`. -/
-theorem refute_step_v2_ptr_offset_neg_null :
-    evalPtrOffsetV2 MemoryState.empty 1 ⟨none, 8, .isize⟩
-      (v2IsizeBits (Nat.pow 2 64 - 1)) = .error .undefined :=
-  rfl
-
-/-- Guard `step_v2_ptr_offset_neg_dead_alloc`: negative `evalPtrOffsetV2` on a
-deallocated (`live = false`) allocation faults with `.undefined`. -/
-theorem refute_step_v2_ptr_offset_neg_dead_alloc :
-    evalPtrOffsetV2 (v2MemOf v2DeadAlloc) 1 ⟨some 1, 2, .isize⟩
-      (v2IsizeBits (Nat.pow 2 64 - 1)) = .error .undefined :=
-  rfl
-
-/-- Guard `step_v2_return_aliased_mut_refs`: returning a pair of overlapping
-`&mut [u8]` slices into the same live caller allocation faults with
-`.undefined`. -/
-theorem refute_step_v2_return_aliased_mut_refs :
-    (match evalTerminatorV2 bodyReturnAliasedMutSlices
-        { statements := [], terminator := .return_ }
-        { defId := 0, blockIdx := 0, stmtIdx := 0,
-          locals := [.immediate (some (.tuple [
-            .slicePtr ⟨some 1, 0, .isize⟩ 3,
-            .slicePtr ⟨some 1, 2, .isize⟩ 2]))] }
-        (v2MemOf v2MutInit4Alloc)
-        ⟨[v2MutInit4Alloc]⟩ with
-     | .fault .undefined => True
-     | _ => False) :=
-  trivial
-
-/-- Body whose return local `_0` has type `&bool`. -/
-noncomputable def bodyReturnBoolRef : Body := {
-  argumentCount := 0
-  locals := [.ref .shared .bool]
-  basicBlocks := [{ statements := [], terminator := .return_ }]
-}
-
-/-- Guard `step_v2_return_invalid_ref`: returning a `&bool` into a live caller
-allocation holding invalid byte `2` faults with `.undefined`. -/
-theorem refute_step_v2_return_invalid_ref :
-    (match evalTerminatorV2 bodyReturnBoolRef
-        { statements := [], terminator := .return_ }
-        { defId := 0, blockIdx := 0, stmtIdx := 0,
-          locals := [.immediate (some (.ptr ⟨some 1, 0, .isize⟩))] }
-        (v2MemOf v2InvalidBoolAlloc)
-        ⟨[v2InvalidBoolAlloc]⟩ with
-     | .fault .undefined => True
-     | _ => False) :=
-  trivial
-
-/-- Guard `step_v2_use_retag_invalid_ref`: `Rvalue.useRetag` re-validates
-references and faults with `.undefined` on a `&bool` pointing to invalid byte
-`2`. -/
-theorem refute_step_v2_use_retag_invalid_ref :
-    (match evalRvalueV2
-        [.ref .shared .bool, .ref .shared .bool]
-        [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
-        (v2MemOf v2InvalidBoolAlloc)
-        (.ref .shared .bool)
-        (.useRetag (.copy ⟨1, []⟩)) with
-     | .error .undefined => True
-     | _ => False) :=
-  trivial
-
-/-- Guard `step_v2_read_no_prov_non_zst`: dereferencing a provenance-free
-(`IntToPtr`) `*const u8` at non-null aligned address `8` faults with
-`.undefined` because `u8` is non-zero-sized. -/
-theorem refute_step_v2_read_no_prov_non_zst :
-    (match readPlaceV2
-        [.unit, .rawPtr .shared u8Ty]
-        [.immediate (some .unit), .immediate (some (.ptr ⟨none, 8, .isize⟩))]
-        MemoryState.empty
-        false
-        ⟨1, [.deref]⟩ with
-     | .error .undefined => True
-     | _ => False) :=
-  trivial
-
-/-- Guard `step_v2_write_no_prov_non_zst`: storing through a provenance-free
-(`IntToPtr`) `*mut u8` at non-null aligned address `8` faults with `.undefined`
-because `u8` is non-zero-sized. -/
-theorem refute_step_v2_write_no_prov_non_zst :
-    (match writePlaceV2
-        [.unit, .rawPtr .mut u8Ty]
-        [.immediate (some .unit), .immediate (some (.ptr ⟨none, 8, .isize⟩))]
-        MemoryState.empty
-        ⟨1, [.deref]⟩
-        u8Ty
-        (.scalar ⟨.i8, false, BitVec.ofNat 128 1⟩) with
-     | .error .undefined => True
-     | _ => False) :=
-  trivial
 
 /-- Guard `bytes_v2_array_elem_layout`: `encodeValV2` refuses an array whose
 element type has no `layoutOfTyV2`, matching `decodeValV2`, which needs that

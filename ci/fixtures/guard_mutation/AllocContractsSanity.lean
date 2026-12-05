@@ -10,25 +10,43 @@ prelude
 import Init.NotationExtra
 import Trusted.MirAst
 import Trusted.MirModel
-import Trusted.MirSemantics.Step
+import Trusted.MirSemantics.AllocContracts
 
 /-!
-# Positive Heap-Allocation Sanity Check for Guard-Mutation CI
+# Leaf Positive Sanity Check for `Trusted.MirSemantics.AllocContracts`
 
-Holds the shared helpers that `AllocRefutations.lean` imports and the
-anti-overreach positive canaries for the `Vec`/`Box` guards in
-`Trusted/MirSemantics/{AllocContracts,Bytes,Step}.lean`. The runner compiles
-this module on every mutant of those guards and requires it to pass, so a
-mutation that rejects valid heap buffers (rather than weakening a single
-guard) is reported as an error, never as a kill.
-
-Imports only `Trusted.*` modules, so mutants of `AllocContracts`, `Bytes`, and
-`Step` rebuild it without rebuilding the shared `GuardRefuteBase` helper.
+Holds shared helpers and anti-overreach positive canaries for
+`AllocRefutations.lean` importing only `Trusted.MirSemantics.AllocContracts`
+(zero `Step`/`Boundary` dependency).
 -/
 
 namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
+
+/-- Empty `MemoryState` alias for leaf fixtures. -/
+noncomputable def emptyMemory : MemoryState := MemoryState.empty
+
+/-- Live mutable 4-byte allocation holding initialized `0` bytes. -/
+noncomputable def v2MutInit4Alloc : Allocation := {
+  allocId := 1
+  alignLog2 := 2
+  mutability := .mut
+  bytes := [.init 0 none, .init 0 none, .init 0 none, .init 0 none]
+  live := true
+}
+
+/-- Wrap a single allocation in a `MemoryState`. -/
+noncomputable def v2MemOf (a : Allocation) : MemoryState :=
+  { nextAllocId := 2, allocations := [a] }
+
+/-- Construct an `isize` scalar `Val` from its two's-complement bit pattern. -/
+noncomputable def v2IsizeBits (bits : Nat) : Val :=
+  .scalar ⟨.isize, true, BitVec.ofNat 128 bits⟩
+
+/-- Construct a `usize` scalar `Val`. -/
+noncomputable def v2UsizeVal (n : Nat) : Val :=
+  .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
 
 /-- `u8`. -/
 noncomputable def acU8Ty : MirTy := .int .i8 false
@@ -142,11 +160,5 @@ theorem alloc_sanity_index_and_realloc :
        | _ => false
      | _ => false) = true :=
   ⟨rfl, rfl⟩
-
-theorem alloc_sanity_box_as_ref :
-    evalCastKindV2 (acMem [acBuf [acB 7]]) (.ref .shared acU8Ty)
-        (.box acU8Ty) (.boxPtr acBufPtr none) (.ref .shared acU8Ty) =
-      .ok (.ptr acBufPtr) :=
-  rfl
 
 end GuardMutation
