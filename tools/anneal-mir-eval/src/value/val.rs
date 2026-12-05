@@ -113,6 +113,15 @@ pub enum Val {
         ptr: PtrVal,
         len: u64,
     },
+    Vec {
+        ptr: PtrVal,
+        cap: u64,
+        len: u64,
+    },
+    BoxPtr {
+        ptr: PtrVal,
+        len: Option<u64>,
+    },
     Bool(bool),
     Char(char),
     Ordering(OrderingVal),
@@ -121,7 +130,12 @@ pub enum Val {
         ty: EnumTy,
         variant: usize,
     },
+    AdtVal {
+        variant: usize,
+        payload: Box<Val>,
+    },
     Tuple(Vec<Val>),
+    Array(Vec<Val>),
     RangeTo(u64),
     RangeFrom(u64),
     /// `Option<T>` value (`Trusted.MirSemantics.Val.optionVal`).

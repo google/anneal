@@ -587,6 +587,36 @@ fn format_val_expr_rust(
         Val::Unit => "()".into(),
         Val::RangeTo(end) => format!("..{end}usize"),
         Val::RangeFrom(start) => format!("{start}usize.."),
+        Val::Array(elems) => {
+            let elem_ty = match ty {
+                Some(Ty::Array { elem, .. }) => Some(elem.as_ref()),
+                _ => None,
+            };
+            let parts: Vec<String> = elems
+                .iter()
+                .map(|elem| format_val_expr_rust(elem, elem_ty, caller_mem, endian, faithful))
+                .collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Val::Vec { ptr, cap, len } => {
+            *faithful = false;
+            match ptr.alloc_id {
+                Some(aid) => format!("/* unrenderable vec(len={len}, cap={cap}, alloc#{aid}) */"),
+                None => format!("/* unrenderable vec(len={len}, cap={cap}) */"),
+            }
+        }
+        Val::BoxPtr { ptr, len } => {
+            *faithful = false;
+            match ptr.alloc_id {
+                Some(aid) => format!("/* unrenderable box(len={len:?}, alloc#{aid}) */"),
+                None => format!("/* unrenderable box(len={len:?}) */"),
+            }
+        }
+        Val::AdtVal { variant, payload } => {
+            *faithful = false;
+            let _ = payload;
+            format!("/* unrenderable adt_val(variant={variant}) */")
+        }
         Val::OptionVal(None) => "None".into(),
         Val::OptionVal(Some(inner)) => {
             let inner_ty = match ty {

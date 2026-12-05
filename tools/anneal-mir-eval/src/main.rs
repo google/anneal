@@ -94,6 +94,10 @@ fn format_ty(ty: &Ty) -> String {
 }
 
 fn format_val(val: &Val) -> String {
+    let fp = |p: &anneal_mir_eval::PtrVal| match p.alloc_id {
+        Some(aid) => format!("alloc#{aid}+{}", p.offset_bytes),
+        None => format!("addr={:#x}", p.offset_bytes),
+    };
     match val {
         Val::Scalar(sv) => {
             if sv.signed {
@@ -102,14 +106,11 @@ fn format_val(val: &Val) -> String {
                 format!("{}{}", sv.truncated_bits(), sv.width.rust_name(false))
             }
         }
-        Val::Ptr(p) => match p.alloc_id {
-            Some(aid) => format!("ptr(alloc#{aid}+{})", p.offset_bytes),
-            None => format!("ptr(addr={:#x})", p.offset_bytes),
-        },
-        Val::SlicePtr { ptr, len } => match ptr.alloc_id {
-            Some(aid) => format!("slice(alloc#{aid}+{}, len={len})", ptr.offset_bytes),
-            None => format!("slice(addr={:#x}, len={len})", ptr.offset_bytes),
-        },
+        Val::Ptr(p) => format!("ptr({})", fp(p)),
+        Val::SlicePtr { ptr, len } => format!("slice({}, len={len})", fp(ptr)),
+        Val::Vec { ptr, cap, len } => format!("vec({}, len={len}, cap={cap})", fp(ptr)),
+        Val::BoxPtr { ptr, len: Some(n) } => format!("box({}, len={n})", fp(ptr)),
+        Val::BoxPtr { ptr, len: None } => format!("box({})", fp(ptr)),
         Val::Bool(b) => b.to_string(),
         Val::Char(c) => format!("{c:?}"),
         Val::Ordering(OrderingVal::Less) => "Ordering::Less".into(),
@@ -120,10 +121,9 @@ fn format_val(val: &Val) -> String {
             let discr = ty.discriminants.get(*variant).copied().unwrap_or(0);
             format!("enum#{}::v{}(discr={discr})", ty.id, variant)
         }
-        Val::Tuple(fields) => {
-            let parts: Vec<String> = fields.iter().map(format_val).collect();
-            format!("({})", parts.join(", "))
-        }
+        Val::AdtVal { variant, payload } => format!("adt::v{variant}({})", format_val(payload)),
+        Val::Tuple(xs) => format!("({})", xs.iter().map(format_val).collect::<Vec<_>>().join(", ")),
+        Val::Array(xs) => format!("[{}]", xs.iter().map(format_val).collect::<Vec<_>>().join(", ")),
         Val::RangeTo(end) => format!("..{end}"),
         Val::RangeFrom(start) => format!("{start}.."),
         Val::OptionVal(None) => "None".into(),

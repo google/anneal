@@ -11,7 +11,7 @@
 use alloc::collections::BTreeSet;
 
 use super::Val;
-use crate::ir::{EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, Ty};
+use crate::ir::{EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, StructTy, Ty};
 
 /// Recover discriminant bits from raw tag bits following `rustc`'s
 /// `TagEncoding::Direct` sign/zero-extension rule.
@@ -117,10 +117,24 @@ pub fn check_val(val: &Val, ty: &Ty, enable_profile_v2: bool) -> bool {
         (Val::SlicePtr { ptr, .. }, Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. }) => {
             matches!(pointee.as_ref(), Ty::Slice { .. }) && ptr.width == IntWidth::Isize
         }
+        (Val::Vec { ptr, cap, .. }, Ty::Vec { .. }) => {
+            ptr.width == IntWidth::Isize && *cap < crate::memory::ISIZE_MAX_BYTES
+        }
+        (Val::BoxPtr { ptr, len: None }, Ty::Box { pointee }) => {
+            !pointee.is_unsized() && ptr.width == IntWidth::Isize
+        }
+        (Val::BoxPtr { ptr, len: Some(_) }, Ty::Box { pointee }) => {
+            matches!(pointee.as_ref(), Ty::Slice { .. }) && ptr.width == IntWidth::Isize
+        }
         (Val::RangeTo(_), Ty::RangeTo { elem }) | (Val::RangeFrom(_), Ty::RangeFrom { elem }) => {
             elem.is_usize()
         }
-        (Val::Tuple(vals), Ty::Tuple { fields }) if vals.len() == fields.len() => {
+        (Val::Array(vals), Ty::Array { elem, len }) => {
+            (vals.len() as u64) == *len && vals.iter().all(|v| check_val(v, elem, true))
+        }
+        (Val::Tuple(vals), Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }))
+            if vals.len() == fields.len() =>
+        {
             vals.iter().zip(fields.iter()).all(|(v, elem_ty)| check_val(v, elem_ty, true))
         }
         (Val::Tuple(vals), Ty::OverflowPair(ity)) if vals.len() == 2 => {
@@ -128,6 +142,10 @@ pub fn check_val(val: &Val, ty: &Ty, enable_profile_v2: bool) -> bool {
         }
         (Val::OptionVal(None), Ty::Option { .. }) => true,
         (Val::OptionVal(Some(inner)), Ty::Option { elem }) => check_val(inner, elem, true),
+        (v, Ty::RecAdt { defn, .. }) => check_val(v, defn, true),
+        (Val::AdtVal { variant, payload }, Ty::AdtEnum(aty)) => {
+            aty.variants.get(*variant).is_some_and(|vty| check_val(payload, vty, true))
+        }
         _ => false,
     }
 }

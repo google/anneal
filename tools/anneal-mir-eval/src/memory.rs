@@ -7,13 +7,22 @@
 // those terms.
 
 //! Target layout, byte-level stack/caller memory, typed value byte codecs, and
-//! Profile v2 pointer/reference/slice checks aligned 1:1 with
+//! Profile v2 pointer/reference/slice checks aligned with
 //! `Trusted.MirSemantics.{Layout,Memory,Bytes}`.
 
-use alloc::{collections::BTreeSet, vec, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec,
+    vec::Vec,
+};
 
 use serde::{Deserialize, Serialize};
 
+mod adt_codec;
+
+pub use self::adt_codec::{
+    STRUCT_SIZE_BOUND, VEC_CAP_OFFSET_V2, VEC_LEN_OFFSET_V2, VEC_NONE_NICHE_V2, VEC_PTR_OFFSET_V2,
+};
 use crate::{
     ir::{ConstLit, EnumTagRepr, IntWidth, Mutability, Ty},
     value::{
@@ -26,6 +35,50 @@ use crate::{
 /// Upper bound `isize::MAX + 1` on a 64-bit target (`2^63` bytes), matching
 /// `Trusted.MirSemantics.isizeMaxBytes`.
 pub const ISIZE_MAX_BYTES: u64 = 1u64 << 63;
+
+/// Maximum single allocation or encoded buffer size (16 MiB) permitted by the
+/// evaluator host.
+///
+/// `Trusted.MirSemantics.AllocContracts` (`AllocContracts.lean:64-78`) models
+/// an unbounded heap where allocation never fails (`handle_alloc_error` OOM
+/// divergence is not modeled). Concrete host execution caps single buffers here
+/// and fails closed with [`FaultKind::Unsupported`] rather than aborting on
+/// out-of-memory; this cap is per allocation rather than cumulative, while
+/// [`MemoryState::deallocate_stack`] releases retired callee-created
+/// allocations' backing bytes.
+pub const MAX_HOST_ALLOC_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum number of zero-sized elements materialized when decoding or
+/// encoding a single `[ZST; N]` array value on the evaluator host.
+///
+/// `Trusted.MirSemantics.Bytes` (`Bytes.lean:1070-1081`) decodes arbitrary
+/// zero-sized arrays from zero guest bytes; concrete host execution bounds
+/// element materialization here and fails closed with
+/// [`FaultKind::Unsupported`] rather than exhausting host memory.
+pub const MAX_HOST_ZST_ARRAY_ELEMS: u64 = 65_536;
+
+/// Maximum cumulative [`Val`] tree nodes decoded within one host decode pass
+/// (`262,144` nodes, bounding a materialized value tree to roughly `16 MiB` of
+/// host memory).
+///
+/// Threaded across nested aggregates inside `decode_val` so wrappers such as
+/// `[Struct(u8, [(); 65536]); N]` fail closed with [`FaultKind::Unsupported`]
+/// instead of amplifying guest bytes into host memory exhaustion.
+pub const MAX_HOST_DECODE_NODES: u64 = 1u64 << 18;
+
+pub(crate) const HOST_ZST_ARRAY_LIMIT_MSG: &str =
+    "zero-sized array exceeds evaluator host element limit";
+
+pub(crate) const HOST_DECODE_NODE_LIMIT_MSG: &str =
+    "decoded value exceeds evaluator host node limit";
+
+pub(super) fn charge_decode_nodes(budget: &mut u64, count: u64) -> Result<(), FaultDetail> {
+    if count > *budget {
+        return Err(FaultDetail::unsupported(HOST_DECODE_NODE_LIMIT_MSG));
+    }
+    *budget -= count;
+    Ok(())
+}
 
 /// Multi-byte integer byte order matching `Trusted.MirSemantics.TargetEndian`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -107,7 +160,7 @@ pub fn layout_of_ty(ty: &Ty, enable_profile_v2: bool) -> Option<LayoutData> {
         Ty::RangeTo { elem } | Ty::RangeFrom { elem } if elem.is_usize() => {
             Some(LayoutData { size: 8, align_log2: 3 })
         }
-        _ => None,
+        _ => adt_codec::layout_of_ty_v2(ty),
     }
 }
 
@@ -166,11 +219,33 @@ pub fn valid_caller_memory(cm: &CallerMemory) -> bool {
 }
 
 /// Byte-level stack and caller memory (`MemoryState`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MemoryState {
     pub next_alloc_id: u64,
     pub allocations: Vec<Allocation>,
+    /// Exclusive upper bound on allocation IDs supplied by caller memory at
+    /// entry. Callee-created allocations (`alloc_id >= caller_alloc_limit`)
+    /// release their host `bytes` buffer on [`Self::deallocate_stack`], while
+    /// caller-owned allocations retain their bytes so
+    /// [`Self::extract_caller_memory`] matches
+    /// `Trusted.MirSemantics.extractCallerMemory` (`Memory.lean:176-178`,
+    /// `449-451`) on terminal states.
+    #[serde(skip)]
+    caller_alloc_limit: u64,
+    /// Original byte sizes of callee-created allocations whose `bytes` vector
+    /// was released by [`Self::deallocate_stack`], keeping size queries
+    /// (`PtrIsNull`, zero-byte accesses) aligned with Lean memory semantics.
+    #[serde(skip)]
+    released_sizes: BTreeMap<u64, u64>,
 }
+
+impl PartialEq for MemoryState {
+    fn eq(&self, other: &Self) -> bool {
+        self.next_alloc_id == other.next_alloc_id && self.allocations == other.allocations
+    }
+}
+
+impl Eq for MemoryState {}
 
 impl Default for MemoryState {
     fn default() -> Self {
@@ -180,8 +255,12 @@ impl Default for MemoryState {
 
 fn max_val_ptr_alloc_id(v: &Val) -> u64 {
     match v {
-        Val::Ptr(p) | Val::SlicePtr { ptr: p, .. } => p.alloc_id.unwrap_or(0),
-        Val::Tuple(vs) => vs.iter().map(max_val_ptr_alloc_id).max().unwrap_or(0),
+        Val::Ptr(p)
+        | Val::SlicePtr { ptr: p, .. }
+        | Val::Vec { ptr: p, .. }
+        | Val::BoxPtr { ptr: p, .. } => p.alloc_id.unwrap_or(0),
+        Val::AdtVal { payload, .. } => max_val_ptr_alloc_id(payload),
+        Val::Tuple(vs) | Val::Array(vs) => vs.iter().map(max_val_ptr_alloc_id).max().unwrap_or(0),
         Val::OptionVal(Some(inner)) => max_val_ptr_alloc_id(inner),
         Val::OptionVal(None) => 0,
         Val::Bytes(bs) => bs
@@ -204,14 +283,20 @@ fn max_val_ptr_alloc_id(v: &Val) -> u64 {
 }
 
 impl MemoryState {
+    /// Construct a memory state with explicit `next_alloc_id` and
+    /// `allocations`.
+    pub const fn new(next_alloc_id: u64, allocations: Vec<Allocation>) -> Self {
+        Self { next_alloc_id, allocations, caller_alloc_limit: 0, released_sizes: BTreeMap::new() }
+    }
+
     /// Empty memory starting with allocation id `1`.
     pub const fn empty() -> Self {
-        Self { next_alloc_id: 1, allocations: Vec::new() }
+        Self::new(1, Vec::new())
     }
 
     /// Entry memory reserving allocation id `1` for the caller return place.
     pub const fn entry_memory() -> Self {
-        Self { next_alloc_id: 2, allocations: Vec::new() }
+        Self::new(2, Vec::new())
     }
 
     /// Profile v2 entry memory pre-populated with caller allocations,
@@ -238,7 +323,13 @@ impl MemoryState {
             )
         })?;
         let next_alloc_id = Self::entry_memory().next_alloc_id.max(next_from_caller);
-        Ok(Self { next_alloc_id, allocations: cm.allocations.clone() })
+        let caller_alloc_limit = if cm.allocations.is_empty() { 0 } else { next_alloc_id };
+        Ok(Self {
+            next_alloc_id,
+            allocations: cm.allocations.clone(),
+            caller_alloc_limit,
+            released_sizes: BTreeMap::new(),
+        })
     }
 
     /// Profile v2 entry memory for `(param_tys, args)`, matching
@@ -283,6 +374,14 @@ impl MemoryState {
         Ok(id)
     }
 
+    /// Byte length of allocation `alloc_id`, preserving original sizes after
+    /// [`Self::deallocate_stack`] clears callee host storage.
+    pub fn alloc_byte_len(&self, alloc_id: u64) -> Option<u64> {
+        self.find(alloc_id).map(|alloc| {
+            self.released_sizes.get(&alloc_id).copied().unwrap_or(alloc.bytes.len() as u64)
+        })
+    }
+
     /// Look up an allocation by id (live or deallocated).
     pub fn find(&self, alloc_id: u64) -> Option<&Allocation> {
         self.allocations.iter().find(|a| a.alloc_id == alloc_id)
@@ -311,9 +410,13 @@ impl MemoryState {
     }
 
     /// Allocate a fresh mutable uninitialized stack object of `layout`,
-    /// failing closed with [`FaultKind::Unsupported`] if the allocation id
-    /// space is exhausted.
+    /// failing closed with [`FaultKind::Unsupported`] if the allocation size
+    /// exceeds [`MAX_HOST_ALLOC_BYTES`] or the allocation id space is
+    /// exhausted.
     pub fn try_allocate_stack(&mut self, layout: LayoutData) -> Result<MemPlace, FaultDetail> {
+        if layout.size > MAX_HOST_ALLOC_BYTES {
+            return Err(FaultDetail::unsupported("allocation exceeds evaluator host byte limit"));
+        }
         let alloc_id = self.reserve_alloc_id()?;
         let size = usize::try_from(layout.size).map_err(|_| {
             FaultDetail::unsupported("stack layout size exceeds host address space")
@@ -329,6 +432,12 @@ impl MemoryState {
     }
 
     /// Allocate a fresh mutable uninitialized stack object of `layout`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `layout.size` exceeds [`MAX_HOST_ALLOC_BYTES`] or the
+    /// allocation id space is exhausted. Evaluator code should call
+    /// [`Self::try_allocate_stack`] so oversized requests fail closed.
     pub fn allocate_stack(&mut self, layout: LayoutData) -> MemPlace {
         self.try_allocate_stack(layout).expect("stack allocation id and size fit host limits")
     }
@@ -341,6 +450,7 @@ impl MemoryState {
                 "deallocating non-zero offset within allocation",
             ));
         }
+        let release_bytes = place.alloc_id >= self.caller_alloc_limit;
         let Some(alloc) = self.find_mut(place.alloc_id) else {
             return Err(FaultDetail::undefined_classified(
                 UbClass::DanglingOrUnknownAllocAccess,
@@ -359,7 +469,15 @@ impl MemoryState {
                 "deallocating immutable allocation",
             ));
         }
+        let orig_len = alloc.bytes.len() as u64;
         alloc.live = false;
+        if release_bytes {
+            // Release callee host storage while recording the original length
+            // in `released_sizes`; caller bytes stay intact for
+            // `extract_caller_memory` (`Memory.lean:176-178, 449-451`).
+            alloc.bytes = Vec::new();
+            self.released_sizes.insert(place.alloc_id, orig_len);
+        }
         Ok(())
     }
 
@@ -438,20 +556,14 @@ impl MemoryState {
         Ok(alloc.bytes[start..start + len].to_vec())
     }
 
-    /// Overwrite `bytes` at `place`, matching
-    /// `Trusted.MirSemantics.writeBytes`.
-    ///
-    /// Resolves `place.alloc_id` first (faulting with `Undefined` if unknown),
-    /// then checks alignment even when `bytes.is_empty()` (skipping liveness,
-    /// bounds, and mutability at size 0).
-    pub fn write_bytes(
+    fn check_write_range(
         &mut self,
         place: MemPlace,
+        size: u64,
         align_log2: u32,
-        bytes: &[AllocByte],
-    ) -> Result<(), FaultDetail> {
+    ) -> Result<Option<(&mut Allocation, usize, usize)>, FaultDetail> {
         let Some(alloc) = self.find_mut(place.alloc_id) else {
-            let class = if bytes.is_empty() {
+            let class = if size == 0 {
                 UbClass::ZstProvenanceDeadOrOob
             } else {
                 UbClass::DanglingOrUnknownAllocAccess
@@ -461,7 +573,7 @@ impl MemoryState {
                 "memory write to unknown allocation",
             ));
         };
-        if bytes.is_empty() {
+        if size == 0 {
             if !Self::is_aligned(alloc, place.offset, align_log2) {
                 let class = if align_log2 > alloc.align_log2 {
                     UbClass::SymbolicAllocAlignment
@@ -473,7 +585,7 @@ impl MemoryState {
                     "misaligned zero-sized memory write",
                 ));
             }
-            return Ok(());
+            return Ok(None);
         }
         if !alloc.live {
             return Err(FaultDetail::undefined_classified(
@@ -481,7 +593,7 @@ impl MemoryState {
                 "use-after-free memory write",
             ));
         }
-        if !Self::is_in_bounds(alloc, place.offset, bytes.len() as u64) {
+        if !Self::is_in_bounds(alloc, place.offset, size) {
             return Err(FaultDetail::undefined_classified(
                 UbClass::OutOfBoundsMemoryAccess,
                 "out-of-bounds memory write",
@@ -502,7 +614,27 @@ impl MemoryState {
             ));
         }
         let start = usize::try_from(place.offset).expect("in-bounds offset fits usize");
-        alloc.bytes[start..start + bytes.len()].copy_from_slice(bytes);
+        let len = usize::try_from(size).expect("in-bounds size fits usize");
+        Ok(Some((alloc, start, len)))
+    }
+
+    /// Overwrite `bytes` at `place`, matching
+    /// `Trusted.MirSemantics.writeBytes`.
+    ///
+    /// Resolves `place.alloc_id` first (faulting with `Undefined` if unknown),
+    /// then checks alignment even when `bytes.is_empty()` (skipping liveness,
+    /// bounds, and mutability at size 0).
+    pub fn write_bytes(
+        &mut self,
+        place: MemPlace,
+        align_log2: u32,
+        bytes: &[AllocByte],
+    ) -> Result<(), FaultDetail> {
+        if let Some((alloc, start, len)) =
+            self.check_write_range(place, bytes.len() as u64, align_log2)?
+        {
+            alloc.bytes[start..start + len].copy_from_slice(bytes);
+        }
         Ok(())
     }
 
@@ -514,9 +646,10 @@ impl MemoryState {
         size: u64,
         align_log2: u32,
     ) -> Result<(), FaultDetail> {
-        let len = usize::try_from(size).expect("size fits host address space");
-        let uninit = vec![AllocByte::Uninit; len];
-        self.write_bytes(place, align_log2, &uninit)
+        if let Some((alloc, start, len)) = self.check_write_range(place, size, align_log2)? {
+            alloc.bytes[start..start + len].fill(AllocByte::Uninit);
+        }
+        Ok(())
     }
 }
 
@@ -919,7 +1052,11 @@ pub fn encode_val(
             {
                 return Ok(init_alloc_bytes(encode_uint(endian, 8, u128::from(*bound)), None));
             }
-            _ => {}
+            _ => {
+                if let Some(bytes) = adt_codec::encode_val_v2(endian, ty, val)? {
+                    return Ok(bytes);
+                }
+            }
         }
     }
     if let (Some(ity), Val::Tuple(fields)) = (ty.as_overflow_pair(), val)
@@ -958,13 +1095,26 @@ pub fn encode_val(
 }
 
 /// Decode `bytes` of type `ty` matching `Trusted.MirSemantics.decodeVal`
-/// (Profile v1) and `decodeValV2` (Profile v2).
+/// (Profile v1) and `decodeValV2` (Profile v2), subject to a cumulative host
+/// [`MAX_HOST_DECODE_NODES`] node budget.
 pub fn decode_val(
     endian: TargetEndian,
     ty: &Ty,
     bytes: &[AllocByte],
     enable_profile_v2: bool,
 ) -> Result<Option<Val>, FaultDetail> {
+    let mut budget = MAX_HOST_DECODE_NODES;
+    decode_val_with_budget(endian, ty, bytes, enable_profile_v2, &mut budget)
+}
+
+pub(super) fn decode_val_with_budget(
+    endian: TargetEndian,
+    ty: &Ty,
+    bytes: &[AllocByte],
+    enable_profile_v2: bool,
+    budget: &mut u64,
+) -> Result<Option<Val>, FaultDetail> {
+    charge_decode_nodes(budget, 1)?;
     if enable_profile_v2 {
         match ty {
             Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. } => {
@@ -1022,7 +1172,11 @@ pub fn decode_val(
                     init_bytes(bytes).map(|raw| Val::RangeFrom(decode_uint(endian, &raw) as u64))
                 );
             }
-            _ => {}
+            _ => {
+                if let Some(res) = adt_codec::decode_val_v2(endian, ty, bytes, budget)? {
+                    return Ok(res);
+                }
+            }
         }
     }
     if matches!(ty, Ty::Never) {
@@ -1049,6 +1203,7 @@ pub fn decode_val(
             &ConstLit::Scalar { bits: decode_uint(endian, &bool_raw) },
             UbClass::InvalidMemoryValue,
         )?;
+        charge_decode_nodes(budget, 2)?;
         return Ok(Some(Val::Tuple(vec![int_val, bool_val])));
     }
     let Some(layout) = layout_of_ty(ty, false) else {
@@ -1082,11 +1237,23 @@ pub fn load_indirect(
     place: MemPlace,
     enable_profile_v2: bool,
 ) -> Result<Option<Val>, FaultDetail> {
+    let mut budget = MAX_HOST_DECODE_NODES;
+    load_indirect_with_budget(mem, endian, ty, place, enable_profile_v2, &mut budget)
+}
+
+pub(crate) fn load_indirect_with_budget(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    ty: &Ty,
+    place: MemPlace,
+    enable_profile_v2: bool,
+    budget: &mut u64,
+) -> Result<Option<Val>, FaultDetail> {
     let Some(layout) = layout_of_ty(ty, enable_profile_v2) else {
         return Err(FaultDetail::unsupported("cannot load indirect local without layout"));
     };
     let bytes = mem.read_bytes(place, layout.size, layout.align_log2)?;
-    decode_val(endian, ty, &bytes, enable_profile_v2)
+    decode_val_with_budget(endian, ty, &bytes, enable_profile_v2, budget)
 }
 
 /// Store `val` of type `ty` into an indirect memory place matching

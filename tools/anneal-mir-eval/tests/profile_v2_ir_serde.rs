@@ -81,10 +81,21 @@ fn ty_adt_heap_and_rec_serde_predicates_and_fail_closed() {
     let f64_ty: Ty = rt(json!({"kind": "float", "width": "f64"}));
 
     let all = [&st, &vec_u8, &box_sl, &rec, &rec_self, &enums[2], &nz_u32, &f32_ty, &f64_ty];
+    let lays = [
+        Some(LayoutData { size: 2, align_log2: 0 }),
+        Some(LayoutData { size: 24, align_log2: 3 }),
+        Some(LayoutData { size: 16, align_log2: 3 }),
+        Some(LayoutData { size: 8, align_log2: 3 }),
+        None,
+        None,
+        None,
+        None,
+        None,
+    ];
     assert_eq!(all.into_iter().cloned().collect::<HashSet<Ty>>().len(), all.len());
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
-    for &ty in &all {
-        assert_eq!(layout_of_ty(ty, true), None);
+    for (&ty, want_lay) in all.iter().zip(lays) {
+        assert_eq!(layout_of_ty(ty, true), want_lay);
         let err = eval_const_lit(ty, &ConstLit::ZeroSized).unwrap_err();
         assert_eq!(err.kind, FaultKind::Unsupported);
         let b = body_of(vec![Ty::Unit, ty.clone()], vec![], Terminator::Ret);

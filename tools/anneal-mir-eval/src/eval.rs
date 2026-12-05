@@ -7,7 +7,7 @@
 // those terms.
 
 //! Deterministic small-step MIR evaluator (`eval_body` / `MachineState`)
-//! aligned 1:1 with `Trusted.MirSemantics.{State,Step,Boundary}` across both
+//! aligned with `Trusted.MirSemantics.{State,Step,Boundary}` across both
 //! Profile v1 (with intra-crate `Call` and pinned `SysrootCall`) and Profile v2
 //! (with caller memory, references, raw pointers, slices, `CoreCall`, `Assert`,
 //! and single-level `PartialTuple` moves).
@@ -4479,7 +4479,11 @@ fn promote_local_to_memory(
             }
         }
         LocalSlot::Immediate { val } => {
-            let Some(lay) = layout_of_ty(local_ty, true) else {
+            // Option locals use explicit layouts enabled by later slices.
+            let Some(lay) = (!matches!(local_ty, Ty::Option { .. }))
+                .then(|| layout_of_ty(local_ty, true))
+                .flatten()
+            else {
                 return Err(FaultDetail::unsupported(
                     "address-taken local has no Profile v2 layout",
                 ));
@@ -6320,12 +6324,12 @@ fn exec_core_call_op(
             match ptr.alloc_id {
                 None => Ok(CoreCallValue::Returned(Val::Bool(ptr.offset_bytes == 0))),
                 Some(aid) => {
-                    let Some(alloc) = mem.find(aid) else {
+                    let Some(alloc_len) = mem.alloc_byte_len(aid) else {
                         return Err(FaultDetail::unsupported(
                             "PtrIsNull on unknown allocation cannot be determined statically",
                         ));
                     };
-                    if u128::from(ptr.offset_bytes) <= alloc.bytes.len() as u128 {
+                    if ptr.offset_bytes <= alloc_len {
                         Ok(CoreCallValue::Returned(Val::Bool(false)))
                     } else {
                         Err(FaultDetail::unsupported(
@@ -6422,13 +6426,13 @@ fn exec_core_call_op(
                 }
                 Some(aid) => {
                     if lay.size == 0 {
-                        let Some(alloc) = mem.find(aid) else {
+                        let Some(alloc_len) = mem.alloc_byte_len(aid) else {
                             return Err(FaultDetail::unsupported(
                                 "PtrReadUnaligned ZST on unknown allocation cannot be determined \
                                  statically",
                             ));
                         };
-                        if u128::from(p.offset_bytes) > alloc.bytes.len() as u128 {
+                        if p.offset_bytes > alloc_len {
                             return Err(FaultDetail::unsupported(
                                 "PtrReadUnaligned ZST on out-of-bounds provenance pointer cannot \
                                  be determined statically",
@@ -6509,13 +6513,13 @@ fn exec_core_call_op(
                 }
                 Some(aid) => {
                     if lay.size == 0 {
-                        let Some(alloc) = mem.find(aid) else {
+                        let Some(alloc_len) = mem.alloc_byte_len(aid) else {
                             return Err(FaultDetail::unsupported(
                                 "PtrWriteUnaligned ZST on unknown allocation cannot be determined \
                                  statically",
                             ));
                         };
-                        if u128::from(p.offset_bytes) > alloc.bytes.len() as u128 {
+                        if p.offset_bytes > alloc_len {
                             return Err(FaultDetail::unsupported(
                                 "PtrWriteUnaligned ZST on out-of-bounds provenance pointer cannot \
                                  be determined statically",
@@ -6676,13 +6680,13 @@ fn check_zero_byte_copy_ptr(
             Ok(())
         }
         Some(aid) => {
-            let Some(alloc) = mem.find(aid) else {
+            let Some(alloc_len) = mem.alloc_byte_len(aid) else {
                 return Err(FaultDetail::unsupported(
                     "zero-byte copy_nonoverlapping on unknown allocation cannot be determined \
                      statically",
                 ));
             };
-            if u128::from(ptr.offset_bytes) > alloc.bytes.len() as u128 {
+            if ptr.offset_bytes > alloc_len {
                 return Err(FaultDetail::unsupported(
                     "zero-byte copy_nonoverlapping on out-of-bounds provenance pointer cannot be \
                      determined statically",
@@ -7120,9 +7124,9 @@ mod overlapping_copy_class_tests {
             Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty.clone()) };
         let ovf_u32 = Ty::OverflowPair(IntTy { width: IntWidth::I32, signed: false });
         let ptr_bool = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(Ty::Bool) };
-        let mem = MemoryState {
-            next_alloc_id: 3,
-            allocations: vec![
+        let mem = MemoryState::new(
+            3,
+            vec![
                 Allocation {
                     alloc_id: 1,
                     align_log2: 2,
@@ -7138,7 +7142,7 @@ mod overlapping_copy_class_tests {
                     live: true,
                 },
             ],
-        };
+        );
         let body_locals = vec![Ty::Unit, u32_ty, ptr_bool, ptr_u32];
         let locals = vec![
             LocalSlot::Immediate { val: None },
@@ -7245,16 +7249,16 @@ mod overlapping_copy_class_tests {
             .collect();
         bytes.push(AllocByte::Init { byte: 1, prov: None });
         bytes.extend([AllocByte::Uninit; 3]);
-        let mut mem = MemoryState {
-            next_alloc_id: 2,
-            allocations: vec![Allocation {
+        let mut mem = MemoryState::new(
+            2,
+            vec![Allocation {
                 alloc_id: 1,
                 align_log2: 2,
                 mutability: Mutability::Mut,
                 bytes,
                 live: true,
             }],
-        };
+        );
         let body_locals =
             vec![Ty::Bool, Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(ovf_u32) }];
         let mut locals = vec![
@@ -7298,16 +7302,16 @@ mod overlapping_copy_class_tests {
 
         let arr_ty = Ty::Array { elem: Box::new(ref_u8.clone()), len: 1 };
         let slice_ty = Ty::Slice { elem: Box::new(ref_u8.clone()) };
-        let mut mem = MemoryState {
-            next_alloc_id: 3,
-            allocations: vec![Allocation {
+        let mut mem = MemoryState::new(
+            3,
+            vec![Allocation {
                 alloc_id: 1,
                 align_log2: 3,
                 mutability: Mutability::Shared,
                 bytes: dangling_bytes,
                 live: true,
             }],
-        };
+        );
         let body_locals = vec![
             ref_u8.clone(),
             Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(arr_ty) },
@@ -7361,16 +7365,16 @@ mod overlapping_copy_class_tests {
         let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
         let arr4_ty = Ty::Array { elem: Box::new(u8_ty.clone()), len: 4 };
         let slice_arr4_ty = Ty::Slice { elem: Box::new(arr4_ty) };
-        let mut mem = MemoryState {
-            next_alloc_id: 2,
-            allocations: vec![Allocation {
+        let mut mem = MemoryState::new(
+            2,
+            vec![Allocation {
                 alloc_id: 1,
                 align_log2: 0,
                 mutability: Mutability::Mut,
                 bytes: (10u8..18u8).map(|byte| AllocByte::Init { byte, prov: None }).collect(),
                 live: true,
             }],
-        };
+        );
         let body_locals = vec![
             u8_ty.clone(),
             Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(slice_arr4_ty) },
@@ -7465,16 +7469,16 @@ mod ptr_and_slice_core_call_tests {
             Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
         let raw_mut_u8 =
             Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
-        let mut mem = MemoryState {
-            next_alloc_id: 2,
-            allocations: vec![Allocation {
+        let mut mem = MemoryState::new(
+            2,
+            vec![Allocation {
                 alloc_id: 1,
                 align_log2: 0,
                 mutability: Mutability::Mut,
                 bytes: vec![AllocByte::Init { byte: 7, prov: None }; 4],
                 live: true,
             }],
-        };
+        );
         let p_max = PtrVal { alloc_id: Some(1), offset_bytes: u64::MAX, width: IntWidth::Isize };
         let p_zero = PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize };
 
@@ -7527,16 +7531,16 @@ mod ptr_and_slice_core_call_tests {
         let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
         let raw_const_u8 =
             Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
-        let mut mem = MemoryState {
-            next_alloc_id: 2,
-            allocations: vec![Allocation {
+        let mut mem = MemoryState::new(
+            2,
+            vec![Allocation {
                 alloc_id: 1,
                 align_log2: 0,
                 mutability: Mutability::Shared,
                 bytes: vec![AllocByte::Init { byte: 1, prov: None }; 4],
                 live: true,
             }],
-        };
+        );
         let op = CoreCallOp::PtrIsNull { mutability: Mutability::Shared, pointee: u8_ty };
         let check = |mem: &mut MemoryState, ptr: PtrVal| {
             call_core_op(
@@ -7568,20 +7572,38 @@ mod ptr_and_slice_core_call_tests {
             check(&mut mem, PtrVal { alloc_id: Some(99), offset_bytes: 0, width: IntWidth::Isize }),
             Err(FaultDetail { kind: FaultKind::Unsupported, .. })
         ));
+        let mut dead_mem = MemoryState::new(
+            2,
+            vec![Allocation {
+                alloc_id: 2,
+                align_log2: 0,
+                mutability: Mutability::Mut,
+                bytes: vec![AllocByte::Init { byte: 1, prov: None }; 4],
+                live: true,
+            }],
+        );
+        dead_mem.deallocate_stack(MemPlace { alloc_id: 2, offset: 0 }).unwrap();
+        assert!(matches!(
+            check(
+                &mut dead_mem,
+                PtrVal { alloc_id: Some(2), offset_bytes: 2, width: IntWidth::Isize }
+            ),
+            Ok(CoreCallValue::Returned(Val::Bool(false)))
+        ));
 
         // Zero-size provenance accesses mirror `PtrIsNull`: one-past-end
         // succeeds, while out-of-bounds or unknown provenance fails closed
         // with `FaultKind::Unsupported`.
-        let mut rw_mem = MemoryState {
-            next_alloc_id: 2,
-            allocations: vec![Allocation {
+        let mut rw_mem = MemoryState::new(
+            2,
+            vec![Allocation {
                 alloc_id: 1,
                 align_log2: 0,
                 mutability: Mutability::Mut,
                 bytes: vec![AllocByte::Init { byte: 1, prov: None }; 4],
                 live: true,
             }],
-        };
+        );
         let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
         let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
         let raw_const_u8 =
