@@ -1867,6 +1867,9 @@ class HostAwareWorkerScalingTests(unittest.TestCase):
         resolve_fn = shell_function(
             self.script_text, "resolve_audit_compile_workers"
         )
+        parse_audit_fn = shell_function(
+            self.script_text, "parse_audit_shard_spec"
+        )
         with tempfile.TemporaryDirectory() as tmpd:
             tmp_path = Path(tmpd)
             bin_dir = tmp_path / "bin"
@@ -1888,7 +1891,7 @@ class HostAwareWorkerScalingTests(unittest.TestCase):
                 env = {
                     k: v
                     for k, v in os.environ.items()
-                    if k != "ANNEAL_COMPILE_WORKERS"
+                    if k not in ("ANNEAL_COMPILE_WORKERS", "AUDIT_SHARD")
                 }
                 env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
                 if preset is not None:
@@ -1898,6 +1901,7 @@ class HostAwareWorkerScalingTests(unittest.TestCase):
                     f"HOST_CPUS={cpus}\n"
                     f"detect_eff_mem_mib() {{ echo {mem_mib}; }}\n"
                     f"{resolve_fn}\n"
+                    f"{parse_audit_fn}\n"
                     f'export SCRATCH_ROOT="{scratch}"\n'
                     "HASH_OPT_ARGS=()\n"
                     "verify_bwrap_sandbox() { :; }\n"
@@ -2648,6 +2652,185 @@ class WsTestShardRebalanceTests(unittest.TestCase):
             self.assertTrue(any("--partition count:1/1" in c for c in s_all))
             self.assertTrue(any("--doc" in c for c in s_all))
             self.assertTrue(any(c.startswith("rustc ") for c in s_all))
+
+
+class AuditShardTests(unittest.TestCase):
+    """Pin `audit` shard parsing, matrix coverage, and behavioral dispatch."""
+
+    def test_parse_audit_shard_spec_accepts_valid_and_rejects_malformed(self) -> None:
+        fn_src = shell_function(
+            SCRIPT.read_text(encoding="utf-8"), "parse_audit_shard_spec"
+        )
+        valid_cases = (
+            ("all", "all "),
+            ("correspondence", "correspondence "),
+            ("pass2-canaries", "pass2-canaries "),
+            ("pass1-1/4", "pass1 1/4"),
+            ("pass1-4/4", "pass1 4/4"),
+        )
+        for spec, expected in valid_cases:
+            with self.subTest(valid=spec):
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        (
+                            f'{fn_src}\nparse_audit_shard_spec "$1"\n'
+                            'printf "%s %s" "$AUDIT_RUN_KIND" "$AUDIT_PASS1_SHARD"'
+                        ),
+                        "parse",
+                        spec,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(proc.stdout, expected)
+
+        for bad in (
+            "",
+            "pass1",
+            "pass1-0/4",
+            "pass1-5/4",
+            "pass1-01/4",
+            "pass1-1/0",
+            "pass1-18446744073709551617/2",
+            "pass1-9999999999999999999/9999999999999999999",
+            "pass2",
+            "unknown",
+        ):
+            with self.subTest(invalid=bad):
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        f'{fn_src}\nparse_audit_shard_spec "$1"',
+                        "parse",
+                        bad,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, bad)
+
+    def test_audit_behavioral_dispatch_isolates_pass1_correspondence_and_canaries(
+        self,
+    ) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        parse_fn = shell_function(text, "parse_audit_shard_spec")
+        audit_body = case_branch(text, "audit").replace(
+            "cp -rL /opt/anneal-nix/lean-toolchain", "mkdir -p"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            cargo_log = tmp_path / "cargo.log"
+            canary_log = tmp_path / "canary.log"
+            stub_cargo = bin_dir / "cargo"
+            stub_cargo.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf '%s\\n' \"$*\" >> '{cargo_log}'\n",
+                encoding="utf-8",
+            )
+            stub_cargo.chmod(0o755)
+            miri_cache = tmp_path / "miri-cache"
+            miri_cache.mkdir()
+
+            def run_audit(shard: str) -> tuple[list[str], list[str]]:
+                cargo_log.unlink(missing_ok=True)
+                canary_log.unlink(missing_ok=True)
+                harness = (
+                    "set -euo pipefail\n"
+                    f"{parse_fn}\n"
+                    f'AUDIT_SHARD="{shard}"\n'
+                    f'ANNEAL_CI_MIRI_CACHE_DIR="{miri_cache}"\n'
+                    "HOST_CPUS=4\n"
+                    "detect_eff_mem_mib() { echo 15984; }\n"
+                    "resolve_audit_compile_workers() { :; }\n"
+                    f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                    "HASH_OPT_ARGS=()\n"
+                    "verify_bwrap_sandbox() { :; }\n"
+                    "apply_bundle_env() { export ANNEAL_TEST_INSTALL_ROOT=/fake; }\n"
+                    f"run_pass2_canaries_check() {{ printf '%s\\n' \"$*\" >> '{canary_log}'; }}\n"
+                    f"{audit_body}\n"
+                )
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", harness],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                c_lines = (
+                    cargo_log.read_text(encoding="utf-8").splitlines()
+                    if cargo_log.exists()
+                    else []
+                )
+                k_lines = (
+                    canary_log.read_text(encoding="utf-8").splitlines()
+                    if canary_log.exists()
+                    else []
+                )
+                return c_lines, k_lines
+
+            c_p1, k_p1 = run_audit("pass1-2/4")
+            self.assertEqual(len(c_p1), 1)
+            self.assertIn("--pass1-theory-shard 2/4", c_p1[0])
+            self.assertNotIn("--miri-cache-dir", c_p1[0])
+            self.assertNotIn("--require-correspondence", c_p1[0])
+            self.assertEqual(k_p1, [])
+
+            c_corr, k_corr = run_audit("correspondence")
+            self.assertEqual(len(c_corr), 1)
+            self.assertIn("--correspondence-only", c_corr[0])
+            self.assertIn("--require-correspondence", c_corr[0])
+            self.assertIn(f"--miri-cache-dir {miri_cache}", c_corr[0])
+            self.assertEqual(k_corr, [])
+
+            c_can, k_can = run_audit("pass2-canaries")
+            self.assertEqual(c_can, [])
+            self.assertEqual(len(k_can), 1)
+            self.assertIn(f"--miri-cache-dir {miri_cache}", k_can[0])
+
+            c_all, k_all = run_audit("all")
+            self.assertEqual(len(c_all), 1)
+            self.assertIn("--require-correspondence", c_all[0])
+            self.assertNotIn("--correspondence-only", c_all[0])
+            self.assertNotIn("--pass1-theory-shard", c_all[0])
+            self.assertEqual(len(k_all), 1)
+
+            # An explicit empty AUDIT_SHARD="" must fail closed instead of
+            # silently defaulting to "all".
+            empty_harness = (
+                "set -euo pipefail\n"
+                f"{parse_fn}\n"
+                'AUDIT_SHARD=""\n'
+                f'ANNEAL_CI_MIRI_CACHE_DIR="{miri_cache}"\n'
+                "HOST_CPUS=4\n"
+                "detect_eff_mem_mib() { echo 15984; }\n"
+                "resolve_audit_compile_workers() { :; }\n"
+                f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                "HASH_OPT_ARGS=()\n"
+                "verify_bwrap_sandbox() { :; }\n"
+                "apply_bundle_env() { export ANNEAL_TEST_INSTALL_ROOT=/fake; }\n"
+                "run_pass2_canaries_check() { :; }\n"
+                f"{audit_body}\n"
+            )
+            empty_res = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c", empty_harness],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(empty_res.returncode, 0)
+            self.assertIn("invalid AUDIT_SHARD", empty_res.stderr)
 
 
 if __name__ == "__main__":

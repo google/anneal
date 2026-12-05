@@ -725,7 +725,19 @@ inputs = [
   ] },
 ]
 command = ["./ci/run_anneal_check.sh", "audit"]
-env = { ANNEAL_CI_MIRI_CACHE_DIR = "/ci-cache/miri" }
+env = { ANNEAL_CI_MIRI_CACHE_DIR = "/ci-cache/miri", AUDIT_SHARD = "${matrix.shard}" }
+# `correspondence` sorts lexicographically before `pass1-*` and
+# `pass2-canaries` so `ci-core`'s `winning_cache_updaters` always selects the
+# Pass 2 shard to publish `miri-v1` on a cold cache miss while keeping
+# `anneal-audit` the sole check on `anneal-audit-lite`.
+matrix = { shard = [
+  "correspondence",
+  "pass1-1/4",
+  "pass1-2/4",
+  "pass1-3/4",
+  "pass1-4/4",
+  "pass2-canaries",
+] }
 
 [[checks]]
 id = "anneal-guard-mutation"

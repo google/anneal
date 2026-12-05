@@ -23,7 +23,7 @@ use std::{
 };
 
 use anneal_audit::{
-    CandidateFeature, Checker, ImportEdge, InspectorRequest, Json, MiriClosureEntry,
+    AuditScope, CandidateFeature, Checker, ImportEdge, InspectorRequest, Json, MiriClosureEntry,
     ModuleArtifacts, PARTS, TrustTier, bundle, check_cargo_boundary, default_lean_path,
     ensure_miri_cache_outside_checkout, scan_lean_tree, sha256_bytes, sha256_file,
     verify_sysroot_foundation_dir,
@@ -41,6 +41,8 @@ use common::{
     repo_root, run_lean_script,
 };
 
+#[path = "boundary_audit/audit_sharding.rs"]
+mod audit_sharding;
 #[path = "boundary_audit/bundle_parity_and_dag.rs"]
 mod bundle_parity_and_dag;
 #[path = "boundary_audit/cargo_boundary.rs"]

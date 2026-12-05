@@ -440,8 +440,8 @@ class Pass2CanariesStaticTests(unittest.TestCase):
                 "--check-static",
             ),
             (
-                '    run_pass2_canaries_check \\\n      --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean"',
-                '    run_pass2_canaries_check \\\n      "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean"',
+                '      run_pass2_canaries_check \\\n        --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean"',
+                '      run_pass2_canaries_check \\\n        "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean"',
                 "with --lean",
             ),
         )
@@ -454,6 +454,65 @@ class Pass2CanariesStaticTests(unittest.TestCase):
                     orig_sh = run_sh.read_text(encoding="utf-8")
                     self.assertIn(old_s, orig_sh)
                     run_sh.write_text(orig_sh.replace(old_s, new_s, 1), encoding="utf-8")
+                    errs = cpc.check_static_invariants(root)
+                    self.assertTrue(any(expect in e for e in errs), errs)
+
+        # Dropping --lean or commenting out run_pass2_canaries_check in ONLY
+        # the sharded `pass2-canaries` branch must also fail closed.
+        lean_call = (
+            '      run_pass2_canaries_check \\\n'
+            '        --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean"'
+        )
+        for label, new_call, expect in (
+            (
+                "drop-lean-pass2-canaries-shard",
+                '      run_pass2_canaries_check \\\n'
+                '        "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean"',
+                "with --lean",
+            ),
+            (
+                "comment-pass2-canaries-shard",
+                '      # run_pass2_canaries_check \\\n'
+                '      #   --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean"',
+                "branch 'pass2-canaries'",
+            ),
+        ):
+            with self.subTest(sharded_mutation=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _copy_minimal_repo_for_static(root)
+                    run_sh = root / "ci/run_anneal_check.sh"
+                    orig_sh = run_sh.read_text(encoding="utf-8")
+                    self.assertGreaterEqual(orig_sh.count(lean_call), 2)
+                    head, tail = orig_sh.rsplit(lean_call, 1)
+                    run_sh.write_text(head + new_call + tail, encoding="utf-8")
+                    errs = cpc.check_static_invariants(root)
+                    self.assertTrue(any(expect in e for e in errs), errs)
+
+        # Dropping 'pass2-canaries' from anneal-audit.matrix.shard or dropping
+        # env.AUDIT_SHARD = "${matrix.shard}" must fail closed.
+        for old_t, new_t, expect in (
+            (
+                '"pass2-canaries"',
+                '"other-shard"',
+                "matrix.shard must include 'pass2-canaries'",
+            ),
+            (
+                'AUDIT_SHARD = "${matrix.shard}"',
+                'AUDIT_SHARD = "pass1-1/4"',
+                'env.AUDIT_SHARD = "${matrix.shard}"',
+            ),
+        ):
+            with self.subTest(matrix_mutation=old_t):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _copy_minimal_repo_for_static(root)
+                    checks = root / "ci/checks.toml"
+                    orig_toml = checks.read_text(encoding="utf-8")
+                    self.assertIn(old_t, orig_toml)
+                    checks.write_text(
+                        orig_toml.replace(old_t, new_t, 1), encoding="utf-8"
+                    )
                     errs = cpc.check_static_invariants(root)
                     self.assertTrue(any(expect in e for e in errs), errs)
 
