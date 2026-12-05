@@ -11,6 +11,12 @@ import Experimental.IsaGenericLiveJit.IsaCore
 import Experimental.IsaGenericLiveJit.Generic
 import Experimental.IsaGenericLiveJit.Riscv
 import Experimental.IsaGenericLiveJit.RiscvStencil
+import Experimental.IsaGenericLiveJit.X86_64
+import Experimental.IsaGenericLiveJit.X86_64Stencil
+import Experimental.IsaGenericLiveJit.AArch64
+import Experimental.IsaGenericLiveJit.AArch64Stencil
+import Experimental.IsaGenericLiveJit.Arm32
+import Experimental.IsaGenericLiveJit.Arm32Stencil
 
 /-!
 Module-wide kernel hygiene and axiom audit for
@@ -35,6 +41,12 @@ private def auditedModules : List (Name × Bool) :=
   , (`Experimental.IsaGenericLiveJit.Generic, false)
   , (`Experimental.IsaGenericLiveJit.Riscv, true)
   , (`Experimental.IsaGenericLiveJit.RiscvStencil, true)
+  , (`Experimental.IsaGenericLiveJit.X86_64, true)
+  , (`Experimental.IsaGenericLiveJit.X86_64Stencil, true)
+  , (`Experimental.IsaGenericLiveJit.AArch64, true)
+  , (`Experimental.IsaGenericLiveJit.AArch64Stencil, true)
+  , (`Experimental.IsaGenericLiveJit.Arm32, true)
+  , (`Experimental.IsaGenericLiveJit.Arm32Stencil, true)
   ]
 
 private def zeroAxiomDecls : List Name :=
@@ -61,6 +73,15 @@ private def zeroAxiomDecls : List Name :=
   , ``Experimental.IsaGenericLiveJit.RiscvStencil.decA
   , ``Experimental.IsaGenericLiveJit.RiscvStencil.decE
   , ``Experimental.IsaGenericLiveJit.RiscvStencil.decS
+  , ``Experimental.IsaGenericLiveJit.X86_64.opDesc_coherent
+  , ``Experimental.IsaGenericLiveJit.X86_64.prefixUniq
+  , ``Experimental.IsaGenericLiveJit.X86_64.encodeLen
+  , ``Experimental.IsaGenericLiveJit.AArch64.opDesc_coherent
+  , ``Experimental.IsaGenericLiveJit.AArch64.prefixUniq
+  , ``Experimental.IsaGenericLiveJit.AArch64.encodeLen
+  , ``Experimental.IsaGenericLiveJit.Arm32.opDesc_coherent
+  , ``Experimental.IsaGenericLiveJit.Arm32.prefixUniq
+  , ``Experimental.IsaGenericLiveJit.Arm32.encodeLen
   ]
 
 private def propextMaxDecls : List Name :=
@@ -80,6 +101,45 @@ private def propextMaxDecls : List Name :=
   , ``Experimental.IsaGenericLiveJit.RiscvStencil.oob_rejected
   , ``Experimental.IsaGenericLiveJit.RiscvStencil.unsorted_rejected
   , ``Experimental.IsaGenericLiveJit.RiscvStencil.real_accepted
+  , ``Experimental.IsaGenericLiveJit.X86_64.sem_to_run
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.dec_andEdi
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.dec_andEcx
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.dec_shrRsi
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.zcStencil
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.zc_gate_sound
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.zc_fallback_sound
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.zc_hw_transfer
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.zc_hw_transfer_unbounded
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.zc_gate_accepts_32_16
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.zc_gate_rejects_flip
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.zc_gate_rejects_domain
+  , ``Experimental.IsaGenericLiveJit.X86_64Stencil.int3_image_uncertifiable
+  , ``Experimental.IsaGenericLiveJit.AArch64.sem_to_run
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.decA
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.decE
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.decS
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.zcStencil
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.zc_gate_sound
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.zc_fallback_sound
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.zc_hw_transfer
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.zc_hw_transfer_unbounded
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.zc_gate_accepts_16_32
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.zc_gate_rejects_flip
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.zc_gate_rejects_domain
+  , ``Experimental.IsaGenericLiveJit.AArch64Stencil.zeros_image_uncertifiable
+  , ``Experimental.IsaGenericLiveJit.Arm32.sem_to_run
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.decA
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.decE
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.decS
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.zcStencil
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.zc_gate_sound
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.zc_fallback_sound
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.zc_hw_transfer
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.zc_hw_transfer_unbounded
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.zc_gate_accepts_32_16
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.zc_gate_rejects_flip
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.zc_gate_rejects_domain
+  , ``Experimental.IsaGenericLiveJit.Arm32Stencil.udf_image_uncertifiable
   ]
 
 private def nameContains (n : Name) (sub : String) : Bool :=

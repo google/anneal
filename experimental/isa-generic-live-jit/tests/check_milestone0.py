@@ -30,6 +30,7 @@ REQUIRED_FILES = (
     "ci.sh",
     "tests/check_milestone0.py",
     "tests/verify_lean.py",
+    "tests/qemu_diff_and_bench.py",
     "lean/IsaCore.lean",
     "lean/IsaCore/Outcome.lean",
     "lean/IsaCore/OpDesc.lean",
@@ -38,6 +39,12 @@ REQUIRED_FILES = (
     "lean/Generic.lean",
     "lean/Riscv.lean",
     "lean/RiscvStencil.lean",
+    "lean/X86_64.lean",
+    "lean/X86_64Stencil.lean",
+    "lean/AArch64.lean",
+    "lean/AArch64Stencil.lean",
+    "lean/Arm32.lean",
+    "lean/Arm32Stencil.lean",
     "lean/Audit.lean",
     "rust/Cargo.toml",
     "rust/src/lib.rs",
@@ -52,6 +59,7 @@ REQUIRED_FILES = (
     "runtime/src/icache.rs",
     "runtime/src/unwind.rs",
     "runtime/src/epoch.rs",
+    "runtime/examples/bench_and_emit.rs",
     "runtime/tests/runtime_mdwe_and_dispatch.rs",
 )
 
@@ -98,6 +106,21 @@ FORBIDDEN_LEAN_TOKENS: tuple[tuple[str, re.Pattern[str]], ...] = (
 NAMESPACE_DECL_RE = re.compile(r"(?m)^\s*namespace\s+([A-Za-z0-9_.]+)\b")
 LEAN_IMPORT_RE = re.compile(
     r"(?m)^\s*(?:(?:public|private|meta)\s+)*import\s+(?:all\s+)?([A-Za-z0-9_.]+)\b"
+)
+
+ISA_CARTRIDGE_GROUPS: dict[str, tuple[str, ...]] = {
+    "riscv": ("Riscv", "RiscvStencil"),
+    "x86_64": ("X86_64", "X86_64Stencil"),
+    "aarch64": ("AArch64", "AArch64Stencil"),
+    "arm32": ("Arm32", "Arm32Stencil"),
+}
+
+ISA_MODULE_TO_GROUP: dict[str, str] = {
+    mod: grp for grp, mods in ISA_CARTRIDGE_GROUPS.items() for mod in mods
+}
+
+CARTRIDGE_LEAN_FILES: frozenset[str] = frozenset(
+    f"lean/{mod}.lean" for mod in ISA_MODULE_TO_GROUP
 )
 
 
@@ -155,14 +178,31 @@ def _strip_lean_comments_and_strings(text: str) -> str:
 def _check_lean_namespaces_and_imports(
     rel: str, code: str, errors: list[str]
 ) -> None:
-    """Enforce `Experimental.IsaGenericLiveJit.*` namespace/import discipline."""
+    """Enforce `Experimental.IsaGenericLiveJit.*` namespace and cartridge isolation."""
     prefix = "Experimental.IsaGenericLiveJit"
+    file_mod = rel[len("lean/") : -len(".lean")] if rel.startswith("lean/") else ""
+    own_group = ISA_MODULE_TO_GROUP.get(file_mod)
+    is_core = rel == "lean/Generic.lean" or rel.startswith("lean/IsaCore")
+
     for m in LEAN_IMPORT_RE.finditer(code):
         mod = m.group(1)
         if mod.lower().startswith("experimental.") and not mod.startswith(
             prefix + "."
         ):
             errors.append(f"{rel}: forbidden experimental import `{mod}`")
+        if mod.startswith(prefix + "."):
+            sub = mod[len(prefix) + 1 :]
+            imported_group = ISA_MODULE_TO_GROUP.get(sub)
+            if imported_group is not None:
+                if is_core:
+                    errors.append(
+                        f"{rel}: core module must not import ISA cartridge `{mod}`"
+                    )
+                elif own_group is not None and imported_group != own_group:
+                    errors.append(
+                        f"{rel}: ISA cartridge `{own_group}` must not import "
+                        f"sibling ISA cartridge `{mod}`"
+                    )
     # Barrel `IsaCore.lean` only re-exports submodules; `Audit.lean` is a
     # script.
     if rel in ("lean/IsaCore.lean", "lean/Audit.lean"):
@@ -284,14 +324,17 @@ def main() -> int:
                 if m:
                     errors.append(f"{rel}: forbidden Lean token ({label})")
             _check_lean_namespaces_and_imports(rel, code, errors)
-            if (rel.endswith("/Riscv.lean") or rel.endswith("/RiscvStencil.lean")) and (
+            if rel in CARTRIDGE_LEAN_FILES and (
                 "&&&" in code
                 or "|||" in code
                 or "UInt64.land" in code
                 or "UInt64.lor" in code
+                or "UInt32.land" in code
+                or "UInt32.lor" in code
             ):
                 errors.append(
-                    f"{rel}: use Nat.land/Nat.lor + UInt64.ofNat instead of Quot.sound UInt64 bitwise ops"
+                    f"{rel}: use Nat.land/Nat.lor + UInt64.ofNat/UInt32.ofNat "
+                    f"instead of Quot.sound bitwise ops"
                 )
 
     if errors:
