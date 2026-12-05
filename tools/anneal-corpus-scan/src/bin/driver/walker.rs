@@ -1,0 +1,901 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! MIR body, constant, and drop-glue walker for `anneal-corpus-scan-driver`.
+
+use std::collections::BTreeSet;
+
+use anneal_corpus_scan::{RawFunctionInput, UnsafeOpClass as UnsafeCls};
+use rustc_abi::Size;
+use rustc_hir::{LangItem, def_id::DefId};
+use rustc_middle::{
+    mir::{
+        self,
+        interpret::{GlobalAlloc, Scalar},
+        visit::Visitor as _,
+    },
+    ty::{self, Mutability, Ty, TyCtxt, TypeVisitableExt, TypingEnv},
+};
+use rustc_span::{Span, def_id::LocalDefId};
+
+use crate::{SpanCtx, blk, classify, ctfe, uop};
+
+const MAX_WALK_DEPTH: u32 = 256;
+const PROV_B: &str = "operand_const_static_fn_vtable_typeid_prov";
+const PLACE_B: &str = "proj_subslice_opaquecast_subtype_unwrap_binder";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Read,
+    Move,
+    Write,
+    Ref,
+    Addr,
+}
+
+fn is_ordering_enum(tcx: TyCtxt<'_>, adt: ty::AdtDef<'_>, args: ty::GenericArgsRef<'_>) -> bool {
+    !adt.did().is_local()
+        && Some(adt.did().krate) == ctfe::sysroot_core_crate(tcx)
+        && args.is_empty()
+        && tcx.is_lang_item(adt.did(), LangItem::OrderingEnum)
+}
+
+// Unified drop-glue predicate returning `Some(needs_drop_v2)` iff supported.
+fn check_drop_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    t: Ty<'tcx>,
+    visiting: &mut Vec<DefId>,
+    depth: u32,
+) -> Option<bool> {
+    if depth > MAX_WALK_DEPTH {
+        return None;
+    }
+    let next = depth + 1;
+    Some(match *t.kind() {
+        ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => false,
+        ty::Ref(..) | ty::RawPtr(..) => false,
+        ty::Slice(e) => check_drop_ty(tcx, tenv, e, visiting, next)?,
+        ty::Array(e, len) => {
+            check_drop_ty(tcx, tenv, e, visiting, next)? && len.try_to_target_usize(tcx)? != 0
+        }
+        ty::Tuple(ts) => ts
+            .iter()
+            .try_fold(false, |a, e| Some(a | check_drop_ty(tcx, tenv, e, visiting, next)?))?,
+        ty::Adt(adt, args) => {
+            if adt.is_manually_drop() {
+                return None;
+            }
+            if let Some(inner) = classify::is_box_ty(tcx, t).or_else(|| classify::is_vec_ty(tcx, t))
+            {
+                let _ = check_drop_ty(tcx, tenv, inner, visiting, next)?;
+                return Some(true);
+            }
+            if args.len() == 1
+                && ((adt.is_enum() && classify::is_core_opt(tcx, adt.did()))
+                    || classify::is_core_range(tcx, adt.did()))
+            {
+                return check_drop_ty(tcx, tenv, args[0].as_type()?, visiting, next);
+            }
+            if is_ordering_enum(tcx, adt, args)
+                || (adt.did().is_local()
+                    && adt.is_enum()
+                    && args.is_empty()
+                    && !adt.has_dtor(tcx)
+                    && adt.variants().iter().all(|v| v.fields.is_empty()))
+            {
+                return Some(false);
+            }
+            if !adt.did().is_local()
+                || !adt.is_struct()
+                || adt.has_dtor(tcx)
+                || !args.is_empty()
+                || visiting.contains(&adt.did())
+            {
+                return None;
+            }
+            visiting.push(adt.did());
+            let any = adt.all_fields().try_fold(false, |a, f| {
+                let ft = tcx.try_normalize_erasing_regions(tenv, f.ty(tcx, args)).ok()?;
+                Some(a | check_drop_ty(tcx, tenv, ft, visiting, next)?)
+            })?;
+            visiting.pop();
+            any
+        }
+        _ => return None,
+    })
+}
+
+fn unsize_ok<'a>(src: Ty<'a>, dst: Ty<'a>) -> bool {
+    match (*src.kind(), *dst.kind()) {
+        (ty::Ref(_, s, sm), ty::Ref(_, d, dm)) | (ty::RawPtr(s, sm), ty::RawPtr(d, dm)) => {
+            !matches!((sm, dm), (Mutability::Not, Mutability::Mut))
+                && matches!((*s.kind(), *d.kind()), (ty::Array(e1, _), ty::Slice(e2)) if e1 == e2)
+        }
+        _ => false,
+    }
+}
+
+struct BodyWalker<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    body: &'a mir::Body<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    rec: &'a mut RawFunctionInput,
+    promoted_box: &'a BTreeSet<mir::Local>,
+    promoted: BTreeSet<mir::Local>,
+}
+
+impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
+    fn blk(&mut self, id: &str) {
+        blk(self.rec, id);
+    }
+
+    fn uop(&mut self, class: UnsafeCls, id: &str, sp: Span) {
+        uop(self.rec, class, id, sp);
+    }
+
+    fn fail(&mut self, class: UnsafeCls, id: &str, sp: Span) {
+        self.blk(id);
+        self.uop(class, id, sp);
+    }
+
+    fn chk_unwind(&mut self, u: mir::UnwindAction) {
+        if matches!(u, mir::UnwindAction::Cleanup(_)) {
+            self.blk("term_unwind_and_cleanup_blocks");
+        }
+    }
+
+    fn sized(&self, t: Ty<'tcx>) -> bool {
+        t.is_sized(self.tcx, self.tenv)
+    }
+
+    fn layout(&self, t: Ty<'tcx>) -> Option<rustc_abi::TyAndLayout<'tcx, Ty<'tcx>>> {
+        self.tcx.layout_of(self.tenv.as_query_input(t)).ok()
+    }
+
+    fn ptr_to_ptr_ok(&self, src: Ty<'tcx>, dst: Ty<'tcx>) -> bool {
+        match (*src.kind(), *dst.kind()) {
+            (ty::RawPtr(_, Mutability::Not), ty::RawPtr(_, Mutability::Mut)) => false,
+            (ty::RawPtr(s, _), ty::RawPtr(d, _)) => match (*s.kind(), *d.kind()) {
+                (ty::Slice(e1), ty::Slice(e2)) => e1 == e2,
+                _ => self.sized(s) && self.sized(d),
+            },
+            _ => false,
+        }
+    }
+
+    fn drop_glue_ok(&self, dropped: &mir::Place<'tcx>) -> bool {
+        let base = self.body.local_decls[dropped.local].ty;
+        let place_ok = match dropped.projection.as_slice() {
+            [] => true,
+            [mir::ProjectionElem::Deref] => matches!(
+                *base.kind(),
+                ty::Ref(_, pt, Mutability::Mut)
+                    if classify::is_vec_ty(self.tcx, pt).is_some()
+                        || classify::is_box_ty(self.tcx, pt).is_some()
+            ),
+            _ => false,
+        };
+        let dt = dropped.ty(&self.body.local_decls, self.tcx).ty;
+        if !place_ok || dt.has_non_region_param() || dt.has_aliases() || dt.references_error() {
+            return false;
+        }
+        let needs = dt.needs_drop(self.tcx, self.tenv);
+        check_drop_ty(self.tcx, self.tenv, dt, &mut Vec::new(), 0) == Some(needs)
+            && (needs
+                || matches!(
+                    ty::Instance::resolve_drop_glue(self.tcx, dt).def,
+                    ty::InstanceKind::DropGlue(_, None)
+                ))
+    }
+
+    fn opt_downcast_inner(&self, cur: Ty<'tcx>, var: usize) -> Option<Ty<'tcx>> {
+        match *cur.kind() {
+            ty::Adt(a, al) if var == 1 && classify::is_core_opt(self.tcx, a.did()) => {
+                al.first().and_then(|g| g.as_type())
+            }
+            _ => None,
+        }
+    }
+
+    fn place(&mut self, p: &mir::Place<'tcx>, sp: Span, role: Role) {
+        use mir::ProjectionElem as PE;
+        let mut cur = self.body.local_decls[p.local].ty;
+        if role == Role::Move && !p.projection.is_empty() {
+            let proj = p.projection.as_slice();
+            let tup = matches!(proj, [PE::Field(..)]) && matches!(*cur.kind(), ty::Tuple(..));
+            let field_dc = proj.iter().all(|e| matches!(e, PE::Field(..) | PE::Downcast(..)));
+            let tup_nested = proj.len() >= 2
+                && matches!(proj.first(), Some(PE::Field(..)))
+                && field_dc
+                && proj[1..].iter().any(|e| matches!(e, PE::Downcast(..)))
+                && matches!(*cur.kind(), ty::Tuple(..));
+            let opt = self.opt_downcast_inner(cur, 1).is_some()
+                && !self.promoted.contains(&p.local)
+                && matches!(proj, [PE::Downcast(_, v), PE::Field(f, _)] if v.as_usize() == 1 && f.as_usize() == 0);
+            let field_chain = matches!(proj.first(), Some(PE::Field(..)))
+                && field_dc
+                && has_v2_layout(self.tcx, self.tenv, cur);
+            if !tup && !tup_nested && !opt && !field_chain {
+                self.blk(PLACE_B);
+            }
+        }
+        let promoted_ref = self.promoted_box.contains(&p.local);
+        let (mut saw_deref, mut saw_slice, mut saw_dc) = (false, false, false);
+        for (i, e) in p.projection.iter().enumerate() {
+            match e {
+                PE::Deref => {
+                    let deref = match *cur.kind() {
+                        ty::Ref(_, pt, m) | ty::RawPtr(pt, m) => Some((pt, m)),
+                        _ => None,
+                    };
+                    if i != 0
+                        || saw_dc
+                        || (role == Role::Write && !deref.is_some_and(|(_, m)| m.is_mut()))
+                        || (!matches!(role, Role::Ref | Role::Addr)
+                            && !matches!(p.projection.get(i + 1), Some(PE::Index(_)))
+                            && !deref.is_some_and(|(pt, _)| self.sized(pt)))
+                    {
+                        self.blk(PLACE_B);
+                    }
+                    saw_deref = true;
+                    saw_slice = deref.is_some_and(|(pt, _)| !self.sized(pt));
+                    if !promoted_ref && cur.is_raw_ptr() {
+                        self.uop(UnsafeCls::RawPtrDeref, "ty_raw_ptr_single_level", sp);
+                    }
+                }
+                PE::Field(f, _) if saw_dc => {
+                    if f.as_usize() != 0 {
+                        self.blk(PLACE_B);
+                    }
+                    saw_dc = false;
+                }
+                PE::Field(..) if matches!(cur.kind(), ty::Adt(a, _) if a.is_union()) => {
+                    self.fail(UnsafeCls::UnionFieldAccess, "ty_union", sp);
+                }
+                PE::Field(..) => {}
+                PE::Index(idx) => {
+                    if saw_dc
+                        || self.body.local_decls[idx].ty != self.tcx.types.usize
+                        || !matches!(*cur.kind(), ty::Array(..) | ty::Slice(..))
+                    {
+                        self.blk(PLACE_B);
+                    }
+                }
+                PE::ConstantIndex { offset, min_length, from_end } => {
+                    let cidx_ok = match *cur.kind() {
+                        ty::Array(_, c) => c.try_to_target_usize(self.tcx).is_some_and(|l| {
+                            l >= min_length
+                                && if from_end { offset > 0 && offset <= l } else { offset < l }
+                        }),
+                        _ => false,
+                    };
+                    if saw_dc || !cidx_ok {
+                        self.blk(PLACE_B);
+                    }
+                }
+                PE::Downcast(_, v) => {
+                    let inner = self.opt_downcast_inner(cur, v.as_usize());
+                    let bad_mem =
+                        (saw_deref || self.promoted.contains(&p.local) || role == Role::Ref)
+                            && (saw_slice
+                                || inner.is_some_and(|it| {
+                                    it.is_bool()
+                                        || it.is_unit()
+                                        || classify::is_vec_ty(self.tcx, it).is_some_and(|ev| {
+                                            !self.layout(ev).is_some_and(|l| {
+                                                !l.is_unsized() && l.size > Size::ZERO
+                                            })
+                                        })
+                                }));
+                    if inner.is_none()
+                        || role == Role::Addr
+                        || saw_dc
+                        || (saw_deref && role == Role::Write)
+                        || bad_mem
+                    {
+                        self.blk(PLACE_B);
+                    }
+                    saw_dc = true;
+                }
+                _ => self.blk(PLACE_B),
+            }
+            cur = mir::PlaceTy::from_ty(cur).projection_ty(self.tcx, e).ty;
+        }
+        if saw_dc {
+            self.blk(PLACE_B);
+        }
+    }
+
+    fn operand(&mut self, op: &mir::Operand<'tcx>, sp: Span) {
+        let c = match op {
+            mir::Operand::Copy(p) => return self.place(p, sp, Role::Read),
+            mir::Operand::Move(p) => return self.place(p, sp, Role::Move),
+            mir::Operand::RuntimeChecks(_) => return self.blk("operand_runtime_checks"),
+            mir::Operand::Constant(c) => c,
+        };
+        if c.const_.has_non_region_param() || c.const_.has_aliases() {
+            return self.blk("ty_param_const_generic");
+        }
+        let raw_ty = c.const_.ty();
+        let cv = match c.const_ {
+            mir::Const::Val(cv, _) => cv,
+            mir::Const::Unevaluated(uv, _) => {
+                match self.tcx.const_eval_resolve(self.tenv, uv, sp) {
+                    Ok(cv) => cv,
+                    Err(_) => return self.blk(PROV_B),
+                }
+            }
+            mir::Const::Ty(_, ct) => match ct.kind() {
+                ty::ConstKind::Value(v) => self.tcx.valtree_to_const_val(v),
+                _ => return self.blk(PROV_B),
+            },
+        };
+        if let mir::ConstValue::Scalar(Scalar::Ptr(p, _)) = cv
+            && let Some(GlobalAlloc::Static(d)) =
+                self.tcx.try_get_global_alloc(p.provenance.alloc_id())
+            && (self.tcx.is_mutable_static(d) || self.tcx.is_foreign_item(d))
+        {
+            self.uop(UnsafeCls::StaticMutThreadLocal, "item_statics_and_static_mut", sp);
+        }
+        if matches!(raw_ty.kind(), ty::Float(_)) {
+            self.blk("ty_floats");
+        }
+        let ok = match (raw_ty.kind(), cv) {
+            (
+                ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_),
+                mir::ConstValue::Scalar(Scalar::Int(_)),
+            ) => true,
+            (ty::Tuple(ts), mir::ConstValue::ZeroSized) => ts.is_empty(),
+            (
+                ty::Adt(a, al),
+                mir::ConstValue::Scalar(Scalar::Int(_)) | mir::ConstValue::ZeroSized,
+            ) => {
+                is_ordering_enum(self.tcx, *a, al)
+                    || (a.did().is_local()
+                        && a.is_enum()
+                        && al.is_empty()
+                        && !a.has_dtor(self.tcx)
+                        && !a.variants().is_empty()
+                        && a.variants().iter().all(|v| v.fields.is_empty()))
+            }
+            _ => false,
+        };
+        if !ok {
+            self.blk(PROV_B);
+        }
+    }
+
+    fn cast(
+        &mut self,
+        lhs: Option<&mir::Place<'tcx>>,
+        kind: &mir::CastKind,
+        op: &mir::Operand<'tcx>,
+        to_ty: Ty<'tcx>,
+        sp: Span,
+    ) {
+        use UnsafeCls::TransmutePtrIntCast as UnsafeTransmute;
+        use mir::CastKind as K;
+        use rustc_middle::ty::adjustment::PointerCoercion as PC;
+        // RUSTC-WORKAROUND(#4367): skip BoxAsRef promoted deref transmute,
+        // checking the peeled prefix matches extract.rs.
+        let skip = matches!(kind, K::Transmute)
+            && lhs.is_some_and(|l| l.projection.is_empty() && self.promoted_box.contains(&l.local));
+        if skip {
+            if let mir::Operand::Copy(p) | mir::Operand::Move(p) = op
+                && p.projection.len() >= 2
+            {
+                let pre = &p.projection[..p.projection.len() - 2];
+                let bad_pre = pre.iter().enumerate().any(|(i, e)| {
+                    !matches!(e, mir::ProjectionElem::Field(..))
+                        && !(i == 0 && matches!(e, mir::ProjectionElem::Deref))
+                }) || (matches!(op, mir::Operand::Move(_)) && !pre.is_empty());
+                if bad_pre {
+                    self.blk(PLACE_B);
+                }
+            }
+        } else {
+            self.operand(op, sp);
+        }
+        let src_ty = op.ty(&self.body.local_decls, self.tcx);
+        match kind {
+            K::IntToInt => {}
+            K::Transmute if skip => {}
+            K::PtrToPtr => {
+                self.uop(UnsafeTransmute, "cast_ptr_to_ptr", sp);
+                if !self.ptr_to_ptr_ok(src_ty, to_ty) {
+                    self.blk("cast_transmute_and_box_as_raw_ptr");
+                }
+            }
+            K::PointerWithExposedProvenance => {
+                if src_ty != self.tcx.types.usize
+                    || !to_ty.builtin_deref(true).is_some_and(|pt| self.sized(pt))
+                {
+                    self.blk("cast_transmute_and_box_as_raw_ptr");
+                }
+                self.uop(UnsafeTransmute, "cast_pointer_with_exposed_provenance", sp);
+            }
+            K::PointerExposeProvenance => {
+                self.fail(UnsafeTransmute, "cast_pointer_expose_provenance", sp)
+            }
+            K::Transmute => self.fail(UnsafeTransmute, "cast_transmute_and_box_as_raw_ptr", sp),
+            K::FloatToInt | K::FloatToFloat | K::IntToFloat => self.blk("cast_float_numeric"),
+            K::PointerCoercion(PC::Unsize, _) => {
+                if to_ty.builtin_deref(true).is_some_and(|t| matches!(t.kind(), ty::Dynamic(..))) {
+                    self.blk("cast_fnptr_and_coercions");
+                    self.blk("trait_objects_and_vtables");
+                } else if !unsize_ok(src_ty, to_ty) {
+                    self.blk("cast_fnptr_and_coercions");
+                }
+            }
+            K::FnPtrToPtr
+            | K::PointerCoercion(
+                PC::ReifyFnPointer(_) | PC::UnsafeFnPointer | PC::ClosureFnPointer(..),
+                _,
+            ) => self.fail(UnsafeTransmute, "cast_fnptr_and_coercions", sp),
+            K::PointerCoercion(..) | K::Subtype => self.blk("cast_fnptr_and_coercions"),
+        }
+    }
+
+    fn rvalue(&mut self, lhs: Option<&mir::Place<'tcx>>, rv: &mir::Rvalue<'tcx>, sp: Span) {
+        use mir::Rvalue as RV;
+        const AGG_B: &str = "rvalue_aggregate_closure_coroutine_rawptr_union_enum";
+        match rv {
+            RV::Use(op, _) | RV::UnaryOp(_, op) => self.operand(op, sp),
+            RV::Repeat(op, c) => {
+                self.operand(op, sp);
+                if c.try_to_target_usize(self.tcx).is_none() {
+                    self.blk("ty_param_const_generic");
+                }
+            }
+            RV::Ref(_, bk, p) => {
+                if !matches!(bk, mir::BorrowKind::Shared | mir::BorrowKind::Mut { .. }) {
+                    self.blk("rvalue_len_copy_for_deref_wrap_binder_reborrow_shallow_box");
+                }
+                self.place(p, sp, Role::Ref);
+            }
+            RV::RawPtr(rk, p) => {
+                self.place(p, sp, Role::Addr);
+                if !matches!(rk, mir::RawPtrKind::FakeForPtrMetadata) {
+                    self.uop(UnsafeCls::RawPtrDeref, "rvalue_raw_ptr_address_of_and_fake_meta", sp);
+                }
+            }
+            RV::Discriminant(p) => self.place(p, sp, Role::Read),
+            RV::ThreadLocalRef(_) => {
+                self.fail(UnsafeCls::StaticMutThreadLocal, "rvalue_thread_local_ref", sp);
+            }
+            RV::Cast(k, op, to_ty) => self.cast(lhs, k, op, *to_ty, sp),
+            RV::BinaryOp(op, ops) => {
+                use mir::BinOp as BO;
+                self.operand(&ops.0, sp);
+                self.operand(&ops.1, sp);
+                let lt = ops.0.ty(&self.body.local_decls, self.tcx);
+                let rt = ops.1.ty(&self.body.local_decls, self.tcx);
+                match op {
+                    BO::Offset => {
+                        if !lt.is_raw_ptr()
+                            || !lt.builtin_deref(true).is_some_and(|pt| self.sized(pt))
+                            || rt != self.tcx.types.isize
+                        {
+                            self.blk("core_ptr_ops_unmodeled");
+                        }
+                        self.uop(UnsafeCls::RawPtrDeref, "binop_offset", sp);
+                    }
+                    BO::ShlUnchecked | BO::ShrUnchecked => self.blk("binop_shl_shr_unchecked"),
+                    BO::Eq | BO::Ne | BO::Lt | BO::Le | BO::Gt | BO::Ge | BO::Cmp
+                        if lt.is_raw_ptr() =>
+                    {
+                        self.blk("core_ptr_ops_unmodeled")
+                    }
+                    _ => {}
+                }
+            }
+            RV::Aggregate(kind, ops) => {
+                for op in ops.iter() {
+                    self.operand(op, sp);
+                }
+                match &**kind {
+                    mir::AggregateKind::Tuple | mir::AggregateKind::Array(_) => {}
+                    mir::AggregateKind::Adt(did, var, args, _, active) => {
+                        let adt = self.tcx.adt_def(*did);
+                        if adt.is_union() || active.is_some() {
+                            return self.fail(UnsafeCls::UnionFieldAccess, AGG_B, sp);
+                        }
+                        let ok = (did.is_local() && adt.is_struct() && var.as_usize() == 0)
+                            || (did.is_local()
+                                && adt.is_enum()
+                                && args.is_empty()
+                                && ops.is_empty()
+                                && !adt.has_dtor(self.tcx)
+                                && adt.variants().iter().all(|v| v.fields.is_empty())
+                                && adt.variants().get(*var).is_some())
+                            || (args.len() == 1
+                                && var.as_usize() == 0
+                                && classify::is_core_range(self.tcx, *did))
+                            || (args.len() == 1
+                                && classify::is_core_opt(self.tcx, *did)
+                                && matches!((var.as_usize(), ops.len()), (0, 0) | (1, 1)))
+                            || (args.is_empty()
+                                && ops.is_empty()
+                                && is_ordering_enum(self.tcx, adt, args));
+                        if !ok {
+                            self.blk(AGG_B);
+                        }
+                    }
+                    _ => self.blk(AGG_B),
+                }
+            }
+            _ => self.blk("rvalue_len_copy_for_deref_wrap_binder_reborrow_shallow_box"),
+        }
+    }
+
+    fn stmt(&mut self, st: &mir::Statement<'tcx>) {
+        use mir::StatementKind as SK;
+        let sp = st.source_info.span;
+        match &st.kind {
+            SK::Assign(bx) => {
+                self.place(&bx.0, sp, Role::Write);
+                self.rvalue(Some(&bx.0), &bx.1, sp);
+            }
+            SK::StorageLive(_) | SK::StorageDead(_) | SK::Nop => {}
+            SK::PlaceMention(p) => {
+                if p.projection.is_empty() && !self.sized(self.body.local_decls[p.local].ty) {
+                    self.blk(PLACE_B);
+                }
+                self.place(p, sp, Role::Read);
+            }
+            SK::SetDiscriminant { .. } => self.blk("stmt_set_discriminant"),
+            SK::Intrinsic(_) => self.fail(UnsafeCls::RawPtrDeref, "stmt_intrinsic", sp),
+            SK::FakeRead(_)
+            | SK::AscribeUserType(..)
+            | SK::Coverage(_)
+            | SK::ConstEvalCounter
+            | SK::BackwardIncompatibleDropHint { .. } => {
+                self.blk("stmt_fake_read_ascribe_coverage_counter_drop_hint");
+            }
+        }
+    }
+
+    fn term(&mut self, term: &mir::Terminator<'tcx>) {
+        use mir::TerminatorKind as TK;
+        let sp = term.source_info.span;
+        match &term.kind {
+            TK::Goto { .. } | TK::Return | TK::Unreachable => {}
+            TK::SwitchInt { discr, .. } => self.operand(discr, sp),
+            TK::Assert { cond, msg, unwind, .. } => {
+                use mir::{AssertKind as AK, BinOp as BO};
+                self.operand(cond, sp);
+                self.chk_unwind(*unwind);
+                match &**msg {
+                    AK::BoundsCheck { .. }
+                    | AK::OverflowNeg(_)
+                    | AK::DivisionByZero(_)
+                    | AK::RemainderByZero(_)
+                    | AK::MisalignedPointerDereference { .. }
+                    | AK::NullPointerDereference => {}
+                    AK::Overflow(BO::ShlUnchecked | BO::ShrUnchecked, ..) => {
+                        self.blk("binop_shl_shr_unchecked")
+                    }
+                    AK::Overflow(op, ..) if !matches!(op, BO::Offset) => {}
+                    _ => self.blk("crate_tainted_errors_and_mir_phase"),
+                }
+            }
+            TK::Call { func, args, destination, unwind, call_source, .. } => {
+                match func {
+                    mir::Operand::Copy(p) => self.place(p, sp, Role::Read),
+                    mir::Operand::Move(p) => self.place(p, sp, Role::Move),
+                    _ => {}
+                }
+                self.place(destination, sp, Role::Write);
+                for a in args {
+                    self.operand(&a.node, sp);
+                }
+                self.chk_unwind(*unwind);
+                if matches!(call_source, mir::CallSource::Use) {
+                    self.blk("term_call_source_use");
+                }
+                // Fail closed until call-target classification lands.
+                self.blk("call_target_walk_unimplemented");
+            }
+            TK::Drop { place, unwind, drop, async_fut, .. } => {
+                self.place(place, sp, Role::Write);
+                self.chk_unwind(*unwind);
+                if drop.is_some() || async_fut.is_some() || !self.drop_glue_ok(place) {
+                    self.blk("term_drop_user_impl_manually_drop_async");
+                }
+            }
+            TK::TailCall { .. } | TK::FalseEdge { .. } | TK::FalseUnwind { .. } => {
+                self.blk("term_tail_call_false_edge_false_unwind");
+            }
+            TK::UnwindResume | TK::UnwindTerminate(_) => self.blk("term_unwind_and_cleanup_blocks"),
+            TK::Yield { .. } | TK::CoroutineDrop => self.blk("term_yield_coroutine_drop"),
+            TK::InlineAsm { .. } => self.fail(UnsafeCls::InlineAsm, "term_inline_asm", sp),
+        }
+    }
+}
+
+fn is_overflow_pair(ts: &[Ty<'_>]) -> bool {
+    ts.len() == 2 && matches!(ts[0].kind(), ty::Int(_) | ty::Uint(_)) && ts[1].is_bool()
+}
+
+// Mirrors `ir::Ty::is_owned_data` and `extract::types::tuple_ty`'s
+// non-primitive predicate, returning `(is_owned_data, is_non_primitive)`.
+pub(super) fn owned_data_info<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    t: Ty<'tcx>,
+    visiting: &mut Vec<DefId>,
+    depth: u32,
+) -> (bool, bool) {
+    if depth > MAX_WALK_DEPTH || t.has_non_region_param() || t.has_aliases() || t.references_error()
+    {
+        return (false, false);
+    }
+    let next = depth + 1;
+    let mono = TypingEnv::fully_monomorphized();
+    match *t.kind() {
+        ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => (true, false),
+        ty::Tuple(ts) if ts.is_empty() => (true, false),
+        ty::Tuple(ts) if is_overflow_pair(ts) => (false, false),
+        ty::Tuple(ts) => {
+            let mut has_non_prim = false;
+            for elem in ts.iter() {
+                let (owned, non_prim) = owned_data_info(tcx, tenv, elem, visiting, next);
+                if !owned {
+                    return (false, false);
+                }
+                has_non_prim |= non_prim;
+            }
+            let ok = has_non_prim
+                && t.is_sized(tcx, tenv)
+                && tcx.layout_of(tenv.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited());
+            (ok, ok)
+        }
+        ty::Array(elem, len) => {
+            let ok = len.try_to_target_usize(tcx).and_then(|n| usize::try_from(n).ok()).is_some()
+                && elem.is_sized(tcx, tenv)
+                && owned_data_info(tcx, tenv, elem, visiting, next).0;
+            (ok, ok)
+        }
+        ty::Adt(adt, args) => {
+            if let Some(inner) = classify::is_box_ty(tcx, t) {
+                let inner = match *inner.kind() {
+                    ty::Slice(e) => {
+                        let ok = owned_data_info(tcx, tenv, e, visiting, next).0;
+                        return (ok, ok);
+                    }
+                    _ => inner,
+                };
+                if let ty::Adt(ia, iargs) = *inner.kind()
+                    && ia.did().is_local()
+                    && iargs.is_empty()
+                    && visiting.last() == Some(&ia.did())
+                {
+                    return (true, true);
+                }
+                let ok = owned_data_info(tcx, tenv, inner, visiting, next).0;
+                return (ok, ok);
+            }
+            if let Some(inner) = classify::is_vec_ty(tcx, t) {
+                if let ty::Adt(ia, iargs) = *inner.kind()
+                    && ia.did().is_local()
+                    && iargs.is_empty()
+                    && visiting.last() == Some(&ia.did())
+                {
+                    return (true, true);
+                }
+                let ok = owned_data_info(tcx, tenv, inner, visiting, next).0;
+                return (ok, ok);
+            }
+            if is_ordering_enum(tcx, adt, args) {
+                return (true, false);
+            }
+            let cpath = (!adt.did().is_local())
+                .then(|| ctfe::core_or_alloc_def_path(tcx, adt.did()))
+                .flatten();
+            if args.is_empty()
+                && adt.is_enum()
+                && adt.variants().is_empty()
+                && cpath.as_deref() == Some("core::convert::Infallible")
+            {
+                return (true, false);
+            }
+            if args.len() == 1 && adt.is_enum() && classify::is_core_opt(tcx, adt.did()) {
+                let Some(inner) = args[0].as_type() else { return (false, false) };
+                if classify::is_box_ty(tcx, inner).is_some()
+                    || classify::is_vec_ty(tcx, inner).is_some()
+                {
+                    let ok = owned_data_info(tcx, tenv, inner, visiting, next).0;
+                    return (ok, ok);
+                }
+                if matches!(*inner.kind(), ty::Bool | ty::Int(_) | ty::Uint(_))
+                    || matches!(*inner.kind(), ty::Tuple(ts) if ts.is_empty())
+                {
+                    return (true, false);
+                }
+                let ok = owned_data_info(tcx, tenv, inner, visiting, next).0;
+                return (ok, ok);
+            }
+            if args.len() == 2
+                && adt.is_enum()
+                && matches!(
+                    cpath.as_deref(),
+                    Some("core::result::Result" | "core::ops::control_flow::ControlFlow")
+                )
+            {
+                let (Some(a), Some(b)) = (args[0].as_type(), args[1].as_type()) else {
+                    return (false, false);
+                };
+                let ok = owned_data_info(tcx, tenv, a, visiting, next).0
+                    && owned_data_info(tcx, tenv, b, visiting, next).0;
+                return (ok, ok);
+            }
+            if args.len() == 1 && adt.is_struct() && classify::is_core_range(tcx, adt.did()) {
+                let Some(idx) = args[0].as_type() else { return (false, false) };
+                if matches!(idx.kind(), ty::Uint(ty::UintTy::Usize)) {
+                    return (false, false);
+                }
+                let ok = owned_data_info(tcx, tenv, idx, visiting, next).0
+                    && tcx.layout_of(tenv.as_query_input(t)).is_ok_and(|l| !l.is_unsized());
+                return (ok, ok);
+            }
+            if !adt.did().is_local()
+                || !args.is_empty()
+                || adt.is_union()
+                || adt.has_dtor(tcx)
+                || visiting.contains(&adt.did())
+            {
+                return (false, false);
+            }
+            if adt.is_enum() {
+                let fieldless = !adt.variants().is_empty()
+                    && adt.variants().iter().all(|v| v.fields.is_empty());
+                if fieldless {
+                    let ok = classify::enum_layout_ok(tcx, t, adt.variants().len());
+                    return (ok, ok);
+                }
+                visiting.push(adt.did());
+                let ok = adt.all_fields().all(|f| {
+                    let Ok(ft) = tcx.try_normalize_erasing_regions(mono, f.ty(tcx, args)) else {
+                        return false;
+                    };
+                    owned_data_info(tcx, tenv, ft, visiting, next).0
+                });
+                visiting.pop();
+                return (ok, ok);
+            }
+            let r = adt.repr();
+            if !adt.is_struct()
+                || r.packed()
+                || r.simd()
+                || r.scalable()
+                || t.has_unsafe_fields()
+                || !t.is_freeze(tcx, mono)
+                || !tcx.layout_of(mono.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited())
+            {
+                return (false, false);
+            }
+            visiting.push(adt.did());
+            let ok = adt.all_fields().all(|f| {
+                let Ok(ft) = tcx.try_normalize_erasing_regions(mono, f.ty(tcx, args)) else {
+                    return false;
+                };
+                owned_data_info(tcx, tenv, ft, visiting, next).0
+            });
+            visiting.pop();
+            (ok, ok)
+        }
+        _ => (false, false),
+    }
+}
+
+fn is_tuple_struct_v2<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(*t.kind(), ty::Tuple(ts) if !ts.is_empty())
+        && owned_data_info(tcx, tenv, t, &mut Vec::new(), 0).1
+}
+
+fn has_v2_layout<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, t: Ty<'tcx>) -> bool {
+    let tuple_ok = match *t.kind() {
+        ty::Tuple(ts) => ts.is_empty() || is_tuple_struct_v2(tcx, tenv, t),
+        _ => true,
+    };
+    tuple_ok
+        && !matches!(
+            *t.kind(),
+            ty::Adt(a, _)
+                if !a.did().is_local()
+                    && Some(a.did().krate) == ctfe::sysroot_core_crate(tcx)
+                    && tcx.is_lang_item(a.did(), LangItem::Range)
+        )
+        && t.is_sized(tcx, tenv)
+        && tcx.layout_of(tenv.as_query_input(t)).is_ok()
+}
+
+struct PromoScan<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    body: &'a mir::Body<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    promoted: BTreeSet<mir::Local>,
+}
+
+impl<'tcx> mir::visit::Visitor<'tcx> for PromoScan<'_, 'tcx> {
+    fn visit_rvalue(&mut self, rv: &mir::Rvalue<'tcx>, loc: mir::Location) {
+        if let mir::Rvalue::Ref(_, _, p) | mir::Rvalue::RawPtr(_, p) = rv
+            && !matches!(p.projection.first(), Some(mir::ProjectionElem::Deref))
+        {
+            self.promoted.insert(p.local);
+        }
+        self.super_rvalue(rv, loc);
+    }
+
+    fn visit_operand(&mut self, op: &mir::Operand<'tcx>, loc: mir::Location) {
+        if let mir::Operand::Move(p) = op
+            && matches!(p.projection.first(), Some(mir::ProjectionElem::Field(..)))
+            && has_v2_layout(self.tcx, self.tenv, self.body.local_decls[p.local].ty)
+        {
+            self.promoted.insert(p.local);
+        }
+        self.super_operand(op, loc);
+    }
+
+    fn visit_terminator(&mut self, term: &mir::Terminator<'tcx>, loc: mir::Location) {
+        if let mir::TerminatorKind::Drop { place: p, .. } = &term.kind
+            && !p.projection.is_empty()
+            && !matches!(p.projection.first(), Some(mir::ProjectionElem::Deref))
+        {
+            let lty = self.body.local_decls[p.local].ty;
+            let unlowered_tup = matches!(*lty.kind(), ty::Tuple(ts) if !ts.is_empty() && !is_overflow_pair(ts))
+                && !is_tuple_struct_v2(self.tcx, self.tenv, lty);
+            if !(matches!(p.projection.first(), Some(mir::ProjectionElem::Field(..)))
+                && unlowered_tup)
+            {
+                self.promoted.insert(p.local);
+            }
+        }
+        self.super_terminator(term, loc);
+    }
+}
+
+pub(super) fn walk_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: LocalDefId,
+    body: &mir::Body<'tcx>,
+    rec: &mut RawFunctionInput,
+    ctx: &SpanCtx,
+    exempt: &classify::ExemptPtrLocals,
+) {
+    let tenv = TypingEnv::post_analysis(tcx, def.to_def_id());
+    let mut ps = PromoScan { tcx, body, tenv, promoted: BTreeSet::new() };
+    for (bb, data) in body.basic_blocks.iter_enumerated() {
+        if !data.is_cleanup {
+            ps.visit_basic_block_data(bb, data);
+        }
+    }
+    let mut w = BodyWalker {
+        tcx,
+        body,
+        tenv,
+        rec,
+        promoted_box: &exempt.promoted_box,
+        promoted: ps.promoted,
+    };
+    for bb in body.basic_blocks.iter() {
+        if bb.is_cleanup {
+            w.blk("term_unwind_and_cleanup_blocks");
+            continue;
+        }
+        for st in &bb.statements {
+            ctx.add(tcx, w.rec, st.source_info.span);
+            w.stmt(st);
+        }
+        if let Some(term) = &bb.terminator {
+            ctx.add(tcx, w.rec, term.source_info.span);
+            w.term(term);
+        }
+    }
+}
