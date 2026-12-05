@@ -116,7 +116,55 @@ pub(super) fn module_isolation_and_placement(harness: &mut CorrespondenceHarness
         "reference evaluator module Trusted.Correspondence.CanaryFixtures illegally imports disallowed module Trusted.MirSemantics",
     );
 
-    // 2g. Placement check rejects `PurePanicHooks.toMiriHooks` and
+    // 2g. `Trusted.Correspondence.HintCompaction` is allowed to import
+    // `Trusted.MirSemantics` (non-evaluator bridge submodule), while an
+    // isolated evaluator module still fails closed if it imports
+    // `Trusted.Correspondence.HintCompaction`.
+    harness.compile_trusted(
+        &["Trusted.MirSemantics"],
+        "Trusted.Correspondence.HintCompaction",
+        "prelude\nimport Init.Core\nimport Trusted.MirSemantics\n\
+         namespace Trusted.Correspondence\ndef hintCompactionBridgeMarker : Nat := 0\nend Trusted.Correspondence\n",
+    );
+    let hint_bridge_admitted_req = CorrAuditRequestBuilder::empty(harness.search_paths.clone())
+        .with_trusted_vetted("Trusted")
+        .with_trusted_candidate("Trusted.MirModel")
+        .with_trusted_candidate("Trusted.MirHelper")
+        .with_trusted_candidate("Trusted.MirSemantics")
+        .with_trusted_candidate("Trusted.MirSemantics.SubHelper")
+        .with_corr_trusted_candidate("Trusted.Correspondence.HintCompaction")
+        .with_corr_trusted_candidate("Trusted.Correspondence")
+        .with_corr_theory("Anneal.MirCorrespondenceProof")
+        .with_vendor_miri("Miri.FakeStubs")
+        .build();
+    harness
+        .run_audit(hint_bridge_admitted_req)
+        .expect("Trusted.Correspondence.HintCompaction importing Trusted.MirSemantics should be admitted");
+    harness.compile_trusted(
+        &["Trusted.Correspondence.HintCompaction"],
+        "Trusted.Correspondence.Eval",
+        "prelude\nimport Init.Core\nimport Trusted.Correspondence.HintCompaction\n\
+         namespace Trusted.Correspondence\ndef illegalHintBridgeImport : Nat := 0\nend Trusted.Correspondence\n",
+    );
+    let eval_imports_hint_req = CorrAuditRequestBuilder::empty(harness.search_paths.clone())
+        .with_trusted_vetted("Trusted")
+        .with_trusted_candidate("Trusted.MirModel")
+        .with_trusted_candidate("Trusted.MirHelper")
+        .with_trusted_candidate("Trusted.MirSemantics")
+        .with_trusted_candidate("Trusted.MirSemantics.SubHelper")
+        .with_corr_trusted_candidate("Trusted.Correspondence.HintCompaction")
+        .with_corr_trusted_candidate("Trusted.Correspondence.Eval")
+        .with_corr_trusted_candidate("Trusted.Correspondence")
+        .with_corr_theory("Anneal.MirCorrespondenceProof")
+        .with_vendor_miri("Miri.FakeStubs")
+        .build();
+    assert_policy_rejection(
+        harness.run_audit(eval_imports_hint_req),
+        "correspondence-audit",
+        "reference evaluator module Trusted.Correspondence.Eval illegally imports disallowed module Trusted.Correspondence.HintCompaction",
+    );
+
+    // 2h. Placement check rejects `PurePanicHooks.toMiriHooks` and
     // `refPurePanicHooks` left in `Trusted.Correspondence` even when
     // `evalRefStep`, `initRefState`, and `RefAllowedStep` live in
     // `Trusted.Correspondence.Eval`.
@@ -237,7 +285,7 @@ pub(super) fn module_isolation_and_placement(harness: &mut CorrespondenceHarness
         "modular correspondence layout requires reference evaluator symbol Trusted.Correspondence.refPurePanicHooks to be defined in an isolated evaluator module, found Trusted.Correspondence",
     );
 
-    // 2h. Spoofed `evalRefStep.match_<N>` defined in a different evaluator
+    // 2i. Spoofed `evalRefStep.match_<N>` defined in a different evaluator
     // submodule than `evalRefStep` must fail closed even when referenced only
     // by `evalRefStep`.
     harness.compile_trusted(

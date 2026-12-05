@@ -173,9 +173,9 @@ across eleven JSON IPC modes (`run` and `main`):
   `correspondence/`) directly on top of that replayed vendor kernel
   environment, checks that the 36-root `Miri.Interpreter.ExecutionMachine` cone
   and correspondence cone are free of `unsafe`, `partial`, `.vendorMiri`
-  `opaque`, and unapproved axioms, and verifies all 25 Pass 2 correspondence,
-  wiring, `AllowedStep` soundness, byte-codec, and `PurePanicHooks` claims plus
-  reference-evaluator independence checks.
+  `opaque`, and unapproved axioms, and verifies all 26 Pass 2 correspondence,
+  wiring, `AllowedStep` soundness, byte-codec, `PurePanicHooks`, and hint-marker
+  compaction claims plus reference-evaluator independence checks.
 - **`"target-export"` (isolated structural proof-artifact exporter):**
   Runs in a dedicated sandboxed child process with no write access to the
   verdict output of `"target-audit"`. It imports the compiled target artifacts
@@ -6468,15 +6468,17 @@ def requireCorrClaimProof (env : Environment)
   requireClaimProof env corrLocals `Trusted.Correspondence
     `Anneal.MirCorrespondenceProof claimName none proofName reqConsts
 
-/-- Verify that all 25 Pass 2 correspondence, choice-coupled, wiring,
-`AllowedStep` soundness, byte-codec, and `PurePanicHooks` claims—covering
+/-- Verify that all 26 Pass 2 correspondence, choice-coupled, wiring,
+`AllowedStep` soundness, byte-codec, `PurePanicHooks`, and hint-marker
+compaction claims—covering
 aggregate and choice-coupled correspondence and fault equivalence,
 `ExecutionMachine.step` / `OperandMachine.evalOperand` /
 `LocalAccess.evalOperand` `deinitMovedPlace` wiring, `RefStep` soundness for
 `RefAllowedStep`, codec round-trip, constructor preservation, uniqueness,
 simulation, `Trusted.MirSemantics` byte encoding against `lean-miri`
-`Allocation` scalar accesses, and `PurePanicHooksNoInjectionClaim`—are present
-in `Trusted.Correspondence`, reference their required semantic definitions (so
+`Allocation` scalar accesses, `PurePanicHooksNoInjectionClaim`, and hint-marker
+triple normalization and compaction equivalence—are present in
+`Trusted.Correspondence`, reference their required semantic definitions (so
 replacing any claim with `True` fails CI), and are proved with exact claim-type
 equality in `Anneal.MirCorrespondenceProof`. -/
 def verifyCorrespondenceClaims (env : Environment)
@@ -6636,7 +6638,31 @@ def verifyCorrespondenceClaims (env : Environment)
          `Miri.Interpreter.Panic.Hooks.langItem,
          `Miri.Interpreter.StepError.unsupported,
          `Miri.Interpreter.StepError.undefinedBehavior,
-         `Miri.Interpreter.StepError.termination])] do
+         `Miri.Interpreter.StepError.termination]),
+      (`Trusted.Correspondence.HintMarkerCompactionClaim,
+       `Anneal.MirCorrespondenceProof.hint_marker_compaction_claim_holds,
+       [`Trusted.MirSemantics.evalStatementV2,
+         `Trusted.MirSemantics.WellFormedV2,
+         `Trusted.MirSemantics.BehaviorV2,
+         `Trusted.MirSemantics.DivergesV2,
+         `Trusted.MirSemantics.ReachesResultV2,
+         `Trusted.Correspondence.normalizeTupleMarkersProg,
+         `Trusted.Correspondence.compactProgUnitLocal,
+         `Trusted.Correspondence.compactProgUnitLocals,
+         `Trusted.Correspondence.isIsolatedUnitMarkerLocal,
+         `Trusted.Correspondence.allIsolatedUnitMarkerLocals,
+         `Trusted.Correspondence.hintMarkerCanaryBody,
+         `Trusted.Correspondence.hintMarkerUnitConstCanaryBody,
+         `Trusted.Correspondence.hintMarkerCanaryBaselineBody,
+         `Trusted.Correspondence.hintMarkerV2CanaryBody,
+         `Trusted.Correspondence.hintMarkerV2UnitConstCanaryBody,
+         `Trusted.Correspondence.hintMarkerV2CanaryBaselineBody,
+         `Trusted.Correspondence.hintMarkerV2CanaryProg,
+         `Trusted.MirSemantics.BodyStaticAdmittedV2,
+         `Trusted.MirSemantics.WellFormed,
+         `Trusted.MirSemantics.Behavior,
+         `Trusted.MirSemantics.Diverges,
+         `Trusted.MirSemantics.ReachesResult])] do
     requireCorrClaimProof env corrLocals claimName proofName reqConsts
 
 /-- Return `true` when `modName` is an allowlisted `Trusted` module permitted in
@@ -6653,19 +6679,21 @@ def isAllowedRefTrustedModule (modName : Name) : Bool :=
 /-- Return `true` when `modName` is a `Trusted.Correspondence.*` submodule
 belonging to the isolated reference-evaluator layer (every
 `Trusted.Correspondence.*` module other than the umbrella
-`Trusted.Correspondence` and the bridge module
-`Trusted.Correspondence.Simulation`). -/
+`Trusted.Correspondence` and the bridge/compaction modules
+`Trusted.Correspondence.{Simulation,HintCompaction}`). -/
 def isRefEvalSubmodule (modName : Name) : Bool :=
   (`Trusted.Correspondence).isPrefixOf modName &&
   modName != `Trusted.Correspondence &&
-  modName != `Trusted.Correspondence.Simulation
+  modName != `Trusted.Correspondence.Simulation &&
+  modName != `Trusted.Correspondence.HintCompaction
 
 /-- Return `true` when `modName` is an allowlisted `Trusted` module permitted in
 the transitive import closure of the isolated `M_ref` evaluator submodules:
 `Trusted.MirAst*`, `Trusted.MirModel`, or an isolated `Trusted.Correspondence.*`
 evaluator submodule itself. Every other `Trusted` module—including `Trusted`,
 `Trusted.MirSemantics*`, `Trusted.Correspondence`,
-`Trusted.Correspondence.Simulation`, and any sibling `Trusted.*` module—is
+`Trusted.Correspondence.Simulation`, `Trusted.Correspondence.HintCompaction`,
+and any sibling `Trusted.*` module—is
 excluded fail-closed. -/
 def isAllowedRefEvalImportTrustedModule (modName : Name) : Bool :=
   (`Trusted.MirAst).isPrefixOf modName ||
@@ -6681,23 +6709,25 @@ reaches `Miri.Interpreter.ExecutionMachine.AllowedStep`, that every isolated
 `Trusted.Correspondence.*` evaluator submodule never directly or transitively
 imports any disallowed `Trusted` module (including `Trusted`,
 `Trusted.MirSemantics*`, `Trusted.Correspondence`,
-`Trusted.Correspondence.Simulation`, or sibling `Trusted.*` modules), that in
-a modular correspondence layout `evalRefStep`, `initRefState`,
-`RefAllowedStep`, `PurePanicHooks.toMiriHooks`, and `refPurePanicHooks` are all
-defined inside those isolated evaluator submodules, that `PurePanicHooks` is an
-inductive type with non-empty constructors, that `Panic.Hooks.mk` and
-`Unwind.Hooks.mk` are constructed only by `PurePanicHooks.toMiriHooks` (and
-allowlisted vendored pass-through wrappers), that `PurePanicHooks.ofLangItem`
-and `PurePanicHooks` constructors are isolated, that `StepError.termination`
-and `StackError.localExpectedLive` appear only in `evalRefStep` (and its
-compiler-generated matcher auxiliaries), that the transitive `.repo` cone of
+`Trusted.Correspondence.Simulation`, `Trusted.Correspondence.HintCompaction`,
+or sibling `Trusted.*` modules), that in a modular correspondence layout
+`evalRefStep`, `initRefState`, `RefAllowedStep`, `PurePanicHooks.toMiriHooks`,
+and `refPurePanicHooks` are all defined inside those isolated evaluator
+submodules, that `PurePanicHooks` is an inductive type with non-empty
+constructors, that `Panic.Hooks.mk` and `Unwind.Hooks.mk` are constructed only
+by `PurePanicHooks.toMiriHooks` (and allowlisted vendored pass-through
+wrappers), that `PurePanicHooks.ofLangItem` and `PurePanicHooks` constructors
+are isolated, that `StepError.termination` and `StackError.localExpectedLive`
+appear only in `evalRefStep` (and its compiler-generated matcher auxiliaries),
+that the transitive `.repo` cone of
 `[PurePanicHooks.toMiriHooks, refPurePanicHooks]` never references
 `StepError.undefinedBehavior`, `StepError.termination`, `StepError.stack`, or
-`StackError.localExpectedLive`, and that both the evaluator cone and the
-`RefAllowedStep` cone reference only allowlisted `Trusted` modules
-(`Trusted.MirAst*`, `Trusted.MirModel`, and `Trusted.Correspondence*`)—never
-`Trusted.MirSemantics`, `Trusted.MirSemantics.*`, or any other `Trusted`
-module. This enforces closed module-origin isolation across the full `M_anneal`
+`StackError.localExpectedLive`,
+and that both the evaluator cone and the `RefAllowedStep` cone reference only
+allowlisted `Trusted` modules (`Trusted.MirAst*`, `Trusted.MirModel`, and
+`Trusted.Correspondence*`)—never `Trusted.MirSemantics`,
+`Trusted.MirSemantics.*`, or any other `Trusted` module. This enforces closed
+module-origin isolation across the full `M_anneal`
 operational-rule cone rather than a manually curated symbol denylist; human
 review of `trusted/correspondence/` and `Trusted.MirModel` remains the semantic
 boundary. -/
@@ -7204,10 +7234,10 @@ def replayCorrAndVendor (sysrootStr : String)
   return (miriReplayed, corrReplayed)
 
 /-- Verify the 36-root `Miri.Interpreter.ExecutionMachine` cone and—when
-Pass 2 correspondence modules are present—all 25 correspondence, choice-coupled,
-wiring, `AllowedStep` soundness, byte-codec, and `PurePanicHooks` claims,
-reference-evaluator independence, and the correspondence dependency cone in a
-dedicated scope. -/
+Pass 2 correspondence modules are present—all 26 correspondence, choice-coupled,
+wiring, `AllowedStep` soundness, byte-codec, `PurePanicHooks`, and hint-marker
+compaction claims, reference-evaluator independence, and the correspondence
+dependency cone in a dedicated scope. -/
 def verifyCorrConesAndClaims
     (foundation allTrusted allTheory vendorMiri : Array Name)
     (roles : Std.HashMap Name CorrOrigin)

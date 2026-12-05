@@ -25,6 +25,7 @@ extern crate rustc_infer;
 extern crate rustc_interface;
 extern crate rustc_metadata;
 extern crate rustc_middle;
+extern crate rustc_mir_dataflow;
 extern crate rustc_session;
 extern crate rustc_span;
 extern crate rustc_target;
@@ -35,6 +36,7 @@ mod ctfe;
 mod driver;
 mod extract;
 mod ffi_exports;
+mod hint_compaction;
 mod identity;
 mod ir;
 mod lean;
@@ -91,6 +93,21 @@ impl From<CliStdlibCrate> for ir::StdlibCrate {
     fn from(value: CliStdlibCrate) -> Self {
         match value {
             CliStdlibCrate::Core => Self::Core,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum CliHintMode {
+    None,
+    Compact,
+}
+
+impl From<CliHintMode> for hint_compaction::HintMode {
+    fn from(value: CliHintMode) -> Self {
+        match value {
+            CliHintMode::None => Self::None,
+            CliHintMode::Compact => Self::Compact,
         }
     }
 }
@@ -242,6 +259,16 @@ pub struct Args {
     /// `ffi_exports.json` and enforce foreign-entry contract obligations.
     #[arg(long, conflicts_with = "stdlib_crate")]
     allow_foreign_exports: bool,
+    /// Control capture-side elision and local-table compaction of configured
+    /// isolated unit-local marker expansions (`none` by default; `compact`
+    /// elides validated marker triples, compacts `local_tys`, and emits
+    /// `mir_span_map.json`).
+    #[arg(long, value_enum, default_value_t = CliHintMode::None)]
+    hint_mode: CliHintMode,
+    /// Crate-qualified canonical macro path recognized as an elidable
+    /// isolated unit-local marker under `--hint-mode compact` (repeatable).
+    #[arg(long, action = clap::ArgAction::Append, value_name = "MACRO_PATH")]
+    hint_marker_path: Vec<String>,
 }
 
 fn parse_nonzero_usize(raw: &str) -> Result<usize, String> {
@@ -321,6 +348,15 @@ impl Args {
         Ok(declared)
     }
 
+    pub(crate) fn resolved_hint_config(&self) -> Result<hint_compaction::HintConfig, Failure> {
+        let config = hint_compaction::HintConfig {
+            mode: self.hint_mode.into(),
+            marker_paths: self.hint_marker_path.iter().cloned().collect(),
+        };
+        config.validate().map_err(Failure::tool)?;
+        Ok(config)
+    }
+
     pub(crate) fn resolved_assume_stubs(&self) -> Result<BTreeSet<String>, Failure> {
         let mut stubs = BTreeSet::new();
         for raw in &self.assume_stub {
@@ -386,6 +422,9 @@ impl Failure {
             )],
             unsupported: items,
         }
+    }
+    pub(crate) fn first_diagnostic(&self) -> &str {
+        self.diagnostics.first().map_or("capture failed", String::as_str)
     }
 }
 
@@ -587,6 +626,7 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
     let resolved_stubs = args.resolved_assume_stubs()?;
     args.assume_stub = resolved_stubs.into_iter().collect();
     let declared_env = args.resolved_env()?;
+    let hint_config = args.resolved_hint_config()?;
     // Resolve explicit or packaged sysroot lexically (preserving virtual
     // symlink-forest layouts such as `<sysroot>/bin/rustc` beside
     // `<sysroot>/lib/rustlib`) and verify compiler identity and Linux driver
@@ -612,8 +652,8 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
     shard_config.validate().map_err(Failure::tool)?;
     let verify_shard_plan =
         resolve_verify_shard_plan(args.verify_shard_plan.take(), &mut resolver)?;
-    let capture::CaptureArtifacts { mut manifest, ffi_exports } =
-        capture::run(&args, &declared_env, &sysroot, &verified)?;
+    let capture::CaptureArtifacts { mut manifest, ffi_exports, hint_span_map } =
+        capture::run(&args, &declared_env, &hint_config, &sysroot, &verified)?;
     let prepared_shards =
         shard::maybe_shard_manifest(&mut manifest, shard_config).map_err(Failure::tool)?;
     if let Some(ref plan_path) = verify_shard_plan {
@@ -636,11 +676,23 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
         None => None,
     };
     let ffi_export_count = ffi_exports.as_ref().map_or(0, |m| m.exports.len());
+    let mir_span_map_json = hint_span_map
+        .as_ref()
+        .map(|span_map| {
+            serde_json::to_vec_pretty(span_map).map_err(|error| Failure::tool(error.to_string()))
+        })
+        .transpose()?;
     let (destination, shard_count) = match prepared_shards {
         None => {
             let lean = lean::render(&manifest.program);
             let destination = publication
-                .publish_with_options(&json, lean.as_bytes(), None, ffi_exports_bytes.as_deref())
+                .publish_with_options(
+                    &json,
+                    lean.as_bytes(),
+                    None,
+                    ffi_exports_bytes.as_deref(),
+                    mir_span_map_json.as_deref(),
+                )
                 .map_err(Failure::io)?;
             (destination, 0usize)
         }
@@ -654,6 +706,7 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
                         shard_sources: &prepared.shard_sources,
                     }),
                     ffi_exports_bytes.as_deref(),
+                    mir_span_map_json.as_deref(),
                 )
                 .map_err(Failure::io)?;
             (destination, prepared.manifest.total_shards)
@@ -682,6 +735,17 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
             serde_json::json!(destination.join("capture_shards.json")),
         );
         obj.insert("shard_count".to_owned(), serde_json::json!(shard_count));
+    }
+    if let Some(ref span_map) = hint_span_map {
+        let obj = response.as_object_mut().expect("object literal");
+        obj.insert(
+            "mir_span_map".to_owned(),
+            serde_json::json!(destination.join("mir_span_map.json")),
+        );
+        obj.insert(
+            "elided_hint_count".to_owned(),
+            serde_json::json!(span_map.entries.len()),
+        );
     }
     Ok(response)
 }

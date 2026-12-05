@@ -79,3 +79,137 @@ pub extern "C" fn selected(x: u64) -> u64 { x }
 """
 allow_foreign_exports = true
 expected_baseline_diagnostic = "exported symbol name `memcpy` is reserved"
+
+[[guards]]
+guard_id = "extract_hint_compaction_exact_triple_storage_live"
+target_file = "trusted/rustc-capture/src/hint_compaction.rs"
+mode = "unit"
+description = "match_exact_unit_marker_triple requires StorageLive(_k) on matching local k"
+anchor = """
+    if !matches!(s0, ir::Statement::StorageLive { local } if *local == k) {
+        return None;
+    }"""
+replacement = """
+    if false && !matches!(s0, ir::Statement::StorageLive { local } if *local == k) {
+        return None;
+    }"""
+unit_test_name = "hint_compaction::tests::match_exact_unit_marker_triple_rejects_malformed_triples"
+
+[[guards]]
+guard_id = "extract_hint_compaction_exact_triple_assign"
+target_file = "trusted/rustc-capture/src/hint_compaction.rs"
+mode = "unit"
+description = "match_exact_unit_marker_triple requires exact unit-marker assignment _k = ()"
+anchor = "    let kind = classify_unit_marker_assign(s1, k)?;"
+replacement = "    let kind = classify_unit_marker_assign(s1, k).unwrap_or(UnitMarkerAssignKind::AggregateTuple);"
+unit_test_name = "hint_compaction::tests::match_exact_unit_marker_triple_rejects_malformed_triples"
+
+[[guards]]
+guard_id = "extract_hint_compaction_exact_triple_storage_dead"
+target_file = "trusted/rustc-capture/src/hint_compaction.rs"
+mode = "unit"
+description = "match_exact_unit_marker_triple requires StorageDead(_k) on matching local k"
+anchor = """
+    if !matches!(s2, ir::Statement::StorageDead { local } if *local == k) {
+        return None;
+    }"""
+replacement = """
+    if false && !matches!(s2, ir::Statement::StorageDead { local } if *local == k) {
+        return None;
+    }"""
+unit_test_name = "hint_compaction::tests::match_exact_unit_marker_triple_rejects_malformed_triples"
+
+[[guards]]
+guard_id = "extract_hint_compaction_reject_return_or_arg_local"
+target_file = "trusted/rustc-capture/src/hint_compaction.rs"
+mode = "unit"
+description = "compact_locals_and_renumber refuses to compact return or argument locals (k <= arg_count)"
+anchor = """
+        if (k as usize) <= arg_count {
+            return Err(format!(
+                "cannot compact return or argument local _{k} (arg_count={arg_count})"
+            ));
+        }"""
+replacement = """
+        if false && (k as usize) <= arg_count {
+            return Err(format!(
+                "cannot compact return or argument local _{k} (arg_count={arg_count})"
+            ));
+        }"""
+unit_test_name = "hint_compaction::tests::compact_rejects_return_and_arg_locals"
+
+[[guards]]
+guard_id = "extract_hint_compaction_reject_non_unit_local"
+target_file = "trusted/rustc-capture/src/hint_compaction.rs"
+mode = "unit"
+description = "compact_locals_and_renumber refuses to compact non-unit locals"
+anchor = """
+            Some(other) => {
+                return Err(format!("cannot compact non-unit local _{k} of type {other:?}"));
+            }"""
+replacement = "            Some(_other) => {}"
+unit_test_name = "hint_compaction::tests::compact_rejects_non_unit_local"
+
+[[guards]]
+guard_id = "extract_hint_compaction_reject_remaining_stmt_ref"
+target_file = "trusted/rustc-capture/src/hint_compaction.rs"
+mode = "unit"
+description = "compact_locals_and_renumber refuses remaining references to compacted locals in statements"
+anchor = """
+            if let Some(k) = found {
+                return Err(format!(
+                    "hint-compacted unit local _{k} is still referenced at bb{bb_idx}:{stmt_idx}"
+                ));
+            }"""
+replacement = "            let _ = found;"
+unit_test_name = "hint_compaction::tests::compact_rejects_remaining_use_in_stmt_index_or_terminator"
+
+[[guards]]
+guard_id = "extract_hint_compaction_reject_remaining_term_ref"
+target_file = "trusted/rustc-capture/src/hint_compaction.rs"
+mode = "unit"
+description = "compact_locals_and_renumber refuses remaining references to compacted locals in terminators"
+anchor = """
+        if let Some(k) = found {
+            return Err(format!(
+                "hint-compacted unit local _{k} is still referenced by terminator in bb{bb_idx}"
+            ));
+        }"""
+replacement = "        let _ = found;"
+unit_test_name = "hint_compaction::tests::compact_rejects_remaining_use_in_stmt_index_or_terminator"
+
+[[guards]]
+guard_id = "extract_hint_compaction_preserve_profile_v2"
+target_file = "trusted/rustc-capture/src/ir.rs"
+mode = "unit"
+description = "Program::preserve_profile_v2 prevents downgrading mir_profile_version below 2 after eliding tuple markers"
+anchor = """
+    pub(crate) fn preserve_profile_v2(&mut self) {
+        if self.mir_profile_version < 2 {
+            self.mir_profile_version = 2;
+        }
+    }"""
+replacement = """
+    pub(crate) fn preserve_profile_v2(&mut self) {
+        let _ = self.mir_profile_version;
+    }"""
+unit_test_name = "hint_compaction::tests::preserve_profile_v2_prevents_v1_downgrade"
+
+[[guards]]
+guard_id = "extract_hint_compaction_body_span_fails_closed"
+target_file = "trusted/rustc-capture/src/hint_compaction.rs"
+mode = "unit"
+description = "finalize_captured_body_span fails closed when a captured body span cannot be resolved"
+anchor = """
+    let site = resolved.map_err(|err| {
+        format!("failed to resolve captured body span for `{body_identity}`: {err}")
+    })?;"""
+replacement = """
+    let site = resolved.unwrap_or(HintCallSite {
+        file: String::new(),
+        lo: 0,
+        hi: 0,
+        line: 0,
+        col: 0,
+    });"""
+unit_test_name = "hint_compaction::tests::finalize_captured_body_span_fails_closed_on_resolution_error"

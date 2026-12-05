@@ -16,6 +16,7 @@ pub struct ProofsSpec {
     pub wiring: String,
     pub ref_step_allowed: String,
     pub bytes_codec: String,
+    pub hint_compaction: String,
 }
 
 impl ProofsSpec {
@@ -26,6 +27,7 @@ impl ProofsSpec {
             wiring: "⟨Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _⟩".to_string(),
             ref_step_allowed: "⟨True.intro, Eq.refl _⟩".to_string(),
             bytes_codec: "⟨Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _⟩".to_string(),
+            hint_compaction: "⟨Eq.refl _, True.intro, True.intro, True.intro, True.intro, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, True.intro, True.intro, True.intro, True.intro, True.intro⟩".to_string(),
         }
     }
 
@@ -67,12 +69,15 @@ impl ProofsSpec {
                {bytes_codec}\n\
              theorem purePanicHooks_no_injection : PurePanicHooksNoInjectionClaim :=\n\
                ⟨Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _⟩\n\
+             theorem hint_marker_compaction_claim_holds : HintMarkerCompactionClaim :=\n\
+               {hint_compaction}\n\
              end Anneal.MirCorrespondenceProof\n",
             corr_choices = self.corr_choices,
             fault_choices = self.fault_choices,
             wiring = self.wiring,
             ref_step_allowed = self.ref_step_allowed,
             bytes_codec = self.bytes_codec,
+            hint_compaction = self.hint_compaction,
         )
     }
 }

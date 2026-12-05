@@ -34,6 +34,7 @@ pub struct ClaimsSpec {
     pub fault_choices: Option<String>,
     pub wiring: Option<String>,
     pub ref_step_allowed: Option<String>,
+    pub hint_compaction: Option<String>,
     pub replacements: Vec<(String, String)>,
 }
 
@@ -47,6 +48,7 @@ impl ClaimsSpec {
             fault_choices: None,
             wiring: None,
             ref_step_allowed: None,
+            hint_compaction: None,
             replacements: Vec::new(),
         }
     }
@@ -95,6 +97,21 @@ impl ClaimsSpec {
             .ref_step_allowed
             .as_deref()
             .unwrap_or("RefStep ∧ RefAllowedStep = refReadReturnVal");
+        let hint_compaction_def = self.hint_compaction.as_deref().unwrap_or(
+            "Trusted.MirSemantics.evalStatementV2 = normalizeTupleMarkersProg ∧\n\
+             Trusted.MirSemantics.WellFormedV2 ∧ Trusted.MirSemantics.BehaviorV2 ∧\n\
+             Trusted.MirSemantics.DivergesV2 ∧ Trusted.MirSemantics.ReachesResultV2 ∧\n\
+             normalizeTupleMarkersProg = compactProgUnitLocal ∧\n\
+             compactProgUnitLocals = isIsolatedUnitMarkerLocal ∧\n\
+             allIsolatedUnitMarkerLocals = hintMarkerCanaryBody ∧\n\
+             hintMarkerCanaryBody = hintMarkerUnitConstCanaryBody ∧\n\
+             hintMarkerUnitConstCanaryBody = hintMarkerCanaryBaselineBody ∧\n\
+             hintMarkerV2CanaryBody = hintMarkerV2UnitConstCanaryBody ∧\n\
+             hintMarkerV2CanaryBaselineBody = hintMarkerV2CanaryProg ∧\n\
+             Trusted.MirSemantics.BodyStaticAdmittedV2 ∧\n\
+             Trusted.MirSemantics.WellFormed ∧ Trusted.MirSemantics.Behavior ∧\n\
+             Trusted.MirSemantics.Diverges ∧ Trusted.MirSemantics.ReachesResult",
+        );
         let mut out = format!(
             "prelude\nimport Init.Core\nimport Miri.FakeStubs\nimport Trusted.MirModel\n\
              import Trusted.MirHelper\nimport Trusted.MirSemantics\nimport Trusted.MirSemantics.SubHelper\n\
@@ -128,6 +145,18 @@ impl ClaimsSpec {
              def PurePanicHooks.ofLangItem : PurePanicHooks := PurePanicHooks.mk 0\n\
              def PurePanicHooks.toMiriHooks : Miri.Interpreter.Panic.Hooks := let _ := Miri.Interpreter.Unwind.Hooks.mk; Miri.Interpreter.Panic.Hooks.mk 0\n\
              def refPurePanicHooks : PurePanicHooks := PurePanicHooks.ofLangItem\n\
+             def normalizeTupleMarkersProg : Nat := 0\n\
+             def compactProgUnitLocal : Nat := 0\n\
+             def compactProgUnitLocals : Nat := 0\n\
+             def isIsolatedUnitMarkerLocal : Nat := 0\n\
+             def allIsolatedUnitMarkerLocals : Nat := 0\n\
+             def hintMarkerCanaryBody : Nat := 0\n\
+             def hintMarkerUnitConstCanaryBody : Nat := 0\n\
+             def hintMarkerCanaryBaselineBody : Nat := 0\n\
+             def hintMarkerV2CanaryBody : Nat := 0\n\
+             def hintMarkerV2UnitConstCanaryBody : Nat := 0\n\
+             def hintMarkerV2CanaryBaselineBody : Nat := 0\n\
+             def hintMarkerV2CanaryProg : Nat := 0\n\
              def transitiveSubHelper : Nat := Trusted.MirSemantics.subEvalHelper\n\
              def initRefState : Nat := {init_ref_state}\n\
              def evalRefStep : Nat := {eval_ref_step}\n\
@@ -174,6 +203,7 @@ impl ClaimsSpec {
              def RefStepSoundForAllowedStepClaim : Prop := {ref_step_allowed_def}\n\
              {VALID_BYTES_CODEC_DEF}\
              {VALID_PURE_PANIC_HOOKS_DEF}\
+             def HintMarkerCompactionClaim : Prop := {hint_compaction_def}\n\
              end Trusted.Correspondence\n",
             init_ref_state = self.init_ref_state,
             eval_ref_step = self.eval_ref_step,

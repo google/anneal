@@ -27,6 +27,7 @@ import Trusted.Correspondence.State
 import Trusted.Correspondence.Config
 import Trusted.Correspondence.Eval
 import Trusted.Correspondence.Simulation
+import Trusted.Correspondence.HintCompaction
 
 namespace Trusted.Correspondence
 
@@ -71,7 +72,7 @@ This module defines five components:
    `8144389c895da997dbdecaa635e41d6a50be6ffd`) with opt-in runtime move
    deinitialization (`deinitMovedPlace := true`) and shallow validation
    (`ValidityMemory.bind` -> `ValidityVisitor.validatePlace`).
-4. **Top-level correspondence claims (25 locked Pass 2 claims):** States both
+4. **Top-level correspondence claims (26 locked Pass 2 claims):** States both
    aggregate (`CorrespondenceClaim`, `FaultEquivalenceClaim`) and
    choice-coupled (`CorrespondenceAtChoicesClaim`,
    `FaultEquivalenceAtChoicesClaim`) correspondence and fault equivalence,
@@ -513,4 +514,143 @@ def BytesCodecMatchesMiriClaim : Prop :=
       decodeVal profileTargetEndian (.int w s)
           (List.replicate w.byteSize .uninit) = .ok none)
 
+/-- Trusted claim for
+`Anneal.MirCorrespondenceProof.hint_marker_compaction_claim_holds` (7 top-level
+conjuncts numbered Clauses 1, 2, 3, 4, 3v2, 4v2, and 5):
+
+- **Clause 1 (3-step `evalStatementV2` lemma):** Executing `StorageLive(k)`,
+  `_k = ()` (`Rvalue.aggregateTuple []`), `StorageDead(k)` on a dead unit-typed
+  non-return local `k > 0` takes three deterministic `evalStatementV2` steps
+  that match unit-constant assignment and restore `frame.locals`, `mem`, and
+  `callerMem` identically while advancing `stmtIdx` by `3`.
+- **Clause 2 (whole-program `evalStepV2` normalization bridge):** Normalizing
+  every `AggregateTuple []` marker triple for unit local `k` into unit-constant
+  form (`normalizeTupleMarkersProg p bIdx k`) preserves `WellFormedV2`,
+  `BehaviorV2`, `DivergesV2`, and `ReachesResultV2` across arbitrary multi-body
+  programs `p` and queries `q`, while establishing
+  `bodyHasNoTupleMarkerTriple = true` and preserving
+  `isIsolatedUnitMarkerLocal` and `compactBodyUnitLocal`.
+- **Clauses 3 and 4 (single-local and iterated multi-body Profile v1
+  operational equivalence):** Under `isIsolatedUnitMarkerLocal body k = true`
+  and `bodyHasNoTupleMarkerTriple body k = true` (bodies already in Profile v1
+  unit-constant marker form), eliding the isolated triples, removing `_k` from
+  `body.locals`, and renumbering remaining locals (`compactProgUnitLocal` in
+  Clause 3 and iterated `compactProgUnitLocals` in Clause 4) preserves
+  `WellFormed`, `Behavior`, `Diverges`, and `ReachesResult` (for all faults)
+  across arbitrary multi-body programs `p` and queries `q`.
+- **Clauses 3v2 and 4v2 (single-local and iterated multi-body Profile v2
+  operational equivalence):** Under the same isolation preconditions (where
+  `bodyHasNoTupleMarkerTriple body k = true` is established under `evalV2` by
+  Clause 2's `normalizeTupleMarkersProg`), `compactProgUnitLocal` (Clause 3v2)
+  and iterated `compactProgUnitLocals` (Clause 4v2) preserve `WellFormedV2`,
+  `BehaviorV2`, `DivergesV2`, and `ReachesResultV2` (for all faults) across
+  arbitrary multi-body Profile v2 programs `p` and queries `q` (covering
+  `evalStepV2`, `evalCallV2`, `evalCallViaV2`, `evalReturnToCallerV2`,
+  `coreCall`, `drop`, `LocalSlot.indirect`, and `LocalSlot.partialTuple`).
+- **Clause 5 (Profile v1 and Profile v2 non-vacuity canaries):** Both
+  `hintMarkerCanaryBody` (Profile v1 2-block `goto -> return` scalar body) and
+  `hintMarkerV2CanaryBody` (Profile v2 3-block `&[u8]` + `&mut u32` loop body,
+  statically admitted by `BodyStaticAdmittedV2 hintMarkerV2CanaryProg`)
+  normalize to their unit-constant counterparts, witness
+  `isIsolatedUnitMarkerLocal = true` and `bodyHasNoTupleMarkerTriple = true`,
+  and compact identically to their hint-free baselines.
+
+Note on profile-version preservation: when `trusted/rustc-capture` elides only
+`ConstLit::ZeroSized` unit-constant marker triples (e.g. `{{}}`), the
+pre-compaction body already satisfies `bodyHasNoTupleMarkerTriple = true`, so
+Profile v1 bodies stay at `mirProfileVersion = 1` (Clauses 3–4 under `eval`)
+and Profile v2 bodies stay at `mirProfileVersion = 2` (Clauses 3v2–4v2 under
+`evalV2`). When capture elides any `Rvalue.aggregateTuple []` marker triple,
+`trusted/rustc-capture` keeps `mirProfileVersion >= 2`
+(`ir::Program::preserve_profile_v2`), so equivalence stays strictly inside
+Profile v2 (`evalV2`: Clauses 1–2 composed with Clauses 3v2–4v2) with no
+cross-profile assumption. -/
+noncomputable def HintMarkerCompactionClaim : Prop :=
+  (∀ (body : Body) (frame : FrameState) (mem : MemoryState)
+      (callerMem : CallerMemory) (k : LocalId),
+    0 < k →
+    MirSemantics.getElem? body.locals k = some .unit →
+    MirSemantics.getElem? frame.locals k = some .dead →
+    ∃ frame₁ frame₂ : FrameState,
+      evalStatementV2 body frame mem callerMem (.storageLive k) =
+        .step { frames := [frame₁], callerMem := callerMem, mem := mem } ∧
+      evalStatementV2 body frame₁ mem callerMem
+          (.assign ⟨k, []⟩ (.aggregateTuple [])) =
+        .step { frames := [frame₂], callerMem := callerMem, mem := mem } ∧
+      evalStatementV2 body frame₁ mem callerMem
+          (.assign ⟨k, []⟩ (.use (.constant ⟨.unit, .zeroSized⟩))) =
+        .step { frames := [frame₂], callerMem := callerMem, mem := mem } ∧
+      evalStatementV2 body frame₂ mem callerMem (.storageDead k) =
+        .step { frames := [{ frame with stmtIdx := frame.stmtIdx + 3 }],
+                callerMem := callerMem, mem := mem }) ∧
+  (∀ (p : Program) (bIdx : DefId) (body : Body) (k : LocalId) (q : Query),
+    MirSemantics.getElem? p.bodies bIdx = some body →
+    MirSemantics.getElem? body.locals k = some .unit →
+    let pNorm := normalizeTupleMarkersProg p bIdx k
+    (WellFormedV2 p q ↔ WellFormedV2 pNorm q) ∧
+    (∀ out : TerminalOut, BehaviorV2 p q out ↔ BehaviorV2 pNorm q out) ∧
+    (DivergesV2 p q ↔ DivergesV2 pNorm q) ∧
+    (∀ fk : FaultKind,
+      ReachesResultV2 p q (.fault fk) ↔
+        ReachesResultV2 pNorm q (.fault fk)) ∧
+    bodyHasNoTupleMarkerTriple (normalizeTupleMarkersBody body k) k = true ∧
+    isIsolatedUnitMarkerLocal (normalizeTupleMarkersBody body k) k =
+      isIsolatedUnitMarkerLocal body k ∧
+    compactBodyUnitLocal (normalizeTupleMarkersBody body k) k =
+      compactBodyUnitLocal body k) ∧
+  (∀ (p : Program) (bIdx : DefId) (body : Body) (k : LocalId) (q : Query),
+    MirSemantics.getElem? p.bodies bIdx = some body →
+    isIsolatedUnitMarkerLocal body k = true →
+    bodyHasNoTupleMarkerTriple body k = true →
+    let p' := compactProgUnitLocal p bIdx k
+    (WellFormed p q ↔ WellFormed p' q) ∧
+    (∀ out : TerminalOut, Behavior p q out ↔ Behavior p' q out) ∧
+    (Diverges p q ↔ Diverges p' q) ∧
+    (∀ fk : FaultKind,
+      ReachesResult p q (.fault fk) ↔ ReachesResult p' q (.fault fk))) ∧
+  (∀ (p : Program) (bIdx : DefId) (ks : List LocalId) (q : Query),
+    allIsolatedUnitMarkerLocals p bIdx ks →
+    let p' := compactProgUnitLocals p bIdx ks
+    (WellFormed p q ↔ WellFormed p' q) ∧
+    (∀ out : TerminalOut, Behavior p q out ↔ Behavior p' q out) ∧
+    (Diverges p q ↔ Diverges p' q) ∧
+    (∀ fk : FaultKind,
+      ReachesResult p q (.fault fk) ↔ ReachesResult p' q (.fault fk))) ∧
+  (∀ (p : Program) (bIdx : DefId) (body : Body) (k : LocalId) (q : Query),
+    MirSemantics.getElem? p.bodies bIdx = some body →
+    isIsolatedUnitMarkerLocal body k = true →
+    bodyHasNoTupleMarkerTriple body k = true →
+    let p' := compactProgUnitLocal p bIdx k
+    (WellFormedV2 p q ↔ WellFormedV2 p' q) ∧
+    (∀ out : TerminalOut, BehaviorV2 p q out ↔ BehaviorV2 p' q out) ∧
+    (DivergesV2 p q ↔ DivergesV2 p' q) ∧
+    (∀ fk : FaultKind,
+      ReachesResultV2 p q (.fault fk) ↔ ReachesResultV2 p' q (.fault fk))) ∧
+  (∀ (p : Program) (bIdx : DefId) (ks : List LocalId) (q : Query),
+    allIsolatedUnitMarkerLocals p bIdx ks →
+    let p' := compactProgUnitLocals p bIdx ks
+    (WellFormedV2 p q ↔ WellFormedV2 p' q) ∧
+    (∀ out : TerminalOut, BehaviorV2 p q out ↔ BehaviorV2 p' q out) ∧
+    (DivergesV2 p q ↔ DivergesV2 p' q) ∧
+    (∀ fk : FaultKind,
+      ReachesResultV2 p q (.fault fk) ↔ ReachesResultV2 p' q (.fault fk))) ∧
+  (normalizeTupleMarkersBody hintMarkerCanaryBody 2 =
+      hintMarkerUnitConstCanaryBody ∧
+    isIsolatedUnitMarkerLocal hintMarkerCanaryBody 2 = true ∧
+    compactBodyUnitLocal hintMarkerCanaryBody 2 =
+      hintMarkerCanaryBaselineBody ∧
+    isIsolatedUnitMarkerLocal hintMarkerUnitConstCanaryBody 2 = true ∧
+    bodyHasNoTupleMarkerTriple hintMarkerUnitConstCanaryBody 2 = true ∧
+    compactBodyUnitLocal hintMarkerUnitConstCanaryBody 2 =
+      hintMarkerCanaryBaselineBody ∧
+    normalizeTupleMarkersBody hintMarkerV2CanaryBody 3 =
+      hintMarkerV2UnitConstCanaryBody ∧
+    isIsolatedUnitMarkerLocal hintMarkerV2CanaryBody 3 = true ∧
+    compactBodyUnitLocal hintMarkerV2CanaryBody 3 =
+      hintMarkerV2CanaryBaselineBody ∧
+    isIsolatedUnitMarkerLocal hintMarkerV2UnitConstCanaryBody 3 = true ∧
+    bodyHasNoTupleMarkerTriple hintMarkerV2UnitConstCanaryBody 3 = true ∧
+    compactBodyUnitLocal hintMarkerV2UnitConstCanaryBody 3 =
+      hintMarkerV2CanaryBaselineBody ∧
+    BodyStaticAdmittedV2 hintMarkerV2CanaryProg hintMarkerV2CanaryBody = true)
 end Trusted.Correspondence

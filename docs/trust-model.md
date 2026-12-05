@@ -1124,11 +1124,12 @@ or `vendor/lean-miri/` are present), `anneal-audit` executes Pass 2
    `Miri.Interpreter.ExecutionMachine` cone (`verifyMiriExecutionMachineCone`)
    and correspondence dependency cone (`closureCorr`) for purity (rejecting any
    reachable `unsafe`, `isPartial`, `.vendorMiri` `opaque`, or unapproved
-   axiom), verifies all 25 correspondence, choice-coupled, wiring,
+   axiom), verifies all 26 correspondence, choice-coupled, wiring,
    `AllowedStep` soundness, byte-codec (`BytesCodecMatchesMiriClaim`, pinning
    `Trusted.MirSemantics.{encodeVal,decodeVal}` against `lean-miri`'s
-   `Allocation` scalar accesses), and panic-hook non-injection
-   (`PurePanicHooksNoInjectionClaim`) claims (`verifyCorrespondenceClaims`,
+   `Allocation` scalar accesses), panic-hook non-injection
+   (`PurePanicHooksNoInjectionClaim`), and Profile v1/v2 hint-marker compaction
+   (`HintMarkerCompactionClaim`) claims (`verifyCorrespondenceClaims`,
    enforcing universe monomorphism on every claim and proof and a mechanically
    checked non-empty required-constants list on every claim), and runs
    `verifyRefEvaluatorIndependence` (39 required live `ExecutionMachine`

@@ -4041,6 +4041,9 @@ pub(crate) struct ExtractedBody<'tcx> {
     instances: Vec<ty::Instance<'tcx>>,
     callees: BTreeSet<String>,
     ffi_export: Option<crate::ffi_exports::ExtractedFfiExport>,
+    hint_entries: Vec<crate::hint_compaction::HintSpanMapEntry>,
+    captured_body_span: Option<crate::hint_compaction::CapturedBodySpan>,
+    removed_tuple_marker: bool,
 }
 
 impl<'tcx> ExtractedBody<'tcx> {
@@ -4054,6 +4057,20 @@ impl<'tcx> ExtractedBody<'tcx> {
 
     pub(crate) fn instances(&self) -> &[ty::Instance<'tcx>] {
         &self.instances
+    }
+
+    pub(crate) fn take_hint_entries(&mut self) -> Vec<crate::hint_compaction::HintSpanMapEntry> {
+        std::mem::take(&mut self.hint_entries)
+    }
+
+    pub(crate) fn take_captured_body_span(
+        &mut self,
+    ) -> Option<crate::hint_compaction::CapturedBodySpan> {
+        self.captured_body_span.take()
+    }
+
+    pub(crate) fn removed_tuple_marker(&self) -> bool {
+        self.removed_tuple_marker
     }
 
     /// Resolve calls to body indices: a [`RawTerminator::LocalCall`] (and its
@@ -8007,6 +8024,9 @@ pub(crate) fn extract_stub_body<'tcx>(
         instances: Vec::new(),
         callees: BTreeSet::new(),
         ffi_export: None,
+        hint_entries: Vec::new(),
+        captured_body_span: None,
+        removed_tuple_marker: false,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     Ok(extracted)
@@ -8021,6 +8041,8 @@ pub(crate) fn extract_body<'tcx>(
     body: &mir::Body<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
+    hint_config: &crate::hint_compaction::HintConfig,
+    source_root: Option<&std::path::Path>,
 ) -> Result<ExtractedBody<'tcx>> {
     body_inner(
         tcx,
@@ -8030,6 +8052,8 @@ pub(crate) fn extract_body<'tcx>(
         TypingEnv::fully_monomorphized(),
         features,
         allow_foreign_exports,
+        hint_config,
+        source_root,
     )
 }
 
@@ -8039,6 +8063,8 @@ pub(crate) fn extract_instantiated_body<'tcx>(
     resolved: &crate::mono::ResolvedMonoBody<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
+    hint_config: &crate::hint_compaction::HintConfig,
+    source_root: Option<&std::path::Path>,
 ) -> Result<ExtractedBody<'tcx>> {
     body_inner(
         tcx,
@@ -8048,9 +8074,12 @@ pub(crate) fn extract_instantiated_body<'tcx>(
         resolved.typing_env,
         features,
         allow_foreign_exports,
+        hint_config,
+        source_root,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn body_inner<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
@@ -8059,6 +8088,8 @@ fn body_inner<'tcx>(
     typing_env: TypingEnv<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
+    hint_config: &crate::hint_compaction::HintConfig,
+    source_root: Option<&std::path::Path>,
 ) -> Result<ExtractedBody<'tcx>> {
     // Refuse intrinsics before reading the body: calls to an intrinsic need
     // not execute its fallback body. Once `#![feature(intrinsics)]` is
@@ -8263,7 +8294,14 @@ fn body_inner<'tcx>(
     // Preserve all compiler locals and blocks, including unused locals and
     // unreachable blocks. The compiler places arguments "Starting at local 1"
     // and block references index its basic-block vector. Filtering or
-    // renumbering would change the subject and require a separate proof.
+    // renumbering would change the subject and require a separate proof, with
+    // one narrow proven exception: under `--hint-mode compact`,
+    // `crate::hint_compaction::elide_and_compact_body` elides validated
+    // isolated 3-statement unit-local marker triples (`StorageLive(_k)`,
+    // `_k = ()`, `StorageDead(_k)`) and compacts their unit locals `_k`
+    // (`k > arg_count`, zero remaining mentions), whose operational
+    // equivalence is locked in
+    // `Trusted.Correspondence.HintMarkerCompactionClaim`.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L207-L209
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L235-L251
     // A dead local whose type the model cannot express is kept with type
@@ -8380,6 +8418,25 @@ fn body_inner<'tcx>(
         })
         .collect::<Result<Vec<_>>>()?;
     promote_box_as_ref(body.arg_count, &mut local_tys, &mut blocks);
+    let compacted_hints = crate::hint_compaction::elide_and_compact_body(
+        tcx,
+        def,
+        body,
+        &identity,
+        body.arg_count,
+        &mut local_tys,
+        &mut blocks,
+        hint_config,
+        source_root,
+    )?;
+    let captured_body_span = crate::hint_compaction::extract_captured_body_span(
+        tcx,
+        def,
+        body,
+        &identity,
+        hint_config,
+        source_root,
+    )?;
     // fn_sig lowers ordinary declarations with "sig.header.safety()";
     // lower_fn_ty preserves it with ".set_safety(safety)". FnSig::safety
     // delegates to the getter documented as "Returns the safety mode."
@@ -8426,6 +8483,9 @@ fn body_inner<'tcx>(
         instances,
         callees,
         ffi_export,
+        hint_entries: compacted_hints.entries,
+        captured_body_span,
+        removed_tuple_marker: compacted_hints.removed_tuple_marker,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body

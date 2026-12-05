@@ -164,14 +164,13 @@ fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
         cargo_anneal::LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256
     );
     assert_eq!(prov["upstream_pin_sha256"].as_str().unwrap().len(), 64);
-    assert_eq!(prov["correspondence_adapters"].as_object().unwrap().len(), 6);
-    assert_eq!(
-        prov["correspondence_adapters"]["trusted/correspondence/Trusted/Correspondence.lean"]
-            .as_str()
-            .unwrap()
-            .len(),
-        64
-    );
+    assert_eq!(prov["correspondence_adapters"].as_object().unwrap().len(), 7);
+    for adapter_key in [
+        "trusted/correspondence/Trusted/Correspondence.lean",
+        "trusted/correspondence/Trusted/Correspondence/HintCompaction.lean",
+    ] {
+        assert_eq!(prov["correspondence_adapters"][adapter_key].as_str().unwrap().len(), 64);
+    }
     assert_eq!(prov["patched_files"].as_array().unwrap().len(), 13);
     let minirust = &prov["minirust_upstream"];
     assert_eq!(minirust["upstream_repository"], "https://github.com/minirust/minirust");
@@ -183,9 +182,11 @@ fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
         assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{sha_field}");
     }
     assert_eq!(minirust["files"].as_object().unwrap().len(), 30);
-    assert_eq!(prov["correspondence_proofs"].as_object().unwrap().len(), 36);
+    assert_eq!(prov["correspondence_proofs"].as_object().unwrap().len(), 38);
     for proof_key in [
         "correspondence/Anneal/MiniRustProof.lean",
+        "correspondence/Anneal/MirCorrespondence/HintCompaction.lean",
+        "correspondence/Anneal/MirCorrespondence/HintCompactionV2.lean",
         "correspondence/Anneal/MirCorrespondence/InitAndSim.lean",
         "correspondence/Anneal/MirCorrespondence/LayoutAndAlign.lean",
         "correspondence/Anneal/MirCorrespondence/MiriMemoryBridge.lean",

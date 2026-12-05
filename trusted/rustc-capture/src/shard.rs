@@ -1107,6 +1107,8 @@ mod tests {
                 stabilized_features_present: Vec::new(),
                 assumed_stubs: Vec::new(),
                 allow_foreign_exports: false,
+                hint_mode: None,
+                hint_marker_paths: Vec::new(),
             },
             source_files: Vec::new(),
             census: Vec::new(),

@@ -6885,6 +6885,17 @@ impl Program {
         self.mir_profile_version
     }
 
+    /// Keep `mir_profile_version` at least `2` when capture elided a Profile v2
+    /// `Rvalue::AggregateTuple([])` unit-marker triple whose equivalence proof
+    /// in `Trusted.Correspondence.HintMarkerCompactionClaim` holds under
+    /// Profile v2 (`evalV2`), preventing an unproven cross-profile downgrade to
+    /// Profile v1 (`eval`).
+    pub(crate) fn preserve_profile_v2(&mut self) {
+        if self.mir_profile_version < 2 {
+            self.mir_profile_version = 2;
+        }
+    }
+
     pub fn bodies(&self) -> &[Body] {
         &self.bodies
     }
@@ -6992,6 +7003,15 @@ pub struct Configuration {
     /// default Rust-only captures keep their exact manifest bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_foreign_exports: bool,
+    /// Active hint compaction mode when `--hint-mode compact` is enabled.
+    /// Omitted under default `--hint-mode none` so default captures keep
+    /// their exact manifest bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint_mode: Option<&'static str>,
+    /// Configured canonical `--hint-marker-path` patterns (sorted) when
+    /// `--hint-mode compact` is enabled. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hint_marker_paths: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

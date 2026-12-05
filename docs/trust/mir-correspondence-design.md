@@ -123,8 +123,9 @@ vendor/minirust/                Vendored MiniRust operational specification
                                 locked in `ci/check_minirust_pin.py`)
 
 trusted/correspondence/Trusted/ Correspondence TCB specification (Pass 2)
-  Correspondence.lean           Hub + locked *Claim constants (25 claims:
-  Correspondence/               Codec, State, Config, Eval, Simulation;
+  Correspondence.lean           Hub + locked *Claim constants (26 claims:
+  Correspondence/               Codec, State, Config, Eval, Simulation,
+                                HintCompaction;
                                 -- anneal-trust-tier: candidate:mir_semantics)
 
 correspondence/Anneal/          Untrusted correspondence proof (Pass 2)
@@ -144,7 +145,7 @@ correspondence/Anneal/          Untrusted correspondence proof (Pass 2)
                                 ProfileV2EdgeWitnesses, ProfileV2Canaries,
                                 ProfileV2PosCanaries, ProfileV2PosCanariesC1,
                                 ProfileV2C3AndBundles)
-  MirCorrespondenceProof.lean   Public re-exports of the 25 locked Pass-2
+  MirCorrespondenceProof.lean   Public re-exports of the 26 locked Pass-2
                                 witnesses plus unlocked, untrusted-origin
                                 Profile v2 domain/canary/regression evidence
 
@@ -441,7 +442,7 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      all of `Miri/Input/`—is reachable), and that the only reachable axioms
      belong to `{propext, Classical.choice, Quot.sound}`. Within
      `verifyCorrConesAndClaims`, `verifyCorrespondenceClaims` enforces
-     Statement-Origin Separation by locking all 25 `(claim, proof)` pairs in
+     Statement-Origin Separation by locking all 26 `(claim, proof)` pairs in
      `Anneal.MirCorrespondenceProof` against the exact `Prop` constants defined
      in `Trusted.Correspondence` (whose referenced definitions likewise live on
      `Trusted.*`, with only the proofs in untrusted `correspondence/`):
@@ -616,10 +617,17 @@ together with every later change to those definitions:
 | | Reference predicates (`RefWellFormed`, |
 | | `RefBehavior`, `RefDiverges`, `RefReachesOutcome`, |
 | | `*AtChoices`, `faultToRefOutcome`), `SimulationInv` |
-| | Locked `*Claim` constants (25 locked Pass 2 |
-| | claims: aggregate & choice-coupled top-level, |
-| | wiring, `AllowedStep` soundness, codec, |
-| | byte codec, `PurePanicHooks`, and simulation) |
+| | Hint compaction (`Trusted.Correspondence.HintCompaction`: |
+| | `removeAt`, `replaceAt`, `remapLocalId`, `remapProjElem`, |
+| | `remapPlace`, `remapOperand`, `remapRvalue`, `remapStmt`, |
+| | `remapTerminator`, `elideUnitMarkerTriples`, |
+| | `normalizeTupleMarkers*`, `bodyHasNoTupleMarkerTriple`, |
+| | `isIsolatedUnitMarkerLocal`, `allIsolatedUnitMarkerLocals`, |
+| | `compactBodyUnitLocal`, `compactProgUnitLocal`, |
+| | `compactProgUnitLocals`, Profile v1/v2 canary bodies) |
+| | Locked `*Claim` constants (26 locked Pass 2 |
+| | claims: 25 `lean-miri` claims + 1 Anneal-internal |
+| | capture-compaction claim `HintMarkerCompactionClaim`) |
 | `vendor/lean-miri/` | Pinned 160-module `ExecutionMachine` slice and |
 | | 13-file consumer patch (`UPSTREAM_PIN.json`: |
 | | 10-file `deinitMovedPlace` + 3-file memory |
@@ -656,13 +664,26 @@ together with every later change to those definitions:
   `RefReachesAtChoices`, `RefValidPrefixAtChoices`,
   `RefReachesOutcomeAtChoices`, `RefBehaviorAtChoices`,
   `RefDivergesAtChoices`, `faultToRefOutcome`, and `SimulationInv`); and the
-  locked `*Claim` propositions (25 locked Pass 2 claims: `CorrespondenceClaim`,
+  locked `*Claim` propositions (26 locked Pass 2 claims: `CorrespondenceClaim`,
   `FaultEquivalenceClaim`, `CorrespondenceAtChoicesClaim`,
   `FaultEquivalenceAtChoicesClaim`, `MiriMoveDeinitWiringClaim`,
   `RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`,
-  `PurePanicHooksNoInjectionClaim`, the 6 codec claims, and the 11 uniqueness
-  and simulation claims). The 15 Pass 2 `CanaryD6*Claim`–`CanaryD17*Claim`
-  differential canaries and witnesses live in `ci/fixtures/canaries/`.
+  `PurePanicHooksNoInjectionClaim`, `HintMarkerCompactionClaim`, the 6 codec
+  claims, and the 11 uniqueness and simulation claims). The 15 Pass 2
+  `CanaryD6*Claim`–`CanaryD17*Claim` differential canaries and witnesses live in
+  `ci/fixtures/canaries/`.
+  For the narrow capture-side `--hint-mode compact` exception in
+  `trusted/rustc-capture/src/hint_compaction.rs`, the human-reviewed
+  Rust-to-Lean bridge obligation is that `elide_and_compact_body` and
+  `compact_locals_and_renumber` (which elide validated isolated 3-statement
+  unit-local marker triples and densely renumber remaining locals in one pass)
+  produce the same compacted `Body` as descending-order iterated
+  `compactProgUnitLocals` composed with per-local Clause 2
+  `normalizeTupleMarkersProg` chaining, while `ir::Program::preserve_profile_v2`
+  keeps any program from which an `AggregateTuple([])` marker was elided at
+  `mir_profile_version >= 2` so equivalence stays strictly within one
+  kernel-checked profile (`eval` for Profile v1 unit-constant markers; `evalV2`
+  for Profile v2 bodies and tuple-aggregate markers).
 - **`vendor/lean-miri/`:** `Trusted.Correspondence` drives `evalRefStep`
   directly through `Miri.Interpreter.ExecutionMachine.step`, reaching all 39
   required live `ExecutionMachine` primitives (`ExecutionMachine.{step,
@@ -2182,8 +2203,9 @@ fault equivalence (`FaultEquivalenceAtChoicesClaim`), and the vendored
 `OperandMachine.evalOperand` and `LocalAccess.evalOperand`, `MachineHooks`, and
 `Call.deinitInPlaceArg`). All five top-level claims (together with
 `RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`,
-`PurePanicHooksNoInjectionClaim`, the 6 codec claims, and 11 uniqueness and
-simulation claims—25 locked Pass 2 claims in total) are proved with zero `sorry`
+`PurePanicHooksNoInjectionClaim`, `HintMarkerCompactionClaim`, the 6 codec
+claims, and 11 uniqueness and simulation claims—26 locked Pass 2 claims in
+total) are proved with zero `sorry`
 in `Anneal.MirCorrespondenceProof` and enforced by `TrustedBoundary.lean`
 (`verifyCorrespondenceClaims`).
 
@@ -2722,7 +2744,7 @@ models:
 
 ### 5.5 Unlocked Profile v2 Refinement, Conservative Edges, and Canaries
 
-Beyond Profile v1's 25 locked claims, Pass 2 kernel-replays unlocked,
+Beyond the 26 locked Pass 2 claims, Pass 2 kernel-replays unlocked,
 untrusted-origin domain-relativized Profile v2 correspondence evidence
 (`mirProfileVersion = 2`, `evalStepV2`, and byte-level `CallerMemory`) across
 verified canary, conservative-edge, and regression domains inside eight

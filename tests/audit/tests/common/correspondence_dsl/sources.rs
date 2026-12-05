@@ -156,6 +156,11 @@ def tagBitsToDiscrBits : Nat := 0
 def isZstEnumTy : Nat := 0
 def findDiscrVariant? : Nat := 0
 def evalStep : Nat := 0
+def evalStatementV2 : Nat := 0
+def WellFormedV2 : Prop := True
+def BehaviorV2 : Prop := True
+def DivergesV2 : Prop := True
+def ReachesResultV2 : Prop := True
 def encodeVal : Nat := 0
 def decodeVal : Nat := 0
 def profileTargetEndian : Nat := 0
@@ -167,6 +172,7 @@ def overflowPairTy : Nat := 0
 def queryEmpty : Nat := 0
 def scalarNatVal : Nat := 0
 def TerminalOut.aborted : Nat := 0
+def BodyStaticAdmittedV2 : Prop := True
 def unlistedAnnealHelper : Nat := 0
 end Trusted.MirSemantics
 ";

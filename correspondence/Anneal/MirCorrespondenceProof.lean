@@ -30,6 +30,8 @@ import Anneal.MirCorrespondence.ProfileV2Canaries
 import Anneal.MirCorrespondence.ProfileV2PosCanaries
 import Anneal.MirCorrespondence.ProfileV2PosCanariesC1
 import Anneal.MirCorrespondence.ProfileV2C3AndBundles
+import Anneal.MirCorrespondence.HintCompaction
+import Anneal.MirCorrespondence.HintCompactionV2
 
 namespace Anneal.MirCorrespondenceProof
 
@@ -39,8 +41,9 @@ open Anneal.MirCorrespondence
 /-!
 # MIR Correspondence Proof Hub (`Anneal.MirCorrespondenceProof`)
 
-Thin Pass 2 entry module forwarding all 25 locked Profile v1 correspondence,
-wiring, codec, simulation, byte-codec, and `PurePanicHooks` theorems, together
+Thin Pass 2 entry module forwarding all 26 locked correspondence, wiring,
+codec, simulation, byte-codec, `PurePanicHooks`, and hint-marker compaction
+theorems, together
 with unlocked, untrusted-origin Profile v2 (`evalStepV2` / `CallerMemory`)
 correspondence evidence under `Anneal.MirCorrespondence.*`: domain-relativized
 safety refinement
@@ -163,6 +166,11 @@ theorem refStep_sound_for_allowedStep_holds : RefStepSoundForAllowedStepClaim :=
 scalar accesses (`BytesCodecMatchesMiriClaim`). -/
 theorem bytes_codec_matches_miri : BytesCodecMatchesMiriClaim :=
   bytes_codec_matches_miri_base
+
+/-- Semantics-preservation proof for isolated unit-local marker triple elision
+and `local_tys` compaction (`HintMarkerCompactionClaim`). -/
+theorem hint_marker_compaction_claim_holds : HintMarkerCompactionClaim :=
+  hint_marker_compaction_claim_holds_base
 
 /-- Every concrete `ExecutionMachine.step` call performed by `evalRefStepV2`
 under `ValidRefChoice` witnesses `RefAllowedStepV2`. -/

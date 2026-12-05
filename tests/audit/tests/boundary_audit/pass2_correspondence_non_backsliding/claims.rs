@@ -78,6 +78,11 @@ pub(super) fn weakened_claims_fail_closed(harness: &mut CorrespondenceHarness) -
             ProofsSpec { bytes_codec: "Eq.refl _".to_string(), ..valid_proofs.clone() },
             "claim Trusted.Correspondence.BytesCodecMatchesMiriClaim body must reference Trusted.MirSemantics.encodeVal",
         ),
+        (
+            ClaimsSpec { hint_compaction: Some("True".to_string()), ..ClaimsSpec::valid() },
+            ProofsSpec { hint_compaction: "True.intro".to_string(), ..valid_proofs.clone() },
+            "claim Trusted.Correspondence.HintMarkerCompactionClaim body must reference Trusted.MirSemantics.evalStatementV2",
+        ),
     ];
     for (claims, proofs, expected) in claim_weakenings {
         harness.publish(&claims, &proofs);

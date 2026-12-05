@@ -835,6 +835,12 @@ def _render_profile_card_markdown_with_hash(
         and isinstance(adapter_paths, list)
         and isinstance(proof_paths, list)
     )
+    internal_compaction_claims = [
+        c for c in locked_claims if c == "HintMarkerCompactionClaim"
+    ]
+    lean_miri_claims = [
+        c for c in locked_claims if c != "HintMarkerCompactionClaim"
+    ]
 
     mir_lean_files = [p for p in trusted_lean_paths if p.startswith("trusted/lean/Trusted/Mir")]
     tier_b = mo["tier_b_min_counts"]
@@ -920,7 +926,11 @@ def _render_profile_card_markdown_with_hash(
         "| **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds single-level `&T`/`&mut T`/`*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, bounded intra-body `&&T`/`& &mut T` |",
         "| **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (refuses bodies mixing refs and non-`FakeForPtrMetadata` raw pointers) |",
         "| **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds `CoreCallOp` (`" + str(len(mir_ast["CoreCallOp"])) + "` closed `core`/`alloc` contracts), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `Drop` glue, `--panic abort` safe aborts |",
-        f"| **Correspondence status** | **Locked in Pass 2:** `{len(locked_claims)}` locked `lean-miri` claims; **kernel-replayed (unlocked statements):** `{len(minirust_theorems)}` MiniRust theorems (`{mr['spec_anchor_count']}` spec anchors) | **Unlocked / domain-relativized:** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); no universal locked claim yet |",
+        (
+            f"| **Correspondence status** | **Locked in Pass 2:** `{len(lean_miri_claims)}` locked `lean-miri` correspondence claims + `{len(internal_compaction_claims)}` Anneal-internal capture-compaction claim (`HintMarkerCompactionClaim`, Profile v1 + v2); **kernel-replayed (unlocked statements):** `{len(minirust_theorems)}` MiniRust theorems (`{mr['spec_anchor_count']}` spec anchors) | **Locked (Anneal-internal):** `HintMarkerCompactionClaim` (capture-side unit-marker compaction under `evalV2`); **Unlocked / domain-relativized (`lean-miri` transfer):** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); no universal locked `lean-miri` transfer claim yet |"
+            if internal_compaction_claims
+            else f"| **Correspondence status** | **Locked in Pass 2:** `{len(locked_claims)}` locked `lean-miri` claims; **kernel-replayed (unlocked statements):** `{len(minirust_theorems)}` MiniRust theorems (`{mr['spec_anchor_count']}` spec anchors) | **Unlocked / domain-relativized:** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); no universal locked claim yet |"
+        ),
         "",
         "### Extracted `Trusted.MirAst` & `Trusted.MirModel` Surface",
         "",
@@ -1011,7 +1021,12 @@ def _render_profile_card_markdown_with_hash(
                 f"`{lm['upstream_pin_sha256']}` | "
                 f"`{lm['execution_machine_closure_count']}` closure modules, "
                 f"`{len(lm['patched_files'])}` audited local patches, "
-                f"`{len(locked_claims)}` locked Pass 2 claims |"
+                + (
+                    f"`{len(lean_miri_claims)}` locked `lean-miri` claims "
+                    f"(+ `{len(internal_compaction_claims)}` Anneal-internal claim) |"
+                    if internal_compaction_claims
+                    else f"`{len(locked_claims)}` locked Pass 2 claims |"
+                )
             ),
             (
                 f"| **MiniRust** (`{mr['upstream_repo']}`) | `{mr['commit']}` "
@@ -1104,11 +1119,25 @@ def _render_profile_card_markdown_with_hash(
             "   well-formed (UB-free) and satisfies",
             "   $\\mathsf{Behavior}_{\\text{ref}}(p, q) \\subseteq \\mathsf{Behavior}_{\\text{anneal}}(p, q)$.",
             "   Today, unconditional transfer to `lean-miri` is locked in Pass 2 for",
-            f"   Profile v1 via the `{len(locked_claims)}` claims in Section 7;",
-            "   Profile v2 transfer is proved only over the canary and extended",
-            "   domains (`SafetyRefinementV2On`, unlocked); and MiniRust",
-            "   correspondence (`Anneal.MiniRustProof`) is kernel-replayed with",
-            "   unlocked statements.",
+            *(
+                [
+                    f"   Profile v1 via the `{len(lean_miri_claims)}` `lean-miri` claims in",
+                    "   Section 7 (while `HintMarkerCompactionClaim` is a locked",
+                    "   Anneal-internal capture-compaction equivalence claim covering both",
+                    "   Profile v1 and Profile v2); Profile v2 `lean-miri` transfer is proved",
+                    "   only over the canary and extended domains (`SafetyRefinementV2On`,",
+                    "   unlocked); and MiniRust correspondence (`Anneal.MiniRustProof`) is",
+                    "   kernel-replayed with unlocked statements.",
+                ]
+                if internal_compaction_claims
+                else [
+                    f"   Profile v1 via the `{len(locked_claims)}` claims in Section 7;",
+                    "   Profile v2 transfer is proved only over the canary and extended",
+                    "   domains (`SafetyRefinementV2On`, unlocked); and MiniRust",
+                    "   correspondence (`Anneal.MiniRustProof`) is kernel-replayed with",
+                    "   unlocked statements.",
+                ]
+            ),
             "3. **Conservative asymmetry permitted; unsound relaxation forbidden:**",
             "   Anneal may conservatively reject valid Rust edge cases (such as",
             "   Edges 1–3 above, where `BiFaultEquivV2Bundle` is provably false while",
@@ -1128,8 +1157,20 @@ def _render_profile_card_markdown_with_hash(
             "",
             "## 7. Correspondence Inventory",
             "",
-            f"- **Locked Pass 2 `lean-miri` claims** (`{len(locked_claims)}` in",
-            "  [`Trusted/Correspondence.lean`](../../trusted/correspondence/Trusted/Correspondence.lean)):",
+            *(
+                [
+                    f"- **Locked Pass 2 claims** (`{len(locked_claims)}` in",
+                    "  [`Trusted/Correspondence.lean`](../../trusted/correspondence/Trusted/Correspondence.lean):",
+                    f"  `{len(lean_miri_claims)}` `lean-miri` correspondence claims +",
+                    f"  `{len(internal_compaction_claims)}` Anneal-internal capture-compaction",
+                    "  claim `HintMarkerCompactionClaim` covering Profile v1 + v2):",
+                ]
+                if internal_compaction_claims
+                else [
+                    f"- **Locked Pass 2 `lean-miri` claims** (`{len(locked_claims)}` in",
+                    "  [`Trusted/Correspondence.lean`](../../trusted/correspondence/Trusted/Correspondence.lean)):",
+                ]
+            ),
             *_wrap_bullet_items([f"`{c}`" for c in locked_claims]),
             f"- **MiniRust proof exports** (`{len(minirust_theorems)}`",
             "  kernel-replayed theorems with unlocked statements in",

@@ -2487,11 +2487,13 @@ fn whole_crate_item(
 pub(crate) struct CaptureArtifacts {
     pub(crate) manifest: ir::Manifest,
     pub(crate) ffi_exports: Option<crate::ffi_exports::FfiExportsManifest>,
+    pub(crate) hint_span_map: Option<crate::hint_compaction::HintSpanMap>,
 }
 
 struct Callbacks<'a> {
     args: &'a Args,
     declared_env: &'a BTreeMap<String, String>,
+    hint_config: &'a crate::hint_compaction::HintConfig,
     verified_sysroot: &'a Path,
     verified_compiler: &'a identity::VerifiedCompiler,
     scope: &'a ir::Scope,
@@ -2601,6 +2603,7 @@ impl rustc_driver::Callbacks for Callbacks<'_> {
             tcx,
             self.args,
             self.declared_env,
+            self.hint_config,
             self.verified_sysroot,
             self.verified_compiler,
             self.scope,
@@ -4348,10 +4351,12 @@ fn check_no_custom_allocator(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect(
     tcx: TyCtxt<'_>,
     args: &Args,
     declared_env: &BTreeMap<String, String>,
+    hint_config: &crate::hint_compaction::HintConfig,
     verified_sysroot: &Path,
     verified_compiler: &identity::VerifiedCompiler,
     scope: &ir::Scope,
@@ -4788,6 +4793,8 @@ fn collect(
     struct LocalCaptureState<'a, 'tcx> {
         features: FeaturePolicy<'a>,
         allow_foreign_exports: bool,
+        hint_config: &'a crate::hint_compaction::HintConfig,
+        source_root: Option<&'a Path>,
         exclusion_index: &'a ExclusionIndex,
         stub_index: &'a StubIndex,
         crate_facts: &'a tripwires::CrateFacts<'a>,
@@ -4849,6 +4856,8 @@ fn collect(
                         &body_ref,
                         self.features,
                         self.allow_foreign_exports,
+                        self.hint_config,
+                        self.source_root,
                     )
                 }
             };
@@ -4991,6 +5000,8 @@ fn collect(
                     &resolved,
                     self.features,
                     self.allow_foreign_exports,
+                    self.hint_config,
+                    self.source_root,
                 )
             });
             match extracted {
@@ -5024,9 +5035,12 @@ fn collect(
         }
     }
 
+    let source_root = args.source_root.as_deref();
     let mut state = LocalCaptureState {
         features: feature_policy,
         allow_foreign_exports: args.allow_foreign_exports,
+        hint_config,
+        source_root,
         exclusion_index: &exclusion_index,
         stub_index: &stub_index,
         crate_facts: &crate_facts,
@@ -5101,6 +5115,8 @@ fn collect(
                             &resolved,
                             feature_policy,
                             args.allow_foreign_exports,
+                            hint_config,
+                            source_root,
                         )
                     };
                     match extracted {
@@ -5236,7 +5252,15 @@ fn collect(
     let unsupported = state.unsupported;
     let mut bodies = Vec::with_capacity(state.raw_bodies.len());
     let mut extracted_ffi_exports = Vec::new();
-    for (def, path, extracted) in state.raw_bodies {
+    let mut hint_entries = Vec::new();
+    let mut captured_body_spans = Vec::new();
+    let mut removed_any_tuple_marker = false;
+    for (def, path, mut extracted) in state.raw_bodies {
+        removed_any_tuple_marker |= extracted.removed_tuple_marker();
+        hint_entries.extend(extracted.take_hint_entries());
+        if let Some(body_span) = extracted.take_captured_body_span() {
+            captured_body_spans.push(body_span);
+        }
         let instance_indices = extracted
             .instances()
             .iter()
@@ -5376,7 +5400,7 @@ fn collect(
         .collect::<Result<_, _>>()?;
     declared_source_files.sort();
     let source_files = manifest_source_files(&reads, source_root)?;
-    let program = ir::Program::try_new_with_options(
+    let mut program = ir::Program::try_new_with_options(
         scope.clone(),
         profile.overflow_checks,
         requested_panic,
@@ -5384,6 +5408,14 @@ fn collect(
         bodies,
     )
     .map_err(Failure::unsupported)?;
+    // If compaction elided any Profile v2 `Rvalue::AggregateTuple([])` marker
+    // triple, keep the published program at `mir_profile_version >= 2` so that
+    // end-to-end equivalence stays inside Profile v2 (`evalV2`, Clauses 1-2
+    // composed with Clauses 3v2-4v2 of `HintMarkerCompactionClaim`) with zero
+    // cross-profile assumption.
+    if removed_any_tuple_marker {
+        program.preserve_profile_v2();
+    }
     // Profile v2 admits `Assert` and `CoreCall` terminators, and Profile v1
     // admits primitive `Assert` terminators. Under `--stdlib-crate` the
     // captured crate defines the language items (the `panic_*` family among
@@ -5403,6 +5435,19 @@ fn collect(
              overflow checks or Assert terminators",
         ));
     }
+    // `Program::try_new` only produces MIR profile versions 1 and 2, and
+    // `Trusted.Correspondence.HintMarkerCompactionClaim` covers both profiles.
+    // Fail closed with a structured tool error if a future Profile v3+ is
+    // introduced before its compaction correspondence proof is added.
+    if hint_config.mode == crate::hint_compaction::HintMode::Compact
+        && !matches!(program.mir_profile_version(), 1 | 2)
+    {
+        return Err(Failure::tool(format!(
+            "--hint-mode compact supports Profile v1 and Profile v2 bodies only \
+             (got mir_profile_version = {})",
+            program.mir_profile_version()
+        )));
+    }
     let ffi_exports = crate::ffi_exports::assemble_manifest(
         tcx,
         &args.target,
@@ -5410,51 +5455,61 @@ fn collect(
         extracted_ffi_exports,
     )
     .map_err(Failure::unsupported)?;
-    Ok(CaptureArtifacts {
-        manifest: ir::Manifest {
-            schema_version: ir::SCHEMA_VERSION,
-            compiler: ir::Compiler {
-                commit: ir::COMPILER_COMMIT,
-                version: ir::COMPILER_VERSION,
-                sysroot,
-                rustc_sha256: verified_compiler.rustc_sha256.clone(),
-                driver: verified_compiler.driver.clone(),
-            },
-            configuration: ir::Configuration {
-                crate_root,
-                crate_name: args.crate_name.clone(),
-                crate_type: requested_crate_type,
-                panic: requested_panic,
-                edition: args.edition.clone(),
-                target: args.target.clone(),
-                cfg: args.cfg.clone(),
-                env: declared_env.clone(),
-                opt_level: profile.opt_level,
-                debug_assertions: profile.debug_assertions,
-                overflow_checks: profile.overflow_checks,
-                mir_preserve_ub: profile.mir_preserve_ub,
-                pointer_bits: profile.pointer_bits,
-                endian: profile.endian,
-                declared_source_files,
-                stdlib_crate,
-                allowed_unstable_features: args.allow_unstable_feature.clone(),
-                observed_unstable_features: observed_features.manifest_unstable,
-                incomplete_observed_unstable_features: observed_features.manifest_incomplete,
-                stabilized_features_present: observed_features.manifest_stabilized,
-                assumed_stubs: stub_index.sorted_paths_with_visible_owners(
-                    tcx,
-                    &visible_param_owners,
-                ),
-                allow_foreign_exports: args.allow_foreign_exports,
-            },
-            source_files,
-            census,
-            selected,
-            unsupported,
-            program,
+    let (hint_mode_manifest, hint_marker_paths_manifest) = match hint_config.mode {
+        crate::hint_compaction::HintMode::None => (None, Vec::new()),
+        crate::hint_compaction::HintMode::Compact => (
+            Some(hint_config.mode.as_str()),
+            hint_config.marker_paths.iter().cloned().collect(),
+        ),
+    };
+    let manifest = ir::Manifest {
+        schema_version: ir::SCHEMA_VERSION,
+        compiler: ir::Compiler {
+            commit: ir::COMPILER_COMMIT,
+            version: ir::COMPILER_VERSION,
+            sysroot,
+            rustc_sha256: verified_compiler.rustc_sha256.clone(),
+            driver: verified_compiler.driver.clone(),
         },
-        ffi_exports,
-    })
+        configuration: ir::Configuration {
+            crate_root,
+            crate_name: args.crate_name.clone(),
+            crate_type: requested_crate_type,
+            panic: requested_panic,
+            edition: args.edition.clone(),
+            target: args.target.clone(),
+            cfg: args.cfg.clone(),
+            env: declared_env.clone(),
+            opt_level: profile.opt_level,
+            debug_assertions: profile.debug_assertions,
+            overflow_checks: profile.overflow_checks,
+            mir_preserve_ub: profile.mir_preserve_ub,
+            pointer_bits: profile.pointer_bits,
+            endian: profile.endian,
+            declared_source_files,
+            stdlib_crate,
+            allowed_unstable_features: args.allow_unstable_feature.clone(),
+            observed_unstable_features: observed_features.manifest_unstable,
+            incomplete_observed_unstable_features: observed_features.manifest_incomplete,
+            stabilized_features_present: observed_features.manifest_stabilized,
+            assumed_stubs: stub_index.sorted_paths_with_visible_owners(tcx, &visible_param_owners),
+            allow_foreign_exports: args.allow_foreign_exports,
+            hint_mode: hint_mode_manifest,
+            hint_marker_paths: hint_marker_paths_manifest,
+        },
+        source_files,
+        census,
+        selected,
+        unsupported,
+        program,
+    };
+    let hint_span_map = match hint_config.mode {
+        crate::hint_compaction::HintMode::None => None,
+        crate::hint_compaction::HintMode::Compact => {
+            Some(crate::hint_compaction::HintSpanMap::compact(captured_body_spans, hint_entries))
+        }
+    };
+    Ok(CaptureArtifacts { manifest, ffi_exports, hint_span_map })
 }
 
 fn manifest_source_files(
@@ -5494,6 +5549,7 @@ fn check_current_inputs(reads: &Reads) -> Result<(), Failure> {
 pub(crate) fn run(
     args: &Args,
     declared_env: &BTreeMap<String, String>,
+    hint_config: &crate::hint_compaction::HintConfig,
     verified_sysroot: &Path,
     verified_compiler: &identity::VerifiedCompiler,
 ) -> Result<CaptureArtifacts, Failure> {
@@ -5601,6 +5657,7 @@ pub(crate) fn run(
     let mut callbacks = Callbacks {
         args,
         declared_env,
+        hint_config,
         verified_sysroot,
         verified_compiler,
         scope: &scope,

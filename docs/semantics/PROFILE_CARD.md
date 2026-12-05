@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       95ed0e1080543c962ab2573f1e6f18da2473c1f49e8cfc63286ddde678ba01ec -->
+       7a879e79f95355a0414ebd477f3d76256fbccdb3493bbecc132e1abdf3fd0276 -->
 
 # Anneal Semantics Profile Card
 
@@ -40,12 +40,12 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `95ed0e1080543c962ab2573f1e6f18da2473c1f49e8cfc63286ddde678ba01ec` |
+| Canonical Content Hash (`SHA-256`) | `7a879e79f95355a0414ebd477f3d76256fbccdb3493bbecc132e1abdf3fd0276` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
 | Profile v2 Identifier | `mir-profile-v2` (`mirProfileVersion = 2`, experimental, domain-relativized correspondence) |
-| Tracked Semantic Sources | `35` `trusted/lean/` files (`22` `Trusted/Mir*`), `6` `trusted/correspondence/` adapters, `36` `correspondence/` proof modules (per-file SHA-256 digests emitted on demand via `--json`) |
+| Tracked Semantic Sources | `35` `trusted/lean/` files (`22` `Trusted/Mir*`), `7` `trusted/correspondence/` adapters, `38` `correspondence/` proof modules (per-file SHA-256 digests emitted on demand via `--json`) |
 
 Recompute the canonical content hash locally:
 
@@ -77,7 +77,7 @@ construct-by-construct support tables.
 | **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds single-level `&T`/`&mut T`/`*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, bounded intra-body `&&T`/`& &mut T` |
 | **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (refuses bodies mixing refs and non-`FakeForPtrMetadata` raw pointers) |
 | **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds `CoreCallOp` (`65` closed `core`/`alloc` contracts), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `Drop` glue, `--panic abort` safe aborts |
-| **Correspondence status** | **Locked in Pass 2:** `25` locked `lean-miri` claims; **kernel-replayed (unlocked statements):** `39` MiniRust theorems (`58` spec anchors) | **Unlocked / domain-relativized:** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); no universal locked claim yet |
+| **Correspondence status** | **Locked in Pass 2:** `25` locked `lean-miri` correspondence claims + `1` Anneal-internal capture-compaction claim (`HintMarkerCompactionClaim`, Profile v1 + v2); **kernel-replayed (unlocked statements):** `39` MiniRust theorems (`58` spec anchors) | **Locked (Anneal-internal):** `HintMarkerCompactionClaim` (capture-side unit-marker compaction under `evalV2`); **Unlocked / domain-relativized (`lean-miri` transfer):** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); no universal locked `lean-miri` transfer claim yet |
 
 ### Extracted `Trusted.MirAst` & `Trusted.MirModel` Surface
 
@@ -151,7 +151,7 @@ Anneal's byte-level memory model is defined in
 
 | Reference / Oracle | Pinned Revision | Pin Manifest Digest (`SHA-256`) | Scope & Evidence |
 | :--- | :--- | :--- | :--- |
-| **`lean-miri`** (`https://github.com/proofs-rs/lean-miri.git`) | `c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a` (upstream `leanprover/lean4:v4.35.0`, build `leanprover/lean4:v4.35.0`) | `25d3fc84545a82a2951919c2d555c88a106a8f007719285f29898209029d6922` | `160` closure modules, `13` audited local patches, `25` locked Pass 2 claims |
+| **`lean-miri`** (`https://github.com/proofs-rs/lean-miri.git`) | `c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a` (upstream `leanprover/lean4:v4.35.0`, build `leanprover/lean4:v4.35.0`) | `25d3fc84545a82a2951919c2d555c88a106a8f007719285f29898209029d6922` | `160` closure modules, `13` audited local patches, `25` locked `lean-miri` claims (+ `1` Anneal-internal claim) |
 | **MiniRust** (`https://github.com/minirust/minirust`) | `d821c6e3a3d358fa8a556774dc12b4aa5d0d65ed` (`2026-07-27T07:10:24Z`) | `80f29fd72245f630e54a4d8c467f80b6a1e90c968a1495c9dde386d9003a4fbf` | `30` pinned upstream files (manifest `1d32e2b77d4d`), `58` anchored spec laws, `39` theorems in `Anneal.MiniRustProof` |
 | **Miri UB Oracle** (`rust-lang/miri`) | `36d14d1151d146c267c50033a20bf75d0f85fa45` (`rustc nightly-2026-05-31` `f8a08b688cbe`, `x86_64-unknown-linux-gnu`) | `787e7d5ea39574648ecd07e7cd2307f4536ba458865b88a8dc606a9202ba913a` | `512` upstream fail files / `571` units, `max_unsound_accepts = 0`, `min_caught_ub = 6`, Tier-B mins: `mir_ub_caught=13`, `mir_valid_control=1`, `rust_ub_caught=17`, `rust_ub_fail_closed=13`, `rust_valid_control=3` |
 
@@ -191,11 +191,13 @@ refinement** policy (see
    well-formed (UB-free) and satisfies
    $\mathsf{Behavior}_{\text{ref}}(p, q) \subseteq \mathsf{Behavior}_{\text{anneal}}(p, q)$.
    Today, unconditional transfer to `lean-miri` is locked in Pass 2 for
-   Profile v1 via the `25` claims in Section 7;
-   Profile v2 transfer is proved only over the canary and extended
-   domains (`SafetyRefinementV2On`, unlocked); and MiniRust
-   correspondence (`Anneal.MiniRustProof`) is kernel-replayed with
-   unlocked statements.
+   Profile v1 via the `25` `lean-miri` claims in
+   Section 7 (while `HintMarkerCompactionClaim` is a locked
+   Anneal-internal capture-compaction equivalence claim covering both
+   Profile v1 and Profile v2); Profile v2 `lean-miri` transfer is proved
+   only over the canary and extended domains (`SafetyRefinementV2On`,
+   unlocked); and MiniRust correspondence (`Anneal.MiniRustProof`) is
+   kernel-replayed with unlocked statements.
 3. **Conservative asymmetry permitted; unsound relaxation forbidden:**
    Anneal may conservatively reject valid Rust edge cases (such as
    Edges 1–3 above, where `BiFaultEquivV2Bundle` is provably false while
@@ -215,8 +217,11 @@ refinement** policy (see
 
 ## 7. Correspondence Inventory
 
-- **Locked Pass 2 `lean-miri` claims** (`25` in
-  [`Trusted/Correspondence.lean`](../../trusted/correspondence/Trusted/Correspondence.lean)):
+- **Locked Pass 2 claims** (`26` in
+  [`Trusted/Correspondence.lean`](../../trusted/correspondence/Trusted/Correspondence.lean):
+  `25` `lean-miri` correspondence claims +
+  `1` Anneal-internal capture-compaction
+  claim `HintMarkerCompactionClaim` covering Profile v1 + v2):
   `BehaviorIffRefBehaviorClaim`, `BehaviorOfRefBehaviorClaim`,
   `BytesCodecMatchesMiriClaim`, `CorrespondenceAtChoicesClaim`,
   `CorrespondenceClaim`, `DecodeProgEncodeProgClaim`,
@@ -224,10 +229,11 @@ refinement** policy (see
   `EncodeRvalueBinaryOpIffClaim`, `EncodeRvalueUnaryOpIffClaim`,
   `EncodeStmtAssignIffClaim`, `EncodeStmtNoDormantNoopsClaim`,
   `EvalRefStepEqClaim`, `FaultEquivalenceAtChoicesClaim`,
-  `FaultEquivalenceClaim`, `InitRefStateSimClaim`, `MiriMoveDeinitWiringClaim`,
-  `PurePanicHooksNoInjectionClaim`, `RefBehaviorOfBehaviorClaim`,
-  `RefStateUniqueOfSimulationInvClaim`, `RefStepSoundForAllowedStepClaim`,
-  `RefWellFormedOfWellFormedClaim`, `SimOfRefReachesClaim`, `SimOfRefStepClaim`,
+  `FaultEquivalenceClaim`, `HintMarkerCompactionClaim`, `InitRefStateSimClaim`,
+  `MiriMoveDeinitWiringClaim`, `PurePanicHooksNoInjectionClaim`,
+  `RefBehaviorOfBehaviorClaim`, `RefStateUniqueOfSimulationInvClaim`,
+  `RefStepSoundForAllowedStepClaim`, `RefWellFormedOfWellFormedClaim`,
+  `SimOfRefReachesClaim`, `SimOfRefStepClaim`,
   `StateUniqueOfSimulationInvClaim`.
 - **MiniRust proof exports** (`39`
   kernel-replayed theorems with unlocked statements in
@@ -239,11 +245,11 @@ refinement** policy (see
   `minirust_spec_anchors_count` (`58` anchors),
   plus `36` supporting lemmas and
   non-vacuity witnesses.
-- **Pass 2 correspondence adapters** (`6` files in
+- **Pass 2 correspondence adapters** (`7` files in
   `trusted/correspondence/`):
   `Correspondence.lean`, `Codec.lean`, `Config.lean`, `Eval.lean`,
-  `Simulation.lean`, `State.lean`.
-- **Correspondence proof modules** (`36` files in
+  `HintCompaction.lean`, `Simulation.lean`, `State.lean`.
+- **Correspondence proof modules** (`38` files in
   `correspondence/`): exact per-file SHA-256 digests are emitted on
   demand via `python3 -I -B ci/generate_semantics_profile_card.py --json`
   (`source_closure_sha256`).

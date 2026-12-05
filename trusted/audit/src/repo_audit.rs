@@ -92,9 +92,9 @@ pub enum InspectorRequest {
     /// authenticated sysroot base on every run (cold compile and cache hit
     /// alike), kernel-replays all correspondence declarations onto that
     /// replayed vendor kernel environment, and verifies 36-root constant-cone
-    /// purity, all 25 correspondence, choice-coupled, wiring, `AllowedStep`
-    /// soundness, byte-codec, and `PurePanicHooks` claims, and
-    /// reference-evaluator independence (reaching all 39 live
+    /// purity, all 26 correspondence, choice-coupled, wiring, `AllowedStep`
+    /// soundness, byte-codec, `PurePanicHooks`, and hint-marker compaction
+    /// claims, and reference-evaluator independence (reaching all 39 live
     /// `ExecutionMachine` `Miri.*` primitives plus `PurePanicHooks.toMiriHooks`
     /// and `refPurePanicHooks` from `[evalRefStep, initRefState]` without
     /// relying on `RefAllowedStep`, checking `AllowedStep` separately on
