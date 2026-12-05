@@ -880,6 +880,23 @@ class VerifyZerocopyTests(unittest.TestCase):
         )
         self.assertEqual(parsed_staged["status"], "selected_unit_verified")
 
+        foreign_opt_in_ok = make_receipt(
+            configuration={"allow_foreign_exports": True}
+        )
+        self.assertEqual(
+            verify_zerocopy.validate_receipt(
+                "01_unit",
+                0,
+                json.dumps(foreign_opt_in_ok),
+                "",
+                ["util::macros::__unsafe"],
+                expected_compilation=DEFAULT_CONFIG,
+                expected_spec_decl="Spec.specs",
+                expected_proof_thm="Proof.verify",
+            )["status"],
+            "selected_unit_verified",
+        )
+
         overflow_cfg = dict(DEFAULT_CONFIG, overflow_checks=True)
         overflow_ok = make_receipt(configuration={"overflow_checks": True})
         self.assertEqual(
@@ -1170,6 +1187,26 @@ class VerifyZerocopyTests(unittest.TestCase):
                 "cfg_extra_key",
                 make_receipt(configuration={"unreviewed_flag": True}),
                 "unexpected configuration keys=\\['unreviewed_flag'\\]",
+            ),
+            (
+                "cfg_allow_foreign_exports_false",
+                make_receipt(configuration={"allow_foreign_exports": False}),
+                "configuration\\.allow_foreign_exports=False",
+            ),
+            (
+                "cfg_allow_foreign_exports_non_bool",
+                make_receipt(configuration={"allow_foreign_exports": "true"}),
+                "configuration\\.allow_foreign_exports='true'",
+            ),
+            (
+                "unexpected_ffi_exports_manifest_sha256",
+                make_receipt(ffi_exports_manifest_sha256="0" * 64),
+                "unexpected ffi_exports_manifest_sha256",
+            ),
+            (
+                "unexpected_foreign_entry_contracts",
+                make_receipt(foreign_entry_contracts=[]),
+                "unexpected foreign_entry_contracts",
             ),
             (
                 "cfg_dup",

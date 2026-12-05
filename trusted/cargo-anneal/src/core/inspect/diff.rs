@@ -1275,6 +1275,16 @@ pub fn diff_receipts(
                 "overflow_checks compilation flag changed",
             );
         }
+        if b.allow_foreign_exports != h.allow_foreign_exports {
+            push(
+                &mut changes,
+                cfg_tier,
+                "configuration.allow_foreign_exports",
+                b.allow_foreign_exports.to_string(),
+                h.allow_foreign_exports.to_string(),
+                "foreign-ABI export capture flag changed",
+            );
+        }
         if b.pointer_bits != h.pointer_bits {
             push(
                 &mut changes,
@@ -1362,6 +1372,22 @@ pub fn diff_receipts(
                 "total verification elapsed time changed",
             );
         }
+        if b.ffi_exports_manifest_sha256 != h.ffi_exports_manifest_sha256 {
+            push(
+                &mut changes,
+                DiffTier::TierB,
+                "ffi_exports_manifest_sha256",
+                b.ffi_exports_manifest_sha256.as_deref().unwrap_or("<none>").to_owned(),
+                h.ffi_exports_manifest_sha256.as_deref().unwrap_or("<none>").to_owned(),
+                "foreign-ABI exports manifest digest changed",
+            );
+        }
+        diff_foreign_entry_contracts(
+            &mut changes,
+            &b.foreign_entry_contracts,
+            &h.foreign_entry_contracts,
+            require_unchanged_specs,
+        );
         let b_warn_counts = count_warnings(&b.spec_warnings);
         let h_warn_counts = count_warnings(&h.spec_warnings);
         if b_warn_counts != h_warn_counts {
@@ -1675,6 +1701,411 @@ fn is_relation_regression(
         return true;
     }
     h.unmodeled_downstream.iter().any(|u| !b.unmodeled_downstream.contains(u))
+}
+
+fn diff_foreign_entry_contracts(
+    changes: &mut Vec<DiffChange>,
+    base: &[crate::core::foreign_entry::ForeignEntryContract],
+    head: &[crate::core::foreign_entry::ForeignEntryContract],
+    require_unchanged_specs: bool,
+) {
+    use crate::core::foreign_entry::CallerClauseSource;
+
+    let fmt_set = |set: &BTreeSet<String>| -> String {
+        if set.is_empty() {
+            "<none>".to_owned()
+        } else {
+            set.iter().cloned().collect::<Vec<_>>().join(",")
+        }
+    };
+
+    // 1. Export identity / symbol / ABI / signature / theorem changes.
+    //    - Introducing a new foreign-ABI export adds residual obligations
+    //      (Tier A).
+    //    - Reusing an existing link-visible `symbol` with a different
+    //      `rust_identity`, `signature_hash`, or `abi` (`kind`/`unwind`)
+    //      silently breaks `ambient.prototype_match` for existing C callers
+    //      (Tier A), including symbol swaps across Rust definitions.
+    //    - Pure renames to fresh link symbols (not present in `base`),
+    //      theorem-name-only transitions, and export removals are Tier B
+    //      (clause-level regressions are also classified below).
+    let b_ids: BTreeSet<&str> = base.iter().map(|c| c.rust_identity.as_str()).collect();
+    let h_ids: BTreeSet<&str> = head.iter().map(|c| c.rust_identity.as_str()).collect();
+    let b_by_sym: BTreeMap<&str, (&str, &str, bool, &str)> = base
+        .iter()
+        .map(|c| {
+            (
+                c.symbol.as_str(),
+                (
+                    c.rust_identity.as_str(),
+                    c.abi.kind.as_str(),
+                    c.abi.unwind,
+                    c.signature_hash.as_str(),
+                ),
+            )
+        })
+        .collect();
+    let same_symbol_rebound_or_abi_changed = head.iter().any(|h| {
+        b_by_sym.get(h.symbol.as_str()).is_some_and(
+            |&(b_id, b_kind, b_unwind, b_sig)| {
+                b_id != h.rust_identity.as_str()
+                    || b_kind != h.abi.kind.as_str()
+                    || b_unwind != h.abi.unwind
+                    || b_sig != h.signature_hash.as_str()
+            },
+        )
+    });
+    let b_exports: BTreeSet<String> = base
+        .iter()
+        .map(|c| {
+            format!(
+                "{}={}:{}:unwind={}:{}:{}",
+                c.rust_identity, c.symbol, c.abi.kind, c.abi.unwind, c.signature_hash, c.theorem
+            )
+        })
+        .collect();
+    let h_exports: BTreeSet<String> = head
+        .iter()
+        .map(|c| {
+            format!(
+                "{}={}:{}:unwind={}:{}:{}",
+                c.rust_identity, c.symbol, c.abi.kind, c.abi.unwind, c.signature_hash, c.theorem
+            )
+        })
+        .collect();
+    if b_exports != h_exports {
+        let added_export = h_ids.difference(&b_ids).next().is_some();
+        let is_tier_a = added_export || same_symbol_rebound_or_abi_changed;
+        changes.push(DiffChange {
+            tier: if is_tier_a { DiffTier::TierA } else { DiffTier::TierB },
+            field: "foreign_entry_contracts.exports".to_owned(),
+            base: fmt_set(&b_exports),
+            head: fmt_set(&h_exports),
+            note: if added_export {
+                "head introduced new foreign-ABI export(s) with residual caller obligations"
+                    .to_owned()
+            } else if same_symbol_rebound_or_abi_changed {
+                "existing link symbol was rebound or changed signature/ABI".to_owned()
+            } else {
+                "foreign-ABI export symbols changed or exports were removed".to_owned()
+            },
+        });
+    }
+
+    // 2. Caller `safety_pre` clauses (adding or altering statement/discharge
+    //    beyond backtick-quoted export symbol rename and `Specs.safety` <->
+    //    `SpecsV2.safety` migration is Tier A; retiring is Tier B; changes to
+    //    `evidence_hash` alone follow `require_unchanged_specs`).
+    let collect_safety =
+        |contracts: &[crate::core::foreign_entry::ForeignEntryContract]| -> (
+            BTreeSet<String>,
+            BTreeSet<String>,
+        ) {
+            let mut structural = BTreeSet::new();
+            let mut evidence = BTreeSet::new();
+            for c in contracts {
+                let quoted_sym = format!("`{}`", c.symbol);
+                let v1_pred = format!("`Specs.safety \"{}\"`", c.rust_identity);
+                let v2_pred = format!("`SpecsV2.safety \"{}\"`", c.rust_identity);
+                let norm_pred = format!("`<specs_safety> \"{}\"`", c.rust_identity);
+                for cl in c.clauses.iter().filter(|cl| cl.source == CallerClauseSource::SafetyPre) {
+                    let norm_stmt = cl
+                        .statement
+                        .replace(&quoted_sym, "`<symbol>`")
+                        .replace(&v1_pred, &norm_pred)
+                        .replace(&v2_pred, &norm_pred);
+                    structural.insert(format!(
+                        "{}:{}:{:?}={norm_stmt}",
+                        c.rust_identity, cl.id, cl.discharge,
+                    ));
+                    evidence.insert(format!(
+                        "{}:{}:{}",
+                        c.rust_identity,
+                        cl.id,
+                        cl.evidence_hash.as_deref().unwrap_or("<none>"),
+                    ));
+                }
+            }
+            (structural, evidence)
+        };
+    let (b_safety, b_safety_evidence) = collect_safety(base);
+    let (h_safety, h_safety_evidence) = collect_safety(head);
+    if b_safety != h_safety {
+        let added = h_safety.difference(&b_safety).next().is_some();
+        let evidence_regressed = require_unchanged_specs && b_safety_evidence != h_safety_evidence;
+        changes.push(DiffChange {
+            tier: if added || evidence_regressed { DiffTier::TierA } else { DiffTier::TierB },
+            field: "foreign_entry_contracts.safety_pre".to_owned(),
+            base: fmt_set(&b_safety),
+            head: fmt_set(&h_safety),
+            note: if added {
+                "head introduced or altered caller safety_pre obligation(s) on foreign export(s)"
+                    .to_owned()
+            } else if evidence_regressed {
+                "caller safety_pre obligation(s) changed alongside specification_manifest_sha256"
+                    .to_owned()
+            } else {
+                "head retired caller safety_pre obligation(s) on foreign export(s)".to_owned()
+            },
+        });
+    } else if b_safety_evidence != h_safety_evidence {
+        changes.push(DiffChange {
+            tier: if require_unchanged_specs { DiffTier::TierA } else { DiffTier::TierB },
+            field: "foreign_entry_contracts.safety_pre".to_owned(),
+            base: fmt_set(&b_safety_evidence),
+            head: fmt_set(&h_safety_evidence),
+            note: "caller safety_pre evidence digest (specification_manifest_sha256) changed"
+                .to_owned(),
+        });
+    }
+
+    // 3. Extra-validity parameter warnings (adding one is a Tier A regression).
+    let b_warnings: BTreeSet<String> = base
+        .iter()
+        .flat_map(|c| {
+            c.warnings
+                .iter()
+                .map(move |w| format!("{}:{}:{}", c.rust_identity, w.code, w.parameter))
+        })
+        .collect();
+    let h_warnings: BTreeSet<String> = head
+        .iter()
+        .flat_map(|c| {
+            c.warnings
+                .iter()
+                .map(move |w| format!("{}:{}:{}", c.rust_identity, w.code, w.parameter))
+        })
+        .collect();
+    if b_warnings != h_warnings {
+        let added = h_warnings.difference(&b_warnings).next().is_some();
+        changes.push(DiffChange {
+            tier: if added { DiffTier::TierA } else { DiffTier::TierB },
+            field: "foreign_entry_contracts.warnings".to_owned(),
+            base: fmt_set(&b_warnings),
+            head: fmt_set(&h_warnings),
+            note: if added {
+                "head introduced extra-validity foreign-entry warning(s)".to_owned()
+            } else {
+                "head retired extra-validity foreign-entry warning(s)".to_owned()
+            },
+        });
+    }
+
+    // 4. Structured `entry_validity` clauses (no English substring matching):
+    //    - Adding any new `entry_validity` clause ID (new export or parameter)
+    //      is Tier A; retiring a parameter clause is Tier B.
+    //    - Adding or altering an extra-validity parameter clause (identified
+    //      structurally via `warnings`) is Tier A; retiring an extra-validity
+    //      parameter back to baseline is Tier B.
+    //    - Altering the statement or discharge of a baseline clause beyond
+    //      expected `baseline_byte_initialization` parameter-list regeneration
+    //      (when parameters retire/are removed) is Tier A.
+    let canonical_baseline_stmt =
+        |c: &crate::core::foreign_entry::ForeignEntryContract,
+         warned_params: &BTreeSet<&str>| -> String {
+            let mut baseline_params = Vec::new();
+            for cl in c.clauses.iter().filter(|cl| cl.source == CallerClauseSource::EntryValidity) {
+                if let Some(rest) = cl.id.strip_prefix("entry_validity.param.")
+                    && let Some((_, pname)) = rest.split_once('.')
+                    && !warned_params.contains(pname)
+                {
+                    baseline_params.push(pname);
+                }
+            }
+            if !baseline_params.is_empty() {
+                format!(
+                    "Baseline byte-initialization validity applies to non-flagged parameter(s) [{}] \
+                     (integers, raw pointers, Option<extern \"C\" fn>, and #[repr(C)] aggregates, \
+                     in contrast to MaybeUninit<T>): every non-padding byte must be initialized \
+                     before entry; omission of an extra-validity warning never implies a parameter \
+                     is validity-free.",
+                    baseline_params.join(", ")
+                )
+            } else {
+                "Baseline byte-initialization validity applies to all Rust value parameters (such \
+                 as integers, raw pointers, Option<extern \"C\" fn>, and #[repr(C)] aggregates, \
+                 in contrast to MaybeUninit<T>): every non-padding byte must be initialized \
+                 before entry."
+                    .to_owned()
+            }
+        };
+    struct EntryValiditySnapshot {
+        ids: BTreeSet<String>,
+        extra: BTreeSet<String>,
+        baseline: BTreeMap<String, (String, bool)>,
+    }
+    let collect_entry_validity =
+        |contracts: &[crate::core::foreign_entry::ForeignEntryContract]| -> EntryValiditySnapshot {
+            use crate::core::foreign_entry::{
+                CallerClauseDischarge, canonical_baseline_param_statement,
+            };
+
+            let mut ids = BTreeSet::new();
+            let mut extra = BTreeSet::new();
+            let mut baseline = BTreeMap::new();
+            for c in contracts {
+                let warned_params: BTreeSet<&str> = c
+                    .warnings
+                    .iter()
+                    .filter(|w| w.code == "extra_validity_parameter")
+                    .map(|w| w.parameter.as_str())
+                    .collect();
+                let expected_baseline_stmt = canonical_baseline_stmt(c, &warned_params);
+                for cl in
+                    c.clauses.iter().filter(|cl| cl.source == CallerClauseSource::EntryValidity)
+                {
+                    let key = format!("{}:{}", c.rust_identity, cl.id);
+                    let param_name = cl
+                        .id
+                        .strip_prefix("entry_validity.param.")
+                        .and_then(|rest| rest.split_once('.'))
+                        .map(|(_, pname)| pname);
+                    let is_extra = param_name.is_some_and(|pname| warned_params.contains(pname));
+                    ids.insert(key.clone());
+                    let (norm_stmt, is_canonical_stmt) =
+                        if cl.id == "entry_validity.baseline_byte_initialization"
+                            && cl.statement == expected_baseline_stmt
+                        {
+                            ("<canonical_baseline_byte_initialization>", true)
+                        } else if !is_extra
+                            && param_name.is_some_and(|pname| {
+                                cl.statement == canonical_baseline_param_statement(pname)
+                            })
+                        {
+                            ("<canonical_baseline_param>", true)
+                        } else {
+                            (cl.statement.as_str(), false)
+                        };
+                    let payload = format!("{:?}:{norm_stmt}", cl.discharge);
+                    if is_extra {
+                        extra.insert(format!("{key}={payload}"));
+                    } else {
+                        let is_canonical_residual =
+                            cl.discharge == CallerClauseDischarge::Residual && is_canonical_stmt;
+                        baseline.insert(key, (payload, is_canonical_residual));
+                    }
+                }
+            }
+            EntryValiditySnapshot { ids, extra, baseline }
+        };
+    let EntryValiditySnapshot { ids: b_ev_ids, extra: b_ev_extra, baseline: b_ev_base } =
+        collect_entry_validity(base);
+    let EntryValiditySnapshot { ids: h_ev_ids, extra: h_ev_extra, baseline: h_ev_base } =
+        collect_entry_validity(head);
+    let baseline_altered = h_ev_base.iter().any(|(k, (v, is_canonical_residual))| {
+        match b_ev_base.get(k) {
+            Some((bv, _)) => bv != v,
+            None => !*is_canonical_residual,
+        }
+    });
+    if b_ev_ids != h_ev_ids || b_ev_extra != h_ev_extra || baseline_altered {
+        let regressed = h_ev_ids.difference(&b_ev_ids).next().is_some()
+            || h_ev_extra.difference(&b_ev_extra).next().is_some()
+            || baseline_altered;
+        let fmt_ev = |ids: &BTreeSet<String>, extra: &BTreeSet<String>| {
+            if !extra.is_empty() { fmt_set(extra) } else { fmt_set(ids) }
+        };
+        changes.push(DiffChange {
+            tier: if regressed { DiffTier::TierA } else { DiffTier::TierB },
+            field: "foreign_entry_contracts.entry_validity".to_owned(),
+            base: fmt_ev(&b_ev_ids, &b_ev_extra),
+            head: fmt_ev(&h_ev_ids, &h_ev_extra),
+            note: if regressed {
+                "head introduced or altered foreign-entry validity clause(s)".to_owned()
+            } else {
+                "head retired foreign-entry validity clause(s)".to_owned()
+            },
+        });
+    }
+
+    // 5. Residual `ambient.*` caller clauses (introducing a new export's
+    //    ambient clauses or altering any ambient clause beyond pure backticked
+    //    symbol renaming, `extern "C"` <-> `extern "system"` ABI switches, or
+    //    manifest-hash refresh is Tier A; retiring is Tier B).
+    let collect_ambient =
+        |contracts: &[crate::core::foreign_entry::ForeignEntryContract]| -> BTreeSet<String> {
+            let mut out = BTreeSet::new();
+            for c in contracts {
+                let quoted_sym = format!("`{}`", c.symbol);
+                let abi_surface = if c.abi.kind == "system" {
+                    "verified extern \"system\" "
+                } else {
+                    "verified extern \"C\" "
+                };
+                for cl in c.clauses.iter().filter(|cl| cl.source == CallerClauseSource::Ambient) {
+                    let norm_stmt = if cl.id == "ambient.symbol_binding" {
+                        cl.statement.replace(&quoted_sym, "`<symbol>`")
+                    } else if cl.id == "ambient.prototype_match" {
+                        cl.statement
+                            .replace(&quoted_sym, "`<symbol>`")
+                            .replace(abi_surface, "verified <extern_abi> ")
+                    } else {
+                        cl.statement.clone()
+                    };
+                    out.insert(format!(
+                        "{}:{}:{:?}={norm_stmt}",
+                        c.rust_identity, cl.id, cl.discharge
+                    ));
+                }
+            }
+            out
+        };
+    let b_ambient = collect_ambient(base);
+    let h_ambient = collect_ambient(head);
+    if b_ambient != h_ambient {
+        let added = h_ambient.difference(&b_ambient).next().is_some();
+        changes.push(DiffChange {
+            tier: if added { DiffTier::TierA } else { DiffTier::TierB },
+            field: "foreign_entry_contracts.ambient".to_owned(),
+            base: fmt_set(&b_ambient),
+            head: fmt_set(&h_ambient),
+            note: if added {
+                "head introduced or altered ambient foreign-entry caller clause(s)".to_owned()
+            } else {
+                "head retired ambient foreign-entry caller clause(s)".to_owned()
+            },
+        });
+    }
+
+    // 6. Protocol caller clauses (adding or altering is Tier A; retiring is
+    //    Tier B).
+    let collect_protocol =
+        |contracts: &[crate::core::foreign_entry::ForeignEntryContract]| -> BTreeSet<String> {
+            contracts
+                .iter()
+                .flat_map(|c| {
+                    c.clauses
+                        .iter()
+                        .filter(|cl| cl.source == CallerClauseSource::Protocol)
+                        .map(move |cl| {
+                            format!(
+                                "{}:{}:{:?}:{}={}",
+                                c.rust_identity,
+                                cl.id,
+                                cl.discharge,
+                                cl.evidence_hash.as_deref().unwrap_or("<none>"),
+                                cl.statement
+                            )
+                        })
+                })
+                .collect()
+        };
+    let b_protocol = collect_protocol(base);
+    let h_protocol = collect_protocol(head);
+    if b_protocol != h_protocol {
+        let added = h_protocol.difference(&b_protocol).next().is_some();
+        changes.push(DiffChange {
+            tier: if added { DiffTier::TierA } else { DiffTier::TierB },
+            field: "foreign_entry_contracts.protocol".to_owned(),
+            base: fmt_set(&b_protocol),
+            head: fmt_set(&h_protocol),
+            note: if added {
+                "head introduced or altered protocol foreign-entry caller clause(s)".to_owned()
+            } else {
+                "head retired protocol foreign-entry caller clause(s)".to_owned()
+            },
+        });
+    }
 }
 
 #[cfg(test)]
@@ -3328,6 +3759,607 @@ mod tests {
                 "expected Tier B for `{field}`: {:?}",
                 retired_excl.changes
             );
+        }
+    }
+
+    #[test]
+    fn diff_classifies_ffi_exports_digest_symbols_warnings_and_safety_pre() {
+        let sha1 = "a".repeat(64);
+        let sha2 = "b".repeat(64);
+        let sig_sha = "c".repeat(64);
+        let sample_spec_sha =
+            sample_success_json()["specification_manifest_sha256"].as_str().unwrap().to_owned();
+        let make_contract = |symbol: &str, with_safety: bool, with_warning: bool, msha: &str| {
+            let mut clauses = vec![
+                json!({
+                    "id": "entry_validity.param.0.x",
+                    "source": "entry_validity",
+                    "statement": if with_warning {
+                        "Parameter `x` carries extra Rust validity obligations beyond baseline byte initialization: `bool` requires bit pattern in {0, 1}.".to_owned()
+                    } else {
+                        crate::core::foreign_entry::canonical_baseline_param_statement("x")
+                    },
+                    "discharge": "residual"
+                }),
+                json!({
+                    "id": "entry_validity.baseline_byte_initialization",
+                    "source": "entry_validity",
+                    "statement": "Baseline byte-initialization validity applies (in contrast to MaybeUninit<T>).",
+                    "discharge": "residual"
+                }),
+            ];
+            if with_safety {
+                clauses.push(json!({
+                    "id": "safety_pre",
+                    "source": "safety_pre",
+                    "statement": "Caller must satisfy Specs.safety.",
+                    "discharge": "residual",
+                    "evidence_hash": sample_spec_sha,
+                }));
+            }
+            for id in crate::core::foreign_entry::REQUIRED_AMBIENT_CLAUSE_IDS {
+                let mut cl = json!({
+                    "id": id,
+                    "source": "ambient",
+                    "statement": format!("ambient {id}"),
+                    "discharge": "residual"
+                });
+                if *id == "ambient.prototype_match" {
+                    cl["evidence_hash"] = json!(msha);
+                }
+                clauses.push(cl);
+            }
+            let mut obj = json!({
+                "symbol": symbol,
+                "abi": { "kind": "c", "unwind": false },
+                "rust_identity": "rust-path-v1::export_fn",
+                "signature_hash": sig_sha,
+                "manifest_hash": msha,
+                "theorem": "BodyVerified (Trusted.MirSemantics.CrateTheorem)",
+                "clauses": clauses,
+            });
+            if with_warning {
+                obj["warnings"] = json!([{
+                    "code": "extra_validity_parameter",
+                    "parameter": "x",
+                    "message": "export carries extra validity; non-flagged params are never validity-free"
+                }]);
+            }
+            obj
+        };
+
+        let prep_ffi = |v: &mut serde_json::Value| {
+            v["configuration"]["allow_foreign_exports"] = json!(true);
+            v["assumptions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(crate::core::foreign_entry::FOREIGN_ENTRY_RECEIPT_ASSUMPTION));
+        };
+
+        let mut base_json = sample_success_json();
+        prep_ffi(&mut base_json);
+        base_json["ffi_exports_manifest_sha256"] = json!(sha1);
+        base_json["foreign_entry_contracts"] = json!([make_contract("sym_a", false, false, &sha1)]);
+        let base = parse_and_validate_receipt(&serde_json::to_vec(&base_json).unwrap()).unwrap();
+
+        // Symbol rename + manifest hash change only -> Tier B, no regressions.
+        let mut renamed_json = sample_success_json();
+        prep_ffi(&mut renamed_json);
+        renamed_json["ffi_exports_manifest_sha256"] = json!(sha2);
+        renamed_json["foreign_entry_contracts"] =
+            json!([make_contract("sym_b", false, false, &sha2)]);
+        let renamed =
+            parse_and_validate_receipt(&serde_json::to_vec(&renamed_json).unwrap()).unwrap();
+        let rename_diff = diff_receipts(&base, &renamed, false);
+        assert!(!rename_diff.has_regressions, "{:?}", rename_diff.changes);
+        assert!(rename_diff.changes.iter().any(|c| {
+            c.field == "ffi_exports_manifest_sha256" && c.tier == DiffTier::TierB
+        }));
+        assert!(rename_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.exports" && c.tier == DiffTier::TierB
+        }));
+
+        // Gaining safety_pre and extra-validity warning -> Tier A regressions.
+        let mut regressed_json = sample_success_json();
+        prep_ffi(&mut regressed_json);
+        regressed_json["ffi_exports_manifest_sha256"] = json!(sha2);
+        regressed_json["foreign_entry_contracts"] =
+            json!([make_contract("sym_a", true, true, &sha2)]);
+        let regressed =
+            parse_and_validate_receipt(&serde_json::to_vec(&regressed_json).unwrap()).unwrap();
+        let reg_diff = diff_receipts(&base, &regressed, false);
+        assert!(reg_diff.has_regressions, "{:?}", reg_diff.changes);
+        assert!(reg_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.safety_pre" && c.tier == DiffTier::TierA
+        }));
+        assert!(reg_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.warnings" && c.tier == DiffTier::TierA
+        }));
+        assert!(reg_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.entry_validity" && c.tier == DiffTier::TierA
+        }));
+
+        // Retiring safety_pre and extra-validity warning -> Tier B
+        // improvements.
+        let improve_diff = diff_receipts(&regressed, &base, false);
+        assert!(!improve_diff.has_regressions, "{:?}", improve_diff.changes);
+        assert!(improve_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.safety_pre" && c.tier == DiffTier::TierB
+        }));
+        assert!(improve_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.warnings" && c.tier == DiffTier::TierB
+        }));
+        assert!(improve_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.entry_validity" && c.tier == DiffTier::TierB
+        }));
+
+        // Introducing a brand-new baseline foreign export -> Tier A (adds new
+        // residual caller obligations).
+        let mut new_export_json = sample_success_json();
+        prep_ffi(&mut new_export_json);
+        let mut second = make_contract("sym_c", false, false, &sha2);
+        second["rust_identity"] = json!("rust-path-v1::second_export");
+        new_export_json["ffi_exports_manifest_sha256"] = json!(sha2);
+        new_export_json["foreign_entry_contracts"] =
+            json!([make_contract("sym_a", false, false, &sha2), second]);
+        let new_export =
+            parse_and_validate_receipt(&serde_json::to_vec(&new_export_json).unwrap()).unwrap();
+        let new_export_diff = diff_receipts(&base, &new_export, false);
+        assert!(new_export_diff.has_regressions, "{:?}", new_export_diff.changes);
+        assert!(new_export_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.exports" && c.tier == DiffTier::TierA
+        }));
+        assert!(new_export_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.entry_validity" && c.tier == DiffTier::TierA
+        }));
+        assert!(new_export_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.ambient" && c.tier == DiffTier::TierA
+        }));
+
+        // Adding a new baseline parameter clause on an existing export ->
+        // Tier A.
+        let mut extra_param_json = sample_success_json();
+        prep_ffi(&mut extra_param_json);
+        let mut with_second_param = make_contract("sym_a", false, false, &sha2);
+        with_second_param["clauses"].as_array_mut().unwrap().push(json!({
+            "id": "entry_validity.param.1.y",
+            "source": "entry_validity",
+            "statement": "Parameter `y` carries Rust's baseline byte-initialization validity requirement.",
+            "discharge": "residual"
+        }));
+        extra_param_json["ffi_exports_manifest_sha256"] = json!(sha2);
+        extra_param_json["foreign_entry_contracts"] = json!([with_second_param]);
+        let extra_param =
+            parse_and_validate_receipt(&serde_json::to_vec(&extra_param_json).unwrap()).unwrap();
+        let extra_param_diff = diff_receipts(&base, &extra_param, false);
+        assert!(extra_param_diff.has_regressions, "{:?}", extra_param_diff.changes);
+        assert!(extra_param_diff.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.entry_validity" && c.tier == DiffTier::TierA
+        }));
+    }
+
+    #[test]
+    fn diff_real_built_contracts_avoids_false_tier_a_on_renames_abi_and_retirements() {
+        use crate::core::foreign_entry::{
+            CapturedForeignBody, FOREIGN_ENTRY_RECEIPT_ASSUMPTION, FfiExportManifestAbi,
+            FfiExportManifestEntry, FfiExportManifestParam, FfiExportManifestReturn,
+            FfiExportsManifestFile, FfiPassMode, FfiType, ForeignEntryAbi, ParamValidityClass,
+            SymbolBindingKind, build_foreign_entry_contracts,
+            test_support::{default_ambient_obligations, sign_manifest, u32_ty},
+        };
+
+        let sha1 = "a".repeat(64);
+        let sha2 = "b".repeat(64);
+        let spec_sha =
+            sample_success_json()["specification_manifest_sha256"].as_str().unwrap().to_owned();
+
+        let make_receipt_with = |symbol: &str,
+                                 abi_kind: &str,
+                                 is_unsafe: bool,
+                                 params: Vec<FfiExportManifestParam>,
+                                 msha: &str,
+                                 root_thm: &str,
+                                 receipt_spec_sha: &str| {
+            let manifest = sign_manifest(FfiExportsManifestFile {
+                schema_version: 1,
+                target: "x86_64-unknown-linux-gnu".into(),
+                pointer_bits: 64,
+                c_char_signed: true,
+                ambient_obligations: default_ambient_obligations(),
+                exports: vec![FfiExportManifestEntry {
+                    rust_identity: "rust-path-v1::real_export".into(),
+                    symbol: symbol.into(),
+                    symbol_binding: SymbolBindingKind::NoMangle,
+                    requires_safety_pre: is_unsafe,
+                    abi: FfiExportManifestAbi {
+                        kind: abi_kind.into(),
+                        unwind: false,
+                        c_variadic: false,
+                    },
+                    params: params.clone(),
+                    ret: FfiExportManifestReturn {
+                        ty: u32_ty(),
+                        pass_mode: FfiPassMode::Direct { ext: None },
+                    },
+                    signature_sha256: String::new(),
+                }],
+                records: vec![],
+                enums: vec![],
+            });
+            let captured = vec![CapturedForeignBody {
+                rust_identity: "rust-path-v1::real_export".into(),
+                arg_count: params.len(),
+                requires_safety_pre: is_unsafe,
+                abi: ForeignEntryAbi { kind: abi_kind.into(), unwind: false },
+            }];
+            let contracts = build_foreign_entry_contracts(
+                &manifest,
+                msha,
+                &captured,
+                root_thm,
+                "unwind",
+                receipt_spec_sha,
+            )
+            .unwrap();
+            let mut raw = sample_success_json();
+            raw["specification_manifest_sha256"] = json!(receipt_spec_sha);
+            raw["configuration"]["allow_foreign_exports"] = json!(true);
+            raw["assumptions"].as_array_mut().unwrap().push(json!(FOREIGN_ENTRY_RECEIPT_ASSUMPTION));
+            raw["ffi_exports_manifest_sha256"] = json!(msha);
+            raw["foreign_entry_contracts"] = serde_json::to_value(&contracts).unwrap();
+            parse_and_validate_receipt(&serde_json::to_vec(&raw).unwrap()).unwrap()
+        };
+        let make_receipt = |symbol: &str,
+                            abi_kind: &str,
+                            is_unsafe: bool,
+                            params: Vec<FfiExportManifestParam>,
+                            msha: &str| {
+            make_receipt_with(
+                symbol,
+                abi_kind,
+                is_unsafe,
+                params,
+                msha,
+                "Trusted.MirSemantics.CrateTheorem",
+                &spec_sha,
+            )
+        };
+
+        let baseline_params = vec![
+            FfiExportManifestParam {
+                index: 0,
+                name: "x".into(),
+                ty: u32_ty(),
+                pass_mode: FfiPassMode::Direct { ext: None },
+                validity_class: ParamValidityClass::BaselineInitialized,
+                extra_validity_reasons: vec![],
+            },
+            FfiExportManifestParam {
+                index: 1,
+                name: "a".into(),
+                ty: u32_ty(),
+                pass_mode: FfiPassMode::Direct { ext: None },
+                validity_class: ParamValidityClass::BaselineInitialized,
+                extra_validity_reasons: vec![],
+            },
+        ];
+        let extra_params = vec![
+            FfiExportManifestParam {
+                index: 0,
+                name: "x".into(),
+                ty: FfiType::Bool { source_alias: None },
+                pass_mode: FfiPassMode::Direct { ext: Some("zext".into()) },
+                validity_class: ParamValidityClass::ExtraValidity,
+                extra_validity_reasons: vec!["`bool` requires bit pattern in {0, 1}".into()],
+            },
+            FfiExportManifestParam {
+                index: 1,
+                name: "a".into(),
+                ty: u32_ty(),
+                pass_mode: FfiPassMode::Direct { ext: None },
+                validity_class: ParamValidityClass::BaselineInitialized,
+                extra_validity_reasons: vec![],
+            },
+        ];
+
+        // 1. Unsafe export symbol rename (including 1-char symbol "a" in prose)
+        //    and Linux `extern "C"` -> `extern "system"` switch stay Tier B.
+        let r_unsafe_c = make_receipt("a", "c", true, baseline_params.clone(), &sha1);
+        let r_unsafe_sys = make_receipt("renamed_sym", "system", true, baseline_params.clone(), &sha2);
+        let diff_rename_abi = diff_receipts(&r_unsafe_c, &r_unsafe_sys, false);
+        assert!(!diff_rename_abi.has_regressions, "{:?}", diff_rename_abi.changes);
+
+        // 2. Retiring an extra-validity param `x` to baseline_initialized under
+        //    a renamed link symbol does not report a false Tier A regression
+        //    from baseline_param_names.
+        let r_extra = make_receipt("sym_extra", "c", false, extra_params, &sha1);
+        let r_retired = make_receipt("sym_retired", "c", false, baseline_params.clone(), &sha2);
+        let diff_retire = diff_receipts(&r_extra, &r_retired, false);
+        assert!(!diff_retire.has_regressions, "{:?}", diff_retire.changes);
+
+        // 3. Removing a baseline parameter `a` under a renamed symbol stays
+        //    Tier B.
+        let one_param = vec![FfiExportManifestParam {
+            index: 0,
+            name: "x".into(),
+            ty: u32_ty(),
+            pass_mode: FfiPassMode::Direct { ext: None },
+            validity_class: ParamValidityClass::BaselineInitialized,
+            extra_validity_reasons: vec![],
+        }];
+        let r_removed = make_receipt("sym_one_param", "c", false, one_param.clone(), &sha2);
+        let diff_remove = diff_receipts(&r_retired, &r_removed, false);
+        assert!(!diff_remove.has_regressions, "{:?}", diff_remove.changes);
+
+        // 4. Changing signature (`u32 -> u64`) or ABI (`c -> system`) on an
+        //    existing export that keeps both `rust_identity` and `symbol` is
+        //    a Tier A breaking prototype regression.
+        let u64_param = vec![FfiExportManifestParam {
+            index: 0,
+            name: "x".into(),
+            ty: FfiType::Int { bits: 64, signed: false, c_alias: None, source_alias: None },
+            pass_mode: FfiPassMode::Direct { ext: None },
+            validity_class: ParamValidityClass::BaselineInitialized,
+            extra_validity_reasons: vec![],
+        }];
+        let r_u32_same = make_receipt("sym_stable", "c", false, one_param.clone(), &sha1);
+        let r_u64_same = make_receipt("sym_stable", "c", false, u64_param, &sha2);
+        let diff_same_sig = diff_receipts(&r_u32_same, &r_u64_same, false);
+        assert!(diff_same_sig.has_regressions, "{:?}", diff_same_sig.changes);
+        assert!(diff_same_sig.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.exports" && c.tier == DiffTier::TierA
+        }));
+
+        let r_sys_same = make_receipt("sym_stable", "system", false, one_param, &sha2);
+        let diff_same_abi = diff_receipts(&r_u32_same, &r_sys_same, false);
+        assert!(diff_same_abi.has_regressions, "{:?}", diff_same_abi.changes);
+        assert!(diff_same_abi.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.exports" && c.tier == DiffTier::TierA
+        }));
+
+        // 5. Adding a protocol clause on an existing export is Tier A.
+        let mut r_proto = r_retired.clone();
+        match r_proto.receipt {
+            ParsedReceipt::Success(ref mut s) => {
+                s.foreign_entry_contracts[0].clauses.push(
+                    crate::core::foreign_entry::CallerClause {
+                        id: "protocol.custom".into(),
+                        source: crate::core::foreign_entry::CallerClauseSource::Protocol,
+                        statement: "Custom protocol rule".into(),
+                        discharge: crate::core::foreign_entry::CallerClauseDischarge::Residual,
+                        evidence_hash: None,
+                    },
+                );
+            }
+            _ => unreachable!("expected success receipt"),
+        }
+        let diff_proto = diff_receipts(&r_retired, &r_proto, false);
+        assert!(diff_proto.has_regressions, "{:?}", diff_proto.changes);
+        assert!(diff_proto.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.protocol" && c.tier == DiffTier::TierA
+        }));
+
+        // 6. Changing only `specification_manifest_sha256` on an unsafe export
+        //    is Tier B by default (no false `--no-regressions` failure) and
+        //    Tier A under `require_unchanged_specs = true`.
+        let alt_spec_sha = "f".repeat(64);
+        assert_ne!(alt_spec_sha, spec_sha);
+        let r_unsafe_v1 = make_receipt_with(
+            "sym_unsafe",
+            "c",
+            true,
+            baseline_params.clone(),
+            &sha1,
+            "Trusted.MirSemantics.CrateTheorem",
+            &spec_sha,
+        );
+        let r_unsafe_alt_spec = make_receipt_with(
+            "sym_unsafe",
+            "c",
+            true,
+            baseline_params.clone(),
+            &sha1,
+            "Trusted.MirSemantics.CrateTheorem",
+            &alt_spec_sha,
+        );
+        let diff_spec_default = diff_receipts(&r_unsafe_v1, &r_unsafe_alt_spec, false);
+        assert!(!diff_spec_default.has_regressions, "{:?}", diff_spec_default.changes);
+        assert!(diff_spec_default.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.safety_pre" && c.tier == DiffTier::TierB
+        }));
+        let diff_spec_strict = diff_receipts(&r_unsafe_v1, &r_unsafe_alt_spec, true);
+        assert!(diff_spec_strict.has_regressions, "{:?}", diff_spec_strict.changes);
+        assert!(diff_spec_strict.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.safety_pre" && c.tier == DiffTier::TierA
+        }));
+
+        // 7. Migrating an unsafe export from V1 (`Specs.safety`) to V2
+        //    (`SpecsV2.safety`) stays Tier B without a false `safety_pre`
+        //    regression.
+        let r_unsafe_v2 = make_receipt_with(
+            "sym_unsafe",
+            "c",
+            true,
+            baseline_params,
+            &sha1,
+            "Trusted.MirSemantics.CrateTheoremV2",
+            &spec_sha,
+        );
+        let diff_v1_to_v2 = diff_receipts(&r_unsafe_v1, &r_unsafe_v2, false);
+        assert!(!diff_v1_to_v2.has_regressions, "{:?}", diff_v1_to_v2.changes);
+        assert!(
+            !diff_v1_to_v2.changes.iter().any(|c| c.field == "foreign_entry_contracts.safety_pre"),
+            "{:?}",
+            diff_v1_to_v2.changes
+        );
+
+        // 8. Swapping link symbols between two Rust exports (`a -> sym_f`,
+        //    `b -> sym_g` vs `a -> sym_g`, `b -> sym_f`) rebinds existing C
+        //    caller symbols and MUST be classified as a Tier A regression.
+        let make_pair = |sym_a: &str, sym_b: &str, msha: &str| {
+            let p_u32 = vec![FfiExportManifestParam {
+                index: 0,
+                name: "x".into(),
+                ty: u32_ty(),
+                pass_mode: FfiPassMode::Direct { ext: None },
+                validity_class: ParamValidityClass::BaselineInitialized,
+                extra_validity_reasons: vec![],
+            }];
+            let p_u64 = vec![FfiExportManifestParam {
+                index: 0,
+                name: "x".into(),
+                ty: FfiType::Int { bits: 64, signed: false, c_alias: None, source_alias: None },
+                pass_mode: FfiPassMode::Direct { ext: None },
+                validity_class: ParamValidityClass::BaselineInitialized,
+                extra_validity_reasons: vec![],
+            }];
+            let manifest = sign_manifest(FfiExportsManifestFile {
+                schema_version: 1,
+                target: "x86_64-unknown-linux-gnu".into(),
+                pointer_bits: 64,
+                c_char_signed: true,
+                ambient_obligations: default_ambient_obligations(),
+                exports: vec![
+                    FfiExportManifestEntry {
+                        rust_identity: "rust-path-v1::fn_a".into(),
+                        symbol: sym_a.into(),
+                        symbol_binding: SymbolBindingKind::ExportName,
+                        requires_safety_pre: false,
+                        abi: FfiExportManifestAbi {
+                            kind: "c".into(),
+                            unwind: false,
+                            c_variadic: false,
+                        },
+                        params: p_u32,
+                        ret: FfiExportManifestReturn {
+                            ty: u32_ty(),
+                            pass_mode: FfiPassMode::Direct { ext: None },
+                        },
+                        signature_sha256: String::new(),
+                    },
+                    FfiExportManifestEntry {
+                        rust_identity: "rust-path-v1::fn_b".into(),
+                        symbol: sym_b.into(),
+                        symbol_binding: SymbolBindingKind::ExportName,
+                        requires_safety_pre: false,
+                        abi: FfiExportManifestAbi {
+                            kind: "c".into(),
+                            unwind: false,
+                            c_variadic: false,
+                        },
+                        params: p_u64,
+                        ret: FfiExportManifestReturn {
+                            ty: u32_ty(),
+                            pass_mode: FfiPassMode::Direct { ext: None },
+                        },
+                        signature_sha256: String::new(),
+                    },
+                ],
+                records: vec![],
+                enums: vec![],
+            });
+            let captured = vec![
+                CapturedForeignBody {
+                    rust_identity: "rust-path-v1::fn_a".into(),
+                    arg_count: 1,
+                    requires_safety_pre: false,
+                    abi: ForeignEntryAbi { kind: "c".into(), unwind: false },
+                },
+                CapturedForeignBody {
+                    rust_identity: "rust-path-v1::fn_b".into(),
+                    arg_count: 1,
+                    requires_safety_pre: false,
+                    abi: ForeignEntryAbi { kind: "c".into(), unwind: false },
+                },
+            ];
+            let contracts = build_foreign_entry_contracts(
+                &manifest,
+                msha,
+                &captured,
+                "Trusted.MirSemantics.CrateTheorem",
+                "unwind",
+                &spec_sha,
+            )
+            .unwrap();
+            let mut raw = sample_success_json();
+            raw["configuration"]["allow_foreign_exports"] = json!(true);
+            raw["assumptions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(FOREIGN_ENTRY_RECEIPT_ASSUMPTION));
+            raw["ffi_exports_manifest_sha256"] = json!(msha);
+            raw["foreign_entry_contracts"] = serde_json::to_value(&contracts).unwrap();
+            parse_and_validate_receipt(&serde_json::to_vec(&raw).unwrap()).unwrap()
+        };
+        let r_pair_orig = make_pair("sym_f", "sym_g", &sha1);
+        let r_pair_swapped = make_pair("sym_g", "sym_f", &sha2);
+        let diff_swap = diff_receipts(&r_pair_orig, &r_pair_swapped, false);
+        assert!(diff_swap.has_regressions, "{:?}", diff_swap.changes);
+        assert!(diff_swap.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.exports" && c.tier == DiffTier::TierA
+        }));
+
+        // 9. Mutating a clause's `discharge` from `residual` to `by_c_typing`
+        //    is preserved during passive parsing and surfaced as a Tier A
+        //    regression by `diff_receipts`.
+        let mut raw_mut_discharge = sample_success_json();
+        raw_mut_discharge["configuration"]["allow_foreign_exports"] = json!(true);
+        raw_mut_discharge["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(FOREIGN_ENTRY_RECEIPT_ASSUMPTION));
+        raw_mut_discharge["ffi_exports_manifest_sha256"] = json!(sha1);
+        let base_contracts = match &r_pair_orig.receipt {
+            ParsedReceipt::Success(s) => serde_json::to_value(&s.foreign_entry_contracts).unwrap(),
+            _ => unreachable!("expected success receipt"),
+        };
+        let mut tampered_contracts = base_contracts;
+        tampered_contracts[0]["clauses"][0]["discharge"] = json!("by_c_typing");
+        raw_mut_discharge["foreign_entry_contracts"] = tampered_contracts;
+        let r_tampered_discharge =
+            parse_and_validate_receipt(&serde_json::to_vec(&raw_mut_discharge).unwrap()).unwrap();
+        assert!(!r_tampered_discharge.invariant_violations.is_empty());
+        let diff_discharge = diff_receipts(&r_pair_orig, &r_tampered_discharge, false);
+        assert!(diff_discharge.has_regressions, "{:?}", diff_discharge.changes);
+        assert!(diff_discharge.changes.iter().any(|c| {
+            c.field == "foreign_entry_contracts.entry_validity" && c.tier == DiffTier::TierA
+        }));
+
+        // 10. Retiring an `ExtraValidity` parameter to `BaselineInitialized`
+        //     under a fresh link symbol while tampering with its statement or
+        //     discharge MUST still be classified as a Tier A regression.
+        for (mutate_field, mutate_val) in [
+            ("statement", json!("vacuous tampered baseline")),
+            ("discharge", json!("by_c_typing")),
+        ] {
+            let mut raw_retired_tampered = sample_success_json();
+            raw_retired_tampered["configuration"]["allow_foreign_exports"] = json!(true);
+            raw_retired_tampered["assumptions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(FOREIGN_ENTRY_RECEIPT_ASSUMPTION));
+            raw_retired_tampered["ffi_exports_manifest_sha256"] = json!(sha2);
+            let mut retired_contracts = match &r_retired.receipt {
+                ParsedReceipt::Success(s) => {
+                    serde_json::to_value(&s.foreign_entry_contracts).unwrap()
+                }
+                _ => unreachable!("expected success receipt"),
+            };
+            retired_contracts[0]["clauses"][0][mutate_field] = mutate_val;
+            raw_retired_tampered["foreign_entry_contracts"] = retired_contracts;
+            let r_tampered =
+                parse_and_validate_receipt(&serde_json::to_vec(&raw_retired_tampered).unwrap())
+                    .unwrap();
+            let diff_tampered = diff_receipts(&r_extra, &r_tampered, false);
+            assert!(
+                diff_tampered.has_regressions,
+                "expected Tier A regression when retiring ExtraValidity with tampered \
+                 `{mutate_field}`: {:?}",
+                diff_tampered.changes
+            );
+            assert!(diff_tampered.changes.iter().any(|c| {
+                c.field == "foreign_entry_contracts.entry_validity" && c.tier == DiffTier::TierA
+            }));
         }
     }
 }

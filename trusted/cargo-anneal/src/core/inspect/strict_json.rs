@@ -30,6 +30,9 @@ pub const MAX_CONFIGURABLE_RECEIPT_JSON_BYTES: usize = 1024 * 1024 * 1024;
 /// Maximum permitted recursive nesting depth when parsing receipt JSON.
 pub const MAX_JSON_DEPTH: usize = 64;
 
+/// Hard upper ceiling for configurable strict JSON nesting depth.
+pub const MAX_CONFIGURABLE_JSON_DEPTH: usize = 4096;
+
 /// Validate a caller-supplied maximum receipt JSON size in bytes.
 ///
 /// Rejects `0` and values exceeding [`MAX_CONFIGURABLE_RECEIPT_JSON_BYTES`]
@@ -81,6 +84,269 @@ impl StrictJsonDom {
         de.end().map_err(|e| format!("trailing tokens after receipt JSON: {e}"))?;
         Ok(value)
     }
+
+    /// Parse `bytes` into a [`serde_json::Value`] enforcing explicit
+    /// `max_bytes` (`1..=`[`MAX_CONFIGURABLE_RECEIPT_JSON_BYTES`]) and
+    /// `max_depth` (`1..=`[`MAX_CONFIGURABLE_JSON_DEPTH`]) bounds.
+    ///
+    /// Uses an explicit heap stack so deep capture or FFI type manifests
+    /// (`> 128` JSON containers, exceeding `serde_json`'s default 128-frame
+    /// recursion limit) parse without call-stack recursion while still
+    /// rejecting duplicate object keys at every depth, invalid UTF-8, and
+    /// trailing tokens.
+    pub fn parse_with_limits(
+        bytes: &[u8],
+        max_bytes: usize,
+        max_depth: usize,
+    ) -> Result<Value, String> {
+        let max_bytes = validate_max_receipt_json_bytes(max_bytes as u64)?;
+        if max_depth == 0 {
+            return Err("max JSON depth must be at least 1".to_owned());
+        }
+        if max_depth > MAX_CONFIGURABLE_JSON_DEPTH {
+            return Err(format!(
+                "max JSON depth ({max_depth}) exceeds hard ceiling of \
+                 {MAX_CONFIGURABLE_JSON_DEPTH}"
+            ));
+        }
+        if bytes.len() > max_bytes {
+            return Err(format!(
+                "receipt JSON exceeds {max_bytes}-byte cap ({} bytes)",
+                bytes.len()
+            ));
+        }
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| format!("receipt input is not valid UTF-8: {e}"))?;
+        parse_strict_iterative(text, max_depth)
+    }
+}
+
+enum IterFrame {
+    Array(Vec<Value>),
+    Object { map: Map<String, Value>, pending_key: Option<String> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IterExpect {
+    Value,
+    ObjectKey,
+    AfterValue,
+}
+
+fn skip_json_ws(bytes: &[u8], mut pos: usize) -> usize {
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\n' | b'\r') {
+        pos += 1;
+    }
+    pos
+}
+
+fn parse_json_string_token(text: &str, pos: usize) -> Result<(String, usize), String> {
+    let bytes = text.as_bytes();
+    if bytes.get(pos) != Some(&b'"') {
+        return Err(format!("invalid strict receipt JSON: expected string at byte {pos}"));
+    }
+    let mut i = pos + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                i += 2;
+                if i > bytes.len() {
+                    return Err(
+                        "invalid strict receipt JSON: EOF while parsing string escape".to_owned()
+                    );
+                }
+            }
+            b'"' => {
+                let end = i + 1;
+                let decoded: String = serde_json::from_str(&text[pos..end])
+                    .map_err(|e| format!("invalid strict receipt JSON: {e}"))?;
+                return Ok((decoded, end));
+            }
+            _ => i += 1,
+        }
+    }
+    Err("invalid strict receipt JSON: EOF while parsing a string".to_owned())
+}
+
+fn parse_json_primitive_token(text: &str, pos: usize) -> Result<(Value, usize), String> {
+    let bytes = text.as_bytes();
+    let mut i = pos;
+    while i < bytes.len()
+        && !matches!(
+            bytes[i],
+            b' ' | b'\t' | b'\n' | b'\r' | b',' | b']' | b'}' | b':' | b'[' | b'{' | b'"'
+        )
+    {
+        i += 1;
+    }
+    if i == pos {
+        return Err(format!("invalid strict receipt JSON: expected value at byte {pos}"));
+    }
+    let val: Value = serde_json::from_str(&text[pos..i])
+        .map_err(|e| format!("invalid strict receipt JSON: {e}"))?;
+    Ok((val, i))
+}
+
+fn deliver_iter_value(
+    stack: &mut [IterFrame],
+    root: &mut Option<Value>,
+    val: Value,
+) -> Result<(), String> {
+    if let Some(top) = stack.last_mut() {
+        match top {
+            IterFrame::Array(items) => items.push(val),
+            IterFrame::Object { map, pending_key } => {
+                let key = pending_key.take().ok_or_else(|| {
+                    "invalid strict receipt JSON: internal missing object key".to_owned()
+                })?;
+                if map.contains_key(&key) {
+                    return Err(format!(
+                        "invalid strict receipt JSON: duplicate JSON object key `{key}`"
+                    ));
+                }
+                map.insert(key, val);
+            }
+        }
+    } else {
+        *root = Some(val);
+    }
+    Ok(())
+}
+
+fn parse_strict_iterative(text: &str, max_depth: usize) -> Result<Value, String> {
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    let mut stack: Vec<IterFrame> = Vec::new();
+    let mut root: Option<Value> = None;
+    let mut expect = IterExpect::Value;
+
+    loop {
+        pos = skip_json_ws(bytes, pos);
+        match expect {
+            IterExpect::Value => {
+                let Some(&b) = bytes.get(pos) else {
+                    return Err("invalid strict receipt JSON: EOF while parsing a value".to_owned());
+                };
+                match b {
+                    b'{' => {
+                        if stack.len() >= max_depth {
+                            return Err(format!(
+                                "invalid strict receipt JSON: JSON nesting depth exceeds \
+                                 {max_depth}"
+                            ));
+                        }
+                        pos = skip_json_ws(bytes, pos + 1);
+                        if bytes.get(pos) == Some(&b'}') {
+                            pos += 1;
+                            deliver_iter_value(&mut stack, &mut root, Value::Object(Map::new()))?;
+                            expect = IterExpect::AfterValue;
+                        } else {
+                            stack.push(IterFrame::Object { map: Map::new(), pending_key: None });
+                            expect = IterExpect::ObjectKey;
+                        }
+                    }
+                    b'[' => {
+                        if stack.len() >= max_depth {
+                            return Err(format!(
+                                "invalid strict receipt JSON: JSON nesting depth exceeds \
+                                 {max_depth}"
+                            ));
+                        }
+                        pos = skip_json_ws(bytes, pos + 1);
+                        if bytes.get(pos) == Some(&b']') {
+                            pos += 1;
+                            deliver_iter_value(&mut stack, &mut root, Value::Array(Vec::new()))?;
+                            expect = IterExpect::AfterValue;
+                        } else {
+                            stack.push(IterFrame::Array(Vec::new()));
+                            expect = IterExpect::Value;
+                        }
+                    }
+                    b'"' => {
+                        let (s, next) = parse_json_string_token(text, pos)?;
+                        pos = next;
+                        deliver_iter_value(&mut stack, &mut root, Value::String(s))?;
+                        expect = IterExpect::AfterValue;
+                    }
+                    _ => {
+                        let (val, next) = parse_json_primitive_token(text, pos)?;
+                        pos = next;
+                        deliver_iter_value(&mut stack, &mut root, val)?;
+                        expect = IterExpect::AfterValue;
+                    }
+                }
+            }
+            IterExpect::ObjectKey => {
+                let (key, next) = parse_json_string_token(text, pos)?;
+                pos = skip_json_ws(bytes, next);
+                if bytes.get(pos) != Some(&b':') {
+                    return Err(format!(
+                        "invalid strict receipt JSON: expected `:` after key at byte {pos}"
+                    ));
+                }
+                pos += 1;
+                match stack.last_mut() {
+                    Some(IterFrame::Object { pending_key, .. }) => *pending_key = Some(key),
+                    _ => {
+                        return Err(
+                            "invalid strict receipt JSON: internal object frame mismatch"
+                                .to_owned(),
+                        );
+                    }
+                }
+                expect = IterExpect::Value;
+            }
+            IterExpect::AfterValue => {
+                let Some(top) = stack.last() else {
+                    break;
+                };
+                match top {
+                    IterFrame::Array(_) => match bytes.get(pos) {
+                        Some(&b',') => {
+                            pos += 1;
+                            expect = IterExpect::Value;
+                        }
+                        Some(&b']') => {
+                            pos += 1;
+                            let Some(IterFrame::Array(items)) = stack.pop() else {
+                                unreachable!("matched Array frame");
+                            };
+                            deliver_iter_value(&mut stack, &mut root, Value::Array(items))?;
+                        }
+                        _ => {
+                            return Err(format!(
+                                "invalid strict receipt JSON: expected `,` or `]` at byte {pos}"
+                            ));
+                        }
+                    },
+                    IterFrame::Object { .. } => match bytes.get(pos) {
+                        Some(&b',') => {
+                            pos += 1;
+                            expect = IterExpect::ObjectKey;
+                        }
+                        Some(&b'}') => {
+                            pos += 1;
+                            let Some(IterFrame::Object { map, .. }) = stack.pop() else {
+                                unreachable!("matched Object frame");
+                            };
+                            deliver_iter_value(&mut stack, &mut root, Value::Object(map))?;
+                        }
+                        _ => {
+                            return Err(format!(
+                                "invalid strict receipt JSON: expected `,` or `}}` at byte {pos}"
+                            ));
+                        }
+                    },
+                }
+            }
+        }
+    }
+
+    pos = skip_json_ws(bytes, pos);
+    if pos != bytes.len() {
+        return Err(format!("trailing tokens after receipt JSON at byte {pos}"));
+    }
+    root.ok_or_else(|| "invalid strict receipt JSON: missing root value".to_owned())
 }
 
 #[derive(Clone, Copy)]
@@ -409,5 +675,60 @@ mod tests {
         let mut unknown = Vec::new();
         cursor.collect_unrecognized(&mut unknown);
         assert_eq!(unknown, vec!["/a~1b~0c"]);
+    }
+
+    #[test]
+    fn parse_with_limits_supports_deep_containers_and_enforces_strictness() {
+        // Depth 140 exceeds serde_json's default 128 recursion limit, yet
+        // parses cleanly under `max_depth = 256` with zero call-stack
+        // recursion.
+        let mut deep = String::new();
+        for _ in 0..140 {
+            deep.push_str(r#"{"a":["ok","#);
+        }
+        deep.push_str("1");
+        for _ in 0..140 {
+            deep.push_str("]}");
+        }
+        // 140 nested object+array pairs = 280 containers: rejected at 256,
+        // accepted at 280.
+        assert!(
+            StrictJsonDom::parse_with_limits(deep.as_bytes(), DEFAULT_MAX_RECEIPT_JSON_BYTES, 256)
+                .unwrap_err()
+                .contains("nesting depth exceeds 256")
+        );
+        let parsed =
+            StrictJsonDom::parse_with_limits(deep.as_bytes(), DEFAULT_MAX_RECEIPT_JSON_BYTES, 280)
+                .unwrap();
+        assert!(parsed.is_object());
+
+        // Duplicate keys at depth > 128 are still rejected.
+        let mut dup = String::new();
+        for _ in 0..70 {
+            dup.push_str(r#"{"n":["#);
+        }
+        dup.push_str(r#"{"k":1,"k":2}"#);
+        for _ in 0..70 {
+            dup.push_str("]}");
+        }
+        assert!(
+            StrictJsonDom::parse_with_limits(dup.as_bytes(), DEFAULT_MAX_RECEIPT_JSON_BYTES, 256)
+                .unwrap_err()
+                .contains("duplicate JSON object key `k`")
+        );
+
+        // Trailing tokens, trailing commas, and invalid depth bounds fail.
+        assert!(
+            StrictJsonDom::parse_with_limits(br#"{"a":1} true"#, 1024, 256)
+                .unwrap_err()
+                .contains("trailing tokens")
+        );
+        assert!(StrictJsonDom::parse_with_limits(br#"[1,]"#, 1024, 256).is_err());
+        assert!(StrictJsonDom::parse_with_limits(br#"{"a":1,}"#, 1024, 256).is_err());
+        assert!(StrictJsonDom::parse_with_limits(br#"{}"#, 1024, 0).is_err());
+        assert!(
+            StrictJsonDom::parse_with_limits(br#"{}"#, 1024, MAX_CONFIGURABLE_JSON_DEPTH + 1)
+                .is_err()
+        );
     }
 }

@@ -596,6 +596,8 @@ pub struct SuccessReceipt {
     pub declared_source_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stdlib_crate: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_foreign_exports: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assumed_stubs: Vec<String>,
     pub selected: Vec<ReceiptSelectedBody>,
@@ -642,6 +644,10 @@ pub struct SuccessReceipt {
     pub specification_user_decls: Option<Vec<SpecUserDecl>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub specification_envelope: Option<SpecEnvelopeSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ffi_exports_manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_entry_contracts: Vec<crate::core::foreign_entry::ForeignEntryContract>,
 }
 
 /// Parsed operator-allowed unstable feature record (`unstable_features`).
@@ -1193,6 +1199,19 @@ fn parse_success_receipt(
         }
         None => None,
     };
+    let ffi_exports_manifest_sha256 = match root.opt_str("ffi_exports_manifest_sha256")? {
+        Some(hex) => {
+            if !is_sha256_hex(hex) {
+                violations.push(format!(
+                    "field `/ffi_exports_manifest_sha256` must be a 64-character SHA-256 hex \
+                     digest, got `{hex}`"
+                ));
+            }
+            Some(hex.to_owned())
+        }
+        None => None,
+    };
+    let raw_foreign_entry_contracts = root.opt_array("foreign_entry_contracts")?;
 
     let tc_obj = root.req_obj("toolchain_identity")?;
     let mut tc = ObjectCursor::nested("/toolchain_identity", tc_obj);
@@ -1390,6 +1409,19 @@ fn parse_success_receipt(
         "/configuration/assumed_stubs",
         violations,
     )?;
+    let allow_foreign_exports = match cfg.get("allow_foreign_exports") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(Value::Bool(false)) => {
+            violations.push(
+                "`/configuration/allow_foreign_exports` must be omitted rather than false".into(),
+            );
+            false
+        }
+        Some(_) => {
+            return Err("field `/configuration/allow_foreign_exports` must be a boolean".into());
+        }
+    };
     cfg.collect_unrecognized(unknown);
 
     let timing_obj = root.req_obj("timing_ms")?;
@@ -1473,6 +1505,9 @@ fn parse_success_receipt(
              stabilized_features_present"
                 .into(),
         );
+    }
+    if stdlib_crate.is_some() && allow_foreign_exports {
+        violations.push("configuration.stdlib_crate excludes allow_foreign_exports".into());
     }
     // FIXME: Interim cross-check requiring `configuration.stdlib_crate`
     // receipts to carry `unauthenticated_stdlib_crate` taint and its
@@ -2008,6 +2043,43 @@ fn parse_success_receipt(
         }
     }
 
+    let (has_foreign_entry_contracts, foreign_entry_contracts) = match raw_foreign_entry_contracts {
+        Some(arr) => (
+            true,
+            crate::core::foreign_entry::parse_foreign_entry_contracts_strict(
+                arr,
+                ffi_exports_manifest_sha256.as_deref(),
+                &canonical_root,
+                &specification_manifest_sha256,
+                &target,
+                unknown,
+                violations,
+            )?,
+        ),
+        None => (false, Vec::new()),
+    };
+    if ffi_exports_manifest_sha256.is_some() != has_foreign_entry_contracts {
+        violations.push(
+            "`ffi_exports_manifest_sha256` and `foreign_entry_contracts` must appear together"
+                .into(),
+        );
+    }
+    if has_foreign_entry_contracts && !allow_foreign_exports {
+        violations.push(
+            "`foreign_entry_contracts` requires `configuration.allow_foreign_exports = true`"
+                .into(),
+        );
+    }
+    let has_foreign_entry_assumption = assumptions
+        .iter()
+        .any(|a| a == crate::core::foreign_entry::FOREIGN_ENTRY_RECEIPT_ASSUMPTION);
+    if has_foreign_entry_contracts != has_foreign_entry_assumption {
+        violations.push(
+            "`foreign_entry_contracts` disagrees with foreign-ABI `assumptions` declaration"
+                .into(),
+        );
+    }
+
     Ok(SuccessReceipt {
         schema_version,
         assurance_stage,
@@ -2070,6 +2142,7 @@ fn parse_success_receipt(
         endian,
         declared_source_files,
         stdlib_crate,
+        allow_foreign_exports,
         assumed_stubs: cfg_assumed_stubs,
         selected,
         census,
@@ -2107,6 +2180,8 @@ fn parse_success_receipt(
         stabilized_features_present,
         specification_user_decls,
         specification_envelope,
+        ffi_exports_manifest_sha256,
+        foreign_entry_contracts,
     })
 }
 
@@ -6868,5 +6943,88 @@ pub(crate) mod tests {
                 "{label}: expected operational error"
             );
         }
+    }
+
+    #[test]
+    fn enforces_symmetric_foreign_entry_assumption_and_allow_foreign_exports() {
+        // Injecting FOREIGN_ENTRY_RECEIPT_ASSUMPTION without contracts fails.
+        let mut only_assumption = sample_success_json();
+        only_assumption["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(crate::core::foreign_entry::FOREIGN_ENTRY_RECEIPT_ASSUMPTION));
+        let env1 =
+            parse_and_validate_receipt(&serde_json::to_vec(&only_assumption).unwrap()).unwrap();
+        assert!(
+            env1.invariant_violations
+                .iter()
+                .any(|v| v.contains("disagrees with foreign-ABI `assumptions`")),
+            "{:?}",
+            env1.invariant_violations
+        );
+
+        // Explicit `configuration.allow_foreign_exports: false` fails closed.
+        let mut explicit_false = sample_success_json();
+        explicit_false["configuration"]["allow_foreign_exports"] = json!(false);
+        let env_false =
+            parse_and_validate_receipt(&serde_json::to_vec(&explicit_false).unwrap()).unwrap();
+        assert!(
+            env_false
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("omitted rather than false")),
+            "{:?}",
+            env_false.invariant_violations
+        );
+
+        // Contracts without FOREIGN_ENTRY_RECEIPT_ASSUMPTION or without
+        // `configuration.allow_foreign_exports = true` fail.
+        let msha = "d".repeat(64);
+        let sig_sha = "e".repeat(64);
+        let mut clauses = vec![json!({
+            "id": "entry_validity.baseline_byte_initialization",
+            "source": "entry_validity",
+            "statement": "Baseline byte-initialization validity applies (in contrast to MaybeUninit<T>).",
+            "discharge": "residual"
+        })];
+        for id in crate::core::foreign_entry::REQUIRED_AMBIENT_CLAUSE_IDS {
+            let mut cl = json!({
+                "id": id,
+                "source": "ambient",
+                "statement": format!("ambient {id}"),
+                "discharge": "residual"
+            });
+            if *id == "ambient.prototype_match" {
+                cl["evidence_hash"] = json!(msha);
+            }
+            clauses.push(cl);
+        }
+        let mut missing_assumption = sample_success_json();
+        missing_assumption["ffi_exports_manifest_sha256"] = json!(msha);
+        missing_assumption["foreign_entry_contracts"] = json!([{
+            "symbol": "export_only",
+            "abi": { "kind": "c", "unwind": false },
+            "rust_identity": "rust-path-v1::export_only",
+            "signature_hash": sig_sha,
+            "manifest_hash": msha,
+            "theorem": "BodyVerified (Trusted.MirSemantics.CrateTheorem)",
+            "clauses": clauses,
+        }]);
+        let env2 =
+            parse_and_validate_receipt(&serde_json::to_vec(&missing_assumption).unwrap()).unwrap();
+        assert!(
+            env2.invariant_violations
+                .iter()
+                .any(|v| v.contains("disagrees with foreign-ABI `assumptions`")),
+            "{:?}",
+            env2.invariant_violations
+        );
+        assert!(
+            env2.invariant_violations
+                .iter()
+                .any(|v| v.contains("configuration.allow_foreign_exports = true")),
+            "{:?}",
+            env2.invariant_violations
+        );
     }
 }

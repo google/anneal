@@ -67,6 +67,10 @@ pub struct VerifySuccessReceipt {
     #[serde(default)]
     pub spec_closure_sha256: Option<String>,
     #[serde(default)]
+    pub ffi_exports_manifest_sha256: Option<String>,
+    #[serde(default)]
+    pub foreign_entry_contracts: Option<Vec<Value>>,
+    #[serde(default)]
     pub shards: Option<Value>,
     #[serde(default)]
     pub artifacts: Option<String>,

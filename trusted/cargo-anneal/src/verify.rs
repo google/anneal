@@ -2345,7 +2345,47 @@ struct CaptureProgram {
     has_local_panic_handler: bool,
     #[serde(default = "default_profile_version")]
     mir_profile_version: u32,
-    bodies: Vec<serde::de::IgnoredAny>,
+    bodies: Vec<CapturedBodyMeta>,
+}
+
+#[derive(Deserialize)]
+struct CapturedBodyMeta {
+    arg_count: usize,
+    identity: String,
+    is_unsafe: bool,
+    #[serde(default)]
+    is_external: bool,
+    #[serde(default)]
+    abi: CapturedBodyAbi,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum CapturedBodyAbi {
+    #[default]
+    Rust,
+    C {
+        unwind: bool,
+    },
+    System {
+        unwind: bool,
+    },
+}
+
+impl CapturedBodyAbi {
+    fn to_foreign(&self) -> Option<crate::core::foreign_entry::ForeignEntryAbi> {
+        match self {
+            Self::Rust => None,
+            Self::C { unwind } => Some(crate::core::foreign_entry::ForeignEntryAbi {
+                kind: "c".to_owned(),
+                unwind: *unwind,
+            }),
+            Self::System { unwind } => Some(crate::core::foreign_entry::ForeignEntryAbi {
+                kind: "system".to_owned(),
+                unwind: *unwind,
+            }),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -5171,6 +5211,12 @@ struct CaptureShardsOutcome {
     id_tree_source: String,
 }
 
+struct CaptureFfiExportsOutcome {
+    manifest: crate::core::foreign_entry::FfiExportsManifestFile,
+    sha256: String,
+    captured_foreign_bodies: Vec<crate::core::foreign_entry::CapturedForeignBody>,
+}
+
 struct CaptureOutcome {
     capture_sha256: String,
     capture_binary_sha256: String,
@@ -5179,6 +5225,7 @@ struct CaptureOutcome {
     capture_ms: u128,
     manifest: CaptureReceipt,
     shards: Option<CaptureShardsOutcome>,
+    ffi_exports: Option<CaptureFfiExportsOutcome>,
     unstable_features: CapturedUnstableFeatures,
 }
 
@@ -5329,6 +5376,11 @@ fn run_capture_process(
     }
     if let Some(stdlib_crate) = compilation.stdlib_crate {
         command.args(["--stdlib-crate", stdlib_crate.as_str()]);
+    } else {
+        // Opt into non-variadic, non-unwinding foreign-ABI export capture;
+        // `cargo-anneal` consumes `ffi_exports.json` and enforces Receipt v3
+        // `ForeignEntryContract` obligations below.
+        command.arg("--allow-foreign-exports");
     }
     for feature in allowed_unstable_features {
         command.arg(format!("--allow-unstable-feature={feature}"));
@@ -5407,6 +5459,31 @@ fn run_capture_process(
     let unstable_features =
         check_captured_unstable_features(&manifest.configuration, allowed_unstable_features)
             .map_err(|detail| error("tool_failed", "capture", detail))?;
+    let capture_allow_foreign_exports = match manifest.configuration.get("allow_foreign_exports") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(Value::Bool(false)) => {
+            return Err(error(
+                "tool_failed",
+                "capture",
+                "capture configuration.allow_foreign_exports must be omitted rather than false",
+            ));
+        }
+        Some(_) => {
+            return Err(error(
+                "tool_failed",
+                "capture",
+                "capture configuration.allow_foreign_exports must be a boolean",
+            ));
+        }
+    };
+    if compilation.stdlib_crate.is_some() && capture_allow_foreign_exports {
+        return Err(error(
+            "tool_failed",
+            "capture",
+            "capture configuration.allow_foreign_exports cannot be enabled with stdlib_crate",
+        ));
+    }
     // Every observed compiler read must match a staged, declared input.
     // Unused declared files remain in the receipt identity; they need not
     // become compiler reads merely because the request staged them.
@@ -5523,6 +5600,94 @@ fn run_capture_process(
         }
     };
 
+    let mut captured_foreign_bodies = Vec::new();
+    for body in &manifest.program.bodies {
+        let Some(abi) = body.abi.to_foreign() else {
+            continue;
+        };
+        if body.is_external {
+            return Err(error(
+                "tool_failed",
+                "capture",
+                format!(
+                    "capture produced external foreign-ABI body `{}` (foreign-ABI external stubs \
+                     are unsupported)",
+                    body.identity
+                ),
+            ));
+        }
+        captured_foreign_bodies.push(crate::core::foreign_entry::CapturedForeignBody {
+            rust_identity: body.identity.clone(),
+            arg_count: body.arg_count,
+            requires_safety_pre: body.is_unsafe,
+            abi,
+        });
+    }
+    if !captured_foreign_bodies.is_empty() && !capture_allow_foreign_exports {
+        return Err(error(
+            "tool_failed",
+            "capture",
+            format!(
+                "capture produced {} foreign-ABI body/bodies without \
+                 configuration.allow_foreign_exports = true",
+                captured_foreign_bodies.len()
+            ),
+        ));
+    }
+    let ffi_exports_path = capture_dir.join("ffi_exports.json");
+    let ffi_exports = match fs::symlink_metadata(&ffi_exports_path) {
+        Err(e) if e.kind() == IoErrorKind::NotFound => {
+            if !captured_foreign_bodies.is_empty() {
+                return Err(error(
+                    "tool_failed",
+                    "capture",
+                    format!(
+                        "capture produced {} foreign-ABI body/bodies without ffi_exports.json",
+                        captured_foreign_bodies.len()
+                    ),
+                ));
+            }
+            None
+        }
+        Err(e) => return Err(io("capture", e)),
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(error(
+                    "tool_failed",
+                    "capture",
+                    "ffi_exports.json must be a regular file",
+                ));
+            }
+            if !capture_allow_foreign_exports {
+                return Err(error(
+                    "tool_failed",
+                    "capture",
+                    "ffi_exports.json emitted without configuration.allow_foreign_exports = true",
+                ));
+            }
+            if captured_foreign_bodies.is_empty() {
+                return Err(error(
+                    "tool_failed",
+                    "capture",
+                    "ffi_exports.json emitted without any foreign-ABI body in capture.json",
+                ));
+            }
+            let (ffi_bytes, ffi_sha256) =
+                read_regular_file_strict(&ffi_exports_path, Some(&ffi_exports_path), "capture")
+                    .map_err(|e| error("tool_failed", "capture", e.message))?;
+            let ffi_manifest = crate::core::foreign_entry::parse_ffi_exports_manifest(
+                &ffi_bytes,
+                &compilation.target,
+            )
+            .map_err(|msg| error("tool_failed", "capture", msg))?;
+            Some(CaptureFfiExportsOutcome {
+                manifest: ffi_manifest,
+                sha256: ffi_sha256,
+                captured_foreign_bodies,
+            })
+        }
+    };
+
     Ok(CaptureOutcome {
         capture_sha256,
         capture_binary_sha256,
@@ -5531,6 +5696,7 @@ fn run_capture_process(
         capture_ms,
         manifest,
         shards,
+        ffi_exports,
         unstable_features,
     })
 }
@@ -6526,6 +6692,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     let manifest = capture_outcome.manifest;
     let excluded_items = validate_excluded_census(&manifest.census, &request.scope)?;
     let shards_outcome = capture_outcome.shards;
+    let ffi_exports_outcome = capture_outcome.ffi_exports;
 
     let bundle = work.join("anneal");
     let mut modules = Vec::new();
@@ -6754,6 +6921,14 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         crate::core::specification_manifest_sha256(&request.proof.specification, &spec_identity)
             .map_err(|e| error("tool_failed", "encoding", e))?;
     let is_envelope_request = loaded_spec_closure.is_some();
+    if is_envelope_request && ffi_exports_outcome.is_some() {
+        return Err(error(
+            "unsupported",
+            "capture",
+            "foreign-ABI exports are not yet supported under MirEnvelope (#[spec]) requests \
+             (anneal-spec lowers Rust-ABI signatures only)",
+        ));
+    }
     let (root_name, crate_ctor_ty) = if is_envelope_request {
         request.scope.envelope_root_theorem()
     } else {
@@ -7211,6 +7386,9 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
              linker-level .globl symbol definitions) and must be discharged separately"
         ));
     }
+    if ffi_exports_outcome.is_some() {
+        assumptions.push(crate::core::foreign_entry::FOREIGN_ENTRY_RECEIPT_ASSUMPTION.to_owned());
+    }
     if active_sandbox == ActiveSandbox::LinuxLandlockSeccomp {
         assumptions.push(
             "Tier 2 Landlock + seccomp containment shares host mount and PID namespaces \
@@ -7379,6 +7557,27 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             .as_object_mut()
             .unwrap()
             .insert("spec_closure_sha256".into(), json!(loaded_sc.sha256));
+    }
+    if let Some(ref ffi_exports) = ffi_exports_outcome {
+        let contracts = crate::core::foreign_entry::build_foreign_entry_contracts(
+            &ffi_exports.manifest,
+            &ffi_exports.sha256,
+            &ffi_exports.captured_foreign_bodies,
+            audit_canonical_root,
+            request.compilation.panic.as_str(),
+            &specification_manifest_sha256,
+        )
+        .map_err(|msg| {
+            error("tool_failed", "capture", msg).with_sandbox(Some(active_sandbox.as_str()))
+        })?;
+        let obj = result.as_object_mut().unwrap();
+        obj.insert("ffi_exports_manifest_sha256".into(), json!(ffi_exports.sha256));
+        obj.insert(
+            "foreign_entry_contracts".into(),
+            serde_json::to_value(&contracts).map_err(|e| {
+                error("tool_failed", "receipt", e).with_sandbox(Some(active_sandbox.as_str()))
+            })?,
+        );
     }
     if let Some(ref shards) = shards_outcome {
         let obj = result.as_object_mut().unwrap();
@@ -10588,10 +10787,25 @@ mod tests {
             "selected": [],
             "program": {
                 "scope": { "kind": "crate" },
-                "bodies": [{ "bits": "340282366920938463463374607431768211455" }]
+                "bodies": [{
+                    "arg_count": 0,
+                    "is_unsafe": false,
+                    "identity": "demo::u128_const",
+                    "bits": "340282366920938463463374607431768211455"
+                }]
             }
         }"#;
         assert!(parse_capture_receipt(schema5_u128).is_ok());
+
+        for missing_field in ["arg_count", "is_unsafe", "identity"] {
+            let mut value: Value = serde_json::from_slice(schema5_u128).unwrap();
+            value["program"]["bodies"][0].as_object_mut().unwrap().remove(missing_field);
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert!(
+                parse_capture_receipt(&bytes).is_err(),
+                "omitted `{missing_field}` in capture program body must fail closed"
+            );
+        }
     }
 
     #[test]

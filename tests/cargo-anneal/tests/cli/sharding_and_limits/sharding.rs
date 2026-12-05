@@ -61,7 +61,7 @@ fn sharding_cli_guards_reserved_modules_missing_shards_and_shard_plan() {
           \"source_files\": [],\n\
           \"census\": [],\n\
           \"selected\": [],\n\
-          \"program\": {\"scope\": {\"kind\": \"crate\"}, \"bodies\": [{}, {}]}\n\
+          \"program\": {\"scope\": {\"kind\": \"crate\"}, \"bodies\": [{\"arg_count\":0,\"is_unsafe\":false,\"identity\":\"demo::a\"}, {\"arg_count\":0,\"is_unsafe\":false,\"identity\":\"demo::b\"}]}\n\
         }\n\
         JSON\n\
         printf '{\"status\":\"captured\"}\\n'\n";
@@ -130,7 +130,7 @@ fn setup_shard_plan_stub(
     let script = format!(
         "#!/bin/sh\nset -eu\nout=''\nwhile [ $# -gt 0 ]; do\n\
          if [ \"$1\" = '--out-dir' ]; then shift; out=\"$1\"; fi\n shift\ndone\nmkdir -p \"$out\"\n\
-         printf '%s\\n' '{{\"schema_version\":5,\"compiler\":{{\"commit\":\"f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1\"}},\"configuration\":{{\"crate_root\":\"lib.rs\",\"crate_name\":\"demo\",\"crate_type\":\"lib\",\"panic\":\"unwind\",\"overflow_checks\":false,\"target\":\"x86_64-unknown-linux-gnu\",\"edition\":\"2024\",\"cfg\":[],\"env\":{{}}}},\"source_files\":[],\"census\":[],\"selected\":[],\"program\":{{\"scope\":{{\"kind\":\"crate\"}},\"bodies\":[{{}},{{}}]}}}}' > \"$out/capture.json\"\n\
+         printf '%s\\n' '{{\"schema_version\":5,\"compiler\":{{\"commit\":\"f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1\"}},\"configuration\":{{\"crate_root\":\"lib.rs\",\"crate_name\":\"demo\",\"crate_type\":\"lib\",\"panic\":\"unwind\",\"overflow_checks\":false,\"target\":\"x86_64-unknown-linux-gnu\",\"edition\":\"2024\",\"cfg\":[],\"env\":{{}}}},\"source_files\":[],\"census\":[],\"selected\":[],\"program\":{{\"scope\":{{\"kind\":\"crate\"}},\"bodies\":[{{\"arg_count\":0,\"is_unsafe\":false,\"identity\":\"a\"}},{{\"arg_count\":0,\"is_unsafe\":false,\"identity\":\"b\"}}]}}}}' > \"$out/capture.json\"\n\
          {cp_shards}printf '{{\"status\":\"captured\"}}\\n'\n"
     );
     fs::write(&cap, script).unwrap();

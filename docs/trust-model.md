@@ -724,15 +724,14 @@ its functions take reference and raw-pointer arguments into caller memory
 ### Opt-in foreign-ABI export capture (`--allow-foreign-exports`)
 
 By default, `anneal-rustc-capture` admits only non-variadic `extern "Rust"`
-definitions and refuses all foreign-ABI definitions fail-closed
-(`cargo anneal verify` keeps this default until receipt-side foreign-entry
-contract enforcement lands). Passing the explicit `--allow-foreign-exports`
-flag to `anneal-rustc-capture` (which conflicts with `--stdlib-crate` and is
-recorded as `configuration.allow_foreign_exports: true` in `capture.json`)
-admits non-variadic, non-unwinding `extern "C"` and Linux `extern "system"`
-definitions while keeping unwinding foreign ABIs (`extern "C-unwind"`),
-variadic functions, foreign-ABI stubs, `#[target_feature]`, `#[link_section]`,
-and `#[track_caller]` refused:
+definitions and refuses all foreign-ABI definitions fail-closed. Passing the
+explicit `--allow-foreign-exports` flag to `anneal-rustc-capture` (which
+`cargo anneal verify` passes on non-`--stdlib-crate` runs so it can consume
+`ffi_exports.json`, authenticate `configuration.allow_foreign_exports`, and
+emit Receipt v3 `foreign_entry_contracts`) admits non-variadic, non-unwinding
+`extern "C"` and Linux `extern "system"` definitions while keeping unwinding
+foreign ABIs (`extern "C-unwind"`), variadic functions, foreign-ABI stubs,
+`#[target_feature]`, `#[link_section]`, and `#[track_caller]` refused:
 
 - **Ring-0 ABI metadata (`Trusted.MirAst.Body`):** `Body.abi : AbiKind` records
   `.rust`, `.c`, or `.system` metadata and is checked against the signature by

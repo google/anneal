@@ -1391,6 +1391,25 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
         }
     }
 
+    if let Some(contracts) = receipt["foreign_entry_contracts"].as_array() {
+        for contract in contracts {
+            let sym = SanitizedInline::new(contract["symbol"].as_str().unwrap_or("<symbol>"));
+            if let Some(fe_warnings) = contract["warnings"].as_array() {
+                for fe_warn in fe_warnings {
+                    let code =
+                        SanitizedInline::new(fe_warn["code"].as_str().unwrap_or("foreign_entry"));
+                    let param =
+                        SanitizedInline::new(fe_warn["parameter"].as_str().unwrap_or("<param>"));
+                    let msg = SanitizedInline::new(fe_warn["message"].as_str().unwrap_or(""));
+                    let _ = writeln!(
+                        out,
+                        "  ! WARNING  : [foreign-entry: {code}] `{sym}` param `{param}`: {msg}"
+                    );
+                }
+            }
+        }
+    }
+
     for assumption in &narrowing_assumptions {
         let _ = writeln!(out, "  ! CAVEAT   : {assumption}");
     }
@@ -1584,10 +1603,21 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
             ("Req Digest ", "request_sha256"),
             ("Cap Digest ", "capture_sha256"),
             ("Mdl Digest ", "model_manifest_sha256"),
+            ("FFI Digest ", "ffi_exports_manifest_sha256"),
         ] {
             if let Some(sha) = receipt[key].as_str() {
                 let _ = writeln!(out, "  {label}: {}", SanitizedInline::new(sha));
             }
+        }
+        if let Some(contracts) = receipt["foreign_entry_contracts"].as_array()
+            && !contracts.is_empty()
+        {
+            let _ = writeln!(
+                out,
+                "  FFI Export : {} foreign-ABI entry contract(s) (baseline byte-initialization \
+                 validity applies to non-flagged parameters, in contrast to MaybeUninit<T>)",
+                contracts.len()
+            );
         }
         if let Some(timing) = receipt["timing_ms"].as_object() {
             let cap_ms = timing.get("capture").and_then(Value::as_u64).unwrap_or(0);

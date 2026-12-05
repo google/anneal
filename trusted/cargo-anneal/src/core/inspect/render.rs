@@ -469,6 +469,19 @@ fn assurance_qualification_tags(receipt: &ParsedReceipt) -> Vec<String> {
         if !s.scope_excluded_traits.is_empty() {
             tags.push("scope=excluded_traits".to_owned());
         }
+        if !s.foreign_entry_contracts.is_empty() {
+            tags.push("foreign_entry=residual_obligations".to_owned());
+            if s.foreign_entry_contracts.iter().any(|c| !c.warnings.is_empty()) {
+                tags.push("foreign_entry=extra_validity_warnings".to_owned());
+            }
+            if s.foreign_entry_contracts.iter().any(|c| {
+                c.clauses
+                    .iter()
+                    .any(|cl| cl.source == crate::core::foreign_entry::CallerClauseSource::SafetyPre)
+            }) {
+                tags.push("foreign_entry=safety_pre".to_owned());
+            }
+        }
     }
     tags
 }
@@ -818,6 +831,9 @@ fn render_human(
                 "  specification: {}",
                 opts.fmt_digest(&s.specification_manifest_sha256)
             );
+            if let Some(ffi_sha) = &s.ffi_exports_manifest_sha256 {
+                let _ = writeln!(out, "  ffi_exports:   {}", opts.fmt_digest(ffi_sha));
+            }
             if let Some(pin) = &s.upstream_pin_sha256 {
                 let _ = writeln!(out, "  miri_pin:      {}", opts.fmt_digest(pin));
             }
@@ -859,6 +875,33 @@ fn render_human(
                     SanitizedInline(&w.declaration),
                     SanitizedInline(&w.message)
                 );
+            }
+        }
+        if (opts.shows(InspectSection::Warnings) || (opts.quiet && opts.sections.is_none()))
+            && !s.foreign_entry_contracts.is_empty()
+        {
+            let _ = writeln!(
+                out,
+                "Foreign-Entry Contracts: {} export(s) (baseline byte-initialization validity \
+                 applies to non-flagged parameters such as integers, raw pointers, \
+                 Option<extern \"C\" fn>, and #[repr(C)] aggregates, in contrast to \
+                 MaybeUninit<T>; omission of a warning never implies a parameter is validity-free)",
+                s.foreign_entry_contracts.len()
+            );
+            if s.foreign_entry_contracts.iter().any(|c| !c.warnings.is_empty()) {
+                out.push_str("Foreign-Entry Warnings:\n");
+                for c in &s.foreign_entry_contracts {
+                    for w in &c.warnings {
+                        let _ = writeln!(
+                            out,
+                            "  [{}] {} ({}): {}",
+                            SanitizedInline(&w.code),
+                            SanitizedInline(&c.symbol),
+                            SanitizedInline(&w.parameter),
+                            SanitizedInline(&w.message)
+                        );
+                    }
+                }
             }
         }
         if opts.shows(InspectSection::Assumptions) && (opts.verbose || opts.sections.is_some()) {
@@ -1087,6 +1130,13 @@ fn render_ledger(
             if let Some(sc_sha) = &s.spec_closure_sha256 {
                 let _ = writeln!(out, "digest.spec_closure_sha256={}", SanitizedInline(sc_sha));
             }
+            if let Some(ffi_sha) = &s.ffi_exports_manifest_sha256 {
+                let _ = writeln!(
+                    out,
+                    "digest.ffi_exports_manifest_sha256={}",
+                    SanitizedInline(ffi_sha)
+                );
+            }
             if let Some(env_sum) = &s.specification_envelope {
                 let entry_ids: Vec<&str> =
                     env_sum.entries.iter().map(|e| e.identity.as_str()).collect();
@@ -1142,6 +1192,16 @@ fn render_ledger(
                     writeln!(out, "shards.id_tree_sha256={}", SanitizedInline(&sh.id_tree_sha256));
             }
             let _ = writeln!(out, "counts.spec_warnings={}", s.spec_warnings.len());
+            if !s.foreign_entry_contracts.is_empty() {
+                let fe_warnings: usize =
+                    s.foreign_entry_contracts.iter().map(|c| c.warnings.len()).sum();
+                let _ = writeln!(
+                    out,
+                    "counts.foreign_entry_contracts={}",
+                    s.foreign_entry_contracts.len()
+                );
+                let _ = writeln!(out, "counts.foreign_entry_warnings={fe_warnings}");
+            }
         }
     }
     if let Some(check) = artifact_check {
@@ -1338,6 +1398,33 @@ fn render_markdown(
             "| Specification Digest | {} |",
             format_gfm_code_cell(&opts.fmt_digest(&s.specification_manifest_sha256))
         );
+        if let Some(ffi_sha) = &s.ffi_exports_manifest_sha256 {
+            let _ = writeln!(
+                out,
+                "| FFI Exports Digest | {} |",
+                format_gfm_code_cell(&opts.fmt_digest(ffi_sha))
+            );
+        }
+        if !s.foreign_entry_contracts.is_empty() {
+            let warn_count: usize =
+                s.foreign_entry_contracts.iter().map(|c| c.warnings.len()).sum();
+            let safety_count: usize = s
+                .foreign_entry_contracts
+                .iter()
+                .filter(|c| {
+                    c.clauses.iter().any(|cl| {
+                        cl.source == crate::core::foreign_entry::CallerClauseSource::SafetyPre
+                    })
+                })
+                .count();
+            let _ = writeln!(
+                out,
+                "| Foreign-Entry Contracts | `{}` export(s) (`{}` warning(s), `{}` safety_pre) |",
+                s.foreign_entry_contracts.len(),
+                warn_count,
+                safety_count
+            );
+        }
         if let Some(sc_sha) = &s.spec_closure_sha256 {
             let _ = writeln!(
                 out,
@@ -1389,6 +1476,47 @@ fn render_markdown(
             if check.exact_match { "pass" } else { "fail" },
             check.checked_files
         );
+    }
+    if let ParsedReceipt::Success(s) = &env.receipt
+        && !s.foreign_entry_contracts.is_empty()
+    {
+        out.push_str("\n### Foreign-Entry Contracts\n\n");
+        let _ = writeln!(
+            out,
+            "Baseline byte-initialization validity applies to all non-flagged parameters \
+             (such as integers, raw pointers, `Option<extern \"C\" fn>`, and `#[repr(C)]` \
+             aggregates, in contrast to `MaybeUninit<T>`); omission of a warning never implies \
+             a parameter is validity-free.\n"
+        );
+        for c in &s.foreign_entry_contracts {
+            let has_safety_pre = c.clauses.iter().any(|cl| {
+                cl.source == crate::core::foreign_entry::CallerClauseSource::SafetyPre
+            });
+            let safety_tag = if has_safety_pre { "; `safety_pre` required" } else { "" };
+            let _ = writeln!(
+                out,
+                "- {} ({}, {}{})",
+                format_gfm_code_cell(&c.symbol),
+                format_gfm_code_cell(&c.abi.kind),
+                format_gfm_code_cell(&c.rust_identity),
+                safety_tag
+            );
+        }
+        if s.foreign_entry_contracts.iter().any(|c| !c.warnings.is_empty()) {
+            out.push_str("\n> [!WARNING]\n> **FOREIGN-ENTRY WARNINGS:**\n");
+            for c in &s.foreign_entry_contracts {
+                for w in &c.warnings {
+                    let _ = writeln!(
+                        out,
+                        "> - {} {} ({}): {}",
+                        format_gfm_code_cell(&w.code),
+                        format_gfm_code_cell(&c.symbol),
+                        format_gfm_code_cell(&w.parameter),
+                        escape_gfm_cell(&w.message)
+                    );
+                }
+            }
+        }
     }
     if !env.invariant_violations.is_empty() {
         out.push_str("\n### Invariant Violations\n\n");
@@ -1952,5 +2080,121 @@ mod tests {
                 { "id": "spec_models", "source": "dependency" }
             ])
         );
+    }
+
+    #[test]
+    fn renders_ffi_exports_digest_and_warnings_in_text_and_ledger() {
+        let msha = "e".repeat(64);
+        let sig_sha = "f".repeat(64);
+        let sample_spec_sha = crate::core::inspect::schema::tests::sample_success_json()
+            ["specification_manifest_sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut clauses = vec![
+            json!({
+                "id": "entry_validity.param.0.flag",
+                "source": "entry_validity",
+                "statement": "Parameter `flag` carries extra Rust validity obligations.",
+                "discharge": "residual"
+            }),
+            json!({
+                "id": "entry_validity.baseline_byte_initialization",
+                "source": "entry_validity",
+                "statement": "Baseline byte-initialization validity applies (in contrast to MaybeUninit<T>).",
+                "discharge": "residual"
+            }),
+            json!({
+                "id": "safety_pre",
+                "source": "safety_pre",
+                "statement": "Non-safe export `export_flag` requires Specs.safety.",
+                "discharge": "residual",
+                "evidence_hash": sample_spec_sha
+            }),
+        ];
+        for id in crate::core::foreign_entry::REQUIRED_AMBIENT_CLAUSE_IDS {
+            let mut cl = json!({
+                "id": id,
+                "source": "ambient",
+                "statement": format!("ambient {id}"),
+                "discharge": "residual"
+            });
+            if *id == "ambient.prototype_match" {
+                cl["evidence_hash"] = json!(msha);
+            }
+            clauses.push(cl);
+        }
+        let mut raw = crate::core::inspect::schema::tests::sample_success_json();
+        raw["configuration"]["allow_foreign_exports"] = json!(true);
+        raw["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(crate::core::foreign_entry::FOREIGN_ENTRY_RECEIPT_ASSUMPTION));
+        raw["ffi_exports_manifest_sha256"] = json!(msha);
+        raw["foreign_entry_contracts"] = json!([{
+            "symbol": "export_flag",
+            "abi": { "kind": "c", "unwind": false },
+            "rust_identity": "rust-path-v1::export_flag",
+            "signature_hash": sig_sha,
+            "manifest_hash": msha,
+            "theorem": "BodyVerified (Trusted.MirSemantics.CrateTheorem)",
+            "clauses": clauses,
+            "warnings": [{
+                "code": "extra_validity_parameter",
+                "parameter": "flag",
+                "message": "export `export_flag` param `flag` carries extra validity; non-flagged params are never validity-free"
+            }]
+        }]);
+        let env = parse_and_validate_receipt(&serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+
+        let text = render_inspection(
+            &env,
+            None,
+            &[],
+            &RenderOptions { verbose: true, ..RenderOptions::default() },
+        );
+        assert!(text.contains("ffi_exports:"), "{text}");
+        assert!(text.contains("Foreign-Entry Contracts: 1 export(s)"), "{text}");
+        assert!(text.contains("MaybeUninit<T>"), "{text}");
+        assert!(text.contains("Foreign-Entry Warnings:\n"), "{text}");
+        assert!(text.contains("[extra_validity_parameter] export_flag (flag):"), "{text}");
+
+        let ledger = render_inspection(
+            &env,
+            None,
+            &[],
+            &RenderOptions { format: InspectFormat::Ledger, ..RenderOptions::default() },
+        );
+        assert!(ledger.contains(&format!("digest.ffi_exports_manifest_sha256={msha}\n")), "{ledger}");
+        assert!(ledger.contains("counts.foreign_entry_contracts=1\n"), "{ledger}");
+        assert!(ledger.contains("counts.foreign_entry_warnings=1\n"), "{ledger}");
+
+        let quiet_text = render_inspection(
+            &env,
+            None,
+            &[],
+            &RenderOptions { quiet: true, ..RenderOptions::default() },
+        );
+        assert!(quiet_text.contains("Foreign-Entry Contracts: 1 export(s)"), "{quiet_text}");
+        assert!(quiet_text.contains("[extra_validity_parameter] export_flag (flag):"), "{quiet_text}");
+
+        let md = render_inspection(
+            &env,
+            None,
+            &[],
+            &RenderOptions { format: InspectFormat::Markdown, ..RenderOptions::default() },
+        );
+        assert!(md.contains("QUALIFIED ASSURANCE"), "{md}");
+        assert!(md.contains("`foreign_entry=residual_obligations`"), "{md}");
+        assert!(md.contains("`foreign_entry=extra_validity_warnings`"), "{md}");
+        assert!(md.contains("`foreign_entry=safety_pre`"), "{md}");
+        assert!(md.contains("| FFI Exports Digest |"), "{md}");
+        assert!(md.contains("| Foreign-Entry Contracts | `1` export(s) (`1` warning(s), `1` safety_pre) |"), "{md}");
+        assert!(md.contains("### Foreign-Entry Contracts"), "{md}");
+        assert!(md.contains("`MaybeUninit<T>`"), "{md}");
+        assert!(md.contains("`safety_pre` required"), "{md}");
+        assert!(md.contains("> **FOREIGN-ENTRY WARNINGS:**"), "{md}");
+        assert!(md.contains("`extra_validity_parameter` `export_flag` (`flag`):"), "{md}");
     }
 }
