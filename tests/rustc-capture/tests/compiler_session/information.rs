@@ -225,3 +225,6 @@ fn compiler_panics_use_rustcs_ice_hook() {
         "{diagnostics}"
     );
 }
+
+#[path = "information/session_info_and_sysroot_edges.rs"]
+mod session_info_and_sysroot_edges;
