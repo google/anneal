@@ -651,8 +651,18 @@ title = "MIR Evaluator Instruction & RSS Probes"
 subsystem = "backends_frontends"
 zone = "z2-public"
 cadence = ["nightly"]
-adapter = "manual:external"
+adapter = "exec:python3 -I -B ci/bench/adapters/mir_eval_probes.py --out-json {out_json}"
+smoke_args = ["--smoke"]
 metric_prefixes = ["backends."]
+
+  [[suites.mir_eval_probes.metric_templates]]
+  pattern = "backends.mir_eval.zc_08_*_ir"
+  unit = "instructions"
+  direction = "lower_is_better"
+  deterministic = true
+  signal_class = "deterministic_counter"
+  display_tier = "secondary"
+  group = "backends.mir_eval.ir"
 
   [[suites.mir_eval_probes.metric_templates]]
   pattern = "backends.*_ir"
@@ -661,6 +671,25 @@ metric_prefixes = ["backends."]
   deterministic = true
   signal_class = "deterministic_counter"
   display_tier = "primary"
+  group = "backends.mir_eval.ir"
+
+  [[suites.mir_eval_probes.metric_templates]]
+  pattern = "backends.*_rss_kib"
+  unit = "KiB"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "low_variance_memory"
+  display_tier = "primary"
+  group = "backends.mir_eval.rss"
+
+  [[suites.mir_eval_probes.metric_templates]]
+  pattern = "backends.*_ms"
+  unit = "ms"
+  direction = "lower_is_better"
+  deterministic = false
+  signal_class = "noisy_wall_clock"
+  display_tier = "secondary"
+  group = "backends.mir_eval.wall"
 
 [suites.anneal_lsp_warm]
 title = "Warm LSP & Spec Hint Latency"

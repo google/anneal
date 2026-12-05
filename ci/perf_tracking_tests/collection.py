@@ -12,6 +12,7 @@ synthetic repository and fake tools of `SyntheticRepoFixture`."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import stat
 import sys
@@ -666,19 +667,9 @@ class MockCollectionCases:
         )
         import render_perf_dashboard
 
-        html = render_perf_dashboard.render_html(
-            render_perf_dashboard.build_dashboard_bundle(
-                [
-                    _make_record(
-                        sha_idx=1,
-                        unix_ts=100,
-                        metrics={"differential_oracle.mutants.killed_pct": 100.0},
-                    )
-                ]
-            )
-        )
-        self.assertIn('if (unit === "%")', html)
-        self.assertIn('+ "%"', html)
+        app_js = render_perf_dashboard.render_spa_app_js()
+        self.assertIn('if (unit === "%")', app_js)
+        self.assertIn('+ "%"', app_js)
 
     def test_resolve_target_crate_forbids_ambient_sibling_and_honors_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -862,7 +853,13 @@ class MockCollectionCases:
             )
             _, _, refs = perf_tracking._run_exec_adapter(
                 "norm_suite",
-                {"adapter": "exec:python3 -I -B ci/norm_check.py --out-json {out_json}"},
+                {
+                    "adapter": (
+                        "exec:python3 -I -B ci/norm_check.py "
+                        "--label nonexistent_arg.py --tag sample.sh "
+                        "--out-json {out_json}"
+                    )
+                },
                 anneal_root=root,
                 git_repo=root,
                 smoke=False,
@@ -870,3 +867,88 @@ class MockCollectionCases:
                 timeout=15.0,
             )
             self.assertEqual(refs["exe"], sys.executable)
+
+    def test_mir_eval_probes_adapter_includes_unsafe_and_rejects_skips(self):
+        import importlib.util
+
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        spec = importlib.util.spec_from_file_location(
+            "mir_eval_probes_under_test",
+            repo_root / "ci" / "bench" / "adapters" / "mir_eval_probes.py",
+        )
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "argv.log"
+            fake_bin = root / "anneal-mir-eval"
+            # Mimic `anneal-mir-eval probe`: unsafe bodies are skipped
+            # (`skipped_unsafe=true`, rc=0) unless `--include-unsafe` is passed,
+            # in which case UB counterexamples are found (rc=2).
+            fake_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                f"open({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "unsafe = 'split_at_unchecked' in sys.argv[2]\n"
+                "if unsafe and '--include-unsafe' not in sys.argv:\n"
+                "    print('[0] f: skipped_unsafe=true (pass --include-unsafe)')\n"
+                "    sys.exit(0)\n"
+                "print('[0] f: cases=8 ok=4 ub=4')\n"
+                "sys.exit(2 if unsafe else int(os.environ.get('FAKE_SAFE_RC', '0')))\n",
+                encoding="utf-8",
+            )
+            fake_bin.chmod(stat.S_IRWXU)
+            fake_vg = root / "valgrind"
+            fake_vg.write_text(
+                "#!/usr/bin/env python3\n"
+                "import subprocess, sys\n"
+                "out = [a for a in sys.argv if a.startswith('--callgrind-out-file=')][0]\n"
+                "cmd = sys.argv[sys.argv.index('--') + 1:]\n"
+                "res = subprocess.run(cmd)\n"
+                "open(out.split('=', 1)[1], 'w').write('summary: 4242\\n')\n"
+                "sys.exit(res.returncode)\n",
+                encoding="utf-8",
+            )
+            fake_vg.chmod(stat.S_IRWXU)
+
+            with mock.patch.object(
+                adapter.shutil, "which", return_value=str(fake_vg)
+            ):
+                payload = adapter.collect_metrics(
+                    repo_root=repo_root, mir_eval_bin=fake_bin, smoke=False
+                )
+            m = payload["metrics"]
+            for slug in ("zc_01_usize", "zc_06_slice", "zc_08_split_at"):
+                self.assertEqual(m[f"backends.mir_eval.{slug}_probe_ir"], 4242)
+            self.assertIn("backends.mir_eval.suite_probe_rss_kib", m)
+            runs = log.read_text(encoding="utf-8").splitlines()
+            unsafe_runs = [r for r in runs if "split_at_unchecked" in r]
+            self.assertTrue(unsafe_runs)
+            self.assertTrue(all("--include-unsafe" in r for r in unsafe_runs))
+            safe_runs = [r for r in runs if "split_at_unchecked" not in r]
+            self.assertTrue(all("--include-unsafe" not in r for r in safe_runs))
+            # RSS/wall measurement uses the safe zc_06 fixture.
+            self.assertIn("byte_slice_into_byte_slice", runs[-1])
+
+            # Skipped unsafe bodies (no evaluation work) fail closed.
+            with self.assertRaisesRegex(RuntimeError, "skipped_unsafe"):
+                adapter._check_probe_result(
+                    "zc_08", 0, "[0] f: skipped_unsafe=true", "", include_unsafe=True
+                )
+            # rc=2 (UB found) is only accepted when probing unsafe bodies.
+            with self.assertRaisesRegex(RuntimeError, "rc=2"):
+                adapter._check_probe_result(
+                    "zc_06", 2, "cases=8", "", include_unsafe=False
+                )
+            with self.assertRaisesRegex(RuntimeError, "rc=3"):
+                adapter._check_probe_result(
+                    "zc_08", 3, "cases=8", "", include_unsafe=True
+                )
+            with mock.patch.dict(os.environ, {"FAKE_SAFE_RC": "2"}), mock.patch.object(
+                adapter.shutil, "which", return_value=None
+            ):
+                with self.assertRaisesRegex(RuntimeError, "rss"):
+                    adapter.collect_metrics(
+                        repo_root=repo_root, mir_eval_bin=fake_bin, smoke=True
+                    )

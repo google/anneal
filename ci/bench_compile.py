@@ -567,6 +567,8 @@ def _build_compare_row_stats(
         "head": round(val, 4),
         "delta_pct": delta_pct,
         "signal_class": desc.get("signal_class"),
+        "unit": desc.get("unit", ""),
+        "suite": desc.get("suite", ""),
         "deterministic": bool(desc.get("deterministic", False)),
         "direction": str(desc.get("direction", "lower_is_better")),
         "retired": bool(desc.get("retired", False)),
@@ -658,6 +660,33 @@ def _compile_profile_shards(
         if sub:
             sub_breach_counts[sub] = sub_breach_counts.get(sub, 0) + 1
 
+    sub_ratchet_info: dict[str, dict[str, Any]] = {}
+    latest_obs_map = analysis.get("latest_observations") or {}
+    if budgets_cfg is not None:
+        for metric_id, desc in descriptors.items():
+            rat = perf_tracking.ratchet_bound_for_metric(budgets_cfg, metric_id)
+            if rat is None or not rat.get("debt_metric"):
+                continue
+            sub = desc.get("subsystem")
+            cur = latest_rec["metrics"].get(metric_id)
+            if cur is None and metric_id in latest_obs_map:
+                cur = latest_obs_map[metric_id].get("value")
+            if not sub or cur is None or isinstance(cur, str):
+                continue
+            cap = float(rat["effective_cap"])
+            headroom_pct = (
+                round((cap - float(cur)) / cap * 100.0, 2) if cap > 0.0 else 0.0
+            )
+            slot = sub_ratchet_info.setdefault(
+                sub, {"count": 0, "min_headroom_pct": None, "breaches": 0}
+            )
+            slot["count"] += 1
+            if float(cur) > cap + 1.0e-12:
+                slot["breaches"] += 1
+            prev_min = slot["min_headroom_pct"]
+            if prev_min is None or headroom_pct < prev_min:
+                slot["min_headroom_pct"] = headroom_pct
+
     subsystem_kpis: dict[str, Any] = {}
     for sub_id, s_meta in sorted(
         suites_cfg["subsystems"].items(), key=lambda kv: int(kv[1].get("order", 999))
@@ -667,6 +696,7 @@ def _compile_profile_shards(
             "order": int(s_meta.get("order", 999)),
             "geomean_vs_baseline": sub_geomeans.get(sub_id),
             "open_breaches": sub_breach_counts.get(sub_id, 0),
+            "debt_ratchets": sub_ratchet_info.get(sub_id),
         }
 
     summary_obj = {
@@ -992,7 +1022,7 @@ def compile_dashboard(
     profile: str | None = None,
     repo_url: str = render_perf_dashboard.DEFAULT_REPO_URL,
     prior_cp_dir: Path | None = None,
-    write_legacy_bundle: bool = True,
+    write_legacy_bundle: bool = False,
     summary_markdown_out: Path | None = None,
 ) -> dict[str, Any]:
     """Compile sharded dashboard files under `output_dir`."""
@@ -1112,6 +1142,8 @@ def compile_dashboard(
     }
     _atomic_write_bytes(output_dir / "latest.json", _compact_json_bytes(latest_obj))
 
+    render_perf_dashboard.write_spa_assets(output_dir)
+
     if write_legacy_bundle:
         bundle = render_perf_dashboard.build_dashboard_bundle(
             normalized,
@@ -1123,10 +1155,6 @@ def compile_dashboard(
         _atomic_write_bytes(
             output_dir / "data.json",
             (json.dumps(bundle, sort_keys=True, indent=2) + "\n").encode("utf-8"),
-        )
-        _atomic_write_bytes(
-            output_dir / "index.html",
-            render_perf_dashboard.render_html(bundle).encode("utf-8"),
         )
 
     if summary_markdown_out is not None:
@@ -1162,6 +1190,7 @@ def main(argv: list[str] | None = None) -> int:
     p_comp.add_argument("--prior-dashboard", type=Path, default=None)
     p_comp.add_argument("--summary-markdown-out", type=Path, default=None)
     p_comp.add_argument("--no-legacy-bundle", action="store_true")
+    p_comp.add_argument("--legacy-bundle", action="store_true")
 
     args = parser.parse_args(argv)
     try:
@@ -1189,7 +1218,7 @@ def main(argv: list[str] | None = None) -> int:
             profile=args.profile,
             repo_url=args.repo_url,
             prior_cp_dir=args.prior_dashboard,
-            write_legacy_bundle=not args.no_legacy_bundle,
+            write_legacy_bundle=bool(args.legacy_bundle and not args.no_legacy_bundle),
             summary_markdown_out=args.summary_markdown_out,
         )
         return 0

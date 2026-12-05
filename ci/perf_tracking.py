@@ -1246,7 +1246,7 @@ def _discover_tools(
     install_root: Path | None,
     target_dir: Path | None,
 ) -> dict[str, Path | None]:
-    return anneal_ci_lib.discover_tools(
+    resolved = anneal_ci_lib.discover_tools(
         anneal_root,
         cli=cli,
         capture=capture,
@@ -1256,6 +1256,10 @@ def _discover_tools(
         install_root=install_root,
         target_dir=target_dir,
     )
+    resolved["install_root"] = (
+        install_root.resolve(strict=True) if install_root else None
+    )
+    return resolved
 
 
 def _find_scalar_fixture(anneal_root: Path) -> Path:
@@ -2570,13 +2574,16 @@ def _is_allowed_python_token(tok0: str) -> bool:
     return False
 
 
-def validate_exec_adapter_command(
+def _parse_and_validate_exec_adapter_command(
     adapter: str,
     repo_root: Path,
     *,
     suite_id: str = "<unknown>",
-) -> list[str]:
-    """Validate an `exec:` adapter command strictly inside `repo_root/ci/`."""
+) -> tuple[list[str], int]:
+    """Validate an `exec:` adapter command strictly inside `repo_root/ci/`.
+
+    Returns `(tokens, script_token_index)`.
+    """
     if not adapter.startswith("exec:"):
         raise ValidationError(
             f"adapter in suite {suite_id!r} must start with 'exec:'"
@@ -2612,7 +2619,8 @@ def validate_exec_adapter_command(
             raise ValidationError(
                 f"python3 exec adapter in suite {suite_id!r} requires a script path in ci/"
             )
-        script_tok = tokens[idx]
+        script_idx = idx
+        script_tok = tokens[script_idx]
         if script_tok == "-" or Path(script_tok).is_absolute():
             raise ValidationError(
                 f"exec adapter script {script_tok!r} in suite {suite_id!r} must be relative inside ci/"
@@ -2640,6 +2648,7 @@ def validate_exec_adapter_command(
                 f"exec adapter command {tok0!r} in suite {suite_id!r} must "
                 "use python3 (-I/-B) or a relative script inside ci/"
             )
+        script_idx = 0
         script_cand = repo_abs / tok0
         ensure_not_symlink(script_cand, f"adapter script {tok0}")
         try:
@@ -2653,7 +2662,19 @@ def validate_exec_adapter_command(
                 f"exec adapter script {tok0!r} in suite {suite_id!r} "
                 "must be an existing regular file inside ci/"
             )
-    return tokens
+    return tokens, script_idx
+
+
+def validate_exec_adapter_command(
+    adapter: str,
+    repo_root: Path,
+    *,
+    suite_id: str = "<unknown>",
+) -> list[str]:
+    """Validate an `exec:` adapter command strictly inside `repo_root/ci/`."""
+    return _parse_and_validate_exec_adapter_command(
+        adapter, repo_root, suite_id=suite_id
+    )[0]
 
 
 def _run_exec_adapter(
@@ -2669,7 +2690,7 @@ def _run_exec_adapter(
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any]]:
     """Run an `exec:<cmd>` adapter safely and return `(metrics, descs, receipt_refs)`."""
     adapter = str(sdef["adapter"])
-    base_tokens = validate_exec_adapter_command(
+    base_tokens, script_idx = _parse_and_validate_exec_adapter_command(
         adapter, anneal_root, suite_id=suite_id
     )
     if base_tokens and _is_allowed_python_token(base_tokens[0]) and sys.executable:
@@ -2690,10 +2711,26 @@ def _run_exec_adapter(
 
     with tempfile.TemporaryDirectory(prefix=f"anneal-adapter-{suite_id}-") as tmp_str:
         out_json = Path(tmp_str) / "adapter_out.json"
+        ci_dir_abs = (anneal_root / "ci").resolve(strict=True)
         tokens = [
             str(out_json) if tok == "{out_json}" else tok
             for tok in base_tokens
         ]
+        # Pass-2 containment: verify the executable token stays inside `ci/`.
+        script_tok = tokens[script_idx]
+        script_cand = anneal_root / script_tok
+        ensure_not_symlink(script_cand, f"adapter script {script_tok}")
+        try:
+            script_abs = script_cand.resolve(strict=True)
+        except OSError as exc:
+            raise ValidationError(
+                f"missing exec adapter script {script_tok!r} in suite {suite_id!r}"
+            ) from exc
+        if not script_abs.is_relative_to(ci_dir_abs) or not script_abs.is_file():
+            raise ValidationError(
+                f"exec adapter script {script_tok!r} in suite {suite_id!r} "
+                "must live inside ci/"
+            )
         if "{out_json}" not in cmd_tpl and str(out_json) not in tokens:
             tokens.extend(["--out-json", str(out_json)])
         if suite_id == "differential_oracle":

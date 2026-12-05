@@ -488,8 +488,11 @@ class Zone2SanitizerTests(unittest.TestCase):
             (stage / "dashboard" / "data.json").write_text(
                 json.dumps(bundle), encoding="utf-8"
             )
+            inline = render_perf_dashboard.serialize_inline_json(bundle)
             (stage / "dashboard" / "index.html").write_text(
-                render_perf_dashboard.render_html(bundle), encoding="utf-8"
+                '<script id="anneal-perf-inline-data" type="application/json">'
+                f"{inline}</script>",
+                encoding="utf-8",
             )
             rc = sanitizer.main(["--stage-dir", str(stage)])
             self.assertEqual(rc, 0)

@@ -680,7 +680,9 @@ class PerfWorkflowPublishExecutionCases:
             self.assertTrue((inspect / "anneal/records.jsonl").is_file())
             self.assertTrue((inspect / "anneal/records/index.json").is_file())
             self.assertTrue((inspect / "dashboard/index.html").is_file())
-            self.assertTrue((inspect / "dashboard/data.json").is_file())
+            self.assertTrue((inspect / "dashboard/app.js").is_file())
+            self.assertTrue((inspect / "dashboard/style.css").is_file())
+            self.assertFalse((inspect / "dashboard/data.json").exists())
             self.assertTrue((inspect / "dashboard/manifest.json").is_file())
             self.assertTrue((inspect / "dashboard/latest.json").is_file())
             self.assertTrue((inspect / "dashboard/metric-index.json").is_file())
@@ -1020,15 +1022,24 @@ class PerfWorkflowPublishExecutionCases:
             self.assertIn("budget_breach", summary.read_text(encoding="utf-8"))
 
             inspect = fx.clone_repo(bare, "inspect", branch="benchmark-data")
-            dash_data = json.loads(
-                (inspect / "dashboard/data.json").read_text(encoding="utf-8")
+            prof = breach_rec["environment"]["profile"]
+            summary_json = json.loads(
+                (inspect / "dashboard/profiles" / prof / "summary.json").read_text(
+                    encoding="utf-8"
+                )
             )
-            self.assertEqual(len(dash_data["commits"]), 1)
+            self.assertEqual(summary_json["history_depth"], 1)
             self.assertTrue(
                 any(
-                    a["kind"] == "budget_breach"
-                    and a["metric"] == "artifact_size.archive.omnibus_tar_zst_bytes"
-                    for a in dash_data["anomalies"]
+                    v["metric"] == "artifact_size.archive.omnibus_tar_zst_bytes"
+                    for v in summary_json["latest_budget_violations"]
+                )
+            )
+            self.assertTrue(
+                any(
+                    e["kind"] == "budget_breach"
+                    and e["metric"] == "artifact_size.archive.omnibus_tar_zst_bytes"
+                    for e in summary_json["spotlight_feed"]
                 )
             )
 

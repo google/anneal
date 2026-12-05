@@ -6,14 +6,16 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-"""Unit tests for `render_perf_dashboard.py`."""
+"""Unit tests for the zero-CDN sharded SPA in `render_perf_dashboard.py`."""
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -66,7 +68,7 @@ def _record(
 
 
 class RenderPerfDashboardTests(unittest.TestCase):
-    def test_pythonhashseed_byte_determinism(self):
+    def test_pythonhashseed_byte_determinism_and_no_legacy_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             jsonl = root / "records.jsonl"
@@ -97,14 +99,34 @@ class RenderPerfDashboardTests(unittest.TestCase):
                     check=True,
                 )
 
-            self.assertEqual(
-                (out_a / "data.json").read_bytes(),
-                (out_b / "data.json").read_bytes(),
+            prof = "github-ubuntu-24.04-x86_64"
+            for rel in (
+                "index.html",
+                "app.js",
+                "style.css",
+                "manifest.json",
+                "metric-index.json",
+                "latest.json",
+                f"profiles/{prof}/commits.json",
+                f"profiles/{prof}/summary.json",
+            ):
+                self.assertEqual(
+                    (out_a / rel).read_bytes(),
+                    (out_b / rel).read_bytes(),
+                    rel,
+                )
+            self.assertFalse((out_a / "data.json").exists())
+            html_a = (out_a / "index.html").read_text(encoding="utf-8")
+            self.assertNotIn("anneal-perf-inline-data", html_a)
+            self.assertIn("./app.js", html_a)
+            self.assertIn("./style.css", html_a)
+            self.assertNotIn("/bench/anneal", html_a)
+
+            shell_gz = sum(
+                len(gzip.compress((out_a / f).read_bytes(), 6))
+                for f in ("index.html", "app.js", "style.css")
             )
-            self.assertEqual(
-                (out_a / "index.html").read_bytes(),
-                (out_b / "index.html").read_bytes(),
-            )
+            self.assertLess(shell_gz, 22 * 1024)
 
     def test_sparse_null_series_alignment_and_windowing(self):
         recs = [
@@ -137,28 +159,19 @@ class RenderPerfDashboardTests(unittest.TestCase):
             [None, 12.0],
         )
 
-    def test_inline_script_breakout_and_unicode_separator_sanitization(self):
+    def test_inline_script_breakout_and_xss_free_dom_rendering(self):
         evil_subject = 'Fix </script><script>alert("xss")</script> & \u2028\u2029'
-        recs = [_record(1, 100, subject=evil_subject)]
-        bundle = render_perf_dashboard.build_dashboard_bundle(recs)
-        html = render_perf_dashboard.render_html(bundle)
+        encoded = render_perf_dashboard.serialize_inline_json({"s": evil_subject})
+        self.assertNotIn("</script>", encoded.lower())
+        self.assertNotIn("<", encoded)
+        self.assertNotIn(">", encoded)
+        self.assertNotIn("&", encoded)
+        self.assertNotIn("\u2028", encoded)
+        self.assertNotIn("\u2029", encoded)
+        self.assertEqual(json.loads(encoded)["s"], evil_subject)
 
-        match = re.search(
-            r'<script id="anneal-perf-inline-data" type="application/json">(.*?)</script>',
-            html,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(match)
-        inline_raw = match.group(1)
-        self.assertNotIn("</script>", inline_raw.lower())
-        self.assertNotIn("<", inline_raw)
-        self.assertNotIn(">", inline_raw)
-        self.assertNotIn("&", inline_raw)
-        self.assertNotIn("\u2028", inline_raw)
-        self.assertNotIn("\u2029", inline_raw)
-
-        decoded = json.loads(inline_raw)
-        self.assertEqual(decoded["commits"][0]["subject"], evil_subject)
+        # Ensure SPA script never injects markup via innerHTML.
+        self.assertNotIn("innerHTML", render_perf_dashboard.render_spa_app_js())
 
     def test_default_repo_url_targets_google_anneal(self):
         self.assertEqual(
@@ -219,23 +232,16 @@ class RenderPerfDashboardTests(unittest.TestCase):
                     ]
                 )
 
-    def test_zero_external_http_asset_references(self):
-        html = render_perf_dashboard.render_html(
-            render_perf_dashboard.build_dashboard_bundle([_record(1, 100)])
-        )
-        # Strip HTML license comment and inline JSON payload before checking
-        # markup/CSS/JS for external http(s):// asset or network references.
-        no_comments = re.sub(r"<!--.*?-->", "", html, flags=re.DOTALL)
-        no_inline_json = re.sub(
-            r'<script id="anneal-perf-inline-data" type="application/json">.*?</script>',
-            "",
-            no_comments,
-            flags=re.DOTALL,
-        )
-        # `http://www.w3.org/2000/svg` is an XML namespace identifier, not a
-        # network resource fetch.
-        without_svg_ns = no_inline_json.replace("http://www.w3.org/2000/svg", "")
-        self.assertNotRegex(without_svg_ns, r"https?://")
+    def test_zero_external_http_asset_references_and_clean_subpaths(self):
+        html = render_perf_dashboard.render_spa_html()
+        css = render_perf_dashboard.render_spa_style_css()
+        js = render_perf_dashboard.render_spa_app_js()
+
+        no_html_comments = re.sub(r"<!--.*?-->", "", html, flags=re.DOTALL)
+        no_c_comments = re.sub(r"/\*.*?\*/", "", css + "\n" + js, flags=re.DOTALL)
+        for text in (no_html_comments, no_c_comments):
+            self.assertNotRegex(text, r"https?://")
+            self.assertNotIn("/bench/anneal", text)
 
     def test_cotenancy_preserves_existing_sibling_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,11 +273,12 @@ class RenderPerfDashboardTests(unittest.TestCase):
                 "window.SIBLING_DATA = {};\n",
             )
             self.assertTrue((dash_out / "index.html").is_file())
-            self.assertTrue((dash_out / "data.json").is_file())
-            data = json.loads((dash_out / "data.json").read_text(encoding="utf-8"))
-            self.assertEqual(data["schema"], render_perf_dashboard.DASHBOARD_SCHEMA)
+            self.assertTrue((dash_out / "app.js").is_file())
+            self.assertTrue((dash_out / "style.css").is_file())
+            self.assertTrue((dash_out / "manifest.json").is_file())
+            self.assertFalse((dash_out / "data.json").exists())
 
-    def test_phase0_metrics_and_t_proof_regression_metadata(self):
+    def test_phase0_metrics_ratchet_and_formatters(self):
         budgets = perf_tracking.load_budgets(
             Path(__file__).resolve().parent / "perf_budgets.json"
         )
@@ -292,27 +299,158 @@ class RenderPerfDashboardTests(unittest.TestCase):
                     "zerocopy_proofs.suite.audit_con_ron_ms": 4000.0,
                     "zerocopy_proofs.suite.proof_to_rust_ratio": 3.1,
                     "zerocopy_proofs.suite.spec_to_rust_ratio": 0.9,
+                    "artifact_size.module.anneal_mirwp_v2memory.olean_private_bytes": 35000000,
                 },
             )
             for i in range(1, 7)
         ]
-        bundle = render_perf_dashboard.build_dashboard_bundle(recs, budgets)
-        t_proof_meta = bundle["metrics"]["zerocopy_proofs.suite.t_proof_ms_per_fn"]
-        self.assertEqual(t_proof_meta["unit"], "ms/fn")
-        self.assertNotIn("budget_max", t_proof_meta)
-        self.assertAlmostEqual(
-            t_proof_meta["budget_max_regression_vs_trailing_median"], 0.15
-        )
-        self.assertTrue(
-            any(
-                a["kind"] == "budget_breach"
-                and a["metric"] == "zerocopy_proofs.suite.t_proof_ms_per_fn"
-                for a in bundle["anomalies"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jsonl = root / "records.jsonl"
+            for r in recs:
+                perf_tracking.append_record(jsonl, r)
+            dash = root / "dash"
+            render_perf_dashboard.write_dashboard(
+                records_jsonl=jsonl,
+                output_dir=dash,
+                budgets_path=Path(__file__).resolve().parent / "perf_budgets.json",
             )
-        )
-        html = render_perf_dashboard.render_html(bundle)
-        self.assertIn('if (unit === "ms/fn")', html)
-        self.assertIn('if (unit === "x")', html)
+            prof = recs[-1]["environment"]["profile"]
+            summary = json.loads((dash / "profiles" / prof / "summary.json").read_text())
+            self.assertTrue(
+                any(
+                    v["metric"] == "zerocopy_proofs.suite.t_proof_ms_per_fn"
+                    for v in summary["latest_budget_violations"]
+                )
+            )
+            th_kpi = summary["subsystem_kpis"]["mir_theory_auto"]
+            self.assertIsNotNone(th_kpi["debt_ratchets"])
+            self.assertGreaterEqual(th_kpi["debt_ratchets"]["count"], 1)
+
+        js = render_perf_dashboard.render_spa_app_js()
+        self.assertIn('if (unit === "ms/fn")', js)
+        self.assertIn('if (unit === "x" || unit === "ratio")', js)
+        self.assertIn('if (unit === "instructions")', js)
+        self.assertIn('if (unit === "heartbeats")', js)
+        self.assertIn("sIdx.metric_groups", js)
+        self.assertIn("pc.loadedFeedItems", js)
+        self.assertIn("isHigherBetter", js)
+        self.assertIn("hvRow.budget_min", js)
+        self.assertIn("activeSuitesMap()", js)
+        self.assertIn("pc.metricIndex", js)
+        self.assertIn("hvRow.deterministic", js)
+        self.assertIn("cp.sku === activeSku", js)
+        self.assertIn("primarySeries[sm]", js)
+        self.assertIn("var hasGrp = (sIdx.groups || []).some", js)
+        self.assertIn("bm.min !== undefined", js)
+        self.assertIn("sIdxC.inline_recent200", js)
+        self.assertIn("sIdxC.inline_descriptors", js)
+        # Overview loads only head-vs-baseline; primary-recent200 stays lazy.
+        refresh_body = js[js.index("function refreshActiveView()"):]
+        refresh_body = refresh_body[: refresh_body.index("function renderSearchDropdown")]
+        self.assertIn("loadHeadVsBaseline(prof).catch", refresh_body)
+        self.assertEqual(refresh_body.count("loadCompareData(prof)"), 1)
+        # Rolling baseline is used only when Head is HEAD.
+        self.assertNotIn("(hvRow ? hvRow.base : null)", js)
+        # Retry re-fetches the manifest without re-binding listeners.
+        self.assertIn("showError(String(err), loadManifest)", js)
+        self.assertNotIn("showError(String(err), boot)", js)
+        boot_body = js[js.index("function boot()"):]
+        self.assertEqual(boot_body.count("bindEvents()"), 1)
+        # Metric clicks repaint `.selected` row state.
+        self.assertIn("renderDetailChart(bundle);\n          paint();", js)
+        self.assertIn('">= " + formatValue(bm.min, d.unit)', js)
+        self.assertNotIn("#" + "889", js)
+        # SPA race & navigation guards.
+        jump_body = js[js.index("function jumpToMetric(") : js.index("function renderSpotlight()")]
+        self.assertIn('state.stack = "";', jump_body)
+        self.assertIn('state.q = "";', jump_body)
+        self.assertIn("state.profile !== prof", jump_body)
+        self.assertIn("clearIncompatibleFiltersForDesc", jump_body)
+        self.assertIn("rowStats.observed_short", js)
+        self.assertIn("hvbRow.observed_short", js)
+        self.assertIn("function safeDecode(", js)
+        self.assertIn("function lastObsAtOrBefore(", js)
+        self.assertIn("var slotW = plotW / Math.max(1, count);", js)
+        self.assertIn("var hasFinalizedCp =", js)
+        self.assertIn("bm.ratchet + 1e-12", js)
+        self.assertIn("hvRow.ratchet_cap + 1e-12", js)
+        self.assertIn("var gen = ++_refreshGen;", refresh_body)
+        self.assertIn("if (gen !== _refreshGen) return;", refresh_body)
+        self.assertIn("pc.feedLoading = true;", js)
+        self.assertIn("if (state.profile !== reqProf) return;", js)
+        self.assertIn("ctx.rect(pad.left, pad.top, plotW, plotH);", js)
+        self.assertIn("ctx.clip();", js)
+        self.assertIn("if (med >= 0) loBand = Math.max(0, loBand);", js)
+        self.assertIn('if (!ids.length) {\n      state.metric = "";', js)
+        self.assertIn("canvas.onmousemove = null;", js)
+        self.assertIn('if (state.profile === reqProf && state.view === "compare")', js)
+        self.assertIn("var runStart = bIdx;", js)
+
+    def test_empty_records_write_empty_state_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jsonl = root / "records.jsonl"
+            jsonl.write_text("", encoding="utf-8")
+            dash = root / "dash"
+            render_perf_dashboard.write_dashboard(
+                records_jsonl=jsonl, output_dir=dash, budgets_path=None
+            )
+            manifest_p = dash / "manifest.json"
+            manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["profiles"], [])
+            self.assertEqual(manifest["zone"], "z2-public")
+            self.assertEqual(stat.S_IMODE(manifest_p.stat().st_mode), 0o644)
+            self.assertEqual(
+                stat.S_IMODE((dash / "index.html").stat().st_mode), 0o644
+            )
+            self.assertTrue((dash / "index.html").is_file())
+            self.assertTrue((dash / "app.js").is_file())
+
+    def test_write_dashboard_slices_max_commits_per_profile_and_sets_0644(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jsonl = root / "records.jsonl"
+            # One early darwin record followed by 4 linux records; with
+            # max_commits=2, darwin must still be retained alongside the 2
+            # latest linux records.
+            r_mac = _record(1, 1795416000)
+            r_mac["environment"]["profile"] = "macos-arm64"
+            perf_tracking.append_record(jsonl, r_mac)
+            for i in range(2, 6):
+                perf_tracking.append_record(jsonl, _record(i, 1795416000 + i * 60))
+            dash = root / "dash"
+            render_perf_dashboard.write_dashboard(
+                records_jsonl=jsonl,
+                output_dir=dash,
+                budgets_path=None,
+                max_commits=2,
+            )
+            manifest = json.loads(
+                (dash / "manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                sorted(manifest["profiles"]),
+                ["github-ubuntu-24.04-x86_64", "macos-arm64"],
+            )
+            linux_commits = json.loads(
+                (
+                    dash / "profiles" / "github-ubuntu-24.04-x86_64" / "commits.json"
+                ).read_text(encoding="utf-8")
+            )
+            mac_commits = json.loads(
+                (dash / "profiles" / "macos-arm64" / "commits.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(len(linux_commits["sha"]), 2)
+            self.assertEqual(len(mac_commits["sha"]), 1)
+            for p in (
+                dash / "manifest.json",
+                dash / "profiles" / "github-ubuntu-24.04-x86_64" / "commits.json",
+                dash / "profiles" / "macos-arm64" / "summary.json",
+            ):
+                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o644, str(p))
 
 
 if __name__ == "__main__":
