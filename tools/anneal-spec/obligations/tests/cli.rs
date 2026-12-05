@@ -403,3 +403,6 @@ fn crate_request_cli_ratchet_rejects_stale_and_partial_receipts() {
     let partial_json: Value = serde_json::from_slice(&partial_out.stdout).unwrap();
     assert_eq!(partial_json["summary"]["tiers"]["deferred"], json!(2));
 }
+
+#[path = "cli/cli_and_receipt_edges.rs"]
+mod cli_and_receipt_edges;
