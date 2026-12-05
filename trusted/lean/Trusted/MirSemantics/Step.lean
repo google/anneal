@@ -4994,6 +4994,63 @@ signature, and any mismatch is `.unsupported`.
   > "pub const fn from_le_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
   >     Self::from_le(Self::from_ne_bytes(bytes))
   > }"
+- `.ptrIsNull`: returns `true` iff a provenance-free pointer has offset `0`
+  (considering only the data pointer for slice raw pointers), returns `false`
+  for a pointer in bounds or one-past-the-end of a known allocation, and fails
+  closed with `.unsupported` on unknown allocations or out-of-bounds
+  provenance offsets (`library/core/src/ptr/{const_ptr,mut_ptr}.rs:22-35`,
+  `library/core/src/ptr/docs/is_null.md:1-18`,
+  `library/core/src/ptr/mod.rs:126-141`, same pin):
+
+  > "Note that unsized types have many possible null pointers, as only the
+  > raw data pointer is considered, not their length, vtable, etc."
+  > "In-bounds pointers are never null, so the method will never panic for
+  > such pointers."
+  > "To remain maximally conservative, we stop execution when we don't
+  > know whether the pointer is null or not."
+- `.ptrIsAligned`: checks `offset % 2^lay.alignLog2 == 0` for `alignLog2 = 0`
+  or provenance-free pointers, and for provenance-bearing pointers checks
+  `offset % 2^lay.alignLog2 == 0` only when `lay.alignLog2 ≤ a.alignLog2`,
+  failing closed with `.unsupported` when the allocation's modeled alignment
+  bound is smaller than the pointee's (since a lower bound does not fix
+  whether the runtime base address happens to satisfy the stricter alignment;
+  `library/core/src/ptr/const_ptr.rs:1332-1337`,
+  `library/core/src/ptr/mut_ptr.rs:1598-1603`, same pin):
+
+  > "pub fn is_aligned(self) -> bool where T: Sized {
+  >     self.is_aligned_to(align_of::<T>())
+  > }"
+- `.sliceAsPtr`: validates the slice reference via `refValidInMem` (faulting
+  `.undefined` if upgrading `&[T]` to `*mut T`) and returns its thin data
+  pointer (`library/core/src/slice/mod.rs:726-728,758-760`, same pin):
+
+  > "pub const fn as_ptr(&self) -> *const T {"
+  > "    self as *const [T] as *const T"
+  > "}"
+  > "pub const fn as_mut_ptr(&mut self) -> *mut T {"
+  > "    self as *mut [T] as *mut T"
+  > "}"
+- `.sliceFromRawParts`: constructs a slice reference and checks
+  `refValidInMem` (non-null, aligned even for zero-length or ZST slices,
+  total size `≤ isize::MAX`, within a single allocation, initialized/valid
+  elements; `library/core/src/slice/raw.rs:15-33,124-136,150-191`, same pin):
+
+  > "`data` must be non-null and aligned even for zero-length slices or slices
+  > of ZSTs."
+  > "The total size `len * size_of::<T>()` of the slice must be no larger than
+  > `isize::MAX`"
+- `.ptrReadUnaligned`: reads `lay.size` bytes with alignment requirement
+  `0` (`align = 1`) and decodes a valid `ty` value; a ZST read still requires
+  a non-null pointer (failing closed with `.unsupported` on unknown or
+  out-of-bounds provenance pointers, matching `.ptrIsNull`;
+  `library/core/src/ptr/mod.rs:18-20`, `1744-1748`, `1812-1824`,
+  `const_ptr.rs:1207-1213`, `mut_ptr.rs:1299-1305`, same pin):
+
+  > "A [null] pointer is *never* valid for reads/writes."
+  > "For memory accesses of [size zero][zst], *every* non-null pointer is
+  > valid for reads/writes."
+  > "`src` must be [valid] for reads."
+  > "`src` must point to a properly initialized value of type `T`."
 - `.memSizeOf`: returns `lay.size` from `layoutOfTyV2 ty` for sized Profile v2
   types, matching `library/core/src/mem/mod.rs:373-375` (same pin). A size of
   `isize::MAX + 1` bytes or more, which `rustc`'s layout computation rejects,
@@ -5099,6 +5156,134 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
         match ptrAddInMem m lay.size p countSv.bits.toNat with
         | .error k => .error k
         | .ok p' => .ok (.ptr p')
+  -- A provenance-free pointer is null iff its address offset is 0. A pointer
+  -- carrying allocation provenance is guaranteed non-null while in bounds or
+  -- one-past-the-end of a known allocation; unknown allocations or
+  -- out-of-bounds offsets (e.g., from caller-side wrapping arithmetic) can
+  -- alias address 0 at runtime, so fail closed with `.unsupported`.
+  | .ptrIsNull reqMut pointee, [(.rawPtr argMut argPt, argV)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy .bool ||
+        !isSupportedV2LocalTy (.rawPtr reqMut pointee) then
+      .error .unsupported
+    else
+      let checkPtr : PtrVal → Except FaultKind Val := fun p =>
+        if !IntWidth.beq p.width .isize then
+          .error .unsupported
+        else
+          match p.allocId with
+          | none => .ok (.bool (Nat.beq p.offsetBytes.toNat 0))
+          | some aid =>
+            match findAllocation aid m.allocations with
+            | none => .error .unsupported
+            | some a =>
+              if Nat.ble p.offsetBytes.toNat a.bytes.length then
+                .ok (.bool false)
+              else
+                .error .unsupported
+      match isUnsizedTy pointee, argV with
+      | false, .ptr p => checkPtr p
+      | true, .slicePtr p _ =>
+        match pointee with
+        | .slice _ => checkPtr p
+        | _ => .error .unsupported
+      | _, _ => .error .unsupported
+  -- Deterministic alignment check: fails closed with `.unsupported` when the
+  -- pointer carries an allocation whose modeled `alignLog2` bound is smaller
+  -- than `2^lay.alignLog2`, since a lower allocation alignment bound does not
+  -- determine whether the runtime base address happens to satisfy the higher
+  -- alignment.
+  | .ptrIsAligned reqMut pointee, [(.rawPtr argMut argPt, .ptr p)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy .bool || isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee || !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match layoutOfTyV2 pointee with
+      | none => .error .unsupported
+      | some lay =>
+        if Nat.beq lay.alignLog2 0 then
+          .ok (.bool true)
+        else
+          match p.allocId with
+          | none =>
+            .ok (.bool
+              (Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0))
+          | some aid =>
+            match findAllocation aid m.allocations with
+            | none => .error .unsupported
+            | some a =>
+              if !Nat.ble lay.alignLog2 a.alignLog2 then
+                .error .unsupported
+              else
+                .ok (.bool
+                  (Nat.beq
+                    (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0))
+  | .sliceAsPtr outMut elem, [(.ref inMut (.slice inElem), .slicePtr p len)] =>
+    if !MirTy.beq elem inElem || !MirTy.beq dstTy (.rawPtr outMut elem) ||
+        isUnsizedTy elem || !isSupportedV2PointeeTy elem ||
+        !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else if Mutability.beq inMut .shared && Mutability.beq outMut .mut then
+      .error .undefined
+    else
+      match refValidInMem m inMut (.slice elem) (.slicePtr p len) with
+      | .error k => .error k
+      | .ok () => .ok (.ptr p)
+  | .sliceFromRawParts outMut elem,
+      [(.rawPtr argMut argPt, .ptr p), (.int .isize false, .scalar lenSv)] =>
+    if !Mutability.beq outMut argMut || !MirTy.beq elem argPt ||
+        !MirTy.beq dstTy (.ref outMut (.slice elem)) || isUnsizedTy elem ||
+        !isSupportedV2PointeeTy elem || !IntWidth.beq p.width .isize ||
+        !IntWidth.beq lenSv.width .isize || lenSv.signed || !lenSv.wf then
+      .error .unsupported
+    else
+      let len := UInt64.ofNat (truncateBits .isize lenSv.bits).toNat
+      let sliceVal := Val.slicePtr p len
+      match refValidInMem m outMut (.slice elem) sliceVal with
+      | .error k => .error k
+      | .ok () => .ok sliceVal
+  | .ptrReadUnaligned reqMut ty, [(.rawPtr argMut argPt, .ptr p)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq ty argPt ||
+        !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        !isSupportedV2PointeeTy ty || !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match layoutOfTyV2 ty with
+      | none => .error .unsupported
+      | some lay =>
+        match p.allocId with
+        | none =>
+          if !Nat.beq lay.size 0 || Nat.beq p.offsetBytes.toNat 0 then
+            .error .undefined
+          else
+            match decodeValV2 profileV2TargetEndian ty [] with
+            | .ok (some v) => .ok v
+            | .ok none => .error .undefined
+            | .error k => .error k
+        | some aid =>
+          if Nat.beq lay.size 0 then
+            match findAllocation aid m.allocations with
+            | none => .error .unsupported
+            | some a =>
+              if !Nat.ble p.offsetBytes.toNat a.bytes.length then
+                .error .unsupported
+              else
+                match readBytes m ⟨aid, p.offsetBytes.toNat⟩ 0 0 with
+                | .error k => .error k
+                | .ok bytes =>
+                  match decodeValV2 profileV2TargetEndian ty bytes with
+                  | .ok (some v) => .ok v
+                  | .ok none => .error .undefined
+                  | .error k => .error k
+          else
+            match readBytes m ⟨aid, p.offsetBytes.toNat⟩ lay.size 0 with
+            | .error k => .error k
+            | .ok bytes =>
+              match decodeValV2 profileV2TargetEndian ty bytes with
+              | .ok (some v) => .ok v
+              | .ok none => .error .undefined
+              | .error k => .error k
   | .usizeUncheckedSub,
       [(.int .isize false, .scalar lSv), (.int .isize false, .scalar rSv)] =>
     if !MirTy.beq dstTy (.int .isize false) then
@@ -5200,19 +5385,49 @@ noncomputable def localIsIndirectV2 (locals : List LocalSlot)
   | some (.indirect _) => true
   | _ => false
 
+/-- Whether a Profile v2 call would pass an argument that already lives in
+memory, mirroring Profile v1's `evalCallArg`: a `move` of an `.indirect`
+local (which upstream passes in place, `FnArg::InPlace`), or a `copy` of an
+`.indirect` local when the call also moves an argument. -/
+noncomputable def callInPlaceArgsV2 (locals : List LocalSlot)
+    (args : List Operand) : Bool :=
+  let hasMove : Bool :=
+    args.any (fun a => match a with | .move _ => true | _ => false)
+  args.any (fun a =>
+    match a with
+    | .move place => localIsIndirectV2 locals place.localId
+    | .copy place => hasMove && localIsIndirectV2 locals place.localId
+    | .constant _ => false)
+
 /-- Operand admission for a `.coreCall`, checked by `evalTerminatorV2` before
-the operands are evaluated. Only the operations that overwrite `*dest` and
-return the old value (`.memReplace`, `.optionTake`, `execMemReplace`) are
-restricted:
-- The moved operands and the destination must be pairwise distinct
-  unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
-- The destination local must not live in memory (`localIsIndirectV2`). Only
-  a local in memory can overlap `*dest`, and Profile v2 does not model a
-  result write that overlaps the write through `dest` (`.unsupported`).
-- A `.memReplace` whose type owns heap buffers (`tyHasHeapHandleV2`) must
-  move its source (`Operand.move`) or pass a constant (`Operand.constant`,
-  whose active variant is already restricted to heap-free owned data). A copy
-  would give each buffer two owners. -/
+the operands are evaluated:
+- For operations that overwrite `*dest` and return the old value
+  (`.memReplace`, `.optionTake`, `execMemReplace`):
+  - The moved operands and the destination must be pairwise distinct
+    unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
+  - The destination local must not live in memory (`localIsIndirectV2`). Only
+    a local in memory can overlap `*dest`, and Profile v2 does not model a
+    result write that overlaps the write through `dest` (`.unsupported`).
+  - A `.memReplace` whose type owns heap buffers (`tyHasHeapHandleV2`) must
+    move its source (`Operand.move`) or pass a constant (`Operand.constant`,
+    whose active variant is already restricted to heap-free owned data). A copy
+    would give each buffer two owners.
+- For raw-pointer core calls (`.ptrIsNull`, `.ptrIsAligned`,
+  `.ptrReadUnaligned`, `.ptrWriteUnaligned`, `.ptrCopyNonoverlapping`,
+  `.ptrCopyFromNonoverlapping`), which are regular Rust functions
+  (`InstanceKind::Item`) where upstream Miri unconditionally writes uninit
+  and installs a `Mutable` protector on an `.indirect` destination in
+  `init_stack_frame` and passes moved `.indirect` arguments in place
+  (`FnArg::InPlace` with `protectArgument`):
+  - Require `moveDefinitelyDisjoint args dst`, `!callInPlaceArgsV2 locals args`,
+    and `!localIsIndirectV2 locals dst.localId` (mirroring `evalCallV2`),
+    failing closed with `.unsupported` on self-aliasing or in-place calls such
+    as `x = read_unaligned(&raw const x)` or
+    `write_unaligned(&raw mut x, x)`.
+- For staged slice/raw-pointer conversion ops (`.sliceFromRawParts`,
+  `.sliceAsPtr`): unconditionally return `false` (fail-closed `.unsupported`)
+  until a pointer aliasing model lands, even when constant pointer or slice
+  operands avoid mixing local types in `bodyMixesRefsAndRawPtrsV2`. -/
 noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     (op : CoreCallOp) (args : List Operand) (dst : Place) : Bool :=
   match op with
@@ -5224,6 +5439,13 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
        | _ => !tyHasHeapHandleV2 ty)
   | .optionTake _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
+  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .ptrCopyFromNonoverlapping _ =>
+    moveDefinitelyDisjoint args dst &&
+      !callInPlaceArgsV2 locals args &&
+      !localIsIndirectV2 locals dst.localId
+  | .sliceFromRawParts _ _ | .sliceAsPtr _ _ => false
   | _ => true
 
 /-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
@@ -5240,6 +5462,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   match op with
   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .ptrAdd _ _
+  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .sliceAsPtr _ _ | .sliceFromRawParts _ _
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _
   | .partialEqNe _ =>
@@ -5253,7 +5477,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .numWrappingShl _ _ | .numWrappingShr _ _ | .numLeadingZeros _ _
   | .numCountOnes _ _ | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
-  | .cmpMin _ _ | .cmpMax _ _ | .memReplace _ | .optionIsSome _
+  | .cmpMin _ _ | .cmpMax _ _ | .memReplace _ | .ptrWriteUnaligned _
+  | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .optionIsSome _
   | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _ | .unitPartialEq _
@@ -5926,20 +6151,6 @@ noncomputable def attachCallers (callers : List FrameState)
     | .step s' => .step { s' with frames := s'.frames ++ callers }
     | .done out => .done out
     | .fault k => .fault k
-
-/-- Whether a Profile v2 call would pass an argument that already lives in
-memory, mirroring Profile v1's `evalCallArg`: a `move` of an `.indirect`
-local (which upstream passes in place, `FnArg::InPlace`), or a `copy` of an
-`.indirect` local when the call also moves an argument. -/
-noncomputable def callInPlaceArgsV2 (locals : List LocalSlot)
-    (args : List Operand) : Bool :=
-  let hasMove : Bool :=
-    args.any (fun a => match a with | .move _ => true | _ => false)
-  args.any (fun a =>
-    match a with
-    | .move place => localIsIndirectV2 locals place.localId
-    | .copy place => hasMove && localIsIndirectV2 locals place.localId
-    | .constant _ => false)
 
 /-- Evaluate a direct intra-crate call `callee(args) -> dst` (and the
 `eq` call of `TerminatorKind.callNe`) in Profile v2, matching the `Call` case

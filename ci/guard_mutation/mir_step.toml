@@ -4774,3 +4774,73 @@ fixture_module = "StepRefutations"
 theorem_name = "refute_step_v2_moved_enum_discr_overwrite"
 sanity_module = "PositiveSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_raw_ptr_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "coreCallOperandsAdmittedV2 refuses indirect destinations and in-place moved indirect arguments on raw-pointer core calls"
+anchor = """
+  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .ptrCopyFromNonoverlapping _ =>
+    moveDefinitelyDisjoint args dst &&
+      !callInPlaceArgsV2 locals args &&
+      !localIsIndirectV2 locals dst.localId"""
+replacement = """
+  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .ptrCopyFromNonoverlapping _ => true"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_raw_ptr_and_slice_core_call_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_slice_ptr_refused"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "coreCallOperandsAdmittedV2 unconditionally refuses staged sliceAsPtr and sliceFromRawParts even for constant operands"
+anchor = "  | .sliceFromRawParts _ _ | .sliceAsPtr _ _ => false"
+replacement = "  | .sliceFromRawParts _ _ | .sliceAsPtr _ _ => true"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_raw_ptr_and_slice_core_call_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_is_null_oob_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "ptrIsNull fails closed with .unsupported on out-of-bounds provenance pointers"
+anchor = """
+            | some a =>
+              if Nat.ble p.offsetBytes.toNat a.bytes.length then
+                .ok (.bool false)
+              else
+                .error .unsupported"""
+replacement = """
+            | some _ =>
+              .ok (.bool false)"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_raw_ptr_and_slice_core_call_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_is_aligned_alloc_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "ptrIsAligned fails closed with .unsupported when allocation alignLog2 is smaller than pointee alignLog2"
+anchor = """
+            | some a =>
+              if !Nat.ble lay.alignLog2 a.alignLog2 then
+                .error .unsupported"""
+replacement = """
+            | some _ =>
+              if false then
+                .error .unsupported"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_raw_ptr_and_slice_core_call_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false

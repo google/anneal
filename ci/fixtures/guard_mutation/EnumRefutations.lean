@@ -335,11 +335,14 @@ theorem refute_enum_v2_nested_ref_inner_pointee :
   ⟨rfl, rfl⟩
 
 /-- Guard `enum_v2_owned_struct_fields`: a struct is owned data only when every
-field is, so a struct with a reference field is not an admitted local. -/
+field is, so a struct with a reference field is not owned data and cannot be a
+`Vec` element (even though it is admitted as a 1-level `isPtrOrRefStructTyV2`
+local). -/
 theorem refute_enum_v2_owned_struct_fields :
-    isSupportedV2LocalTy (.struct_ ⟨7, 8, 3, [0]⟩ [.ref .shared .bool]) =
+    isOwnedDataTyV2 (.struct_ ⟨7, 8, 3, [0]⟩ [.ref .shared .bool]) = false ∧
+    isSupportedV2LocalTy (.vec (.struct_ ⟨7, 8, 3, [0]⟩ [.ref .shared .bool])) =
       false :=
-  rfl
+  ⟨rfl, rfl⟩
 
 /-- Guard `enum_v2_owned_option_handle_only`: an `Option` is owned data only
 of a `Vec` or `Box` handle or of plain sized data (`Option<u8>`, whose
@@ -640,5 +643,14 @@ theorem refute_enum_v2_vec_cap_valid :
     checkValV2 (.vec ⟨some 1, 0, .isize⟩ (UInt64.ofNat 9223372036854775807) 0)
         (.vec (.int .i8 false)) = true :=
   ⟨rfl, rfl⟩
+
+/-- Guard `enum_v2_ptr_or_ref_struct_no_nested_ref`: a struct carrying a
+two-level `&&u8` field is rejected by `isPtrOrRefStructFieldTyV2` and
+`isPtrOrRefStructTyV2`. -/
+theorem refute_enum_v2_ptr_or_ref_struct_no_nested_ref :
+    isPtrOrRefStructTyV2
+      (.struct_ ⟨901, 8, 3, [0]⟩ [.ref .shared (.ref .shared (.int .i8 false))]) =
+      false :=
+  rfl
 
 end GuardMutation
