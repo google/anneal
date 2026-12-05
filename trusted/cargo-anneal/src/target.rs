@@ -2979,9 +2979,10 @@ impl Checker {
     /// - `5a` (`AnnealExportExpected`): isolated mount containing strictly
     ///   `{Model, Capture, Specification, Expected}` `.olean`s (zero `Proof.*`
     ///   or `Anneal.*`) exporting the expected declaration, every
-    ///   `Specification` constant (except paired well-founded `_unsafe_rec`
-    ///   auxiliaries, which are `partial`), and every target-module constant
-    ///   that `proof_full` contains to `expected_cone.ndjson`.
+    ///   `Specification` constant (except paired compiler auxiliaries:
+    ///   `partial` `p._unsafe_rec` or verified `unsafe` `T.ctorIdx._impl`), and
+    ///   every target-module constant that `proof_full` contains to
+    ///   `expected_cone.ndjson`.
     /// - `5-pin`: clean-sysroot re-export (zero target `.olean`s) of every
     ///   sysroot-named constant that `expected_cone` or `proof_full` uses.
     /// - `5c` (`AnnealVerifyNdjson`): pure safe Rust structural verification

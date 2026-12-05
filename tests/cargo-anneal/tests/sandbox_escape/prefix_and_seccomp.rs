@@ -247,13 +247,15 @@ fn structural_lib_and_stdlib_validation_enforces_dedicated_trees() {
         "glibc",
         "cmake",
         "pkgconfig",
+        "lean-beam",
     ] {
         fs::create_dir_all(gl.join(d)).unwrap();
     }
     for r in "lean/Init/detail/Mod.olean.server lean/Init/Mod.ir lean/Init/Mod.trace \
               lean/Init/Mod.hash lean/Init/Mod.dll lean/cmake/a.cmake lean/pkgconfig/a.pc \
               lean/libInit_shared.so.1 libc++.modules.json libcustom.a libfoo.dylib libfoo.la \
-              crt1.o clang/19/lib.a glibc/a.so cmake/a.cmake pkgconfig/a.pc"
+              crt1.o clang/19/lib.a glibc/a.so cmake/a.cmake pkgconfig/a.pc \
+              lean-beam/libbeam_Beam_LSP.so"
         .split_whitespace()
     {
         fs::write(gl.join(r), b"ok").unwrap();

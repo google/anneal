@@ -801,7 +801,8 @@ mode = "target-audit"
 description = "validateCompanionOleanParts rejects companion `.olean` constants inconsistent with `.olean.private`"
 anchor = """
       if let some privCi := privConsts.get? ci.name then
-        unless isValidCompanionConstant privData.isModule privCi ci do
+        unless isValidCompanionConstant privData.isModule privCi ci
+            (allowCtorIdxImpl := isPairedCtorIdxImpl env m privCi) do
           fail (s!"mismatched {ctxPrefix}companion constant {ci.name} " ++
             s!"in {m}")"""
 replacement = "      let _ := privData.isModule"
