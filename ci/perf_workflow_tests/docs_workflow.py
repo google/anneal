@@ -90,17 +90,30 @@ class DocsWorkflowStaticCases:
         self.assertRegex(zola_sha, r"^[0-9a-f]{64}$")
         self.assertIn("sha256sum --check --strict", install_step["run"])
 
-        for df_path in (
-            ANNEAL_TC_DOCKERFILE_PATH,
-            ANNEAL_LEAN_LITE_DOCKERFILE_PATH,
-        ):
-            dockerfile = df_path.read_text(encoding="utf-8")
-            self.assertIn(
-                f"zola-{zola_version}-x86_64-unknown-linux-gnu.tar.gz",
-                dockerfile,
-                str(df_path),
-            )
-            self.assertIn(zola_sha, dockerfile, str(df_path))
+        lite_dockerfile = ANNEAL_LEAN_LITE_DOCKERFILE_PATH.read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            f"zola-{zola_version}-x86_64-unknown-linux-gnu.tar.gz",
+            lite_dockerfile,
+            str(ANNEAL_LEAN_LITE_DOCKERFILE_PATH),
+        )
+        self.assertIn(
+            zola_sha,
+            lite_dockerfile,
+            str(ANNEAL_LEAN_LITE_DOCKERFILE_PATH),
+        )
+        tc_dockerfile = ANNEAL_TC_DOCKERFILE_PATH.read_text(encoding="utf-8")
+        tc_code = "\n".join(
+            line
+            for line in tc_dockerfile.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn(
+            "zola",
+            tc_code,
+            "anneal-tc does not run anneal-ci-tests/site checks and should omit zola",
+        )
 
         build_steps = self.workflow["jobs"]["build"]["steps"]
         install_idx = next(

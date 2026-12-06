@@ -81,6 +81,20 @@ context = [
 ]
 runner = "ubuntu-24.04"
 
+[images.anneal-flake-eval]
+dockerfile = "ci/docker/anneal-flake-eval.Dockerfile"
+context = [
+  { kind = "glob", include = [
+    "flake.nix",
+    "flake.lock",
+    "Cargo.lock",
+    "trusted/rustc-capture/Cargo.toml",
+    "trusted/lean/lean-toolchain",
+    "trusted/lean/foundation-lock.json",
+  ] },
+]
+runner = "ubuntu-24.04"
+
 [images.anneal-tc]
 dockerfile = "ci/docker/anneal-tc.Dockerfile"
 context = [
@@ -500,7 +514,7 @@ command = ["./ci/run_anneal_check.sh", "structure-lint"]
 
 [[checks]]
 id = "anneal-flake-eval"
-image = "anneal-tc"
+image = "anneal-flake-eval"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
 shard_group = "anneal-fast"

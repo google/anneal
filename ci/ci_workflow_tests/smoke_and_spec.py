@@ -375,3 +375,184 @@ class SmokeAndSpecCases:
             self.assertFalse(
                 [l for l in log.read_text().splitlines() if l.startswith("+1.0.0 run ")]
             )
+
+    def test_fetch_zerocopy_dogfood_extracts_only_src_proofs_and_cargo_toml(self):
+        import importlib.util
+        import io
+        import tarfile
+
+        script_path = REPO_ROOT / "ci/scripts/fetch_zerocopy_dogfood.py"
+        spec = importlib.util.spec_from_file_location(
+            "fetch_zerocopy_dogfood", script_path
+        )
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        rev = "deadbeef"
+
+        def make_tarball(path: Path, entries: dict[str, bytes]) -> None:
+            with tarfile.open(path, "w:gz") as tf:
+                for name, body in entries.items():
+                    info = tarfile.TarInfo(f"zerocopy-{rev}/{name}")
+                    info.size = len(body)
+                    tf.addfile(info, io.BytesIO(body))
+
+        def _make_reg_member(name: str, body: bytes) -> tarfile.TarInfo:
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            return info
+
+        def _make_special_member(
+            name: str, mtype: bytes, linkname: str
+        ) -> tarfile.TarInfo:
+            info = tarfile.TarInfo(name)
+            info.type = mtype
+            info.linkname = linkname
+            return info
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good_tgz = root / "good.tar.gz"
+            make_tarball(
+                good_tgz,
+                {
+                    "zerocopy/Cargo.toml": b'[package]\nname = "zerocopy"\nversion = "0.8.64"\n',
+                    "zerocopy/src/lib.rs": b"pub fn ok() {}\n",
+                    "zerocopy/proofs/01_demo/request.json": b"{}\n",
+                    "zerocopy/vendor/huge/lib.rs": b"// should be omitted\n",
+                    "zerocopy/zerocopy-derive/src/lib.rs": b"// omitted\n",
+                    "zerocopy/benches/bench.rs": b"// omitted\n",
+                    "README.md": b"outside zerocopy/\n",
+                },
+            )
+            dst = root / "out"
+            mod.extract_verified_zerocopy_tarball(good_tgz, rev, dst)
+            self.assertTrue((dst / "zerocopy/Cargo.toml").is_file())
+            self.assertTrue((dst / "zerocopy/src/lib.rs").is_file())
+            self.assertTrue((dst / "zerocopy/proofs/01_demo/request.json").is_file())
+            self.assertFalse((dst / "zerocopy/vendor").exists())
+            self.assertFalse((dst / "zerocopy/zerocopy-derive").exists())
+            self.assertFalse((dst / "zerocopy/benches").exists())
+            self.assertFalse((dst / "README.md").exists())
+
+            for missing_label, entries in (
+                (
+                    "missing_cargo_toml",
+                    {
+                        "zerocopy/src/lib.rs": b"pub fn ok() {}\n",
+                        "zerocopy/proofs/01_demo/request.json": b"{}\n",
+                    },
+                ),
+                (
+                    "missing_lib_rs",
+                    {
+                        "zerocopy/Cargo.toml": b"[package]\n",
+                        "zerocopy/proofs/01_demo/request.json": b"{}\n",
+                    },
+                ),
+                (
+                    "missing_proofs",
+                    {
+                        "zerocopy/Cargo.toml": b"[package]\n",
+                        "zerocopy/src/lib.rs": b"pub fn ok() {}\n",
+                    },
+                ),
+            ):
+                with self.subTest(case=missing_label):
+                    bad_tgz = root / f"{missing_label}.tar.gz"
+                    make_tarball(bad_tgz, entries)
+                    with self.assertRaises(RuntimeError):
+                        mod.extract_verified_zerocopy_tarball(
+                            bad_tgz, rev, root / f"out-{missing_label}"
+                        )
+
+            for bad_label, mutator in (
+                (
+                    "symlink",
+                    lambda tf: tf.addfile(
+                        _make_special_member(
+                            f"zerocopy-{rev}/zerocopy/src/evil.rs",
+                            tarfile.SYMTYPE,
+                            "/etc/passwd",
+                        )
+                    ),
+                ),
+                (
+                    "hardlink",
+                    lambda tf: tf.addfile(
+                        _make_special_member(
+                            f"zerocopy-{rev}/zerocopy/src/hard.rs",
+                            tarfile.LNKTYPE,
+                            f"zerocopy-{rev}/zerocopy/src/lib.rs",
+                        )
+                    ),
+                ),
+                (
+                    "fifo",
+                    lambda tf: tf.addfile(
+                        _make_special_member(
+                            f"zerocopy-{rev}/zerocopy/src/pipe",
+                            tarfile.FIFOTYPE,
+                            "",
+                        )
+                    ),
+                ),
+                (
+                    "dotdot_escape",
+                    lambda tf: tf.addfile(
+                        _make_reg_member(
+                            f"zerocopy-{rev}/zerocopy/src/../vendor/escaped.rs",
+                            b"// escape\n",
+                        ),
+                        io.BytesIO(b"// escape\n"),
+                    ),
+                ),
+                (
+                    "dot_segment",
+                    lambda tf: tf.addfile(
+                        _make_reg_member(
+                            f"zerocopy-{rev}/zerocopy/src/./dot.rs",
+                            b"// dot\n",
+                        ),
+                        io.BytesIO(b"// dot\n"),
+                    ),
+                ),
+                (
+                    "empty_segment",
+                    lambda tf: tf.addfile(
+                        _make_reg_member(
+                            f"zerocopy-{rev}/zerocopy/src//dup.rs",
+                            b"// dup\n",
+                        ),
+                        io.BytesIO(b"// dup\n"),
+                    ),
+                ),
+                (
+                    "backslash",
+                    lambda tf: tf.addfile(
+                        _make_reg_member(
+                            f"zerocopy-{rev}/zerocopy/src\\evil.rs",
+                            b"// bs\n",
+                        ),
+                        io.BytesIO(b"// bs\n"),
+                    ),
+                ),
+            ):
+                with self.subTest(case=bad_label):
+                    bad_tgz = root / f"{bad_label}.tar.gz"
+                    with tarfile.open(bad_tgz, "w:gz") as tf:
+                        for name, body in (
+                            ("zerocopy/Cargo.toml", b"[package]\n"),
+                            ("zerocopy/src/lib.rs", b"pub fn ok() {}\n"),
+                            ("zerocopy/proofs/01/request.json", b"{}\n"),
+                        ):
+                            info = tarfile.TarInfo(f"zerocopy-{rev}/{name}")
+                            info.size = len(body)
+                            tf.addfile(info, io.BytesIO(body))
+                        mutator(tf)
+                    with self.assertRaises(RuntimeError):
+                        mod.extract_verified_zerocopy_tarball(
+                            bad_tgz, rev, root / f"out-{bad_label}"
+                        )

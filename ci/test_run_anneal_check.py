@@ -17,6 +17,7 @@ These tests verify that wiring and exercise `pack_omnibus_archive.sh` directly.
 import ctypes
 import functools
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,9 @@ CHECK_BUNDLE_TREE = ANNEAL_ROOT / "ci" / "check_bundle_tree.py"
 FLAKE = ANNEAL_ROOT / "flake.nix"
 CHECKS_TOML = REPO_ROOT / "ci" / "checks.toml"
 ANNEAL_TC_DOCKERFILE = REPO_ROOT / "ci" / "docker" / "anneal-tc.Dockerfile"
+ANNEAL_FLAKE_EVAL_DOCKERFILE = (
+    REPO_ROOT / "ci" / "docker" / "anneal-flake-eval.Dockerfile"
+)
 
 
 def shell_function(text: str, name: str) -> str:
@@ -336,6 +340,11 @@ class OmnibusPackWiringTests(unittest.TestCase):
 
         dockerfile_text = ANNEAL_TC_DOCKERFILE.read_text(encoding="utf-8")
         self.assertIn("/tmp/anneal-seed/anneal/ci/pack_omnibus_archive.sh", dockerfile_text)
+        flake_eval_df_text = ANNEAL_FLAKE_EVAL_DOCKERFILE.read_text(encoding="utf-8")
+        self.assertIn(
+            "/tmp/anneal-seed/anneal/ci/pack_omnibus_archive.sh",
+            flake_eval_df_text,
+        )
 
 
 class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
@@ -1295,6 +1304,46 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
                 b"duplicate archive entry",
                 res.stderr,
             )
+
+    def test_pack_archive_accepts_pre_deduplicated_rustlib_symlinks(self) -> None:
+        self._require_tools("zstd", "jq", "tar")
+        with tempfile.TemporaryDirectory() as tmpd:
+            root = Path(tmpd)
+            fix = self.build_fixture(root, platform="linux")
+            target_lib = (
+                fix["rust_tc"] / "lib" / "rustlib" / self.RUST_TARGET / "lib"
+            )
+            deduped = []
+            for prefix in ("libLLVM", "librustc_driver-"):
+                for lib_path in sorted((fix["rust_tc"] / "lib").glob(f"{prefix}*")):
+                    if not lib_path.is_file() or lib_path.is_symlink():
+                        continue
+                    dup = target_lib / lib_path.name
+                    if dup.is_file() and not dup.is_symlink():
+                        dup.unlink()
+                        dup.symlink_to(f"../../../{lib_path.name}")
+                        deduped.append(lib_path.name)
+            self.assertGreaterEqual(len(deduped), 2)
+
+            out_archive = root / "out.tar.zst"
+            res = self.run_pack(fix, platform="linux", output_archive=out_archive)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn(
+                "Verified all 4 library-lock.json sysroot tree digests in archive.",
+                res.stdout,
+            )
+            raw = subprocess.run(
+                ["zstd", "-dc", str(out_archive)],
+                capture_output=True,
+                check=True,
+            ).stdout
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+                by_name = {m.name: m for m in tf.getmembers()}
+            for name in deduped:
+                key = f"rust/lib/rustlib/{self.RUST_TARGET}/lib/{name}"
+                self.assertIn(key, by_name)
+                self.assertTrue(by_name[key].issym(), key)
+                self.assertEqual(by_name[key].linkname, f"../../../{name}")
 
     def test_require_tools_fails_under_ci_strict_when_tool_missing(self) -> None:
         from unittest.mock import patch

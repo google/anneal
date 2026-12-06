@@ -144,7 +144,7 @@ class CiCoreWorkflowCases:
 
         expected_bwrap_images = {
             "anneal-structure-lint": "anneal-lean-lite",
-            "anneal-flake-eval": "anneal-tc",
+            "anneal-flake-eval": "anneal-flake-eval",
             "anneal-ci-tests": "anneal-lean-lite",
             "anneal-audit": "anneal-audit-lite",
             "anneal-guard-mutation": "anneal-lean-lite",
@@ -199,27 +199,89 @@ class CiCoreWorkflowCases:
         lite_df = (
             REPO_ROOT / "ci/docker/anneal-lean-lite.Dockerfile"
         ).read_text(encoding="utf-8")
+        rust_df = (
+            REPO_ROOT / "ci/docker/anneal-rust.Dockerfile"
+        ).read_text(encoding="utf-8")
+        flake_eval_img = self.checks_cfg["images"]["anneal-flake-eval"]
+        self.assertEqual(
+            flake_eval_img["dockerfile"],
+            "ci/docker/anneal-flake-eval.Dockerfile",
+        )
+        self.assertEqual(flake_eval_img["runner"], "ubuntu-24.04")
+        flake_eval_ctx = [
+            pat
+            for entry in flake_eval_img.get("context", [])
+            for pat in entry.get("include", [])
+        ]
+        self.assertEqual(
+            flake_eval_ctx,
+            [
+                "flake.nix",
+                "flake.lock",
+                "Cargo.lock",
+                "trusted/rustc-capture/Cargo.toml",
+                "trusted/lean/lean-toolchain",
+                "trusted/lean/foundation-lock.json",
+            ],
+        )
+        flake_eval_df = (
+            REPO_ROOT / "ci/docker/anneal-flake-eval.Dockerfile"
+        ).read_text(encoding="utf-8")
+        tc_froms = re.findall(r"(?m)^FROM\s+(\S+)(?:\s+AS\s+\S+)?$", tc_df)
+        self.assertEqual(len(tc_froms), 2, "anneal-tc must use a 2-stage build")
+        self.assertEqual(tc_froms[0], tc_froms[1])
         tc_from = re.search(r"(?m)^FROM\s+(\S+)$", tc_df)
         lite_from = re.search(r"(?m)^FROM\s+(\S+)$", lite_df)
+        flake_eval_from = re.search(r"(?m)^FROM\s+(\S+)$", flake_eval_df)
         self.assertIsNotNone(tc_from)
         self.assertIsNotNone(lite_from)
+        self.assertIsNotNone(flake_eval_from)
         self.assertEqual(lite_from.group(1), tc_from.group(1))
+        self.assertEqual(flake_eval_from.group(1), tc_from.group(1))
         self.assertNotIn("sha256sum -c -", lite_df)
+        self.assertNotIn("sha256sum -c -", tc_df)
+        self.assertNotIn("sha256sum -c -", flake_eval_df)
+        nix_pins = {}
+        for label, df_text in (
+            ("anneal-tc", tc_df),
+            ("anneal-lean-lite", lite_df),
+            ("anneal-flake-eval", flake_eval_df),
+        ):
+            m = re.search(r"([0-9a-f]{64})\s+/tmp/dl/nix\.tar\.xz", df_text)
+            self.assertIsNotNone(m, label)
+            nix_pins[label] = m.group(1)
+        self.assertEqual(nix_pins["anneal-lean-lite"], nix_pins["anneal-tc"])
+        self.assertEqual(nix_pins["anneal-flake-eval"], nix_pins["anneal-tc"])
+        tc_code = "\n".join(
+            line for line in tc_df.splitlines() if not line.lstrip().startswith("#")
+        )
+        flake_eval_code = "\n".join(
+            line
+            for line in flake_eval_df.splitlines()
+            if not line.lstrip().startswith("#")
+        )
         for tool_target in (
-            "/tmp/dl/nix.tar.xz",
             "/usr/local/bin/action-validator",
             "/usr/local/bin/yq",
-            "/tmp/dl/zola.tar.gz",
         ):
-            tc_pin = re.search(
-                rf'([0-9a-f]{{64}})\s+{re.escape(tool_target)}', tc_df
+            rust_pin = re.search(
+                rf'([0-9a-f]{{64}})\s+{re.escape(tool_target)}', rust_df
             )
             lite_pin = re.search(
                 rf'([0-9a-f]{{64}})\s+{re.escape(tool_target)}', lite_df
             )
-            self.assertIsNotNone(tc_pin, tool_target)
+            self.assertIsNotNone(rust_pin, tool_target)
             self.assertIsNotNone(lite_pin, tool_target)
-            self.assertEqual(lite_pin.group(1), tc_pin.group(1), tool_target)
+            self.assertEqual(lite_pin.group(1), rust_pin.group(1), tool_target)
+            self.assertNotIn(tool_target, tc_code)
+        self.assertNotIn("/tmp/dl/zola.tar.gz", tc_code)
+        self.assertNotIn("release-check-python", tc_code)
+        self.assertIn("test ! -e /nix", tc_code)
+        self.assertIn("test ! -e /opt/zerocopy-dogfood/zerocopy/vendor", tc_code)
+        self.assertNotIn("#lean-toolchain", flake_eval_code)
+        self.assertNotIn("#rust-toolchain", flake_eval_code)
+        self.assertNotIn("cargo vendor", flake_eval_code)
+        self.assertNotIn("zerocopy-dogfood", flake_eval_code)
 
         audit_lite_img = self.checks_cfg["images"]["anneal-audit-lite"]
         self.assertEqual(
