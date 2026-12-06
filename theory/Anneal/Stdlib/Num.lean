@@ -9,6 +9,7 @@
 module
 prelude
 public import Anneal.Stdlib.Common
+public import Anneal.Stdlib.NumBytes
 
 public section
 
@@ -27,12 +28,16 @@ Hand-written Profile v2 MIR models and kernel-checked operational contracts for
 - `saturating_add`
 - `saturating_sub`
 - `wrapping_add`
+- `wrapping_sub`, `to_ne_bytes` / `from_ne_bytes` (`u16`, `u32`, `u64`,
+  `usize`), and `leading_zeros` (re-exported from `Anneal.Stdlib.NumBytes`)
 
-Every body lowers to primitive MIR binary arithmetic (`BinOp.addWithOverflow`,
-`BinOp.subWithOverflow`, `BinOp.add`) plus `SwitchInt` and
-`Rvalue.aggregateOption` with zero trusted `CoreCallOp` axioms, and includes
+Every body lowers to primitive MIR operations (`BinOp.addWithOverflow`,
+`BinOp.subWithOverflow`, `BinOp.add`, `BinOp.sub`, `BinOp.shr`, `BinOp.shl`,
+`BinOp.bitAnd`, `CastKind.intToInt`, `SwitchInt`, `Rvalue.aggregateOption`,
+`Rvalue.aggregateArray`) with zero trusted `CoreCallOp` axioms, and includes
 equivalence theorems against existing `CoreContracts` where applicable
-(`checked_add`, `checked_sub`, `saturating_add`).
+(`checked_add`, `checked_sub`, `saturating_add`, `intToNeBytes`,
+`intFromNeBytes`, `numLeadingZeros`).
 
 Gap: these bodies use non-core `anneal::stdlib_model::num::*` identities rather
 than captured sysroot `core` MIR; bridging them to captured `core` bodies is
@@ -126,6 +131,43 @@ theorem specUintWrappingAdd_comm (w : IntWidth) (a b : Nat) :
 theorem specUintWrappingAdd_lt_mod (w : IntWidth) (a b : Nat) :
     specUintWrappingAdd w a b < uintMod w :=
   nat_mod_lt (a + b) (uintMod_pos w)
+
+/-- `wrapping_sub(wrapping_add(a, b), b) = a` whenever `a < uintMod w`. -/
+theorem specUintWrappingSub_wrappingAdd_cancel (w : IntWidth) {a : Nat}
+    (b : Nat) (ha : a < uintMod w) :
+    specUintWrappingSub w (specUintWrappingAdd w a b) b = a := by
+  unfold specUintWrappingSub specUintWrappingAdd
+  have hModLt : Nat.mod (a + b) (uintMod w) < uintMod w :=
+    nat_mod_lt _ (uintMod_pos w)
+  have hBModLe : Nat.mod b (uintMod w) ≤ uintMod w :=
+    Nat.le_of_lt (nat_mod_lt b (uintMod_pos w))
+  rw [nat_mod_eq_of_lt hModLt, nat_mod_add_mod,
+    Nat.add_assoc a b (uintMod w - Nat.mod b (uintMod w))]
+  have hCancel : b + (uintMod w - Nat.mod b (uintMod w)) =
+      uintMod w * (Nat.div b (uintMod w) + 1) := by
+    have h1 := congrArg (fun k => k + (uintMod w - Nat.mod b (uintMod w)))
+      (nat_div_add_mod b (uintMod w))
+    rw [Nat.add_assoc, Nat.add_sub_of_le hBModLe, ← Nat.mul_succ] at h1
+    exact h1.symm
+  rw [hCancel, nat_add_mul_mod_self_left, nat_mod_eq_of_lt ha]
+
+/-- `wrapping_add(wrapping_sub(a, b), b) = a` whenever `a < uintMod w`. -/
+theorem specUintWrappingAdd_wrappingSub_cancel (w : IntWidth) {a : Nat}
+    (b : Nat) (ha : a < uintMod w) :
+    specUintWrappingAdd w (specUintWrappingSub w a b) b = a := by
+  unfold specUintWrappingAdd specUintWrappingSub
+  have hBModLe : Nat.mod b (uintMod w) ≤ uintMod w :=
+    Nat.le_of_lt (nat_mod_lt b (uintMod_pos w))
+  rw [nat_mod_eq_of_lt ha, nat_mod_add_mod,
+    Nat.add_assoc a (uintMod w - Nat.mod b (uintMod w)) b,
+    Nat.add_comm (uintMod w - Nat.mod b (uintMod w)) b]
+  have hCancel : b + (uintMod w - Nat.mod b (uintMod w)) =
+      uintMod w * (Nat.div b (uintMod w) + 1) := by
+    have h1 := congrArg (fun k => k + (uintMod w - Nat.mod b (uintMod w)))
+      (nat_div_add_mod b (uintMod w))
+    rw [Nat.add_assoc, Nat.add_sub_of_le hBModLe, ← Nat.mul_succ] at h1
+    exact h1.symm
+  rw [hCancel, nat_add_mul_mod_self_left, nat_mod_eq_of_lt ha]
 
 /-- Map `Option Nat` to `Val.optionVal` of `mkUint w`. -/
 @[expose] noncomputable def optUintVal (w : IntWidth) : Option Nat → Val

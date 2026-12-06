@@ -1096,6 +1096,226 @@ theorem canary_try_negative_soundness :
     have hEq := pureStdlibResultV2_ret_unique canary_try_parse_header_u8.2.1 hBad
     cases hEq
 
+/-- Canary 17: extended `Num` MIR models (`wrapping_sub` for `u32`/`u64`/
+`usize`, `to_ne_bytes`/`from_ne_bytes` round-trip for `u16`/`u32`/`u64`/
+`usize`, `u64`/`usize` identity distinctness, and `leading_zeros` at `0`, `1`,
+mid-range, and `MAX`) plus negative soundness witnesses. -/
+theorem canary_num_ext_helpers :
+    PureStdlibResultV2 (uintWrappingSubBody .i32)
+      { args := [.scalar (mkUint .i32 0), .scalar (mkUint .i32 1)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i32 (uintMax .i32))) ∧
+    PureStdlibResultV2 (uintWrappingSubBody .i64)
+      { args := [.scalar (mkUint .i64 10), .scalar (mkUint .i64 3)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i64 7)) ∧
+    PureStdlibResultV2 (uintWrappingSubBody .isize)
+      { args := [.scalar (mkUint .isize 0), .scalar (mkUint .isize 1)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .isize (uintMax .isize))) ∧
+    PureStdlibResultV2 u16ToNeBytesBody
+      { args := [.scalar (mkUint .i16 0x1234)], callerMem := emptyCm }
+      (byteArrayVal [0x34, 0x12]) ∧
+    PureStdlibResultV2 u16FromNeBytesBody
+      { args := [byteArrayVal [0x34, 0x12]], callerMem := emptyCm }
+      (.scalar (mkUint .i16 0x1234)) ∧
+    PureStdlibResultV2 u32ToNeBytesBody
+      { args := [.scalar (mkUint .i32 0x12345678)], callerMem := emptyCm }
+      (byteArrayVal [0x78, 0x56, 0x34, 0x12]) ∧
+    PureStdlibResultV2 u32FromNeBytesBody
+      { args := [byteArrayVal [0x78, 0x56, 0x34, 0x12]],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i32 0x12345678)) ∧
+    PureStdlibResultV2 u64ToNeBytesBody
+      { args := [.scalar (mkUint .i64 0x0102030405060708)],
+        callerMem := emptyCm }
+      (byteArrayVal [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]) ∧
+    PureStdlibResultV2 u64FromNeBytesBody
+      { args := [byteArrayVal [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i64 0x0102030405060708)) ∧
+    PureStdlibResultV2 usizeToNeBytesBody
+      { args := [.scalar (mkUint .isize 0x0102030405060708)],
+        callerMem := emptyCm }
+      (byteArrayVal [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]) ∧
+    PureStdlibResultV2 usizeFromNeBytesBody
+      { args := [byteArrayVal [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]],
+        callerMem := emptyCm }
+      (.scalar (mkUint .isize 0x0102030405060708)) ∧
+    u64ToNeBytesBody.identity ≠ usizeToNeBytesBody.identity ∧
+    u64FromNeBytesBody.identity ≠ usizeFromNeBytesBody.identity ∧
+    PureStdlibResultV2 (uintLeadingZerosBody .i32)
+      { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }
+      (.scalar (mkUint .i32 32)) ∧
+    PureStdlibResultV2 (uintLeadingZerosBody .i32)
+      { args := [.scalar (mkUint .i32 0x00800000)], callerMem := emptyCm }
+      (.scalar (mkUint .i32 8)) ∧
+    PureStdlibResultV2 (uintLeadingZerosBody .i64)
+      { args := [.scalar (mkUint .i64 1)], callerMem := emptyCm }
+      (.scalar (mkUint .i32 63)) ∧
+    PureStdlibResultV2 (uintLeadingZerosBody .isize)
+      { args := [.scalar (mkUint .isize (uintMax .isize))],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i32 0)) ∧
+    (¬ PureStdlibResultV2 (uintWrappingSubBody .i32)
+        { args := [.scalar (mkUint .i32 0), .scalar (mkUint .i32 1)],
+          callerMem := emptyCm }
+        (.scalar (mkUint .i32 0))) ∧
+    (¬ PureStdlibResultV2 u16ToNeBytesBody
+        { args := [.scalar (mkUint .i16 0x1234)], callerMem := emptyCm }
+        (byteArrayVal [0x12, 0x34])) ∧
+    (¬ PureStdlibResultV2 (uintLeadingZerosBody .i32)
+        { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }
+        (.scalar (mkUint .i32 0))) := by
+  have hSub32 := u32_wrappingSub_exec emptyCm (mkUint .i32 0) (mkUint .i32 1)
+    emptyCm_valid (checkValV2_mkUint .i32 0) (checkValV2_mkUint .i32 1)
+  have hSub32Spec : specUintWrappingSub .i32
+      (uintVal (mkUint .i32 0)) (uintVal (mkUint .i32 1)) = uintMax .i32 := by
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+    exact specUintWrappingSub_zero_left .i32 (by decide) (by decide)
+  rw [hSub32Spec] at hSub32
+  have hSub64 := u64_wrappingSub_exec emptyCm (mkUint .i64 10) (mkUint .i64 3)
+    emptyCm_valid (checkValV2_mkUint .i64 10) (checkValV2_mkUint .i64 3)
+  have hSub64Spec : specUintWrappingSub .i64
+      (uintVal (mkUint .i64 10)) (uintVal (mkUint .i64 3)) = 7 := by
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      specUintWrappingSub_of_le .i64 (by decide) (by decide)]
+  rw [hSub64Spec] at hSub64
+  have hSubSz := usize_wrappingSub_exec emptyCm (mkUint .isize 0)
+    (mkUint .isize 1) emptyCm_valid
+    (checkValV2_mkUint .isize 0) (checkValV2_mkUint .isize 1)
+  have hSubSzSpec : specUintWrappingSub .isize
+      (uintVal (mkUint .isize 0)) (uintVal (mkUint .isize 1)) =
+      uintMax .isize := by
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+    exact specUintWrappingSub_zero_left .isize (by decide) (by decide)
+  rw [hSubSzSpec] at hSubSz
+  have hTo16 := u16_toNeBytes_exec emptyCm (mkUint .i16 0x1234)
+    emptyCm_valid (checkValV2_mkUint .i16 0x1234)
+  have hTo16Spec : specUintToNeBytes .i16 (uintVal (mkUint .i16 0x1234)) =
+      [0x34, 0x12] := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]; rfl
+  rw [hTo16Spec] at hTo16
+  have hFrom16 := u16_fromNeBytes_exec emptyCm [0x34, 0x12] emptyCm_valid rfl
+  have hTo32 := u32_toNeBytes_exec emptyCm (mkUint .i32 0x12345678)
+    emptyCm_valid (checkValV2_mkUint .i32 0x12345678)
+  have hTo32Spec : specUintToNeBytes .i32 (uintVal (mkUint .i32 0x12345678)) =
+      [0x78, 0x56, 0x34, 0x12] := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]; rfl
+  rw [hTo32Spec] at hTo32
+  have hFrom32 := u32_fromNeBytes_exec emptyCm [0x78, 0x56, 0x34, 0x12]
+    emptyCm_valid rfl
+  have hTo64 := u64_toNeBytes_exec emptyCm (mkUint .i64 0x0102030405060708)
+    emptyCm_valid (checkValV2_mkUint .i64 0x0102030405060708)
+  have hTo64Spec : specUintToNeBytes .i64
+      (uintVal (mkUint .i64 0x0102030405060708)) =
+      [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01] := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]; rfl
+  rw [hTo64Spec] at hTo64
+  have hFrom64 := u64_fromNeBytes_exec emptyCm
+    [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01] emptyCm_valid rfl
+  have hRtSzPair := uint_fromNeBytes_toNeBytes_exec .isize rfl emptyCm
+    (mkUint .isize 0x0102030405060708) emptyCm_valid
+    (checkValV2_mkUint .isize 0x0102030405060708)
+  have hSzToSpec : specUintToNeBytes .isize
+      (uintVal (mkUint .isize 0x0102030405060708)) =
+      [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01] := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]; rfl
+  have hToSz := hRtSzPair.1
+  rw [hSzToSpec] at hToSz
+  have hFromSz := hRtSzPair.2
+  rw [hSzToSpec] at hFromSz
+  have hIdToNe : u64ToNeBytesBody.identity ≠ usizeToNeBytesBody.identity := by
+    change ("anneal::stdlib_model::num::u64_to_ne_bytes" : String) ≠
+      "anneal::stdlib_model::num::usize_to_ne_bytes"
+    decide
+  have hIdFromNe :
+      u64FromNeBytesBody.identity ≠ usizeFromNeBytesBody.identity := by
+    change ("anneal::stdlib_model::num::u64_from_ne_bytes" : String) ≠
+      "anneal::stdlib_model::num::usize_from_ne_bytes"
+    decide
+  have hLz32Zero := u32_leadingZeros_exec emptyCm (mkUint .i32 0)
+    emptyCm_valid (checkValV2_mkUint .i32 0)
+  have hLz32ZeroSpec : specUintLeadingZeros .i32 (uintVal (mkUint .i32 0)) =
+      32 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+    exact specUintLeadingZeros_zero .i32
+  rw [hLz32ZeroSpec] at hLz32Zero
+  have hLz32Mid := u32_leadingZeros_exec emptyCm (mkUint .i32 0x00800000)
+    emptyCm_valid (checkValV2_mkUint .i32 0x00800000)
+  have hLz32MidSpec : specUintLeadingZeros .i32
+      (uintVal (mkUint .i32 0x00800000)) = 8 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+    decide
+  rw [hLz32MidSpec] at hLz32Mid
+  have hLz64One := u64_leadingZeros_exec emptyCm (mkUint .i64 1)
+    emptyCm_valid (checkValV2_mkUint .i64 1)
+  have hLz64OneSpec : specUintLeadingZeros .i64 (uintVal (mkUint .i64 1)) =
+      63 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+    exact specUintLeadingZeros_one .i64
+  rw [hLz64OneSpec] at hLz64One
+  have hLzSzMax := usize_leadingZeros_exec emptyCm
+    (mkUint .isize (uintMax .isize)) emptyCm_valid
+    (checkValV2_mkUint .isize (uintMax .isize))
+  have hLzSzMaxSpec : specUintLeadingZeros .isize
+      (uintVal (mkUint .isize (uintMax .isize))) = 0 := by
+    have hMaxLt : uintMax .isize < uintMod .isize := by
+      unfold uintMax; exact Nat.sub_lt (uintMod_pos .isize) Nat.zero_lt_one
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt hMaxLt]
+    exact specUintLeadingZeros_max .isize
+  rw [hLzSzMaxSpec] at hLzSzMax
+  have hBadSub : ¬ PureStdlibResultV2 (uintWrappingSubBody .i32)
+      { args := [.scalar (mkUint .i32 0), .scalar (mkUint .i32 1)],
+        callerMem := emptyCm } (.scalar (mkUint .i32 0)) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique hSub32 hBad
+    injection hEq with hSv
+    have hVal : uintVal (mkUint .i32 (uintMax .i32)) =
+        uintVal (mkUint .i32 0) := congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
+  have hBadEnd : ¬ PureStdlibResultV2 u16ToNeBytesBody
+      { args := [.scalar (mkUint .i16 0x1234)], callerMem := emptyCm }
+      (byteArrayVal [0x12, 0x34]) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique hTo16 hBad
+    injection hEq with hList
+    injection hList with hHead _
+    injection hHead with hSv
+    have hVal : uintVal ⟨.i8, false, BitVec.ofNat 128 (0x34 : UInt8).toNat⟩ =
+        uintVal ⟨.i8, false, BitVec.ofNat 128 (0x12 : UInt8).toNat⟩ :=
+      congrArg uintVal hSv
+    have hL : uintVal ⟨.i8, false, BitVec.ofNat 128 (0x34 : UInt8).toNat⟩ = 0x34 := by
+      unfold uintVal; rw [truncateBits_ofNat_toNat]; decide
+    have hR : uintVal ⟨.i8, false, BitVec.ofNat 128 (0x12 : UInt8).toNat⟩ = 0x12 := by
+      unfold uintVal; rw [truncateBits_ofNat_toNat]; decide
+    rw [hL, hR] at hVal
+    cases hVal
+  have hBadLz : ¬ PureStdlibResultV2 (uintLeadingZerosBody .i32)
+      { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }
+      (.scalar (mkUint .i32 0)) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique hLz32Zero hBad
+    injection hEq with hSv
+    have hVal : uintVal (mkUint .i32 32) = uintVal (mkUint .i32 0) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
+  exact ⟨hSub32, hSub64, hSubSz, hTo16, hFrom16, hTo32, hFrom32,
+    hTo64, hFrom64, hToSz, hFromSz, hIdToNe, hIdFromNe,
+    hLz32Zero, hLz32Mid, hLz64One, hLzSzMax, hBadSub, hBadEnd, hBadLz⟩
+
 end Anneal.Stdlib.Canaries
 
 end
