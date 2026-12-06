@@ -26,6 +26,7 @@ public import Anneal.Stdlib.Str
 public import Anneal.Stdlib.Clone
 public import Anneal.Stdlib.Array
 public import Anneal.Stdlib.Ptr
+public import Anneal.Stdlib.NonZero
 
 public section
 
@@ -42,6 +43,7 @@ open Anneal.Stdlib.Str
 open Anneal.Stdlib.Clone
 open Anneal.Stdlib.Array
 open Anneal.Stdlib.Ptr
+open Anneal.Stdlib.NonZero
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -50,7 +52,7 @@ Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
-`Default`, `Str`, `Clone`, `Array`, and `Ptr`).
+`Default`, `Str`, `Clone`, `Array`, `Ptr`, and `NonZero`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -1738,6 +1740,236 @@ theorem canary_ptr_helpers :
     ptrOffset_nonzero_noProv_no_ret emptyCm .shared (.int .i32 false) 0 .isize
       ⟨.isize, true, BitVec.ofNat 128 1⟩ ⟨4, 2⟩ 1 (.ptr ⟨none, 4, .isize⟩)
       emptyCm_valid rfl rfl rfl (by decide) (by decide) rfl hChk1 hDec1⟩
+
+/-- Canary 18: `NonZero` positive and boundary witnesses covering unsigned
+`u32`/`usize` and signed `i8` (`new`, `new_unchecked`, `get`, round-trip,
+`Option<NonZero>::unwrap` on `Some` and abort on `None`, `MIN`/`MAX`
+constants, `is_power_of_two`, and `zerocopy`-style `NonZero<usize>` alignment
+divisor safety). -/
+theorem canary_nonzero_helpers :
+    PureStdlibResultV2 (nonZeroNewCallBody .i32 false)
+      { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }
+      (.adtVal 0 (.tuple [])) ∧
+    PureStdlibResultV2 (nonZeroNewCallBody .i32 false)
+      { args := [.scalar (mkUint .i32 7)], callerMem := emptyCm }
+      (.adtVal 1 (.tuple [.scalar (mkUint .i32 7)])) ∧
+    PureStdlibResultV2 (nonZeroNewCallBody .i8 true)
+      { args := [.scalar (mkSint .i8 0)], callerMem := emptyCm }
+      (.adtVal 0 (.tuple [])) ∧
+    PureStdlibResultV2 (nonZeroNewCallBody .i8 true)
+      { args := [.scalar (mkSint .i8 251)], callerMem := emptyCm }
+      (.adtVal 1 (.tuple [.scalar (mkSint .i8 251)])) ∧
+    PureStdlibResultV2 (nonZeroNewUncheckedCallBody .i32 false)
+      { args := [.scalar (mkUint .i32 7)], callerMem := emptyCm }
+      (.scalar (mkUint .i32 7)) ∧
+    PureStdlibResultV2 (nonZeroGetCallBody .i32 false)
+      { args := [.scalar (mkUint .i32 7)], callerMem := emptyCm }
+      (.scalar (mkUint .i32 7)) ∧
+    PureStdlibResultV2 (nonZeroRoundtripCallBody .i32 false)
+      { args := [.scalar (mkUint .i32 7)], callerMem := emptyCm }
+      (.scalar (mkUint .i32 7)) ∧
+    PureStdlibResultV2 (nonZeroRoundtripCallBody .i8 true)
+      { args := [.scalar (mkSint .i8 255)], callerMem := emptyCm }
+      (.scalar (mkSint .i8 255)) ∧
+    PureStdlibResultV2 (optionNonZeroUnwrapCallBody .i32 false)
+      { args := [.adtVal 1 (.tuple [.scalar (mkUint .i32 7)])],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i32 7)) ∧
+    PureStdlibAbortV2 (optionNonZeroUnwrapCallBody .i32 false)
+      { args := [.adtVal 0 (.tuple [])], callerMem := emptyCm } ∧
+    PureStdlibResultV2 (nonZeroUintMinBody .i32)
+      { args := [], callerMem := emptyCm }
+      (.scalar (nonZeroUintMinScalar .i32)) ∧
+    PureStdlibResultV2 (nonZeroUintMaxBody .i32)
+      { args := [], callerMem := emptyCm }
+      (.scalar (nonZeroUintMaxScalar .i32)) ∧
+    PureStdlibResultV2 (nonZeroIsPowerOfTwoCallBody .i32)
+      { args := [.scalar (mkUint .i32 1)], callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 (nonZeroIsPowerOfTwoCallBody .i32)
+      { args := [.scalar (mkUint .i32 8)], callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 (nonZeroIsPowerOfTwoCallBody .i32)
+      { args := [.scalar (mkUint .i32 6)], callerMem := emptyCm }
+      (.bool false) ∧
+    PureStdlibResultV2 divRemByNonZeroUsizeBody
+      { args := [.scalar (mkUint .isize 100), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm }
+      (.tuple [.scalar (mkUint .isize 12), .scalar (mkUint .isize 4)]) ∧
+    PureStdlibResultV2 checkedDivUsizeViaNonZeroBody
+      { args := [.scalar (mkUint .isize 100), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm }
+      (.optionVal (some (.scalar (mkUint .isize 12)))) ∧
+    PureStdlibResultV2 checkedDivUsizeViaNonZeroBody
+      { args := [.scalar (mkUint .isize 100), .scalar (mkUint .isize 0)],
+        callerMem := emptyCm }
+      (.optionVal none) := by
+  have h0_32 : (mkUint .i32 0).bits.toNat = 0 := by
+    unfold mkUint; dsimp only
+    rw [truncateBits_ofNat_toNat .i32 0, Anneal.InitLemmas.nat_zero_mod]
+  have h0_i8 : (mkSint .i8 0).bits.toNat = 0 := by
+    unfold mkSint; dsimp only
+    rw [truncateBits_ofNat_toNat .i8 0, Anneal.InitLemmas.nat_zero_mod]
+  have h0_sz : (mkUint .isize 0).bits.toNat = 0 := by
+    unfold mkUint; dsimp only
+    rw [truncateBits_ofNat_toNat .isize 0, Anneal.InitLemmas.nat_zero_mod]
+  have hNz7 : checkValV2 (.scalar (mkUint .i32 7)) (.nonZero .i32 false) =
+      true :=
+    checkValV2_mkUint_nonZero (by decide) (by decide)
+  have hNzNeg5 : checkValV2 (.scalar (mkSint .i8 251)) (.nonZero .i8 true) =
+      true :=
+    checkValV2_mkSint_nonZero (by decide) (by decide)
+  have hNzNeg1 : checkValV2 (.scalar (mkSint .i8 255)) (.nonZero .i8 true) =
+      true :=
+    checkValV2_mkSint_nonZero (by decide) (by decide)
+  have hNz6 : checkValV2 (.scalar (mkUint .i32 6)) (.nonZero .i32 false) =
+      true :=
+    checkValV2_mkUint_nonZero (by decide) (by decide)
+  have hNz8 : checkValV2 (.scalar (mkUint .isize 8)) (.nonZero .isize false) =
+      true :=
+    checkValV2_mkUint_nonZero (by decide) (by decide)
+  have hPow6 := nonZeroIsPowerOfTwoCall_exec .i32 emptyCm (mkUint .i32 6)
+    emptyCm_valid hNz6
+  have hSpec6 : specNonZeroIsPowerOfTwo .i32 (uintVal (mkUint .i32 6)) =
+      false := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+    unfold specNonZeroIsPowerOfTwo
+    rw [Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+    change Nat.beq (countOnesFrom 6 (31 + 1)) 1 = false
+    rw [countOnesFrom_succ_eq]
+    change Nat.beq (0 + countOnesFrom 3 (30 + 1)) 1 = false
+    rw [countOnesFrom_succ_eq]
+    change Nat.beq (0 + (1 + countOnesFrom 1 (29 + 1))) 1 = false
+    rw [countOnesFrom_one 29]
+    rfl
+  rw [hSpec6] at hPow6
+  have h100 : uintVal (mkUint .isize 100) = 100 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have h8 : uintVal (mkUint .isize 8) = 8 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hDivRem := (divRemByNonZeroUsize_exec emptyCm (mkUint .isize 100)
+    (mkUint .isize 8) emptyCm_valid (checkValV2_mkUint .isize 100) hNz8).1
+  rw [h100, h8] at hDivRem
+  have hChkDivOk := checkedDivUsizeViaNonZero_exec_nonzero emptyCm
+    (mkUint .isize 100) (mkUint .isize 8) emptyCm_valid
+    (checkValV2_mkUint .isize 100) (checkValV2_mkUint .isize 8)
+    (checkValV2_nonZero_iff.mp hNz8).2
+  rw [h100, h8] at hChkDivOk
+  exact ⟨nonZeroNewCall_exec_zero .i32 false emptyCm (mkUint .i32 0)
+      emptyCm_valid (checkValV2_mkUint .i32 0) h0_32,
+    nonZeroNewCall_exec_nonzero .i32 false emptyCm (mkUint .i32 7)
+      emptyCm_valid (checkValV2_mkUint .i32 7)
+      (checkValV2_nonZero_iff.mp hNz7).2,
+    nonZeroNewCall_exec_zero .i8 true emptyCm (mkSint .i8 0)
+      emptyCm_valid (checkValV2_mkSint .i8 0) h0_i8,
+    nonZeroNewCall_exec_nonzero .i8 true emptyCm (mkSint .i8 251)
+      emptyCm_valid (checkValV2_mkSint .i8 251)
+      (checkValV2_nonZero_iff.mp hNzNeg5).2,
+    nonZeroNewUncheckedCall_exec .i32 false emptyCm (mkUint .i32 7)
+      emptyCm_valid (checkValV2_mkUint .i32 7)
+      (checkValV2_nonZero_iff.mp hNz7).2,
+    nonZeroGetCall_exec .i32 false emptyCm (mkUint .i32 7) emptyCm_valid hNz7,
+    nonZeroRoundtripCall_exec .i32 false emptyCm (mkUint .i32 7)
+      emptyCm_valid (checkValV2_mkUint .i32 7)
+      (checkValV2_nonZero_iff.mp hNz7).2,
+    nonZeroRoundtripCall_exec .i8 true emptyCm (mkSint .i8 255)
+      emptyCm_valid (checkValV2_mkSint .i8 255)
+      (checkValV2_nonZero_iff.mp hNzNeg1).2,
+    optionNonZeroUnwrapCall_exec_some .i32 false emptyCm (mkUint .i32 7)
+      emptyCm_valid hNz7,
+    optionNonZeroUnwrapCall_aborts_none .i32 false emptyCm emptyCm_valid,
+    nonZeroUintMin_exec .i32 emptyCm emptyCm_valid,
+    nonZeroUintMax_exec .i32 emptyCm emptyCm_valid,
+    nonZeroIsPowerOfTwoCall_exec_two_pow .i32 emptyCm (j := 0)
+      emptyCm_valid (by decide),
+    nonZeroIsPowerOfTwoCall_exec_two_pow .i32 emptyCm (j := 3)
+      emptyCm_valid (by decide),
+    hPow6,
+    hDivRem,
+    hChkDivOk,
+    checkedDivUsizeViaNonZero_exec_zero emptyCm (mkUint .isize 100)
+      (mkUint .isize 0) emptyCm_valid (checkValV2_mkUint .isize 100)
+      (checkValV2_mkUint .isize 0) h0_sz⟩
+
+/-- Canary 19 (Negative soundness): falsified `NonZero` postconditions (`new(0)`
+yielding `Some`, `new(7)` yielding `None`, `is_power_of_two(6)` yielding `true`,
+`checked_div(100, 0)` yielding `Some`) plus operational UB witnesses for
+`new_unchecked(0)`, out-of-range `u8` scalar in `NonZero::new`, and zero in
+`NonZero::get`. -/
+theorem canary_nonzero_negative :
+    (¬ PureStdlibResultV2 (nonZeroNewCallBody .i32 false)
+        { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }
+        (.adtVal 1 (.tuple [.scalar (mkUint .i32 0)]))) ∧
+    (¬ PureStdlibResultV2 (nonZeroNewCallBody .i32 false)
+        { args := [.scalar (mkUint .i32 7)], callerMem := emptyCm }
+        (.adtVal 0 (.tuple []))) ∧
+    ReachesResultV2 (stdlibProg (nonZeroNewUncheckedCallBody .i32 false))
+      { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }
+      (.fault .undefined) ∧
+    (¬ WellFormedV2 (stdlibProg (nonZeroNewUncheckedCallBody .i32 false))
+        { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }) ∧
+    (¬ WellFormedV2 (stdlibProg (nonZeroNewUncheckedCallBody .i8 true))
+        { args := [.scalar (mkSint .i8 0)], callerMem := emptyCm }) ∧
+    execCoreContractOpInfallible (entryMemoryWithCaller emptyCm)
+      (.nonZeroNew .i8 false)
+      [(.int .i8 false, .scalar ⟨.i8, false, BitVec.ofNat 128 256⟩)]
+      (optionNonZeroTy .i8 false) = .error .undefined ∧
+    execCoreContractOpInfallible (entryMemoryWithCaller emptyCm)
+      (.nonZeroGet .i32 false)
+      [(.nonZero .i32 false, .scalar ⟨.i32, false, BitVec.ofNat 128 0⟩)]
+      (.int .i32 false) = .error .undefined ∧
+    (¬ PureStdlibResultV2 (nonZeroIsPowerOfTwoCallBody .i32)
+        { args := [.scalar (mkUint .i32 6)], callerMem := emptyCm }
+        (.bool true)) ∧
+    (¬ PureStdlibResultV2 checkedDivUsizeViaNonZeroBody
+        { args := [.scalar (mkUint .isize 100), .scalar (mkUint .isize 0)],
+          callerMem := emptyCm }
+        (.optionVal (some (.scalar (mkUint .isize 0))))) := by
+  have h0_32 : (mkUint .i32 0).bits.toNat = 0 := by
+    unfold mkUint; dsimp only
+    rw [truncateBits_ofNat_toNat .i32 0, Anneal.InitLemmas.nat_zero_mod]
+  have h0_i8 : (mkSint .i8 0).bits.toNat = 0 := by
+    unfold mkSint; dsimp only
+    rw [truncateBits_ofNat_toNat .i8 0, Anneal.InitLemmas.nat_zero_mod]
+  have hUbU32 := nonZeroNewUncheckedCall_zero_ub .i32 false emptyCm
+    (mkUint .i32 0) emptyCm_valid (checkValV2_mkUint .i32 0) h0_32
+  have hUbI8 := nonZeroNewUncheckedCall_zero_ub .i8 true emptyCm
+    (mkSint .i8 0) emptyCm_valid (checkValV2_mkSint .i8 0) h0_i8
+  have hOorBad : checkVal (.scalar ⟨.i8, false, BitVec.ofNat 128 256⟩)
+      (.int .i8 false) = false := by
+    cases h : checkVal (.scalar ⟨.i8, false, BitVec.ofNat 128 256⟩)
+        (.int .i8 false) with
+    | false => rfl
+    | true =>
+      let ⟨_, _, hWf⟩ := checkVal_uint_elim h
+      unfold ScalarVal.wf at hWf
+      have hTr : truncateBits .i8 (BitVec.ofNat 128 256) =
+          BitVec.ofNat 128 256 := eq_of_beq hWf
+      have hNat := congrArg BitVec.toNat hTr
+      rw [truncateBits_ofNat_toNat .i8 256,
+        Anneal.InitLemmas.bv_toNat_ofNat_of_lt (by decide)] at hNat
+      change Nat.mod 256 256 = 256 at hNat
+      rw [Anneal.InitLemmas.nat_mod_self 256] at hNat
+      cases hNat
+  refine ⟨?_, ?_, hUbU32.1, hUbU32.2, hUbI8.2,
+    coreCall_nonZeroNew_ub_of_invalid_scalar (l := optionNonZeroLayout .i8 false)
+      (optionNonZeroTy_shape .i8 false) rfl hOorBad,
+    coreCall_nonZeroGet_invalid_ub (checkValV2_nonZero_zero_false .i32 false),
+    ?_, ?_⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_nonzero_helpers.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_nonzero_helpers.2.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_nonzero_helpers.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_nonzero_helpers.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 hBad
+    cases hEq
 
 end Anneal.Stdlib.Canaries
 
