@@ -98,7 +98,7 @@ class RenderCorrespondenceProvenanceTests(unittest.TestCase):
         )
         self.assertEqual(data["schema_version"], 1)
         self.assertEqual(len(data["correspondence_adapters"]), 6)
-        self.assertEqual(len(data["correspondence_proofs"]), 44)
+        self.assertEqual(len(data["correspondence_proofs"]), 52)
         self.assertEqual(len(data["trusted_lean"]), 42)
         self.assertEqual(len(data["patched_files"]), 13)
         mr = data["minirust_upstream"]
