@@ -20,5 +20,6 @@ public import Anneal.Stdlib.Char
 public import Anneal.Stdlib.Cmp
 public import Anneal.Stdlib.Mem
 public import Anneal.Stdlib.Alloc
+public import Anneal.Stdlib.Try
 -- `Anneal.Stdlib.Canaries` is decoupled from this runtime umbrella and
 -- audited separately.

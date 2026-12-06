@@ -20,6 +20,7 @@ public import Anneal.Stdlib.Char
 public import Anneal.Stdlib.Cmp
 public import Anneal.Stdlib.Mem
 public import Anneal.Stdlib.Alloc
+public import Anneal.Stdlib.Try
 
 public section
 
@@ -30,6 +31,7 @@ open Anneal.Stdlib Anneal.Stdlib.Option Anneal.Stdlib.Result
 open Anneal.Stdlib.Ord Anneal.Stdlib.Num Anneal.Stdlib.Range
 open Anneal.Stdlib.Slice Anneal.Stdlib.Convert Anneal.Stdlib.Char
 open Anneal.Stdlib.Cmp Anneal.Stdlib.Mem Anneal.Stdlib.Alloc
+open Anneal.Stdlib.Try
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -37,7 +39,7 @@ open Anneal.Stdlib.Cmp Anneal.Stdlib.Mem Anneal.Stdlib.Alloc
 Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
-`Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, and `Alloc`).
+`Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, and `Try`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -982,6 +984,117 @@ theorem canary_mem_alloc_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+/-- Canary 14: `Try`, `FromResidual`, `Option::unwrap`, and `Option::take`
+positive, boundary, and abort witnesses across `Option<u64>` and
+`Result<u32, u32>`. -/
+theorem canary_try_helpers :
+    PureStdlibResultV2 (tryBranchOptionBody .i64)
+      { args := [.optionVal (some (.scalar (mkUint .i64 42)))],
+        callerMem := emptyCm }
+      (.adtVal 0 (.tuple [.scalar (mkUint .i64 42)])) ∧
+    PureStdlibResultV2 (tryBranchOptionBody .i64)
+      { args := [.optionVal none], callerMem := emptyCm }
+      (.adtVal 1 (.tuple [.adtVal 0 (.tuple [])])) ∧
+    PureStdlibResultV2 (fromResidualOptionBody .i64)
+      { args := [.adtVal 0 (.tuple [])], callerMem := emptyCm }
+      (.optionVal none) ∧
+    PureStdlibResultV2 (tryBranchResultBody .i32)
+      { args := [.adtVal 0 (.tuple [.scalar (mkUint .i32 7)])],
+        callerMem := emptyCm }
+      (.adtVal 0 (.tuple [.scalar (mkUint .i32 7)])) ∧
+    PureStdlibResultV2 (tryBranchResultBody .i32)
+      { args := [.adtVal 1 (.tuple [.scalar (mkUint .i32 99)])],
+        callerMem := emptyCm }
+      (.adtVal 1 (.tuple [.adtVal 1 (.tuple [.scalar (mkUint .i32 99)])])) ∧
+    PureStdlibResultV2 (fromResidualResultBody .i32)
+      { args := [.adtVal 1 (.tuple [.scalar (mkUint .i32 99)])],
+        callerMem := emptyCm }
+      (.adtVal 1 (.tuple [.scalar (mkUint .i32 99)])) ∧
+    PureStdlibResultV2 (optionUnwrapBody .i64)
+      { args := [.optionVal (some (.scalar (mkUint .i64 42)))],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i64 42)) ∧
+    PureStdlibAbortV2 (optionUnwrapBody .i64)
+      { args := [.optionVal none], callerMem := emptyCm } ∧
+    PureStdlibResultV2 (optionTakeBody .i64)
+      { args := [.optionVal (some (.scalar (mkUint .i64 55)))],
+        callerMem := emptyCm }
+      (.tuple [.optionVal (some (.scalar (mkUint .i64 55))),
+        .optionVal none]) :=
+  ⟨tryBranchOption_exec .i64 emptyCm (some (.scalar (mkUint .i64 42)))
+     emptyCm_valid (checkValV2_mkUint .i64 42),
+   tryBranchOption_exec .i64 emptyCm none emptyCm_valid rfl,
+   fromResidualOption_exec .i64 emptyCm emptyCm_valid,
+   tryBranchResult_exec .i32 emptyCm 0 (mkUint .i32 7)
+     emptyCm_valid (Or.inl rfl) (checkValV2_mkUint .i32 7),
+   tryBranchResult_exec .i32 emptyCm 1 (mkUint .i32 99)
+     emptyCm_valid (Or.inr rfl) (checkValV2_mkUint .i32 99),
+   fromResidualResult_exec .i32 emptyCm (mkUint .i32 99)
+     emptyCm_valid (checkValV2_mkUint .i32 99),
+   optionUnwrap_exec_some .i64 emptyCm (mkUint .i64 42)
+     emptyCm_valid (checkValV2_mkUint .i64 42),
+   optionUnwrap_aborts_on_none .i64 emptyCm emptyCm_valid,
+   optionTake_exec .i64 emptyCm (some (.scalar (mkUint .i64 55)))
+     emptyCm_valid (checkValV2_mkUint .i64 55)⟩
+
+/-- Canary 15: `zerocopy`-style `?`-desugared fallible header-byte parser
+(`tryParseHeaderU8Body`) across short slice, mismatched magic, and valid
+`[10, 20, 30]` header paths. -/
+theorem canary_try_parse_header_u8 :
+    PureStdlibResultV2 tryParseHeaderU8Body
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 1, .scalar (mkUint .i8 10)],
+        callerMem := slice3Cm }
+      (.optionVal none) ∧
+    PureStdlibResultV2 tryParseHeaderU8Body
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .scalar (mkUint .i8 99)],
+        callerMem := slice3Cm }
+      (.optionVal none) ∧
+    PureStdlibResultV2 tryParseHeaderU8Body
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .scalar (mkUint .i8 10)],
+        callerMem := slice3Cm }
+      (.optionVal (some (.scalar (mkUint .i8 20)))) :=
+  ⟨tryParseHeaderU8_exec_short slice3Cm ⟨some 1, 0, .isize⟩ 1 10
+     slice3Cm_valid rfl rfl rfl (by decide),
+   tryParseHeaderU8_exec_bad_magic slice3Cm ⟨some 1, 0, .isize⟩ 3 99 10
+     1 slice3Alloc slice3Cm_valid rfl slice3_ref_valid rfl
+     (by decide) rfl rfl rfl rfl rfl rfl,
+   tryParseHeaderU8_exec_ok slice3Cm ⟨some 1, 0, .isize⟩ 3 10 20
+     1 slice3Alloc slice3Cm_valid rfl slice3_ref_valid rfl
+     (by decide) rfl rfl rfl rfl rfl rfl rfl⟩
+
+/-- Canary 16 (Negative soundness): falsified postconditions for `Try`
+(`tryBranchOption` on `None`, `tryBranchResult` on `Err`, `fromResidualOption`,
+and `tryParseHeaderU8` on mismatched magic) are provably refutable. -/
+theorem canary_try_negative_soundness :
+    (¬ PureStdlibResultV2 (tryBranchOptionBody .i64)
+        { args := [.optionVal none], callerMem := emptyCm }
+        (.adtVal 0 (.tuple [.scalar (mkUint .i64 0)]))) ∧
+    (¬ PureStdlibResultV2 (tryBranchResultBody .i32)
+        { args := [.adtVal 1 (.tuple [.scalar (mkUint .i32 99)])],
+          callerMem := emptyCm }
+        (.adtVal 0 (.tuple [.scalar (mkUint .i32 99)]))) ∧
+    (¬ PureStdlibResultV2 (fromResidualOptionBody .i64)
+        { args := [.adtVal 0 (.tuple [])], callerMem := emptyCm }
+        (.optionVal (some (.scalar (mkUint .i64 0))))) ∧
+    (¬ PureStdlibResultV2 tryParseHeaderU8Body
+        { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .scalar (mkUint .i8 99)],
+          callerMem := slice3Cm }
+        (.optionVal (some (.scalar (mkUint .i8 20))))) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_try_helpers.2.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_try_helpers.2.2.2.2.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_try_helpers.2.2.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_try_parse_header_u8.2.1 hBad
+    cases hEq
 
 end Anneal.Stdlib.Canaries
 
