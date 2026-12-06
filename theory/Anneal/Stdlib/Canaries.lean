@@ -21,6 +21,7 @@ public import Anneal.Stdlib.Cmp
 public import Anneal.Stdlib.Mem
 public import Anneal.Stdlib.Alloc
 public import Anneal.Stdlib.Try
+public import Anneal.Stdlib.Default
 
 public section
 
@@ -32,6 +33,7 @@ open Anneal.Stdlib.Ord Anneal.Stdlib.Num Anneal.Stdlib.Range
 open Anneal.Stdlib.Slice Anneal.Stdlib.Convert Anneal.Stdlib.Char
 open Anneal.Stdlib.Cmp Anneal.Stdlib.Mem Anneal.Stdlib.Alloc
 open Anneal.Stdlib.Try
+open Anneal.Stdlib.Default
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -39,7 +41,8 @@ open Anneal.Stdlib.Try
 Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
-`Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, and `Try`).
+`Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`, and
+`Default`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -1315,6 +1318,42 @@ theorem canary_num_ext_helpers :
   exact ⟨hSub32, hSub64, hSubSz, hTo16, hFrom16, hTo32, hFrom32,
     hTo64, hFrom64, hToSz, hFromSz, hIdToNe, hIdFromNe,
     hLz32Zero, hLz32Mid, hLz64One, hLzSzMax, hBadSub, hBadEnd, hBadLz⟩
+
+/-- Operational canaries for `Anneal.Stdlib.Default`: `bool::default()`,
+`i32::default()`, `Option<u64>::default()`, and `(bool, u32)::default()`. -/
+theorem canary_default_helpers :
+    (PureStdlibResultV2 defaultBoolBody { args := [], callerMem := emptyCm }
+      (.bool specDefaultBool)) ∧
+    (PureStdlibResultV2 (defaultIntBody .i32 true)
+      { args := [], callerMem := emptyCm }
+      (.scalar (specDefaultInt .i32 true))) ∧
+    (PureStdlibResultV2 (defaultOptionBody (.int .i64 false))
+      { args := [], callerMem := emptyCm }
+      (.optionVal none)) ∧
+    (PureStdlibResultV2 defaultPairBoolU32Body
+      { args := [], callerMem := emptyCm }
+      (.tuple [.bool false, .scalar (specDefaultInt .i32 false)])) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · exact defaultBool_exec emptyCm emptyCm_valid
+  · exact defaultInt_exec emptyCm .i32 true emptyCm_valid
+  · exact defaultOption_exec emptyCm (.int .i64 false) emptyCm_valid rfl rfl
+  · exact defaultPairBoolU32_exec emptyCm emptyCm_valid
+
+/-- Negative soundness canary for `Anneal.Stdlib.Default`: `bool::default()`
+cannot return `true`, and `Option<u64>::default()` cannot return `Some(0)`. -/
+theorem canary_default_negative :
+    (¬ PureStdlibResultV2 defaultBoolBody { args := [], callerMem := emptyCm }
+      (.bool true)) ∧
+    (¬ PureStdlibResultV2 (defaultOptionBody (.int .i64 false))
+      { args := [], callerMem := emptyCm }
+      (.optionVal (some (.scalar (specDefaultInt .i64 false))))) := by
+  refine ⟨?_, ?_⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_default_helpers.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_default_helpers.2.2.1 hBad
+    cases hEq
 
 end Anneal.Stdlib.Canaries
 

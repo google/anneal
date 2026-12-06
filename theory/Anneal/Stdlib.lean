@@ -21,5 +21,6 @@ public import Anneal.Stdlib.Cmp
 public import Anneal.Stdlib.Mem
 public import Anneal.Stdlib.Alloc
 public import Anneal.Stdlib.Try
+public import Anneal.Stdlib.Default
 -- `Anneal.Stdlib.Canaries` is decoupled from this runtime umbrella and
 -- audited separately.
