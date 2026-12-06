@@ -27,7 +27,7 @@ candidate code):
    (`.json` object/array or text `label\\tregex` / bare regex lines). Exits `1`
    on any blocking finding.
 2. Passive open-PR file-overlap radar against open non-draft pull requests on
-   `google/zerocopy` (via an optional `--gh-cache-path` /
+   `google/anneal` (via an optional `--gh-cache-path` /
    `ANNEAL_PREFLIGHT_GH_CACHE` JSON file or `gh pr list`). Prints structured
    `COLLEAGUE_OVERLAP_RADAR:` advisories to stderr without blocking pushes.
 
