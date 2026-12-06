@@ -92,6 +92,75 @@ pub(crate) fn regular_file_dev_ino(path: &Path) -> io::Result<DevIno> {
     Ok((meta.dev(), meta.ino()))
 }
 
+/// Platform-specific `O_NONBLOCK` open flag on verified Unix targets so
+/// `OpenOptions::open` never blocks indefinitely on a FIFO or special device
+/// node swapped into `path`.
+///
+/// Header provenance:
+/// - `linux/x86_64`, `linux/aarch64`: Linux UAPI
+///   `include/uapi/asm-generic/fcntl.h` (`O_NONBLOCK = 00004000 = 0x800`).
+/// - `macos`: XNU `bsd/sys/fcntl.h` (`O_NONBLOCK = 0x0004`).
+#[cfg(unix)]
+const fn unix_nonblock_flag() -> i32 {
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const FLAG: i32 = 0x800; // O_NONBLOCK
+    #[cfg(target_os = "macos")]
+    const FLAG: i32 = 0x4; // O_NONBLOCK
+    #[cfg(not(any(
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+        target_os = "macos",
+    )))]
+    compile_error!(
+        "anneal-rustc-capture requires a verified O_NONBLOCK constant for this Unix target"
+    );
+
+    FLAG
+}
+
+/// Open `path` once with `O_NONBLOCK` (so FIFOs/devices cannot block `open()`,
+/// while `std::fs::OpenOptions` sets `O_CLOEXEC` and regular-file reads ignore
+/// `O_NONBLOCK`), verify via `fstat` (`File::metadata`) that the open
+/// descriptor is a regular file, record its `(st_dev, st_ino)`, and read all
+/// bytes from that single open descriptor.
+#[cfg(unix)]
+pub(crate) fn read_regular_file_with_dev_ino(path: &Path) -> io::Result<(Vec<u8>, DevIno)> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(unix_nonblock_flag())
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a regular file",
+        ));
+    }
+    let dev_ino = (meta.dev(), meta.ino());
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok((bytes, dev_ino))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn read_regular_file_with_dev_ino(path: &Path) -> io::Result<(Vec<u8>, ())> {
+    use std::io::Read;
+
+    let mut file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok((bytes, ()))
+}
+
 #[cfg(unix)]
 pub(crate) fn dir_dev_ino(path: &Path) -> io::Result<DevIno> {
     use std::os::unix::fs::MetadataExt;

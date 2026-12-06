@@ -1811,6 +1811,31 @@ struct CapturedUnstableFeatures {
     incomplete_observed: Vec<String>,
 }
 
+/// Append explicit receipt `assumptions` whenever capture pruned `--extern`
+/// crates (`configuration.externs`) or crate-local or pruned-dependency
+/// `#[link]` native libraries (`configuration.pruned_native_libraries`)
+/// unreferenced by verified (non-stub) bodies, signatures, and constant
+/// evaluation, disclosing that stubbed implementations may still reference
+/// them and that unverified crates/libraries linked into downstream artifacts
+/// may introduce load-time or link-time effects.
+fn push_pruned_extern_and_native_assumptions(
+    configuration: &Value,
+    assumptions: &mut Vec<String>,
+) {
+    if let Some(externs) = configuration.get("externs").and_then(Value::as_object)
+        && !externs.is_empty()
+    {
+        let mut names: Vec<&str> = externs.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        let extern_list = names.join(", ");
+        assumptions.push(crate::core::inspect::schema::pruned_externs_assumption(&extern_list));
+    }
+    if configuration.get("pruned_native_libraries").and_then(Value::as_bool) == Some(true) {
+        assumptions
+            .push(crate::core::inspect::schema::PRUNED_NATIVE_LIBRARIES_ASSUMPTION.to_owned());
+    }
+}
+
 /// Authenticate the feature lists in capture's `configuration` against the
 /// operator's sorted `--allow-unstable-feature` list: capture must record
 /// exactly that list, report only allowed features as enabled, and report
@@ -5278,6 +5303,30 @@ fn stage_request_rust_inputs(
     Ok(sources)
 }
 
+fn capture_configuration_matches_request(configuration: &Value, compilation: &Compilation) -> bool {
+    configuration["crate_root"]
+        .as_str()
+        .is_some_and(|root| Path::new(root) == compilation.crate_root)
+        && configuration["crate_name"] == compilation.crate_name
+        && configuration["crate_type"] == compilation.crate_type.as_str()
+        && configuration["panic"] == compilation.panic.as_str()
+        && configuration["overflow_checks"] == json!(compilation.overflow_checks)
+        && configuration["target"] == compilation.target
+        && configuration["edition"] == compilation.edition
+        && configuration["cfg"] == json!(compilation.cfg)
+        && configuration["env"] == json!(compilation.env)
+        // Capture records `stdlib_crate` only when its capability is active,
+        // so a capture with relaxed language-item admission never satisfies
+        // a request that did not ask for it (or vice versa).
+        && configuration.get("stdlib_crate").cloned()
+            == compilation.stdlib_crate.map(|krate| json!(krate.as_str()))
+        // `cargo anneal verify` does not yet request `--extern` or
+        // `--allow-pruned-native-libraries`; fail closed if capture reports
+        // either unexpectedly.
+        && configuration.get("externs").is_none()
+        && configuration.get("pruned_native_libraries").is_none()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_capture_process(
     tools: &SelectedTools,
@@ -5452,22 +5501,7 @@ fn run_capture_process(
     }
     if !manifest.program.scope.assumed_stubs().is_empty()
         || manifest.program.scope != scope.without_assumed_stubs()
-        || manifest.configuration["crate_root"]
-            .as_str()
-            .is_none_or(|root| Path::new(root) != compilation.crate_root)
-        || manifest.configuration["crate_name"] != compilation.crate_name
-        || manifest.configuration["crate_type"] != compilation.crate_type.as_str()
-        || manifest.configuration["panic"] != compilation.panic.as_str()
-        || manifest.configuration["overflow_checks"] != json!(compilation.overflow_checks)
-        || manifest.configuration["target"] != compilation.target
-        || manifest.configuration["edition"] != compilation.edition
-        || manifest.configuration["cfg"] != json!(compilation.cfg)
-        || manifest.configuration["env"] != json!(compilation.env)
-        // Capture records `stdlib_crate` only when its capability is active,
-        // so a capture with relaxed language-item admission never satisfies
-        // a request that did not ask for it (or vice versa).
-        || manifest.configuration.get("stdlib_crate").cloned()
-            != compilation.stdlib_crate.map(|krate| json!(krate.as_str()))
+        || !capture_configuration_matches_request(&manifest.configuration, compilation)
     {
         return Err(error(
             "tool_failed",
@@ -7407,6 +7441,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     if ffi_exports_outcome.is_some() {
         assumptions.push(crate::core::foreign_entry::FOREIGN_ENTRY_RECEIPT_ASSUMPTION.to_owned());
     }
+    push_pruned_extern_and_native_assumptions(&manifest.configuration, &mut assumptions);
     if active_sandbox == ActiveSandbox::LinuxLandlockSeccomp {
         assumptions.push(
             "Tier 2 Landlock + seccomp containment shares host mount and PID namespaces \
@@ -11106,6 +11141,88 @@ mod tests {
             !PROFILE_V2_SEMANTICS_ASSUMPTION.contains("not yet excluded from aliasing"),
             "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
         );
+    }
+
+    #[test]
+    fn pruned_extern_and_native_library_receipt_assumptions_disclose_link_time_effects() {
+        let mut default_assumptions = Vec::new();
+        push_pruned_extern_and_native_assumptions(
+            &json!({"crate_name": "x"}),
+            &mut default_assumptions,
+        );
+        assert!(default_assumptions.is_empty(), "{default_assumptions:?}");
+
+        let mut extern_only = Vec::new();
+        push_pruned_extern_and_native_assumptions(
+            &json!({
+                "externs": {
+                    "zeta": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "alpha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+            }),
+            &mut extern_only,
+        );
+        assert_eq!(extern_only.len(), 1, "{extern_only:?}");
+        assert!(extern_only[0].contains("(alpha, zeta)"), "{extern_only:?}");
+        assert!(extern_only[0].contains(".init_array"), "{extern_only:?}");
+
+        let mut both = Vec::new();
+        push_pruned_extern_and_native_assumptions(
+            &json!({
+                "externs": {
+                    "dep": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                },
+                "pruned_native_libraries": true
+            }),
+            &mut both,
+        );
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(both[0].contains("(dep)"), "{both:?}");
+        assert!(
+            both[1].contains("crate-local or pruned-dependency #[link] native libraries"),
+            "{both:?}"
+        );
+        assert!(both[1].contains(".globl"), "{both:?}");
+    }
+
+    #[test]
+    fn capture_configuration_rejects_unrequested_externs_and_pruned_native_libraries() {
+        let compilation = Compilation {
+            source_root: PathBuf::from("."),
+            crate_root: PathBuf::from("src/lib.rs"),
+            crate_name: "sample".to_owned(),
+            crate_type: CrateType::Lib,
+            panic: PanicStrategy::Unwind,
+            overflow_checks: false,
+            edition: "2024".to_owned(),
+            target: target(),
+            cfg: BTreeSet::new(),
+            env: BTreeMap::new(),
+            source_files: vec![PathBuf::from("src/lib.rs")],
+            stdlib_crate: None,
+        };
+        let baseline = json!({
+            "crate_root": "src/lib.rs",
+            "crate_name": "sample",
+            "crate_type": "lib",
+            "panic": "unwind",
+            "overflow_checks": false,
+            "target": target(),
+            "edition": "2024",
+            "cfg": [],
+            "env": {},
+        });
+        assert!(capture_configuration_matches_request(&baseline, &compilation));
+
+        let mut with_externs = baseline.clone();
+        with_externs["externs"] = json!({
+            "dep": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        });
+        assert!(!capture_configuration_matches_request(&with_externs, &compilation));
+
+        let mut with_pruned_native = baseline;
+        with_pruned_native["pruned_native_libraries"] = json!(true);
+        assert!(!capture_configuration_matches_request(&with_pruned_native, &compilation));
     }
 
     #[test]

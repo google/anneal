@@ -60,11 +60,11 @@ target_file = "trusted/rustc-capture/src/ctfe.rs"
 mode = "capture"
 description = "scan_ty rejects core::panic::Location ADT types appearing in CTFE"
 anchor = """
-                ty::Adt(adt, _) if is_panic_location_item(tcx, adt.did()) => {
-                    summary.violations.push(CtfeViolation::ambient(format!("""
+                    if is_panic_location_item(tcx, adt.did()) {
+                        summary.violations.push(CtfeViolation::ambient(format!("""
 replacement = """
-                ty::Adt(adt, _) if false && is_panic_location_item(tcx, adt.did()) => {
-                    summary.violations.push(CtfeViolation::ambient(format!("""
+                    if false && is_panic_location_item(tcx, adt.did()) {
+                        summary.violations.push(CtfeViolation::ambient(format!("""
 negative_source = """
 const SZ: usize = core::mem::size_of::<core::panic::Location<'static>>();
 pub fn selected(x: usize) -> usize { x.wrapping_add(SZ) }
@@ -78,9 +78,11 @@ mode = "capture"
 description = "scan_alloc_ids rejects GlobalAlloc::Static references inside CTFE constants"
 anchor = """
             GlobalAlloc::Static(did) => {
+                summary.referenced_crates.insert(did.krate);
                 if !allow_static_refs {"""
 replacement = """
             GlobalAlloc::Static(did) => {
+                summary.referenced_crates.insert(did.krate);
                 if false && !allow_static_refs {"""
 negative_source = """
 const C: usize = {

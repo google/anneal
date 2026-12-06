@@ -1107,6 +1107,8 @@ mod tests {
                 stabilized_features_present: Vec::new(),
                 assumed_stubs: Vec::new(),
                 allow_foreign_exports: false,
+                externs: BTreeMap::new(),
+                pruned_native_libraries: false,
             },
             source_files: Vec::new(),
             census: Vec::new(),

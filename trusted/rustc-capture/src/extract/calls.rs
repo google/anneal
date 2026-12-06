@@ -65,10 +65,12 @@ pub(super) fn check_call_source(call_source: mir::CallSource) -> Result<()> {
 /// `capture.rs` refuses crate-local lang items before extraction (`"Defined
 /// lang items can come from the current crate or its dependencies"`), and
 /// `verify_sysroot_only_crates` admits only external crates whose artifacts
-/// match the authenticated target sysroot by `(st_dev, st_ino)`, with no
-/// `--extern` flags or search paths. The returned crate is therefore the
-/// authenticated sysroot `core`, and a `#![no_core]` crate (which must define
-/// `Sized` itself) yields `None`.
+/// match the authenticated target sysroot by `(st_dev, st_ino)` (unless
+/// explicitly declared via `--extern` on a selected-unit library capture, in
+/// which case `--extern` crates cannot spoof `core` and are isolated by
+/// `SelectedIsolationCheck`), with no search paths. The returned crate is
+/// therefore the authenticated sysroot `core`, and a `#![no_core]` crate
+/// (which must define `Sized` itself) yields `None`.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/lang_items.rs#L155
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/lang_items.rs#L20-L29
 pub(crate) fn sysroot_core_crate(tcx: TyCtxt<'_>) -> Option<rustc_span::def_id::CrateNum> {
@@ -117,8 +119,11 @@ pub(crate) fn core_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
 /// never accepted, even when the local crate is itself named `core` or
 /// `alloc`, because `def_path_str` prints crate-local paths without a crate
 /// prefix (see [`core_def_path`]). `verify_sysroot_only_crates` admits only
-/// external crates whose artifacts match the authenticated target sysroot,
-/// so the external crate named `alloc` is the sysroot `alloc`.
+/// external crates whose artifacts match the authenticated target sysroot—plus
+/// pruned `--extern` crates in library selected-unit mode whose real metadata
+/// crate names are barred from matching any reserved or sysroot crate name—so
+/// an external crate named `alloc` or `core` is always the authenticated
+/// target sysroot crate.
 pub(crate) fn core_or_alloc_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
     if def.is_local() {
         return None;

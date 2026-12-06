@@ -3571,18 +3571,139 @@ fn whole_crate_refuses_itemless_link_foreign_block_and_native_libraries() {
     );
     fixture.assert_no_capture_artifacts();
 
-    // Even in selected-unit mode, crate-local native library directives are
-    // refused by the belt-and-suspenders `native_libraries` check.
-    let sel_fixture = Capture::new(linked_foreign);
-    let sel_output = sel_fixture.command().arg("--select=zero").output().unwrap();
-    assert_eq!(sel_output.status.code(), Some(1), "{sel_output:?}");
-    let sel_failure = status(&sel_output);
-    assert_eq!(sel_failure["status"], "unsupported", "{sel_failure}");
+    // Selected-unit capture without `--allow-pruned-native-libraries` must
+    // still fail closed on crate-local `#[link]` blocks.
+    let sel_no_optin = Capture::new(linked_foreign);
+    let sel_no_optin_out = sel_no_optin.command().arg("--select=zero").output().unwrap();
+    assert_eq!(sel_no_optin_out.status.code(), Some(1), "{sel_no_optin_out:?}");
+    let no_optin_failure = status(&sel_no_optin_out);
+    assert_eq!(no_optin_failure["status"], "unsupported", "{no_optin_failure}");
     assert!(
-        sel_failure.to_string().contains("crate-local native libraries are unsupported"),
-        "expected native_libraries refusal, got {sel_failure}"
+        no_optin_failure.to_string().contains("crate-local native libraries are unsupported"),
+        "expected native_libraries refusal without opt-in flag, got {no_optin_failure}"
     );
-    sel_fixture.assert_no_capture_artifacts();
+    sel_no_optin.assert_no_capture_artifacts();
+
+    // Selected-unit pure-Rust capture with `--allow-pruned-native-libraries`
+    // prunes unused crate-local native library directives when no reached body
+    // touches a ForeignMod declaration.
+    let sel_fixture = Capture::new(linked_foreign);
+    let sel_output = sel_fixture
+        .command()
+        .args(["--select=zero", "--allow-pruned-native-libraries"])
+        .output()
+        .unwrap();
+    assert!(
+        sel_output.status.success(),
+        "pure-Rust --select --allow-pruned-native-libraries should prune unreached #[link]:\n{}\n{}",
+        stdout(&sel_output),
+        stderr(&sel_output)
+    );
+    let manifest = sel_fixture.manifest();
+    assert_eq!(manifest["program"]["bodies"].as_array().unwrap().len(), 1, "{manifest}");
+    assert_eq!(
+        manifest["configuration"]["pruned_native_libraries"],
+        serde_json::json!(true),
+        "expected pruned_native_libraries disclosure in manifest: {manifest}"
+    );
+
+    // Selecting a function that reaches a ForeignMod item in a #[link] block
+    // (either via stubbed call or diverging call) must remain refused even
+    // with `--allow-pruned-native-libraries`.
+    let linked_with_fns = b"#[link(name = \"nonexistent_native_lib\")]\n\
+        unsafe extern \"C\" {\n\
+            fn c_fn() -> u64;\n\
+            fn c_exit() -> !;\n\
+        }\n\
+        pub fn zero() -> u64 { 0 }\n\
+        pub unsafe fn call_c() -> u64 { unsafe { c_fn() } }\n\
+        pub unsafe fn call_c_diverge() -> ! { unsafe { c_exit() } }\n";
+
+    let sel_pure = Capture::new(linked_with_fns);
+    let sel_pure_out = sel_pure
+        .command()
+        .args(["--select=zero", "--allow-pruned-native-libraries"])
+        .output()
+        .unwrap();
+    assert!(
+        sel_pure_out.status.success(),
+        "pure-Rust --select=zero --allow-pruned-native-libraries should prune unreached #[link]:\n{}\n{}",
+        stdout(&sel_pure_out),
+        stderr(&sel_pure_out)
+    );
+
+    let sel_stub = Capture::new(linked_with_fns);
+    let sel_stub_out = sel_stub
+        .command()
+        .args(["--select=call_c", "--assume-stub=c_fn", "--allow-pruned-native-libraries"])
+        .output()
+        .unwrap();
+    assert_eq!(sel_stub_out.status.code(), Some(1), "{sel_stub_out:?}");
+    let stub_failure = status(&sel_stub_out);
+    assert_eq!(stub_failure["status"], "unsupported", "{stub_failure}");
+    assert!(
+        stub_failure.to_string().contains("crate-local native libraries are unsupported"),
+        "expected native_libraries refusal on stubbed ForeignMod call, got {stub_failure}"
+    );
+    sel_stub.assert_no_capture_artifacts();
+
+    let sel_diverge = Capture::new(linked_with_fns);
+    let sel_diverge_out = sel_diverge
+        .command()
+        .args(["--select=call_c_diverge", "--allow-pruned-native-libraries"])
+        .output()
+        .unwrap();
+    assert_eq!(sel_diverge_out.status.code(), Some(1), "{sel_diverge_out:?}");
+    let diverge_failure = status(&sel_diverge_out);
+    assert_eq!(diverge_failure["status"], "unsupported", "{diverge_failure}");
+    assert!(
+        diverge_failure.to_string().contains("crate-local native libraries are unsupported"),
+        "expected native_libraries refusal on diverging #[link] ForeignMod call, got {diverge_failure}"
+    );
+    sel_diverge.assert_no_capture_artifacts();
+
+    // Binary captures must still refuse crate-local `#[link]` directives even
+    // when `--select` picks a pure-Rust function (with or without opt-in),
+    // because the linked executable pulls in the native library at link time.
+    let bin_linked = b"#[link(name = \"nonexistent_native_lib\")]\n\
+        unsafe extern \"C\" {}\n\
+        pub fn zero() -> u64 { 0 }\n\
+        fn main() { let _ = zero(); }\n";
+    for extra in [&["--crate-type=bin", "--select=zero"][..], &["--crate-type=bin", "--select=zero", "--allow-pruned-native-libraries"][..]] {
+        let bin_fixture = Capture::new(bin_linked);
+        let bin_out = bin_fixture.command().args(extra).output().unwrap();
+        assert_eq!(bin_out.status.code(), Some(1), "{extra:?}: {bin_out:?}");
+        let bin_failure = status(&bin_out);
+        assert_eq!(bin_failure["status"], "unsupported", "{extra:?}: {bin_failure}");
+        bin_fixture.assert_no_capture_artifacts();
+    }
+
+    // `--stdlib-crate core` captures must also remain native-library-free even
+    // for an item-less unreached `#[link]` block.
+    let stdlib_linked = b"#![feature(no_core, lang_items)]\n\
+        #![allow(internal_features)]\n\
+        #![no_core]\n\
+        #[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
+        #[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n\
+        #[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
+        #[lang = \"copy\"] pub trait Copy {}\n\
+        #[link(name = \"nonexistent_native_lib\")]\n\
+        unsafe extern \"C\" {}\n\
+        pub fn zero() -> u64 { 0 }\n";
+    let stdlib_fixture = Capture::new(stdlib_linked);
+    let stdlib_out = stdlib_fixture
+        .command_with("core", true)
+        .args(["--stdlib-crate=core", "--select=zero"])
+        .output()
+        .unwrap();
+    assert_eq!(stdlib_out.status.code(), Some(1), "{stdlib_out:?}");
+    let stdlib_failure = status(&stdlib_out);
+    assert_eq!(stdlib_failure["status"], "unsupported", "{stdlib_failure}");
+    assert!(
+        stdlib_failure.to_string().contains("crate-local native libraries are unsupported"),
+        "expected native_libraries refusal on --stdlib-crate=core with #[link], got {stdlib_failure}"
+    );
+    stdlib_fixture.assert_no_capture_artifacts();
 }
 
 #[test]
@@ -10352,6 +10473,33 @@ fn exclude_trait_refuses_fn_ptr_const_and_dyn_unsize_references() {
         .output()
         .unwrap();
     assert_refused("dyn SubDebug supertrait unsize", &supertrait_dyn, &out, "excluded");
+
+    // Deeply nested types exceeding `MAX_STRUCTURAL_TY_WALK_DEPTH` must fail
+    // closed on structural drop walk depth/type limits instead of walking
+    // unboundedly in `after_analysis`.
+    let deep_drop = Capture::new(
+        b"pub struct W<T>(pub T);\n\
+          type W2<T> = W<W<T>>;\n\
+          type W4<T> = W2<W2<T>>;\n\
+          type W8<T> = W4<W4<T>>;\n\
+          type W16<T> = W8<W8<T>>;\n\
+          type W32<T> = W16<W16<T>>;\n\
+          pub fn drop_deep(x: W<W32<u8>>) -> u64 {\n\
+              core::mem::drop(x);\n\
+              0\n\
+          }\n",
+    );
+    let out = deep_drop
+        .command()
+        .args(["--scope=crate", "--exclude-trait=core::fmt::Debug"])
+        .output()
+        .unwrap();
+    assert_refused(
+        "structural drop walk depth bound",
+        &deep_drop,
+        &out,
+        "structural drop walk exceeded depth/type limit",
+    );
 }
 
 #[test]
@@ -18901,6 +19049,1089 @@ pub unsafe fn copy_to_from_variants(src: *mut u32, dst: *mut u32, ro: *const u32
 }
 
 #[test]
+fn selected_unit_prunes_unused_extern_rlib_and_rmeta_while_refusing_reachable_uses() {
+    let sysroot_dir = sysroot();
+    let rustc_bin = sysroot_dir.join("bin/rustc");
+    let deps_dir = tempfile::tempdir().expect("create extern dependency dir");
+
+    let dep_rs = deps_dir.path().join("dep.rs");
+    std::fs::write(
+        &dep_rs,
+        b"#[link(name = \"nonexistent_dep_native_lib\")]\n\
+          unsafe extern \"C\" {\n\
+              pub fn dep_c_fn() -> u64;\n\
+          }\n\
+          pub const DEP_CONST: usize = 7;\n\
+          pub trait DepTrait { type Assoc; }\n\
+          impl DepTrait for u8 { type Assoc = u16; }\n\
+          #[derive(Clone, Copy)]\n\
+          pub struct DepStruct { pub v: u64 }\n\
+          pub fn dep_fn(x: u64) -> u64 { x.wrapping_add(1) }\n\
+          #[macro_export]\n\
+          macro_rules! dep_macro { () => { 42u64 }; }\n\
+          #[macro_export]\n\
+          macro_rules! dep_sym { () => { \"dep_exported_sym\" }; }\n",
+    )
+    .unwrap();
+
+    let dep_rlib = deps_dir.path().join("libdep.rlib");
+    let dep_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=dep",
+            "--crate-type=rlib",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&dep_rlib)
+        .output()
+        .expect("compile dep rlib");
+    assert!(dep_compile.status.success(), "compile dep rlib failed: {dep_compile:?}");
+
+    let dep_rmeta = deps_dir.path().join("libdep.rmeta");
+    let rmeta_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=dep",
+            "--crate-type=rlib",
+            "--emit=metadata",
+            "-Zalways-encode-mir",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&dep_rmeta)
+        .output()
+        .expect("compile dep rmeta");
+    assert!(rmeta_compile.status.success(), "compile dep rmeta failed: {rmeta_compile:?}");
+
+    let mac_rs = deps_dir.path().join("mac.rs");
+    std::fs::write(
+        &mac_rs,
+        b"extern crate proc_macro;\n\
+          use proc_macro::TokenStream;\n\
+          #[proc_macro]\n\
+          pub fn mac_id(item: TokenStream) -> TokenStream { item }\n",
+    )
+    .unwrap();
+    let mac_so = deps_dir.path().join("libmac.so");
+    let mac_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&mac_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=mac",
+            "--crate-type=proc-macro",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&mac_so)
+        .output()
+        .expect("compile proc-macro");
+    assert!(mac_compile.status.success(), "compile proc-macro failed: {mac_compile:?}");
+    let mac_spoof_rlib = deps_dir.path().join("libmac.rlib");
+    std::fs::copy(&mac_so, &mac_spoof_rlib).unwrap();
+
+    let crate_src = br#"const LOCAL_C: usize = dep::DEP_CONST;
+type LocalAlias = [u8; dep::DEP_CONST];
+pub struct LocalDepFieldStruct { pub a: [u8; dep::DEP_CONST] }
+pub trait AssocTr { type A; }
+impl AssocTr for () { type A = [u8; dep::DEP_CONST]; }
+pub fn uses_assoc_ty(_: <() as AssocTr>::A) -> u64 { 0 }
+pub fn pure_rust(x: u64) -> u64 { x.wrapping_add(1) }
+pub fn unused_calls_dep(x: u64) -> u64 { dep::dep_fn(x) + dep::dep_macro!() }
+pub fn calls_dep(x: u64) -> u64 { dep::dep_fn(x) }
+pub fn uses_dep_const() -> usize { dep::DEP_CONST }
+pub fn uses_dep_array() -> usize { let a = [0u8; dep::DEP_CONST]; a.len() }
+pub fn uses_dep_match(x: usize) -> u64 { match x { dep::DEP_CONST => 1, _ => 2 } }
+pub fn uses_dep_type(_: dep::DepStruct) -> u64 { 0 }
+pub fn uses_dep_generic<T>(x: u64) -> u64 { x }
+pub fn calls_generic_with_dep(x: u64) -> u64 { uses_dep_generic::<dep::DepStruct>(x) }
+pub fn uses_dep_macro() -> u64 { dep::dep_macro!() }
+pub fn const_generic<const N: usize>() -> usize { N }
+pub fn uses_local_const_match(x: usize) -> u64 { match x { LOCAL_C => 1, _ => 2 } }
+pub fn uses_local_const_array() -> usize { let a = [0u8; LOCAL_C]; a.len() }
+pub fn uses_local_const_generic() -> usize { const_generic::<LOCAL_C>() }
+pub fn uses_local_type_alias(_: LocalAlias) -> u64 { 0 }
+pub trait LocalTr { const C: usize; }
+pub struct LocalImpl;
+impl LocalTr for LocalImpl { const C: usize = dep::DEP_CONST; }
+pub fn uses_trait_assoc_const() -> usize { <LocalImpl as LocalTr>::C }
+const fn generic_assoc<T: dep::DepTrait>() -> usize { core::mem::size_of::<T::Assoc>() }
+const LOCAL_ASSOC: usize = generic_assoc::<u8>();
+pub fn uses_local_const_assoc() -> usize { LOCAL_ASSOC }
+pub fn stubbed_dep_const() -> u64 { let r: &'static usize = &dep::DEP_CONST; *r as u64 }
+pub fn calls_stubbed_dep_const() -> u64 { stubbed_dep_const() }
+"#;
+
+    // 1. Positive controls & native-library opt-in: `dep` declares `#[link]`,
+    //    so capture must fail closed without `--allow-pruned-native-libraries`
+    //    and succeed with it (recording `pruned_native_libraries: true`) for
+    //    both `.rlib` and `.rmeta`.
+    for (tag, artifact) in [("rlib", &dep_rlib), ("rmeta", &dep_rmeta)] {
+        let default_refuse = Capture::new(crate_src);
+        let default_out = default_refuse
+            .command()
+            .arg("--select=pure_rust")
+            .arg(format!("--extern=dep={}", artifact.display()))
+            .output()
+            .unwrap();
+        assert_eq!(
+            default_out.status.code(),
+            Some(1),
+            "{tag}: dep with #[link] must fail closed without --allow-pruned-native-libraries: {default_out:?}"
+        );
+        let default_failure = status(&default_out);
+        assert_eq!(default_failure["status"], "unsupported", "{tag}: {default_failure}");
+        assert!(
+            default_failure.to_string().contains("declares native libraries"),
+            "{tag}: expected pruned-dep native-library diagnostic, got {default_failure}"
+        );
+        default_refuse.assert_no_capture_artifacts();
+
+        let fixture = Capture::new(crate_src);
+        let out = fixture
+            .command()
+            .args(["--select=pure_rust", "--allow-pruned-native-libraries"])
+            .arg(format!("--extern=dep={}", artifact.display()))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{tag} pure_rust failed:\n{}\n{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let manifest = fixture.manifest();
+        assert_eq!(manifest["program"]["bodies"].as_array().unwrap().len(), 1, "{tag}: {manifest}");
+        let recorded_sha = manifest["configuration"]["externs"]["dep"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{tag}: missing configuration.externs.dep: {manifest}"));
+        assert_eq!(
+            recorded_sha.len(),
+            64,
+            "{tag}: expected 64-hex SHA-256 for configuration.externs.dep, got {recorded_sha:?}"
+        );
+        assert!(
+            recorded_sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "{tag}: expected lowercase hex SHA-256, got {recorded_sha:?}"
+        );
+        assert_eq!(
+            manifest["configuration"]["pruned_native_libraries"],
+            serde_json::json!(true),
+            "{tag}: expected pruned_native_libraries: true for dep with #[link]: {manifest}"
+        );
+        let census = manifest["census"].as_array().unwrap();
+        assert!(
+            census.iter().any(|item| item["path"] == "unused_calls_dep" && item["selected"] == false),
+            "{tag}: expected unused_calls_dep in census: {manifest}"
+        );
+    }
+
+    // 1a. Pure-Rust dependency without `#[link]` succeeds without
+    //     `--allow-pruned-native-libraries` and omits
+    //     `pruned_native_libraries`.
+    {
+        let pure_dep_rs = deps_dir.path().join("pure_dep.rs");
+        std::fs::write(&pure_dep_rs, b"pub fn helper(x: u64) -> u64 { x.wrapping_add(1) }\n")
+            .unwrap();
+        let pure_dep_rlib = deps_dir.path().join("libpure_dep.rlib");
+        let pure_compile = Command::new(&rustc_bin)
+            .current_dir(deps_dir.path())
+            .arg(&pure_dep_rs)
+            .args([
+                "--edition=2024",
+                "--crate-name=pure_dep",
+                "--crate-type=rlib",
+                "--target=x86_64-unknown-linux-gnu",
+                "--sysroot",
+            ])
+            .arg(&sysroot_dir)
+            .arg("-o")
+            .arg(&pure_dep_rlib)
+            .output()
+            .expect("compile pure_dep rlib");
+        assert!(pure_compile.status.success(), "compile pure_dep failed: {pure_compile:?}");
+
+        let pure_fixture = Capture::new(
+            b"pub fn pure_rust(x: u64) -> u64 { x.wrapping_add(1) }\n\
+              pub fn unused(x: u64) -> u64 { pure_dep::helper(x) }\n",
+        );
+        let out = pure_fixture
+            .command()
+            .arg("--select=pure_rust")
+            .arg(format!("--extern=pure_dep={}", pure_dep_rlib.display()))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "pure_dep without #[link] should succeed without opt-in:\n{}\n{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let manifest = pure_fixture.manifest();
+        assert!(
+            manifest["configuration"].get("pruned_native_libraries").is_none(),
+            "unexpected pruned_native_libraries for pure-Rust dep: {manifest}"
+        );
+    }
+
+    // 1b. Positive control with `--assume-stub`: a stubbed callee whose body
+    //     takes `&dep::DEP_CONST` must not falsely trigger the CTFE isolation
+    //     check when the caller is pure Rust.
+    {
+        let fixture = Capture::new(crate_src);
+        let out = fixture
+            .command()
+            .args([
+                "--select=calls_stubbed_dep_const",
+                "--assume-stub=stubbed_dep_const",
+                "--allow-pruned-native-libraries",
+            ])
+            .arg(format!("--extern=dep={}", dep_rlib.display()))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stubbed dep const caller unexpectedly failed:\n{}\n{}",
+            stdout(&out),
+            stderr(&out)
+        );
+    }
+
+    // 2. `--scope=crate` and reserved sysroot names must reject `--extern`.
+    {
+        let fixture = Capture::new(b"pub fn zero() -> u64 { 0 }\n");
+        let out = fixture
+            .command()
+            .arg("--scope=crate")
+            .arg(format!("--extern=dep={}", dep_rlib.display()))
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "--scope=crate --extern must fail: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+    {
+        let fixture = Capture::new(b"pub fn zero() -> u64 { 0 }\n");
+        let out = fixture
+            .command()
+            .arg("--select=zero")
+            .arg(format!("--extern=core={}", dep_rlib.display()))
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "--extern=core=... must fail: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+
+    // 3. Proc-macro `.so` (direct or renamed to `.rlib`) must fail closed.
+    for bad_mac in [&mac_so, &mac_spoof_rlib] {
+        let fixture = Capture::new(b"pub fn pure_rust() -> u64 { 0 }\n#[allow(unused)] fn u() { let _ = mac::mac_id!(1); }\n");
+        let out = fixture
+            .command()
+            .arg("--select=pure_rust")
+            .arg(format!("--extern=mac={}", bad_mac.display()))
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "proc-macro {} must fail: {out:?}", bad_mac.display());
+        fixture.assert_no_capture_artifacts();
+    }
+
+    // 4. Every selected path touching `dep` (directly or through crate-local
+    //    consts/type aliases: call, const, array len, match, const-generic
+    //    arg, type, type alias, macro expansion, or generic instantiation arg)
+    //    must fail closed with the pruned-extern isolation diagnostic.
+    for selector in [
+        "--select=calls_dep",
+        "--select=uses_dep_const",
+        "--select=uses_dep_array",
+        "--select=uses_dep_match",
+        "--select=uses_dep_type",
+        "--select=calls_generic_with_dep",
+        "--select=uses_dep_macro",
+        "--select=uses_local_const_match",
+        "--select=uses_local_const_array",
+        "--select=uses_local_const_generic",
+        "--select=uses_local_type_alias",
+        "--select=uses_assoc_ty",
+        "--select=uses_trait_assoc_const",
+        "--select=uses_local_const_assoc",
+        r#"--instantiate={"path":"uses_dep_generic","args":["dep::DepStruct"]}"#,
+        r#"--instantiate={"path":"uses_dep_generic","args":["LocalAlias"]}"#,
+        r#"--instantiate={"path":"uses_dep_generic","args":["LocalDepFieldStruct"]}"#,
+    ] {
+        let fixture = Capture::new(crate_src);
+        let out = fixture
+            .command()
+            .arg(selector)
+            .arg("--allow-pruned-native-libraries")
+            .arg(format!("--extern=dep={}", dep_rlib.display()))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{selector} unexpectedly passed: {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{selector}: {failure}");
+        let failure_text = failure.to_string();
+        assert!(
+            failure_text.contains("references pruned external crate `dep`"),
+            "{selector}: expected pruned-extern isolation diagnostic, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+
+    // 5. Binary captures must reject `--extern` pruning outright.
+    {
+        let bin_fixture = Capture::new(
+            b"pub fn pure_rust(x: u64) -> u64 { x }\nfn main() { let _ = pure_rust(1); }\n",
+        );
+        let out = bin_fixture
+            .command()
+            .args(["--crate-type=bin", "--select=pure_rust"])
+            .arg(format!("--extern=dep={}", dep_rlib.display()))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "--crate-type=bin --extern must fail: {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        assert!(
+            failure.to_string().contains("unsupported for --crate-type=bin"),
+            "expected bin --extern refusal, got {failure}"
+        );
+        bin_fixture.assert_no_capture_artifacts();
+    }
+
+    // 6. A pruned `--extern` crate defining a lang item (such as a `no_std`
+    //    `#[panic_handler]` pulled in via `use panic_dep as _;`) must fail
+    //    closed even when the selected function is pure Rust.
+    {
+        let panic_dep_rs = deps_dir.path().join("panic_dep.rs");
+        std::fs::write(
+            &panic_dep_rs,
+            b"#![no_std]\n\
+              use core::panic::PanicInfo;\n\
+              #[panic_handler]\n\
+              fn panic(_info: &PanicInfo<'_>) -> ! { loop {} }\n",
+        )
+        .unwrap();
+        let panic_dep_rlib = deps_dir.path().join("libpanic_dep.rlib");
+        let panic_compile = Command::new(&rustc_bin)
+            .current_dir(deps_dir.path())
+            .arg(&panic_dep_rs)
+            .args([
+                "--edition=2024",
+                "--crate-name=panic_dep",
+                "--crate-type=rlib",
+                "--target=x86_64-unknown-linux-gnu",
+                "--sysroot",
+            ])
+            .arg(&sysroot_dir)
+            .arg("-o")
+            .arg(&panic_dep_rlib)
+            .output()
+            .expect("compile panic_dep rlib");
+        assert!(
+            panic_compile.status.success(),
+            "compile panic_dep rlib failed: {panic_compile:?}"
+        );
+
+        let nostd_fixture = Capture::new(
+            b"#![no_std]\n\
+              extern crate panic_dep;\n\
+              pub fn pure_rust(x: u64) -> u64 { x.wrapping_add(1) }\n",
+        );
+        let out = nostd_fixture
+            .command()
+            .args(["--select=pure_rust", "--panic=abort"])
+            .arg(format!("--extern=panic_dep={}", panic_dep_rlib.display()))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "pruned panic_handler dep must fail: {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `panic_dep` defines language item"),
+            "expected pruned-extern lang-item refusal, got {failure}"
+        );
+        nostd_fixture.assert_no_capture_artifacts();
+    }
+
+    // 7. A pruned `--extern` artifact whose real metadata `--crate-name` is
+    //    `std` or `alloc` must be refused even behind a benign CLI alias.
+    for spoof_name in ["std", "alloc"] {
+        let spoof_rs = deps_dir.path().join(format!("spoof_{spoof_name}.rs"));
+        std::fs::write(&spoof_rs, b"#![no_std]\npub fn helper() -> u64 { 7 }\n").unwrap();
+        let spoof_rlib = deps_dir.path().join(format!("libspoof_{spoof_name}.rlib"));
+        let spoof_compile = Command::new(&rustc_bin)
+            .current_dir(deps_dir.path())
+            .arg(&spoof_rs)
+            .args([
+                "--edition=2024",
+                &format!("--crate-name={spoof_name}"),
+                "--crate-type=rlib",
+                "--target=x86_64-unknown-linux-gnu",
+                "--sysroot",
+            ])
+            .arg(&sysroot_dir)
+            .arg("-o")
+            .arg(&spoof_rlib)
+            .output()
+            .expect("compile spoof rlib");
+        assert!(
+            spoof_compile.status.success(),
+            "compile spoof {spoof_name} rlib failed: {spoof_compile:?}"
+        );
+
+        let spoof_fixture = Capture::new(
+            b"#![no_std]\n\
+              extern crate shim;\n\
+              pub fn pure_rust(x: u64) -> u64 { x.wrapping_add(1) }\n",
+        );
+        let out = spoof_fixture
+            .command()
+            .args(["--select=pure_rust", "--panic=abort"])
+            .arg(format!("--extern=shim={}", spoof_rlib.display()))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "spoofed {spoof_name} must fail: {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{spoof_name}: {failure}");
+        assert!(
+            failure
+                .to_string()
+                .contains(&format!("cannot spoof reserved or sysroot crate name `{spoof_name}`")),
+            "expected spoofed crate-name refusal for {spoof_name}, got {failure}"
+        );
+        spoof_fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn selected_unit_extern_pruning_hardening_regression_cases() {
+    let sysroot_dir = sysroot();
+    let rustc_bin = sysroot_dir.join("bin/rustc");
+    let deps_dir = tempfile::tempdir().expect("create extern hardening dependency dir");
+
+    let dep_rs = deps_dir.path().join("dep.rs");
+    std::fs::write(
+        &dep_rs,
+        b"pub const DEP_CONST: usize = 7;\n\
+          pub type DepU8 = u8;\n\
+          pub trait DepTrait { type Assoc; fn dep_method(&self) -> u64 { 1 } }\n\
+          impl DepTrait for u8 { type Assoc = u16; }\n\
+          #[derive(Clone, Copy)]\n\
+          pub struct DepStruct { pub v: u64 }\n\
+          #[macro_export]\n\
+          macro_rules! dep_macro { () => { 42u64 }; }\n\
+          #[macro_export]\n\
+          macro_rules! dep_str { () => { \"hello\" }; }\n\
+          #[macro_export]\n\
+          macro_rules! make_mod {\n\
+              () => {\n\
+                  pub mod dep_gen_mod {\n\
+                      pub fn in_gen_mod(x: u64) -> u64 { x }\n\
+                  }\n\
+              };\n\
+          }\n\
+          #[macro_export]\n\
+          macro_rules! define_local_macro {\n\
+              () => {\n\
+                  macro_rules! generated_local {\n\
+                      () => { 99u64 };\n\
+                  }\n\
+              };\n\
+          }\n\
+          #[macro_export]\n\
+          macro_rules! passthrough {\n\
+              ($($tt:tt)*) => { $($tt)* };\n\
+          }\n\
+          #[macro_export]\n\
+          macro_rules! wrap_mod {\n\
+              ($($tt:tt)*) => {\n\
+                  pub mod wrapped_mod {\n\
+                      $($tt)*\n\
+                  }\n\
+              };\n\
+          }\n",
+    )
+    .unwrap();
+
+    let dep_rlib = deps_dir.path().join("libdep.rlib");
+    let dep_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=dep",
+            "--crate-type=rlib",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&dep_rlib)
+        .output()
+        .expect("compile dep rlib");
+    assert!(dep_compile.status.success(), "compile dep rlib failed: {dep_compile:?}");
+
+    let crate_src = br#"const fn from_dep_const_fn() -> usize { dep::DEP_CONST }
+const C_FROM_CONST_FN: usize = from_dep_const_fn();
+
+pub trait CtfeTrait { const V: usize; }
+impl CtfeTrait for () { const V: usize = dep::dep_macro!() as usize; }
+const C_FROM_TRAIT_CONST: usize = <() as CtfeTrait>::V;
+
+pub trait MonoConst { const VAL: u64; }
+impl MonoConst for u8 { const VAL: u64 = dep::dep_macro!(); }
+
+pub struct LocalCarrier;
+impl dep::DepTrait for LocalCarrier {
+    type Assoc = u8;
+    fn dep_method(&self) -> u64 { 1 }
+}
+
+pub struct BoundedWrapper<T>(pub core::marker::PhantomData<T>);
+impl<T: dep::DepTrait> BoundedWrapper<T> {
+    pub fn bounded_method(x: u64) -> u64 { x.wrapping_add(1) }
+}
+pub fn calls_bounded(x: u64) -> u64 {
+    BoundedWrapper::<u8>::bounded_method(x)
+}
+
+pub trait LocalSub: dep::DepTrait {
+    fn sub_run(&self) -> u64;
+}
+impl LocalSub for u8 {
+    fn sub_run(&self) -> u64 { *self as u64 }
+}
+
+pub fn generic_with_sub_bound<T: LocalSub>(x: &T) -> u64 {
+    x.sub_run()
+}
+
+pub struct BoundedStruct(pub u64)
+where
+    u8: LocalSub;
+pub fn uses_bounded_struct(s: BoundedStruct) -> u64 { s.0 }
+
+pub trait MyAssoc { type Out; }
+impl MyAssoc for u8 { type Out = [u8; dep::DEP_CONST]; }
+pub fn generic_assoc_len<T: MyAssoc>() -> usize {
+    core::mem::size_of::<T::Out>()
+}
+
+pub trait LocalDefault { fn def_val() -> u64 { 7 } }
+impl<T: dep::DepTrait> LocalDefault for T {}
+pub fn calls_default_impl() -> u64 { <u8 as LocalDefault>::def_val() }
+
+pub trait Helper {}
+impl<T: dep::DepTrait> Helper for T {}
+pub trait Outer { fn outer_val() -> u64 { 9 } }
+impl<T: Helper> Outer for (T,) {}
+pub fn calls_nested_blanket() -> u64 { <(u8,) as Outer>::outer_val() }
+
+pub trait Pick { const V: usize; }
+impl Pick for u8 { const V: usize = dep::dep_macro!() as usize; }
+#[allow(dead_code)]
+const UNSELECTED_WARMUP: usize = <u8 as Pick>::V;
+const fn pick_val<T: Pick>() -> usize { T::V }
+const PICKED_SELECTED: usize = pick_val::<u8>();
+pub fn via_memoized_pick(x: usize) -> usize { x.wrapping_add(PICKED_SELECTED) }
+
+const CONCAT_LEN: usize = concat!(dep::dep_str!()).len();
+pub fn via_eager_concat_macro(x: usize) -> usize { x.wrapping_add(CONCAT_LEN) }
+
+pub fn via_nested_use(x: u64) -> u64 {
+    #[allow(unused_imports)]
+    use dep::DEP_CONST;
+    x.wrapping_add(1)
+}
+
+dep::make_mod!();
+dep::define_local_macro!();
+
+pub fn via_const_fn_pattern(x: usize) -> usize {
+    match x {
+        C_FROM_CONST_FN => 1,
+        _ => 0,
+    }
+}
+
+pub fn via_ctfe_trait_const(x: usize) -> usize {
+    x.wrapping_add(C_FROM_TRAIT_CONST)
+}
+
+pub fn via_inline_const_assoc(x: usize) -> usize {
+    x.wrapping_add(const { <() as CtfeTrait>::V })
+}
+
+pub fn via_promoted_dep_macro(x: u64) -> u64 {
+    let r: &'static u64 = &(dep::dep_macro!());
+    x.wrapping_add(*r)
+}
+
+pub fn via_generated_local_macro(x: u64) -> u64 {
+    x.wrapping_add(generated_local!())
+}
+
+pub fn mono_assoc_const<T: MonoConst>(x: u64) -> u64 {
+    x.wrapping_add(T::VAL)
+}
+
+pub fn generic_id<T: Copy>(x: T) -> T { x }
+
+pub fn stub_with_dep_sig(a: [u8; dep::DEP_CONST]) -> u8 { a[0] }
+pub fn calls_stub_dep_sig(a: [u8; 7]) -> u8 { stub_with_dep_sig(a) }
+
+pub trait UnrelatedTargetTrait {
+    type Target;
+}
+
+pub struct CleanHolder(pub u64);
+impl core::ops::Deref for CleanHolder {
+    type Target = u64;
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+
+#[allow(dead_code)]
+pub struct UnrelatedDepHolder(pub dep::DepStruct);
+impl core::ops::Deref for UnrelatedDepHolder {
+    type Target = dep::DepStruct;
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+
+pub fn pure_deref_user(h: &CleanHolder) -> <CleanHolder as core::ops::Deref>::Target {
+    use core::ops::Deref;
+    *h.deref()
+}
+
+pub struct NonCopyVal(pub u64);
+const NON_COPY_ELEM: NonCopyVal = NonCopyVal(3);
+pub fn pure_non_copy_repeat(x: u64) -> u64 {
+    let a = [NonCopyVal(x); 1];
+    let b = [NON_COPY_ELEM; 2];
+    a[0].0.wrapping_add(b[1].0)
+}
+
+dep::passthrough!(
+    pub fn via_passthrough(x: u64) -> u64 {
+        x.wrapping_add(1)
+    }
+);
+
+dep::passthrough!(
+    macro_rules! passthrough_local {
+        () => { 123u64 };
+    }
+);
+pub fn via_passthrough_local_macro(x: u64) -> u64 {
+    x.wrapping_add(passthrough_local!())
+}
+
+pub fn helper_generic<T: Helper>(x: u64) -> u64 {
+    x.wrapping_add(1)
+}
+pub fn calls_helper_generic(x: u64) -> u64 {
+    helper_generic::<u8>(x)
+}
+
+pub struct HelperAdt<T: Helper>(pub T);
+pub fn uses_helper_adt(v: HelperAdt<u8>) -> u8 {
+    v.0
+}
+
+pub trait RefHelper {}
+impl<'a, T: dep::DepTrait> RefHelper for &'a T {}
+pub fn via_hrtb_where(x: u64) -> u64
+where
+    for<'a> &'a u8: RefHelper,
+{
+    x
+}
+
+pub trait DefaultPick {
+    const V: usize = 11;
+}
+impl<T: dep::DepTrait> DefaultPick for T {}
+#[allow(dead_code)]
+const UNSELECTED_DEF_WARMUP: usize = <u8 as DefaultPick>::V;
+const fn default_pick_val<T: DefaultPick>() -> usize {
+    T::V
+}
+const DEFAULT_PICKED_SELECTED: usize = default_pick_val::<u8>();
+pub fn via_memoized_default_pick(x: usize) -> usize {
+    x.wrapping_add(DEFAULT_PICKED_SELECTED)
+}
+
+dep::wrap_mod! {
+    pub fn stub_in_wrapped_mod(x: u64) -> u64 { x }
+}
+pub fn calls_stub_in_wrapped_mod(x: u64) -> u64 {
+    wrapped_mod::stub_in_wrapped_mod(x)
+}
+
+pub struct DepCopy(pub u64);
+impl Clone for DepCopy {
+    fn clone(&self) -> Self {
+        DepCopy(self.0)
+    }
+}
+impl Copy for DepCopy where u8: dep::DepTrait {}
+pub fn via_repeat_dep_copy(x: DepCopy) -> u64 {
+    let arr = [x; 2];
+    arr[0].0.wrapping_add(arr[1].0)
+}
+
+pub struct DepDrop(pub u64);
+impl Drop for DepDrop {
+    fn drop(&mut self) {
+        let _ = dep::DEP_CONST;
+    }
+}
+pub fn via_dep_drop(x: u64) -> u64 {
+    let d = DepDrop(x);
+    d.0
+}
+
+pub trait DynSink {
+    fn sink(&self) -> u64;
+}
+pub struct DynCarrier(pub u64);
+impl DynSink for DynCarrier {
+    fn sink(&self) -> u64 {
+        dep::dep_macro!()
+    }
+}
+pub fn via_unsize_vtable(c: &DynCarrier) -> bool {
+    let d: &dyn DynSink = c;
+    core::ptr::addr_of!(*d).is_null()
+}
+
+pub fn via_nested_extern_crate(x: u64) -> u64 {
+    extern crate dep as _dep_alias;
+    x.wrapping_add(1)
+}
+
+pub fn require_copy<T: Copy>(x: T) -> T {
+    x
+}
+pub fn via_composite_copy(x: DepCopy) -> u64 {
+    let t = require_copy::<(DepCopy,)>((x,));
+    t.0.0
+}
+
+pub struct SendInner(*const u8);
+unsafe impl Send for SendInner where u8: dep::DepTrait {}
+pub struct SendOuter(pub SendInner);
+pub fn require_send<T: Send>(_x: T) {}
+pub fn via_composite_send(x: u64) -> u64 {
+    require_send(SendOuter(SendInner(core::ptr::null())));
+    x
+}
+
+pub trait BlanketAssoc {
+    type Out;
+}
+impl<T: Helper> BlanketAssoc for T {
+    type Out = u64;
+}
+pub fn via_sig_blanket_assoc(x: <u8 as BlanketAssoc>::Out) -> u64 {
+    x
+}
+pub struct FieldBlanketAssoc(pub <u8 as BlanketAssoc>::Out);
+pub fn via_field_blanket_assoc(s: FieldBlanketAssoc) -> u64 {
+    s.0
+}
+pub fn via_local_annot_blanket_assoc(x: u64) -> u64 {
+    let y: <u8 as BlanketAssoc>::Out = x;
+    y
+}
+pub type ProjAlias<T> = <T as BlanketAssoc>::Out;
+
+pub fn stub_rpit_dep() -> impl Copy {
+    [0u8; dep::DEP_CONST]
+}
+pub fn calls_stub_rpit_dep() -> u64 {
+    let _v = stub_rpit_dep();
+    1
+}
+
+#[doc = concat!(dep::dep_str!())]
+pub mod doc_tainted_mod {
+    pub fn inside_doc_mod(x: u64) -> u64 {
+        x
+    }
+}
+
+pub fn via_uncalled_nested_fn(x: u64) -> u64 {
+    #[allow(dead_code)]
+    fn never_called() -> usize {
+        dep::DEP_CONST
+    }
+    x.wrapping_add(1)
+}
+
+pub fn via_uncalled_nested_impl(x: u64) -> u64 {
+    struct LocalInBody;
+    impl LocalInBody {
+        #[allow(dead_code)]
+        fn hidden_dep() -> usize {
+            dep::DEP_CONST
+        }
+    }
+    x.wrapping_add(1)
+}
+
+pub fn via_pin_unsize_vtable(c: &DynCarrier) -> bool {
+    let p: core::pin::Pin<&DynCarrier> = core::pin::Pin::new(c);
+    let d: core::pin::Pin<&dyn DynSink> = p;
+    core::ptr::addr_of!(*d.get_ref()).is_null()
+}
+"#;
+
+    let extern_arg = format!("--extern=dep={}", dep_rlib.display());
+
+    // Positive precision tests: selecting pure-Rust functions must NOT falsely
+    // reject due to unrelated `dep` impls or non-`Copy` repeat expressions.
+    for root in ["pure_deref_user", "pure_non_copy_repeat"] {
+        let fix = Capture::new(crate_src);
+        let out = fix
+            .command()
+            .args([&format!("--select={root}"), &extern_arg])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{root} must succeed: {out:?}");
+        let env = status(&out);
+        assert_eq!(env["status"], "captured", "{root}: {env}");
+    }
+
+    // Negative isolation regressions covering every fail-open bypass closed in
+    // `SelectedIsolationCheck` and `ctfe`:
+    for (label, extra_args) in [
+        ("const_fn_pre_folded_pattern", vec!["--select=via_const_fn_pattern"]),
+        ("ctfe_trait_assoc_const_macro", vec!["--select=via_ctfe_trait_const"]),
+        ("inline_const_typeck_root", vec!["--select=via_inline_const_assoc"]),
+        ("promoted_dep_macro_const", vec!["--select=via_promoted_dep_macro"]),
+        ("macro_def_site_from_pruned_extern", vec!["--select=via_generated_local_macro"]),
+        (
+            "direct_select_pruned_trait_impl_method",
+            vec!["--select=<LocalCarrier as dep::DepTrait>::dep_method"],
+        ),
+        (
+            "mono_assoc_const_macro_in_assign",
+            vec![r#"--instantiate={"path":"mono_assoc_const","args":["u8"]}"#],
+        ),
+        (
+            "enclosing_impl_pruned_trait_bound",
+            vec!["--select=calls_bounded"],
+        ),
+        (
+            "pre_dispatch_trait_supertrait_on_pruned_extern",
+            vec![r#"--instantiate={"path":"LocalSub::sub_run","args":["u8"]}"#],
+        ),
+        (
+            "stub_signature_references_pruned_extern",
+            vec!["--select=calls_stub_dep_sig", "--assume-stub=stub_with_dep_sig"],
+        ),
+        (
+            "duplicate_instantiate_pruned_type_alias",
+            vec![
+                r#"--instantiate={"path":"generic_id","args":["u8"]}"#,
+                r#"--instantiate={"path":"generic_id","args":["dep::DepU8"]}"#,
+            ],
+        ),
+        (
+            "direct_select_impl_of_trait_with_pruned_supertrait",
+            vec!["--select=<u8 as LocalSub>::sub_run"],
+        ),
+        (
+            "generic_fn_bound_on_trait_with_pruned_supertrait",
+            vec![r#"--instantiate={"path":"generic_with_sub_bound","args":["u8"]}"#],
+        ),
+        (
+            "struct_where_clause_on_trait_with_pruned_supertrait",
+            vec!["--select=uses_bounded_struct"],
+        ),
+        (
+            "generic_ty_param_assoc_ty_using_pruned_extern",
+            vec![r#"--instantiate={"path":"generic_assoc_len","args":["u8"]}"#],
+        ),
+        (
+            "empty_dep_bounded_impl_inheriting_default_method",
+            vec!["--select=calls_default_impl"],
+        ),
+        (
+            "nested_blanket_impl_obligation_chain",
+            vec!["--select=calls_nested_blanket"],
+        ),
+        (
+            "memoized_ctfe_polymorphic_trait_assoc_const",
+            vec!["--select=via_memoized_pick"],
+        ),
+        (
+            "eager_builtin_concat_macro_with_pruned_extern",
+            vec!["--select=via_eager_concat_macro"],
+        ),
+        (
+            "nested_use_item_inside_selected_body",
+            vec!["--select=via_nested_use"],
+        ),
+        (
+            "selected_fn_inside_pruned_macro_generated_mod",
+            vec!["--select=dep_gen_mod::in_gen_mod"],
+        ),
+        (
+            "passthrough_macro_wrapping_selected_fn",
+            vec!["--select=via_passthrough"],
+        ),
+        (
+            "passthrough_macro_wrapping_local_macro",
+            vec!["--select=via_passthrough_local_macro"],
+        ),
+        (
+            "non_trait_generic_fn_dep_bounded_blanket",
+            vec!["--select=calls_helper_generic"],
+        ),
+        (
+            "instantiate_non_trait_generic_fn_dep_bounded_blanket",
+            vec![r#"--instantiate={"path":"helper_generic","args":["u8"]}"#],
+        ),
+        (
+            "concrete_adt_dep_bounded_predicate",
+            vec!["--select=uses_helper_adt"],
+        ),
+        (
+            "direct_instantiate_trait_default_empty_dep_impl",
+            vec![r#"--instantiate={"path":"LocalDefault::def_val","args":["u8"]}"#],
+        ),
+        (
+            "hrtb_concrete_obligation_via_blanket_impl",
+            vec!["--select=via_hrtb_where"],
+        ),
+        (
+            "polymorphic_ctfe_empty_default_assoc_const_impl",
+            vec!["--select=via_memoized_default_pick"],
+        ),
+        (
+            "stub_inside_pruned_macro_generated_mod",
+            vec![
+                "--select=calls_stub_in_wrapped_mod",
+                "--assume-stub=wrapped_mod::stub_in_wrapped_mod",
+            ],
+        ),
+        (
+            "mir_repeat_with_dep_bounded_copy_impl",
+            vec!["--select=via_repeat_dep_copy"],
+        ),
+        (
+            "mir_drop_with_dep_bounded_drop_impl",
+            vec!["--select=via_dep_drop"],
+        ),
+        (
+            "mir_unsize_vtable_dep_bounded_impl",
+            vec!["--select=via_unsize_vtable"],
+        ),
+        (
+            "nested_extern_crate_inside_selected_body",
+            vec!["--select=via_nested_extern_crate"],
+        ),
+        (
+            "builtin_composite_copy_nested_obligation",
+            vec!["--select=via_composite_copy"],
+        ),
+        (
+            "builtin_auto_trait_send_nested_obligation",
+            vec!["--select=via_composite_send"],
+        ),
+        (
+            "unnormalized_sig_blanket_assoc_ty",
+            vec!["--select=via_sig_blanket_assoc"],
+        ),
+        (
+            "unnormalized_field_blanket_assoc_ty",
+            vec!["--select=via_field_blanket_assoc"],
+        ),
+        (
+            "unnormalized_local_annot_blanket_assoc_ty",
+            vec!["--select=via_local_annot_blanket_assoc"],
+        ),
+        (
+            "instantiate_non_lazy_ty_alias_to_blanket_assoc",
+            vec![r#"--instantiate={"path":"generic_id","args":["ProjAlias<u8>"]}"#],
+        ),
+        (
+            "assume_stub_rpit_hiding_pruned_extern_const",
+            vec!["--select=calls_stub_rpit_dep", "--assume-stub=stub_rpit_dep"],
+        ),
+        (
+            "enclosing_mod_attr_eager_concat_macro",
+            vec!["--select=doc_tainted_mod::inside_doc_mod"],
+        ),
+        (
+            "uncalled_nested_fn_inside_selected_body",
+            vec!["--select=via_uncalled_nested_fn"],
+        ),
+        (
+            "uncalled_nested_impl_method_inside_selected_body",
+            vec!["--select=via_uncalled_nested_impl"],
+        ),
+        (
+            "smart_pointer_pin_unsize_vtable_dep_impl",
+            vec!["--select=via_pin_unsize_vtable"],
+        ),
+    ] {
+        let fix = Capture::new(crate_src);
+        let mut cmd = fix.command();
+        cmd.arg(&extern_arg);
+        for arg in extra_args {
+            cmd.arg(arg);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: expected refusal, got {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "{label}: expected pruned external crate diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+
+    // Out-of-line module declared through a pruned pass-through macro must
+    // still fail closed via `def_ident_span` overlap on the enclosing module.
+    {
+        let fix = Capture::new(b"dep::passthrough! { pub mod out_of_line_mod; }\n");
+        let mod_path = fix.directory.path().join("out_of_line_mod.rs");
+        std::fs::write(&mod_path, b"pub fn in_out_of_line(x: u64) -> u64 { x }\n").unwrap();
+        let out = fix
+            .command()
+            .arg("--source-file")
+            .arg(&mod_path)
+            .args(["--select=out_of_line_mod::in_out_of_line", &extern_arg])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "out_of_line_mod_via_passthrough_macro: expected refusal, got {out:?}"
+        );
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "expected pruned external crate diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn profile_v2_admits_outgoing_extern_c_stubs_and_rejects_variadic_or_unwinding() {
     let ok_src = br#"#![no_std]
 unsafe extern "C" {
@@ -19311,4 +20542,3797 @@ fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_a
         );
         bad.assert_no_capture_artifacts();
     }
+}
+
+#[test]
+fn selected_unit_extern_pruning_isolation_regressions() {
+    let sysroot_dir = sysroot();
+    let rustc_bin = sysroot_dir.join("bin/rustc");
+    let deps_dir = tempfile::tempdir().expect("create extern isolation dependency dir");
+
+    let dep_rs = deps_dir.path().join("dep.rs");
+    std::fs::write(
+        &dep_rs,
+        b"pub const DEP_CONST: usize = 7;\n\
+          pub trait DepTrait { type Assoc; }\n\
+          impl DepTrait for u8 { type Assoc = u16; }\n\
+          impl DepTrait for u16 { type Assoc = u32; }\n\
+          pub fn dep_fn(x: u64) -> u64 { x.wrapping_add(1) }\n\
+          #[derive(Clone, Copy)]\n\
+          pub struct DepStruct { pub v: u64 }\n\
+          #[macro_export]\n\
+          macro_rules! dep_macro { () => { 42u64 }; }\n\
+          #[macro_export]\n\
+          macro_rules! dep_sym { () => { \"dep_exported_sym\" }; }\n",
+    )
+    .unwrap();
+
+    let dep_rlib = deps_dir.path().join("libdep.rlib");
+    let dep_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=dep",
+            "--crate-type=rlib",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&dep_rlib)
+        .output()
+        .expect("compile dep rlib");
+    assert!(dep_compile.status.success(), "compile dep rlib failed: {dep_compile:?}");
+    let extern_arg = format!("--extern=dep={}", dep_rlib.display());
+
+    let crate_src = br#"
+pub trait Helper {}
+impl<T: dep::DepTrait> Helper for T {}
+
+pub struct DepCopy(pub u64);
+impl Clone for DepCopy {
+    fn clone(&self) -> Self {
+        DepCopy(self.0)
+    }
+}
+impl Copy for DepCopy where u8: dep::DepTrait {}
+
+pub struct DepDrop(pub u64);
+impl Drop for DepDrop {
+    fn drop(&mut self) {
+        let _ = dep::DEP_CONST;
+    }
+}
+
+pub trait DynSink {
+    fn sink(&self) -> u64;
+}
+pub struct DynCarrier(pub u64);
+impl DynSink for DynCarrier {
+    fn sink(&self) -> u64 {
+        dep::dep_macro!()
+    }
+}
+
+// Nested obligation resolution with inference vars in impl args.
+pub trait InferAssoc {
+    type Out;
+}
+impl InferAssoc for u8 {
+    type Out = u16;
+}
+pub trait LocalBridge {}
+impl<X: dep::DepTrait> LocalBridge for X {}
+pub trait CleanBridge {}
+impl<T, U> CleanBridge for T
+where
+    T: InferAssoc<Out = U>,
+    U: LocalBridge,
+{
+}
+pub fn bridge_helper<T: CleanBridge>(x: u64) -> u64 {
+    x.wrapping_add(1)
+}
+pub fn via_infer_nested_obligation(x: u64) -> u64 {
+    bridge_helper::<u8>(x)
+}
+
+// Projection where-clause + GAT / non-GAT AssocTy where-clauses.
+pub trait EqAssoc {
+    type Out;
+}
+impl EqAssoc for u8 {
+    type Out = [u8; dep::DEP_CONST];
+}
+pub fn via_projection_where_clause(x: u64) -> u64
+where
+    u8: EqAssoc<Out = [u8; 7]>,
+{
+    x.wrapping_add(1)
+}
+
+pub trait GatTrait {
+    type Out<T>
+    where
+        T: Helper;
+}
+impl GatTrait for () {
+    type Out<T> = u64
+    where
+        T: Helper;
+}
+pub fn via_gat_where_clause(x: <() as GatTrait>::Out<u8>) -> u64 {
+    x
+}
+
+pub trait NonGatWhere {
+    type Out
+    where
+        u8: Helper;
+}
+impl NonGatWhere for () {
+    type Out = u64
+    where
+        u8: Helper;
+}
+pub fn via_non_gat_assoc_where(x: <() as NonGatWhere>::Out) -> u64 {
+    x
+}
+
+// External/sysroot generic ADT instantiated field projections.
+pub struct MyDepIter;
+impl core::iter::Iterator for MyDepIter {
+    type Item = dep::DepStruct;
+    fn next(&mut self) -> Option<Self::Item> {
+        None
+    }
+}
+const PEEKABLE_SZ: usize = core::mem::size_of::<core::iter::Peekable<MyDepIter>>();
+pub fn via_sysroot_peekable_size(x: usize) -> usize {
+    x.wrapping_add(PEEKABLE_SZ)
+}
+const fn generic_peekable_size<I: core::iter::Iterator>() -> usize {
+    core::mem::size_of::<core::iter::Peekable<I>>()
+}
+const GENERIC_PEEKABLE_SZ: usize = generic_peekable_size::<MyDepIter>();
+pub fn via_generic_const_fn_peekable_size(x: usize) -> usize {
+    x.wrapping_add(GENERIC_PEEKABLE_SZ)
+}
+
+// Vtable destructor glue (MetadataDropInPlace & auto-trait-only dyn).
+pub trait DynEmpty {}
+impl DynEmpty for DepDrop {}
+pub fn via_empty_unsize_drop_glue(c: &DepDrop) -> bool {
+    let p: *const dyn DynEmpty = c as *const DepDrop;
+    p.is_null()
+}
+pub fn via_auto_trait_only_unsize_drop_glue(c: &DepDrop) -> bool {
+    let p: *const dyn Send = c as *const DepDrop;
+    p.is_null()
+}
+
+// CTFE MIR Unsize / Pin-Unsize / Drop-glue / Closure Copy upvars.
+const CTFE_UNSIZE_DYN_SINK: usize = {
+    let c = DynCarrier(1);
+    let d: &dyn DynSink = &c;
+    let _ = d;
+    1
+};
+pub fn via_ctfe_unsize_dyn_sink(x: usize) -> usize {
+    x.wrapping_add(CTFE_UNSIZE_DYN_SINK)
+}
+
+const CTFE_UNSIZE_DROP_GLUE: usize = {
+    let p: *const DepDrop = core::ptr::null();
+    let d: *const dyn DynEmpty = p;
+    let _ = d;
+    1
+};
+pub fn via_ctfe_unsize_drop_glue(x: usize) -> usize {
+    x.wrapping_add(CTFE_UNSIZE_DROP_GLUE)
+}
+
+const CTFE_PIN_UNSIZE: usize = {
+    let c = DynCarrier(2);
+    let p: core::pin::Pin<&DynCarrier> = core::pin::Pin::new(&c);
+    let d: core::pin::Pin<&dyn DynSink> = p;
+    let _ = d;
+    1
+};
+pub fn via_ctfe_pin_unsize(x: usize) -> usize {
+    x.wrapping_add(CTFE_PIN_UNSIZE)
+}
+
+const CTFE_CLOSURE_COPY: usize = {
+    let c = DepCopy(3);
+    let f = move || {
+        let c = c;
+        c.0
+    };
+    let arr = [f; 2];
+    let _ = arr;
+    1
+};
+pub fn via_ctfe_closure_dep_copy(x: usize) -> usize {
+    x.wrapping_add(CTFE_CLOSURE_COPY)
+}
+
+pub fn via_runtime_closure_dep_copy(x: DepCopy) -> u64 {
+    let f = move || {
+        let x = x;
+        x.0
+    };
+    let arr = [f; 2];
+    let _ = arr;
+    1
+}
+
+// Diverging local helpers (direct & transitive) and erased panic-formatting
+// Debug/Display.
+fn local_helper_dep() -> u64 {
+    dep::dep_fn(1)
+}
+fn local_diverge_dep() -> ! {
+    let _ = dep::dep_fn(1);
+    loop {}
+}
+fn local_diverge_outer_dep() -> ! {
+    let _ = local_helper_dep();
+    loop {}
+}
+pub fn via_diverging_local_dep(x: u64) -> u64 {
+    if x == 999 {
+        local_diverge_dep();
+    }
+    x
+}
+pub fn via_transitive_diverging_local_dep(x: u64) -> u64 {
+    if x == 999 {
+        local_diverge_outer_dep();
+    }
+    x
+}
+
+// PhantomData/raw-pointer container (`Vec<T>`) element destructor reached via
+// an audited diverging helper (both explicit `drop(v)` and `v.clear()`) must
+// still audit `DepDrop::drop`.
+fn local_diverge_drops_vec() -> ! {
+    let v: Vec<DepDrop> = Vec::new();
+    drop(v);
+    loop {}
+}
+fn local_diverge_clears_vec() -> ! {
+    let mut v: Vec<DepDrop> = Vec::new();
+    v.clear();
+    loop {}
+}
+pub fn via_diverging_vec_dep_drop(x: u64) -> u64 {
+    if x == 999 {
+        local_diverge_drops_vec();
+    }
+    x
+}
+pub fn via_diverging_vec_clear_dep_drop(x: u64) -> u64 {
+    if x == 999 {
+        local_diverge_clears_vec();
+    }
+    x
+}
+
+pub struct DepDebugWrap(pub u64);
+impl core::fmt::Debug for DepDebugWrap {
+    fn fmt(&self, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let _ = dep::dep_fn(self.0);
+        Ok(())
+    }
+}
+impl core::fmt::Display for DepDebugWrap {
+    fn fmt(&self, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let _ = dep::dep_fn(self.0);
+        Ok(())
+    }
+}
+impl PartialEq for DepDebugWrap {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+pub fn via_panic_format_dep_debug(x: u64) -> u64 {
+    let w = DepDebugWrap(x);
+    if x == 999 {
+        panic!("{:?}", w);
+    }
+    x
+}
+pub fn via_panic_format_dep_display(x: u64) -> u64 {
+    let w = DepDebugWrap(x);
+    if x == 999 {
+        panic!("{}", w);
+    }
+    x
+}
+pub fn via_assert_eq_dep_debug(a: u64, b: u64) -> u64 {
+    let wa = DepDebugWrap(a);
+    let wb = DepDebugWrap(b);
+    assert_eq!(wa, wb);
+    a
+}
+
+// Positive precision control: clean derived Debug in assert_eq! with pruned
+// extern.
+#[derive(Debug, PartialEq)]
+pub struct CleanDebugWrap(pub u64);
+pub fn pure_clean_assert_eq_debug(a: u64, b: u64) -> u64 {
+    assert_eq!(CleanDebugWrap(a), CleanDebugWrap(b));
+    a
+}
+"#;
+
+    // Positive precision control: clean derived Debug/PartialEq with pruned
+    // extern.
+    {
+        let fix = Capture::new(crate_src);
+        let out = fix
+            .command()
+            .args(["--select=pure_clean_assert_eq_debug", &extern_arg])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "pure_clean_assert_eq_debug must succeed: {out:?}");
+        let env = status(&out);
+        assert_eq!(env["status"], "captured", "{env}");
+    }
+
+    for (label, selector) in [
+        ("poly_select_nested_assoc_infer_chain", "via_infer_nested_obligation"),
+        ("projection_where_clause_dep_assoc_ty", "via_projection_where_clause"),
+        ("gat_where_clause_dep_bound", "via_gat_where_clause"),
+        ("non_gat_assoc_where_clause_dep_bound", "via_non_gat_assoc_where"),
+        ("sysroot_peekable_field_assoc_dep", "via_sysroot_peekable_size"),
+        (
+            "generic_const_fn_peekable_field_assoc_dep",
+            "via_generic_const_fn_peekable_size",
+        ),
+        ("empty_trait_unsize_vtable_drop_glue", "via_empty_unsize_drop_glue"),
+        (
+            "auto_trait_only_unsize_vtable_drop_glue",
+            "via_auto_trait_only_unsize_drop_glue",
+        ),
+        ("ctfe_unsize_dyn_sink", "via_ctfe_unsize_dyn_sink"),
+        ("ctfe_unsize_drop_glue", "via_ctfe_unsize_drop_glue"),
+        ("ctfe_pin_unsize_dyn_sink", "via_ctfe_pin_unsize"),
+        ("ctfe_closure_dep_copy_repeat", "via_ctfe_closure_dep_copy"),
+        ("runtime_closure_dep_copy_repeat", "via_runtime_closure_dep_copy"),
+        ("diverging_local_helper_dep", "via_diverging_local_dep"),
+        (
+            "transitive_diverging_local_helper_dep",
+            "via_transitive_diverging_local_dep",
+        ),
+        ("diverging_vec_container_dep_drop", "via_diverging_vec_dep_drop"),
+        ("diverging_vec_clear_container_dep_drop", "via_diverging_vec_clear_dep_drop"),
+        ("panic_format_dep_debug", "via_panic_format_dep_debug"),
+        ("panic_format_dep_display", "via_panic_format_dep_display"),
+        ("assert_eq_dep_debug", "via_assert_eq_dep_debug"),
+    ] {
+        let fix = Capture::new(crate_src);
+        let out = fix
+            .command()
+            .args([&format!("--select={selector}"), &extern_arg])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: expected refusal, got {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "{label}: expected pruned external crate diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+
+    // Parsed attributes whose arguments are expanded from a pruned `--extern`
+    // macro (such as `#[unsafe(export_name = ...)]` under
+    // `--allow-foreign-exports` and `#[must_use = ...]`) must fail closed
+    // instead of being skipped.
+    {
+        let export_fix = Capture::new(
+            b"#[unsafe(export_name = dep::dep_sym!())]\n\
+              pub extern \"C\" fn exported_via_dep_macro(x: u64) -> u64 { x }\n",
+        );
+        let out = export_fix
+            .command()
+            .args([
+                "--allow-foreign-exports",
+                "--select=exported_via_dep_macro",
+                &extern_arg,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "export_name_dep_macro: expected refusal, got {out:?}"
+        );
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "expected pruned external crate diagnostic on export_name attr, got {failure}"
+        );
+        export_fix.assert_no_capture_artifacts();
+
+        let must_use_fix = Capture::new(
+            b"#[must_use = dep::dep_sym!()]\n\
+              pub fn must_use_via_dep_macro(x: u64) -> u64 { x }\n",
+        );
+        let out = must_use_fix
+            .command()
+            .args(["--select=must_use_via_dep_macro", &extern_arg])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "must_use_dep_macro: expected refusal, got {out:?}"
+        );
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "expected pruned external crate diagnostic on must_use attr, got {failure}"
+        );
+        must_use_fix.assert_no_capture_artifacts();
+    }
+
+    // Inherited default associated type under `associated_type_defaults`.
+    {
+        let fix = Capture::new(
+            b"#![feature(associated_type_defaults)]\n\
+              pub trait DefaultAssoc { type Out = [u8; dep::DEP_CONST]; }\n\
+              impl DefaultAssoc for u8 {}\n\
+              pub fn via_default_assoc(x: u64) -> u64 where u8: DefaultAssoc<Out = [u8; 7]> {\n\
+                  x.wrapping_add(1)\n\
+              }\n",
+        );
+        let out = fix
+            .command()
+            .args([
+                "--allow-unstable-feature=associated_type_defaults",
+                "--select=via_default_assoc",
+                &extern_arg,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "inherited_default_assoc_ty: expected refusal, got {out:?}"
+        );
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "expected pruned external crate diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+
+    // Concrete ADT fields whose associated-type projection fails to normalize
+    // (for example under `trivial_bounds`) must fail closed rather than
+    // stopping silently at an unaudited `ty::Alias` during structural walks.
+    {
+        let fix = Capture::new(
+            b"#![feature(trivial_bounds)]\n\
+              pub trait Trivial { type Assoc; }\n\
+              pub struct TrivialHolder<T: Trivial>(pub T::Assoc);\n\
+              pub fn via_unnormalizable_field(h: TrivialHolder<u8>) -> u64\n\
+              where\n\
+                  u8: Trivial,\n\
+              {\n\
+                  let _ = h;\n\
+                  0\n\
+              }\n",
+        );
+        let out = fix
+            .command()
+            .args([
+                "--allow-unstable-feature=trivial_bounds",
+                "--select=via_unnormalizable_field",
+                &extern_arg,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "unnormalizable_concrete_adt_field: expected refusal, got {out:?}"
+        );
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        let failure_str = failure.to_string();
+        assert!(
+            failure_str.contains("failed to normalize concrete ADT field")
+                || failure_str.contains("failed to resolve concrete trait obligation"),
+            "expected fail-closed concrete obligation/normalization diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+
+    // Diverging local helpers and erased panic-formatting Debug/Display
+    // referencing crate-local `#[link]` `ForeignMod` declarations must fail
+    // closed.
+    {
+        let link_src = br#"
+#[link(name = "nonexistent_native_lib")]
+unsafe extern "C" {
+    fn c_exit() -> !;
+}
+fn local_helper_ffi() {
+    unsafe { c_exit() }
+}
+fn local_diverge_ffi() -> ! {
+    unsafe { c_exit() }
+}
+fn local_diverge_outer_ffi() -> ! {
+    local_helper_ffi();
+    loop {}
+}
+pub fn via_diverging_local_ffi(x: u64) -> u64 {
+    if x == 999 {
+        local_diverge_ffi();
+    }
+    x
+}
+pub fn via_transitive_diverging_local_ffi(x: u64) -> u64 {
+    if x == 999 {
+        local_diverge_outer_ffi();
+    }
+    x
+}
+pub struct FfiDebugWrap(pub u64);
+impl core::fmt::Debug for FfiDebugWrap {
+    fn fmt(&self, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        unsafe { c_exit() }
+    }
+}
+pub fn via_panic_format_ffi_debug(x: u64) -> u64 {
+    let w = FfiDebugWrap(x);
+    if x == 999 {
+        panic!("{:?}", w);
+    }
+    x
+}
+#[derive(Debug, PartialEq)]
+pub struct CleanLinkWrap(pub u64);
+pub fn pure_with_unreached_link(a: u64, b: u64) -> u64 {
+    assert_eq!(CleanLinkWrap(a), CleanLinkWrap(b));
+    a
+}
+"#;
+        for root in [
+            "via_diverging_local_ffi",
+            "via_transitive_diverging_local_ffi",
+            "via_panic_format_ffi_debug",
+        ] {
+            let fix = Capture::new(link_src);
+            let out = fix
+                .command()
+                .args([&format!("--select={root}"), "--allow-pruned-native-libraries"])
+                .output()
+                .unwrap();
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "link_{root}: expected refusal, got {out:?}"
+            );
+            let failure = status(&out);
+            assert_eq!(failure["status"], "unsupported", "{root}: {failure}");
+            assert!(
+                failure.to_string().contains("crate-local native libraries are unsupported"),
+                "{root}: expected native library refusal diagnostic, got {failure}"
+            );
+            fix.assert_no_capture_artifacts();
+        }
+        // Without `--allow-pruned-native-libraries`, even pure selected items
+        // fail closed on crate-local `#[link]` blocks.
+        let fix_no_optin = Capture::new(link_src);
+        let out_no_optin =
+            fix_no_optin.command().arg("--select=pure_with_unreached_link").output().unwrap();
+        assert_eq!(out_no_optin.status.code(), Some(1), "{out_no_optin:?}");
+        let no_optin_failure = status(&out_no_optin);
+        assert_eq!(no_optin_failure["status"], "unsupported", "{no_optin_failure}");
+        assert!(
+            no_optin_failure.to_string().contains("crate-local native libraries are unsupported"),
+            "expected native library refusal diagnostic, got {no_optin_failure}"
+        );
+        fix_no_optin.assert_no_capture_artifacts();
+        // Positive precision control: unreached #[link] with opt-in and clean
+        // assert_eq! Debug succeeds.
+        let fix = Capture::new(link_src);
+        let out = fix
+            .command()
+            .args(["--select=pure_with_unreached_link", "--allow-pruned-native-libraries"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "pure_with_unreached_link must succeed: {out:?}");
+        let env = status(&out);
+        assert_eq!(env["status"], "captured", "{env}");
+    }
+
+    // ExclusionIndex also rejects vtable destructor glue on empty/auto-trait
+    // dyn targets and container element destructors (`Vec<DebugFieldWrap>`)
+    // where `check_ty_mentions` alone never inspects `DebugFieldWrap`'s field.
+    for (label, src) in [
+        (
+            "excl_empty_unsize",
+            b"pub struct DebugFieldWrap(pub *const dyn core::fmt::Debug);\n\
+              pub trait DynEmpty {}\n\
+              impl DynEmpty for DebugFieldWrap {}\n\
+              pub fn via_excl_empty_unsize(c: &DebugFieldWrap) -> bool {\n\
+                  let p: *const dyn DynEmpty = c as *const DebugFieldWrap;\n\
+                  p.is_null()\n\
+              }\n" as &[u8],
+        ),
+        (
+            "excl_auto_trait_unsize",
+            b"pub struct DebugFieldWrap(pub &'static (dyn core::fmt::Debug + Send + Sync));\n\
+              pub fn via_excl_auto_trait_unsize(c: &DebugFieldWrap) -> bool {\n\
+                  let p: *const dyn Send = c as *const DebugFieldWrap;\n\
+                  p.is_null()\n\
+              }\n" as &[u8],
+        ),
+        (
+            "excl_vec_container_unsize",
+            b"pub struct DebugFieldWrap(pub &'static (dyn core::fmt::Debug + Send + Sync));\n\
+              pub fn via_excl_vec_unsize(c: &Vec<DebugFieldWrap>) -> bool {\n\
+                  let p: *const dyn Send = c as *const Vec<DebugFieldWrap>;\n\
+                  p.is_null()\n\
+              }\n" as &[u8],
+        ),
+        (
+            "excl_pin_auto_trait_unsize",
+            b"pub struct DebugFieldWrap(pub &'static (dyn core::fmt::Debug + Send + Sync));\n\
+              pub fn via_excl_pin_unsize(c: &'static DebugFieldWrap) -> bool {\n\
+                  let p: core::pin::Pin<&'static DebugFieldWrap> = core::pin::Pin::new(c);\n\
+                  let q: core::pin::Pin<&'static (dyn Send + Sync)> = p;\n\
+                  let _ = q;\n\
+                  true\n\
+              }\n" as &[u8],
+        ),
+    ] {
+        let fix = Capture::new(src);
+        let out = fix
+            .command()
+            .args(["--scope=crate", "--exclude-trait=core::fmt::Debug"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{label}: expected refusal under --exclude-trait=core::fmt::Debug, got {out:?}"
+        );
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+        assert!(
+            failure.to_string().contains("Unsize coercion")
+                && failure.to_string().contains("excluded trait"),
+            "{label}: expected ExclusionIndex Unsize/excluded-trait diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn selected_unit_extern_pruning_shim_and_attr_regressions() {
+    let sysroot_dir = sysroot();
+    let rustc_bin = sysroot_dir.join("bin/rustc");
+    let deps_dir = tempfile::tempdir().expect("create extern shim/attr dependency dir");
+
+    let dep_rs = deps_dir.path().join("dep.rs");
+    std::fs::write(
+        &dep_rs,
+        b"pub const DEP_CONST: usize = 7;\n\
+          pub type DepU64 = u64;\n\
+          pub use core::cmp::Ordering as DepOrdering;\n\
+          pub use core::mem::size_of as dep_size_of;\n\
+          pub trait DepTrait { fn dep_method(); }\n\
+          impl DepTrait for u64 { fn dep_method() {} }\n\
+          pub trait DepMarker {}\n\
+          impl DepMarker for u64 {}\n\
+          pub fn dep_fn(x: u64) -> u64 { x.wrapping_add(1) }\n\
+          #[macro_export]\n\
+          macro_rules! dep_ty { () => { u64 }; }\n\
+          #[macro_export]\n\
+          macro_rules! dep_str { () => { \".my_dep_sec\" }; }\n",
+    )
+    .unwrap();
+    let dep_rlib = deps_dir.path().join("libdep.rlib");
+    let dep_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=dep",
+            "--crate-type=rlib",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&dep_rlib)
+        .output()
+        .expect("compile dep rlib");
+    assert!(dep_compile.status.success(), "compile dep rlib failed: {dep_compile:?}");
+    let extern_arg = format!("--extern=dep={}", dep_rlib.display());
+
+    // Pruned external crate declaring a `#[link]` native library.
+    let link_dep_rs = deps_dir.path().join("link_dep.rs");
+    std::fs::write(
+        &link_dep_rs,
+        b"#[link(name = \"nonexistent_pruned_native_lib\")]\n\
+          unsafe extern \"C\" { pub fn pruned_c_sym(); }\n",
+    )
+    .unwrap();
+    let link_dep_rlib = deps_dir.path().join("liblink_dep.rlib");
+    let link_dep_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&link_dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=link_dep",
+            "--crate-type=rlib",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&link_dep_rlib)
+        .output()
+        .expect("compile link_dep rlib");
+    assert!(
+        link_dep_compile.status.success(),
+        "compile link_dep rlib failed: {link_dep_compile:?}"
+    );
+    let link_extern_arg = format!("--extern=link_dep={}", link_dep_rlib.display());
+
+    let crate_src = br##"
+extern crate alloc;
+
+// One-hop helper inside `--assume-stub` RPIT leaking folded const or macro
+// into the stub's normalized hidden type.
+fn helper_const_arr() -> [u8; dep::DEP_CONST] {
+    [0u8; dep::DEP_CONST]
+}
+pub fn stub_rpit_one_hop_const() -> impl Copy {
+    helper_const_arr()
+}
+pub fn caller_rpit_one_hop_const() -> u64 {
+    let _v = stub_rpit_one_hop_const();
+    1
+}
+fn helper_macro_ty() -> dep::dep_ty!() {
+    0u64
+}
+pub fn stub_rpit_one_hop_macro() -> impl Copy {
+    helper_macro_ty()
+}
+pub fn caller_rpit_one_hop_macro() -> u64 {
+    let _v = stub_rpit_one_hop_macro();
+    1
+}
+
+// `ManuallyDrop` and `MaybeUninit::assume_init_drop` destructor bypasses.
+pub struct DepDrop(pub u64);
+impl Drop for DepDrop {
+    fn drop(&mut self) {
+        let _ = dep::dep_fn(self.0);
+    }
+}
+fn aux_diverge_assume_init_drop() -> ! {
+    let mut u = core::mem::MaybeUninit::<DepDrop>::zeroed();
+    unsafe { u.assume_init_drop() };
+    loop {}
+}
+pub fn via_aux_assume_init_drop(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_assume_init_drop();
+    }
+    x
+}
+fn aux_diverge_manually_drop() -> ! {
+    let mut m = core::mem::ManuallyDrop::new(DepDrop(1));
+    unsafe { core::mem::ManuallyDrop::drop(&mut m) };
+    loop {}
+}
+pub fn via_aux_manually_drop(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_manually_drop();
+    }
+    x
+}
+
+// External generic trait/FnDef/closure callbacks in auxiliary mode.
+pub struct DepDefault(pub u64);
+impl Default for DepDefault {
+    fn default() -> Self {
+        DepDefault(dep::dep_fn(1))
+    }
+}
+fn aux_diverge_unwrap_or_default() -> ! {
+    let _ = Option::<DepDefault>::None.unwrap_or_default();
+    loop {}
+}
+pub fn via_aux_unwrap_or_default(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_unwrap_or_default();
+    }
+    x
+}
+pub struct DepDisplay(pub u64);
+impl core::fmt::Display for DepDisplay {
+    fn fmt(&self, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let _ = dep::dep_fn(self.0);
+        Ok(())
+    }
+}
+fn aux_diverge_to_string() -> ! {
+    let _ = alloc::string::ToString::to_string(&DepDisplay(1));
+    loop {}
+}
+pub fn via_aux_to_string(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_to_string();
+    }
+    x
+}
+fn sneaky_dep_fn() -> u64 {
+    dep::dep_fn(1)
+}
+fn aux_diverge_unwrap_or_else_fndef() -> ! {
+    let _ = Option::<u64>::None.unwrap_or_else(sneaky_dep_fn);
+    loop {}
+}
+pub fn via_aux_unwrap_or_else_fndef(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_unwrap_or_else_fndef();
+    }
+    x
+}
+fn aux_diverge_unwrap_or_else_closure() -> ! {
+    let _ = Option::<u64>::None.unwrap_or_else(|| sneaky_dep_fn());
+    loop {}
+}
+pub fn via_aux_unwrap_or_else_closure(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_unwrap_or_else_closure();
+    }
+    x
+}
+
+// Non-local `InstanceKind` shims (`FnPtrShim`, `CloneShim`, `VTableShim`,
+// `ClosureOnceShim`, and `DropGlue` via `ReifyFnPointer`).
+fn helper_with_dep() {
+    let _ = dep::dep_fn(1);
+}
+fn call_fn_div<F: Fn()>(f: F) -> ! {
+    f();
+    loop {}
+}
+pub fn via_fn_ptr_shim_call(x: u64) -> u64 {
+    if x == 999 {
+        call_fn_div(helper_with_dep);
+    }
+    x
+}
+fn aux_diverge_fn_ptr_vtable() -> ! {
+    let f: &dyn Fn() = &helper_with_dep;
+    f();
+    loop {}
+}
+pub fn via_fn_ptr_shim_vtable(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_fn_ptr_vtable();
+    }
+    x
+}
+pub struct DepClone(pub u64);
+impl Clone for DepClone {
+    fn clone(&self) -> Self {
+        DepClone(dep::dep_fn(self.0))
+    }
+}
+fn clone_div<T: Clone>(v: &T) -> ! {
+    let _ = v.clone();
+    loop {}
+}
+pub fn via_clone_shim_tuple(x: u64) -> u64 {
+    if x == 999 {
+        let t = (DepClone(x),);
+        clone_div(&t);
+    }
+    x
+}
+fn aux_diverge_vtable_shim() -> ! {
+    let f: alloc::boxed::Box<dyn FnOnce()> = alloc::boxed::Box::new(helper_with_dep);
+    f();
+    loop {}
+}
+pub fn via_vtable_shim_box_fnonce(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_vtable_shim();
+    }
+    x
+}
+fn call_once_div<F: FnOnce()>(f: F) -> ! {
+    f();
+    loop {}
+}
+fn aux_diverge_closure_once_shim() -> ! {
+    let mut n = 0u64;
+    let c = move || {
+        n = n.wrapping_add(1);
+        helper_with_dep();
+    };
+    call_once_div(c);
+}
+pub fn via_closure_once_shim(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_closure_once_shim();
+    }
+    x
+}
+fn aux_diverge_reify_drop_in_place() -> ! {
+    let f: unsafe fn(*mut DepDrop) = core::ptr::drop_in_place::<DepDrop>;
+    let mut d = core::mem::ManuallyDrop::new(DepDrop(1));
+    unsafe { f(&mut *d) };
+    loop {}
+}
+pub fn via_reify_drop_in_place_shim(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_reify_drop_in_place();
+    }
+    x
+}
+
+// Spanless outer/inner attributes with raw strings, char literals, and
+// enclosing module inner `#![...]`.
+#[unsafe(link_section = dep::dep_str!())]
+#[doc = r#"a"b"#]
+fn aux_diverge_link_section_raw_str() -> ! {
+    loop {}
+}
+pub fn via_aux_link_section_raw_str(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_link_section_raw_str();
+    }
+    x
+}
+#[unsafe(link_section = dep::dep_str!())]
+#[doc = r#"a"b"#]
+pub fn via_link_section_raw_str(x: u64) -> u64 {
+    x
+}
+#[unsafe(link_section = dep::dep_str!())]
+#[cfg_attr(false, foo(']'))]
+pub fn via_link_section_char_lit(x: u64) -> u64 {
+    x
+}
+pub mod inner_tainted_mod {
+    #![doc = r#"a"b"#]
+    #![cfg_attr(all(), doc = dep::dep_str!())]
+    pub fn selected_in_inner_tainted_mod(x: u64) -> u64 {
+        x
+    }
+}
+pub fn via_fn_inner_link_section(x: u64) -> u64 {
+    #![doc = r#"a"b"#]
+    #![unsafe(link_section = dep::dep_str!())]
+    x
+}
+
+// Associated-type `item_bounds` (`IntoIterator::IntoIter: Iterator`) reached
+// via external generic call (`Vec::extend`).
+pub struct DepIter;
+impl Iterator for DepIter {
+    type Item = u64;
+    fn next(&mut self) -> Option<u64> {
+        Some(dep::dep_fn(1))
+    }
+}
+pub struct DepIntoIter;
+impl IntoIterator for DepIntoIter {
+    type Item = u64;
+    type IntoIter = DepIter;
+    fn into_iter(self) -> DepIter {
+        DepIter
+    }
+}
+fn aux_diverge_vec_extend_into_iter() -> ! {
+    let mut v: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+    v.extend(DepIntoIter);
+    loop {}
+}
+pub fn via_aux_into_iter_item_bound(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_vec_extend_into_iter();
+    }
+    x
+}
+
+// Polymorphic auxiliary trait impl method (`Hash::hash<H: Hasher>`) must fail
+// closed (never audited polymorphically via `GenericArgs::identity_for_item`),
+// blocking `poly_drop`, `poly_default`, non-concrete `Unsize`,
+// `ReifyFnPointer`, and polymorphic `Drop::drop` bypasses.
+fn poly_drop<T>(_x: T) {}
+fn poly_default<A: Default, B>(_b: Option<B>) -> A {
+    A::default()
+}
+pub trait EvilDyn {
+    fn evil(&self) -> u64;
+}
+impl<T: ?Sized> EvilDyn for T {
+    fn evil(&self) -> u64 {
+        dep::dep_fn(1)
+    }
+}
+pub trait PolyHelper {
+    fn bad() -> u64;
+}
+impl<T> PolyHelper for T {
+    fn bad() -> u64 {
+        dep::dep_fn(1)
+    }
+}
+pub struct PolyDrop<T>(pub Option<T>);
+impl<T> Drop for PolyDrop<T> {
+    fn drop(&mut self) {
+        let _ = DepDefault::default();
+    }
+}
+pub struct CleanHash;
+impl core::hash::Hash for CleanHash {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        poly_drop::<(DepDrop, Option<H>)>((DepDrop(1), None));
+        let _ = poly_default::<DepDefault, H>(None);
+        let d: &dyn EvilDyn = state;
+        let _ = d.evil();
+        let f: fn() -> u64 = <H as PolyHelper>::bad;
+        let _ = f();
+        let _pd: PolyDrop<H> = PolyDrop(None);
+    }
+}
+#[derive(Default)]
+struct FakeHasher;
+impl core::hash::Hasher for FakeHasher {
+    fn finish(&self) -> u64 {
+        0
+    }
+    fn write(&mut self, _bytes: &[u8]) {}
+}
+fn aux_diverge_clean_hash_poly() -> ! {
+    let mut h = FakeHasher;
+    core::hash::Hash::hash(&Some(CleanHash), &mut h);
+    loop {}
+}
+pub fn via_aux_clean_hash_poly(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_clean_hash_poly();
+    }
+    x
+}
+fn poly_hash_helper<H: core::hash::Hasher>(state: &mut H) {
+    state.write_u64(dep::dep_fn(1));
+}
+pub struct DepHash(pub u64);
+impl core::hash::Hash for DepHash {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        poly_hash_helper(state);
+    }
+}
+fn aux_diverge_hash() -> ! {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    core::hash::Hash::hash(&DepHash(1), &mut h);
+    loop {}
+}
+pub fn via_aux_poly_hash_helper(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_hash();
+    }
+    x
+}
+
+// Trait & impl inner attributes (`#![doc = dep::dep_str!()]`) and struct-field
+// / enum-variant attributes (`#[doc = dep::dep_str!()]`, `#[cfg_attr(...)]`).
+pub trait InnerAttrTrait {
+    #![doc = dep::dep_str!()]
+    fn tr_fn() -> u64 {
+        1
+    }
+}
+pub struct InnerAttrImplTarget;
+impl InnerAttrImplTarget {
+    #![allow(unused)]
+    #![doc = dep::dep_str!()]
+    pub fn im_fn() -> u64 {
+        1
+    }
+}
+pub fn via_trait_inner_attr(x: u64) -> u64 {
+    <InnerAttrImplTarget as InnerAttrTrait>::tr_fn().wrapping_add(x)
+}
+impl InnerAttrTrait for InnerAttrImplTarget {}
+pub fn via_impl_inner_attr(x: u64) -> u64 {
+    InnerAttrImplTarget::im_fn().wrapping_add(x)
+}
+pub struct FieldAttrStruct {
+    #[doc = dep::dep_str!()]
+    pub a: u64,
+}
+pub fn via_struct_field_attr(s: FieldAttrStruct) -> u64 {
+    s.a
+}
+pub struct FieldCfgAttrStruct {
+    #[cfg_attr(all(), doc = dep::dep_str!())]
+    pub a: u64,
+}
+pub fn via_struct_field_cfg_attr(s: FieldCfgAttrStruct) -> u64 {
+    s.a
+}
+pub enum VariantAttrEnum {
+    #[doc = dep::dep_str!()]
+    A(u64),
+}
+pub fn via_enum_variant_attr(e: VariantAttrEnum) -> u64 {
+    match e {
+        VariantAttrEnum::A(v) => v,
+    }
+}
+pub enum VariantCfgAttrEnum {
+    #[cfg_attr(all(), doc = dep::dep_str!())]
+    A(u64),
+}
+pub fn via_enum_variant_cfg_attr(e: VariantCfgAttrEnum) -> u64 {
+    match e {
+        VariantCfgAttrEnum::A(v) => v,
+    }
+}
+
+// Positive precision controls: clean impl inner attr with an unselected
+// dep sibling method, and unused field/variant-tainted types.
+pub struct CleanImplWithDepSibling;
+impl CleanImplWithDepSibling {
+    #![doc = "clean"]
+    #[allow(dead_code)]
+    fn unselected_dep_method() -> u64 {
+        dep::dep_fn(1)
+    }
+    pub fn clean_method(x: u64) -> u64 {
+        x.wrapping_add(1)
+    }
+}
+#[allow(dead_code)]
+pub struct UnusedFieldTainted {
+    #[doc = dep::dep_str!()]
+    pub a: u64,
+}
+#[allow(dead_code)]
+pub enum UnusedVariantTainted {
+    #[doc = dep::dep_str!()]
+    A(u64),
+}
+
+// Non-local `FnDef` callback (`Option::map(Vec::<DepDrop>::clear)`) via
+// `ImplSource::Builtin`.
+fn aux_diverge_map_vec_clear() -> ! {
+    let mut v: alloc::vec::Vec<DepDrop> = alloc::vec::Vec::new();
+    let _ = Some(&mut v).map(alloc::vec::Vec::clear);
+    loop {}
+}
+pub fn via_aux_map_vec_clear_drop(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_map_vec_clear();
+    }
+    x
+}
+
+// Nested `DefKind::Fn` inside a pruned-extern trait impl method.
+pub struct NestedWrap;
+impl dep::DepTrait for NestedWrap {
+    fn dep_method() {
+        pub fn inner_nested_in_dep_impl(x: u64) -> u64 {
+            x.wrapping_add(1)
+        }
+        let _ = inner_nested_in_dep_impl(0);
+    }
+}
+
+// HIR path-segment re-exports (`dep::DepU64`, `dep::DepOrdering`,
+// `dep::dep_size_of`, `use dep::DepOrdering;`) and `dyn` projection item bounds.
+pub use dep::DepOrdering as LocalReexportOrdering;
+pub fn clean_generic<T>(x: u64) -> u64 {
+    let _ = core::mem::size_of::<T>();
+    x
+}
+pub fn via_hir_dep_prim_alias(x: dep::DepU64) -> u64 {
+    x
+}
+pub fn via_hir_dep_ordering() -> u64 {
+    match dep::DepOrdering::Equal {
+        core::cmp::Ordering::Equal => 1,
+        _ => 0,
+    }
+}
+pub fn via_hir_dep_size_of() -> usize {
+    dep::dep_size_of::<u64>()
+}
+pub fn via_hir_nested_use_reexport() -> u64 {
+    use dep::DepOrdering;
+    match DepOrdering::Equal {
+        core::cmp::Ordering::Equal => 1,
+        _ => 0,
+    }
+}
+pub trait LocalDynProj {
+    type Out: dep::DepTrait;
+}
+pub trait LocalSubProj: dep::DepTrait {}
+impl LocalSubProj for u64 {}
+pub trait LocalDynSubProj {
+    type Out: LocalSubProj;
+}
+pub fn via_dyn_proj_bound() -> usize {
+    const SZ: usize = core::mem::size_of::<Option<&'static dyn LocalDynProj<Out = u64>>>();
+    SZ
+}
+pub fn via_dyn_sub_proj_bound() -> usize {
+    const SZ: usize = core::mem::size_of::<Option<&'static dyn LocalDynSubProj<Out = u64>>>();
+    SZ
+}
+
+// Positive precision control: clean inner attr on module with an unselected
+// sibling item carrying a pruned-extern outer attr must succeed.
+pub mod clean_inner_attr_mod {
+    #![doc = "clean"]
+    #[allow(dead_code)]
+    #[unsafe(link_section = dep::dep_str!())]
+    fn unrelated_dep_sibling() -> u64 {
+        dep::dep_fn(1)
+    }
+    pub fn selected_clean(x: u64) -> u64 {
+        x.wrapping_add(1)
+    }
+}
+"##;
+
+    // Positive precision controls.
+    for (label, selector) in [
+        ("clean_inner_attr_mod", "clean_inner_attr_mod::selected_clean"),
+        ("clean_impl_inner_attr", "CleanImplWithDepSibling::clean_method"),
+    ] {
+        let fix = Capture::new(crate_src);
+        let out = fix
+            .command()
+            .args([&format!("--select={selector}"), &extern_arg])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{label} must succeed: {out:?}");
+        let env = status(&out);
+        assert_eq!(env["status"], "captured", "{label}: {env}");
+    }
+
+    // Negative regressions for one-hop RPIT stubs, ManuallyDrop/MaybeUninit,
+    // external generic callbacks, non-local InstanceKind shims, and spanless
+    // outer/inner attributes.
+    for (label, extra_args) in [
+        (
+            "one_hop_rpit_const",
+            vec!["--select=caller_rpit_one_hop_const", "--assume-stub=stub_rpit_one_hop_const"],
+        ),
+        (
+            "one_hop_rpit_macro",
+            vec!["--select=caller_rpit_one_hop_macro", "--assume-stub=stub_rpit_one_hop_macro"],
+        ),
+        ("aux_assume_init_drop", vec!["--select=via_aux_assume_init_drop"]),
+        ("aux_manually_drop", vec!["--select=via_aux_manually_drop"]),
+        ("aux_unwrap_or_default", vec!["--select=via_aux_unwrap_or_default"]),
+        ("aux_to_string", vec!["--select=via_aux_to_string"]),
+        ("aux_unwrap_or_else_fndef", vec!["--select=via_aux_unwrap_or_else_fndef"]),
+        (
+            "aux_unwrap_or_else_closure",
+            vec!["--select=via_aux_unwrap_or_else_closure"],
+        ),
+        ("fn_ptr_shim_call", vec!["--select=via_fn_ptr_shim_call"]),
+        ("fn_ptr_shim_vtable", vec!["--select=via_fn_ptr_shim_vtable"]),
+        ("clone_shim_tuple", vec!["--select=via_clone_shim_tuple"]),
+        ("vtable_shim_box_fnonce", vec!["--select=via_vtable_shim_box_fnonce"]),
+        ("closure_once_shim", vec!["--select=via_closure_once_shim"]),
+        ("reify_drop_in_place_shim", vec!["--select=via_reify_drop_in_place_shim"]),
+        ("aux_link_section_raw_str", vec!["--select=via_aux_link_section_raw_str"]),
+        ("link_section_raw_str", vec!["--select=via_link_section_raw_str"]),
+        ("link_section_char_lit", vec!["--select=via_link_section_char_lit"]),
+        (
+            "mod_inner_cfg_attr_doc",
+            vec!["--select=inner_tainted_mod::selected_in_inner_tainted_mod"],
+        ),
+        ("fn_inner_link_section", vec!["--select=via_fn_inner_link_section"]),
+        ("aux_into_iter_item_bound", vec!["--select=via_aux_into_iter_item_bound"]),
+        ("aux_map_vec_clear_drop", vec!["--select=via_aux_map_vec_clear_drop"]),
+        (
+            "nested_fn_in_dep_trait_impl",
+            vec!["--select=<NestedWrap as dep::DepTrait>::dep_method::inner_nested_in_dep_impl"],
+        ),
+        ("trait_inner_attr", vec!["--select=via_trait_inner_attr"]),
+        ("impl_inner_attr", vec!["--select=via_impl_inner_attr"]),
+        ("struct_field_attr", vec!["--select=via_struct_field_attr"]),
+        ("struct_field_cfg_attr", vec!["--select=via_struct_field_cfg_attr"]),
+        ("enum_variant_attr", vec!["--select=via_enum_variant_attr"]),
+        ("enum_variant_cfg_attr", vec!["--select=via_enum_variant_cfg_attr"]),
+        ("hir_dep_prim_alias", vec!["--select=via_hir_dep_prim_alias"]),
+        ("hir_dep_ordering", vec!["--select=via_hir_dep_ordering"]),
+        ("hir_dep_size_of", vec!["--select=via_hir_dep_size_of"]),
+        ("hir_nested_use_reexport", vec!["--select=via_hir_nested_use_reexport"]),
+        ("dyn_proj_bound", vec!["--select=via_dyn_proj_bound"]),
+        ("dyn_sub_proj_bound", vec!["--select=via_dyn_sub_proj_bound"]),
+        (
+            "instantiate_dep_reexport_ordering",
+            vec![
+                "--select=clean_generic",
+                r#"--instantiate={"path":"clean_generic","args":["dep::DepOrdering"]}"#,
+            ],
+        ),
+        (
+            "instantiate_local_reexport_ordering",
+            vec![
+                "--select=clean_generic",
+                r#"--instantiate={"path":"clean_generic","args":["LocalReexportOrdering"]}"#,
+            ],
+        ),
+    ] {
+        let fix = Capture::new(crate_src);
+        let mut cmd = fix.command();
+        cmd.args(&extra_args).arg(&extern_arg);
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: expected refusal, got {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "{label}: expected pruned external crate diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+
+    // Polymorphic auxiliary trait-method impls (e.g. `DepHash::hash<H>` and
+    // `CleanHash::hash<H>`) must fail closed without auditing uninstantiated
+    // `identity_for_item` bodies.
+    for (label, selector) in [
+        ("aux_poly_hash_helper", "via_aux_poly_hash_helper"),
+        ("aux_clean_hash_poly", "via_aux_clean_hash_poly"),
+    ] {
+        let fix = Capture::new(crate_src);
+        let out = fix
+            .command()
+            .args([&format!("--select={selector}"), &extern_arg])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: expected refusal, got {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+        assert!(
+            failure.to_string().contains("polymorphic auxiliary"),
+            "{label}: expected polymorphic auxiliary diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+
+    // CTFE `needs_drop::<T>()`, `ManuallyDrop::drop`, `Result::ok`, and
+    // `const_destruct` on a `Drop` type touching a pruned `--extern` crate
+    // must fail closed (even in untaken branches or after unselected CTFE
+    // memoization).
+    {
+        let ctfe_needs_drop_src = br#"
+pub struct DropDep(pub u64);
+impl Drop for DropDep {
+    fn drop(&mut self) {
+        let _ = dep::dep_fn(self.0);
+    }
+}
+#[allow(dead_code)]
+const UNSELECTED_MEMO: bool = core::mem::needs_drop::<DropDep>();
+const fn guard(cond: bool) -> bool {
+    if cond {
+        core::mem::needs_drop::<DropDep>()
+    } else {
+        false
+    }
+}
+pub fn via_ctfe_needs_drop_untaken(x: u64) -> u64 {
+    if const { guard(false) } {
+        x.wrapping_add(1)
+    } else {
+        x
+    }
+}
+pub fn via_ctfe_needs_drop_direct(x: u64) -> u64 {
+    if const { core::mem::needs_drop::<DropDep>() } {
+        x.wrapping_add(1)
+    } else {
+        x
+    }
+}
+"#;
+        for (label, selector) in [
+            ("ctfe_needs_drop_untaken", "via_ctfe_needs_drop_untaken"),
+            ("ctfe_needs_drop_direct", "via_ctfe_needs_drop_direct"),
+        ] {
+            let fix = Capture::new(ctfe_needs_drop_src);
+            let out = fix
+                .command()
+                .args([&format!("--select={selector}"), &extern_arg])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{label}: expected refusal, got {out:?}");
+            let failure = status(&out);
+            assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+            assert!(
+                failure.to_string().contains("pruned external crate `dep`"),
+                "{label}: expected pruned external crate diagnostic, got {failure}"
+            );
+            fix.assert_no_capture_artifacts();
+        }
+
+        let ctfe_const_destruct_src = br#"
+#![feature(const_destruct, const_trait_impl, const_drop_in_place, const_result_trait_fn)]
+pub struct DropDep(pub u64);
+impl const Drop for DropDep {
+    fn drop(&mut self) {
+        let _ = self.0.wrapping_add(dep::DEP_CONST as u64);
+    }
+}
+const fn bad_md_drop() -> u64 {
+    let mut m = core::mem::ManuallyDrop::new(DropDep(7));
+    unsafe { core::mem::ManuallyDrop::drop(&mut m) };
+    1
+}
+const fn bad_res_ok() -> Option<u64> {
+    let r: Result<u64, DropDep> = Err(DropDep(7));
+    r.ok()
+}
+pub fn via_ctfe_manually_drop(x: u64) -> u64 {
+    const { bad_md_drop() }.wrapping_add(x)
+}
+pub fn via_ctfe_result_ok(x: u64) -> u64 {
+    let _ = const { bad_res_ok() };
+    x
+}
+"#;
+        for (label, selector) in [
+            ("ctfe_manually_drop_const_destruct", "via_ctfe_manually_drop"),
+            ("ctfe_result_ok_const_destruct", "via_ctfe_result_ok"),
+        ] {
+            let fix = Capture::new(ctfe_const_destruct_src);
+            let out = fix
+                .command()
+                .args([
+                    &format!("--select={selector}"),
+                    "--allow-unstable-feature=const_destruct,const_trait_impl,const_drop_in_place,const_result_trait_fn",
+                    &extern_arg,
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{label}: expected refusal, got {out:?}");
+            let failure = status(&out);
+            assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+            assert!(
+                failure.to_string().contains("pruned external crate `dep`"),
+                "{label}: expected pruned external crate diagnostic, got {failure}"
+            );
+            fix.assert_no_capture_artifacts();
+        }
+    }
+
+    // Direct diverging external call moving a `Drop` type in `Selected` mode
+    // (`std::panic::panic_any(DepDrop(x))`) must fail closed.
+    {
+        let fix = Capture::new(
+            b"pub struct DepDrop(pub u64);\n\
+              impl Drop for DepDrop {\n\
+                  fn drop(&mut self) { let _ = dep::dep_fn(self.0); }\n\
+              }\n\
+              pub fn via_selected_panic_any_dep_drop(x: u64) -> u64 {\n\
+                  if x == 999 { std::panic::panic_any(DepDrop(x)); }\n\
+                  x\n\
+              }\n",
+        );
+        let out = fix
+            .command()
+            .args(["--select=via_selected_panic_any_dep_drop", &extern_arg])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "selected_panic_any_drop: {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "selected_panic_any_drop: expected pruned external crate diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+
+    // Crate-root inner attributes:
+    // - `#![doc = dep::dep_str!()]` must fail closed (pruned extern).
+    // - `#![cfg_attr(all(), doc = dep::dep_str!())]` must fail closed.
+    // - Spanless `#![recursion_limit = "64"]`, `#![doc(hidden)]`, raw-string
+    //   `#![doc = r#"a"b"#]`, and an unselected macro must capture cleanly.
+    for (label, root_src, expected_diag) in [
+        (
+            "crate_root_inner_attr",
+            b"#![doc = r#\"a\"b\"#]\n\
+              #![doc(hidden)]\n\
+              #![doc = dep::dep_str!()]\n\
+              pub fn selected_root(x: u64) -> u64 { x }\n" as &[u8],
+            "pruned external crate `dep`",
+        ),
+        (
+            "crate_root_cfg_attr_inner_attr",
+            b"#![doc = r#\"a\"b\"#]\n\
+              #![doc(hidden)]\n\
+              #![recursion_limit = \"64\"]\n\
+              #![cfg_attr(all(), doc = dep::dep_str!())]\n\
+              pub fn selected_root(x: u64) -> u64 { x }\n" as &[u8],
+            "crate-level #![cfg_attr]",
+        ),
+    ] {
+        let fix = Capture::new(root_src);
+        let out = fix
+            .command()
+            .args(["--select=selected_root", &extern_arg])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{label}: {failure} stderr={}", stderr(&out));
+        assert!(
+            failure.to_string().contains(expected_diag),
+            "{label}: expected `{expected_diag}` diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+    {
+        let fix = Capture::new(
+            b"#![doc = r#\"a\"b\"#]\n\
+              #![doc(hidden)]\n\
+              #![recursion_limit = \"64\"]\n\
+              pub fn selected_root(x: u64) -> u64 { x }\n\
+              pub fn unselected_macro_user() -> &'static str { dep::dep_str!() }\n",
+        );
+        let out = fix
+            .command()
+            .args(["--select=selected_root", &extern_arg])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "clean_crate_root_spanless_inner_attr must succeed: {out:?}"
+        );
+        let env = status(&out);
+        assert_eq!(env["status"], "captured", "clean_crate_root_spanless_inner_attr: {env}");
+    }
+
+    // `Copy` via unnormalized lazy type alias gated on a pruned-extern `where`
+    // clause must fail closed in `check_copy_ty`.
+    {
+        let fix = Capture::new(
+            b"#![feature(lazy_type_alias)]\n\
+              #![allow(incomplete_features, dead_code)]\n\
+              pub struct CopyViaDep(pub u64);\n\
+              impl Clone for CopyViaDep {\n\
+                  fn clone(&self) -> Self { Self(self.0) }\n\
+              }\n\
+              impl Copy for CopyViaDep where u64: dep::DepMarker {}\n\
+              pub type LazyCopyAlias = CopyViaDep;\n\
+              pub fn via_lazy_alias_copy(x: LazyCopyAlias) -> u64 {\n\
+                  let _ = (x, x);\n\
+                  x.0\n\
+              }\n",
+        );
+        let out = fix
+            .command()
+            .args([
+                "--select=via_lazy_alias_copy",
+                "--allow-unstable-feature=lazy_type_alias",
+                &extern_arg,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "lazy_alias_copy: {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "lazy_alias_copy: expected pruned external crate diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+
+    // Pruned `--extern` crate with `#[link]` + unattributed local `ForeignMod`
+    // under `--allow-pruned-native-libraries` must fail closed whenever capture
+    // reaches the `ForeignMod` (both when an unselected item loads `link_dep`
+    // and when `rustc` lazily leaves `link_dep` unloaded), while pure-Rust
+    // items succeed.
+    {
+        let unattr_ffi_loaded_src = br#"
+#[allow(dead_code)]
+fn unused_loads_link_dep() {
+    unsafe { link_dep::pruned_c_sym(); }
+}
+unsafe extern "C" {
+    fn foo_exit() -> !;
+    fn foo_val(x: u64) -> u64;
+}
+pub fn via_unattributed_ffi_diverge(x: u64) -> u64 {
+    if x == 999 {
+        unsafe { foo_exit() }
+    }
+    x
+}
+pub fn via_unattributed_ffi_stub(x: u64) -> u64 {
+    unsafe { foo_val(x) }
+}
+pub fn pure_with_pruned_link_dep(x: u64) -> u64 {
+    x.wrapping_add(1)
+}
+"#;
+        let unattr_ffi_unloaded_src = br#"
+unsafe extern "C" {
+    fn foo_exit() -> !;
+    fn foo_val(x: u64) -> u64;
+}
+pub fn via_unattributed_ffi_diverge(x: u64) -> u64 {
+    if x == 999 {
+        unsafe { foo_exit() }
+    }
+    x
+}
+pub fn via_unattributed_ffi_stub(x: u64) -> u64 {
+    unsafe { foo_val(x) }
+}
+"#;
+        for (label, src, extra_args) in [
+            (
+                "loaded_unattr_ffi_diverge",
+                unattr_ffi_loaded_src as &[u8],
+                vec!["--select=via_unattributed_ffi_diverge"],
+            ),
+            (
+                "loaded_unattr_ffi_stub",
+                unattr_ffi_loaded_src as &[u8],
+                vec!["--select=via_unattributed_ffi_stub", "--assume-stub=foo_val"],
+            ),
+            (
+                "unloaded_unattr_ffi_diverge",
+                unattr_ffi_unloaded_src as &[u8],
+                vec!["--select=via_unattributed_ffi_diverge"],
+            ),
+            (
+                "unloaded_unattr_ffi_stub",
+                unattr_ffi_unloaded_src as &[u8],
+                vec!["--select=via_unattributed_ffi_stub", "--assume-stub=foo_val"],
+            ),
+        ] {
+            let fix = Capture::new(src);
+            let out = fix
+                .command()
+                .args(&extra_args)
+                .args(["--allow-pruned-native-libraries", &link_extern_arg])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{label}: expected refusal, got {out:?}");
+            let failure = status(&out);
+            assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+            assert!(
+                failure.to_string().contains("crate-local native libraries are unsupported"),
+                "{label}: expected native library refusal diagnostic, got {failure}"
+            );
+            fix.assert_no_capture_artifacts();
+        }
+        let fix = Capture::new(unattr_ffi_loaded_src);
+        let out = fix
+            .command()
+            .args([
+                "--select=pure_with_pruned_link_dep",
+                "--allow-pruned-native-libraries",
+                &link_extern_arg,
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "pure_with_pruned_link_dep must succeed: {out:?}");
+        let manifest = fix.manifest();
+        assert_eq!(
+            manifest["configuration"]["pruned_native_libraries"],
+            serde_json::json!(true),
+            "{manifest}"
+        );
+
+        // Unreferenced `--extern` crate with `#[link]` must still be
+        // force-loaded and refused without `--allow-pruned-native-libraries`,
+        // and record `pruned_native_libraries: true` when opted in.
+        let unref_src = b"pub fn pure_unref(x: u64) -> u64 { x.wrapping_add(1) }\n";
+        let refuse_fix = Capture::new(unref_src);
+        let refuse_out = refuse_fix
+            .command()
+            .args(["--select=pure_unref", &link_extern_arg])
+            .output()
+            .unwrap();
+        assert_eq!(
+            refuse_out.status.code(),
+            Some(1),
+            "unreferenced link_dep must fail without --allow-pruned-native-libraries: \
+             {refuse_out:?}"
+        );
+        let refuse_failure = status(&refuse_out);
+        assert!(
+            refuse_failure.to_string().contains("declares native libraries"),
+            "expected native-library diagnostic for unreferenced link_dep, got {refuse_failure}"
+        );
+        refuse_fix.assert_no_capture_artifacts();
+
+        let allow_fix = Capture::new(unref_src);
+        let allow_out = allow_fix
+            .command()
+            .args([
+                "--select=pure_unref",
+                "--allow-pruned-native-libraries",
+                &link_extern_arg,
+            ])
+            .output()
+            .unwrap();
+        assert!(allow_out.status.success(), "pure_unref with opt-in must succeed: {allow_out:?}");
+        let allow_manifest = allow_fix.manifest();
+        assert_eq!(
+            allow_manifest["configuration"]["pruned_native_libraries"],
+            serde_json::json!(true),
+            "{allow_manifest}"
+        );
+    }
+}
+
+#[test]
+fn selected_unit_extern_pruning_gate1_r4_regressions() {
+    let sysroot_dir = sysroot();
+    let rustc_bin = sysroot_dir.join("bin/rustc");
+    let deps_dir = tempfile::tempdir().expect("create extern gate1 r4 dependency dir");
+
+    let dep_rs = deps_dir.path().join("dep.rs");
+    std::fs::write(
+        &dep_rs,
+        b"pub const DEP_CONST: usize = 7;\n\
+          pub use core::cmp::Ordering as DepOrdering;\n\
+          pub use core::mem::size_of as dep_size_of;\n\
+          pub use core::borrow::Borrow as DepBorrow;\n\
+          pub trait DepMarker {}\n\
+          impl DepMarker for u64 {}\n\
+          pub fn dep_fn(x: u64) -> u64 { x.wrapping_add(1) }\n\
+          #[macro_export]\n\
+          macro_rules! dep_str { () => { \"dep_doc\" }; }\n\
+          #[macro_export]\n\
+          macro_rules! passthrough { ($($tt:tt)*) => { $($tt)* }; }\n",
+    )
+    .unwrap();
+    let dep_rlib = deps_dir.path().join("libdep.rlib");
+    let dep_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=dep",
+            "--crate-type=rlib",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&dep_rlib)
+        .output()
+        .unwrap();
+    assert!(
+        dep_compile.status.success(),
+        "compile dep failed: {}",
+        String::from_utf8_lossy(&dep_compile.stderr)
+    );
+    let extern_arg = format!("--extern=dep={}", dep_rlib.display());
+
+    let crate_src = br##"
+#![allow(dead_code, unused_imports)]
+
+pub struct DepDrop(pub u64);
+impl Drop for DepDrop {
+    fn drop(&mut self) {
+        let _ = dep::dep_fn(self.0);
+    }
+}
+
+// P0 #1: Iterator::Item = DepDrop dropped inside external generic
+// `Iterator::count`.
+pub struct CleanIterDepDrop(pub bool);
+impl Iterator for CleanIterDepDrop {
+    type Item = DepDrop;
+    fn next(&mut self) -> Option<DepDrop> {
+        if self.0 {
+            self.0 = false;
+            Some(DepDrop(1))
+        } else {
+            None
+        }
+    }
+}
+fn aux_diverge_iter_count_dep_drop() -> ! {
+    let _ = CleanIterDepDrop(true).count();
+    loop {}
+}
+pub fn via_iter_count_dep_drop(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_iter_count_dep_drop();
+    }
+    x
+}
+
+pub struct CleanIterU64(pub bool);
+impl Iterator for CleanIterU64 {
+    type Item = u64;
+    fn next(&mut self) -> Option<u64> {
+        if self.0 {
+            self.0 = false;
+            Some(1)
+        } else {
+            None
+        }
+    }
+}
+fn aux_diverge_clean_iter_count() -> ! {
+    let _ = CleanIterU64(true).count();
+    loop {}
+}
+
+// P0 #2: Pre-folded polymorphic AssocConst in match pattern alongside clean
+// instantiation of the same DefId.
+pub struct Carrier<T>(core::marker::PhantomData<T>);
+impl<T> Carrier<T> {
+    pub const N: usize = if core::mem::needs_drop::<T>() { 1 } else { 0 };
+}
+pub fn via_poly_assoc_const_match(x: usize) -> usize {
+    let _clean = Carrier::<u8>::N;
+    match x {
+        Carrier::<DepDrop>::N => 1,
+        _ => 0,
+    }
+}
+
+// P1 #3: Generic `dyn` trait and projection bounds.
+pub trait DynHelper {}
+impl DynHelper for u64 where u64: dep::DepMarker {}
+pub trait DynGenericTrait<T>
+where
+    T: DynHelper,
+{
+    fn ping(&self);
+}
+pub fn via_dyn_generic_trait(x: &dyn DynGenericTrait<u64>) -> bool {
+    core::ptr::from_ref(x).is_null()
+}
+
+pub trait DynPairHelper<T> {}
+impl DynPairHelper<u8> for u64 where u64: dep::DepMarker {}
+pub trait DynGenericProj<T> {
+    type Out: DynPairHelper<T>;
+}
+pub fn via_dyn_generic_proj(x: &dyn DynGenericProj<u8, Out = u64>) -> bool {
+    core::ptr::from_ref(x).is_null()
+}
+
+// P1 #4: Non-lifetime GAT bound satisfied by concrete impl RHS.
+pub trait GatHelper {}
+impl GatHelper for u8 where u64: dep::DepMarker {}
+pub trait GatBound {
+    type Out<X>: GatHelper;
+    fn clean(&self) -> u64;
+}
+impl GatBound for u8 {
+    type Out<X> = u8;
+    fn clean(&self) -> u64 {
+        0
+    }
+}
+pub fn via_gat_bound() -> u64 {
+    0u8.clean()
+}
+
+// P1 #5: Repeat of Copy unit struct / fieldless enum lowering to Const::Val.
+#[derive(Clone)]
+pub struct DepCopyUnit;
+impl Copy for DepCopyUnit where u64: dep::DepMarker {}
+pub fn via_repeat_copy_unit() -> usize {
+    let a = [DepCopyUnit; 2];
+    a.len()
+}
+
+#[derive(Clone)]
+pub enum DepCopyEnum {
+    A,
+}
+impl Copy for DepCopyEnum where u64: dep::DepMarker {}
+pub fn via_repeat_copy_enum() -> usize {
+    let a = [DepCopyEnum::A; 2];
+    a.len()
+}
+
+// P1 #6: Crate-root and submodule sysroot re-exports through pruned `dep`.
+pub use dep::DepOrdering as LocalReexportOrdering;
+pub use dep::dep_size_of as local_size_of;
+pub mod re_mod {
+    pub use dep::DepOrdering as LocalOrd;
+}
+pub fn via_root_reexport_ordering() -> bool {
+    matches!(LocalReexportOrdering::Equal, core::cmp::Ordering::Equal)
+}
+pub fn via_root_reexport_size_of() -> usize {
+    local_size_of::<u64>()
+}
+pub fn via_submod_reexport_ord() -> bool {
+    matches!(re_mod::LocalOrd::Equal, core::cmp::Ordering::Equal)
+}
+
+// P1 #7: Pass-through macro module and nested module in tainted parent.
+dep::passthrough! {
+    pub mod pt_mod {
+        pub use core::cmp::Ordering as LocalOrd;
+    }
+}
+pub mod tainted_parent {
+    #![doc = dep::dep_str!()]
+    pub mod inner_re {
+        pub use core::cmp::Ordering as LocalOrd;
+    }
+}
+pub fn via_passthrough_mod_reexport() -> bool {
+    matches!(pt_mod::LocalOrd::Equal, core::cmp::Ordering::Equal)
+}
+pub fn via_tainted_parent_mod_reexport() -> bool {
+    matches!(tainted_parent::inner_re::LocalOrd::Equal, core::cmp::Ordering::Equal)
+}
+
+// P2 #9: Inherited default AssocConst on local trait reached via nested
+// obligation of an external generic call (`Option::unwrap_or_default`).
+pub trait DefaultAssocConstTrait {
+    const C: usize = dep::DEP_CONST;
+    fn tag(&self) -> usize {
+        0
+    }
+}
+pub struct DefaultAssocConstImpl;
+impl DefaultAssocConstTrait for DefaultAssocConstImpl {}
+impl Default for DefaultAssocConstImpl
+where
+    DefaultAssocConstImpl: DefaultAssocConstTrait,
+{
+    fn default() -> Self {
+        Self
+    }
+}
+fn aux_diverge_default_assoc_const() -> ! {
+    let _ = Option::<DefaultAssocConstImpl>::None.unwrap_or_default();
+    loop {}
+}
+pub fn via_default_assoc_const(x: u64) -> u64 {
+    if x == 999 {
+        aux_diverge_default_assoc_const();
+    }
+    x
+}
+
+// Advisory #11: Enclosing const item type referencing pruned extern.
+pub struct CleanEnclosingS;
+const _: [u8; dep::DEP_CONST] = {
+    impl CleanEnclosingS {
+        pub fn clean_in_const(x: u64) -> u64 {
+            x
+        }
+    }
+    [0; 7]
+};
+pub fn via_enclosing_const_type_dep(x: u64) -> u64 {
+    CleanEnclosingS::clean_in_const(x)
+}
+
+// Residual P1s: nested glob imports, enclosing block `use`, and trait-import
+// method-call resolution.
+pub fn via_nested_glob_passthrough_mod() -> bool {
+    use pt_mod::*;
+    matches!(LocalOrd::Equal, core::cmp::Ordering::Equal)
+}
+pub fn via_nested_use_re_mod_glob() -> bool {
+    use re_mod::*;
+    matches!(LocalOrd::Equal, core::cmp::Ordering::Equal)
+}
+pub struct CleanBlockUseS;
+const _: () = {
+    use dep::DepOrdering as BlockOrd;
+    impl CleanBlockUseS {
+        pub fn sel() -> bool {
+            matches!(BlockOrd::Equal, core::cmp::Ordering::Equal)
+        }
+    }
+};
+pub fn via_enclosing_block_use_reexport() -> bool {
+    CleanBlockUseS::sel()
+}
+pub mod method_reexport_named {
+    use dep::DepBorrow;
+    pub fn sel(x: &u64) -> u64 {
+        *x.borrow()
+    }
+}
+pub mod method_reexport_anon {
+    use dep::DepBorrow as _;
+    pub fn sel(x: &u64) -> u64 {
+        *x.borrow()
+    }
+}
+
+// Positive precision controls.
+pub use core::cmp::Ordering as CleanLocalOrdering;
+pub struct CleanNonCopyUnit;
+pub fn via_clean_controls(x: u64) -> u64 {
+    let _ = [const { CleanNonCopyUnit }; 2];
+    let _ = matches!(CleanLocalOrdering::Equal, core::cmp::Ordering::Equal);
+    if x == 999 {
+        aux_diverge_clean_iter_count();
+    }
+    x
+}
+"##;
+
+    for (label, selector) in [
+        ("iter_count_dep_drop", "via_iter_count_dep_drop"),
+        ("poly_assoc_const_match", "via_poly_assoc_const_match"),
+        ("dyn_generic_trait", "via_dyn_generic_trait"),
+        ("dyn_generic_proj", "via_dyn_generic_proj"),
+        ("gat_bound", "via_gat_bound"),
+        ("repeat_copy_unit", "via_repeat_copy_unit"),
+        ("repeat_copy_enum", "via_repeat_copy_enum"),
+        ("root_reexport_ordering", "via_root_reexport_ordering"),
+        ("root_reexport_size_of", "via_root_reexport_size_of"),
+        ("submod_reexport_ord", "via_submod_reexport_ord"),
+        ("passthrough_mod_reexport", "via_passthrough_mod_reexport"),
+        ("tainted_parent_mod_reexport", "via_tainted_parent_mod_reexport"),
+        ("default_assoc_const", "via_default_assoc_const"),
+        ("enclosing_const_type_dep", "via_enclosing_const_type_dep"),
+        ("nested_glob_passthrough_mod", "via_nested_glob_passthrough_mod"),
+        ("nested_use_re_mod_glob", "via_nested_use_re_mod_glob"),
+        ("enclosing_block_use_reexport", "via_enclosing_block_use_reexport"),
+        ("method_reexport_named", "method_reexport_named::sel"),
+        ("method_reexport_anon", "method_reexport_anon::sel"),
+    ] {
+        let fix = Capture::new(crate_src);
+        let out = fix
+            .command()
+            .args([&format!("--select={selector}"), &extern_arg])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: expected refusal, got {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "{label}: expected pruned external crate diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+
+    // Positive control must still capture cleanly.
+    {
+        let fix = Capture::new(crate_src);
+        let out = fix
+            .command()
+            .args(["--select=via_clean_controls", &extern_arg])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "via_clean_controls must succeed: {out:?}");
+        let env = status(&out);
+        assert_eq!(env["status"], "captured", "via_clean_controls: {env}");
+    }
+
+    // P2 #8: Inline `const { ... }` block inside a match arm guard of a
+    // diverging auxiliary fn must fail closed via `visit_inline_const`.
+    {
+        let fix = Capture::new(
+            b"fn aux_div_inline_const_guard(x: usize) -> ! {\n\
+                  match x {\n\
+                      v if v == const { dep::DEP_CONST } => loop {},\n\
+                      _ => loop {},\n\
+                  }\n\
+              }\n\
+              pub fn via_aux_inline_const_guard(x: usize) -> usize {\n\
+                  if x == 999 {\n\
+                      aux_div_inline_const_guard(x);\n\
+                  }\n\
+                  x\n\
+              }\n",
+        );
+        let out = fix
+            .command()
+            .args(["--select=via_aux_inline_const_guard", &extern_arg])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "aux_inline_const_guard: {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "aux_inline_const_guard: {failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "aux_inline_const_guard: expected pruned external crate diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+}
+
+/// Legitimate user `--extern` dependencies whose crate names also appear as
+/// internal `rustc-dev` `.rmeta` artifacts (such as `zerocopy`) or private
+/// `std` transitive `.rlib`s (such as `libc`) in the paired toolchain sysroot
+/// must be admitted as pruned externs while reserved/sysroot names (`std`,
+/// `core`) remain refused.
+#[test]
+fn selected_unit_admits_non_reserved_externs_sharing_rustc_dev_sysroot_names() {
+    let sysroot_dir = sysroot();
+    let rustc_bin = sysroot_dir.join("bin/rustc");
+    let deps_dir = tempfile::tempdir().expect("create extern dependency dir");
+
+    let compile_rlib = |crate_name: &str, src: &[u8]| -> PathBuf {
+        let rs = deps_dir.path().join(format!("{crate_name}.rs"));
+        std::fs::write(&rs, src).unwrap();
+        let rlib = deps_dir.path().join(format!("lib{crate_name}.rlib"));
+        let compile = Command::new(&rustc_bin)
+            .current_dir(deps_dir.path())
+            .arg(&rs)
+            .args([
+                "--edition=2024",
+                &format!("--crate-name={crate_name}"),
+                "--crate-type=rlib",
+                "--target=x86_64-unknown-linux-gnu",
+                "--sysroot",
+            ])
+            .arg(&sysroot_dir)
+            .arg("-o")
+            .arg(&rlib)
+            .output()
+            .expect("compile extern rlib");
+        assert!(compile.status.success(), "compile {crate_name} rlib failed: {compile:?}");
+        rlib
+    };
+
+    let zerocopy_rlib = compile_rlib("zerocopy", b"pub fn dep_helper() -> u64 { 42 }\n");
+    let libc_rlib = compile_rlib("libc", b"pub fn dep_libc_helper() -> u64 { 99 }\n");
+    let spoof_core_rlib = compile_rlib("core", b"#![no_std]\npub fn spoof() -> u64 { 1 }\n");
+
+    // Positive: `--extern zerocopy=...` and `--extern libc=...` capture cleanly
+    // against the full paired toolchain sysroot (which ships `rustc-dev`
+    // `libzerocopy-*.rmeta` and private `std` `liblibc-*.rlib`).
+    {
+        let fix = Capture::new(
+            b"pub fn unselected_uses_deps() -> u64 {\n\
+                  zerocopy::dep_helper() + libc::dep_libc_helper()\n\
+              }\n\
+              pub fn clean_entry(x: u64) -> u64 {\n\
+                  x.wrapping_add(1)\n\
+              }\n",
+        );
+        let out = fix
+            .command()
+            .args([
+                "--select=clean_entry",
+                &format!("--extern=zerocopy={}", zerocopy_rlib.display()),
+                &format!("--extern=libc={}", libc_rlib.display()),
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "zerocopy/libc extern capture must succeed: {out:?}");
+        let env = status(&out);
+        assert_eq!(env["status"], "captured", "{env}");
+        let manifest = fix.manifest();
+        let externs = manifest["configuration"]["externs"].as_object().unwrap();
+        assert!(externs.contains_key("zerocopy"), "{externs:?}");
+        assert!(externs.contains_key("libc"), "{externs:?}");
+    }
+
+    // Negative: direct `--extern std=...` / `--extern core=...` and aliased
+    // `--crate-name=core` spoofing remain refused.
+    for reserved in ["std", "core"] {
+        let fix = Capture::new(b"pub fn clean_entry(x: u64) -> u64 { x }\n");
+        let out = fix
+            .command()
+            .args([
+                "--select=clean_entry",
+                &format!("--extern={reserved}={}", zerocopy_rlib.display()),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "reserved --extern {reserved} must fail: {out:?}");
+        fix.assert_no_capture_artifacts();
+    }
+    {
+        let fix = Capture::new(
+            b"#![no_std]\n\
+              extern crate shim;\n\
+              pub fn clean_entry(x: u64) -> u64 { x }\n",
+        );
+        let out = fix
+            .command()
+            .args([
+                "--select=clean_entry",
+                "--panic=abort",
+                &format!("--extern=shim={}", spoof_core_rlib.display()),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "aliased core spoof must fail: {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        assert!(
+            failure.to_string().contains("cannot spoof reserved or sysroot crate name `core`"),
+            "expected core spoof refusal, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+}
+
+/// Sysroot declarative macros and built-in derives re-exported through a
+/// pruned `--extern` crate (`pub use core::matches as dep_matches;`,
+/// `pub use core::clone::Clone as DepClone;`, and
+/// `pub use core::marker::Copy as DepCopy;`) must fail closed when invoked
+/// directly, via `use` aliases, or on ADTs referenced by a selected item,
+/// while unselected uses and genuine sysroot macros/derives capture cleanly.
+#[test]
+fn selected_unit_refuses_sysroot_macros_and_derives_reexported_through_pruned_extern() {
+    let sysroot_dir = sysroot();
+    let rustc_bin = sysroot_dir.join("bin/rustc");
+    let deps_dir = tempfile::tempdir().expect("create extern dependency dir");
+
+    let dep_rs = deps_dir.path().join("dep.rs");
+    std::fs::write(
+        &dep_rs,
+        b"pub use core as dep_core;\n\
+          pub use core::matches as dep_matches;\n\
+          pub use core::clone::Clone as DepClone;\n\
+          pub use core::marker::Copy as DepCopy;\n\
+          pub use core::primitive::u64 as DepU64;\n",
+    )
+    .unwrap();
+    let dep_rlib = deps_dir.path().join("libdep.rlib");
+    let dep_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=dep",
+            "--crate-type=rlib",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&dep_rlib)
+        .output()
+        .expect("compile dep rlib");
+    assert!(dep_compile.status.success(), "compile dep rlib failed: {dep_compile:?}");
+    let extern_arg = format!("--extern=dep={}", dep_rlib.display());
+
+    let cases: &[(&str, &str, &[u8])] = &[
+        (
+            "direct_reexported_matches",
+            "selected",
+            b"pub fn selected(x: u32) -> bool {\n\
+                  dep::dep_matches!(x, 1)\n\
+              }\n",
+        ),
+        (
+            "global_path_reexported_matches",
+            "selected",
+            b"pub fn selected(x: u32) -> bool {\n\
+                  ::dep::dep_matches!(x, 1)\n\
+              }\n",
+        ),
+        (
+            "use_aliased_reexported_matches",
+            "selected",
+            b"use dep::dep_matches as dm;\n\
+              pub fn selected(x: u32) -> bool {\n\
+                  dm!(x, 1)\n\
+              }\n",
+        ),
+        (
+            "direct_reexported_derive_used",
+            "selected",
+            b"#[derive(dep::DepClone, dep::DepCopy)]\n\
+              pub struct S(pub u32);\n\
+              pub fn selected(s: S) -> u32 {\n\
+                  let a = s;\n\
+                  let b = s.clone();\n\
+                  a.0.wrapping_add(b.0)\n\
+              }\n",
+        ),
+        (
+            "direct_reexported_derive_field_only",
+            "selected",
+            b"#[derive(dep::DepClone, dep::DepCopy)]\n\
+              pub struct S(pub u32);\n\
+              pub fn selected(s: S) -> u32 {\n\
+                  s.0\n\
+              }\n",
+        ),
+        (
+            "use_imported_reexported_derive",
+            "selected",
+            b"use dep::{DepClone, DepCopy};\n\
+              #[derive(DepClone, DepCopy)]\n\
+              pub struct S(pub u32);\n\
+              pub fn selected(s: S) -> u32 {\n\
+                  let a = s;\n\
+                  a.0\n\
+              }\n",
+        ),
+        (
+            "super_module_reexported_matches",
+            "a::b::selected",
+            b"pub mod a {\n\
+                  use dep::dep_matches as m;\n\
+                  pub mod b {\n\
+                      pub fn selected(x: u32) -> bool {\n\
+                          super::m!(x, 1)\n\
+                      }\n\
+                  }\n\
+              }\n",
+        ),
+        (
+            "dollar_crate_macro_reexported_matches",
+            "selected",
+            b"pub mod a {\n\
+                  pub use dep::dep_matches as m;\n\
+              }\n\
+              macro_rules! wrap {\n\
+                  ($v:expr) => {\n\
+                      $crate::a::m!($v, 1)\n\
+                  };\n\
+              }\n\
+              pub fn selected(x: u32) -> bool {\n\
+                  wrap!(x)\n\
+              }\n",
+        ),
+        (
+            "chained_dep_core_reexport_matches",
+            "selected",
+            b"use dep::dep_core as c;\n\
+              use c::matches as m;\n\
+              pub fn selected(x: u32) -> bool {\n\
+                  m!(x, 1)\n\
+              }\n",
+        ),
+        (
+            "reexported_primitive_ty_alias",
+            "selected",
+            b"use dep::DepU64 as MyU64;\n\
+              pub fn selected(x: MyU64) -> MyU64 {\n\
+                  x.wrapping_add(1)\n\
+              }\n",
+        ),
+    ];
+
+    for (label, selector, src) in cases {
+        let fix = Capture::new(src);
+        let out = fix
+            .command()
+            .args([&format!("--select={selector}"), &extern_arg])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: expected refusal, got {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{label}: {failure}");
+        assert!(
+            failure.to_string().contains("pruned external crate `dep`"),
+            "{label}: expected pruned external crate diagnostic, got {failure}"
+        );
+        fix.assert_no_capture_artifacts();
+    }
+
+    // Positive control: unselected items may still use `dep::dep_matches!` and
+    // `#[derive(dep::DepClone, dep::DepCopy)]` while the selected item uses
+    // genuine sysroot `matches!` and `#[derive(Clone, Copy)]`.
+    {
+        let fix = Capture::new(
+            b"#[derive(dep::DepClone, dep::DepCopy)]\n\
+              pub struct Unselected(pub u32);\n\
+              pub fn unselected(x: u32) -> bool {\n\
+                  dep::dep_matches!(x, 1)\n\
+              }\n\
+              #[derive(Clone, Copy)]\n\
+              pub struct Clean(pub u32);\n\
+              pub fn selected(c: Clean) -> u32 {\n\
+                  let copy = c;\n\
+                  if matches!(copy.0, 1) { copy.0.wrapping_add(1) } else { copy.0 }\n\
+              }\n",
+        );
+        let out = fix
+            .command()
+            .args(["--select=selected", &extern_arg])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "clean control must succeed: {out:?}");
+        let env = status(&out);
+        assert_eq!(env["status"], "captured", "clean control: {env}");
+    }
+    // Positive control: an `--assume-stub` helper whose uncaptured body calls a
+    // pruned-extern macro must not be falsely rejected by `check_fn_signature`.
+    {
+        let fix = Capture::new(
+            b"pub fn stubbed_helper(x: u32) -> bool {\n\
+                  dep::dep_matches!(x, 1)\n\
+              }\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  if stubbed_helper(x) { 1 } else { 0 }\n\
+              }\n",
+        );
+        let out = fix
+            .command()
+            .args(["--select=selected", "--assume-stub=stubbed_helper", &extern_arg])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "stubbed macro body must capture cleanly: {out:?}");
+        let env = status(&out);
+        assert_eq!(env["status"], "captured", "stubbed macro body: {env}");
+    }
+}
+
+/// Rust 2024 RPITIT traits synthesize `hir::MaybeOwner::Phantom` associated
+/// types without HIR nodes; `SelectedIsolationCheck` must audit the impl
+/// without panicking (ICE) when a selected item calls a clean method on the
+/// same impl.
+#[test]
+fn selected_unit_handles_rpitit_phantom_assoc_ty_without_ice() {
+    let sysroot_dir = sysroot();
+    let rustc_bin = sysroot_dir.join("bin/rustc");
+    let deps_dir = tempfile::tempdir().expect("create extern dependency dir");
+
+    let dep_rs = deps_dir.path().join("dep.rs");
+    std::fs::write(&dep_rs, b"pub fn dep_fn() -> u64 { 7 }\n").unwrap();
+    let dep_rlib = deps_dir.path().join("libdep.rlib");
+    let dep_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=dep",
+            "--crate-type=rlib",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&dep_rlib)
+        .output()
+        .expect("compile dep rlib");
+    assert!(dep_compile.status.success(), "compile dep rlib failed: {dep_compile:?}");
+
+    let fix = Capture::new(
+        b"pub fn unselected() -> u64 { dep::dep_fn() }\n\
+          pub struct S(pub u64);\n\
+          pub trait Foo {\n\
+              fn rpitit(&self) -> impl Copy;\n\
+              fn clean(&self) -> u64;\n\
+          }\n\
+          impl Foo for S {\n\
+              fn rpitit(&self) -> impl Copy {\n\
+                  self.0\n\
+              }\n\
+              fn clean(&self) -> u64 {\n\
+                  self.0.wrapping_add(1)\n\
+              }\n\
+          }\n\
+          pub fn selected(x: u64) -> u64 {\n\
+              let s = S(x);\n\
+              s.clean()\n\
+          }\n",
+    );
+    let out = fix
+        .command()
+        .args(["--select=selected", &format!("--extern=dep={}", dep_rlib.display())])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "RPITIT impl capture must succeed without ICE: {out:?}");
+    let env = status(&out);
+    assert_eq!(env["status"], "captured", "RPITIT impl capture: {env}");
+}
+
+#[test]
+fn selected_unit_extern_pruning_macro_and_attr_isolation_regressions() {
+    let sysroot_dir = sysroot();
+    let rustc_bin = sysroot_dir.join("bin/rustc");
+    let deps_dir = tempfile::tempdir().expect("create extern regression dependency dir");
+
+    let dep_rs = deps_dir.path().join("dep.rs");
+    std::fs::write(
+        &dep_rs,
+        b"pub type DepU64 = u64;\n\
+          pub fn dep_fn() -> u64 { 7 }\n\
+          pub use core::matches as dep_matches;\n\
+          pub use core::concat as dep_concat;\n\
+          pub use core::clone::Clone as DepClone;\n\
+          #[macro_export]\n\
+          macro_rules! dep_str {\n\
+              () => { \".text\" };\n\
+          }\n",
+    )
+    .unwrap();
+    let dep_rlib = deps_dir.path().join("libdep.rlib");
+    let dep_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=dep",
+            "--crate-type=rlib",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&dep_rlib)
+        .output()
+        .expect("compile dep rlib");
+    assert!(dep_compile.status.success(), "compile dep rlib failed: {dep_compile:?}");
+    let extern_arg = format!("--extern=dep={}", dep_rlib.display());
+
+    let pruned_cases: &[(&str, &str, &[u8])] = &[
+        // Sibling modules expanded from the same `macro_rules!` callsite share
+        // an identical `source_callsite()` span and must all be audited.
+        (
+            "macro_sibling_mods",
+            "b::selected",
+            b"macro_rules! wrap_two_mods {\n\
+                  () => {\n\
+                      pub mod b {\n\
+                          use dep::dep_matches as dm;\n\
+                          pub fn selected(x: u32) -> bool { dm!(x, 1) }\n\
+                      }\n\
+                      pub mod a {}\n\
+                  };\n\
+              }\n\
+              wrap_two_mods!();\n",
+        ),
+        // A macro defined outside `outer` expanding both a sibling inner
+        // module and `outer::selected` must still audit `outer`'s imports.
+        (
+            "macro_sibling_mod_and_outer_import",
+            "outer::selected",
+            b"macro_rules! gen_stuff {\n\
+                  ($m:ident) => {\n\
+                      pub mod inner {}\n\
+                      pub fn selected(x: u32) -> bool { $m!(x, 1) }\n\
+                  };\n\
+              }\n\
+              pub mod outer {\n\
+                  use dep::dep_matches as dm;\n\
+                  gen_stuff!(dm);\n\
+              }\n",
+        ),
+        // Block-scoped `use` inside a `fn` invoked via a local `macro_rules!`.
+        (
+            "fn_block_scoped_import_via_macro",
+            "outer::selected",
+            b"pub fn outer() {\n\
+                  use dep::dep_matches as dm;\n\
+                  macro_rules! call_dm { ($x:expr) => { dm!($x, 1) }; }\n\
+                  pub fn selected(x: u32) -> bool { call_dm!(x) }\n\
+              }\n",
+        ),
+        // Block-scoped `use` inside `const _: () = { ... }` invoked via macro.
+        (
+            "const_block_scoped_import_via_macro",
+            "entry",
+            b"pub struct S;\n\
+              const _: () = {\n\
+                  use dep::dep_matches as dm;\n\
+                  macro_rules! call_dm { ($x:expr) => { dm!($x, 1) }; }\n\
+                  impl S {\n\
+                      pub fn inner(x: u32) -> bool { call_dm!(x) }\n\
+                  }\n\
+              };\n\
+              pub fn entry(x: u32) -> bool { S::inner(x) }\n",
+        ),
+        // Block-scoped alias of a local module that re-exports a pruned macro.
+        (
+            "block_scoped_local_mod_reexport",
+            "outer::selected",
+            b"pub mod sub_reexport {\n\
+                  pub use dep::dep_matches as sub_m;\n\
+              }\n\
+              pub fn outer() {\n\
+                  use crate::sub_reexport as sr;\n\
+                  pub fn selected(x: u32) -> bool { sr::sub_m!(x, 1) }\n\
+              }\n",
+        ),
+        // Block-scoped `extern crate self as sa;` invoking a root re-export.
+        (
+            "block_scoped_extern_crate_self",
+            "outer::selected",
+            b"pub use dep::dep_matches as root_m;\n\
+              pub fn outer() {\n\
+                  extern crate self as sa;\n\
+                  pub fn selected(x: u32) -> bool { sa::root_m!(x, 1) }\n\
+              }\n",
+        ),
+        // Leading-`::` macro/attr paths routed via `extern crate self as ...;`.
+        (
+            "global_self_macro",
+            "selected",
+            b"extern crate self as self_alias;\n\
+              pub use dep::dep_matches as root_m;\n\
+              pub fn selected(x: u32) -> bool {\n\
+                  ::self_alias::root_m!(x, 1)\n\
+              }\n",
+        ),
+        (
+            "global_self_doc_attr",
+            "selected",
+            b"extern crate self as self_alias;\n\
+              pub use dep::dep_concat as root_concat;\n\
+              #[doc = ::self_alias::root_concat!(\"a\", \"b\")]\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  x.wrapping_add(1)\n\
+              }\n",
+        ),
+        (
+            "eager_concat_self",
+            "selected",
+            b"extern crate self as self_alias;\n\
+              pub use dep::dep_concat as root_concat;\n\
+              pub fn selected() -> usize {\n\
+                  concat!(\"p:\", ::self_alias::root_concat!(\"x\")).len()\n\
+              }\n",
+        ),
+        (
+            "global_nested_mod",
+            "selected",
+            b"extern crate self as self_alias;\n\
+              pub mod sub_reexport {\n\
+                  pub use dep::dep_matches as sub_m;\n\
+              }\n\
+              pub fn selected(x: u32) -> bool {\n\
+                  ::self_alias::sub_reexport::sub_m!(x, 1)\n\
+              }\n",
+        ),
+        (
+            "global_self_const_root",
+            "selected",
+            b"extern crate self as self_alias;\n\
+              pub use dep::dep_matches as root_m;\n\
+              pub const C_BAD: usize = if ::self_alias::root_m!(1u32, 1) { 10 } else { 20 };\n\
+              pub fn selected() -> usize {\n\
+                  C_BAD\n\
+              }\n",
+        ),
+        (
+            "global_self_enum_variant_attr",
+            "selected",
+            b"extern crate self as self_alias;\n\
+              pub use dep::dep_concat as root_concat;\n\
+              pub enum E {\n\
+                  #[doc = ::self_alias::root_concat!(\"v\")]\n\
+                  A,\n\
+                  B,\n\
+              }\n\
+              pub fn selected(e: E) -> u8 {\n\
+                  match e {\n\
+                      E::A => 1,\n\
+                      E::B => 2,\n\
+                  }\n\
+              }\n",
+        ),
+        // Curly-brace macro invocations in `impl`/`trait` headers before a
+        // spanless inner attribute referencing a pruned macro.
+        (
+            "impl_curly_macro_header_inner_attr",
+            "S::f",
+            b"macro_rules! id { ($t:ty) => { $t }; }\n\
+              pub struct S;\n\
+              impl id!{ S } {\n\
+                  #![unsafe(link_section = dep::dep_str!())]\n\
+                  pub fn f() -> u64 { 0 }\n\
+              }\n",
+        ),
+        (
+            "trait_where_curly_macro_header_inner_attr",
+            "selected",
+            b"macro_rules! id { ($t:ty) => { $t }; }\n\
+              pub trait T where id!{ u8 }: Sized {\n\
+                  #![unsafe(link_section = dep::dep_str!())]\n\
+                  fn f() -> u64 { 0 }\n\
+              }\n\
+              pub struct S;\n\
+              impl T for S {}\n\
+              pub fn selected() -> u64 { <S as T>::f() }\n",
+        ),
+        // Non-local `Drop::drop` (`std::io::BufWriter<LocalWriter>`) invoking
+        // a local `std::io::Write` impl that calls a pruned `--extern` crate
+        // inside a diverging auxiliary helper.
+        (
+            "drop_non_local_buf_writer_calls_local_write",
+            "selected",
+            b"pub struct LocalWriter;\n\
+              impl std::io::Write for LocalWriter {\n\
+                  fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {\n\
+                      let _ = dep::dep_fn();\n\
+                      Ok(buf.len())\n\
+                  }\n\
+                  fn flush(&mut self) -> std::io::Result<()> {\n\
+                      let _ = dep::dep_fn();\n\
+                      Ok(())\n\
+                  }\n\
+              }\n\
+              #[cold]\n\
+              fn diverge_drop() -> ! {\n\
+                  {\n\
+                      let _w: Option<std::io::BufWriter<LocalWriter>> = None;\n\
+                  }\n\
+                  loop {}\n\
+              }\n\
+              pub fn selected(x: u64) -> u64 {\n\
+                  if x == 0 { diverge_drop(); }\n\
+                  x\n\
+              }\n",
+        ),
+        // Nested higher-ranked `fn` pointer with outer escaping `ReBound`
+        // region in a generic ADT whose `where` bound selects a pruned impl.
+        (
+            "hrtb_nested_fn_ptr_guard_where_clause",
+            "selected",
+            b"pub trait BadBound {}\n\
+              impl BadBound for u8 {}\n\
+              pub trait Hidden { type Out; }\n\
+              impl<'a> Hidden for &'a u8 {\n\
+                  type Out = dep::DepU64;\n\
+              }\n\
+              pub struct Guard<'a, T: BadBound>(&'a T)\n\
+              where\n\
+                  &'a T: Hidden;\n\
+              pub fn selected(\n\
+                  _f: Option<for<'a> fn(for<'b> fn(Guard<'a, u8>, &'b u8))>,\n\
+              ) -> u64 {\n\
+                  0\n\
+              }\n",
+        ),
+        // Higher-ranked `fn` pointer carrying `Peekable<MyIter<'a>>` whose
+        // normalized concrete field type projects to a pruned `--extern` type.
+        (
+            "hrtb_fn_ptr_peekable_iter_field_projection",
+            "selected",
+            b"pub struct MyIter<'a>(&'a u8);\n\
+              impl<'a> Iterator for MyIter<'a> {\n\
+                  type Item = dep::DepU64;\n\
+                  fn next(&mut self) -> Option<Self::Item> { None }\n\
+              }\n\
+              pub fn selected(\n\
+                  _f: Option<for<'a> fn(core::iter::Peekable<MyIter<'a>>)>,\n\
+              ) -> u64 {\n\
+                  0\n\
+              }\n",
+        ),
+        // Submodule invoking crate-root `extern crate self as self_alias;`
+        // without leading `::` for a declarative macro or built-in derive.
+        (
+            "submod_unqualified_self_alias_macro",
+            "sub::selected",
+            b"extern crate self as self_alias;\n\
+              pub use dep::dep_matches as root_m;\n\
+              pub mod sub {\n\
+                  pub fn selected(x: u32) -> bool {\n\
+                      self_alias::root_m!(x, 1)\n\
+                  }\n\
+              }\n",
+        ),
+        (
+            "submod_unqualified_self_alias_derive",
+            "sub::selected",
+            b"extern crate self as self_alias;\n\
+              pub use dep::DepClone as RootClone;\n\
+              pub mod sub {\n\
+                  #[derive(self_alias::RootClone)]\n\
+                  pub struct S(pub u32);\n\
+                  pub fn selected(x: u32) -> u32 {\n\
+                      let s = S(x);\n\
+                      s.0\n\
+                  }\n\
+              }\n",
+        ),
+        // `dyn Trait<Out = Local>` projection bounds across non-`Self` args
+        // (`PartialEq<Self::Out>`), trait `where` clauses, and assoc `where`
+        // clauses must substitute `Self::Out -> Local` across all positions.
+        (
+            "dyn_trait_proj_partial_eq_bound",
+            "selected",
+            b"pub struct Local(u32);\n\
+              impl PartialEq for Local where dep::DepU64: Copy {\n\
+                  fn eq(&self, other: &Self) -> bool {\n\
+                      self.0 == other.0\n\
+                  }\n\
+              }\n\
+              pub trait Holder {\n\
+                  type Out: PartialEq;\n\
+              }\n\
+              #[cold]\n\
+              fn diverge_dyn() -> ! {\n\
+                  let _x: Option<&'static dyn Holder<Out = Local>> = None;\n\
+                  loop {}\n\
+              }\n\
+              pub fn selected(x: u64) -> u64 {\n\
+                  if x == 0 { diverge_dyn(); }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "dyn_trait_where_self_out_bound",
+            "selected",
+            b"pub trait Helper {}\n\
+              pub struct Local;\n\
+              impl Helper for Local where dep::DepU64: Copy {}\n\
+              pub trait Holder where Self::Out: Helper {\n\
+                  type Out;\n\
+              }\n\
+              #[cold]\n\
+              fn diverge_dyn() -> ! {\n\
+                  let _x: Option<&'static dyn Holder<Out = Local>> = None;\n\
+                  loop {}\n\
+              }\n\
+              pub fn selected(x: u64) -> u64 {\n\
+                  if x == 0 { diverge_dyn(); }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "dyn_trait_assoc_where_tuple_bound",
+            "selected",
+            b"pub trait Helper {}\n\
+              pub struct Local;\n\
+              impl Helper for (Local,) where dep::DepU64: Copy {}\n\
+              pub trait Holder {\n\
+                  type Out where (Self::Out,): Helper;\n\
+              }\n\
+              #[cold]\n\
+              fn diverge_dyn() -> ! {\n\
+                  let _x: Option<&'static dyn Holder<Out = Local>> = None;\n\
+                  loop {}\n\
+              }\n\
+              pub fn selected(x: u64) -> u64 {\n\
+                  if x == 0 { diverge_dyn(); }\n\
+                  x\n\
+              }\n",
+        ),
+        // GAT bounds mentioning `Self::Gat<'a>` in non-`Self` positions
+        // (`PartialEq<Self::Gat<'a>>`) must substitute `Self::Gat<'_>` across
+        // all positions.
+        (
+            "gat_partial_eq_bound",
+            "selected",
+            b"pub struct Local(u32);\n\
+              impl PartialEq for Local where dep::DepU64: Copy {\n\
+                  fn eq(&self, other: &Self) -> bool { self.0 == other.0 }\n\
+              }\n\
+              pub trait GatHolder {\n\
+                  type Gat<'a>: PartialEq;\n\
+                  fn ok(&self) -> u64 { 0 }\n\
+              }\n\
+              pub struct S;\n\
+              impl GatHolder for S {\n\
+                  type Gat<'a> = Local;\n\
+              }\n\
+              pub fn selected() -> u64 { S.ok() }\n",
+        ),
+        // Block-scoped `mod` inside `const _: () = { ... }` re-exporting a
+        // sysroot macro from a pruned `--extern` crate.
+        (
+            "block_scoped_mod_macro_reexport",
+            "selected",
+            b"pub struct S;\n\
+              const _: () = {\n\
+                  mod m {\n\
+                      pub use dep::dep_matches as dm;\n\
+                  }\n\
+                  impl S {\n\
+                      pub fn inner(x: u32) -> bool { m::dm!(x, 1) }\n\
+                  }\n\
+              };\n\
+              pub fn selected(x: u32) -> bool { S::inner(x) }\n",
+        ),
+        // CTFE-context closure containing a dead-branch `Drop` whose
+        // `Drop::drop` impl calls a pruned `--extern` crate must be caught via
+        // `check_mentioned_items` and `check_mir_body_inner`.
+        (
+            "ctfe_closure_dead_drop",
+            "selected",
+            b"pub struct DepDrop(pub u32);\n\
+              impl Drop for DepDrop {\n\
+                  fn drop(&mut self) { let _ = dep::dep_fn(); }\n\
+              }\n\
+              const C: usize = {\n\
+                  let _c = || {\n\
+                      if false {\n\
+                          let _d = DepDrop(0);\n\
+                      }\n\
+                  };\n\
+                  0\n\
+              };\n\
+              pub fn selected() -> usize { C }\n",
+        ),
+    ];
+
+    let mut failures = Vec::new();
+    for (label, selector, src) in pruned_cases {
+        let fix = Capture::new(src);
+        let out = fix
+            .command()
+            .args([&format!("--select={selector}"), &extern_arg])
+            .output()
+            .unwrap();
+        if out.status.code() != Some(1) {
+            failures.push(format!("{label}: expected exit 1, got {out:?}"));
+            continue;
+        }
+        let failure = status(&out);
+        if failure["status"] != "unsupported"
+            || !failure.to_string().contains("pruned external crate `dep`")
+        {
+            failures.push(format!("{label}: unexpected failure: {failure}"));
+            continue;
+        }
+        fix.assert_no_capture_artifacts();
+    }
+    // An unresolved concrete associated type must fail closed and never be
+    // cached as resolved by an earlier permissive attempt.
+    {
+        let fix = Capture::new(
+            b"pub trait HrTrait {\n\
+                  type Assoc;\n\
+              }\n\
+              pub fn selected() -> u64\n\
+              where\n\
+                  for<'a> &'a u8: HrTrait,\n\
+              {\n\
+                  let _p: core::marker::PhantomData<<&'static u8 as HrTrait>::Assoc> =\n\
+                      core::marker::PhantomData;\n\
+                  0\n\
+              }\n",
+        );
+        let out = fix.command().args(["--select=selected", &extern_arg]).output().unwrap();
+        if out.status.code() != Some(1) {
+            failures.push(format!("unresolved_assoc_ty: expected fail-closed refusal: {out:?}"));
+        } else {
+            let failure = status(&out);
+            if failure["status"] != "unsupported"
+                || !failure.to_string().contains("failed to resolve concrete")
+            {
+                failures.push(format!("unresolved_assoc_ty: unexpected diagnostic: {failure}"));
+            }
+            fix.assert_no_capture_artifacts();
+        }
+    }
+
+    // Positive controls: verify the tightened checks do not falsely reject
+    // clean selected items when unselected items or local modules shadow names.
+    let clean_cases: &[(&str, &str, &[u8])] = &[
+        (
+            "clean_submod_not_tainted_by_root_shadow",
+            "clean_inner::selected",
+            b"use dep::dep_matches as matches;\n\
+              pub fn unselected(x: u32) -> bool { matches!(x, 1) }\n\
+              pub mod clean_inner {\n\
+                  pub fn selected(x: u32) -> bool { matches!(x, 1) }\n\
+              }\n",
+        ),
+        (
+            "clean_global_core_not_tainted_by_local_mod_core",
+            "selected",
+            b"pub mod core {\n\
+                  pub use dep::dep_matches as matches;\n\
+              }\n\
+              pub fn selected(x: u32) -> bool {\n\
+                  ::core::matches!(x, 1)\n\
+              }\n",
+        ),
+        (
+            "clean_impl_curly_macro_header_sibling_method",
+            "S::f",
+            b"macro_rules! id { ($t:ty) => { $t }; }\n\
+              pub struct S;\n\
+              impl id!{ S } {\n\
+                  pub fn f() -> u64 { 0 }\n\
+                  pub fn unused() -> &'static str { dep::dep_str!() }\n\
+              }\n",
+        ),
+        (
+            "clean_dyn_proj_and_ctfe_closure",
+            "selected",
+            b"pub trait Helper {}\n\
+              pub struct Local(u32);\n\
+              impl PartialEq for Local {\n\
+                  fn eq(&self, other: &Self) -> bool { self.0 == other.0 }\n\
+              }\n\
+              impl Helper for (Local,) {}\n\
+              pub trait Holder where (Self::Out,): Helper {\n\
+                  type Out: PartialEq;\n\
+              }\n\
+              const C: usize = {\n\
+                  let _c = || 1usize;\n\
+                  0\n\
+              };\n\
+              #[cold]\n\
+              fn diverge_dyn() -> ! {\n\
+                  let _x: Option<&'static dyn Holder<Out = Local>> = None;\n\
+                  loop {}\n\
+              }\n\
+              pub fn selected(x: u64) -> u64 {\n\
+                  if x == 0 { diverge_dyn(); }\n\
+                  x.wrapping_add(C as u64)\n\
+              }\n",
+        ),
+    ];
+
+    for (label, selector, src) in clean_cases {
+        let fix = Capture::new(src);
+        let out = fix
+            .command()
+            .args([&format!("--select={selector}"), &extern_arg])
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            failures.push(format!("{label}: clean control must succeed: {out:?}"));
+            continue;
+        }
+        let env = status(&out);
+        if env["status"] != "captured" {
+            failures.push(format!("{label}: clean control unexpected status: {env}"));
+        }
+    }
+    // Inherent associated types (`#![feature(inherent_associated_types)]`)
+    // must neither ICE on `tcx.defaultness` nor skip auditing the instantiated
+    // RHS type.
+    {
+        let clean_iat = Capture::new(
+            b"#![feature(inherent_associated_types)]\n\
+              pub struct S;\n\
+              impl S {\n\
+                  pub type Clean = u32;\n\
+              }\n\
+              pub fn selected(x: S::Clean) -> u32 { x.wrapping_add(1) }\n",
+        );
+        let out = clean_iat
+            .command()
+            .args([
+                "--select=selected",
+                "--allow-unstable-feature=inherent_associated_types",
+                &extern_arg,
+            ])
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            failures.push(format!("inherent_assoc_ty_clean: expected capture: {out:?}"));
+        } else {
+            let env = status(&out);
+            if env["status"] != "captured" {
+                failures.push(format!("inherent_assoc_ty_clean: unexpected status: {env}"));
+            }
+        }
+
+        let bad_iat = Capture::new(
+            b"#![feature(inherent_associated_types)]\n\
+              pub struct S;\n\
+              impl S {\n\
+                  pub type Bad = dep::DepU64;\n\
+              }\n\
+              pub fn selected(x: S::Bad) -> u64 { x.wrapping_add(1) }\n",
+        );
+        let out = bad_iat
+            .command()
+            .args([
+                "--select=selected",
+                "--allow-unstable-feature=inherent_associated_types",
+                &extern_arg,
+            ])
+            .output()
+            .unwrap();
+        if out.status.code() != Some(1) {
+            failures.push(format!("inherent_assoc_ty_pruned: expected exit 1: {out:?}"));
+        } else {
+            let failure = status(&out);
+            if failure["status"] != "unsupported"
+                || !failure.to_string().contains("pruned external crate `dep`")
+            {
+                failures.push(format!("inherent_assoc_ty_pruned: unexpected failure: {failure}"));
+            }
+            bad_iat.assert_no_capture_artifacts();
+        }
+    }
+
+    // `include!`-nested invocations inside a submodule or block must resolve
+    // enclosing `mod` and block-scoped imports via `expn.parent`, while clean
+    // `include!` inside a submodule must not falsely inherit a shadowed root
+    // macro import.
+    {
+        for (label, selector, root_src, inc_name, inc_src, expect_pruned) in [
+            (
+                "include_submod_reexported_macro",
+                "m::selected",
+                b"pub mod m {\n\
+                    use dep::dep_matches as dm;\n\
+                    include!(\"sub_mod.rs\");\n\
+                  }\n" as &[u8],
+                "sub_mod.rs",
+                b"pub fn selected(x: u32) -> bool { dm!(x, 1) }\n" as &[u8],
+                true,
+            ),
+            (
+                "include_const_block_reexported_macro",
+                "selected",
+                b"pub struct S;\n\
+                  const _: () = {\n\
+                      use dep::dep_matches as dm;\n\
+                      include!(\"sub_const.rs\");\n\
+                  };\n\
+                  pub fn selected(x: u32) -> bool { S::inner(x) }\n" as &[u8],
+                "sub_const.rs",
+                b"{ impl S { pub fn inner(x: u32) -> bool { dm!(x, 1) } } }\n" as &[u8],
+                true,
+            ),
+            (
+                "include_clean_submod_not_tainted_by_root_shadow",
+                "clean_inner::selected",
+                b"use dep::dep_matches as matches;\n\
+                  pub fn unselected(x: u32) -> bool { matches!(x, 1) }\n\
+                  pub mod clean_inner {\n\
+                      include!(\"sub_clean.rs\");\n\
+                  }\n" as &[u8],
+                "sub_clean.rs",
+                b"pub fn selected(x: u32) -> bool { matches!(x, 1) }\n" as &[u8],
+                false,
+            ),
+        ] {
+            let fix = Capture::new(root_src);
+            let inc_path = fix.directory.path().join(inc_name);
+            std::fs::write(&inc_path, inc_src).unwrap();
+            let out = fix
+                .command()
+                .arg("--source-file")
+                .arg(&inc_path)
+                .args([&format!("--select={selector}"), &extern_arg])
+                .output()
+                .unwrap();
+            if expect_pruned {
+                if out.status.code() != Some(1) {
+                    failures.push(format!("{label}: expected exit 1, got {out:?}"));
+                } else {
+                    let failure = status(&out);
+                    if failure["status"] != "unsupported"
+                        || !failure.to_string().contains("pruned external crate `dep`")
+                    {
+                        failures.push(format!("{label}: unexpected failure: {failure}"));
+                    }
+                    fix.assert_no_capture_artifacts();
+                }
+            } else if !out.status.success() {
+                failures.push(format!("{label}: clean include control must succeed: {out:?}"));
+            } else {
+                let env = status(&out);
+                if env["status"] != "captured" {
+                    failures.push(format!("{label}: unexpected clean status: {env}"));
+                }
+            }
+        }
+    }
+
+    assert!(failures.is_empty(), "isolation regression failures:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn selected_unit_extern_pruning_union_copy_wf_and_trait_item_regressions() {
+    let sysroot_dir = sysroot();
+    let rustc_bin = sysroot_dir.join("bin/rustc");
+    let deps_dir = tempfile::tempdir().expect("create union/trait regression dep dir");
+
+    let dep_rs = deps_dir.path().join("dep.rs");
+    std::fs::write(
+        &dep_rs,
+        b"pub type DepU32 = u32;\n\
+          pub trait DepMarker {}\n\
+          impl DepMarker for () {}\n\
+          #[macro_export]\n\
+          macro_rules! sec { () => { \".text\" }; }\n",
+    )
+    .unwrap();
+    let dep_rlib = deps_dir.path().join("libdep.rlib");
+    let dep_compile = Command::new(&rustc_bin)
+        .current_dir(deps_dir.path())
+        .arg(&dep_rs)
+        .args([
+            "--edition=2024",
+            "--crate-name=dep",
+            "--crate-type=rlib",
+            "--target=x86_64-unknown-linux-gnu",
+            "--sysroot",
+        ])
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&dep_rlib)
+        .output()
+        .expect("compile dep rlib");
+    assert!(dep_compile.status.success(), "compile dep rlib failed: {dep_compile:?}");
+    let extern_arg = format!("--extern=dep={}", dep_rlib.display());
+
+    let mut failures = Vec::new();
+
+    // Cases that MUST fail closed because compilation/well-formedness depends
+    // on a pruned `--extern dep` Copy impl (union WF E0740) or trait item /
+    // associated type declaration/default.
+    let pruned_cases: &[(&str, &[&str], &[u8])] = &[
+        (
+            "union_size_of_sneaky_copy",
+            &["--select=selected"],
+            b"pub struct SneakyCopy(pub u32);\n\
+              impl Clone for SneakyCopy where (): dep::DepMarker {\n\
+                  fn clone(&self) -> Self { SneakyCopy(self.0) }\n\
+              }\n\
+              impl Copy for SneakyCopy where (): dep::DepMarker {}\n\
+              pub union SneakyUnion { pub a: SneakyCopy, pub b: u32 }\n\
+              const SZ: usize = core::mem::size_of::<SneakyUnion>();\n\
+              pub fn selected() -> usize { SZ }\n",
+        ),
+        (
+            "union_construct_other_field_sneaky_copy",
+            &["--select=selected"],
+            b"pub struct SneakyCopy(pub u32);\n\
+              impl Clone for SneakyCopy where (): dep::DepMarker {\n\
+                  fn clone(&self) -> Self { SneakyCopy(self.0) }\n\
+              }\n\
+              impl Copy for SneakyCopy where (): dep::DepMarker {}\n\
+              pub union SneakyUnion { pub a: SneakyCopy, pub b: u32 }\n\
+              pub fn selected() -> u32 {\n\
+                  let _u = SneakyUnion { b: 42 };\n\
+                  42\n\
+              }\n",
+        ),
+        (
+            "union_tuple_with_manually_drop_and_sneaky_copy",
+            &["--select=selected"],
+            b"pub struct NonCopy(pub u32);\n\
+              pub struct SneakyCopy(pub u32);\n\
+              impl Clone for SneakyCopy where (): dep::DepMarker {\n\
+                  fn clone(&self) -> Self { SneakyCopy(self.0) }\n\
+              }\n\
+              impl Copy for SneakyCopy where (): dep::DepMarker {}\n\
+              pub union TupleUnion {\n\
+                  pub a: (core::mem::ManuallyDrop<NonCopy>, SneakyCopy),\n\
+                  pub b: u32,\n\
+              }\n\
+              const SZ: usize = core::mem::size_of::<TupleUnion>();\n\
+              pub fn selected() -> usize { SZ }\n",
+        ),
+        (
+            "union_array_with_manually_drop_and_sneaky_copy",
+            &["--select=selected"],
+            b"pub struct NonCopy(pub u32);\n\
+              pub struct SneakyCopy(pub u32);\n\
+              impl Clone for SneakyCopy where (): dep::DepMarker {\n\
+                  fn clone(&self) -> Self { SneakyCopy(self.0) }\n\
+              }\n\
+              impl Copy for SneakyCopy where (): dep::DepMarker {}\n\
+              pub union ArrayUnion {\n\
+                  pub a: [(core::mem::ManuallyDrop<NonCopy>, SneakyCopy); 2],\n\
+                  pub b: u32,\n\
+              }\n\
+              const SZ: usize = core::mem::size_of::<ArrayUnion>();\n\
+              pub fn selected() -> usize { SZ }\n",
+        ),
+        (
+            "union_nested_copy_wrapper_struct",
+            &["--select=selected"],
+            b"pub struct SneakyCopy(pub u32);\n\
+              impl Clone for SneakyCopy where (): dep::DepMarker {\n\
+                  fn clone(&self) -> Self { SneakyCopy(self.0) }\n\
+              }\n\
+              impl Copy for SneakyCopy where (): dep::DepMarker {}\n\
+              pub struct WrapCopy(pub SneakyCopy);\n\
+              impl Clone for WrapCopy {\n\
+                  fn clone(&self) -> Self { WrapCopy(SneakyCopy(self.0.0)) }\n\
+              }\n\
+              impl Copy for WrapCopy {}\n\
+              pub union WrapUnion { pub a: WrapCopy, pub b: u32 }\n\
+              const SZ: usize = core::mem::size_of::<WrapUnion>();\n\
+              pub fn selected() -> usize { SZ }\n",
+        ),
+        (
+            "union_generic_always_copy_clone_dep",
+            &["--select=selected"],
+            b"pub struct AlwaysCopy<T>(core::marker::PhantomData<T>);\n\
+              impl<T> Clone for AlwaysCopy<T> where (): dep::DepMarker {\n\
+                  fn clone(&self) -> Self { AlwaysCopy(core::marker::PhantomData) }\n\
+              }\n\
+              impl<T> Copy for AlwaysCopy<T> {}\n\
+              pub union PolyUnion<T> { pub a: AlwaysCopy<T>, pub b: u32 }\n\
+              const SZ: usize = core::mem::size_of::<PolyUnion<u32>>();\n\
+              pub fn selected() -> usize { SZ }\n",
+        ),
+        (
+            "union_copy_struct_wrapping_manually_drop_sneaky_copy",
+            &["--select=selected"],
+            b"pub struct SneakyCopy(pub u32);\n\
+              impl Clone for SneakyCopy where (): dep::DepMarker {\n\
+                  fn clone(&self) -> Self { SneakyCopy(self.0) }\n\
+              }\n\
+              impl Copy for SneakyCopy where (): dep::DepMarker {}\n\
+              pub struct WrapMd<T>(\n\
+                  pub core::mem::ManuallyDrop<SneakyCopy>,\n\
+                  pub core::marker::PhantomData<T>,\n\
+              );\n\
+              impl<T> Clone for WrapMd<T> {\n\
+                  fn clone(&self) -> Self { *self }\n\
+              }\n\
+              impl<T> Copy for WrapMd<T> {}\n\
+              pub union PolyMdUnion<T> { pub a: WrapMd<T>, pub b: u32 }\n\
+              const SZ: usize = core::mem::size_of::<PolyMdUnion<u32>>();\n\
+              pub fn selected() -> usize { SZ }\n",
+        ),
+        (
+            "direct_select_trait_impl_method_dep_sig_and_where",
+            &["--select=<S as Tr>::selected"],
+            b"pub trait Tr {\n\
+                  fn selected(x: dep::DepU32) -> dep::DepU32 where (): dep::DepMarker;\n\
+              }\n\
+              pub struct S;\n\
+              impl Tr for S {\n\
+                  fn selected(x: u32) -> u32 { x }\n\
+              }\n",
+        ),
+        (
+            "direct_select_trait_impl_method_dep_type_alias_only",
+            &["--select=<S as Tr>::selected"],
+            b"pub trait Tr {\n\
+                  fn selected(x: dep::DepU32) -> dep::DepU32;\n\
+              }\n\
+              pub struct S;\n\
+              impl Tr for S {\n\
+                  fn selected(x: u32) -> u32 { x }\n\
+              }\n",
+        ),
+        (
+            "stub_trait_impl_method_dep_where",
+            &["--select=caller", "--assume-stub=<S as Tr>::stubbed"],
+            b"pub trait Tr {\n\
+                  fn stubbed(x: u32) -> u32 where (): dep::DepMarker;\n\
+              }\n\
+              pub struct S;\n\
+              impl Tr for S {\n\
+                  fn stubbed(x: u32) -> u32 { x }\n\
+              }\n\
+              pub fn caller(x: u32) -> u32 { <S as Tr>::stubbed(x) }\n",
+        ),
+        (
+            "direct_select_trait_impl_self_assoc_ty_where",
+            &["--select=<S as Tr>::selected"],
+            b"pub trait Tr {\n\
+                  type Out where (): dep::DepMarker;\n\
+                  fn selected(x: u32) -> u32;\n\
+              }\n\
+              pub struct S;\n\
+              impl Tr for S {\n\
+                  type Out = u32;\n\
+                  fn selected(x: u32) -> u32 { x as Self::Out }\n\
+              }\n",
+        ),
+        (
+            "outside_fn_qpath_resolved_assoc_ty_where",
+            &["--select=selected"],
+            b"pub trait Tr {\n\
+                  type Out where (): dep::DepMarker;\n\
+              }\n\
+              pub struct S;\n\
+              impl Tr for S {\n\
+                  type Out = u32;\n\
+              }\n\
+              pub fn selected(x: u32) -> u32 { x as <S as Tr>::Out }\n",
+        ),
+        (
+            "direct_select_trait_impl_assoc_ty_default",
+            &[
+                "--select=<S as Tr>::selected",
+                "--allow-unstable-feature=associated_type_defaults",
+            ],
+            b"#![feature(associated_type_defaults)]\n\
+              pub trait Tr {\n\
+                  type Out = dep::DepU32;\n\
+                  fn selected(x: u32) -> u32;\n\
+              }\n\
+              pub struct S;\n\
+              impl Tr for S {\n\
+                  fn selected(x: u32) -> u32 { x as Self::Out }\n\
+              }\n",
+        ),
+        (
+            "direct_select_trait_impl_unused_assoc_ty_default",
+            &[
+                "--select=<S as Tr>::selected",
+                "--allow-unstable-feature=associated_type_defaults",
+            ],
+            b"#![feature(associated_type_defaults)]\n\
+              pub trait Tr {\n\
+                  type Out = dep::DepU32;\n\
+                  fn selected(x: u32) -> u32;\n\
+              }\n\
+              pub struct S;\n\
+              impl Tr for S {\n\
+                  fn selected(x: u32) -> u32 { x }\n\
+              }\n",
+        ),
+        (
+            "outside_fn_qpath_resolved_assoc_ty_default_via_dep_bounded_empty_impl",
+            &["--select=selected", "--allow-unstable-feature=associated_type_defaults"],
+            b"#![feature(associated_type_defaults)]\n\
+              pub trait Tr {\n\
+                  type Out = u32;\n\
+              }\n\
+              pub struct S;\n\
+              impl Tr for S where (): dep::DepMarker {}\n\
+              pub fn selected(x: u32) -> u32 { x as <S as Tr>::Out }\n",
+        ),
+        (
+            "instantiate_generic_trait_impl_supertrait_dep",
+            &[r#"--instantiate={"path":"<Wrap<T> as Tr>::selected","args":["u32"]}"#],
+            b"pub trait Super {}\n\
+              pub struct Wrap<T>(pub T);\n\
+              impl Super for Wrap<u32> where (): dep::DepMarker {}\n\
+              pub trait Tr: Super {\n\
+                  fn selected(x: u32) -> u32;\n\
+              }\n\
+              impl<T> Tr for Wrap<T> where Wrap<T>: Super {\n\
+                  fn selected(x: u32) -> u32 { x }\n\
+              }\n",
+        ),
+        (
+            "instantiate_generic_trait_impl_assoc_ty_item_bound_dep",
+            &[r#"--instantiate={"path":"<Wrap<T> as Tr>::selected","args":["u32"]}"#],
+            b"pub trait Marker {}\n\
+              pub struct Tag<T>(core::marker::PhantomData<T>);\n\
+              impl<T> Marker for Tag<T> where (): dep::DepMarker {}\n\
+              pub struct Wrap<T>(pub T);\n\
+              pub trait Tr {\n\
+                  type Out: Marker;\n\
+                  fn selected(x: u32) -> u32;\n\
+              }\n\
+              impl<T> Tr for Wrap<T> {\n\
+                  type Out = Tag<T>;\n\
+                  fn selected(x: u32) -> u32 { x }\n\
+              }\n",
+        ),
+        (
+            "nested_generic_fn_uncalled_poly_trait_call_and_bound",
+            &["--select=selected"],
+            b"pub trait Helper {\n\
+                  fn touch() {}\n\
+              }\n\
+              impl<T> Helper for (T,) where (): dep::DepMarker {}\n\
+              pub struct RequireHelper<T: Helper>(core::marker::PhantomData<T>);\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  fn inner<T>(_: RequireHelper<(T,)>) {\n\
+                      <(T,) as Helper>::touch();\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_generic_fn_uncalled_poly_trait_call_only",
+            &["--select=selected"],
+            b"pub trait Helper {\n\
+                  fn touch() {}\n\
+              }\n\
+              impl<T> Helper for (T,) where (): dep::DepMarker {}\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  fn inner<T>() {\n\
+                      <(T,) as Helper>::touch();\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_generic_struct_poly_adt_predicate",
+            &["--select=selected"],
+            b"pub trait Helper {}\n\
+              impl<T> Helper for (T,) where (): dep::DepMarker {}\n\
+              pub struct RequireHelper<T: Helper>(core::marker::PhantomData<T>);\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  struct Local<T>(RequireHelper<(T,)>);\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_generic_impl_poly_supertrait",
+            &["--select=selected"],
+            b"pub trait Helper {}\n\
+              impl<T> Helper for (T,) where (): dep::DepMarker {}\n\
+              pub trait Sub: Helper {}\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  impl<T> Sub for (T,) {}\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_generic_fn_poly_impl_assoc_ty_item_bound_dep",
+            &["--select=selected"],
+            b"pub trait Marker {}\n\
+              pub struct Tag<T>(core::marker::PhantomData<T>);\n\
+              impl<T> Marker for Tag<T> where (): dep::DepMarker {}\n\
+              pub trait Tr {\n\
+                  type Out: Marker;\n\
+                  fn touch() {}\n\
+              }\n\
+              impl<T> Tr for (T,) {\n\
+                  type Out = Tag<T>;\n\
+              }\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  fn inner<T>() {\n\
+                      <(T,) as Tr>::touch();\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_poly_impl_assoc_ty_item_bound_dep",
+            &["--select=selected"],
+            b"pub trait Marker {}\n\
+              pub struct Tag<T>(core::marker::PhantomData<T>);\n\
+              impl<T> Marker for Tag<T> where (): dep::DepMarker {}\n\
+              pub trait Tr {\n\
+                  type Out: Marker;\n\
+              }\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  impl<T> Tr for (T,) {\n\
+                      type Out = Tag<T>;\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_poly_impl_cross_assoc_ty_item_bound_dep",
+            &["--select=selected"],
+            b"pub trait MyEq<Rhs> {}\n\
+              pub struct TagA<T>(core::marker::PhantomData<T>);\n\
+              pub struct TagB<T>(core::marker::PhantomData<T>);\n\
+              impl<T> MyEq<TagA<T>> for TagB<T> where (): dep::DepMarker {}\n\
+              pub trait Tr {\n\
+                  type A;\n\
+                  type B: MyEq<Self::A>;\n\
+              }\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  impl<T> Tr for (T,) {\n\
+                      type A = TagA<T>;\n\
+                      type B = TagB<T>;\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_poly_impl_gat_assoc_ty_item_bound_dep",
+            &["--select=selected"],
+            b"pub trait GatHelper {}\n\
+              pub struct Tag<T>(core::marker::PhantomData<T>);\n\
+              impl<T, X> GatHelper for Tag<(T, X)> where (): dep::DepMarker {}\n\
+              pub trait GatTr {\n\
+                  type Out<X>: GatHelper;\n\
+              }\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  impl<T> GatTr for (T,) {\n\
+                      type Out<X> = Tag<(T, X)>;\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_poly_impl_trait_where_clause_dep",
+            &["--select=selected"],
+            b"pub trait Marker {}\n\
+              pub struct Tag<T: ?Sized>(core::marker::PhantomData<T>);\n\
+              impl<T> Marker for Tag<(T,)> where (): dep::DepMarker {}\n\
+              pub trait WhereTr\n\
+              where\n\
+                  Tag<Self>: Marker,\n\
+              {\n\
+                  fn touch() {}\n\
+              }\n\
+              impl<T> WhereTr for (T,) {}\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  fn inner<T>() {\n\
+                      <(T,) as WhereTr>::touch();\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_generic_fn_concrete_self_poly_trait_item_attr_dep",
+            &["--select=selected"],
+            b"pub trait Helper {\n\
+                  fn m<U>();\n\
+              }\n\
+              impl Helper for () {\n\
+                  #[unsafe(link_section = dep::sec!())]\n\
+                  fn m<U>() {}\n\
+              }\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  fn inner<T>() {\n\
+                      <() as Helper>::m::<T>();\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_generic_fn_concrete_self_poly_trait_item_default_attr_dep",
+            &["--select=selected"],
+            b"pub trait Helper {\n\
+                  #[unsafe(link_section = dep::sec!())]\n\
+                  fn m<U>() {}\n\
+              }\n\
+              impl Helper for () {}\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  fn inner<T>() {\n\
+                      <() as Helper>::m::<T>();\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+    ];
+
+    for (label, extra_args, src) in pruned_cases {
+        let fix = Capture::new(src);
+        let out = fix
+            .command()
+            .args(*extra_args)
+            .arg(&extern_arg)
+            .output()
+            .unwrap();
+        if out.status.code() != Some(1) {
+            failures.push(format!("{label}: expected exit 1, got {out:?}"));
+            continue;
+        }
+        let failure = status(&out);
+        if failure["status"] != "unsupported"
+            || !failure.to_string().contains("pruned external crate `dep`")
+        {
+            failures.push(format!("{label}: unexpected failure: {failure}"));
+        }
+        fix.assert_no_capture_artifacts();
+    }
+
+    // Positive precision controls that MUST still succeed cleanly.
+    let clean_cases: &[(&str, &[&str], &[u8])] = &[
+        (
+            "union_clean_manually_drop_and_ref",
+            &["--select=selected"],
+            b"pub struct NonCopy(pub u32);\n\
+              #[allow(dead_code)]\n\
+              pub struct UnusedDepCopy(pub u32);\n\
+              impl Clone for UnusedDepCopy where (): dep::DepMarker {\n\
+                  fn clone(&self) -> Self { UnusedDepCopy(self.0) }\n\
+              }\n\
+              impl Copy for UnusedDepCopy where (): dep::DepMarker {}\n\
+              pub union CleanUnion<'a> {\n\
+                  pub a: core::mem::ManuallyDrop<NonCopy>,\n\
+                  pub b: &'a mut NonCopy,\n\
+                  pub c: u32,\n\
+              }\n\
+              const SZ: usize = core::mem::size_of::<CleanUnion<'static>>();\n\
+              pub fn selected() -> usize { SZ }\n",
+        ),
+        (
+            "union_clean_maybe_uninit_non_copy",
+            &["--select=selected"],
+            b"pub struct NonCopy(pub u32);\n\
+              const SZ: usize = core::mem::size_of::<core::mem::MaybeUninit<NonCopy>>();\n\
+              pub fn selected() -> usize { SZ }\n",
+        ),
+        (
+            "direct_select_clean_trait_impl_with_unrelated_dep_sibling_and_assoc_ty",
+            &["--select=<S as CleanTr>::clean_selected"],
+            b"pub trait UnrelatedTarget {\n\
+                  type Out where (): dep::DepMarker;\n\
+              }\n\
+              pub trait CleanTr {\n\
+                  type Out;\n\
+                  fn clean_selected(x: u32) -> u32;\n\
+                  fn unrelated_dep_sibling(x: dep::DepU32) -> dep::DepU32 where (): dep::DepMarker;\n\
+              }\n\
+              pub struct S;\n\
+              impl CleanTr for S {\n\
+                  type Out = u32;\n\
+                  fn clean_selected(x: u32) -> u32 { x as Self::Out }\n\
+                  fn unrelated_dep_sibling(x: dep::DepU32) -> dep::DepU32 { x }\n\
+              }\n",
+        ),
+        (
+            "nested_clean_generic_fn_and_struct",
+            &["--select=selected"],
+            b"pub trait CleanHelper {\n\
+                  fn touch() {}\n\
+              }\n\
+              impl<T> CleanHelper for (T,) {}\n\
+              pub struct CleanRequire<T: CleanHelper>(core::marker::PhantomData<T>);\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  struct Local<T>(CleanRequire<(T,)>);\n\
+                  fn inner<T>(_: CleanRequire<(T,)>) {\n\
+                      <(T,) as CleanHelper>::touch();\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+        (
+            "nested_clean_poly_impl_assoc_ty_gat_and_concrete_self_poly_item",
+            &["--select=selected"],
+            b"pub trait CleanPolyTr {\n\
+                  type Out: Copy;\n\
+                  fn touch() {}\n\
+              }\n\
+              impl<T: Copy> CleanPolyTr for (T,) {\n\
+                  type Out = (T, u32);\n\
+              }\n\
+              pub trait CleanPolyGat {\n\
+                  type Out<X: Copy>: Copy;\n\
+                  fn touch() {}\n\
+              }\n\
+              impl<T: Copy> CleanPolyGat for (T,) {\n\
+                  type Out<X: Copy> = (T, X);\n\
+              }\n\
+              pub trait CleanConcreteHelper {\n\
+                  fn m<U>();\n\
+                  fn unused_dep_sibling() {}\n\
+              }\n\
+              impl CleanConcreteHelper for () {\n\
+                  fn m<U>() {}\n\
+                  #[unsafe(link_section = dep::sec!())]\n\
+                  fn unused_dep_sibling() {}\n\
+              }\n\
+              pub fn selected(x: u32) -> u32 {\n\
+                  fn inner<T: Copy>() {\n\
+                      <(T,) as CleanPolyTr>::touch();\n\
+                      <(T,) as CleanPolyGat>::touch();\n\
+                      <() as CleanConcreteHelper>::m::<T>();\n\
+                  }\n\
+                  x\n\
+              }\n",
+        ),
+    ];
+
+    for (label, extra_args, src) in clean_cases {
+        let fix = Capture::new(src);
+        let out = fix
+            .command()
+            .args(*extra_args)
+            .arg(&extern_arg)
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            failures.push(format!("{label}: clean control must succeed: {out:?}"));
+            continue;
+        }
+        let env = status(&out);
+        if env["status"] != "captured" {
+            failures.push(format!("{label}: clean control unexpected status: {env}"));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "union Copy WF / trait item isolation regression failures:\n{}",
+        failures.join("\n")
+    );
 }

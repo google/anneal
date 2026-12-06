@@ -555,12 +555,15 @@ fn collect_generic_params<'tcx>(
 /// Upstream `try_plant_decl_into_local_module`: "Even if underscore names
 /// cannot be looked up, we still need to add them to modules".
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_resolve/src/imports.rs#L612-L614
+/// Collect traversed module/reexport `DefId`s for the selected reading of a
+/// module path, failing closed on ambiguity or mismatched namespace/kind.
 fn lookup_module_child_defs<'tcx>(
     tcx: TyCtxt<'tcx>,
     mod_did: DefId,
     seg: &str,
     is_last: bool,
     display_path: &str,
+    traversed_defs: &mut Vec<DefId>,
 ) -> Result<Vec<(DefKind, DefId)>, String> {
     if seg == "_" {
         return Ok(Vec::new());
@@ -601,6 +604,16 @@ fn lookup_module_child_defs<'tcx>(
     for child in children.iter().filter(|child| names_type(child)) {
         match child.res {
             Res::Def(kind, next_did) if matches_wanted_kind(kind) => {
+                if !traversed_defs.contains(&next_did) {
+                    traversed_defs.push(next_did);
+                }
+                for reexport in &child.reexport_chain {
+                    if let Some(reexport_did) = reexport.id()
+                        && !traversed_defs.contains(&reexport_did)
+                    {
+                        traversed_defs.push(reexport_did);
+                    }
+                }
                 if !hits.contains(&(kind, next_did)) {
                     hits.push((kind, next_did));
                 }
@@ -628,11 +641,16 @@ fn walk_module_path<'tcx>(
     root: DefId,
     rest: &[String],
     display_path: &str,
+    traversed_defs: &mut Vec<DefId>,
 ) -> Result<Option<(DefKind, DefId)>, String> {
     let mut curr_did = root;
+    if !traversed_defs.contains(&root) {
+        traversed_defs.push(root);
+    }
     for (idx, seg) in rest.iter().enumerate() {
         let is_last = idx + 1 == rest.len();
-        let hits = lookup_module_child_defs(tcx, curr_did, seg, is_last, display_path)?;
+        let hits =
+            lookup_module_child_defs(tcx, curr_did, seg, is_last, display_path, traversed_defs)?;
         match hits.as_slice() {
             [] => return Ok(None),
             [hit] if is_last => return Ok(Some(*hit)),
@@ -708,6 +726,7 @@ fn resolve_adt_or_alias_def<'tcx>(
     tcx: TyCtxt<'tcx>,
     leading_colons: bool,
     segments: &[String],
+    audit: &mut ArgLoweringAudit<'tcx>,
 ) -> Result<(DefKind, DefId), String> {
     if segments.is_empty() {
         return Err("empty type path in generic argument".into());
@@ -768,9 +787,19 @@ fn resolve_adt_or_alias_def<'tcx>(
     let spellable = readings.iter().all(|(root, _)| root.is_local());
     let mut hits: Vec<(DefKind, DefId)> = Vec::new();
     for &(root, rest) in &readings {
-        let hit = match walk_module_path(tcx, root, rest, &display_path)? {
+        let mut walk_defs = Vec::new();
+        let hit = match walk_module_path(tcx, root, rest, &display_path, &mut walk_defs)? {
             None if spellable => local_def_spelled(tcx, rest, &display_path)?,
-            walked => walked,
+            walked => {
+                if walked.is_some() {
+                    for did in walk_defs {
+                        if !audit.path_defs.contains(&did) {
+                            audit.path_defs.push(did);
+                        }
+                    }
+                }
+                walked
+            }
         };
         if let Some(hit) = hit
             && !hits.contains(&hit)
@@ -881,11 +910,19 @@ fn lower_const_arg<'tcx>(
     }
 }
 
+#[derive(Default)]
+struct ArgLoweringAudit<'tcx> {
+    defs: Vec<(DefId, GenericArgsRef<'tcx>)>,
+    pre_norm_tys: Vec<Ty<'tcx>>,
+    path_defs: Vec<DefId>,
+}
+
 fn lower_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: ty::TypingEnv<'tcx>,
     ast: &MonoTyAst,
     depth: usize,
+    audit: &mut ArgLoweringAudit<'tcx>,
 ) -> Result<Ty<'tcx>, String> {
     if depth > MAX_AST_DEPTH {
         return Err("type nesting exceeds maximum depth".into());
@@ -919,31 +956,32 @@ fn lower_ty<'tcx>(
         MonoTyAst::Tuple(elems) => {
             let tys: Vec<Ty<'tcx>> = elems
                 .iter()
-                .map(|e| lower_ty(tcx, typing_env, e, depth + 1))
+                .map(|e| lower_ty(tcx, typing_env, e, depth + 1, audit))
                 .collect::<Result<_, _>>()?;
             Ty::new_tup(tcx, &tys)
         }
         MonoTyAst::Array(elem, len) => {
-            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1)?;
+            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1, audit)?;
             Ty::new_array(tcx, elem_ty, *len)
         }
         MonoTyAst::Slice(elem) => {
-            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1)?;
+            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1, audit)?;
             Ty::new_slice(tcx, elem_ty)
         }
         MonoTyAst::Ref { mutable, elem } => {
-            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1)?;
+            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1, audit)?;
             let mutbl = if *mutable { ty::Mutability::Mut } else { ty::Mutability::Not };
             Ty::new_ref(tcx, tcx.lifetimes.re_static, elem_ty, mutbl)
         }
         MonoTyAst::RawPtr { mutable, elem } => {
-            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1)?;
+            let elem_ty = lower_ty(tcx, typing_env, elem, depth + 1, audit)?;
             let mutbl = if *mutable { ty::Mutability::Mut } else { ty::Mutability::Not };
             Ty::new_ptr(tcx, elem_ty, mutbl)
         }
         MonoTyAst::Adt { leading_colons, path, args } => {
-            let (kind, did) = resolve_adt_or_alias_def(tcx, *leading_colons, path)?;
-            let g_args = build_generic_args(tcx, typing_env, did, args, depth + 1)?;
+            let (kind, did) = resolve_adt_or_alias_def(tcx, *leading_colons, path, audit)?;
+            let g_args = build_generic_args(tcx, typing_env, did, args, depth + 1, audit)?;
+            audit.defs.push((did, g_args));
             if kind == DefKind::TyAlias {
                 // Form the type a use of the alias lowers to, as upstream
                 // `lower_path_segment` does: "Type aliases defined in crates
@@ -958,6 +996,7 @@ fn lower_ty<'tcx>(
                 } else {
                     tcx.type_of(did).instantiate(tcx, g_args)
                 };
+                audit.pre_norm_tys.push(lowered.skip_norm_wip());
                 normalize_use_site_ty(tcx, typing_env, lowered, "type alias", || {
                     crate::extract::canonical_def_path_with_args(tcx, did, g_args)
                 })?
@@ -974,6 +1013,7 @@ fn build_generic_args<'tcx>(
     def_id: DefId,
     raw_args: &[MonoArgAst],
     depth: usize,
+    audit: &mut ArgLoweringAudit<'tcx>,
 ) -> Result<GenericArgsRef<'tcx>, String> {
     if depth > MAX_AST_DEPTH {
         return Err("generic argument nesting exceeds maximum depth".into());
@@ -1039,7 +1079,7 @@ fn build_generic_args<'tcx>(
                         crate::extract::canonical_def_path(tcx, def_id)
                     ));
                 };
-                let concrete_ty = lower_ty(tcx, typing_env, ty_ast, depth + 1)?;
+                let concrete_ty = lower_ty(tcx, typing_env, ty_ast, depth + 1, audit)?;
                 built.push(concrete_ty.into());
             }
             ty::GenericParamDefKind::Const { .. } => {
@@ -1300,9 +1340,25 @@ fn verify_predicates_and_wf<'tcx>(
 
 pub(crate) struct ResolvedMonoBody<'tcx> {
     pub(crate) instance: Instance<'tcx>,
+    /// Pre-dispatch local callable named by the request (may be a trait method
+    /// when `resolved_local` is the selected impl method).
+    pub(crate) target_local: LocalDefId,
+    /// Pre-dispatch concrete generic arguments supplied for `target_local`.
+    pub(crate) target_args: GenericArgsRef<'tcx>,
     pub(crate) resolved_local: LocalDefId,
     pub(crate) body: mir::Body<'tcx>,
     pub(crate) typing_env: ty::TypingEnv<'tcx>,
+    /// All type/alias definitions and their concrete arguments resolved while
+    /// lowering explicit `--instantiate` arguments (before non-lazy type
+    /// aliases normalize away).
+    pub(crate) arg_defs: Vec<(DefId, GenericArgsRef<'tcx>)>,
+    /// Pre-normalization instantiated types lowered for explicit
+    /// `--instantiate` type aliases (preserving unnormalized associated-type
+    /// projections before `normalize_use_site_ty` erases them).
+    pub(crate) pre_norm_arg_tys: Vec<Ty<'tcx>>,
+    /// Crate/module and `ModChild::reexport_chain` definitions traversed while
+    /// resolving explicit `--instantiate` type-path arguments.
+    pub(crate) arg_path_defs: Vec<DefId>,
 }
 
 /// Resolve and monomorphize a concrete instantiation `(path, args)` of a local
@@ -1327,9 +1383,16 @@ pub(crate) fn instantiate_body<'tcx>(
     let target_local = resolve_callable_def_id(tcx, path)?;
     let target_def = target_local.to_def_id();
     let typing_env = ty::TypingEnv::fully_monomorphized();
-    let args = build_generic_args(tcx, typing_env, target_def, &parsed_args, 0)?;
+    let mut audit = ArgLoweringAudit::default();
+    let args = build_generic_args(tcx, typing_env, target_def, &parsed_args, 0, &mut audit)?;
     let instance = resolve_concrete_instance(tcx, target_def, args, path)?;
-    instantiate_resolved(tcx, instance)
+    let mut resolved = instantiate_resolved(tcx, instance)?;
+    resolved.target_local = target_local;
+    resolved.target_args = args;
+    resolved.arg_defs = audit.defs;
+    resolved.pre_norm_arg_tys = audit.pre_norm_tys;
+    resolved.arg_path_defs = audit.path_defs;
+    Ok(resolved)
 }
 
 /// Resolve the instance that a call of the crate-local callable `target_def`
@@ -1465,7 +1528,17 @@ pub(crate) fn instantiate_resolved<'tcx>(
         ));
     }
 
-    Ok(ResolvedMonoBody { instance, resolved_local, body: inst_body, typing_env })
+    Ok(ResolvedMonoBody {
+        instance,
+        target_local: resolved_local,
+        target_args: instance.args,
+        resolved_local,
+        body: inst_body,
+        typing_env,
+        arg_defs: Vec::new(),
+        pre_norm_arg_tys: Vec::new(),
+        arg_path_defs: Vec::new(),
+    })
 }
 
 #[cfg(test)]
