@@ -28,6 +28,7 @@ public import Anneal.Stdlib.Array
 public import Anneal.Stdlib.Ptr
 public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
+public import Anneal.Stdlib.SliceExt
 
 public section
 
@@ -46,6 +47,7 @@ open Anneal.Stdlib.Array
 open Anneal.Stdlib.Ptr
 open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
+open Anneal.Stdlib.SliceExt
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -54,7 +56,8 @@ Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
-`Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, and `NumAlign`).
+`Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`, and
+`SliceExt`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -498,6 +501,23 @@ private theorem pureStdlibResultV2_ret_unique {b : Body} {q : Query}
       (reachesV2_to_head hR2) hD2
   injection hOut with hRet
   injection hRet
+
+private theorem pureStdlibAbortV2_not_returned {b : Body} {q : Query}
+    {v : Val}
+    (hAbort : PureStdlibAbortV2 b q)
+    (hRet : PureStdlibAbortResultV2 b q v) : False := by
+  let ⟨hWf1, hBeh1, _⟩ := hAbort
+  let ⟨_, hBeh2, _⟩ := hRet
+  let ⟨⟨s0, hInit, _⟩, _⟩ := hWf1
+  unfold BehaviorV2 ReachesResultV2 at hBeh1 hBeh2
+  rw [hInit] at hBeh1 hBeh2
+  let ⟨s1, hR1, hD1⟩ := hBeh1
+  let ⟨s2, hR2, hD2⟩ := hBeh2
+  have hOut : TerminalOut.aborted q.callerMem =
+      TerminalOut.returned ⟨v, q.callerMem⟩ :=
+    reachesV2Head_det_done (reachesV2_to_head hR1) hD1
+      (reachesV2_to_head hR2) hD2
+  cases hOut
 
 /-- Canary 8 (Negative soundness): falsified postconditions for `Slice` and
 `Convert` (`Ordering::reverse`, overflowing `TryFrom`, non-empty `is_empty`,
@@ -2485,6 +2505,345 @@ theorem canary_num_align_negative_soundness :
     (by rw [hUSz2]; decide) hAlignOvfBound
   exact ⟨hBadIm, hBadDiv, hBadNm, hBadOvfAdd, hBadOvfSub, hBadOvfMul,
     hBadAlign, hUbDiv0, hUbNm0, hUbNmOvf, hUbAlign0, hUbAlignOvf⟩
+
+/-- Six-byte mutable, 2-byte-aligned caller allocation holding three `u16`
+elements `[10, 20, 30]` at `allocId = 2`. -/
+@[expose] noncomputable def sliceU16MutAlloc : Allocation :=
+  { allocId := 2
+    bytes := [.init 10, .init 0, .init 20, .init 0, .init 30, .init 0]
+    alignLog2 := 1
+    mutability := .mut
+    live := true }
+
+@[expose] noncomputable def sliceU16MutCm : CallerMemory := ⟨[sliceU16MutAlloc]⟩
+
+private theorem sliceU16MutCm_valid : validCallerMemory sliceU16MutCm = true :=
+  rfl
+
+/-- Positive and boundary operational canaries for `Anneal.Stdlib.SliceExt`
+`get_unchecked*` wrappers (`RangeTo`, `RangeFrom`, `Range`, and single-element
+index), covering shared `[u8]` subslices, empty boundaries (`..0`, `3..`,
+`3..3`), and multi-byte `&mut [u16]` element strides. -/
+theorem canary_sliceExt_get_unchecked :
+    PureStdlibResultV2 (sliceGetUncheckedRangeToBody .shared .i8 false)
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .rangeTo 2],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 0, .isize⟩ 2) ∧
+    PureStdlibResultV2 (sliceGetUncheckedRangeToBody .shared .i8 false)
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .rangeTo 0],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 0, .isize⟩ 0) ∧
+    PureStdlibResultV2 (sliceGetUncheckedRangeFromBody .shared .i8 false)
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .rangeFrom 1],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 1, .isize⟩ 2) ∧
+    PureStdlibResultV2 (sliceGetUncheckedRangeFromBody .shared .i8 false)
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .rangeFrom 3],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 3, .isize⟩ 0) ∧
+    PureStdlibResultV2 (sliceGetUncheckedRangeBody .shared .i8 false)
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .range 1 3],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 1, .isize⟩ 2) ∧
+    PureStdlibResultV2 (sliceGetUncheckedRangeBody .mut .i16 false)
+      { args := [.slicePtr ⟨some 2, 0, .isize⟩ 3, .range 1 3],
+        callerMem := sliceU16MutCm }
+      (.slicePtr ⟨some 2, 2, .isize⟩ 2) ∧
+    PureStdlibResultV2 (sliceGetUncheckedRangeBody .mut .i16 false)
+      { args := [.slicePtr ⟨some 2, 0, .isize⟩ 3, .range 3 3],
+        callerMem := sliceU16MutCm }
+      (.slicePtr ⟨some 2, 6, .isize⟩ 0) ∧
+    PureStdlibResultV2 (sliceGetUncheckedIndexBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .scalar (mkUint .isize 1)],
+        callerMem := slice3Cm }
+      (.ptr ⟨some 1, 1, .isize⟩) ∧
+    PureStdlibResultV2 (sliceGetUncheckedIndexBody .mut (.int .i16 false))
+      { args := [.slicePtr ⟨some 2, 0, .isize⟩ 3, .scalar (mkUint .isize 2)],
+        callerMem := sliceU16MutCm }
+      (.ptr ⟨some 2, 4, .isize⟩) := by
+  have hIdx1 : (truncateBits .isize (mkUint .isize 1).bits).toNat = 1 := by
+    change uintVal (mkUint .isize 1) = 1
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hIdx2 : (truncateBits .isize (mkUint .isize 2).bits).toNat = 2 := by
+    change uintVal (mkUint .isize 2) = 2
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  exact ⟨sliceGetUncheckedRangeTo_u8_exec_ok .shared slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 2 slice3Cm_valid rfl slice3_ref_valid (by decide),
+    sliceGetUncheckedRangeTo_u8_exec_ok .shared slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 0 slice3Cm_valid rfl slice3_ref_valid (by decide),
+    sliceGetUncheckedRangeFrom_u8_exec_ok .shared slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 1 slice3Cm_valid rfl slice3_ref_valid (by decide),
+    sliceGetUncheckedRangeFrom_u8_exec_ok .shared slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 3 slice3Cm_valid rfl slice3_ref_valid (by decide),
+    sliceGetUncheckedRange_u8_exec_ok .shared slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 1 3 slice3Cm_valid rfl slice3_ref_valid
+      (by decide) (by decide),
+    sliceGetUncheckedRange_exec_ok .mut .i16 false sliceU16MutCm
+      ⟨some 2, 0, .isize⟩ ⟨some 2, 2, .isize⟩ 3 1 3
+      sliceU16MutCm_valid rfl rfl (by decide) (by decide) rfl rfl,
+    sliceGetUncheckedRange_exec_ok .mut .i16 false sliceU16MutCm
+      ⟨some 2, 0, .isize⟩ ⟨some 2, 6, .isize⟩ 3 3 3
+      sliceU16MutCm_valid rfl rfl (by decide) (by decide) rfl rfl,
+    sliceGetUncheckedIndex_exec_ok .shared (.int .i8 false) ⟨1, 0⟩ slice3Cm
+      ⟨some 1, 0, .isize⟩ ⟨some 1, 1, .isize⟩ 3 (mkUint .isize 1)
+      slice3Cm_valid rfl rfl (checkValV2_mkUint .isize 1) slice3_ref_valid
+      (by rw [hIdx1]; decide) rfl (by rw [hIdx1]; rfl) rfl,
+    sliceGetUncheckedIndex_exec_ok .mut (.int .i16 false) ⟨2, 1⟩ sliceU16MutCm
+      ⟨some 2, 0, .isize⟩ ⟨some 2, 4, .isize⟩ 3 (mkUint .isize 2)
+      sliceU16MutCm_valid rfl rfl (checkValV2_mkUint .isize 2) rfl
+      (by rw [hIdx2]; decide) rfl (by rw [hIdx2]; rfl) rfl⟩
+
+/-- Positive, boundary, and `--panic abort` operational canaries for
+`CoreCallOp.sliceIndexRange` and `CoreCallOp.sliceIndexRangeFrom` on both slice
+(`&[u8]`) and array (`&mut [u16; 3]`, ZST `&[(); 5]`) receivers. -/
+theorem canary_sliceExt_index_range :
+    PureStdlibResultV2 (sliceIndexRangeBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .range 1 3],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 1, .isize⟩ 2) ∧
+    PureStdlibAbortResultV2 (sliceIndexRangeBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .range 0 3],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 0, .isize⟩ 3) ∧
+    PureStdlibAbortV2 (sliceIndexRangeBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .range 2 1],
+        callerMem := slice3Cm } ∧
+    PureStdlibAbortV2 (sliceIndexRangeBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .range 0 4],
+        callerMem := slice3Cm } ∧
+    PureStdlibAbortResultV2 (arrayIndexRangeBody .mut (.int .i16 false) 3)
+      { args := [.ptr ⟨some 2, 0, .isize⟩, .range 1 3],
+        callerMem := sliceU16MutCm }
+      (.slicePtr ⟨some 2, 2, .isize⟩ 2) ∧
+    PureStdlibResultV2 (arrayIndexRangeBody .shared .unit 5)
+      { args := [.ptr ⟨none, 1, .isize⟩, .range 1 4],
+        callerMem := emptyCm }
+      (.slicePtr ⟨none, 1, .isize⟩ 3) ∧
+    PureStdlibAbortV2 (arrayIndexRangeBody .mut (.int .i16 false) 3)
+      { args := [.ptr ⟨some 2, 0, .isize⟩, .range 1 4],
+        callerMem := sliceU16MutCm } ∧
+    PureStdlibAbortResultV2 (sliceIndexRangeFromBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .rangeFrom 1],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 1, .isize⟩ 2) ∧
+    PureStdlibResultV2 (sliceIndexRangeFromBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .rangeFrom 3],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 3, .isize⟩ 0) ∧
+    PureStdlibAbortV2 (sliceIndexRangeFromBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .rangeFrom 4],
+        callerMem := slice3Cm } ∧
+    PureStdlibAbortResultV2 (arrayIndexRangeFromBody .mut (.int .i16 false) 3)
+      { args := [.ptr ⟨some 2, 0, .isize⟩, .rangeFrom 2],
+        callerMem := sliceU16MutCm }
+      (.slicePtr ⟨some 2, 4, .isize⟩ 1) ∧
+    PureStdlibAbortV2 (arrayIndexRangeFromBody .mut (.int .i16 false) 3)
+      { args := [.ptr ⟨some 2, 0, .isize⟩, .rangeFrom 4],
+        callerMem := sliceU16MutCm } :=
+  ⟨sliceIndexRange_u8_exec_with_ok .shared .unwind true slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 1 3 slice3Cm_valid rfl slice3_ref_valid
+      (by decide) (by decide),
+    sliceIndexRange_u8_exec_with_ok .shared .abort false slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 0 3 slice3Cm_valid rfl slice3_ref_valid
+      (by decide) (by decide),
+    sliceIndexRange_aborts_of_oob .shared (.int .i8 false) slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 2 1 slice3Cm_valid rfl rfl slice3_ref_valid
+      (Or.inl (by decide)),
+    sliceIndexRange_aborts_of_oob .shared (.int .i8 false) slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 0 4 slice3Cm_valid rfl rfl slice3_ref_valid
+      (Or.inr (by decide)),
+    arrayIndexRange_exec_abort_ok .mut (.int .i16 false) 3 ⟨2, 1⟩ sliceU16MutCm
+      ⟨some 2, 0, .isize⟩ ⟨some 2, 2, .isize⟩ 1 3
+      sliceU16MutCm_valid (by decide) rfl rfl rfl rfl rfl
+      (by decide) (by decide) rfl rfl rfl,
+    arrayIndexRange_exec_ok .shared .unit 5 ⟨0, 0⟩ emptyCm
+      ⟨none, 1, .isize⟩ ⟨none, 1, .isize⟩ 1 4
+      emptyCm_valid (by decide) rfl rfl rfl rfl rfl
+      (by decide) (by decide) rfl rfl rfl,
+    arrayIndexRange_aborts_of_oob .mut (.int .i16 false) 3 sliceU16MutCm
+      ⟨some 2, 0, .isize⟩ 1 4 sliceU16MutCm_valid (by decide) rfl rfl rfl rfl rfl
+      (Or.inr (by decide)),
+    sliceIndexRangeFrom_u8_exec_with_ok .shared .abort false slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 1 slice3Cm_valid rfl slice3_ref_valid (by decide),
+    sliceIndexRangeFrom_u8_exec_with_ok .shared .unwind true slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 3 slice3Cm_valid rfl slice3_ref_valid (by decide),
+    sliceIndexRangeFrom_aborts_of_gt .shared (.int .i8 false) slice3Cm
+      ⟨some 1, 0, .isize⟩ 3 4 slice3Cm_valid rfl rfl slice3_ref_valid
+      (by decide),
+    arrayIndexRangeFrom_exec_abort_ok .mut (.int .i16 false) 3 ⟨2, 1⟩
+      sliceU16MutCm ⟨some 2, 0, .isize⟩ ⟨some 2, 4, .isize⟩ 2
+      sliceU16MutCm_valid (by decide) rfl rfl rfl rfl rfl (by decide)
+      rfl rfl rfl,
+    arrayIndexRangeFrom_aborts_of_gt .mut (.int .i16 false) 3 sliceU16MutCm
+      ⟨some 2, 0, .isize⟩ 4 sliceU16MutCm_valid (by decide) rfl rfl rfl rfl rfl
+      (by decide)⟩
+
+/-- Pure spec laws and direct `CoreDispatchV2` / `CoreContracts` UB and
+fail-closed witnesses for `Anneal.Stdlib.SliceExt`: subslice composition,
+`split_at` agreement, out-of-bounds `get_unchecked*` `.error .undefined`,
+forbidden `&T` -> `&mut T` mutability upgrades, and array lengths `≥ 2^64`
+failing closed with `.fault .unsupported`. -/
+theorem canary_sliceExt_spec_and_bridges :
+    specSliceSubslice ([10, 20, 30, 40] : List Nat) (1 + 1) (1 + 3) =
+      some [30, 40] ∧
+    (specSliceRangeTo ([10, 20, 30] : List Nat) 2 = some [10, 20] ∧
+      specSliceRangeFrom ([10, 20, 30] : List Nat) 2 = some [30] ∧
+      ([10, 20] : List Nat) ++ [30] = [10, 20, 30]) ∧
+    execCoreCallOp (entryMemoryWithCaller slice3Cm) .sliceGetUncheckedRangeTo
+      [(.ref .shared (.slice (.int .i8 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 3),
+       (.rangeTo (.int .isize false), .rangeTo 4)]
+      (.ref .shared (.slice (.int .i8 false))) = .error .undefined ∧
+    execCoreCallOp (entryMemoryWithCaller slice3Cm) .sliceGetUncheckedRangeFrom
+      [(.ref .shared (.slice (.int .i8 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 3),
+       (.rangeFrom (.int .isize false), .rangeFrom 4)]
+      (.ref .shared (.slice (.int .i8 false))) = .error .undefined ∧
+    execCoreCallOp (entryMemoryWithCaller slice3Cm) .sliceGetUncheckedRange
+      [(.ref .shared (.slice (.int .i8 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 3),
+       (.range (.int .isize false), .range 2 1)]
+      (.ref .shared (.slice (.int .i8 false))) = .error .undefined ∧
+    execCoreCallOp (entryMemoryWithCaller slice3Cm) .sliceGetUncheckedIndex
+      [(.ref .shared (.slice (.int .i8 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 3),
+       (.int .isize false, .scalar (mkUint .isize 3))]
+      (.ref .shared (.int .i8 false)) = .error .undefined ∧
+    execCoreCallOp (entryMemoryWithCaller slice3Cm) .sliceGetUncheckedRangeTo
+      [(.ref .shared (.slice (.int .i8 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 3),
+       (.rangeTo (.int .isize false), .rangeTo 2)]
+      (.ref .mut (.slice (.int .i8 false))) = .error .undefined ∧
+    execCoreCallOp (entryMemoryWithCaller slice3Cm) .sliceGetUncheckedIndex
+      [(.ref .shared (.slice (.int .i8 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 3),
+       (.int .isize false, .scalar (mkUint .isize 0))]
+      (.ref .mut (.int .i8 false)) = .error .undefined ∧
+    execCoreContractOpOutcome (entryMemoryWithCaller sliceU16MutCm)
+      (.sliceIndexRange .mut (.int .i16 false))
+      [(.ref .shared (.array (.int .i16 false) 3), .ptr ⟨some 2, 0, .isize⟩),
+       (.range (.int .isize false), .range 0 2)]
+      (.ref .mut (.slice (.int .i16 false))) = .fault .undefined ∧
+    execCoreContractOpOutcome (entryMemoryWithCaller emptyCm)
+      (.sliceIndexRange .shared .unit)
+      [(.ref .shared (.array .unit (Nat.pow 2 64)), .ptr ⟨none, 1, .isize⟩),
+       (.range (.int .isize false), .range 0 0)]
+      (.ref .shared (.slice .unit)) = .fault .unsupported := by
+  have hIdx3 : (truncateBits .isize (mkUint .isize 3).bits).toNat = 3 := by
+    change uintVal (mkUint .isize 3) = 3
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  refine ⟨specSliceSubslice_compose (xs := ([10, 20, 30, 40] : List Nat))
+      (mid := [20, 30, 40]) (out := [30, 40]) (s1 := 1) (e1 := 4) (s2 := 1)
+      (e2 := 3) rfl rfl,
+    specSliceRangeTo_rangeFrom_of_splitAt
+      (xs := ([10, 20, 30] : List Nat)) (mid := 2) rfl,
+    coreCall_sliceGetUncheckedRangeTo_ub_of_gt rfl slice3_ref_valid (by decide),
+    coreCall_sliceGetUncheckedRangeFrom_ub_of_gt rfl slice3_ref_valid (by decide),
+    coreCall_sliceGetUncheckedRange_ub_of_oob rfl slice3_ref_valid
+      (Or.inl (by decide)),
+    coreCall_sliceGetUncheckedIndex_ub_of_ge rfl rfl slice3_ref_valid
+      (by rw [hIdx3]; decide),
+    coreCall_sliceGetUncheckedRangeTo_ub_mut_upgrade,
+    coreCall_sliceGetUncheckedIndex_ub_mut_upgrade rfl, ?_, ?_⟩
+  · rw [execCoreContractOpOutcome_sliceIndexRange_array]
+    exact execArraySubsliceOutcome_ub_mut_upgrade (by decide) rfl
+  · rw [execCoreContractOpOutcome_sliceIndexRange_array]
+    exact execArraySubsliceOutcome_unsupported_of_ge_pow64 (Nat.le_refl _)
+
+/-- Negative soundness canaries for `Anneal.Stdlib.SliceExt`: wrong return
+lengths or byte strides are refutable via `pureStdlibResultV2_ret_unique`,
+out-of-bounds `sliceIndexRange` / `sliceIndexRangeFrom` calls (slice and array)
+cannot return cleanly, and in-bounds calls cannot abort. -/
+theorem canary_sliceExt_negative :
+    (¬ PureStdlibResultV2 (sliceGetUncheckedRangeToBody .shared .i8 false)
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .rangeTo 2],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 0, .isize⟩ 3)) ∧
+    (¬ PureStdlibResultV2 (sliceGetUncheckedRangeFromBody .shared .i8 false)
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .rangeFrom 1],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 0, .isize⟩ 2)) ∧
+    (¬ PureStdlibResultV2 (sliceGetUncheckedRangeBody .mut .i16 false)
+      { args := [.slicePtr ⟨some 2, 0, .isize⟩ 3, .range 1 3],
+        callerMem := sliceU16MutCm }
+      (.slicePtr ⟨some 2, 1, .isize⟩ 2)) ∧
+    (¬ PureStdlibResultV2 (sliceGetUncheckedIndexBody .mut (.int .i16 false))
+      { args := [.slicePtr ⟨some 2, 0, .isize⟩ 3, .scalar (mkUint .isize 2)],
+        callerMem := sliceU16MutCm }
+      (.ptr ⟨some 2, 2, .isize⟩)) ∧
+    (¬ PureStdlibAbortResultV2 (sliceIndexRangeBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .range 2 1],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 2, .isize⟩ 0)) ∧
+    (¬ PureStdlibAbortResultV2 (arrayIndexRangeBody .mut (.int .i16 false) 3)
+      { args := [.ptr ⟨some 2, 0, .isize⟩, .range 1 4],
+        callerMem := sliceU16MutCm }
+      (.slicePtr ⟨some 2, 2, .isize⟩ 3)) ∧
+    (¬ PureStdlibAbortResultV2 (sliceIndexRangeFromBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .rangeFrom 4],
+        callerMem := slice3Cm }
+      (.slicePtr ⟨some 1, 4, .isize⟩ 0)) ∧
+    (¬ PureStdlibAbortResultV2 (arrayIndexRangeFromBody .mut (.int .i16 false) 3)
+      { args := [.ptr ⟨some 2, 0, .isize⟩, .rangeFrom 4],
+        callerMem := sliceU16MutCm }
+      (.slicePtr ⟨some 2, 8, .isize⟩ 0)) ∧
+    (¬ PureStdlibAbortV2 (sliceIndexRangeBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3, .range 0 3],
+        callerMem := slice3Cm }) ∧
+    (¬ PureStdlibAbortV2 (arrayIndexRangeBody .mut (.int .i16 false) 3)
+      { args := [.ptr ⟨some 2, 0, .isize⟩, .range 1 3],
+        callerMem := sliceU16MutCm }) ∧
+    (¬ PureStdlibAbortV2 (arrayIndexRangeFromBody .mut (.int .i16 false) 3)
+      { args := [.ptr ⟨some 2, 0, .isize⟩, .rangeFrom 2],
+        callerMem := sliceU16MutCm }) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_sliceExt_get_unchecked.1 hBad
+    injection hEq with _ hLen
+    exact (by decide : (2 : UInt64).toNat ≠ (3 : UInt64).toNat)
+      (congrArg UInt64.toNat hLen)
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_sliceExt_get_unchecked.2.2.1 hBad
+    injection hEq with hPtr _
+    injection hPtr with _ hOff _
+    exact (by decide : (1 : UInt64).toNat ≠ (0 : UInt64).toNat)
+      (congrArg UInt64.toNat hOff)
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_sliceExt_get_unchecked.2.2.2.2.2.1 hBad
+    injection hEq with hPtr _
+    injection hPtr with _ hOff _
+    exact (by decide : (2 : UInt64).toNat ≠ (1 : UInt64).toNat)
+      (congrArg UInt64.toNat hOff)
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_sliceExt_get_unchecked.2.2.2.2.2.2.2.2 hBad
+    injection hEq with hPtr
+    injection hPtr with _ hOff _
+    exact (by decide : (4 : UInt64).toNat ≠ (2 : UInt64).toNat)
+      (congrArg UInt64.toNat hOff)
+  · intro hBad
+    exact pureStdlibAbortV2_not_returned
+      canary_sliceExt_index_range.2.2.1 hBad
+  · intro hBad
+    exact pureStdlibAbortV2_not_returned
+      canary_sliceExt_index_range.2.2.2.2.2.2.1 hBad
+  · intro hBad
+    exact pureStdlibAbortV2_not_returned
+      canary_sliceExt_index_range.2.2.2.2.2.2.2.2.2.1 hBad
+  · intro hBad
+    exact pureStdlibAbortV2_not_returned
+      canary_sliceExt_index_range.2.2.2.2.2.2.2.2.2.2.2 hBad
+  · intro hBad
+    exact pureStdlibAbortV2_not_returned hBad
+      canary_sliceExt_index_range.2.1
+  · intro hBad
+    exact pureStdlibAbortV2_not_returned hBad
+      canary_sliceExt_index_range.2.2.2.2.1
+  · intro hBad
+    exact pureStdlibAbortV2_not_returned hBad
+      canary_sliceExt_index_range.2.2.2.2.2.2.2.2.2.2.1
 
 end Anneal.Stdlib.Canaries
 
