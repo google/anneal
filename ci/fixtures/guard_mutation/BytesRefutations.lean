@@ -2142,4 +2142,118 @@ theorem refute_bytes_v2_eval_const_lit_nonzero_zero :
       .error .undefined :=
   rfl
 
+/-- Memory for nested wide-reference (`&&str`, `&&[u8]`, `& &mut [u8]`)
+refutations:
+- allocation 1: 2-byte mutable buffer `[65, 66]` (`"AB"`);
+- allocation 2: 2-byte shared buffer `[65, 66]`;
+- allocation 3: 16-byte slot holding a wide pointer `(alloc 1, off 0, len 2)`;
+- allocation 4: 16-byte slot holding a wide pointer `(alloc 2, off 0, len 2)`;
+- allocation 5: 16-byte slot holding an OOB wide pointer
+  `(alloc 1, off 0, len 3)`;
+- allocation 6: 8-byte (too-short) slot holding only the pointer half of a wide
+  reference. -/
+private noncomputable def nestedWideRefMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 65 none, .init 66 none], live := true },
+    { allocId := 2, alignLog2 := 0, mutability := .shared,
+      bytes := [.init 65 none, .init 66 none], live := true },
+    { allocId := 3, alignLog2 := 3, mutability := .shared,
+      bytes := List.replicate 8 (.init 0 (some 1)) ++
+        [.init 2 none] ++ List.replicate 7 (.init 0 none),
+      live := true },
+    { allocId := 4, alignLog2 := 3, mutability := .shared,
+      bytes := List.replicate 8 (.init 0 (some 2)) ++
+        [.init 2 none] ++ List.replicate 7 (.init 0 none),
+      live := true },
+    { allocId := 5, alignLog2 := 3, mutability := .shared,
+      bytes := List.replicate 8 (.init 0 (some 1)) ++
+        [.init 3 none] ++ List.replicate 7 (.init 0 none),
+      live := true },
+    { allocId := 6, alignLog2 := 3, mutability := .shared,
+      bytes := List.replicate 8 (.init 0 (some 1)), live := true }]
+  nextAllocId := 7
+}
+
+/-- Guards `bytes_v2_ref_valid_nested_str_shared_only`,
+`bytes_v2_ref_valid_nested_str_slot_bounds`, and
+`bytes_v2_ref_valid_nested_str_inner`: `&&str` admits only a shared outer
+reference to a live 16-byte slot holding an in-bounds initialized `&str`. -/
+theorem refute_bytes_v2_ref_valid_nested_str :
+    refValidInMem nestedWideRefMem .mut (.ref .shared .str)
+        (.ptr ⟨some 4, 0, .isize⟩) = .error .unsupported ∧
+    refValidInMem nestedWideRefMem .shared (.ref .mut .str)
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .unsupported ∧
+    refValidInMem nestedWideRefMem .shared (.ref .shared .str)
+        (.ptr ⟨some 6, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedWideRefMem .shared (.ref .shared .str)
+        (.ptr ⟨some 5, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedWideRefMem .shared (.ref .shared .str)
+        (.ptr ⟨some 4, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `bytes_v2_ref_valid_nested_slice_shared_only`,
+`bytes_v2_ref_valid_nested_slice_slot_bounds`,
+`bytes_v2_ref_valid_nested_slice_inner`, and
+`bytes_v2_ref_valid_nested_slice_inner_mut`: `&&[u8]` and `& &mut [u8]` admit
+only a shared outer reference to a live 16-byte slot holding a valid inner
+slice reference whose mutability matches the inner backing allocation. -/
+theorem refute_bytes_v2_ref_valid_nested_slice :
+    refValidInMem nestedWideRefMem .mut (.ref .shared (.slice (.int .i8 false)))
+        (.ptr ⟨some 4, 0, .isize⟩) = .error .unsupported ∧
+    refValidInMem nestedWideRefMem .shared
+        (.ref .shared (.slice (.ref .shared (.int .i8 false))))
+        (.ptr ⟨some 4, 0, .isize⟩) = .error .unsupported ∧
+    refValidInMem nestedWideRefMem .shared (.ref .shared (.slice (.int .i8 false)))
+        (.ptr ⟨some 6, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedWideRefMem .shared (.ref .shared (.slice (.int .i8 false)))
+        (.ptr ⟨some 5, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedWideRefMem .shared (.ref .mut (.slice (.int .i8 false)))
+        (.ptr ⟨some 4, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedWideRefMem .shared (.ref .mut (.slice (.int .i8 false)))
+        (.ptr ⟨some 3, 0, .isize⟩) = .ok () ∧
+    refValidInMem nestedWideRefMem .shared (.ref .shared (.slice (.int .i8 false)))
+        (.ptr ⟨some 4, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Memory where allocation 2 is a 16-byte (align 8) `&[Box<[u64]>]` slot
+pointing at allocation 1 (a 1-element slice of `Box<[u64]>`), whose
+`Box<[u64]>` has length 2 (`2 * 8 = 16` bytes, align 8) and cycles back to the
+outer slot allocation 2. Allocation 3 holds a distinct 16-byte `[u64; 2]`
+buffer, allocation 4 holds a `Box<[u64]>` pointing at allocation 3 (`len = 2`),
+and allocation 5 holds `&[Box<[u64]>]` pointing at allocation 4 (`len = 1`). -/
+private noncomputable def nestedSliceBoxAliasMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 2)) ++
+        [.init 2 none] ++ List.replicate 7 (.init 0 none),
+      live := true },
+    { allocId := 2, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 1)) ++
+        [.init 1 none] ++ List.replicate 7 (.init 0 none),
+      live := true },
+    { allocId := 3, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 16 (.init 7 none), live := true },
+    { allocId := 4, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 3)) ++
+        [.init 2 none] ++ List.replicate 7 (.init 0 none),
+      live := true },
+    { allocId := 5, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 4)) ++
+        [.init 1 none] ++ List.replicate 7 (.init 0 none),
+      live := true }]
+  nextAllocId := 6
+}
+
+/-- Guard `bytes_v2_ref_valid_nested_slice_outer_alias`: a heap buffer owned by
+an element of `&&[Box<[u64]>]` cannot alias the outer reference slot. -/
+theorem refute_bytes_v2_ref_valid_nested_slice_outer_alias :
+    refValidInMem nestedSliceBoxAliasMem .shared
+        (.ref .shared (.slice (.box (.slice (.int .i64 false)))))
+        (.ptr ⟨some 2, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedSliceBoxAliasMem .shared
+        (.ref .shared (.slice (.box (.slice (.int .i64 false)))))
+        (.ptr ⟨some 5, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

@@ -462,6 +462,18 @@ impl Ty {
     pub const fn is_const_raw_ptr(&self) -> bool {
         matches!(self, Self::RawPtr { mutability: Mutability::Shared, .. })
     }
+
+    /// Whether `self` is or contains a two-level reference (`&&T`, `& &mut T`,
+    /// `&&[T]`, `& &mut [T]`, `&&str`), matching
+    /// `Trusted.MirSemantics.tyHasNestedRefV2`.
+    pub fn has_nested_ref_v2(&self) -> bool {
+        match self {
+            Self::Ref { pointee, .. } => matches!(pointee.as_ref(), Self::Ref { .. }),
+            Self::Tuple { fields } => fields.iter().any(Self::has_nested_ref_v2),
+            Self::Option { elem } => elem.has_nested_ref_v2(),
+            _ => false,
+        }
+    }
 }
 
 /// Place projection element matching `Trusted.MirAst.ProjectionElem`.

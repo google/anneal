@@ -1436,19 +1436,90 @@ fn option_box_str_v2_layout_matches_wide_box_str() {
 }
 
 #[test]
-fn str_ref_rejected_in_nested_ref_and_ref_enum_v2() {
+fn str_and_slice_refs_admitted_in_nested_ref_locals_and_rejected_in_ref_enum_v2() {
+    let u8_ty = Ty::Int(IntTy {
+        width: IntWidth::I8,
+        signed: false,
+    });
     let shared_str = Ty::Ref {
         mutability: Mutability::Shared,
         pointee: Box::new(Ty::Str),
     };
-    assert!(shared_str.is_supported_v2_local());
-    assert!(!shared_str.is_ref_enum_field_v2());
-
-    let nested_str = Ty::Ref {
-        mutability: Mutability::Shared,
-        pointee: Box::new(shared_str),
+    let mut_str = Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Str),
     };
-    assert!(!nested_str.is_supported_v2_local());
+    let shared_slice = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice {
+            elem: Box::new(u8_ty.clone()),
+        }),
+    };
+    let mut_slice = Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Slice {
+            elem: Box::new(u8_ty.clone()),
+        }),
+    };
+    assert!(shared_str.is_supported_v2_local());
+    assert!(!mut_str.is_supported_v2_local());
+    assert!(!shared_str.is_ref_enum_field_v2());
+    assert!(!shared_slice.is_ref_enum_field_v2());
+
+    // Intra-body `&&str`, `&&[T]`, and `& &mut [T]` are admitted locals (and
+    // still flagged by `has_nested_ref_v2` so signatures refuse them).
+    for inner in [&shared_str, &shared_slice, &mut_slice] {
+        let nested = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(inner.clone()),
+        };
+        assert!(nested.is_supported_v2_local(), "{nested:?}");
+        assert!(nested.has_nested_ref_v2(), "{nested:?}");
+        assert_eq!(nested.v2_layout(), Some((8, 3)));
+    }
+
+    // `& &mut str`, `&mut &str`, `&mut &[T]`, `&mut &mut [T]`, `&&[&u8]`, and
+    // `&&&str` remain rejected fail-closed.
+    let bad_nested = [
+        Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(mut_str),
+        },
+        Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(shared_str.clone()),
+        },
+        Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(shared_slice.clone()),
+        },
+        Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(mut_slice),
+        },
+        Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice {
+                    elem: Box::new(Ty::Ref {
+                        mutability: Mutability::Shared,
+                        pointee: Box::new(u8_ty),
+                    }),
+                }),
+            }),
+        },
+        Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(shared_str),
+            }),
+        },
+    ];
+    for ty in &bad_nested {
+        assert!(!ty.is_supported_v2_local(), "unexpectedly admitted {ty:?}");
+    }
 }
 
 #[test]

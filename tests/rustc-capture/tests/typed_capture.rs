@@ -1039,12 +1039,25 @@ fn tuple_aggregate_empty() {
 
 #[test]
 fn tuple_aggregate_non_empty() {
-    let fixture = Capture::new(b"pub fn selected(x: u64) -> (u64, u64) { (x, x) }\n");
-    let output = fixture.selected_command().output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(fixture.manifest()["program"]["mir_profile_version"], 2);
-    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
-    assert!(lean.contains("Trusted.MirAst.Rvalue.aggregateTuple"), "{lean}");
+    // `(int, bool)` stays `ir::Ty::Tuple` (`OverflowPair`), so constructing it
+    // emits `Rvalue.aggregateTuple`; owned non-overflow primitive tuples such
+    // as `(u64, u64)` lower to layout-verified synthetic structs
+    // (`Rvalue.aggregateStruct`).
+    let overflow_fixture =
+        Capture::new(b"pub fn selected(x: u64, b: bool) -> (u64, bool) { (x, b) }\n");
+    let overflow_output = overflow_fixture.selected_command().output().unwrap();
+    assert!(overflow_output.status.success(), "{overflow_output:?}");
+    assert_eq!(overflow_fixture.manifest()["program"]["mir_profile_version"], 2);
+    let overflow_lean =
+        std::fs::read_to_string(overflow_fixture.output.join("Captured.lean")).unwrap();
+    assert!(overflow_lean.contains("Trusted.MirAst.Rvalue.aggregateTuple"), "{overflow_lean}");
+
+    let pair_fixture = Capture::new(b"pub fn selected(x: u64) -> (u64, u64) { (x, x) }\n");
+    let pair_output = pair_fixture.selected_command().output().unwrap();
+    assert!(pair_output.status.success(), "{pair_output:?}");
+    assert_eq!(pair_fixture.manifest()["program"]["mir_profile_version"], 2);
+    let pair_lean = std::fs::read_to_string(pair_fixture.output.join("Captured.lean")).unwrap();
+    assert!(pair_lean.contains("Trusted.MirAst.Rvalue.aggregateStruct"), "{pair_lean}");
 }
 
 #[test]
@@ -6365,8 +6378,8 @@ fn profile_v2_refuses_unsupported_array_and_rodata_shapes() {
             "outside the Profile v2 type fragment",
         ),
         (
-            "array-of-tuple",
-            "pub fn selected(a: [(u8, u16); 2]) -> u8 { a[0].0 }\n",
+            "array-of-ref-tuple",
+            "pub fn selected<'a>(a: [(&'a u8, u16); 2]) -> u8 { *a[0].0 }\n",
             "outside the Profile v2 type fragment",
         ),
         (
@@ -8584,7 +8597,7 @@ fn profile_v2_lowers_heap_owning_tuples_to_layout_structs() {
             (a, v, b)
         }
 
-        pub fn make_pair(a: u8, b: u16) -> (u8, u16) {
+        pub fn make_ref_pair(a: &u8, b: u16) -> (&u8, u16) {
             (a, b)
         }
     "#;
@@ -8615,8 +8628,8 @@ fn profile_v2_lowers_heap_owning_tuples_to_layout_structs() {
     assert_eq!(offsets(triple), serde_json::json!([24, 0, 26]), "{triple}");
     let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
     assert!(lean.contains("[24, 0, 26]"), "{lean}");
-    // Building the triple builds that struct; a tuple of primitives is still
-    // built as a tuple.
+    // Building the triple builds that struct; a tuple holding a reference
+    // stays built as a tuple.
     let triple_ty = ty_def_named(&lean, "[24, 0, 26]");
     assert!(
         lean.lines().any(|l| l.contains("Rvalue.aggregateStruct") && l.contains(&triple_ty)),
@@ -8645,14 +8658,14 @@ fn profile_v2_lowers_heap_owning_tuples_to_layout_structs() {
     }
 }
 
-/// A tuple of owned data with a non-primitive element (here a fieldless
-/// enum or a struct) is lowered to a layout struct too, so it can be the
-/// payload of an `Option`, as Starnix eBPF's
-/// `Option<(usize, u8, VerifierLogEvent)>` is. A tuple of primitives and
-/// scalar `Option`s only, a tuple holding a reference, and the `(int, bool)`
-/// overflow pair stay `.tuple`.
+/// Every inhabited non-empty owned-data tuple (primitives, scalar `Option`s,
+/// enums, structs) is lowered to a layout-verified synthetic struct so it can
+/// appear behind references or as an `Option`/`Result` payload, as in
+/// `Option<(usize, u8, VerifierLogEvent)>`. A tuple holding a reference stays
+/// `.tuple`, and an `(int, bool)` checked-arithmetic pair stays
+/// `.overflow_pair`.
 #[test]
-fn profile_v2_lowers_only_tuples_with_non_primitive_owned_elements() {
+fn profile_v2_lowers_owned_data_tuples_to_layout_structs() {
     let src = br#"
         #[derive(Clone, Copy)]
         pub enum Kind { A, B }
@@ -8706,8 +8719,9 @@ fn profile_v2_lowers_only_tuples_with_non_primitive_owned_elements() {
         })),
         "{manifest}"
     );
-    // `(u8, u16)`, `(&u8, u8)`, and `(bool, Option<u64>)` stay tuples, and
-    // `(u32, bool)` an overflow pair.
+    // `(u8, u16)` and `(bool, Option<u64>)` are owned-data tuples lowered to
+    // layout structs; `(&u8, u8)` stays `.tuple` and `(u32, bool)` stays
+    // `.overflow_pair`.
     let bodies = manifest["program"]["bodies"].as_array().unwrap();
     let body = |name: &str| {
         bodies
@@ -8715,12 +8729,12 @@ fn profile_v2_lowers_only_tuples_with_non_primitive_owned_elements() {
             .find(|b| b["identity"].as_str().unwrap().ends_with(name))
             .unwrap_or_else(|| panic!("missing {name}: {manifest}"))
     };
-    for (name, kind) in [
-        ("prims", "tuple"),
-        ("with_ref", "tuple"),
-        ("opt_pair", "tuple"),
-        ("overflow_pair", "overflow_pair"),
-    ] {
+    for name in ["prims", "opt_pair"] {
+        let tys = body(name)["local_tys"].as_array().unwrap();
+        assert!(tys.iter().any(|t| t["kind"] == "struct"), "{name}: {tys:?}");
+        assert!(tys.iter().all(|t| t["kind"] != "tuple"), "{name}: {tys:?}");
+    }
+    for (name, kind) in [("with_ref", "tuple"), ("overflow_pair", "overflow_pair")] {
         let tys = body(name)["local_tys"].as_array().unwrap();
         assert!(tys.iter().any(|t| t["kind"] == kind), "{name}: {tys:?}");
         assert!(tys.iter().all(|t| t["kind"] != "struct"), "{name}: {tys:?}");
@@ -11595,8 +11609,8 @@ fn captures_core_scalar_ops_and_slice_get_unchecked_int_slices() {
 fn refuses_unsupported_core_scalar_ops() {
     for (name, source, expected_reason) in [
         (
-            "size-of-tuple-missing-v2-layout",
-            "pub fn selected() -> usize { core::mem::size_of::<(u16, u64)>() }\n",
+            "size-of-ref-tuple-missing-v2-layout",
+            "pub fn selected() -> usize { core::mem::size_of::<(&'static u16, u64)>() }\n",
             "lacks v2 layout",
         ),
         (
@@ -18314,8 +18328,8 @@ fn profile_v2_refuses_non_owned_range_index_types() {
             "unsupported range index type",
         ),
         (
-            "range-primitive-tuple",
-            &b"pub fn selected(r: core::ops::Range<(u8, u16)>) -> u8 { r.start.0 }\n"[..],
+            "range-overflow-pair-tuple",
+            &b"pub fn selected(r: core::ops::Range<(u8, bool)>) -> u8 { r.start.0 }\n"[..],
             "unsupported range index type",
         ),
         (
@@ -18821,8 +18835,8 @@ pub fn mut_opt_enum_and_zst_copy(
 fn refuses_unsupported_mem_zeroed_types() {
     for (name, source, expected_reason) in [
         (
-            "zeroed-tuple",
-            "pub unsafe fn selected() -> (u8, u16) { unsafe { core::mem::zeroed::<(u8, u16)>() } }\n",
+            "zeroed-ref-tuple",
+            "pub unsafe fn selected() -> (&'static u8, u16) { unsafe { core::mem::zeroed::<(&'static u8, u16)>() } }\n",
             "lacks v2 layout",
         ),
         (
@@ -19778,6 +19792,168 @@ fn no_drop_glue_drop_elides_to_goto_and_refuses_drop_manually_drop_and_wrappers(
         assert!(
             fail.to_string().contains(expected_needle),
             "{name}: expected {expected_needle:?} in {fail}"
+        );
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+/// Intra-body two-level shared references to slice/`str` references (`&&[T]`,
+/// `&&str`, `& &mut [T]`) and owned-data primitive tuples lowered to
+/// layout-verified synthetic structs capture cleanly and fail closed on
+/// disallowed shapes.
+#[test]
+fn profile_v2_admits_nested_wide_refs_and_owned_primitive_tuples_and_fails_closed() {
+    let ok_src = br#"
+        extern crate alloc;
+        use alloc::boxed::Box;
+        use alloc::vec::Vec;
+        use core::mem;
+
+        #[derive(Clone, Copy)]
+        pub enum MetaErr { Size, Align }
+
+        pub struct PairWrap {
+            pub coords: (u32, u8),
+            pub opt_pair: Option<(usize, usize)>,
+        }
+
+        pub fn nested_slice_local(s: &[u8]) -> usize {
+            let r: &&[u8] = &s;
+            let copied: &[u8] = *r;
+            if copied.is_empty() { 0 } else { copied[0] as usize + copied.len() }
+        }
+
+        pub fn nested_str_local(s: &str) -> usize {
+            let r: &&str = &s;
+            let copied: &str = *r;
+            copied.as_bytes().len()
+        }
+
+        pub fn nested_mut_slice_match_guard(s: &mut [u8]) -> u8 {
+            match s {
+                b if !b.is_empty() && b[0] > 10 => {
+                    b[0] = b[0] - 1;
+                    b[0]
+                }
+                _ => 0,
+            }
+        }
+
+        pub fn prim_tuple_ref_and_mut(p: &mut (usize, usize), other: &(u32, u8)) -> usize {
+            p.0 = p.1 + other.0 as usize + other.1 as usize;
+            p.0
+        }
+
+        pub fn prim_tuple_result(a: usize, b: usize, ok: bool) -> Result<(usize, usize), MetaErr> {
+            if ok { Ok((a, b)) } else { Err(MetaErr::Size) }
+        }
+
+        pub fn prim_tuple_array_slice_heap(
+            a: [(u8, u16); 2],
+            s: &[(u32, u8)],
+            w: &PairWrap,
+        ) -> usize {
+            let v: Vec<(usize, usize)> = Vec::new();
+            let b: Box<(u32, u8)> = Box::new(w.coords);
+            let boxed_pair = *b;
+            let sz = mem::size_of::<(u32, u8)>();
+            let z: (u16, u8) = unsafe { mem::zeroed() };
+            let mut cur = (a[0].0 as usize, a[1].1 as usize);
+            let prev = mem::replace(&mut cur, (1, 2));
+            let opt_sum = match w.opt_pair {
+                Some((x, y)) => x + y,
+                None => 0,
+            };
+            prev.0 + prev.1 + s.len() + v.len() + boxed_pair.0 as usize + sz + z.0 as usize + opt_sum
+        }
+
+        pub fn prim_tuple_raw_ptr(p: *const (u32, u8)) -> u32 {
+            unsafe { (*p).0 }
+        }
+    "#;
+    let ok_cap = Capture::new(ok_src);
+    let ok_out = ok_cap
+        .command()
+        .args(["--scope=crate", "--panic=abort"])
+        .output()
+        .unwrap();
+    assert!(
+        ok_out.status.success(),
+        "expected capture success:\n{}\n{}",
+        stdout(&ok_out),
+        stderr(&ok_out)
+    );
+    let manifest = ok_cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let lean = ok_cap.lean_source();
+    assert!(lean.contains("MirTy.struct_"), "{lean}");
+
+    // Fail-closed negative cases:
+    for (name, bad_src, needle) in [
+        (
+            "sig-nested-slice-param",
+            &b"pub fn selected<'a>(s: &'a &'a [u8]) -> usize { s.len() }\n"[..],
+            "contains a nested `&&T` reference",
+        ),
+        (
+            "sig-nested-str-param",
+            &b"pub fn selected<'a>(s: &'a &'a str) -> usize { (*s).as_bytes().len() }\n"[..],
+            "contains a nested `&&T` reference",
+        ),
+        (
+            "ret-nested-slice",
+            &b"pub fn selected<'a>(s: &'a [u8]) -> &'a &'a [u8] { let _ = s; loop {} }\n"[..],
+            "contains a nested `&&T` reference",
+        ),
+        (
+            "local-mut-outer-nested-slice",
+            &b"pub fn selected(mut s: &[u8]) -> usize { let r: &mut &[u8] = &mut s; (*r).len() }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "local-mut-outer-nested-str",
+            &b"pub fn selected(mut s: &str) -> usize { let r: &mut &str = &mut s; (*r).as_bytes().len() }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "local-shared-mut-str",
+            &b"pub fn selected(s: &mut str) -> usize { let r: &&mut str = &s; let _ = r; 0 }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "local-nested-slice-of-refs",
+            &b"pub fn selected<'a>(s: &[&'a u8]) -> usize { let r = &s; (*r).len() }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "local-triple-nested-slice",
+            &b"pub fn selected(s: &[u8]) -> usize { let r1 = &s; let r2 = &r1; (**r2).len() }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "uninhabited-prim-tuple",
+            &b"pub enum Empty {}\npub fn selected(x: (u8, Empty)) -> u8 { x.0 }\n"[..],
+            "uninhabited tuples are unsupported",
+        ),
+        (
+            "overflow-pair-behind-ref",
+            &b"pub fn selected(p: &(u32, bool)) -> u32 { p.0 }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "ref-tuple-behind-ref",
+            &b"pub fn selected<'a>(p: &(&'a u8, u8)) -> u8 { *p.0 }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+    ] {
+        let bad = Capture::new(bad_src);
+        let bad_out = bad.selected_command().output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(
+            fail.to_string().contains(needle),
+            "{name}: expected {needle:?} in {fail}"
         );
         bad.assert_no_capture_artifacts();
     }

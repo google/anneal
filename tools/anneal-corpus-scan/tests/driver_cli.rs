@@ -392,6 +392,14 @@ pub struct WrapDropEnum(DropEnum);
 pub fn bad_drop_enum(e: DropEnum) -> DropEnum { e }
 pub fn bad_wrap_drop_enum(w: WrapDropEnum) -> WrapDropEnum { w }
 pub fn bad_eq_str(s: &str, t: &str) -> bool { s == t }
+pub fn ok_nested_slice_local(s: &[u8]) -> usize { let r: &&[u8] = &s; (*r).len() }
+pub fn ok_nested_str_local(s: &str) -> usize { let r: &&str = &s; (*r).as_bytes().len() }
+pub fn ok_nested_mut_slice_local(s: &mut [u8]) -> usize { let r: &&mut [u8] = &s; (*r).len() }
+pub fn bad_nested_mut_str_local(s: &mut str) -> usize { let r: &&mut str = &s; (*r).len() }
+pub fn bad_mut_nested_slice_local(mut s: &[u8]) -> usize { let r: &mut &[u8] = &mut s; (*r).len() }
+pub fn ok_prim_tuple_ref(p: &(u32, u8)) -> u32 { p.0 }
+pub fn ok_prim_tuple_array(a: [(u8, u16); 2]) -> u16 { a[0].1 }
+pub fn bad_uninhabited_prim_tuple(x: (u8, Zero)) -> u8 { x.0 }
 pub fn bad_ref_ref_str<'a>(s: &'a &'a str) -> usize { s.len() }
 pub fn bad_ref_ref_mut_str<'a>(s: &'a &'a mut str) -> usize { s.len() }
 pub fn bad_ref_ref_slice<'a>(s: &'a &'a [u8]) -> usize { s.len() }
@@ -417,6 +425,11 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "ok_vec_opt_ref",
         "ok_zero_enum",
         "ok_zero_slice_empty",
+        "ok_nested_slice_local",
+        "ok_nested_str_local",
+        "ok_nested_mut_slice_local",
+        "ok_prim_tuple_ref",
+        "ok_prim_tuple_array",
     ] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
     }
@@ -460,6 +473,7 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
                 "bad_uninhabited_tuple_arr",
                 "bad_uninhabited_tuple_enum",
                 "bad_uninhabited_tuple_box",
+                "bad_uninhabited_prim_tuple",
             ],
         ),
         (
@@ -481,7 +495,8 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
                 "bad_slice_box_pat",
                 "bad_ref_raw_float",
                 "bad_ref_raw_dyn",
-                "bad_eq_str",
+                "bad_nested_mut_str_local",
+                "bad_mut_nested_slice_local",
                 "bad_ref_ref_str",
                 "bad_ref_ref_mut_str",
                 "bad_ref_ref_slice",
@@ -498,6 +513,16 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
             assert!(has(blk_of(n), b), "{n} missing {b}: {:?}", blk_of(n));
         }
     }
+    assert!(
+        !has(blk_of("bad_eq_str"), "ty_nested_refs_ptrs_mixed_body"),
+        "bad_eq_str should admit intra-body &&str: {:?}",
+        blk_of("bad_eq_str")
+    );
+    assert!(
+        has(blk_of("bad_eq_str"), "term_call_external_crate"),
+        "bad_eq_str should still block on PartialEq<&str>: {:?}",
+        blk_of("bad_eq_str")
+    );
     for n in [
         "bad_eq_str",
         "bad_ref_ref_str",

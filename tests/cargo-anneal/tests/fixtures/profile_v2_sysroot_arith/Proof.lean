@@ -445,10 +445,24 @@ private theorem body0_ok (q : Query)
         (checkValV2 subV (.int .i64 false) &&
          (checkValV2 mulV (.int .i64 false) && true))) = true
       rw [hChkAdd, hChkSub, hChkMul]; rfl
-    have hTup : checkValV2 (.tuple [addV, subV, mulV])
-        (.tuple [.int .i64 false, .int .i64 false, .int .i64 false]) = true := hList
-    change (match (if !checkValV2List [addV, subV, mulV]
-          [.int .i64 false, .int .i64 false, .int .i64 false] then
+    have hCond :
+        (!typedArgsMatchV2
+            [(.int .i64 false, addV), (.int .i64 false, subV), (.int .i64 false, mulV)]
+            [.int .i64 false, .int .i64 false, .int .i64 false] ||
+          !checkValV2List [addV, subV, mulV]
+            [.int .i64 false, .int .i64 false, .int .i64 false]) = false := by
+      have hM : typedArgsMatchV2
+          [(.int .i64 false, addV), (.int .i64 false, subV), (.int .i64 false, mulV)]
+          [.int .i64 false, .int .i64 false, .int .i64 false] = true := rfl
+      rw [hM, hList]; rfl
+    have hTup : ∀ lay, checkValV2 (.tuple [addV, subV, mulV])
+        (.struct_ lay [.int .i64 false, .int .i64 false, .int .i64 false]) = true :=
+      fun _ => hList
+    change (match (if (!typedArgsMatchV2
+            [(.int .i64 false, addV), (.int .i64 false, subV), (.int .i64 false, mulV)]
+            [.int .i64 false, .int .i64 false, .int .i64 false] ||
+          !checkValV2List [addV, subV, mulV]
+            [.int .i64 false, .int .i64 false, .int .i64 false]) then
           Except.error FaultKind.unsupported
         else
           Except.ok (Val.tuple [addV, subV, mulV],
@@ -459,24 +473,25 @@ private theorem body0_ok (q : Query)
       | Except.error k => StepResult.fault k
       | Except.ok (val, ls1, m1) =>
         match writePlaceDestV2 ls1 m1 (.local 0)
-            (.tuple [.int .i64 false, .int .i64 false, .int .i64 false]) val with
+            (.struct_ _ [.int .i64 false, .int .i64 false, .int .i64 false]) val with
         | Except.error k => StepResult.fault k
         | Except.ok (ls2, m2) =>
           (StepResult.step : State → StepResult State TerminalOut)
             ⟨[⟨0, 3, 3, ls2, none, none, none⟩], q.callerMem, m2⟩) = _
-    rw [hList]
+    rw [hCond]
     change (match writePlaceDestV2
         [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
          .immediate none, .dead, .dead,
          .immediate none, .dead, .dead,
          .immediate none, .dead, .dead] m0 (.local 0)
-        (.tuple [.int .i64 false, .int .i64 false, .int .i64 false])
+        (.struct_ _ [.int .i64 false, .int .i64 false, .int .i64 false])
         (.tuple [addV, subV, mulV]) with
       | Except.error k => StepResult.fault k
       | Except.ok (ls2, m2) =>
         (StepResult.step : State → StepResult State TerminalOut)
           ⟨[⟨0, 3, 3, ls2, none, none, none⟩], q.callerMem, m2⟩) = _
-    unfold writePlaceDestV2; rw [hTup]; rfl
+    unfold writePlaceDestV2
+    rw [hTup]; rfl
   have hRuns : RunsV2 p
       (fun o => o = .returned ⟨.tuple [addV, subV, mulV], q.callerMem⟩)
       (stateV2 (frameV2 0 0 0

@@ -1436,21 +1436,21 @@ impl Ty {
                 Self::Vec { .. } | Self::Box { .. } => {
                     pointee.handle_payload_is_owned_data()
                 }
-                // An intra-body `&&T`: the outer shared reference points at a
-                // slot holding an admitted 1-level shared reference
-                // (`Trusted.MirSemantics.isNestedRefInnerPointeeV2`).
-                // A match guard on `&mut self` also views a `&mut T` binding
-                // through a shared reference (`& &mut T`). Capture only admits
-                // reads through such a local and through the `&mut T` copied
-                // out of it (`check_nested_mut_ref_copies` in `extract.rs`).
+                // An intra-body two-level shared reference (`&&T`, `& &mut T`,
+                // `&&[T]`, `& &mut [T]`, or `&&str`): the outer shared
+                // reference points at a slot holding an admitted 1-level
+                // reference (`Trusted.MirSemantics.isSupportedV2LocalTy`).
+                // A match guard on `&mut self` also views a `&mut T` or
+                // `&mut [T]` binding through a shared reference. Capture only
+                // admits reads through such a local and through the `&mut`
+                // reference copied out of it (`check_nested_mut_ref_copies`
+                // in `extract/places.rs`).
                 Self::Ref {
                     mutability: Mutability::Shared | Mutability::Mut,
                     pointee: inner_pt,
                 } if *mutability == Mutability::Shared => {
-                    !matches!(
-                        &**inner_pt,
-                        Self::Slice { .. } | Self::Str | Self::Ref { .. } | Self::RawPtr { .. }
-                    ) && pointee.is_supported_v2_local()
+                    !matches!(&**inner_pt, Self::Ref { .. } | Self::RawPtr { .. })
+                        && pointee.is_supported_v2_local()
                 }
                 other => other.is_supported_v2_pointee() || other.is_owned_data(),
             },

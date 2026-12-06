@@ -427,6 +427,102 @@ private theorem refPtrBody_allocations_eq {m1 m2 : MemoryState}
           | none => rfl
           | some d => dsimp only; rw [recOwnedValidFromV2_allocations_eq hEq]
 
+private noncomputable def sliceNonIntFromBody (m : MemoryState) (isMut : Bool)
+    (outerVis : List AllocId) (elem : MirTy) (lay : LayoutData) (p : PtrVal)
+    (len : UInt64) : Except FaultKind Unit :=
+  if Nat.blt 0 len.toNat && !isInhabitedV2Ty elem then
+    .error .undefined
+  else
+    match sliceRefRawCheck m isMut lay.size lay.alignLog2 p len with
+    | .error k => .error k
+    | .ok optAlloc =>
+      if Nat.beq len.toNat 0 || Nat.beq lay.size 0 then .ok ()
+      else match optAlloc with
+        | none => .error .undefined
+        | some a =>
+          match validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+              len.toNat with
+          | .error k => .error k
+          | .ok () =>
+            if !tyHasHeapHandleV2 elem then .ok ()
+            else match decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+                len.toNat with
+              | .error k => .error k
+              | .ok vs =>
+                match recAllValsV2
+                    (fun vis v => recOwnedValidAtV2 m isMut
+                      (m.allocations.length + 2) vis elem v)
+                    (a.allocId :: outerVis) vs with
+                | .ok _ => .ok ()
+                | .error k => .error k
+
+private theorem sliceValidInMemFromV2_nonint_eq (m : MemoryState) (isMut : Bool)
+    (outerVis : List AllocId) (elem : MirTy) (p : PtrVal) (len : UInt64)
+    (hNotInt : v2IsIntMirTy elem = false) :
+    sliceValidInMemFromV2 m isMut outerVis elem p len =
+      if !isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem then
+        .error .unsupported
+      else match layoutOfTyV2 elem with
+        | none => .error .unsupported
+        | some lay => sliceNonIntFromBody m isMut outerVis elem lay p len := by
+  cases elem with
+  | int _ _ => cases hNotInt
+  | _ => rfl
+
+private theorem sliceNonIntFromBody_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (isMut : Bool)
+    (outerVis : List AllocId) (elem : MirTy) (lay : LayoutData) (p : PtrVal)
+    (len : UInt64) :
+    sliceNonIntFromBody m1 isMut outerVis elem lay p len =
+      sliceNonIntFromBody m2 isMut outerVis elem lay p len := by
+  unfold sliceNonIntFromBody
+  rw [sliceRefRawCheck_allocations_eq hEq]
+  cases sliceRefRawCheck m2 isMut lay.size lay.alignLog2 p len with
+  | error k => rfl
+  | ok o =>
+    cases o with
+    | none => rfl
+    | some a =>
+      dsimp only
+      cases validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+          len.toNat with
+      | error k => rfl
+      | ok u =>
+        cases u
+        cases decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+            len.toNat with
+        | error k => rfl
+        | ok vs =>
+          dsimp only
+          rw [hEq, recAllValsV2_congr
+            (fun vis v => recOwnedValidAtV2_allocations_eq hEq _
+              (m2.allocations.length + 2) vis elem v)
+            (a.allocId :: outerVis) vs]
+
+private theorem sliceValidInMemFromV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (isMut : Bool)
+    (outerVis : List AllocId) (elem : MirTy) (p : PtrVal) (len : UInt64) :
+    sliceValidInMemFromV2 m1 isMut outerVis elem p len =
+      sliceValidInMemFromV2 m2 isMut outerVis elem p len := by
+  cases hInt : v2IsIntMirTy elem with
+  | true =>
+    let ⟨w, s, hws⟩ := eq_int_of_isIntMirTy hInt
+    subst hws
+    unfold sliceValidInMemFromV2
+    cases layoutOfTyV2 (.int w s) with
+    | none => rfl
+    | some lay =>
+      dsimp only
+      rw [sliceFromRawPartsCheck_allocations_eq hEq]
+  | false =>
+    rw [sliceValidInMemFromV2_nonint_eq m1 isMut outerVis elem p len hInt,
+        sliceValidInMemFromV2_nonint_eq m2 isMut outerVis elem p len hInt]
+    cases layoutOfTyV2 elem with
+    | none => rfl
+    | some lay =>
+      dsimp only
+      rw [sliceNonIntFromBody_allocations_eq hEq]
+
 private theorem refNestedRefBody_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (reqMut innerMut : Mutability)
     (innerPt : MirTy) (p : PtrVal) :
@@ -487,9 +583,66 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
             dsimp only
             rw [hEq, sharedIntRefValidInMem_allocations_eq hEq]
           | false =>
-            rw [refValidInMem_nestedRef_eq m1 reqMut innerMut innerPt p hSR,
-                refValidInMem_nestedRef_eq m2 reqMut innerMut innerPt p hSR]
-            exact refNestedRefBody_allocations_eq hEq reqMut innerMut innerPt p
+            cases hSStr : isSharedStrRef (.ref innerMut innerPt) with
+            | true =>
+              let ⟨hMutEq, hPtEq⟩ := eq_shared_str_ref_of_isSharedStrRef hSStr
+              subst hMutEq; subst hPtEq
+              unfold refValidInMem
+              dsimp only
+              rw [hEq]
+              cases p.allocId with
+              | none => rfl
+              | some aid =>
+                dsimp only
+                cases findAllocation aid m2.allocations with
+                | none => rfl
+                | some a =>
+                  dsimp only
+                  cases decodeValV2 profileV2TargetEndian (.ref .shared .str)
+                      ((a.bytes.drop p.offsetBytes.toNat).take 16) with
+                  | error k => rfl
+                  | ok o =>
+                    cases o with
+                    | none => rfl
+                    | some w =>
+                      cases w with
+                      | slicePtr innerP len =>
+                        dsimp only
+                        rw [sliceFromRawPartsCheck_allocations_eq hEq]
+                      | _ => rfl
+            | false =>
+              cases hSl : isSliceTy innerPt with
+              | true =>
+                let ⟨elem, hPtEq⟩ := eq_slice_of_isSliceTy hSl
+                subst hPtEq
+                cases innerMut <;> (
+                  unfold refValidInMem
+                  dsimp only
+                  rw [hEq]
+                  cases p.allocId with
+                  | none => rfl
+                  | some aid =>
+                    dsimp only
+                    cases findAllocation aid m2.allocations with
+                    | none => rfl
+                    | some a =>
+                      dsimp only
+                      cases decodeValV2 profileV2TargetEndian (.ref _ (.slice elem))
+                          ((a.bytes.drop p.offsetBytes.toNat).take 16) with
+                      | error k => rfl
+                      | ok o =>
+                        cases o with
+                        | none => rfl
+                        | some w =>
+                          cases w with
+                          | slicePtr innerP len =>
+                            dsimp only
+                            rw [sliceValidInMemFromV2_allocations_eq hEq]
+                          | _ => rfl)
+              | false =>
+                rw [refValidInMem_nestedRef_eq m1 reqMut innerMut innerPt p hSR hSStr hSl,
+                    refValidInMem_nestedRef_eq m2 reqMut innerMut innerPt p hSR hSStr hSl]
+                exact refNestedRefBody_allocations_eq hEq reqMut innerMut innerPt p
     | inr hSp =>
       let ⟨p, len, hsp⟩ := hSp
       subst hsp

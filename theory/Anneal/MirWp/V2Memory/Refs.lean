@@ -45,11 +45,8 @@ private theorem refValidInMem_mut_ref_or_str_ptr_err (m : MemoryState)
   | str => rfl
   | ref rm rpt =>
     cases rm with
-    | «mut» => rfl
-    | shared =>
-      cases rpt with
-      | int _ _ => rfl
-      | _ => rfl
+    | «mut» => cases rpt <;> rfl
+    | shared => cases rpt <;> rfl
   | _ => cases hRS
 
 private theorem refValidInMem_mut_nonSlice_slicePtr_err (m : MemoryState)
@@ -372,14 +369,37 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                   | none => rw [hF] at h0; dsimp only at h0; cases h0
                   | some a => exact ⟨a, rfl⟩
                 | false =>
-                  rw [refValidInMem_nestedRef_eq _ reqMut innerMut innerPt
-                    ⟨some aid, pOff, pW⟩ hSR] at h
-                  unfold refNestedRefBody entryMemoryWithCaller at h
-                  let ⟨_, h0⟩ := ite_err_eq_ok h
-                  dsimp only at h0
-                  cases hF : findAllocation aid cm.allocations with
-                  | none => rw [hF] at h0; dsimp only at h0; cases h0
-                  | some a => exact ⟨a, rfl⟩
+                  cases hSStr : isSharedStrRef (.ref innerMut innerPt) with
+                  | true =>
+                    let ⟨hMutEq, hPtEq⟩ := eq_shared_str_ref_of_isSharedStrRef hSStr
+                    subst hMutEq; subst hPtEq
+                    unfold refValidInMem entryMemoryWithCaller at h
+                    dsimp only at h
+                    let ⟨_, h0⟩ := ite_err_eq_ok h
+                    cases hF : findAllocation aid cm.allocations with
+                    | none => rw [hF] at h0; dsimp only at h0; cases h0
+                    | some a => exact ⟨a, rfl⟩
+                  | false =>
+                    cases hSl : isSliceTy innerPt with
+                    | true =>
+                      let ⟨elem, hPtEq⟩ := eq_slice_of_isSliceTy hSl
+                      subst hPtEq
+                      cases innerMut <;> (
+                        unfold refValidInMem entryMemoryWithCaller at h
+                        dsimp only at h
+                        let ⟨_, h0⟩ := ite_err_eq_ok h
+                        cases hF : findAllocation aid cm.allocations with
+                        | none => rw [hF] at h0; dsimp only at h0; cases h0
+                        | some a => exact ⟨a, rfl⟩)
+                    | false =>
+                      rw [refValidInMem_nestedRef_eq _ reqMut innerMut innerPt
+                        ⟨some aid, pOff, pW⟩ hSR hSStr hSl] at h
+                      unfold refNestedRefBody entryMemoryWithCaller at h
+                      let ⟨_, h0⟩ := ite_err_eq_ok h
+                      dsimp only at h0
+                      cases hF : findAllocation aid cm.allocations with
+                      | none => rw [hF] at h0; dsimp only at h0; cases h0
+                      | some a => exact ⟨a, rfl⟩
           let ⟨_, hF⟩ := hFind
           rw [refAllocIds_ref_ptr]
           dsimp only [List.all]

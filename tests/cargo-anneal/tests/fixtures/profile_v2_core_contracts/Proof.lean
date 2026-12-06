@@ -395,9 +395,10 @@ private theorem evalRvalueV2_discriminant_option_some_ok {bodyLocals : List MirT
   rw [ite_bool_false (by decide), hTy, hSlot]
   rfl
 
-private theorem evalRvalueV2_aggregateTuple2_move_ok
+private theorem evalRvalueV2_aggregateStruct2_move_ok
     {bodyLocals : List MirTy} {locals locals1 locals2 : List LocalSlot}
-    {mem : MemoryState} {lid1 lid2 : LocalId} {ty1 ty2 : MirTy} {v1 v2 : Val}
+    {mem : MemoryState} {lid1 lid2 : LocalId} {lay : StructLayout}
+    {ty1 ty2 : MirTy} {v1 v2 : Val}
     (hTy1 : Trusted.MirSemantics.getElem? bodyLocals lid1 = some ty1)
     (hSlot1 : Trusted.MirSemantics.getElem? locals lid1 =
       some (.immediate (some v1)))
@@ -410,27 +411,35 @@ private theorem evalRvalueV2_aggregateTuple2_move_ok
     (hSup2 : isSupportedV2LocalTy ty2 = true)
     (hSet2 : Trusted.MirSemantics.setElem? locals1 lid2 (liveUninitSlot ty2) =
       some locals2)
+    (hEqS : MirTy.beq (.struct_ lay [ty1, ty2]) (.struct_ lay [ty1, ty2]) = true)
+    (hEq1 : MirTy.beq ty1 ty1 = true) (hEq2 : MirTy.beq ty2 ty2 = true)
     (hChk1 : checkValV2 v1 ty1 = true) (hChk2 : checkValV2 v2 ty2 = true) :
-    evalRvalueV2 bodyLocals locals mem (.tuple [ty1, ty2])
-        (.aggregateTuple [.move ⟨lid1, []⟩, .move ⟨lid2, []⟩]) =
+    evalRvalueV2 bodyLocals locals mem (.struct_ lay [ty1, ty2])
+        (.aggregateStruct (.struct_ lay [ty1, ty2])
+          [.move ⟨lid1, []⟩, .move ⟨lid2, []⟩]) =
       .ok (.tuple [v1, v2], locals2, mem) := by
   unfold evalRvalueV2
+  dsimp only
+  have hNotEq : (!MirTy.beq (.struct_ lay [ty1, ty2]) (.struct_ lay [ty1, ty2])) = false := by
+    rw [hEqS]; rfl
+  rw [ite_bool_eq_false hNotEq]
   dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
   rw [readPlaceV2_move_local hTy1 hSlot1 hSup1 hSet1]
   dsimp only
   rw [readPlaceV2_move_local hTy2 hSlot2 hSup2 hSet2]
   dsimp only
-  have hNot : (!checkValV2List (argValues [(ty1, v1), (ty2, v2)]) [ty1, ty2]) =
+  have hNot : (!typedArgsMatchV2 [(ty1, v1), (ty2, v2)] [ty1, ty2] ||
+      !checkValV2List (argValues [(ty1, v1), (ty2, v2)]) [ty1, ty2]) =
       false := by
-    dsimp only [argValues, checkValV2List]
-    rw [hChk1, hChk2]; rfl
+    dsimp only [typedArgsMatchV2, argValues, checkValV2List]
+    rw [hEq1, hEq2, hChk1, hChk2]; rfl
   rw [ite_bool_eq_false hNot]
   rfl
 
-private theorem evalRvalueV2_aggregateTuple3_move_ok
+private theorem evalRvalueV2_aggregateStruct3_move_ok
     {bodyLocals : List MirTy}
     {locals locals1 locals2 locals3 : List LocalSlot}
-    {mem : MemoryState} {lid1 lid2 lid3 : LocalId}
+    {mem : MemoryState} {lid1 lid2 lid3 : LocalId} {lay : StructLayout}
     {ty1 ty2 ty3 : MirTy} {v1 v2 v3 : Val}
     (hTy1 : Trusted.MirSemantics.getElem? bodyLocals lid1 = some ty1)
     (hSlot1 : Trusted.MirSemantics.getElem? locals lid1 =
@@ -450,13 +459,21 @@ private theorem evalRvalueV2_aggregateTuple3_move_ok
     (hSup3 : isSupportedV2LocalTy ty3 = true)
     (hSet3 : Trusted.MirSemantics.setElem? locals2 lid3 (liveUninitSlot ty3) =
       some locals3)
+    (hEqS : MirTy.beq (.struct_ lay [ty1, ty2, ty3]) (.struct_ lay [ty1, ty2, ty3]) = true)
+    (hEq1 : MirTy.beq ty1 ty1 = true) (hEq2 : MirTy.beq ty2 ty2 = true)
+    (hEq3 : MirTy.beq ty3 ty3 = true)
     (hChk1 : checkValV2 v1 ty1 = true) (hChk2 : checkValV2 v2 ty2 = true)
     (hChk3 : checkValV2 v3 ty3 = true) :
-    evalRvalueV2 bodyLocals locals mem (.tuple [ty1, ty2, ty3])
-        (.aggregateTuple
+    evalRvalueV2 bodyLocals locals mem (.struct_ lay [ty1, ty2, ty3])
+        (.aggregateStruct (.struct_ lay [ty1, ty2, ty3])
           [.move ⟨lid1, []⟩, .move ⟨lid2, []⟩, .move ⟨lid3, []⟩]) =
       .ok (.tuple [v1, v2, v3], locals3, mem) := by
   unfold evalRvalueV2
+  dsimp only
+  have hNotEq : (!MirTy.beq (.struct_ lay [ty1, ty2, ty3])
+      (.struct_ lay [ty1, ty2, ty3])) = false := by
+    rw [hEqS]; rfl
+  rw [ite_bool_eq_false hNotEq]
   dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
   rw [readPlaceV2_move_local hTy1 hSlot1 hSup1 hSet1]
   dsimp only
@@ -464,10 +481,11 @@ private theorem evalRvalueV2_aggregateTuple3_move_ok
   dsimp only
   rw [readPlaceV2_move_local hTy3 hSlot3 hSup3 hSet3]
   dsimp only
-  have hNot : (!checkValV2List (argValues [(ty1, v1), (ty2, v2), (ty3, v3)])
-      [ty1, ty2, ty3]) = false := by
-    dsimp only [argValues, checkValV2List]
-    rw [hChk1, hChk2, hChk3]; rfl
+  have hNot : (!typedArgsMatchV2 [(ty1, v1), (ty2, v2), (ty3, v3)] [ty1, ty2, ty3] ||
+      !checkValV2List (argValues [(ty1, v1), (ty2, v2), (ty3, v3)])
+        [ty1, ty2, ty3]) = false := by
+    dsimp only [typedArgsMatchV2, argValues, checkValV2List]
+    rw [hEq1, hEq2, hEq3, hChk1, hChk2, hChk3]; rfl
   rw [ite_bool_eq_false hNot]
   rfl
 
@@ -1947,8 +1965,8 @@ private theorem opt_unwrap_correct (q : Query)
 /-! ## Body 2: `checked_scalar` (Safe Core Scalar Contracts) -/
 
 private theorem body2_locals_eq :
-    Captured.body_2.locals = [
-      .tuple [.bool, .int .i64 false, .int .i32 false],
+    ∃ lay : StructLayout, Captured.body_2.locals = [
+      .struct_ lay [.bool, .int .i64 false, .int .i32 false],
       .int .i64 false, .int .i64 false, .int .i32 false,
       .int .i64 false, .option (.int .i64 false),
       .int .i64 false, .int .i64 false, .int .isize true,
@@ -1956,7 +1974,7 @@ private theorem body2_locals_eq :
       .bool, .int .i64 false, .int .i64 false, .int .i64 false,
       .int .i64 false, .int .i32 false, .int .i64 false,
       .int .i64 false, .int .i32 false
-    ] := rfl
+    ] := ⟨_, rfl⟩
 
 private theorem initLocalsLoop_body2 (aBits bBits sBits : BitVec 128) :
     initLocalsLoop Captured.body_2
@@ -2405,22 +2423,23 @@ private theorem checked_scalar_tail_ok (m : MemoryState)
   -- bb10 stmt 0: storageDead 18
   apply execV2_step
     (evalStepV2_storageDead_imm_ok rfl rfl rfl rfl rfl rfl)
-  -- bb10 stmt 1: assign 0 (.aggregateTuple [move 12, move 14, move 17])
+  -- bb10 stmt 1: assign 0 (.aggregateStruct _ [move 12, move 14, move 17])
   let multVal : Val := .bool (Nat.beq ((truncateBits .i64 bBits).toNat %
     (truncateBits .i64 (truncateBits .i64 (BitVec.ofNat 128 4))).toNat) 0)
   have hMultChk : checkValV2 multVal .bool = true := rfl
-  have hTupChk : checkValV2
+  have hTupChk : ∀ lay : StructLayout, checkValV2
       (.tuple [multVal, .scalar minSv, .scalar ⟨.i32, false, lzBits⟩])
-      (.tuple [.bool, .int .i64 false, .int .i32 false]) = true := by
+      (.struct_ lay [.bool, .int .i64 false, .int .i32 false]) = true := by
+    intro lay
     change checkValV2List
         [multVal, .scalar minSv, .scalar ⟨.i32, false, lzBits⟩]
         [.bool, .int .i64 false, .int .i32 false] = true
     dsimp only [checkValV2List]
     rw [hMultChk, hMinChk, hLzChk]; rfl
   apply execV2_step (evalStepV2_assign_ok rfl rfl rfl rfl
-    (evalRvalueV2_aggregateTuple3_move_ok rfl rfl rfl rfl rfl rfl rfl rfl
-      rfl rfl rfl rfl hMultChk hMinChk hLzChk)
-    (writePlaceV2_immediate_ok hTupChk rfl rfl))
+    (evalRvalueV2_aggregateStruct3_move_ok rfl rfl rfl rfl rfl rfl rfl rfl
+      rfl rfl rfl rfl rfl rfl rfl rfl hMultChk hMinChk hLzChk)
+    (writePlaceV2_immediate_ok (hTupChk _) rfl rfl))
   -- bb10 stmts 2..5: storageDead 17, 14, 12, 4
   apply execV2_step
     (evalStepV2_storageDead_imm_ok rfl rfl rfl rfl rfl rfl)
@@ -3091,20 +3110,21 @@ private theorem slice_and_replace_correct (q : Query)
         -- bb2 stmts 0..1: storageDead 8, 7
         apply execOutcomeStateV2_step (by rfl)
         apply execOutcomeStateV2_step (by rfl)
-        -- bb2 stmt 2: assign 0 (.aggregateTuple [move 4, move 6])
-        have hTupChk : checkValV2
+        -- bb2 stmt 2: assign 0 (.aggregateStruct _ [move 4, move 6])
+        have hTupChk : ∀ lay : StructLayout, checkValV2
             (.tuple [.bool (Nat.beq sLen.toNat 0),
               .scalar ⟨.i64, false, oldBits⟩])
-            (.tuple [.bool, .int .i64 false]) = true := by
+            (.struct_ lay [.bool, .int .i64 false]) = true := by
+          intro lay
           change checkValV2List [.bool (Nat.beq sLen.toNat 0),
               .scalar ⟨.i64, false, oldBits⟩]
             [.bool, .int .i64 false] = true
           dsimp only [checkValV2List]
           rw [hOldChk]; rfl
         apply execOutcomeStateV2_step (evalStepV2_assign_ok rfl rfl rfl rfl
-          (evalRvalueV2_aggregateTuple2_move_ok rfl rfl rfl rfl rfl rfl rfl rfl
-            rfl hOldChk)
-          (writePlaceV2_immediate_ok hTupChk rfl rfl))
+          (evalRvalueV2_aggregateStruct2_move_ok rfl rfl rfl rfl rfl rfl rfl rfl
+            rfl rfl rfl rfl hOldChk)
+          (writePlaceV2_immediate_ok (hTupChk _) rfl rfl))
         -- bb2 stmts 3..4: storageDead 6, 4
         apply execOutcomeStateV2_step (by rfl)
         apply execOutcomeStateV2_step (by rfl)
@@ -3439,18 +3459,19 @@ private theorem take_option_correct (q : Query)
               (writePlaceV2_immediate_ok hOldChk rfl rfl))
             -- bb2 stmt 0: storageDead 5
             apply execOutcomeStateV2_step (by rfl)
-            -- bb2 stmt 1: assign 0 (.aggregateTuple [move 2, move 4])
-            have hTupChk : checkValV2
+            -- bb2 stmt 1: assign 0 (.aggregateStruct _ [move 2, move 4])
+            have hTupChk : ∀ lay : StructLayout, checkValV2
                 (.tuple [.bool optVal.isSome, .optionVal optVal])
-                (.tuple [.bool, .option (.int .i64 false)]) = true := by
+                (.struct_ lay [.bool, .option (.int .i64 false)]) = true := by
+              intro lay
               change checkValV2List [.bool optVal.isSome, .optionVal optVal]
                 [.bool, .option (.int .i64 false)] = true
               dsimp only [checkValV2List]
               rw [hOldChk]; rfl
             apply execOutcomeStateV2_step (evalStepV2_assign_ok rfl rfl rfl rfl
-              (evalRvalueV2_aggregateTuple2_move_ok rfl rfl rfl rfl rfl rfl rfl rfl
-                rfl hOldChk)
-              (writePlaceV2_immediate_ok hTupChk rfl rfl))
+              (evalRvalueV2_aggregateStruct2_move_ok rfl rfl rfl rfl rfl rfl rfl rfl
+                rfl rfl rfl rfl hOldChk)
+              (writePlaceV2_immediate_ok (hTupChk _) rfl rfl))
             -- bb2 stmts 2..3: storageDead 4, 2
             apply execOutcomeStateV2_step (by rfl)
             apply execOutcomeStateV2_step (by rfl)

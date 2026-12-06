@@ -952,16 +952,12 @@ pub(super) fn owned_data_info<'tcx>(
         ty::Tuple(ts) if ts.is_empty() => (true, false),
         ty::Tuple(ts) if is_overflow_pair(ts) => (false, false),
         ty::Tuple(ts) => {
-            let mut has_non_prim = false;
             for elem in ts.iter() {
-                let (owned, non_prim) = owned_data_info(tcx, tenv, elem, visiting, next);
-                if !owned {
+                if !owned_data_info(tcx, tenv, elem, visiting, next).0 {
                     return (false, false);
                 }
-                has_non_prim |= non_prim;
             }
-            let ok = has_non_prim
-                && t.is_sized(tcx, tenv)
+            let ok = t.is_sized(tcx, tenv)
                 && tcx.layout_of(tenv.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited());
             (ok, ok)
         }

@@ -372,31 +372,38 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             }
             ty::Tuple(ts) if ts.is_empty() => {}
             ty::Tuple(ts) => {
-                if ctx != TyCtx::Local {
-                    let o = matches!(ctx, TyCtx::Owned | TyCtx::Data);
-                    blk(self.rec, if o { B_STRUCT } else { B_MIXED });
-                } else {
-                    let mono = TypingEnv::fully_monomorphized();
-                    let mut all_owned = true;
-                    let mut has_non_prim = false;
-                    for e in ts.iter() {
-                        let (owned, non_prim) =
-                            super::walker::owned_data_info(self.tcx, mono, e, &mut Vec::new(), 0);
-                        all_owned &= owned;
-                        has_non_prim |= non_prim;
-                    }
-                    if all_owned
-                        && has_non_prim
-                        && self
-                            .tcx
-                            .layout_of(mono.as_query_input(t))
-                            .is_ok_and(|l| l.is_uninhabited())
+                let is_overflow_pair = ts.len() == 2
+                    && matches!(ts[0].kind(), ty::Int(_) | ty::Uint(_))
+                    && ts[1].is_bool();
+                let mono = TypingEnv::fully_monomorphized();
+                let all_owned = !is_overflow_pair
+                    && ts.iter().all(|e| {
+                        super::walker::owned_data_info(self.tcx, mono, e, &mut Vec::new(), 0).0
+                    });
+                if all_owned {
+                    if self.tcx.layout_of(mono.as_query_input(t)).is_ok_and(|l| l.is_uninhabited())
+                        || ctx == (TyCtx::SliceElem { raw: true })
                     {
                         blk(self.rec, B_STRUCT);
                     }
-                }
-                for e in ts.iter() {
-                    self.check(e, ctx, false, next);
+                    let fctx = if ctx == TyCtx::Local {
+                        TyCtx::Local
+                    } else if matches!(ctx, TyCtx::Data | TyCtx::RawPtr) {
+                        TyCtx::Data
+                    } else {
+                        TyCtx::Owned
+                    };
+                    for e in ts.iter() {
+                        self.check(e, fctx, false, next);
+                    }
+                } else {
+                    if ctx != TyCtx::Local {
+                        let o = matches!(ctx, TyCtx::Owned | TyCtx::Data);
+                        blk(self.rec, if o { B_STRUCT } else { B_MIXED });
+                    }
+                    for e in ts.iter() {
+                        self.check(e, ctx, false, next);
+                    }
                 }
             }
             ty::Ref(_, pt, m) => {
@@ -413,15 +420,23 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                     ty::Ref(_, ipt, im) => {
                         let ok = !self.is_sig
                             && m.is_not()
-                            && im.is_not()
-                            && !matches!(
-                                *ipt.kind(),
-                                ty::Slice(..) | ty::Str | ty::Ref(..) | ty::RawPtr(..)
-                            );
+                            && match *ipt.kind() {
+                                ty::Str => im.is_not(),
+                                ty::Slice(_) => true,
+                                ty::Ref(..) | ty::RawPtr(..) => false,
+                                _ => true,
+                            };
                         if !ok {
                             blk(self.rec, B_MIXED);
                         }
-                        self.check(ipt, TyCtx::Ref { shared: im.is_not() }, false, next);
+                        match *ipt.kind() {
+                            ty::Str if im.is_mut() => blk(self.rec, B_STR),
+                            ty::Str => {}
+                            ty::Slice(e) => {
+                                self.check(e, TyCtx::SliceElem { raw: false }, false, next);
+                            }
+                            _ => self.check(ipt, TyCtx::Ref { shared: im.is_not() }, false, next),
+                        }
                     }
                     _ => self.check(pt, TyCtx::Ref { shared: m.is_not() }, false, next),
                 }

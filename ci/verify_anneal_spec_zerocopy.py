@@ -499,7 +499,7 @@ def discover_crate_units(zerocopy_proofs_dir, src_dir):
 # Scope `--safety-docs=allow` strictly to that unit while pinned to that
 # revision, and fail closed automatically once `ci/pins/zerocopy-dogfood.json`
 # advances past it.
-LEGACY_ZEROCOPY_PIN_REV = "e8b7f4288ee2bd59f2e6bcf63b4f47ade6104484"
+LEGACY_ZEROCOPY_PIN_REV = "491825bcdbd10e1357c10658819c148da26a9cdd"
 LEGACY_SAFETY_DOCS_ALLOWLIST = frozenset({"05_layout_add_scaled_metadata"})
 ZEROCOPY_DOGFOOD_PIN_PATH = Path(_CI_DIR) / "pins" / "zerocopy-dogfood.json"
 

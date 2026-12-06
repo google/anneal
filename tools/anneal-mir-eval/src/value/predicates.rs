@@ -150,6 +150,19 @@ pub fn is_supported_v1_local_ty(ty: &Ty) -> bool {
     }
 }
 
+/// Whether an inner reference `&inner_pt` or `&mut inner_pt` is admitted
+/// beneath an outer shared reference in Profile v2 (`&&T`, `& &mut T`,
+/// `&&[T]`, `& &mut [T]`, `&&str`), mirroring `Trusted.MirSemantics.Enum` and
+/// `refValidInMem`.
+pub fn is_supported_nested_ref_v2(inner_mut: Mutability, inner_pt: &Ty) -> bool {
+    match inner_pt {
+        Ty::Str => inner_mut == Mutability::Shared,
+        Ty::Slice { elem } => matches!(elem.as_ref(), Ty::Int(_)),
+        Ty::Ref { .. } | Ty::RawPtr { .. } => false,
+        other => other.as_overflow_pair().is_none() && is_supported_v1_local_ty(other),
+    }
+}
+
 /// Whether `ty` belongs to the Profile v2 local type fragment, matching
 /// `Trusted.MirSemantics.isSupportedV2LocalTy`.
 pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
@@ -159,6 +172,16 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
         Ty::OverflowPair(_) => true,
         Ty::Tuple { fields } => fields.iter().all(is_supported_v2_local_ty),
         Ty::Ref { mutability: Mutability::Shared, pointee } if **pointee == Ty::Str => true,
+        Ty::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(pointee.as_ref(), Ty::Ref { .. }) =>
+        {
+            match pointee.as_ref() {
+                Ty::Ref { mutability: inner_mut, pointee: inner_pt } => {
+                    is_supported_nested_ref_v2(*inner_mut, inner_pt)
+                }
+                _ => unreachable!(),
+            }
+        }
         Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => match pointee.as_ref() {
             Ty::Slice { elem } => matches!(elem.as_ref(), Ty::Int(_)),
             other => other.as_overflow_pair().is_none() && is_supported_v1_local_ty(other),
@@ -173,10 +196,14 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
 
 /// Whether `inner` has a verified `rustc` layout inside `Option<inner>`,
 /// matching `Trusted.MirSemantics.isOptionPayloadSupportedV2` (the `()`,
-/// `bool`, and reference niche cases, plus niche-free integer and raw pointer
-/// payloads). Nested options fail closed.
+/// `bool`, and 1-level reference niche cases, plus niche-free integer and raw
+/// pointer payloads). Nested options and nested references fail closed.
 pub fn is_option_payload_supported_v2(inner: &Ty) -> bool {
-    matches!(inner, Ty::Unit | Ty::Bool | Ty::Ref { .. } | Ty::Int(_) | Ty::RawPtr { .. })
+    match inner {
+        Ty::Unit | Ty::Bool | Ty::Int(_) | Ty::RawPtr { .. } => true,
+        Ty::Ref { pointee, .. } => !matches!(pointee.as_ref(), Ty::Ref { .. }),
+        _ => false,
+    }
 }
 
 /// Whether `ty` is executable in locals under the selected profile.

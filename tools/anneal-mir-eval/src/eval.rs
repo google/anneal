@@ -2501,6 +2501,13 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
             "Profile v2 refuses bodies mixing reference and raw-pointer locals",
         ));
     }
+    if config.enable_profile_v2()
+        && body.local_tys.iter().take(body.arg_count + 1).any(Ty::has_nested_ref_v2)
+    {
+        return Err(FaultDetail::unsupported(
+            "Profile v2 refuses two-level references in function signatures",
+        ));
+    }
     if config.enable_profile_v2() && !body_fake_address_of_valid_v2(body) {
         return Err(FaultDetail::unsupported(
             "Profile v2 refuses Rvalue::FakeAddressOf outside metadata-only temporaries",
@@ -4699,7 +4706,12 @@ fn read_place_v2(
                 Some(aid) => {
                     let mp = MemPlace { alloc_id: aid, offset: pv.offset_bytes };
                     let slot_val = match load_indirect(mem, endian, pointee, mp, true)? {
-                        Some(v) => ReadSlotVal::Init(v),
+                        Some(v) => {
+                            if matches!(pointee, Ty::Ref { .. }) {
+                                refs_valid_in_mem(mem, endian, pointee, &v)?;
+                            }
+                            ReadSlotVal::Init(v)
+                        }
                         None => ReadSlotVal::Uninit(moved.as_view().uninit_deref(mp, lay.size)),
                     };
                     Ok((pointee.clone(), slot_val))

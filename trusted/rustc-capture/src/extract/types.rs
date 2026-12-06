@@ -826,33 +826,22 @@ pub(super) fn adt_enum_aggregate<'tcx>(
 /// Translate the tuple `t`, whose fields translate to `fields`.
 ///
 /// A Profile v2 `.tuple` has no memory layout: `rustc` lays tuples out like
-/// `repr(Rust)` structs and may reorder their fields. So a tuple of owned
-/// data with a non-primitive element (one that owns a heap buffer, or a
-/// struct, enum, or array), which may need to be stored in memory as a heap
-/// element, an array element, or a struct or variant field, is lowered to a
-/// struct ([`ir::StructTy::try_new_tuple`]) with `rustc`'s field offsets.
-/// `FieldsShape::Arbitrary` stores "Offsets for the first byte of each
-/// field, ordered to match the source definition order", so the struct's
-/// fields stay in source order: `.k` projects the `k`th element, and drop
-/// glue drops the elements in order, as for the tuple. Each element's model
-/// layout must agree with `rustc`'s. Every other tuple stays a `.tuple`: one
-/// of primitives and scalar `Option`s only (such as `(bool, Option<u64>)`),
-/// one holding a reference or raw pointer, and the `(int, bool)` overflow
-/// pair.
+/// `repr(Rust)` structs and may reorder their fields. So every non-empty
+/// tuple of owned data (other than the `(int, bool)` overflow pair, which
+/// [`ty_in`] intercepts as [`ir::Ty::OverflowPair`]) is lowered to a synthetic
+/// struct ([`ir::StructTy::try_new_tuple`]) with `rustc`'s verified field
+/// offsets, so it can be stored in memory, borrowed behind `&`/`&mut`/`*const`/
+/// `*mut`, placed in arrays/slices/`Vec`/`Box`/`Option`/`Result`, or stored in
+/// struct and enum fields. `FieldsShape::Arbitrary` stores "Offsets for the
+/// first byte of each field, ordered to match the source definition order", so
+/// the struct's fields stay in source order: `.k` projects the `k`th element,
+/// and drop glue drops the elements in order, as for the tuple. Each element's
+/// model layout must agree with `rustc`'s, and uninhabited tuples fail closed.
+/// Every other tuple stays a `.tuple`: one holding a reference, raw pointer,
+/// range, or nested overflow pair.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
 pub(super) fn tuple_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, fields: Vec<ir::Ty>) -> Result<ir::Ty> {
-    let non_primitive = |f: &ir::Ty| {
-        f.has_heap_handle_v2()
-            || matches!(
-                f,
-                ir::Ty::Struct(_)
-                    | ir::Ty::AdtEnum(_)
-                    | ir::Ty::RecAdt { .. }
-                    | ir::Ty::Enum(_)
-                    | ir::Ty::Array { .. }
-            )
-    };
-    if !fields.iter().any(non_primitive) || !fields.iter().all(ir::Ty::is_owned_data) {
+    if !fields.iter().all(ir::Ty::is_owned_data) {
         return Ok(ir::Ty::Tuple { fields });
     }
     // A back edge inside the tuple would key the struct by open field types

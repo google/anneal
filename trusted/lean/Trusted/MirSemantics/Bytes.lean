@@ -1826,6 +1826,57 @@ noncomputable def ptrValidInMemFromV2 (m : MemoryState) (isMut : Bool)
             | .ok none => .error .undefined
             | .error k => .error k
 
+/-- Validity of a slice reference `(p, len)` to `[elem]` at mutability `isMut`,
+mirroring the 1-level `.slice` arm of `refValidInMem` while seeding the
+owned-buffer visited list with `outerVis` so an intra-body `&&[T]` or
+`& &mut [T]` cannot own either its outer reference slot or its inner slice
+allocation. -/
+noncomputable def sliceValidInMemFromV2 (m : MemoryState) (isMut : Bool)
+    (outerVis : List AllocId) (elem : MirTy) (p : PtrVal) (len : UInt64) :
+    Except FaultKind Unit :=
+  if !isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem then
+    .error .unsupported
+  else
+    match layoutOfTyV2 elem with
+    | none => .error .unsupported
+    | some lay =>
+      match elem with
+      | .int _ _ =>
+        match sliceFromRawPartsCheck m isMut lay.size lay.alignLog2 p len with
+        | .error k => .error k
+        | .ok _ => .ok ()
+      | _ =>
+        if Nat.blt 0 len.toNat && !isInhabitedV2Ty elem then
+          .error .undefined
+        else
+          match sliceRefRawCheck m isMut lay.size lay.alignLog2 p len with
+          | .error k => .error k
+          | .ok optAlloc =>
+            if Nat.beq len.toNat 0 || Nat.beq lay.size 0 then
+              .ok ()
+            else
+              match optAlloc with
+              | none => .error .undefined
+              | some a =>
+                match validateSliceElemsV2 elem a.bytes lay.size
+                    p.offsetBytes.toNat len.toNat with
+                | .error k => .error k
+                | .ok () =>
+                  if !tyHasHeapHandleV2 elem then
+                    .ok ()
+                  else
+                    match decodeElemsV2 elem a.bytes lay.size
+                        p.offsetBytes.toNat len.toNat with
+                    | .error k => .error k
+                    | .ok vs =>
+                      match recAllValsV2
+                          (fun vis v =>
+                            recOwnedValidAtV2 m isMut
+                              (m.allocations.length + 2) vis elem v)
+                          (a.allocId :: outerVis) vs with
+                      | .ok _ => .ok ()
+                      | .error k => .error k
+
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
 `&mut [T]`, or `&str` value `v` in `m`: non-null, provenance-backed (except
 valid aligned non-null `len = 0` slices / ZSTs), live allocation, bounds,
@@ -1953,6 +2004,59 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
                 (.ref .shared (.int w s)) sliceBytes with
             | .ok (some (.ptr innerP)) =>
               sharedIntRefValidInMem m w s innerP
+            | .ok (some _) => .error .unsupported
+            | .ok none => .error .undefined
+            | .error k => .error k
+  -- An intra-body `&&str`: the outer shared thin reference points at a live,
+  -- aligned, 16-byte slot holding a valid shared `&str` wide pointer.
+  | .ref .shared .str, .ptr p =>
+    if !Mutability.beq reqMut .shared then
+      .error .unsupported
+    else
+      match p.allocId with
+      | none => .error .undefined
+      | some aid =>
+        match findAllocation aid m.allocations with
+        | none => .error .undefined
+        | some a =>
+          if !a.live || !isInBounds a p.offsetBytes.toNat 16 ||
+              !isAligned a p.offsetBytes.toNat 3 then
+            .error .undefined
+          else
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            match decodeValV2 profileV2TargetEndian (.ref .shared .str)
+                sliceBytes with
+            | .ok (some (.slicePtr innerP len)) =>
+              match sliceFromRawPartsCheck m false 1 0 innerP len with
+              | .ok _ => .ok ()
+              | .error k => .error k
+            | .ok (some _) => .error .unsupported
+            | .ok none => .error .undefined
+            | .error k => .error k
+  -- An intra-body `&&[T]` or `& &mut [T]`: the outer shared thin reference
+  -- points at a live, aligned, 16-byte slot holding a wide slice reference
+  -- that is valid at its own mutability (`sliceValidInMemFromV2`).
+  | .ref innerMut (.slice elem), .ptr p =>
+    if !Mutability.beq reqMut .shared ||
+        (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) then
+      .error .unsupported
+    else
+      match p.allocId with
+      | none => .error .undefined
+      | some aid =>
+        match findAllocation aid m.allocations with
+        | none => .error .undefined
+        | some a =>
+          if !a.live || !isInBounds a p.offsetBytes.toNat 16 ||
+              !isAligned a p.offsetBytes.toNat 3 then
+            .error .undefined
+          else
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            match decodeValV2 profileV2TargetEndian (.ref innerMut (.slice elem))
+                sliceBytes with
+            | .ok (some (.slicePtr innerP len)) =>
+              sliceValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
+                elem innerP len
             | .ok (some _) => .error .unsupported
             | .ok none => .error .undefined
             | .error k => .error k

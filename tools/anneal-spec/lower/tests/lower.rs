@@ -98,7 +98,7 @@ fn claim_units() -> Vec<ClaimUnit> {
     units
 }
 
-const LEGACY_ZEROCOPY_PIN_REV: &str = "e8b7f4288ee2bd59f2e6bcf63b4f47ade6104484";
+const LEGACY_ZEROCOPY_PIN_REV: &str = "491825bcdbd10e1357c10658819c148da26a9cdd";
 const LEGACY_SAFETY_DOCS_CLAIM: &str = "zc05_layout_add_scaled_metadata";
 
 fn safety_docs_policy_for_zerocopy_unit(claim: &str) -> anneal_spec_lower::SafetyDocsPolicy {

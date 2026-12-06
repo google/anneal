@@ -932,3 +932,24 @@ expected_fallback_diagnostic = "ABI C { unwind: true } is unsupported"
 allow_downstream_fallback = true
 panic_strategy = "abort"
 allow_unstable_features = ["register_tool"]
+
+[[guards]]
+guard_id = "extract_tuple_reject_uninhabited"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "tuple_ty refuses uninhabited owned-data primitive tuples rather than lowering them to a layout struct"
+anchor = """
+    if layout.is_uninhabited() {
+        return Err(format!("uninhabited tuples are unsupported: {t:?}"));
+    }"""
+replacement = """
+    if false && layout.is_uninhabited() {
+        return Err(format!("uninhabited tuples are unsupported: {t:?}"));
+    }"""
+negative_source = """
+pub enum Empty {}
+pub fn selected(x: (u8, Empty)) -> u8 {
+    x.0
+}
+"""
+expected_baseline_diagnostic = "uninhabited tuples are unsupported"

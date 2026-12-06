@@ -154,6 +154,134 @@ fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner_mut_heap"
 
 [[guards]]
+guard_id = "bytes_v2_ref_valid_nested_str_shared_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem admits `&&str` only with a shared outer reference"
+anchor = '''
+  | .ref .shared .str, .ptr p =>
+    if !Mutability.beq reqMut .shared then
+      .error .unsupported'''
+replacement = '''
+  | .ref .shared .str, .ptr p =>
+    if false then
+      .error .unsupported'''
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_nested_str"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_nested_str_slot_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem checks liveness, 16-byte bounds, and 8-byte alignment of the outer `&&str` slot"
+anchor = '''
+          if !a.live || !isInBounds a p.offsetBytes.toNat 16 ||
+              !isAligned a p.offsetBytes.toNat 3 then
+            .error .undefined
+          else
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            match decodeValV2 profileV2TargetEndian (.ref .shared .str)'''
+replacement = '''
+          if false then
+            .error .undefined
+          else
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            match decodeValV2 profileV2TargetEndian (.ref .shared .str)'''
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_nested_str"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_nested_str_inner"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem validates the inner `&str` slice of a `&&str`"
+anchor = '''
+            | .ok (some (.slicePtr innerP len)) =>
+              match sliceFromRawPartsCheck m false 1 0 innerP len with'''
+replacement = '''
+            | .ok (some (.slicePtr _ _)) =>
+              match (Except.ok () : Except FaultKind Unit) with'''
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_nested_str"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_nested_slice_shared_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem admits `&&[T]` and `& &mut [T]` only with a shared outer reference and admitted slice element"
+anchor = '''
+  | .ref innerMut (.slice elem), .ptr p =>
+    if !Mutability.beq reqMut .shared ||
+        (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) then'''
+replacement = '''
+  | .ref innerMut (.slice elem), .ptr p =>
+    if false ||
+        (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) then'''
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_nested_slice"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_nested_slice_slot_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem checks liveness, 16-byte bounds, and 8-byte alignment of the outer `&&[T]`/`& &mut [T]` slot"
+anchor = '''
+          if !a.live || !isInBounds a p.offsetBytes.toNat 16 ||
+              !isAligned a p.offsetBytes.toNat 3 then
+            .error .undefined
+          else
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            match decodeValV2 profileV2TargetEndian (.ref innerMut (.slice elem))'''
+replacement = '''
+          if false then
+            .error .undefined
+          else
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            match decodeValV2 profileV2TargetEndian (.ref innerMut (.slice elem))'''
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_nested_slice"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_nested_slice_inner"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem validates the inner slice reference of `&&[T]` and `& &mut [T]`"
+anchor = '''
+              sliceValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
+                elem innerP len'''
+replacement = "              (Except.ok () : Except FaultKind Unit)"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_nested_slice"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_nested_slice_inner_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem applies inner mutability validation to `& &mut [T]`"
+anchor = '''
+              sliceValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
+                elem innerP len'''
+replacement = '''
+              sliceValidInMemFromV2 m false [aid]
+                elem innerP len'''
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_nested_slice"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_nested_slice_outer_alias"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem seeds sliceValidInMemFromV2 with the outer slot allocation id so heap elements cannot alias it"
+anchor = '''
+              sliceValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
+                elem innerP len'''
+replacement = '''
+              sliceValidInMemFromV2 m (Mutability.beq innerMut .mut) []
+                elem innerP len'''
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_nested_slice_outer_alias"
+
+[[guards]]
 guard_id = "bytes_array_owned_each_elem"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"

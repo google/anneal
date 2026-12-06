@@ -266,19 +266,28 @@ private theorem body2_ok (q : Query)
     have hList : checkValV2List [.scalar sv, .unit] [.int .i32 false, .unit] = true := by
       change (checkValV2 (.scalar sv) (.int .i32 false) && true) = true
       rw [hCheckSv]; rfl
-    have hTup : checkValV2 (.tuple [.scalar sv, .unit])
-        (.tuple [.int .i32 false, .unit]) = true := hList
+    have hTup : ∀ lay : StructLayout, checkValV2 (.tuple [.scalar sv, .unit])
+        (.struct_ lay [.int .i32 false, .unit]) = true := fun _ => hList
+    have hCond :
+        (!typedArgsMatchV2 [(.int .i32 false, .scalar sv), (.unit, .unit)]
+            [.int .i32 false, .unit] ||
+          !checkValV2List [.scalar sv, .unit] [.int .i32 false, .unit]) = false := by
+      have hM : typedArgsMatchV2 [(.int .i32 false, .scalar sv), (.unit, .unit)]
+          [.int .i32 false, .unit] = true := rfl
+      rw [hM, hList]; rfl
     refine evalStepV2_assign_local rfl rfl rfl rfl ?_
       (writePlaceDestV2_immediate_ok
         (locals := [.immediate none, .immediate (some (.scalar sv)),
-          .immediate none, .immediate (some .unit)]) hTup rfl rfl)
-    change (if !checkValV2List [.scalar sv, .unit] [.int .i32 false, .unit] then
+          .immediate none, .immediate (some .unit)]) (hTup _) rfl rfl)
+    change (if (!typedArgsMatchV2 [(.int .i32 false, .scalar sv), (.unit, .unit)]
+          [.int .i32 false, .unit] ||
+        !checkValV2List [.scalar sv, .unit] [.int .i32 false, .unit]) then
         Except.error FaultKind.unsupported
       else
         Except.ok (Val.tuple [.scalar sv, .unit],
           [LocalSlot.immediate none, LocalSlot.immediate (some (.scalar sv)),
            LocalSlot.immediate none, LocalSlot.immediate (some .unit)], m0)) = _
-    rw [hList]; rfl
+    rw [hCond]; rfl
   have hRuns : RunsV2 p
       (fun o => o = .returned ⟨.tuple [.scalar sv, .unit], q.callerMem⟩) s0 :=
     runsV2_step

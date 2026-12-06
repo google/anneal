@@ -7381,3 +7381,403 @@ fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
     assert!(rep.uninhabited_params, "{rep:?}");
     assert_eq!(rep.unsupported_count, 0, "{rep:?}");
 }
+
+#[test]
+fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let shared_slice = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty.clone()) }),
+    };
+    let mut_slice = Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty.clone()) }),
+    };
+    let shared_str = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Str) };
+    let mut_str = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(Ty::Str) };
+    let ref_ref_slice =
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(shared_slice.clone()) };
+    let ref_mut_slice =
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(mut_slice.clone()) };
+    let ref_ref_str =
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(shared_str.clone()) };
+    let mut_ref_slice =
+        Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(shared_slice.clone()) };
+    let ref_mut_str =
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(mut_str.clone()) };
+
+    // 1. Local-type admission matches Lean `isSupportedV2LocalTy` and
+    //    `isOptionPayloadSupportedV2`.
+    assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_ref_slice));
+    assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_mut_slice));
+    assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_ref_str));
+    assert!(!anneal_mir_eval::value::is_supported_v2_local_ty(&mut_ref_slice));
+    assert!(!anneal_mir_eval::value::is_supported_v2_local_ty(&ref_mut_str));
+    assert!(!anneal_mir_eval::value::is_supported_v2_local_ty(&Ty::Option {
+        elem: Box::new(ref_ref_str.clone()),
+    }));
+    assert!(ref_ref_slice.has_nested_ref_v2());
+    assert!(ref_mut_slice.has_nested_ref_v2());
+    assert!(ref_ref_str.has_nested_ref_v2());
+
+    // 2. Direct `ref_valid_in_mem` checks mirror `BytesRefutations.lean`:
+    //    valid 16-byte slots pass; 8-byte slot, OOB inner slice, immutable
+    //    inner alloc for `& &mut [u8]` fault Undefined; `&mut &[u8]` and
+    //    `& &mut str` fail closed Unsupported.
+    let mut wide_slot_mut = vec![AllocByte::Init { byte: 0, prov: Some(1) }; 8];
+    wide_slot_mut.push(AllocByte::Init { byte: 2, prov: None });
+    wide_slot_mut.extend(vec![AllocByte::Init { byte: 0, prov: None }; 7]);
+    let mut wide_slot_shared = vec![AllocByte::Init { byte: 0, prov: Some(2) }; 8];
+    wide_slot_shared.push(AllocByte::Init { byte: 2, prov: None });
+    wide_slot_shared.extend(vec![AllocByte::Init { byte: 0, prov: None }; 7]);
+    let mut wide_slot_oob = vec![AllocByte::Init { byte: 0, prov: Some(1) }; 8];
+    wide_slot_oob.push(AllocByte::Init { byte: 3, prov: None });
+    wide_slot_oob.extend(vec![AllocByte::Init { byte: 0, prov: None }; 7]);
+    let mem = memory::MemoryState {
+        allocations: vec![
+            Allocation {
+                alloc_id: 1,
+                align_log2: 0,
+                mutability: Mutability::Mut,
+                bytes: vec![
+                    AllocByte::Init { byte: 65, prov: None },
+                    AllocByte::Init { byte: 66, prov: None },
+                ],
+                live: true,
+            },
+            Allocation {
+                alloc_id: 2,
+                align_log2: 0,
+                mutability: Mutability::Shared,
+                bytes: vec![
+                    AllocByte::Init { byte: 65, prov: None },
+                    AllocByte::Init { byte: 66, prov: None },
+                ],
+                live: true,
+            },
+            Allocation {
+                alloc_id: 3,
+                align_log2: 3,
+                mutability: Mutability::Shared,
+                bytes: wide_slot_mut,
+                live: true,
+            },
+            Allocation {
+                alloc_id: 4,
+                align_log2: 3,
+                mutability: Mutability::Shared,
+                bytes: wide_slot_shared,
+                live: true,
+            },
+            Allocation {
+                alloc_id: 5,
+                align_log2: 3,
+                mutability: Mutability::Shared,
+                bytes: wide_slot_oob,
+                live: true,
+            },
+            Allocation {
+                alloc_id: 6,
+                align_log2: 3,
+                mutability: Mutability::Shared,
+                bytes: vec![AllocByte::Init { byte: 0, prov: Some(1) }; 8],
+                live: true,
+            },
+        ],
+        next_alloc_id: 7,
+    };
+    let ptr =
+        |aid| Val::Ptr(PtrVal { alloc_id: Some(aid), offset_bytes: 0, width: IntWidth::Isize });
+    assert!(
+        memory::ref_valid_in_mem(
+            &mem,
+            TargetEndian::Little,
+            Mutability::Shared,
+            &shared_str,
+            &ptr(4)
+        )
+        .is_ok()
+    );
+    assert!(
+        memory::ref_valid_in_mem(
+            &mem,
+            TargetEndian::Little,
+            Mutability::Shared,
+            &shared_slice,
+            &ptr(4)
+        )
+        .is_ok()
+    );
+    assert!(
+        memory::ref_valid_in_mem(
+            &mem,
+            TargetEndian::Little,
+            Mutability::Shared,
+            &mut_slice,
+            &ptr(3)
+        )
+        .is_ok()
+    );
+    for (pt, aid, expected_kind) in [
+        (&shared_str, 5, FaultKind::Undefined),
+        (&shared_str, 6, FaultKind::Undefined),
+        (&shared_slice, 5, FaultKind::Undefined),
+        (&shared_slice, 6, FaultKind::Undefined),
+        (&mut_slice, 4, FaultKind::Undefined),
+        (&mut_str, 3, FaultKind::Unsupported),
+    ] {
+        let err =
+            memory::ref_valid_in_mem(&mem, TargetEndian::Little, Mutability::Shared, pt, &ptr(aid))
+                .unwrap_err();
+        assert_eq!(err.kind, expected_kind, "{pt:?} alloc {aid}: {err:?}");
+    }
+    let err_mut_outer = memory::ref_valid_in_mem(
+        &mem,
+        TargetEndian::Little,
+        Mutability::Mut,
+        &shared_slice,
+        &ptr(4),
+    )
+    .unwrap_err();
+    assert_eq!(err_mut_outer.kind, FaultKind::Unsupported);
+
+    // Unsupported inner reference types fail closed Unsupported before
+    // checking outer pointer provenance/bounds, matching Lean `refValidInMem`.
+    let dangling_ptr = Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 0, width: IntWidth::Isize });
+    for (pt, outer_val) in [
+        (
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::OverflowPair(IntTy { width: IntWidth::I8, signed: false })),
+            },
+            ptr(3),
+        ),
+        (
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::RangeTo { elem: Box::new(usize_ty.clone()) }),
+            },
+            ptr(3),
+        ),
+        (
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::RangeFrom { elem: Box::new(usize_ty.clone()) }),
+            },
+            ptr(3),
+        ),
+        (
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice {
+                    elem: Box::new(Ty::Ref {
+                        mutability: Mutability::Shared,
+                        pointee: Box::new(u8_ty.clone()),
+                    }),
+                }),
+            },
+            dangling_ptr.clone(),
+        ),
+        (
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(Ty::Bool) }),
+            },
+            dangling_ptr.clone(),
+        ),
+        (
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Option { elem: Box::new(u8_ty.clone()) }),
+            },
+            dangling_ptr,
+        ),
+    ] {
+        let err = memory::ref_valid_in_mem(
+            &mem,
+            TargetEndian::Little,
+            Mutability::Shared,
+            &pt,
+            &outer_val,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, FaultKind::Unsupported, "{pt:?} {outer_val:?}: {err:?}");
+    }
+
+    // 3. End-to-end execution of intra-body `&&[u8]`
+    //    (`_2 = &_1; _3 = copy (*_2); _0 = (*_3)[1]`) and `&&str`
+    //    (`_2 = &_1; _3 = copy (*_2); _0 = PtrMetadata(_3)`).
+    let cfg_v2 = EvalConfig::profile_v2(TargetEndian::Little);
+    let nested_slice_prog = Program {
+        scope: Scope::Crate,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Abort,
+        has_local_panic_handler: false,
+        entry_def_id: 0,
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: false,
+            identity: "demo::nested_slice_read".into(),
+            local_tys: vec![
+                u8_ty.clone(),
+                shared_slice.clone(),
+                ref_ref_slice.clone(),
+                shared_slice.clone(),
+            ],
+            blocks: vec![Block {
+                statements: vec![
+                    Statement::StorageLive { local: 2 },
+                    Statement::StorageLive { local: 3 },
+                    Statement::Assign {
+                        local: 2,
+                        projection: vec![],
+                        value: Rvalue::Ref {
+                            mutability: Mutability::Shared,
+                            place: Place::local(1),
+                        },
+                    },
+                    Statement::Assign {
+                        local: 3,
+                        projection: vec![],
+                        value: Rvalue::Use {
+                            operand: Operand::Copy {
+                                local: 2,
+                                projection: vec![ProjectionElem::Deref],
+                            },
+                            with_retag: false,
+                        },
+                    },
+                    Statement::Assign {
+                        local: 0,
+                        projection: vec![],
+                        value: Rvalue::Use {
+                            operand: Operand::Copy {
+                                local: 3,
+                                projection: vec![
+                                    ProjectionElem::Deref,
+                                    ProjectionElem::ConstantIndex {
+                                        offset: 1,
+                                        min_length: 2,
+                                        from_end: false,
+                                    },
+                                ],
+                            },
+                            with_retag: false,
+                        },
+                    },
+                ],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+        }],
+    };
+    let cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 1,
+            align_log2: 0,
+            mutability: Mutability::Shared,
+            bytes: vec![
+                AllocByte::Init { byte: 41, prov: None },
+                AllocByte::Init { byte: 99, prov: None },
+            ],
+            live: true,
+        }],
+    };
+    let slice_arg = Val::SlicePtr {
+        ptr: PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize },
+        len: 2,
+    };
+    match eval_body_with_caller_mem(&nested_slice_prog, 0, &[slice_arg], cm.clone(), 64, &cfg_v2)
+        .outcome
+    {
+        Outcome::Returned(TerminalOut::Returned { ret: Val::Scalar(sv), .. }) => {
+            assert_eq!(sv.bits, 99);
+        }
+        other => panic!("expected Returned(99), got {other:?}"),
+    }
+
+    let nested_str_prog = Program {
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: false,
+            identity: "demo::nested_str_len".into(),
+            local_tys: vec![
+                usize_ty.clone(),
+                shared_str.clone(),
+                ref_ref_str.clone(),
+                shared_str.clone(),
+            ],
+            blocks: vec![Block {
+                statements: vec![
+                    Statement::StorageLive { local: 2 },
+                    Statement::StorageLive { local: 3 },
+                    Statement::Assign {
+                        local: 2,
+                        projection: vec![],
+                        value: Rvalue::Ref {
+                            mutability: Mutability::Shared,
+                            place: Place::local(1),
+                        },
+                    },
+                    Statement::Assign {
+                        local: 3,
+                        projection: vec![],
+                        value: Rvalue::Use {
+                            operand: Operand::Copy {
+                                local: 2,
+                                projection: vec![ProjectionElem::Deref],
+                            },
+                            with_retag: false,
+                        },
+                    },
+                    Statement::Assign {
+                        local: 0,
+                        projection: vec![],
+                        value: Rvalue::Unary {
+                            op: UnOp::PtrMetadata,
+                            operand: Operand::Copy { local: 3, projection: vec![] },
+                        },
+                    },
+                ],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+        }],
+        ..nested_slice_prog.clone()
+    };
+    let str_arg = Val::SlicePtr {
+        ptr: PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize },
+        len: 2,
+    };
+    match eval_body_with_caller_mem(&nested_str_prog, 0, &[str_arg], cm.clone(), 64, &cfg_v2)
+        .outcome
+    {
+        Outcome::Returned(TerminalOut::Returned { ret: Val::Scalar(sv), .. }) => {
+            assert_eq!(sv.bits, 2);
+        }
+        other => panic!("expected Returned(2), got {other:?}"),
+    }
+
+    // 4. Signature-level `&&[u8]` fails closed Unsupported at entry.
+    let sig_nested_prog = Program {
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: false,
+            identity: "demo::sig_nested_slice".into(),
+            local_tys: vec![Ty::Unit, ref_ref_slice],
+            blocks: vec![Block {
+                statements: Vec::new(),
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+        }],
+        ..nested_slice_prog
+    };
+    match eval_body_with_caller_mem(&sig_nested_prog, 0, &[ptr(1)], cm, 32, &cfg_v2).outcome {
+        Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Unsupported, "{f:?}"),
+        other => panic!("expected Unsupported on signature &&[u8], got {other:?}"),
+    }
+}

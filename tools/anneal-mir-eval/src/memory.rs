@@ -1160,6 +1160,63 @@ pub fn ref_valid_in_mem(
         (Ty::Slice { .. }, _) => {
             Err(FaultDetail::unsupported("slice reference requires a SlicePtr runtime value"))
         }
+        (Ty::Ref { mutability: inner_mut, pointee: inner_pt }, Val::Ptr(p)) => {
+            if req_mut != Mutability::Shared {
+                return Err(FaultDetail::unsupported(
+                    "two-level references are admitted only with a shared outer reference",
+                ));
+            }
+            if !crate::value::is_supported_nested_ref_v2(*inner_mut, inner_pt) {
+                return Err(FaultDetail::unsupported(
+                    "unsupported inner reference type in two-level reference",
+                ));
+            }
+            let Some(lay) = layout_of_ty(pointee, true) else {
+                return Err(FaultDetail::unsupported("inner reference has no Profile v2 layout"));
+            };
+            let Some(aid) = p.alloc_id else {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::InvalidReferenceProduced,
+                    "null or provenance-free two-level reference",
+                ));
+            };
+            let Some(alloc) = mem.find(aid) else {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::InvalidReferenceProduced,
+                    "two-level reference points to unknown allocation",
+                ));
+            };
+            if !alloc.live || !MemoryState::is_in_bounds(alloc, p.offset_bytes, lay.size) {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::InvalidReferenceProduced,
+                    "two-level reference is dangling or out of bounds",
+                ));
+            }
+            if !MemoryState::is_aligned(alloc, p.offset_bytes, lay.align_log2) {
+                let class = if lay.align_log2 > alloc.align_log2 {
+                    UbClass::SymbolicAllocAlignment
+                } else {
+                    UbClass::InvalidReferenceProduced
+                };
+                return Err(FaultDetail::undefined_classified(
+                    class,
+                    "two-level reference is misaligned",
+                ));
+            }
+            let start = usize::try_from(p.offset_bytes).expect("in-bounds offset fits usize");
+            let len = usize::try_from(lay.size).expect("in-bounds size fits usize");
+            let inner_val =
+                match decode_val(endian, pointee, &alloc.bytes[start..start + len], true)? {
+                    Some(v) => v,
+                    None => {
+                        return Err(FaultDetail::undefined_classified(
+                            UbClass::RefPointeeUninitOrInvalid,
+                            "two-level reference points to uninitialized inner reference slot",
+                        ));
+                    }
+                };
+            ref_valid_in_mem(mem, endian, *inner_mut, inner_pt, &inner_val)
+        }
         (pt, Val::Ptr(p)) => {
             let Some(lay) = layout_of_ty(pt, true) else {
                 return Err(FaultDetail::unsupported("reference pointee has no Profile v2 layout"));

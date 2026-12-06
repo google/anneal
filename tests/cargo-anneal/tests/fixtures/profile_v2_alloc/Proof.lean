@@ -7637,9 +7637,14 @@ private theorem body3_ok (q : Query)
     unfold evalStatementV2 placeStaticTyV2 resolvePlaceDestV2 evalRvalueV2
     dsimp only [Captured.program, Captured.body_3,
       Trusted.MirSemantics.getElem?]
+    rw [ite_bool_false (!Captured.ty_2.beq Captured.ty_2) rfl]
     rw [hArgsOk]; dsimp only
     rw [ite_bool_false _
       (by
+        have hM : typedArgsMatchV2
+            [(.int .isize false, sLenVal), (.int .isize false, bLenVal)]
+            [.int .isize false, .int .isize false] = true := rfl
+        rw [hM]
         dsimp only [argValues]
         unfold checkValV2List; rw [hSLenWf]
         unfold checkValV2List; rw [hBLenWf]

@@ -42,11 +42,49 @@ theorem_name = "refute_enum_v2_nested_ref_arm_pointee"
 guard_id = "enum_v2_nested_ref_inner_pointee"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
-description = "a two-level reference local's inner pointee is sized and not a reference or raw pointer"
+description = "isNestedRefInnerPointeeV2 refuses unsized slices, references, and raw pointers"
 anchor = "  | .slice _ | .ref _ _ | .rawPtr _ _ => false"
 replacement = "  | .slice _ | .ref _ _ | .rawPtr _ _ => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_nested_ref_inner_pointee"
+
+[[guards]]
+guard_id = "enum_v2_nested_slice_outer_shared"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "two-level slice references `&&[T]` and `& &mut [T]` require a shared outer reference"
+anchor = """
+    | .ref .shared (.ref _ (.slice elem)) =>
+      isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem"""
+replacement = """
+    | .ref _ (.ref _ (.slice elem)) =>
+      isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_nested_slice_outer_shared"
+
+[[guards]]
+guard_id = "enum_v2_nested_slice_elem_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "two-level slice references `&&[T]` and `& &mut [T]` require an admitted slice element type"
+anchor = """
+    | .ref .shared (.ref _ (.slice elem)) =>
+      isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem"""
+replacement = """
+    | .ref .shared (.ref _ (.slice _)) =>
+      true"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_nested_slice_elem_admitted"
+
+[[guards]]
+guard_id = "enum_v2_nested_str_shared_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "two-level string references admit only shared `&&str`, refusing `& &mut str` and `&mut &str`"
+anchor = "    | .ref .shared (.ref .shared .str) => true"
+replacement = "    | .ref _ (.ref _ .str) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_nested_str_shared_only"
 
 [[guards]]
 guard_id = "enum_char_above_unicode_max"

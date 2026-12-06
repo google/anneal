@@ -152,7 +152,7 @@ private theorem refValidInMem_nonStr_nonSlice_ptr {m : MemoryState}
     | ref rm rp =>
       cases rm with
       | shared => cases rp <;> cases hRef
-      | «mut» => cases hRef
+      | «mut» => cases rp <;> cases hRef
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
@@ -166,7 +166,7 @@ private theorem refValidInMem_nonStr_nonSlice_ptr {m : MemoryState}
     | ref rm rp =>
       cases rm with
       | shared => cases rp <;> cases hRef
-      | «mut» => cases hRef
+      | «mut» => cases rp <;> cases hRef
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
     | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _

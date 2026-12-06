@@ -884,17 +884,19 @@ mutual
   `[T; N]` of data types, owned-data types, or `isPtrOrRefStructTyV2` structs,
   tuples, supported `Option`, `Range`/`RangeTo`/`RangeFrom` over `usize`,
   shared `&str`, flat non-nested pointers or references to ref-free sized,
-  fixed-array, or slice pointees, and bounded two-level shared `&&T` and
-  `& &mut T` intra-body references whose inner `&T` or `&mut T` is itself an
-  admitted local, as `<&T as PartialEq>` temporaries and match-guard bindings
-  create). Structs matching `isPtrOrRefStructTyV2` are admitted only as
+  fixed-array, or slice pointees, and bounded two-level shared `&&T`,
+  `& &mut T`, `&&[T]`, `& &mut [T]`, and `&&str` intra-body references whose
+  inner 1-level reference is itself an admitted local, as `<&T as PartialEq>`
+  temporaries, slice/byteorder loops, and match-guard bindings create).
+  Structs matching `isPtrOrRefStructTyV2` are admitted only as
   locals, arguments, returns, fixed-array elements, and tuple elements — never
   behind a reference or raw pointer, inside `Option`, or inside `Vec`/`Box` —
   and any body (or struct) mixing references and raw pointers remains refused
   by `bodyMixesRefsAndRawPtrsV2`. All other nested references/pointers (`&&&T`,
-  `&mut &T`, `&mut &mut T`, `&&[T]`, `*mut &T`, `&[&T]`, `[&T; N]`,
+  `&mut &T`, `&mut &mut T`, `& &mut str`, `&mut &[T]`, `&mut &str`,
+  `&&[&T]`, `*mut &T`, `&[&T]`, `[&T; N]`,
   `Option<&&T>`, `&StructWithRef`, `&[StructWithRef]`) are rejected
-  fail-closed, and `BodyStaticAdmittedV2` rejects `&&T` and `& &mut T` in
+  fail-closed, and `BodyStaticAdmittedV2` rejects all two-level references in
   function signatures so entry/return reference checks stay complete at
   depth 1. References to `Vec` and `Box` handles, and to owned data
   (`isOwnedDataTyV2`) containing them, are admitted but raw pointers to them
@@ -934,9 +936,13 @@ mutual
     | .ref _ (.box (.slice elem)) => isOwnedDataTyV2 elem
     | .ref _ (.box pt) => isOwnedDataTyV2 pt
     -- The outer shared reference points at a slot holding the inner one,
-    -- which must be an admitted 1-level reference. A `& &mut T` is the view
-    -- a match guard on `&mut self` has of a `&mut T` binding; capture admits
-    -- only reads through it and through the `&mut T` copied out of it.
+    -- which must be an admitted 1-level reference (thin, slice, or shared
+    -- `&str`). A `& &mut T` or `& &mut [T]` is the view a match guard on
+    -- `&mut self` has of a mutable reference binding; capture admits only
+    -- reads through it and through the `&mut` reference copied out of it.
+    | .ref .shared (.ref _ (.slice elem)) =>
+      isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
+    | .ref .shared (.ref .shared .str) => true
     | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt
     | .ref _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
     | .rawPtr _ pt => isSupportedV2PointeeTy pt

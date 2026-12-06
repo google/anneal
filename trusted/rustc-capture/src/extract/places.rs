@@ -240,6 +240,28 @@ pub(crate) fn check_nested_mut_ref_copies(
         return Ok(());
     }
     let copy_sites: BTreeSet<mir::Location> = copies.values().copied().collect();
+    // Reading slice length for a bounds check inside a match guard emits
+    // `RawPtr(FakeForPtrMetadata, (*_k))`, whose destination is read
+    // exclusively by `UnOp::PtrMetadata` (`isFakePtrMetadataLocalV2`). Allow
+    // `NonMutatingUse(Inspect)` on `(*_k)` only at those exact statements,
+    // leaving other `Inspect` reads (such as `Discriminant(*_k)`) refused.
+    let mut fake_ptr_meta_sites: BTreeSet<(mir::Location, mir::Local)> = BTreeSet::new();
+    for (block, data) in body.basic_blocks.iter_enumerated() {
+        if erased_blocks[block.as_usize()] {
+            continue;
+        }
+        for (statement_index, stmt) in data.statements.iter().enumerate() {
+            let mir::StatementKind::Assign(assign) = &stmt.kind else {
+                continue;
+            };
+            if let mir::Rvalue::RawPtr(mir::RawPtrKind::FakeForPtrMetadata, src) = &assign.1
+                && src.projection.as_slice() == [mir::ProjectionElem::Deref]
+                && copies.contains_key(&src.local)
+            {
+                fake_ptr_meta_sites.insert((mir::Location { block, statement_index }, src.local));
+            }
+        }
+    }
     // A copy `_k: &mut T` of a primitive `T` may also be read whole,
     // `copy (*_k)`, which yields a value that holds no reference.
     let scalar_copies: BTreeSet<mir::Local> = copies
@@ -256,6 +278,7 @@ pub(crate) fn check_nested_mut_ref_copies(
     struct Fence<'a> {
         copies: &'a BTreeMap<mir::Local, mir::Location>,
         copy_sites: &'a BTreeSet<mir::Location>,
+        fake_ptr_meta_sites: &'a BTreeSet<(mir::Location, mir::Local)>,
         scalar_copies: &'a BTreeSet<mir::Local>,
         nested: &'a [bool],
         error: Option<String>,
@@ -293,9 +316,14 @@ pub(crate) fn check_nested_mut_ref_copies(
                 return;
             };
             let read_through = matches!(place.projection.first(), Some(mir::ProjectionElem::Deref))
-                && place.projection[1..]
-                    .iter()
-                    .all(|elem| matches!(elem, mir::ProjectionElem::Field(..)));
+                && place.projection[1..].iter().all(|elem| {
+                    matches!(
+                        elem,
+                        mir::ProjectionElem::Field(..)
+                            | mir::ProjectionElem::Index(..)
+                            | mir::ProjectionElem::ConstantIndex { .. }
+                    )
+                });
             let allowed = match context {
                 PlaceContext::MutatingUse(MutatingUseContext::Store) => {
                     place.projection.is_empty() && location == *def
@@ -306,6 +334,11 @@ pub(crate) fn check_nested_mut_ref_copies(
                     | NonUseContext::VarDebugInfo,
                 ) => place.projection.is_empty(),
                 PlaceContext::NonMutatingUse(NonMutatingUseContext::SharedBorrow) => {
+                    read_through
+                }
+                PlaceContext::NonMutatingUse(NonMutatingUseContext::Inspect)
+                    if self.fake_ptr_meta_sites.contains(&(location, place.local)) =>
+                {
                     read_through
                 }
                 PlaceContext::NonMutatingUse(NonMutatingUseContext::Copy) => {
@@ -327,6 +360,7 @@ pub(crate) fn check_nested_mut_ref_copies(
     let mut fence = Fence {
         copies: &copies,
         copy_sites: &copy_sites,
+        fake_ptr_meta_sites: &fake_ptr_meta_sites,
         scalar_copies: &scalar_copies,
         nested: &nested,
         error: None,

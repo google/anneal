@@ -46,8 +46,25 @@ namespace V2Memory.Internal
   | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _
   | .unsupported => false
 
+@[expose] noncomputable def isStrTy : MirTy → Bool
+  | .str => true
+  | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
+  | .rawPtr _ _ | .ref _ _ | .slice _ | .rangeTo _ | .rangeFrom _
+  | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _
+  | .unsupported => false
+
 @[expose] noncomputable def isSharedIntRef : MirTy → Bool
   | .ref .shared pt => v2IsIntMirTy pt
+  | .ref .mut _
+  | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
+  | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
+  | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _
+  | .unsupported => false
+
+@[expose] noncomputable def isSharedStrRef : MirTy → Bool
+  | .ref .shared pt => isStrTy pt
   | .ref .mut _
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
@@ -117,6 +134,17 @@ theorem eq_shared_int_ref_of_isSharedIntRef {rm : Mutability}
   | shared =>
     cases rpt with
     | int w s => intro _; exact ⟨rfl, w, s, rfl⟩
+    | _ => exact Function.comp False.elim bool_false_ne_true
+
+theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
+    {rpt : MirTy} :
+    isSharedStrRef (.ref rm rpt) = true →
+    rm = .shared ∧ rpt = .str := by
+  cases rm with
+  | «mut» => exact Function.comp False.elim bool_false_ne_true
+  | shared =>
+    cases rpt with
+    | str => intro _; exact ⟨rfl, rfl⟩
     | _ => exact Function.comp False.elim bool_false_ne_true
 
 @[expose] noncomputable def sliceNonIntBody (m : MemoryState) (isMut : Bool)
@@ -268,78 +296,118 @@ theorem refValidInMem_ptr_eq (m : MemoryState) (reqMut : Mutability)
 
 theorem refValidInMem_nestedRef_eq (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal)
-    (hNotSR : isSharedIntRef (.ref innerMut innerPt) = false) :
+    (hNotSR : isSharedIntRef (.ref innerMut innerPt) = false)
+    (hNotSStr : isSharedStrRef (.ref innerMut innerPt) = false)
+    (hNotSl : isSliceTy innerPt = false) :
     refValidInMem m reqMut (.ref innerMut innerPt) (.ptr p) =
       refNestedRefBody m reqMut innerMut innerPt p := by
   cases h1 : (!Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt) with
   | true =>
     cases innerMut with
     | «mut» =>
-      unfold refValidInMem refNestedRefBody; dsimp only; rw [h1]; rfl
+      cases innerPt with
+      | slice _ => cases hNotSl
+      | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1]; rfl
     | shared =>
       cases innerPt with
       | int _ _ => cases hNotSR
+      | str => cases hNotSStr
+      | slice _ => cases hNotSl
       | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1]; rfl
   | false =>
     cases p with | mk pAid pOff pW =>
     cases pAid with
     | none =>
       cases innerMut with
-      | «mut» => rfl
+      | «mut» =>
+        cases innerPt with
+        | slice _ => cases hNotSl
+        | _ => rfl
       | shared =>
         cases innerPt with
         | int _ _ => cases hNotSR
+        | str => cases hNotSStr
+        | slice _ => cases hNotSl
         | _ => rfl
     | some aid =>
       cases hF : findAllocation aid m.allocations with
       | none =>
         cases innerMut with
         | «mut» =>
-          unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]
+          cases innerPt with
+          | slice _ => cases hNotSl
+          | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]
         | shared =>
           cases innerPt with
           | int _ _ => cases hNotSR
+          | str => cases hNotSStr
+          | slice _ => cases hNotSl
           | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]
       | some a =>
         cases hB : (!a.live || !isInBounds a pOff.toNat 8 || !isAligned a pOff.toNat 3) with
         | true =>
           cases innerMut with
           | «mut» =>
-            unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB]; rfl
+            cases innerPt with
+            | slice _ => cases hNotSl
+            | _ =>
+              unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB]; rfl
           | shared =>
             cases innerPt with
             | int _ _ => cases hNotSR
-            | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB]; rfl
+            | str => cases hNotSStr
+            | slice _ => cases hNotSl
+            | _ =>
+              unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB]; rfl
         | false =>
           cases hDec : decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
               ((a.bytes.drop pOff.toNat).take 8) with
           | error k =>
             cases innerMut with
             | «mut» =>
-              unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
+              cases innerPt with
+              | slice _ => cases hNotSl
+              | _ =>
+                unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
             | shared =>
               cases innerPt with
               | int _ _ => cases hNotSR
-              | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
+              | str => cases hNotSStr
+              | slice _ => cases hNotSl
+              | _ =>
+                unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
           | ok opt =>
             cases opt with
             | none =>
               cases innerMut with
               | «mut» =>
-                unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
+                cases innerPt with
+                | slice _ => cases hNotSl
+                | _ =>
+                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
               | shared =>
                 cases innerPt with
                 | int _ _ => cases hNotSR
-                | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-            | some dv =>
-              cases dv <;> (
-                cases innerMut with
-                | «mut» =>
+                | str => cases hNotSStr
+                | slice _ => cases hNotSl
+                | _ =>
                   unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-                | shared =>
-                  cases innerPt with
-                  | int _ _ => cases hNotSR
-                  | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec])
+            | some dv =>
+              cases innerMut with
+              | «mut» =>
+                cases innerPt with
+                | slice _ => cases hNotSl
+                | _ =>
+                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
+                  cases dv <;> rfl
+              | shared =>
+                cases innerPt with
+                | int _ _ => cases hNotSR
+                | str => cases hNotSStr
+                | slice _ => cases hNotSl
+                | _ =>
+                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
+                  cases dv <;> rfl
 end V2Memory.Internal
 
 end Anneal.MirWp
