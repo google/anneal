@@ -25,6 +25,7 @@ public import Anneal.Stdlib.Default
 public import Anneal.Stdlib.Str
 public import Anneal.Stdlib.Clone
 public import Anneal.Stdlib.Array
+public import Anneal.Stdlib.Ptr
 
 public section
 
@@ -40,6 +41,7 @@ open Anneal.Stdlib.Default
 open Anneal.Stdlib.Str
 open Anneal.Stdlib.Clone
 open Anneal.Stdlib.Array
+open Anneal.Stdlib.Ptr
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -48,7 +50,7 @@ Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
-`Default`, `Str`, `Clone`, and `Array`).
+`Default`, `Str`, `Clone`, `Array`, and `Ptr`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -1628,6 +1630,114 @@ theorem canary_array_negative :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+@[expose] noncomputable def ptr4Cm : CallerMemory :=
+  ⟨[{ allocId := 1
+      alignLog2 := 2
+      mutability := .mut
+      bytes := List.replicate 4 (.init 0 none) }]⟩
+
+theorem ptr4Cm_valid : validCallerMemory ptr4Cm = true := by
+  unfold ptr4Cm validCallerMemory allocIdsValid isizeMaxBytes
+  decide
+
+/-- Canary 18: `Ptr` specs & MIR models (`cast_thin`, `slice_as_ptr`,
+`slice_len`, `without_provenance`, `null`, provenance `is_null`, and in-bounds
+provenance `offset`) plus negative soundness witnesses (`*const -> *mut`
+escalation and provenance-free nonzero `offset`). -/
+theorem canary_ptr_helpers :
+    PureStdlibResultV2
+      (ptrCastThinBody .mut .shared (.int .i32 false) (.int .i8 false))
+      { args := [.ptr ⟨some 1, 0, .isize⟩], callerMem := emptyCm }
+      (.ptr ⟨some 1, 0, .isize⟩) ∧
+    PureStdlibResultV2
+      (ptrSliceAsPtrBody .shared .shared (.int .i8 false) (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3], callerMem := emptyCm }
+      (.ptr ⟨some 1, 0, .isize⟩) ∧
+    PureStdlibResultV2
+      (ptrSliceLenBody .shared (.int .i8 false))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3], callerMem := emptyCm }
+      (.scalar (mkUint .isize 3)) ∧
+    PureStdlibResultV2
+      (ptrWithoutProvenanceBody .shared (.int .i32 false))
+      { args := [.scalar (mkUint .isize 4096)], callerMem := emptyCm }
+      (.ptr (specPtrWithoutProvenance 4096)) ∧
+    PureStdlibResultV2
+      (ptrNullBody .shared (.int .i8 false))
+      { args := [], callerMem := emptyCm }
+      (.ptr (specPtrWithoutProvenance 0)) ∧
+    PureStdlibResultV2
+      (ptrOffsetBody .mut (.int .i32 false))
+      { args := [.ptr ⟨some 1, 0, .isize⟩,
+          .scalar ⟨.isize, true, BitVec.ofNat 128 1⟩],
+        callerMem := ptr4Cm }
+      (.ptr (specPtrAdd 4 ⟨some 1, 0, .isize⟩ 1)) ∧
+    specPtrIsNull ⟨some 1, 0, .isize⟩ = false ∧
+    execCoreCallOp (entryMemoryWithCaller ptr4Cm)
+        (.ptrIsNull .mut (.int .i32 false))
+        [(.rawPtr .mut (.int .i32 false), .ptr ⟨some 1, 0, .isize⟩)] .bool =
+      .ok (.bool (specPtrIsNull ⟨some 1, 0, .isize⟩)) ∧
+    (¬ PureStdlibResultV2
+        (ptrCastThinBody .shared .mut (.int .i8 false) (.int .i8 false))
+        { args := [.ptr ⟨none, 0, .isize⟩], callerMem := emptyCm }
+        (.ptr ⟨none, 0, .isize⟩)) ∧
+    (¬ PureStdlibResultV2
+        (ptrOffsetBody .shared (.int .i32 false))
+        { args := [.ptr ⟨none, 0, .isize⟩,
+            .scalar ⟨.isize, true, BitVec.ofNat 128 1⟩],
+          callerMem := emptyCm }
+        (.ptr ⟨none, 4, .isize⟩)) := by
+  have hWp := ptrWithoutProvenance_exec emptyCm .shared (.int .i32 false)
+    (mkUint .isize 4096) emptyCm_valid rfl rfl (checkValV2_mkUint .isize 4096)
+  have hMod4096 : uintVal (mkUint .isize 4096) = 4096 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by
+      change 4096 < Nat.pow 2 64; exact Nat.le_of_ble_eq_true rfl)]
+  rw [hMod4096] at hWp
+  have hChk1 : checkValV2
+      (.scalar (⟨.isize, true, BitVec.ofNat 128 1⟩ : ScalarVal))
+      (.int .isize true) = true := checkValV2_isize_one
+  have hDec1 : decodeScalar ⟨.isize, true, BitVec.ofNat 128 1⟩ = .ofNat 1 := by
+    unfold decodeScalar signExtendBits bvSignExtend bvToInt bvOfInt bvExtractLsb
+      bvExtractLsb'
+    dsimp only
+    have hMod1 : (truncateBits .isize (BitVec.ofNat 128 1)).toNat = 1 := by
+      rw [truncateBits_ofNat_toNat, Anneal.InitLemmas.nat_mod_eq_of_lt (by
+        change 1 < Nat.pow 2 64; exact Nat.le_of_ble_eq_true rfl)]
+    rw [hMod1]
+    decide
+  have hAdd4 : ptrAddInMem (entryMemoryWithCaller ptr4Cm) 4
+      ⟨some 1, 0, .isize⟩ 1 = .ok (specPtrAdd 4 ⟨some 1, 0, .isize⟩ 1) := by
+    refine ptrAddInMem_inBounds_ok (entryMemoryWithCaller ptr4Cm) 0 .isize
+      (by change 1 * 4 < Nat.pow 2 63; exact Nat.le_of_ble_eq_true rfl) rfl rfl
+      (by decide)
+  have hNullProv : execCoreCallOp (entryMemoryWithCaller ptr4Cm)
+        (.ptrIsNull .mut (.int .i32 false))
+        [(.rawPtr .mut (.int .i32 false), .ptr ⟨some 1, 0, .isize⟩)] .bool =
+      .ok (.bool (specPtrIsNull ⟨some 1, 0, .isize⟩)) :=
+    coreCall_ptrIsNull_inBounds (entryMemoryWithCaller ptr4Cm) .mut .mut
+      (.int .i32 false) (.int .i32 false) 1 0 .isize
+      { allocId := 1, live := true, alignLog2 := 2, mutability := .mut,
+        bytes := List.replicate 4 (.init 0 none) }
+      rfl rfl rfl rfl rfl rfl (by decide)
+  exact ⟨ptrCastThin_exec emptyCm .mut .shared (.int .i32 false)
+      (.int .i8 false) ⟨some 1, 0, .isize⟩ emptyCm_valid rfl rfl rfl rfl rfl rfl,
+    ptrSliceAsPtr_exec emptyCm .shared .shared (.int .i8 false)
+      (.int .i8 false) ⟨some 1, 0, .isize⟩ 3 emptyCm_valid rfl rfl rfl rfl rfl,
+    ptrSliceLen_exec emptyCm .shared (.int .i8 false) ⟨some 1, 0, .isize⟩ 3
+      emptyCm_valid rfl rfl,
+    hWp,
+    ptrNull_exec emptyCm .shared (.int .i8 false) emptyCm_valid rfl rfl,
+    ptrOffset_nonneg_exec ptr4Cm .mut (.int .i32 false) ⟨some 1, 0, .isize⟩
+      (specPtrAdd 4 ⟨some 1, 0, .isize⟩ 1)
+      ⟨.isize, true, BitVec.ofNat 128 1⟩ ⟨4, 2⟩ 1 ptr4Cm_valid rfl rfl rfl
+      rfl hChk1 hDec1 hAdd4,
+    rfl,
+    hNullProv,
+    ptrCastThin_constToMut_no_ret emptyCm (.int .i8 false) (.int .i8 false)
+      ⟨none, 0, .isize⟩ (.ptr ⟨none, 0, .isize⟩) emptyCm_valid rfl rfl rfl,
+    ptrOffset_nonzero_noProv_no_ret emptyCm .shared (.int .i32 false) 0 .isize
+      ⟨.isize, true, BitVec.ofNat 128 1⟩ ⟨4, 2⟩ 1 (.ptr ⟨none, 4, .isize⟩)
+      emptyCm_valid rfl rfl rfl (by decide) (by decide) rfl hChk1 hDec1⟩
 
 end Anneal.Stdlib.Canaries
 
