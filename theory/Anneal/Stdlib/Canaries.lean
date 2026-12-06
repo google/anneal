@@ -22,6 +22,7 @@ public import Anneal.Stdlib.Mem
 public import Anneal.Stdlib.Alloc
 public import Anneal.Stdlib.Try
 public import Anneal.Stdlib.Default
+public import Anneal.Stdlib.Str
 
 public section
 
@@ -34,6 +35,7 @@ open Anneal.Stdlib.Slice Anneal.Stdlib.Convert Anneal.Stdlib.Char
 open Anneal.Stdlib.Cmp Anneal.Stdlib.Mem Anneal.Stdlib.Alloc
 open Anneal.Stdlib.Try
 open Anneal.Stdlib.Default
+open Anneal.Stdlib.Str
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -42,7 +44,7 @@ Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`, and
-`Default`).
+`Default`, and `Str`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -1353,6 +1355,121 @@ theorem canary_default_negative :
     cases hEq
   · intro hBad
     have hEq := pureStdlibResultV2_ret_unique canary_default_helpers.2.2.1 hBad
+    cases hEq
+
+@[expose] noncomputable def asciiStrCm : CallerMemory := ⟨[{
+  allocId := 1
+  alignLog2 := 0
+  mutability := .shared
+  bytes := [.init 97 none, .init 98 none, .init 99 none]
+  live := true
+}]⟩
+
+private theorem asciiStrCm_valid : validCallerMemory asciiStrCm = true := rfl
+
+private theorem asciiStrRef_valid :
+    refValidInMem (entryMemoryWithCaller asciiStrCm) .shared .str
+      (.slicePtr ⟨some 1, 0, .isize⟩ 3) = .ok () :=
+  rfl
+
+private theorem emptyStrRef_valid :
+    refValidInMem (entryMemoryWithCaller asciiStrCm) .shared .str
+      (.slicePtr ⟨some 1, 0, .isize⟩ 0) = .ok () :=
+  rfl
+
+private theorem asciiStrDisj :
+    spansPairwiseDisjoint
+      (valueAccessSpansList (entryMemoryWithCaller asciiStrCm)
+        [.ref .shared .str] [.slicePtr ⟨some 1, 0, .isize⟩ 3]) = true :=
+  rfl
+
+private theorem emptyStrDisj :
+    spansPairwiseDisjoint
+      (valueAccessSpansList (entryMemoryWithCaller asciiStrCm)
+        [.ref .shared .str] [.slicePtr ⟨some 1, 0, .isize⟩ 0]) = true :=
+  rfl
+
+/-- Canary 10: `str::{len, is_empty}` on empty and 3-byte ASCII `&str`, plus
+`u8::{is_ascii, is_utf8_cont_byte}` (both continuation bounds), `strAsBytes` /
+`memSizeOfVal` `CoreDispatchV2` bridges, and `validUtf8Bytes` over `"abc"`. -/
+theorem canary_str_helpers :
+    PureStdlibResultV2 strLenBody
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3], callerMem := asciiStrCm }
+      (.scalar (mkUint .isize 3)) ∧
+    PureStdlibResultV2 strLenBody
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 0], callerMem := asciiStrCm }
+      (.scalar (mkUint .isize 0)) ∧
+    PureStdlibResultV2 strIsEmptyBody
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3], callerMem := asciiStrCm }
+      (.bool false) ∧
+    PureStdlibResultV2 strIsEmptyBody
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 0], callerMem := asciiStrCm }
+      (.bool true) ∧
+    PureStdlibResultV2 isAsciiByteBody
+      { args := [.scalar (mkUint .i8 0x61)], callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 isUtf8ContByteBody
+      { args := [.scalar (mkUint .i8 0x80)], callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 isUtf8ContByteBody
+      { args := [.scalar (mkUint .i8 0x7F)], callerMem := emptyCm }
+      (.bool false) ∧
+    PureStdlibResultV2 isUtf8ContByteBody
+      { args := [.scalar (mkUint .i8 0xC0)], callerMem := emptyCm }
+      (.bool false) ∧
+    execCoreCallOp (entryMemoryWithCaller asciiStrCm) .strAsBytes
+      [(.ref .shared .str, .slicePtr ⟨some 1, 0, .isize⟩ 3)]
+      (.ref .shared (.slice (.int .i8 false))) =
+      .ok (.slicePtr ⟨some 1, 0, .isize⟩ 3) ∧
+    execCoreCallOp (entryMemoryWithCaller asciiStrCm) (.memSizeOfVal .str)
+      [(.ref .shared .str, .slicePtr ⟨some 1, 0, .isize⟩ 3)]
+      (.int .isize false) =
+      .ok (.scalar (mkUint .isize 3)) ∧
+    execCoreCallOp (entryMemoryWithCaller asciiStrCm) (.memSizeOfVal .str)
+      [(.ref .shared .str, .slicePtr ⟨some 1, 0, .isize⟩
+        (UInt64.ofNat isizeMaxBytes))]
+      (.int .isize false) =
+      .error .undefined ∧
+    validUtf8Bytes [97, 98, 99] = true := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact strLen_exec asciiStrCm ⟨some 1, 0, .isize⟩ 3 asciiStrCm_valid
+      rfl asciiStrRef_valid asciiStrDisj
+  · exact strLen_exec asciiStrCm ⟨some 1, 0, .isize⟩ 0 asciiStrCm_valid
+      rfl emptyStrRef_valid emptyStrDisj
+  · exact strIsEmpty_exec asciiStrCm ⟨some 1, 0, .isize⟩ 3 asciiStrCm_valid
+      rfl asciiStrRef_valid asciiStrDisj
+  · exact strIsEmpty_exec asciiStrCm ⟨some 1, 0, .isize⟩ 0 asciiStrCm_valid
+      rfl emptyStrRef_valid emptyStrDisj
+  · exact isAsciiByte_exec emptyCm 0x61 emptyCm_valid
+  · exact isUtf8ContByte_exec emptyCm 0x80 emptyCm_valid
+  · exact isUtf8ContByte_exec emptyCm 0x7F emptyCm_valid
+  · exact isUtf8ContByte_exec emptyCm 0xC0 emptyCm_valid
+  · exact coreCall_strAsBytes_ok rfl asciiStrRef_valid
+  · exact coreCall_memSizeOfVal_str_ok asciiStrRef_valid
+  · exact coreCall_memSizeOfVal_str_overflow (by decide)
+  · exact validUtf8Bytes_of_all_ascii [97, 98, 99] rfl
+
+/-- Canary 10b (Negative soundness): falsified `str` postconditions
+(`str::is_empty` on `"abc"`, lone UTF-8 continuation byte `0x80`, overlong
+`[0xC0, 0x80]`, UTF-16 surrogate `[0xED, 0xA0, 0x80]`, and
+`0x80.is_ascii() = true`) are provably refutable. -/
+theorem canary_str_negative :
+    (¬ PureStdlibResultV2 strIsEmptyBody
+        { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3], callerMem := asciiStrCm }
+        (.bool true)) ∧
+    (¬ PureStdlibResultV2 isAsciiByteBody
+        { args := [.scalar (mkUint .i8 0x80)], callerMem := emptyCm }
+        (.bool true)) ∧
+    validUtf8Bytes [0x80] = false ∧
+    validUtf8Bytes [0xC0, 0x80] = false ∧
+    validUtf8Bytes [0xED, 0xA0, 0x80] = false := by
+  refine ⟨?_, ?_, rfl, rfl, rfl⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_str_helpers.2.2.1 hBad
+    cases hEq
+  · intro hBad
+    have hRes := isAsciiByte_exec emptyCm 0x80 emptyCm_valid
+    have hEq := pureStdlibResultV2_ret_unique hRes hBad
     cases hEq
 
 end Anneal.Stdlib.Canaries
