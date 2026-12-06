@@ -719,8 +719,11 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
         )
         prebuild_script = anneal / "ci" / "prebuild_bundled_oleans.py"
         prebuild_script.write_text(
-            "import argparse, json\n"
+            "import argparse, json, os, sys\n"
             "from pathlib import Path\n"
+            "args_out = os.environ.get('PREBUILD_ARGS_OUT')\n"
+            "if args_out:\n"
+            "    Path(args_out).write_text('\\n'.join(sys.argv[1:]) + '\\n')\n"
             "p = argparse.ArgumentParser()\n"
             "p.add_argument('--output-dir', required=True)\n"
             "args, _ = p.parse_known_args()\n"
@@ -1103,6 +1106,64 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
             )
             self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
             self.assertIn(f"ANNEAL_TEST_INSTALL_ROOT={stage_dir.resolve()}", chk.stdout)
+
+    def test_stage_dir_forwards_base_cache_and_checkout_root(self) -> None:
+        self._require_tools("jq")
+        with tempfile.TemporaryDirectory(prefix="anneal-pack-base-cache-") as tmp:
+            root = Path(tmp)
+            fix = self.build_fixture(root, platform="linux")
+            stage_dir = root / "stage"
+            base_cache = root / "base_cache"
+            base_cache.mkdir()
+            args_out = root / "prebuild_args.txt"
+            env = dict(os.environ)
+            env["PATH"] = f"{fix['fake_bin']}:{env.get('PATH', '')}"
+            env["PREBUILD_ARGS_OUT"] = str(args_out)
+            res = subprocess.run(
+                [
+                    "bash",
+                    str(PACK_SCRIPT),
+                    "--platform",
+                    "linux",
+                    "--anneal-root",
+                    str(fix["anneal"]),
+                    "--rust-toolchain",
+                    str(fix["rust_tc"]),
+                    "--lean-toolchain",
+                    str(fix["lean_tc"]),
+                    "--lean-exec",
+                    str(fix["lean_exec"]),
+                    "--rustc-capture-bin",
+                    str(fix["capture_bin"]),
+                    "--python",
+                    sys.executable,
+                    "--work-dir",
+                    str(fix["work_dir"]),
+                    "--prebuild-jobs",
+                    "2",
+                    "--zstd-jobs",
+                    "1",
+                    "--libz",
+                    str(fix["libz"]),
+                    "--libgcc-s",
+                    str(fix["libgcc"]),
+                    "--prebuilt-oleans-base-cache",
+                    str(base_cache),
+                    "--stage-dir",
+                    str(stage_dir),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            recorded = args_out.read_text(encoding="utf-8").splitlines()
+            self.assertIn("--base-cache-dir", recorded)
+            self.assertIn(str(base_cache), recorded)
+            self.assertIn("--checkout-root", recorded)
+            self.assertIn(str(fix["anneal"]), recorded)
+            self.assertNotIn("--cache-dir", recorded)
 
     def test_negative_invariants_fail_closed(self) -> None:
         self._require_tools("zstd", "jq")

@@ -13,10 +13,17 @@ Compiles `TrustedBoundary.lean`, `trusted/lean/Trusted*.lean`, and all
 `theory/bundle-manifest.json` modules against the pinned Lean toolchain and
 emits `<output-dir>/manifest.json` matching `cargo_anneal::olean_cache`'s v2
 key schema so cold `cargo-anneal verify` runs skip recompiling static bundled
-libraries. Cold prebuilds add no new trust assumptions; `--cache-dir` reuses
-cached `.olean` files after re-deriving source, toolchain, and sysroot digests
-fail-closed and checking part digests against the cache's own `manifest.json`,
-so its integrity depends on the cache writer (see `docs/trust-model.md`).
+libraries. Cold prebuilds add no new trust assumptions; `--cache-dir` and
+`--base-cache-dir` reuse verified cached `.olean` files across whole-bundle or
+topologically closed per-module Merkle-DAG hits after re-deriving source,
+toolchain, and sysroot digests fail-closed and checking part digests against
+each cache's `manifest.json`, so integrity depends on the cache writers (see
+`docs/trust-model.md`). When populating a newly created or empty writable cache
+directory, this script writes a `.anneal-bundled-oleans-cache` marker file (via
+`O_NOFOLLOW`) and only prunes stale `lib/**/*.olean*` and known inspector
+`.olean*` artifacts (plus emptied subdirectories strictly inside `lib/`) inside
+directories already carrying that marker, leaving unrelated files and unmarked
+directories untouched.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
@@ -115,7 +123,13 @@ else:
         )
 
 CACHE_FORMAT_VERSION = 2
+CACHE_MARKER_FILENAME = ".anneal-bundled-oleans-cache"
+CACHE_MARKER_CONTENT = b"anneal-bundled-oleans-cache-v1\n"
+INSPECTOR_STEMS = ("TrustedBoundary", "SpecPreflight")
 OLEAN_PARTS = ("olean", "olean.server", "olean.private")
+_PRUNABLE_INSPECTOR_FILES = frozenset(
+    f"{stem}.{ext}" for stem in INSPECTOR_STEMS for ext in OLEAN_PARTS
+)
 IR_PARTS = ("ir.sig", "ir")
 SYSROOT_MANIFEST_PARTS = OLEAN_PARTS + IR_PARTS
 SYSROOT_PACKAGES = ("Init", "Std", "Lean")
@@ -133,7 +147,7 @@ CANONICAL_COMPILE_FLAGS = [
 ]
 TRUSTED_SOURCE_RE = re.compile(r'"(trusted/lean/(?:Trusted\.lean|Trusted/[^"]+\.lean))"')
 IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
-SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def source_starts_with_module_keyword(raw: bytes) -> bool:
@@ -608,19 +622,37 @@ def _paths_overlap(a: Path, b: Path) -> bool:
     return a == b or a in b.parents or b in a.parents
 
 
-def _reject_cache_dir_checkout_overlap(cache_dir: Path, anneal_root: Path) -> None:
-    """Reject `--cache-dir` overlapping `anneal_root` lexically or resolved."""
+def _reject_cache_dir_checkout_overlap(
+    cache_dir: Path,
+    anneal_root: Path,
+    *,
+    flag_name: str = "--cache-dir",
+) -> None:
+    """Reject a cache directory overlapping `anneal_root` lexically or resolved."""
     cache_abs = Path(os.path.abspath(cache_dir))
     root_abs = Path(os.path.abspath(anneal_root))
     if _paths_overlap(cache_abs, root_abs):
         raise ValueError(
-            f"--cache-dir must not overlap anneal root: {cache_dir} vs {anneal_root}"
+            f"{flag_name} must not overlap anneal root: {cache_dir} vs {anneal_root}"
         )
     cache_res = cache_dir.resolve()
     root_res = anneal_root.resolve()
     if _paths_overlap(cache_res, root_res):
         raise ValueError(
-            f"--cache-dir must not overlap anneal root: {cache_dir} vs {anneal_root}"
+            f"{flag_name} must not overlap anneal root: {cache_dir} vs {anneal_root}"
+        )
+
+
+def _reject_overlapping_cache_dirs(cache_dir: Path, base_cache_dir: Path) -> None:
+    """Reject overlapping `--cache-dir` and `--base-cache-dir` directories."""
+    primary_abs = Path(os.path.abspath(cache_dir))
+    base_abs = Path(os.path.abspath(base_cache_dir))
+    if _paths_overlap(primary_abs, base_abs) or _paths_overlap(
+        cache_dir.resolve(), base_cache_dir.resolve()
+    ):
+        raise ValueError(
+            f"--cache-dir and --base-cache-dir must not overlap: "
+            f"{cache_dir} vs {base_cache_dir}"
         )
 
 
@@ -749,30 +781,131 @@ def _stage_verified_part(
     return h.hexdigest() == want_sha.lower()
 
 
-def _try_restore_from_cache(
+class _ValidatedCache:
+    """Validated snapshot of a candidate `.olean` cache directory."""
+
+    __slots__ = ("cache_dir", "manifest", "inspectors", "modules")
+
+    def __init__(
+        self,
+        cache_dir: Path,
+        manifest: dict,
+        inspectors: dict[str, dict],
+        modules: dict[str, dict],
+    ) -> None:
+        self.cache_dir = cache_dir
+        self.manifest = manifest
+        self.inspectors = inspectors
+        self.modules = modules
+
+
+def _validate_manifest_entry_schema(
+    entry: object,
+    *,
+    lean_sha256: str,
+    sysroot_manifest_sha256: str,
+) -> tuple[str, str, dict] | None:
+    """Validate one cached manifest entry's closed schema and global toolchain keys."""
+    if not isinstance(entry, dict) or set(entry.keys()) != _ENTRY_KEYS:
+        return None
+    kind = entry.get("kind")
+    mod = entry.get("module")
+    if kind not in ("inspector", "module") or not isinstance(mod, str) or not mod:
+        return None
+    src_sha = entry.get("source_sha256")
+    flags = entry.get("flags")
+    entry_lean_sha = entry.get("lean_sha256")
+    entry_sys_sha = entry.get("sysroot_manifest_sha256")
+    if (
+        not isinstance(entry_lean_sha, str)
+        or not SHA256_HEX_RE.match(entry_lean_sha)
+        or entry_lean_sha.lower() != lean_sha256.lower()
+        or not isinstance(entry_sys_sha, str)
+        or not SHA256_HEX_RE.match(entry_sys_sha)
+        or entry_sys_sha.lower() != sysroot_manifest_sha256.lower()
+        or not isinstance(src_sha, str)
+        or not SHA256_HEX_RE.match(src_sha)
+        or type(entry.get("is_module")) is not bool
+        or not isinstance(flags, list)
+        or not all(isinstance(f, str) for f in flags)
+        or flags != list(CANONICAL_COMPILE_FLAGS)
+    ):
+        return None
+    parts = entry.get("parts")
+    imports = entry.get("imports")
+    if not isinstance(parts, list) or not parts or not isinstance(imports, list):
+        return None
+
+    if kind == "inspector":
+        if imports != [] or len(parts) != 1:
+            return None
+        part = parts[0]
+        if (
+            not isinstance(part, dict)
+            or set(part.keys()) != _PART_KEYS
+            or part.get("suffix") != "olean"
+            or part.get("path") != f"{mod}.olean"
+            or not isinstance(part.get("sha256"), str)
+            or not SHA256_HEX_RE.match(part["sha256"])
+        ):
+            return None
+        return kind, mod, entry
+
+    rel_stem = f"lib/{mod.replace('.', '/')}"
+    last_rank = -1
+    for idx, part in enumerate(parts):
+        if not isinstance(part, dict) or set(part.keys()) != _PART_KEYS:
+            return None
+        suffix = part.get("suffix")
+        rel_path = part.get("path")
+        want_sha = part.get("sha256")
+        if (
+            not isinstance(suffix, str)
+            or suffix not in OLEAN_PARTS
+            or not isinstance(rel_path, str)
+            or rel_path != f"{rel_stem}.{suffix}"
+            or not isinstance(want_sha, str)
+            or not SHA256_HEX_RE.match(want_sha)
+        ):
+            return None
+        rank = OLEAN_PARTS.index(suffix)
+        if (idx == 0 and rank != 0) or rank <= last_rank:
+            return None
+        last_rank = rank
+
+    for edge in imports:
+        if not isinstance(edge, dict) or set(edge.keys()) != _IMPORT_EDGE_KEYS:
+            return None
+        dep = edge.get("module")
+        part_shas_field = edge.get("part_sha256s")
+        trans_sha = edge.get("transitive_sha256")
+        if (
+            not isinstance(dep, str)
+            or not dep
+            or type(edge.get("is_exported")) is not bool
+            or type(edge.get("import_all")) is not bool
+            or type(edge.get("is_meta")) is not bool
+            or not isinstance(part_shas_field, list)
+            or not part_shas_field
+            or not all(
+                isinstance(s, str) and SHA256_HEX_RE.match(s) for s in part_shas_field
+            )
+            or not isinstance(trans_sha, str)
+            or not SHA256_HEX_RE.match(trans_sha)
+        ):
+            return None
+
+    return kind, mod, entry
+
+
+def _load_validated_cache(
     cache_dir: Path,
-    output_dir: Path,
     *,
     lean_sha256: str,
     lean_exec_sha256: str,
     sysroot_manifest_sha256: str,
-    lean_lib_dir: Path,
-    foundation_graph: dict[str, list[dict]],
-    foundation_mods: set[str],
-    path_shas: dict[str, str],
-    inspector_sources: dict[str, Path],
-    bundled_sources: dict[str, Path],
-) -> dict | None:
-    """Validate a content-addressed `.olean` cache directory fail-closed.
-
-    Enforces `--lean-exec` wrapper digest parity (`lean-exec.sha256`),
-    closed-schema parity with `cargo_anneal::olean_cache`
-    (`#[serde(deny_unknown_fields)]`), canonical `OLEAN_PARTS` ordering,
-    sysroot and bundled import-edge `part_sha256s` + `transitive_sha256`
-    consistency, and TOCTOU-free `O_NOFOLLOW` staging. Returns the verified
-    manifest dict after promoting all staged parts into `output_dir`, or `None`
-    on any mismatch, symlink, unknown field, or tampered byte.
-    """
+) -> _ValidatedCache | None:
+    """Load and validate a cache directory's global invariants and closed schema."""
     exec_digest_bytes = _read_nofollow_bytes_under(cache_dir, "lean-exec.sha256")
     if exec_digest_bytes is None:
         return None
@@ -782,6 +915,7 @@ def _try_restore_from_cache(
         return None
     if cached_exec_sha != lean_exec_sha256.lower():
         return None
+
     manifest_bytes = _read_nofollow_bytes_under(cache_dir, "manifest.json")
     if manifest_bytes is None:
         return None
@@ -800,189 +934,331 @@ def _try_restore_from_cache(
     if not isinstance(entries, list):
         return None
 
-    expected_inspectors = set(inspector_sources.keys())
-    expected_modules = set(bundled_sources.keys())
-    seen_inspectors: set[str] = set()
-    seen_modules: set[str] = set()
-    staged_rel_paths: list[str] = []
-    module_part_shas: dict[str, list[str]] = {}
-    module_entries: dict[str, dict] = {}
-
-    try:
-        _, foundation_part_shas = collect_sysroot_artifacts(
-            lean_lib_dir, foundation_mods, path_shas
+    inspectors: dict[str, dict] = {}
+    modules: dict[str, dict] = {}
+    for entry in entries:
+        parsed = _validate_manifest_entry_schema(
+            entry,
+            lean_sha256=lean_sha256,
+            sysroot_manifest_sha256=sysroot_manifest_sha256,
         )
-    except RuntimeError:
+        if parsed is None:
+            return None
+        kind, mod, valid_entry = parsed
+        bucket = inspectors if kind == "inspector" else modules
+        if mod in bucket:
+            return None
+        bucket[mod] = valid_entry
+
+    return _ValidatedCache(
+        cache_dir=cache_dir,
+        manifest=manifest,
+        inspectors=inspectors,
+        modules=modules,
+    )
+
+
+def _clean_stale_output_parts(
+    output_dir: Path, rel_stem: str, keep_rel_paths: set[str]
+) -> None:
+    for ext in (*OLEAN_PARTS, *IR_PARTS):
+        rel = f"{rel_stem}.{ext}"
+        if rel not in keep_rel_paths:
+            (output_dir / rel).unlink(missing_ok=True)
+
+
+def _has_cache_marker(root_fd: int) -> bool:
+    """Return True iff `root_fd` contains our regular non-symlink cache marker."""
+    try:
+        fd = os.open(
+            CACHE_MARKER_FILENAME,
+            os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK,
+            dir_fd=root_fd,
+        )
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        os.close(fd)
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        return False
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read(len(CACHE_MARKER_CONTENT) + 1) == CACHE_MARKER_CONTENT
+    except OSError:
+        return False
+
+
+def _is_prunable_cache_rel_path(rel: str) -> bool:
+    """Return True iff `rel` matches this script's own `.olean*` cache layout."""
+    if rel in _PRUNABLE_INSPECTOR_FILES:
+        return True
+    if not rel.startswith("lib/"):
+        return False
+    leaf = rel.rsplit("/", 1)[-1]
+    for ext in OLEAN_PARTS:
+        suffix = f".{ext}"
+        if leaf.endswith(suffix) and len(leaf) > len(suffix):
+            return True
+    return False
+
+
+def _expected_cache_rel_files(manifest: dict) -> set[str]:
+    expected = {"lean-exec.sha256", "manifest.json", CACHE_MARKER_FILENAME}
+    for entry in manifest.get("entries", []):
+        for part in entry.get("parts", []):
+            expected.add(part["path"])
+    return expected
+
+
+def _expected_cache_rel_dirs(expected_rel_files: set[str]) -> set[str]:
+    dirs: set[str] = set()
+    for rel in expected_rel_files:
+        cur = rel
+        while "/" in cur:
+            cur = cur.rsplit("/", 1)[0]
+            dirs.add(cur)
+    return dirs
+
+
+def _collect_nofollow_lib_prunable_files(dir_fd: int, prefix: str) -> set[str] | None:
+    """List prunable `.olean*` paths under `lib/`, returning `None` on symlinks."""
+    found: set[str] = set()
+    try:
+        names = os.listdir(dir_fd)
+    except OSError:
+        return None
+    for name in names:
+        try:
+            st = os.lstat(name, dir_fd=dir_fd)
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            return None
+        rel = f"{prefix}/{name}"
+        if stat.S_ISDIR(st.st_mode):
+            try:
+                sub_fd = os.open(
+                    name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dir_fd
+                )
+            except OSError:
+                return None
+            try:
+                sub = _collect_nofollow_lib_prunable_files(sub_fd, rel)
+            finally:
+                os.close(sub_fd)
+            if sub is None:
+                return None
+            found.update(sub)
+        elif stat.S_ISREG(st.st_mode) and _is_prunable_cache_rel_path(rel):
+            found.add(rel)
+    return found
+
+
+def _collect_nofollow_prunable_files(root_fd: int) -> set[str] | None:
+    """List script-owned `.olean*` relative paths in `root_fd`; `None` on symlinks."""
+    found: set[str] = set()
+    try:
+        names = os.listdir(root_fd)
+    except OSError:
+        return None
+    for name in names:
+        if name != "lib" and name not in _PRUNABLE_INSPECTOR_FILES:
+            continue
+        try:
+            st = os.lstat(name, dir_fd=root_fd)
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            return None
+        if name == "lib":
+            if not stat.S_ISDIR(st.st_mode):
+                return None
+            try:
+                lib_fd = os.open(
+                    name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=root_fd
+                )
+            except OSError:
+                return None
+            try:
+                sub = _collect_nofollow_lib_prunable_files(lib_fd, "lib")
+            finally:
+                os.close(lib_fd)
+            if sub is None:
+                return None
+            found.update(sub)
+        elif stat.S_ISREG(st.st_mode):
+            found.add(name)
+        else:
+            return None
+    return found
+
+
+def _nofollow_file_matches_sha256(root: Path, rel: str, want_sha: str) -> bool:
+    fd = _open_nofollow_file_under(root, rel)
+    if fd is None:
+        return False
+    h = hashlib.sha256()
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            while chunk := fh.read(1024 * 1024):
+                h.update(chunk)
+    except OSError:
+        return False
+    return h.hexdigest() == want_sha.lower()
+
+
+def _cache_is_exact_match(
+    cache_dir: Path,
+    manifest: dict,
+    *,
+    lean_exec_sha256: str,
+) -> bool:
+    """Return True iff `cache_dir` already matches `manifest` with no stale artifacts."""
+    if cache_dir.is_symlink() or not cache_dir.is_dir():
+        return False
+    exec_bytes = _read_nofollow_bytes_under(cache_dir, "lean-exec.sha256")
+    if exec_bytes is None:
+        return False
+    try:
+        if exec_bytes.decode("utf-8").strip().lower() != lean_exec_sha256.lower():
+            return False
+    except UnicodeDecodeError:
+        return False
+    manifest_bytes = _read_nofollow_bytes_under(cache_dir, "manifest.json")
+    if manifest_bytes is None:
+        return False
+    try:
+        cached_manifest = json.loads(manifest_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if cached_manifest != manifest:
+        return False
+
+    expected_parts = {
+        part["path"]
+        for entry in manifest.get("entries", [])
+        for part in entry.get("parts", [])
+    }
+    root_fd = _open_nofollow_dir_fd(cache_dir, (), create=False)
+    if root_fd is None:
+        return False
+    try:
+        if _has_cache_marker(root_fd):
+            present_prunable = _collect_nofollow_prunable_files(root_fd)
+            if present_prunable is None or present_prunable != expected_parts:
+                return False
+    finally:
+        os.close(root_fd)
+
+    for entry in manifest.get("entries", []):
+        for part in entry.get("parts", []):
+            if not _nofollow_file_matches_sha256(
+                cache_dir, part["path"], part["sha256"]
+            ):
+                return False
+    return True
+
+
+def _verify_and_promote_full_cache(
+    cand: _ValidatedCache,
+    output_dir: Path,
+    *,
+    foundation_graph: dict[str, list[dict]],
+    foundation_part_shas: dict[str, list[str]],
+    inspector_sources: dict[str, Path],
+    bundled_sources: dict[str, Path],
+) -> dict | None:
+    """Attempt zero-Lean whole-bundle restore from one validated cache."""
+    if set(cand.inspectors.keys()) != set(inspector_sources.keys()):
+        return None
+    if set(cand.modules.keys()) != set(bundled_sources.keys()):
         return None
 
+    cached_graph: dict[str, list[dict]] = dict(foundation_graph)
+    all_part_shas: dict[str, list[str]] = dict(foundation_part_shas)
+    module_part_shas: dict[str, list[str]] = {}
+    for mod, entry in cand.modules.items():
+        part_shas = [part["sha256"] for part in entry["parts"]]
+        module_part_shas[mod] = part_shas
+        cached_graph[mod] = [
+            {
+                "module": edge["module"],
+                "isExported": edge["is_exported"],
+                "importAll": edge["import_all"],
+                "isMeta": edge["is_meta"],
+            }
+            for edge in entry["imports"]
+        ]
+    all_part_shas.update(module_part_shas)
+
+    # Check source and Merkle-DAG invariants before staging files.
+    for stem, src_path in inspector_sources.items():
+        entry = cand.inspectors[stem]
+        src_bytes = src_path.read_bytes()
+        if (
+            entry["source_sha256"].lower() != sha256_bytes(src_bytes)
+            or entry["is_module"] is not source_starts_with_module_keyword(src_bytes)
+        ):
+            return None
+
+    transitive_memo: dict[str, str] = {}
+    for mod, entry in cand.modules.items():
+        src_bytes = bundled_sources[mod].read_bytes()
+        if (
+            entry["source_sha256"].lower() != sha256_bytes(src_bytes)
+            or entry["is_module"] is not source_starts_with_module_keyword(src_bytes)
+        ):
+            return None
+        for edge in entry["imports"]:
+            dep = edge["module"]
+            if dep not in all_part_shas or dep not in cached_graph:
+                return None
+            if [s.lower() for s in edge["part_sha256s"]] != [
+                s.lower() for s in all_part_shas[dep]
+            ]:
+                return None
+            try:
+                expected_trans = compute_transitive_module_sha256(
+                    dep, all_part_shas, cached_graph, transitive_memo, set()
+                )
+            except RuntimeError:
+                return None
+            if edge["transitive_sha256"].lower() != expected_trans:
+                return None
+
+    staged_rel_paths: list[str] = []
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix=".anneal-cache-restore-",
         dir=str(output_dir.parent),
     ) as stage_str:
         stage_dir = Path(stage_str)
-        for entry in entries:
-            if not isinstance(entry, dict) or set(entry.keys()) != _ENTRY_KEYS:
-                return None
-            kind = entry.get("kind")
-            mod = entry.get("module")
-            if not isinstance(mod, str) or not mod:
-                return None
-            flags = entry.get("flags")
-            if (
-                entry.get("lean_sha256") != lean_sha256
-                or entry.get("sysroot_manifest_sha256") != sysroot_manifest_sha256
-                or type(entry.get("is_module")) is not bool
-                or not isinstance(flags, list)
-                or not all(isinstance(f, str) for f in flags)
-                or flags != list(CANONICAL_COMPILE_FLAGS)
+        for stem in inspector_sources:
+            part = cand.inspectors[stem]["parts"][0]
+            if not _stage_verified_part(
+                cand.cache_dir,
+                part["path"],
+                stage_dir,
+                part["sha256"],
+                require_olean_v2=True,
             ):
                 return None
-            parts = entry.get("parts")
-            if not isinstance(parts, list) or not parts:
-                return None
-            if kind == "inspector":
-                if mod not in expected_inspectors or mod in seen_inspectors:
-                    return None
-                seen_inspectors.add(mod)
-                src_bytes = inspector_sources[mod].read_bytes()
-                if (
-                    entry.get("source_sha256") != sha256_bytes(src_bytes)
-                    or entry.get("is_module") is not source_starts_with_module_keyword(src_bytes)
-                    or entry.get("imports") != []
-                    or len(parts) != 1
-                ):
-                    return None
-                part = parts[0]
-                if (
-                    not isinstance(part, dict)
-                    or set(part.keys()) != _PART_KEYS
-                    or part.get("suffix") != "olean"
-                    or part.get("path") != f"{mod}.olean"
-                    or not isinstance(part.get("sha256"), str)
-                    or not SHA256_HEX_RE.match(part["sha256"])
-                ):
-                    return None
+            staged_rel_paths.append(part["path"])
+        for mod in cand.modules:
+            for part in cand.modules[mod]["parts"]:
                 if not _stage_verified_part(
-                    cache_dir,
+                    cand.cache_dir,
                     part["path"],
                     stage_dir,
                     part["sha256"],
-                    require_olean_v2=True,
+                    require_olean_v2=(part["suffix"] == "olean"),
                 ):
                     return None
                 staged_rel_paths.append(part["path"])
-            elif kind == "module":
-                if mod not in expected_modules or mod in seen_modules:
-                    return None
-                seen_modules.add(mod)
-                src_bytes = bundled_sources[mod].read_bytes()
-                if (
-                    entry.get("source_sha256") != sha256_bytes(src_bytes)
-                    or entry.get("is_module") is not source_starts_with_module_keyword(src_bytes)
-                ):
-                    return None
-                rel_stem = f"lib/{mod.replace('.', '/')}"
-                part_shas: list[str] = []
-                last_rank = -1
-                for idx, part in enumerate(parts):
-                    if not isinstance(part, dict) or set(part.keys()) != _PART_KEYS:
-                        return None
-                    suffix = part.get("suffix")
-                    rel_path = part.get("path")
-                    want_sha = part.get("sha256")
-                    if (
-                        not isinstance(suffix, str)
-                        or suffix not in OLEAN_PARTS
-                        or not isinstance(rel_path, str)
-                        or rel_path != f"{rel_stem}.{suffix}"
-                        or not isinstance(want_sha, str)
-                        or not SHA256_HEX_RE.match(want_sha)
-                    ):
-                        return None
-                    rank = OLEAN_PARTS.index(suffix)
-                    if (idx == 0 and rank != 0) or rank <= last_rank:
-                        return None
-                    last_rank = rank
-                    if not _stage_verified_part(
-                        cache_dir,
-                        rel_path,
-                        stage_dir,
-                        want_sha,
-                        require_olean_v2=(suffix == "olean"),
-                    ):
-                        return None
-                    staged_rel_paths.append(rel_path)
-                    part_shas.append(want_sha)
-                module_part_shas[mod] = part_shas
-                module_entries[mod] = entry
-            else:
-                return None
-
-        if seen_inspectors != expected_inspectors or seen_modules != expected_modules:
-            return None
-
-        # Validate closed import-edge schemas and build the full cached graph
-        # so every sysroot and bundled edge's `part_sha256s` and
-        # `transitive_sha256` are recomputed and checked fail-closed.
-        cached_graph: dict[str, list[dict]] = dict(foundation_graph)
-        all_part_shas: dict[str, list[str]] = dict(foundation_part_shas)
-        all_part_shas.update(module_part_shas)
-        for mod, entry in module_entries.items():
-            imports = entry.get("imports")
-            if not isinstance(imports, list):
-                return None
-            graph_edges: list[dict] = []
-            for edge in imports:
-                if not isinstance(edge, dict) or set(edge.keys()) != _IMPORT_EDGE_KEYS:
-                    return None
-                dep = edge.get("module")
-                part_shas_field = edge.get("part_sha256s")
-                trans_sha = edge.get("transitive_sha256")
-                if (
-                    not isinstance(dep, str)
-                    or not dep
-                    or type(edge.get("is_exported")) is not bool
-                    or type(edge.get("import_all")) is not bool
-                    or type(edge.get("is_meta")) is not bool
-                    or not isinstance(part_shas_field, list)
-                    or not part_shas_field
-                    or not all(
-                        isinstance(s, str) and SHA256_HEX_RE.match(s)
-                        for s in part_shas_field
-                    )
-                    or not isinstance(trans_sha, str)
-                    or not SHA256_HEX_RE.match(trans_sha)
-                ):
-                    return None
-                graph_edges.append(
-                    {
-                        "module": dep,
-                        "isExported": edge["is_exported"],
-                        "importAll": edge["import_all"],
-                        "isMeta": edge["is_meta"],
-                    }
-                )
-            cached_graph[mod] = graph_edges
-
-        transitive_memo: dict[str, str] = {}
-        for entry in module_entries.values():
-            for edge in entry["imports"]:
-                dep = edge["module"]
-                if dep not in all_part_shas or dep not in cached_graph:
-                    return None
-                if [s.lower() for s in edge["part_sha256s"]] != [
-                    s.lower() for s in all_part_shas[dep]
-                ]:
-                    return None
-                try:
-                    expected_trans = compute_transitive_module_sha256(
-                        dep, all_part_shas, cached_graph, transitive_memo, set()
-                    )
-                except RuntimeError:
-                    return None
-                if edge["transitive_sha256"].lower() != expected_trans:
-                    return None
 
         try:
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -990,14 +1266,237 @@ def _try_restore_from_cache(
                 dst_part = output_dir / rel_path
                 dst_part.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(stage_dir / rel_path, dst_part)
+            for mod, entry in cand.modules.items():
+                keep_rels = {part["path"] for part in entry["parts"]}
+                _clean_stale_output_parts(
+                    output_dir, f"lib/{mod.replace('.', '/')}", keep_rels
+                )
             atomic_write_text(
                 output_dir / "manifest.json",
-                json.dumps(manifest, indent=2) + "\n",
+                json.dumps(cand.manifest, indent=2) + "\n",
                 mode=0o644,
             )
         except OSError:
             return None
-    return manifest
+    return cand.manifest
+
+
+def _try_restore_from_cache(
+    cache_dir: Path,
+    output_dir: Path,
+    *,
+    lean_sha256: str,
+    lean_exec_sha256: str,
+    sysroot_manifest_sha256: str,
+    lean_lib_dir: Path,
+    foundation_graph: dict[str, list[dict]],
+    foundation_mods: set[str],
+    path_shas: dict[str, str],
+    inspector_sources: dict[str, Path],
+    bundled_sources: dict[str, Path],
+) -> dict | None:
+    """Validate a content-addressed `.olean` cache directory fail-closed."""
+    cand = _load_validated_cache(
+        cache_dir,
+        lean_sha256=lean_sha256,
+        lean_exec_sha256=lean_exec_sha256,
+        sysroot_manifest_sha256=sysroot_manifest_sha256,
+    )
+    if cand is None:
+        return None
+    try:
+        _, foundation_part_shas = collect_sysroot_artifacts(
+            lean_lib_dir, foundation_mods, path_shas
+        )
+    except RuntimeError:
+        return None
+    return _verify_and_promote_full_cache(
+        cand,
+        output_dir,
+        foundation_graph=foundation_graph,
+        foundation_part_shas=foundation_part_shas,
+        inspector_sources=inspector_sources,
+        bundled_sources=bundled_sources,
+    )
+
+
+def _topological_module_order(
+    bundled_sources: dict[str, Path],
+    bundled_edges: dict[str, list[dict]],
+) -> list[str]:
+    """Return a deterministic dependency-first topological order of modules."""
+    dependents: dict[str, list[str]] = {m: [] for m in bundled_sources}
+    in_degree: dict[str, int] = {}
+    for mod in bundled_sources:
+        deps = {
+            e["module"] for e in bundled_edges[mod] if e["module"] in bundled_sources
+        }
+        in_degree[mod] = len(deps)
+        for dep in deps:
+            dependents[dep].append(mod)
+
+    heap = [mod for mod, deg in in_degree.items() if deg == 0]
+    heapq.heapify(heap)
+    order: list[str] = []
+    while heap:
+        mod = heapq.heappop(heap)
+        order.append(mod)
+        for parent in dependents[mod]:
+            in_degree[parent] -= 1
+            if in_degree[parent] == 0:
+                heapq.heappush(heap, parent)
+
+    if len(order) != len(bundled_sources):
+        unresolved = sorted(set(bundled_sources) - set(order))
+        raise RuntimeError(f"dependency cycle across bundled modules: {unresolved}")
+    return order
+
+
+def _try_restore_inspector_from_caches(
+    stem: str,
+    src_bytes: bytes,
+    caches: list[_ValidatedCache],
+    output_dir: Path,
+    stage_root: Path,
+) -> dict | None:
+    """Restore a single inspector `.olean` fail-closed from ordered caches."""
+    want_src_sha = sha256_bytes(src_bytes)
+    want_is_mod = source_starts_with_module_keyword(src_bytes)
+    for idx, cand in enumerate(caches):
+        entry = cand.inspectors.get(stem)
+        if entry is None:
+            continue
+        if (
+            entry["source_sha256"].lower() != want_src_sha
+            or entry["is_module"] is not want_is_mod
+        ):
+            continue
+        part = entry["parts"][0]
+        ins_stage = stage_root / f"inspector-{stem}-{idx}"
+        ins_stage.mkdir(parents=True, exist_ok=True)
+        if not _stage_verified_part(
+            cand.cache_dir,
+            part["path"],
+            ins_stage,
+            part["sha256"],
+            require_olean_v2=True,
+        ):
+            continue
+        dst = output_dir / part["path"]
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(ins_stage / part["path"], dst)
+        return entry
+    return None
+
+
+def _try_restore_module_from_caches(
+    mod: str,
+    src_bytes: bytes,
+    is_mod: bool,
+    edges: list[dict],
+    caches: list[_ValidatedCache],
+    *,
+    output_dir: Path,
+    stage_root: Path,
+    stage_seq: int,
+    dep_part_shas: dict[str, list[str]],
+    full_graph: dict[str, list[dict]],
+    transitive_memo: dict[str, str],
+) -> dict | None:
+    """Restore module `mod` iff its source, finalized deps, and parts verify.
+
+    Supports Merkle early cutoff: every direct import `dep` must already be
+    finalized (restored cleanly or compiled from current sources) with matching
+    `part_sha256s` and freshly recomputed `transitive_sha256`.
+    """
+    for edge in edges:
+        dep = edge["module"]
+        if dep not in dep_part_shas or dep not in full_graph:
+            return None
+
+    want_src_sha = sha256_bytes(src_bytes)
+    expected_edges = [
+        (
+            e["module"],
+            bool(e["isExported"]),
+            bool(e["importAll"]),
+            bool(e["isMeta"]),
+        )
+        for e in edges
+    ]
+    expected_dep_trans: dict[str, str] | None = None
+
+    for idx, cand in enumerate(caches):
+        entry = cand.modules.get(mod)
+        if entry is None:
+            continue
+        if (
+            entry["source_sha256"].lower() != want_src_sha
+            or entry["is_module"] is not is_mod
+        ):
+            continue
+        cached_edges = [
+            (
+                ie["module"],
+                ie["is_exported"],
+                ie["import_all"],
+                ie["is_meta"],
+            )
+            for ie in entry["imports"]
+        ]
+        if cached_edges != expected_edges:
+            continue
+
+        if expected_dep_trans is None:
+            expected_dep_trans = {
+                e["module"]: compute_transitive_module_sha256(
+                    e["module"],
+                    dep_part_shas,
+                    full_graph,
+                    transitive_memo,
+                    set(),
+                )
+                for e in edges
+            }
+
+        edge_match = True
+        for ie in entry["imports"]:
+            dep = ie["module"]
+            if [s.lower() for s in ie["part_sha256s"]] != [
+                s.lower() for s in dep_part_shas[dep]
+            ]:
+                edge_match = False
+                break
+            if ie["transitive_sha256"].lower() != expected_dep_trans[dep]:
+                edge_match = False
+                break
+        if not edge_match:
+            continue
+
+        mod_stage = stage_root / f"mod-{stage_seq}-{idx}"
+        mod_stage.mkdir(parents=True, exist_ok=True)
+        staged_ok = True
+        for part in entry["parts"]:
+            if not _stage_verified_part(
+                cand.cache_dir,
+                part["path"],
+                mod_stage,
+                part["sha256"],
+                require_olean_v2=(part["suffix"] == "olean"),
+            ):
+                staged_ok = False
+                break
+        if not staged_ok:
+            continue
+
+        keep_rels = {part["path"] for part in entry["parts"]}
+        _clean_stale_output_parts(output_dir, f"lib/{mod.replace('.', '/')}", keep_rels)
+        for part in entry["parts"]:
+            dst = output_dir / part["path"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(mod_stage / part["path"], dst)
+        return entry
+    return None
 
 
 def _atomic_write_bytes_in_dir_fd(dir_fd: int, leaf: str, data: bytes) -> bool:
@@ -1037,6 +1536,99 @@ def _atomic_write_bytes_in_dir_fd(dir_fd: int, leaf: str, data: bytes) -> bool:
         raise
 
 
+def _prune_stale_lib_entries(
+    lib_fd: int,
+    expected_rel_files: set[str],
+    expected_rel_dirs: set[str],
+    prefix: str = "lib",
+) -> None:
+    """Remove obsolete `.olean*` files and empty subdirs strictly inside `lib/`."""
+    for name in os.listdir(lib_fd):
+        try:
+            st = os.lstat(name, dir_fd=lib_fd)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            continue
+        rel = f"{prefix}/{name}"
+        if stat.S_ISDIR(st.st_mode):
+            try:
+                sub_fd = os.open(
+                    name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=lib_fd
+                )
+            except OSError:
+                continue
+            try:
+                _prune_stale_lib_entries(
+                    sub_fd, expected_rel_files, expected_rel_dirs, rel
+                )
+                remaining = os.listdir(sub_fd)
+            except OSError:
+                remaining = [name]
+            finally:
+                os.close(sub_fd)
+            if not remaining and rel not in expected_rel_dirs:
+                try:
+                    os.rmdir(name, dir_fd=lib_fd)
+                except OSError:
+                    pass
+        elif (
+            stat.S_ISREG(st.st_mode)
+            and _is_prunable_cache_rel_path(rel)
+            and rel not in expected_rel_files
+        ):
+            try:
+                os.unlink(name, dir_fd=lib_fd)
+            except OSError:
+                pass
+
+
+def _prune_stale_cache_entries(
+    root_fd: int,
+    expected_rel_files: set[str],
+    expected_rel_dirs: set[str],
+) -> None:
+    """Remove obsolete script-owned `.olean*` artifacts in a marked cache dir.
+
+    Requires `CACHE_MARKER_FILENAME` in `root_fd`, never follows symlinks, only
+    prunes known inspector `.olean*` artifacts at the root and `lib/**/*.olean*`
+    files, and only `rmdir`s emptied subdirectories strictly inside `lib/`.
+    """
+    if not _has_cache_marker(root_fd):
+        return
+    for name in os.listdir(root_fd):
+        try:
+            st = os.lstat(name, dir_fd=root_fd)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            continue
+        if name == "lib" and stat.S_ISDIR(st.st_mode):
+            try:
+                lib_fd = os.open(
+                    name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=root_fd
+                )
+            except OSError:
+                continue
+            try:
+                _prune_stale_lib_entries(
+                    lib_fd, expected_rel_files, expected_rel_dirs, "lib"
+                )
+            except OSError:
+                pass
+            finally:
+                os.close(lib_fd)
+        elif (
+            stat.S_ISREG(st.st_mode)
+            and name in _PRUNABLE_INSPECTOR_FILES
+            and name not in expected_rel_files
+        ):
+            try:
+                os.unlink(name, dir_fd=root_fd)
+            except OSError:
+                pass
+
+
 def _populate_cache_dir(
     cache_dir: Path,
     output_dir: Path,
@@ -1047,13 +1639,18 @@ def _populate_cache_dir(
     """Best-effort atomic population of a writable `.olean` cache directory.
 
     Refuses symlinks at `cache_dir`, any intermediate directory, any part
-    target, `lean-exec.sha256`, or `manifest.json`, and never raises on
-    read-only or symlinked cache locations after a completed rebuild.
+    target, `lean-exec.sha256`, `manifest.json`, or `CACHE_MARKER_FILENAME`,
+    and never raises on read-only or symlinked cache locations after a
+    completed rebuild. Writes `CACHE_MARKER_FILENAME` only when populating a
+    newly created or empty directory, and prunes stale `.olean*` artifacts only
+    when `CACHE_MARKER_FILENAME` was already present before population.
     """
     if cache_dir.is_symlink():
         return
     try:
-        if cache_dir.exists() and cache_dir.resolve() == output_dir.resolve():
+        if _paths_overlap(
+            Path(os.path.abspath(cache_dir)), Path(os.path.abspath(output_dir))
+        ) or _paths_overlap(cache_dir.resolve(), output_dir.resolve()):
             return
     except OSError:
         return
@@ -1063,6 +1660,8 @@ def _populate_cache_dir(
     try:
         if not os.access(cache_dir, os.W_OK):
             return
+        had_marker = _has_cache_marker(root_fd)
+        was_empty = not had_marker and not os.listdir(root_fd)
         for entry in manifest.get("entries", []):
             for part in entry.get("parts", []):
                 rel_path = part["path"]
@@ -1082,11 +1681,41 @@ def _populate_cache_dir(
         if not _atomic_write_bytes_in_dir_fd(root_fd, "lean-exec.sha256", exec_bytes):
             return
         manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
-        _atomic_write_bytes_in_dir_fd(root_fd, "manifest.json", manifest_bytes)
+        if not _atomic_write_bytes_in_dir_fd(root_fd, "manifest.json", manifest_bytes):
+            return
+        if was_empty:
+            _atomic_write_bytes_in_dir_fd(
+                root_fd, CACHE_MARKER_FILENAME, CACHE_MARKER_CONTENT
+            )
+        elif had_marker and _has_cache_marker(root_fd):
+            expected_files = _expected_cache_rel_files(manifest)
+            _prune_stale_cache_entries(
+                root_fd, expected_files, _expected_cache_rel_dirs(expected_files)
+            )
     except (OSError, ValueError):
         return
     finally:
         os.close(root_fd)
+
+
+def _sync_cache_dirs(
+    target_dirs: list[Path],
+    output_dir: Path,
+    manifest: dict,
+    *,
+    lean_exec_sha256: str,
+) -> None:
+    for target_dir in target_dirs:
+        if _cache_is_exact_match(
+            target_dir, manifest, lean_exec_sha256=lean_exec_sha256
+        ):
+            continue
+        _populate_cache_dir(
+            target_dir,
+            output_dir,
+            manifest,
+            lean_exec_sha256=lean_exec_sha256,
+        )
 
 
 def prebuild(
@@ -1098,6 +1727,7 @@ def prebuild(
     output_dir: Path,
     jobs: int,
     cache_dir: Path | None = None,
+    base_cache_dir: Path | None = None,
     checkout_roots: tuple[Path, ...] = (),
 ) -> dict:
     lean_bin_resolved = lean_bin.resolve(strict=True)
@@ -1132,51 +1762,111 @@ def prebuild(
     bundled_sources.update(load_theory_module_sources(anneal_root))
 
     inspector_sources: dict[str, Path] = {}
-    for stem in ("TrustedBoundary", "SpecPreflight"):
+    for stem in INSPECTOR_STEMS:
         src = anneal_root / f"trusted/audit/{stem}.lean"
         if not src.is_file():
             raise RuntimeError(f"missing inspector source: {src}")
         inspector_sources[stem] = src
 
-    if cache_dir is not None:
-        _reject_cache_dir_checkout_overlap(cache_dir, anneal_root)
-        for root_path in checkout_roots:
-            _reject_cache_dir_checkout_overlap(cache_dir, root_path)
-        cached = _try_restore_from_cache(
-            cache_dir,
-            output_dir,
+    configured_cache_dirs: list[Path] = []
+    for flag_name, cand_dir in (
+        ("--cache-dir", cache_dir),
+        ("--base-cache-dir", base_cache_dir),
+    ):
+        if cand_dir is not None:
+            _reject_cache_dir_checkout_overlap(
+                cand_dir, anneal_root, flag_name=flag_name
+            )
+            for root_path in checkout_roots:
+                _reject_cache_dir_checkout_overlap(
+                    cand_dir, root_path, flag_name=flag_name
+                )
+            configured_cache_dirs.append(cand_dir)
+    if cache_dir is not None and base_cache_dir is not None:
+        _reject_overlapping_cache_dirs(cache_dir, base_cache_dir)
+
+    validated_caches: list[_ValidatedCache] = []
+    for cand_dir in configured_cache_dirs:
+        loaded = _load_validated_cache(
+            cand_dir,
             lean_sha256=lean_sha256,
             lean_exec_sha256=lean_exec_sha256,
             sysroot_manifest_sha256=sysroot_manifest_sha256,
-            lean_lib_dir=lean_prefix_resolved / "lib/lean",
-            foundation_graph=foundation_graph,
-            foundation_mods=foundation_mods,
-            path_shas=path_shas,
-            inspector_sources=inspector_sources,
-            bundled_sources=bundled_sources,
         )
-        if cached is not None:
-            return cached
+        if loaded is not None:
+            validated_caches.append(loaded)
+
+    if validated_caches:
+        _, foundation_part_shas = collect_sysroot_artifacts(
+            lean_prefix_resolved / "lib/lean", foundation_mods, path_shas
+        )
+        for cand in validated_caches:
+            cached = _verify_and_promote_full_cache(
+                cand,
+                output_dir,
+                foundation_graph=foundation_graph,
+                foundation_part_shas=foundation_part_shas,
+                inspector_sources=inspector_sources,
+                bundled_sources=bundled_sources,
+            )
+            if cached is not None:
+                _sync_cache_dirs(
+                    configured_cache_dirs,
+                    output_dir,
+                    cached,
+                    lean_exec_sha256=lean_exec_sha256,
+                )
+                return cached
         sys.stderr.write(
-            f"prebuild_bundled_oleans: cache miss or validation mismatch in {cache_dir}; rebuilding\n"
+            "prebuild_bundled_oleans: full cache miss; running incremental Merkle-DAG rebuild\n"
+        )
+    elif configured_cache_dirs:
+        sys.stderr.write(
+            f"prebuild_bundled_oleans: cache miss or validation mismatch in "
+            f"{', '.join(str(d) for d in configured_cache_dirs)}; rebuilding\n"
         )
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    manifest_entries: list[dict] = []
+    inspector_entries: dict[str, dict] = {}
+    ins_restored = 0
+    ins_compiled = 0
+    mod_restored = 0
+    mod_compiled = 0
 
-    with tempfile.TemporaryDirectory(prefix="anneal-prebuild-") as tmp_str:
+    with (
+        tempfile.TemporaryDirectory(prefix="anneal-prebuild-") as tmp_str,
+        tempfile.TemporaryDirectory(
+            prefix=".anneal-cache-restore-",
+            dir=str(output_dir),
+        ) as restore_stage_str,
+    ):
         tmp = Path(tmp_str)
         control_dir = tmp / "control"
         control_dir.mkdir(parents=True)
+        restore_stage_dir = Path(restore_stage_str)
         entry_file = control_dir / "TrustedBoundaryEntry.lean"
         entry_file.write_text("import TrustedBoundary\n", encoding="utf-8")
 
         inspector_outputs: dict[str, Path] = {}
         for stem, inspector_src in inspector_sources.items():
-            staged_inspector = control_dir / f"{stem}.lean"
             inspector_bytes = inspector_src.read_bytes()
+            restored_ins = _try_restore_inspector_from_caches(
+                stem,
+                inspector_bytes,
+                validated_caches,
+                output_dir,
+                restore_stage_dir,
+            )
+            if restored_ins is not None:
+                inspector_outputs[stem] = output_dir / restored_ins["parts"][0]["path"]
+                inspector_entries[stem] = restored_ins
+                ins_restored += 1
+                continue
+
+            staged_inspector = control_dir / f"{stem}.lean"
             staged_inspector.write_bytes(inspector_bytes)
 
+            _clean_stale_output_parts(output_dir, stem, set())
             inspector_out = output_dir / f"{stem}.olean"
             compile_ins = run_lean(
                 lean_exec_resolved,
@@ -1198,27 +1888,26 @@ def prebuild(
                     f"failed compiling {stem}.lean (rc={compile_ins.returncode}):\n"
                     f"stdout:\n{compile_ins.stdout}\nstderr:\n{compile_ins.stderr}"
                 )
+            ins_compiled += 1
             inspector_outputs[stem] = inspector_out
             inspector_olean_sha = sha256_file(inspector_out)
-            manifest_entries.append(
-                {
-                    "kind": "inspector",
-                    "module": stem,
-                    "lean_sha256": lean_sha256,
-                    "sysroot_manifest_sha256": sysroot_manifest_sha256,
-                    "source_sha256": sha256_bytes(inspector_bytes),
-                    "is_module": source_starts_with_module_keyword(inspector_bytes),
-                    "flags": list(CANONICAL_COMPILE_FLAGS),
-                    "imports": [],
-                    "parts": [
-                        {
-                            "suffix": "olean",
-                            "path": f"{stem}.olean",
-                            "sha256": inspector_olean_sha,
-                        }
-                    ],
-                }
-            )
+            inspector_entries[stem] = {
+                "kind": "inspector",
+                "module": stem,
+                "lean_sha256": lean_sha256,
+                "sysroot_manifest_sha256": sysroot_manifest_sha256,
+                "source_sha256": sha256_bytes(inspector_bytes),
+                "is_module": source_starts_with_module_keyword(inspector_bytes),
+                "flags": list(CANONICAL_COMPILE_FLAGS),
+                "imports": [],
+                "parts": [
+                    {
+                        "suffix": "olean",
+                        "path": f"{stem}.olean",
+                        "sha256": inspector_olean_sha,
+                    }
+                ],
+            }
 
         # Reuse compiled `TrustedBoundary.olean` directly to parse headers cleanly.
         headers_req = tmp / "headers.req.json"
@@ -1330,60 +2019,111 @@ def prebuild(
         full_graph.update(bundled_edges)
         full_arts = dict(sysroot_arts)
 
-        # Schedule dynamic parallel compilation over the DAG of bundled modules.
+        # Verify acyclic DAG upfront before compiling any module.
+        _topological_module_order(bundled_sources, bundled_edges)
         pending = set(bundled_sources.keys())
-        in_flight: dict[object, tuple[str, Path, bytes, bool, list[dict]]] = {}
         compiled_entries: dict[str, dict] = {}
         transitive_memo: dict[str, str] = {}
+        restore_seq = 0
+
+        # Schedule dynamic parallel compilation + early-cutoff cache restoration
+        # over the dependency DAG.
+        in_flight: dict[object, tuple[str, Path, bytes, bool, list[dict]]] = {}
         setup_dir = tmp / "setups"
         setup_dir.mkdir(parents=True)
 
         with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
             while pending or in_flight:
-                ready = sorted(
-                    m
-                    for m in pending
-                    if all(e["module"] not in pending and e["module"] not in {v[0] for v in in_flight.values()} for e in bundled_edges[m])
-                )
-                for mod in ready:
-                    pending.remove(mod)
-                    edges = bundled_edges[mod]
-                    closure = transitive_closure(full_graph, edges)
-                    import_arts = {dep: full_arts[dep] for dep in closure}
-                    src_path = bundled_sources[mod]
-                    src_bytes = src_path.read_bytes()
-                    is_mod = bundled_is_module[mod]
-                    setup_path = setup_dir / f"{mod}.setup.json"
-                    setup_path.write_text(
-                        json.dumps(
-                            {
-                                "name": mod,
-                                "isModule": is_mod,
-                                "imports": edges,
-                                "importArts": import_arts,
-                                "dynlibs": [],
-                                "plugins": [],
-                                "options": {},
-                            }
-                        ),
-                        encoding="utf-8",
+                while True:
+                    active_mods = {v[0] for v in in_flight.values()}
+                    ready = sorted(
+                        m
+                        for m in pending
+                        if all(
+                            e["module"] not in pending and e["module"] not in active_mods
+                            for e in bundled_edges[m]
+                        )
                     )
-                    out_olean = output_dir / "lib" / f"{mod.replace('.', '/')}.olean"
-                    out_olean.parent.mkdir(parents=True, exist_ok=True)
-                    args = [
-                        CANONICAL_COMPILE_FLAGS[0],
-                        "-M2048",
-                        *CANONICAL_COMPILE_FLAGS[1:],
-                        "--setup",
-                        str(setup_path),
-                        "-o",
-                        str(out_olean),
-                        str(src_path),
-                    ]
-                    fut = pool.submit(run_lean, lean_exec_resolved, args, cwd=tmp)
-                    in_flight[fut] = (mod, out_olean, src_bytes, is_mod, edges)
+                    if not ready:
+                        break
+                    restored_any = False
+                    for mod in ready:
+                        src_path = bundled_sources[mod]
+                        src_bytes = src_path.read_bytes()
+                        edges = bundled_edges[mod]
+                        is_mod = bundled_is_module[mod]
+                        if validated_caches:
+                            restored_entry = _try_restore_module_from_caches(
+                                mod,
+                                src_bytes,
+                                is_mod,
+                                edges,
+                                validated_caches,
+                                output_dir=output_dir,
+                                stage_root=restore_stage_dir,
+                                stage_seq=restore_seq,
+                                dep_part_shas=dep_part_shas,
+                                full_graph=full_graph,
+                                transitive_memo=transitive_memo,
+                            )
+                            restore_seq += 1
+                            if restored_entry is not None:
+                                pending.remove(mod)
+                                full_arts[mod] = [
+                                    [
+                                        str(output_dir / p["path"])
+                                        for p in restored_entry["parts"]
+                                    ],
+                                    [],
+                                ]
+                                dep_part_shas[mod] = [
+                                    p["sha256"] for p in restored_entry["parts"]
+                                ]
+                                compiled_entries[mod] = restored_entry
+                                mod_restored += 1
+                                restored_any = True
+                                continue
+                        pending.remove(mod)
+                        closure = transitive_closure(full_graph, edges)
+                        import_arts = {dep: full_arts[dep] for dep in closure}
+                        setup_path = setup_dir / f"{mod}.setup.json"
+                        setup_path.write_text(
+                            json.dumps(
+                                {
+                                    "name": mod,
+                                    "isModule": is_mod,
+                                    "imports": edges,
+                                    "importArts": import_arts,
+                                    "dynlibs": [],
+                                    "plugins": [],
+                                    "options": {},
+                                }
+                            ),
+                            encoding="utf-8",
+                        )
+                        _clean_stale_output_parts(
+                            output_dir, f"lib/{mod.replace('.', '/')}", set()
+                        )
+                        out_olean = output_dir / "lib" / f"{mod.replace('.', '/')}.olean"
+                        out_olean.parent.mkdir(parents=True, exist_ok=True)
+                        args = [
+                            CANONICAL_COMPILE_FLAGS[0],
+                            "-M2048",
+                            *CANONICAL_COMPILE_FLAGS[1:],
+                            "--setup",
+                            str(setup_path),
+                            "-o",
+                            str(out_olean),
+                            str(src_path),
+                        ]
+                        fut = pool.submit(run_lean, lean_exec_resolved, args, cwd=tmp)
+                        in_flight[fut] = (mod, out_olean, src_bytes, is_mod, edges)
+                    if not restored_any:
+                        break
 
                 if not in_flight:
+                    if not pending:
+                        break
                     raise RuntimeError(f"dependency cycle across bundled modules: {sorted(pending)}")
 
                 done, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
@@ -1395,6 +2135,7 @@ def prebuild(
                             f"failed compiling bundled module {mod} (rc={res.returncode}):\n"
                             f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
                         )
+                    mod_compiled += 1
                     rel_stem = f"lib/{mod.replace('.', '/')}"
                     oleans: list[str] = []
                     part_shas: list[str] = []
@@ -1449,8 +2190,17 @@ def prebuild(
                         "parts": part_records,
                     }
 
+        manifest_entries = [inspector_entries[stem] for stem in inspector_sources]
         for mod in sorted(compiled_entries):
             manifest_entries.append(compiled_entries[mod])
+
+    if configured_cache_dirs:
+        sys.stderr.write(
+            f"prebuild_bundled_oleans: incremental build restored "
+            f"{mod_restored}/{len(bundled_sources)} modules and "
+            f"{ins_restored}/{len(inspector_sources)} inspectors; "
+            f"compiled {mod_compiled} modules and {ins_compiled} inspectors\n"
+        )
 
     manifest = {"schema_version": CACHE_FORMAT_VERSION, "entries": manifest_entries}
     atomic_write_text(
@@ -1458,9 +2208,9 @@ def prebuild(
         json.dumps(manifest, indent=2) + "\n",
         mode=0o644,
     )
-    if cache_dir is not None:
-        _populate_cache_dir(
-            cache_dir,
+    if configured_cache_dirs:
+        _sync_cache_dirs(
+            configured_cache_dirs,
             output_dir,
             manifest,
             lean_exec_sha256=lean_exec_sha256,
@@ -1485,7 +2235,25 @@ def main() -> int:
         default=None,
         help=(
             "Optional content-addressed cache directory verified fail-closed "
-            "by SHA-256 and source/sysroot keys before reuse."
+            "by SHA-256 and source/sysroot keys before reuse. When newly "
+            "created or empty and writable, populated with a "
+            "`.anneal-bundled-oleans-cache` marker; stale `lib/**/*.olean*` "
+            "and known inspector `.olean*` artifacts (plus emptied `lib/` "
+            "subdirs) are pruned only inside marked directories, leaving "
+            "unrelated files and unmarked directories untouched."
+        ),
+    )
+    parser.add_argument(
+        "--base-cache-dir",
+        type=str,
+        default=None,
+        help=(
+            "Optional fallback content-addressed cache directory (for example "
+            "a main-branch base slot) consulted alongside --cache-dir for "
+            "per-module Merkle-DAG restoration and updated alongside "
+            "--cache-dir when writable. Uses the same "
+            "`.anneal-bundled-oleans-cache` marker and bounded `.olean*` "
+            "pruning policy as --cache-dir."
         ),
     )
     parser.add_argument(
@@ -1508,6 +2276,12 @@ def main() -> int:
         if not args.cache_dir:
             parser.error("--cache-dir must be non-empty")
         parsed_cache_dir = Path(os.path.abspath(args.cache_dir))
+
+    parsed_base_cache_dir: Path | None = None
+    if args.base_cache_dir is not None:
+        if not args.base_cache_dir:
+            parser.error("--base-cache-dir must be non-empty")
+        parsed_base_cache_dir = Path(os.path.abspath(args.base_cache_dir))
 
     parsed_checkout_roots: list[Path] = []
     for raw_root in args.checkout_roots:
@@ -1533,6 +2307,7 @@ def main() -> int:
         output_dir=args.output_dir.resolve(),
         jobs=args.jobs,
         cache_dir=parsed_cache_dir,
+        base_cache_dir=parsed_base_cache_dir,
         checkout_roots=tuple(parsed_checkout_roots),
     )
     print(f"Prebuilt {len(manifest['entries'])} bundled .olean entries into {args.output_dir}")

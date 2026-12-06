@@ -447,6 +447,71 @@ class CiCoreWorkflowCases:
             {"anneal-ws-test", "anneal-installed-smoke", "anneal-dogfood-full"},
         )
 
+        olean_base_cache = self.checks_cfg["caches"]["anneal-bundled-oleans-base-v1"]
+        self.assertEqual(olean_base_cache["tier"], "public_cas")
+        self.assertEqual(olean_base_cache["mount"], "/ci-cache/bundled-oleans-base")
+        self.assertFalse(olean_base_cache["mount"].startswith("/work"))
+        base_inputs = set()
+        for entry in olean_base_cache["inputs"]:
+            base_inputs.update(entry.get("include", ()))
+        self.assertEqual(
+            base_inputs,
+            {
+                "flake.nix",
+                "flake.lock",
+                "trusted/lean/lean-toolchain",
+                "trusted/lean/foundation-lock.json",
+                "trusted/audit/library-lock.json",
+                "ci/anneal_ci_lib.py",
+                "ci/pack_omnibus_archive.sh",
+                "ci/prebuild_bundled_oleans.py",
+                "ci/run_anneal_check.sh",
+                "ci/workflow_yaml.py",
+            },
+        )
+        for excluded_path in (
+            "trusted/lean/**",
+            "theory/**",
+            "theory/**/*.lean",
+            "theory/bundle-manifest.json",
+            "trusted/audit/TrustedBoundary.lean",
+            "trusted/audit/SpecPreflight.lean",
+            "trusted/cargo-anneal/src/trusted_bundle.rs",
+        ):
+            self.assertNotIn(excluded_path, base_inputs)
+        mounting_base_cache = {
+            c["id"]
+            for c in self.checks_cfg["checks"]
+            if "anneal-bundled-oleans-base-v1" in c.get("caches", ())
+        }
+        self.assertEqual(
+            mounting_base_cache,
+            {"anneal-ws-test", "anneal-installed-smoke", "anneal-dogfood-full"},
+        )
+        self.assertNotIn(
+            "anneal-bundled-oleans-base-v1",
+            checks_by_id["anneal-audit"].get("caches", ()),
+        )
+        for cid in ("anneal-ws-test", "anneal-installed-smoke", "anneal-dogfood-full"):
+            chk_env = checks_by_id[cid].get("env", {})
+            self.assertEqual(
+                chk_env.get("ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR"),
+                "/ci-cache/bundled-oleans",
+            )
+            self.assertEqual(
+                chk_env.get("ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR"),
+                "/ci-cache/bundled-oleans-base",
+            )
+        for mode_header in ("ws-test)", "installed-smoke)", "dogfood-full)"):
+            idx = self.runner_script.index(f"  {mode_header}\n")
+            end = self.runner_script.index("\n    ;;", idx)
+            window = self.runner_script[idx:end]
+            self.assertIn(
+                "unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR "
+                "ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR",
+                window,
+            )
+
         # Verify `codex_review.py` keeps unbundled/regular `theory/**/*.lean`
         # files in `tier1_code` (not reclassified to `tier2` by cache inputs).
         import codex_review
@@ -624,12 +689,23 @@ class CiCoreWorkflowCases:
             )
             stub_pack.chmod(0o755)
 
-            def run_prep_probe(cache_path: Path | str) -> list[str]:
+            def run_prep_probe(
+                cache_path: Path | str,
+                base_cache_path: Path | str | None = None,
+            ) -> list[str]:
                 pack_args_file.unlink(missing_ok=True)
                 env = os.environ.copy()
                 env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
                 env["SCRATCH_ROOT"] = str(tmp_path / "scratch")
                 env["ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR"] = str(cache_path)
+                if base_cache_path is None:
+                    env["ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR"] = str(
+                        tmp_path / "missing-base-cache"
+                    )
+                else:
+                    env["ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR"] = str(
+                        base_cache_path
+                    )
                 res = subprocess.run(
                     [
                         "bash",
@@ -648,31 +724,46 @@ class CiCoreWorkflowCases:
 
             missing_args = run_prep_probe(tmp_path / "missing-olean-cache")
             self.assertNotIn("--prebuilt-oleans-cache", missing_args)
+            self.assertNotIn("--prebuilt-oleans-base-cache", missing_args)
 
             real_dir = tmp_path / "real-olean-cache"
             real_dir.mkdir()
             present_args = run_prep_probe(real_dir)
             self.assertIn("--prebuilt-oleans-cache", present_args)
             self.assertIn(str(real_dir), present_args)
+            self.assertNotIn("--prebuilt-oleans-base-cache", present_args)
+
+            base_dir = tmp_path / "real-base-cache"
+            base_dir.mkdir()
+            both_args = run_prep_probe(real_dir, base_dir)
+            self.assertIn("--prebuilt-oleans-cache", both_args)
+            self.assertIn("--prebuilt-oleans-base-cache", both_args)
+            self.assertIn(str(base_dir), both_args)
 
             in_checkout_dir = checkout_dir / "in-checkout-cache"
             in_checkout_dir.mkdir()
-            in_checkout_args = run_prep_probe(in_checkout_dir)
+            in_checkout_args = run_prep_probe(in_checkout_dir, in_checkout_dir)
             self.assertNotIn("--prebuilt-oleans-cache", in_checkout_args)
+            self.assertNotIn("--prebuilt-oleans-base-cache", in_checkout_args)
 
-            root_args = run_prep_probe("/")
+            root_args = run_prep_probe("/", "/")
             self.assertNotIn("--prebuilt-oleans-cache", root_args)
+            self.assertNotIn("--prebuilt-oleans-base-cache", root_args)
 
             link_dir = tmp_path / "link-olean-cache"
             link_dir.symlink_to(real_dir, target_is_directory=True)
-            link_args = run_prep_probe(link_dir)
+            link_args = run_prep_probe(link_dir, link_dir)
             self.assertNotIn("--prebuilt-oleans-cache", link_args)
-            link_slash_args = run_prep_probe(f"{link_dir}/")
+            self.assertNotIn("--prebuilt-oleans-base-cache", link_args)
+            link_slash_args = run_prep_probe(f"{link_dir}/", f"{link_dir}/")
             self.assertNotIn("--prebuilt-oleans-cache", link_slash_args)
+            self.assertNotIn("--prebuilt-oleans-base-cache", link_slash_args)
 
         pack_script = (REPO_ROOT / "ci/pack_omnibus_archive.sh").read_text(encoding="utf-8")
         self.assertIn('--checkout-root "$anneal_root"', pack_script)
         self.assertIn('--checkout-root "$lean_foundation"', pack_script)
+        self.assertIn('--prebuilt-oleans-base-cache)', pack_script)
+        self.assertIn('--base-cache-dir "$prebuilt_oleans_base_cache"', pack_script)
 
     def test_runner_optimization_sandbox_and_python_isolation_invariants(self):
         self.assertIn('HOST_CPUS="$(detect_host_cpus)"', self.runner_script)

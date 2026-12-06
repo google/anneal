@@ -341,15 +341,15 @@ never proves defect absence or substitutes for CI or merge gates.
     when running scripts outside `trusted/`. Allow no new in-checkout caches or
     PR-writable trusted substituters, and verify caches cannot bypass
     `anneal-audit` or shadow source changes. Only `ci-core`'s non-audit
-    `anneal-bundled-oleans-v1` `public_cas` slot is permitted as an unpinned
-    `.olean` cache (`anneal-ws-test`, `anneal-installed-smoke`,
-    `anneal-dogfood-full` only; must stay mounted outside the checkout and
-    never published on `pull_request` runs, with `publish` writing only on
-    `merge_group`/`main`, where in-check writers may populate entries that
-    persist across reverts while key inputs match and must never reach
-    `anneal-audit` or releases). Flag shell `set -e` / `errexit`
-    traps (`&&`, `||`, `!`, `if`, `while`, or `local x=$(cmd)` masking non-zero
-    exit).
+    `anneal-bundled-oleans-v1` and `anneal-bundled-oleans-base-v1` `public_cas`
+    slots are permitted as unpinned `.olean` caches (`anneal-ws-test`,
+    `anneal-installed-smoke`, `anneal-dogfood-full` only; must stay mounted
+    outside the checkout and never published on `pull_request` runs, with
+    `publish` writing only on `merge_group`/`main`, where in-check writers may
+    populate entries that persist across reverts while key inputs match and
+    must never reach `anneal-audit` or releases). Flag shell `set -e` /
+    `errexit` traps (`&&`, `||`, `!`, `if`, `while`, or `local x=$(cmd)`
+    masking non-zero exit).
 - **General pass:** Check correctness, error/boundary handling, cross-file
   contracts, test adequacy, maintainability, and unmechanized conventions
   (Fuchsia headers `Copyright <year> The Fuchsia Authors` matching

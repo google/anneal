@@ -221,36 +221,54 @@ cache-base exception) and the installed bundle's prebuilt directory; an explicit
 module it lists that was built from different inputs fails verification instead
 of being recompiled.
 
-In CI, `ci-core` mounts a `public_cas` cache slot (`anneal-bundled-oleans-v1`)
-at `/ci-cache/bundled-oleans` outside the checkout for `anneal-ws-test`,
-`anneal-installed-smoke`, and `anneal-dogfood-full` (never for `anneal-audit`
-or the `flake.nix` release build, which always compile from source). The slot
-key binds the `anneal-tc` image manifest digest together with `flake.nix`,
-`flake.lock`, `trusted/lean/**`, `theory/bundle-manifest.json` (which pins the
-SHA-256 of every bundled `theory/` module), `trusted/audit/SpecPreflight.lean`,
-`trusted/audit/TrustedBoundary.lean`, `trusted/audit/library-lock.json`,
-`trusted/cargo-anneal/src/trusted_bundle.rs`, `ci/anneal_ci_lib.py`,
-`ci/pack_omnibus_archive.sh`, `ci/prebuild_bundled_oleans.py`,
-`ci/run_anneal_check.sh`, and `ci/workflow_yaml.py`, and `--cache-dir` refuses
-any path overlapping the checkout lexically or via symlinks. Unlike `miri-v1`
+In CI, `ci-core` mounts two `public_cas` cache slots outside the checkout for
+`anneal-ws-test`, `anneal-installed-smoke`, and `anneal-dogfood-full` (never for
+`anneal-audit` or the `flake.nix` release build, which always compile from
+source):
+
+- `anneal-bundled-oleans-v1` at `/ci-cache/bundled-oleans`, whose key binds the
+  `anneal-tc` image manifest digest together with `flake.nix`, `flake.lock`,
+  `trusted/lean/**`, `theory/bundle-manifest.json` (which pins the SHA-256 of
+  every bundled `theory/` module), `trusted/audit/SpecPreflight.lean`,
+  `trusted/audit/TrustedBoundary.lean`, `trusted/audit/library-lock.json`,
+  `trusted/cargo-anneal/src/trusted_bundle.rs`, `ci/anneal_ci_lib.py`,
+  `ci/pack_omnibus_archive.sh`, `ci/prebuild_bundled_oleans.py`,
+  `ci/run_anneal_check.sh`, and `ci/workflow_yaml.py`.
+- `anneal-bundled-oleans-base-v1` at `/ci-cache/bundled-oleans-base`, a partial
+  `main`-base fallback slot keyed on the `anneal-tc` image manifest digest,
+  `flake.nix`, `flake.lock`, `trusted/lean/lean-toolchain`,
+  `trusted/lean/foundation-lock.json`, `trusted/audit/library-lock.json`, and
+  the same `ci/` prebuild scripts (omitting bundled `Trusted.*` and `theory/`
+  sources) so edits to bundled Lean modules reuse clean upstream `.olean`s.
+
+Both `--cache-dir` and `--base-cache-dir` refuse paths overlapping the checkout
+lexically or via symlinks (and refuse overlapping each other). Unlike `miri-v1`
 (whose sole mounting check is `anneal-audit`, and whose `.olean` digests are
 pinned in `UPSTREAM_PIN.json` and replayed in the standalone kernel on every
 run), compiled `TrustedBoundary`, `SpecPreflight`, `Trusted.*`, and bundled
 `Anneal.*` `.olean` artifacts have no in-repo `.olean` digest pin and are not
-re-elaborated on a cache hit: `prebuild_bundled_oleans.py --cache-dir`
-re-derives source, toolchain, `--lean-exec` wrapper (`lean-exec.sha256`), and
-sysroot digests fail-closed, but validates the restored `.olean` bytes against
-the digests recorded in the cache's own `manifest.json`. Only the checkout-free
-`publish` job on `merge_group` and `main`-branch `push` runs can sign and
-upload entries (pull-request runs hold no `packages: write`), but `publish`
-signs whatever the mounting checks leave in `/ci-cache/bundled-oleans` on those
-publishing runs—including `anneal-ws-test`, which runs the full workspace Rust
-test suite (including non-TCB crates and tests) in the same container after
-populating the slot. All code executing inside those three mounting checks on
-`merge_group` or `main` runs is therefore within the write boundary for this
-cache slot, and because non-TCB writer code outside the slot's key inputs (such
-as `tests/**` or `crates/**`) is not part of the cache key, an entry published
-on `merge_group` or `main` persists across later runs with matching key inputs
+re-elaborated on a cache hit: `prebuild_bundled_oleans.py` re-derives source,
+toolchain (`lean_sha256`), `--lean-exec` wrapper (`lean-exec.sha256`), canonical
+compiler flags, schema version, and sysroot digests fail-closed, validates
+cached parts via `O_NOFOLLOW` + SHA-256 against each cache's own
+`manifest.json` (plus the `olean\x02` header on primary `.olean` parts, while
+`cargo-anneal` verifies `olean\x02` on all `.olean*` parts), and on partial
+misses traverses bundled modules in dependency order so a cached module is
+restored only when all direct imports are clean (sysroot or cleanly restored /
+early-cutoff recompiled upstream modules matching `part_sha256s` and recomputed
+`transitive_sha256`), compiling only dirty cones. Only the checkout-free
+`publish` job on `merge_group` and `main`-branch `push` runs can sign and upload
+entries (pull-request runs hold no `packages: write`), but `publish` signs
+whatever the mounting checks leave in `/ci-cache/bundled-oleans` and
+`/ci-cache/bundled-oleans-base` on those publishing runs—including
+`anneal-ws-test`, which runs the full workspace Rust test suite (including
+non-TCB crates and tests) in the same container after populating the slots.
+All code executing inside those three mounting checks on
+`merge_group` or `main` runs is therefore within the write boundary for both
+cache slots, and because non-TCB writer code outside a slot's key inputs (such
+as `tests/**` or `crates/**`, and for `anneal-bundled-oleans-base-v1` also
+bundled Lean sources) is not part of the cache key, an entry published on
+`merge_group` or `main` persists across later runs with matching key inputs
 even if the writing commit is reverted; its blast radius is limited to
 `anneal-ws-test`, `anneal-installed-smoke`, and `anneal-dogfood-full`, and
 never reaches `anneal-audit` or release artifacts.

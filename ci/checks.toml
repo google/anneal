@@ -188,6 +188,28 @@ inputs = [
   ] },
 ]
 
+[caches.anneal-bundled-oleans-base-v1]
+mount = "/ci-cache/bundled-oleans-base"
+tier = "public_cas"
+# Partial `main`-base fallback slot keyed on toolchain, foundation/sysroot
+# locks, and prebuild scripts (omitting bundled `Trusted.*` and `theory/`
+# inputs) so edits to bundled Lean modules reuse clean upstream `.olean`s
+# via per-module Merkle-DAG verification in `prebuild_bundled_oleans.py`.
+inputs = [
+  { kind = "glob", include = [
+    "flake.nix",
+    "flake.lock",
+    "trusted/lean/lean-toolchain",
+    "trusted/lean/foundation-lock.json",
+    "trusted/audit/library-lock.json",
+    "ci/anneal_ci_lib.py",
+    "ci/pack_omnibus_archive.sh",
+    "ci/prebuild_bundled_oleans.py",
+    "ci/run_anneal_check.sh",
+    "ci/workflow_yaml.py",
+  ] },
+]
+
 [caches.exocrate-cargo-v1]
 mount = "/cargo-home"
 cargo_locked = { workspace = "crates/exocrate/Cargo.toml" }
@@ -823,7 +845,7 @@ id = "anneal-ws-test"
 image = "anneal-tc"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
-caches = ["anneal-bundled-oleans-v1"]
+caches = ["anneal-bundled-oleans-v1", "anneal-bundled-oleans-base-v1"]
 inputs = [
   { kind = "glob", include = [
     "Cargo.toml",
@@ -867,7 +889,7 @@ inputs = [
   ] },
 ]
 command = ["./ci/run_anneal_check.sh", "ws-test"]
-env = { SHARD_SPEC = "${matrix.shard}", ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans" }
+env = { SHARD_SPEC = "${matrix.shard}", ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base" }
 matrix = { shard = [
   "1/20", "2/20", "3/20", "4/20", "5/20",
   "6/20", "7/20", "8/20", "9/20", "10/20",
@@ -885,7 +907,7 @@ id = "anneal-installed-smoke"
 image = "anneal-tc"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
-caches = ["anneal-bundled-oleans-v1"]
+caches = ["anneal-bundled-oleans-v1", "anneal-bundled-oleans-base-v1"]
 inputs = [
   { kind = "glob", include = [
     "Cargo.toml",
@@ -926,14 +948,14 @@ inputs = [
   ] },
 ]
 command = ["./ci/run_anneal_check.sh", "installed-smoke"]
-env = { ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans" }
+env = { ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base" }
 
 [[checks]]
 id = "anneal-dogfood-full"
 image = "anneal-tc"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
-caches = ["anneal-bundled-oleans-v1"]
+caches = ["anneal-bundled-oleans-v1", "anneal-bundled-oleans-base-v1"]
 inputs = [
   { kind = "glob", include = [
     "Cargo.toml",
@@ -972,5 +994,5 @@ inputs = [
   ] },
 ]
 command = ["./ci/run_anneal_check.sh", "dogfood-full"]
-env = { DOGFOOD_SHARD = "${matrix.shard}", ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans" }
+env = { DOGFOOD_SHARD = "${matrix.shard}", ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base" }
 matrix = { shard = ["starnix-and-spec", "zerocopy-1/2", "zerocopy-2/2"] }

@@ -37,7 +37,7 @@ usage: pack_omnibus_archive.sh \
   [--rust-target <triple>] \
   [--libz <path>] [--libgcc-s <path>] \
   [--python <path>] [--prebuild-jobs <n>] [--zstd-jobs <n>] \
-  [--prebuilt-oleans-cache <dir>]
+  [--prebuilt-oleans-cache <dir>] [--prebuilt-oleans-base-cache <dir>]
 EOF
   exit 2
 }
@@ -68,6 +68,7 @@ work_dir=""
 prebuild_jobs="4"
 zstd_jobs="4"
 prebuilt_oleans_cache=""
+prebuilt_oleans_base_cache=""
 out_archive=""
 stage_dir=""
 
@@ -171,6 +172,11 @@ while [[ $# -gt 0 ]]; do
     --prebuilt-oleans-cache)
       [[ $# -ge 2 ]] || usage
       prebuilt_oleans_cache="$2"
+      shift 2
+      ;;
+    --prebuilt-oleans-base-cache)
+      [[ $# -ge 2 ]] || usage
+      prebuilt_oleans_base_cache="$2"
       shift 2
       ;;
     --libz)
@@ -382,7 +388,12 @@ cp -r "$dist_staging/share/anneal/trusted/lean" "$work_dir/prebuild_src/trusted/
 cp -r "$dist_staging/share/anneal/theory" "$work_dir/prebuild_src/theory"
 prebuild_cache_args=()
 if [[ -n "$prebuilt_oleans_cache" ]]; then
-  prebuild_cache_args=(--cache-dir "$prebuilt_oleans_cache")
+  prebuild_cache_args+=(--cache-dir "$prebuilt_oleans_cache")
+fi
+if [[ -n "$prebuilt_oleans_base_cache" ]]; then
+  prebuild_cache_args+=(--base-cache-dir "$prebuilt_oleans_base_cache")
+fi
+if [[ -n "$prebuilt_oleans_cache" || -n "$prebuilt_oleans_base_cache" ]]; then
   if [[ -n "$anneal_root" ]]; then
     prebuild_cache_args+=(--checkout-root "$anneal_root")
   else

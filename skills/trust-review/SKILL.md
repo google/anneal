@@ -314,13 +314,13 @@ or audit them is permitted).
   jobs running scripts outside `trusted/`; allow no new in-checkout caches or
   PR-writable trusted substituters, and verify caches cannot bypass
   `anneal-audit` or shadow source changes. Only `ci-core`'s non-audit
-  `anneal-bundled-oleans-v1` `public_cas` slot is permitted as an unpinned
-  `.olean` cache (`anneal-ws-test`, `anneal-installed-smoke`,
-  `anneal-dogfood-full` only; must stay mounted outside the checkout and
-  never published on `pull_request` runs, with `publish` writing only on
-  `merge_group`/`main`, where in-check writers may populate entries that
-  persist across reverts while key inputs match and must never reach
-  `anneal-audit` or releases; see
+  `anneal-bundled-oleans-v1` and `anneal-bundled-oleans-base-v1` `public_cas`
+  slots are permitted as unpinned `.olean` caches (`anneal-ws-test`,
+  `anneal-installed-smoke`, `anneal-dogfood-full` only; must stay mounted
+  outside the checkout and never published on `pull_request` runs, with
+  `publish` writing only on `merge_group`/`main`, where in-check writers may
+  populate entries that persist across reverts while key inputs match and must
+  never reach `anneal-audit` or releases; see
   [`references/ci-core.md`](references/ci-core.md#attested-anneal-bundled-oleans-v1-cache)).
 - **Shell `set -e` fail-open traps:** Audit every shell guard in `ci/` and
   `.github/workflows/` for `errexit` suppression—especially `&&`, `||`, `!`,

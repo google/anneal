@@ -250,21 +250,28 @@ prepare_omnibus_payload() {
   chmod 0755 "$stage_root/build-lean"
 
   local prebuilt_cache_args=()
-  local prebuilt_cache_dir="${ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR:-/ci-cache/bundled-oleans}"
-  while [[ "$prebuilt_cache_dir" == */ && "$prebuilt_cache_dir" != "/" ]]; do
-    prebuilt_cache_dir="${prebuilt_cache_dir%/}"
-  done
-  if [[ -d "$prebuilt_cache_dir" && ! -L "$prebuilt_cache_dir" ]]; then
-    local resolved_cache resolved_pwd
-    resolved_cache="$(readlink -f "$prebuilt_cache_dir")"
-    resolved_pwd="$(readlink -f "$PWD")"
-    if [[ "$resolved_cache" != "/" \
-      && "$resolved_cache" != "$resolved_pwd" \
-      && "$resolved_cache" != "$resolved_pwd/"* \
-      && "$resolved_pwd" != "$resolved_cache/"* ]]; then
-      prebuilt_cache_args=(--prebuilt-oleans-cache "$prebuilt_cache_dir")
+  local resolved_pwd
+  resolved_pwd="$(readlink -f "$PWD")"
+  local cache_flag cache_dir resolved_cache
+  for cache_flag in --prebuilt-oleans-cache --prebuilt-oleans-base-cache; do
+    if [[ "$cache_flag" == "--prebuilt-oleans-cache" ]]; then
+      cache_dir="${ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR:-/ci-cache/bundled-oleans}"
+    else
+      cache_dir="${ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR:-/ci-cache/bundled-oleans-base}"
     fi
-  fi
+    while [[ "$cache_dir" == */ && "$cache_dir" != "/" ]]; do
+      cache_dir="${cache_dir%/}"
+    done
+    if [[ -d "$cache_dir" && ! -L "$cache_dir" ]]; then
+      resolved_cache="$(readlink -f "$cache_dir")"
+      if [[ "$resolved_cache" != "/" \
+        && "$resolved_cache" != "$resolved_pwd" \
+        && "$resolved_cache" != "$resolved_pwd/"* \
+        && "$resolved_pwd" != "$resolved_cache/"* ]]; then
+        prebuilt_cache_args+=("$cache_flag" "$cache_dir")
+      fi
+    fi
+  done
 
   ./ci/pack_omnibus_archive.sh \
     --platform linux \
@@ -915,7 +922,7 @@ case "$MODE" in
     rm -rf "$INSTALL_CACHE"
     mkdir -p "$INSTALL_ROOT"
     stage_ws_toolchain_root "$INSTALL_ROOT"
-    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR
     if [[ "$WS_SHARD_KIND" == "heavy-diff" || "$WS_SHARD_KIND" == "partition" || "$WS_SHARD_KIND" == "all" ]]; then
       RUST_TC="$(readlink -f /opt/anneal-nix/rust-toolchain)"
       MIRI_OVERLAY_PATH="${SCRATCH_ROOT}/anneal-miri-overlay.tar"
@@ -1064,7 +1071,7 @@ case "$MODE" in
     export ANNEAL_TEST_SOURCE_REVISION
 
     build_omnibus_archive "$ARCHIVE_PATH"
-    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR
 
     cargo install --locked --offline --debug --path trusted/cargo-anneal \
       "${FULL_OPT_ARGS[@]}" \
@@ -1258,7 +1265,7 @@ PY
     export ANNEAL_TEST_DIAGNOSTICS="$DIAG"
 
     stage_ws_toolchain_root "$INSTALL_ROOT"
-    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR
 
     cargo install --locked --offline --debug --path trusted/cargo-anneal \
       "${FULL_OPT_ARGS[@]}" \
