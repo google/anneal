@@ -18,6 +18,8 @@ public import Anneal.Stdlib.Slice
 public import Anneal.Stdlib.Convert
 public import Anneal.Stdlib.Char
 public import Anneal.Stdlib.Cmp
+public import Anneal.Stdlib.Mem
+public import Anneal.Stdlib.Alloc
 
 public section
 
@@ -27,15 +29,15 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 open Anneal.Stdlib Anneal.Stdlib.Option Anneal.Stdlib.Result
 open Anneal.Stdlib.Ord Anneal.Stdlib.Num Anneal.Stdlib.Range
 open Anneal.Stdlib.Slice Anneal.Stdlib.Convert Anneal.Stdlib.Char
-open Anneal.Stdlib.Cmp
+open Anneal.Stdlib.Cmp Anneal.Stdlib.Mem Anneal.Stdlib.Alloc
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
 
-Positive, boundary, and negative soundness witnesses exercising every Tier-1
-hand-written stdlib MIR model directly through `execProgV2` (`Option`,
-`Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`, `Slice`,
-`Convert` / `Ordering` / `mem`, `Char`, and `Cmp`).
+Positive, boundary, and negative soundness witnesses exercising hand-written
+and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
+(`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
+`Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, and `Alloc`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -854,6 +856,132 @@ theorem canary_cmp_helpers :
       (mkSint .i8 10) (mkSint .i8 2) emptyCm_valid
       (checkValV2_mkSint .i8 0) (checkValV2_mkSint .i8 10)
       (checkValV2_mkSint .i8 2) hPanic
+
+/-- One-byte mutable caller allocation `[42]` at `allocId = 1` modeling a
+boxed `u8` (`Box<u8>`). -/
+@[expose] noncomputable def boxU8Alloc : Allocation :=
+  { allocId := 1
+    bytes := [.init 42]
+    alignLog2 := 0
+    mutability := .mut
+    live := true }
+
+@[expose] noncomputable def boxU8Cm : CallerMemory := ⟨[boxU8Alloc]⟩
+
+private theorem boxU8Cm_valid : validCallerMemory boxU8Cm = true := rfl
+
+private theorem boxU8_refs_valid :
+    refsValidInMem (entryMemoryWithCaller boxU8Cm) (.box (.int .i8 false))
+      (.boxPtr ⟨some 1, 0, .isize⟩ none) = true :=
+  rfl
+
+private theorem boxU8_ref_valid :
+    refValidInMem (entryMemoryWithCaller boxU8Cm) .shared (.int .i8 false)
+      (.ptr ⟨some 1, 0, .isize⟩) = .ok () :=
+  rfl
+
+/-- Canary 11: `Mem` positive & boundary witnesses (`mem::drop`,
+`hint::black_box`, `mem::replace`, `mem::size_of`, and `MaybeUninit`
+initialized-prefix state machine). -/
+theorem canary_mem_helpers :
+    PureStdlibResultV2 (memDropBody (.int .i64 false))
+      { args := [.scalar (mkUint .i64 55)], callerMem := emptyCm } .unit ∧
+    PureStdlibResultV2 (hintBlackBoxBody (.int .i64 false))
+      { args := [.scalar (mkUint .i64 77)], callerMem := emptyCm }
+      (.scalar (mkUint .i64 77)) ∧
+    PureStdlibResultV2 (memReplacePairBody .i64)
+      { args := [.scalar (mkUint .i64 10), .scalar (mkUint .i64 99)],
+        callerMem := emptyCm }
+      (.tuple [.scalar (mkUint .i64 10), .scalar (mkUint .i64 99)]) ∧
+    PureStdlibResultV2 (memSizeOfCallBody (.int .i64 false))
+      { args := [], callerMem := emptyCm } (.scalar (mkUint .isize 8)) ∧
+    PureStdlibResultV2
+      (memSizeOfCallBody (.ref .shared (.slice (.int .i8 false))))
+      { args := [], callerMem := emptyCm } (.scalar (mkUint .isize 16)) ∧
+    specMaybeUninitAssumeInit
+      (specMaybeUninitWrite (@specMaybeUninitUninit Nat) 42) = some 42 ∧
+    isPrefixInit 2 [.init 1, .init 2, .uninit] = true ∧
+    isPrefixInit 4 [.init 1, .init 2, .uninit] = false :=
+  ⟨memDrop_exec_uint .i64 emptyCm (mkUint .i64 55) emptyCm_valid
+     (checkValV2_mkUint .i64 55),
+   hintBlackBox_exec_uint .i64 emptyCm (mkUint .i64 77) emptyCm_valid
+     (checkValV2_mkUint .i64 77),
+   memReplacePair_exec .i64 emptyCm (mkUint .i64 10) (mkUint .i64 99)
+     emptyCm_valid (checkValV2_mkUint .i64 10) (checkValV2_mkUint .i64 99),
+   memSizeOfCall_exec emptyCm (.int .i64 false) (intLayout .i64)
+     emptyCm_valid rfl rfl (by unfold layoutOfTyV2 layoutOfTy; rfl)
+     (by decide),
+   memSizeOfCall_exec emptyCm (.ref .shared (.slice (.int .i8 false))) ⟨16, 3⟩
+     emptyCm_valid rfl rfl rfl (by decide),
+   rfl, rfl, rfl⟩
+
+/-- Canary 12: `Alloc` positive & boundary witnesses (`Vec::new`, no-drop
+`CastKind.boxAsRef`, and no-drop `Box<u8>` byte read). -/
+theorem canary_alloc_helpers :
+    PureStdlibResultV2 (vecNewCallBody (.int .i8 false))
+      { args := [], callerMem := emptyCm }
+      (.vec (danglingAligned 0) 0 0) ∧
+    PureStdlibResultV2 (boxAsRefNoDropBody (.int .i8 false))
+      { args := [.boxPtr ⟨some 1, 0, .isize⟩ none], callerMem := boxU8Cm }
+      (.ptr ⟨some 1, 0, .isize⟩) ∧
+    PureStdlibResultV2 boxReadU8NoDropBody
+      { args := [.boxPtr ⟨some 1, 0, .isize⟩ none], callerMem := boxU8Cm }
+      (.scalar (mkUint .i8 42)) :=
+  ⟨vecNewCall_exec emptyCm (.int .i8 false) (intLayout .i8)
+     emptyCm_valid rfl rfl rfl rfl (by unfold layoutOfTyV2 layoutOfTy; rfl)
+     (by decide),
+   boxAsRefNoDrop_exec_sized boxU8Cm (.int .i8 false) ⟨some 1, 0, .isize⟩
+     boxU8Cm_valid rfl rfl rfl rfl rfl boxU8_refs_valid rfl boxU8_ref_valid
+     rfl rfl rfl,
+   boxReadU8NoDrop_exec boxU8Cm ⟨some 1, 0, .isize⟩ 1 boxU8Alloc 42
+     boxU8Cm_valid rfl boxU8_refs_valid rfl boxU8_ref_valid
+     rfl rfl rfl rfl rfl⟩
+
+/-- Canary 13 (Negative soundness): falsified postconditions for `Mem` and
+`Alloc` (`hint::black_box`, `mem::size_of`, `Vec::new`, no-drop `Box<u8>` read)
+are provably refutable. -/
+theorem canary_mem_alloc_negative_soundness :
+    (¬ PureStdlibResultV2 (hintBlackBoxBody (.int .i64 false))
+        { args := [.scalar (mkUint .i64 77)], callerMem := emptyCm }
+        (.scalar (mkUint .i64 78))) ∧
+    (¬ PureStdlibResultV2 (memSizeOfCallBody (.int .i64 false))
+        { args := [], callerMem := emptyCm } (.scalar (mkUint .isize 4))) ∧
+    (¬ PureStdlibResultV2 (vecNewCallBody (.int .i8 false))
+        { args := [], callerMem := emptyCm } (.vec (danglingAligned 0) 0 1)) ∧
+    (¬ PureStdlibResultV2 boxReadU8NoDropBody
+        { args := [.boxPtr ⟨some 1, 0, .isize⟩ none], callerMem := boxU8Cm }
+        (.scalar (mkUint .i8 43))) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_mem_helpers.2.1 hBad
+    injection hEq with hSv
+    have hVal : uintVal (mkUint .i64 77) = uintVal (mkUint .i64 78) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_mem_helpers.2.2.2.1 hBad
+    injection hEq with hSv
+    have hVal : uintVal (mkUint .isize 8) = uintVal (mkUint .isize 4) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_alloc_helpers.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_alloc_helpers.2.2 hBad
+    injection hEq with hSv
+    have hVal : uintVal (mkUint .i8 42) = uintVal (mkUint .i8 43) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
 
 end Anneal.Stdlib.Canaries
 

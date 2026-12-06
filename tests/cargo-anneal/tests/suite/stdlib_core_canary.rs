@@ -22,6 +22,10 @@
 //!    `core::cmp::Ordering` canary exercising real sysroot
 //!    `core::slice::<impl [T]>::is_empty` and `core::cmp::Ordering`, plus a
 //!    fail-closed negative control rejecting a falsified specification.
+//! 4. An untainted Profile v2 `#![no_std]` + `extern crate alloc` canary
+//!    exercising real sysroot `core::mem::size_of::<u64>()` and
+//!    `alloc::vec::Vec::<u8>::new()` together, plus a fail-closed negative
+//!    control rejecting a falsified size specification.
 
 use std::{ffi::OsStr, fs};
 
@@ -667,4 +671,213 @@ fn zerocopy_style_slice_and_ordering_verify_e2e() {
     );
     let bad_run = run_verify_inv(&bad_staged, &inv);
     expect_failed(&bad_run, 1, "proof_failed", Some("audit"), "OrderingVal");
+}
+
+// Synthetic `zerocopy`-style `#![no_std]` + `extern crate alloc` canary (not a
+// verbatim `google/zerocopy` item) linking sysroot `core` and `alloc` and
+// verifying `core::mem::size_of::<u64>()` (via trusted `CoreCallOp.memSizeOf`)
+// alongside `alloc::vec::Vec::<u8>::new()` (via trusted `CoreCallOp.vecNew`) in
+// Profile v2, independent of the unbundled modules `Anneal.Stdlib.{Mem,Alloc}`.
+const ZEROCOPY_MEM_ALLOC_SOURCE: &str = r#"#![no_std]
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+pub fn mem_size_of_u64_and_empty_vec() -> (usize, Vec<u8>) {
+    (core::mem::size_of::<u64>(), Vec::new())
+}
+"#;
+
+const ZEROCOPY_MEM_ALLOC_SPEC_DECLS: &str = r#"namespace Spec
+
+open Trusted.MirAst Trusted.MirSemantics
+
+def expectedSize : BitVec 128 := BitVec.ofNat 128 8
+
+def memAllocSpec (program : Program) : Prop :=
+  match Trusted.MirSemantics.getElem? program.bodies 0 with
+  | none => False
+  | some body =>
+    ∀ q : Query, ValidEntryArgsV2 body q →
+      match q.args with
+      | [] =>
+        let entry := entryProgForBody program 0
+        let out := TerminalOut.returned
+          ⟨.tuple [.scalar ⟨.isize, false, expectedSize⟩,
+            .vec ⟨none, 1, .isize⟩ 0 0], q.callerMem⟩
+        WellFormedV2 entry q ∧ BehaviorV2 entry q out ∧ ¬ DivergesV2 entry q
+      | _ => False
+
+noncomputable def specs : SpecsV2 := ⟨fun _ _ => True, memAllocSpec⟩
+
+end Spec"#;
+
+// Negative control: falsifies `expectedSize` from `8` to `4` so the proof must
+// fail on the semantic mismatch itself during kernel audit.
+const ZEROCOPY_MEM_ALLOC_BAD_SPEC_DECLS: &str = r#"namespace Spec
+
+open Trusted.MirAst Trusted.MirSemantics
+
+def expectedSize : BitVec 128 := BitVec.ofNat 128 4
+
+def memAllocSpec (program : Program) : Prop :=
+  match Trusted.MirSemantics.getElem? program.bodies 0 with
+  | none => False
+  | some body =>
+    ∀ q : Query, ValidEntryArgsV2 body q →
+      match q.args with
+      | [] =>
+        let entry := entryProgForBody program 0
+        let out := TerminalOut.returned
+          ⟨.tuple [.scalar ⟨.isize, false, expectedSize⟩,
+            .vec ⟨none, 1, .isize⟩ 0 0], q.callerMem⟩
+        WellFormedV2 entry q ∧ BehaviorV2 entry q out ∧ ¬ DivergesV2 entry q
+      | _ => False
+
+noncomputable def specs : SpecsV2 := ⟨fun _ _ => True, memAllocSpec⟩
+
+end Spec"#;
+
+const ZEROCOPY_MEM_ALLOC_PROOF_DECLS: &str = r#"namespace Proof
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+private theorem mem_alloc_exec (q : Query)
+    (hValid : ValidEntryArgsV2 Captured.body_0 q) :
+    match q.args with
+    | [] =>
+      let entry := entryProgForBody Captured.program 0
+      let out := TerminalOut.returned
+        ⟨.tuple [.scalar ⟨.isize, false, Spec.expectedSize⟩,
+          .vec ⟨none, 1, .isize⟩ 0 0], q.callerMem⟩
+      WellFormedV2 entry q ∧ BehaviorV2 entry q out ∧ ¬ DivergesV2 entry q
+    | _ => False := by
+  have hArgs : q.args = [] := by
+    have hChk := hValid.2.1
+    cases hA : q.args with
+    | nil => rfl
+    | cons _ _ => rw [hA] at hChk; cases hChk
+  have hCM : validCallerMemory q.callerMem = true := hValid.1
+  rw [hArgs]
+  dsimp only
+  let m := entryMemoryWithCaller q.callerMem
+  have hInit :
+      initStateV2 (entryProgForBody Captured.program 0) q =
+        .ok (stateV2 (frameV2 0 0 0 [.immediate none, .dead, .dead])
+          q.callerMem m) := by
+    have h0 := initStateV2_ok_of_admitted
+      (p := entryProgForBody Captured.program 0) (body := Captured.body_0)
+      rfl (by decide) hValid
+    rw [h0, hArgs]
+    rfl
+  have hSizeOfCall :
+      execCoreCallOpWithMemOutcome m (.memSizeOf (.int .i64 false)) []
+        (.int .isize false) = .ok (.scalar ⟨.isize, false, 8⟩) m := rfl
+  have hVecNewCall :
+      execCoreCallOpWithMemOutcome m (.vecNew (.int .i8 false)) []
+        (.vec (.int .i8 false)) = .ok (.vec ⟨none, 1, .isize⟩ 0 0) m := rfl
+  have hExec :
+      execProgV2 (entryProgForBody Captured.program 0) 20 q
+        (fun o => o = .returned
+          ⟨.tuple [.scalar ⟨.isize, false, Spec.expectedSize⟩,
+            .vec ⟨none, 1, .isize⟩ 0 0], q.callerMem⟩) := by
+    unfold execProgV2
+    rw [hInit]
+    dsimp only
+    -- bb0: StorageLive _1; _1 = core::mem::size_of::<u64>() -> bb1
+    apply execOutcomeStateV2_step (by rfl)
+    apply execOutcomeStateV2_step (evalStepV2_coreCall_ok (callers := []) rfl
+      rfl rfl rfl rfl rfl rfl rfl hSizeOfCall rfl)
+    dsimp only [stackStateV2, frameV2]
+    -- bb1: StorageLive _2; _2 = alloc::vec::Vec::<u8>::new() -> bb2
+    apply execOutcomeStateV2_step (by rfl)
+    apply execOutcomeStateV2_step (evalStepV2_coreCall_ok (callers := []) rfl
+      rfl rfl rfl rfl rfl rfl rfl hVecNewCall rfl)
+    dsimp only [stackStateV2, frameV2]
+    -- bb2: _0 = (move _1, move _2); StorageDead _2; StorageDead _1; return
+    apply execOutcomeStateV2_step (by rfl)
+    apply execOutcomeStateV2_step (by rfl)
+    apply execOutcomeStateV2_step (by rfl)
+    apply execOutcomeStateV2_done
+      (evalStepV2_return_entry_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+    rfl
+  let ⟨hWf, hBeh, hNdiv, _⟩ := spec_and_behaviorV2_of_exec_eq hExec
+  exact ⟨hWf, hBeh, hNdiv⟩
+
+public theorem verify : Expected.claim := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
+  · intro defId body hBody
+    cases defId with
+    | zero =>
+      cases hBody
+      refine ⟨rfl, rfl, fun q hValid _ => ?_⟩
+      have hRes := mem_alloc_exec q hValid
+      have hArgs : q.args = [] := by
+        have hChk := hValid.2.1
+        cases hA : q.args with
+        | nil => rfl
+        | cons _ _ => rw [hA] at hChk; cases hChk
+      rw [hArgs] at hRes
+      exact hRes.1
+    | succ _ => cases hBody
+  · intro q hValid
+    exact mem_alloc_exec q hValid
+
+end Proof"#;
+
+#[test]
+fn zerocopy_style_mem_alloc_verify_e2e() {
+    let spec = lean_module_source(
+        "public import Trusted.MirSemantics\n\n@[expose] public section",
+        &format!("{ZEROCOPY_MEM_ALLOC_SPEC_DECLS}\n\nend"),
+    );
+    let proof = lean_module_source(
+        "public import Expected\nimport Anneal.MirWp.V2Memory\nimport Anneal.MirWp.V2ReturnMem\nimport Anneal.MirWp.V2StepShield",
+        ZEROCOPY_MEM_ALLOC_PROOF_DECLS,
+    );
+    let staged = stage_work_files(
+        "anneal-zc-mem-alloc-canary-",
+        &[
+            ("lib.rs", ZEROCOPY_MEM_ALLOC_SOURCE.as_bytes()),
+            ("Spec.lean", spec.as_bytes()),
+            ("Proof.lean", proof.as_bytes()),
+        ],
+    );
+
+    let inv = verify_invocation(&[
+        OsStr::new("rustc"),
+        OsStr::new("lib.rs"),
+        OsStr::new("--crate-name"),
+        OsStr::new("zc_mem_alloc_canary"),
+        OsStr::new("--edition"),
+        OsStr::new("2024"),
+        OsStr::new("--select"),
+        OsStr::new("mem_size_of_u64_and_empty_vec"),
+        OsStr::new("--spec-file"),
+        OsStr::new("Spec=Spec.lean"),
+        OsStr::new("--proof-file"),
+        OsStr::new("Proof=Proof.lean"),
+    ]);
+    let run = run_verify_inv(&staged, &inv);
+    let receipt = expect_verified(&run, "selected_unit_verified", true);
+    assert!(
+        receipt.taint_reasons.is_empty(),
+        "expected untainted Profile v2 verification: {receipt:?}"
+    );
+
+    // Negative control: falsifying `expectedSize` must fail closed (`audit`).
+    let bad_spec = lean_module_source(
+        "public import Trusted.MirSemantics\n\n@[expose] public section",
+        &format!("{ZEROCOPY_MEM_ALLOC_BAD_SPEC_DECLS}\n\nend"),
+    );
+    let bad_staged = stage_work_files(
+        "anneal-zc-mem-alloc-canary-neg-",
+        &[
+            ("lib.rs", ZEROCOPY_MEM_ALLOC_SOURCE.as_bytes()),
+            ("Spec.lean", bad_spec.as_bytes()),
+            ("Proof.lean", proof.as_bytes()),
+        ],
+    );
+    let bad_run = run_verify_inv(&bad_staged, &inv);
+    expect_failed(&bad_run, 1, "proof_failed", Some("audit"), "expectedSize");
 }
