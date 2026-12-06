@@ -327,6 +327,19 @@ Because Stage 1 is a straightforward structural serializer and proof-script
 generator, a human auditor can verify it by comparing each Rust serialization
 arm directly against the cited `rustc` data definition.
 
+Stage 1 also hosts an auxiliary generic body-family capture pipeline
+(`trusted/rustc-capture/src/family/`) that lowers crate-local generic items once
+into `GenArgs`-parameterized Lean family definitions (`bodyOf_<slug>`,
+`hyp_<slug>`, and `genArgs_<slug>`) targeting `Anneal.Generics.ClaimShape` and
+`Anneal.Generics.SymTy`. Because those generated declarations reference 0-TCB
+`theory/` definitions, they are strictly **non-trusted theory-side proof inputs
+only**: they are never admitted as trusted claim components or placed directly
+into trusted `Trusted.MirAst.Program` bodies. Every trusted claim remains
+`BodyVerifiedV2` over concrete monomorphized bodies from concrete capture, with
+universal family proofs transferred solely in the proof term via concrete
+hypothesis discharge (`Anneal.Generics.universal_instantiate`) and a theory-side
+equivalence proof.
+
 ### Stage 2: Captured MIR, $M_{\text{anneal}}$ & reference anchor
 
 The Lean files emitted by Stage 1 instantiate data structures defined in

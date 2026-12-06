@@ -150,7 +150,7 @@ where
     Ok(())
 }
 
-fn reject_ambient_loader_env() -> Result<(), Failure> {
+pub(crate) fn reject_ambient_loader_env() -> Result<(), Failure> {
     reject_loader_env_in(std::env::vars_os())
 }
 

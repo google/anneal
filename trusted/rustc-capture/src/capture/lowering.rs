@@ -6,41 +6,61 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
-use rustc_hir::LangItem;
-use rustc_hir::def::DefKind;
+use rustc_hir::{LangItem, def::DefKind};
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
-use rustc_span::FileName;
-use rustc_span::def_id::{LOCAL_CRATE, LocalDefId};
+use rustc_span::{
+    FileName,
+    def_id::{LOCAL_CRATE, LocalDefId},
+};
 use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 
+use super::{
+    driver::{
+        CaptureArtifacts, FeaturePolicy, OBSERVED_HOOK, Reads, check_allowed_features,
+        check_current_inputs, check_env_depinfo, check_no_ambient_builtin_macros,
+        check_no_cfg_miri, check_no_custom_allocator, check_stdlib_capability,
+        manifest_source_files, validate_allow_features_option, verified_profile_config,
+        verify_session_sysroot, verify_sysroot_only_crates,
+    },
+    scope::{
+        CallableCollisionIndex, ExclusionIndex, MAX_CALLED_INSTANCES, MAX_INSTANTIATION_DEPTH,
+        StubIndex, build_exclusion_index, build_stub_index, callable,
+        check_admitted_nominal_collisions, check_stub_hir_attrs, required, whole_crate_item,
+    },
+};
 use crate::{Args, Failure, ctfe, extract, identity, ir, mono, tripwires};
 
-use super::driver::{
-    CaptureArtifacts, FeaturePolicy, OBSERVED_HOOK, Reads, check_allowed_features,
-    check_current_inputs, check_env_depinfo, check_no_ambient_builtin_macros, check_no_cfg_miri,
-    check_no_custom_allocator, check_stdlib_capability, manifest_source_files,
-    validate_allow_features_option, verified_profile_config, verify_session_sysroot,
-    verify_sysroot_only_crates,
-};
-use super::scope::{
-    CallableCollisionIndex, ExclusionIndex, MAX_CALLED_INSTANCES, MAX_INSTANTIATION_DEPTH,
-    StubIndex, build_exclusion_index, build_stub_index, callable,
-    check_admitted_nominal_collisions, check_stub_hir_attrs, required, whole_crate_item,
-};
+pub(super) struct CrateAdmissionConfig<'a> {
+    pub(super) expected_overflow_checks: bool,
+    pub(super) verified_sysroot: &'a Path,
+    pub(super) verified_sysroot_id: identity::DevIno,
+    pub(super) target: &'a str,
+    pub(super) requested_crate_type: ir::CrateType,
+    pub(super) requested_panic: ir::PanicStrategy,
+    pub(super) stdlib_crate: Option<ir::StdlibCrate>,
+    pub(super) scope: Option<&'a ir::Scope>,
+    pub(super) feature_policy: FeaturePolicy<'a>,
+}
 
-pub(super) fn collect(
+pub(super) struct AdmittedCrate {
+    pub(super) profile: super::driver::CheckedProfileConfig,
+    pub(super) sysroot: PathBuf,
+    pub(super) has_local_panic_handler: bool,
+    pub(super) observed_features: super::driver::ObservedFeatures,
+}
+
+/// Run the crate-level admission guards shared by concrete capture and generic
+/// family capture before inspecting or lowering any MIR body.
+pub(super) fn verify_crate_admission(
     tcx: TyCtxt<'_>,
-    args: &Args,
-    declared_env: &BTreeMap<String, String>,
-    verified_sysroot: &Path,
-    verified_compiler: &identity::VerifiedCompiler,
-    scope: &ir::Scope,
-    reads: &Arc<Mutex<Reads>>,
-) -> Result<CaptureArtifacts, Failure> {
+    cfg: &CrateAdmissionConfig<'_>,
+) -> Result<AdmittedCrate, Failure> {
     // `has_errors` "excludes delayed bugs". `run_compiler` flushes those after
     // the callbacks return and panics if any exist without an emitted error;
     // `catch_fatal_errors` resumes that non-fatal unwind, so `run_capture`
@@ -52,31 +72,32 @@ pub(super) fn collect(
     if tcx.dcx().has_errors().is_some() {
         return Err(Failure::compiler("compiler diagnostics prohibit capture"));
     }
-    let profile = verified_profile_config(tcx, args.overflow_checks)?;
+    let profile = verified_profile_config(tcx, cfg.expected_overflow_checks)?;
     let sysroot = verify_session_sysroot(
         tcx.sess.opts.sysroot.path(),
-        verified_sysroot,
-        verified_compiler.sysroot_id,
+        cfg.verified_sysroot,
+        cfg.verified_sysroot_id,
     )?;
-    let requested_crate_type: ir::CrateType = args.crate_type.into();
-    let requested_panic: ir::PanicStrategy = args.panic.into();
-    if (requested_panic == ir::PanicStrategy::Abort)
-        != (tcx.sess.panic_strategy() == RustcPanicStrategy::Abort)
-    {
+    let session_panic = tcx.sess.panic_strategy();
+    let panic_matches = match cfg.requested_panic {
+        ir::PanicStrategy::Unwind => session_panic == RustcPanicStrategy::Unwind,
+        ir::PanicStrategy::Abort => session_panic == RustcPanicStrategy::Abort,
+    };
+    if !panic_matches {
         return Err(Failure::unsupported(format!(
-            "session panic strategy {:?} disagreed with configured strategy `{}`",
-            tcx.sess.panic_strategy(),
-            requested_panic.as_str()
+            "session panic strategy {session_panic:?} disagreed with configured strategy `{}`",
+            cfg.requested_panic.as_str()
         )));
     }
-    verify_sysroot_only_crates(tcx, verified_sysroot, &args.target, requested_crate_type)?;
-    let stdlib_crate = args.stdlib_crate.map(ir::StdlibCrate::from);
-    let feature_policy = FeaturePolicy::of(args);
-    validate_allow_features_option(&tcx.sess.opts, feature_policy).map_err(Failure::tool)?;
+    verify_sysroot_only_crates(tcx, cfg.verified_sysroot, cfg.target, cfg.requested_crate_type)?;
+    validate_allow_features_option(&tcx.sess.opts, cfg.feature_policy).map_err(Failure::tool)?;
     check_no_cfg_miri(tcx.sess.config.iter().map(|(name, _)| name.as_str()))
         .map_err(Failure::unsupported)?;
-    if let Some(stdlib_crate) = stdlib_crate {
-        check_stdlib_capability(tcx, stdlib_crate, requested_crate_type, scope)?;
+    if let Some(stdlib_crate) = cfg.stdlib_crate {
+        let scope = cfg.scope.ok_or_else(|| {
+            Failure::unsupported("--stdlib-crate requires an explicit capture scope")
+        })?;
+        check_stdlib_capability(tcx, stdlib_crate, cfg.requested_crate_type, scope)?;
     }
     // "Defined lang items can come from the current crate or its dependencies."
     // Admit crate-local `#[panic_handler]` (`LangItem::PanicImpl`) only in
@@ -86,12 +107,11 @@ pub(super) fn collect(
     // has passed `check_stdlib_capability` above.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/lang_items.rs#L24-L67
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/lang_items.rs#L289
-    if stdlib_crate.is_none()
+    let allow_local_panic = cfg.requested_crate_type == ir::CrateType::Bin
+        && matches!(cfg.scope, Some(ir::Scope::SelectedUnit { .. }));
+    if cfg.stdlib_crate.is_none()
         && let Some((lang_item, _)) = tcx.lang_items().iter().find(|(lang_item, def)| {
-            def.is_local()
-                && !(requested_crate_type == ir::CrateType::Bin
-                    && matches!(scope, ir::Scope::SelectedUnit { .. })
-                    && matches!(lang_item, LangItem::PanicImpl))
+            def.is_local() && !(allow_local_panic && matches!(lang_item, LangItem::PanicImpl))
         })
     {
         return Err(Failure::unsupported(format!(
@@ -102,7 +122,7 @@ pub(super) fn collect(
         .lang_items()
         .iter()
         .any(|(lang_item, def)| def.is_local() && matches!(lang_item, LangItem::PanicImpl));
-    check_no_custom_allocator(tcx, stdlib_crate)?;
+    check_no_custom_allocator(tcx, cfg.stdlib_crate)?;
     // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.
     // Enforce the closed positive `#![feature(...)]` allowlist over
     // `tcx.features()` (both language and library features, including
@@ -117,7 +137,247 @@ pub(super) fn collect(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/mod.rs#L217-L224
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/mod.rs#L350-L407
     let observed_features =
-        check_allowed_features(tcx, feature_policy).map_err(Failure::unsupported)?;
+        check_allowed_features(tcx, cfg.feature_policy).map_err(Failure::unsupported)?;
+    Ok(AdmittedCrate { profile, sysroot, has_local_panic_handler, observed_features })
+}
+
+/// Validated crate-level facts returned by [`verify_session_crate_admission`]
+/// so direct library callers (`lower_family`, `extract_closed_gen_args`,
+/// `parity::extract_concrete_body`) can also run per-body Phase-0 tripwires.
+pub(crate) struct SessionCrateAdmission {
+    pub(crate) crate_name: String,
+    pub(crate) crate_type: ir::CrateType,
+    pub(crate) panic: ir::PanicStrategy,
+    pub(crate) overflow_checks: bool,
+    pub(crate) observed_unstable_features: Vec<String>,
+    pub(crate) declared_env: BTreeMap<String, String>,
+}
+
+impl SessionCrateAdmission {
+    pub(crate) fn as_crate_facts(&self) -> tripwires::CrateFacts<'_> {
+        tripwires::CrateFacts {
+            crate_name: &self.crate_name,
+            crate_type: self.crate_type,
+            panic: self.panic,
+            overflow_checks: self.overflow_checks,
+            observed_unstable_features: &self.observed_unstable_features,
+            declared_env: &self.declared_env,
+        }
+    }
+}
+
+/// Validate crate-level admission guards directly from an active `TyCtxt`
+/// session for direct public entry points (generic family capture and parity
+/// extraction) that run outside the concrete CLI driver.
+///
+/// Enforces concrete `capture::run` admission parity with zero process-wide
+/// sysroot caching and zero self-agreement against unvalidated session flags:
+/// - compiler errors, `--extern`/`-L` bans, explicit `--sysroot`, fresh
+///   `identity::verify_compiler`, and `verify_session_sysroot`;
+/// - explicit single admitted `--crate-type` (`lib`/`rlib` or `bin`) agreeing
+///   with `tcx.crate_types()`;
+/// - explicit panic strategy (`unwind` or `abort` only —
+///   `-Cpanic=immediate-abort` is refused);
+/// - `-Coverflow-checks=no` (`expected_overflow_checks = false`, matching
+///   `Trusted.MirSemantics.evalTerminatorV2`'s `overflowChecks := false`),
+///   `-Copt-level=0`, `-Cdebug-assertions=no`, `-Zmir-preserve-ub`,
+///   `-Zmir-opt-level=0`, `-Zallow-features=`, non-incremental compilation
+///   (`opts.incremental.is_none()`), fixed MIR-pass and UB-check flags (no
+///   `-Zmir-enable-passes`, `-Zinline-mir`, `-Zunsound-mir-opts`, or
+///   `-Zub-checks=yes` / `tcx.sess.ub_checks()`), and banned raw `--env-set`
+///   (`opts.logical_env` must equal the explicitly configured
+///   `session_declared_env`, empty by default);
+/// - `verify_sysroot_only_crates`, `check_no_cfg_miri`, crate-local lang-item
+///   and custom-allocator checks, and `check_allowed_features`;
+/// - Phase-0 crate tripwires (`tripwires::check_crate`), ambient built-in macro
+///   checks (`check_no_ambient_builtin_macros`), and full CTFE hook checks +
+///   post-analysis audit (`ctfe::verify_session_hooks_installed`,
+///   `ctfe::audit_after_analysis`, and `ctfe::check_current_violations`).
+pub(crate) fn verify_session_crate_admission(
+    tcx: TyCtxt<'_>,
+) -> Result<SessionCrateAdmission, String> {
+    if tcx.dcx().has_errors().is_some() {
+        return Err("compiler diagnostics prohibit capture".into());
+    }
+    let opts = &tcx.sess.opts;
+    if opts.externs.iter().next().is_some() {
+        return Err("external crate flags (--extern) are forbidden during capture".into());
+    }
+    if !opts.search_paths.is_empty() {
+        return Err("library search path flags (-L) are forbidden during capture".into());
+    }
+    let raw_sysroot = opts
+        .sysroot
+        .explicit
+        .as_deref()
+        .ok_or_else(|| "explicit --sysroot is required during capture".to_owned())?;
+    let target = match &opts.target_triple {
+        rustc_target::spec::TargetTuple::TargetTuple(t) if t == "x86_64-unknown-linux-gnu" => {
+            t.as_str()
+        }
+        other => {
+            return Err(format!("unsupported target `{other:?}` during capture"));
+        }
+    };
+    let verified_sysroot =
+        identity::normalize_logical_sysroot(raw_sysroot).map_err(|err| format!("{err:?}"))?;
+    let requested_crate_type = match opts.crate_types.as_slice() {
+        [rustc_session::config::CrateType::Rlib] => ir::CrateType::Lib,
+        [rustc_session::config::CrateType::Executable] => ir::CrateType::Bin,
+        other => {
+            return Err(format!(
+                "explicit --crate-type=lib or --crate-type=bin is required during capture \
+                 (got {other:?})"
+            ));
+        }
+    };
+    if tcx.crate_types() != opts.crate_types.as_slice() {
+        return Err(format!(
+            "effective crate types {:?} disagreed with configured --crate-type {:?}",
+            tcx.crate_types(),
+            opts.crate_types
+        ));
+    }
+    let session_panic = tcx.sess.panic_strategy();
+    let requested_panic = match (opts.cg.panic, session_panic) {
+        (Some(RustcPanicStrategy::Abort), RustcPanicStrategy::Abort) => ir::PanicStrategy::Abort,
+        (None | Some(RustcPanicStrategy::Unwind), RustcPanicStrategy::Unwind) => {
+            ir::PanicStrategy::Unwind
+        }
+        (opt_panic, sess_panic) => {
+            return Err(format!(
+                "unsupported panic strategy during capture \
+                 (cg.panic={opt_panic:?}, session={sess_panic:?}): \
+                 only `unwind` and `abort` are admitted"
+            ));
+        }
+    };
+    ctfe::verify_session_hooks_installed(tcx).map_err(|err| format!("{err:?}"))?;
+    identity::reject_ambient_loader_env().map_err(|err| format!("{err:?}"))?;
+    // Authenticate the compiler and mapped driver once per verified `TyCtxt`
+    // session (matching `capture::run`'s per-session cadence). `CTFE_STATE` is
+    // wiped on every `override_session_queries` call, so this never crosses
+    // sessions, and `verify_crate_admission` still re-verifies sysroot inode
+    // identity on every entry.
+    let verified_sysroot_id =
+        match ctfe::session_verified_sysroot_id(tcx, &verified_sysroot, target) {
+            Some(id) => id,
+            None => {
+                let verified_compiler = identity::verify_compiler(&verified_sysroot, target)
+                    .map_err(|err| format!("{err:?}"))?;
+                ctfe::record_session_verified_sysroot(
+                    tcx,
+                    verified_sysroot.clone(),
+                    target.to_owned(),
+                    verified_compiler.sysroot_id,
+                );
+                verified_compiler.sysroot_id
+            }
+        };
+    // Family capture emits `Trusted.MirAst.Body` without an `overflowChecks`
+    // flag (matching `CallsTermV2.lean`'s `overflowChecks := false` default),
+    // so `-Coverflow-checks=yes` must fail closed rather than self-agreeing.
+    let admitted = verify_crate_admission(
+        tcx,
+        &CrateAdmissionConfig {
+            expected_overflow_checks: false,
+            verified_sysroot: &verified_sysroot,
+            verified_sysroot_id,
+            target,
+            requested_crate_type,
+            requested_panic,
+            stdlib_crate: None,
+            scope: None,
+            feature_policy: FeaturePolicy::Normal(&[]),
+        },
+    )
+    .map_err(|err| format!("{err:?}"))?;
+    let declared_env = ctfe::session_declared_env(tcx).map_err(|err| format!("{err:?}"))?;
+    if opts.logical_env.len() != declared_env.len()
+        || !declared_env.iter().all(|(k, v)| opts.logical_env.get(k) == Some(v))
+    {
+        return Err(if declared_env.is_empty() {
+            "raw compiler --env-set flags are forbidden during capture".into()
+        } else {
+            "compiler logical_env disagreed with explicitly declared session environment bindings"
+                .into()
+        });
+    }
+    let admission = SessionCrateAdmission {
+        crate_name: tcx.crate_name(LOCAL_CRATE).to_string(),
+        crate_type: requested_crate_type,
+        panic: requested_panic,
+        overflow_checks: admitted.profile.overflow_checks,
+        observed_unstable_features: admitted.observed_features.tripwire_unstable,
+        declared_env,
+    };
+    let crate_facts = admission.as_crate_facts();
+    if let Err(reason) = tripwires::check_crate(&crate_facts) {
+        return Err(reason);
+    }
+    if !tcx.native_libraries(LOCAL_CRATE).is_empty() {
+        return Err("crate-local native libraries are unsupported".into());
+    }
+    {
+        let env_depinfo = tcx.sess.env_depinfo.borrow();
+        check_env_depinfo(
+            &admission.declared_env,
+            env_depinfo
+                .iter()
+                .map(|(var, value)| (var.as_str(), value.as_ref().map(rustc_span::Symbol::as_str))),
+        )
+        .map_err(|err| format!("{err:?}"))?;
+    }
+    check_no_ambient_builtin_macros(tcx).map_err(|err| format!("{err:?}"))?;
+    ctfe::audit_after_analysis(tcx, None);
+    ctfe::check_current_violations(None).map_err(|err| format!("{err:?}"))?;
+    Ok(admission)
+}
+
+/// Re-run the post-extraction CTFE closure and violation check on a direct
+/// `TyCtxt` session after MIR/constant extraction has queued any
+/// `selected_const_roots` via `ctfe::eval_mir_const_audited`.
+pub(crate) fn finalize_session_ctfe_audit(tcx: TyCtxt<'_>) -> Result<(), String> {
+    if tcx.dcx().has_errors().is_some() {
+        return Err("compiler diagnostics prohibit capture".into());
+    }
+    ctfe::verify_session_hooks_installed(tcx).map_err(|err| format!("{err:?}"))?;
+    ctfe::audit_after_analysis(tcx, None);
+    ctfe::finalize_and_check(None).map_err(|err| format!("{err:?}"))?;
+    if tcx.dcx().has_errors().is_some() {
+        return Err("compiler diagnostics prohibit capture".into());
+    }
+    Ok(())
+}
+
+pub(super) fn collect(
+    tcx: TyCtxt<'_>,
+    args: &Args,
+    declared_env: &BTreeMap<String, String>,
+    verified_sysroot: &Path,
+    verified_compiler: &identity::VerifiedCompiler,
+    scope: &ir::Scope,
+    reads: &Arc<Mutex<Reads>>,
+) -> Result<CaptureArtifacts, Failure> {
+    let requested_crate_type: ir::CrateType = args.crate_type.into();
+    let requested_panic: ir::PanicStrategy = args.panic.into();
+    let stdlib_crate = args.stdlib_crate.map(ir::StdlibCrate::from);
+    let feature_policy = FeaturePolicy::of(args);
+    let AdmittedCrate { profile, sysroot, has_local_panic_handler, observed_features } =
+        verify_crate_admission(
+            tcx,
+            &CrateAdmissionConfig {
+                expected_overflow_checks: args.overflow_checks,
+                verified_sysroot,
+                verified_sysroot_id: verified_compiler.sysroot_id,
+                target: &args.target,
+                requested_crate_type,
+                requested_panic,
+                stdlib_crate,
+                scope: Some(scope),
+                feature_policy,
+            },
+        )?;
     let crate_facts = tripwires::CrateFacts {
         crate_name: &args.crate_name,
         crate_type: requested_crate_type,

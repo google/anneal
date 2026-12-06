@@ -77,12 +77,12 @@ pub(super) fn hook<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx Steal<mir:
     original
 }
 
-pub(super) fn override_queries(_: &rustc_session::Session, providers: &mut Providers) {
+pub(super) fn override_queries(sess: &rustc_session::Session, providers: &mut Providers) {
     DEFAULT_PROVIDER
         .set(providers.queries.mir_drops_elaborated_and_const_checked)
         .expect("one compiler session per capture process");
     providers.queries.mir_drops_elaborated_and_const_checked = hook;
-    ctfe::install_query_overrides(providers);
+    ctfe::install_query_overrides(sess, providers);
 }
 
 #[derive(Default)]
@@ -1157,6 +1157,27 @@ pub(super) fn validate_profile_options(opts: &Options, expected_overflow_checks:
             opts.unstable_opts.mir_opt_level
         ));
     }
+    if opts.incremental.is_some() {
+        return Err("-Cincremental is forbidden during capture".into());
+    }
+    if !opts.unstable_opts.mir_enable_passes.is_empty() {
+        return Err(format!(
+            "-Zmir-enable-passes is forbidden during capture (got {:?})",
+            opts.unstable_opts.mir_enable_passes
+        ));
+    }
+    if opts.unstable_opts.inline_mir.is_some() {
+        return Err(format!(
+            "-Zinline-mir is forbidden during capture (got {:?})",
+            opts.unstable_opts.inline_mir
+        ));
+    }
+    if opts.unstable_opts.unsound_mir_opts {
+        return Err("-Zunsound-mir-opts is forbidden during capture".into());
+    }
+    if opts.unstable_opts.ub_checks == Some(true) {
+        return Err("-Zub-checks=yes is forbidden during capture".into());
+    }
     Ok(opt_level)
 }
 
@@ -1532,6 +1553,15 @@ pub(super) fn verified_profile_config(
         };
         return Err(Failure::tool(format!(
             "{expected_flag} is required during capture"
+        )));
+    }
+    if tcx.sess.ub_checks() {
+        return Err(Failure::tool("runtime UB checks (-Zub-checks) must be disabled during capture"));
+    }
+    if tcx.sess.mir_opt_level() != 0 {
+        return Err(Failure::tool(format!(
+            "-Zmir-opt-level=0 is required during capture (session mir_opt_level={})",
+            tcx.sess.mir_opt_level()
         )));
     }
     let mir_preserve_ub = tcx.sess.opts.unstable_opts.mir_preserve_ub;

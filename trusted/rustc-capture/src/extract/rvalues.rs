@@ -364,7 +364,7 @@ pub(super) fn decode_rodata_bytes_lit<'tcx>(
     }
 }
 
-pub(super) fn decode_rodata_ref_lit<'tcx>(
+pub(crate) fn decode_rodata_ref_lit<'tcx>(
     tcx: TyCtxt<'tcx>,
     value: mir::ConstValue,
     ty_ir: &ir::Ty,
@@ -458,7 +458,7 @@ pub(super) fn decode_rodata_ref_lit<'tcx>(
 /// overlapping pointer provenance (`ProvenanceMap`), matching
 /// `Allocation::read_scalar` (`read_provenance = false`):
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/interpret/allocation.rs#L698-L737
-pub(super) fn read_rodata_scalar_from_alloc<Prov: Provenance>(
+pub(crate) fn read_rodata_scalar_from_alloc<Prov: Provenance>(
     cx: &impl HasDataLayout,
     alloc: &Allocation<Prov>,
     offset: Size,

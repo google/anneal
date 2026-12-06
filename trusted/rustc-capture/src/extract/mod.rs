@@ -36,21 +36,22 @@ use rustc_span::def_id::{DefId, LocalDefId};
 
 use crate::ir;
 
-pub(crate) use calls::{core_def_path, is_core_range, sysroot_core_crate};
+pub(crate) use calls::{
+    core_def_path, core_or_alloc_def_path, is_core_range, is_global_allocator, sysroot_core_crate,
+};
 pub(crate) use generics::{
     alpha_callable_owner_tag, alpha_normalized_def_paths, canonical_def_path,
     canonical_def_path_with_args, find_shadowed_impl_header_component,
     find_shadowed_local_def_in_args, instance_path, is_uninstantiated_callable,
     local_def_shadowed_external_crate, shadowed_external_crate_prefix, untrimmed_visible_def_path,
 };
+pub(crate) use places::check_nested_mut_ref_copies;
+pub(crate) use rvalues::{decode_rodata_ref_lit, read_rodata_scalar_from_alloc};
 pub use types::{enum_id, struct_id, ty};
 
 use calls::{collect_block_callees, compute_panic_format_erasure, terminator};
 use generics::{instance_identity, item_identity};
-use places::{
-    check_nested_mut_ref_copies, collect_mir_fake_ptr_metadata_locals, mentioned_locals,
-    promote_box_as_ref,
-};
+use places::{collect_mir_fake_ptr_metadata_locals, mentioned_locals, promote_box_as_ref};
 use rvalues::{eval_required_consts, statement};
 
 pub type Result<T> = std::result::Result<T, String>;

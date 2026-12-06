@@ -18,3 +18,4 @@ mod scope;
 mod tests;
 
 pub(crate) use driver::{CaptureArtifacts, FeaturePolicy, check_allowed_features, run};
+pub(crate) use lowering::{finalize_session_ctfe_audit, verify_session_crate_admission};

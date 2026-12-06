@@ -191,7 +191,7 @@ pub(super) fn mentioned_locals(
 /// skipped because they lower to empty `Terminator::Unsupported` blocks and
 /// never execute any deref copy in the lowered IR.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/deref_separator.rs#L1-L60
-pub(super) fn check_nested_mut_ref_copies(
+pub(crate) fn check_nested_mut_ref_copies(
     body: &mir::Body<'_>,
     erased_blocks: &[bool],
 ) -> Result<()> {

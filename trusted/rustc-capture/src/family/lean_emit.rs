@@ -1,0 +1,1276 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Lean 4.35 family emitter (`bodyOf_f : GenArgs -> Body`, `Hyp_f p a`, and
+//! concrete `GenArgs` records) targeting `Anneal.Generics.ClaimShape` and
+//! `SymTy`.
+//!
+//! # Statement-Origin Trust Boundary
+//!
+//! Emitted `bodyOf_<slug>`, `hyp_<slug>`, and `genArgs_<slug>` declarations
+//! reference 0-TCB definitions from `Anneal.Generics.{ClaimShape,SymTy}`
+//! (`GenArgs`, `ProgramWfV2`, `copyOkV2`, `sizedV2`, `reprCLayout`,
+//! `ReprTransparentOk`, `x86_64Profile`). Consequently, they are strictly
+//! **non-trusted 0-TCB theory-side proof inputs ONLY**: they MUST NEVER be
+//! admitted as trusted claim components, referenced in any trusted theorem
+//! statement (`ConstantInfo.type`), or placed directly into trusted
+//! `Trusted.MirAst.Program` bodies. Every trusted claim remains
+//! `Trusted.MirSemantics.BodyVerifiedV2` over concrete monomorphized bodies
+//! from the trusted concrete capture pipeline;
+//! `Anneal.Generics.universal_instantiate` discharges `hyp_<slug>` at concrete
+//! instances and transfers to concrete captured bodies solely inside the proof
+//! term via theory-side equivalence proofs.
+//!
+//! All emitted declarations live strictly at Type 0 with empty `levelParams`
+//! and set `Body.identity := a.instName`. Emitted `.useRetag`, `UnwindAction`,
+//! and `x86_64Profile` layout checks mirror pinned `rust-lang/rust`
+//! (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+//!   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1363-L1365
+//!   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1027-L1055
+//!   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L597-L615
+
+use std::fmt::Write as _;
+
+use super::{
+    hypotheses::BuiltinHyp,
+    ir::{
+        ConstParamKind, FamilyArrayLen, FamilyBlock, FamilyBody, FamilyConst, FamilyConstVal,
+        FamilyCoreCallOp, FamilyGenArgs, FamilyOperand, FamilyPlace, FamilyPlaceElem, FamilyRvalue,
+        FamilyStatement, FamilyStructLayoutVal, FamilyTerminator, FamilyTy, StructReprKind,
+    },
+};
+use crate::ir::{
+    self, AbiKind, AssertKind, BinOp, CastKind, ConstLit, IntWidth, Mutability, RodataByte,
+    StructTy, Ty, UnOp, UnwindAction,
+};
+
+/// Lean keywords and reserved internal name components (`_root_`, `_private`)
+/// that must not appear as any component of a generated namespace declaration.
+const LEAN_RESERVED_NAMESPACE_COMPONENTS: &[&str] = &[
+    "_",
+    "_private",
+    "_root_",
+    "abbrev",
+    "attribute",
+    "axiom",
+    "break",
+    "builtin_initialize",
+    "by",
+    "calc",
+    "catch",
+    "class",
+    "coinductive",
+    "continue",
+    "conv",
+    "decreasing_by",
+    "def",
+    "deriving",
+    "do",
+    "elab",
+    "elab_rules",
+    "else",
+    "end",
+    "example",
+    "export",
+    "extends",
+    "finally",
+    "for",
+    "from",
+    "fun",
+    "have",
+    "if",
+    "import",
+    "in",
+    "inductive",
+    "infix",
+    "infixl",
+    "infixr",
+    "initialize",
+    "instance",
+    "let",
+    "let_fun",
+    "let_rec",
+    "local",
+    "macro",
+    "macro_rules",
+    "match",
+    "module",
+    "mut",
+    "mutual",
+    "namespace",
+    "nomatch",
+    "noncomputable",
+    "notation",
+    "opaque",
+    "open",
+    "partial",
+    "postfix",
+    "prefix",
+    "prelude",
+    "private",
+    "protected",
+    "public",
+    "repeat",
+    "return",
+    "scoped",
+    "section",
+    "set_option",
+    "show",
+    "structure",
+    "suffices",
+    "syntax",
+    "syntax_cat",
+    "termination_by",
+    "then",
+    "theorem",
+    "try",
+    "universe",
+    "unless",
+    "unsafe",
+    "variable",
+    "where",
+    "while",
+    "with",
+];
+
+/// Top-level root namespaces reserved for Anneal's trusted boundary, target
+/// verification artifacts, pure-preflight forbidden roots, and Lean's C++
+/// kernel-accelerated/standard-library primitives
+/// (`trusted/audit/TrustedBoundary.lean:1016-1206`).
+const LEAN_RESERVED_ROOT_NAMESPACES: &[&str] = &[
+    "And",
+    "Array",
+    "BaseIO",
+    "BitVec",
+    "Bool",
+    "ByteArray",
+    "Captured",
+    "Char",
+    "Classical",
+    "Decidable",
+    "EIO",
+    "EST",
+    "EStateM",
+    "Empty",
+    "Eq",
+    "Except",
+    "Exists",
+    "Expected",
+    "False",
+    "Fin",
+    "Float",
+    "Float32",
+    "HEq",
+    "IO",
+    "ISize",
+    "Iff",
+    "IncorrectnessCheck",
+    "IncorrectnessExpected",
+    "Init",
+    "Int",
+    "Int16",
+    "Int32",
+    "Int64",
+    "Int8",
+    "Lake",
+    "Lean",
+    "LeanExport",
+    "LeanIR",
+    "List",
+    "Nat",
+    "Nonempty",
+    "Not",
+    "Option",
+    "Or",
+    "Ordering",
+    "PEmpty",
+    "PSigma",
+    "PUnit",
+    "Prod",
+    "Proof",
+    "Quot",
+    "Rat",
+    "ST",
+    "Sigma",
+    "Spec",
+    "SpecPreflight",
+    "Specs",
+    "StateM",
+    "Std",
+    "String",
+    "Subarray",
+    "Subtype",
+    "Sum",
+    "System",
+    "Task",
+    "Thunk",
+    "True",
+    "Trusted",
+    "TrustedBoundary",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "UInt8",
+    "USize",
+    "Unit",
+];
+
+/// Validate a dotted Lean namespace identifier (`[A-Za-z_][A-Za-z0-9_]*`
+/// components separated by `.`), rejecting empty strings, whitespace,
+/// newlines, punctuation, reserved Lean keywords, `_root_`/`_private`
+/// escapes, reserved root namespaces (`Trusted`, target-artifact roots, and
+/// Lean kernel-accelerated/stdlib roots), or Lean command injection.
+pub fn validate_lean_namespace(namespace: &str) -> Result<(), String> {
+    if namespace.is_empty() {
+        return Err("Lean namespace must not be empty".into());
+    }
+    for (idx, component) in namespace.split('.').enumerate() {
+        if component.is_empty() {
+            return Err(format!(
+                "invalid Lean namespace {namespace:?}: empty component around '.'"
+            ));
+        }
+        let mut chars = component.chars();
+        let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !first_ok || !rest_ok {
+            return Err(format!(
+                "invalid Lean namespace {namespace:?}: component {component:?} must match \
+                 [A-Za-z_][A-Za-z0-9_]*"
+            ));
+        }
+        if LEAN_RESERVED_NAMESPACE_COMPONENTS.contains(&component) {
+            return Err(format!(
+                "invalid Lean namespace {namespace:?}: component {component:?} is reserved in Lean"
+            ));
+        }
+        if idx == 0 && LEAN_RESERVED_ROOT_NAMESPACES.contains(&component) {
+            return Err(format!(
+                "invalid Lean namespace {namespace:?}: root namespace {component:?} is reserved \
+                 and forbidden for non-trusted family declarations"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Emit the standalone Lean 4.35 theory-input module prelude importing
+/// `Trusted.MirAst`, `Trusted.MirSemantics`, `Anneal.Generics.ClaimShape`, and
+/// `Anneal.Generics.SymTy`.
+///
+/// The emitted header marks every declaration in this module as a non-trusted
+/// 0-TCB theory-side input that must never enter a trusted claim statement or
+/// a trusted `Trusted.MirAst.Program`. Fails closed if `namespace` is not a
+/// valid dotted Lean identifier.
+pub fn emit_lean_prelude(out: &mut String, namespace: &str) -> Result<(), String> {
+    validate_lean_namespace(namespace)?;
+    let _ = writeln!(
+        out,
+        "-- NON-TRUSTED THEORY INPUT ONLY: Auto-generated by anneal-rustc-capture\n\
+         -- (generic family capture). Declarations in this module reference 0-TCB\n\
+         -- `Anneal.Generics.*` definitions and MUST NEVER be admitted as trusted\n\
+         -- claim components or placed directly into trusted\n\
+         -- `Trusted.MirAst.Program` bodies. Trusted claims remain\n\
+         -- `BodyVerifiedV2` over concrete monomorphized bodies from concrete\n\
+         -- capture, transferred via `Anneal.Generics.universal_instantiate` and\n\
+         -- theory-side equivalence proofs.\n\
+         module\n\
+         prelude\n\
+         public import Init.Data.Int.Basic\n\
+         public import Trusted.MirAst\n\
+         public import Trusted.MirAst.TargetProfile\n\
+         public import Trusted.MirSemantics\n\
+         public import Anneal.Generics.ClaimShape\n\
+         public import Anneal.Generics.SymTy\n\n\
+         @[expose] public section\n\n\
+         namespace {namespace}\n"
+    );
+    Ok(())
+}
+
+/// Emit the closing `end <namespace>` and `end` for a generated Lean module.
+/// Fails closed if `namespace` is not a valid dotted Lean identifier.
+pub fn emit_lean_epilogue(out: &mut String, namespace: &str) -> Result<(), String> {
+    validate_lean_namespace(namespace)?;
+    let _ = writeln!(out, "end {namespace}\n\nend");
+    Ok(())
+}
+
+/// Sanitize a Rust path or identifier into a Lean identifier suffix.
+pub fn lean_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
+        out.insert(0, 'f');
+    }
+    out
+}
+
+/// Emit non-trusted theory-side `bodyOf_<slug>` and `hyp_<slug>` declarations:
+/// `def bodyOf_<slug> (a : Anneal.Generics.GenArgs) : Trusted.MirAst.Body` and
+/// `def hyp_<slug> (p : Trusted.MirAst.Program) (a : Anneal.Generics.GenArgs)`.
+pub fn emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) {
+    let safe_slug = lean_ident(slug);
+    if !body.schema.declared_env.is_empty() {
+        let bindings = body
+            .schema
+            .declared_env
+            .iter()
+            .map(|(k, v)| format!("{k:?}={v:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "-- declared_env: {bindings}");
+    }
+    let _ = writeln!(
+        out,
+        "def bodyOf_{safe_slug} (a : Anneal.Generics.GenArgs) : Trusted.MirAst.Body := {{"
+    );
+    let _ = writeln!(out, "  argumentCount := {}", body.arg_count);
+    let _ = writeln!(out, "  isUnsafe := {}", bool_lit(body.is_unsafe));
+    let _ = writeln!(out, "  locals := {}", balanced_list(&body.local_tys, render_family_ty));
+    let _ = writeln!(out, "  basicBlocks := {}", balanced_list(&body.blocks, render_block));
+    let _ = writeln!(out, "  identity := a.instName");
+    let _ = writeln!(out, "  isExternal := false");
+    let _ = writeln!(out, "  abi := {}", render_abi(body.abi));
+    let _ = writeln!(out, "}}\n");
+
+    let mut conjuncts = Vec::new();
+    conjuncts.push("Anneal.Generics.ProgramWfV2 p".to_owned());
+    conjuncts
+        .push(format!("Trusted.MirSemantics.BodyStaticAdmittedV2 p (bodyOf_{safe_slug} a) = true"));
+    conjuncts.push(format!("a.tys.length = {}", body.schema.tys.len()));
+    conjuncts.push(format!("a.consts.length = {}", body.schema.consts.len()));
+    conjuncts.push(format!("a.layouts.length = {}", body.schema.layouts.len()));
+    conjuncts.push(format!("a.callees.length = {}", body.schema.callees.len()));
+
+    for hyp in &body.hypotheses.builtins {
+        match hyp {
+            BuiltinHyp::CopyOk(fty) => {
+                conjuncts
+                    .push(format!("Anneal.Generics.copyOkV2 {} = true", render_family_ty(fty)));
+            }
+            BuiltinHyp::Sized(fty) => {
+                conjuncts.push(format!("Anneal.Generics.sizedV2 {} = true", render_family_ty(fty)));
+            }
+        }
+    }
+
+    for cb in &body.hypotheses.const_bounds {
+        let c_expr = format!("(a.consts[{}]?.getD (0 : Int))", cb.slot);
+        match cb.kind {
+            ConstParamKind::Bool => {
+                conjuncts.push(format!("({c_expr} = (0 : Int) ∨ {c_expr} = (1 : Int))"));
+            }
+            ConstParamKind::Char => {
+                conjuncts.push(format!(
+                    "((0 : Int) ≤ {c_expr} ∧ ({c_expr} < (55296 : Int) ∨ (57343 : Int) < {c_expr}) ∧ {c_expr} < (1114112 : Int))"
+                ));
+            }
+            ConstParamKind::Int(ity) => {
+                let bits = ity.width.bits();
+                if ity.signed {
+                    let half = bits - 1;
+                    conjuncts.push(format!(
+                        "(-(Int.ofNat (Nat.pow 2 {half})) ≤ {c_expr} ∧ {c_expr} < Int.ofNat (Nat.pow 2 {half}))"
+                    ));
+                } else {
+                    conjuncts.push(format!(
+                        "((0 : Int) ≤ {c_expr} ∧ {c_expr} < Int.ofNat (Nat.pow 2 {bits}))"
+                    ));
+                }
+            }
+        }
+    }
+
+    for layout in &body.schema.layouts {
+        let layout_expr = render_layout_slot(layout.slot);
+        let field_tys: Vec<String> = layout.fields.iter().map(render_family_ty).collect();
+        let struct_ty_expr = format!(
+            "(Trusted.MirAst.MirTy.struct_ {layout_expr} {})",
+            balanced_list(&layout.fields, render_family_ty)
+        );
+        conjuncts
+            .push(format!("(Trusted.MirSemantics.layoutOfArrayV2 {struct_ty_expr}).isSome = true"));
+        match layout.repr {
+            StructReprKind::ReprCPlain | StructReprKind::ReprCAlign(_) => {
+                let kind_expr = match layout.repr {
+                    StructReprKind::ReprCPlain => "Anneal.Generics.ReprCKind.plain".to_owned(),
+                    StructReprKind::ReprCAlign(n) => {
+                        format!("(Anneal.Generics.ReprCKind.align {n})")
+                    }
+                    _ => unreachable!(),
+                };
+                conjuncts.push(render_repr_c_match(&field_tys, &kind_expr, &layout_expr));
+            }
+            StructReprKind::ReprTransparent => {
+                conjuncts.push(render_repr_transparent_match(&field_tys, &layout_expr));
+            }
+            StructReprKind::ReprRust => {}
+        }
+    }
+
+    for sfty in &body.schema.size_of_tys {
+        let ty_expr = render_family_ty(sfty);
+        conjuncts.push(format!("Trusted.MirAst.isUnsizedTy {ty_expr} = false"));
+        conjuncts.push(format!("Trusted.MirSemantics.isSupportedV2LocalTy {ty_expr} = true"));
+        conjuncts.push(format!(
+            "(match Trusted.MirSemantics.layoutOfTyV2 {ty_expr} with \
+             | some lay => Nat.blt lay.size Trusted.MirSemantics.isizeMaxBytes \
+             | none => false) = true"
+        ));
+    }
+
+    for elem in &body.schema.slice_is_empty_elems {
+        let elem_expr = render_family_ty(elem);
+        conjuncts.push(format!("Trusted.MirSemantics.isSizedNoRefV2Ty {elem_expr} = true"));
+    }
+
+    for rty in &body.schema.mem_replace_tys {
+        let ty_expr = render_family_ty(rty);
+        conjuncts.push(format!(
+            "(Trusted.MirSemantics.isSizedNoRefV2Ty {ty_expr} || \
+             Trusted.MirSemantics.isOwnedDataTyV2 {ty_expr}) = true"
+        ));
+    }
+
+    for aty in &body.schema.address_of_base_tys {
+        let ty_expr = render_family_ty(aty);
+        conjuncts.push(format!("Trusted.MirSemantics.tyHasPtrOrRefLeafV2 {ty_expr} = false"));
+        conjuncts.push(format!("Trusted.MirSemantics.tyHasHeapHandleV2 {ty_expr} = false"));
+        conjuncts.push(format!("(Trusted.MirSemantics.layoutOfTyV2 {ty_expr}).isSome = true"));
+    }
+
+    for callee in &body.schema.callees {
+        let id_expr = format!("(a.callees[{}]?.getD (0 : Trusted.MirAst.DefId))", callee.slot);
+        let escaped = escape_lean_string(&callee.expected_identity);
+        conjuncts.push(format!(
+            "(∃ calleeBody : Trusted.MirAst.Body, \
+              Trusted.MirSemantics.getElem? p.bodies {id_expr} = some calleeBody ∧ \
+              calleeBody.identity = {escaped} ∧ \
+              Trusted.MirSemantics.bodyCallAdmittedV2 calleeBody = true)"
+        ));
+    }
+
+    let _ = writeln!(
+        out,
+        "def hyp_{safe_slug} (p : Trusted.MirAst.Program) (a : Anneal.Generics.GenArgs) : Prop :="
+    );
+    let _ = writeln!(out, "  {}", conjuncts.join(" ∧\n  "));
+    let _ = writeln!(out);
+}
+
+/// Emit a concrete `def genArgs_<slug> : Anneal.Generics.GenArgs := ...`.
+pub fn emit_lean_gen_args(out: &mut String, slug: &str, args: &FamilyGenArgs) {
+    let safe_slug = lean_ident(slug);
+    let tys_str = balanced_list(&args.tys, render_ir_ty);
+    let consts_str = balanced_list(&args.consts, |c| match *c {
+        FamilyConstVal::Signed(v) if v < 0 => format!("({v} : Int)"),
+        FamilyConstVal::Signed(v) => format!("{v}"),
+        FamilyConstVal::Unsigned(u) => format!("{u}"),
+    });
+    let layouts_str = balanced_list(&args.layouts, render_struct_layout_val);
+    let callees_str = balanced_list(&args.callees, usize::to_string);
+    let escaped_name = escape_lean_string(&args.inst_name);
+    let _ = writeln!(
+        out,
+        "def genArgs_{safe_slug} : Anneal.Generics.GenArgs := {{\n\
+           tys := {tys_str},\n\
+           consts := {consts_str},\n\
+           layouts := {layouts_str},\n\
+           callees := {callees_str},\n\
+           instName := {escaped_name}\n\
+         }}\n"
+    );
+}
+
+fn render_repr_c_match(field_tys: &[String], kind_expr: &str, layout_expr: &str) -> String {
+    if field_tys.is_empty() {
+        return format!(
+            "Anneal.Generics.reprCLayout Anneal.Generics.x86_64Profile {kind_expr} {layout_expr}.id [] = some {layout_expr}"
+        );
+    }
+    let scrutinees = field_tys
+        .iter()
+        .map(|ft| format!("Trusted.MirSemantics.layoutOfTyV2 {ft}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let patterns =
+        (0..field_tys.len()).map(|i| format!("some fl{i}")).collect::<Vec<_>>().join(", ");
+    let fl_names: Vec<String> = (0..field_tys.len()).map(|i| format!("fl{i}")).collect();
+    let list_elems = balanced_list(&fl_names, Clone::clone);
+    let wildcards = vec!["_"; field_tys.len()].join(", ");
+    format!(
+        "(match {scrutinees} with\n\
+         | {patterns} => Anneal.Generics.reprCLayout Anneal.Generics.x86_64Profile {kind_expr} {layout_expr}.id {list_elems}\n\
+         | {wildcards} => none) = some {layout_expr}"
+    )
+}
+
+fn render_repr_transparent_match(field_tys: &[String], layout_expr: &str) -> String {
+    if field_tys.is_empty() {
+        return format!("Anneal.Generics.ReprTransparentOk [] {layout_expr}");
+    }
+    let scrutinees = field_tys
+        .iter()
+        .map(|ft| format!("Trusted.MirSemantics.layoutOfTyV2 {ft}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let patterns =
+        (0..field_tys.len()).map(|i| format!("some fl{i}")).collect::<Vec<_>>().join(", ");
+    let fl_names: Vec<String> = (0..field_tys.len()).map(|i| format!("fl{i}")).collect();
+    let list_elems = balanced_list(&fl_names, Clone::clone);
+    let wildcards = vec!["_"; field_tys.len()].join(", ");
+    format!(
+        "(match {scrutinees} with\n\
+         | {patterns} => Anneal.Generics.ReprTransparentOk {list_elems} {layout_expr}\n\
+         | {wildcards} => False)"
+    )
+}
+
+fn render_layout_slot(slot: usize) -> String {
+    format!(
+        "(a.layouts[{slot}]?.getD ({{ id := 0, size := 0, alignLog2 := 0, fieldOffsets := [] }} : Trusted.MirAst.StructLayout))"
+    )
+}
+
+fn render_struct_layout_val(layout: &FamilyStructLayoutVal) -> String {
+    let offs = balanced_list(&layout.field_offsets, usize::to_string);
+    format!(
+        "{{ id := {}, size := {}, alignLog2 := {}, fieldOffsets := {offs} }}",
+        layout.id, layout.size, layout.align_log2
+    )
+}
+
+fn render_family_ty(ty: &FamilyTy) -> String {
+    match ty {
+        FamilyTy::Concrete(inner) => render_ir_ty(inner),
+        FamilyTy::Param(slot) => {
+            format!("(a.tys[{slot}]?.getD Trusted.MirAst.MirTy.unsupported)")
+        }
+        FamilyTy::Ref { mutability, pointee } => format!(
+            "(Trusted.MirAst.MirTy.ref Trusted.MirAst.Mutability.{} {})",
+            mutability_name(*mutability),
+            render_family_ty(pointee)
+        ),
+        FamilyTy::RawPtr { mutability, pointee } => format!(
+            "(Trusted.MirAst.MirTy.rawPtr Trusted.MirAst.Mutability.{} {})",
+            mutability_name(*mutability),
+            render_family_ty(pointee)
+        ),
+        FamilyTy::Slice(elem) => format!("(Trusted.MirAst.MirTy.slice {})", render_family_ty(elem)),
+        FamilyTy::Array { elem, len } => format!(
+            "(Trusted.MirAst.MirTy.array {} {})",
+            render_family_ty(elem),
+            render_array_len(*len)
+        ),
+        FamilyTy::Tuple(fields) => {
+            format!("(Trusted.MirAst.MirTy.tuple {})", balanced_list(fields, render_family_ty))
+        }
+        FamilyTy::Box(pointee) => {
+            format!("(Trusted.MirAst.MirTy.box {})", render_family_ty(pointee))
+        }
+        FamilyTy::Vec(elem) => {
+            format!("(Trusted.MirAst.MirTy.vec {})", render_family_ty(elem))
+        }
+        FamilyTy::Struct { layout_slot, fields } => format!(
+            "(Trusted.MirAst.MirTy.struct_ {} {})",
+            render_layout_slot(*layout_slot),
+            balanced_list(fields, render_family_ty)
+        ),
+    }
+}
+
+fn render_array_len(len: FamilyArrayLen) -> String {
+    match len {
+        FamilyArrayLen::Concrete(n) => n.to_string(),
+        FamilyArrayLen::ConstParam(slot) => format!("(a.consts[{slot}]?.getD (0 : Int)).toNat"),
+    }
+}
+
+fn render_ir_ty(ty: &Ty) -> String {
+    match ty {
+        Ty::Bool => "Trusted.MirAst.MirTy.bool".to_owned(),
+        Ty::Char => "Trusted.MirAst.MirTy.char".to_owned(),
+        Ty::Ordering => "Trusted.MirAst.MirTy.ordering".to_owned(),
+        Ty::Unit => "Trusted.MirAst.MirTy.unit".to_owned(),
+        Ty::Never => "Trusted.MirAst.MirTy.never".to_owned(),
+        Ty::OverflowPair(ity) => format!(
+            "(Trusted.MirAst.MirTy.tuple [(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.{} {}), Trusted.MirAst.MirTy.bool])",
+            int_width_name(ity.width),
+            bool_lit(ity.signed)
+        ),
+        Ty::Int(ity) => format!(
+            "(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.{} {})",
+            int_width_name(ity.width),
+            bool_lit(ity.signed)
+        ),
+        Ty::NonZero(ity) => format!(
+            "(Trusted.MirAst.MirTy.nonZero Trusted.MirAst.IntWidth.{} {})",
+            int_width_name(ity.width),
+            bool_lit(ity.signed)
+        ),
+        Ty::Tuple { fields } => {
+            format!("(Trusted.MirAst.MirTy.tuple {})", balanced_list(fields, render_ir_ty))
+        }
+        Ty::Ref { mutability, pointee } => format!(
+            "(Trusted.MirAst.MirTy.ref Trusted.MirAst.Mutability.{} {})",
+            mutability_name(*mutability),
+            render_ir_ty(pointee)
+        ),
+        Ty::RawPtr { mutability, pointee } => format!(
+            "(Trusted.MirAst.MirTy.rawPtr Trusted.MirAst.Mutability.{} {})",
+            mutability_name(*mutability),
+            render_ir_ty(pointee)
+        ),
+        Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", render_ir_ty(elem)),
+        Ty::Str => "Trusted.MirAst.MirTy.str".to_owned(),
+        Ty::Array { elem, len } => {
+            format!("(Trusted.MirAst.MirTy.array {} {len})", render_ir_ty(elem))
+        }
+        Ty::Vec { elem } => format!("(Trusted.MirAst.MirTy.vec {})", render_ir_ty(elem)),
+        Ty::Box { pointee } => format!("(Trusted.MirAst.MirTy.box {})", render_ir_ty(pointee)),
+        Ty::Struct(sty) => render_ir_struct(sty),
+        Ty::RangeTo { elem } => format!("(Trusted.MirAst.MirTy.rangeTo {})", render_ir_ty(elem)),
+        Ty::RangeFrom { elem } => {
+            format!("(Trusted.MirAst.MirTy.rangeFrom {})", render_ir_ty(elem))
+        }
+        Ty::Range { elem } => format!("(Trusted.MirAst.MirTy.range {})", render_ir_ty(elem)),
+        Ty::Option { elem } => format!("(Trusted.MirAst.MirTy.option {})", render_ir_ty(elem)),
+        Ty::RecAdt { id, defn } => {
+            format!("(Trusted.MirAst.MirTy.recAdt {id} {})", render_ir_ty(defn))
+        }
+        Ty::RecSelf { id } => format!("(Trusted.MirAst.MirTy.recSelf {id})"),
+        Ty::Enum(ety) => {
+            let tag_repr = match ety.tag_repr() {
+                ir::EnumTagRepr::ZeroSized => "Trusted.MirAst.EnumTagRepr.zeroSized".to_owned(),
+                ir::EnumTagRepr::Scalar(tag) => format!(
+                    "(Trusted.MirAst.EnumTagRepr.scalar Trusted.MirAst.IntWidth.{} {})",
+                    int_width_name(tag.width),
+                    bool_lit(tag.signed)
+                ),
+            };
+            let discrs = balanced_list(ety.discriminants(), u128::to_string);
+            format!(
+                "(Trusted.MirAst.MirTy.enum {{ id := {}, discrWidth := Trusted.MirAst.IntWidth.{}, discrSigned := {}, tagRepr := {tag_repr}, discriminants := {discrs} }})",
+                ety.id(),
+                int_width_name(ety.discr().width),
+                bool_lit(ety.discr().signed),
+            )
+        }
+        Ty::AdtEnum(aty) => {
+            let l = aty.layout();
+            let enc = match l.encoding() {
+                ir::AdtTagEncoding::Single => "Trusted.MirAst.AdtTagEncoding.single".to_owned(),
+                ir::AdtTagEncoding::Direct => "Trusted.MirAst.AdtTagEncoding.direct".to_owned(),
+                ir::AdtTagEncoding::Niche { untagged, first, last, start } => format!(
+                    "(Trusted.MirAst.AdtTagEncoding.niche {untagged} {first} {last} {start})"
+                ),
+            };
+            let (vs, ve) = l.tag_valid_range();
+            let discrs = balanced_list(l.discriminants(), u128::to_string);
+            let vars = balanced_list(aty.variants(), render_ir_ty);
+            format!(
+                "(Trusted.MirAst.MirTy.adtEnum {{ id := {}, size := {}, alignLog2 := {}, discrWidth := Trusted.MirAst.IntWidth.{}, discrSigned := {}, discriminants := {discrs}, tagOffset := {}, tagWidth := Trusted.MirAst.IntWidth.{}, tagSigned := {}, tagValidStart := {vs}, tagValidEnd := {ve}, encoding := {enc} }} {vars})",
+                l.id(),
+                l.size(),
+                l.align_log2(),
+                int_width_name(l.discr().width),
+                bool_lit(l.discr().signed),
+                l.tag_offset(),
+                int_width_name(l.tag().width),
+                bool_lit(l.tag().signed),
+            )
+        }
+    }
+}
+
+fn render_ir_struct(sty: &StructTy) -> String {
+    let l = sty.layout();
+    let offs = balanced_list(l.field_offsets(), usize::to_string);
+    let fields = balanced_list(sty.fields(), render_ir_ty);
+    format!(
+        "(Trusted.MirAst.MirTy.struct_ {{ id := {}, size := {}, alignLog2 := {}, fieldOffsets := {offs} }} {fields})",
+        l.id(),
+        l.size(),
+        l.align_log2()
+    )
+}
+
+fn render_place(place: &FamilyPlace) -> String {
+    let projs = balanced_list(&place.projection, |e| match e {
+        FamilyPlaceElem::Deref => "Trusted.MirAst.ProjectionElem.deref".to_owned(),
+        FamilyPlaceElem::Field { index, ty } => {
+            format!("(Trusted.MirAst.ProjectionElem.field {index} {})", render_family_ty(ty))
+        }
+        FamilyPlaceElem::ConstantIndex { offset, min_length, from_end } => format!(
+            "(Trusted.MirAst.ProjectionElem.constantIndex {offset} {min_length} {})",
+            bool_lit(*from_end)
+        ),
+        FamilyPlaceElem::Downcast { variant_idx } => {
+            format!("(Trusted.MirAst.ProjectionElem.downcast {variant_idx})")
+        }
+        FamilyPlaceElem::Index { local } => {
+            format!("(Trusted.MirAst.ProjectionElem.index {local})")
+        }
+    });
+    format!("(Trusted.MirAst.Place.mk {} {projs})", place.local)
+}
+
+fn render_operand(op: &FamilyOperand) -> String {
+    match op {
+        FamilyOperand::Copy { local } => {
+            format!("(Trusted.MirAst.Operand.copy (Trusted.MirAst.Place.mk {local} []))")
+        }
+        FamilyOperand::Move { local } => {
+            format!("(Trusted.MirAst.Operand.move (Trusted.MirAst.Place.mk {local} []))")
+        }
+        FamilyOperand::CopyPlace { place } => {
+            format!("(Trusted.MirAst.Operand.copy {})", render_place(place))
+        }
+        FamilyOperand::MovePlace { place } => {
+            format!("(Trusted.MirAst.Operand.move {})", render_place(place))
+        }
+        FamilyOperand::Constant { ty, val } => format!(
+            "(Trusted.MirAst.Operand.constant (Trusted.MirAst.ConstOperand.mk {} {}))",
+            render_family_ty(ty),
+            render_const(val)
+        ),
+    }
+}
+
+fn render_const(val: &FamilyConst) -> String {
+    match val {
+        FamilyConst::Concrete(lit) => render_const_lit(lit),
+        FamilyConst::ConstParam { slot, kind } => {
+            let c = format!("(a.consts[{slot}]?.getD (0 : Int))");
+            match kind {
+                ConstParamKind::Bool => {
+                    format!(
+                        "(Trusted.MirAst.ConstLit.scalar \
+                         (if {c} == (0 : Int) then BitVec.ofNat 128 0 else BitVec.ofNat 128 1))"
+                    )
+                }
+                ConstParamKind::Char => {
+                    format!("(Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 {c}.toNat))")
+                }
+                ConstParamKind::Int(ity) => {
+                    let (modulus, modulus_minus_1) = match ity.width.bits() {
+                        128 => (
+                            "340282366920938463463374607431768211456".to_owned(),
+                            "340282366920938463463374607431768211455".to_owned(),
+                        ),
+                        bits => {
+                            let m = 1u128 << bits;
+                            (m.to_string(), (m - 1).to_string())
+                        }
+                    };
+                    // Euclidean modulo over `Init.Data.Int.Basic` without
+                    // requiring `Init.Data.Int.DivMod`: for
+                    // `Int.negSucc k = -(k + 1)` and positive `modulus`,
+                    // `(-(k + 1)) mod m = (m - 1) - (k % m)`.
+                    format!(
+                        "(Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 \
+                         (match {c} with | Int.ofNat m => Nat.mod m {modulus} \
+                         | Int.negSucc k => {modulus_minus_1} - Nat.mod k {modulus})))"
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn render_const_lit(lit: &ConstLit) -> String {
+    match lit {
+        ConstLit::ZeroSized => "Trusted.MirAst.ConstLit.zeroSized".to_owned(),
+        ConstLit::Scalar { bits } => {
+            format!("(Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 {bits}))")
+        }
+        ConstLit::RodataBytes { bytes } => {
+            format!("(Trusted.MirAst.ConstLit.rodataBytes {})", render_rodata_bytes(bytes))
+        }
+        ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len } => {
+            let sl = match slice_len {
+                None => "none".to_owned(),
+                Some(n) => format!("(some {n})"),
+            };
+            format!(
+                "(Trusted.MirAst.ConstLit.rodataRef {} {align_log2} {offset_bytes} {sl})",
+                render_rodata_bytes(bytes)
+            )
+        }
+    }
+}
+
+fn render_rodata_bytes(bytes: &[RodataByte]) -> String {
+    balanced_list(bytes, |b| match b {
+        RodataByte::Uninit => "Trusted.MirAst.RodataByte.uninit".to_owned(),
+        RodataByte::Init { byte } => format!("(Trusted.MirAst.RodataByte.init {byte})"),
+    })
+}
+
+fn render_rvalue(rv: &FamilyRvalue) -> String {
+    match rv {
+        FamilyRvalue::Use { operand, .. } => {
+            format!("(Trusted.MirAst.Rvalue.use {})", render_operand(operand))
+        }
+        FamilyRvalue::UseRetag { operand } => {
+            format!("(Trusted.MirAst.Rvalue.useRetag {})", render_operand(operand))
+        }
+        FamilyRvalue::Binary { op, left, right } => format!(
+            "(Trusted.MirAst.Rvalue.binaryOp Trusted.MirAst.BinOp.{} {} {})",
+            bin_op_name(*op),
+            render_operand(left),
+            render_operand(right)
+        ),
+        FamilyRvalue::Unary { op, operand } => format!(
+            "(Trusted.MirAst.Rvalue.unaryOp Trusted.MirAst.UnOp.{} {})",
+            un_op_name(*op),
+            render_operand(operand)
+        ),
+        FamilyRvalue::Cast { cast_kind, operand, ty } => format!(
+            "(Trusted.MirAst.Rvalue.cast Trusted.MirAst.CastKind.{} {} {})",
+            cast_kind_name(*cast_kind),
+            render_operand(operand),
+            render_family_ty(ty)
+        ),
+        FamilyRvalue::Discriminant { place } => {
+            format!("(Trusted.MirAst.Rvalue.discriminant {})", render_place(place))
+        }
+        FamilyRvalue::Ref { mutability, place } => format!(
+            "(Trusted.MirAst.Rvalue.ref Trusted.MirAst.Mutability.{} {})",
+            mutability_name(*mutability),
+            render_place(place)
+        ),
+        FamilyRvalue::AddressOf { mutability, place } => format!(
+            "(Trusted.MirAst.Rvalue.addressOf Trusted.MirAst.Mutability.{} {})",
+            mutability_name(*mutability),
+            render_place(place)
+        ),
+        FamilyRvalue::FakeAddressOf { place } => {
+            format!("(Trusted.MirAst.Rvalue.fakeAddressOf {})", render_place(place))
+        }
+        FamilyRvalue::AggregateTuple { fields } => format!(
+            "(Trusted.MirAst.Rvalue.aggregateTuple {})",
+            balanced_list(fields, render_operand)
+        ),
+        FamilyRvalue::AggregateArray { elem_ty, elems } => format!(
+            "(Trusted.MirAst.Rvalue.aggregateArray {} {})",
+            render_family_ty(elem_ty),
+            balanced_list(elems, render_operand)
+        ),
+        FamilyRvalue::AggregateStruct { ty, fields } => format!(
+            "(Trusted.MirAst.Rvalue.aggregateStruct {} {})",
+            render_family_ty(ty),
+            balanced_list(fields, render_operand)
+        ),
+        FamilyRvalue::Repeat { operand, elem_ty, count } => format!(
+            "(Trusted.MirAst.Rvalue.repeat_ {} {} {})",
+            render_operand(operand),
+            render_family_ty(elem_ty),
+            render_array_len(*count)
+        ),
+    }
+}
+
+fn render_statement(stmt: &FamilyStatement) -> String {
+    match stmt {
+        FamilyStatement::Assign { local, value } => format!(
+            "(Trusted.MirAst.StatementKind.assign (Trusted.MirAst.Place.mk {local} []) {})",
+            render_rvalue(value)
+        ),
+        FamilyStatement::AssignPlace { place, value } => format!(
+            "(Trusted.MirAst.StatementKind.assign {} {})",
+            render_place(place),
+            render_rvalue(value)
+        ),
+        FamilyStatement::StorageLive { local } => {
+            format!("(Trusted.MirAst.StatementKind.storageLive {local})")
+        }
+        FamilyStatement::StorageDead { local } => {
+            format!("(Trusted.MirAst.StatementKind.storageDead {local})")
+        }
+        FamilyStatement::PlaceMention { .. } | FamilyStatement::Nop => {
+            "Trusted.MirAst.StatementKind.nop".to_owned()
+        }
+        FamilyStatement::PlaceMentionPlace { place } => {
+            format!("(Trusted.MirAst.StatementKind.placeMention {})", render_place(place))
+        }
+    }
+}
+
+fn render_core_call_op(op: &FamilyCoreCallOp) -> String {
+    match op {
+        FamilyCoreCallOp::PanicAbort => "Trusted.MirAst.CoreCallOp.panicAbort".to_owned(),
+        FamilyCoreCallOp::MemSizeOf(ty) => {
+            format!("(Trusted.MirAst.CoreCallOp.memSizeOf {})", render_family_ty(ty))
+        }
+        FamilyCoreCallOp::MemReplace(ty) => {
+            format!("(Trusted.MirAst.CoreCallOp.memReplace {})", render_family_ty(ty))
+        }
+        FamilyCoreCallOp::PtrAdd { mutability, pointee } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrAdd Trusted.MirAst.Mutability.{} {})",
+            mutability_name(*mutability),
+            render_family_ty(pointee)
+        ),
+        FamilyCoreCallOp::SliceLen => "Trusted.MirAst.CoreCallOp.sliceLen".to_owned(),
+        FamilyCoreCallOp::SliceIsEmpty(elem) => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceIsEmpty {})", render_family_ty(elem))
+        }
+    }
+}
+
+fn render_terminator(term: &FamilyTerminator) -> String {
+    match term {
+        FamilyTerminator::Goto { block } => format!("(Trusted.MirAst.TerminatorKind.goto {block})"),
+        FamilyTerminator::SwitchInt { operand, targets, otherwise } => {
+            let branches =
+                balanced_list(targets, |(v, b)| format!("((BitVec.ofNat 128 {v}), {b})"));
+            format!(
+                "(Trusted.MirAst.TerminatorKind.switchInt {} (Trusted.MirAst.SwitchTargets.mk {branches} {otherwise}))",
+                render_operand(operand)
+            )
+        }
+        FamilyTerminator::Assert { cond, expected, msg, target, unwind } => format!(
+            "(Trusted.MirAst.TerminatorKind.assert {} {} {} {target} {})",
+            render_operand(cond),
+            bool_lit(*expected),
+            render_assert_kind(*msg),
+            render_unwind(*unwind)
+        ),
+        FamilyTerminator::CoreCall { op, args, dst, target, unwind } => format!(
+            "(Trusted.MirAst.TerminatorKind.coreCall {} {} {} {} {})",
+            render_core_call_op(op),
+            balanced_list(args, render_operand),
+            render_place(dst),
+            render_opt_u32(*target),
+            render_unwind(*unwind)
+        ),
+        FamilyTerminator::Call { callee_slot, args, dst, target, unwind } => format!(
+            "(Trusted.MirAst.TerminatorKind.call (a.callees[{callee_slot}]?.getD (0 : Trusted.MirAst.DefId)) {} (Trusted.MirAst.Place.mk {dst} []) {} {})",
+            balanced_list(args, render_operand),
+            render_opt_u32(*target),
+            render_unwind(*unwind)
+        ),
+        FamilyTerminator::Drop { place, target, unwind } => format!(
+            "(Trusted.MirAst.TerminatorKind.drop {} {target} {})",
+            render_place(place),
+            render_unwind(*unwind)
+        ),
+        FamilyTerminator::Ret => "Trusted.MirAst.TerminatorKind.return_".to_owned(),
+        FamilyTerminator::Unreachable => "Trusted.MirAst.TerminatorKind.unreachable".to_owned(),
+        FamilyTerminator::Unsupported => "Trusted.MirAst.TerminatorKind.unsupported".to_owned(),
+    }
+}
+
+fn render_block(blk: &FamilyBlock) -> String {
+    format!(
+        "{{ statements := {}, terminator := {}, cleanup := false }}",
+        balanced_list(&blk.statements, render_statement),
+        render_terminator(&blk.terminator)
+    )
+}
+
+fn render_abi(abi: AbiKind) -> &'static str {
+    abi.lean_expr()
+}
+
+fn render_unwind(u: UnwindAction) -> &'static str {
+    match u {
+        UnwindAction::Continue => "Trusted.MirAst.UnwindAction.continue_",
+        UnwindAction::Unreachable => "Trusted.MirAst.UnwindAction.unreachable",
+        UnwindAction::Terminate { .. } => "Trusted.MirAst.UnwindAction.terminate",
+    }
+}
+
+fn render_assert_kind(kind: AssertKind) -> String {
+    match kind {
+        AssertKind::Overflow { op } => {
+            format!("(Trusted.MirAst.AssertKind.overflow Trusted.MirAst.BinOp.{})", bin_op_name(op))
+        }
+        AssertKind::OverflowNeg => "Trusted.MirAst.AssertKind.overflowNeg".to_owned(),
+        AssertKind::DivByZero => "Trusted.MirAst.AssertKind.divByZero".to_owned(),
+        AssertKind::RemByZero => "Trusted.MirAst.AssertKind.remByZero".to_owned(),
+        AssertKind::BoundsCheck => "Trusted.MirAst.AssertKind.boundsCheck".to_owned(),
+        AssertKind::MisalignedPtrDeref => "Trusted.MirAst.AssertKind.misalignedPtrDeref".to_owned(),
+        AssertKind::NullPtrDeref => "Trusted.MirAst.AssertKind.nullPtrDeref".to_owned(),
+    }
+}
+
+fn mutability_name(m: Mutability) -> &'static str {
+    match m {
+        Mutability::Shared => "shared",
+        Mutability::Mut => "mut",
+    }
+}
+
+fn int_width_name(w: IntWidth) -> &'static str {
+    match w {
+        IntWidth::I8 => "i8",
+        IntWidth::I16 => "i16",
+        IntWidth::I32 => "i32",
+        IntWidth::I64 => "i64",
+        IntWidth::I128 => "i128",
+        IntWidth::Isize => "isize",
+    }
+}
+
+fn un_op_name(op: UnOp) -> &'static str {
+    match op {
+        UnOp::Not => "not",
+        UnOp::Neg => "neg",
+        UnOp::PtrMetadata => "ptrMetadata",
+    }
+}
+
+fn cast_kind_name(kind: CastKind) -> &'static str {
+    match kind {
+        CastKind::IntToInt => "intToInt",
+        CastKind::PtrToPtr => "ptrToPtr",
+        CastKind::IntToPtr => "intToPtr",
+        CastKind::Unsize => "unsize",
+        CastKind::BoxAsRawPtr => "unsupported",
+        CastKind::BoxAsRef => "boxAsRef",
+    }
+}
+
+fn bin_op_name(op: BinOp) -> &'static str {
+    match op {
+        BinOp::BitAnd => "bitAnd",
+        BinOp::BitOr => "bitOr",
+        BinOp::BitXor => "bitXor",
+        BinOp::Shl => "shl",
+        BinOp::Shr => "shr",
+        BinOp::Add => "add",
+        BinOp::Sub => "sub",
+        BinOp::Mul => "mul",
+        BinOp::AddUnchecked => "addUnchecked",
+        BinOp::SubUnchecked => "subUnchecked",
+        BinOp::MulUnchecked => "mulUnchecked",
+        BinOp::Div => "div",
+        BinOp::Rem => "rem",
+        BinOp::AddWithOverflow => "addWithOverflow",
+        BinOp::SubWithOverflow => "subWithOverflow",
+        BinOp::MulWithOverflow => "mulWithOverflow",
+        BinOp::Eq => "eq",
+        BinOp::Ne => "ne",
+        BinOp::Lt => "lt",
+        BinOp::Le => "le",
+        BinOp::Gt => "gt",
+        BinOp::Ge => "ge",
+        BinOp::Cmp => "cmp",
+        BinOp::Offset => "offset",
+    }
+}
+
+fn bool_lit(b: bool) -> &'static str {
+    if b { "true" } else { "false" }
+}
+
+fn render_opt_u32(v: Option<u32>) -> String {
+    match v {
+        None => "none".to_owned(),
+        Some(n) => format!("(some {n})"),
+    }
+}
+
+const MAX_LIST_CHUNK_LEN: usize = 16;
+
+fn join_balanced_with<T>(
+    chunks: &[T],
+    empty: &str,
+    join_op: &str,
+    render_leaf: &impl Fn(&T) -> String,
+) -> String {
+    match chunks {
+        [] => empty.to_owned(),
+        [single] => render_leaf(single),
+        _ => {
+            let mid = chunks.len() / 2;
+            let (left, right) = chunks.split_at(mid);
+            format!(
+                "({join_op} {} {})",
+                join_balanced_with(left, empty, join_op, render_leaf),
+                join_balanced_with(right, empty, join_op, render_leaf)
+            )
+        }
+    }
+}
+
+fn balanced_list<T>(values: &[T], render: impl Fn(&T) -> String) -> String {
+    let chunks: Vec<&[T]> = values.chunks(MAX_LIST_CHUNK_LEN).collect();
+    join_balanced_with(&chunks, "[]", "_root_.List.append", &|chunk| {
+        let items: Vec<String> = chunk.iter().map(&render).collect();
+        format!("[{}]", items.join(", "))
+    })
+}
+
+fn escape_lean_string(s: &str) -> String {
+    let characters: Vec<char> = s.chars().collect();
+    let chunks: Vec<&[char]> = characters.chunks(MAX_LIST_CHUNK_LEN).collect();
+    join_balanced_with(
+        &chunks,
+        "(_root_.String.ofList [])",
+        "Trusted.MirAst.stringAppend",
+        &|chunk| {
+            let chars_list: Vec<String> =
+                chunk.iter().map(|ch| format!("(_root_.Char.ofNat {})", u32::from(*ch))).collect();
+            format!("(_root_.String.ofList [{}])", chars_list.join(", "))
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn namespace_validation_accepts_valid_dotted_identifiers() {
+        for ns in ["TestFamily", "Anneal.Generics.Sample_1", "_Internal.Mod2"] {
+            let mut out = String::new();
+            emit_lean_prelude(&mut out, ns).expect("valid namespace prelude");
+            emit_lean_epilogue(&mut out, ns).expect("valid namespace epilogue");
+            assert!(out.contains(&format!("namespace {ns}\n")));
+            assert!(out.contains(&format!("end {ns}\n")));
+        }
+    }
+
+    #[test]
+    fn namespace_validation_rejects_injection_and_malformed_names() {
+        let bad = [
+            "",
+            "X\naxiom evil : False\nnamespace Y",
+            "X\r\nend",
+            "Foo Bar",
+            "Foo..Bar",
+            ".Foo",
+            "Foo.",
+            "123Foo",
+            "Foo\"bar",
+            "Foo;bar",
+            "Foo--comment",
+            "_",
+            "end",
+            "namespace",
+            "Foo.axiom",
+            // Reserved root namespaces (trusted boundary, target artifacts,
+            // pure-preflight forbidden roots, and kernel-accelerated roots)
+            "Trusted",
+            "Trusted.Foo",
+            "_root_",
+            "_root_.Trusted",
+            "_root_.Safe",
+            "Safe._root_",
+            "_private",
+            "_private.Mod",
+            "Safe._private.Mod",
+            "Expected",
+            "Expected.Foo",
+            "Captured",
+            "Proof",
+            "Spec",
+            "Specs",
+            "SpecPreflight",
+            "TrustedBoundary",
+            "IncorrectnessCheck",
+            "IncorrectnessExpected",
+            "Nat",
+            "Nat.Foo",
+            "String",
+            "Init",
+            "Std",
+            "Lean",
+            "Lake",
+            "IO",
+            "BaseIO",
+            "System",
+            "BitVec",
+            "List",
+            "Option",
+            // Additional Lean keywords forbidden at any component position
+            "unsafe",
+            "Foo.unsafe",
+            "by",
+            "have",
+            "show",
+            "scoped",
+            "local",
+            "attribute",
+            "notation",
+            "macro_rules",
+            "elab_rules",
+            "initialize",
+            "builtin_initialize",
+            "Foo.by",
+            "Foo.macro_rules",
+        ];
+        for ns in bad {
+            let mut out = String::new();
+            assert!(
+                emit_lean_prelude(&mut out, ns).is_err(),
+                "emit_lean_prelude must reject {ns:?}"
+            );
+            assert!(out.is_empty(), "failed emit_lean_prelude must not write output for {ns:?}");
+            assert!(
+                emit_lean_epilogue(&mut out, ns).is_err(),
+                "emit_lean_epilogue must reject {ns:?}"
+            );
+            assert!(out.is_empty(), "failed emit_lean_epilogue must not write output for {ns:?}");
+        }
+    }
+
+    #[test]
+    fn declared_env_comment_escapes_keys_and_values_against_line_injection() {
+        use std::collections::BTreeMap;
+
+        use super::super::{hypotheses::HypSpec, ir::FamilySchema};
+
+        let mut declared_env = BTreeMap::new();
+        declared_env.insert(
+            "BAD\naxiom evil : False\r\nKEY".to_owned(),
+            "v1\naxiom evil2 : False".to_owned(),
+        );
+        let body = FamilyBody {
+            schema: FamilySchema {
+                def_path: "f".to_owned(),
+                declared_env,
+                tys: Vec::new(),
+                consts: Vec::new(),
+                layouts: Vec::new(),
+                callees: Vec::new(),
+                dropped_tys: Vec::new(),
+                size_of_tys: Vec::new(),
+                slice_is_empty_elems: Vec::new(),
+                mem_replace_tys: Vec::new(),
+                address_of_base_tys: Vec::new(),
+            },
+            arg_count: 0,
+            is_unsafe: false,
+            abi: AbiKind::Rust,
+            local_tys: vec![FamilyTy::Concrete(Ty::Unit)],
+            blocks: vec![FamilyBlock { statements: Vec::new(), terminator: FamilyTerminator::Ret }],
+            hypotheses: HypSpec::default(),
+        };
+        let mut out = String::new();
+        emit_lean_family(&mut out, "f", &body);
+        let first_line = out.lines().next().expect("non-empty Lean output");
+        assert!(
+            first_line.starts_with("-- declared_env: "),
+            "expected declared_env comment on line 1, got: {first_line:?}"
+        );
+        assert!(
+            !out.lines().any(|line| line.trim_start().starts_with("axiom ")),
+            "declared_env key/value must never inject a standalone Lean axiom line:\n{out}"
+        );
+    }
+}

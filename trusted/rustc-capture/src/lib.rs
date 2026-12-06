@@ -34,6 +34,7 @@ mod capture;
 mod ctfe;
 mod driver;
 mod extract;
+pub mod family;
 mod ffi_exports;
 mod identity;
 mod ir;

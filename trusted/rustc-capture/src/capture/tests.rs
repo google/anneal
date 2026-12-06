@@ -242,6 +242,31 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
         .unwrap_err();
         assert!(err.contains("-Zmir-opt-level=0"), "{mir_opt:?}: {err}");
     }
+
+    let mut inc_opts = valid_capture_options(CrateType::Rlib);
+    inc_opts.incremental = Some(PathBuf::from("/tmp/anneal-inc"));
+    let err = validate_profile_options(&inc_opts, false).unwrap_err();
+    assert!(err.contains("-Cincremental"), "{err}");
+
+    let mut pass_opts = valid_capture_options(CrateType::Rlib);
+    pass_opts.unstable_opts.mir_enable_passes.push(("RemovePlaceMention".to_owned(), true));
+    let err = validate_profile_options(&pass_opts, false).unwrap_err();
+    assert!(err.contains("-Zmir-enable-passes"), "{err}");
+
+    let mut inline_opts = valid_capture_options(CrateType::Rlib);
+    inline_opts.unstable_opts.inline_mir = Some(true);
+    let err = validate_profile_options(&inline_opts, false).unwrap_err();
+    assert!(err.contains("-Zinline-mir"), "{err}");
+
+    let mut unsound_opts = valid_capture_options(CrateType::Rlib);
+    unsound_opts.unstable_opts.unsound_mir_opts = true;
+    let err = validate_profile_options(&unsound_opts, false).unwrap_err();
+    assert!(err.contains("-Zunsound-mir-opts"), "{err}");
+
+    let mut ub_opts = valid_capture_options(CrateType::Rlib);
+    ub_opts.unstable_opts.ub_checks = Some(true);
+    let err = validate_profile_options(&ub_opts, false).unwrap_err();
+    assert!(err.contains("-Zub-checks=yes"), "{err}");
 }
 
 #[test]

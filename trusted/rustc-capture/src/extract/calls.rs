@@ -119,7 +119,7 @@ pub(crate) fn core_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
 /// prefix (see [`core_def_path`]). `verify_sysroot_only_crates` admits only
 /// external crates whose artifacts match the authenticated target sysroot,
 /// so the external crate named `alloc` is the sysroot `alloc`.
-pub(super) fn core_or_alloc_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
+pub(crate) fn core_or_alloc_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
     if def.is_local() {
         return None;
     }
@@ -129,7 +129,7 @@ pub(super) fn core_or_alloc_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<Stri
     Some(canonical_def_path(tcx, def))
 }
 
-pub(super) fn is_global_allocator(tcx: TyCtxt<'_>, alloc_ty: ty::Ty<'_>) -> bool {
+pub(crate) fn is_global_allocator(tcx: TyCtxt<'_>, alloc_ty: ty::Ty<'_>) -> bool {
     match *alloc_ty.kind() {
         ty::Adt(adt, args) if args.is_empty() => {
             core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::alloc::Global")

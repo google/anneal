@@ -303,6 +303,24 @@ Anneal's architecture enforces **Statement-Origin Separation** between the two:
   that `ConstantInfo.value?` inhabits `ConstantInfo.type`, `theory/` can supply
   arbitrarily rich lowering passes and tactics without being able to weaken the
   theorem statement.
+- **Generic family capture (`trusted/rustc-capture/src/family/`) is non-trusted
+  theory-side input only:** The family emitter generates `bodyOf_<slug>`,
+  `hyp_<slug>`, and `genArgs_<slug>` declarations parameterized by 0-TCB
+  definitions in `Anneal.Generics.{ClaimShape,SymTy}` (such as `GenArgs`,
+  `ProgramWfV2`, `copyOkV2`, `sizedV2`, `reprCLayout`, `ReprTransparentOk`, and
+  `x86_64Profile`). Those emitted declarations are strictly **non-trusted
+  theory-side proof inputs**: they MUST NEVER be admitted as trusted claim
+  components, referenced in any trusted theorem statement (`ConstantInfo.type`),
+  or placed directly into trusted `Trusted.MirAst.Program` bodies. Every trusted
+  verification claim remains anchored in the concrete roots
+  (`Trusted.CrateTheorem`, `Trusted.UnitTheorem`, `Trusted.CrateTheoremV2`,
+  `Trusted.UnitTheoremV2`, or `Trusted.Framework.*MirEnvelopeTheorem`—with
+  `BodyVerifiedV2` for Profile v2 and envelope claims) over concrete
+  monomorphized bodies captured by the trusted concrete pipeline; a universal
+  proof transfers to a concrete captured body solely inside the proof term
+  (`ConstantInfo.value?`) by discharging `hyp_<slug>` at the concrete instance
+  via `Anneal.Generics.universal_instantiate` and proving body equivalence
+  (e.g., `.useRetag` erasure at retag-free types) in `theory/`.
 
 ### Profile-parametric verification envelopes (`Trusted.Framework`)
 

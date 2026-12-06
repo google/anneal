@@ -1,0 +1,208 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Fail-closed `tcx.predicates_of` classifier for MIR family capture.
+//!
+//! Maps every predicate returned by `tcx.predicates_of(def)` ("the
+//! (elaborated) *predicates* of the definition ... that must be proven true at
+//! usage sites", including parent `impl`/trait chain via
+//! `instantiate_identity`) onto `Anneal.Generics.ClaimShape`'s seven permitted
+//! safety-claim [`HypClass`]es or explicit Profile v2 irrelevance dispositions
+//! ([`PredicateDisposition`]), failing closed on any unmapped trait,
+//! projection, const-expression obligation, or negative bound:
+//!   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/queries.rs#L416-L423
+//!   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/lang_items.rs#L20-L29
+
+use rustc_hir::LangItem;
+use rustc_middle::ty::{self, TyCtxt};
+use rustc_span::def_id::DefId;
+
+use super::ir::{ConstParamKind, FamilyTy};
+use crate::extract::{core_def_path, sysroot_core_crate};
+
+/// Mirrors `Anneal.Generics.HypClass`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HypClass {
+    Admission,
+    BuiltinBound,
+    Layout,
+    ProgramLink,
+    UnsafeTraitContract,
+    Containment,
+    ConstAssertion,
+}
+
+/// Mirrors `Anneal.Generics.PredicateDisposition`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PredicateDisposition {
+    Mapped(HypClass),
+    ErasedLifetime,
+    ThreadIsolation,
+    UnpinOrAuto,
+    MaybeSized,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassifiedPredicate {
+    pub raw_text: String,
+    pub disposition: PredicateDisposition,
+}
+
+/// Built-in type-bound hypothesis emitted into `Hyp_f p a`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuiltinHyp {
+    CopyOk(FamilyTy),
+    Sized(FamilyTy),
+}
+
+/// Const-parameter range obligation derived from `ClauseKind::ConstArgHasType`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConstBoundHyp {
+    pub slot: usize,
+    pub kind: ConstParamKind,
+}
+
+/// Complete classified hypothesis obligations for a [`super::ir::FamilyBody`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HypSpec {
+    pub predicates: Vec<ClassifiedPredicate>,
+    pub builtins: Vec<BuiltinHyp>,
+    pub const_bounds: Vec<ConstBoundHyp>,
+}
+
+fn is_sysroot_core_item(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    !def_id.is_local() && Some(def_id.krate) == sysroot_core_crate(tcx)
+}
+
+fn is_irrelevant_auto_trait(tcx: TyCtxt<'_>, trait_did: DefId) -> bool {
+    // Allowlist only reviewed sysroot `core` marker/auto traits that impose no
+    // soundness obligation modeled separately (`Send`/`Sync` are classified as
+    // `ThreadIsolation`; `Freeze` is never ignored).
+    is_sysroot_core_item(tcx, trait_did)
+        && matches!(
+            core_def_path(tcx, trait_did).as_deref(),
+            Some(
+                "core::marker::Unpin"
+                    | "core::panic::unwind_safe::UnwindSafe"
+                    | "core::panic::unwind_safe::RefUnwindSafe"
+            )
+        )
+}
+
+/// Classify every predicate returned by
+/// `tcx.predicates_of(def_id).instantiate_identity(tcx)`.
+///
+/// Fails closed on any non-lifetime higher-ranked binder, negative trait
+/// polarity, unsupported trait bound, projection obligation, or unevaluated
+/// const-expression constraint.
+pub(crate) fn classify_predicates<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+    mut lower_ty: impl FnMut(ty::Ty<'tcx>) -> Result<FamilyTy, String>,
+    mut map_const_param: impl FnMut(ty::Const<'tcx>) -> Result<(usize, ConstParamKind), String>,
+) -> Result<HypSpec, String> {
+    let mut spec = HypSpec::default();
+    let typing_env = ty::TypingEnv::non_body_analysis(tcx, def_id);
+    let instantiated = tcx.predicates_of(def_id).instantiate_identity(tcx);
+
+    for (raw_clause, _span) in instantiated.into_iter() {
+        let clause = tcx
+            .try_normalize_erasing_regions(typing_env, raw_clause)
+            .unwrap_or_else(|_| raw_clause.skip_norm_wip());
+        let raw_text = format!("{clause:?}");
+        if clause
+            .kind()
+            .bound_vars()
+            .iter()
+            .any(|bv| !matches!(bv, ty::BoundVariableKind::Region(_)))
+        {
+            return Err(format!("unsupported non-lifetime binder in predicate `{raw_text}`"));
+        }
+        let kind = tcx.instantiate_bound_regions_with_erased(clause.kind());
+        let disposition = match kind {
+            ty::ClauseKind::RegionOutlives(_) | ty::ClauseKind::TypeOutlives(_) => {
+                PredicateDisposition::ErasedLifetime
+            }
+            ty::ClauseKind::ConstArgHasType(ct, ct_ty) => {
+                let (slot, expected_kind) = map_const_param(ct).map_err(|err| {
+                    format!("unsupported const-type predicate `{raw_text}`: {err}")
+                })?;
+                let lowered_ty = lower_ty(ct_ty).map_err(|err| {
+                    format!("unsupported const parameter type in `{raw_text}`: {err}")
+                })?;
+                if lowered_ty != super::ir::FamilyTy::Concrete(expected_kind.to_ir_ty()) {
+                    return Err(format!(
+                        "const parameter predicate `{raw_text}` type disagrees with declared kind"
+                    ));
+                }
+                if !spec.const_bounds.iter().any(|b| b.slot == slot) {
+                    spec.const_bounds.push(ConstBoundHyp { slot, kind: expected_kind });
+                }
+                PredicateDisposition::Mapped(HypClass::ConstAssertion)
+            }
+            ty::ClauseKind::Trait(trait_pred) => {
+                if trait_pred.polarity != ty::PredicatePolarity::Positive {
+                    return Err(format!(
+                        "negative or reserved trait polarity is unsupported: `{raw_text}`"
+                    ));
+                }
+                let trait_did = trait_pred.def_id();
+                if trait_pred.trait_ref.args.len() != 1 {
+                    return Err(format!(
+                        "multi-parameter trait bound `{raw_text}` is unmapped in family capture"
+                    ));
+                }
+                let self_ty = trait_pred.self_ty();
+
+                if tcx.lang_items().copy_trait() == Some(trait_did)
+                    && is_sysroot_core_item(tcx, trait_did)
+                {
+                    let lowered = lower_ty(self_ty).map_err(|err| {
+                        format!("unsupported `Copy` subject in `{raw_text}`: {err}")
+                    })?;
+                    spec.builtins.push(BuiltinHyp::CopyOk(lowered));
+                    PredicateDisposition::Mapped(HypClass::BuiltinBound)
+                } else if tcx.lang_items().sized_trait() == Some(trait_did)
+                    && is_sysroot_core_item(tcx, trait_did)
+                {
+                    let lowered = lower_ty(self_ty).map_err(|err| {
+                        format!("unsupported `Sized` subject in `{raw_text}`: {err}")
+                    })?;
+                    spec.builtins.push(BuiltinHyp::Sized(lowered));
+                    PredicateDisposition::Mapped(HypClass::BuiltinBound)
+                } else if (tcx.lang_items().get(LangItem::MetaSized) == Some(trait_did)
+                    || tcx.lang_items().get(LangItem::PointeeSized) == Some(trait_did))
+                    && is_sysroot_core_item(tcx, trait_did)
+                {
+                    PredicateDisposition::MaybeSized
+                } else if (tcx.lang_items().sync_trait() == Some(trait_did)
+                    && is_sysroot_core_item(tcx, trait_did))
+                    || core_def_path(tcx, trait_did).as_deref() == Some("core::marker::Send")
+                    || core_def_path(tcx, trait_did).as_deref() == Some("core::marker::Sync")
+                {
+                    PredicateDisposition::ThreadIsolation
+                } else if (tcx.lang_items().unpin_trait() == Some(trait_did)
+                    && is_sysroot_core_item(tcx, trait_did))
+                    || is_irrelevant_auto_trait(tcx, trait_did)
+                {
+                    PredicateDisposition::UnpinOrAuto
+                } else {
+                    return Err(format!("unmapped trait predicate `{raw_text}` in family capture"));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unmapped predicate kind `{other:?}` (`{raw_text}`) in family capture"
+                ));
+            }
+        };
+        spec.predicates.push(ClassifiedPredicate { raw_text, disposition });
+    }
+
+    Ok(spec)
+}

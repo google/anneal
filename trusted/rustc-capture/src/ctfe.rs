@@ -64,26 +64,35 @@
 //! `check_language_ub() == false`) remain exempted on non-selected roots when
 //! capturing verbatim `core`.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
 
 use rustc_hir::def::DefKind;
 use rustc_index::IndexVec;
-use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
-use rustc_middle::mir::interpret::{
-    AllocId, ConstAllocation, EvalStaticInitializerRawResult, EvalToAllocationRawResult,
-    EvalToConstValueResult, GlobalAlloc, GlobalId, Scalar,
+use rustc_middle::{
+    middle::codegen_fn_attrs::CodegenFnAttrFlags,
+    mir::{
+        self, ConstValue,
+        interpret::{
+            AllocId, ConstAllocation, EvalStaticInitializerRawResult, EvalToAllocationRawResult,
+            EvalToConstValueResult, GlobalAlloc, GlobalId, Scalar,
+        },
+        visit::{MutatingUseContext, PlaceContext, Visitor as MirVisitor},
+    },
+    ty::{self, TyCtxt, TypeVisitableExt, TypingEnv},
+    util::Providers,
 };
-use rustc_middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor as MirVisitor};
-use rustc_middle::mir::{self, ConstValue};
-use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv};
-use rustc_middle::util::Providers;
-use rustc_span::def_id::{CrateNum, DefId, DefIndex, LOCAL_CRATE, LocalDefId};
-use rustc_span::{Span, Symbol, sym};
+use rustc_span::{
+    Span, Symbol,
+    def_id::{CrateNum, DefId, DefIndex, LOCAL_CRATE, LocalDefId},
+    sym,
+};
 
-use crate::extract::Result;
-use crate::{Failure, ir};
+use crate::{Failure, extract::Result, ir};
 
 /// Deterministic map/set key identifying a `(DefId, Option<Promoted>)` body.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -140,6 +149,24 @@ enum EvalKind {
 
 thread_local! {
     static EVAL_STACK: RefCell<Vec<EvalKind>> = const { RefCell::new(Vec::new()) };
+    static HOOK_PROBE_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static HOOK_PROBE_OBSERVED: Cell<bool> = const { Cell::new(false) };
+}
+
+struct HookProbeGuard;
+
+impl HookProbeGuard {
+    fn enter() -> Self {
+        HOOK_PROBE_OBSERVED.with(|o| o.set(false));
+        HOOK_PROBE_ACTIVE.with(|a| a.set(true));
+        Self
+    }
+}
+
+impl Drop for HookProbeGuard {
+    fn drop(&mut self) {
+        HOOK_PROBE_ACTIVE.with(|a| a.set(false));
+    }
 }
 
 struct EvalGuard;
@@ -225,6 +252,9 @@ struct CtfeBodySummary {
 
 #[derive(Default)]
 struct CtfeAuditState {
+    installed_session_tag: Option<usize>,
+    verified_session_compiler: Option<(PathBuf, String, crate::identity::DevIno)>,
+    session_declared_env: BTreeMap<String, String>,
     eval_roots: BTreeSet<BodyKey>,
     static_roots: BTreeSet<BodyKey>,
     local_const_roots: BTreeSet<BodyKey>,
@@ -239,6 +269,7 @@ struct CtfeAuditState {
 }
 
 static CTFE_STATE: Mutex<Option<CtfeAuditState>> = Mutex::new(None);
+static PENDING_SESSION_DECLARED_ENV: Mutex<Option<BTreeMap<String, String>>> = Mutex::new(None);
 
 fn with_state<R, F: FnOnce(&mut CtfeAuditState) -> R>(f: F) -> R {
     let mut guard = CTFE_STATE.lock().expect("CTFE audit mutex poisoned");
@@ -256,6 +287,23 @@ pub(crate) fn configure_session(
         .map_err(|_| Failure::tool("CTFE session configured more than once"))
 }
 
+fn apply_query_hooks(providers: &mut Providers) {
+    providers.queries.eval_to_allocation_raw = hook_eval_alloc;
+    providers.queries.eval_to_const_value_raw = hook_eval_const_val;
+    providers.queries.eval_static_initializer = hook_eval_static_local;
+    providers.extern_queries.eval_static_initializer = hook_eval_static_extern;
+    providers.queries.mir_for_ctfe = hook_mir_for_ctfe_local;
+    providers.extern_queries.mir_for_ctfe = hook_mir_for_ctfe_extern;
+    providers.queries.promoted_mir = hook_promoted_local;
+    providers.extern_queries.promoted_mir = hook_promoted_extern;
+    providers.queries.mir_shims = hook_mir_shims;
+    providers.hooks.const_caller_location = hook_const_caller_location;
+}
+
+fn session_tag(sess: &rustc_session::Session) -> usize {
+    sess.source_map() as *const rustc_span::source_map::SourceMap as usize
+}
+
 /// Install CTFE query providers and `hooks.const_caller_location`.
 ///
 /// Upstream `eval_to_allocation_raw` and `eval_to_const_value_raw` are single
@@ -269,7 +317,7 @@ pub(crate) fn configure_session(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/const_eval/valtrees.rs#L254-L265
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/eval_context.rs#L305-L325
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/intrinsics.rs#L290-L296
-pub(crate) fn install_query_overrides(providers: &mut Providers) {
+pub(crate) fn install_query_overrides(sess: &rustc_session::Session, providers: &mut Providers) {
     ORIG.set(OrigProviders {
         eval_alloc: providers.queries.eval_to_allocation_raw,
         eval_const_val: providers.queries.eval_to_const_value_raw,
@@ -284,16 +332,195 @@ pub(crate) fn install_query_overrides(providers: &mut Providers) {
     })
     .ok()
     .expect("one compiler session per capture process");
-    providers.queries.eval_to_allocation_raw = hook_eval_alloc;
-    providers.queries.eval_to_const_value_raw = hook_eval_const_val;
-    providers.queries.eval_static_initializer = hook_eval_static_local;
-    providers.extern_queries.eval_static_initializer = hook_eval_static_extern;
-    providers.queries.mir_for_ctfe = hook_mir_for_ctfe_local;
-    providers.extern_queries.mir_for_ctfe = hook_mir_for_ctfe_extern;
-    providers.queries.promoted_mir = hook_promoted_local;
-    providers.extern_queries.promoted_mir = hook_promoted_extern;
-    providers.queries.mir_shims = hook_mir_shims;
-    providers.hooks.const_caller_location = hook_const_caller_location;
+    let tag = session_tag(sess);
+    with_state(|s| {
+        s.installed_session_tag = Some(tag);
+    });
+    apply_query_hooks(providers);
+}
+
+/// Stage an explicit declared compile-time environment map for the next
+/// direct `TyCtxt` session configured via `family::configure_session`.
+///
+/// Consumed once by [`install_session_query_overrides_with_declared_env`] and
+/// cleared by [`install_session_query_overrides`] so a stale staged map from an
+/// aborted compilation can never leak into an unrelated session.
+pub(crate) fn stage_session_declared_env(declared_env: BTreeMap<String, String>) {
+    let mut guard =
+        PENDING_SESSION_DECLARED_ENV.lock().expect("pending session declared_env mutex poisoned");
+    *guard = Some(declared_env);
+}
+
+/// Clear any previously staged declared compile-time environment map.
+pub(crate) fn clear_staged_session_declared_env() {
+    let mut guard =
+        PENDING_SESSION_DECLARED_ENV.lock().expect("pending session declared_env mutex poisoned");
+    *guard = None;
+}
+
+/// Reset per-session CTFE audit state and install CTFE query providers and
+/// `hooks.const_caller_location` for direct `TyCtxt` library sessions (generic
+/// family capture and parity extraction) with an empty `declared_env`.
+///
+/// Unlike [`install_query_overrides`] (used by the one-shot CLI capture
+/// driver), library callers and integration tests may run sequential compiler
+/// sessions in one process. Original compiler provider pointers are captured
+/// once (refusing to stack on already-hooked providers), while `CTFE_STATE` is
+/// freshly reset and stamped with `sess.source_map()`'s identity on every
+/// session.
+pub(crate) fn install_session_query_overrides(
+    sess: &rustc_session::Session,
+    providers: &mut Providers,
+) {
+    clear_staged_session_declared_env();
+    install_session_query_overrides_inner(sess, providers, BTreeMap::new());
+}
+
+/// Reset per-session CTFE audit state and install CTFE query providers for a
+/// direct `TyCtxt` session configured via `family::configure_session`, binding
+/// the staged explicit `declared_env` to this session's identity.
+pub(crate) fn install_session_query_overrides_with_declared_env(
+    sess: &rustc_session::Session,
+    providers: &mut Providers,
+) {
+    let declared_env = PENDING_SESSION_DECLARED_ENV
+        .lock()
+        .expect("pending session declared_env mutex poisoned")
+        .take()
+        .unwrap_or_default();
+    install_session_query_overrides_inner(sess, providers, declared_env);
+}
+
+fn install_session_query_overrides_inner(
+    sess: &rustc_session::Session,
+    providers: &mut Providers,
+    session_declared_env: BTreeMap<String, String>,
+) {
+    assert!(
+        !std::ptr::fn_addr_eq(
+            providers.queries.eval_to_allocation_raw,
+            hook_eval_alloc
+                as for<'tcx> fn(
+                    TyCtxt<'tcx>,
+                    ty::PseudoCanonicalInput<'tcx, GlobalId<'tcx>>,
+                ) -> EvalToAllocationRawResult<'tcx>,
+        ),
+        "CTFE query overrides cannot be stacked on already-hooked providers"
+    );
+    let _ = ORIG.get_or_init(|| OrigProviders {
+        eval_alloc: providers.queries.eval_to_allocation_raw,
+        eval_const_val: providers.queries.eval_to_const_value_raw,
+        eval_static_local: providers.queries.eval_static_initializer,
+        eval_static_extern: providers.extern_queries.eval_static_initializer,
+        mir_for_ctfe_local: providers.queries.mir_for_ctfe,
+        mir_for_ctfe_extern: providers.extern_queries.mir_for_ctfe,
+        promoted_local: providers.queries.promoted_mir,
+        promoted_extern: providers.extern_queries.promoted_mir,
+        mir_shims: providers.queries.mir_shims,
+        const_caller_loc: providers.hooks.const_caller_location,
+    });
+    let tag = session_tag(sess);
+    with_state(|s| {
+        *s = CtfeAuditState {
+            installed_session_tag: Some(tag),
+            session_declared_env,
+            ..CtfeAuditState::default()
+        };
+    });
+    apply_query_hooks(providers);
+}
+
+/// Return the explicitly declared compile-time environment bound to this
+/// verified `TyCtxt` session (empty when the session was configured with
+/// `override_session_queries` alone).
+pub(crate) fn session_declared_env(
+    tcx: TyCtxt<'_>,
+) -> std::result::Result<BTreeMap<String, String>, Failure> {
+    let tag = session_tag(tcx.sess);
+    with_state(|s| {
+        if s.installed_session_tag != Some(tag) {
+            return Err(Failure::tool(
+                "CTFE query hooks were not installed for this TyCtxt session \
+                 (set `config.override_queries = Some(family::override_session_queries)`)",
+            ));
+        }
+        Ok(s.session_declared_env.clone())
+    })
+}
+
+/// Verify fail-closed that CTFE query overrides are installed on the active
+/// `TyCtxt` session and that `CTFE_STATE` belongs to this session.
+pub(crate) fn verify_session_hooks_installed(tcx: TyCtxt<'_>) -> std::result::Result<(), Failure> {
+    if ORIG.get().is_none() {
+        return Err(Failure::tool(
+            "CTFE query hooks were not installed for this capture session \
+             (set `config.override_queries = Some(family::override_session_queries)`)",
+        ));
+    }
+    let tag = session_tag(tcx.sess);
+    let tag_matches = with_state(|s| s.installed_session_tag == Some(tag));
+    if !tag_matches {
+        return Err(Failure::tool(
+            "CTFE query hooks were not installed for this TyCtxt session \
+             (set `config.override_queries = Some(family::override_session_queries)`)",
+        ));
+    }
+    if tcx.lang_items().panic_location().is_none() {
+        return Err(Failure::tool(
+            "cannot verify CTFE query hooks without `core::panic::Location` lang item",
+        ));
+    }
+    let hook_attached = {
+        let _probe = HookProbeGuard::enter();
+        let _ = tcx.const_caller_location(sym::empty, 0, 0);
+        HOOK_PROBE_OBSERVED.with(Cell::get)
+    };
+    if !hook_attached {
+        return Err(Failure::tool(
+            "CTFE query hooks are not attached to this TyCtxt session \
+             (set `config.override_queries = Some(family::override_session_queries)`)",
+        ));
+    }
+    Ok(())
+}
+
+/// Return the sysroot `(st_dev, st_ino)` previously authenticated by
+/// `identity::verify_compiler` during this exact `TyCtxt` session, if any.
+///
+/// `CTFE_STATE` is reset on every [`install_session_query_overrides`] call, so
+/// this never crosses compiler sessions; callers still re-verify
+/// [`verify_session_hooks_installed`], ambient loader env, and sysroot inode
+/// identity on every entry.
+pub(crate) fn session_verified_sysroot_id(
+    tcx: TyCtxt<'_>,
+    sysroot: &Path,
+    target: &str,
+) -> Option<crate::identity::DevIno> {
+    let tag = session_tag(tcx.sess);
+    with_state(|s| {
+        if s.installed_session_tag != Some(tag) {
+            return None;
+        }
+        s.verified_session_compiler.as_ref().and_then(|(cached_root, cached_target, id)| {
+            (cached_root == sysroot && cached_target == target).then_some(*id)
+        })
+    })
+}
+
+/// Record the sysroot `(st_dev, st_ino)` authenticated by
+/// `identity::verify_compiler` for the current `TyCtxt` session.
+pub(crate) fn record_session_verified_sysroot(
+    tcx: TyCtxt<'_>,
+    sysroot: PathBuf,
+    target: String,
+    sysroot_id: crate::identity::DevIno,
+) {
+    let tag = session_tag(tcx.sess);
+    with_state(|s| {
+        if s.installed_session_tag == Some(tag) {
+            s.verified_session_compiler = Some((sysroot, target, sysroot_id));
+        }
+    });
 }
 
 /// Refuse CTFE intrinsics whose result depends on build paths, source spans,
@@ -361,11 +588,7 @@ fn is_panic_location_item(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     }
     if let Some(impl_did) = tcx.impl_of_assoc(def_id)
         && matches!(tcx.def_kind(impl_did), DefKind::Impl { of_trait: false })
-        && let Some(adt) = tcx
-            .type_of(impl_did)
-            .instantiate_identity()
-            .skip_norm_wip()
-            .ty_adt_def()
+        && let Some(adt) = tcx.type_of(impl_did).instantiate_identity().skip_norm_wip().ty_adt_def()
     {
         return adt.did() == loc_did;
     }
@@ -374,10 +597,7 @@ fn is_panic_location_item(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
 
 pub(crate) fn def_requires_caller_location(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     tcx.def_kind(def_id).has_codegen_attrs()
-        && tcx
-            .codegen_fn_attrs(def_id)
-            .flags
-            .contains(CodegenFnAttrFlags::TRACK_CALLER)
+        && tcx.codegen_fn_attrs(def_id).flags.contains(CodegenFnAttrFlags::TRACK_CALLER)
 }
 
 /// Exempt only diverging `TerminatorKind::Call { target: None, .. }` calls to
@@ -585,7 +805,9 @@ fn scan_const_val<'tcx>(
 ) {
     let stack = match val {
         ConstValue::ZeroSized | ConstValue::Scalar(Scalar::Int(_)) => return,
-        ConstValue::Scalar(Scalar::Ptr(ptr, _)) => vec![ptr.prov_and_relative_offset().0.alloc_id()],
+        ConstValue::Scalar(Scalar::Ptr(ptr, _)) => {
+            vec![ptr.prov_and_relative_offset().0.alloc_id()]
+        }
         ConstValue::Indirect { alloc_id, .. } | ConstValue::Slice { alloc_id, .. } => {
             vec![alloc_id]
         }
@@ -639,13 +861,7 @@ impl<'tcx> CtfeMirScanner<'_, 'tcx> {
                 self.summary.callees.push(BodyKey::new(uv.def, uv.promoted.map(|p| p.as_u32())));
             }
             mir::Const::Ty(_, ct) => {
-                scan_walk(
-                    self.tcx,
-                    self.owner_def,
-                    self.owner_path,
-                    ct.walk(),
-                    &mut self.summary,
-                );
+                scan_walk(self.tcx, self.owner_def, self.owner_path, ct.walk(), &mut self.summary);
             }
         }
     }
@@ -1023,6 +1239,10 @@ fn hook_const_caller_location<'tcx>(
     line: u32,
     col: u32,
 ) -> ConstValue {
+    if HOOK_PROBE_ACTIVE.with(Cell::get) {
+        HOOK_PROBE_OBSERVED.with(|o| o.set(true));
+        return ConstValue::ZeroSized;
+    }
     if in_any_ctfe_eval() {
         with_state(|s| {
             s.hook_violations.insert(CtfeViolation::ambient(format!(
@@ -1209,11 +1429,9 @@ fn check_diverging_ty<'tcx>(
         };
         match *inner.kind() {
             ty::Adt(adt, _) if is_panic_location_item(tcx, adt.did()) => {
-                return Err(
-                    "diverging call references `core::panic::Location` \
+                return Err("diverging call references `core::panic::Location` \
                      (caller locations depend on build paths and source layout)"
-                        .into(),
-                );
+                    .into());
             }
             ty::FnDef(did, fn_args) => {
                 check_diverging_fndef(tcx, typing_env, owner_def, did, fn_args)?;
@@ -1554,9 +1772,8 @@ mod tests {
                 );
                 for bad_ct in [expr_ct, placeholder_ct] {
                     let mir_ct = mir::Const::Ty(tcx.types.usize, bad_ct);
-                    let err =
-                        eval_mir_const_audited(tcx, typing_env, mir_ct, rustc_span::DUMMY_SP)
-                            .unwrap_err();
+                    let err = eval_mir_const_audited(tcx, typing_env, mir_ct, rustc_span::DUMMY_SP)
+                        .unwrap_err();
                     assert!(err.contains("unsupported non-value type-level constant"), "{err}");
                 }
                 self.ran = true;
