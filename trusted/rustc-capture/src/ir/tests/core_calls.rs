@@ -1,0 +1,1624 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+use std::collections::BTreeSet;
+
+use super::*;
+
+#[test]
+fn core_panic_ops_validate_diverging_signatures() {
+    let usize_ty = Ty::Int(IntTy {
+        width: IntWidth::Isize,
+        signed: false,
+    });
+    let u8_ty = Ty::Int(IntTy {
+        width: IntWidth::I8,
+        signed: false,
+    });
+    let str_ref_ty = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Str),
+    };
+    let valid_str_arg = Operand::Constant {
+        ty: str_ref_ty.clone(),
+        lit: ConstLit::RodataRef {
+            bytes: vec![
+                RodataByte::Init { byte: b'o' },
+                RodataByte::Init { byte: b'k' },
+            ],
+            align_log2: 0,
+            offset_bytes: 0,
+            slice_len: Some(2),
+        },
+    };
+    let never_dst = Place {
+        local: 1,
+        projection: vec![],
+    };
+    let unit_dst = Place {
+        local: 0,
+        projection: vec![],
+    };
+
+    // Valid `PanicAbort`: 1 `&str` rodata arg, `dst: !`, `target: None`.
+    assert!(
+        Body::try_new(
+            0,
+            false,
+            vec![Ty::Unit, Ty::Never],
+            vec![Block {
+                statements: vec![],
+                terminator: Terminator::CoreCall {
+                    op: CoreCallOp::PanicAbort,
+                    args: vec![valid_str_arg.clone()],
+                    dst: never_dst.clone(),
+                    target: None,
+                    unwind: UnwindAction::Unreachable,
+                },
+            }],
+            "rust-path-v1::panic_abort_ok".into(),
+        )
+        .is_ok()
+    );
+
+    // `PanicAbort` with `target: Some(_)` reaches the diverging target
+    // guard ("diverging panic CoreCall PanicAbort must not have a return
+    // target").
+    let target_err = Body::try_new(
+        0,
+        false,
+        vec![Ty::Unit, Ty::Never],
+        vec![Block {
+            statements: vec![],
+            terminator: Terminator::CoreCall {
+                op: CoreCallOp::PanicAbort,
+                args: vec![valid_str_arg.clone()],
+                dst: never_dst.clone(),
+                target: Some(0),
+                unwind: UnwindAction::Unreachable,
+            },
+        }],
+        "rust-path-v1::panic_abort_bad_target".into(),
+    )
+    .unwrap_err();
+    assert!(
+        target_err
+            .contains("diverging panic CoreCall PanicAbort must not have a return target"),
+        "{target_err}"
+    );
+
+    // `PanicAbort` rejects 0 args, 2 args, non-`&str` args, and non-`!`
+    // destinations (killing every guard clause).
+    for bad_args in [
+        vec![],
+        vec![valid_str_arg.clone(), valid_str_arg.clone()],
+        vec![Operand::Constant {
+            ty: usize_ty.clone(),
+            lit: ConstLit::Scalar { bits: 3 },
+        }],
+        vec![Operand::Constant {
+            ty: Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice {
+                    elem: Box::new(u8_ty),
+                }),
+            },
+            lit: ConstLit::RodataRef {
+                bytes: vec![RodataByte::Init { byte: b'o' }],
+                align_log2: 0,
+                offset_bytes: 0,
+                slice_len: Some(1),
+            },
+        }],
+    ] {
+        let err = Body::try_new(
+            0,
+            false,
+            vec![Ty::Unit, Ty::Never],
+            vec![Block {
+                statements: vec![],
+                terminator: Terminator::CoreCall {
+                    op: CoreCallOp::PanicAbort,
+                    args: bad_args,
+                    dst: never_dst.clone(),
+                    target: None,
+                    unwind: UnwindAction::Unreachable,
+                },
+            }],
+            "rust-path-v1::panic_abort_bad_args".into(),
+        )
+        .unwrap_err();
+        assert!(err.contains("invalid CoreCall PanicAbort"), "{err}");
+    }
+    let dst_err = Body::try_new(
+        0,
+        false,
+        vec![Ty::Unit, Ty::Never],
+        vec![Block {
+            statements: vec![],
+            terminator: Terminator::CoreCall {
+                op: CoreCallOp::PanicAbort,
+                args: vec![valid_str_arg],
+                dst: unit_dst,
+                target: None,
+                unwind: UnwindAction::Unreachable,
+            },
+        }],
+        "rust-path-v1::panic_abort_bad_dst".into(),
+    )
+    .unwrap_err();
+    assert!(dst_err.contains("invalid CoreCall PanicAbort"), "{dst_err}");
+
+    // `validate_constant` enforces UTF-8, initialization, bounds,
+    // alignment, and shared-reference-only invariants on `&str` rodata
+    // constants.
+    let hello_bytes: Vec<RodataByte> =
+        b"hello".iter().map(|&byte| RodataByte::Init { byte }).collect();
+    assert!(
+        validate_constant(
+            &str_ref_ty,
+            &ConstLit::RodataRef {
+                bytes: hello_bytes.clone(),
+                align_log2: 0,
+                offset_bytes: 0,
+                slice_len: Some(5),
+            },
+        )
+        .is_ok()
+    );
+    // Valid interior and exact-end subslices
+    // (`offset_bytes + len <= bytes.len()`), plus maximum allowed
+    // `align_log2 == 29`.
+    assert!(
+        validate_constant(
+            &str_ref_ty,
+            &ConstLit::RodataRef {
+                bytes: hello_bytes.clone(),
+                align_log2: 29,
+                offset_bytes: 1,
+                slice_len: Some(3),
+            },
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_constant(
+            &str_ref_ty,
+            &ConstLit::RodataRef {
+                bytes: hello_bytes.clone(),
+                align_log2: 0,
+                offset_bytes: 2,
+                slice_len: Some(3),
+            },
+        )
+        .is_ok()
+    );
+    // Out-of-bounds subslice (`offset_bytes + len > bytes.len()`), `usize`
+    // addition overflow, excessive alignment (`align_log2 > 29`), excessive
+    // `len >= 2^63`, missing `slice_len`, and `&mut str` must fail closed
+    // without panicking.
+    assert!(
+        validate_constant(
+            &str_ref_ty,
+            &ConstLit::RodataRef {
+                bytes: hello_bytes.clone(),
+                align_log2: 0,
+                offset_bytes: 3,
+                slice_len: Some(3),
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        validate_constant(
+            &str_ref_ty,
+            &ConstLit::RodataRef {
+                bytes: hello_bytes.clone(),
+                align_log2: 0,
+                offset_bytes: usize::MAX,
+                slice_len: Some(1),
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        validate_constant(
+            &str_ref_ty,
+            &ConstLit::RodataRef {
+                bytes: hello_bytes.clone(),
+                align_log2: 30,
+                offset_bytes: 0,
+                slice_len: Some(5),
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        validate_constant(
+            &str_ref_ty,
+            &ConstLit::RodataRef {
+                bytes: hello_bytes.clone(),
+                align_log2: 0,
+                offset_bytes: 0,
+                slice_len: Some(1usize << 63),
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        validate_constant(
+            &str_ref_ty,
+            &ConstLit::RodataRef {
+                bytes: hello_bytes.clone(),
+                align_log2: 0,
+                offset_bytes: 0,
+                slice_len: None,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        validate_constant(
+            &Ty::Ref {
+                mutability: Mutability::Mut,
+                pointee: Box::new(Ty::Str),
+            },
+            &ConstLit::RodataRef {
+                bytes: hello_bytes,
+                align_log2: 0,
+                offset_bytes: 0,
+                slice_len: Some(5),
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        validate_constant(
+            &str_ref_ty,
+            &ConstLit::RodataRef {
+                bytes: vec![RodataByte::Init { byte: 0xff }],
+                align_log2: 0,
+                offset_bytes: 0,
+                slice_len: Some(1),
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        validate_constant(
+            &str_ref_ty,
+            &ConstLit::RodataRef {
+                bytes: vec![RodataByte::Uninit],
+                align_log2: 0,
+                offset_bytes: 0,
+                slice_len: Some(1),
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        validate_constant(
+            &Ty::RawPtr {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Str),
+            },
+            &ConstLit::RodataRef {
+                bytes: vec![RodataByte::Init { byte: b'a' }],
+                align_log2: 0,
+                offset_bytes: 0,
+                slice_len: Some(1),
+            },
+        )
+        .is_err()
+    );
+
+    // `Ty::Str` and `&str` predicates (`is_sized`,
+    // `is_array_eq_elem_supported`, `v2_layout`, `is_supported_v2_local`,
+    // `is_profile_v2`).
+    let mut_str_ref_ty = Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Str),
+    };
+    let const_str_ptr_ty = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Str),
+    };
+    let mut_str_ptr_ty = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Str),
+    };
+    assert!(!Ty::Str.is_sized());
+    assert!(!Ty::Str.is_array_eq_elem_supported());
+    assert_eq!(Ty::Str.v2_layout(), None);
+    assert!(!Ty::Str.is_supported_v2_local());
+    assert!(Ty::Str.is_profile_v2());
+    assert!(str_ref_ty.is_sized());
+    assert!(!str_ref_ty.is_array_eq_elem_supported());
+    assert_eq!(str_ref_ty.v2_layout(), Some((16, 3)));
+    assert!(str_ref_ty.is_supported_v2_local());
+    assert!(str_ref_ty.is_profile_v2());
+    assert!(mut_str_ref_ty.is_sized());
+    assert_eq!(mut_str_ref_ty.v2_layout(), Some((16, 3)));
+    assert!(!mut_str_ref_ty.is_supported_v2_local());
+    assert!(!const_str_ptr_ty.is_supported_v2_local());
+    assert!(!mut_str_ptr_ty.is_supported_v2_local());
+
+    // `check_unary_types` for `UnOp::PtrMetadata` across shared/mut `&str`,
+    // raw `str` pointers, slice references/pointers, and sized pointers.
+    let u8_ty = Ty::Int(IntTy {
+        width: IntWidth::I8,
+        signed: false,
+    });
+    let u64_ty = Ty::Int(IntTy {
+        width: IntWidth::I64,
+        signed: false,
+    });
+    let u8_slice_ty = Ty::Slice {
+        elem: Box::new(u8_ty.clone()),
+    };
+    assert!(check_unary_types(UnOp::PtrMetadata, &str_ref_ty, &usize_ty).is_ok());
+    assert!(check_unary_types(UnOp::PtrMetadata, &str_ref_ty, &u64_ty).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &str_ref_ty, &Ty::Unit).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ref_ty, &usize_ty).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ref_ty, &Ty::Unit).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &const_str_ptr_ty, &usize_ty).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &const_str_ptr_ty, &Ty::Unit).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ptr_ty, &usize_ty).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &Ty::Str, &usize_ty).is_err());
+    for mutability in [Mutability::Shared, Mutability::Mut] {
+        let slice_ref = Ty::Ref {
+            mutability,
+            pointee: Box::new(u8_slice_ty.clone()),
+        };
+        let slice_ptr = Ty::RawPtr {
+            mutability,
+            pointee: Box::new(u8_slice_ty.clone()),
+        };
+        let sized_ref = Ty::Ref {
+            mutability,
+            pointee: Box::new(u8_ty.clone()),
+        };
+        let sized_ptr = Ty::RawPtr {
+            mutability,
+            pointee: Box::new(u8_ty.clone()),
+        };
+        assert!(check_unary_types(UnOp::PtrMetadata, &slice_ref, &usize_ty).is_ok());
+        assert!(check_unary_types(UnOp::PtrMetadata, &slice_ref, &Ty::Unit).is_err());
+        assert!(check_unary_types(UnOp::PtrMetadata, &slice_ptr, &usize_ty).is_ok());
+        assert!(check_unary_types(UnOp::PtrMetadata, &slice_ptr, &u64_ty).is_err());
+        assert!(check_unary_types(UnOp::PtrMetadata, &slice_ptr, &Ty::Unit).is_err());
+        assert!(check_unary_types(UnOp::PtrMetadata, &sized_ref, &Ty::Unit).is_ok());
+        assert!(check_unary_types(UnOp::PtrMetadata, &sized_ref, &usize_ty).is_err());
+        assert!(check_unary_types(UnOp::PtrMetadata, &sized_ptr, &Ty::Unit).is_ok());
+        assert!(check_unary_types(UnOp::PtrMetadata, &sized_ptr, &usize_ty).is_err());
+    }
+
+    // `Body::uses_profile_v2` `Assert` narrowing: primitive Profile v1
+    // `AssertKind`s stay in Profile v1, while optional overflow kinds
+    // route to Profile v2.
+    let mk_assert_body = |cond: Operand, msg: AssertKind| {
+        Body::try_new(
+            0,
+            false,
+            vec![Ty::Unit, Ty::Bool],
+            vec![
+                Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::Assert {
+                        cond,
+                        expected: true,
+                        msg,
+                        target: 1,
+                        unwind: UnwindAction::Continue,
+                    },
+                },
+                Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::Ret,
+                },
+            ],
+            "rust-path-v1::assert_profile_routing".into(),
+        )
+        .unwrap()
+    };
+    let v1_bool_cond = Operand::Copy { local: 1 };
+    for v1_msg in [
+        AssertKind::DivByZero,
+        AssertKind::RemByZero,
+        AssertKind::Overflow { op: BinOp::Div },
+        AssertKind::Overflow { op: BinOp::Rem },
+        AssertKind::BoundsCheck,
+        AssertKind::MisalignedPtrDeref,
+        AssertKind::NullPtrDeref,
+    ] {
+        assert!(
+            !mk_assert_body(v1_bool_cond.clone(), v1_msg).uses_profile_v2(),
+            "expected Profile v1 for {v1_msg:?}"
+        );
+    }
+    for v2_msg in [
+        AssertKind::Overflow { op: BinOp::Add },
+        AssertKind::Overflow { op: BinOp::Sub },
+        AssertKind::Overflow { op: BinOp::Mul },
+        AssertKind::Overflow { op: BinOp::Shl },
+        AssertKind::Overflow { op: BinOp::Shr },
+        AssertKind::OverflowNeg,
+    ] {
+        assert!(
+            mk_assert_body(v1_bool_cond.clone(), v2_msg).uses_profile_v2(),
+            "expected Profile v2 for {v2_msg:?}"
+        );
+    }
+}
+
+#[test]
+fn box_and_vec_core_calls_and_box_as_ref_reject_mismatched_types() {
+    let u8_ty = Ty::Int(IntTy {
+        width: IntWidth::I8,
+        signed: false,
+    });
+    let u16_ty = Ty::Int(IntTy {
+        width: IntWidth::I16,
+        signed: false,
+    });
+    let usize_ty = Ty::Int(IntTy {
+        width: IntWidth::Isize,
+        signed: false,
+    });
+    let shared_ref = |pointee: &Ty| Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(pointee.clone()),
+    };
+    let box_of = |pointee: &Ty| Ty::Box {
+        pointee: Box::new(pointee.clone()),
+    };
+    let vec_u8 = Ty::Vec {
+        elem: Box::new(u8_ty.clone()),
+    };
+    // Local 0 is the destination; locals 1.. are the arguments, in order.
+    let call = |op: CoreCallOp, local_tys: Vec<Ty>| {
+        let args = (1..local_tys.len() as u32)
+            .map(|local| Operand::Copy { local })
+            .collect();
+        Body::try_new(
+            local_tys.len() - 1,
+            false,
+            local_tys,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args,
+                        dst: Place {
+                            local: 0,
+                            projection: vec![],
+                        },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                },
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::Ret,
+                },
+            ],
+            "rust-path-v1::box_vec_core_call".into(),
+        )
+    };
+    let assert_invalid = |op: CoreCallOp, local_tys: Vec<Ty>| {
+        let err = call(op.clone(), local_tys.clone()).unwrap_err();
+        assert!(
+            err.contains("invalid CoreCall"),
+            "{op:?} {local_tys:?}: {err}"
+        );
+    };
+
+    // `VecLen` needs both a `&Vec<_>` argument and a `usize` destination.
+    call(
+        CoreCallOp::VecLen,
+        vec![usize_ty.clone(), shared_ref(&vec_u8)],
+    )
+    .unwrap();
+    assert_invalid(CoreCallOp::VecLen, vec![u8_ty.clone(), shared_ref(&vec_u8)]);
+    assert_invalid(
+        CoreCallOp::VecLen,
+        vec![usize_ty.clone(), shared_ref(&u8_ty)],
+    );
+
+    // `BoxDeref` maps `&Box<T>` to `&T` for the same `T`.
+    let ref_box_u8 = shared_ref(&box_of(&u8_ty));
+    call(
+        CoreCallOp::BoxDeref,
+        vec![shared_ref(&u8_ty), ref_box_u8.clone()],
+    )
+    .unwrap();
+    assert_invalid(
+        CoreCallOp::BoxDeref,
+        vec![shared_ref(&u16_ty), ref_box_u8.clone()],
+    );
+    assert_invalid(
+        CoreCallOp::BoxDeref,
+        vec![shared_ref(&u8_ty), shared_ref(&u8_ty)],
+    );
+
+    // `BoxClone` maps `&Box<T>` to `Box<T>` for the same `T`.
+    call(
+        CoreCallOp::BoxClone,
+        vec![box_of(&u8_ty), ref_box_u8.clone()],
+    )
+    .unwrap();
+    assert_invalid(CoreCallOp::BoxClone, vec![box_of(&u16_ty), ref_box_u8]);
+    assert_invalid(
+        CoreCallOp::BoxClone,
+        vec![u8_ty.clone(), shared_ref(&u8_ty)],
+    );
+
+    // `BoxNew { pointee: T }` maps a `T` to `Box<T>`.
+    let box_new_u8 = || CoreCallOp::BoxNew {
+        pointee: u8_ty.clone(),
+    };
+    call(box_new_u8(), vec![box_of(&u8_ty), u8_ty.clone()]).unwrap();
+    assert_invalid(box_new_u8(), vec![box_of(&u16_ty), u8_ty.clone()]);
+    assert_invalid(box_new_u8(), vec![box_of(&u8_ty), u16_ty.clone()]);
+
+    // `BoxAsRef` casts `Box<T>` to `&T` for the same `T`.
+    check_cast_types(
+        CastKind::BoxAsRef,
+        &box_of(&u8_ty),
+        &shared_ref(&u8_ty),
+        &shared_ref(&u8_ty),
+    )
+    .unwrap();
+    let err = check_cast_types(
+        CastKind::BoxAsRef,
+        &box_of(&u8_ty),
+        &shared_ref(&u16_ty),
+        &shared_ref(&u16_ty),
+    )
+    .unwrap_err();
+    assert!(err.contains("unsupported cast"), "{err}");
+}
+
+pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
+    let i8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: true });
+    let u16_ity = IntTy { width: IntWidth::I16, signed: false };
+    let i16_ity = IntTy { width: IntWidth::I16, signed: true };
+    let i32_ity = IntTy { width: IntWidth::I32, signed: true };
+    let u64_ity = IntTy { width: IntWidth::I64, signed: false };
+    let i64_ity = IntTy { width: IntWidth::I64, signed: true };
+    let isize_signed = Ty::Int(IntTy { width: IntWidth::Isize, signed: true });
+    let u16_ty = Ty::Int(u16_ity);
+    let i16_ty = Ty::Int(i16_ity);
+    let i32_ty = Ty::Int(i32_ity);
+    let u64_ty = Ty::Int(u64_ity);
+    let i64_ty = Ty::Int(i64_ity);
+
+    let call_body = |dst_ty: Ty, arg_tys: Vec<Ty>, op: CoreCallOp| {
+        let arg_count = arg_tys.len();
+        let args = (0..arg_count).map(|i| Operand::Copy { local: (i + 1) as u32 }).collect();
+        let mut locals = vec![dst_ty];
+        locals.extend(arg_tys);
+        single_block_body(
+            arg_count,
+            locals,
+            vec![],
+            Terminator::CoreCall {
+                op,
+                args,
+                dst: place(0, vec![]),
+                target: Some(1),
+                unwind: UnwindAction::Continue,
+            },
+            "rust-path-v1::core_scalar_sig_guard",
+        )
+    };
+    let assert_invalid_call = |label: &str, dst_ty: Ty, arg_tys: Vec<Ty>, op: CoreCallOp| {
+        let err = call_body(dst_ty, arg_tys, op)
+            .expect_err(&format!("{label}: expected CoreCall rejection"));
+        assert!(err.contains("invalid CoreCall"), "{label}: unexpected error `{err}`");
+    };
+
+    // 1. Generalized `SliceGetUnchecked{RangeTo, RangeFrom, Range}` over
+    // integer slices.
+    let slice_ref = |m: Mutability, elem: Ty| Ty::Ref {
+        mutability: m,
+        pointee: Box::new(Ty::Slice { elem: Box::new(elem) }),
+    };
+    let u16_sl = slice_ref(Mutability::Shared, u16_ty.clone());
+    let u16_sl_mut = slice_ref(Mutability::Mut, u16_ty.clone());
+    let i32_sl = slice_ref(Mutability::Shared, i32_ty.clone());
+    let i32_sl_mut = slice_ref(Mutability::Mut, i32_ty.clone());
+    let bool_sl = slice_ref(Mutability::Shared, Ty::Bool);
+    let bool_sl_mut = slice_ref(Mutability::Mut, Ty::Bool);
+    let u16_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u16_ty.clone()) };
+    let range_to_usize = Ty::RangeTo { elem: Box::new(usize_ty()) };
+    let range_to_u32 = Ty::RangeTo { elem: Box::new(u32_ty()) };
+    let range_from_usize = Ty::RangeFrom { elem: Box::new(usize_ty()) };
+    let range_from_u32 = Ty::RangeFrom { elem: Box::new(u32_ty()) };
+    let range_usize = Ty::Range { elem: Box::new(usize_ty()) };
+    let range_u32 = Ty::Range { elem: Box::new(u32_ty()) };
+
+    assert!(
+        call_body(
+            u16_sl.clone(),
+            vec![u16_sl.clone(), range_to_usize.clone()],
+            CoreCallOp::SliceGetUncheckedRangeTo,
+        )
+        .is_ok()
+    );
+    assert_invalid_call(
+        "range_to_bad_idx",
+        u16_sl.clone(),
+        vec![u16_sl.clone(), range_from_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeTo,
+    );
+    assert!(
+        call_body(
+            u16_sl.clone(),
+            vec![u16_sl.clone(), range_to_u32],
+            CoreCallOp::SliceGetUncheckedRangeTo,
+        )
+        .is_err()
+    );
+    assert_invalid_call(
+        "range_to_non_int_elem",
+        bool_sl.clone(),
+        vec![bool_sl.clone(), range_to_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeTo,
+    );
+    assert_invalid_call(
+        "range_to_non_slice",
+        u16_ref.clone(),
+        vec![u16_ref.clone(), range_to_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeTo,
+    );
+    assert_invalid_call(
+        "range_to_mut_in",
+        u16_sl.clone(),
+        vec![u16_sl_mut.clone(), range_to_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeTo,
+    );
+    assert_invalid_call(
+        "range_to_mut_dst",
+        u16_sl_mut.clone(),
+        vec![u16_sl.clone(), range_to_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeTo,
+    );
+    assert_invalid_call(
+        "range_to_mismatched_dst_elem",
+        i32_sl.clone(),
+        vec![u16_sl.clone(), range_to_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeTo,
+    );
+    assert_invalid_call(
+        "range_to_bad_arity",
+        u16_sl.clone(),
+        vec![u16_sl.clone()],
+        CoreCallOp::SliceGetUncheckedRangeTo,
+    );
+
+    assert!(
+        call_body(
+            i32_sl.clone(),
+            vec![i32_sl.clone(), range_from_usize.clone()],
+            CoreCallOp::SliceGetUncheckedRangeFrom,
+        )
+        .is_ok()
+    );
+    assert_invalid_call(
+        "range_from_bad_idx",
+        i32_sl.clone(),
+        vec![i32_sl.clone(), range_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeFrom,
+    );
+    assert!(
+        call_body(
+            i32_sl.clone(),
+            vec![i32_sl.clone(), range_from_u32],
+            CoreCallOp::SliceGetUncheckedRangeFrom,
+        )
+        .is_err()
+    );
+    assert_invalid_call(
+        "range_from_non_int_elem",
+        bool_sl.clone(),
+        vec![bool_sl.clone(), range_from_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeFrom,
+    );
+    assert_invalid_call(
+        "range_from_non_slice",
+        u16_ref.clone(),
+        vec![u16_ref.clone(), range_from_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeFrom,
+    );
+    assert_invalid_call(
+        "range_from_mut_in",
+        i32_sl.clone(),
+        vec![i32_sl_mut.clone(), range_from_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeFrom,
+    );
+    assert_invalid_call(
+        "range_from_mut_dst",
+        i32_sl_mut.clone(),
+        vec![i32_sl.clone(), range_from_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRangeFrom,
+    );
+    assert_invalid_call(
+        "range_from_mismatched_dst_elem",
+        u16_sl.clone(),
+        vec![i32_sl.clone(), range_from_usize],
+        CoreCallOp::SliceGetUncheckedRangeFrom,
+    );
+
+    assert!(
+        call_body(
+            u16_sl.clone(),
+            vec![u16_sl.clone(), range_usize.clone()],
+            CoreCallOp::SliceGetUncheckedRange,
+        )
+        .is_ok()
+    );
+    assert_invalid_call(
+        "range_bad_idx",
+        u16_sl.clone(),
+        vec![u16_sl.clone(), range_to_usize],
+        CoreCallOp::SliceGetUncheckedRange,
+    );
+    assert!(
+        call_body(
+            u16_sl.clone(),
+            vec![u16_sl.clone(), range_u32],
+            CoreCallOp::SliceGetUncheckedRange,
+        )
+        .is_err()
+    );
+    assert_invalid_call(
+        "range_non_int_elem",
+        bool_sl.clone(),
+        vec![bool_sl.clone(), range_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRange,
+    );
+    assert_invalid_call(
+        "range_non_slice",
+        u16_ref.clone(),
+        vec![u16_ref.clone(), range_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRange,
+    );
+    assert_invalid_call(
+        "range_mut_in",
+        u16_sl.clone(),
+        vec![u16_sl_mut.clone(), range_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRange,
+    );
+    assert_invalid_call(
+        "range_mut_dst",
+        u16_sl_mut,
+        vec![u16_sl.clone(), range_usize.clone()],
+        CoreCallOp::SliceGetUncheckedRange,
+    );
+    assert_invalid_call(
+        "range_mismatched_dst_elem",
+        i32_sl,
+        vec![u16_sl.clone(), range_usize],
+        CoreCallOp::SliceGetUncheckedRange,
+    );
+
+    // 2. `SliceGetUncheckedIndex` over sized ref-free elements.
+    let bool_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Bool) };
+    let bool_ref_mut = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(Ty::Bool) };
+    let arr_u8_ref = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Array { elem: Box::new(u8_ty()), len: 4 }),
+    };
+    let u8_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) };
+    assert!(
+        call_body(
+            bool_ref.clone(),
+            vec![bool_sl.clone(), usize_ty()],
+            CoreCallOp::SliceGetUncheckedIndex,
+        )
+        .is_ok()
+    );
+    assert_invalid_call(
+        "idx_bad_idx_ty",
+        bool_ref.clone(),
+        vec![bool_sl.clone(), u32_ty()],
+        CoreCallOp::SliceGetUncheckedIndex,
+    );
+    assert_invalid_call(
+        "idx_non_slice_pointee",
+        u8_ref.clone(),
+        vec![arr_u8_ref, usize_ty()],
+        CoreCallOp::SliceGetUncheckedIndex,
+    );
+    assert_invalid_call(
+        "idx_mut_in",
+        bool_ref.clone(),
+        vec![bool_sl_mut, usize_ty()],
+        CoreCallOp::SliceGetUncheckedIndex,
+    );
+    assert_invalid_call(
+        "idx_mut_dst",
+        bool_ref_mut,
+        vec![bool_sl.clone(), usize_ty()],
+        CoreCallOp::SliceGetUncheckedIndex,
+    );
+    assert_invalid_call(
+        "idx_mismatched_dst_elem",
+        u8_ref,
+        vec![bool_sl, usize_ty()],
+        CoreCallOp::SliceGetUncheckedIndex,
+    );
+    // Struct slice elements are also rejected (`!Pair.is_sized_no_ref()`).
+    let pair = pair_ty();
+    assert!(
+        call_body(
+            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair.clone()) },
+            vec![slice_ref(Mutability::Shared, pair.clone()), usize_ty()],
+            CoreCallOp::SliceGetUncheckedIndex,
+        )
+        .is_err()
+    );
+
+    // 3. `IntFromLeBytes`: exact `[u8; bits / 8] -> Int(int_ty)` checks.
+    let byte_arr = |len: usize| Ty::Array { elem: Box::new(u8_ty()), len };
+    assert!(
+        call_body(
+            u8_ty(),
+            vec![byte_arr(1)],
+            CoreCallOp::IntFromLeBytes { int_ty: IntTy { width: IntWidth::I8, signed: false } },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            u16_ty.clone(),
+            vec![byte_arr(2)],
+            CoreCallOp::IntFromLeBytes { int_ty: u16_ity },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            i64_ty.clone(),
+            vec![byte_arr(8)],
+            CoreCallOp::IntFromLeBytes { int_ty: i64_ity },
+        )
+        .is_ok()
+    );
+    for (label, dst_ty, arg_tys) in [
+        ("from_le_len_zero_mod8", u16_ty.clone(), vec![byte_arr(0)]),
+        ("from_le_len_short", u16_ty.clone(), vec![byte_arr(1)]),
+        ("from_le_len_long", u16_ty.clone(), vec![byte_arr(4)]),
+        ("from_le_len_mul8", u16_ty.clone(), vec![byte_arr(128)]),
+        (
+            "from_le_signed_byte_elem",
+            u16_ty.clone(),
+            vec![Ty::Array { elem: Box::new(i8_ty), len: 2 }],
+        ),
+        (
+            "from_le_u16_elem",
+            u16_ty.clone(),
+            vec![Ty::Array { elem: Box::new(u16_ty.clone()), len: 2 }],
+        ),
+        ("from_le_non_array_arg", u16_ty.clone(), vec![u16_ty.clone()]),
+        ("from_le_bad_dst_width", u32_ty(), vec![byte_arr(2)]),
+        ("from_le_bad_dst_sign", i16_ty.clone(), vec![byte_arr(2)]),
+        ("from_le_empty_args", u16_ty.clone(), vec![]),
+        ("from_le_two_args", u16_ty.clone(), vec![byte_arr(2), byte_arr(2)]),
+    ] {
+        assert_invalid_call(
+            label,
+            dst_ty,
+            arg_tys,
+            CoreCallOp::IntFromLeBytes { int_ty: u16_ity },
+        );
+    }
+
+    // 4. `NumNextMultipleOf` and `NumDivCeil` (unsigned-only, `Int(ity)`
+    // return, unlike `NumIsMultipleOf`).
+    for (name, mk_op) in [
+        ("next_multiple_of", CoreCallOp::NumNextMultipleOf as fn(IntTy) -> CoreCallOp),
+        ("div_ceil", CoreCallOp::NumDivCeil as fn(IntTy) -> CoreCallOp),
+    ] {
+        assert!(
+            call_body(u64_ty.clone(), vec![u64_ty.clone(), u64_ty.clone()], mk_op(u64_ity),)
+                .is_ok()
+        );
+        assert_invalid_call(
+            &format!("{name}_signed"),
+            i64_ty.clone(),
+            vec![i64_ty.clone(), i64_ty.clone()],
+            mk_op(i64_ity),
+        );
+        assert_invalid_call(
+            &format!("{name}_bad_lhs"),
+            u64_ty.clone(),
+            vec![u32_ty(), u64_ty.clone()],
+            mk_op(u64_ity),
+        );
+        assert_invalid_call(
+            &format!("{name}_bad_rhs"),
+            u64_ty.clone(),
+            vec![u64_ty.clone(), u32_ty()],
+            mk_op(u64_ity),
+        );
+        assert_invalid_call(
+            &format!("{name}_bool_dst"),
+            Ty::Bool,
+            vec![u64_ty.clone(), u64_ty.clone()],
+            mk_op(u64_ity),
+        );
+        assert_invalid_call(
+            &format!("{name}_bad_dst_sign"),
+            i64_ty.clone(),
+            vec![u64_ty.clone(), u64_ty.clone()],
+            mk_op(u64_ity),
+        );
+        assert_invalid_call(
+            &format!("{name}_bad_arity"),
+            u64_ty.clone(),
+            vec![u64_ty.clone()],
+            mk_op(u64_ity),
+        );
+    }
+    // Also ensure `NumIsMultipleOf` still rejects `Int(ity)` destination
+    // (preserving the `if matches!` split).
+    assert_invalid_call(
+        "is_multiple_of_int_dst",
+        u64_ty.clone(),
+        vec![u64_ty.clone(), u64_ty.clone()],
+        CoreCallOp::NumIsMultipleOf(u64_ity),
+    );
+
+    // 5. `NumCheckedShl(ity)`: `(Int(ity), u32) -> Option<Int(ity)>` for
+    // signed and unsigned `ity`.
+    let opt_u64 = Ty::Option { elem: Box::new(u64_ty.clone()) };
+    let opt_i16 = Ty::Option { elem: Box::new(i16_ty.clone()) };
+    assert!(
+        call_body(
+            opt_u64.clone(),
+            vec![u64_ty.clone(), u32_ty()],
+            CoreCallOp::NumCheckedShl(u64_ity),
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(opt_i16, vec![i16_ty.clone(), u32_ty()], CoreCallOp::NumCheckedShl(i16_ity),)
+            .is_ok()
+    );
+    for (label, dst_ty, arg_tys) in [
+        ("cshl_bad_lhs_width", opt_u64.clone(), vec![u32_ty(), u32_ty()]),
+        ("cshl_bad_lhs_sign", opt_u64.clone(), vec![i64_ty.clone(), u32_ty()]),
+        ("cshl_bad_rhs_width", opt_u64.clone(), vec![u64_ty.clone(), u64_ty.clone()]),
+        ("cshl_bad_rhs_sign", opt_u64.clone(), vec![u64_ty.clone(), i32_ty.clone()]),
+        ("cshl_non_option_dst", u64_ty.clone(), vec![u64_ty.clone(), u32_ty()]),
+        (
+            "cshl_bad_dst_inner_width",
+            Ty::Option { elem: Box::new(u32_ty()) },
+            vec![u64_ty.clone(), u32_ty()],
+        ),
+        (
+            "cshl_bad_dst_inner_sign",
+            Ty::Option { elem: Box::new(i64_ty.clone()) },
+            vec![u64_ty.clone(), u32_ty()],
+        ),
+        ("cshl_bad_arity", opt_u64.clone(), vec![u64_ty.clone()]),
+    ] {
+        assert_invalid_call(label, dst_ty, arg_tys, CoreCallOp::NumCheckedShl(u64_ity));
+    }
+
+    // 6. `NumCountOnes` and `NumTrailingZeros`: `(Int(ity)) -> u32`.
+    for (name, mk_op) in [
+        ("count_ones", CoreCallOp::NumCountOnes as fn(IntTy) -> CoreCallOp),
+        ("trailing_zeros", CoreCallOp::NumTrailingZeros as fn(IntTy) -> CoreCallOp),
+    ] {
+        assert!(call_body(u32_ty(), vec![i16_ty.clone()], mk_op(i16_ity)).is_ok());
+        assert!(call_body(u32_ty(), vec![u64_ty.clone()], mk_op(u64_ity)).is_ok());
+        assert_invalid_call(
+            &format!("{name}_bad_lhs_sign"),
+            u32_ty(),
+            vec![u16_ty.clone()],
+            mk_op(i16_ity),
+        );
+        assert_invalid_call(
+            &format!("{name}_bad_lhs_width"),
+            u32_ty(),
+            vec![u8_ty()],
+            mk_op(u64_ity),
+        );
+        assert_invalid_call(
+            &format!("{name}_bad_dst_width"),
+            u64_ty.clone(),
+            vec![u64_ty.clone()],
+            mk_op(u64_ity),
+        );
+        assert_invalid_call(
+            &format!("{name}_bad_dst_sign"),
+            i32_ty.clone(),
+            vec![u64_ty.clone()],
+            mk_op(u64_ity),
+        );
+        assert_invalid_call(
+            &format!("{name}_bad_arity"),
+            u32_ty(),
+            vec![u64_ty.clone(), u64_ty.clone()],
+            mk_op(u64_ity),
+        );
+    }
+
+    // 7. `NumNextPowerOfTwo(ity)`: unsigned-only `(Int(ity)) -> Int(ity)`.
+    assert!(call_body(
+        u16_ty.clone(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NumNextPowerOfTwo(u16_ity),
+    )
+    .is_ok());
+    assert_invalid_call(
+        "npot_signed_ity",
+        i16_ty.clone(),
+        vec![i16_ty.clone()],
+        CoreCallOp::NumNextPowerOfTwo(i16_ity),
+    );
+    assert_invalid_call(
+        "npot_bad_lhs_width",
+        u16_ty.clone(),
+        vec![u32_ty()],
+        CoreCallOp::NumNextPowerOfTwo(u16_ity),
+    );
+    assert_invalid_call(
+        "npot_bad_lhs_sign",
+        u16_ty.clone(),
+        vec![i16_ty.clone()],
+        CoreCallOp::NumNextPowerOfTwo(u16_ity),
+    );
+    assert_invalid_call(
+        "npot_bad_dst_width",
+        u32_ty(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NumNextPowerOfTwo(u16_ity),
+    );
+    assert_invalid_call(
+        "npot_bad_dst_sign",
+        i16_ty.clone(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NumNextPowerOfTwo(u16_ity),
+    );
+    assert_invalid_call(
+        "npot_bad_arity",
+        u16_ty.clone(),
+        vec![u16_ty.clone(), u16_ty.clone()],
+        CoreCallOp::NumNextPowerOfTwo(u16_ity),
+    );
+
+    // `NonZero<Int>`, `NumIsPowerOfTwo`, and `NonZero::{get,new,...}`
+    let nz_u16_ty = Ty::NonZero(u16_ity);
+    let nz_i16_ty = Ty::NonZero(i16_ity);
+    assert!(nz_u16_ty.is_retag_noop());
+    assert!(nz_u16_ty.is_sized());
+    assert!(nz_u16_ty.is_supported_v2_data());
+    assert!(!nz_u16_ty.is_supported_scalar_or_unit());
+    assert!(nz_u16_ty.is_sized_no_ref());
+    assert!(!nz_u16_ty.is_option_payload_supported_v2());
+    assert!(nz_u16_ty.is_profile_v2());
+    assert_eq!(nz_u16_ty.v2_layout(), Some((2, 1)));
+    assert!(validate_constant(&nz_u16_ty, &ConstLit::Scalar { bits: 1 }).is_ok());
+    assert!(validate_constant(&nz_u16_ty, &ConstLit::Scalar { bits: 0 }).is_err());
+    assert!(validate_constant(&nz_u16_ty, &ConstLit::Scalar { bits: 0x1_0000 }).is_err());
+
+    assert!(call_body(Ty::Bool, vec![u16_ty.clone()], CoreCallOp::NumIsPowerOfTwo(u16_ity)).is_ok());
+    assert_invalid_call(
+        "is_pot_signed",
+        Ty::Bool,
+        vec![i16_ty.clone()],
+        CoreCallOp::NumIsPowerOfTwo(i16_ity),
+    );
+    assert!(call_body(u16_ty.clone(), vec![nz_u16_ty.clone()], CoreCallOp::NonZeroGet(u16_ity)).is_ok());
+    assert_invalid_call(
+        "nz_get_int_arg",
+        u16_ty.clone(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NonZeroGet(u16_ity),
+    );
+    assert!(call_body(
+        nz_u16_ty.clone(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NonZeroNewUnchecked(u16_ity),
+    )
+    .is_ok());
+    assert_invalid_call(
+        "nz_new_unchecked_bad_dst",
+        nz_i16_ty,
+        vec![i16_ty.clone()],
+        CoreCallOp::NonZeroNewUnchecked(u16_ity),
+    );
+    let opt_nz_adt = AdtEnumTy::try_new(
+        9901,
+        false,
+        2,
+        1,
+        u16_ity,
+        vec![0, 1],
+        0,
+        u16_ity,
+        (0, u16::MAX as u128),
+        AdtTagEncoding::Niche {
+            untagged: 1,
+            first: 0,
+            last: 0,
+            start: 0,
+        },
+        vec![
+            Ty::Struct(StructTy::try_new(9902, 2, 1, vec![], vec![]).unwrap()),
+            Ty::Struct(StructTy::try_new(9903, 2, 1, vec![0], vec![nz_u16_ty.clone()]).unwrap()),
+        ],
+    )
+    .unwrap();
+    let opt_nz_ty = Ty::AdtEnum(Box::new(opt_nz_adt));
+    assert!(call_body(
+        opt_nz_ty.clone(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NonZeroNew(u16_ity),
+    )
+    .is_ok());
+    assert!(call_body(
+        nz_u16_ty.clone(),
+        vec![opt_nz_ty],
+        CoreCallOp::OptionUnwrap { inner: nz_u16_ty },
+    )
+    .is_ok());
+    assert_invalid_call(
+        "nz_new_bad_dst",
+        u16_ty.clone(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NonZeroNew(u16_ity),
+    );
+    let opt_u16_adt = AdtEnumTy::try_new(
+        9904,
+        false,
+        2,
+        1,
+        u16_ity,
+        vec![0, 1],
+        0,
+        u16_ity,
+        (0, u16::MAX as u128),
+        AdtTagEncoding::Niche {
+            untagged: 1,
+            first: 0,
+            last: 0,
+            start: 0,
+        },
+        vec![
+            Ty::Struct(StructTy::try_new(9905, 2, 1, vec![], vec![]).unwrap()),
+            Ty::Struct(StructTy::try_new(9906, 2, 1, vec![0], vec![u16_ty.clone()]).unwrap()),
+        ],
+    )
+    .unwrap();
+    assert_invalid_call(
+        "option_unwrap_non_nonzero_adt_enum",
+        u16_ty.clone(),
+        vec![Ty::AdtEnum(Box::new(opt_u16_adt))],
+        CoreCallOp::OptionUnwrap { inner: u16_ty.clone() },
+    );
+
+    // 8. `NumOverflowingMul(ity)`: `(Int, Int) -> OverflowPair(ity)`.
+    assert!(
+        call_body(
+            Ty::OverflowPair(u64_ity),
+            vec![u64_ty.clone(), u64_ty.clone()],
+            CoreCallOp::NumOverflowingMul(u64_ity),
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            Ty::OverflowPair(i32_ity),
+            vec![i32_ty.clone(), i32_ty.clone()],
+            CoreCallOp::NumOverflowingMul(i32_ity),
+        )
+        .is_ok()
+    );
+    assert_invalid_call(
+        "omul_bad_lhs",
+        Ty::OverflowPair(u64_ity),
+        vec![u32_ty(), u64_ty.clone()],
+        CoreCallOp::NumOverflowingMul(u64_ity),
+    );
+    assert_invalid_call(
+        "omul_bad_rhs",
+        Ty::OverflowPair(u64_ity),
+        vec![u64_ty.clone(), i64_ty.clone()],
+        CoreCallOp::NumOverflowingMul(u64_ity),
+    );
+    assert_invalid_call(
+        "omul_bad_dst_pair_ty",
+        Ty::OverflowPair(i64_ity),
+        vec![u64_ty.clone(), u64_ty.clone()],
+        CoreCallOp::NumOverflowingMul(u64_ity),
+    );
+    assert_invalid_call(
+        "omul_tuple_dst",
+        Ty::Tuple { fields: vec![u64_ty.clone(), Ty::Bool] },
+        vec![u64_ty.clone(), u64_ty.clone()],
+        CoreCallOp::NumOverflowingMul(u64_ity),
+    );
+    assert_invalid_call(
+        "omul_bad_arity",
+        Ty::OverflowPair(u64_ity),
+        vec![u64_ty.clone()],
+        CoreCallOp::NumOverflowingMul(u64_ity),
+    );
+
+    // 9. `MemSizeOf { ty }`: `is_sized()`, `is_supported_v2_local()`,
+    // `v2_layout().is_some()`, and `dst_ty == usize_ty`.
+    assert!(
+        call_body(usize_ty(), vec![], CoreCallOp::MemSizeOf { ty: u64_ty.clone() }).is_ok()
+    );
+    assert!(call_body(usize_ty(), vec![], CoreCallOp::MemSizeOf { ty: opt_u64 }).is_ok());
+    let struct_size_body =
+        call_body(usize_ty(), vec![], CoreCallOp::MemSizeOf { ty: pair.clone() }).unwrap();
+    let mut struct_ids = BTreeSet::new();
+    struct_size_body.collect_struct_ids(&mut struct_ids);
+    assert_eq!(struct_ids, BTreeSet::from([77]));
+    let size_term = Terminator::CoreCall {
+        op: CoreCallOp::MemSizeOf { ty: pair.clone() },
+        args: vec![],
+        dst: place(0, vec![]),
+        target: Some(1),
+        unwind: UnwindAction::Continue,
+    };
+    assert_eq!(size_term.ast_nodes(), 2 + pair.ast_nodes() + place(0, vec![]).ast_nodes());
+
+    // Unsized (`!is_sized()`).
+    assert_invalid_call(
+        "sizeof_unsized_slice",
+        usize_ty(),
+        vec![],
+        CoreCallOp::MemSizeOf { ty: Ty::Slice { elem: Box::new(u8_ty()) } },
+    );
+    assert_invalid_call(
+        "sizeof_unsized_str",
+        usize_ty(),
+        vec![],
+        CoreCallOp::MemSizeOf { ty: Ty::Str },
+    );
+    // Sized with `v2_layout` (`Some((8, 3))`), `!is_supported_v2_local()`.
+    let nested_ref = Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(Ty::Bool),
+        }),
+    };
+    assert!(
+        nested_ref.is_sized()
+            && nested_ref.v2_layout().is_some()
+            && !nested_ref.is_supported_v2_local()
+    );
+    assert_invalid_call(
+        "sizeof_unsupported_v2_local",
+        usize_ty(),
+        vec![],
+        CoreCallOp::MemSizeOf { ty: nested_ref },
+    );
+    // Sized + `is_supported_v2_local()`, but `v2_layout().is_none()`
+    // (`(u8, u16)` and `Option<&u8>`).
+    let local_tuple = Ty::Tuple { fields: vec![u8_ty(), u16_ty.clone()] };
+    assert!(
+        local_tuple.is_sized()
+            && local_tuple.is_supported_v2_local()
+            && local_tuple.v2_layout().is_none()
+    );
+    assert_invalid_call(
+        "sizeof_tuple_no_v2_layout",
+        usize_ty(),
+        vec![],
+        CoreCallOp::MemSizeOf { ty: local_tuple.clone() },
+    );
+    let opt_ref = Ty::Option {
+        elem: Box::new(Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) }),
+    };
+    assert!(
+        opt_ref.is_sized() && opt_ref.is_supported_v2_local() && opt_ref.v2_layout().is_none()
+    );
+    assert_invalid_call(
+        "sizeof_option_ref_no_v2_layout",
+        usize_ty(),
+        vec![],
+        CoreCallOp::MemSizeOf { ty: opt_ref },
+    );
+    // Bad destination type (`dst_ty != usize_ty`) and non-empty arguments.
+    assert_invalid_call(
+        "sizeof_bad_dst_width",
+        u32_ty(),
+        vec![],
+        CoreCallOp::MemSizeOf { ty: u64_ty.clone() },
+    );
+    assert_invalid_call(
+        "sizeof_bad_dst_sign",
+        isize_signed,
+        vec![],
+        CoreCallOp::MemSizeOf { ty: u64_ty.clone() },
+    );
+    assert_invalid_call(
+        "sizeof_non_empty_args",
+        usize_ty(),
+        vec![u64_ty.clone()],
+        CoreCallOp::MemSizeOf { ty: u8_ty() },
+    );
+
+    // 10. `MemZeroed`, `MemSizeOfVal`, `StrAsBytes`, `PtrCast`, and
+    // `Int{To,From}{Be,Ne}Bytes`.
+    assert!(call_body(u32_ty(), vec![], CoreCallOp::MemZeroed { ty: u32_ty() }).is_ok());
+    assert!(call_body(pair.clone(), vec![], CoreCallOp::MemZeroed { ty: pair.clone() }).is_ok());
+    assert_invalid_call(
+        "mem_zeroed_overflow_pair",
+        Ty::OverflowPair(u64_ity),
+        vec![],
+        CoreCallOp::MemZeroed { ty: Ty::OverflowPair(u64_ity) },
+    );
+    assert_invalid_call(
+        "mem_zeroed_tuple",
+        local_tuple.clone(),
+        vec![],
+        CoreCallOp::MemZeroed { ty: local_tuple },
+    );
+    assert_invalid_call(
+        "mem_zeroed_vec",
+        Ty::Vec { elem: Box::new(u8_ty()) },
+        vec![],
+        CoreCallOp::MemZeroed { ty: Ty::Vec { elem: Box::new(u8_ty()) } },
+    );
+
+    let shared_str_ty = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Str) };
+    let shared_u8_slice_ty = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+    };
+    let shared_u16_slice_ty = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u16_ty.clone()) }),
+    };
+    assert!(
+        call_body(
+            usize_ty(),
+            vec![shared_str_ty.clone()],
+            CoreCallOp::MemSizeOfVal { pointee: Ty::Str },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            usize_ty(),
+            vec![shared_u16_slice_ty.clone()],
+            CoreCallOp::MemSizeOfVal { pointee: Ty::Slice { elem: Box::new(u16_ty.clone()) } },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            usize_ty(),
+            vec![Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair.clone()) }],
+            CoreCallOp::MemSizeOfVal { pointee: pair },
+        )
+        .is_ok()
+    );
+    assert_invalid_call(
+        "size_of_val_mut_ref",
+        usize_ty(),
+        vec![Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(u32_ty()) }],
+        CoreCallOp::MemSizeOfVal { pointee: u32_ty() },
+    );
+
+    assert!(
+        call_body(shared_u8_slice_ty.clone(), vec![shared_str_ty.clone()], CoreCallOp::StrAsBytes)
+            .is_ok()
+    );
+    assert_invalid_call(
+        "str_as_bytes_bad_arg",
+        shared_u8_slice_ty,
+        vec![shared_u16_slice_ty],
+        CoreCallOp::StrAsBytes,
+    );
+
+    let raw_const_u16_slice = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u16_ty.clone()) }),
+    };
+    let raw_const_u8 = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(u8_ty()),
+    };
+    let raw_mut_u32 = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(u32_ty()),
+    };
+    let raw_mut_u8 = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(u8_ty()),
+    };
+    assert!(
+        call_body(
+            raw_const_u8.clone(),
+            vec![raw_const_u16_slice.clone()],
+            CoreCallOp::PtrCast { mutability: Mutability::Shared },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            raw_mut_u8.clone(),
+            vec![raw_mut_u32],
+            CoreCallOp::PtrCast { mutability: Mutability::Mut },
+        )
+        .is_ok()
+    );
+    assert_invalid_call(
+        "ptr_cast_mut_mismatch",
+        raw_const_u8,
+        vec![Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u32_ty()) }],
+        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+    );
+    assert_invalid_call(
+        "ptr_cast_const_to_mut_via_shared_op",
+        raw_mut_u8.clone(),
+        vec![Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty()) }],
+        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+    );
+    assert_invalid_call(
+        "ptr_cast_const_to_mut_via_mut_op",
+        raw_mut_u8,
+        vec![Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty()) }],
+        CoreCallOp::PtrCast { mutability: Mutability::Mut },
+    );
+    assert_invalid_call(
+        "ptr_cast_unsized_dst",
+        raw_const_u16_slice.clone(),
+        vec![raw_const_u16_slice],
+        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+    );
+
+    let u32_ity = IntTy { width: IntWidth::I32, signed: false };
+    let u32_bytes = Ty::Array { elem: Box::new(u8_ty()), len: 4 };
+    assert!(
+        call_body(
+            u32_bytes.clone(),
+            vec![u32_ty()],
+            CoreCallOp::IntToBeBytes { int_ty: u32_ity },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            u32_ty(),
+            vec![u32_bytes.clone()],
+            CoreCallOp::IntFromBeBytes { int_ty: u32_ity },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            u32_bytes.clone(),
+            vec![u32_ty()],
+            CoreCallOp::IntToNeBytes { int_ty: u32_ity },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            u32_ty(),
+            vec![u32_bytes],
+            CoreCallOp::IntFromNeBytes { int_ty: u32_ity },
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn raw_ptr_core_calls_enforce_move_definitely_disjoint() {
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let raw_const_u32 =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty.clone()) };
+    let raw_mut_u32 =
+        Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u32_ty.clone()) };
+    let pair_ptr_ty = Ty::Tuple { fields: vec![raw_const_u32.clone()] };
+    let mk_body = |local_tys: Vec<Ty>, op: CoreCallOp, args: Vec<Operand>, dst_local: u32| {
+        Body::try_new(
+            1,
+            true,
+            local_tys,
+            vec![
+                Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args,
+                        dst: Place { local: dst_local, projection: Vec::new() },
+                        target: Some(1),
+                        unwind: UnwindAction::Continue,
+                    },
+                },
+                Block { statements: Vec::new(), terminator: Terminator::Ret },
+            ],
+            "demo::ptr_move_disjoint".into(),
+        )
+    };
+
+    // 1. Projected `CopyPlace` is accepted (matches
+    //    `moveDefinitelyDisjoint`).
+    assert!(
+        mk_body(
+            vec![u32_ty.clone(), pair_ptr_ty.clone()],
+            CoreCallOp::PtrReadUnaligned {
+                mutability: Mutability::Shared,
+                ty: u32_ty.clone(),
+            },
+            vec![Operand::CopyPlace {
+                place: Place {
+                    local: 1,
+                    projection: vec![PlaceElem::Field {
+                        index: 0,
+                        ty: raw_const_u32.clone(),
+                    }],
+                },
+            }],
+            0,
+        )
+        .is_ok()
+    );
+
+    // 2. Projected `MovePlace` is rejected fail-closed.
+    let err_mp = mk_body(
+        vec![u32_ty.clone(), pair_ptr_ty],
+        CoreCallOp::PtrReadUnaligned {
+            mutability: Mutability::Shared,
+            ty: u32_ty.clone(),
+        },
+        vec![Operand::MovePlace {
+            place: Place {
+                local: 1,
+                projection: vec![PlaceElem::Field { index: 0, ty: raw_const_u32 }],
+            },
+        }],
+        0,
+    )
+    .unwrap_err();
+    assert!(err_mp.contains("projected MovePlace"), "{err_mp}");
+
+    // 3. `dst.local` aliasing a `Move` operand is rejected fail-closed.
+    let raw_mut_unit =
+        Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Unit) };
+    let err_alias = mk_body(
+        vec![Ty::Unit, raw_mut_unit],
+        CoreCallOp::PtrWriteUnaligned { ty: Ty::Unit },
+        vec![Operand::Copy { local: 1 }, Operand::Move { local: 0 }],
+        0,
+    )
+    .unwrap_err();
+    assert!(err_alias.contains("aliases a Move operand"), "{err_alias}");
+
+    // 4. Duplicate `Move` operand local is rejected fail-closed.
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let err_dup = mk_body(
+        vec![Ty::Unit, raw_mut_u32, usize_ty],
+        CoreCallOp::PtrCopyNonoverlapping {
+            src_mutability: Mutability::Mut,
+            elem: u32_ty,
+        },
+        vec![
+            Operand::Move { local: 1 },
+            Operand::Move { local: 1 },
+            Operand::Copy { local: 2 },
+        ],
+        0,
+    )
+    .unwrap_err();
+    assert!(err_dup.contains("duplicate Move operand"), "{err_dup}");
+}
