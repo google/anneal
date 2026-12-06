@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       98cb5a428950ad922b45b67db99eab92b1e320e273cfbe5d490f84f92da42c43 -->
+       bbfc074eb251c2f34ca3d713f4c5cea08f04d307c09abecb26dc08146c6645a1 -->
 
 # Anneal Semantics Profile Card
 
@@ -40,12 +40,12 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `98cb5a428950ad922b45b67db99eab92b1e320e273cfbe5d490f84f92da42c43` |
+| Canonical Content Hash (`SHA-256`) | `bbfc074eb251c2f34ca3d713f4c5cea08f04d307c09abecb26dc08146c6645a1` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
 | Profile v2 Identifier | `mir-profile-v2` (`mirProfileVersion = 2`, experimental, domain-relativized correspondence) |
-| Tracked Semantic Sources | `42` `trusted/lean/` files (`29` `Trusted/Mir*`), `6` `trusted/correspondence/` adapters, `36` `correspondence/` proof modules (per-file SHA-256 digests emitted on demand via `--json`) |
+| Tracked Semantic Sources | `42` `trusted/lean/` files (`29` `Trusted/Mir*`), `6` `trusted/correspondence/` adapters, `44` `correspondence/` proof modules (per-file SHA-256 digests emitted on demand via `--json`) |
 
 Recompute the canonical content hash locally:
 
@@ -243,7 +243,7 @@ refinement** policy (see
   `trusted/correspondence/`):
   `Correspondence.lean`, `Codec.lean`, `Config.lean`, `Eval.lean`,
   `Simulation.lean`, `State.lean`.
-- **Correspondence proof modules** (`36` files in
+- **Correspondence proof modules** (`44` files in
   `correspondence/`): exact per-file SHA-256 digests are emitted on
   demand via `python3 -I -B ci/generate_semantics_profile_card.py --json`
   (`source_closure_sha256`).
