@@ -5445,6 +5445,1067 @@ def validate_catalog_invariants(
     return errors
 
 
+DIFF_CONE_ALL_FALLBACK_FILES: frozenset[str] = frozenset(
+    {
+        "ci/check_guard_mutation.py",
+        "flake.nix",
+        "flake.lock",
+        "trusted/root-manifest.sha256",
+        "trusted/toolchain-epoch-lock.json",
+    }
+)
+DIFF_CONE_ALL_FALLBACK_PREFIXES: tuple[str, ...] = ("trusted/locks/",)
+DIFF_CONE_LEAN_ALL_FALLBACK_FILES: frozenset[str] = frozenset(
+    {
+        "trusted/lean/lean-toolchain",
+        "trusted/lean/foundation-lock.json",
+    }
+)
+DIFF_CONE_EXTRACT_FALLBACK_FILES: frozenset[str] = frozenset(
+    {
+        ".cargo",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        "trusted/rustc-capture/Cargo.toml",
+    }
+)
+DIFF_CONE_EXTRACT_CORE_FILES: frozenset[str] = frozenset(
+    {
+        "trusted/rustc-capture/src/lib.rs",
+        "trusted/rustc-capture/src/main.rs",
+        "trusted/rustc-capture/src/driver.rs",
+        "trusted/rustc-capture/src/extract/mod.rs",
+    }
+)
+DIFF_CONE_EXTRACT_CORE_PREFIXES: tuple[str, ...] = (
+    "trusted/rustc-capture/src/ir/",
+    "trusted/rustc-capture/src/capture/",
+)
+DIFF_CONE_KNOWN_NON_GUARD_TRUSTED_PREFIXES: tuple[str, ...] = (
+    "trusted/anneal-tcb-verify/",
+    "trusted/audit/src/",
+    "trusted/cargo-anneal/",
+    "trusted/core-verified/",
+    "trusted/correspondence/",
+    "trusted/mir-ir/",
+)
+DIFF_CONE_KNOWN_NON_GUARD_TRUSTED_FILES: frozenset[str] = frozenset(
+    {"trusted/audit/Cargo.toml"}
+)
+DIFF_CONE_KNOWN_NON_MIR_LEAN_PREFIXES: tuple[str, ...] = (
+    "Trusted/CppSemantics/",
+    "Trusted/Framework/",
+)
+DIFF_CONE_KNOWN_NON_MIR_LEAN_MODULES: frozenset[str] = frozenset(
+    {
+        "Trusted/CppAst",
+        "Trusted/CppSemantics",
+        "Trusted/Framework",
+        "Trusted/MirAst/TargetProfile",
+        "Trusted/MirSemantics/CanaryFixtures",
+        "Trusted/MirSemantics",
+    }
+)
+DIFF_CONE_ROOT_BUILD_FILES: frozenset[str] = frozenset(
+    {
+        ".cargo",
+        "Cargo.toml",
+        "Cargo.lock",
+        "flake.nix",
+        "flake.lock",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+    }
+)
+DIFF_CONE_ROOT_BUILD_PREFIXES: tuple[str, ...] = (".cargo/",)
+
+_GIT_SHA_RE = re.compile(r"[0-9a-f]{40,64}")
+
+
+@dataclass(frozen=True)
+class DiffConeSelection:
+    """Fail-closed guard selection derived from a `--diff-base` git diff."""
+
+    diff_base: str
+    base_sha: str
+    merge_base_sha: str
+    committed_only: bool
+    suite: str
+    changed_files: tuple[str, ...]
+    mir_guards: tuple[MirSemanticsGuard, ...]
+    audit_guards: tuple[AuditHeaderGuard, ...]
+    boundary_guards: tuple[AuditBoundaryGuard, ...]
+    extract_guards: tuple[ExtractGuard, ...]
+    catalog_totals: dict[str, int]
+    full_fallback_suites: tuple[str, ...]
+    reasons: tuple[str, ...]
+    guard_reasons: dict[str, tuple[str, ...]]
+    file_reasons: dict[str, tuple[str, ...]]
+    excluded_by_suite: dict[str, int]
+
+    def selected_total(self, *, lean_only: bool = False) -> int:
+        ext_count = 0 if lean_only else len(self.extract_guards)
+        return (
+            len(self.mir_guards)
+            + len(self.audit_guards)
+            + len(self.boundary_guards)
+            + ext_count
+        )
+
+    def catalog_total(self, *, lean_only: bool = False) -> int:
+        ext_total = 0 if lean_only else self.catalog_totals["extract_guards"]
+        return (
+            self.catalog_totals["mir_semantics"]
+            + self.catalog_totals["audit_headers"]
+            + self.catalog_totals["audit_boundary"]
+            + ext_total
+        )
+
+    def to_report_dict(self, *, lean_only: bool = False) -> dict[str, object]:
+        ext_selected = 0 if lean_only else len(self.extract_guards)
+        effective_totals = dict(self.catalog_totals)
+        if lean_only:
+            effective_totals["extract_guards"] = 0
+        return {
+            "diff_base": self.diff_base,
+            "base_sha": self.base_sha,
+            "merge_base_sha": self.merge_base_sha,
+            "committed_only": self.committed_only,
+            "lean_only": lean_only,
+            "suite": self.suite,
+            "changed_files": list(self.changed_files),
+            "selected_total": self.selected_total(lean_only=lean_only),
+            "catalog_total": self.catalog_total(lean_only=lean_only),
+            "selected_by_suite": {
+                "mir_semantics": len(self.mir_guards),
+                "audit_headers": len(self.audit_guards),
+                "audit_boundary": len(self.boundary_guards),
+                "extract_guards": ext_selected,
+            },
+            "catalog_totals": effective_totals,
+            "full_fallback_suites": list(self.full_fallback_suites),
+            "reasons": list(self.reasons),
+            "file_reasons": {
+                k: list(v) for k, v in sorted(self.file_reasons.items())
+            },
+            "excluded_by_suite": dict(self.excluded_by_suite),
+        }
+
+
+def _validate_git_ref(ref: str) -> str:
+    """Validate `--diff-base` git ref fail-closed against flag injection."""
+    if not isinstance(ref, str) or not ref:
+        raise ValueError("--diff-base must be a non-empty git ref")
+    if ref.startswith("-"):
+        raise ValueError(
+            f"invalid --diff-base ref {ref!r}: must not start with '-'"
+        )
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in ref):
+        raise ValueError(
+            f"invalid --diff-base ref {ref!r}: must not contain whitespace "
+            "or control characters"
+        )
+    if ".." in ref:
+        raise ValueError(
+            f"invalid --diff-base ref {ref!r}: revision ranges ('..') are "
+            "not allowed"
+        )
+    return ref
+
+
+def _run_git_bytes(
+    anneal_root: Path,
+    git_args: list[str],
+    *,
+    timeout_sec: int,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run git without shell interpolation and immune to ambient path config."""
+    try:
+        return subprocess.run(
+            [
+                "git",
+                "-c",
+                "diff.relative=false",
+                "-c",
+                "core.quotepath=false",
+                "-C",
+                str(anneal_root),
+                *git_args,
+            ],
+            capture_output=True,
+            check=False,
+            timeout=timeout_sec,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"failed to execute git: {exc}") from exc
+
+
+def _parse_git_nul_paths(raw: bytes, *, context: str) -> list[str]:
+    """Decode NUL-delimited git output strictly as POSIX relative paths."""
+    if not raw:
+        return []
+    paths: list[str] = []
+    for entry in raw.split(b"\x00"):
+        if not entry:
+            continue
+        try:
+            decoded = entry.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise RuntimeError(
+                f"git {context} emitted non-UTF-8 path bytes: {entry!r}"
+            ) from exc
+        paths.append(decoded)
+    return paths
+
+
+def _collect_diff_changed_files(
+    anneal_root: Path,
+    diff_base: str,
+    *,
+    committed_only: bool = False,
+    timeout_sec: int = 60,
+) -> tuple[str, str, tuple[str, ...]]:
+    """Return `(base_sha, merge_base_sha, changed_paths)` relative to `anneal_root`.
+
+    Fails closed (`ValueError` on invalid ref, `RuntimeError` on git failure)
+    rather than silently falling back to an empty diff.
+    """
+    _validate_git_ref(diff_base)
+    top_res = _run_git_bytes(
+        anneal_root, ["rev-parse", "--show-toplevel"], timeout_sec=timeout_sec
+    )
+    if top_res.returncode != 0:
+        err = top_res.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"failed to locate git repository for {anneal_root}: {err}"
+        )
+    git_toplevel = Path(
+        top_res.stdout.decode("utf-8", errors="strict").strip()
+    ).resolve()
+    resolved_root = anneal_root.resolve()
+    try:
+        root_prefix_path = resolved_root.relative_to(git_toplevel)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"--anneal-root {resolved_root} is outside git toplevel "
+            f"{git_toplevel}"
+        ) from exc
+    root_prefix = (
+        ""
+        if root_prefix_path == Path(".")
+        else f"{root_prefix_path.as_posix().rstrip('/')}/"
+    )
+
+    rev_res = _run_git_bytes(
+        anneal_root,
+        ["rev-parse", "--verify", "--end-of-options", f"{diff_base}^{{commit}}"],
+        timeout_sec=timeout_sec,
+    )
+    if rev_res.returncode != 0:
+        err = rev_res.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(
+            f"invalid or unknown --diff-base ref {diff_base!r}: {err}"
+        )
+    base_sha = rev_res.stdout.decode("utf-8", errors="replace").strip()
+    if not _GIT_SHA_RE.fullmatch(base_sha):
+        raise ValueError(
+            f"unexpected git rev-parse output for --diff-base {diff_base!r}: "
+            f"{base_sha!r}"
+        )
+
+    mb_res = _run_git_bytes(
+        anneal_root, ["merge-base", base_sha, "HEAD"], timeout_sec=timeout_sec
+    )
+    if mb_res.returncode != 0:
+        err = mb_res.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"failed to compute git merge-base between {diff_base!r} and HEAD: "
+            f"{err}"
+        )
+    merge_base_sha = mb_res.stdout.decode("utf-8", errors="replace").strip()
+    if not _GIT_SHA_RE.fullmatch(merge_base_sha):
+        raise RuntimeError(
+            f"unexpected git merge-base output for {diff_base!r}: "
+            f"{merge_base_sha!r}"
+        )
+
+    git_cmds: list[tuple[str, list[str]]] = [
+        (
+            "committed branch diff",
+            [
+                "diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                merge_base_sha,
+                "HEAD",
+                "--",
+            ],
+        ),
+    ]
+    if not committed_only:
+        git_cmds.extend(
+            [
+                (
+                    "staged working-tree diff",
+                    [
+                        "diff",
+                        "--no-renames",
+                        "--name-only",
+                        "-z",
+                        "--cached",
+                        "HEAD",
+                        "--",
+                    ],
+                ),
+                (
+                    "unstaged working-tree diff",
+                    ["diff", "--no-renames", "--name-only", "-z", "--"],
+                ),
+                (
+                    "untracked files",
+                    [
+                        "ls-files",
+                        "--others",
+                        "--exclude-standard",
+                        "--full-name",
+                        "-z",
+                        "--",
+                    ],
+                ),
+            ]
+        )
+
+    repo_paths: set[str] = set()
+    for label, cmd in git_cmds:
+        res = _run_git_bytes(git_toplevel, cmd, timeout_sec=timeout_sec)
+        if res.returncode != 0:
+            err = res.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"git {label} failed (rc={res.returncode}): {err}")
+        repo_paths.update(_parse_git_nul_paths(res.stdout, context=label))
+
+    rel_paths: set[str] = set()
+    for p in repo_paths:
+        norm = p
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if not root_prefix:
+            rel_paths.add(norm)
+        elif norm.startswith(root_prefix):
+            rel_paths.add(norm[len(root_prefix):])
+        elif norm in DIFF_CONE_ROOT_BUILD_FILES or norm.startswith(
+            DIFF_CONE_ROOT_BUILD_PREFIXES
+        ):
+            rel_paths.add(norm)
+    return base_sha, merge_base_sha, tuple(sorted(rel_paths))
+
+
+def _build_lean_reverse_import_graph(
+    root_dir: Path,
+) -> tuple[dict[str, set[str]], set[str], list[str]]:
+    """Build reverse-import adjacency map across all `*.lean` files in `root_dir`."""
+    rev: dict[str, set[str]] = {}
+    all_mods: set[str] = set()
+    errors: list[str] = []
+    if root_dir.is_symlink() or not root_dir.is_dir():
+        return rev, all_mods, [f"directory missing or symlink: {root_dir}"]
+    for p in sorted(root_dir.rglob("*.lean")):
+        mod = p.relative_to(root_dir).with_suffix("").as_posix()
+        if p.is_symlink() or not p.is_file():
+            errors.append(f"non-regular or symlinked Lean file: {p}")
+            continue
+        all_mods.add(mod)
+        rev.setdefault(mod, set())
+        try:
+            text = p.read_text(encoding="utf-8")
+            imps = _extract_lean_imports(text)
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            errors.append(f"failed to parse imports in {mod}.lean: {exc}")
+            continue
+        for imp_tok in imps:
+            imp_mod = imp_tok.replace(".", "/")
+            rev.setdefault(imp_mod, set()).add(mod)
+    return rev, all_mods, errors
+
+
+def _reverse_import_closure(
+    rev_graph: dict[str, set[str]],
+    start: str,
+) -> set[str]:
+    """Return `{start}` union all modules transitively importing `start`."""
+    visited = {start}
+    stack = [start]
+    while stack:
+        cur = stack.pop()
+        for nxt in rev_graph.get(cur, ()):
+            if nxt not in visited:
+                visited.add(nxt)
+                stack.append(nxt)
+    return visited
+
+
+def _load_shard_guard_map(
+    anneal_root: Path,
+) -> tuple[dict[str, tuple[str, tuple[str, ...]]], list[str]]:
+    """Map `ci/guard_mutation/<shard>.toml` paths to `(suite_name, guard_ids)`."""
+    cand_dir = anneal_root / "ci/guard_mutation"
+    if cand_dir.is_symlink():
+        return {}, [f"guard_mutation directory is a symlink: {cand_dir}"]
+    shards_dir = cand_dir if cand_dir.is_dir() else GUARD_SHARDS_DIR
+    dir_errs = _validate_guard_shards_dir(shards_dir)
+    if dir_errs:
+        return {}, dir_errs
+    shard_map: dict[str, tuple[str, tuple[str, ...]]] = {}
+    errors: list[str] = []
+    for p in sorted(shards_dir.iterdir()):
+        if not p.name.endswith(".toml"):
+            continue
+        rel = f"ci/guard_mutation/{p.name}"
+        try:
+            if p.name.startswith("mir_"):
+                guards = _load_shard_file(p, MirSemanticsGuard)
+                suite_name = "mir_semantics"
+            elif p.name == "audit_header.toml":
+                guards = _load_shard_file(p, AuditHeaderGuard)
+                suite_name = "audit_headers"
+            elif p.name == "audit_boundary.toml":
+                guards = _load_shard_file(p, AuditBoundaryGuard)
+                suite_name = "audit_boundary"
+            elif p.name.startswith("extract_"):
+                guards = _load_shard_file(
+                    p,
+                    ExtractGuard,
+                    tuple_fields=("allow_unstable_features", "exclude_traits"),
+                )
+                suite_name = "extract_guards"
+            else:
+                continue
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
+        shard_map[rel] = (suite_name, tuple(g.guard_id for g in guards))
+    return shard_map, errors
+
+
+def select_guards_for_changed_files(
+    *,
+    anneal_root: Path,
+    changed_files: tuple[str, ...] | list[str],
+    diff_base: str = "<synthetic>",
+    base_sha: str = "",
+    merge_base_sha: str = "",
+    committed_only: bool = False,
+    suite: str = "all",
+) -> DiffConeSelection:
+    """Conservatively map `changed_files` to the fail-closed guard cone."""
+    anneal_root = Path(os.path.abspath(anneal_root))
+    all_suites: dict[str, tuple] = {
+        "mir_semantics": MIR_SEMANTICS_GUARDS,
+        "audit_headers": AUDIT_HEADER_GUARDS,
+        "audit_boundary": AUDIT_BOUNDARY_GUARDS,
+        "extract_guards": EXTRACT_GUARDS,
+    }
+    catalog_totals = {k: len(v) for k, v in all_suites.items()}
+    guard_lookup = {
+        sname: {g.guard_id: g for g in seq} for sname, seq in all_suites.items()
+    }
+    selected_ids: dict[str, set[str]] = {sname: set() for sname in all_suites}
+    full_fallback_suites: set[str] = set()
+    guard_reasons_acc: dict[str, list[str]] = {}
+    file_reasons_acc: dict[str, list[str]] = {}
+    reasons_acc: list[str] = []
+
+    def _record_reason(target: list[str], reason: str) -> None:
+        if reason not in target:
+            target.append(reason)
+
+    def _add_file_reason(rel: str, reason: str) -> None:
+        _record_reason(file_reasons_acc.setdefault(rel, []), reason)
+
+    def _select_guard_list(
+        suite_name: str,
+        guards: list | tuple,
+        rel: str,
+        reason: str,
+    ) -> None:
+        _add_file_reason(rel, reason)
+        _record_reason(reasons_acc, f"{rel}: {reason}")
+        for g in guards:
+            selected_ids[suite_name].add(g.guard_id)
+            _record_reason(
+                guard_reasons_acc.setdefault(g.guard_id, []),
+                f"{rel} ({reason})",
+            )
+
+    def _fallback_suite(suite_name: str, rel: str, reason: str) -> None:
+        full_fallback_suites.add(suite_name)
+        _select_guard_list(suite_name, all_suites[suite_name], rel, reason)
+
+    def _fallback_all(rel: str, reason: str) -> None:
+        for sname in all_suites:
+            _fallback_suite(sname, rel, reason)
+
+    def _normalize_rel(raw: str) -> str:
+        rel = raw
+        while rel.startswith("./"):
+            rel = rel[2:]
+        return rel
+
+    normalized_files = tuple(sorted({_normalize_rel(p) for p in changed_files}))
+
+    # Lazily compute reverse-import graphs and shard map only when needed.
+    lean_graph_cache: tuple[dict[str, set[str]], set[str], list[str]] | None = None
+    fixture_graph_cache: tuple[dict[str, set[str]], set[str], list[str]] | None = None
+    audit_graph_cache: tuple[dict[str, set[str]], set[str], list[str]] | None = None
+    shard_map_cache: tuple[dict[str, tuple[str, tuple[str, ...]]], list[str]] | None = None
+
+    def _get_lean_graph() -> tuple[dict[str, set[str]], set[str], list[str]]:
+        nonlocal lean_graph_cache
+        if lean_graph_cache is None:
+            lean_graph_cache = _build_lean_reverse_import_graph(
+                anneal_root / "trusted/lean"
+            )
+        return lean_graph_cache
+
+    def _get_fixture_graph() -> tuple[dict[str, set[str]], set[str], list[str]]:
+        nonlocal fixture_graph_cache
+        if fixture_graph_cache is None:
+            fixture_graph_cache = _build_lean_reverse_import_graph(
+                anneal_root / "ci/fixtures/guard_mutation"
+            )
+        return fixture_graph_cache
+
+    def _get_audit_graph() -> tuple[dict[str, set[str]], set[str], list[str]]:
+        nonlocal audit_graph_cache
+        if audit_graph_cache is None:
+            audit_dir = anneal_root / "trusted/audit"
+            rev: dict[str, set[str]] = {}
+            mods: set[str] = set()
+            errs: list[str] = []
+            if audit_dir.is_symlink() or not audit_dir.is_dir():
+                errs.append(f"directory missing or symlink: {audit_dir}")
+            else:
+                for p in sorted(audit_dir.glob("*.lean")):
+                    mod = p.stem
+                    if p.is_symlink() or not p.is_file():
+                        errs.append(f"non-regular or symlinked audit file: {p}")
+                        continue
+                    mods.add(mod)
+                    rev.setdefault(mod, set())
+                    try:
+                        imps = _extract_lean_imports(p.read_text(encoding="utf-8"))
+                    except (OSError, UnicodeDecodeError, ValueError) as exc:
+                        errs.append(f"failed to parse imports in {p.name}: {exc}")
+                        continue
+                    for imp_tok in imps:
+                        rev.setdefault(imp_tok.replace(".", "/"), set()).add(mod)
+            audit_graph_cache = (rev, mods, errs)
+        return audit_graph_cache
+
+    def _get_shard_map() -> tuple[dict[str, tuple[str, tuple[str, ...]]], list[str]]:
+        nonlocal shard_map_cache
+        if shard_map_cache is None:
+            shard_map_cache = _load_shard_guard_map(anneal_root)
+        return shard_map_cache
+
+    base_trusted_set = set(BASE_TRUSTED_MODULES)
+    sem_mod_set = set(SEMANTICS_MODULES)
+
+    for rel in normalized_files:
+        parts = Path(rel).parts
+        if not rel or rel.startswith("/") or ".." in parts:
+            _fallback_all(
+                rel,
+                "fail-closed full fallback: suspicious or relative-traversal path",
+            )
+            continue
+
+        if rel in DIFF_CONE_ALL_FALLBACK_FILES or rel.startswith(
+            DIFF_CONE_ALL_FALLBACK_PREFIXES
+        ):
+            _fallback_all(
+                rel,
+                "fail-closed full fallback: guard-mutation harness or root lock/toolchain changed",
+            )
+            continue
+
+        if rel in DIFF_CONE_LEAN_ALL_FALLBACK_FILES:
+            for sname in ("mir_semantics", "audit_headers", "audit_boundary"):
+                _fallback_suite(
+                    sname,
+                    rel,
+                    "fail-closed Lean fallback: Lean toolchain or foundation lock changed",
+                )
+            continue
+
+        if rel in DIFF_CONE_EXTRACT_FALLBACK_FILES or rel.startswith(".cargo/"):
+            _fallback_suite(
+                "extract_guards",
+                rel,
+                "fail-closed extract_guards fallback: Rust/Cargo build config changed",
+            )
+            continue
+
+        if rel.startswith("ci/guard_mutation/"):
+            shard_map, shard_errs = _get_shard_map()
+            if shard_errs:
+                _fallback_all(
+                    rel,
+                    "fail-closed full fallback: guard shard directory failed to load "
+                    f"({shard_errs[0]})",
+                )
+            elif rel in shard_map:
+                shard_suite, shard_gids = shard_map[rel]
+                matched = [
+                    guard_lookup[shard_suite][gid]
+                    for gid in shard_gids
+                    if gid in guard_lookup[shard_suite]
+                ]
+                if not matched or len(matched) != len(shard_gids):
+                    _fallback_suite(
+                        shard_suite,
+                        rel,
+                        f"fail-closed {shard_suite} fallback: shard {Path(rel).name} "
+                        "diverges from loaded catalog",
+                    )
+                else:
+                    _select_guard_list(
+                        shard_suite,
+                        matched,
+                        rel,
+                        f"guard catalog shard {Path(rel).name} changed ({len(matched)} guards)",
+                    )
+            else:
+                fname = Path(rel).name
+                if fname.startswith("mir_"):
+                    _fallback_suite(
+                        "mir_semantics",
+                        rel,
+                        "fail-closed mir_semantics fallback: deleted or unmapped mir_* shard",
+                    )
+                elif fname.startswith("extract_"):
+                    _fallback_suite(
+                        "extract_guards",
+                        rel,
+                        "fail-closed extract_guards fallback: deleted or unmapped extract_* shard",
+                    )
+                elif fname == "audit_header.toml":
+                    _fallback_suite(
+                        "audit_headers",
+                        rel,
+                        "fail-closed audit_headers fallback: deleted or unmapped audit_header.toml",
+                    )
+                elif fname == "audit_boundary.toml":
+                    _fallback_suite(
+                        "audit_boundary",
+                        rel,
+                        "fail-closed audit_boundary fallback: deleted or unmapped audit_boundary.toml",
+                    )
+                else:
+                    _fallback_all(
+                        rel,
+                        "fail-closed full fallback: unexpected file under ci/guard_mutation/",
+                    )
+            continue
+
+        if rel.startswith("ci/fixtures/guard_mutation/"):
+            fix_rev, fix_mods, fix_errs = _get_fixture_graph()
+            if fix_errs:
+                _fallback_suite(
+                    "mir_semantics",
+                    rel,
+                    "fail-closed mir_semantics fallback: failed to parse fixture imports "
+                    f"({fix_errs[0]})",
+                )
+            elif rel.endswith(".lean"):
+                fix_mod = rel.removeprefix("ci/fixtures/guard_mutation/").removesuffix(".lean")
+                if fix_mod not in fix_mods:
+                    _fallback_suite(
+                        "mir_semantics",
+                        rel,
+                        "fail-closed mir_semantics fallback: missing or deleted guard fixture",
+                    )
+                else:
+                    affected_fix = _reverse_import_closure(fix_rev, fix_mod)
+                    hits_wf_helper = bool(
+                        affected_fix & set(FIXTURE_HELPERS_END_TO_END)
+                    )
+                    matched_mir = [
+                        g
+                        for g in MIR_SEMANTICS_GUARDS
+                        if g.fixture_module in affected_fix
+                        or g.sanity_module in affected_fix
+                        or (g.needs_wf_helper and hits_wf_helper)
+                    ]
+                    if not matched_mir:
+                        _fallback_suite(
+                            "mir_semantics",
+                            rel,
+                            f"fail-closed mir_semantics fallback: unreferenced fixture {fix_mod}.lean",
+                        )
+                    else:
+                        dep_cnt = len(affected_fix) - 1
+                        _select_guard_list(
+                            "mir_semantics",
+                            matched_mir,
+                            rel,
+                            f"guard fixture {fix_mod}.lean (+ {dep_cnt} dependent fixture(s))",
+                        )
+            else:
+                _fallback_suite(
+                    "mir_semantics",
+                    rel,
+                    "fail-closed mir_semantics fallback: non-Lean file under ci/fixtures/guard_mutation/",
+                )
+            continue
+
+        if rel.startswith("trusted/lean/"):
+            if not rel.endswith(".lean"):
+                for sname in ("mir_semantics", "audit_headers", "audit_boundary"):
+                    _fallback_suite(
+                        sname,
+                        rel,
+                        "fail-closed Lean fallback: unmapped non-Lean file under trusted/lean/",
+                    )
+                continue
+            lean_rev, lean_mods, lean_errs = _get_lean_graph()
+            if lean_errs:
+                _fallback_suite(
+                    "mir_semantics",
+                    rel,
+                    "fail-closed mir_semantics fallback: failed to parse trusted/lean imports "
+                    f"({lean_errs[0]})",
+                )
+                continue
+            fix_rev, _fix_mods, fix_errs = _get_fixture_graph()
+            if fix_errs:
+                _fallback_suite(
+                    "mir_semantics",
+                    rel,
+                    "fail-closed mir_semantics fallback: failed to parse fixture imports "
+                    f"({fix_errs[0]})",
+                )
+                continue
+            mod = rel.removeprefix("trusted/lean/").removesuffix(".lean")
+            if mod in base_trusted_set:
+                _fallback_suite(
+                    "mir_semantics",
+                    rel,
+                    f"fail-closed mir_semantics fallback: base trusted Lean module {mod} changed",
+                )
+            elif mod not in lean_mods:
+                _fallback_suite(
+                    "mir_semantics",
+                    rel,
+                    f"fail-closed mir_semantics fallback: missing or deleted trusted/lean module {mod}",
+                )
+            else:
+                closure = _reverse_import_closure(lean_rev, mod)
+                if closure & base_trusted_set:
+                    _fallback_suite(
+                        "mir_semantics",
+                        rel,
+                        f"fail-closed mir_semantics fallback: {mod} reaches base trusted Lean module",
+                    )
+                else:
+                    affected_fixtures: set[str] = set()
+                    for c_mod in closure:
+                        for direct_fix in fix_rev.get(c_mod, ()):
+                            if direct_fix not in affected_fixtures:
+                                affected_fixtures.update(
+                                    _reverse_import_closure(fix_rev, direct_fix)
+                                )
+                    hits_wf_helper = bool(
+                        affected_fixtures & set(FIXTURE_HELPERS_END_TO_END)
+                    )
+                    matched_mir = [
+                        g
+                        for g in MIR_SEMANTICS_GUARDS
+                        if g.target_module in closure
+                        or bool(
+                            closure
+                            & set(SEMANTICS_DOWNSTREAM.get(g.target_module, ()))
+                        )
+                        or g.fixture_module in affected_fixtures
+                        or g.sanity_module in affected_fixtures
+                        or (g.needs_wf_helper and hits_wf_helper)
+                    ]
+                    if matched_mir:
+                        dep_mods = sorted(
+                            m for m in closure if m in sem_mod_set and m != mod
+                        )
+                        extra_mods = sorted(
+                            {g.target_module for g in matched_mir}
+                            - closure
+                        )
+                        detail_parts: list[str] = []
+                        if dep_mods:
+                            detail_parts.append(
+                                f"{len(dep_mods)} transitive dependent semantics "
+                                f"module(s): {', '.join(dep_mods)}"
+                            )
+                        if extra_mods:
+                            detail_parts.append(
+                                f"{len(extra_mods)} fixture/downstream-dependent "
+                                f"module(s): {', '.join(extra_mods)}"
+                            )
+                        if detail_parts:
+                            reason = f"Lean module {mod} + " + "; ".join(detail_parts)
+                        else:
+                            reason = f"direct target Lean module {mod}"
+                        _select_guard_list("mir_semantics", matched_mir, rel, reason)
+                    elif mod in DIFF_CONE_KNOWN_NON_MIR_LEAN_MODULES or mod.startswith(
+                        DIFF_CONE_KNOWN_NON_MIR_LEAN_PREFIXES
+                    ):
+                        _add_file_reason(
+                            rel,
+                            "known non-MIR trusted/lean module with no MIR semantics importers (0 guards)",
+                        )
+                    else:
+                        _fallback_suite(
+                            "mir_semantics",
+                            rel,
+                            f"fail-closed mir_semantics fallback: unmapped Lean module {mod} under trusted/lean/",
+                        )
+            continue
+
+        if rel.startswith("trusted/audit/"):
+            if rel in DIFF_CONE_KNOWN_NON_GUARD_TRUSTED_FILES or rel.startswith(
+                "trusted/audit/src/"
+            ):
+                _add_file_reason(
+                    rel,
+                    "no Lean audit guard impact (Rust audit CLI source)",
+                )
+                continue
+            if rel in (
+                "trusted/audit/SpecPreflight.lean",
+                "trusted/audit/TrustedBoundary.lean",
+            ):
+                audit_rev, audit_mods, audit_errs = _get_audit_graph()
+                mod = Path(rel).stem
+                if audit_errs or mod not in audit_mods:
+                    detail = audit_errs[0] if audit_errs else f"{rel} missing on disk"
+                    for sname in ("audit_headers", "audit_boundary"):
+                        _fallback_suite(
+                            sname,
+                            rel,
+                            f"fail-closed audit fallback: {detail}",
+                        )
+                else:
+                    closure = _reverse_import_closure(audit_rev, mod)
+                    target_files = {f"trusted/audit/{m}.lean" for m in closure}
+                    matched_hdr = [
+                        g for g in AUDIT_HEADER_GUARDS if g.target_file in target_files
+                    ]
+                    matched_bnd = [
+                        g for g in AUDIT_BOUNDARY_GUARDS if g.target_file in target_files
+                    ]
+                    if not matched_hdr and not matched_bnd:
+                        for sname in ("audit_headers", "audit_boundary"):
+                            _fallback_suite(
+                                sname,
+                                rel,
+                                f"fail-closed audit fallback: {rel} matched 0 audit guards",
+                            )
+                    else:
+                        dep_audit = sorted(m for m in closure if m != mod)
+                        suffix = (
+                            f" + transitive audit importer(s): {', '.join(dep_audit)}"
+                            if dep_audit
+                            else ""
+                        )
+                        if matched_hdr:
+                            _select_guard_list(
+                                "audit_headers",
+                                matched_hdr,
+                                rel,
+                                f"audit Lean module {mod}{suffix}",
+                            )
+                        if matched_bnd:
+                            _select_guard_list(
+                                "audit_boundary",
+                                matched_bnd,
+                                rel,
+                                f"audit Lean module {mod}{suffix}",
+                            )
+            else:
+                for sname in ("audit_headers", "audit_boundary"):
+                    _fallback_suite(
+                        sname,
+                        rel,
+                        f"fail-closed audit fallback: unmapped file under trusted/audit/ ({rel})",
+                    )
+            continue
+
+        if rel.startswith("trusted/rustc-capture/"):
+            if rel in DIFF_CONE_EXTRACT_CORE_FILES or rel.startswith(
+                DIFF_CONE_EXTRACT_CORE_PREFIXES
+            ):
+                reason = (
+                    "fail-closed extract_guards fallback: core shared rustc-capture "
+                    f"module changed ({rel})"
+                )
+            else:
+                reason = (
+                    "fail-closed extract_guards fallback: rustc-capture file changed "
+                    f"({rel})"
+                )
+            _fallback_suite("extract_guards", rel, reason)
+            continue
+
+        if rel in DIFF_CONE_KNOWN_NON_GUARD_TRUSTED_FILES or rel.startswith(
+            DIFF_CONE_KNOWN_NON_GUARD_TRUSTED_PREFIXES
+        ):
+            _add_file_reason(
+                rel,
+                "no guard-mutation coverage for this trusted/ crate",
+            )
+            continue
+
+        if rel.startswith("trusted/"):
+            _fallback_all(
+                rel,
+                f"fail-closed full fallback: unmapped trusted/ path changed ({rel})",
+            )
+            continue
+
+        _add_file_reason(rel, "no guard-bearing TCB or harness impact")
+
+    selected_by_suite: dict[str, tuple] = {
+        sname: tuple(
+            g for g in all_suites[sname] if g.guard_id in selected_ids[sname]
+        )
+        for sname in all_suites
+    }
+    excluded_by_suite: dict[str, int] = {}
+    if suite != "all":
+        for sname in list(selected_by_suite):
+            if sname != suite:
+                if selected_by_suite[sname]:
+                    excluded_by_suite[sname] = len(selected_by_suite[sname])
+                selected_by_suite[sname] = ()
+
+    kept_ids = {
+        g.guard_id for seq in selected_by_suite.values() for g in seq
+    }
+    filtered_guard_reasons = {
+        gid: tuple(rlist)
+        for gid, rlist in guard_reasons_acc.items()
+        if gid in kept_ids
+    }
+    filtered_fallbacks = tuple(
+        s
+        for s in (
+            "mir_semantics",
+            "audit_headers",
+            "audit_boundary",
+            "extract_guards",
+        )
+        if s in full_fallback_suites and (suite == "all" or suite == s)
+    )
+
+    return DiffConeSelection(
+        diff_base=diff_base,
+        base_sha=base_sha,
+        merge_base_sha=merge_base_sha,
+        committed_only=committed_only,
+        suite=suite,
+        changed_files=normalized_files,
+        mir_guards=selected_by_suite["mir_semantics"],
+        audit_guards=selected_by_suite["audit_headers"],
+        boundary_guards=selected_by_suite["audit_boundary"],
+        extract_guards=selected_by_suite["extract_guards"],
+        catalog_totals=catalog_totals,
+        full_fallback_suites=filtered_fallbacks,
+        reasons=tuple(reasons_acc),
+        guard_reasons=filtered_guard_reasons,
+        file_reasons={k: tuple(v) for k, v in sorted(file_reasons_acc.items())},
+        excluded_by_suite=excluded_by_suite,
+    )
+
+
+def select_guards_for_diff_base(
+    *,
+    anneal_root: Path,
+    diff_base: str,
+    suite: str = "all",
+    committed_only: bool = False,
+    timeout_sec: int = 60,
+) -> DiffConeSelection:
+    """Compute changed files vs `diff_base` and return the fail-closed guard cone."""
+    anneal_root = Path(os.path.abspath(anneal_root))
+    base_sha, merge_base_sha, changed_files = _collect_diff_changed_files(
+        anneal_root,
+        diff_base,
+        committed_only=committed_only,
+        timeout_sec=timeout_sec,
+    )
+    return select_guards_for_changed_files(
+        anneal_root=anneal_root,
+        changed_files=changed_files,
+        diff_base=diff_base,
+        base_sha=base_sha,
+        merge_base_sha=merge_base_sha,
+        committed_only=committed_only,
+        suite=suite,
+    )
+
+
+def _format_diff_cone_summary(
+    selection: DiffConeSelection,
+    *,
+    lean_only: bool = False,
+) -> str:
+    """Format a human-readable summary of `--diff-base` guard-cone selection."""
+    mode = "committed-only" if selection.committed_only else "committed+working-tree"
+    base_short = selection.base_sha[:12] if selection.base_sha else "n/a"
+    mb_short = selection.merge_base_sha[:12] if selection.merge_base_sha else "n/a"
+    selected_total = selection.selected_total(lean_only=lean_only)
+    catalog_total = selection.catalog_total(lean_only=lean_only)
+    ext_selected = 0 if lean_only else len(selection.extract_guards)
+    ext_total = 0 if lean_only else selection.catalog_totals["extract_guards"]
+    lines: list[str] = [
+        f"Diff-base cone selection (--diff-base {selection.diff_base}, "
+        f"base={base_short}, merge-base={mb_short}, mode={mode}):",
+        f"  Changed files ({len(selection.changed_files)}):",
+    ]
+    if not selection.changed_files:
+        lines.append("    (none)")
+    else:
+        for rel in selection.changed_files:
+            freasons = selection.file_reasons.get(rel, ())
+            reason_str = "; ".join(freasons) if freasons else "unclassified"
+            lines.append(f"    - {rel}: {reason_str}")
+    if selection.full_fallback_suites:
+        lines.append(
+            "  Fail-closed full-suite fallback: "
+            + ", ".join(selection.full_fallback_suites)
+        )
+    if selection.excluded_by_suite:
+        excl = ", ".join(
+            f"{k}={v}" for k, v in sorted(selection.excluded_by_suite.items())
+        )
+        lines.append(
+            f"  Excluded by --suite {selection.suite}: {excl}"
+        )
+    lines.append(
+        f"  Selected guards: {selected_total}/{catalog_total} "
+        f"(mir_semantics={len(selection.mir_guards)}/{selection.catalog_totals['mir_semantics']}, "
+        f"audit_headers={len(selection.audit_guards)}/{selection.catalog_totals['audit_headers']}, "
+        f"audit_boundary={len(selection.boundary_guards)}/{selection.catalog_totals['audit_boundary']}, "
+        f"extract_guards={ext_selected}/{ext_total})"
+    )
+    if lean_only and selection.extract_guards:
+        lines.append(
+            f"  Note: {len(selection.extract_guards)} extract_guards affected "
+            "(excluded under --lean-only)"
+        )
+    return "\n".join(lines)
+
+
 def _parse_shard_spec(spec: str) -> tuple[int, int]:
     """Parse a 1-based `<index>/<total>` shard specification."""
     parts = spec.strip().split("/")
@@ -5527,11 +6588,20 @@ def run_guard_mutation_suite(
     lean_only: bool = False,
     name_filter: str | None = None,
     shard: tuple[int, int] | None = None,
+    diff_base: str | None = None,
+    committed_only: bool = False,
+    _precomputed_cone: DiffConeSelection | None = None,
     jobs: int = 4,
     timeout_sec: int = 60,
 ) -> dict[str, object]:
     """Run baseline verification and all selected single-guard mutations."""
     t_start = time.monotonic()
+    if committed_only and diff_base is None:
+        raise ValueError("--committed-only requires --diff-base")
+    if diff_base is not None and shard is not None:
+        raise ValueError("--diff-base cannot be combined with --shard")
+    if diff_base is not None and name_filter is not None:
+        raise ValueError("--diff-base cannot be combined with --filter")
     if lean_only and suite == "extract_guards":
         raise RuntimeError(
             "--lean-only cannot be combined with --suite extract_guards"
@@ -5548,19 +6618,60 @@ def run_guard_mutation_suite(
             + "\n  - ".join(catalog_errors)
         )
 
-    mir_guards, audit_guards, boundary_guards, extract_guards = _select_guards(
-        suite, name_filter, shard=shard
-    )
+    cone: DiffConeSelection | None = None
+    if diff_base is not None:
+        cone = (
+            _precomputed_cone
+            if _precomputed_cone is not None
+            else select_guards_for_diff_base(
+                anneal_root=anneal_root,
+                diff_base=diff_base,
+                suite=suite,
+                committed_only=committed_only,
+                timeout_sec=timeout_sec,
+            )
+        )
+        mir_guards = list(cone.mir_guards)
+        audit_guards = list(cone.audit_guards)
+        boundary_guards = list(cone.boundary_guards)
+        extract_guards = list(cone.extract_guards)
+    else:
+        mir_guards, audit_guards, boundary_guards, extract_guards = _select_guards(
+            suite, name_filter, shard=shard
+        )
     need_lean = bool(mir_guards or audit_guards or boundary_guards)
-    if lean_only and not need_lean:
-        raise RuntimeError(
-            f"no Lean guards matched suite={suite!r} filter={name_filter!r} "
-            "under --lean-only"
-        )
-    if not need_lean and not extract_guards:
-        raise RuntimeError(
-            f"no guards matched suite={suite!r} filter={name_filter!r}"
-        )
+    if diff_base is not None:
+        assert cone is not None
+        if lean_only and not need_lean and extract_guards:
+            raise RuntimeError(
+                f"--diff-base selected {len(extract_guards)} extract_guards "
+                "and 0 Lean guards, which cannot run under --lean-only"
+            )
+        if not need_lean and not extract_guards:
+            report: dict[str, object] = {
+                "total": 0,
+                "killed": 0,
+                "survived": 0,
+                "errors": 0,
+                "kill_rate_pct": 0.0,
+                "baseline_sec": 0.0,
+                "total_sec": round(time.monotonic() - t_start, 3),
+                "skipped_suites": [],
+                "skipped_reason": None,
+                "results": [],
+                "diff_cone": cone.to_report_dict(lean_only=lean_only),
+            }
+            return report
+    else:
+        if lean_only and not need_lean:
+            raise RuntimeError(
+                f"no Lean guards matched suite={suite!r} filter={name_filter!r} "
+                "under --lean-only"
+            )
+        if not need_lean and not extract_guards:
+            raise RuntimeError(
+                f"no guards matched suite={suite!r} filter={name_filter!r}"
+            )
 
     if need_lean and lean_bin is None:
         raise RuntimeError(
@@ -6099,6 +7210,8 @@ def run_guard_mutation_suite(
     }
     if shard is not None:
         report["shard"] = f"{shard[0]}/{shard[1]}"
+    if cone is not None:
+        report["diff_cone"] = cone.to_report_dict(lean_only=lean_only)
     return report
 
 
@@ -6127,6 +7240,63 @@ def _resolve_lean_binary(explicit: str | Path | None) -> Path:
 
 def _format_summary(report: dict[str, object]) -> str:
     lines: list[str] = []
+    diff_cone = report.get("diff_cone")
+    if isinstance(diff_cone, dict):
+        mode = (
+            "committed-only"
+            if diff_cone.get("committed_only")
+            else "committed+working-tree"
+        )
+        base_sha = str(diff_cone.get("base_sha") or "")
+        mb_sha = str(diff_cone.get("merge_base_sha") or "")
+        sel_by_suite = diff_cone.get("selected_by_suite", {})
+        cat_totals = diff_cone.get("catalog_totals", {})
+        lines.append(
+            f"Diff-base cone selection (--diff-base {diff_cone.get('diff_base')}, "
+            f"base={base_sha[:12] or 'n/a'}, merge-base={mb_sha[:12] or 'n/a'}, "
+            f"mode={mode}):"
+        )
+        changed = diff_cone.get("changed_files", [])
+        file_reasons = diff_cone.get("file_reasons", {})
+        if isinstance(changed, list):
+            lines.append(f"  Changed files ({len(changed)}):")
+            if not changed:
+                lines.append("    (none)")
+            else:
+                for rel in changed:
+                    freasons = (
+                        file_reasons.get(rel, [])
+                        if isinstance(file_reasons, dict)
+                        else []
+                    )
+                    rtxt = "; ".join(freasons) if freasons else "unclassified"
+                    lines.append(f"    - {rel}: {rtxt}")
+        fallbacks = diff_cone.get("full_fallback_suites", [])
+        if isinstance(fallbacks, list) and fallbacks:
+            lines.append(
+                "  Fail-closed full-suite fallback: " + ", ".join(fallbacks)
+            )
+        excluded_by_suite = diff_cone.get("excluded_by_suite", {})
+        if isinstance(excluded_by_suite, dict) and excluded_by_suite:
+            excl = ", ".join(
+                f"{k}={v}" for k, v in sorted(excluded_by_suite.items())
+            )
+            lines.append(
+                f"  Excluded by --suite {diff_cone.get('suite')}: {excl}"
+            )
+        if isinstance(sel_by_suite, dict) and isinstance(cat_totals, dict):
+            lines.append(
+                f"  Selected guards: {diff_cone.get('selected_total')}/"
+                f"{diff_cone.get('catalog_total')} "
+                f"(mir_semantics={sel_by_suite.get('mir_semantics', 0)}/"
+                f"{cat_totals.get('mir_semantics', 0)}, "
+                f"audit_headers={sel_by_suite.get('audit_headers', 0)}/"
+                f"{cat_totals.get('audit_headers', 0)}, "
+                f"audit_boundary={sel_by_suite.get('audit_boundary', 0)}/"
+                f"{cat_totals.get('audit_boundary', 0)}, "
+                f"extract_guards={sel_by_suite.get('extract_guards', 0)}/"
+                f"{cat_totals.get('extract_guards', 0)})"
+            )
     for entry in report["results"]:  # type: ignore[index]
         lines.append(
             f"[{entry['status']:8s}] ({entry['suite']:14s}) "
@@ -6137,12 +7307,19 @@ def _format_summary(report: dict[str, object]) -> str:
     if isinstance(skipped, list) and skipped:
         reason = report.get("skipped_reason") or "toolchain unavailable"
         lines.append(f"Skipped suites ({reason}): {', '.join(skipped)}")
-    lines.append(
-        f"Guard-mutation summary: {report['killed']}/{report['total']} killed "
-        f"({report['kill_rate_pct']:.1f}%), {report['survived']} survived, "
-        f"{report['errors']} errors "
-        f"(baseline {report['baseline_sec']:.2f}s, total {report['total_sec']:.2f}s)"
-    )
+    if isinstance(diff_cone, dict) and report["total"] == 0:
+        lines.append(
+            "Guard-mutation summary: 0/0 guards selected by --diff-base "
+            f"(no affected guards; baseline {report['baseline_sec']:.2f}s, "
+            f"total {report['total_sec']:.2f}s)"
+        )
+    else:
+        lines.append(
+            f"Guard-mutation summary: {report['killed']}/{report['total']} killed "
+            f"({report['kill_rate_pct']:.1f}%), {report['survived']} survived, "
+            f"{report['errors']} errors "
+            f"(baseline {report['baseline_sec']:.2f}s, total {report['total_sec']:.2f}s)"
+        )
     return "\n".join(lines)
 
 
@@ -6229,11 +7406,69 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--diff-base",
+        type=str,
+        default=None,
+        help=(
+            "Developer-only option: select only the fail-closed guard cone "
+            "affected by changes relative to <git-ref> (`<git-ref>...HEAD` "
+            "plus uncommitted/untracked working-tree files unless "
+            "--committed-only is set). Cannot be combined with --shard or "
+            "--filter."
+        ),
+    )
+    parser.add_argument(
+        "--committed-only",
+        action="store_true",
+        help=(
+            "With --diff-base, ignore uncommitted/untracked working-tree "
+            "changes and inspect only `<diff-base>...HEAD`."
+        ),
+    )
+    parser.add_argument(
+        "--list-selected",
+        action="store_true",
+        help=(
+            "With --diff-base, validate static catalog invariants, print the "
+            "selected guard cone and selection reasons, and exit 0."
+        ),
+    )
+    parser.add_argument(
         "--list",
         action="store_true",
         help="Validate static catalog invariants, list all guards, and exit.",
     )
     args = parser.parse_args(argv)
+    if args.committed_only and args.diff_base is None:
+        print(
+            "ERROR: --committed-only requires --diff-base",
+            file=sys.stderr,
+        )
+        return 2
+    if args.list_selected and args.diff_base is None:
+        print(
+            "ERROR: --list-selected requires --diff-base",
+            file=sys.stderr,
+        )
+        return 2
+    if args.diff_base is not None and args.shard is not None:
+        print(
+            "ERROR: --diff-base cannot be combined with --shard",
+            file=sys.stderr,
+        )
+        return 2
+    if args.diff_base is not None and args.name_filter is not None:
+        print(
+            "ERROR: --diff-base cannot be combined with --filter",
+            file=sys.stderr,
+        )
+        return 2
+    if args.diff_base is not None:
+        try:
+            _validate_git_ref(args.diff_base)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     shard: tuple[int, int] | None = None
     if args.shard is not None:
         try:
@@ -6247,6 +7482,66 @@ def main(argv: list[str] | None = None) -> int:
         if args.json_out is not None
         else None
     )
+
+    if args.diff_base is not None and (args.list_selected or args.list):
+        if args.lean_only and args.suite == "extract_guards":
+            print(
+                "ERROR: --lean-only cannot be combined with "
+                "--suite extract_guards",
+                file=sys.stderr,
+            )
+            return 1
+        errors = validate_catalog_invariants(
+            anneal_root, lean_only=args.lean_only
+        )
+        if errors:
+            for err in errors:
+                print(f"ERROR: {err}", file=sys.stderr)
+            return 1
+        try:
+            cone = select_guards_for_diff_base(
+                anneal_root=anneal_root,
+                diff_base=args.diff_base,
+                suite=args.suite,
+                committed_only=args.committed_only,
+                timeout_sec=args.timeout_sec,
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"FAIL: {exc}", file=sys.stderr)
+            return 1
+        print(_format_diff_cone_summary(cone, lean_only=args.lean_only))
+        need_lean_cone = bool(
+            cone.mir_guards or cone.audit_guards or cone.boundary_guards
+        )
+        if args.lean_only and not need_lean_cone and cone.extract_guards:
+            print(
+                f"ERROR: --diff-base selected {len(cone.extract_guards)} "
+                "extract_guards and 0 Lean guards, which cannot run under "
+                "--lean-only",
+                file=sys.stderr,
+            )
+            return 1
+        listed_ext = () if args.lean_only else cone.extract_guards
+        for suite_label, seq in (
+            ("mir_semantics", cone.mir_guards),
+            ("audit_headers", cone.audit_guards),
+            ("audit_boundary", cone.boundary_guards),
+            ("extract_guards", listed_ext),
+        ):
+            for g in seq:
+                greasons = cone.guard_reasons.get(g.guard_id, ())
+                rtxt = f"  [{'; '.join(greasons)}]" if greasons else ""
+                print(f"{suite_label:14s} {g.guard_id:42s} {g.target_file}{rtxt}")
+        if args.lean_only and cone.extract_guards:
+            print("Skipped suites (--lean-only requested): extract_guards")
+        print(
+            f"Selected guards: {cone.selected_total(lean_only=args.lean_only)}/"
+            f"{cone.catalog_total(lean_only=args.lean_only)}"
+        )
+        return 0
 
     if args.list:
         if args.lean_only and args.suite == "extract_guards":
@@ -6292,10 +7587,39 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Total cataloged guards: {total}")
         return 0
 
-    mir_g, audit_g, boundary_g, _ = _select_guards(
-        args.suite, args.name_filter, shard=shard
-    )
-    need_lean = bool(mir_g or audit_g or boundary_g)
+    precomputed_cone: DiffConeSelection | None = None
+    if args.diff_base is not None:
+        if args.lean_only and args.suite == "extract_guards":
+            print(
+                "FAIL: --lean-only cannot be combined with "
+                "--suite extract_guards",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            precomputed_cone = select_guards_for_diff_base(
+                anneal_root=anneal_root,
+                diff_base=args.diff_base,
+                suite=args.suite,
+                committed_only=args.committed_only,
+                timeout_sec=args.timeout_sec,
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"FAIL: {exc}", file=sys.stderr)
+            return 1
+        need_lean = bool(
+            precomputed_cone.mir_guards
+            or precomputed_cone.audit_guards
+            or precomputed_cone.boundary_guards
+        )
+    else:
+        mir_g, audit_g, boundary_g, _ = _select_guards(
+            args.suite, args.name_filter, shard=shard
+        )
+        need_lean = bool(mir_g or audit_g or boundary_g)
     lean_bin = _resolve_lean_binary(args.lean) if need_lean else None
     try:
         report = run_guard_mutation_suite(
@@ -6306,9 +7630,15 @@ def main(argv: list[str] | None = None) -> int:
             lean_only=args.lean_only,
             name_filter=args.name_filter,
             shard=shard,
+            diff_base=args.diff_base,
+            committed_only=args.committed_only,
+            _precomputed_cone=precomputed_cone,
             jobs=args.jobs,
             timeout_sec=args.timeout_sec,
         )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     except (RuntimeError, subprocess.SubprocessError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

@@ -5398,5 +5398,980 @@ class GuardMutationShardTests(unittest.TestCase):
                 )
 
 
+class GuardMutationDiffConeTests(unittest.TestCase):
+    """Verify developer-only `--diff-base` guard-cone selection and fail-closed invariants."""
+
+    @staticmethod
+    def _hermetic_git_env() -> dict[str, str]:
+        env = dict(os.environ)
+        env["GIT_AUTHOR_NAME"] = "Test Author"
+        env["GIT_AUTHOR_EMAIL"] = "test@example.com"
+        env["GIT_COMMITTER_NAME"] = "Test Author"
+        env["GIT_COMMITTER_EMAIL"] = "test@example.com"
+        env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+        return env
+
+    @classmethod
+    def _run_git_hermetic(cls, repo_dir: Path, args: list[str]) -> None:
+        res = subprocess.run(
+            [
+                "git",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
+                *args,
+            ],
+            cwd=repo_dir,
+            env=cls._hermetic_git_env(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise AssertionError(
+                f"git command {args} failed: {res.stdout}\n{res.stderr}"
+            )
+
+    @classmethod
+    def _init_git_repo(cls, repo_dir: Path) -> None:
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["add", "."],
+            ["commit", "-q", "-m", "initial"],
+        ):
+            cls._run_git_hermetic(repo_dir, args)
+
+    @classmethod
+    def _git_commit_all(cls, repo_dir: Path, message: str) -> None:
+        for args in (
+            ["add", "-A"],
+            ["commit", "-q", "-m", message],
+        ):
+            cls._run_git_hermetic(repo_dir, args)
+
+    @staticmethod
+    def _create_git_anneal_root(dest: Path) -> Path:
+        root = _create_isolated_extract_anneal_root(dest)
+        shutil.copytree(
+            ANNEAL_ROOT / "ci/guard_mutation", root / "ci/guard_mutation"
+        )
+        (root / "README.md").write_text("# Test repo\n", encoding="utf-8")
+        return root
+
+    def test_default_invocation_without_diff_base_unchanged(self) -> None:
+        mir, hdr, bnd, ext = check_guard_mutation._select_guards("all", None)
+        self.assertEqual(len(mir), len(check_guard_mutation.MIR_SEMANTICS_GUARDS))
+        self.assertEqual(len(hdr), len(check_guard_mutation.AUDIT_HEADER_GUARDS))
+        self.assertEqual(len(bnd), len(check_guard_mutation.AUDIT_BOUNDARY_GUARDS))
+        self.assertEqual(len(ext), len(check_guard_mutation.EXTRACT_GUARDS))
+
+        with mock.patch.object(
+            check_guard_mutation,
+            "_run_git_bytes",
+            side_effect=AssertionError("git must not run without --diff-base"),
+        ):
+            buf = io.StringIO()
+            with mock.patch.object(sys, "stdout", buf):
+                rc = check_guard_mutation.main(
+                    ["--anneal-root", str(ANNEAL_ROOT), "--list"]
+                )
+        self.assertEqual(rc, 0)
+        expected_total = len(mir) + len(hdr) + len(bnd) + len(ext)
+        self.assertIn(f"Total cataloged guards: {expected_total}", buf.getvalue())
+
+    def test_direct_single_file_edits_select_exact_cone(self) -> None:
+        # CoreDispatchV2.lean -> CoreDispatchV2 + transitive Lean and
+        # GuardRefuteBase-dependent guards, excluding decoupled leaf modules
+        # and audit/extract suites.
+        cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=("trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean",),
+        )
+        selected_mods = {g.target_module for g in cone.mir_guards}
+        for required_mod in (
+            "Trusted/MirSemantics/Step/CoreDispatchV2",
+            "Trusted/MirSemantics/Step/CallsTermV2",
+            "Trusted/MirSemantics/Step/EvalStep",
+            "Trusted/MirSemantics/Boundary",
+            "Trusted/MirSemantics/Contract",
+            # End-to-end fixtures import GuardRefuteBase -> Boundary -> Step ->
+            # CoreDispatchV2.
+            "Trusted/MirSemantics/Ops",
+        ):
+            self.assertIn(required_mod, selected_mods)
+        for excluded_leaf in (
+            "Trusted/MirSemantics/Layout",
+            "Trusted/MirSemantics/Memory",
+            "Trusted/MirSemantics/CoreContracts",
+            "Trusted/MirSemantics/AllocContracts",
+            "Trusted/MirSemantics/Step/PlacesV2",
+            "Trusted/MirSemantics/Step/RvaluesV2",
+            "Trusted/MirSemantics/Step/AssignV2",
+        ):
+            self.assertNotIn(excluded_leaf, selected_mods)
+        self.assertEqual(cone.audit_guards, ())
+        self.assertEqual(cone.boundary_guards, ())
+        self.assertEqual(cone.extract_guards, ())
+        self.assertEqual(cone.full_fallback_suites, ())
+        self.assertLess(
+            len(cone.mir_guards), len(check_guard_mutation.MIR_SEMANTICS_GUARDS)
+        )
+
+        # Leaf Contract.lean -> only Contract guards.
+        contract_cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=("trusted/lean/Trusted/MirSemantics/Contract.lean",),
+        )
+        self.assertEqual(
+            {g.target_module for g in contract_cone.mir_guards},
+            {"Trusted/MirSemantics/Contract"},
+        )
+        self.assertEqual(contract_cone.audit_guards, ())
+        self.assertEqual(contract_cone.boundary_guards, ())
+        self.assertEqual(contract_cone.extract_guards, ())
+
+        # SpecPreflight.lean -> only SpecPreflight audit_headers guards.
+        preflight_cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=("trusted/audit/SpecPreflight.lean",),
+        )
+        self.assertEqual(preflight_cone.mir_guards, ())
+        self.assertEqual(preflight_cone.boundary_guards, ())
+        self.assertEqual(preflight_cone.extract_guards, ())
+        self.assertTrue(preflight_cone.audit_guards)
+        self.assertEqual(
+            {g.target_file for g in preflight_cone.audit_guards},
+            {"trusted/audit/SpecPreflight.lean"},
+        )
+
+        # TrustedBoundary.lean -> TrustedBoundary audit_headers + all
+        # audit_boundary guards.
+        tb_cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=("trusted/audit/TrustedBoundary.lean",),
+        )
+        self.assertEqual(tb_cone.mir_guards, ())
+        self.assertEqual(tb_cone.extract_guards, ())
+        self.assertEqual(
+            {g.target_file for g in tb_cone.audit_guards},
+            {"trusted/audit/TrustedBoundary.lean"},
+        )
+        self.assertEqual(
+            len(tb_cone.boundary_guards),
+            len(check_guard_mutation.AUDIT_BOUNDARY_GUARDS),
+        )
+
+        # Single guard shard edit -> exact guards in that shard.
+        shard_cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=("ci/guard_mutation/mir_step_core_dispatch_v2.toml",),
+        )
+        self.assertEqual(
+            {g.target_module for g in shard_cone.mir_guards},
+            {"Trusted/MirSemantics/Step/CoreDispatchV2"},
+        )
+        self.assertEqual(shard_cone.audit_guards, ())
+        self.assertEqual(shard_cone.boundary_guards, ())
+        self.assertEqual(shard_cone.extract_guards, ())
+
+        # Single fixture edit -> only guards using that fixture.
+        fix_cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=("ci/fixtures/guard_mutation/StepCoreDispatchRefutations.lean",),
+        )
+        self.assertEqual(
+            {g.fixture_module for g in fix_cone.mir_guards},
+            {"StepCoreDispatchRefutations"},
+        )
+        self.assertEqual(fix_cone.audit_guards, ())
+        self.assertEqual(fix_cone.extract_guards, ())
+
+    def test_transitive_lean_and_fixture_imports_pull_dependents(self) -> None:
+        # Bytes.lean pulls in dependent CoreContracts, AllocContracts, State,
+        # Step/*, Boundary, Contract, Layout (LayoutRefutations/LayoutSanity
+        # import Bytes), and GuardRefuteBase-dependent guards, while excluding
+        # Memory (decoupled MemoryRefutations/MemorySanity) and non-MIR suites.
+        bytes_cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=("trusted/lean/Trusted/MirSemantics/Bytes.lean",),
+        )
+        selected_mods = {g.target_module for g in bytes_cone.mir_guards}
+        for dep in (
+            "Trusted/MirSemantics/Bytes",
+            "Trusted/MirSemantics/Layout",
+            "Trusted/MirSemantics/Ops",
+            "Trusted/MirSemantics/Enum",
+            "Trusted/MirSemantics/CoreContracts",
+            "Trusted/MirSemantics/AllocContracts",
+            "Trusted/MirSemantics/State",
+            "Trusted/MirSemantics/Step/V1Core",
+            "Trusted/MirSemantics/Step/PlacesV2",
+            "Trusted/MirSemantics/Step/CoreDispatchV2",
+            "Trusted/MirSemantics/Step/RvaluesV2",
+            "Trusted/MirSemantics/Step/AssignV2",
+            "Trusted/MirSemantics/Step/CallsTermV2",
+            "Trusted/MirSemantics/Step/EvalStep",
+            "Trusted/MirSemantics/Boundary",
+            "Trusted/MirSemantics/Contract",
+        ):
+            self.assertIn(dep, selected_mods)
+        self.assertNotIn("Trusted/MirSemantics/Memory", selected_mods)
+        self.assertEqual(bytes_cone.audit_guards, ())
+        self.assertEqual(bytes_cone.boundary_guards, ())
+        self.assertEqual(bytes_cone.extract_guards, ())
+
+        # GuardRefuteBase.lean pulls in all fixtures transitively importing it,
+        # while leaving decoupled leaf fixtures (Layout, Memory, CoreDispatch)
+        # excluded.
+        base_fix_cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=("ci/fixtures/guard_mutation/GuardRefuteBase.lean",),
+        )
+        base_mods = {g.target_module for g in base_fix_cone.mir_guards}
+        self.assertIn("Trusted/MirSemantics/Ops", base_mods)
+        self.assertIn("Trusted/MirSemantics/Boundary", base_mods)
+        self.assertIn("Trusted/MirSemantics/Step/CallsTermV2", base_mods)
+        self.assertNotIn("Trusted/MirSemantics/Step/CoreDispatchV2", base_mods)
+        self.assertNotIn("Trusted/MirSemantics/Layout", base_mods)
+
+        # Dynamic live import parsing: adding an import in a temp copy expands
+        # the cone.
+        with tempfile.TemporaryDirectory(prefix="anneal-gmut-dynimp-") as tmp:
+            root = self._create_git_anneal_root(Path(tmp) / "anneal")
+            ops_path = root / "trusted/lean/Trusted/MirSemantics/Ops.lean"
+            ops_text = ops_path.read_text(encoding="utf-8")
+            ops_path.write_text(
+                ops_text.replace(
+                    "import Trusted.MirModel",
+                    "import Trusted.MirModel\nimport Trusted.MirSemantics.Contract",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            dyn_cone = check_guard_mutation.select_guards_for_changed_files(
+                anneal_root=root,
+                changed_files=("trusted/lean/Trusted/MirSemantics/Contract.lean",),
+            )
+            self.assertIn(
+                "Trusted/MirSemantics/Ops",
+                {g.target_module for g in dyn_cone.mir_guards},
+            )
+
+    def test_harness_catalog_and_unmapped_trusted_fail_closed(self) -> None:
+        all_suites = (
+            "mir_semantics",
+            "audit_headers",
+            "audit_boundary",
+            "extract_guards",
+        )
+        for path in (
+            "ci/check_guard_mutation.py",
+            "flake.nix",
+            "flake.lock",
+            "trusted/root-manifest.sha256",
+            "trusted/toolchain-epoch-lock.json",
+            "trusted/locks/custom.lock",
+            "trusted/unmapped_tcb_file.lean",
+            "ci/guard_mutation/unexpected.toml",
+            "../outside_traversal.lean",
+        ):
+            with self.subTest(all_fallback=path):
+                cone = check_guard_mutation.select_guards_for_changed_files(
+                    anneal_root=ANNEAL_ROOT,
+                    changed_files=(path,),
+                )
+                self.assertEqual(cone.full_fallback_suites, all_suites)
+                self.assertEqual(
+                    len(cone.mir_guards),
+                    len(check_guard_mutation.MIR_SEMANTICS_GUARDS),
+                )
+                self.assertEqual(
+                    len(cone.audit_guards),
+                    len(check_guard_mutation.AUDIT_HEADER_GUARDS),
+                )
+                self.assertEqual(
+                    len(cone.boundary_guards),
+                    len(check_guard_mutation.AUDIT_BOUNDARY_GUARDS),
+                )
+                self.assertEqual(
+                    len(cone.extract_guards),
+                    len(check_guard_mutation.EXTRACT_GUARDS),
+                )
+
+        # Base trusted Lean modules and unmapped/deleted trusted/lean/*.lean
+        # fall back to all mir_semantics guards.
+        for path in (
+            "trusted/lean/Trusted.lean",
+            "trusted/lean/Trusted/MirAst/Types.lean",
+            "trusted/lean/Trusted/MirModel.lean",
+            "trusted/lean/Trusted/DeletedModule.lean",
+            "ci/guard_mutation/mir_deleted.toml",
+            "ci/fixtures/guard_mutation/MissingFixture.lean",
+            "ci/fixtures/guard_mutation/notes.txt",
+        ):
+            with self.subTest(mir_fallback=path):
+                cone = check_guard_mutation.select_guards_for_changed_files(
+                    anneal_root=ANNEAL_ROOT,
+                    changed_files=(path,),
+                )
+                self.assertEqual(cone.full_fallback_suites, ("mir_semantics",))
+                self.assertEqual(
+                    len(cone.mir_guards),
+                    len(check_guard_mutation.MIR_SEMANTICS_GUARDS),
+                )
+                self.assertEqual(cone.audit_guards, ())
+                self.assertEqual(cone.boundary_guards, ())
+                self.assertEqual(cone.extract_guards, ())
+
+        # Unmapped new Lean file present on disk under trusted/lean/ -> full
+        # mir_semantics.
+        with tempfile.TemporaryDirectory(prefix="anneal-gmut-unmapped-") as tmp:
+            root = self._create_git_anneal_root(Path(tmp) / "anneal")
+            unmapped = root / "trusted/lean/Trusted/UnmappedHelper.lean"
+            unmapped.write_text("import Init.Core\ndef helper : Nat := 1\n", encoding="utf-8")
+            cone = check_guard_mutation.select_guards_for_changed_files(
+                anneal_root=root,
+                changed_files=("trusted/lean/Trusted/UnmappedHelper.lean",),
+            )
+            self.assertEqual(cone.full_fallback_suites, ("mir_semantics",))
+            self.assertEqual(
+                len(cone.mir_guards),
+                len(check_guard_mutation.MIR_SEMANTICS_GUARDS),
+            )
+
+            # Malformed Lean import syntax in trusted/lean/ fails closed to
+            # full mir_semantics.
+            unmapped.write_text("import «unclosed\n", encoding="utf-8")
+            bad_parse_cone = check_guard_mutation.select_guards_for_changed_files(
+                anneal_root=root,
+                changed_files=("trusted/lean/Trusted/MirSemantics/Contract.lean",),
+            )
+            self.assertEqual(bad_parse_cone.full_fallback_suites, ("mir_semantics",))
+            self.assertEqual(
+                len(bad_parse_cone.mir_guards),
+                len(check_guard_mutation.MIR_SEMANTICS_GUARDS),
+            )
+
+            # Malformed fixture import syntax also fails closed to full
+            # mir_semantics when a trusted/lean/ file changes.
+            unmapped.unlink()
+            bad_fix = root / "ci/fixtures/guard_mutation/ContractRefutations.lean"
+            bad_fix.write_text("import «unclosed\n", encoding="utf-8")
+            bad_fix_cone = check_guard_mutation.select_guards_for_changed_files(
+                anneal_root=root,
+                changed_files=("trusted/lean/Trusted/MirSemantics/Contract.lean",),
+            )
+            self.assertEqual(bad_fix_cone.full_fallback_suites, ("mir_semantics",))
+            self.assertEqual(
+                len(bad_fix_cone.mir_guards),
+                len(check_guard_mutation.MIR_SEMANTICS_GUARDS),
+            )
+
+        # Lean toolchain, foundation lock, or unmapped non-Lean under
+        # trusted/lean/ -> all Lean suites.
+        for path in (
+            "trusted/lean/lean-toolchain",
+            "trusted/lean/foundation-lock.json",
+            "trusted/lean/unmapped_config.json",
+        ):
+            with self.subTest(lean_all_fallback=path):
+                cone = check_guard_mutation.select_guards_for_changed_files(
+                    anneal_root=ANNEAL_ROOT,
+                    changed_files=(path,),
+                )
+                self.assertEqual(
+                    cone.full_fallback_suites,
+                    ("mir_semantics", "audit_headers", "audit_boundary"),
+                )
+                self.assertEqual(cone.extract_guards, ())
+
+        # Unmapped file under trusted/audit/ -> full audit_headers +
+        # audit_boundary.
+        for path in (
+            "trusted/audit/library-lock.json",
+            "trusted/audit/NewAuditHelper.lean",
+        ):
+            with self.subTest(audit_fallback=path):
+                cone = check_guard_mutation.select_guards_for_changed_files(
+                    anneal_root=ANNEAL_ROOT,
+                    changed_files=(path,),
+                )
+                self.assertEqual(
+                    cone.full_fallback_suites,
+                    ("audit_headers", "audit_boundary"),
+                )
+                self.assertEqual(cone.mir_guards, ())
+                self.assertEqual(cone.extract_guards, ())
+
+        # Core shared Rust modules, Cargo config, .cargo, ./.cargo/, and
+        # rustc-capture files -> all extract_guards.
+        for path in (
+            "trusted/rustc-capture/src/ir/types.rs",
+            "trusted/rustc-capture/src/lib.rs",
+            "trusted/rustc-capture/src/capture/scope.rs",
+            "trusted/rustc-capture/src/ctfe.rs",
+            "trusted/rustc-capture/Cargo.toml",
+            "Cargo.toml",
+            ".cargo",
+            "./.cargo",
+            "./.cargo/config.toml",
+            "ci/guard_mutation/extract_deleted.toml",
+        ):
+            with self.subTest(extract_fallback=path):
+                cone = check_guard_mutation.select_guards_for_changed_files(
+                    anneal_root=ANNEAL_ROOT,
+                    changed_files=(path,),
+                )
+                self.assertEqual(cone.full_fallback_suites, ("extract_guards",))
+                self.assertEqual(
+                    len(cone.extract_guards),
+                    len(check_guard_mutation.EXTRACT_GUARDS),
+                )
+                self.assertEqual(cone.mir_guards, ())
+                self.assertEqual(cone.audit_guards, ())
+                self.assertEqual(cone.boundary_guards, ())
+
+    def test_zero_tcb_diff_selects_zero_guards_cleanly(self) -> None:
+        cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=(
+                "README.md",
+                "docs/alpha.md",
+                "theory/Anneal/Stdlib/Slice.lean",
+                "trusted/cargo-anneal/src/cli.rs",
+                "trusted/audit/src/repo_audit.rs",
+                "trusted/lean/Trusted/CppSemantics/Eval.lean",
+                "trusted/lean/Trusted/MirSemantics/CanaryFixtures.lean",
+            ),
+        )
+        self.assertEqual(cone.selected_total(), 0)
+        self.assertEqual(cone.full_fallback_suites, ())
+
+    def test_cli_rejects_invalid_diff_base_and_ambiguous_flag_combos(self) -> None:
+        # Flag-like refs, whitespace, ranges, and empty refs fail closed with
+        # exit 2 even when `ANNEAL_ROOT` has no `.git` directory.
+        for bad_ref in (
+            "",
+            "-",
+            "--exec=id",
+            "--upload-pack=sh",
+            "origin/main..HEAD",
+            "origin/main\nHEAD",
+            "origin main",
+        ):
+            with self.subTest(bad_ref=bad_ref):
+                err_buf = io.StringIO()
+                with mock.patch.object(sys, "stderr", err_buf):
+                    rc = check_guard_mutation.main(
+                        [
+                            "--anneal-root",
+                            str(ANNEAL_ROOT),
+                            f"--diff-base={bad_ref}",
+                            "--list-selected",
+                        ]
+                    )
+                self.assertEqual(rc, 2, err_buf.getvalue())
+                self.assertIn("ERROR:", err_buf.getvalue())
+
+        # Ambiguous / invalid CLI flag combinations fail closed with exit 2.
+        for argv, expected_msg in (
+            (
+                ["--anneal-root", str(ANNEAL_ROOT), "--committed-only", "--list"],
+                "--committed-only requires --diff-base",
+            ),
+            (
+                ["--anneal-root", str(ANNEAL_ROOT), "--list-selected"],
+                "--list-selected requires --diff-base",
+            ),
+            (
+                [
+                    "--anneal-root",
+                    str(ANNEAL_ROOT),
+                    "--diff-base",
+                    "HEAD",
+                    "--shard",
+                    "1/6",
+                    "--list-selected",
+                ],
+                "--diff-base cannot be combined with --shard",
+            ),
+            (
+                [
+                    "--anneal-root",
+                    str(ANNEAL_ROOT),
+                    "--diff-base",
+                    "HEAD",
+                    "--filter",
+                    "ops_",
+                    "--list-selected",
+                ],
+                "--diff-base cannot be combined with --filter",
+            ),
+            (
+                [
+                    "--anneal-root",
+                    str(ANNEAL_ROOT),
+                    "--diff-base",
+                    "HEAD",
+                    "--filter",
+                    "",
+                    "--list-selected",
+                ],
+                "--diff-base cannot be combined with --filter",
+            ),
+        ):
+            with self.subTest(argv=argv):
+                err_buf = io.StringIO()
+                with mock.patch.object(sys, "stderr", err_buf):
+                    rc = check_guard_mutation.main(argv)
+                self.assertEqual(rc, 2, err_buf.getvalue())
+                self.assertIn(expected_msg, err_buf.getvalue())
+
+        # Non-git directory fails closed with exit 1.
+        with tempfile.TemporaryDirectory(prefix="anneal-gmut-nongit-") as tmp:
+            root = self._create_git_anneal_root(Path(tmp) / "anneal")
+            err_buf = io.StringIO()
+            with mock.patch.object(sys, "stderr", err_buf):
+                rc = check_guard_mutation.main(
+                    [
+                        "--anneal-root",
+                        str(root),
+                        "--diff-base",
+                        "HEAD",
+                        "--list-selected",
+                    ]
+                )
+            self.assertEqual(rc, 1, err_buf.getvalue())
+
+        # Unresolvable ref inside a hermetic git repo fails closed with exit 2.
+        with tempfile.TemporaryDirectory(prefix="anneal-gmut-badref-") as tmp:
+            root = self._create_git_anneal_root(Path(tmp) / "repo")
+            self._init_git_repo(root)
+            err_buf = io.StringIO()
+            with mock.patch.object(sys, "stderr", err_buf):
+                rc = check_guard_mutation.main(
+                    [
+                        "--anneal-root",
+                        str(root),
+                        "--diff-base=definitely_nonexistent_ref_xyz_99999",
+                        "--list-selected",
+                    ]
+                )
+            self.assertEqual(rc, 2, err_buf.getvalue())
+            self.assertIn("ERROR:", err_buf.getvalue())
+
+    def test_real_git_repo_committed_dirty_untracked_and_execution(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="anneal-gmut-gitrepo-") as tmp:
+            tmp_path = Path(tmp)
+            root = self._create_git_anneal_root(tmp_path / "repo")
+            self._init_git_repo(root)
+            self._run_git_hermetic(root, ["tag", "base-tag"])
+
+            # 1. Zero-TCB edit (README.md): exits 0 without requiring --lean.
+            (root / "README.md").write_text("# Updated\n", encoding="utf-8")
+            self._git_commit_all(root, "docs only")
+            json_zero = tmp_path / "zero.json"
+            out_buf = io.StringIO()
+            with mock.patch.object(sys, "stdout", out_buf):
+                rc = check_guard_mutation.main(
+                    [
+                        "--anneal-root",
+                        str(root),
+                        "--diff-base",
+                        "base-tag",
+                        "--json-out",
+                        str(json_zero),
+                    ]
+                )
+            self.assertEqual(rc, 0, out_buf.getvalue())
+            self.assertIn("0/0 guards selected by --diff-base", out_buf.getvalue())
+            zero_report = json.loads(json_zero.read_text(encoding="utf-8"))
+            self.assertEqual(zero_report["total"], 0)
+            self.assertEqual(zero_report["diff_cone"]["selected_total"], 0)
+            self.assertEqual(
+                zero_report["diff_cone"]["changed_files"], ["README.md"]
+            )
+
+            # 2. Dirty working-tree edit to Contract.lean is picked up by
+            #    default, but ignored under --committed-only.
+            contract_file = root / "trusted/lean/Trusted/MirSemantics/Contract.lean"
+            contract_file.write_text(
+                contract_file.read_text(encoding="utf-8") + "\n-- dirty comment\n",
+                encoding="utf-8",
+            )
+            dirty_cone = check_guard_mutation.select_guards_for_diff_base(
+                anneal_root=root, diff_base="base-tag", committed_only=False
+            )
+            self.assertEqual(
+                {g.target_module for g in dirty_cone.mir_guards},
+                {"Trusted/MirSemantics/Contract"},
+            )
+            committed_cone = check_guard_mutation.select_guards_for_diff_base(
+                anneal_root=root, diff_base="base-tag", committed_only=True
+            )
+            self.assertEqual(committed_cone.selected_total(), 0)
+
+            # 3. Untracked file under trusted/lean/ triggers fail-closed
+            #    fallback.
+            untracked = root / "trusted/lean/Trusted/UntrackedHelper.lean"
+            untracked.write_text("import Init.Core\n", encoding="utf-8")
+            untracked_cone = check_guard_mutation.select_guards_for_diff_base(
+                anneal_root=root, diff_base="base-tag", committed_only=False
+            )
+            self.assertEqual(
+                untracked_cone.full_fallback_suites, ("mir_semantics",)
+            )
+            self.assertEqual(
+                len(untracked_cone.mir_guards),
+                len(check_guard_mutation.MIR_SEMANTICS_GUARDS),
+            )
+            untracked.unlink()
+
+            # 4. Extract-only edit under --lean-only fails closed (never
+            #    silent 0/0).
+            ctfe_file = root / "trusted/rustc-capture/src/ctfe.rs"
+            orig_ctfe = ctfe_file.read_text(encoding="utf-8")
+            # Temporarily reset Contract.lean so only ctfe.rs is dirty.
+            self._run_git_hermetic(
+                root,
+                [
+                    "checkout",
+                    "--",
+                    "trusted/lean/Trusted/MirSemantics/Contract.lean",
+                ],
+            )
+            ctfe_file.write_text(orig_ctfe + "\n// dirty ctfe\n", encoding="utf-8")
+            err_buf = io.StringIO()
+            out_buf = io.StringIO()
+            with (
+                mock.patch.object(sys, "stdout", out_buf),
+                mock.patch.object(sys, "stderr", err_buf),
+            ):
+                rc = check_guard_mutation.main(
+                    [
+                        "--anneal-root",
+                        str(root),
+                        "--diff-base",
+                        "base-tag",
+                        "--lean-only",
+                        "--list-selected",
+                    ]
+                )
+            self.assertEqual(rc, 1, out_buf.getvalue() + err_buf.getvalue())
+            self.assertIn("cannot run under --lean-only", err_buf.getvalue())
+            ctfe_file.write_text(orig_ctfe, encoding="utf-8")
+
+            # 5. End-to-end execution of Contract.lean cone against a fake
+            #    `lean` binary.
+            contract_file.write_text(
+                contract_file.read_text(encoding="utf-8") + "\n-- committed comment\n",
+                encoding="utf-8",
+            )
+            self._git_commit_all(root, "edit Contract.lean")
+            contract_guards = [
+                g
+                for g in check_guard_mutation.MIR_SEMANTICS_GUARDS
+                if g.target_module == "Trusted/MirSemantics/Contract"
+            ]
+            fix_text = (
+                root / "ci/fixtures/guard_mutation/ContractRefutations.lean"
+            ).read_text(encoding="utf-8")
+            span_lines = [
+                check_guard_mutation.find_theorem_line_span(fix_text, g.theorem_name)[0]
+                for g in contract_guards
+            ]
+            fake_lean = tmp_path / "fake_lean"
+            _write_fake_lean(
+                fake_lean,
+                textwrap.dedent(
+                    f"""\
+                    args = sys.argv[1:]
+                    lean_path = os.environ.get("LEAN_PATH", "")
+                    is_mutant = "anneal-gmut-" in lean_path and "anneal-gmut-base-" not in lean_path
+                    if "-o" in args:
+                        out_idx = args.index("-o") + 1
+                        Path(args[out_idx]).write_bytes(b"fake-olean")
+                        src = args[-1]
+                        if is_mutant and src.endswith("ContractRefutations.lean"):
+                            for ln in {span_lines!r}:
+                                print(f"{{src}}:{{ln}}:2: error: Type mismatch (rfl)")
+                            sys.exit(1)
+                        sys.exit(0)
+                    sys.exit(0)
+                    """
+                ),
+            )
+            json_exec = tmp_path / "exec.json"
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with (
+                mock.patch.object(sys, "stdout", out_buf),
+                mock.patch.object(sys, "stderr", err_buf),
+            ):
+                rc = check_guard_mutation.main(
+                    [
+                        "--anneal-root",
+                        str(root),
+                        "--lean",
+                        str(fake_lean),
+                        "--diff-base",
+                        "base-tag",
+                        "--jobs",
+                        "2",
+                        "--json-out",
+                        str(json_exec),
+                    ]
+                )
+            self.assertEqual(rc, 0, out_buf.getvalue() + err_buf.getvalue())
+            exec_report = json.loads(json_exec.read_text(encoding="utf-8"))
+            self.assertEqual(exec_report["total"], len(contract_guards))
+            self.assertEqual(exec_report["killed"], len(contract_guards))
+            self.assertEqual(exec_report["survived"], 0)
+            self.assertEqual(exec_report["errors"], 0)
+            self.assertEqual(
+                exec_report["diff_cone"]["selected_total"], len(contract_guards)
+            )
+            self.assertEqual(
+                exec_report["diff_cone"]["selected_by_suite"]["mir_semantics"],
+                len(contract_guards),
+            )
+
+    def test_subdirectory_anneal_root_strips_prefix_and_keeps_root_build_files(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="anneal-gmut-subdir-") as tmp:
+            repo = Path(tmp) / "mono"
+            sub = self._create_git_anneal_root(repo / "anneal")
+            (repo / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (repo / "unrelated.txt").write_text("hi\n", encoding="utf-8")
+            self._init_git_repo(repo)
+            self._run_git_hermetic(repo, ["tag", "base-tag"])
+            # Unrelated file outside anneal/ -> 0 guards.
+            (repo / "unrelated.txt").write_text("changed\n", encoding="utf-8")
+            cone0 = check_guard_mutation.select_guards_for_diff_base(
+                anneal_root=sub, diff_base="base-tag"
+            )
+            self.assertEqual(cone0.selected_total(), 0)
+            self.assertEqual(cone0.changed_files, ())
+
+            # Edit inside anneal/ sub-tree strips `anneal/` prefix cleanly.
+            contract = sub / "trusted/lean/Trusted/MirSemantics/Contract.lean"
+            contract.write_text(
+                contract.read_text(encoding="utf-8") + "\n-- sub edit\n",
+                encoding="utf-8",
+            )
+            cone1 = check_guard_mutation.select_guards_for_diff_base(
+                anneal_root=sub, diff_base="base-tag"
+            )
+            self.assertEqual(
+                cone1.changed_files,
+                ("trusted/lean/Trusted/MirSemantics/Contract.lean",),
+            )
+            self.assertEqual(
+                {g.target_module for g in cone1.mir_guards},
+                {"Trusted/MirSemantics/Contract"},
+            )
+
+            # Root Cargo.toml outside anneal/ still triggers extract_guards
+            # fallback.
+            (repo / "Cargo.toml").write_text(
+                "[workspace]\n# touched\n", encoding="utf-8"
+            )
+            cone2 = check_guard_mutation.select_guards_for_diff_base(
+                anneal_root=sub, diff_base="base-tag"
+            )
+            self.assertIn("Cargo.toml", cone2.changed_files)
+            self.assertEqual(
+                len(cone2.extract_guards),
+                len(check_guard_mutation.EXTRACT_GUARDS),
+            )
+
+            # Untracked repo-root `.cargo/config.toml` and `rust-toolchain.toml`
+            # outside `anneal/` are discovered via git_toplevel and trigger
+            # extract_guards fallback.
+            self._run_git_hermetic(repo, ["checkout", "--", "Cargo.toml"])
+            self._run_git_hermetic(
+                repo,
+                [
+                    "checkout",
+                    "--",
+                    "anneal/trusted/lean/Trusted/MirSemantics/Contract.lean",
+                ],
+            )
+            (repo / ".cargo").mkdir()
+            (repo / ".cargo/config.toml").write_text(
+                "[build]\njobs = 1\n", encoding="utf-8"
+            )
+            cone3 = check_guard_mutation.select_guards_for_diff_base(
+                anneal_root=sub, diff_base="base-tag"
+            )
+            self.assertIn(".cargo/config.toml", cone3.changed_files)
+            self.assertEqual(
+                len(cone3.extract_guards),
+                len(check_guard_mutation.EXTRACT_GUARDS),
+            )
+            shutil.rmtree(repo / ".cargo")
+
+            (repo / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "nightly"\n', encoding="utf-8"
+            )
+            cone4 = check_guard_mutation.select_guards_for_diff_base(
+                anneal_root=sub, diff_base="base-tag"
+            )
+            self.assertIn("rust-toolchain.toml", cone4.changed_files)
+            self.assertEqual(
+                len(cone4.extract_guards),
+                len(check_guard_mutation.EXTRACT_GUARDS),
+            )
+            (repo / "rust-toolchain.toml").unlink()
+
+            # Exact root `.cargo` file (no trailing slash) triggers fallback.
+            (repo / ".cargo").write_text("not-a-dir\n", encoding="utf-8")
+            cone5 = check_guard_mutation.select_guards_for_diff_base(
+                anneal_root=sub, diff_base="base-tag"
+            )
+            self.assertIn(".cargo", cone5.changed_files)
+            self.assertEqual(
+                len(cone5.extract_guards),
+                len(check_guard_mutation.EXTRACT_GUARDS),
+            )
+
+    def test_suite_filtering_lean_only_and_git_failure_edges(self) -> None:
+        # Step.lean barrel -> Boundary, Contract, and GuardRefuteBase-dependent
+        # guards, excluding decoupled leaf modules.
+        barrel_cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=("trusted/lean/Trusted/MirSemantics/Step.lean",),
+        )
+        barrel_mods = {g.target_module for g in barrel_cone.mir_guards}
+        for req in (
+            "Trusted/MirSemantics/Boundary",
+            "Trusted/MirSemantics/Contract",
+            "Trusted/MirSemantics/Ops",
+            "Trusted/MirSemantics/Step/CallsTermV2",
+        ):
+            self.assertIn(req, barrel_mods)
+        for leaf in (
+            "Trusted/MirSemantics/Layout",
+            "Trusted/MirSemantics/Memory",
+            "Trusted/MirSemantics/Step/CoreDispatchV2",
+        ):
+            self.assertNotIn(leaf, barrel_mods)
+
+        # --suite restricts selected cone and records excluded suites.
+        multi_cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=(
+                "trusted/lean/Trusted/MirSemantics/Contract.lean",
+                "trusted/audit/TrustedBoundary.lean",
+            ),
+            suite="audit_headers",
+        )
+        self.assertEqual(multi_cone.mir_guards, ())
+        self.assertEqual(multi_cone.boundary_guards, ())
+        self.assertEqual(
+            {g.target_file for g in multi_cone.audit_guards},
+            {"trusted/audit/TrustedBoundary.lean"},
+        )
+        self.assertIn("mir_semantics", multi_cone.excluded_by_suite)
+        self.assertIn("audit_boundary", multi_cone.excluded_by_suite)
+
+        # Direct Python API guards against invalid flag combos.
+        with self.assertRaisesRegex(ValueError, "--committed-only requires --diff-base"):
+            check_guard_mutation.run_guard_mutation_suite(
+                anneal_root=ANNEAL_ROOT,
+                lean_bin=None,
+                committed_only=True,
+            )
+        with self.assertRaisesRegex(ValueError, "--diff-base cannot be combined with --shard"):
+            check_guard_mutation.run_guard_mutation_suite(
+                anneal_root=ANNEAL_ROOT,
+                lean_bin=None,
+                diff_base="HEAD",
+                shard=(1, 2),
+            )
+        with self.assertRaisesRegex(ValueError, "--diff-base cannot be combined with --filter"):
+            check_guard_mutation.run_guard_mutation_suite(
+                anneal_root=ANNEAL_ROOT,
+                lean_bin=None,
+                diff_base="HEAD",
+                name_filter="ops_",
+            )
+        with self.assertRaisesRegex(ValueError, "--diff-base cannot be combined with --filter"):
+            check_guard_mutation.run_guard_mutation_suite(
+                anneal_root=ANNEAL_ROOT,
+                lean_bin=None,
+                diff_base="HEAD",
+                name_filter="",
+            )
+
+        # Mixed fallback (harness change) + --lean-only --list-selected skips
+        # extract_guards cleanly.
+        mixed_cone = check_guard_mutation.select_guards_for_changed_files(
+            anneal_root=ANNEAL_ROOT,
+            changed_files=("ci/check_guard_mutation.py",),
+            diff_base="origin/main",
+            base_sha="a" * 40,
+            merge_base_sha="a" * 40,
+        )
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                check_guard_mutation,
+                "select_guards_for_diff_base",
+                return_value=mixed_cone,
+            ),
+            mock.patch.object(sys, "stdout", out_buf),
+        ):
+            rc = check_guard_mutation.main(
+                [
+                    "--anneal-root",
+                    str(ANNEAL_ROOT),
+                    "--diff-base",
+                    "origin/main",
+                    "--lean-only",
+                    "--list-selected",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "Skipped suites (--lean-only requested): extract_guards",
+            out_buf.getvalue(),
+        )
+        expected_lean = (
+            len(check_guard_mutation.MIR_SEMANTICS_GUARDS)
+            + len(check_guard_mutation.AUDIT_HEADER_GUARDS)
+            + len(check_guard_mutation.AUDIT_BOUNDARY_GUARDS)
+        )
+        self.assertIn(
+            f"Selected guards: {expected_lean}/{expected_lean}",
+            out_buf.getvalue(),
+        )
+
+        # git diff subprocess error fails closed with non-zero exit.
+        with mock.patch.object(
+            check_guard_mutation,
+            "_run_git_bytes",
+            return_value=subprocess.CompletedProcess(
+                args=["git"], returncode=128, stdout=b"", stderr=b"fatal: broken git\n"
+            ),
+        ):
+            err_buf = io.StringIO()
+            with mock.patch.object(sys, "stderr", err_buf):
+                rc = check_guard_mutation.main(
+                    [
+                        "--anneal-root",
+                        str(ANNEAL_ROOT),
+                        "--diff-base",
+                        "origin/main",
+                        "--list-selected",
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("FAIL:", err_buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
