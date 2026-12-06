@@ -23,6 +23,7 @@ public import Anneal.Stdlib.Alloc
 public import Anneal.Stdlib.Try
 public import Anneal.Stdlib.Default
 public import Anneal.Stdlib.Str
+public import Anneal.Stdlib.Clone
 
 public section
 
@@ -36,6 +37,7 @@ open Anneal.Stdlib.Cmp Anneal.Stdlib.Mem Anneal.Stdlib.Alloc
 open Anneal.Stdlib.Try
 open Anneal.Stdlib.Default
 open Anneal.Stdlib.Str
+open Anneal.Stdlib.Clone
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -43,8 +45,8 @@ open Anneal.Stdlib.Str
 Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
-`Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`, and
-`Default`, and `Str`).
+`Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
+`Default`, `Str`, and `Clone`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -1471,6 +1473,84 @@ theorem canary_str_negative :
     have hRes := isAsciiByte_exec emptyCm 0x80 emptyCm_valid
     have hEq := pureStdlibResultV2_ret_unique hRes hBad
     cases hEq
+
+/-- Initialized caller allocation holding `true : bool` at `allocId = 1`. -/
+@[expose] noncomputable def cloneBoolAlloc : Allocation :=
+  { allocId := 1
+    bytes := [.init 1]
+    alignLog2 := 0
+    mutability := .shared
+    live := true }
+
+@[expose] noncomputable def cloneBoolCm : CallerMemory := ⟨[cloneBoolAlloc]⟩
+
+private theorem cloneBoolCm_valid : validCallerMemory cloneBoolCm = true := rfl
+
+private theorem cloneBool_ref_valid :
+    refsValidInMem (entryMemoryWithCaller cloneBoolCm) (.ref .shared .bool)
+      (.ptr ⟨some 1, 0, .isize⟩) = true := rfl
+
+private theorem cloneBool_load :
+    loadIndirectV2 (entryMemoryWithCaller cloneBoolCm) .bool ⟨1, 0⟩ =
+      .ok (some (.bool true)) := rfl
+
+/-- Canary 10: `Clone::clone` across shared-reference scalar `&bool` (matching
+`CoreCallOp.scalarClone`), `Option<u64>`, and `(u32, u64)` pair. -/
+theorem canary_clone_helpers :
+    PureStdlibResultV2 (cloneScalarRefBody .bool)
+      { args := [.ptr ⟨some 1, 0, .isize⟩], callerMem := cloneBoolCm }
+      (.bool true) ∧
+    execCoreContractOpInfallible (entryMemoryWithCaller cloneBoolCm)
+      (.scalarClone .bool)
+      [(.ref .shared .bool, .ptr ⟨some 1, 0, .isize⟩)] .bool =
+      .ok (.bool true, entryMemoryWithCaller cloneBoolCm) ∧
+    PureStdlibResultV2 (cloneOptionBody (.int .i64 false))
+      { args := [.optionVal (some (.scalar (mkUint .i64 42)))],
+        callerMem := emptyCm }
+      (.optionVal (some (.scalar (mkUint .i64 42)))) ∧
+    PureStdlibResultV2 (cloneOptionBody (.int .i64 false))
+      { args := [.optionVal none], callerMem := emptyCm }
+      (.optionVal none) ∧
+    PureStdlibResultV2 (clonePairBody (.int .i32 false) (.int .i64 false))
+      { args := [.tuple [.scalar (mkUint .i32 7), .scalar (mkUint .i64 9)]],
+        callerMem := emptyCm }
+      (.tuple [.scalar (mkUint .i32 7), .scalar (mkUint .i64 9)]) := by
+  have ⟨hRefExec, hCoreExec⟩ :=
+    cloneScalarRef_exec cloneBoolCm ⟨some 1, 0, .isize⟩ rfl cloneBoolCm_valid rfl
+      cloneBool_ref_valid rfl cloneBool_load rfl
+  exact ⟨hRefExec, hCoreExec,
+    cloneOption_exec_uint .i64 emptyCm (some (.scalar (mkUint .i64 42)))
+      emptyCm_valid (checkValV2_mkUint .i64 42),
+    cloneOption_exec_uint .i64 emptyCm none emptyCm_valid rfl,
+    clonePair_exec_uint .i32 .i64 emptyCm (mkUint .i32 7) (mkUint .i64 9)
+      emptyCm_valid (checkValV2_mkUint .i32 7) (checkValV2_mkUint .i64 9)⟩
+
+/-- Canary 10b (Negative soundness): falsified postconditions for `Clone`
+(`bool` clone flipping `true` to `false`, and `(u32, u64)` clone returning
+first component `9` instead of `7`) are provably refutable. -/
+theorem canary_clone_negative :
+    (¬ PureStdlibResultV2 (cloneScalarRefBody .bool)
+        { args := [.ptr ⟨some 1, 0, .isize⟩], callerMem := cloneBoolCm }
+        (.bool false)) ∧
+    (¬ PureStdlibResultV2 (clonePairBody (.int .i32 false) (.int .i64 false))
+        { args := [.tuple [.scalar (mkUint .i32 7), .scalar (mkUint .i64 9)]],
+          callerMem := emptyCm }
+        (.tuple [.scalar (mkUint .i32 9), .scalar (mkUint .i64 9)])) := by
+  refine ⟨?_, ?_⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_clone_helpers.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_clone_helpers.2.2.2.2 hBad
+    injection hEq with hList
+    injection hList with hHead _
+    injection hHead with hSv
+    have hVal : uintVal (mkUint .i32 7) = uintVal (mkUint .i32 9) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
 
 end Anneal.Stdlib.Canaries
 
