@@ -29,5 +29,6 @@ public import Anneal.Stdlib.Ptr
 public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
+public import Anneal.Stdlib.SysrootNum
 -- `Anneal.Stdlib.Canaries` is decoupled from this runtime umbrella and
 -- audited separately.

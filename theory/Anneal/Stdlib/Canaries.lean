@@ -29,6 +29,7 @@ public import Anneal.Stdlib.Ptr
 public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
+public import Anneal.Stdlib.SysrootNum
 
 public section
 
@@ -48,6 +49,7 @@ open Anneal.Stdlib.Ptr
 open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
 open Anneal.Stdlib.SliceExt
+open Anneal.Stdlib.SysrootNum
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -56,8 +58,8 @@ Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
-`Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`, and
-`SliceExt`).
+`Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`,
+`SliceExt`, and `SysrootNum`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -2844,6 +2846,403 @@ theorem canary_sliceExt_negative :
   · intro hBad
     exact pureStdlibAbortV2_not_returned hBad
       canary_sliceExt_index_range.2.2.2.2.2.2.2.2.2.2.1
+
+/-- Canary 18: operational, wraparound-boundary, static-admission, agreement,
+and compound `uncheckedStrideOffsetBody` witnesses for
+`Anneal.Stdlib.SysrootNum` (`TerminatorKind.sysrootCall`). -/
+theorem canary_sysrootNum_operational :
+    BodyStaticAdmittedV2 (stdlibProg (uncheckedAddBody .i32 false))
+      (uncheckedAddBody .i32 false) = true ∧
+    BodyStaticAdmittedV2 (stdlibProg (wrappingMulBody .i8 true))
+      (wrappingMulBody .i8 true) = true ∧
+    BodyStaticAdmittedV2 (stdlibProg (uncheckedStrideOffsetBody .isize))
+      (uncheckedStrideOffsetBody .isize) = true ∧
+    PureStdlibResultV2 (wrappingAddBody .i32 false)
+      { args := [.scalar (encodeScalar .i32 false (scalarMaxInt .i32 false)),
+                 .scalar (encodeScalar .i32 false 1)],
+        callerMem := emptyCm }
+      (.scalar (encodeScalar .i32 false 0)) ∧
+    PureStdlibResultV2 (wrappingSubBody .i32 false)
+      { args := [.scalar (encodeScalar .i32 false 0),
+                 .scalar (encodeScalar .i32 false 1)],
+        callerMem := emptyCm }
+      (.scalar (encodeScalar .i32 false (scalarMaxInt .i32 false))) ∧
+    PureStdlibResultV2 (wrappingMulBody .i8 false)
+      { args := [.scalar (mkUint .i8 200), .scalar (mkUint .i8 3)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i8 88)) ∧
+    PureStdlibResultV2 (wrappingAddBody .i8 true)
+      { args := [.scalar (encodeScalar .i8 true (scalarMaxInt .i8 true)),
+                 .scalar (encodeScalar .i8 true 1)],
+        callerMem := emptyCm }
+      (.scalar (encodeScalar .i8 true (scalarMinInt .i8 true))) ∧
+    PureStdlibResultV2 (wrappingSubBody .i8 true)
+      { args := [.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)),
+                 .scalar (encodeScalar .i8 true 1)],
+        callerMem := emptyCm }
+      (.scalar (encodeScalar .i8 true (scalarMaxInt .i8 true))) ∧
+    PureStdlibResultV2 (wrappingMulBody .i8 true)
+      { args := [.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)),
+                 .scalar (encodeScalar .i8 true (Neg.neg 1))],
+        callerMem := emptyCm }
+      (.scalar (encodeScalar .i8 true (scalarMinInt .i8 true))) ∧
+    PureStdlibResultV2 (uncheckedAddBody .i32 false)
+      { args := [.scalar (mkUint .i32 100), .scalar (mkUint .i32 23)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i32 123)) ∧
+    PureStdlibResultV2 (uncheckedSubBody .i32 false)
+      { args := [.scalar (mkUint .i32 100), .scalar (mkUint .i32 23)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i32 77)) ∧
+    PureStdlibResultV2 (uncheckedMulBody .i32 false)
+      { args := [.scalar (mkUint .i32 12), .scalar (mkUint .i32 9)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i32 108)) ∧
+    PureStdlibResultV2 (uncheckedAddBody .i8 true)
+      { args := [.scalar (encodeScalar .i8 true (Neg.neg 5)),
+                 .scalar (encodeScalar .i8 true 3)],
+        callerMem := emptyCm }
+      (.scalar (encodeScalar .i8 true (Neg.neg 2))) ∧
+    PureStdlibResultV2 (uncheckedMulBody .i8 true)
+      { args := [.scalar (encodeScalar .i8 true (Neg.neg 5)),
+                 .scalar (encodeScalar .i8 true (Neg.neg 6))],
+        callerMem := emptyCm }
+      (.scalar (encodeScalar .i8 true 30)) ∧
+    (PureStdlibResultV2 (wrappingAddBody .i64 false)
+        { args := [.scalar (encodeScalar .i64 false 40),
+                   .scalar (encodeScalar .i64 false 2)],
+          callerMem := emptyCm }
+        (.scalar (encodeScalar .i64 false 42)) ∧
+      PureStdlibResultV2 (uncheckedAddBody .i64 false)
+        { args := [.scalar (encodeScalar .i64 false 40),
+                   .scalar (encodeScalar .i64 false 2)],
+          callerMem := emptyCm }
+        (.scalar (encodeScalar .i64 false 42))) ∧
+    PureStdlibResultV2 (uncheckedStrideOffsetBody .isize)
+      { args := [.scalar (mkUint .isize 64),
+                 .scalar (mkUint .isize 8),
+                 .scalar (mkUint .isize 16)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .isize 192)) := by
+  have hU8_200 : uintVal (mkUint .i8 200) = 200 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_3 : uintVal (mkUint .i8 3) = 3 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU32_100 : uintVal (mkUint .i32 100) = 100 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU32_23 : uintVal (mkUint .i32 23) = 23 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU32_12 : uintVal (mkUint .i32 12) = 12 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU32_9 : uintVal (mkUint .i32 9) = 9 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hUsz_64 : uintVal (mkUint .isize 64) = 64 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hUsz_8 : uintVal (mkUint .isize 8) = 8 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hUsz_16 : uintVal (mkUint .isize 16) = 16 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  refine ⟨uncheckedAddBody_admitted .i32 false,
+    wrappingMulBody_admitted .i8 true,
+    uncheckedStrideOffsetBody_admitted .isize,
+    wrappingAdd_uintMax_one_exec emptyCm .i32 emptyCm_valid,
+    wrappingSub_zero_one_unsigned_exec emptyCm .i32 emptyCm_valid,
+    ?_,
+    wrappingAdd_signedMax_one_exec emptyCm .i8 emptyCm_valid,
+    wrappingSub_signedMin_one_exec emptyCm .i8 emptyCm_valid,
+    wrappingMul_signedMin_negOne_exec emptyCm .i8 emptyCm_valid,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · have h := wrappingMul_unsigned_exec emptyCm .i8
+      (mkUint .i8 200) (mkUint .i8 3) emptyCm_valid
+      (checkValV2_mkUint .i8 200) (checkValV2_mkUint .i8 3)
+    rw [hU8_200, hU8_3] at h
+    have hSpec : specSysrootUintWrappingMul .i8 200 3 = 88 := by decide
+    rw [hSpec] at h
+    exact h
+  · have h := uncheckedAdd_unsigned_exec emptyCm .i32
+      (mkUint .i32 100) (mkUint .i32 23) emptyCm_valid
+      (checkValV2_mkUint .i32 100) (checkValV2_mkUint .i32 23)
+      (by rw [hU32_100, hU32_23]; decide)
+    rw [hU32_100, hU32_23] at h
+    exact h
+  · have h := uncheckedSub_unsigned_exec emptyCm .i32
+      (mkUint .i32 100) (mkUint .i32 23) emptyCm_valid
+      (checkValV2_mkUint .i32 100) (checkValV2_mkUint .i32 23)
+      (by rw [hU32_100, hU32_23]; decide)
+    rw [hU32_100, hU32_23] at h
+    exact h
+  · have h := uncheckedMul_unsigned_exec emptyCm .i32
+      (mkUint .i32 12) (mkUint .i32 9) emptyCm_valid
+      (checkValV2_mkUint .i32 12) (checkValV2_mkUint .i32 9)
+      (by rw [hU32_12, hU32_9]; decide)
+    rw [hU32_12, hU32_9] at h
+    exact h
+  · have hDecA : decodeScalar (encodeScalar .i8 true (Neg.neg 5)) =
+        Neg.neg 5 := by
+      rw [decodeScalar_encodeScalar]
+      exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+    have hDecB : decodeScalar (encodeScalar .i8 true 3) = 3 := by
+      rw [decodeScalar_encodeScalar]
+      exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+    have hIn : scalarInBounds .i8 true
+        (decodeScalar (encodeScalar .i8 true (Neg.neg 5)) +
+          decodeScalar (encodeScalar .i8 true 3)) := by
+      rw [hDecA, hDecB]
+      exact ⟨by decide, by decide⟩
+    have h := uncheckedAdd_exec emptyCm .i8 true
+      (encodeScalar .i8 true (Neg.neg 5)) (encodeScalar .i8 true 3)
+      emptyCm_valid (checkValV2_encodeScalar .i8 true _)
+      (checkValV2_encodeScalar .i8 true _) hIn
+    rw [hDecA, hDecB] at h
+    exact h
+  · have hDecA : decodeScalar (encodeScalar .i8 true (Neg.neg 5)) =
+        Neg.neg 5 := by
+      rw [decodeScalar_encodeScalar]
+      exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+    have hDecB : decodeScalar (encodeScalar .i8 true (Neg.neg 6)) =
+        Neg.neg 6 := by
+      rw [decodeScalar_encodeScalar]
+      exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+    have hIn : scalarInBounds .i8 true
+        (decodeScalar (encodeScalar .i8 true (Neg.neg 5)) *
+          decodeScalar (encodeScalar .i8 true (Neg.neg 6))) := by
+      rw [hDecA, hDecB]
+      exact ⟨by decide, by decide⟩
+    have h := uncheckedMul_exec emptyCm .i8 true
+      (encodeScalar .i8 true (Neg.neg 5)) (encodeScalar .i8 true (Neg.neg 6))
+      emptyCm_valid (checkValV2_encodeScalar .i8 true _)
+      (checkValV2_encodeScalar .i8 true _) hIn
+    rw [hDecA, hDecB] at h
+    exact h
+  · have hDec40 : decodeScalar (encodeScalar .i64 false 40) = 40 := by
+      rw [decodeScalar_encodeScalar]
+      exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+    have hDec2 : decodeScalar (encodeScalar .i64 false 2) = 2 := by
+      rw [decodeScalar_encodeScalar]
+      exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+    have hIn : scalarInBounds .i64 false
+        (specSysrootMath .uncheckedAdd
+          (decodeScalar (encodeScalar .i64 false 40))
+          (decodeScalar (encodeScalar .i64 false 2))) := by
+      dsimp only [specSysrootMath]
+      rw [hDec40, hDec2]
+      exact ⟨by decide, by decide⟩
+    have hAg := wrapping_agrees_unchecked_of_inBounds emptyCm .i64 false
+      .uncheckedAdd (encodeScalar .i64 false 40) (encodeScalar .i64 false 2)
+      rfl emptyCm_valid (checkValV2_encodeScalar .i64 false _)
+      (checkValV2_encodeScalar .i64 false _) hIn
+    dsimp only [sysrootWrappingCounterpart, specSysrootMath] at hAg
+    rw [hDec40, hDec2] at hAg
+    exact ⟨hAg.1, hAg.2.1⟩
+  · have h := uncheckedStrideOffset_exec emptyCm .isize
+      (mkUint .isize 64) (mkUint .isize 8) (mkUint .isize 16) emptyCm_valid
+      (checkValV2_mkUint .isize 64) (checkValV2_mkUint .isize 8)
+      (checkValV2_mkUint .isize 16)
+      (by rw [hUsz_64, hUsz_8, hUsz_16]; decide)
+    rw [hUsz_64, hUsz_8, hUsz_16] at h
+    exact h
+
+/-- Canary 18b (Overflow/underflow UB): unsigned and signed
+`unchecked_{add,sub,mul}` overflow/underflow plus both stages of
+`uncheckedStrideOffsetBody` fault `.undefined` and refute `WellFormedV2`
+(`SysrootNumUbV2`). -/
+theorem canary_sysrootNum_overflow_ub :
+    SysrootNumUbV2 (uncheckedAddBody .i8 false)
+      { args := [.scalar (mkUint .i8 255), .scalar (mkUint .i8 1)],
+        callerMem := emptyCm } ∧
+    SysrootNumUbV2 (uncheckedSubBody .i8 false)
+      { args := [.scalar (mkUint .i8 0), .scalar (mkUint .i8 1)],
+        callerMem := emptyCm } ∧
+    SysrootNumUbV2 (uncheckedMulBody .i8 false)
+      { args := [.scalar (mkUint .i8 200), .scalar (mkUint .i8 2)],
+        callerMem := emptyCm } ∧
+    SysrootNumUbV2 (uncheckedAddBody .i8 true)
+      { args := [.scalar (encodeScalar .i8 true (scalarMaxInt .i8 true)),
+                 .scalar (encodeScalar .i8 true 1)],
+        callerMem := emptyCm } ∧
+    SysrootNumUbV2 (uncheckedSubBody .i8 true)
+      { args := [.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)),
+                 .scalar (encodeScalar .i8 true 1)],
+        callerMem := emptyCm } ∧
+    SysrootNumUbV2 (uncheckedMulBody .i8 true)
+      { args := [.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)),
+                 .scalar (encodeScalar .i8 true (Neg.neg 1))],
+        callerMem := emptyCm } ∧
+    SysrootNumUbV2 (uncheckedStrideOffsetBody .i8)
+      { args := [.scalar (mkUint .i8 0),
+                 .scalar (mkUint .i8 20),
+                 .scalar (mkUint .i8 16)],
+        callerMem := emptyCm } ∧
+    SysrootNumUbV2 (uncheckedStrideOffsetBody .i8)
+      { args := [.scalar (mkUint .i8 200),
+                 .scalar (mkUint .i8 8),
+                 .scalar (mkUint .i8 8)],
+        callerMem := emptyCm } := by
+  have hU8_255 : uintVal (mkUint .i8 255) = 255 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_200 : uintVal (mkUint .i8 200) = 200 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_20 : uintVal (mkUint .i8 20) = 20 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_16 : uintVal (mkUint .i8 16) = 16 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_8 : uintVal (mkUint .i8 8) = 8 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_2 : uintVal (mkUint .i8 2) = 2 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_1 : uintVal (mkUint .i8 1) = 1 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_0 : uintVal (mkUint .i8 0) = 0 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hI8_1 : decodeScalar (encodeScalar .i8 true 1) = 1 := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+  have hI8_Neg1 : decodeScalar (encodeScalar .i8 true (Neg.neg 1)) =
+      Neg.neg 1 := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+  have hI8_Max : decodeScalar (encodeScalar .i8 true (scalarMaxInt .i8 true)) =
+      scalarMaxInt .i8 true := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds (scalarInBounds_max .i8 true)
+  have hI8_Min : decodeScalar (encodeScalar .i8 true (scalarMinInt .i8 true)) =
+      scalarMinInt .i8 true := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds (scalarInBounds_min .i8 true)
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact uncheckedAdd_unsigned_ub emptyCm .i8 (mkUint .i8 255) (mkUint .i8 1)
+      emptyCm_valid (checkValV2_mkUint .i8 255) (checkValV2_mkUint .i8 1)
+      (by rw [hU8_255, hU8_1]; decide)
+  · exact uncheckedSub_unsigned_ub emptyCm .i8 (mkUint .i8 0) (mkUint .i8 1)
+      emptyCm_valid (checkValV2_mkUint .i8 0) (checkValV2_mkUint .i8 1)
+      (by rw [hU8_0, hU8_1]; decide)
+  · exact uncheckedMul_unsigned_ub emptyCm .i8 (mkUint .i8 200) (mkUint .i8 2)
+      emptyCm_valid (checkValV2_mkUint .i8 200) (checkValV2_mkUint .i8 2)
+      (by rw [hU8_200, hU8_2]; decide)
+  · have hOvf : ¬ scalarInBounds .i8 true
+        (specSysrootMath .uncheckedAdd
+          (decodeScalar (encodeScalar .i8 true (scalarMaxInt .i8 true)))
+          (decodeScalar (encodeScalar .i8 true 1))) := by
+      dsimp only [specSysrootMath]
+      rw [hI8_Max, hI8_1]
+      intro hIn
+      exact (by decide : ¬ (scalarMaxInt .i8 true + 1 <
+        scalarUpperBoundInt .i8 true)) hIn.2
+    exact (wrapping_diverges_unchecked_of_overflow emptyCm .i8 true
+      .uncheckedAdd (encodeScalar .i8 true (scalarMaxInt .i8 true))
+      (encodeScalar .i8 true 1) rfl emptyCm_valid
+      (checkValV2_encodeScalar .i8 true _)
+      (checkValV2_encodeScalar .i8 true _) hOvf).2.2.1
+  · apply uncheckedSub_ub emptyCm .i8 true
+      (encodeScalar .i8 true (scalarMinInt .i8 true))
+      (encodeScalar .i8 true 1) emptyCm_valid
+      (checkValV2_encodeScalar .i8 true _) (checkValV2_encodeScalar .i8 true _)
+    rw [hI8_Min, hI8_1]
+    intro hIn
+    exact (by decide : ¬ (scalarMinInt .i8 true ≤
+      scalarMinInt .i8 true - 1)) hIn.1
+  · apply uncheckedMul_ub emptyCm .i8 true
+      (encodeScalar .i8 true (scalarMinInt .i8 true))
+      (encodeScalar .i8 true (Neg.neg 1)) emptyCm_valid
+      (checkValV2_encodeScalar .i8 true _) (checkValV2_encodeScalar .i8 true _)
+    rw [hI8_Min, hI8_Neg1]
+    intro hIn
+    exact (by decide : ¬ (scalarMinInt .i8 true * Neg.neg 1 <
+      scalarUpperBoundInt .i8 true)) hIn.2
+  · exact uncheckedStrideOffset_mul_ub emptyCm .i8
+      (mkUint .i8 0) (mkUint .i8 20) (mkUint .i8 16) emptyCm_valid
+      (checkValV2_mkUint .i8 0) (checkValV2_mkUint .i8 20)
+      (checkValV2_mkUint .i8 16) (by rw [hU8_20, hU8_16]; decide)
+  · exact uncheckedStrideOffset_add_ub emptyCm .i8
+      (mkUint .i8 200) (mkUint .i8 8) (mkUint .i8 8) emptyCm_valid
+      (checkValV2_mkUint .i8 200) (checkValV2_mkUint .i8 8)
+      (checkValV2_mkUint .i8 8)
+      (by rw [hU8_8]; decide)
+      (by rw [hU8_200, hU8_8]; decide)
+
+/-- Canary 18c (Negative soundness): wrong return values on `wrapping_*`,
+in-bounds `unchecked_*`, and `uncheckedStrideOffsetBody` are refutable via
+`pureStdlibResultV2_ret_unique`, and overflowing `unchecked_*` / stride-offset
+calls satisfy no `PureStdlibResultV2`. -/
+theorem canary_sysrootNum_negative_soundness :
+    (¬ PureStdlibResultV2 (wrappingAddBody .i32 false)
+        { args := [.scalar (encodeScalar .i32 false (scalarMaxInt .i32 false)),
+                   .scalar (encodeScalar .i32 false 1)],
+          callerMem := emptyCm }
+        (.scalar (encodeScalar .i32 false 1))) ∧
+    (¬ PureStdlibResultV2 (wrappingAddBody .i8 true)
+        { args := [.scalar (encodeScalar .i8 true (scalarMaxInt .i8 true)),
+                   .scalar (encodeScalar .i8 true 1)],
+          callerMem := emptyCm }
+        (.scalar (encodeScalar .i8 true 0))) ∧
+    (¬ PureStdlibResultV2 (uncheckedAddBody .i32 false)
+        { args := [.scalar (mkUint .i32 100), .scalar (mkUint .i32 23)],
+          callerMem := emptyCm }
+        (.scalar (mkUint .i32 124))) ∧
+    (¬ PureStdlibResultV2 (uncheckedStrideOffsetBody .isize)
+        { args := [.scalar (mkUint .isize 64),
+                   .scalar (mkUint .isize 8),
+                   .scalar (mkUint .isize 16)],
+          callerMem := emptyCm }
+        (.scalar (mkUint .isize 193))) ∧
+    (¬ PureStdlibResultV2 (uncheckedAddBody .i8 false)
+        { args := [.scalar (mkUint .i8 255), .scalar (mkUint .i8 1)],
+          callerMem := emptyCm }
+        (.scalar (mkUint .i8 0))) ∧
+    (¬ PureStdlibResultV2 (uncheckedMulBody .i8 true)
+        { args := [.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)),
+                   .scalar (encodeScalar .i8 true (Neg.neg 1))],
+          callerMem := emptyCm }
+        (.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)))) ∧
+    (¬ PureStdlibResultV2 (uncheckedStrideOffsetBody .i8)
+        { args := [.scalar (mkUint .i8 200),
+                   .scalar (mkUint .i8 8),
+                   .scalar (mkUint .i8 8)],
+          callerMem := emptyCm }
+        (.scalar (mkUint .i8 8))) := by
+  refine ⟨?_, ?_, ?_, ?_,
+    not_pureStdlibResultV2_of_ub canary_sysrootNum_overflow_ub.1 _,
+    not_pureStdlibResultV2_of_ub canary_sysrootNum_overflow_ub.2.2.2.2.2.1 _,
+    not_pureStdlibResultV2_of_ub
+      canary_sysrootNum_overflow_ub.2.2.2.2.2.2.2 _⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_sysrootNum_operational.2.2.2.1 hBad
+    injection hEq with hSv
+    have hDec := congrArg decodeScalar hSv
+    rw [decodeScalar_encodeScalar, decodeScalar_encodeScalar,
+      specWrapInt_eq_self_of_inBounds (scalarInBounds_zero .i32 false),
+      specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩] at hDec
+    cases hDec
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_sysrootNum_operational.2.2.2.2.2.2.1 hBad
+    injection hEq with hSv
+    have hDec := congrArg decodeScalar hSv
+    rw [decodeScalar_encodeScalar, decodeScalar_encodeScalar,
+      specWrapInt_eq_self_of_inBounds (scalarInBounds_min .i8 true),
+      specWrapInt_eq_self_of_inBounds (scalarInBounds_zero .i8 true)] at hDec
+    exact (by decide : scalarMinInt .i8 true ≠ 0) hDec
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_sysrootNum_operational.2.2.2.2.2.2.2.2.2.1 hBad
+    injection hEq with hSv
+    have hVal : uintVal (mkUint .i32 123) = uintVal (mkUint .i32 124) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_sysrootNum_operational.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 hBad
+    injection hEq with hSv
+    have hVal : uintVal (mkUint .isize 192) = uintVal (mkUint .isize 193) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
 
 end Anneal.Stdlib.Canaries
 
