@@ -9355,6 +9355,11 @@ def isTrivialFalseProp (env : Environment) (lctx : LocalContext)
     (nextIdx : Nat) (fuel : Nat) (e : Expr) : Bool :=
   (isTrivialFalsePropAux env lctx nextIdx fuel 64 e).1
 
+/-- Strip outer `.mdata` wrappers from `e`. -/
+def peelMData : Expr → Expr
+  | .mdata _ b => peelMData b
+  | e => e
+
 /-- Summary of a captured MIR body needed for per-function `Specs.safety`
 linting without reducing `locals` or `basicBlocks`. -/
 structure CapturedBodySummary where
@@ -9364,9 +9369,73 @@ structure CapturedBodySummary where
   identityText : Option String
   deriving Inhabited
 
-/-- Unfold `List Body` from `Trusted.MirAst.Program` up to `maxBodies`, failing
-closed if a `Trusted.MirAst.Program` value does not reduce to an 8-argument
-`Trusted.MirAst.Program.mk` application and returning
+/-- Kernel-checked constructor layout for a single-constructor structure
+(`ctorName`, `numParams`, ordered `fieldNames`) derived from `ConstantInfo`. -/
+structure StructCtorLayout where
+  ctorName : Name
+  numParams : Nat
+  fieldNames : Array Name
+  deriving Inhabited
+
+/-- Resolve a single-constructor structure's kernel layout (`ConstantInfo`) and
+cross-check `Lean.getStructureInfo?` when extension tables are populated. -/
+def resolveStructCtorLayout (env : Environment) (inScope : Name → Bool)
+    (structName ctorName : Name) (contextLabel : String) :
+    IO StructCtorLayout := do
+  let some (.inductInfo iv) := findInScope? env inScope structName
+    | fail s!"missing or invalid {structName} structure {contextLabel}"
+  if iv.isUnsafe || iv.numIndices != 0 || iv.ctors != [ctorName] then
+    fail s!"invalid {structName} structure constructors {contextLabel}"
+  let some (.ctorInfo cv) := findInScope? env inScope ctorName
+    | fail s!"missing or invalid {ctorName} constructor {contextLabel}"
+  if cv.isUnsafe || cv.induct != structName || cv.cidx != 0 ||
+      cv.numParams != iv.numParams then
+    fail s!"invalid {ctorName} constructor metadata {contextLabel}"
+  let mut ty := cv.type
+  for _ in [0:cv.numParams] do
+    match peelMData ty with
+    | .forallE _ _ b _ => ty := b
+    | _ =>
+      fail s!"malformed parameter telescope for {ctorName} {contextLabel}"
+  let mut fieldNames : Array Name := Array.mkEmpty cv.numFields
+  let mut seenFields : NameSet := {}
+  for _ in [0:cv.numFields] do
+    match peelMData ty with
+    | .forallE n _ b _ =>
+      if n.isAnonymous || seenFields.contains n then
+        fail s!"duplicate or anonymous field {n} in {ctorName} {contextLabel}"
+      seenFields := seenFields.insert n
+      fieldNames := fieldNames.push n
+      ty := b
+    | _ =>
+      fail s!"malformed field telescope for {ctorName} {contextLabel}"
+  let ret := peelMData ty
+  if (ret matches .forallE ..) || ret.getAppFn.constName? != some structName ||
+      ret.getAppArgs.size != cv.numParams then
+    fail s!"malformed return type for {ctorName} {contextLabel}"
+  if let some sInfo := Lean.getStructureInfo? env structName then
+    if sInfo.fieldNames != fieldNames then
+      fail s!"StructureInfo mismatch for {structName} {contextLabel}"
+  return { ctorName, numParams := cv.numParams, fieldNames }
+
+/-- Return the unique 0-based field index for `fieldName` in `layout`. -/
+def requireUniqueStructFieldIdx (layout : StructCtorLayout)
+    (fieldName : Name) (contextLabel : String) : IO Nat := do
+  let mut found? : Option Nat := none
+  let mut idx : Nat := 0
+  for n in layout.fieldNames do
+    if n == fieldName then
+      if found?.isSome then
+        fail s!"duplicate {fieldName} field in {layout.ctorName} {contextLabel}"
+      found? := some idx
+    idx := idx + 1
+  let some res := found?
+    | fail s!"missing {fieldName} field in {layout.ctorName} {contextLabel}"
+  return res
+
+/-- Unfold `List Body` from `Trusted.MirAst.Program` up to `maxBodies` using
+kernel-checked structure field lookup, failing closed on invalid
+`Program`/`Body` layouts, constructors, or arities, and returning
 `(summaries, truncReason?)`. -/
 def extractCapturedBodies (env : Environment) (subjectName : Name)
     (maxBodies : Nat := 256) (inScope : Name → Bool := fun _ => true) :
@@ -9380,14 +9449,34 @@ def extractCapturedBodies (env : Environment) (subjectName : Name)
     | .error _ => false
   if !isMirProg then
     return (#[], none)
+  let ctxLabel := s!"in {subjectName}"
+  let progLayout ← resolveStructCtorLayout env inScope
+    `Trusted.MirAst.Program `Trusted.MirAst.Program.mk ctxLabel
+  let bodiesIdx ← requireUniqueStructFieldIdx progLayout `bodies ctxLabel
+  let bodyFields? : Option (StructCtorLayout × Nat × Nat × Nat) ←
+    if (findInScope? env inScope `Trusted.MirAst.Body).isSome ||
+        (findInScope? env inScope `Trusted.MirAst.Body.mk).isSome then
+      let bl ← resolveStructCtorLayout env inScope
+        `Trusted.MirAst.Body `Trusted.MirAst.Body.mk ctxLabel
+      let argCountIdx ←
+        requireUniqueStructFieldIdx bl `argumentCount ctxLabel
+      let isUnsafeIdx ← requireUniqueStructFieldIdx bl `isUnsafe ctxLabel
+      let identityIdx ← requireUniqueStructFieldIdx bl `identity ctxLabel
+      pure (some (bl, argCountIdx, isUnsafeIdx, identityIdx))
+    else
+      pure none
   let progExpr := kernelWhnfSafe env {} (mkConst subjectName)
   let progFn := progExpr.getAppFn
   let progArgs := progExpr.getAppArgs
-  if progFn.constName? != some `Trusted.MirAst.Program.mk then
+  if progFn.constName? != some progLayout.ctorName then
     fail s!"unexpected Program constructor in {subjectName}: {progFn}"
-  if progArgs.size != 8 then
-    fail s!"unexpected Program arity in {subjectName}: expected 8, got {progArgs.size}"
-  let mut cur := progArgs[0]!
+  let expectedProgArity := progLayout.numParams + progLayout.fieldNames.size
+  if progArgs.size != expectedProgArity then
+    fail (s!"unexpected Program arity in {subjectName}: " ++
+      s!"expected {expectedProgArity}, got {progArgs.size}")
+  let some initCur := progArgs[progLayout.numParams + bodiesIdx]?
+    | fail s!"missing Program.bodies argument {ctxLabel}"
+  let mut cur := initCur
   let mut out : Array CapturedBodySummary := #[]
   let mut incompleteReason : Option String := none
   for _ in [0:maxBodies] do
@@ -9398,12 +9487,22 @@ def extractCapturedBodies (env : Environment) (subjectName : Name)
       let bodyExpr := kernelWhnfSafe env {} args[1]!
       let bFn := bodyExpr.getAppFn
       let bArgs := bodyExpr.getAppArgs
-      if bFn.constName? == some `Trusted.MirAst.Body.mk &&
-          bArgs.size == 7 then
-        match extractNatLit? env {} bArgs[0]!,
-            extractBoolLit? env {} bArgs[3]! with
+      if bFn.constName? == some `Trusted.MirAst.Body.mk then
+        let some (bl, argCountIdx, isUnsafeIdx, identityIdx) := bodyFields?
+          | fail s!"missing Trusted.MirAst.Body structure {ctxLabel}"
+        let expectedBodyArity := bl.numParams + bl.fieldNames.size
+        if bArgs.size != expectedBodyArity then
+          fail (s!"unexpected Body arity in {subjectName}: " ++
+            s!"expected {expectedBodyArity}, got {bArgs.size}")
+        let some argCountExpr := bArgs[bl.numParams + argCountIdx]?
+          | fail s!"missing Body.argumentCount argument {ctxLabel}"
+        let some isUnsafeExpr := bArgs[bl.numParams + isUnsafeIdx]?
+          | fail s!"missing Body.isUnsafe argument {ctxLabel}"
+        let some identityExpr := bArgs[bl.numParams + identityIdx]?
+          | fail s!"missing Body.identity argument {ctxLabel}"
+        match extractNatLit? env {} argCountExpr,
+            extractBoolLit? env {} isUnsafeExpr with
         | some argCount, some isUnsafe =>
-          let identityExpr := bArgs[4]!
           let identityText := extractStringLit? env {} identityExpr
           out := out.push {
             argumentCount := argCount
@@ -9434,11 +9533,6 @@ def mkListExpr (elemTy : Expr) (elems : List Expr) : Expr :=
     (fun head tail =>
       mkApp3 (mkConst ``List.cons [Level.zero]) elemTy head tail)
     (mkApp (mkConst ``List.nil [Level.zero]) elemTy)
-
-/-- Strip outer `.mdata` wrappers from `e`. -/
-def peelMData : Expr → Expr
-  | .mdata _ b => peelMData b
-  | e => e
 
 /-- Return `true` when `n` is an author-written variable name rather than a
 wildcard, anonymous arrow domain, instance binder, or macro-hygiene name. -/

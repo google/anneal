@@ -551,36 +551,29 @@ fn target_audit_reports_empty_and_unused_binding_spec_warnings() {
 }
 
 #[test]
-fn target_audit_rejects_wrong_program_arity_fail_closed() {
-    let make_fixture = |extra_field_decl: &str, extra_field_val: &str| {
+fn extract_captured_bodies_supports_schema_evolution_and_rejects_invalid_schemas() {
+    let make_fixture = |mir_ast_decl: &str, prog_expr: &str, safety_expr: &str| {
         let mut f = Fixture::new(
-            "prelude\nimport Expected\ntheorem Proof.verify : Expected.claim := And.intro True.intro rfl\n",
+            "prelude\nimport Expected\n\
+             theorem Proof.verify : Expected.claim := And.intro (Or.inr True.intro) rfl\n",
         );
         f.set(
             "Model",
             TargetRole::Model,
             &format!(
-                "prelude\nimport Init.Prelude\nimport Init.Core\n\
+                "prelude\nimport Init.Prelude\nimport Init.Core\nimport Init.Data.List.Basic\n\
                  namespace Trusted.MirAst\n\
-                 structure Program where\n\
-                   bodies : List Nat\n\
-                   entryDefId : Nat\n\
-                   pointerWidthBits : Nat\n\
-                   mirProfileVersion : Nat\n\
-                   scope : Nat\n\
-                   overflowChecks : Bool\n\
-                   panicStrategy : Nat\n\
-                 {extra_field_decl}\
+                 {mir_ast_decl}\n\
                  end Trusted.MirAst\n\
                  namespace Trusted.MirSemantics\n\
-                 structure Specs where\n\
-                   safety : String → List Nat → Prop\n\
+                 structure Specs where\n  \
+                   safety : String → List Nat → Prop\n  \
                    property : Trusted.MirAst.Program → Prop\n\
-                 structure Crate where\n\
-                   program : Trusted.MirAst.Program\n\
+                 structure Crate where\n  \
+                   program : Trusted.MirAst.Program\n  \
                    specs : Specs\n\
-                 def UnitTheorem (c : Crate) : Prop :=\n\
-                   c.specs.safety \"\" List.nil ∧ c.specs.property c.program\n\
+                 def UnitTheorem (c : Crate) : Prop :=\n  \
+                   (c.specs.safety \"\" List.nil ∨ True) ∧ c.specs.property c.program\n\
                  end Trusted.MirSemantics\n"
             ),
         );
@@ -589,34 +582,365 @@ fn target_audit_rejects_wrong_program_arity_fail_closed() {
             TargetRole::Capture,
             &format!(
                 "prelude\nimport Model\n\
-                 def Captured.program : Trusted.MirAst.Program :=\n\
-                   Trusted.MirAst.Program.mk List.nil 0 64 1 0 false 0{extra_field_val}\n"
+                 def Captured.program : Trusted.MirAst.Program :=\n  \
+                   {prog_expr}\n"
             ),
         );
         f.set(
             "Spec",
             TargetRole::Specification,
-            "prelude\nimport Model\n\
-             def Spec.specs : Trusted.MirSemantics.Specs :=\n\
-               Trusted.MirSemantics.Specs.mk (fun _ _ => True) (fun p => p.pointerWidthBits = 64)\n",
+            &format!(
+                "prelude\nimport Model\n\
+                 def Spec.specs : Trusted.MirSemantics.Specs :=\n  \
+                   Trusted.MirSemantics.Specs.mk ({safety_expr}) (fun p => p.pointerWidthBits = 64)\n"
+            ),
         );
         f.set(
             "Expected",
             TargetRole::Expected,
             "prelude\nimport Model\nimport Captured\nimport Spec\n\
-             def Expected.claim : Prop :=\n\
-               Trusted.MirSemantics.UnitTheorem (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n",
+             def Expected.claim : Prop :=\n  \
+               Trusted.MirSemantics.UnitTheorem \
+                 (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n",
         );
         f
     };
 
-    // A 7-field `Program` (wrong arity) must fail closed, never silently skip
-    // linting.
-    let f_wrong_arity = make_fixture("", "");
-    f_wrong_arity.reject_audit("unexpected Program arity");
+    // 1. Baseline 8-field `Program` and 7-field `Body` extraction works.
+    let base_ast = "\
+structure Body where
+  argumentCount : Nat
+  locals : List Nat
+  basicBlocks : List Nat
+  isUnsafe : Bool
+  identity : String
+  isExternal : Bool
+  abi : Nat
+structure Program where
+  bodies : List Body
+  entryDefId : Nat
+  pointerWidthBits : Nat
+  mirProfileVersion : Nat
+  scope : Nat
+  overflowChecks : Bool
+  panicStrategy : Nat
+  hasLocalPanicHandler : Bool";
+    let base_prog = "Trusted.MirAst.Program.mk \
+        [Trusted.MirAst.Body.mk 2 [] [] true \"demo::baseline\" false 0] \
+        0 64 1 0 false 0 true";
+    let base_unsat = make_fixture(
+        base_ast,
+        base_prog,
+        "fun id _ => if id == \"demo::baseline\" then False else True",
+    )
+    .run()
+    .unwrap();
+    assert_eq!(base_unsat["replay"], true);
+    let base_warnings = base_unsat["specWarnings"].as_array().unwrap();
+    assert!(
+        base_warnings.iter().any(|w| {
+            w["code"] == "unsatisfiable_safety"
+                && w["body"] == "demo::baseline"
+                && w["message"].as_str().unwrap_or("").contains("(2 arg(s))")
+        }),
+        "expected baseline unsatisfiable_safety: {base_warnings:?}"
+    );
+    let base_ok = make_fixture(
+        base_ast,
+        base_prog,
+        "fun id args => if id == \"demo::baseline\" then \
+         (match args with | [_, _] => True | _ => False) else True",
+    )
+    .run()
+    .unwrap();
+    assert_eq!(base_ok["replay"], true);
+    assert_eq!(base_ok["specWarnings"], serde_json::json!([]));
 
-    // Control: 8-field `Program` (expected arity) passes cleanly.
-    let f_ok = make_fixture("hasLocalPanicHandler : Bool\n", " true");
-    let ok_report = f_ok.run().unwrap();
-    assert_eq!(ok_report["replay"], true);
+    // 2. Synthetic `Program` (9 fields, `vtables` before `bodies`) and `Body`
+    //    (8 fields, reordered `identity`, `isUnsafe`, `argumentCount`) extract
+    //    named fields cleanly without editing `TrustedBoundary.lean`.
+    let shifted_ast = "\
+structure Body where
+  extraHead : Nat
+  identity : String
+  isUnsafe : Bool
+  argumentCount : Nat
+  locals : List Nat
+  basicBlocks : List Nat
+  isExternal : Bool
+  extraTail : Bool
+structure Program where
+  vtables : List Nat
+  bodies : List Body
+  entryDefId : Nat
+  pointerWidthBits : Nat
+  mirProfileVersion : Nat
+  scope : Nat
+  overflowChecks : Bool
+  panicStrategy : Nat
+  targetProfile : Nat";
+    let shifted_prog = "Trusted.MirAst.Program.mk [] \
+        [Trusted.MirAst.Body.mk 9 \"demo::shifted\" true 3 [] [] false true] \
+        0 64 1 0 false 0 42";
+    let shifted_unsat = make_fixture(
+        shifted_ast,
+        shifted_prog,
+        "fun id _ => if id == \"demo::shifted\" then False else True",
+    )
+    .run()
+    .unwrap();
+    assert_eq!(shifted_unsat["replay"], true);
+    let shifted_warnings = shifted_unsat["specWarnings"].as_array().unwrap();
+    assert!(
+        shifted_warnings.iter().any(|w| {
+            w["code"] == "unsatisfiable_safety"
+                && w["body"] == "demo::shifted"
+                && w["message"].as_str().unwrap_or("").contains("(3 arg(s))")
+        }),
+        "expected shifted-field unsatisfiable_safety: {shifted_warnings:?}"
+    );
+    let shifted_ok = make_fixture(
+        shifted_ast,
+        shifted_prog,
+        "fun id args => if id == \"demo::shifted\" then \
+         (match args with | [_, _, _] => True | _ => False) else True",
+    )
+    .run()
+    .unwrap();
+    assert_eq!(shifted_ok["replay"], true);
+    assert_eq!(shifted_ok["specWarnings"], serde_json::json!([]));
+
+    // 3. Smaller 7-field `Program` whose constructor matches its schema passes.
+    let small_prog_ast = "\
+structure Program where
+  bodies : List Nat
+  entryDefId : Nat
+  pointerWidthBits : Nat
+  mirProfileVersion : Nat
+  scope : Nat
+  overflowChecks : Bool
+  panicStrategy : Nat";
+    let small_ok = make_fixture(
+        small_prog_ast,
+        "Trusted.MirAst.Program.mk List.nil 0 64 1 0 false 0",
+        "fun _ _ => True",
+    )
+    .run()
+    .unwrap();
+    assert_eq!(small_ok["replay"], true);
+
+    // 4. Negative controls: missing required fields, multi-constructor
+    //    inductives, wrong constructors, and duplicate field names fail closed.
+    let neg_cases = [
+        (
+            "Program missing bodies",
+            "structure Program where\n  bodyList : List Nat\n  pointerWidthBits : Nat",
+            "Trusted.MirAst.Program.mk [] 64",
+            "missing bodies field",
+        ),
+        (
+            "Body missing argumentCount",
+            "structure Body where\n  isUnsafe : Bool\n  identity : String\n\
+             structure Program where\n  bodies : List Body\n  pointerWidthBits : Nat",
+            "Trusted.MirAst.Program.mk [Trusted.MirAst.Body.mk true \"fn\"] 64",
+            "missing argumentCount field",
+        ),
+        (
+            "Body missing isUnsafe",
+            "structure Body where\n  argumentCount : Nat\n  identity : String\n\
+             structure Program where\n  bodies : List Body\n  pointerWidthBits : Nat",
+            "Trusted.MirAst.Program.mk [Trusted.MirAst.Body.mk 1 \"fn\"] 64",
+            "missing isUnsafe field",
+        ),
+        (
+            "Body missing identity",
+            "structure Body where\n  argumentCount : Nat\n  isUnsafe : Bool\n\
+             structure Program where\n  bodies : List Body\n  pointerWidthBits : Nat",
+            "Trusted.MirAst.Program.mk [Trusted.MirAst.Body.mk 1 true] 64",
+            "missing identity field",
+        ),
+        (
+            "Program multi-constructor inductive",
+            "inductive Program where\n  | mk (bodies : List Nat) (pointerWidthBits : Nat)\n  \
+             | alt (pointerWidthBits : Nat)\n\
+             def Program.pointerWidthBits : Program → Nat\n  | .mk _ w => w\n  | .alt w => w",
+            "Trusted.MirAst.Program.alt 64",
+            "invalid Trusted.MirAst.Program structure constructors",
+        ),
+        (
+            "Body multi-constructor inductive",
+            "inductive Body where\n  \
+               | mk (argumentCount : Nat) (isUnsafe : Bool) (identity : String)\n  | alt\n\
+             structure Program where\n  bodies : List Body\n  pointerWidthBits : Nat",
+            "Trusted.MirAst.Program.mk [] 64",
+            "invalid Trusted.MirAst.Body structure constructors",
+        ),
+        (
+            "Program duplicate field name",
+            "inductive Program where\n  \
+               | mk (bodies : List Nat) (bodies : List Nat) (pointerWidthBits : Nat)\n\
+             def Program.pointerWidthBits : Program → Nat\n  | .mk _ _ w => w",
+            "Trusted.MirAst.Program.mk [] [] 64",
+            "duplicate or anonymous field",
+        ),
+        (
+            "Body duplicate field name",
+            "inductive Body where\n  \
+               | mk (argumentCount : Nat) (isUnsafe : Bool) (identity : String) \
+                 (identity : String)\n\
+             structure Program where\n  bodies : List Body\n  pointerWidthBits : Nat",
+            "Trusted.MirAst.Program.mk [] 64",
+            "duplicate or anonymous field",
+        ),
+    ];
+    for (label, ast_decl, prog_expr, want_err) in neg_cases {
+        let f_bad = make_fixture(ast_decl, prog_expr, "fun _ _ => True");
+        let err = f_bad.run().expect_err(&format!("{label} must fail closed"));
+        assert_eq!(err.code, 1, "{label}: {err}");
+        assert_eq!(err.phase, "target-audit", "{label}: {err}");
+        assert!(err.message.contains(want_err), "{label}: expected `{want_err}`, got {err}");
+    }
+}
+
+// Direct Lean unit probe exercising `extractCapturedBodies` on both an
+// elaborated `Environment` (`Lean.getStructureInfo?` = `some`) and forged
+// `.olean` `ModuleData` with mismatched `Program`/`Body` arities, wrong
+// constructor, and mismatched `StructureInfo`.
+#[test]
+fn extract_captured_bodies_direct_struct_and_arity_guards() {
+    let f = Fixture::new(PROOF);
+    let mut checker = f.checker();
+    let inspector = checker.tool_admission().unwrap().inspector.clone();
+    let sysroot_lit =
+        serde_json::to_string(&checker.admitted().unwrap().prefix.to_string_lossy().into_owned())
+            .unwrap();
+    let mod_lit = serde_json::to_string(
+        &checker.stage().join("StructArityProbe.olean").to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let mut src = fs::read_to_string(inspector).unwrap();
+    src.push_str(&format!(
+        r#"
+#eval do
+  TrustedBoundary.initHermeticSearchPath {sysroot_lit}
+  let req0 := Lean.Json.mkObj [("artifacts", Lean.Json.arr #[])]
+  let baseEnv ← TrustedBoundary.importEnv req0 #[`Init.Prelude]
+  let failProbe {{α : Type}} (label want : String) (act : IO α) : IO Unit := do
+    let ok ← try let _ ← act; pure false catch e => pure ((e.toString.splitOn want).length > 1)
+    unless ok do throw <| IO.userError s!"{{label}} did not fail with '{{want}}'"
+  let natTy : Lean.Expr := .const `Nat []
+  let boolTy : Lean.Expr := .const `Bool []
+  let strTy : Lean.Expr := .const `String []
+  let bodyConst : Lean.Expr := .const `Trusted.MirAst.Body []
+  let listBodyTy : Lean.Expr := .app (.const `List [.zero]) bodyConst
+  let bodyCtorTy : Lean.Expr :=
+    .forallE `extraHead natTy
+      (.forallE `identity strTy
+        (.forallE `isUnsafe boolTy
+          (.forallE `argumentCount natTy
+            (.const `Trusted.MirAst.Body []) .default) .default) .default) .default
+  let progCtorTy : Lean.Expr :=
+    .forallE `extraTag natTy
+      (.forallE `bodies listBodyTy
+        (.const `Trusted.MirAst.Program []) .default) .default
+  let bodyDecl : Lean.InductiveType := {{
+    name := `Trusted.MirAst.Body
+    type := .sort (.succ .zero)
+    ctors := [{{ name := `Trusted.MirAst.Body.mk, type := bodyCtorTy }}]
+  }}
+  let progDecl : Lean.InductiveType := {{
+    name := `Trusted.MirAst.Program
+    type := .sort (.succ .zero)
+    ctors := [{{ name := `Trusted.MirAst.Program.mk, type := progCtorTy }}]
+  }}
+  let addOk (kenv : Lean.Kernel.Environment) (d : Lean.Declaration) : IO Lean.Kernel.Environment :=
+    match kenv.addDeclCore 0 0 d (cancelTk? := none) with
+    | .ok next => pure next
+    | .error _ => throw <| IO.userError "kernel addDecl failed"
+  let mut kenv := baseEnv.toKernelEnv
+  kenv ← addOk kenv (.inductDecl [] 0 [bodyDecl] false)
+  kenv ← addOk kenv (.inductDecl [] 0 [progDecl] false)
+  let mkBodyExpr : Lean.Expr :=
+    Lean.mkAppN (.const `Trusted.MirAst.Body.mk [])
+      #[.lit (.natVal 7), .lit (.strVal "probe::fn"), .const `Bool.true [], .lit (.natVal 2)]
+  let listNilBody : Lean.Expr := .app (.const `List.nil [.zero]) bodyConst
+  let listOneBody : Lean.Expr :=
+    Lean.mkApp3 (.const `List.cons [.zero]) bodyConst mkBodyExpr listNilBody
+  let mkProgExpr : Lean.Expr :=
+    Lean.mkApp2 (.const `Trusted.MirAst.Program.mk []) (.lit (.natVal 1)) listOneBody
+  kenv ← addOk kenv (.defnDecl {{
+    name := `Captured.program, levelParams := [], type := .const `Trusted.MirAst.Program [],
+    value := mkProgExpr, hints := .regular 0, safety := .safe, all := [`Captured.program]
+  }})
+  let kernelEnv := Lean.Environment.ofKernelEnv kenv
+  -- Verify `getStructureInfo?` is `none` on `Environment.ofKernelEnv` and extraction works.
+  unless (Lean.getStructureInfo? kernelEnv `Trusted.MirAst.Program).isNone do
+    throw <| IO.userError "expected none StructureInfo on kernelEnv"
+  let (kSummaries, kTrunc?) ← TrustedBoundary.extractCapturedBodies kernelEnv `Captured.program
+  unless kTrunc?.isNone && kSummaries.size == 1 &&
+      kSummaries[0]!.argumentCount == 2 && kSummaries[0]!.isUnsafe &&
+      kSummaries[0]!.identityText == some "probe::fn" do
+    throw <| IO.userError "kernelEnv extractCapturedBodies mismatch"
+  -- Populate `StructureInfo` matching the constructors and check agreement + mismatch.
+  let regStruct (env : Lean.Environment) (sName : Lean.Name) (fs : Array Lean.Name) : Lean.Environment :=
+    Lean.registerStructure env {{
+      structName := sName
+      fields := fs.map fun fn => {{
+        fieldName := fn, projFn := sName ++ fn, subobject? := none, binderInfo := .default
+      }}
+    }}
+  let elabEnv := regStruct (regStruct kernelEnv `Trusted.MirAst.Body
+    #[`extraHead, `identity, `isUnsafe, `argumentCount]) `Trusted.MirAst.Program #[`extraTag, `bodies]
+  let (eSummaries, eTrunc?) ← TrustedBoundary.extractCapturedBodies elabEnv `Captured.program
+  unless eTrunc?.isNone && eSummaries.size == 1 && eSummaries[0]!.argumentCount == 2 do
+    throw <| IO.userError "elabEnv extractCapturedBodies mismatch"
+  let badStructEnv := regStruct elabEnv `Trusted.MirAst.Program #[`bodies, `extraTag]
+  failProbe "structure-info-mismatch" "StructureInfo mismatch" <|
+    TrustedBoundary.extractCapturedBodies badStructEnv `Captured.program
+  -- Forged `.olean` `ModuleData` exercising wrong `Program`/`Body` arity and wrong ctor.
+  let some bodyIv := kenv.find? `Trusted.MirAst.Body
+    | throw <| IO.userError "missing Body"
+  let some bodyCv := kenv.find? `Trusted.MirAst.Body.mk
+    | throw <| IO.userError "missing Body.mk"
+  let some progIv := kenv.find? `Trusted.MirAst.Program
+    | throw <| IO.userError "missing Program"
+  let some progCv := kenv.find? `Trusted.MirAst.Program.mk
+    | throw <| IO.userError "missing Program.mk"
+  let wrongProgArityVal : Lean.Expr :=
+    .app (.const `Trusted.MirAst.Program.mk []) (.lit (.natVal 1))
+  let wrongBodyExpr : Lean.Expr :=
+    Lean.mkApp2 (.const `Trusted.MirAst.Body.mk []) (.lit (.natVal 7)) (.lit (.strVal "short"))
+  let wrongBodyList : Lean.Expr :=
+    Lean.mkApp3 (.const `List.cons [.zero]) bodyConst wrongBodyExpr listNilBody
+  let wrongBodyArityVal : Lean.Expr :=
+    Lean.mkApp2 (.const `Trusted.MirAst.Program.mk []) (.lit (.natVal 1)) wrongBodyList
+  let wrongProgCtorVal : Lean.Expr := .const `Nat.zero []
+  let consts : Array Lean.ConstantInfo := #[
+    bodyIv, bodyCv, progIv, progCv,
+    .defnInfo {{ name := `Captured.wrongProgArity, levelParams := [], type := .const `Trusted.MirAst.Program [], value := wrongProgArityVal, hints := .regular 0, safety := .safe, all := [`Captured.wrongProgArity] }},
+    .defnInfo {{ name := `Captured.wrongBodyArity, levelParams := [], type := .const `Trusted.MirAst.Program [], value := wrongBodyArityVal, hints := .regular 0, safety := .safe, all := [`Captured.wrongBodyArity] }},
+    .defnInfo {{ name := `Captured.wrongProgCtor, levelParams := [], type := .const `Trusted.MirAst.Program [], value := wrongProgCtorVal, hints := .regular 0, safety := .safe, all := [`Captured.wrongProgCtor] }}
+  ]
+  let md : Lean.ModuleData := {{
+    isModule := false
+    imports := #[{{ module := `Init.Prelude }}]
+    constNames := consts.map Lean.ConstantInfo.name
+    constants := consts
+    extraConstNames := #[]
+    entries := #[]
+  }}
+  Lean.saveModuleData (System.FilePath.mk {mod_lit}) `StructArityProbe md
+  let art := Lean.Json.arr #[Lean.Json.str "StructArityProbe", Lean.Json.arr #[Lean.Json.arr #[Lean.Json.str {mod_lit}], Lean.Json.arr #[]]]
+  let forgedEnv ← TrustedBoundary.importEnv (Lean.Json.mkObj [("artifacts", Lean.Json.arr #[art])]) #[`StructArityProbe]
+  failProbe "wrong-program-arity" "unexpected Program arity" <|
+    TrustedBoundary.extractCapturedBodies forgedEnv `Captured.wrongProgArity
+  failProbe "wrong-body-arity" "unexpected Body arity" <|
+    TrustedBoundary.extractCapturedBodies forgedEnv `Captured.wrongBodyArity
+  failProbe "wrong-program-ctor" "unexpected Program constructor" <|
+    TrustedBoundary.extractCapturedBodies forgedEnv `Captured.wrongProgCtor
+"#
+    ));
+    let probe = checker.stage().join("DirectStructArityProbe.lean");
+    fs::write(&probe, src).unwrap();
+    checker.process("direct-struct-arity", &[probe.to_string_lossy().into_owned()]).unwrap();
 }
