@@ -592,7 +592,14 @@ def check_crate_unit_freshness(
                 )
                 proc = run_lower(["--capture-json", str(cap_json)])
         else:
-            proc = run_lower([])
+            if request is not None:
+                comp = _normalize_compilation(
+                    request["compilation"], request_defaults=True
+                )
+                extra = ["--panic", comp["panic"]]
+            else:
+                extra = []
+            proc = run_lower(extra)
     else:
         raise RuntimeError(f"{unit_dir.name}: unsupported spec format {fmt!r}")
     if proc.returncode != 0:
@@ -1248,6 +1255,11 @@ def _mutate_negative_spec(arguments, neg_dir, work_dir):
                     src_dir=neg_src,
                 )
                 claim_args.extend(["--capture-json", str(cap_json)])
+            else:
+                comp = _normalize_compilation(
+                    request["compilation"], request_defaults=True
+                )
+                claim_args.extend(["--panic", comp["panic"]])
         else:
             claim_args = [
                 "--format",

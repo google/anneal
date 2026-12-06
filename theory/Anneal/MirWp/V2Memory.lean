@@ -1021,7 +1021,7 @@ theorem boxPointeeValidInMem_shared_of_mut {m : MemoryState} {pt : MirTy}
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _
   | unsupported | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _
   | array _ _ | never | option _ | range _ | vec _ | box _
-  | struct_ _ _ | str | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+  | struct_ _ _ | str | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
     cases optLen with
     | none =>
       dsimp only at h
@@ -1178,6 +1178,7 @@ mutual
     | _, _, .box (.recAdt _ _), .boxPtr _ (some _), _, h
     | _, _, .box (.recSelf _), .boxPtr _ (some _), _, h
     | _, _, .box (.adtEnum _ _), .boxPtr _ (some _), _, h
+    | _, _, .box (.nonZero _ _), .boxPtr _ (some _), _, h
     | _, _, .box .unsupported, .boxPtr _ (some _), _, h => by
       cases h
     | self, vis, .box pt, .boxPtr p none, r, h => by
@@ -1258,7 +1259,7 @@ mutual
         exact recOwnedWalkNthV2_shared_of_mut hRec self vis p i ts r h
       | _ => cases h
     | _, _, .recSelf _, _, _, h => by cases h
-    | _, _, .int _ _, v, _, h | _, _, .bool, v, _, h | _, _, .char, v, _, h
+    | _, _, .int _ _, v, _, h | _, _, .nonZero _ _, v, _, h | _, _, .bool, v, _, h | _, _, .char, v, _, h
     | _, _, .ordering, v, _, h | _, _, .unit, v, _, h
     | _, _, .never, v, _, h | _, _, .enum _, v, _, h
     | _, _, .ref _ _, v, _, h | _, _, .rawPtr _ _, v, _, h
@@ -1351,7 +1352,7 @@ private noncomputable def isIntMirTy : MirTy → Bool
   | .bool | .unit | .never | .char | .str | .ordering | .enum _
   | .rawPtr _ _ | .ref _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _
   | .unsupported => false
 
 private noncomputable def isSharedIntRef : MirTy → Bool
@@ -1360,7 +1361,7 @@ private noncomputable def isSharedIntRef : MirTy → Bool
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _
   | .unsupported => false
 
 private noncomputable def isRefOrStrTy : MirTy → Bool
@@ -1369,14 +1370,15 @@ private noncomputable def isRefOrStrTy : MirTy → Bool
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .array _ _ | .vec _ | .box _ | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .unsupported => false
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _
+  | .nonZero _ _ | .unsupported => false
 
 private noncomputable def isSliceTy : MirTy → Bool
   | .slice _ => true
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .ref _ _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _
   | .unsupported => false
 
 private noncomputable def isPtrOrSliceVal : Val → Bool
@@ -2347,7 +2349,7 @@ theorem spansDisjoint_single {reqMut : Mutability} {pt : MirTy} {v : Val} :
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ =>
     cases v with
     | ptr p =>
       dsimp only
@@ -2572,7 +2574,7 @@ theorem isUnsizedTy_eq_false_iff {ty : MirTy} :
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | unsupported => rfl
+    | adtEnum _ _ | nonZero _ _ | unsupported => rfl
 
 /-- Exact inversion and introduction law for `checkValV2` at integer types. -/
 theorem checkValV2_int_iff {v : Val} {w : IntWidth} {s : Bool} :
@@ -2639,7 +2641,7 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | unsupported => cases h
+      | recSelf _ | adtEnum _ _ | nonZero _ _ | unsupported => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
     | vec _ _ _ | adtVal _ _ => cases h
@@ -2692,7 +2694,8 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | str | bool | int _ _ | unit | never | char | ordering | enum _
       | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _
+      | nonZero _ _ | unsupported => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
     | vec _ _ _ | adtVal _ _ => cases h
@@ -2819,7 +2822,8 @@ theorem checkValV2_box_iff {v : Val} {pt : MirTy} :
         | str | bool | int _ _ | unit | never | char | ordering | enum _
         | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
         | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported => cases h
+        | recAdt _ _ | recSelf _ | adtEnum _ _
+        | nonZero _ _ | unsupported => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
     | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ => cases h
@@ -3321,7 +3325,7 @@ mutual
         unfold recOwnedWalkV2
         exact recOwnedWalkNthV2_allocations_eq hEq isMut hr self vis p i ts
       | _ => rfl
-    | _, _, .bool, _ | _, _, .int _ _, _ | _, _, .unit, _ | _, _, .never, _
+    | _, _, .bool, _ | _, _, .int _ _, _ | _, _, .nonZero _ _, _ | _, _, .unit, _ | _, _, .never, _
     | _, _, .char, _ | _, _, .ordering, _ | _, _, .enum _, _
     | _, _, .rawPtr _ _, _ | _, _, .slice _, _ | _, _, .rangeTo _, _
     | _, _, .rangeFrom _, _ | _, _, .range _, _ | _, _, .unsupported, _
@@ -3698,7 +3702,7 @@ mutual
     | .recAdt _ _, v => by
       unfold refsValidInMem
       rw [ownedValidInMem_allocations_eq hEq]
-    | .bool, v | .int _ _, v | .unit, v | .never, v | .char, v | .str, v
+    | .bool, v | .int _ _, v | .nonZero _ _, v | .unit, v | .never, v | .char, v | .str, v
     | .ordering, v | .enum _, v | .rawPtr _ _, v | .slice _, v
     | .rangeTo _, v | .rangeFrom _, v | .range _, v | .recSelf _, v
     | .unsupported, v => by
@@ -3953,7 +3957,7 @@ mutual
         exact nestedOwnedWalkSpansNthV2_allocations_eq hEq hr inHeap isMut
           self p i ts
       | _ => rfl
-    | _, _, _, .bool, _ | _, _, _, .int _ _, _ | _, _, _, .unit, _
+    | _, _, _, .bool, _ | _, _, _, .int _ _, _ | _, _, _, .nonZero _ _, _ | _, _, _, .unit, _
     | _, _, _, .never, _ | _, _, _, .char, _ | _, _, _, .ordering, _
     | _, _, _, .enum _, _ | _, _, _, .rawPtr _ _, _ | _, _, _, .slice _, _
     | _, _, _, .rangeTo _, _ | _, _, _, .rangeFrom _, _ | _, _, _, .range _, _
@@ -4513,7 +4517,7 @@ mutual
       | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => rfl
       | optionVal optV => cases optV <;> rfl
     | .ref _ pt, v, _ => by cases pt <;> cases v <;> rfl
-    | .int _ _, v, _ | .bool, v, _ | .char, v, _ | .ordering, v, _
+    | .int _ _, v, _ | .nonZero _ _, v, _ | .bool, v, _ | .char, v, _ | .ordering, v, _
     | .unit, v, _ | .slice _, v, _ | .str, v, _ | .enum _, v, _ | .rangeTo _, v, _
     | .rangeFrom _, v, _ | .unsupported, v, _ | .never, v, _
     | .range _, v, _ | .vec _, v, _ | .box _, v, _ | .recAdt _ _, v, _

@@ -224,9 +224,13 @@ theorem evalStepV2_assert_bool_ok {p : Program} {body : Body} {bb : BasicBlock}
   | .numCountOnes _ _ => false
   | .numTrailingZeros _ _ => false
   | .numNextPowerOfTwo _ _ => false
+  | .numIsPowerOfTwo _ => false
   | .numOverflowingAdd _ _ => false
   | .numOverflowingSub _ _ => false
   | .numOverflowingMul _ _ => false
+  | .nonZeroGet _ _ => false
+  | .nonZeroNew _ _ => false
+  | .nonZeroNewUnchecked _ _ => false
   | .cmpMin _ _ => false
   | .cmpMax _ _ => false
   | .memReplace _ => false
@@ -306,7 +310,9 @@ private theorem execCoreCallOpWithMemOutcome_of_pure {m : MemoryState}
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _ | partialEqNe _ => cases hOpKind
+  | boxClone | boxNew _ | partialEqNe _
+  | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
+  | nonZeroNewUnchecked _ _ => cases hOpKind
 
 private theorem coreCallOperandsAdmittedV2_of_symSupported
     {locals : List LocalSlot} {op : CoreCallOp} {args : List Operand}
@@ -334,7 +340,9 @@ private theorem coreCallOperandsAdmittedV2_of_symSupported
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _ | partialEqNe _ => cases hOpKind
+  | boxClone | boxNew _ | partialEqNe _
+  | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
+  | nonZeroNewUnchecked _ _ => cases hOpKind
 
 /-- One `.coreCall` step for `.int{To,From}{Le,Be,Ne}Bytes`, `.sliceLen`,
 `.ptrAdd`, or `.memSizeOf` on a single-frame state. -/
@@ -512,7 +520,7 @@ private theorem symEvalIntToBytesArg?_sound (args : List Val)
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | unsupported => cases hArg
+      | recSelf _ | nonZero _ _ | adtEnum _ _ | unsupported => cases hArg
 
 private theorem symEvalIntFromBytesArg?_sound (args : List Val)
     (base : MemoryState) {endian : TargetEndian} {w : IntWidth} {s : Bool}
@@ -596,7 +604,7 @@ private theorem symEvalIntFromBytesArg?_sound (args : List Val)
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | unsupported => cases hArg
+      | recSelf _ | nonZero _ _ | adtEnum _ _ | unsupported => cases hArg
 
 theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
     {m : SymMemV2} {memState : MemoryState} {op : CoreCallOp}
@@ -725,11 +733,11 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
           | bool | int _ _ | unit | never | char | str | ordering | enum _
           | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+          | recAdt _ _ | recSelf _ | nonZero _ _ | adtEnum _ _ | unsupported => cases hCore
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+        | recSelf _ | nonZero _ _ | adtEnum _ _ | unsupported => cases hCore
   | ptrAdd reqMut pointee =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -827,12 +835,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
               | bool | unit | never | char | ordering | enum _ | tuple _
               | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
               | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-              | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+              | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | adtEnum _ _
               | unsupported => cases hCore
           | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
           | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-          | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+          | recSelf _ | nonZero _ _ | adtEnum _ _ | unsupported => cases hCore
   | memSizeOf ty =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -889,7 +897,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _ | partialEqNe _ => cases hCore
+  | boxClone | boxNew _ | partialEqNe _
+  | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
+  | nonZeroNewUnchecked _ _ => cases hCore
 
 private theorem symExecSwitchBranchesV2_select {p : Program} {q : Query}
     {base : MemoryState}
@@ -1464,7 +1474,7 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                   | bool | unit | never | char | ordering | enum _ | tuple _
                   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
                   | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-                  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+                  | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | adtEnum _ _
                   | unsupported => cases hExec
             | assert cond expected msg target unwind =>
               rw [hTerm] at hExec; dsimp only at hExec

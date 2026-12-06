@@ -46,7 +46,9 @@ noncomputable def evalOperandToSlotV2 (bodyLocals : List MirTy)
   | .constant c =>
     match c.lit with
     | .scalar _ =>
-      match evalConstLit c.ty c.lit with
+      match (match c.ty with
+        | .nonZero _ _ => evalConstLitV2 c.ty c.lit
+        | _ => evalConstLit c.ty c.lit) with
       | .ok v => .ok (c.ty, some v, locals, mem)
       | .error k => .error k
     | .zeroSized =>

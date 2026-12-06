@@ -186,6 +186,7 @@ noncomputable abbrev layoutOfPtrOrRangeV2 : MirTy → Option LayoutData
   | .rawPtr _ pt | .ref _ pt =>
     if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
   | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => some ⟨8, 3⟩
+  | .nonZero w _ => some (intLayout w)
   | _ => none
 
 /-- Exclusive upper bound on the size of a Profile v2 struct layout on 64-bit

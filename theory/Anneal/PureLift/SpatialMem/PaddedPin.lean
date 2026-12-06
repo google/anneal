@@ -270,7 +270,7 @@ rejecting `.tuple`, `.ref`, `.unsupported`, and wide-pointer pointees. -/
     if sizedPointeeAdmittedAt 8 pointee then some ⟨8, 3⟩ else none
   | .tuple _ | .ref _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _ | .rangeTo _
   | .rangeFrom _ | .range _ | .option _ | .unsupported | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => none
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ => none
 
 /-- Computes the canonical 64-bit `(LayoutData, padMask)` for `spec`, agreeing
 identically with `Trusted.MirSemantics.layoutOfTy` on all Day-1 `.mirTy` types
@@ -458,7 +458,7 @@ theorem reprCLayout_extends_trusted_layoutOfTy (ty : MirTy) (l : LayoutData)
         rfl
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
   | rangeFrom _ | range _ | option _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _
   | unsupported => nomatch h
   | tuple fs =>
     cases fs with
@@ -468,7 +468,7 @@ theorem reprCLayout_extends_trusted_layoutOfTy (ty : MirTy) (l : LayoutData)
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
       | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _
       | unsupported =>
         cases r1 with
         | nil => nomatch h
@@ -481,7 +481,7 @@ theorem reprCLayout_extends_trusted_layoutOfTy (ty : MirTy) (l : LayoutData)
           | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _
+          | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _
           | unsupported =>
             cases r2 <;> nomatch h
           | bool =>
@@ -505,7 +505,7 @@ wide-pointer pointees). -/
     | _ => false
   | .tuple _ | .ref _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _ | .rangeTo _
   | .rangeFrom _ | .range _ | .option _ | .unsupported | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => false
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ => false
 
 /-- Compatibility check between a symbolic `Val` and its declared
 `SpatialTargetSpec`, agreeing with `mirCheckVal` on Day-1 `.mirTy` scalars,
@@ -611,7 +611,7 @@ while `.rawPtr` 8-byte slices must encode `pv.offsetBytes` and carry
     | _ => false
   | .tuple _ | .ref _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _ | .rangeTo _
   | .rangeFrom _ | .range _ | .option _ | .unsupported | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => false
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ => false
 
 /-- Codec-independent per-field byte-value, bidirectional provenance, and
 padding guard: verifies that `bytes` matches `spec`'s exact layout size, every
@@ -768,7 +768,7 @@ theorem valAndBytesMatchTargetSpec_false_of_true (spec : SpatialTargetSpec)
     | bool | int _ _ | unit | never | char | ordering | enum _ | ref _ _
     | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _ | rangeFrom _
     | range _ | option _ | struct_ _ _
-    | recAdt _ _ | recSelf _ | adtEnum _ _
+    | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _
     | unsupported => exact h
     | tuple ts =>
       cases ts with
@@ -778,7 +778,7 @@ theorem valAndBytesMatchTargetSpec_false_of_true (spec : SpatialTargetSpec)
         | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
         | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _
+        | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _
         | unsupported =>
           cases r1 with
           | nil => exact h
@@ -791,7 +791,8 @@ theorem valAndBytesMatchTargetSpec_false_of_true (spec : SpatialTargetSpec)
             | int _ _ | unit | never | char | ordering | enum _ | tuple _
             | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _
             | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-            | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+            | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+            | nonZero _ _ =>
               cases r2 <;> exact h
             | bool =>
               cases r2 with
@@ -4315,7 +4316,8 @@ theorem mirTyBeqAt_sound (d : Nat) :
     | tuple _ | array _ _ | ref _ _ | rawPtr _ _ | slice _ | vec _ | box _
     | rangeTo _
     | rangeFrom _
-    | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+    | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+    | nonZero _ _ =>
       exact False.elim (boolFalseNeTrue h)
   | succ d ih =>
     intro a b h
@@ -4392,7 +4394,7 @@ theorem mirTyBeqAt_sound (d : Nat) :
       cases b with
       | option p2 => rw [ih h]
       | _ => exact False.elim (boolFalseNeTrue h)
-    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
       exact False.elim (boolFalseNeTrue h)
 
 /-- Propositional soundness of `mirTyBeq`. -/
@@ -4475,7 +4477,7 @@ private theorem specsFoldr_toCapturedMirTy_eq (ctx : BodySpatialCtx) :
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _ => nomatch hCap
+        | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ => nomatch hCap
 
 /-- Whenever `specsMatchBodyCtx ctx specs = true`, projecting `specs` via
 `SpatialTargetSpec.toCapturedMirTy` recovers `ctx.body.locals` identically. -/
@@ -4557,7 +4559,8 @@ private theorem specsFoldr_slot_sound (ctx : BodySpatialCtx) :
           | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _
           | rangeTo _ | rangeFrom _ | range _ | option _
-          | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => nomatch hCap
+          | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+          | nonZero _ _ => nomatch hCap
           | unsupported =>
             cases hFind : findUniqueAdtEntryForLocal ctx.adtLocals base with
             | none => rw [hFind] at hAdt; nomatch hAdt

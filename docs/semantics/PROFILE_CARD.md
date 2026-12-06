@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       d01b43d4fa2392d7e741344f6fedbf00768a94bee4dee4dd93a3380f04307457 -->
+       af2fc355f4414f8ff84af31e6739b97035ed8825515d08b03cb7e4249b9a9c82 -->
 
 # Anneal Semantics Profile Card
 
@@ -40,7 +40,7 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `d01b43d4fa2392d7e741344f6fedbf00768a94bee4dee4dd93a3380f04307457` |
+| Canonical Content Hash (`SHA-256`) | `af2fc355f4414f8ff84af31e6739b97035ed8825515d08b03cb7e4249b9a9c82` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
@@ -74,9 +74,9 @@ construct-by-construct support tables.
 | :--- | :--- | :--- |
 | **Top-level theorem roots** | `Trusted.UnitTheorem`, `Trusted.CrateTheorem` | `Trusted.UnitTheoremV2`, `Trusted.CrateTheoremV2`, envelope roots |
 | **Target ABI** | 64-bit little-endian scalar model (`pointerWidthBits = 64`) | 64-bit little-endian natural-alignment ABI (`1, 2, 4, 8, 16` for `i8`..`i128`, `8` for `isize`/ptrs; `rustc` struct layouts) |
-| **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds single-level `&T`/`&mut T`/`*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, bounded intra-body `&&T`/`& &mut T` |
+| **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds single-level `&T`/`&mut T`/`*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `core::num::NonZero<Int>` (primitive integer payloads only, excluding `NonZero<char>`), `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, bounded intra-body `&&T`/`& &mut T` |
 | **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (refuses bodies mixing refs and non-`FakeForPtrMetadata` raw pointers) |
-| **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds `CoreCallOp` (`73` closed `core`/`alloc` contracts), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `Drop` glue, `--panic abort` safe aborts |
+| **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds `CoreCallOp` (`77` closed `core`/`alloc` contracts), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `Drop` glue, `--panic abort` safe aborts |
 | **Correspondence status** | **Locked in Pass 2:** `25` locked `lean-miri` claims; **kernel-replayed (unlocked statements):** `39` MiniRust theorems (`58` spec anchors) | **Unlocked / domain-relativized:** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); no universal locked claim yet |
 
 ### Extracted `Trusted.MirAst` & `Trusted.MirModel` Surface
@@ -89,7 +89,7 @@ and `trusted/lean/Trusted/MirModel.lean`:
 | `IntWidth` | 6 | `i8`, `i16`, `i32`, `i64`, `i128`, `isize` |
 | `FaultKind` | 2 | `undefined`, `unsupported` |
 | `AllocByte` | 2 | `uninit`, `init` |
-| `MirTy` | 24 | `bool`, `int`, `unit`, `never`, `char`, `ordering`, `enum`, `tuple`, `ref`, `rawPtr`, `slice`, `str`, `array`, `vec`, `box`, `rangeTo`, `rangeFrom`, `range`, `option`, `struct_`, `recAdt`, `recSelf`, `adtEnum`, `unsupported` |
+| `MirTy` | 25 | `bool`, `int`, `unit`, `never`, `char`, `ordering`, `enum`, `tuple`, `ref`, `rawPtr`, `slice`, `str`, `array`, `vec`, `box`, `rangeTo`, `rangeFrom`, `range`, `option`, `struct_`, `recAdt`, `recSelf`, `adtEnum`, `nonZero`, `unsupported` |
 | `UnOp` | 3 | `not`, `neg`, `ptrMetadata` |
 | `BinOp` | 26 | `add`, `addUnchecked`, `addWithOverflow`, `sub`, `subUnchecked`, `subWithOverflow`, `mul`, `mulUnchecked`, `mulWithOverflow`, `div`, `rem`, `bitXor`, `bitAnd`, `bitOr`, `shl`, `shlUnchecked`, `shr`, `shrUnchecked`, `eq`, `lt`, `le`, `ne`, `ge`, `gt`, `cmp`, `offset` |
 | `CastKind` | 6 | `intToInt`, `ptrToPtr`, `intToPtr`, `unsize`, `boxAsRef`, `unsupported` |
@@ -97,7 +97,7 @@ and `trusted/lean/Trusted/MirModel.lean`:
 | `StatementKind` | 6 | `assign`, `storageLive`, `storageDead`, `nop`, `placeMention`, `unsupported` |
 | `AssertKind` | 8 | `overflow`, `overflowNeg`, `divByZero`, `remByZero`, `boundsCheck`, `misalignedPtrDeref`, `nullPtrDeref`, `unsupported` |
 | `TerminatorKind` | 13 | `goto`, `switchInt`, `return_`, `unreachable`, `unwindResume`, `assert`, `call`, `coreCall`, `sysrootCall`, `callNe`, `callVia`, `drop`, `unsupported` |
-| `CoreCallOp` | 73 | `sliceLen`, `sliceGetUncheckedRangeTo`, `sliceGetUncheckedRangeFrom`, `sliceGetUncheckedRange`, `sliceGetUncheckedIndex`, `sliceIndexRange`, `sliceIndexRangeFrom`, `sliceIsEmpty`, `sliceSplitAt`, `numIsMultipleOf`, `numNextMultipleOf`, `numDivCeil`, `numCheckedAdd`, `numCheckedMul`, `numCheckedSub`, `numCheckedShl`, `numSaturatingAdd`, `numWrappingShl`, `numWrappingShr`, `numLeadingZeros`, `numCountOnes`, `numTrailingZeros`, `numNextPowerOfTwo`, `numOverflowingAdd`, `numOverflowingSub`, `numOverflowingMul`, `cmpMin`, `cmpMax`, `memReplace`, `memSizeOf`, `memZeroed`, `memSizeOfVal`, `strAsBytes`, `ptrCast`, `optionIsSome`, `optionIsNone`, `optionTake`, `optionUnwrap`, `tryBranchResult`, `tryBranchOption`, `fromResidualResult`, `fromResidualOption`, `defaultVal`, `refIntPartialEq`, `unitPartialEq`, `ptrAdd`, `usizeUncheckedSub`, `intToLeBytes`, `intFromLeBytes`, `intToBeBytes`, `intFromBeBytes`, `intToNeBytes`, `intFromNeBytes`, `arrayEq`, `panicAbort`, `vecNew`, `vecWithCapacity`, `vecLen`, `vecPush`, `vecResize`, `vecExtendFromSlice`, `vecIndex`, `vecIndexMut`, `vecDeref`, `vecDerefMut`, `vecReserve`, `boxFromVec`, `boxDeref`, `boxDerefMut`, `boxClone`, `boxNew`, `partialEqNe`, `scalarClone` |
+| `CoreCallOp` | 77 | `sliceLen`, `sliceGetUncheckedRangeTo`, `sliceGetUncheckedRangeFrom`, `sliceGetUncheckedRange`, `sliceGetUncheckedIndex`, `sliceIndexRange`, `sliceIndexRangeFrom`, `sliceIsEmpty`, `sliceSplitAt`, `numIsMultipleOf`, `numNextMultipleOf`, `numDivCeil`, `numCheckedAdd`, `numCheckedMul`, `numCheckedSub`, `numCheckedShl`, `numSaturatingAdd`, `numWrappingShl`, `numWrappingShr`, `numLeadingZeros`, `numCountOnes`, `numTrailingZeros`, `numNextPowerOfTwo`, `numIsPowerOfTwo`, `numOverflowingAdd`, `numOverflowingSub`, `numOverflowingMul`, `nonZeroGet`, `nonZeroNew`, `nonZeroNewUnchecked`, `cmpMin`, `cmpMax`, `memReplace`, `memSizeOf`, `memZeroed`, `memSizeOfVal`, `strAsBytes`, `ptrCast`, `optionIsSome`, `optionIsNone`, `optionTake`, `optionUnwrap`, `tryBranchResult`, `tryBranchOption`, `fromResidualResult`, `fromResidualOption`, `defaultVal`, `refIntPartialEq`, `unitPartialEq`, `ptrAdd`, `usizeUncheckedSub`, `intToLeBytes`, `intFromLeBytes`, `intToBeBytes`, `intFromBeBytes`, `intToNeBytes`, `intFromNeBytes`, `arrayEq`, `panicAbort`, `vecNew`, `vecWithCapacity`, `vecLen`, `vecPush`, `vecResize`, `vecExtendFromSlice`, `vecIndex`, `vecIndexMut`, `vecDeref`, `vecDerefMut`, `vecReserve`, `boxFromVec`, `boxDeref`, `boxDerefMut`, `boxClone`, `boxNew`, `partialEqNe`, `scalarClone` |
 
 ## 3. Memory Model, Provenance, and Aliasing Status
 

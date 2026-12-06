@@ -38,7 +38,8 @@ aligned with pinned `rustc` (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 - `core::num` scalar methods (`is_multiple_of`, `next_multiple_of`, `div_ceil`,
   `checked_{add,mul,sub,shl}`, `saturating_add`, `wrapping_{shl,shr}`,
   `leading_zeros`, `count_ones`, `trailing_zeros`, `next_power_of_two`,
-  `overflowing_{add,sub,mul}`)
+  `is_power_of_two`, `overflowing_{add,sub,mul}`) and
+  `core::num::NonZero::{get, new, new_unchecked}`
 - `core::cmp::{min, max}` and `PartialEq::{eq, ne}` on `()` and `&int`
 - `core::default::Default::default` on primitive integers and `bool`
 - `core::slice::{is_empty, split_at, split_at_mut}`
@@ -592,6 +593,20 @@ Upstream implementations for non-helper arms:
 - `wrapping_{shl,shr}` (`library/core/src/num/uint_macros.rs:2836,2880` and
   `int_macros.rs:2400,2437`): `self.unchecked_shl(rhs & (Self::BITS - 1))`
   (equivalent to `rhs % BITS` for power-of-2 integer widths)
+- `<uint>::is_power_of_two` (`library/core/src/num/uint_macros.rs:3859-3861`):
+  `pub const fn is_power_of_two(self) -> bool { self.count_ones() == 1 }`
+- `NonZero::new` (`library/core/src/num/nonzero.rs:404-408`):
+  `pub const fn new(n: T) -> Option<Self> { unsafe {`
+  `intrinsics::transmute_unchecked(n) } }` (returns `None` when `n == 0` and
+  `Some(NonZero(n))` otherwise)
+- `NonZero::new_unchecked` (`library/core/src/num/nonzero.rs:421-436`):
+  `match Self::new(n) { Some(n) => n, None => {`
+  `ub_checks::assert_unsafe_precondition!(check_language_ub, ..., () => false);`
+  `intrinsics::unreachable() } }` (immediate language UB `.undefined` on `0`)
+- `NonZero::get` (`library/core/src/num/nonzero.rs:483-503`):
+  `pub const fn get(self) -> T { unsafe { intrinsics::transmute_unchecked(self) } }`
+  (returns the underlying non-zero primitive; an invalid zero value faults
+  `.undefined`)
 - `Ord::min` (`library/core/src/cmp.rs:1073-1078`):
   `if other < self { other } else { self }` (returns `self` on equal values)
 - `Ord::max` (`library/core/src/cmp.rs:1034-1039`):
@@ -750,6 +765,43 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match execNextPowerOfTwo w (truncateBits w lSv.bits).toNat with
       | .error k => .error k
       | .ok sv => .ok (.scalar sv, m)
+  | .numIsPowerOfTwo w, [(.int lw ls, .scalar lSv)] =>
+    if ls || !IntWidth.beq w lw || !MirTy.beq dstTy .bool then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      .ok (.bool (Nat.beq (countOnesFrom bits w.bitWidth) 1), m)
+  | .nonZeroGet w s, [(.nonZero lw ls, .scalar sv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else if !checkValV2 (.scalar sv) (.nonZero w s) then
+      .error .undefined
+    else
+      .ok (.scalar sv, m)
+  | .nonZeroNew w s, [(.int lw ls, .scalar sv)] =>
+    if !IntWidth.beq w lw || !(s == ls) then
+      .error .unsupported
+    else
+      match dstTy with
+      | .adtEnum l vs =>
+        if !adtOptionShapeV2 (.nonZero w s) vs ||
+            (layoutOfTyV2 (.adtEnum l vs)).isNone then
+          .error .unsupported
+        else if !checkVal (.scalar sv) (.int w s) then
+          .error .undefined
+        else if Nat.beq sv.bits.toNat 0 then
+          .ok (.adtVal 0 (.tuple []), m)
+        else
+          .ok (.adtVal 1 (.tuple [.scalar sv]), m)
+      | _ => .error .unsupported
+  | .nonZeroNewUnchecked w s, [(.int lw ls, .scalar sv)] =>
+    if !IntWidth.beq w lw || !(s == ls) ||
+        !MirTy.beq dstTy (.nonZero w s) then
+      .error .unsupported
+    else if !checkVal (.scalar sv) (.int w s) || Nat.beq sv.bits.toNat 0 then
+      .error .undefined
+    else
+      .ok (.scalar sv, m)
   | .numOverflowingAdd w s,
       [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
     if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) || !(s == rs) ||
@@ -1030,6 +1082,19 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
         else
           .ok v m
       | none => .panicked
+  | .optionUnwrap (.nonZero w s), [(.adtEnum _ vs, .adtVal i p)] =>
+    if !adtOptionShapeV2 (.nonZero w s) vs ||
+        !MirTy.beq (.nonZero w s) dstTy then
+      .fault .unsupported
+    else
+      match i, p with
+      | 1, .tuple [v] =>
+        if !checkValV2 v (.nonZero w s) then
+          .fault .undefined
+        else
+          .ok v m
+      | 0, .tuple [] => .panicked
+      | _, _ => .fault .undefined
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
   | .optionUnwrap _, _ =>
     .fault .unsupported

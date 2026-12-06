@@ -57,6 +57,7 @@ pub struct CapturedBodySummary {
 pub struct CapturedProgramSummary {
     pub scope: Scope,
     pub mir_profile_version: u32,
+    pub panic: Option<crate::PanicStrategy>,
     pub bodies: Vec<CapturedBodySummary>,
 }
 
@@ -294,6 +295,12 @@ pub fn parse_capture_json(text: &str) -> Result<CapturedProgramSummary, String> 
             .try_into()
             .map_err(|_| "invalid mir_profile_version in capture JSON".to_string())?,
     };
+    let panic = match prog.get("panic") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s == "abort" => Some(crate::PanicStrategy::Abort),
+        Some(Value::String(s)) if s == "unwind" => Some(crate::PanicStrategy::Unwind),
+        other => return Err(format!("unsupported capture panic strategy {other:?}")),
+    };
     let raw_bodies = prog
         .get("bodies")
         .and_then(Value::as_array)
@@ -348,7 +355,7 @@ pub fn parse_capture_json(text: &str) -> Result<CapturedProgramSummary, String> 
             has_raw_ptr_local,
         });
     }
-    Ok(CapturedProgramSummary { scope, mir_profile_version, bodies })
+    Ok(CapturedProgramSummary { scope, mir_profile_version, panic, bodies })
 }
 
 fn lower_captured_signature(
@@ -405,8 +412,8 @@ fn ty_contains_raw_ptr(v: &Value) -> bool {
         Some("box") => v.get("pointee").is_some_and(ty_contains_raw_ptr),
         Some("rec_adt") => v.get("defn").is_some_and(ty_contains_raw_ptr),
         Some(
-            "bool" | "int" | "overflow_pair" | "unit" | "never" | "char" | "str" | "ordering"
-            | "enum" | "ref" | "slice" | "rec_self",
+            "bool" | "int" | "non_zero" | "overflow_pair" | "unit" | "never" | "char" | "str"
+            | "ordering" | "enum" | "ref" | "slice" | "rec_self",
         ) => false,
         _ => false,
     }
@@ -746,6 +753,14 @@ fn capture_ty_to_lean(v: &Value) -> Result<String, String> {
                 .and_then(Value::as_bool)
                 .ok_or_else(|| "int type missing `signed`".to_string())?;
             Ok(format!(".int {w} {signed}"))
+        }
+        "non_zero" => {
+            let w = parse_int_width(v.get("width").unwrap_or(&Value::Null))?;
+            let signed = v
+                .get("signed")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "non_zero type missing `signed`".to_string())?;
+            Ok(format!(".nonZero {w} {signed}"))
         }
         "overflow_pair" => {
             let w = parse_int_width(v.get("width").unwrap_or(&Value::Null))?;

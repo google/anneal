@@ -20,12 +20,13 @@ use anneal_spec_lower::{
     emit_checks::{emit_checks, EmitChecksOptions, HarnessMode},
     hint_sites::HintSiteTable,
     hints::ExpandedHintsTable,
-    list_targets, lower_with, module_path, Format, Options, SafetyDocsPolicy, Scope, Source,
+    list_targets, lower_with, module_path, Format, Options, PanicStrategy, SafetyDocsPolicy, Scope,
+    Source,
 };
 
 const USAGE: &str = "\
 usage: anneal-spec-lower [--src-root DIR] [SELECTION] [--format v1|v2-module|v2-specs]
-                         [--crate-slug S] [--scope unit|crate]
+                         [--panic abort|unwind] [--crate-slug S] [--scope unit|crate]
                          [--capture-json FILE]
                          [--safety-docs error|warn|allow | --allow-safety-docs]
                          [--hint-span-map FILE]
@@ -34,11 +35,15 @@ usage: anneal-spec-lower [--src-root DIR] [SELECTION] [--format v1|v2-module|v2-
                          (--out-dir DIR | --check DIR) FILE...
        anneal-spec-lower [--src-root DIR] --list-targets FILE...
        anneal-spec-lower emit-checks [--src-root DIR] [SELECTION]
+                         [--format v1|v2-module|v2-specs] [--panic abort|unwind]
                          [--harness self-contained|proptest] [--seed N] [--cases N]
                          [--crate-path PATH] (--out-dir DIR | --check DIR) FILE...
 
 Lowers the `anneal::spec` items and `anneal::external_spec!` blocks in FILE...
-to one specification unit. Every item in FILE... is checked, selected or not.
+to one specification unit. Unselected items still undergo mode-independent
+checks (parsing, type-checking, and mode-independent effect conflicts); format-
+and panic-strategy-specific effect diagnostics apply only to selected items (or
+to every item when no selection is given).
 
   --src-root DIR    Resolve FILE relative to DIR and derive each file's module
                     path from its location (`a/b.rs` is `a::b`). Without it,
@@ -58,10 +63,18 @@ to one specification unit. Every item in FILE... is checked, selected or not.
                     spec-surface.golden.json. Needs --crate-slug S and --claim C.
   --format v2-specs Write Spec.lean (namespace `Spec`) targeting Profile v2
                     `SpecsV2` and `SafeContractV2` (`EffectMaskV2.noAbort` vs.
-                    `allowAbort := true`, signature pinning, direct `DefId`
-                    binding when `--capture-json` is given, and explicit
-                    non-vacuity checks), plus spec_span_map.json (no
-                    MirEnvelopeSpec spec-surface.golden.json).
+                    `allowAbort := true` / `noUnwind := false`, signature
+                    pinning, direct `DefId` binding when `--capture-json` is
+                    given, and explicit non-vacuity checks), plus
+                    spec_span_map.json (no MirEnvelopeSpec
+                    spec-surface.golden.json).
+  --panic abort|unwind
+                    Target panic strategy for `--format v2-specs` (defaults to
+                    `abort`; ignored by `v1` and `v2-module`). Under `--panic
+                    unwind`, Profile v2 currently fails closed (`.fault
+                    .unsupported`) on every panic, so `noUnwind := false` and
+                    `postUnwind` only become usable for panicking paths once
+                    unwinding semantics are modeled.
   --crate-slug S    The crate component of the v2-module namespace.
   --scope unit|crate
                     Verification scope recorded in `MirEnvelopeSpec.gaps`
@@ -108,6 +121,8 @@ Exit status: 0 on success, 1 on specification errors or a failed --check,
 
 const EMIT_CHECKS_USAGE: &str = "\
 usage: anneal-spec-lower emit-checks [--src-root DIR] [SELECTION]
+                         [--format v1|v2-module|v2-specs]
+                         [--panic abort|unwind]
                          [--harness self-contained|proptest] [--seed N]
                          [--cases N] [--crate-path PATH]
                          (--out-dir DIR | --check DIR) FILE...
@@ -119,6 +134,8 @@ from `anneal::spec` items in FILE...
   --src-root DIR    Resolve FILE relative to DIR and derive module paths.
   --target PATH     Emit checks only for item PATH (repeatable).
   --claim C         Emit checks only for items in claim C.
+  --format FMT      Effect-clause format (`v2-specs` default, `v1`, `v2-module`).
+  --panic MODE      Panic strategy (`unwind` default, or `abort`).
   --harness MODE    `self-contained` (default, zero external deps) or
                     `proptest` (`proptest::proptest!` blocks).
   --seed N          64-bit seed (decimal or 0x-prefixed hex) for the seeded
@@ -159,6 +176,7 @@ fn run() -> Result<ExitCode, String> {
     let mut mode = None;
     let mut opts = Options::default();
     let mut format_given = false;
+    let mut panic_given = false;
     let mut scope_given = false;
     let mut safety_docs_given = false;
     let mut capture_json_path: Option<PathBuf> = None;
@@ -244,6 +262,14 @@ fn run() -> Result<ExitCode, String> {
                 opts.safety_docs = SafetyDocsPolicy::parse(raw)
                     .ok_or_else(|| format!("unknown --safety-docs level `{raw}`\n\n{USAGE}"))?;
             }
+            "--panic" => {
+                panic_given = true;
+                opts.panic = match value("--panic")?.as_str() {
+                    "abort" => PanicStrategy::Abort,
+                    "unwind" => PanicStrategy::Unwind,
+                    p => return Err(format!("unknown panic strategy `{p}`\n\n{USAGE}")),
+                };
+            }
             f if f.starts_with('-') => return Err(format!("unknown option `{f}`\n\n{USAGE}")),
             f => files.push(f.to_string()),
         }
@@ -256,6 +282,7 @@ fn run() -> Result<ExitCode, String> {
             || opts.claim.is_some()
             || opts.crate_slug.is_some()
             || format_given
+            || panic_given
             || scope_given
             || safety_docs_given
             || capture_json_path.is_some()
@@ -286,6 +313,17 @@ fn run() -> Result<ExitCode, String> {
                 "--scope {:?} conflicts with capture JSON scope {:?}",
                 opts.scope, parsed.scope
             ));
+        }
+        if opts.format == Format::V2Specs {
+            if let Some(cap_panic) = parsed.panic {
+                if panic_given && cap_panic != opts.panic {
+                    return Err(format!(
+                        "--panic {:?} conflicts with capture JSON panic {:?}",
+                        opts.panic, cap_panic
+                    ));
+                }
+                opts.panic = cap_panic;
+            }
         }
         opts.scope = parsed.scope;
         opts.capture = Some(parsed);
@@ -441,6 +479,23 @@ fn run_emit_checks<I: Iterator<Item = String>>(mut args: I) -> Result<ExitCode, 
             "--check" => mode = Some(Mode::Check(value("--check")?.into())),
             "--target" => opts.targets.push(value("--target")?),
             "--claim" => opts.claim = Some(value("--claim")?),
+            "--format" => {
+                opts.format = match value("--format")?.as_str() {
+                    "v1" => Format::V1,
+                    "v2-module" => Format::V2Module,
+                    "v2-specs" => Format::V2Specs,
+                    f => return Err(format!("unknown format `{f}`\n\n{EMIT_CHECKS_USAGE}")),
+                };
+            }
+            "--panic" => {
+                opts.panic = match value("--panic")?.as_str() {
+                    "abort" => PanicStrategy::Abort,
+                    "unwind" => PanicStrategy::Unwind,
+                    p => {
+                        return Err(format!("unknown panic strategy `{p}`\n\n{EMIT_CHECKS_USAGE}"))
+                    }
+                };
+            }
             "--harness" => {
                 opts.harness = match value("--harness")?.as_str() {
                     "self-contained" => HarnessMode::SelfContained,

@@ -518,6 +518,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
   | .numWrappingShl _ _ | .numWrappingShr _ _ | .numLeadingZeros _ _
   | .numCountOnes _ _ | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _
+  | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
+  | .nonZeroNewUnchecked _ _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .memReplace _ | .optionIsSome _
   | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _

@@ -1821,6 +1821,15 @@ impl Body {
                             if !ity.signed
                                 && *l_ty == Ty::Int(*ity)
                                 && dst_ty == Ty::Int(*ity) => {}
+                        (CoreCallOp::NumIsPowerOfTwo(ity), [l_ty])
+                            if !ity.signed && *l_ty == Ty::Int(*ity) && dst_ty == Ty::Bool => {}
+                        (CoreCallOp::NonZeroGet(ity), [nz_ty])
+                            if *nz_ty == Ty::NonZero(*ity) && dst_ty == Ty::Int(*ity) => {}
+                        (CoreCallOp::NonZeroNew(ity), [v_ty])
+                            if *v_ty == Ty::Int(*ity)
+                                && dst_ty.adt_option_payload() == Some(&Ty::NonZero(*ity)) => {}
+                        (CoreCallOp::NonZeroNewUnchecked(ity), [v_ty])
+                            if *v_ty == Ty::Int(*ity) && dst_ty == Ty::NonZero(*ity) => {}
                         (
                             CoreCallOp::NumOverflowingAdd(ity)
                             | CoreCallOp::NumOverflowingSub(ity)
@@ -1941,10 +1950,12 @@ impl Body {
                                     elem: Box::new(inner.clone()),
                                 } => {}
                         (CoreCallOp::OptionUnwrap { inner }, [opt_ty])
-                            if *opt_ty
+                            if (*opt_ty
                                 == Ty::Option {
                                     elem: Box::new(inner.clone()),
                                 }
+                                || (matches!(inner, Ty::NonZero(_))
+                                    && opt_ty.adt_option_payload() == Some(inner)))
                                 && dst_ty == *inner => {}
                         (
                             CoreCallOp::PanicAbort,
@@ -2874,6 +2885,10 @@ impl Body {
                         | CoreCallOp::NumCountOnes(_)
                         | CoreCallOp::NumTrailingZeros(_)
                         | CoreCallOp::NumNextPowerOfTwo(_)
+                        | CoreCallOp::NumIsPowerOfTwo(_)
+                        | CoreCallOp::NonZeroGet(_)
+                        | CoreCallOp::NonZeroNew(_)
+                        | CoreCallOp::NonZeroNewUnchecked(_)
                         | CoreCallOp::NumOverflowingAdd(_)
                         | CoreCallOp::NumOverflowingSub(_)
                         | CoreCallOp::NumOverflowingMul(_)

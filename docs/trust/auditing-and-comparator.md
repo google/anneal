@@ -348,7 +348,7 @@ dedicated negative refutation fixtures outside `trusted/`):
    `Step/*.lean` submodules `Step/V1Core.lean`, `Step/PlacesV2.lean`,
    `Step/CoreDispatchV2.lean`, `Step/RvaluesV2.lean`, `Step/AssignV2.lean`,
    `Step/CallsTermV2.lean`, and `Step/EvalStep.lean`, `Boundary.lean`, and
-   `Contract.lean`, `764` guards; the two excluded files in
+   `Contract.lean`, `771` guards; the two excluded files in
    `NON_GUARD_SEMANTICS_MODULES` are `CanaryFixtures.lean`, fixture/helper data
    verified directly by Pass 1 `Trusted.MirSemantics` canaries—Pass 2
    `lean-miri` correspondence canaries live outside `trusted/` in
@@ -358,8 +358,8 @@ dedicated negative refutation fixtures outside `trusted/`):
    declaration-free) alongside auditor header-import (`audit_headers`,
    `12` guards across `TrustedBoundary.lean` and `SpecPreflight.lean`) and
    boundary (`audit_boundary`, `71` `"spec-preflight"`, `"target-audit"`, and
-   Pass-1 `"audit"` guards) checks in `TrustedBoundary.lean` (`847` Lean guards
-   in total), plus `extract_guards` (`97` `rustc-capture` guards; `944` total
+   Pass-1 `"audit"` guards) checks in `TrustedBoundary.lean` (`854` Lean guards
+   in total), plus `extract_guards` (`98` `rustc-capture` guards; `952` total
    cataloged guards). Each catalog entry pins a unique source anchor and its
    exact guard-weakening mutation.
 2. **Isolated single-guard mutation:** Copies the relevant files into an

@@ -551,6 +551,7 @@ class ClaimBoundUnitsCases:
                     "--src-root", str(src_dir.resolve()),
                     "--format", "v2-specs",
                     "--claim", "zc30",
+                    "--panic", "unwind",
                     "--check", str(unit),
                     "lib.rs",
                 ]],
@@ -578,6 +579,50 @@ class ClaimBoundUnitsCases:
                     legacy_unit, pin_path=advanced_pin
                 ),
                 [],
+            )
+
+            # Explicit `compilation.panic` ("abort") is forwarded, while a
+            # unit without `request.json` (`request=None`) omits `--panic`.
+            cmds.clear()
+            abort_req = json.loads(json.dumps(request))
+            abort_req["compilation"]["panic"] = "abort"
+            no_req_unit = zc_proofs / "30_zc_v2_no_req"
+            no_req_unit.mkdir()
+            (no_req_unit / "Spec.lean").write_text(
+                "prelude\ndef specs : SpecsV2 := ⟨(), ()⟩\n", encoding="utf-8"
+            )
+            with mock.patch(
+                "verify_anneal_spec_zerocopy.subprocess.run",
+                side_effect=fake_no_defid,
+            ):
+                verify_anneal_spec_zerocopy.check_crate_unit_freshness(
+                    args, unit, ["lib.rs"], "zc30", "zerocopy", request=abort_req
+                )
+                verify_anneal_spec_zerocopy.check_crate_unit_freshness(
+                    args, no_req_unit, ["lib.rs"], "zc30", "zerocopy", request=None
+                )
+            shutil.rmtree(no_req_unit)
+            self.assertEqual(
+                cmds,
+                [
+                    [
+                        str(args.lower),
+                        "--src-root", str(src_dir.resolve()),
+                        "--format", "v2-specs",
+                        "--claim", "zc30",
+                        "--panic", "abort",
+                        "--check", str(unit),
+                        "lib.rs",
+                    ],
+                    [
+                        str(args.lower),
+                        "--src-root", str(src_dir.resolve()),
+                        "--format", "v2-specs",
+                        "--claim", "zc30",
+                        "--check", str(no_req_unit),
+                        "lib.rs",
+                    ],
+                ],
             )
 
             # Freshness with `fn0_defId : DefId` captures first and passes

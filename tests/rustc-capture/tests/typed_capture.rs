@@ -18696,3 +18696,64 @@ fn refuses_unsupported_mem_zeroed_types() {
         );
     }
 }
+
+/// Profile v2 captures `core::num::NonZero<Int>` (type, scalar constant,
+/// struct field, niche `Option<NonZero<Int>>`, `new`/`get`/`new_unchecked`, and
+/// `Option::<NonZero<Int>>::unwrap`) plus `u*::is_power_of_two`, while failing
+/// closed on non-integer `NonZero<char>`.
+#[test]
+fn profile_v2_captures_nonzero_and_is_power_of_two() {
+    let source = b"
+use core::num::{NonZero, NonZeroI32, NonZeroUsize};
+
+pub const ALIGN_ONE: NonZeroUsize = NonZeroUsize::MIN;
+
+pub struct LayoutPair {
+    pub align: NonZeroUsize,
+    pub maybe: Option<NonZeroI32>,
+}
+
+pub fn selected(x: usize, y: i32, p: LayoutPair) -> (usize, bool, i32) {
+    let a = match NonZeroUsize::new(x) {
+        Some(v) => v,
+        None => ALIGN_ONE,
+    };
+    let b = unsafe { NonZero::new_unchecked(x | 1) };
+    let c = NonZeroI32::new(y);
+    let d = if c.is_some() { c.unwrap().get() } else { 0 };
+    (a.get() + b.get() + p.align.get(), x.is_power_of_two(), d)
+}
+";
+    let fixture = Capture::new(source);
+    let out = fixture.selected_command().output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(status(&out)["status"], "captured");
+    let lean = fixture.lean_source();
+    assert!(
+        lean.contains("Trusted.MirAst.MirTy.nonZero Trusted.MirAst.IntWidth.isize false"),
+        "{lean}"
+    );
+    assert!(
+        lean.contains("Trusted.MirAst.MirTy.nonZero Trusted.MirAst.IntWidth.i32 true"),
+        "{lean}"
+    );
+    assert!(lean.contains("Trusted.MirAst.MirTy.adtEnum "), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.nonZeroNew "), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.nonZeroNewUnchecked "), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.nonZeroGet "), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.numIsPowerOfTwo "), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.optionUnwrap "), "{lean}");
+
+    let bad_fixture = Capture::new(
+        b"pub fn selected(c: core::num::NonZero<char>) -> char { c.get() }\n",
+    );
+    let bad_out = bad_fixture.selected_command().output().unwrap();
+    assert_eq!(bad_out.status.code(), Some(1), "{bad_out:?}");
+    let failure = status(&bad_out);
+    assert_eq!(failure["status"], "unsupported", "{failure}");
+    assert!(
+        failure.to_string().contains("unsupported NonZero element type"),
+        "{failure}"
+    );
+    bad_fixture.assert_no_capture_artifacts();
+}

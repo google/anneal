@@ -423,6 +423,7 @@ pub(super) fn core_call_op<'tcx>(
             "count_ones" => Ok(ir::CoreCallOp::NumCountOnes(ity)),
             "trailing_zeros" => Ok(ir::CoreCallOp::NumTrailingZeros(ity)),
             "next_power_of_two" if !ity.signed => Ok(ir::CoreCallOp::NumNextPowerOfTwo(ity)),
+            "is_power_of_two" if !ity.signed => Ok(ir::CoreCallOp::NumIsPowerOfTwo(ity)),
             "overflowing_add" => Ok(ir::CoreCallOp::NumOverflowingAdd(ity)),
             "overflowing_sub" => Ok(ir::CoreCallOp::NumOverflowingSub(ity)),
             "overflowing_mul" => Ok(ir::CoreCallOp::NumOverflowingMul(ity)),
@@ -694,6 +695,37 @@ pub(super) fn core_call_op<'tcx>(
             Ok(ir::CoreCallOp::FromResidualOption {
                 inner: ty(tcx, inner_ty)?,
             })
+        }
+        "core::num::nonzero::NonZero::<T>::get" | "core::num::NonZero::<T>::get" => {
+            let elem_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing NonZero element type in {path}"))?;
+            match ty(tcx, elem_ty)? {
+                ir::Ty::Int(ity) => Ok(ir::CoreCallOp::NonZeroGet(ity)),
+                other => Err(format!("unsupported NonZero element type {other:?} in {path}")),
+            }
+        }
+        "core::num::nonzero::NonZero::<T>::new" | "core::num::NonZero::<T>::new" => {
+            let elem_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing NonZero element type in {path}"))?;
+            match ty(tcx, elem_ty)? {
+                ir::Ty::Int(ity) => Ok(ir::CoreCallOp::NonZeroNew(ity)),
+                other => Err(format!("unsupported NonZero element type {other:?} in {path}")),
+            }
+        }
+        "core::num::nonzero::NonZero::<T>::new_unchecked"
+        | "core::num::NonZero::<T>::new_unchecked" => {
+            let elem_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing NonZero element type in {path}"))?;
+            match ty(tcx, elem_ty)? {
+                ir::Ty::Int(ity) => Ok(ir::CoreCallOp::NonZeroNewUnchecked(ity)),
+                other => Err(format!("unsupported NonZero element type {other:?} in {path}")),
+            }
         }
         "core::option::Option::<T>::unwrap" => {
             let inner_ty = fn_args

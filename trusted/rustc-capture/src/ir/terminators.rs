@@ -153,6 +153,10 @@ pub enum CoreCallOp {
     NumCountOnes(IntTy),
     NumTrailingZeros(IntTy),
     NumNextPowerOfTwo(IntTy),
+    NumIsPowerOfTwo(IntTy),
+    NonZeroGet(IntTy),
+    NonZeroNew(IntTy),
+    NonZeroNewUnchecked(IntTy),
     NumOverflowingAdd(IntTy),
     NumOverflowingSub(IntTy),
     NumOverflowingMul(IntTy),
@@ -524,6 +528,10 @@ impl Terminator {
                     | CoreCallOp::NumCountOnes(_)
                     | CoreCallOp::NumTrailingZeros(_)
                     | CoreCallOp::NumNextPowerOfTwo(_)
+                    | CoreCallOp::NumIsPowerOfTwo(_)
+                    | CoreCallOp::NonZeroGet(_)
+                    | CoreCallOp::NonZeroNew(_)
+                    | CoreCallOp::NonZeroNewUnchecked(_)
                     | CoreCallOp::NumOverflowingAdd(_)
                     | CoreCallOp::NumOverflowingSub(_)
                     | CoreCallOp::NumOverflowingMul(_)
@@ -626,6 +634,7 @@ pub(super) fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Re
         | Ty::Option { .. }
         | Ty::RecAdt { .. }
         | Ty::RecSelf { .. }
+        | Ty::NonZero(_)
         | Ty::AdtEnum(_) => Err(format!(
             "SwitchInt operand type {discr_ty:?} is not primitive-switchable"
         )),

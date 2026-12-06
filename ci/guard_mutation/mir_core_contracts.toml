@@ -1003,3 +1003,35 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_mem_replace_spans_disjoint"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_nonzero_get_checks_val"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "nonZeroGet faults .undefined when argument fails checkValV2 (zero)"
+anchor = """
+    else if !checkValV2 (.scalar sv) (.nonZero w s) then
+      .error .undefined"""
+replacement = """
+    else if false then
+      .error .undefined"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_nonzero_get_checks_val"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_nonzero_new_unchecked_rejects_zero"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "nonZeroNewUnchecked faults .undefined on zero integer input"
+anchor = """
+    else if !checkVal (.scalar sv) (.int w s) || Nat.beq sv.bits.toNat 0 then
+      .error .undefined"""
+replacement = """
+    else if !checkVal (.scalar sv) (.int w s) then
+      .error .undefined"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_nonzero_new_unchecked_rejects_zero"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

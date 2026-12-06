@@ -1408,6 +1408,7 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
             ("may_diverge", []) => effect(Effect::MayDiverge),
             ("may_unwind", []) => effect(Effect::MayUnwind),
             ("may_panic", []) => effect(Effect::MayPanic),
+            ("may_abort", []) => effect(Effect::MayAbort),
             ("target", [eq, Tok::Lit(lit, lspan)]) if eq.is_op("=") => {
                 match syn::Lit::new(lit.clone()) {
                     syn::Lit::Str(s) => Ok(Clause::Target(s.value())),
@@ -1498,7 +1499,7 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
             )),
             (
                 "requires" | "safety_requires" | "ensures" | "may_diverge" | "may_unwind"
-                | "may_panic" | "max_steps" | "target" | "claim" | "instantiate",
+                | "may_panic" | "may_abort" | "max_steps" | "target" | "claim" | "instantiate",
                 _,
             ) => {
                 let mut d = Diagnostic::new(

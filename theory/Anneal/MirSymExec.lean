@@ -143,6 +143,7 @@ private theorem mirTyListEqExact_eq
       | .struct_ _ _, .struct_ _ _ => none
       | .recAdt _ _, .recAdt _ _ => none
       | .adtEnum _ _, .adtEnum _ _ => none
+      | .nonZero _ _, .nonZero _ _ => none
       | .recSelf i1, .recSelf i2 => some (Nat.beq i1 i2)
       | _, _ => some false)
     (fun _ ih x y =>
@@ -175,6 +176,7 @@ private theorem mirTyListEqExact_eq
       | .recAdt i1 d1, .recAdt i2 d2 =>
         if Nat.beq i1 i2 then ih d1 d2 else some false
       | .adtEnum _ _, .adtEnum _ _ => none
+      | .nonZero _ _, .nonZero _ _ => none
       | .recSelf i1, .recSelf i2 => some (Nat.beq i1 i2)
       | .unsupported, .unsupported => some true
       | _, _ => some false)
@@ -339,7 +341,7 @@ theorem mirTyEqExact_eq :
         | false => rw [hi] at h; cases h; rfl
         | true => rw [hi] at h; exact mirTyEqExact_eq fuel d1 d2 r h
       | _ => cases h; rfl
-    | adtEnum _ _ =>
+    | adtEnum _ _ | nonZero _ _ =>
       cases b <;> first | (cases h; rfl) | (change none = some r at h; cases h)
     | recSelf i1 =>
       cases b <;> (cases h; rfl)
@@ -2872,7 +2874,7 @@ theorem symCastIntToInt_sound {v res : SymVal} {castTy : MirTy}
       | bool | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
         cases h
 
 /-- Symbolic local slot (uninitialized/initialized immediate or dead; indirect
@@ -2905,7 +2907,7 @@ theorem liveSymUninitSlot_eval (env : SymEnv) (ty : MirTy) :
   | bool | int _ _ | char | ordering | unit | never | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ => rfl
 
 /-- Symbolic single-frame MIR execution state (always at `defId = 0`, `mem =
 entryMemory`, `callerMem = ⟨[]⟩`). -/
@@ -3354,7 +3356,8 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                 | bool | int _ _ | char | unit | never | tuple _ | ref _ _
                 | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
                 | unsupported | option _ | range _ | box _ | vec _
-                | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
+                | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
+                | nonZero _ _ =>
                   rw [ht, hs] at h; cases h
 
 /-- Symbolic `evalStatement`. -/

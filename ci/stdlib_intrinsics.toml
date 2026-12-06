@@ -328,6 +328,60 @@ tier1_ineligible_reason = "Calls intrinsics::unchecked_sub with UB on borrow."
 params = []
 
 [[intrinsics]]
+id = "non_zero_get"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "nonZeroGet"
+rust_variant = "NonZeroGet"
+rust_style = "tuple"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::nonzero::NonZero::get"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Reads private NonZero niche field via transmute_unchecked."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "non_zero_new"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "nonZeroNew"
+rust_variant = "NonZeroNew"
+rust_style = "tuple"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::nonzero::NonZero::new"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Constructs private NonZero niche type via transmute_unchecked."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
+id = "non_zero_new_unchecked"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "nonZeroNewUnchecked"
+rust_variant = "NonZeroNewUnchecked"
+rust_style = "tuple"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::num::nonzero::NonZero::new_unchecked"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Constructs NonZero<T> via niche UB (intrinsics::unreachable)."
+params = [
+  { name = "int_ty", kind = "int_ty" },
+]
+
+[[intrinsics]]
 id = "int_to_le_bytes"
 tier = "tier2_intrinsic"
 status = "implemented"
@@ -929,6 +983,12 @@ note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
 [[excluded]]
 lean_ctor = "numNextPowerOfTwo"
 rust_variant = "NumNextPowerOfTwo"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numIsPowerOfTwo"
+rust_variant = "NumIsPowerOfTwo"
 reason = "tier1_candidate"
 note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
 

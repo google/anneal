@@ -7631,7 +7631,7 @@ fn core_scalar_slice_and_size_of_signature_guards() {
     );
     assert_invalid_call(
         "npot_bad_dst_sign",
-        i16_ty,
+        i16_ty.clone(),
         vec![u16_ty.clone()],
         CoreCallOp::NumNextPowerOfTwo(u16_ity),
     );
@@ -7640,6 +7640,117 @@ fn core_scalar_slice_and_size_of_signature_guards() {
         u16_ty.clone(),
         vec![u16_ty.clone(), u16_ty.clone()],
         CoreCallOp::NumNextPowerOfTwo(u16_ity),
+    );
+
+    // `NonZero<Int>`, `NumIsPowerOfTwo`, and `NonZero::{get,new,...}`
+    let nz_u16_ty = Ty::NonZero(u16_ity);
+    let nz_i16_ty = Ty::NonZero(i16_ity);
+    assert!(nz_u16_ty.is_retag_noop());
+    assert!(nz_u16_ty.is_sized());
+    assert!(nz_u16_ty.is_supported_v2_data());
+    assert!(!nz_u16_ty.is_supported_scalar_or_unit());
+    assert!(nz_u16_ty.is_sized_no_ref());
+    assert!(!nz_u16_ty.is_option_payload_supported_v2());
+    assert!(nz_u16_ty.is_profile_v2());
+    assert_eq!(nz_u16_ty.v2_layout(), Some((2, 1)));
+    assert!(validate_constant(&nz_u16_ty, &ConstLit::Scalar { bits: 1 }).is_ok());
+    assert!(validate_constant(&nz_u16_ty, &ConstLit::Scalar { bits: 0 }).is_err());
+    assert!(validate_constant(&nz_u16_ty, &ConstLit::Scalar { bits: 0x1_0000 }).is_err());
+
+    assert!(call_body(Ty::Bool, vec![u16_ty.clone()], CoreCallOp::NumIsPowerOfTwo(u16_ity)).is_ok());
+    assert_invalid_call(
+        "is_pot_signed",
+        Ty::Bool,
+        vec![i16_ty.clone()],
+        CoreCallOp::NumIsPowerOfTwo(i16_ity),
+    );
+    assert!(call_body(u16_ty.clone(), vec![nz_u16_ty.clone()], CoreCallOp::NonZeroGet(u16_ity)).is_ok());
+    assert_invalid_call(
+        "nz_get_int_arg",
+        u16_ty.clone(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NonZeroGet(u16_ity),
+    );
+    assert!(call_body(
+        nz_u16_ty.clone(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NonZeroNewUnchecked(u16_ity),
+    )
+    .is_ok());
+    assert_invalid_call(
+        "nz_new_unchecked_bad_dst",
+        nz_i16_ty,
+        vec![i16_ty.clone()],
+        CoreCallOp::NonZeroNewUnchecked(u16_ity),
+    );
+    let opt_nz_adt = AdtEnumTy::try_new(
+        9901,
+        false,
+        2,
+        1,
+        u16_ity,
+        vec![0, 1],
+        0,
+        u16_ity,
+        (0, u16::MAX as u128),
+        AdtTagEncoding::Niche {
+            untagged: 1,
+            first: 0,
+            last: 0,
+            start: 0,
+        },
+        vec![
+            Ty::Struct(StructTy::try_new(9902, 2, 1, vec![], vec![]).unwrap()),
+            Ty::Struct(StructTy::try_new(9903, 2, 1, vec![0], vec![nz_u16_ty.clone()]).unwrap()),
+        ],
+    )
+    .unwrap();
+    let opt_nz_ty = Ty::AdtEnum(Box::new(opt_nz_adt));
+    assert!(call_body(
+        opt_nz_ty.clone(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NonZeroNew(u16_ity),
+    )
+    .is_ok());
+    assert!(call_body(
+        nz_u16_ty.clone(),
+        vec![opt_nz_ty],
+        CoreCallOp::OptionUnwrap { inner: nz_u16_ty },
+    )
+    .is_ok());
+    assert_invalid_call(
+        "nz_new_bad_dst",
+        u16_ty.clone(),
+        vec![u16_ty.clone()],
+        CoreCallOp::NonZeroNew(u16_ity),
+    );
+    let opt_u16_adt = AdtEnumTy::try_new(
+        9904,
+        false,
+        2,
+        1,
+        u16_ity,
+        vec![0, 1],
+        0,
+        u16_ity,
+        (0, u16::MAX as u128),
+        AdtTagEncoding::Niche {
+            untagged: 1,
+            first: 0,
+            last: 0,
+            start: 0,
+        },
+        vec![
+            Ty::Struct(StructTy::try_new(9905, 2, 1, vec![], vec![]).unwrap()),
+            Ty::Struct(StructTy::try_new(9906, 2, 1, vec![0], vec![u16_ty.clone()]).unwrap()),
+        ],
+    )
+    .unwrap();
+    assert_invalid_call(
+        "option_unwrap_non_nonzero_adt_enum",
+        u16_ty.clone(),
+        vec![Ty::AdtEnum(Box::new(opt_u16_adt))],
+        CoreCallOp::OptionUnwrap { inner: u16_ty.clone() },
     );
 
     // 8. `NumOverflowingMul(ity)`: `(Int, Int) -> OverflowPair(ity)`.

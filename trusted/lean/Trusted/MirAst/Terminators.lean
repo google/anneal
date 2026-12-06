@@ -185,12 +185,13 @@ Every other external `Call` remains `.unsupported`.
   `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
   `.numWrappingShl`, `.numWrappingShr`, `.numLeadingZeros`, `.numCountOnes`,
-  `.numTrailingZeros`, `.numNextPowerOfTwo`, `.numOverflowingAdd`,
-  `.numOverflowingSub`, `.numOverflowingMul`, `.cmpMin`, `.cmpMax`,
+  `.numTrailingZeros`, `.numNextPowerOfTwo`, `.numIsPowerOfTwo`,
+  `.numOverflowingAdd`, `.numOverflowingSub`, `.numOverflowingMul`,
+  `.nonZeroGet`, `.nonZeroNew`, `.nonZeroNewUnchecked`, `.cmpMin`, `.cmpMax`,
   `.memReplace`, `.optionIsSome`, `.optionIsNone`, `.optionTake`,
   `.optionUnwrap`, `.defaultVal`, `.refIntPartialEq`, and `.unitPartialEq`
-  model the corresponding `core` slice, scalar, `cmp`, `default`, `mem`, and
-  `Option` operations (`Trusted.MirSemantics.CoreContracts`).
+  model the corresponding `core` slice, scalar, `NonZero`, `cmp`, `default`,
+  `mem`, and `Option` operations (`Trusted.MirSemantics.CoreContracts`).
 - `.tryBranchResult ok err` and `.tryBranchOption inner` are
   `<Result<ok, err> as Try>::branch` and `<Option<inner> as Try>::branch`,
   and `.fromResidualResult ok err` and `.fromResidualOption inner` are
@@ -242,9 +243,13 @@ inductive CoreCallOp where
   | numCountOnes (width : IntWidth) (signed : Bool)
   | numTrailingZeros (width : IntWidth) (signed : Bool)
   | numNextPowerOfTwo (width : IntWidth) (signed : Bool)
+  | numIsPowerOfTwo (width : IntWidth)
   | numOverflowingAdd (width : IntWidth) (signed : Bool)
   | numOverflowingSub (width : IntWidth) (signed : Bool)
   | numOverflowingMul (width : IntWidth) (signed : Bool)
+  | nonZeroGet (width : IntWidth) (signed : Bool)
+  | nonZeroNew (width : IntWidth) (signed : Bool)
+  | nonZeroNewUnchecked (width : IntWidth) (signed : Bool)
   | cmpMin (width : IntWidth) (signed : Bool)
   | cmpMax (width : IntWidth) (signed : Bool)
   | memReplace (ty : MirTy)

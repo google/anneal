@@ -283,6 +283,7 @@ pub enum Effect {
     MayDiverge,
     MayUnwind,
     MayPanic,
+    MayAbort,
 }
 
 #[derive(Clone, Debug)]

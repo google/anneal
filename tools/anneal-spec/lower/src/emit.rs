@@ -1109,11 +1109,14 @@ fn emit_v2_specs(
         } else {
             "fun _ => True".to_string()
         };
-        let (effects_expr, post_abort_expr) = if l.allow_abort {
-            ("{ allowAbort := true }", "fun _ _ => True")
-        } else {
-            ("EffectMaskV2.noAbort", "fun _ _ => False")
+        let effects_expr = match (l.no_unwind, l.allow_abort) {
+            (true, false) => "EffectMaskV2.noAbort",
+            (true, true) => "{ allowAbort := true }",
+            (false, false) => "{ noUnwind := false, allowAbort := false }",
+            (false, true) => "{ noUnwind := false, allowAbort := true }",
         };
+        let post_unwind_line = if !l.no_unwind { "\n  postUnwind := fun _ _ => True" } else { "" };
+        let post_abort_expr = if l.allow_abort { "fun _ _ => True" } else { "fun _ _ => False" };
         let post_return_expr =
             if l.post.is_some() { format!("fn{k}_post") } else { "fun _ _ => True".to_string() };
 
@@ -1122,7 +1125,7 @@ fn emit_v2_specs(
             "{}\nnoncomputable def fn{k}_contract : SafeContractV2 := {{\n  \
              behaviorPre := {behavior_pre_expr}\n  \
              effects := {effects_expr}\n  \
-             postReturn := {post_return_expr}\n  \
+             postReturn := {post_return_expr}{post_unwind_line}\n  \
              postAbort := {post_abort_expr}\n}}",
             doc_comment(&format!("Profile v2 `SafeContractV2` for `{}`.", doc_text(&f.path))),
         );

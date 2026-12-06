@@ -684,4 +684,13 @@ theorem refute_enum_rec_keys_plain_adt_enum :
          .struct_ ⟨52, 16, 3, [8]⟩ [.box (.int .i8 false)]]] = false :=
   ⟨rfl, rfl⟩
 
+/-- Guard `enum_v2_check_val_nonzero_zero`: `checkValV2` rejects the zero bit
+pattern for `MirTy.nonZero` while accepting non-zero scalars. -/
+theorem refute_enum_v2_check_val_nonzero_zero :
+    checkValV2 (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩)
+        (.nonZero .i32 false) = false ∧
+    checkValV2 (.scalar ⟨.i32, false, BitVec.ofNat 128 1⟩)
+        (.nonZero .i32 false) = true :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

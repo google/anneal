@@ -89,6 +89,13 @@ pub struct EmitChecksOptions {
     /// Module prefix used to invoke target items from generated code (e.g.
     /// `"crate"`, `"super"`, or `""` for the same scope).
     pub crate_path: String,
+    /// Specification format governing effect-clause validation (defaults to
+    /// [`crate::Format::V2Specs`] so `may_abort`/`no_abort` are admitted).
+    pub format: crate::Format,
+    /// Target panic strategy for effect-clause validation (defaults to
+    /// [`crate::PanicStrategy::Unwind`] so both `may_unwind` and `may_abort`
+    /// specs validate).
+    pub panic: crate::PanicStrategy,
 }
 
 impl Default for EmitChecksOptions {
@@ -100,6 +107,8 @@ impl Default for EmitChecksOptions {
             seed: DEFAULT_SEED,
             cases: DEFAULT_CASES,
             crate_path: "crate".to_string(),
+            format: crate::Format::V2Specs,
+            panic: crate::PanicStrategy::Unwind,
         }
     }
 }
@@ -172,7 +181,13 @@ pub fn emit_checks(
         claim: opts.claim.clone(),
         ..crate::Options::default()
     };
-    let analysis = crate::analyze_with_quant_uses(&sanitized, check::SPEC_NAMESPACE, &quant_uses)?;
+    let selecting = !opts.targets.is_empty() || opts.claim.is_some();
+    let analysis = crate::analyze_with_quant_uses_and_mode(
+        &sanitized,
+        check::SPEC_NAMESPACE,
+        &quant_uses,
+        if selecting { None } else { Some((opts.format, opts.panic)) },
+    )?;
     let san_maps: Vec<SourceMap<'_>> = sanitized.iter().map(|s| SourceMap::new(&s.text)).collect();
     if analysis.fns.is_empty() {
         return Err(vec![LowerError {
@@ -205,8 +220,29 @@ pub fn emit_checks(
     if !unmatched_quantifiers.is_empty() {
         return Err(unmatched_quantifiers);
     }
-    let selected: Vec<&SpecFn> = if !opts.targets.is_empty() || opts.claim.is_some() {
-        crate::select(&analysis.fns, &lower_opts)?
+    let selected: Vec<&SpecFn> = if selecting {
+        let sel = crate::select(&analysis.fns, &lower_opts)?;
+        // Enforce format- and panic-strategy-specific effect diagnostics on
+        // the selected items (deferred during whole-file analysis so
+        // mixed-format crate sources stay valid).
+        let mut mode_errors = Vec::new();
+        let mode_uses = check::Uses::default();
+        for f in &sel {
+            let q_uses = quant_uses.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
+            if let Err(ds) = check::lower_fn_with_quant_uses_and_mode(
+                f,
+                &analysis.sigs,
+                &mode_uses,
+                q_uses,
+                Some((opts.format, opts.panic)),
+            ) {
+                mode_errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d }));
+            }
+        }
+        if !mode_errors.is_empty() {
+            return Err(mode_errors);
+        }
+        sel
     } else {
         analysis.fns.iter().collect()
     };
@@ -292,7 +328,8 @@ pub fn emit_checks(
         let mut requires_exprs = Vec::new();
         let mut safety_exprs = Vec::new();
         let mut ensures_exprs = Vec::new();
-        let (mut may_panic, mut may_unwind, mut may_diverge) = (false, false, false);
+        let (mut may_panic, mut may_unwind, mut may_abort, mut may_diverge) =
+            (false, false, false, false);
         let file_q_spans = quant_call_spans.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
         let file_sm = &san_maps[f.file];
         for c in &f.clauses {
@@ -327,6 +364,34 @@ pub fn emit_checks(
                 Clause::Effect(eff) => match eff {
                     Effect::MayPanic => may_panic = true,
                     Effect::MayUnwind => may_unwind = true,
+                    Effect::MayAbort => {
+                        may_abort = true;
+                        // Under `--panic unwind`, `may_abort` permits process
+                        // aborts while still forbidding unwinds
+                        // (`noUnwind := true`), so `catch_unwind` must reject
+                        // caught unwinds (`Err(_)`). Under `--panic abort`,
+                        // Rust panics abort rather than unwind (so host
+                        // `catch_unwind` tests cannot distinguish `may_abort`
+                        // from `may_panic`). In either panic mode, process
+                        // aborts cannot be caught in-process, so record an
+                        // `UncheckedClause` and skip the generated property
+                        // test harness.
+                        if opts.panic == crate::PanicStrategy::Abort {
+                            may_panic = true;
+                        }
+                        let src = &sources[f.file];
+                        fn_unchecked.push(UncheckedClause {
+                            function: f.path.clone(),
+                            clause_kind: "may_abort".to_string(),
+                            clause_role: "effect".to_string(),
+                            reason: "contract permits process abort (`may_abort`); process \
+                                     aborts cannot be caught in-process, so the property test \
+                                     is ignored"
+                                .to_string(),
+                            file: Some(src.label.clone()),
+                            span: Some(SourceMap::new(&src.text).span(c.span)),
+                        });
+                    }
                     Effect::MayDiverge => {
                         may_diverge = true;
                         let src = &sources[f.file];
@@ -377,6 +442,8 @@ pub fn emit_checks(
         let no_panic = !may_panic && !may_unwind;
         let skip_harness_reason = if may_diverge {
             Some("contract permits divergence (`may_diverge`)")
+        } else if may_abort {
+            Some("contract permits process abort (`may_abort`)")
         } else if has_unchecked_pre {
             Some("non-executable quantifier in precondition; cannot filter valid inputs")
         } else {

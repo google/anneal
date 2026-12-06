@@ -125,18 +125,24 @@ cargo run -p anneal-spec-lower -- --src-root SRC --out-dir OUT FILE...
 cargo run -p anneal-spec-lower -- --src-root SRC --check OUT FILE...
 ```
 
-Every item is checked, but `--target PATH` (repeatable) and `--claim C` lower
-only the selected items, together with the `#[anneal::pure]` helpers they
-reach. `--list-targets` prints every specified item, its claim, file, and kind
-(`inline` or `external`) as JSON, without type-checking clauses.
+Unselected items still undergo mode-independent checks (parsing, type-checking,
+and mode-independent effect conflicts), while format- and
+panic-strategy-specific effect diagnostics apply only to selected items (or to
+every item when no selection is given). `--target PATH` (repeatable) and
+`--claim C` lower only the selected items, together with the `#[anneal::pure]`
+helpers they reach. `--list-targets` prints every specified item, its claim,
+file, and kind (`inline` or `external`) as JSON, without type-checking clauses.
 `--format v2-module --crate-slug S --claim C` writes the selection as the Lean
 module `OUT/Specs/S/C.lean` in namespace `Specs.S.C` (spelled
 `Specs.«S».«C»`), with no span map: it records no Rust source positions, so
 edits elsewhere in the Rust file leave it unchanged. `--format v2-specs`
 writes `Spec.lean` and `spec_span_map.json` (without a `MirEnvelopeSpec`
 `spec-surface.golden.json`) targeting Profile v2 `SpecsV2` and
-`SafeContractV2` (`EffectMaskV2.noAbort` by default or
-`{ allowAbort := true }` under `may_panic`, `postReturn` from `ensures`,
+`SafeContractV2` (`EffectMaskV2.noAbort` by default, `{ allowAbort := true }`
+under `may_abort` or `--panic abort` + `may_panic`,
+`{ noUnwind := false, allowAbort := false }` under `--panic unwind` +
+`may_unwind`, or `{ noUnwind := false, allowAbort := true }` under
+`--panic unwind` + `may_panic`, with `postReturn` from `ensures`,
 `¬ DivergesV2` / `max_steps` bounds, signature/`isUnsafe` pinning, direct
 `DefId` binding when `--capture-json` resolves each item, and explicit
 non-vacuity checks). The default `--format v1` writes `Spec.lean`
@@ -151,7 +157,7 @@ When `--capture-json` is given, every specified item must match a captured
 | `requires(P)` | Behavioral precondition. On an `unsafe fn` it is also the caller's safety obligation. On a safe `fn` it can never excuse undefined behavior. |
 | `safety_requires(P)` | Caller safety obligation of an `unsafe fn` that does not restrict the behavioral domain. Rejected on safe functions. |
 | `ensures(\|ret\| Q)` | Postcondition on normal return. |
-| `may_diverge`, `may_unwind`, `may_panic` | Negative effect opt-outs. Total, panic-free, abort-free normal return (`terminates := true`, `noUnwind := true`, `allowAbort := false`) is the default (write bare `#[anneal::spec]` when no other clauses remain). `may_diverge` permits divergence (`terminates := false`); `may_panic` permits panics/aborts (`noUnwind := false` in `v1`/`v2-module`, `allowAbort := true` in `v2-specs`); `may_unwind` permits unwinding in `v1`/`v2-module` and is rejected under `--format v2-specs`. Positive default synonyms (`total`, `terminates`, `no_panic`, `no_unwind`, `no_abort`) fail closed with `E_ANNEAL_REDUNDANT_EFFECT_DEFAULT`. Bare specs on `-> !` without a precondition or effect opt-out are rejected. |
+| `may_diverge`, `may_unwind`, `may_panic`, `may_abort` | Negative effect opt-outs. Total, panic-free, abort-free normal return (`terminates := true`, `noUnwind := true`, `allowAbort := false`; Profile v2 `effects := EffectMaskV2.noAbort`, `postAbort := fun _ _ => False`) is the default (write bare `#[anneal::spec]` when no other clauses remain). `may_diverge` permits divergence (`terminates := false`); `may_abort` permits unconstrained aborts under `--format v2-specs` (`allowAbort := true`, `postAbort := fun _ _ => True`; rejected under `v1`/`v2-module`); `may_unwind` permits unwinding (`noUnwind := false`, `postUnwind := fun _ _ => True`; rejected under `--format v2-specs --panic abort`); `may_panic` permits unwinding in `v1`/`v2-module`, aborts under `--format v2-specs --panic abort`, and both unwinding and aborts under `--format v2-specs --panic unwind`. (Under `--panic unwind`, Profile v2 currently fails closed with `.fault .unsupported` on every panic, so `noUnwind := false` and `postUnwind` only become usable for panicking paths once unwinding semantics are modeled.) Positive default synonyms (`total`, `terminates`, `no_panic`, `no_unwind`, `no_abort`) fail closed with `E_ANNEAL_REDUNDANT_EFFECT_DEFAULT`. Bare specs on `-> !` without a precondition or effect opt-out are rejected. |
 | `max_steps = E` | Upper bound (`Nat`) on deterministic MIR `Step` transitions over unsigned entry arguments (an algorithmic step budget, not physical wall-clock time or hardware cycles). Implies `terminates`, rejects `may_diverge`, and rejects signed values, unary `-`, and subtraction `-` so bounds never silently clamp below zero. |
 | `target = "path"` | Overrides the derived item path, in both attachment forms. Required on inherent `impl` methods. Only characters of a Rust item path are accepted. |
 | `claim = "C"` | Puts the item in verification claim `C`, which `--claim C` selects. `C` is 1 to 64 ASCII letters, digits, and `_`, starting with a letter, and not an Anneal module root, a reserved Lean name, or a name such as `panic` that specifications may not use. Without it, an item is alone in the claim derived from its path: `::` becomes `__`, `<T as Tr>` becomes `impl_Tr_for_T` (`impl_Tr_for_unit` for `()`), any other character becomes `_`, and a `c_` prefix is added if the result does not start with a letter. A derived claim may not coincide with another item's claim (`<usize as PointerMetadata>::from_elem_count` is in `impl_PointerMetadata_for_usize__from_elem_count`). |
@@ -534,7 +540,7 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_UNSUPPORTED_CLAUSE` / `E_ANNEAL_UNKNOWN_CLAUSE` / `E_ANNEAL_UNKNOWN_ATTRIBUTE` / `E_ANNEAL_RETIRED_ATTRIBUTE` / `E_ANNEAL_REDUNDANT_EFFECT_DEFAULT` | clauses outside profile v1, unknown/retired attributes (`trait_spec`, `law`, `lender_footprint`, `vacuous_ok`, `feature`), or retired positive effect defaults (`total`, `terminates`, `no_panic`, `no_unwind`, `no_abort`) |
 | `E_ANNEAL_USE_METHOD_SYNTAX` | retired free-function arithmetic duplicate (`wrapping_*`, `saturating_*`, `abs_diff`); use Rust method syntax |
 | `E_ANNEAL_UNSUPPORTED_TYPE` / `E_ANNEAL_SPEC_UNSUPPORTED_EXPR` | types, expressions, and `match` patterns outside profile v1 |
-| `E_ANNEAL_DUPLICATE_TARGET` / `E_ANNEAL_DUPLICATE_CLAUSE` / `E_ANNEAL_DUPLICATE_HELPER` / `E_ANNEAL_CONFLICTING_EFFECTS` / `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` | duplicates, conflicting effect qualifiers, and bare `-> !` total-normal specs |
+| `E_ANNEAL_DUPLICATE_TARGET` / `E_ANNEAL_DUPLICATE_CLAUSE` / `E_ANNEAL_DUPLICATE_HELPER` / `E_ANNEAL_CONFLICTING_EFFECTS` / `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` / `E_ANNEAL_MAY_UNWIND_UNDER_ABORT` | duplicates, conflicting effect qualifiers, bare `-> !` total-normal specs, and `may_unwind` under `--panic abort` |
 | `E_ANNEAL_IGNORED_ATTRIBUTE` / `E_ANNEAL_IGNORED_HINT` | an `anneal::` attribute in an unread position, or an in-body hint inside a captured body that was not bound to an active MIR anchor |
 | `E_ANNEAL_HINT_TAIL_POSITION` | a proof hint in tail expression position inside a captured body without a trailing `;` |
 | `E_ANNEAL_UNKNOWN_HINT_MACRO` / `E_ANNEAL_RETIRED_HINT_MACRO` / `E_ANNEAL_FORBIDDEN_ASSUME_HINT` | unknown `anneal::<macro>!` invocation, retired `assert_by!`/`decreases!`, or forbidden in-body `anneal::assume!` |

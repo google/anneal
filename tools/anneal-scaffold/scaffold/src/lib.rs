@@ -819,6 +819,10 @@ mod tests {
                  tagValidStart := 1, tagValidEnd := 255, \
                  encoding := (AdtTagEncoding.niche 0 1 1 0) } [MirTy.unit, MirTy.bool])",
             ),
+            (
+                serde_json::json!({ "kind": "non_zero", "width": "isize", "signed": false }),
+                "(MirTy.nonZero IntWidth.isize false)",
+            ),
         ];
         for (ty, expected) in cases.into_iter().chain(more) {
             assert_eq!(lean_ty(&ty).unwrap(), expected);

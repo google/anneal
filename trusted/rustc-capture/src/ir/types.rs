@@ -902,6 +902,8 @@ pub enum Ty {
     /// The recursive occurrence of the enclosing [`Self::RecAdt`] with the
     /// same `id` (`Trusted.MirAst.MirTy.recSelf`).
     RecSelf { id: u32 },
+    /// `core::num::NonZero<T>` (`Trusted.MirAst.MirTy.nonZero`).
+    NonZero(IntTy),
     /// A payload enum (`Trusted.MirAst.MirTy.adtEnum`): a crate-local
     /// non-generic enum with a variant that has fields, `Result<T, E>`, or an
     /// `Option<T>` whose payload has no [`Self::Option`] layout.
@@ -931,6 +933,7 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
@@ -985,6 +988,7 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
@@ -1023,6 +1027,7 @@ impl Ty {
             Self::Array { elem, .. } => elem.is_supported_v2_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_supported_v2_data),
             Self::OverflowPair(_) => false,
+            Self::NonZero(_) => true,
             Self::AdtEnum(aty) => aty.variants().iter().all(Self::is_supported_v2_data),
             _ => self.is_supported_scalar_or_unit(),
         }
@@ -1039,6 +1044,7 @@ impl Ty {
             Self::Never
             | Self::Enum(_)
             | Self::Struct(_)
+            | Self::NonZero(_)
             | Self::OverflowPair(_)
             | Self::Tuple { .. }
             | Self::Ref { .. }
@@ -1062,7 +1068,7 @@ impl Ty {
     pub fn v2_layout(&self) -> Option<(usize, u32)> {
         match self {
             Self::Bool | Self::Ordering => Some((1, 0)),
-            Self::Int(ity) => Some(match ity.width {
+            Self::Int(ity) | Self::NonZero(ity) => Some(match ity.width {
                 IntWidth::I8 => (1, 0),
                 IntWidth::I16 => (2, 1),
                 IntWidth::I32 => (4, 2),
@@ -1162,6 +1168,7 @@ impl Ty {
         match self {
             Self::Bool
             | Self::Int(_)
+            | Self::NonZero(_)
             | Self::Char
             | Self::Ordering
             | Self::Unit
@@ -1336,6 +1343,7 @@ impl Ty {
         match self {
             Self::Bool
             | Self::Int(_)
+            | Self::NonZero(_)
             | Self::Char
             | Self::Ordering
             | Self::Unit
@@ -1427,6 +1435,7 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
@@ -1461,6 +1470,7 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
@@ -1495,6 +1505,7 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
@@ -1587,6 +1598,7 @@ impl Ty {
             | Self::Option { .. }
             | Self::RecAdt { .. }
             | Self::RecSelf { .. }
+            | Self::NonZero(_)
             | Self::AdtEnum(_) => true,
             Self::Bool
             | Self::Char
@@ -1657,6 +1669,7 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
             | Self::Enum(_)
             | Self::OverflowPair(_) => true,
         }
@@ -1824,6 +1837,7 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Int(_)
+            | Self::NonZero(_)
             | Self::Enum(_)
             | Self::OverflowPair(_) => Ok(()),
         }
@@ -1917,6 +1931,7 @@ impl Ty {
             | Self::Never
             | Self::Str
             | Self::Int(_)
+            | Self::NonZero(_)
             | Self::Enum(_)
             | Self::OverflowPair(_) => {}
         }
@@ -1930,7 +1945,8 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Str
-            | Self::Int(_) => 1,
+            | Self::Int(_)
+            | Self::NonZero(_) => 1,
             Self::OverflowPair(_) => 3,
             Self::Enum(ety) => 1 + ety.discriminants.len(),
             Self::Tuple { fields } => 1 + fields.iter().map(Self::ast_nodes).sum::<usize>(),
@@ -2303,6 +2319,19 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             Ok(())
         }
         (Ty::Int(_), _) => Err("integer constant must use Scalar literal".into()),
+        (Ty::NonZero(ity), ConstLit::Scalar { bits }) => {
+            if *bits > ity.width.mask() {
+                return Err(format!(
+                    "scalar constant {bits:#x} exceeds {}-bit width",
+                    ity.width.bits()
+                ));
+            }
+            if *bits == 0 {
+                return Err("NonZero constant must be non-zero".into());
+            }
+            Ok(())
+        }
+        (Ty::NonZero(_), _) => Err("NonZero constant must use Scalar literal".into()),
         // A zero-sized struct value is the compiler's `ZeroSized` constant
         // ("Only for ZSTs."), and every other struct constant is a by-value
         // byte image of its full layout size, padding included.

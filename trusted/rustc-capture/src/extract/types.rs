@@ -537,6 +537,22 @@ pub(super) fn ty_in<'tcx>(
                 visiting,
             )
         }
+        ty::Adt(adt, args)
+            if args.len() == 1
+                && adt.is_struct()
+                && matches!(
+                    core_def_path(tcx, adt.did()).as_deref(),
+                    Some("core::num::nonzero::NonZero" | "core::num::NonZero")
+                ) =>
+        {
+            let Some(arg_ty) = args[0].as_type() else {
+                return Err(format!("unsupported core ADT argument: {t:?}"));
+            };
+            if !matches!(arg_ty.kind(), ty::Int(_) | ty::Uint(_)) {
+                return Err(format!("unsupported NonZero element type in {t:?}"));
+            }
+            Ok(ir::Ty::NonZero(int_ty(arg_ty)?))
+        }
         // `core::option::Option<T>` (`#[lang = "Option"]`, variants `None` = 0
         // and `Some(T)` = 1) maps to `MirTy.option` when `T` is sized, pinned
         // to the authenticated sysroot `core` crate ([`is_core_option`]).

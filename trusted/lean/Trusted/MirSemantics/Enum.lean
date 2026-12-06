@@ -508,6 +508,7 @@ mutual
   fields/variants are all data types. (A struct or payload enum must also have a
   valid layout, `layoutOfTyV2`, before any memory access at its type.) -/
   noncomputable def isSupportedV2DataTy : MirTy → Bool
+    | .nonZero _ _ => true
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
     | .adtEnum _ vs => isSupportedV2DataTyList vs
@@ -605,7 +606,7 @@ by `univariant`. `.option inner` additionally requires
 layout comes from `rustc` (`Trusted.MirAst.StructLayout`), and
 `isSupportedV2PointeeTy` admits them through `isSupportedV2DataTy`. -/
 noncomputable def isSizedNoRefV2Ty : MirTy → Bool
-  | .bool | .int _ _ | .char | .ordering | .unit | .never => true
+  | .bool | .int _ _ | .nonZero _ _ | .char | .ordering | .unit | .never => true
   | .enum ety => enumAdmitted ety
   | .option inner => isSizedNoRefV2Ty inner && isOptionPayloadSupportedV2 inner
   | .tuple _ | .array _ _ | .vec _ | .box _ | .ref _ _ | .rawPtr _ _ | .slice _
@@ -636,7 +637,7 @@ mutual
   - primitives (`.bool`, `.int`, `.char`, `.ordering`, `.unit`), `.rawPtr`, and
     `Range`/`RangeTo`/`RangeFrom` over `usize` are inhabited. -/
   noncomputable def isInhabitedV2Ty : MirTy → Bool
-    | .bool | .int _ _ | .char | .ordering | .unit => true
+    | .bool | .int _ _ | .nonZero _ _ | .char | .ordering | .unit => true
     | .never | .slice _ | .str | .unsupported => false
     | .enum ety => enumAdmitted ety
     | .array elem n => Nat.beq n 0 || isInhabitedV2Ty elem
@@ -857,7 +858,7 @@ mutual
   address (`Rvalue.ref`, `Rvalue.addressOf`) or casting to a pointer to it
   (`CastKind.ptrToPtr`) needs a local of a rejected pointer type. -/
   noncomputable def isSupportedV2LocalTy : MirTy → Bool
-    | .bool | .int _ _ | .char | .ordering | .unit | .never => true
+    | .bool | .int _ _ | .nonZero _ _ | .char | .ordering | .unit | .never => true
     | .enum ety => enumAdmitted ety
     | .array elem _ => isSupportedV2DataTy elem || isOwnedDataTyV2 elem
     | .tuple fs => isSupportedV2LocalTyList fs
@@ -983,8 +984,8 @@ mutual
     | .adtEnum _ vs => recTyWfListV2 scope vs
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
     | .rangeTo p | .rangeFrom p | .range p | .option p => recTyWfV2 scope p
-    | .bool | .int _ _ | .unit | .never | .char | .str | .ordering | .enum _
-    | .unsupported => true
+    | .bool | .int _ _ | .nonZero _ _ | .unit | .never | .char | .str
+    | .ordering | .enum _ | .unsupported => true
 
   noncomputable def recTyWfListV2 (scope : Option Nat) : List MirTy → Bool
     | [] => true
@@ -1111,8 +1112,9 @@ mutual
     | .ref _ p, st | .rawPtr _ p, st | .slice p, st | .array p _, st
     | .vec p, st | .box p, st | .rangeTo p, st | .rangeFrom p, st
     | .range p, st | .option p, st => recAdmitWalkV2 scope p st
-    | .bool, st | .int _ _, st | .unit, st | .never, st | .char, st
-    | .str, st | .ordering, st | .enum _, st | .unsupported, st => some st
+    | .bool, st | .int _ _, st | .nonZero _ _, st | .unit, st | .never, st
+    | .char, st | .str, st | .ordering, st | .enum _, st | .unsupported, st =>
+      some st
 
   noncomputable def recAdmitWalkListV2 (scope : Option Nat) :
       List MirTy → NatTrieV2 MirTy × NatTrieV2 Unit →
@@ -1164,6 +1166,8 @@ mutual
   values are `.tuple` lists of field values in source definition order). -/
   noncomputable def checkValV2 : Val → MirTy → Bool
     | .scalar sv, .int w s => checkVal (.scalar sv) (.int w s)
+    | .scalar sv, .nonZero w s =>
+      checkVal (.scalar sv) (.int w s) && !Nat.beq sv.bits.toNat 0
     | .bool b, .bool => checkVal (.bool b) .bool
     | .char c, .char => checkVal (.char c) .char
     | .ordering ord, .ordering => checkVal (.ordering ord) .ordering

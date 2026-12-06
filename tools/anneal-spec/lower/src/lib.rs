@@ -101,6 +101,17 @@ pub enum Format {
     V2Specs,
 }
 
+/// Target panic strategy for Profile v2 `--format v2-specs` lowering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PanicStrategy {
+    /// `--panic abort`: panics become `.aborted`; `may_unwind` is rejected.
+    #[default]
+    Abort,
+    /// `--panic unwind`: `may_unwind` permits `.unwound`, `may_panic` permits
+    /// both `.unwound` and `.aborted`, and `may_abort` permits `.aborted`.
+    Unwind,
+}
+
 /// Which items to lower and how to write them.
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -109,6 +120,9 @@ pub struct Options {
     /// Lower only the items whose claim ([`ast::SpecFn::claim_id`]) is this.
     pub claim: Option<String>,
     pub format: Format,
+    /// Target panic strategy for `--format v2-specs` (defaults to
+    /// [`PanicStrategy::Abort`]; ignored for legacy `v1` and `v2-module`).
+    pub panic: PanicStrategy,
     /// The crate component of the `Format::V2Module` namespace.
     pub crate_slug: Option<String>,
     /// Verification scope recorded in `MirEnvelopeSpec.gaps` (defaults to
@@ -188,6 +202,16 @@ impl Options {
                     "`Options::scope` ({:?}) conflicts with capture JSON scope ({:?})",
                     self.scope, cap.scope
                 ));
+            }
+            if self.format == Format::V2Specs {
+                if let Some(cap_panic) = cap.panic {
+                    if cap_panic != self.panic {
+                        return Err(format!(
+                            "`Options::panic` ({:?}) conflicts with capture JSON panic ({:?})",
+                            self.panic, cap_panic
+                        ));
+                    }
+                }
             }
         }
         if self.hint_span_map.is_some() && self.capture_raw_json.is_none() {
@@ -322,42 +346,10 @@ fn format_unmatched_identity_help(
     )
 }
 
-fn validate_format_clauses(
-    fns: &[(&ast::SpecFn, check::LoweredFn)],
-    opts: &Options,
-) -> Result<(), Vec<LowerError>> {
-    if opts.format != Format::V2Specs {
-        return Ok(());
-    }
-    let mut errors = Vec::new();
-    for (f, l) in fns {
-        if let Some(span) = l.may_unwind_span {
-            errors.push(LowerError {
-                file: f.file,
-                diag: Diagnostic::new(
-                    "E_ANNEAL_UNSUPPORTED_CLAUSE",
-                    span,
-                    "`may_unwind` is not supported by `--format v2-specs`",
-                )
-                .help(
-                    "Profile v2 `SafeContractV2` models `--panic abort`; use `may_panic` to \
-                     permit `.aborted` outcomes",
-                ),
-            });
-        }
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
-}
-
 fn resolve_capture_bodies<'a>(
     fns: &[(&ast::SpecFn, check::LoweredFn)],
     opts: &'a Options,
 ) -> Result<CaptureResolution<'a>, Vec<LowerError>> {
-    validate_format_clauses(fns, opts)?;
     let Some(cap) = &opts.capture else {
         return Ok(CaptureResolution {
             scope: opts.scope,
@@ -638,10 +630,12 @@ fn maybe_lower_hints(
 
 /// Parses, checks, and lowers the items of `sources` that `opts` selects.
 ///
-/// Every item is checked, selected or not, so a selection never hides an
-/// error. When selecting, only the `#[anneal::pure]` helpers the selected
-/// items reach are emitted; without a selection the output is exactly
-/// [`lower`]'s.
+/// Unselected items still undergo mode-independent checks (parsing,
+/// type-checking, and mode-independent effect conflicts), while format- and
+/// panic-strategy-specific effect diagnostics apply only to selected items (or
+/// to every item when no selection is given). When selecting, only the
+/// `#[anneal::pure]` helpers the selected items reach are emitted; without a
+/// selection the output is exactly [`lower`]'s.
 pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<LowerError>> {
     let (namespace, lean_module) = opts.validate_names().map_err(|msg| {
         vec![LowerError {
@@ -650,12 +644,14 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         }]
     })?;
     let hint_cfg = opts.hint_check_config();
+    let analyze_mode = if opts.selecting() { None } else { Some((opts.format, opts.panic)) };
     let a = analyze_with_hints(
         sources,
         &namespace,
         &BTreeMap::new(),
         opts.hint_span_map.as_ref(),
         &hint_cfg,
+        analyze_mode,
     )?;
     if a.fns.is_empty() {
         return Err(vec![LowerError {
@@ -832,7 +828,7 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
     }
     let mut lowered_fns = Vec::new();
     for f in selected {
-        match check::lower_fn(f, &a.sigs, &runtime) {
+        match check::lower_fn_with_mode(f, &a.sigs, &runtime, opts.format, opts.panic) {
             Ok(l) => lowered_fns.push((f, l)),
             Err(ds) => errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d })),
         }
@@ -1123,12 +1119,20 @@ fn collect_with_hints(
     Ok((fns, helpers))
 }
 
-pub(crate) fn analyze_with_quant_uses(
+pub(crate) fn analyze_with_quant_uses_and_mode(
     sources: &[Source],
     namespace: &str,
     quant_uses: &BTreeMap<usize, Vec<check::QuantUse>>,
+    mode: Option<(Format, PanicStrategy)>,
 ) -> Result<Analysis, Vec<LowerError>> {
-    analyze_with_hints(sources, namespace, quant_uses, None, &parse::HintCheckConfig::default())
+    analyze_with_hints(
+        sources,
+        namespace,
+        quant_uses,
+        None,
+        &parse::HintCheckConfig::default(),
+        mode,
+    )
 }
 
 fn analyze_with_hints(
@@ -1137,6 +1141,7 @@ fn analyze_with_hints(
     quant_uses: &BTreeMap<usize, Vec<check::QuantUse>>,
     hint_span_map: Option<&hint_sites::HintSiteTable>,
     hint_cfg: &parse::HintCheckConfig,
+    mode: Option<(Format, PanicStrategy)>,
 ) -> Result<Analysis, Vec<LowerError>> {
     let (fns, mut helpers) = collect_with_hints(sources, hint_span_map, hint_cfg)?;
     let mut errors = Vec::new();
@@ -1186,7 +1191,7 @@ fn analyze_with_hints(
     let mut lowered_fns = Vec::new();
     for f in &fns {
         let q_uses = quant_uses.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
-        match check::lower_fn_with_quant_uses(f, &sigs, &runtime, q_uses) {
+        match check::lower_fn_with_quant_uses_and_mode(f, &sigs, &runtime, q_uses, mode) {
             Ok(l) => lowered_fns.push(l),
             Err(ds) => errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d })),
         }

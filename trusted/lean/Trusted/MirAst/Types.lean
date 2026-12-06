@@ -452,6 +452,19 @@ Constructor correspondence:
   `core::option::Option<T>` (when `T` has no `.option` layout). `variants`
   holds one `.struct_` per variant in declaration order, carrying the
   variant's fields (none for a fieldless variant); see `AdtEnumLayout`.
+- `.nonZero width signed` corresponds to `core::num::NonZero<T>`
+  (`library/core/src/num/nonzero.rs#L99-L100`, `#L125-L128`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+  > "`NonZero<T>` is guaranteed to have the same layout and bit validity as
+  > `T` with the exception that the all-zero bit pattern is invalid."
+  > "`#[repr(transparent)]`
+  > `#[rustc_nonnull_optimization_guaranteed]`
+  > `#[rustc_diagnostic_item = "NonZero"]`
+  > `pub struct NonZero<T: ZeroablePrimitive>(T::NonZeroInner);`"
+
+  Profile v2 restricts `T` to primitive integer types (excluding
+  `NonZero<char>`).
 - `.unsupported` represents all other `TyKind` variants (`Float`,
   other `Adt`, `Foreign`, `Pat`, `FnDef`,
   `FnPtr`, `Dynamic`, `Closure`, `CoroutineClosure`, `Coroutine`, etc.), causing
@@ -480,6 +493,7 @@ inductive MirTy where
   | recAdt (id : Nat) (defn : MirTy)
   | recSelf (id : Nat)
   | adtEnum (layout : AdtEnumLayout) (variants : List MirTy)
+  | nonZero (width : IntWidth) (signed : Bool)
   | unsupported
 
 /-- Return `true` when `ty` is an unsized dynamically-sized MIR type
@@ -581,6 +595,7 @@ mutual
     | .recSelf i₁, .recSelf i₂ => Nat.beq i₁ i₂
     | .adtEnum l₁ vs₁, .adtEnum l₂ vs₂ =>
       AdtEnumLayout.beq l₁ l₂ && MirTy.beqList vs₁ vs₂
+    | .nonZero w₁ s₁, .nonZero w₂ s₂ => IntWidth.beq w₁ w₂ && (s₁ == s₂)
     | .unsupported, .unsupported => true
     | _, _ => false
 

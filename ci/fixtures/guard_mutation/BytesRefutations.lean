@@ -2135,4 +2135,11 @@ theorem positive_bytes_v2_slice_empty_never_and_zst_unit :
       (.slicePtr ⟨none, 1, .isize⟩ 3) = .ok () :=
   ⟨rfl, rfl⟩
 
+/-- Guard `bytes_v2_eval_const_lit_nonzero_zero`: `evalConstLitV2` faults
+`.undefined` on the all-zero bit pattern for `MirTy.nonZero`. -/
+theorem refute_bytes_v2_eval_const_lit_nonzero_zero :
+    evalConstLitV2 (.nonZero .i32 false) (.scalar (BitVec.ofNat 128 0)) =
+      .error .undefined :=
+  rfl
+
 end GuardMutation

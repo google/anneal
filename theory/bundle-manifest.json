@@ -15,7 +15,7 @@
     },
     {
       "path": "theory/Anneal/AiPcc/MirPcc.lean",
-      "sha256": "8c9934d1466468d9ff248dddf79b5ea7fcd940e0fcf4e91be6561390ee0e2274"
+      "sha256": "ce2e4c9da0ec91a9ff4c0e8ff43404935bb8bd91a3dc886db902b4bb167348ca"
     },
     {
       "path": "theory/Anneal/AiPcc/MirTransfer.lean",
@@ -199,7 +199,7 @@
     },
     {
       "path": "theory/Anneal/MirSymExec.lean",
-      "sha256": "5a977dbafad11e93d633b9c6d4750b92e86378900eb2629ae18dc246cbf58d6f"
+      "sha256": "64ca4fb0a58f9b495fc2a57845e7282966f8dd2a9ab6930039461418fef5e0a3"
     },
     {
       "path": "theory/Anneal/MirSymExec/Bits.lean",
@@ -207,7 +207,7 @@
     },
     {
       "path": "theory/Anneal/MirSymExec/SymTree.lean",
-      "sha256": "3a6445d3ce82038fa6b612c27f443f74fd7dbea4945b52503743302c7865283e"
+      "sha256": "04a279768527de21a8a9969d1df7c4a26816195d722d3e0eeff30b1a9d2b3d10"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2.lean",
@@ -223,7 +223,7 @@
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/Exec.lean",
-      "sha256": "f9a9db1dd6c8f2fb4e859f371e4ad78994f70f8095fdc04dae70814d4cd26a0d"
+      "sha256": "17df7bd9ec6aaa7b705bcb3e1bc66d1cc0244a9825a88ee9287572f8acabfdad"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/MemLaws.lean",
@@ -231,35 +231,35 @@
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/MemLawsBytes.lean",
-      "sha256": "3f3a4045a222c2ae208bc415c2ecc0492ecf9ec713c56a1d0581325900ce8679"
+      "sha256": "35c3d23b1bbf5e6d44e411e8bb4243638c6fe4cb1496b434c0cb06f161d5497a"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/MemLawsCodec.lean",
-      "sha256": "031ffa0ea78346a354b66c6e484d4004e1dd0ed146b9a0c0893f3b945fcd6438"
+      "sha256": "01e6bc3f299429d0c100ae6914468310bc7c93443f103439e1329e192aa01ed0"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/Soundness.lean",
-      "sha256": "376e2c1a0d9f731d7e2c4d5362ae80f2ef112f52e2ee8ecc8b74ca362993e46a"
+      "sha256": "08a7fde4e8079a7a262c637e3811d0284cd01d303d05453f3cccb9baaf2d660a"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/SoundnessCopyHazard.lean",
-      "sha256": "8031bb84829e69f8e1a040774005055cde72e4e1454c223298c7f77802839e97"
+      "sha256": "3d366793c1fb65cf44380a006fb04ad2081d2c1ad21d58402e2e9912f6b750fa"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/SoundnessHelpers.lean",
-      "sha256": "b1363096f76fafb1e611c7794655326b7d57766e55406d7f99bfc10cdf0f2830"
+      "sha256": "f1deeb045cc26eb2973958d0d80563e56b41e858d503fe7a60ecf6b2837f4ac0"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/SoundnessOperand.lean",
-      "sha256": "9df372935daf10d7f9f6873c43cc218259e417587633333a5911bf22b53b5c7c"
+      "sha256": "25b3a867396ff468a043c485e71aeea55ead15bf2ba79e8e835dc3887122bd1f"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/SoundnessStmt.lean",
-      "sha256": "f448c415a43659c5e788768fad1aea187e67faea4bc145513ce39c8c049843aa"
+      "sha256": "bd71fae782e2c614867cb782792b4c8c602fd72f5d917fe1f16e74028e5c7370"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/Values.lean",
-      "sha256": "bfe75f431d659baf8c20f7c22e212b7b08db9995694fe1a2d970e8ce2a192c0d"
+      "sha256": "bfca541e1dbb360ceda4004bb2c621c7bd307e5e95e198aeaddce27ea3b6a559"
     },
     {
       "path": "theory/Anneal/MirSymExecCall.lean",
@@ -267,11 +267,11 @@
     },
     {
       "path": "theory/Anneal/MirTotal/Ops.lean",
-      "sha256": "c6fd244c7695bc79e0eb40f1f921168c0a7ed0e8baa35c805926b71a7f440679"
+      "sha256": "01d6487864966cee0e34cce87290d4563ab2b55e56b5e1b1420f63ad849070db"
     },
     {
       "path": "theory/Anneal/MirTotal/StepCore.lean",
-      "sha256": "c28106f4e6753045623694d02507c97e6db7ecc0e1ec011580bee8c73fbd453d"
+      "sha256": "91a575c6ffcf4e1660b5972669a577972ed0f6137c3927204f5926ad189c0013"
     },
     {
       "path": "theory/Anneal/MirWp.lean",
@@ -279,7 +279,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/Core.lean",
-      "sha256": "faac9b3bc448f29923a3649e9ac8f65e7d83b8b50076c29ecd06e4b13c18c0c8"
+      "sha256": "bc5f9703134f99cedee290f06832988e7cc53bb01867650010914829e6e1dd65"
     },
     {
       "path": "theory/Anneal/MirWp/Execution.lean",
@@ -291,15 +291,15 @@
     },
     {
       "path": "theory/Anneal/MirWp/MarkerCrate.lean",
-      "sha256": "c09d8d2fc4366551ee0eef3f8ad7c19178d07ac1b43a624fa602b9c1f05cd345"
+      "sha256": "21c11a95b4f9a96455c3fb3bf01029054da50162d62faf905d911739f91485fa"
     },
     {
       "path": "theory/Anneal/MirWp/ProofErgonomics.lean",
-      "sha256": "9c3be95a87f2c2e218167e9d7f2587c0dc2069fbbd83d25b6f443bf2a41eb300"
+      "sha256": "5bbb42ff01abdc15744ec52bcc2c7e7964064953183a3d96cb72eeb78c983872"
     },
     {
       "path": "theory/Anneal/MirWp/Reflection.lean",
-      "sha256": "444882de4691cb7c629db118117f8912a9590eb324035fb031eab1027d06ef3a"
+      "sha256": "1fececa359fba490aa46df861bde16078d60d50fb712239b87035f747901a2fd"
     },
     {
       "path": "theory/Anneal/MirWp/Scalars.lean",
@@ -307,7 +307,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2Memory.lean",
-      "sha256": "25f34c235c7d7b1a3438cd72a234f6a5ca1765c745d92f276affeb131fbf00ee"
+      "sha256": "3e056f077ef027909fb3be3f2aeb3f97f6b14e4f1737967124c74e72c82aa449"
     },
     {
       "path": "theory/Anneal/MirWp/V2ReturnMem.lean",
@@ -327,7 +327,7 @@
     },
     {
       "path": "theory/Anneal/PureExecV2.lean",
-      "sha256": "f70d0b6aeb4dc40c54e1c60b5926126e365f9c7a1341146f540f2efd468fe10a"
+      "sha256": "384854c3a25b3d402d5f052ca4e833b64e37dba8c914fa7f5f9610e0c3139d7b"
     },
     {
       "path": "theory/Anneal/PureLift/BvLin.lean",
@@ -415,7 +415,7 @@
     },
     {
       "path": "theory/Anneal/WlpInvV2.lean",
-      "sha256": "a3fc1fa43a6ee114d9b17cf76b5ddd8ac107aacda93fbddcda83f0c71cd08827"
+      "sha256": "f86ad9ce0d9bc06770f2c5a516f368176bebd1573b64822b8c3ea06048064d9e"
     },
     {
       "path": "theory/Anneal/WlpStepV2.lean",

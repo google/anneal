@@ -1720,6 +1720,83 @@ theorem canary_zst_copy_hazard_and_raw_ptr_payload_enum :
       payloadEnumTy derefCopy = .error .undefined := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Kernel-checked Profile v2 `NonZero<Int>` and `is_power_of_two` canaries:
+- `evalConstLitV2` faults `.undefined` on zero and accepts nonzero scalars;
+- `encodeValV2` / `decodeValV2` round-trip nonzero bytes and fault `.undefined`
+  on all-zero bytes;
+- `numIsPowerOfTwo`, `nonZeroNew`, `nonZeroNewUnchecked`, and `nonZeroGet`
+  produce exact positive and UB results;
+- `optionUnwrap` over niche `.adtEnum` succeeds on `Some(NonZero)` and panics
+  on `None`, while failing closed on non-`NonZero` `.adtEnum` `Option` payloads.
+-/
+theorem canary_nonZero_and_isPowerOfTwo_semantics :
+    let u32Ty : MirTy := .int .i32 false
+    let nzTy : MirTy := .nonZero .i32 false
+    let noneVar : MirTy := .struct_ ⟨101, 4, 2, []⟩ []
+    let someVar : MirTy := .struct_ ⟨102, 4, 2, [0]⟩ [nzTy]
+    let optNzLay : AdtEnumLayout :=
+      { id := 100
+      , size := 4
+      , alignLog2 := 2
+      , discrWidth := .isize
+      , discrSigned := false
+      , discriminants := [0, 1]
+      , tagOffset := 0
+      , tagWidth := .i32
+      , tagSigned := false
+      , tagValidStart := 0
+      , tagValidEnd := 4294967295
+      , encoding := .niche 1 0 0 0 }
+    let optNzTy : MirTy := .adtEnum optNzLay [noneVar, someVar]
+    let optU32Ty : MirTy :=
+      .adtEnum optNzLay [noneVar, .struct_ ⟨103, 4, 2, [0]⟩ [u32Ty]]
+    let sv0 : ScalarVal := ⟨.i32, false, BitVec.ofNat 128 0⟩
+    let sv1 : ScalarVal := ⟨.i32, false, BitVec.ofNat 128 1⟩
+    let sv4 : ScalarVal := ⟨.i32, false, BitVec.ofNat 128 4⟩
+    let sv6 : ScalarVal := ⟨.i32, false, BitVec.ofNat 128 6⟩
+    let sv7 : ScalarVal := ⟨.i32, false, BitVec.ofNat 128 7⟩
+    let zeroBytes : List AllocByte :=
+      [.init 0 none, .init 0 none, .init 0 none, .init 0 none]
+    let sevenBytes : List AllocByte :=
+      [.init 7 none, .init 0 none, .init 0 none, .init 0 none]
+    let mem : MemoryState := { allocations := [], nextAllocId := 1 }
+    evalConstLitV2 nzTy (.scalar (BitVec.ofNat 128 0)) = .error .undefined ∧
+    evalConstLitV2 nzTy (.scalar (BitVec.ofNat 128 7)) = .ok (.scalar sv7) ∧
+    encodeValV2 .little nzTy (.scalar sv7) = .ok sevenBytes ∧
+    decodeValV2 .little nzTy sevenBytes = .ok (some (.scalar sv7)) ∧
+    decodeValV2 .little nzTy zeroBytes = .error .undefined ∧
+    execCoreContractOpInfallible mem (.numIsPowerOfTwo .i32)
+      [(u32Ty, .scalar sv0)] .bool = .ok (.bool false, mem) ∧
+    execCoreContractOpInfallible mem (.numIsPowerOfTwo .i32)
+      [(u32Ty, .scalar sv1)] .bool = .ok (.bool true, mem) ∧
+    execCoreContractOpInfallible mem (.numIsPowerOfTwo .i32)
+      [(u32Ty, .scalar sv4)] .bool = .ok (.bool true, mem) ∧
+    execCoreContractOpInfallible mem (.numIsPowerOfTwo .i32)
+      [(u32Ty, .scalar sv6)] .bool = .ok (.bool false, mem) ∧
+    execCoreContractOpInfallible mem (.nonZeroNew .i32 false)
+      [(u32Ty, .scalar sv0)] optNzTy = .ok (.adtVal 0 (.tuple []), mem) ∧
+    execCoreContractOpInfallible mem (.nonZeroNew .i32 false)
+      [(u32Ty, .scalar sv7)] optNzTy =
+        .ok (.adtVal 1 (.tuple [.scalar sv7]), mem) ∧
+    execCoreContractOpInfallible mem (.nonZeroNewUnchecked .i32 false)
+      [(u32Ty, .scalar sv0)] nzTy = .error .undefined ∧
+    execCoreContractOpInfallible mem (.nonZeroNewUnchecked .i32 false)
+      [(u32Ty, .scalar sv7)] nzTy = .ok (.scalar sv7, mem) ∧
+    execCoreContractOpInfallible mem (.nonZeroGet .i32 false)
+      [(nzTy, .scalar sv7)] u32Ty = .ok (.scalar sv7, mem) ∧
+    execCoreContractOpInfallible mem (.nonZeroGet .i32 false)
+      [(nzTy, .scalar sv0)] u32Ty = .error .undefined ∧
+    execCoreContractOpOutcome mem (.optionUnwrap nzTy)
+      [(optNzTy, .adtVal 1 (.tuple [.scalar sv7]))] nzTy =
+        .ok (.scalar sv7) mem ∧
+    execCoreContractOpOutcome mem (.optionUnwrap nzTy)
+      [(optNzTy, .adtVal 0 (.tuple []))] nzTy = .panicked ∧
+    execCoreContractOpOutcome mem (.optionUnwrap u32Ty)
+      [(optU32Ty, .adtVal 1 (.tuple [.scalar sv7]))] u32Ty =
+        .fault .unsupported := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl⟩
+
 end Anneal.Core
 
 end
