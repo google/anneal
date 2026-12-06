@@ -27,5 +27,6 @@ public import Anneal.Stdlib.Clone
 public import Anneal.Stdlib.Array
 public import Anneal.Stdlib.Ptr
 public import Anneal.Stdlib.NonZero
+public import Anneal.Stdlib.NumAlign
 -- `Anneal.Stdlib.Canaries` is decoupled from this runtime umbrella and
 -- audited separately.

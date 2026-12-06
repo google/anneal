@@ -27,6 +27,7 @@ public import Anneal.Stdlib.Clone
 public import Anneal.Stdlib.Array
 public import Anneal.Stdlib.Ptr
 public import Anneal.Stdlib.NonZero
+public import Anneal.Stdlib.NumAlign
 
 public section
 
@@ -44,6 +45,7 @@ open Anneal.Stdlib.Clone
 open Anneal.Stdlib.Array
 open Anneal.Stdlib.Ptr
 open Anneal.Stdlib.NonZero
+open Anneal.Stdlib.NumAlign
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -52,7 +54,7 @@ Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
-`Default`, `Str`, `Clone`, `Array`, `Ptr`, and `NonZero`).
+`Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, and `NumAlign`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -1970,6 +1972,519 @@ theorem canary_nonzero_negative :
     have hEq := pureStdlibResultV2_ret_unique
       canary_nonzero_helpers.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 hBad
     cases hEq
+
+/-- Canary 18: positive, boundary, `CoreContracts` trap, and static-admission
+witnesses for `Anneal.Stdlib.NumAlign` (`is_multiple_of`, `div_ceil`,
+`next_multiple_of`, `overflowing_{add, sub, mul}`, and the `zerocopy`-style
+`alignPaddingInfoBody` model). -/
+theorem canary_num_align_helpers :
+    PureStdlibResultV2 (uintIsMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 0), .scalar (mkUint .isize 0)],
+        callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 (uintIsMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 5), .scalar (mkUint .isize 0)],
+        callerMem := emptyCm } (.bool false) ∧
+    PureStdlibResultV2 (uintIsMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 24), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 (uintIsMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm } (.bool false) ∧
+    PureStdlibResultV2 (uintDivCeilBody .isize)
+      { args := [.scalar (mkUint .isize 0), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm } (.scalar (mkUint .isize 0)) ∧
+    PureStdlibResultV2 (uintDivCeilBody .isize)
+      { args := [.scalar (mkUint .isize 13), .scalar (mkUint .isize 4)],
+        callerMem := emptyCm } (.scalar (mkUint .isize 4)) ∧
+    PureStdlibResultV2 (uintDivCeilBody .isize)
+      { args := [.scalar (mkUint .isize 16), .scalar (mkUint .isize 4)],
+        callerMem := emptyCm } (.scalar (mkUint .isize 4)) ∧
+    PureStdlibResultV2 (uintNextMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 0), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm } (.scalar (mkUint .isize 0)) ∧
+    PureStdlibResultV2 (uintNextMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm } (.scalar (mkUint .isize 24)) ∧
+    PureStdlibResultV2 (uintNextMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 24), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm } (.scalar (mkUint .isize 24)) ∧
+    PureStdlibResultV2 (uintOverflowingAddBody .i32)
+      { args := [.scalar (mkUint .i32 (uintMax .i32)),
+                 .scalar (mkUint .i32 1)],
+        callerMem := emptyCm } (overflowingPairVal .i32 (0, true)) ∧
+    PureStdlibResultV2 (uintOverflowingAddBody .i64)
+      { args := [.scalar (mkUint .i64 10), .scalar (mkUint .i64 5)],
+        callerMem := emptyCm } (overflowingPairVal .i64 (15, false)) ∧
+    PureStdlibResultV2 (uintOverflowingSubBody .i32)
+      { args := [.scalar (mkUint .i32 0), .scalar (mkUint .i32 1)],
+        callerMem := emptyCm }
+      (overflowingPairVal .i32 (uintMax .i32, true)) ∧
+    PureStdlibResultV2 (uintOverflowingSubBody .isize)
+      { args := [.scalar (mkUint .isize 24), .scalar (mkUint .isize 23)],
+        callerMem := emptyCm } (overflowingPairVal .isize (1, false)) ∧
+    PureStdlibResultV2 (uintOverflowingMulBody .i128)
+      { args := [.scalar (mkUint .i128 (Nat.pow 2 64)),
+                 .scalar (mkUint .i128 (Nat.pow 2 64))],
+        callerMem := emptyCm } (overflowingPairVal .i128 (0, true)) ∧
+    PureStdlibResultV2 (uintOverflowingMulBody .i64)
+      { args := [.scalar (mkUint .i64 6), .scalar (mkUint .i64 7)],
+        callerMem := emptyCm } (overflowingPairVal .i64 (42, false)) ∧
+    PureStdlibResultV2 alignPaddingInfoBody
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm }
+      (.tuple [.scalar (mkUint .isize 24), .scalar (mkUint .isize 1),
+               .scalar (mkUint .isize 3), .bool false]) ∧
+    PureStdlibResultV2 alignPaddingInfoBody
+      { args := [.scalar (mkUint .isize 24), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm }
+      (.tuple [.scalar (mkUint .isize 24), .scalar (mkUint .isize 0),
+               .scalar (mkUint .isize 3), .bool true]) ∧
+    execCoreContractOpOutcome (entryMemoryWithCaller emptyCm)
+      (.numNextMultipleOf .i8 false)
+      [(.int .i8 false, .scalar (mkUint .i8 23)),
+       (.int .i8 false, .scalar (mkUint .i8 8))] (.int .i8 false) =
+      .ok (.scalar (mkUint .i8 24)) (entryMemoryWithCaller emptyCm) ∧
+    execCoreContractOpOutcome (entryMemoryWithCaller emptyCm)
+      (.numOverflowingAdd .i8 false)
+      [(.int .i8 false, .scalar (mkUint .i8 255)),
+       (.int .i8 false, .scalar (mkUint .i8 1))]
+      (.tuple [.int .i8 false, .bool]) =
+      .ok (overflowingPairVal .i8 (0, true)) (entryMemoryWithCaller emptyCm) ∧
+    execCoreContractOpOutcome (entryMemoryWithCaller emptyCm)
+      (.numDivCeil .i8 false)
+      [(.int .i8 false, .scalar (mkUint .i8 5)),
+       (.int .i8 false, .scalar (mkUint .i8 0))] (.int .i8 false) =
+      .fault corePanicTrap ∧
+    execCoreContractOpOutcome (entryMemoryWithCaller emptyCm)
+      (.numNextMultipleOf .i8 false)
+      [(.int .i8 false, .scalar (mkUint .i8 0)),
+       (.int .i8 false, .scalar (mkUint .i8 0))] (.int .i8 false) =
+      .fault corePanicTrap ∧
+    execCoreContractOpOutcome (entryMemoryWithCaller emptyCm)
+      (.numNextMultipleOf .i8 false)
+      [(.int .i8 false, .scalar (mkUint .i8 255)),
+       (.int .i8 false, .scalar (mkUint .i8 2))] (.int .i8 false) =
+      .fault corePanicTrap ∧
+    execCoreContractOpInfallible (entryMemoryWithCaller emptyCm)
+      (.numDivCeil .i32 true)
+      [(.int .i32 true, .scalar (mkUint .i32 5)),
+       (.int .i32 true, .scalar (mkUint .i32 2))] (.int .i32 true) =
+      .error .unsupported ∧
+    BodyStaticAdmittedV2 (stdlibProg (uintIsMultipleOfBody .isize))
+      (uintIsMultipleOfBody .isize) = true ∧
+    BodyStaticAdmittedV2 (stdlibProg (uintDivCeilBody .isize))
+      (uintDivCeilBody .isize) = true ∧
+    BodyStaticAdmittedV2 (stdlibProg (uintNextMultipleOfBody .isize))
+      (uintNextMultipleOfBody .isize) = true ∧
+    BodyStaticAdmittedV2 (stdlibProg (uintOverflowingAddBody .i32))
+      (uintOverflowingAddBody .i32) = true ∧
+    BodyStaticAdmittedV2 (stdlibProg (uintOverflowingSubBody .isize))
+      (uintOverflowingSubBody .isize) = true ∧
+    BodyStaticAdmittedV2 (stdlibProg (uintOverflowingMulBody .i128))
+      (uintOverflowingMulBody .i128) = true ∧
+    BodyStaticAdmittedV2 (stdlibProg alignPaddingInfoBody)
+      alignPaddingInfoBody = true := by
+  have hU0 : uintVal (mkUint .isize 0) = 0 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_zero_mod]
+  have hU4 : uintVal (mkUint .isize 4) = 4 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU5 : uintVal (mkUint .isize 5) = 5 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8 : uintVal (mkUint .isize 8) = 8 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU13 : uintVal (mkUint .isize 13) = 13 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU16 : uintVal (mkUint .isize 16) = 16 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU23 : uintVal (mkUint .isize 23) = 23 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU24 : uintVal (mkUint .isize 24) = 24 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hPos4 : 0 < uintVal (mkUint .isize 4) := by rw [hU4]; decide
+  have hPos8 : 0 < uintVal (mkUint .isize 8) := by rw [hU8]; decide
+  have hIm00 := usize_isMultipleOf_exec emptyCm (mkUint .isize 0)
+    (mkUint .isize 0) emptyCm_valid
+    (checkValV2_mkUint .isize 0) (checkValV2_mkUint .isize 0)
+  rw [hU0] at hIm00
+  have hIm50 := usize_isMultipleOf_exec emptyCm (mkUint .isize 5)
+    (mkUint .isize 0) emptyCm_valid
+    (checkValV2_mkUint .isize 5) (checkValV2_mkUint .isize 0)
+  rw [hU5, hU0] at hIm50
+  have hIm24_8 := usize_isMultipleOf_exec emptyCm (mkUint .isize 24)
+    (mkUint .isize 8) emptyCm_valid
+    (checkValV2_mkUint .isize 24) (checkValV2_mkUint .isize 8)
+  rw [hU24, hU8] at hIm24_8
+  have hIm23_8 := usize_isMultipleOf_exec emptyCm (mkUint .isize 23)
+    (mkUint .isize 8) emptyCm_valid
+    (checkValV2_mkUint .isize 23) (checkValV2_mkUint .isize 8)
+  rw [hU23, hU8] at hIm23_8
+  have hDiv0_8 := usize_divCeil_exec emptyCm (mkUint .isize 0)
+    (mkUint .isize 8) emptyCm_valid
+    (checkValV2_mkUint .isize 0) (checkValV2_mkUint .isize 8) hPos8
+  rw [hU0, hU8] at hDiv0_8
+  have hDiv13_4 := usize_divCeil_exec emptyCm (mkUint .isize 13)
+    (mkUint .isize 4) emptyCm_valid
+    (checkValV2_mkUint .isize 13) (checkValV2_mkUint .isize 4) hPos4
+  rw [hU13, hU4] at hDiv13_4
+  have hDiv16_4 := usize_divCeil_exec emptyCm (mkUint .isize 16)
+    (mkUint .isize 4) emptyCm_valid
+    (checkValV2_mkUint .isize 16) (checkValV2_mkUint .isize 4) hPos4
+  rw [hU16, hU4] at hDiv16_4
+  have hFit0_8 : specNextMultipleOf (uintVal (mkUint .isize 0))
+      (uintVal (mkUint .isize 8)) < uintMod .isize := by
+    rw [hU0, hU8]; decide
+  have hNm0_8 := usize_nextMultipleOf_exec emptyCm (mkUint .isize 0)
+    (mkUint .isize 8) emptyCm_valid
+    (checkValV2_mkUint .isize 0) (checkValV2_mkUint .isize 8) hPos8 hFit0_8
+  rw [hU0, hU8] at hNm0_8
+  have hFit23_8 : specNextMultipleOf (uintVal (mkUint .isize 23))
+      (uintVal (mkUint .isize 8)) < uintMod .isize := by
+    rw [hU23, hU8]; decide
+  have hNm23_8 := usize_nextMultipleOf_exec emptyCm (mkUint .isize 23)
+    (mkUint .isize 8) emptyCm_valid
+    (checkValV2_mkUint .isize 23) (checkValV2_mkUint .isize 8) hPos8 hFit23_8
+  rw [hU23, hU8] at hNm23_8
+  have hFit24_8 : specNextMultipleOf (uintVal (mkUint .isize 24))
+      (uintVal (mkUint .isize 8)) < uintMod .isize := by
+    rw [hU24, hU8]; decide
+  have hNm24_8 := usize_nextMultipleOf_exec emptyCm (mkUint .isize 24)
+    (mkUint .isize 8) emptyCm_valid
+    (checkValV2_mkUint .isize 24) (checkValV2_mkUint .isize 8) hPos8 hFit24_8
+  rw [hU24, hU8] at hNm24_8
+  have hMax32Lt : uintMax .i32 < uintMod .i32 := by
+    unfold uintMax; exact Nat.sub_lt (uintMod_pos .i32) Nat.zero_lt_one
+  have hUMax32 : uintVal (mkUint .i32 (uintMax .i32)) = uintMax .i32 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt hMax32Lt]
+  have hU32_0 : uintVal (mkUint .i32 0) = 0 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_zero_mod]
+  have hU32_1 : uintVal (mkUint .i32 1) = 1 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hOvfAdd32 := u32_overflowingAdd_exec emptyCm
+    (mkUint .i32 (uintMax .i32)) (mkUint .i32 1) emptyCm_valid
+    (checkValV2_mkUint .i32 (uintMax .i32)) (checkValV2_mkUint .i32 1)
+  have hOvfAdd32Spec :
+      specOverflowingAdd .i32 (uintVal (mkUint .i32 (uintMax .i32)))
+        (uintVal (mkUint .i32 1)) = (0, true) := by
+    rw [hUMax32, hU32_1]
+    unfold specOverflowingAdd uintMax
+    rw [Nat.sub_add_cancel (uintMod_pos .i32), Anneal.InitLemmas.nat_mod_self,
+      Anneal.InitLemmas.nat_ble_true (Nat.le_refl _)]
+  rw [hOvfAdd32Spec] at hOvfAdd32
+  have hU64_10 : uintVal (mkUint .i64 10) = 10 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU64_5 : uintVal (mkUint .i64 5) = 5 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hOvfAdd64 := u64_overflowingAdd_exec emptyCm
+    (mkUint .i64 10) (mkUint .i64 5) emptyCm_valid
+    (checkValV2_mkUint .i64 10) (checkValV2_mkUint .i64 5)
+  have hOvfAdd64Spec :
+      specOverflowingAdd .i64 (uintVal (mkUint .i64 10))
+        (uintVal (mkUint .i64 5)) = (15, false) := by
+    rw [hU64_10, hU64_5, specOverflowingAdd_no_overflow .i64 (by decide)]
+  rw [hOvfAdd64Spec] at hOvfAdd64
+  have hOvfSub32 := u32_overflowingSub_exec emptyCm
+    (mkUint .i32 0) (mkUint .i32 1) emptyCm_valid
+    (checkValV2_mkUint .i32 0) (checkValV2_mkUint .i32 1)
+  have hOvfSub32Spec :
+      specOverflowingSub .i32 (uintVal (mkUint .i32 0))
+        (uintVal (mkUint .i32 1)) = (uintMax .i32, true) := by
+    rw [hU32_0, hU32_1,
+      specOverflowingSub_overflow .i32 (by decide) (by decide)]
+    rfl
+  rw [hOvfSub32Spec] at hOvfSub32
+  have hOvfSubSz := usize_overflowingSub_exec emptyCm
+    (mkUint .isize 24) (mkUint .isize 23) emptyCm_valid
+    (checkValV2_mkUint .isize 24) (checkValV2_mkUint .isize 23)
+  have hOvfSubSzSpec :
+      specOverflowingSub .isize (uintVal (mkUint .isize 24))
+        (uintVal (mkUint .isize 23)) = (1, false) := by
+    rw [hU24, hU23,
+      specOverflowingSub_no_overflow .isize (by decide) (by decide)]
+  rw [hOvfSubSzSpec] at hOvfSubSz
+  have hPow64Lt128 : Nat.pow 2 64 < uintMod .i128 :=
+    Anneal.InitLemmas.nat_two_pow_lt_of_lt (by decide : 64 < 128)
+  have hU128Pow64 : uintVal (mkUint .i128 (Nat.pow 2 64)) = Nat.pow 2 64 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt hPow64Lt128]
+  have hOvfMul128 := u128_overflowingMul_exec emptyCm
+    (mkUint .i128 (Nat.pow 2 64)) (mkUint .i128 (Nat.pow 2 64)) emptyCm_valid
+    (checkValV2_mkUint .i128 (Nat.pow 2 64))
+    (checkValV2_mkUint .i128 (Nat.pow 2 64))
+  have hOvfMul128Spec :
+      specOverflowingMul .i128 (uintVal (mkUint .i128 (Nat.pow 2 64)))
+        (uintVal (mkUint .i128 (Nat.pow 2 64))) = (0, true) := by
+    rw [hU128Pow64]
+    unfold specOverflowingMul
+    have hSq : Nat.pow 2 64 * Nat.pow 2 64 = uintMod .i128 :=
+      (Anneal.InitLemmas.nat_pow_add 2 64 64).symm
+    rw [hSq, Anneal.InitLemmas.nat_mod_self,
+      Anneal.InitLemmas.nat_ble_true (Nat.le_refl _)]
+  rw [hOvfMul128Spec] at hOvfMul128
+  have hU64_6 : uintVal (mkUint .i64 6) = 6 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU64_7 : uintVal (mkUint .i64 7) = 7 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hOvfMul64 := u64_overflowingMul_exec emptyCm
+    (mkUint .i64 6) (mkUint .i64 7) emptyCm_valid
+    (checkValV2_mkUint .i64 6) (checkValV2_mkUint .i64 7)
+  have hOvfMul64Spec :
+      specOverflowingMul .i64 (uintVal (mkUint .i64 6))
+        (uintVal (mkUint .i64 7)) = (42, false) := by
+    rw [hU64_6, hU64_7, specOverflowingMul_no_overflow .i64 (by decide)]
+  rw [hOvfMul64Spec] at hOvfMul64
+  have hAlignUn := alignPaddingInfo_exec emptyCm
+    (mkUint .isize 23) (mkUint .isize 8) emptyCm_valid
+    (checkValV2_mkUint .isize 23) (checkValV2_mkUint .isize 8) hPos8 hFit23_8
+  rw [hU23, hU8] at hAlignUn
+  have hAlignAl := alignPaddingInfo_exec emptyCm
+    (mkUint .isize 24) (mkUint .isize 8) emptyCm_valid
+    (checkValV2_mkUint .isize 24) (checkValV2_mkUint .isize 8) hPos8 hFit24_8
+  rw [hU24, hU8] at hAlignAl
+  have hU8_0 : uintVal (mkUint .i8 0) = 0 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_zero_mod]
+  have hU8_1 : uintVal (mkUint .i8 1) = 1 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_2 : uintVal (mkUint .i8 2) = 2 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_8 : uintVal (mkUint .i8 8) = 8 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_23 : uintVal (mkUint .i8 23) = 23 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_255 : uintVal (mkUint .i8 255) = 255 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hCoreNm := coreCall_numNextMultipleOf_outcome_eq_spec
+    (m := entryMemoryWithCaller emptyCm)
+    (checkValV2_mkUint .i8 23) (checkValV2_mkUint .i8 8)
+    (by rw [hU8_8]; decide) (by rw [hU8_23, hU8_8]; decide)
+  rw [hU8_23, hU8_8] at hCoreNm
+  have hCoreOvfAdd := coreCall_numOverflowingAdd_outcome_eq_spec
+    (m := entryMemoryWithCaller emptyCm)
+    (checkValV2_mkUint .i8 255) (checkValV2_mkUint .i8 1)
+  rw [hU8_255, hU8_1] at hCoreOvfAdd
+  have hTrapDiv0 := coreCall_numDivCeil_zero_outcome_trap
+    (m := entryMemoryWithCaller emptyCm)
+    (checkValV2_mkUint .i8 5) (checkValV2_mkUint .i8 0) hU8_0
+  have hTrapNm0 := coreCall_numNextMultipleOf_zero_outcome_trap
+    (m := entryMemoryWithCaller emptyCm)
+    (checkValV2_mkUint .i8 0) (checkValV2_mkUint .i8 0) hU8_0
+  have hTrapNmOvf := coreCall_numNextMultipleOf_overflow_outcome_trap
+    (m := entryMemoryWithCaller emptyCm)
+    (checkValV2_mkUint .i8 255) (checkValV2_mkUint .i8 2)
+    (by rw [hU8_2]; decide) (by rw [hU8_255, hU8_2]; decide)
+  exact ⟨hIm00, hIm50, hIm24_8, hIm23_8, hDiv0_8, hDiv13_4, hDiv16_4,
+    hNm0_8, hNm23_8, hNm24_8, hOvfAdd32, hOvfAdd64, hOvfSub32, hOvfSubSz,
+    hOvfMul128, hOvfMul64, hAlignUn, hAlignAl, hCoreNm, hCoreOvfAdd,
+    hTrapDiv0, hTrapNm0, hTrapNmOvf, coreCall_numDivCeil_signed_unsupported,
+    uintIsMultipleOfBody_admitted .isize, uintDivCeilBody_admitted .isize,
+    uintNextMultipleOfBody_admitted .isize,
+    uintOverflowingAddBody_admitted .i32,
+    uintOverflowingSubBody_admitted .isize,
+    uintOverflowingMulBody_admitted .i128, alignPaddingInfoBody_admitted⟩
+
+/-- Canary 19: negative soundness witnesses for `Anneal.Stdlib.NumAlign` —
+determinism-backed refutations of falsified postconditions via
+`pureStdlibResultV2_ret_unique` plus operational UB witnesses
+(`ReachesResultV2 ... (.fault .undefined) ∧ ¬ WellFormedV2 ...`) for zero
+divisors and alignment overflow. -/
+theorem canary_num_align_negative_soundness :
+    ¬ PureStdlibResultV2 (uintIsMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm } (.bool true) ∧
+    ¬ PureStdlibResultV2 (uintDivCeilBody .isize)
+      { args := [.scalar (mkUint .isize 13), .scalar (mkUint .isize 4)],
+        callerMem := emptyCm } (.scalar (mkUint .isize 3)) ∧
+    ¬ PureStdlibResultV2 (uintNextMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm } (.scalar (mkUint .isize 23)) ∧
+    ¬ PureStdlibResultV2 (uintOverflowingAddBody .i32)
+      { args := [.scalar (mkUint .i32 (uintMax .i32)),
+                 .scalar (mkUint .i32 1)],
+        callerMem := emptyCm } (overflowingPairVal .i32 (0, false)) ∧
+    ¬ PureStdlibResultV2 (uintOverflowingSubBody .i32)
+      { args := [.scalar (mkUint .i32 0), .scalar (mkUint .i32 1)],
+        callerMem := emptyCm } (overflowingPairVal .i32 (0, false)) ∧
+    ¬ PureStdlibResultV2 (uintOverflowingMulBody .i128)
+      { args := [.scalar (mkUint .i128 (Nat.pow 2 64)),
+                 .scalar (mkUint .i128 (Nat.pow 2 64))],
+        callerMem := emptyCm } (overflowingPairVal .i128 (0, false)) ∧
+    ¬ PureStdlibResultV2 alignPaddingInfoBody
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm }
+      (.tuple [.scalar (mkUint .isize 24), .scalar (mkUint .isize 0),
+               .scalar (mkUint .isize 3), .bool false]) ∧
+    (ReachesResultV2 (stdlibProg (uintDivCeilBody .i8))
+      { args := [.scalar (mkUint .i8 5), .scalar (mkUint .i8 0)],
+        callerMem := emptyCm } (.fault .undefined) ∧
+     ¬ WellFormedV2 (stdlibProg (uintDivCeilBody .i8))
+      { args := [.scalar (mkUint .i8 5), .scalar (mkUint .i8 0)],
+        callerMem := emptyCm }) ∧
+    (ReachesResultV2 (stdlibProg (uintNextMultipleOfBody .i8))
+      { args := [.scalar (mkUint .i8 0), .scalar (mkUint .i8 0)],
+        callerMem := emptyCm } (.fault .undefined) ∧
+     ¬ WellFormedV2 (stdlibProg (uintNextMultipleOfBody .i8))
+      { args := [.scalar (mkUint .i8 0), .scalar (mkUint .i8 0)],
+        callerMem := emptyCm }) ∧
+    (ReachesResultV2 (stdlibProg (uintNextMultipleOfBody .i8))
+      { args := [.scalar (mkUint .i8 255), .scalar (mkUint .i8 2)],
+        callerMem := emptyCm } (.fault .undefined) ∧
+     ¬ WellFormedV2 (stdlibProg (uintNextMultipleOfBody .i8))
+      { args := [.scalar (mkUint .i8 255), .scalar (mkUint .i8 2)],
+        callerMem := emptyCm }) ∧
+    (ReachesResultV2 (stdlibProg alignPaddingInfoBody)
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 0)],
+        callerMem := emptyCm } (.fault .undefined) ∧
+     ¬ WellFormedV2 (stdlibProg alignPaddingInfoBody)
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 0)],
+        callerMem := emptyCm }) ∧
+    (ReachesResultV2 (stdlibProg alignPaddingInfoBody)
+      { args := [.scalar (mkUint .isize (uintMax .isize)),
+                 .scalar (mkUint .isize 2)],
+        callerMem := emptyCm } (.fault .undefined) ∧
+     ¬ WellFormedV2 (stdlibProg alignPaddingInfoBody)
+      { args := [.scalar (mkUint .isize (uintMax .isize)),
+                 .scalar (mkUint .isize 2)],
+        callerMem := emptyCm }) := by
+  have hPos := canary_num_align_helpers
+  have hBadIm : ¬ PureStdlibResultV2 (uintIsMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm } (.bool true) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique hPos.2.2.2.1 hBad
+    cases hEq
+  have hBadDiv : ¬ PureStdlibResultV2 (uintDivCeilBody .isize)
+      { args := [.scalar (mkUint .isize 13), .scalar (mkUint .isize 4)],
+        callerMem := emptyCm } (.scalar (mkUint .isize 3)) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique hPos.2.2.2.2.2.1 hBad
+    injection hEq with hSv
+    have hVal : uintVal (mkUint .isize 4) = uintVal (mkUint .isize 3) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
+  have hBadNm : ¬ PureStdlibResultV2 (uintNextMultipleOfBody .isize)
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm } (.scalar (mkUint .isize 23)) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique hPos.2.2.2.2.2.2.2.2.1 hBad
+    injection hEq with hSv
+    have hVal : uintVal (mkUint .isize 24) = uintVal (mkUint .isize 23) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
+  have hBadOvfAdd : ¬ PureStdlibResultV2 (uintOverflowingAddBody .i32)
+      { args := [.scalar (mkUint .i32 (uintMax .i32)),
+                 .scalar (mkUint .i32 1)],
+        callerMem := emptyCm } (overflowingPairVal .i32 (0, false)) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique hPos.2.2.2.2.2.2.2.2.2.2.1 hBad
+    unfold overflowingPairVal at hEq
+    injection hEq with hList
+    injection hList with _ hTail
+    injection hTail with hBool _
+    cases hBool
+  have hBadOvfSub : ¬ PureStdlibResultV2 (uintOverflowingSubBody .i32)
+      { args := [.scalar (mkUint .i32 0), .scalar (mkUint .i32 1)],
+        callerMem := emptyCm } (overflowingPairVal .i32 (0, false)) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      hPos.2.2.2.2.2.2.2.2.2.2.2.2.1 hBad
+    unfold overflowingPairVal at hEq
+    injection hEq with hList
+    injection hList with _ hTail
+    injection hTail with hBool _
+    cases hBool
+  have hBadOvfMul : ¬ PureStdlibResultV2 (uintOverflowingMulBody .i128)
+      { args := [.scalar (mkUint .i128 (Nat.pow 2 64)),
+                 .scalar (mkUint .i128 (Nat.pow 2 64))],
+        callerMem := emptyCm } (overflowingPairVal .i128 (0, false)) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      hPos.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hBad
+    unfold overflowingPairVal at hEq
+    injection hEq with hList
+    injection hList with _ hTail
+    injection hTail with hBool _
+    cases hBool
+  have hBadAlign : ¬ PureStdlibResultV2 alignPaddingInfoBody
+      { args := [.scalar (mkUint .isize 23), .scalar (mkUint .isize 8)],
+        callerMem := emptyCm }
+      (.tuple [.scalar (mkUint .isize 24), .scalar (mkUint .isize 0),
+               .scalar (mkUint .isize 3), .bool false]) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      hPos.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hBad
+    injection hEq with hList
+    injection hList with _ hTail
+    injection hTail with hPad _
+    injection hPad with hSv
+    have hVal : uintVal (mkUint .isize 1) = uintVal (mkUint .isize 0) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_zero_mod] at hVal
+    cases hVal
+  have hU8_0 : uintVal (mkUint .i8 0) = 0 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_zero_mod]
+  have hU8_2 : uintVal (mkUint .i8 2) = 2 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hU8_255 : uintVal (mkUint .i8 255) = 255 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hUbDiv0 := uintDivCeil_zero_ub .i8 emptyCm
+    (mkUint .i8 5) (mkUint .i8 0) emptyCm_valid
+    (checkValV2_mkUint .i8 5) (checkValV2_mkUint .i8 0) hU8_0
+  have hUbNm0 := uintNextMultipleOf_zero_ub .i8 emptyCm
+    (mkUint .i8 0) (mkUint .i8 0) emptyCm_valid
+    (checkValV2_mkUint .i8 0) (checkValV2_mkUint .i8 0) hU8_0
+  have hUbNmOvf := uintNextMultipleOf_overflow_ub .i8 emptyCm
+    (mkUint .i8 255) (mkUint .i8 2) emptyCm_valid
+    (checkValV2_mkUint .i8 255) (checkValV2_mkUint .i8 2)
+    (by rw [hU8_2]; decide) (by rw [hU8_255, hU8_2]; decide)
+  have hUSz0 : uintVal (mkUint .isize 0) = 0 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_zero_mod]
+  have hUbAlign0 := alignPaddingInfo_zero_ub emptyCm
+    (mkUint .isize 23) (mkUint .isize 0) emptyCm_valid
+    (checkValV2_mkUint .isize 23) (checkValV2_mkUint .isize 0) hUSz0
+  have hMaxSzLt : uintMax .isize < uintMod .isize := by
+    unfold uintMax; exact Nat.sub_lt (uintMod_pos .isize) Nat.zero_lt_one
+  have hUMaxSz : uintVal (mkUint .isize (uintMax .isize)) = uintMax .isize := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt hMaxSzLt]
+  have hUSz2 : uintVal (mkUint .isize 2) = 2 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hAlignOvfBound :
+      uintMod .isize ≤
+        specNextMultipleOf (uintVal (mkUint .isize (uintMax .isize)))
+          (uintVal (mkUint .isize 2)) := by
+    rw [hUMaxSz, hUSz2]
+    have hHalfPos : 0 < intWidthHalfModulus .isize :=
+      intWidthHalfModulus_pos .isize
+    have hMod2 : uintMod .isize = 2 * intWidthHalfModulus .isize :=
+      intWidthModulus_eq_two_mul_half .isize
+    have hMaxEq :
+        uintMax .isize = 2 * (intWidthHalfModulus .isize - 1) + 1 := by
+      have h1 : 2 * (intWidthHalfModulus .isize - 1) + 1 + 1 =
+          2 * intWidthHalfModulus .isize := by
+        rw [Nat.add_assoc, show (1 : Nat) + 1 = 2 * 1 from rfl,
+          ← Nat.mul_add, Nat.sub_add_cancel hHalfPos]
+      unfold uintMax
+      rw [hMod2, ← h1, Nat.add_sub_cancel]
+    have hModMax2 : Nat.mod (uintMax .isize) 2 = 1 := by
+      rw [hMaxEq, Anneal.InitLemmas.nat_mul_add_mod_self_left]
+    unfold specNextMultipleOf
+    dsimp only
+    rw [hModMax2]
+    change uintMod .isize ≤ uintMax .isize + 1
+    unfold uintMax
+    rw [Nat.sub_add_cancel (uintMod_pos .isize)]
+    exact Nat.le_refl _
+  have hUbAlignOvf := alignPaddingInfo_overflow_ub emptyCm
+    (mkUint .isize (uintMax .isize)) (mkUint .isize 2) emptyCm_valid
+    (checkValV2_mkUint .isize (uintMax .isize)) (checkValV2_mkUint .isize 2)
+    (by rw [hUSz2]; decide) hAlignOvfBound
+  exact ⟨hBadIm, hBadDiv, hBadNm, hBadOvfAdd, hBadOvfSub, hBadOvfMul,
+    hBadAlign, hUbDiv0, hUbNm0, hUbNmOvf, hUbAlign0, hUbAlignOvf⟩
 
 end Anneal.Stdlib.Canaries
 
