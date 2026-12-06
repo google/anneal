@@ -400,11 +400,11 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
     }
 
     assert_eq!(
-        unwind_action(mir::UnwindAction::Continue, "call").unwrap(),
+        unwind_action(mir::UnwindAction::Continue, "call", None).unwrap(),
         ir::UnwindAction::Continue
     );
     assert_eq!(
-        unwind_action(mir::UnwindAction::Unreachable, "call").unwrap(),
+        unwind_action(mir::UnwindAction::Unreachable, "call", None).unwrap(),
         ir::UnwindAction::Unreachable
     );
     for (reason, expected) in [
@@ -418,13 +418,45 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
         ),
     ] {
         assert_eq!(
-            unwind_action(mir::UnwindAction::Terminate(reason), "assert").unwrap(),
+            unwind_action(mir::UnwindAction::Terminate(reason), "assert", None).unwrap(),
             expected
         );
     }
-    let err = unwind_action(mir::UnwindAction::Cleanup(mir::START_BLOCK), "assert")
+    let err = unwind_action(mir::UnwindAction::Cleanup(mir::START_BLOCK), "assert", None)
         .unwrap_err();
     assert!(err.contains("cleanup unwinds on assert are unsupported"), "{err}");
+
+    // Under `-Cpanic=abort` Rust-ABI dead cleanup erasure
+    // (`Some(cleanup_blocks)`), `Cleanup(target)` lowers to `Unreachable` iff
+    // `target` is a validated erased cleanup block; non-cleanup or
+    // out-of-bounds targets stay refused.
+    let cleanup_mask = [false, true];
+    let bb1 = mir::BasicBlock::from_u32(1);
+    let bb2 = mir::BasicBlock::from_u32(2);
+    assert_eq!(
+        unwind_action(mir::UnwindAction::Cleanup(bb1), "call", Some(&cleanup_mask)).unwrap(),
+        ir::UnwindAction::Unreachable
+    );
+    let err_non_cleanup = unwind_action(
+        mir::UnwindAction::Cleanup(mir::START_BLOCK),
+        "call",
+        Some(&cleanup_mask),
+    )
+    .unwrap_err();
+    assert!(
+        err_non_cleanup.contains("cleanup unwinds on call are unsupported"),
+        "{err_non_cleanup}"
+    );
+    let err_oob = unwind_action(
+        mir::UnwindAction::Cleanup(bb2),
+        "drop",
+        Some(&cleanup_mask),
+    )
+    .unwrap_err();
+    assert!(
+        err_oob.contains("cleanup unwinds on drop are unsupported"),
+        "{err_oob}"
+    );
 
     for (mir_op, expected) in [
         (mir::BinOp::AddUnchecked, ir::BinOp::AddUnchecked),
@@ -573,4 +605,140 @@ fn rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_pr
     let prov_err =
         read_rodata_scalar_from_alloc(&le_dl, &prov_alloc, Size::ZERO, 64).unwrap_err();
     assert!(prov_err.contains("provenance-bearing"), "{prov_err}");
+}
+
+#[test]
+fn validate_dead_cleanup_blocks_enforces_unreachable_normal_edges() {
+    use rustc_index::IndexVec;
+    use rustc_span::DUMMY_SP;
+
+    let make_block = |is_cleanup: bool, kind: mir::TerminatorKind<'static>| {
+        mir::BasicBlockData::new(
+            Some(mir::Terminator {
+                source_info: mir::SourceInfo::outermost(DUMMY_SP),
+                kind,
+            }),
+            is_cleanup,
+        )
+    };
+
+    let bb0 = mir::START_BLOCK;
+    let bb1 = mir::BasicBlock::from_u32(1);
+    let bb2 = mir::BasicBlock::from_u32(2);
+    let bb3 = mir::BasicBlock::from_u32(3);
+
+    // 1. Valid body: bb0 returns, bb1 is a non-cleanup block branching to bb0,
+    // and bb2 is a dead cleanup block unreachable from normal edges.
+    let mut valid = IndexVec::new();
+    valid.push(make_block(false, mir::TerminatorKind::Return));
+    valid.push(make_block(false, mir::TerminatorKind::Goto { target: bb0 }));
+    valid.push(make_block(true, mir::TerminatorKind::UnwindResume));
+    assert_eq!(validate_dead_cleanup_blocks(&valid).unwrap(), vec![false, false, true]);
+
+    // 2. Valid body with Drop unwind into cleanup bb2 and cleanup-to-cleanup
+    // edge bb2 -> bb3.
+    let mut valid_unwind = IndexVec::new();
+    valid_unwind.push(make_block(
+        false,
+        mir::TerminatorKind::Drop {
+            place: mir::Place::from(mir::RETURN_PLACE),
+            target: bb1,
+            unwind: mir::UnwindAction::Cleanup(bb2),
+            replace: false,
+            drop: None,
+            async_fut: None,
+        },
+    ));
+    valid_unwind.push(make_block(false, mir::TerminatorKind::Return));
+    valid_unwind.push(make_block(true, mir::TerminatorKind::Goto { target: bb3 }));
+    valid_unwind.push(make_block(true, mir::TerminatorKind::UnwindResume));
+    assert_eq!(
+        validate_dead_cleanup_blocks(&valid_unwind).unwrap(),
+        vec![false, false, true, true]
+    );
+
+    // 3. Refuse cleanup entry block bb0.
+    let mut cleanup_entry = IndexVec::new();
+    cleanup_entry.push(make_block(true, mir::TerminatorKind::UnwindResume));
+    let err = validate_dead_cleanup_blocks(&cleanup_entry).unwrap_err();
+    assert!(err.contains("cleanup entry block bb0 is unsupported"), "{err}");
+
+    // 4. Refuse normal Goto edge from non-cleanup bb0 to cleanup bb1.
+    let mut goto_cleanup = IndexVec::new();
+    goto_cleanup.push(make_block(false, mir::TerminatorKind::Goto { target: bb1 }));
+    goto_cleanup.push(make_block(true, mir::TerminatorKind::UnwindResume));
+    let err = validate_dead_cleanup_blocks(&goto_cleanup).unwrap_err();
+    assert!(
+        err.contains("normal control-flow edge from bb0 to cleanup block bb1 is unsupported"),
+        "{err}"
+    );
+
+    // 5. Refuse SwitchInt targeting a cleanup block.
+    let mut switch_cleanup = IndexVec::new();
+    switch_cleanup.push(make_block(
+        false,
+        mir::TerminatorKind::SwitchInt {
+            discr: mir::Operand::Copy(mir::Place::from(mir::RETURN_PLACE)),
+            targets: mir::SwitchTargets::new([(0, bb1)].into_iter(), bb2),
+        },
+    ));
+    switch_cleanup.push(make_block(false, mir::TerminatorKind::Return));
+    switch_cleanup.push(make_block(true, mir::TerminatorKind::UnwindResume));
+    let err = validate_dead_cleanup_blocks(&switch_cleanup).unwrap_err();
+    assert!(
+        err.contains("normal control-flow edge from bb0 to cleanup block bb2 is unsupported"),
+        "{err}"
+    );
+
+    // 6. Refuse Drop normal target or coroutine drop target entering cleanup.
+    let mut drop_cleanup = IndexVec::new();
+    drop_cleanup.push(make_block(
+        false,
+        mir::TerminatorKind::Drop {
+            place: mir::Place::from(mir::RETURN_PLACE),
+            target: bb1,
+            unwind: mir::UnwindAction::Unreachable,
+            replace: false,
+            drop: Some(bb2),
+            async_fut: None,
+        },
+    ));
+    drop_cleanup.push(make_block(false, mir::TerminatorKind::Return));
+    drop_cleanup.push(make_block(true, mir::TerminatorKind::UnwindResume));
+    let err = validate_dead_cleanup_blocks(&drop_cleanup).unwrap_err();
+    assert!(
+        err.contains("normal control-flow edge from bb0 to cleanup block bb2 is unsupported"),
+        "{err}"
+    );
+}
+
+#[test]
+fn lower_validated_drop_terminator_preserves_needs_drop_and_elides_noop() {
+    let target = mir::BasicBlock::from_u32(3);
+    let place = ir::Place {
+        local: 1,
+        projection: Vec::new(),
+    };
+    assert_eq!(
+        lower_validated_drop_terminator(
+            false,
+            place.clone(),
+            target,
+            ir::UnwindAction::Unreachable,
+        ),
+        ir::Terminator::Goto { block: 3 }
+    );
+    assert_eq!(
+        lower_validated_drop_terminator(
+            true,
+            place.clone(),
+            target,
+            ir::UnwindAction::Unreachable,
+        ),
+        ir::Terminator::Drop {
+            place,
+            target: 3,
+            unwind: ir::UnwindAction::Unreachable,
+        }
+    );
 }

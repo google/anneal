@@ -92,8 +92,9 @@ pub(crate) fn refuses_profile_v2_structs_custom_drop_and_generic() {
     run_request(dir.path(), "structs-generic-refused", &request).expect_capture_refused("Wrap");
 }
 
-/// Verifies a no-drop-glue `TerminatorKind::Drop` in the monomorphized
-/// `first::<u8>` under `UnitTheoremV2`.
+/// Verifies that a no-drop-glue `TerminatorKind::Drop` in the monomorphized
+/// `first::<u8>` elides to `Goto` under `panic = "abort"` and verifies under
+/// `UnitTheorem` (Profile v1).
 pub(crate) fn verifies_profile_v2_no_drop_glue_drop() {
     let dir = TempDir::new().unwrap();
     let rust_dir = dir.path().join("rust");

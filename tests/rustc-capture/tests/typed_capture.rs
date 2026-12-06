@@ -8188,8 +8188,11 @@ fn profile_v2_captures_box_clone_of_local_types_as_a_clone_call() {
 
 #[test]
 fn profile_v2_captures_no_drop_glue_drop_terminators_in_instantiations() {
-    let src = b"pub fn consume<T>(_x: T) {}\n";
-    // Under `panic=abort` the generic body's drop has no cleanup unwind.
+    let src = b"extern crate alloc;\n\
+                pub fn consume<T>(_x: T) {}\n";
+    // Under `panic=abort`, `!needs_drop::<u8>()` elides the generic body's
+    // `Drop` terminator directly to `Goto`, keeping `consume::<u8>` free of
+    // `TerminatorKind.drop` (and in Profile v1).
     let cap = Capture::new(src);
     let out = cap
         .command()
@@ -8205,13 +8208,33 @@ fn profile_v2_captures_no_drop_glue_drop_terminators_in_instantiations() {
         stderr(&out)
     );
     let lean = std::fs::read_to_string(cap.output.join("Captured.lean")).unwrap();
-    assert!(lean.contains("Trusted.MirAst.TerminatorKind.drop"), "{lean}");
-    // The drop's real unwind action is emitted rather than a constant.
+    assert!(lean.contains("Trusted.MirAst.TerminatorKind.goto"), "{lean}");
+    assert!(!lean.contains("Trusted.MirAst.TerminatorKind.drop"), "{lean}");
+
+    // A type with real drop glue (`Vec<u8>`) still lowers to
+    // `TerminatorKind.drop` and preserves `UnwindAction.unreachable` under
+    // `panic=abort`.
+    let cap_vec = Capture::new(src);
+    let out_vec = cap_vec
+        .command()
+        .arg("--panic=abort")
+        .arg("--instantiate")
+        .arg(r#"{"path":"consume","args":["alloc::vec::Vec<u8, alloc::alloc::Global>"]}"#)
+        .output()
+        .unwrap();
     assert!(
-        lean.contains("1 Trusted.MirAst.UnwindAction.unreachable)"),
-        "{lean}"
+        out_vec.status.success(),
+        "Vec<u8> Drop capture should succeed:\n{}\n{}",
+        stdout(&out_vec),
+        stderr(&out_vec)
     );
-    assert!(!lean.contains("Trusted.MirAst.UnwindAction.continue_"), "{lean}");
+    let lean_vec = std::fs::read_to_string(cap_vec.output.join("Captured.lean")).unwrap();
+    assert!(lean_vec.contains("Trusted.MirAst.TerminatorKind.drop"), "{lean_vec}");
+    assert!(
+        lean_vec.contains("1 Trusted.MirAst.UnwindAction.unreachable)"),
+        "{lean_vec}"
+    );
+    assert!(!lean_vec.contains("Trusted.MirAst.UnwindAction.continue_"), "{lean_vec}");
 
     // A body that drops a value with a custom `Drop` impl is refused.
     let bad = Capture::new(
@@ -10113,7 +10136,8 @@ fn profile_v2_captures_struct_index_and_drop_e2e_fixture_crates() {
         stderr(&out)
     );
     let lean = std::fs::read_to_string(drop.output.join("Captured.lean")).unwrap();
-    assert!(lean.contains("Trusted.MirAst.TerminatorKind.drop"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.TerminatorKind.goto"), "{lean}");
+    assert!(!lean.contains("Trusted.MirAst.TerminatorKind.drop"), "{lean}");
 }
 
 #[test]
@@ -19308,6 +19332,334 @@ fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_a
         assert!(
             fail.to_string().contains(needle),
             "{name}: expected {needle:?} in {fail}"
+        );
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn panic_abort_elides_dead_cleanup_blocks_for_rust_abi_and_fails_closed_otherwise() {
+    // An unreachable diverging `extern "C-unwind"` call while holding a
+    // `Vec<u8>` causes `rustc` to retain a real `is_cleanup` block and
+    // `UnwindAction::Cleanup` edge in `Runtime(PostCleanup)` MIR even under
+    // `-Cpanic=abort` (`fn_can_unwind` stays true for foreign `C-unwind`).
+    // Under `-Cpanic=abort` + Rust ABI, capture lowers the diverging foreign
+    // call to `TerminatorKind.unsupported`, erases the dead cleanup block to
+    // an empty `TerminatorKind.unsupported` block preserving block indices,
+    // and rewrites `UnwindAction::Cleanup(_)` to `UnwindAction.unreachable`.
+    let cleanup_src = b"\
+        extern crate alloc;\n\
+        unsafe extern \"C-unwind\" { fn foreign_may_unwind() -> !; }\n\
+        pub fn selected(flag: bool, x: u32) -> u32 {\n\
+            let _v = alloc::vec::Vec::<u8>::new();\n\
+            if flag {\n\
+                unsafe { foreign_may_unwind() }\n\
+            }\n\
+            x\n\
+        }\n";
+
+    // Positive: Rust ABI + `--panic=abort` succeeds and erases cleanup blocks.
+    let ok_cap = Capture::new(cleanup_src);
+    let ok_out = ok_cap.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(
+        ok_out.status.success(),
+        "-Cpanic=abort Rust-ABI dead cleanup elision should succeed:\n{}\n{}",
+        stdout(&ok_out),
+        stderr(&ok_out)
+    );
+    let lean = std::fs::read_to_string(ok_cap.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("Trusted.MirAst.TerminatorKind.unsupported"), "{lean}");
+    assert!(!lean.contains("UnwindAction.cleanup"), "{lean}");
+    let cap_json: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(ok_cap.output.join("capture.json")).unwrap(),
+    )
+    .unwrap();
+    let blocks = cap_json["program"]["bodies"][0]["blocks"]
+        .as_array()
+        .expect("captured blocks");
+    let unsupported_blocks = blocks
+        .iter()
+        .filter(|b| b["terminator"]["kind"] == "unsupported")
+        .count();
+    assert!(
+        unsupported_blocks >= 2,
+        "expected both the diverging foreign call and the erased cleanup block to lower to unsupported: {blocks:?}"
+    );
+
+    // Negative 1: Exact same Rust-ABI body under default `--panic=unwind`
+    // stays refused fail-closed on the cleanup block.
+    let unwind_cap = Capture::new(cleanup_src);
+    let unwind_out = unwind_cap.selected_command().output().unwrap();
+    assert_eq!(unwind_out.status.code(), Some(1), "{unwind_out:?}");
+    let unwind_fail = status(&unwind_out);
+    assert_eq!(unwind_fail["status"], "unsupported", "{unwind_fail}");
+    assert!(
+        unwind_fail.to_string().contains("cleanup block"),
+        "expected cleanup block refusal under -Cpanic=unwind: {unwind_fail}"
+    );
+    unwind_cap.assert_no_capture_artifacts();
+
+    // Negative 2: Non-Rust ABI (`extern "C"`) with `--allow-foreign-exports`
+    // stays refused fail-closed on cleanup blocks even under `--panic=abort`.
+    let c_abi_src = b"\
+        extern crate alloc;\n\
+        unsafe extern \"C-unwind\" { fn foreign_may_unwind() -> !; }\n\
+        pub extern \"C\" fn selected(flag: bool, x: u32) -> u32 {\n\
+            let _v = alloc::vec::Vec::<u8>::new();\n\
+            if flag {\n\
+                unsafe { foreign_may_unwind() }\n\
+            }\n\
+            x\n\
+        }\n";
+    let c_cap = Capture::new(c_abi_src);
+    let c_out = c_cap
+        .selected_command()
+        .args(["--panic=abort", "--allow-foreign-exports"])
+        .output()
+        .unwrap();
+    assert_eq!(c_out.status.code(), Some(1), "{c_out:?}");
+    let c_fail = status(&c_out);
+    assert_eq!(c_fail["status"], "unsupported", "{c_fail}");
+    assert!(
+        c_fail.to_string().contains("cleanup block"),
+        "expected cleanup block refusal for extern \"C\" even under -Cpanic=abort: {c_fail}"
+    );
+    c_cap.assert_no_capture_artifacts();
+
+    // Negative 3: Unrelated dead unsupported locals (`f64`) and live custom
+    // `Drop` impls stay refused under `--panic=abort` even with cleanup blocks.
+    for (name, bad_src, needle) in [
+        (
+            "dead-float-alongside-cleanup",
+            &b"extern crate alloc;\n\
+               unsafe extern \"C-unwind\" { fn foreign_may_unwind() -> !; }\n\
+               pub fn selected(flag: bool, x: u32) -> u32 {\n\
+                   let _dead: f64;\n\
+                   let _v = alloc::vec::Vec::<u8>::new();\n\
+                   if flag { unsafe { foreign_may_unwind() } }\n\
+                   x\n\
+               }\n"[..],
+            "unsupported type",
+        ),
+        (
+            "custom-drop-impl-under-abort",
+            &b"pub struct Guard(pub u32);\n\
+               impl Drop for Guard { fn drop(&mut self) {} }\n\
+               unsafe extern \"C-unwind\" { fn foreign_may_unwind() -> !; }\n\
+               pub fn selected(flag: bool, x: u32) -> u32 {\n\
+                   let _g = Guard(x);\n\
+                   if flag { unsafe { foreign_may_unwind() } }\n\
+                   x\n\
+               }\n"[..],
+            "structs with a Drop impl are unsupported",
+        ),
+    ] {
+        let bad = Capture::new(bad_src);
+        let bad_out = bad.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(
+            fail.to_string().contains(needle),
+            "{name}: expected {needle:?} in {fail}"
+        );
+        bad.assert_no_capture_artifacts();
+    }
+
+    // Negative 4: Returning `ForeignMod` calls with an unwinding ABI (such as
+    // `extern "C-unwind"`) can still unwind under `-Cpanic=abort`
+    // (`fn_can_unwind` returns `true`), so `rustc` retains a live
+    // `UnwindAction::Cleanup` edge when the caller holds droppable state.
+    // Capture must refuse that live cleanup edge fail-closed immediately in
+    // `extract/calls.rs` even when the foreign item carries
+    // `#[anneal::assume_stub]` and `--panic=abort` is active.
+    let foreign_unwind_src = b"\
+        #![feature(register_tool)]\n\
+        #![register_tool(anneal)]\n\
+        extern crate alloc;\n\
+        unsafe extern \"C-unwind\" {\n\
+            #[anneal::assume_stub(reason = \"external unwinding C helper\")]\n\
+            fn foreign_c_unwind_stub(x: u32) -> u32;\n\
+        }\n\
+        pub fn selected(b: alloc::boxed::Box<u32>) -> u32 {\n\
+            unsafe { foreign_c_unwind_stub(*b) }\n\
+        }\n";
+    let foreign_unwind_cap = Capture::new(foreign_unwind_src);
+    let foreign_unwind_out = foreign_unwind_cap
+        .selected_command()
+        .args(["--panic=abort", "--allow-unstable-feature=register_tool"])
+        .output()
+        .unwrap();
+    assert_eq!(foreign_unwind_out.status.code(), Some(1), "{foreign_unwind_out:?}");
+    let foreign_unwind_fail = status(&foreign_unwind_out);
+    assert_eq!(foreign_unwind_fail["status"], "unsupported", "{foreign_unwind_fail}");
+    assert!(
+        foreign_unwind_fail
+            .to_string()
+            .contains("cleanup unwinds on call are unsupported"),
+        "expected foreign unwinding cleanup refusal before stub ABI check: {foreign_unwind_fail}"
+    );
+    foreign_unwind_cap.assert_no_capture_artifacts();
+
+    // Positive 2: Admitted `ForeignMod` `extern "C"` and `extern "Rust"` stubs
+    // emit `UnwindAction::Unreachable` (not `Cleanup`) under `-Cpanic=abort`,
+    // so calling them while holding droppable state alongside a dead cleanup
+    // block stays admitted under `--panic=abort`.
+    let foreign_admitted_src = b"\
+        #![feature(register_tool)]\n\
+        #![register_tool(anneal)]\n\
+        extern crate alloc;\n\
+        unsafe extern \"C\" {\n\
+            #[anneal::assume_stub(reason = \"external non-unwinding C helper\")]\n\
+            fn foreign_c_stub(x: u32) -> u32;\n\
+        }\n\
+        unsafe extern \"Rust\" {\n\
+            #[anneal::assume_stub(reason = \"external Rust helper\")]\n\
+            fn foreign_rust_stub(x: u32) -> u32;\n\
+        }\n\
+        unsafe extern \"C-unwind\" {\n\
+            fn foreign_may_unwind() -> !;\n\
+        }\n\
+        pub fn selected(flag: bool, b: alloc::boxed::Box<u32>) -> u32 {\n\
+            if flag {\n\
+                unsafe { foreign_may_unwind() }\n\
+            }\n\
+            let mid = unsafe { foreign_c_stub(*b) };\n\
+            unsafe { foreign_rust_stub(mid) }\n\
+        }\n";
+    let foreign_admitted_cap = Capture::new(foreign_admitted_src);
+    let foreign_admitted_out = foreign_admitted_cap
+        .selected_command()
+        .args(["--panic=abort", "--allow-unstable-feature=register_tool"])
+        .output()
+        .unwrap();
+    assert!(
+        foreign_admitted_out.status.success(),
+        "admitted extern \"C\" and extern \"Rust\" foreign stubs with dead cleanup block should succeed:\n{}\n{}",
+        stdout(&foreign_admitted_out),
+        stderr(&foreign_admitted_out)
+    );
+}
+
+#[test]
+fn no_drop_glue_drop_elides_to_goto_and_refuses_drop_manually_drop_and_wrappers() {
+    // Positive cases: monomorphized `!needs_drop::<T>()` drops across scalars,
+    // structs, arrays, zero-length drop-element arrays, tuples, references,
+    // `&mut T` / `&mut [T]` / `*mut T` overwrites all elide to `Goto` with
+    // zero `TerminatorKind.drop` terminators in the captured Lean AST.
+    let src = b"\
+        extern crate alloc;\n\
+        pub struct Pair { pub a: u8, pub b: u32 }\n\
+        pub fn drop_val<T>(_x: T) {}\n\
+        pub fn keep_first<T, U>(pair: (T, U)) -> T { pair.0 }\n\
+        pub fn overwrite_ref<T>(r: &mut T, v: T) { *r = v; }\n\
+        pub fn overwrite_slice<T>(s: &mut [T], i: usize, v: T) { s[i] = v; }\n\
+        pub unsafe fn overwrite_ptr<T>(p: *mut T, v: T) { unsafe { *p = v; } }\n";
+
+    for (label, inst) in [
+        ("scalar-u8", r#"{"path":"drop_val","args":["u8"]}"#),
+        ("struct-pair", r#"{"path":"drop_val","args":["Pair"]}"#),
+        ("array-u8-4", r#"{"path":"drop_val","args":["[u8; 4]"]}"#),
+        (
+            "zero-len-vec-array",
+            r#"{"path":"drop_val","args":["[alloc::vec::Vec<u8, alloc::alloc::Global>; 0]"]}"#,
+        ),
+        ("tuple-partial-move", r#"{"path":"keep_first","args":["u8","u16"]}"#),
+        ("ref-overwrite", r#"{"path":"overwrite_ref","args":["Pair"]}"#),
+        ("slice-overwrite", r#"{"path":"overwrite_slice","args":["u8"]}"#),
+        ("raw-ptr-overwrite", r#"{"path":"overwrite_ptr","args":["u8"]}"#),
+    ] {
+        let cap = Capture::new(src);
+        let out = cap
+            .command()
+            .arg("--panic=abort")
+            .arg("--instantiate")
+            .arg(inst)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{label} (`{inst}`) should capture cleanly:\n{}\n{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let lean = std::fs::read_to_string(cap.output.join("Captured.lean")).unwrap();
+        assert!(
+            lean.contains("Trusted.MirAst.TerminatorKind.goto"),
+            "{label}: expected elided Goto terminator:\n{lean}"
+        );
+        assert!(
+            !lean.contains("Trusted.MirAst.TerminatorKind.drop"),
+            "{label}: expected zero Drop terminators:\n{lean}"
+        );
+    }
+
+    // Negative cases: custom `Drop`, `ManuallyDrop`, `PhantomData`, `Wrapping`,
+    // `Saturating`, and `async fn` / coroutines stay strictly refused.
+    for (name, bad_src, inst_opt, expected_needle) in [
+        (
+            "custom-drop-generic",
+            &b"pub struct Guard(pub u8);\n\
+               impl Drop for Guard { fn drop(&mut self) {} }\n\
+               pub fn drop_val<T>(_x: T) {}\n"[..],
+            Some(r#"{"path":"drop_val","args":["Guard"]}"#),
+            "structs with a Drop impl are unsupported",
+        ),
+        (
+            "manually-drop-u8",
+            &b"pub fn drop_val<T>(_x: T) {}\n"[..],
+            Some(r#"{"path":"drop_val","args":["core::mem::ManuallyDrop<u8>"]}"#),
+            "ManuallyDrop",
+        ),
+        (
+            "manually-drop-vec",
+            &b"extern crate alloc;\n\
+               pub fn drop_val<T>(_x: T) {}\n"[..],
+            Some(
+                r#"{"path":"drop_val","args":["core::mem::ManuallyDrop<alloc::vec::Vec<u8, alloc::alloc::Global>>"]}"#,
+            ),
+            "ManuallyDrop",
+        ),
+        (
+            "phantom-data-u8",
+            &b"pub fn drop_val<T>(_x: T) {}\n"[..],
+            Some(r#"{"path":"drop_val","args":["core::marker::PhantomData<u8>"]}"#),
+            "PhantomData",
+        ),
+        (
+            "wrapping-u8",
+            &b"pub fn drop_val<T>(_x: T) {}\n"[..],
+            Some(r#"{"path":"drop_val","args":["core::num::Wrapping<u8>"]}"#),
+            "Wrapping",
+        ),
+        (
+            "saturating-u8",
+            &b"pub fn drop_val<T>(_x: T) {}\n"[..],
+            Some(r#"{"path":"drop_val","args":["core::num::Saturating<u8>"]}"#),
+            "Saturating",
+        ),
+        (
+            "async-fn-coroutine",
+            &b"pub async fn selected(x: u8) -> u8 { x }\n"[..],
+            None,
+            "unsupported type",
+        ),
+    ] {
+        let bad = Capture::new(bad_src);
+        let mut cmd = if let Some(inst) = inst_opt {
+            let mut c = bad.command();
+            c.arg("--instantiate").arg(inst);
+            c
+        } else {
+            bad.selected_command()
+        };
+        let out = cmd.arg("--panic=abort").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let fail = status(&out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(
+            fail.to_string().contains(expected_needle),
+            "{name}: expected {expected_needle:?} in {fail}"
         );
         bad.assert_no_capture_artifacts();
     }

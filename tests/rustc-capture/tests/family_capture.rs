@@ -800,7 +800,7 @@ pub fn drop_two<T>(_a: T, _b: T) {}
 
         let drop_fn = find_local_fn(tcx, "drop_generic");
         let drop_family = lower_family(tcx, drop_fn).expect("lower drop_generic");
-        check_instance_parity(tcx, drop_fn, &drop_family, box_args, &empty);
+        let ga_drop_box = check_instance_parity(tcx, drop_fn, &drop_family, box_args, &empty);
 
         // Canary #11: if a buggy family lowering erased `.useRetag` to `.use`,
         // parity MUST catch it at `T = Box<u32>` (does not erase retag).
@@ -823,6 +823,31 @@ pub fn drop_two<T>(_a: T, _b: T) {}
         let err = compare_normalized_bodies(&inst_erased, &concrete_box)
             .expect_err("Canary #11: erasing UseRetag at Box<u32> must fail parity");
         assert!(err.contains("parity"), "unexpected error for Canary #11: {err}");
+
+        // Canary #12: if a buggy family lowering elided `Drop` to `Goto` at a
+        // type with real drop glue (`T = Box<u32>`), parity MUST catch it.
+        let mut erased_drop_family = drop_family.clone();
+        let mut erased_any_drop = false;
+        for blk in &mut erased_drop_family.blocks {
+            if let FamilyTerminator::Drop { target, .. } = blk.terminator {
+                blk.terminator = FamilyTerminator::Goto { block: target };
+                erased_any_drop = true;
+            }
+        }
+        assert!(erased_any_drop, "drop_generic must contain Drop terminator");
+        let inst_erased_drop = erased_drop_family
+            .instantiate_concrete(&ga_drop_box)
+            .expect("erased drop body builds");
+        let drop_inst = ty::Instance::try_resolve(tcx, typing_env, drop_fn.to_def_id(), box_args)
+            .unwrap()
+            .unwrap();
+        let concrete_drop_box = extract_concrete_body(tcx, drop_inst, &|_| None).unwrap();
+        let err = compare_normalized_bodies(&inst_erased_drop, &concrete_drop_box)
+            .expect_err("Canary #12: erasing Drop at Box<u32> must fail parity");
+        assert!(
+            err.contains("parity terminator mismatch"),
+            "unexpected error for Canary #12: {err}"
+        );
     });
 }
 

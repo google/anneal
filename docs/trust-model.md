@@ -368,7 +368,8 @@ Anneal's architecture enforces **Statement-Origin Separation** between the two:
   proof transfers to a concrete captured body solely inside the proof term
   (`ConstantInfo.value?`) by discharging `hyp_<slug>` at the concrete instance
   via `Anneal.Generics.universal_instantiate` and proving body equivalence
-  (e.g., `.useRetag` erasure at retag-free types) in `theory/`.
+  (e.g., `.useRetag` erasure at retag-free types and `!needs_drop`
+  `Drop -> Goto` elision) in `theory/`.
 
 ### Profile-parametric verification envelopes (`Trusted.Framework`)
 
@@ -764,6 +765,58 @@ panic-freedom proof) should not treat a verification result as evidence that
 those checks never fire, that overflows abort rather than wrap, that panics
 abort rather than unwind, or as covering code that only such a build
 compiles.
+
+### Dead cleanup-block and no-drop-glue `Drop` elision
+
+`trusted/rustc-capture/` performs two narrow, fail-closed capture-time elisions
+on `Runtime(PostCleanup)` MIR without altering `Trusted.MirAst` or
+`Trusted.MirSemantics`:
+
+- **Dead cleanup-block erasure under `--panic abort` (Rust ABI only):**
+  Under `-Cpanic=unwind` and on all non-Rust ABIs (`!abi.is_rust()`), every
+  `block.is_cleanup` basic block and every `UnwindAction::Cleanup(_)` edge
+  remains refused fail-closed. Under `-Cpanic=abort` on `extern "Rust"` bodies,
+  all admitted non-foreign Rust/sysroot calls, `Assert`s, and `Drop`s cannot
+  unwind (`rustc_middle::ty::layout::fn_can_unwind` returns `false`, and
+  upstream `AbortUnwindingCalls` rewrites non-unwinding cleanup edges to
+  `UnwindAction::Unreachable`). Before erasing any cleanup block, capture
+  validates (`validate_dead_cleanup_blocks`) that `bb0` is not a cleanup block
+  and that no non-cleanup block transfers normal (non-unwind) control flow into
+  a cleanup block. Every `block.is_cleanup` block is then lowered to an empty
+  block with `TerminatorKind.unsupported` while preserving all basic-block
+  indices (never filtering or renumbering), any `UnwindAction::Cleanup(target)`
+  edge targeting an erased cleanup block on an admitted non-foreign terminator
+  lowers to `UnwindAction.unreachable` (returning calls where
+  `tcx.is_foreign_item(callee_did)` is `true` pass `None` to `unwind_action`, so
+  live `Cleanup` edges on unwinding foreign ABIs such as `extern "C-unwind"` /
+  `extern "system-unwind"` stay refused fail-closed in `extract/calls.rs` while
+  admitted `extern "Rust"`, `extern "C"`, and `extern "system"` foreign stubs —
+  whose `unwind` is `Unreachable` under `-Cpanic=abort` — remain admitted, and
+  any other `Cleanup` target stays refused), and non-argument locals whose
+  only non-storage uses lie inside erased blocks retype to `()` with their
+  remaining live-block storage markers lowered to `Nop` (unrelated dead
+  unsupported locals and live `Drop` impls stay refused). Because an erased
+  block immediately faults `.unsupported` if ever entered, verification stays
+  sound even if an unreachable diverging foreign `C-unwind` call leaves a dead
+  cleanup block behind.
+- **No-drop-glue `Drop -> Goto` elision:**
+  For `mir::TerminatorKind::Drop`, capture continues to refuse coroutine/async
+  drops (`drop.is_some() || async_fut.is_some()`), validates `unwind` under the
+  active panic/ABI rules above, normalizes `dropped_ty` via
+  `try_normalize_erasing_regions`, refuses generic/infer/erroneous types,
+  translates and validates both `model_ty = ty(tcx, dropped_ty)` (preserving
+  refusal of unmodeled wrappers such as `ManuallyDrop`, `PhantomData`,
+  `Wrapping`, and `Saturating`) and `place(tcx, dropped)`, and checks that
+  `model_ty.needs_drop_v2()` agrees with `dropped_ty.needs_drop(...)`. When
+  `needs_drop` is `false`, capture additionally enforces explicit
+  `ManuallyDrop` rejection (`check_no_manually_drop_ty`) and verifies that
+  `Instance::resolve_drop_glue(tcx, dropped_ty)` is the empty
+  `DropGlue(_, None)` shim before lowering the terminator to
+  `TerminatorKind.goto { block: target }`. This matches upstream
+  `RemoveUnneededDrops`, `codegen_drop_terminator`, and Miri's `Drop`
+  semantics (`replace` has no operational meaning), unblocking monomorphized
+  generic overwrites (`*r = v`, `s[i] = v`, `*p = v`) and keeping scalar
+  instantiations in Profile v1.
 
 ### Sysroot calls that run a captured callee (`callVia`)
 

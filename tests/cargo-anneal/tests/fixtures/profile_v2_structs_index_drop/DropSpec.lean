@@ -14,19 +14,16 @@ namespace Spec
 open Trusted.MirAst Trusted.MirSemantics
 
 /-- `first::<u8>` returns its first argument; its no-drop-glue `drop(_2)`
-leaves the caller-visible memory unchanged. -/
+elides to `goto` during capture, keeping the body in Profile v1. -/
 def firstPost (p : Program) : Prop :=
-  match Trusted.MirSemantics.getElem? p.bodies 0 with
-  | none => False
-  | some body =>
-    ∀ (q : Query),
-      ValidEntryArgsV2 body q →
-      match q.args with
-      | [x, _] =>
-        BehaviorV2 (entryProgForBody p 0) q
-          (TerminalOut.returned ⟨x, q.callerMem⟩)
-      | _ => False
+  ∃ body, p.bodies = [body] ∧
+    ∀ b0 b1 : BitVec 128,
+      truncateBits .i8 b0 = b0 →
+      truncateBits .i8 b1 = b1 →
+      Behavior (entryProgForBody p 0)
+        { args := [.scalar ⟨.i8, false, b0⟩, .scalar ⟨.i8, false, b1⟩] }
+        (.returned ⟨.scalar ⟨.i8, false, b0⟩, ⟨[]⟩⟩)
 
-def specs : SpecsV2 := ⟨fun _ _ => True, firstPost⟩
+def specs : Specs := ⟨fun _ _ => True, firstPost⟩
 
 end Spec

@@ -814,26 +814,41 @@ fn body_inner<'tcx>(
     // do not supply) and keeping every other codegen attribute refused.
     codegen_attrs_for_def_with_options(tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust())?;
     // A cleanup block "lies on an unwind path", and "Unwind blocks must only
-    // branch to other unwind blocks." Such blocks need an unwinding
-    // interpretation even when their ordinary edges are unreachable, and the
-    // scalar fragment has none. Checking every block before translating
-    // locals keeps this refusal reachable: holding a value with drop glue
-    // across a call that may unwind produces a cleanup block and also a
-    // non-scalar local, which local translation would otherwise report first.
+    // branch to other unwind blocks." Under `-Cpanic=unwind` or on non-Rust
+    // ABIs (`!abi.is_rust()`), refuse every cleanup block before translating
+    // locals (preserving diagnostic precedence when a droppable local also has
+    // an unsupported type). Under `-Cpanic=abort` for Rust-ABI bodies
+    // (`PanicStrategy::Abort`), non-foreign Rust/sysroot calls, `Assert`s, and
+    // `Drop`s cannot unwind (`fn_can_unwind` returns `false`), so after
+    // verifying that no normal edge enters any cleanup block
+    // ([`drops::validate_dead_cleanup_blocks`]), cleanup blocks are erased to
+    // empty `Terminator::Unsupported` blocks while preserving all basic-block
+    // indices, and `UnwindAction::Cleanup(_)` edges targeting them lower to
+    // `ir::UnwindAction::Unreachable`.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L1337-L1341
-    if let Some((id, _)) = body
-        .basic_blocks
-        .iter_enumerated()
-        .find(|(_, block)| block.is_cleanup)
-    {
-        if !abi.is_rust() {
-            return Err(format!(
-                "cleanup block {id:?} is unsupported: export has a local with drop glue; \
-                 `Drop::drop` may unwind, so rustc emits cleanup blocks"
-            ));
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/mod.rs#L821-L825
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/layout.rs#L1236-L1297
+    let elide_dead_cleanup_blocks =
+        abi.is_rust() && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;
+    let erased_cleanup_blocks = if elide_dead_cleanup_blocks {
+        Some(drops::validate_dead_cleanup_blocks(&body.basic_blocks)?)
+    } else {
+        if let Some((id, _)) = body
+            .basic_blocks
+            .iter_enumerated()
+            .find(|(_, block)| block.is_cleanup)
+        {
+            if !abi.is_rust() {
+                return Err(format!(
+                    "cleanup block {id:?} is unsupported: export has a local with drop glue; \
+                     `Drop::drop` may unwind, so rustc emits cleanup blocks"
+                ));
+            }
+            return Err(format!("cleanup block {id:?} is unsupported"));
         }
-        return Err(format!("cleanup block {id:?} is unsupported"));
-    }
+        None
+    };
+    let erased_cleanup_slice = erased_cleanup_blocks.as_deref();
     // Preserve all compiler local indices and block indices, including unused
     // locals and unreachable blocks. The compiler places arguments "Starting
     // at local 1" and block references index its basic-block vector. Filtering
@@ -842,14 +857,15 @@ fn body_inner<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L235-L251
     // A dead local whose type the model cannot express is kept with type `()`
     // ([`ir::dead_local_ty`]), so it does not refuse the body. For
-    // unconditionally diverging panic-formatting tails
-    // ([`compute_panic_format_erasure`]), erased blocks keep their indices as
-    // empty `Terminator::Unsupported` blocks and formatting-only locals keep
-    // their indices retyped to `()` (with remaining live-block storage markers
-    // lowered to `Nop`), which is sound because erased blocks fault
-    // `.unsupported` if reachable and erased locals have no non-storage use
-    // outside them.
-    let panic_erasure = compute_panic_format_erasure(tcx, typing_env, body)?;
+    // unconditionally diverging panic-formatting tails and `-Cpanic=abort`
+    // dead cleanup blocks ([`compute_panic_format_erasure`]), erased blocks
+    // keep their indices as empty `Terminator::Unsupported` blocks and
+    // erased-only locals keep their indices retyped to `()` (with remaining
+    // live-block storage markers lowered to `Nop`), which is sound because
+    // erased blocks fault `.unsupported` if reachable and erased locals have
+    // no non-storage use outside them.
+    let panic_erasure =
+        compute_panic_format_erasure(tcx, typing_env, body, erased_cleanup_slice)?;
     check_nested_mut_ref_copies(body, &panic_erasure.erased_blocks)?;
     let mentioned = mentioned_locals(body, &panic_erasure);
     let mut local_tys = body
@@ -947,8 +963,15 @@ fn body_inner<'tcx>(
             // construction"; a provided body without one is malformed.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L1327-L1335
             let term = block.terminator.as_ref().ok_or("missing terminator")?;
-            let terminator = terminator(tcx, typing_env, body, &term.kind, &mut instances)
-                .map_err(|error| format!("{id:?} terminator: {error}"))?;
+            let terminator = terminator(
+                tcx,
+                typing_env,
+                body,
+                &term.kind,
+                &mut instances,
+                erased_cleanup_slice,
+            )
+            .map_err(|error| format!("{id:?} terminator: {error}"))?;
             if let RawTerminator::LocalCall { callee, .. }
             | RawTerminator::LocalCallNe {
                 eq_callee: callee, ..

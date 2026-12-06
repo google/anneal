@@ -409,6 +409,9 @@ impl LiveV2Env {
         let entries_lean = out_dir.join("Entries.lean");
         let mut entries_src = String::from("import Captured\n\n");
         for (name, body_id) in &body_ids_by_fn {
+            if !selected_fns.contains(&name.as_str()) {
+                continue;
+            }
             entries_src.push_str(&format!(
                 "def prog_{name} : Trusted.MirAst.Program :=\n\
                  \x20 {{ Captured.program with entryDefId := {body_id} }}\n\n"
@@ -596,6 +599,7 @@ pub(super) fn render_lean_query_literal(q: &LeanQuery) -> String {
         .args
         .iter()
         .map(|v| match v {
+            LeanVal::Bool(b) => format!("(Val.bool {b})"),
             LeanVal::Scalar(s) => format!(
                 "(Val.scalar ({{ width := {}, signed := {}, bits := BitVec.ofNat 128 {} }} : ScalarVal))",
                 width_str(s.width).0,

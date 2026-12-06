@@ -9,20 +9,24 @@
 //! Instance-argument parity tripwire and duplicate-identity check.
 //!
 //! Cross-checks an instantiated generic family body (`bodyOf_f a`) against
-//! concrete monomorphized lowering modulo only the single ratified
-//! normalization: `.useRetag -> .use` at retag-free types
-//! (`dst_ty.is_retag_noop()`). All terminators—including
-//! `CoreCallOp::MemSizeOf { ty }` with its exact type argument and
+//! concrete monomorphized lowering modulo only two ratified normalizations:
+//! `.useRetag -> .use` at retag-free types (`dst_ty.is_retag_noop()`) and
+//! `Terminator::Drop { place, target, .. } -> Terminator::Goto { block }` at
+//! drop-glue-free types (`!place_ty(local_tys, place)?.needs_drop_v2()`).
+//! All other terminators—including `needs_drop_v2() == true` drops,
+//! `CoreCallOp::MemSizeOf { ty }` with its exact type argument, and
 //! `UnwindAction`—are compared structurally without rewriting.
 //!
 //! Any residual structural difference, non-retag-free `.useRetag` mismatch,
-//! terminator/`UnwindAction`/`MemSizeOf` type mismatch, or duplicate `instName`
-//! across a family's closed instantiations fails closed. `Rvalue::Use` retag
-//! semantics, `ty::Instance` resolution, and `core::mem::size_of` match pinned
-//! `rust-lang/rust` (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+//! `needs_drop_v2() == true` `Drop` mismatch, terminator/`UnwindAction`/
+//! `MemSizeOf` type mismatch, or duplicate `instName` across a family's closed
+//! instantiations fails closed. `Rvalue::Use` retag semantics, `ty::Instance`
+//! resolution, `core::mem::size_of`, and `!needs_drop` `Drop` elision match
+//! pinned `rust-lang/rust` (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 //!   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1363-L1365
 //!   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L471-L502
 //!   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/mem/mod.rs#L373-L932
+//!   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/remove_unneeded_drops.rs#L16-L33
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,7 +152,8 @@ pub fn extract_concrete_body<'tcx>(
 }
 
 /// Verify `family.instantiate_concrete(args)` matches the concrete body
-/// `concrete` modulo `.useRetag -> .use` at retag-free types.
+/// `concrete` modulo `.useRetag -> .use` at retag-free types and
+/// `!needs_drop_v2()` `Drop -> Goto` elision.
 pub fn check_parity(
     family: &FamilyBody,
     args: &FamilyGenArgs,
@@ -162,8 +167,9 @@ pub fn check_parity(
 }
 
 /// Compare two concrete `ir::Body` values modulo `.useRetag -> .use` at
-/// retag-free types (exposed directly so negative canaries can test malformed
-/// lowered bodies against concrete lowering).
+/// retag-free types and `!needs_drop_v2()` `Drop -> Goto` elision (exposed
+/// directly so negative canaries can test malformed lowered bodies against
+/// concrete lowering).
 pub fn compare_normalized_bodies(
     family_inst: &ir::Body,
     concrete: &ir::Body,
@@ -273,9 +279,24 @@ fn normalize_blocks(body: &ir::Body) -> Result<Vec<ir::Block>, String> {
             .iter()
             .map(|stmt| normalize_statement(local_tys, stmt))
             .collect::<Result<Vec<_>, _>>()?;
-        out.push(ir::Block { statements, terminator: blk.terminator.clone() });
+        let terminator = normalize_terminator(local_tys, &blk.terminator)?;
+        out.push(ir::Block { statements, terminator });
     }
     Ok(out)
+}
+
+fn normalize_terminator(
+    local_tys: &[ir::Ty],
+    term: &ir::Terminator,
+) -> Result<ir::Terminator, String> {
+    match term {
+        ir::Terminator::Drop { place, target, .. }
+            if !place_ty(local_tys, place)?.needs_drop_v2() =>
+        {
+            Ok(ir::Terminator::Goto { block: *target })
+        }
+        other => Ok(other.clone()),
+    }
 }
 
 fn normalize_statement(
