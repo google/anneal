@@ -22,7 +22,10 @@ fail-fast = false
 max-threads = 1
 
 # Heavy integration binaries and corpus runners that spawn multiple Lean
-# workers per test. `selected_unit_normalization_and_boundary_rejections`
+# workers per test.
+# `balances_large_captured_lists_through_lean_and_target_audit` (full
+# Lean verification and target audit over large captured lists),
+# `selected_unit_normalization_and_boundary_rejections`
 # (21 sequential `cargo anneal verify` calls, 7 full Lean verifications) and
 # `rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint` (11
 # sequential `cargo anneal verify` calls: 7 full Lean verifications and 4
@@ -47,7 +50,7 @@ threads-required = 4
 slow-timeout = { period = "120s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-filter = 'binary(boundary_audit) | binary(target_audit) | test(/verifies_scalar_spec_corpus|selected_unit_normalization_and_boundary_rejections|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source|target::tests::live_|target::tests::pinned_|colon_in_stage_dir_succeeds_across_tier2|unpinned_admission_tests|verify::tests::proof_failed_export_lean_lib_fails_closed_on_ledger_or_fs_error|stage::process_tests::unpinned_bazel_runfiles_admission_and_fail_closed_symlink_guards_end_to_end/)'
+filter = 'binary(boundary_audit) | binary(target_audit) | test(/verifies_scalar_spec_corpus|balances_large_captured_lists_through_lean_and_target_audit|selected_unit_normalization_and_boundary_rejections|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source|target::tests::live_|target::tests::pinned_|colon_in_stage_dir_succeeds_across_tier2|unpinned_admission_tests|verify::tests::proof_failed_export_lean_lib_fails_closed_on_ledger_or_fs_error|stage::process_tests::unpinned_bazel_runfiles_admission_and_fail_closed_symlink_guards_end_to_end/)'
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 4 }
 
