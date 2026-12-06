@@ -121,6 +121,35 @@ def _glob_covers_path(job: dict[str, object], target_dir: str) -> bool:
     return False
 
 
+def _strip_shell_comments(body: str) -> str:
+    """Remove unquoted `# ...` shell comments before joining continuations."""
+    cleaned_lines: list[str] = []
+    for line in body.splitlines():
+        in_sq = False
+        in_dq = False
+        escaped = False
+        cut: int | None = None
+        for idx, ch in enumerate(line):
+            if escaped:
+                escaped = False
+                continue
+            if not in_sq and ch == "\\":
+                escaped = True
+                continue
+            if not in_dq and ch == "'":
+                in_sq = not in_sq
+            elif not in_sq and ch == '"':
+                in_dq = not in_dq
+            elif not in_sq and not in_dq and ch == "#":
+                if idx == 0 or line[idx - 1].isspace() or line[idx - 1] in ";|&(":
+                    cut = idx
+                    break
+        stripped = (line[:cut] if cut is not None else line).rstrip()
+        if stripped:
+            cleaned_lines.append(stripped)
+    return re.sub(r"\\\n\s*", " ", "\n".join(cleaned_lines))
+
+
 def _check_ci_wiring(
     view: RepoView, *, kind: str, crate_member: str | None = None
 ) -> str | None:
@@ -156,7 +185,7 @@ def _check_ci_wiring(
         if not _glob_covers_path(job, crate_dir):
             return f"{ci_toml_rel}: anneal-ws-test inputs omit or exclude {crate_dir}"
         m = re.search(r"^\s*ws-test\)\n(.*?)^\s*;;", sh_text, re.MULTILINE | re.DOTALL)
-        if m is None or "cargo nextest run --workspace" not in m.group(1):
+        if m is None or "cargo nextest run --workspace" not in _strip_shell_comments(m.group(1)):
             return f"{run_sh_rel}: ws-test does not run `cargo nextest run --workspace`"
         return None
 
@@ -166,8 +195,26 @@ def _check_ci_wiring(
     if not _glob_covers_path(job, "ci"):
         return f"{ci_toml_rel}: anneal-ci-tests inputs omit or exclude ci"
     m = re.search(r"^\s*ci-tests\)\n(.*?)^\s*;;", sh_text, re.MULTILINE | re.DOTALL)
-    if m is None or "unittest discover -s ci -p 'test_*.py'" not in m.group(1):
-        return f"{run_sh_rel}: ci-tests does not run `unittest discover -s ci -p 'test_*.py'`"
+    if m is not None:
+        ci_body = _strip_shell_comments(m.group(1))
+        runs_discover = "unittest discover -s ci -p 'test_*.py'" in ci_body
+        runs_parallel = any(
+            "ci/run_py_tests.py" in line
+            and re.search(r"(?:^|\s)(?:-s|--start-dir)(?:\s+|=)ci(?:\s|$)", line) is not None
+            and re.search(
+                r"""(?:^|\s)(?:-p|--pattern)(?:\s+|=)(?:'test_\*\.py'|"test_\*\.py"|test_\*\.py)(?:\s|$)""",
+                line,
+            )
+            is not None
+            for line in ci_body.splitlines()
+        )
+    else:
+        runs_discover, runs_parallel = False, False
+    if not (runs_discover or runs_parallel):
+        return (
+            f"{run_sh_rel}: ci-tests does not run `unittest discover` or "
+            "`ci/run_py_tests.py -s ci -p 'test_*.py'`"
+        )
     return None
 
 

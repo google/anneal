@@ -443,10 +443,10 @@ parse_audit_shard_spec() {
 }
 
 # Validate `SHARD_SPEC` for `ws-test`: either `<index>/<total>` (`1/1` runs all
-# heavy workloads plus all non-heavy tests; `i/N` with `N > 1` runs only
-# `count:i/N` of non-heavy tests) or one of the five dedicated heavy-workload
-# shard names (`heavy-diff`, `heavy-corresp`, `heavy-cyclic`, `heavy-batch`,
-# `heavy-kernel-physics`).
+# heavy workloads plus all non-heavy tests; `i/N` with `N > 1` runs only the
+# duration-balanced LPT partition `i/N` of non-heavy tests) or one of the five
+# dedicated heavy-workload shard names (`heavy-diff`, `heavy-corresp`,
+# `heavy-cyclic`, `heavy-batch`, `heavy-kernel-physics`).
 parse_ws_test_shard_spec() {
   local spec="$1"
   WS_SHARD_KIND=""
@@ -631,7 +631,7 @@ case "$MODE" in
     "$PY_BIN" -I -B ./ci/check_cartridges_lock.py
     "$PY_BIN" -I -B ./ci/check_verdict_locks.py
     "$PY_BIN" -I -B ./ci/check_experimental_isolation.py
-    "$PY_BIN" -I -B -m unittest discover -s ci -p 'test_*.py' -v
+    "$PY_BIN" -I -B ./ci/run_py_tests.py -s ci -p 'test_*.py' --jobs 4 -v
     site_out="$(mktemp -d "${TMPDIR:-/tmp}/anneal-site.XXXXXX")"
     trap 'rm -rf -- "$site_out"' EXIT
     "$PY_BIN" -I -B ./ci/build_site.py build --check \
@@ -910,40 +910,46 @@ case "$MODE" in
     : "${SHARD_SPEC:?}"
     parse_ws_test_shard_spec "$SHARD_SPEC"
     verify_bwrap_sandbox
-    RUST_TC="$(readlink -f /opt/anneal-nix/rust-toolchain)"
-    MIRI_OVERLAY_PATH="${SCRATCH_ROOT}/anneal-miri-overlay.tar"
-    rm -f "$MIRI_OVERLAY_PATH"
-    tar --mode='u+w' --hard-dereference --sort=name --mtime=@0 \
-      --owner=0 --group=0 --numeric-owner \
-      --transform='flags=r;s|^|rust/|' \
-      -C "$RUST_TC" \
-      -cf "$MIRI_OVERLAY_PATH" \
-      bin/miri bin/cargo-miri lib/rustlib/src
     INSTALL_CACHE="${SCRATCH_ROOT}/anneal-ws-toolchain"
     INSTALL_ROOT="$INSTALL_CACHE/anneal/toolchain/extracted"
     rm -rf "$INSTALL_CACHE"
     mkdir -p "$INSTALL_ROOT"
     stage_ws_toolchain_root "$INSTALL_ROOT"
     unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR
-    bwrap --unshare-all --die-with-parent --new-session --clearenv \
-      --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
-      --setenv PATH /usr/bin:/bin \
-      --ro-bind /usr /usr \
-      --ro-bind-try /bin /bin \
-      --ro-bind-try /lib /lib \
-      --ro-bind-try /lib64 /lib64 \
-      --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache \
-      --ro-bind "$MIRI_OVERLAY_PATH" /miri-overlay.tar \
-      --bind "$INSTALL_ROOT" /out \
-      -- tar --no-same-owner -xf /miri-overlay.tar -C /out
-    rm -f "$MIRI_OVERLAY_PATH"
-    apply_bundle_env \
-      --cache-root "$INSTALL_CACHE" \
-      --root "$INSTALL_ROOT" \
-      --require-miri
+    if [[ "$WS_SHARD_KIND" == "heavy-diff" || "$WS_SHARD_KIND" == "partition" || "$WS_SHARD_KIND" == "all" ]]; then
+      RUST_TC="$(readlink -f /opt/anneal-nix/rust-toolchain)"
+      MIRI_OVERLAY_PATH="${SCRATCH_ROOT}/anneal-miri-overlay.tar"
+      rm -f "$MIRI_OVERLAY_PATH"
+      tar --mode='u+w' --hard-dereference --sort=name --mtime=@0 \
+        --owner=0 --group=0 --numeric-owner \
+        --transform='flags=r;s|^|rust/|' \
+        -C "$RUST_TC" \
+        -cf "$MIRI_OVERLAY_PATH" \
+        bin/miri bin/cargo-miri lib/rustlib/src
+      bwrap --unshare-all --die-with-parent --new-session --clearenv \
+        --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
+        --setenv PATH /usr/bin:/bin \
+        --ro-bind /usr /usr \
+        --ro-bind-try /bin /bin \
+        --ro-bind-try /lib /lib \
+        --ro-bind-try /lib64 /lib64 \
+        --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache \
+        --ro-bind "$MIRI_OVERLAY_PATH" /miri-overlay.tar \
+        --bind "$INSTALL_ROOT" /out \
+        -- tar --no-same-owner -xf /miri-overlay.tar -C /out
+      rm -f "$MIRI_OVERLAY_PATH"
+      apply_bundle_env \
+        --cache-root "$INSTALL_CACHE" \
+        --root "$INSTALL_ROOT" \
+        --require-miri
+    else
+      apply_bundle_env \
+        --cache-root "$INSTALL_CACHE" \
+        --root "$INSTALL_ROOT"
+    fi
     # Run the four 4-thread-exclusive nextest groups (mirroring
     # `.config/nextest.toml`) and `check_mir_differential.py` on dedicated
-    # `heavy-*` shards so none of them double-stack onto a `count:i/20` shard.
+    # `heavy-*` shards so none of them double-stack onto a partition shard.
     # Single-shard `SHARD_SPEC=1/1` (`WS_SHARD_KIND=all`) runs every heavy
     # workload plus all non-heavy tests for local convenience.
     WS_HEAVY_CORRESP='binary(boundary_audit) & test(/pass2_module_isolation::correspondence/)'
@@ -967,30 +973,62 @@ case "$MODE" in
         "${DIFF_CHECK_ARGS[@]}"
     fi
     if [[ "$WS_SHARD_KIND" == "heavy-corresp" || "$WS_SHARD_KIND" == "all" ]]; then
-      cargo nextest run --workspace --locked --offline \
+      cargo nextest run --locked --offline -p anneal-audit-tests \
+        --test boundary_audit \
         "${FULL_OPT_ARGS[@]}" \
         --no-fail-fast --failure-output immediate \
         -E "${WS_HEAVY_CORRESP}"
     fi
     if [[ "$WS_SHARD_KIND" == "heavy-cyclic" || "$WS_SHARD_KIND" == "all" ]]; then
-      cargo nextest run --workspace --locked --offline \
+      cargo nextest run --locked --offline -p cargo-anneal-tests \
+        --test suite \
         "${FULL_OPT_ARGS[@]}" \
         --no-fail-fast --failure-output immediate \
         -E "${WS_HEAVY_CYCLIC}"
     fi
     if [[ "$WS_SHARD_KIND" == "heavy-batch" || "$WS_SHARD_KIND" == "all" ]]; then
-      cargo nextest run --workspace --locked --offline \
+      cargo nextest run --locked --offline -p cargo-anneal-tests \
+        --test batch_verify \
         "${FULL_OPT_ARGS[@]}" \
         --no-fail-fast --failure-output immediate \
         -E "${WS_HEAVY_BATCH}"
     fi
     if [[ "$WS_SHARD_KIND" == "heavy-kernel-physics" || "$WS_SHARD_KIND" == "all" ]]; then
-      cargo nextest run --workspace --locked --offline \
+      cargo nextest run --locked --offline -p anneal-audit-tests \
+        --test kernel_physics \
         "${FULL_OPT_ARGS[@]}" \
         --no-fail-fast --failure-output immediate \
         -E "${WS_HEAVY_KERNEL_PHYSICS}"
     fi
-    if [[ "$WS_SHARD_KIND" == "partition" || "$WS_SHARD_KIND" == "all" ]]; then
+    if [[ "$WS_SHARD_KIND" == "partition" ]]; then
+      WS_LIST_JSON="${SCRATCH_ROOT}/ws-nextest-list.json"
+      rm -f "$WS_LIST_JSON"
+      cargo nextest list --workspace --locked --offline \
+        "${FULL_OPT_ARGS[@]}" \
+        -E "not (${WS_HEAVY_ALL})" \
+        --message-format json > "$WS_LIST_JSON"
+      WS_PARTITION_OUTPUT="$(/usr/bin/python3 -I -B ci/anneal_ci_lib.py \
+        ws-partition \
+        --nextest-list "$WS_LIST_JSON" \
+        --nextest-toml .config/nextest.toml \
+        --shard "${WS_SHARD_INDEX}/${WS_SHARD_TOTAL}")"
+      rm -f "$WS_LIST_JSON"
+      WS_PARTITION_FILTER_ARGS=()
+      while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        WS_PARTITION_FILTER_ARGS+=(-E "$line")
+      done <<< "$WS_PARTITION_OUTPUT"
+      if (( ${#WS_PARTITION_FILTER_ARGS[@]} == 0 )); then
+        echo "error: ws-partition produced no filter for ${WS_SHARD_INDEX}/${WS_SHARD_TOTAL}" >&2
+        exit 1
+      fi
+      if [[ "$WS_PARTITION_OUTPUT" != "none()" ]]; then
+        cargo nextest run --workspace --locked --offline \
+          "${FULL_OPT_ARGS[@]}" \
+          --no-fail-fast --failure-output immediate \
+          "${WS_PARTITION_FILTER_ARGS[@]}"
+      fi
+    elif [[ "$WS_SHARD_KIND" == "all" ]]; then
       cargo nextest run --workspace --locked --offline \
         "${FULL_OPT_ARGS[@]}" \
         --no-fail-fast --failure-output immediate \

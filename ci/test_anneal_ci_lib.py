@@ -655,6 +655,182 @@ class AnnealCiLibTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             anneal_ci_lib.find_workflow_step(wf, "build", step_id="shared_id")
 
+    def test_ws_partition_cli_chunks_and_sparse_empty_shard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            toml_path = root / "nextest.toml"
+            toml_path.write_text(
+                "[profile.default]\n"
+                "[[profile.default.overrides]]\n"
+                'filter = "binary(alpha) | test(/slow/)"\n'
+                "threads-required = 2\n",
+                encoding="utf-8",
+            )
+            list_path = root / "list.json"
+            list_path.write_text(
+                json.dumps(
+                    {
+                        "rust-suites": {
+                            "pkg::alpha": {
+                                "binary-id": "pkg::alpha",
+                                "testcases": {
+                                    "t_slow": {
+                                        "ignored": False,
+                                        "filter-match": {"status": "matches"},
+                                    },
+                                    "mod with spaces::t[0]": {
+                                        "ignored": False,
+                                        "filter-match": {"status": "matches"},
+                                    },
+                                },
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(_CI_DIR / "anneal_ci_lib.py"),
+                    "ws-partition",
+                    "--nextest-list",
+                    str(list_path),
+                    "--nextest-toml",
+                    str(toml_path),
+                    "--shard",
+                    "3/3",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "none()")
+
+            chunks = anneal_ci_lib.format_nextest_filter_chunks(
+                [("pkg::bin/x", f"test_case_{i:04d}") for i in range(40)],
+                max_arg_bytes=600,
+            )
+            self.assertGreater(len(chunks), 1)
+            for ch in chunks:
+                self.assertLessEqual(len(ch.encode("utf-8")), 600)
+            special_chunks = anneal_ci_lib.format_nextest_filter_chunks(
+                [("pkg::alpha", "mod with spaces::t[0]")]
+            )
+            self.assertEqual(
+                special_chunks,
+                [r"(binary_id(=pkg::alpha) & test(=mod\u{20}with\u{20}spaces::t[0]))"],
+            )
+            filt = anneal_ci_lib._compile_nextest_filter(
+                "not (binary(alpha)) and (binary(beta) and test(/fast/))"
+            )
+            self.assertFalse(filt("pkg::alpha", "fast_case"))
+            self.assertTrue(filt("pkg::beta", "fast_case"))
+            self.assertFalse(filt("pkg::beta", "slow_case"))
+
+            # `+` is union (`|`) with lower precedence than `&` / `and`.
+            plus_filt = anneal_ci_lib._compile_nextest_filter(
+                "binary(alpha) & test(foo) + binary(beta)"
+            )
+            self.assertTrue(plus_filt("pkg::alpha", "case_foo"))
+            self.assertFalse(plus_filt("pkg::alpha", "case_bar"))
+            self.assertTrue(plus_filt("pkg::beta", "anything"))
+
+            # `binary()` matches only target name, never package prefix.
+            pkg_filt = anneal_ci_lib._compile_nextest_filter("binary(/pkg/)")
+            self.assertFalse(pkg_filt("pkg::alpha", "case_a"))
+            glob_filt = anneal_ci_lib._compile_nextest_filter(
+                "binary(al*) | default()"
+            )
+            self.assertTrue(glob_filt("pkg::other", "x"))
+
+            # Oversized single test raises fail-closed even before batch.
+            with self.assertRaises(ValueError):
+                anneal_ci_lib.format_nextest_filter_chunks(
+                    [("pkg::b", "a" * 600), ("pkg::b", "small")],
+                    max_arg_bytes=512,
+                )
+
+            # Multiline, `\/`, escaped parens, commas, control chars, and empty
+            # atoms stay single-line and round-trip matching nextest-filtering.
+            for weird_bin, weird_name in (
+                ("pkg::b", "line1\nline2\\slash/a(b)[0]"),
+                ("pkg::bin/sub", "mod\\/sub::case\\)"),
+                ("pkg::b", "fn(unbalanced_or)nested)"),
+                ("pkg::b", "comma,sep\r\t\b\f\x00\x7f trailing "),
+                ("pkg::b", " exact"),
+                ("pkg::b", ""),
+            ):
+                with self.subTest(weird_bin=weird_bin, weird_name=weird_name):
+                    weird_chunk = anneal_ci_lib.format_nextest_filter_chunks(
+                        [(weird_bin, weird_name)]
+                    )[0]
+                    self.assertNotIn("\n", weird_chunk)
+                    weird_fn = anneal_ci_lib._compile_nextest_filter(weird_chunk)
+                    self.assertTrue(weird_fn(weird_bin, weird_name))
+                    self.assertFalse(weird_fn(weird_bin, f"{weird_name}_other"))
+                    self.assertFalse(
+                        weird_fn(weird_bin, weird_name.replace("\\/", "/"))
+                        if "\\/" in weird_name
+                        else weird_fn(weird_bin, "other\\name")
+                    )
+
+            # Regex `\\/` vs `\\x5c\\/`, unterminated `/a\\\\/`, and escaped
+            # vs unbalanced parens/commas in string matchers mirror nextest.
+            bslash_slash_re = anneal_ci_lib._compile_nextest_filter(
+                r"test(/^a\x5c\/b$/)"
+            )
+            self.assertTrue(bslash_slash_re("pkg::b", "a\\/b"))
+            self.assertFalse(bslash_slash_re("pkg::b", "a/b"))
+            lit_open_paren = anneal_ci_lib._compile_nextest_filter(
+                r"test(=a(b\))"
+            )
+            self.assertTrue(lit_open_paren("pkg::b", "a(b)"))
+            self.assertFalse(lit_open_paren("pkg::b", "a(b"))
+            for bad_expr in (
+                r"test(/a\\/)",
+                r"test(=a()b)",
+                r"test(=a,b)",
+                r"test(=a\(b)",
+                r"test(=)",
+            ):
+                with self.subTest(bad_expr=bad_expr):
+                    with self.assertRaises(ValueError):
+                        anneal_ci_lib._compile_nextest_filter(bad_expr)
+
+            # `binary(...)` prefers `binary-name` from nextest JSON when given.
+            hyphen_list = {
+                "rust-suites": {
+                    "foo-bar": {
+                        "binary-id": "foo-bar",
+                        "binary-name": "foo_bar",
+                        "testcases": {},
+                    }
+                }
+            }
+            bin_names = anneal_ci_lib.extract_nextest_binary_names(hyphen_list)
+            toml_path.write_text(
+                "[profile.default]\n"
+                "[[profile.default.overrides]]\n"
+                'platform = "x86_64-unknown-linux-gnu"\n'
+                "threads-required = 2\n"
+                "[[profile.default.overrides]]\n"
+                'filter = "binary(heavy)"\n'
+                'threads-required = "num-test-threads"\n'
+                "[[profile.default.overrides]]\n"
+                'filter = "binary(=foo_bar)"\n'
+                "threads-required = 3\n",
+                encoding="utf-8",
+            )
+            pol = anneal_ci_lib.load_nextest_threads_policy(
+                toml_path, num_slots=4, binary_names=bin_names
+            )
+            self.assertEqual(pol("pkg::heavy", "t"), 4)
+            self.assertEqual(pol("foo-bar", "t"), 3)
+            self.assertEqual(pol("pkg::light", "t"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

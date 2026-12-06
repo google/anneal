@@ -364,6 +364,52 @@ class CheckPhase0TripwiresTests(unittest.TestCase):
             kb_sc = _wr(root, "kb_sc.jsonl", '{"bug_id":"RT-AUDIT-abcdef012345","status":"fixed","layer":"static_capture","regression_test":"ci/test_phase0_rt.py::test_rt"}\n')
             self.assertIn("requires a Cargo", " ".join(check_phase1_cleanup(root, known_bugs_path=kb_sc).errors))
 
+            # Verify CI wiring accepts both unittest discover and run_py_tests.
+            audit_rs.write_text(rs_tw, encoding="utf-8")
+            py_t.write_text(
+                'import unittest\nclass T(unittest.TestCase):\n    def test_rt(self):\n'
+                '        self.assertIn("RT-AUDIT-abcdef012345", "unsupported RT-AUDIT-abcdef012345")\n',
+                encoding="utf-8",
+            )
+            ci_toml = _wr(
+                root, "ci/checks.toml",
+                '[[checks]]\nid = "anneal-ws-test"\n'
+                'inputs = [{ kind = "glob", include = ["**"] }]\n'
+                'command = ["./ci/run_anneal_check.sh", "ws-test"]\n\n'
+                '[[checks]]\nid = "anneal-ci-tests"\n'
+                'inputs = [{ kind = "glob", include = ["ci/**"] }]\n'
+                'command = ["./ci/run_anneal_check.sh", "ci-tests"]\n',
+            )
+            run_sh = _wr(root, "ci/run_anneal_check.sh", "")
+            for valid_sh in (
+                'case "$1" in\n  ws-test)\n    cargo nextest run --workspace\n    ;;\n'
+                '  ci-tests)\n'
+                "    \"$PY_BIN\" -I -B ./ci/run_py_tests.py -s ci -p 'test_*.py' --jobs 4 -v\n"
+                '    ;;\nesac\n',
+                'case "$1" in\n  ws-test)\n    cargo nextest run --workspace\n    ;;\n'
+                '  ci-tests)\n'
+                '    python3 -B ./ci/run_py_tests.py -s ci --pattern "test_*.py" --jobs 4\n'
+                '    ;;\nesac\n',
+                'case "$1" in\n  ws-test)\n    cargo nextest run --workspace\n    ;;\n'
+                '  ci-tests)\n'
+                '    python3 ./ci/run_py_tests.py --start-dir=ci --pattern=test_*.py\n'
+                '    ;;\nesac\n',
+            ):
+                run_sh.write_text(valid_sh, encoding="utf-8")
+                self.assertTrue(check_tree(root).ok, check_tree(root).errors)
+            for commented_sh in (
+                'case "$1" in\n  ws-test)\n    cargo nextest run --workspace\n    ;;\n'
+                "  ci-tests)\n    # \"$PY_BIN\" -I -B ./ci/run_py_tests.py -s ci -p 'test_*.py' --jobs 4 -v\n    ;;\nesac\n",
+                'case "$1" in\n  ws-test)\n    cargo nextest run --workspace\n    ;;\n'
+                "  ci-tests)\n    echo ok # ./ci/run_py_tests.py -s ci -p 'test_*.py'\n    ;;\nesac\n",
+                'case "$1" in\n  ws-test)\n    cargo nextest run --workspace\n    ;;\n'
+                '  ci-tests)\n    echo skipped\n    ;;\nesac\n',
+            ):
+                run_sh.write_text(commented_sh, encoding="utf-8")
+                self.assertIn("ci-tests does not run", " ".join(check_tree(root).errors))
+            ci_toml.unlink()
+            run_sh.unlink()
+
     def test_known_bugs_handles_json_and_single_record_jsonl(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); _init_mini_repo(root)

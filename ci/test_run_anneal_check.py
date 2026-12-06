@@ -2409,7 +2409,13 @@ class WsTestShardRebalanceTests(unittest.TestCase):
             py_stub = bin_dir / "py3"
             py_stub.write_text(
                 "#!/usr/bin/env bash\n"
-                f"printf 'python3 %s\\n' \"$*\" >> '{log_file}'\n",
+                f"printf 'python3 %s\\n' \"$*\" >> '{log_file}'\n"
+                'if [[ "$*" == *" ws-partition "* ]]; then\n'
+                '  if [[ -n "${STUB_EMPTY_FILTER:-}" ]]; then\n'
+                "    exit 0\n"
+                "  fi\n"
+                "  printf 'binary_id(=stub) & (test(=t1) | test(=t2))\\n'\n"
+                "fi\n",
                 encoding="utf-8",
             )
             py_stub.chmod(0o755)
@@ -2422,6 +2428,7 @@ class WsTestShardRebalanceTests(unittest.TestCase):
                     f'SHARD_SPEC="{spec}"\n'
                     'parse_ws_test_shard_spec "$SHARD_SPEC"\n'
                     f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                    'mkdir -p "$SCRATCH_ROOT"\n'
                     f'CARGO_TARGET_DIR="{tmp_path}/target"\n'
                     "FULL_OPT_ARGS=()\n"
                     "build_differential_check_args() { DIFF_CHECK_ARGS=(--stub); }\n"
@@ -2440,27 +2447,65 @@ class WsTestShardRebalanceTests(unittest.TestCase):
                 return log_file.read_text(encoding="utf-8").splitlines()
 
             part_cmds = run_dispatch("12/20")
-            self.assertEqual(len(part_cmds), 1)
-            self.assertIn("--partition count:12/20", part_cmds[0])
-            self.assertIn("not (", part_cmds[0])
+            self.assertEqual(len(part_cmds), 3)
+            self.assertIn("cargo nextest list --workspace", part_cmds[0])
+            self.assertIn("--message-format json", part_cmds[0])
+            self.assertIn("ws-partition", part_cmds[1])
+            self.assertIn("--shard 12/20", part_cmds[1])
+            self.assertIn("cargo nextest run --workspace", part_cmds[2])
+            self.assertIn("-E binary_id(=stub) & (test(=t1) | test(=t2))", part_cmds[2])
+            self.assertNotIn("--partition", part_cmds[2])
+
+            # Fail closed when ws-partition produces an empty filter.
+            empty_harness = (
+                "set -euo pipefail\n"
+                f"{parse_fn}\n"
+                'SHARD_SPEC="12/20"\n'
+                'parse_ws_test_shard_spec "$SHARD_SPEC"\n'
+                f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                'mkdir -p "$SCRATCH_ROOT"\n'
+                f'CARGO_TARGET_DIR="{tmp_path}/target"\n'
+                "FULL_OPT_ARGS=()\n"
+                f"{adapted}\n"
+            )
+            empty_env = os.environ.copy()
+            empty_env["PATH"] = f"{bin_dir}:{empty_env.get('PATH', '')}"
+            empty_env["STUB_EMPTY_FILTER"] = "1"
+            empty_res = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c", empty_harness],
+                env=empty_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(empty_res.returncode, 0)
+            self.assertIn("produced no filter", empty_res.stderr)
 
             batch_cmds = run_dispatch("heavy-batch")
             self.assertEqual(len(batch_cmds), 1)
+            self.assertIn("-p cargo-anneal-tests --test batch_verify", batch_cmds[0])
+            self.assertNotIn("--workspace", batch_cmds[0])
             self.assertIn("-E binary(batch_verify)", batch_cmds[0])
             self.assertNotIn("--partition", batch_cmds[0])
 
             corresp_cmds = run_dispatch("heavy-corresp")
             self.assertEqual(len(corresp_cmds), 1)
+            self.assertIn("-p anneal-audit-tests --test boundary_audit", corresp_cmds[0])
+            self.assertNotIn("--workspace", corresp_cmds[0])
             self.assertIn("pass2_module_isolation::correspondence", corresp_cmds[0])
             self.assertNotIn("--partition", corresp_cmds[0])
 
             cyclic_cmds = run_dispatch("heavy-cyclic")
             self.assertEqual(len(cyclic_cmds), 1)
+            self.assertIn("-p cargo-anneal-tests --test suite", cyclic_cmds[0])
+            self.assertNotIn("--workspace", cyclic_cmds[0])
             self.assertIn("sharded_cyclic_crate", cyclic_cmds[0])
             self.assertNotIn("--partition", cyclic_cmds[0])
 
             kp_cmds = run_dispatch("heavy-kernel-physics")
             self.assertEqual(len(kp_cmds), 1)
+            self.assertIn("-p anneal-audit-tests --test kernel_physics", kp_cmds[0])
+            self.assertNotIn("--workspace", kp_cmds[0])
             self.assertIn("-E binary(kernel_physics)", kp_cmds[0])
             self.assertNotIn("--partition", kp_cmds[0])
 
@@ -2473,6 +2518,389 @@ class WsTestShardRebalanceTests(unittest.TestCase):
             # 1 diff build + 1 diff python + 4 heavy + 1 non-heavy partition.
             self.assertEqual(len(all_cmds), 7)
             self.assertIn("--partition count:1/1", all_cmds[-1])
+
+    def test_ws_test_skips_miri_overlay_on_non_miri_heavy_shards(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        parse_fn = shell_function(text, "parse_ws_test_shard_spec")
+        ws_body = case_branch(text, "ws-test")
+        setup_end = ws_body.index("    WS_HEAVY_CORRESP=")
+        setup_body = ws_body[:setup_end].replace('    : "${SHARD_SPEC:?}"\n', "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_rust = tmp_path / "rust-tc"
+            (fake_rust / "bin").mkdir(parents=True)
+            (fake_rust / "lib" / "rustlib" / "src").mkdir(parents=True)
+            (fake_rust / "bin" / "miri").write_text("m", encoding="utf-8")
+            (fake_rust / "bin" / "cargo-miri").write_text("cm", encoding="utf-8")
+            (fake_rust / "lib" / "rustlib" / "src" / "x.rs").write_text("", encoding="utf-8")
+            log_file = tmp_path / "setup.log"
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            for tool in ("tar", "bwrap"):
+                stub = bin_dir / tool
+                stub.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f"printf '{tool} %s\\n' \"$*\" >> '{log_file}'\n",
+                    encoding="utf-8",
+                )
+                stub.chmod(0o755)
+            adapted = (
+                setup_body.replace("$(readlink -f /opt/anneal-nix/rust-toolchain)", str(fake_rust))
+                .replace("    tar ", f"    '{bin_dir}/tar' ")
+                .replace("    bwrap ", f"    '{bin_dir}/bwrap' ")
+            )
+
+            def run_setup(spec: str) -> list[str]:
+                log_file.unlink(missing_ok=True)
+                harness = (
+                    "set -euo pipefail\n"
+                    f"{parse_fn}\n"
+                    f'SHARD_SPEC="{spec}"\n'
+                    f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                    'mkdir -p "$SCRATCH_ROOT"\n'
+                    "verify_bwrap_sandbox() { :; }\n"
+                    "stage_ws_toolchain_root() { mkdir -p \"$1\"; }\n"
+                    f"apply_bundle_env() {{ printf 'apply_bundle_env %s\\n' \"$*\" >> '{log_file}'; }}\n"
+                    f"{adapted}\n"
+                )
+                res = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", harness],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                return log_file.read_text(encoding="utf-8").splitlines()
+
+            for need_miri in ("heavy-diff", "1/20", "1/1"):
+                lines = run_setup(need_miri)
+                self.assertTrue(any("miri-overlay.tar" in l for l in lines), need_miri)
+                self.assertTrue(any("--require-miri" in l for l in lines), need_miri)
+
+            for no_miri in (
+                "heavy-corresp",
+                "heavy-cyclic",
+                "heavy-batch",
+                "heavy-kernel-physics",
+            ):
+                lines = run_setup(no_miri)
+                self.assertFalse(any("miri-overlay.tar" in l for l in lines), no_miri)
+                self.assertFalse(any("--require-miri" in l for l in lines), no_miri)
+                self.assertTrue(
+                    any("apply_bundle_env" in l for l in lines),
+                    no_miri,
+                )
+
+    def test_ci_tests_runs_parallel_runner_matching_unittest_discover_parity(
+        self,
+    ) -> None:
+        ci_dir = REPO_ROOT / "ci"
+        ci_tests_mode = case_branch(SCRIPT.read_text(encoding="utf-8"), "ci-tests")
+        self.assertNotIn("unittest discover", ci_tests_mode)
+        self.assertIn("./ci/run_py_tests.py -s ci -p 'test_*.py' --jobs 4", ci_tests_mode)
+
+        if str(ci_dir) not in sys.path:
+            sys.path.insert(0, str(ci_dir))
+        import run_py_tests
+
+        discovered = run_py_tests.discover_test_modules(ci_dir, "test_*.py")
+        self.assertGreater(len(discovered), 0)
+
+        def collect_ids(suite: unittest.TestSuite) -> list[str]:
+            ids: list[str] = []
+            for item in suite:
+                if isinstance(item, unittest.TestSuite):
+                    ids.extend(collect_ids(item))
+                else:
+                    ids.append(item.id())
+            return ids
+
+        loader = unittest.TestLoader()
+        parallel_ids: list[str] = []
+        for mod_name, _ in discovered:
+            mod_ids = collect_ids(loader.loadTestsFromName(mod_name))
+            self.assertGreater(
+                len(mod_ids), 0, f"discovered module {mod_name} loaded 0 tests"
+            )
+            parallel_ids.extend(mod_ids)
+
+        discover_ids = collect_ids(loader.discover(str(ci_dir), pattern="test_*.py"))
+        self.assertEqual(len(parallel_ids), len(set(parallel_ids)))
+        self.assertEqual(len(discover_ids), len(set(discover_ids)))
+        self.assertEqual(set(parallel_ids), set(discover_ids))
+
+    def test_ws_test_partition_union_disjoint_and_heavy_scoping_parity(
+        self,
+    ) -> None:
+        ci_dir = REPO_ROOT / "ci"
+        if str(ci_dir) not in sys.path:
+            sys.path.insert(0, str(ci_dir))
+        import anneal_ci_lib
+
+        ws_body = case_branch(SCRIPT.read_text(encoding="utf-8"), "ws-test")
+        heavy_defs = dict(
+            re.findall(r"^\s*(WS_HEAVY_[A-Z_]+)='([^']+)'$", ws_body, re.M)
+        )
+        all_expr = f"({' ) | ( '.join(heavy_defs.values())})"
+
+        # 1. Verify each scoped heavy -p <pkg> --test <bin> exists uniquely
+        #    in Cargo.toml and its test sources avoid host Miri sysroot usage.
+        ws_cfg = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        members = ws_cfg["workspace"]["members"]
+        pkg_dirs: dict[str, Path] = {}
+        bin_owners: dict[str, list[str]] = {}
+        for rel in members:
+            mdir = REPO_ROOT / rel
+            mcfg = tomllib.loads((mdir / "Cargo.toml").read_text(encoding="utf-8"))
+            pname = mcfg["package"]["name"]
+            pkg_dirs[pname] = mdir
+            tests_dir = mdir / "tests"
+            if tests_dir.is_dir():
+                for entry in tests_dir.iterdir():
+                    if entry.is_file() and entry.suffix == ".rs":
+                        bin_owners.setdefault(entry.stem, []).append(pname)
+                    elif entry.is_dir() and (entry / "main.rs").is_file():
+                        bin_owners.setdefault(entry.name, []).append(pname)
+            for tcfg in mcfg.get("test", []):
+                if isinstance(tcfg.get("name"), str):
+                    bin_owners.setdefault(tcfg["name"], []).append(pname)
+
+        expected_heavy_targets = {
+            "heavy-corresp": ("anneal-audit-tests", "boundary_audit"),
+            "heavy-cyclic": ("cargo-anneal-tests", "suite"),
+            "heavy-batch": ("cargo-anneal-tests", "batch_verify"),
+            "heavy-kernel-physics": ("anneal-audit-tests", "kernel_physics"),
+        }
+        heavy_blocks = dict(self._extract_heavy_blocks(ws_body))
+        for shard_name, (exp_pkg, exp_test) in expected_heavy_targets.items():
+            body = heavy_blocks[shard_name]
+            self.assertIn(f"-p {exp_pkg}", body)
+            self.assertIn(f"--test {exp_test}", body)
+            self.assertEqual(
+                set(bin_owners.get(exp_test, [])),
+                {exp_pkg},
+                f"test target {exp_test!r} must belong uniquely to {exp_pkg}",
+            )
+
+        # Ensure non-Miri heavy test modules (including submodule files where
+        # correspondence and cyclic DAG steps actually live) do not invoke host
+        # Miri tools, and cyclic heavy test appears only in cargo-anneal-tests.
+        cross_dag_dir = (
+            REPO_ROOT
+            / "tests/cargo-anneal/tests/suite/sharded_capture_and_cache/cross_shard_dag"
+        )
+        heavy_non_miri_sources = [
+            REPO_ROOT / "tests/audit/tests/boundary_audit/pass2_module_isolation.rs",
+            REPO_ROOT
+            / "tests/audit/tests/boundary_audit/pass2_module_isolation/correspondence.rs",
+            REPO_ROOT
+            / "tests/cargo-anneal/tests/suite/sharded_capture_and_cache/cross_shard_dag.rs",
+            *sorted(cross_dag_dir.rglob("*.rs")),
+            REPO_ROOT / "tests/cargo-anneal/tests/batch_verify.rs",
+            REPO_ROOT / "tests/audit/tests/kernel_physics.rs",
+        ]
+        self.assertGreaterEqual(len(heavy_non_miri_sources), 9)
+        for src_path in heavy_non_miri_sources:
+            src_txt = src_path.read_text(encoding="utf-8")
+            for miri_tok in ("bin/miri", "cargo-miri", "lib/rustlib/src", "ANNEAL_MIRI"):
+                self.assertNotIn(miri_tok, src_txt, str(src_path))
+
+        cyclic_hits = [
+            str(p.relative_to(REPO_ROOT))
+            for root_sub in ("tests", "trusted", "crates")
+            if (REPO_ROOT / root_sub).is_dir()
+            for p in (REPO_ROOT / root_sub).rglob("*.rs")
+            if "sharded_cyclic_crate_verifies_cross_shard_dag_id_tree_and_incremental_cache"
+            in p.read_text(encoding="utf-8")
+        ]
+        self.assertEqual(
+            cyclic_hits,
+            ["tests/cargo-anneal/tests/suite/sharded_capture_and_cache/cross_shard_dag.rs"],
+        )
+
+        # 2. Verify full union == 100% and pairwise disjointness across all
+        #    4 nextest heavy shards + 20 balanced partition shards, plus
+        #    ignored tests excluded and round-trip filterset parity.
+        synthetic_tests: list[tuple[str, str]] = [
+            (
+                "anneal-audit-tests::boundary_audit",
+                "pass2_module_isolation::correspondence::case_1",
+            ),
+            (
+                "anneal-audit-tests::boundary_audit",
+                "pass2_module_isolation::correspondence::case_2",
+            ),
+            (
+                "cargo-anneal-tests::suite",
+                "sharded_capture_and_cache::cross_shard_dag::"
+                "sharded_cyclic_crate_verifies_cross_shard_dag_id_tree_and_incremental_cache",
+            ),
+            ("cargo-anneal-tests::batch_verify", "batch_case_1"),
+            ("cargo-anneal-tests::batch_verify", "batch_case_2"),
+            ("anneal-audit-tests::kernel_physics", "bundled_theory_kernel_physics"),
+            ("anneal-differential-tests", "r#gen::tests::raw_ident_case"),
+            ("anneal-itree-diff::bin/itree-diff", "cli_slash_binary_case"),
+            ("anneal-itree-diff::bin/itree-diff", "edge\\/with(parens),and spaces"),
+            ("anneal-audit-tests::new_binary", "brand_new_unweighted_test"),
+        ]
+        # Realistic test distribution spanning all heavy & slow CI binaries.
+        bin_counts = [
+            ("anneal-audit-tests::target_audit", 100),
+            ("anneal-audit-tests::boundary_audit", 110),
+            ("cargo-anneal-tests::profile_v2_e2e", 54),
+            ("cargo-anneal-tests::suite", 84),
+            ("cargo-anneal", 150),
+            ("cargo-anneal-tests::mir_wp_stability_api", 6),
+            ("anneal-itree-diff::itree_differential", 50),
+            ("cargo-anneal-tests::aipcc_e2e", 6),
+            ("anneal-audit-tests::target_session", 16),
+            ("cargo-anneal-tests::ndjson_comparator_e2e", 18),
+        ]
+        for bin_id, count in bin_counts:
+            for i in range(count):
+                synthetic_tests.append((bin_id, f"mod_{i // 10}::case_{i:03d}"))
+
+        self.assertGreater(len(anneal_ci_lib._WS_TEST_WEIGHTS_SEC), 400)
+
+        heavy_matchers = {
+            "heavy-corresp": anneal_ci_lib._compile_nextest_filter(
+                heavy_defs["WS_HEAVY_CORRESP"]
+            ),
+            "heavy-cyclic": anneal_ci_lib._compile_nextest_filter(
+                heavy_defs["WS_HEAVY_CYCLIC"]
+            ),
+            "heavy-batch": anneal_ci_lib._compile_nextest_filter(
+                heavy_defs["WS_HEAVY_BATCH"]
+            ),
+            "heavy-kernel-physics": anneal_ci_lib._compile_nextest_filter(
+                heavy_defs["WS_HEAVY_KERNEL_PHYSICS"]
+            ),
+        }
+        non_heavy_matcher = anneal_ci_lib._compile_nextest_filter(f"not ({all_expr})")
+
+        list_json = {"rust-suites": {}}
+        for bin_id, tname in synthetic_tests:
+            suite = list_json["rust-suites"].setdefault(
+                bin_id, {"binary-id": bin_id, "testcases": {}}
+            )
+            status = "matches" if non_heavy_matcher(bin_id, tname) else "mismatch"
+            suite["testcases"][tname] = {
+                "ignored": False,
+                "filter-match": {"status": status},
+            }
+        # Plant an ignored testcase matching nextest JSON schema.
+        list_json["rust-suites"]["cargo-anneal"]["testcases"]["ignored_case"] = {
+            "ignored": True,
+            "filter-match": {"status": "mismatch", "reason": "ignored"},
+        }
+
+        matched = anneal_ci_lib.extract_matched_nextest_tests(list_json)
+        self.assertNotIn(("cargo-anneal", "ignored_case"), matched)
+
+        threads_fn = anneal_ci_lib.load_nextest_threads_policy(
+            REPO_ROOT / ".config" / "nextest.toml", num_slots=4
+        )
+        def synth_weight(bin_id: str, tname: str) -> float:
+            if bin_id in (
+                "anneal-audit-tests::boundary_audit",
+                "anneal-audit-tests::target_audit",
+                "cargo-anneal-tests::profile_v2_e2e",
+                "cargo-anneal-tests::mir_wp_stability_api",
+                "cargo-anneal-tests::aipcc_e2e",
+            ):
+                return 80.0 if tname.endswith(("000", "001", "002")) else 18.0
+            return anneal_ci_lib.ws_test_weight(bin_id, tname)
+
+        shards = anneal_ci_lib.partition_ws_tests(
+            matched,
+            num_shards=20,
+            threads_fn=threads_fn,
+            weight_fn=synth_weight,
+            num_slots=4,
+        )
+
+        # Re-evaluate every formatted filter chunk against ALL synthetic tests
+        # (including heavy & ignored!) to verify zero leaks or drops.
+        all_reconstructed: list[set[tuple[str, str]]] = []
+        for idx, shard_pairs in enumerate(shards):
+            chunks = anneal_ci_lib.format_nextest_filter_chunks(shard_pairs)
+            for ch in chunks:
+                self.assertLessEqual(len(ch.encode("utf-8")), 32768)
+            chunk_matchers = [anneal_ci_lib._compile_nextest_filter(c) for c in chunks]
+            hit_set = {
+                (b, t)
+                for b, t in synthetic_tests
+                if any(cm(b, t) for cm in chunk_matchers)
+            }
+            self.assertEqual(
+                hit_set,
+                set(shard_pairs),
+                f"shard {idx + 1}/20 filter expression drifted",
+            )
+            all_reconstructed.append(hit_set)
+
+        for name, matcher in heavy_matchers.items():
+            pkg, tbin = expected_heavy_targets[name]
+            scoped_matches = {
+                (b, t)
+                for b, t in synthetic_tests
+                if (b == pkg or b == f"{pkg}::{tbin}") and matcher(b, t)
+            }
+            unscoped_matches = {
+                (b, t) for b, t in synthetic_tests if matcher(b, t)
+            }
+            self.assertEqual(scoped_matches, unscoped_matches, name)
+            self.assertGreater(len(scoped_matches), 0, name)
+            all_reconstructed.append(scoped_matches)
+
+        expected_full = set(synthetic_tests)
+        union_all = set().union(*all_reconstructed)
+        self.assertEqual(union_all, expected_full)
+        self.assertEqual(sum(len(s) for s in all_reconstructed), len(expected_full))
+
+        # Check 4-vCPU slot balance across the 20 partition shards.
+        walls = [
+            anneal_ci_lib._simulate_shard_wall_sec(
+                [
+                    (
+                        synth_weight(b, t),
+                        threads_fn(b, t),
+                        (b, t),
+                    )
+                    for b, t in s
+                ],
+                num_slots=4,
+            )
+            for s in shards
+        ]
+        mean_wall = sum(walls) / len(walls)
+        self.assertLess(
+            max(walls),
+            mean_wall * 1.25,
+            f"partition wall imbalance too high: min={min(walls):.1f}s max={max(walls):.1f}s",
+        )
+
+        # Negative controls: 0-matched nextest list & dup test fail closed.
+        with self.assertRaises(ValueError):
+            anneal_ci_lib.extract_matched_nextest_tests(
+                {
+                    "rust-suites": {
+                        "x": {
+                            "binary-id": "x",
+                            "testcases": {
+                                "t": {"ignored": False, "filter-match": {"status": "mismatch"}}
+                            },
+                        }
+                    }
+                }
+            )
+        with self.assertRaises(ValueError):
+            anneal_ci_lib.partition_ws_tests(
+                [("x", "a"), ("x", "a")], num_shards=2, threads_fn=threads_fn
+            )
+        with self.assertRaises(ValueError):
+            anneal_ci_lib.parse_shard_spec("21/20")
 
     def test_dogfood_behavioral_dispatch_isolates_starnix_zerocopy_and_spec(self) -> None:
         text = SCRIPT.read_text(encoding="utf-8")
