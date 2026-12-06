@@ -16,6 +16,7 @@ public import Anneal.Stdlib.Num
 public import Anneal.Stdlib.Range
 public import Anneal.Stdlib.Slice
 public import Anneal.Stdlib.Convert
+public import Anneal.Stdlib.Char
 
 public section
 
@@ -24,7 +25,7 @@ namespace Anneal.Stdlib.Canaries
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 open Anneal.Stdlib Anneal.Stdlib.Option Anneal.Stdlib.Result
 open Anneal.Stdlib.Ord Anneal.Stdlib.Num Anneal.Stdlib.Range
-open Anneal.Stdlib.Slice Anneal.Stdlib.Convert
+open Anneal.Stdlib.Slice Anneal.Stdlib.Convert Anneal.Stdlib.Char
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -32,7 +33,7 @@ open Anneal.Stdlib.Slice Anneal.Stdlib.Convert
 Positive, boundary, and negative soundness witnesses exercising every Tier-1
 hand-written stdlib MIR model directly through `execProgV2` (`Option`,
 `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`, `Slice`,
-and `Convert` / `Ordering` / `mem`).
+`Convert` / `Ordering` / `mem`, and `Char`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -517,6 +518,89 @@ theorem canary_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+/-- Canary 9: all 12 `Char` MIR models (`to_u32`, `from_u8`, `eq`, `ne`,
+`cmp`, `is_ascii`, `is_ascii_digit`, `is_ascii_uppercase`,
+`is_ascii_lowercase`, `to_ascii_lowercase` on uppercase and non-uppercase,
+`len_utf8` across 1/2/3/4-byte code points, `len_utf16` across 1/2-unit code
+points) plus negative soundness witness (`¬ is_ascii('é')`). -/
+theorem canary_char_helpers :
+    PureStdlibResultV2 charToU32Body
+      { args := [.char 'A'], callerMem := emptyCm }
+      (.scalar (mkUint .i32 65)) ∧
+    PureStdlibResultV2 charFromU8Body
+      { args := [.scalar (mkUint .i8 97)], callerMem := emptyCm }
+      (.char 'a') ∧
+    PureStdlibResultV2 charEqBody
+      { args := [.char 'x', .char 'x'], callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 charNeBody
+      { args := [.char 'a', .char 'b'], callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 charCmpBody
+      { args := [.char 'a', .char 'z'], callerMem := emptyCm }
+      (.ordering .less) ∧
+    PureStdlibResultV2 charIsAsciiBody
+      { args := [.char 'Z'], callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 charIsAsciiDigitBody
+      { args := [.char '7'], callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 charIsAsciiUppercaseBody
+      { args := [.char 'Z'], callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 charIsAsciiLowercaseBody
+      { args := [.char 'z'], callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 charToAsciiLowercaseBody
+      { args := [.char 'A'], callerMem := emptyCm } (.char 'a') ∧
+    PureStdlibResultV2 charToAsciiLowercaseBody
+      { args := [.char 'a'], callerMem := emptyCm } (.char 'a') ∧
+    PureStdlibResultV2 charLenUtf8Body
+      { args := [.char 'A'], callerMem := emptyCm }
+      (.scalar (mkUint .isize 1)) ∧
+    PureStdlibResultV2 charLenUtf8Body
+      { args := [.char 'é'], callerMem := emptyCm }
+      (.scalar (mkUint .isize 2)) ∧
+    PureStdlibResultV2 charLenUtf8Body
+      { args := [.char '€'], callerMem := emptyCm }
+      (.scalar (mkUint .isize 3)) ∧
+    PureStdlibResultV2 charLenUtf8Body
+      { args := [.char '🦀'], callerMem := emptyCm }
+      (.scalar (mkUint .isize 4)) ∧
+    PureStdlibResultV2 charLenUtf16Body
+      { args := [.char 'A'], callerMem := emptyCm }
+      (.scalar (mkUint .isize 1)) ∧
+    PureStdlibResultV2 charLenUtf16Body
+      { args := [.char '🦀'], callerMem := emptyCm }
+      (.scalar (mkUint .isize 2)) ∧
+    (¬ PureStdlibResultV2 charIsAsciiBody
+        { args := [.char 'é'], callerMem := emptyCm } (.bool true)) := by
+  have hFrom := charFromU8_exec emptyCm (mkUint .i8 97) emptyCm_valid
+    (checkValV2_mkUint .i8 97)
+  have hMod : uintVal (mkUint .i8 97) = 97 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  rw [hMod] at hFrom
+  have hBadAscii : ¬ PureStdlibResultV2 charIsAsciiBody
+      { args := [.char 'é'], callerMem := emptyCm } (.bool true) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      (charIsAscii_exec emptyCm 'é' emptyCm_valid) hBad
+    cases hEq
+  exact ⟨charToU32_exec emptyCm 'A' emptyCm_valid,
+    hFrom,
+    charEq_exec emptyCm 'x' 'x' emptyCm_valid,
+    charNe_exec emptyCm 'a' 'b' emptyCm_valid,
+    charCmp_exec emptyCm 'a' 'z' emptyCm_valid,
+    charIsAscii_exec emptyCm 'Z' emptyCm_valid,
+    charIsAsciiDigit_exec emptyCm '7' emptyCm_valid,
+    charIsAsciiUppercase_exec emptyCm 'Z' emptyCm_valid,
+    charIsAsciiLowercase_exec emptyCm 'z' emptyCm_valid,
+    charToAsciiLowercase_exec emptyCm 'A' emptyCm_valid,
+    charToAsciiLowercase_exec emptyCm 'a' emptyCm_valid,
+    charLenUtf8_exec emptyCm 'A' emptyCm_valid,
+    charLenUtf8_exec emptyCm 'é' emptyCm_valid,
+    charLenUtf8_exec emptyCm '€' emptyCm_valid,
+    charLenUtf8_exec emptyCm '🦀' emptyCm_valid,
+    charLenUtf16_exec emptyCm 'A' emptyCm_valid,
+    charLenUtf16_exec emptyCm '🦀' emptyCm_valid,
+    hBadAscii⟩
 
 end Anneal.Stdlib.Canaries
 
