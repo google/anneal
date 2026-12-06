@@ -224,6 +224,60 @@ inputs = [
   ] },
 ]
 
+[caches.anneal-rustc-capture-v1]
+mount = "/ci-cache/rustc-capture"
+tier = "public_cas"
+# Non-audit release binary cache for `anneal-rustc-capture` mounted only on
+# `anneal-ws-test`, `anneal-installed-smoke`, and `anneal-dogfood-full` (never
+# `anneal-audit` or releases). `ci/ws_build_cache.py` re-derives the exact
+# SHA-256 input digest across `Cargo.toml`, `Cargo.lock`,
+# `trusted/rustc-capture`, toolchain binaries, and `RUSTFLAGS` fail-closed
+# before restoring.
+inputs = [
+  { kind = "glob", include = [
+    "flake.nix",
+    "flake.lock",
+    "Cargo.toml",
+    "Cargo.lock",
+    "trusted/rustc-capture/**",
+    "ci/anneal_ci_lib.py",
+    "ci/run_anneal_check.sh",
+    "ci/workflow_yaml.py",
+    "ci/ws_build_cache.py",
+  ] },
+]
+
+[caches.anneal-ws-nextest-archive-v1]
+mount = "/ci-cache/ws-nextest-archive"
+tier = "public_cas"
+# Non-audit single-compile `cargo nextest archive --workspace` cache mounted
+# exclusively on `anneal-ws-test` (never `anneal-audit` or releases). Keyed
+# strictly on `tier2` build inputs so `tests/**/*.rs` and `theory/**/*.lean`
+# remain `tier1_code`; `ci/ws_build_cache.py` hashes all workspace member
+# sources (including `tests/**`), bundled `theory/` modules, `RUSTFLAGS`,
+# Cargo config flags, and compiler/nextest binaries fail-closed so any 1-byte
+# edit forces a clean rebuild on miss.
+inputs = [
+  { kind = "glob", include = [
+    "flake.nix",
+    "flake.lock",
+    "Cargo.toml",
+    "Cargo.lock",
+    "trusted/**",
+    "theory/bundle-manifest.json",
+    "tests/testkit/Cargo.toml",
+    "tests/audit/Cargo.toml",
+    "tests/cargo-anneal/Cargo.toml",
+    "tests/differential/Cargo.toml",
+    "tests/rustc-capture/Cargo.toml",
+    "tests/itree_diff/Cargo.toml",
+    "ci/anneal_ci_lib.py",
+    "ci/run_anneal_check.sh",
+    "ci/workflow_yaml.py",
+    "ci/ws_build_cache.py",
+  ] },
+]
+
 [caches.exocrate-cargo-v1]
 mount = "/cargo-home"
 cargo_locked = { workspace = "crates/exocrate/Cargo.toml" }
@@ -839,6 +893,7 @@ inputs = [
     "ci/perf_tracking.py",
     "ci/verify_zerocopy.py",
     "ci/workflow_yaml.py",
+    "ci/ws_build_cache.py",
     "ci/perf_budgets.json",
     "ci/miri_oracle_pin.json",
   ], exclude = [
@@ -859,7 +914,12 @@ id = "anneal-ws-test"
 image = "anneal-tc"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
-caches = ["anneal-bundled-oleans-v1", "anneal-bundled-oleans-base-v1"]
+caches = [
+  "anneal-bundled-oleans-v1",
+  "anneal-bundled-oleans-base-v1",
+  "anneal-rustc-capture-v1",
+  "anneal-ws-nextest-archive-v1",
+]
 inputs = [
   { kind = "glob", include = [
     "Cargo.toml",
@@ -891,6 +951,7 @@ inputs = [
     "ci/perf_tracking.py",
     "ci/verify_zerocopy.py",
     "ci/workflow_yaml.py",
+    "ci/ws_build_cache.py",
     "ci/perf_budgets.json",
     "ci/miri_oracle_pin.json",
   ], exclude = [
@@ -903,7 +964,7 @@ inputs = [
   ] },
 ]
 command = ["./ci/run_anneal_check.sh", "ws-test"]
-env = { SHARD_SPEC = "${matrix.shard}", ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base" }
+env = { SHARD_SPEC = "${matrix.shard}", ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base", ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR = "/ci-cache/rustc-capture", ANNEAL_CI_WS_ARCHIVE_CACHE_DIR = "/ci-cache/ws-nextest-archive" }
 matrix = { shard = [
   "1/20", "2/20", "3/20", "4/20", "5/20",
   "6/20", "7/20", "8/20", "9/20", "10/20",
@@ -921,7 +982,11 @@ id = "anneal-installed-smoke"
 image = "anneal-tc"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
-caches = ["anneal-bundled-oleans-v1", "anneal-bundled-oleans-base-v1"]
+caches = [
+  "anneal-bundled-oleans-v1",
+  "anneal-bundled-oleans-base-v1",
+  "anneal-rustc-capture-v1",
+]
 inputs = [
   { kind = "glob", include = [
     "Cargo.toml",
@@ -948,6 +1013,7 @@ inputs = [
     "ci/verify_zerocopy.py",
     "ci/anneal_ci_lib.py",
     "ci/workflow_yaml.py",
+    "ci/ws_build_cache.py",
   ], exclude = [
     "target/**",
   ] },
@@ -962,14 +1028,18 @@ inputs = [
   ] },
 ]
 command = ["./ci/run_anneal_check.sh", "installed-smoke"]
-env = { ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base" }
+env = { ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base", ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR = "/ci-cache/rustc-capture" }
 
 [[checks]]
 id = "anneal-dogfood-full"
 image = "anneal-tc"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
-caches = ["anneal-bundled-oleans-v1", "anneal-bundled-oleans-base-v1"]
+caches = [
+  "anneal-bundled-oleans-v1",
+  "anneal-bundled-oleans-base-v1",
+  "anneal-rustc-capture-v1",
+]
 inputs = [
   { kind = "glob", include = [
     "Cargo.toml",
@@ -993,6 +1063,7 @@ inputs = [
     "ci/verify_anneal_spec_zerocopy.py",
     "ci/anneal_ci_lib.py",
     "ci/workflow_yaml.py",
+    "ci/ws_build_cache.py",
   ], exclude = [
     "target/**",
     "tools/anneal-spec/target/**",
@@ -1008,5 +1079,5 @@ inputs = [
   ] },
 ]
 command = ["./ci/run_anneal_check.sh", "dogfood-full"]
-env = { DOGFOOD_SHARD = "${matrix.shard}", ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base" }
+env = { DOGFOOD_SHARD = "${matrix.shard}", ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base", ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR = "/ci-cache/rustc-capture" }
 matrix = { shard = ["starnix-and-spec", "zerocopy-1/2", "zerocopy-2/2"] }

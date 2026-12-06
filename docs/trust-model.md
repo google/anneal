@@ -273,6 +273,53 @@ even if the writing commit is reverted; its blast radius is limited to
 `anneal-ws-test`, `anneal-installed-smoke`, and `anneal-dogfood-full`, and
 never reaches `anneal-audit` or release artifacts.
 
+On the same non-audit `anneal-tc` boundary, `ci-core` also mounts two
+content-addressed Rust build caches managed by `ci/ws_build_cache.py` (never
+mounted on `anneal-audit` or the `flake.nix` release build):
+
+- `anneal-rustc-capture-v1` at `/ci-cache/rustc-capture` (mounted on
+  `anneal-ws-test`, `anneal-installed-smoke`, and `anneal-dogfood-full`),
+  caching the release `anneal-rustc-capture` binary keyed on the `anneal-tc`
+  image digest, `flake.{nix,lock}`, `Cargo.{toml,lock}`,
+  `trusted/rustc-capture/**`, and the CI cache scripts.
+- `anneal-ws-nextest-archive-v1` at `/ci-cache/ws-nextest-archive` (mounted
+  exclusively on `anneal-ws-test`), caching the single-compile
+  `cargo nextest archive --workspace` `.tar.zst` archive keyed on the
+  `anneal-tc` image digest and `tier2` build inputs (`flake.{nix,lock}`,
+  `Cargo.{toml,lock}`, `trusted/**`, `theory/bundle-manifest.json`, test crate
+  `Cargo.toml` manifests, and the CI cache scripts).
+
+Before restoring either entry, `ci/ws_build_cache.py` refuses symlinked or
+checkout-overlapping cache paths, re-derives an exact SHA-256 `input_digest`
+over all workspace manifests, `Cargo.lock`, `.config/nextest.toml`, workspace
+member sources (including workspace member test crates and `tests/corpora`),
+build scripts, bundled Lean/theory sources, compiler/driver and `cargo-nextest`
+binaries, `RUSTFLAGS`, and Cargo config flags, verifies the cached payload via
+`O_NOFOLLOW`, exact byte length, and SHA-256 (plus ELF magic on Linux for
+`rustc-capture` and single-pass tar inspection rejecting symlinks, hardlinks,
+path traversal, special files, and missing nextest metadata for
+`ws-nextest-archive`), and falls back cleanly to a full local build on any miss
+or corruption. `ci/run_anneal_check.sh` unsets both cache-directory environment
+variables before running tests as hygiene, and only the checkout-free `publish`
+job on `merge_group`/`main` pushes and signs entries (pull-request runs hold no
+`packages: write`). However, `/ci-cache/rustc-capture` and
+`/ci-cache/ws-nextest-archive` remain mounted writable inside the container for
+the full check—including while `anneal-ws-test` executes non-TCB workspace
+crates and tests—and `manifest.json` is writer-controlled, so `publish` signs
+whatever the mounting checks leave in those directories on `merge_group` or
+`main` runs and `input_digest` does not prevent a same-container writer from
+forging a matching entry. All code executing inside the mounting checks on
+`merge_group` or `main` is therefore within the write boundary for both cache
+slots, and because non-TCB writer code outside a slot's key inputs is not part
+of the cache key (notably for `anneal-rustc-capture-v1`, whose narrow key binds
+only `anneal-tc`, `flake.{nix,lock}`, `Cargo.{toml,lock}`,
+`trusted/rustc-capture/**`, and the CI cache scripts), a forged or published
+entry persists across later runs with matching key inputs—including PR runs
+touching other `trusted/` surfaces—even if the writing commit is reverted,
+until a key input changes; its blast radius stays strictly inside the mounting
+non-audit checks (`anneal-ws-test`, `anneal-installed-smoke`, and
+`anneal-dogfood-full`) and never reaches `anneal-audit` or release artifacts.
+
 ### Statement-Origin Separation (`ConstantInfo.type` vs. `ConstantInfo.value?`)
 
 Within the Lean 4 kernel environment, every compiled theorem

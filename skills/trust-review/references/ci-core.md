@@ -24,9 +24,11 @@ Apply the rules below in addition to the
 [Pass 2](../SKILL.md#pass-2-tcb-and-ci-surfaces). They relax no base rule
 except the per-workflow `permissions:` scopes listed under
 [Least privilege](#least-privilege) (which apply only to these four callers)
-and the non-audit write-boundary scope documented under the
+and the non-audit write-boundary scopes documented under the
 [`anneal-bundled-oleans-v1` cache](#attested-anneal-bundled-oleans-v1-cache)
-section.
+and
+[`anneal-rustc-capture-v1` / `anneal-ws-nextest-archive-v1` caches](#attested-anneal-rustc-capture-v1-and-anneal-ws-nextest-archive-v1-caches)
+sections.
 
 ## Keep `ci-core / gate` and `PR hygiene` required
 
@@ -207,4 +209,49 @@ scopes to its single job:
   `anneal-ws-test`, `anneal-installed-smoke`, and `anneal-dogfood-full`,
   removing `--cache-dir`/`--base-cache-dir` checkout-overlap refusal, switching
   either slot to cross-image scope, or granting cache publication to
+  PR-triggered runs.
+
+## Attested `anneal-rustc-capture-v1` and `anneal-ws-nextest-archive-v1` caches
+
+- `[caches.anneal-rustc-capture-v1]` (`mount = "/ci-cache/rustc-capture"`) is
+  a `public_cas` `PerImage` slot mounted outside the checkout on
+  `anneal-ws-test`, `anneal-installed-smoke`, and `anneal-dogfood-full` only
+  (never `anneal-audit` or release builds). Its key binds the `anneal-tc` image
+  manifest digest and `flake.nix`, `flake.lock`, `Cargo.toml`, `Cargo.lock`,
+  `trusted/rustc-capture/**`, `ci/anneal_ci_lib.py`, `ci/run_anneal_check.sh`,
+  `ci/workflow_yaml.py`, and `ci/ws_build_cache.py`.
+- `[caches.anneal-ws-nextest-archive-v1]`
+  (`mount = "/ci-cache/ws-nextest-archive"`) is a `public_cas` `PerImage` slot
+  mounted outside the checkout exclusively on `anneal-ws-test` (never
+  `anneal-audit`, `anneal-installed-smoke`, `anneal-dogfood-full`, or release
+  builds). Its key binds the `anneal-tc` image manifest digest and `tier2`
+  build inputs (`flake.nix`, `flake.lock`, `Cargo.toml`, `Cargo.lock`,
+  `trusted/**`, `theory/bundle-manifest.json`, test crate `Cargo.toml`
+  manifests, and the CI cache scripts) so `.config/nextest.toml`,
+  `tests/**/*.rs`, and `theory/**/*.lean` remain `tier1_code`.
+- Before restoring either artifact, `ci/ws_build_cache.py` refuses checkout
+  overlap or symlinks, re-derives a fail-closed SHA-256 `input_digest` across
+  all workspace manifests, `Cargo.lock`, `.config/nextest.toml`, workspace
+  member Rust sources (including workspace member test crates and
+  `tests/corpora`),
+  build scripts, bundled Lean/theory sources, compiler/driver/nextest binaries,
+  `RUSTFLAGS`, and Cargo config flags, verifies the cached payload via
+  `O_NOFOLLOW` + exact byte length + SHA-256 (+ ELF header on Linux for
+  `rustc-capture`, and single-pass tar inspection rejecting symlinks,
+  hardlinks, path traversal, special files, and missing nextest metadata for
+  `ws-nextest-archive`), and falls back cleanly to a full local build on any
+  mismatch or corruption. `run_anneal_check.sh` unsets
+  `ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR` and `ANNEAL_CI_WS_ARCHIVE_CACHE_DIR`
+  before executing tests.
+- Only the checkout-free `publish` job of `ci-core-trusted.yml` (on
+  `merge_group` and `main` `push`) can push and keyless-sign cache entries (PR
+  runs hold no `packages: write`); write boundaries and revert persistence match
+  the non-audit `anneal-bundled-oleans-*` slots above, with blast radius
+  confined to the mounting non-audit checks and strictly isolated from
+  `anneal-audit` and releases.
+- Reject removing key inputs, mounting either slot on `anneal-audit` or release
+  jobs, expanding `anneal-ws-nextest-archive-v1` beyond `anneal-ws-test` or
+  `anneal-rustc-capture-v1` beyond the three `anneal-tc` test checks, removing
+  `O_NOFOLLOW`/digest/archive-member checks or checkout-overlap refusal,
+  switching either slot to cross-image scope, or granting cache publication to
   PR-triggered runs.

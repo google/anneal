@@ -564,18 +564,122 @@ class CiCoreWorkflowCases:
                 chk_env.get("ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR"),
                 "/ci-cache/bundled-oleans-base",
             )
+            self.assertEqual(
+                chk_env.get("ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR"),
+                "/ci-cache/rustc-capture",
+            )
+        self.assertEqual(
+            checks_by_id["anneal-ws-test"].get("env", {}).get(
+                "ANNEAL_CI_WS_ARCHIVE_CACHE_DIR"
+            ),
+            "/ci-cache/ws-nextest-archive",
+        )
         for mode_header in ("ws-test)", "installed-smoke)", "dogfood-full)"):
             idx = self.runner_script.index(f"  {mode_header}\n")
             end = self.runner_script.index("\n    ;;", idx)
             window = self.runner_script[idx:end]
             self.assertIn(
                 "unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR "
-                "ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR",
+                "ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR "
+                "ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR",
                 window,
             )
+            if mode_header == "ws-test)":
+                self.assertIn("unset ANNEAL_CI_WS_ARCHIVE_CACHE_DIR", window)
 
-        # Verify `codex_review.py` keeps unbundled/regular `theory/**/*.lean`
-        # files in `tier1_code` (not reclassified to `tier2` by cache inputs).
+        capture_cache = self.checks_cfg["caches"]["anneal-rustc-capture-v1"]
+        self.assertEqual(capture_cache["tier"], "public_cas")
+        self.assertEqual(capture_cache["mount"], "/ci-cache/rustc-capture")
+        self.assertFalse(capture_cache["mount"].startswith("/work"))
+        self.assertNotIn("scope", capture_cache)
+        capture_inputs = {
+            pat
+            for entry in capture_cache["inputs"]
+            for pat in entry.get("include", ())
+        }
+        for key_file in (
+            "flake.nix",
+            "flake.lock",
+            "Cargo.toml",
+            "Cargo.lock",
+            "trusted/rustc-capture/**",
+            "ci/anneal_ci_lib.py",
+            "ci/run_anneal_check.sh",
+            "ci/workflow_yaml.py",
+            "ci/ws_build_cache.py",
+        ):
+            self.assertIn(key_file, capture_inputs)
+        mounting_capture_cache = {
+            c["id"]
+            for c in self.checks_cfg["checks"]
+            if "anneal-rustc-capture-v1" in c.get("caches", ())
+        }
+        self.assertEqual(
+            mounting_capture_cache,
+            {"anneal-ws-test", "anneal-installed-smoke", "anneal-dogfood-full"},
+        )
+
+        ws_archive_cache = self.checks_cfg["caches"]["anneal-ws-nextest-archive-v1"]
+        self.assertEqual(ws_archive_cache["tier"], "public_cas")
+        self.assertEqual(ws_archive_cache["mount"], "/ci-cache/ws-nextest-archive")
+        self.assertFalse(ws_archive_cache["mount"].startswith("/work"))
+        self.assertNotIn("scope", ws_archive_cache)
+        ws_archive_inputs = {
+            pat
+            for entry in ws_archive_cache["inputs"]
+            for pat in entry.get("include", ())
+        }
+        for key_file in (
+            "flake.nix",
+            "flake.lock",
+            "Cargo.toml",
+            "Cargo.lock",
+            "trusted/**",
+            "theory/bundle-manifest.json",
+            "ci/anneal_ci_lib.py",
+            "ci/run_anneal_check.sh",
+            "ci/workflow_yaml.py",
+            "ci/ws_build_cache.py",
+        ):
+            self.assertIn(key_file, ws_archive_inputs)
+        self.assertNotIn(".config/nextest.toml", ws_archive_inputs)
+        self.assertNotIn("tests/**", ws_archive_inputs)
+        self.assertNotIn("theory/**", ws_archive_inputs)
+        mounting_ws_archive_cache = {
+            c["id"]
+            for c in self.checks_cfg["checks"]
+            if "anneal-ws-nextest-archive-v1" in c.get("caches", ())
+        }
+        self.assertEqual(mounting_ws_archive_cache, {"anneal-ws-test"})
+        # `anneal-ws-test` shard `1/20` is the designated cold-miss producer;
+        # lock it as lexicographically first after `ci-core`'s `-` fragment
+        # sanitization (`publish` picks the lexicographically first CheckId).
+        ws_shards = checks_by_id["anneal-ws-test"]["matrix"]["shard"]
+        self.assertEqual(min(ws_shards), "1/20")
+        self.assertEqual(
+            min(ws_shards, key=lambda s: re.sub(r"[^A-Za-z0-9._-]", "-", s)),
+            "1/20",
+        )
+        # Strict `anneal-audit` isolation: audit mounts ONLY `miri-v1`.
+        self.assertNotIn(
+            "anneal-rustc-capture-v1",
+            checks_by_id["anneal-audit"].get("caches", ()),
+        )
+        self.assertNotIn(
+            "anneal-ws-nextest-archive-v1",
+            checks_by_id["anneal-audit"].get("caches", ()),
+        )
+        self.assertNotIn(
+            "ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR",
+            checks_by_id["anneal-audit"].get("env", {}),
+        )
+        self.assertNotIn(
+            "ANNEAL_CI_WS_ARCHIVE_CACHE_DIR",
+            checks_by_id["anneal-audit"].get("env", {}),
+        )
+
+        # Verify `codex_review.py` keeps regular `theory/**/*.lean` and
+        # `tests/**/*.rs` files in `tier1_code` (not escalated to `tier2`).
         import codex_review
 
         codex_review._load_ci_policy_rules_cached.cache_clear()
@@ -585,6 +689,10 @@ class CiCoreWorkflowCases:
         )
         self.assertEqual(
             codex_review._min_path_risk_tier("theory/Anneal/MirWp/Canaries.lean"),
+            "tier1_code",
+        )
+        self.assertEqual(
+            codex_review._min_path_risk_tier("tests/audit/tests/target_audit.rs"),
             "tier1_code",
         )
 

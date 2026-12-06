@@ -235,11 +235,69 @@ prepare_omnibus_payload() {
   rust_tc="$(readlink -f /opt/anneal-nix/rust-toolchain)"
   lean_tc="$(readlink -f /opt/anneal-nix/lean-toolchain)"
 
-  CARGO_TARGET_DIR="$capture_target" \
-  RUSTC=/opt/anneal-nix/build-rustc \
-  RUSTFLAGS="-Lnative=${rust_tc}/lib" \
-  cargo build --locked --offline --release \
-    --manifest-path trusted/rustc-capture/Cargo.toml
+  local resolved_pwd
+  resolved_pwd="$(readlink -f "$PWD")"
+
+  local capture_cache_dir="" raw_capture_cache resolved_capture_cache
+  raw_capture_cache="${ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR:-/ci-cache/rustc-capture}"
+  while [[ "$raw_capture_cache" == */ && "$raw_capture_cache" != "/" ]]; do
+    raw_capture_cache="${raw_capture_cache%/}"
+  done
+  if [[ -d "$raw_capture_cache" && ! -L "$raw_capture_cache" ]]; then
+    resolved_capture_cache="$(readlink -f "$raw_capture_cache")"
+    if [[ "$resolved_capture_cache" != "/" \
+      && "$resolved_capture_cache" != "$resolved_pwd" \
+      && "$resolved_capture_cache" != "$resolved_pwd/"* \
+      && "$resolved_pwd" != "$resolved_capture_cache/"* ]]; then
+      capture_cache_dir="$raw_capture_cache"
+    fi
+  fi
+
+  local capture_bin="${capture_target}/release/anneal-rustc-capture"
+  local capture_rustflags="-Lnative=${rust_tc}/lib"
+  local capture_cache_status="miss"
+  if [[ -n "$capture_cache_dir" && -f ci/ws_build_cache.py ]]; then
+    capture_cache_status="$(/usr/bin/python3 -I -B ci/ws_build_cache.py \
+      restore-rustc-capture \
+      --anneal-root "$PWD" \
+      --rust-toolchain "$rust_tc" \
+      --rustc-exec /opt/anneal-nix/build-rustc \
+      --profile release \
+      --rustflags="$capture_rustflags" \
+      --cargo-arg=--locked \
+      --cargo-arg=--offline \
+      --cargo-arg=--release \
+      --cargo-arg=--manifest-path \
+      --cargo-arg=trusted/rustc-capture/Cargo.toml \
+      --cache-dir "$capture_cache_dir" \
+      --output "$capture_bin" \
+      --purge-corrupt)"
+  fi
+
+  if [[ "$capture_cache_status" != "hit" ]]; then
+    CARGO_TARGET_DIR="$capture_target" \
+    RUSTC=/opt/anneal-nix/build-rustc \
+    RUSTFLAGS="$capture_rustflags" \
+    cargo build --locked --offline --release \
+      --manifest-path trusted/rustc-capture/Cargo.toml
+    if [[ -n "$capture_cache_dir" && -w "$capture_cache_dir" && -f ci/ws_build_cache.py ]]; then
+      /usr/bin/python3 -I -B ci/ws_build_cache.py \
+        store-rustc-capture \
+        --anneal-root "$PWD" \
+        --rust-toolchain "$rust_tc" \
+        --rustc-exec /opt/anneal-nix/build-rustc \
+        --profile release \
+        --rustflags="$capture_rustflags" \
+        --cargo-arg=--locked \
+        --cargo-arg=--offline \
+        --cargo-arg=--release \
+        --cargo-arg=--manifest-path \
+        --cargo-arg=trusted/rustc-capture/Cargo.toml \
+        --cache-dir "$capture_cache_dir" \
+        --source "$capture_bin" \
+        --best-effort-store
+    fi
+  fi
 
   printf '%s\n' \
     '#!/usr/bin/env bash' \
@@ -250,8 +308,6 @@ prepare_omnibus_payload() {
   chmod 0755 "$stage_root/build-lean"
 
   local prebuilt_cache_args=()
-  local resolved_pwd
-  resolved_pwd="$(readlink -f "$PWD")"
   local cache_flag cache_dir resolved_cache
   for cache_flag in --prebuilt-oleans-cache --prebuilt-oleans-base-cache; do
     if [[ "$cache_flag" == "--prebuilt-oleans-cache" ]]; then
@@ -922,7 +978,7 @@ case "$MODE" in
     rm -rf "$INSTALL_CACHE"
     mkdir -p "$INSTALL_ROOT"
     stage_ws_toolchain_root "$INSTALL_ROOT"
-    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR
     if [[ "$WS_SHARD_KIND" == "heavy-diff" || "$WS_SHARD_KIND" == "partition" || "$WS_SHARD_KIND" == "all" ]]; then
       RUST_TC="$(readlink -f /opt/anneal-nix/rust-toolchain)"
       MIRI_OVERLAY_PATH="${SCRATCH_ROOT}/anneal-miri-overlay.tar"
@@ -964,6 +1020,91 @@ case "$MODE" in
     WS_HEAVY_BATCH='binary(batch_verify)'
     WS_HEAVY_KERNEL_PHYSICS='binary(kernel_physics)'
     WS_HEAVY_ALL="(${WS_HEAVY_CORRESP}) | (${WS_HEAVY_CYCLIC}) | (${WS_HEAVY_BATCH}) | (${WS_HEAVY_KERNEL_PHYSICS})"
+    WS_ARCHIVE_CACHE_DIR=""
+    WS_ARCHIVE_RAW_CACHE="${ANNEAL_CI_WS_ARCHIVE_CACHE_DIR:-/ci-cache/ws-nextest-archive}"
+    unset ANNEAL_CI_WS_ARCHIVE_CACHE_DIR
+    while [[ "$WS_ARCHIVE_RAW_CACHE" == */ && "$WS_ARCHIVE_RAW_CACHE" != "/" ]]; do
+      WS_ARCHIVE_RAW_CACHE="${WS_ARCHIVE_RAW_CACHE%/}"
+    done
+    if [[ -d "$WS_ARCHIVE_RAW_CACHE" && ! -L "$WS_ARCHIVE_RAW_CACHE" ]]; then
+      WS_ARCHIVE_PWD="$(readlink -f "$PWD")"
+      WS_ARCHIVE_RES="$(readlink -f "$WS_ARCHIVE_RAW_CACHE")"
+      if [[ "$WS_ARCHIVE_RES" != "/" \
+        && "$WS_ARCHIVE_RES" != "$WS_ARCHIVE_PWD" \
+        && "$WS_ARCHIVE_RES" != "$WS_ARCHIVE_PWD/"* \
+        && "$WS_ARCHIVE_PWD" != "$WS_ARCHIVE_RES/"* ]]; then
+        WS_ARCHIVE_CACHE_DIR="$WS_ARCHIVE_RAW_CACHE"
+      fi
+    fi
+    WS_ARCHIVE_FILE="${SCRATCH_ROOT}/ws-nextest-archive.tar.zst"
+    WS_ARCHIVE_EXTRACT="${SCRATCH_ROOT}/ws-nextest-extracted"
+    WS_ARCHIVE_TARGET_DIR="${WS_ARCHIVE_EXTRACT}/target"
+    rm -rf "$WS_ARCHIVE_FILE" "$WS_ARCHIVE_EXTRACT"
+    WS_ARCHIVE_READY=0
+    WS_NEXTEST_BIN=""
+    if command -v cargo-nextest >/dev/null 2>&1; then
+      WS_NEXTEST_BIN="$(command -v cargo-nextest)"
+    fi
+    WS_CARGO_BIN=""
+    if command -v cargo >/dev/null 2>&1; then
+      WS_CARGO_BIN="$(command -v cargo)"
+    fi
+    WS_ARCHIVE_CARGO_ARGS=(--cargo-arg=--workspace --cargo-arg=--locked --cargo-arg=--offline)
+    for opt_arg in "${FULL_OPT_ARGS[@]}"; do
+      WS_ARCHIVE_CARGO_ARGS+=(--cargo-arg="$opt_arg")
+    done
+    if [[ -n "$WS_ARCHIVE_CACHE_DIR" \
+      && -n "$WS_NEXTEST_BIN" \
+      && -n "$WS_CARGO_BIN" \
+      && -n "${ANNEAL_SYSROOT:-}" \
+      && -n "${RUSTC:-}" \
+      && "$WS_SHARD_KIND" != "heavy-diff" ]]; then
+      WS_ARCHIVE_STATUS="$(/usr/bin/python3 -I -B ci/ws_build_cache.py \
+        restore-ws-archive \
+        --anneal-root "$PWD" \
+        --rust-toolchain "$ANNEAL_SYSROOT" \
+        --rustc-exec "$RUSTC" \
+        --cargo-bin "$WS_CARGO_BIN" \
+        --nextest-bin "$WS_NEXTEST_BIN" \
+        --target-dir "$WS_ARCHIVE_TARGET_DIR" \
+        --profile test \
+        --rustflags="${RUSTFLAGS:-}" \
+        "${WS_ARCHIVE_CARGO_ARGS[@]}" \
+        --cache-dir "$WS_ARCHIVE_CACHE_DIR" \
+        --output "$WS_ARCHIVE_FILE" \
+        --purge-corrupt)"
+      if [[ "$WS_ARCHIVE_STATUS" == "hit" ]]; then
+        WS_ARCHIVE_READY=1
+      elif [[ "$WS_SHARD_KIND" == "partition" \
+        && "${WS_SHARD_INDEX:-0}" -eq 1 \
+        && -w "$WS_ARCHIVE_CACHE_DIR" ]]; then
+        # Build with `CARGO_TARGET_DIR` set to the exact extraction target dir
+        # so compile-time `env!("CARGO_BIN_EXE_*")` paths match on every warm
+        # shard, then delete the build dir before running shard 1/20 from the
+        # archive so shard 1/20 exercises clean extraction too.
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+        CARGO_TARGET_DIR="$WS_ARCHIVE_TARGET_DIR" \
+        cargo nextest archive --workspace --locked --offline \
+          "${FULL_OPT_ARGS[@]}" \
+          --archive-file "$WS_ARCHIVE_FILE"
+        /usr/bin/python3 -I -B ci/ws_build_cache.py \
+          store-ws-archive \
+          --anneal-root "$PWD" \
+          --rust-toolchain "$ANNEAL_SYSROOT" \
+          --rustc-exec "$RUSTC" \
+          --cargo-bin "$WS_CARGO_BIN" \
+          --nextest-bin "$WS_NEXTEST_BIN" \
+          --target-dir "$WS_ARCHIVE_TARGET_DIR" \
+          --profile test \
+          --rustflags="${RUSTFLAGS:-}" \
+          "${WS_ARCHIVE_CARGO_ARGS[@]}" \
+          --cache-dir "$WS_ARCHIVE_CACHE_DIR" \
+          --source "$WS_ARCHIVE_FILE" \
+          --best-effort-store
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+        WS_ARCHIVE_READY=1
+      fi
+    fi
     if [[ "$WS_SHARD_KIND" == "heavy-diff" || "$WS_SHARD_KIND" == "all" ]]; then
       cargo build --locked --offline -p anneal-differential-tests \
         --bin anneal-diff \
@@ -980,40 +1121,99 @@ case "$MODE" in
         "${DIFF_CHECK_ARGS[@]}"
     fi
     if [[ "$WS_SHARD_KIND" == "heavy-corresp" || "$WS_SHARD_KIND" == "all" ]]; then
-      cargo nextest run --locked --offline -p anneal-audit-tests \
-        --test boundary_audit \
-        "${FULL_OPT_ARGS[@]}" \
-        --no-fail-fast --failure-output immediate \
-        -E "${WS_HEAVY_CORRESP}"
+      if (( WS_ARCHIVE_READY )); then
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+        mkdir -p "$WS_ARCHIVE_EXTRACT"
+        cargo nextest run \
+          --archive-file "$WS_ARCHIVE_FILE" \
+          --workspace-remap . \
+          --extract-to "$WS_ARCHIVE_EXTRACT" \
+          --no-fail-fast --failure-output immediate \
+          -E "${WS_HEAVY_CORRESP}"
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+      else
+        cargo nextest run --locked --offline -p anneal-audit-tests \
+          --test boundary_audit \
+          "${FULL_OPT_ARGS[@]}" \
+          --no-fail-fast --failure-output immediate \
+          -E "${WS_HEAVY_CORRESP}"
+      fi
     fi
     if [[ "$WS_SHARD_KIND" == "heavy-cyclic" || "$WS_SHARD_KIND" == "all" ]]; then
-      cargo nextest run --locked --offline -p cargo-anneal-tests \
-        --test suite \
-        "${FULL_OPT_ARGS[@]}" \
-        --no-fail-fast --failure-output immediate \
-        -E "${WS_HEAVY_CYCLIC}"
+      if (( WS_ARCHIVE_READY )); then
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+        mkdir -p "$WS_ARCHIVE_EXTRACT"
+        cargo nextest run \
+          --archive-file "$WS_ARCHIVE_FILE" \
+          --workspace-remap . \
+          --extract-to "$WS_ARCHIVE_EXTRACT" \
+          --no-fail-fast --failure-output immediate \
+          -E "${WS_HEAVY_CYCLIC}"
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+      else
+        cargo nextest run --locked --offline -p cargo-anneal-tests \
+          --test suite \
+          "${FULL_OPT_ARGS[@]}" \
+          --no-fail-fast --failure-output immediate \
+          -E "${WS_HEAVY_CYCLIC}"
+      fi
     fi
     if [[ "$WS_SHARD_KIND" == "heavy-batch" || "$WS_SHARD_KIND" == "all" ]]; then
-      cargo nextest run --locked --offline -p cargo-anneal-tests \
-        --test batch_verify \
-        "${FULL_OPT_ARGS[@]}" \
-        --no-fail-fast --failure-output immediate \
-        -E "${WS_HEAVY_BATCH}"
+      if (( WS_ARCHIVE_READY )); then
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+        mkdir -p "$WS_ARCHIVE_EXTRACT"
+        cargo nextest run \
+          --archive-file "$WS_ARCHIVE_FILE" \
+          --workspace-remap . \
+          --extract-to "$WS_ARCHIVE_EXTRACT" \
+          --no-fail-fast --failure-output immediate \
+          -E "${WS_HEAVY_BATCH}"
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+      else
+        cargo nextest run --locked --offline -p cargo-anneal-tests \
+          --test batch_verify \
+          "${FULL_OPT_ARGS[@]}" \
+          --no-fail-fast --failure-output immediate \
+          -E "${WS_HEAVY_BATCH}"
+      fi
     fi
     if [[ "$WS_SHARD_KIND" == "heavy-kernel-physics" || "$WS_SHARD_KIND" == "all" ]]; then
-      cargo nextest run --locked --offline -p anneal-audit-tests \
-        --test kernel_physics \
-        "${FULL_OPT_ARGS[@]}" \
-        --no-fail-fast --failure-output immediate \
-        -E "${WS_HEAVY_KERNEL_PHYSICS}"
+      if (( WS_ARCHIVE_READY )); then
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+        mkdir -p "$WS_ARCHIVE_EXTRACT"
+        cargo nextest run \
+          --archive-file "$WS_ARCHIVE_FILE" \
+          --workspace-remap . \
+          --extract-to "$WS_ARCHIVE_EXTRACT" \
+          --no-fail-fast --failure-output immediate \
+          -E "${WS_HEAVY_KERNEL_PHYSICS}"
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+      else
+        cargo nextest run --locked --offline -p anneal-audit-tests \
+          --test kernel_physics \
+          "${FULL_OPT_ARGS[@]}" \
+          --no-fail-fast --failure-output immediate \
+          -E "${WS_HEAVY_KERNEL_PHYSICS}"
+      fi
     fi
     if [[ "$WS_SHARD_KIND" == "partition" ]]; then
       WS_LIST_JSON="${SCRATCH_ROOT}/ws-nextest-list.json"
       rm -f "$WS_LIST_JSON"
-      cargo nextest list --workspace --locked --offline \
-        "${FULL_OPT_ARGS[@]}" \
-        -E "not (${WS_HEAVY_ALL})" \
-        --message-format json > "$WS_LIST_JSON"
+      if (( WS_ARCHIVE_READY )); then
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+        mkdir -p "$WS_ARCHIVE_EXTRACT"
+        cargo nextest list \
+          --archive-file "$WS_ARCHIVE_FILE" \
+          --workspace-remap . \
+          --extract-to "$WS_ARCHIVE_EXTRACT" \
+          -E "not (${WS_HEAVY_ALL})" \
+          --message-format json > "$WS_LIST_JSON"
+      else
+        cargo nextest list --workspace --locked --offline \
+          "${FULL_OPT_ARGS[@]}" \
+          -E "not (${WS_HEAVY_ALL})" \
+          --message-format json > "$WS_LIST_JSON"
+      fi
       WS_PARTITION_OUTPUT="$(/usr/bin/python3 -I -B ci/anneal_ci_lib.py \
         ws-partition \
         --nextest-list "$WS_LIST_JSON" \
@@ -1030,18 +1230,41 @@ case "$MODE" in
         exit 1
       fi
       if [[ "$WS_PARTITION_OUTPUT" != "none()" ]]; then
+        if (( WS_ARCHIVE_READY )); then
+          cargo nextest run \
+            --binaries-metadata "$WS_ARCHIVE_EXTRACT/target/nextest/binaries-metadata.json" \
+            --cargo-metadata "$WS_ARCHIVE_EXTRACT/target/nextest/cargo-metadata.json" \
+            --target-dir-remap "$WS_ARCHIVE_EXTRACT/target" \
+            --workspace-remap . \
+            --no-fail-fast --failure-output immediate \
+            "${WS_PARTITION_FILTER_ARGS[@]}"
+        else
+          cargo nextest run --workspace --locked --offline \
+            "${FULL_OPT_ARGS[@]}" \
+            --no-fail-fast --failure-output immediate \
+            "${WS_PARTITION_FILTER_ARGS[@]}"
+        fi
+      fi
+    elif [[ "$WS_SHARD_KIND" == "all" ]]; then
+      if (( WS_ARCHIVE_READY )); then
+        rm -rf "$WS_ARCHIVE_EXTRACT"
+        mkdir -p "$WS_ARCHIVE_EXTRACT"
+        cargo nextest run \
+          --archive-file "$WS_ARCHIVE_FILE" \
+          --workspace-remap . \
+          --extract-to "$WS_ARCHIVE_EXTRACT" \
+          --no-fail-fast --failure-output immediate \
+          -E "not (${WS_HEAVY_ALL})" \
+          --partition "count:${SHARD_SPEC}"
+      else
         cargo nextest run --workspace --locked --offline \
           "${FULL_OPT_ARGS[@]}" \
           --no-fail-fast --failure-output immediate \
-          "${WS_PARTITION_FILTER_ARGS[@]}"
+          -E "not (${WS_HEAVY_ALL})" \
+          --partition "count:${SHARD_SPEC}"
       fi
-    elif [[ "$WS_SHARD_KIND" == "all" ]]; then
-      cargo nextest run --workspace --locked --offline \
-        "${FULL_OPT_ARGS[@]}" \
-        --no-fail-fast --failure-output immediate \
-        -E "not (${WS_HEAVY_ALL})" \
-        --partition "count:${SHARD_SPEC}"
     fi
+    rm -rf "$WS_ARCHIVE_FILE" "$WS_ARCHIVE_EXTRACT"
     ;;
 
   installed-smoke)
@@ -1071,7 +1294,7 @@ case "$MODE" in
     export ANNEAL_TEST_SOURCE_REVISION
 
     build_omnibus_archive "$ARCHIVE_PATH"
-    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR
 
     cargo install --locked --offline --debug --path trusted/cargo-anneal \
       "${FULL_OPT_ARGS[@]}" \
@@ -1265,7 +1488,7 @@ PY
     export ANNEAL_TEST_DIAGNOSTICS="$DIAG"
 
     stage_ws_toolchain_root "$INSTALL_ROOT"
-    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR
 
     cargo install --locked --offline --debug --path trusted/cargo-anneal \
       "${FULL_OPT_ARGS[@]}" \

@@ -2205,9 +2205,13 @@ class WsTestShardRebalanceTests(unittest.TestCase):
         for _name, body in heavy_blocks:
             if "ci/check_mir_differential.py" in body:
                 diff_blocks += 1
-            for var in re.findall(r'-E "\$\{(WS_HEAVY_[A-Z_]+)\}"', body):
+            block_vars = re.findall(r'-E "\$\{(WS_HEAVY_[A-Z_]+)\}"', body)
+            if block_vars:
                 self.assertIn("cargo nextest run", body)
-                executed_vars.append(var)
+                # Both archive-hit and cold-miss fallback branches must use
+                # the same heavy filter variable.
+                self.assertEqual(len(set(block_vars)), 1, f"mismatched filters in {_name}: {block_vars}")
+                executed_vars.append(block_vars[0])
         self.assertEqual(diff_blocks, 1)
         self.assertEqual(sorted(executed_vars), sorted(heavy_defs))
 
@@ -3011,6 +3015,283 @@ class WsTestShardRebalanceTests(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             anneal_ci_lib.parse_shard_spec("21/20")
+
+        # Verify empirical `target_audit` and `boundary_audit` duration weights
+        # cover heavy audit tests and give newly added audit tests realistic
+        # empirical defaults (>= 20s) so they spread across all 20 shards.
+        self.assertGreaterEqual(
+            anneal_ci_lib._WS_BIN_DEFAULT_WEIGHT_SEC[
+                "anneal-audit-tests::target_audit"
+            ],
+            20.0,
+        )
+        self.assertGreaterEqual(
+            anneal_ci_lib._WS_BIN_DEFAULT_WEIGHT_SEC[
+                "anneal-audit-tests::boundary_audit"
+            ],
+            20.0,
+        )
+        unseen_audit_tests = [
+            ("anneal-audit-tests::target_audit", f"unseen_target_case_{i:02d}")
+            for i in range(10)
+        ] + [
+            ("anneal-audit-tests::boundary_audit", f"unseen_boundary_case_{i:02d}")
+            for i in range(10)
+        ]
+        audit_shards = anneal_ci_lib.partition_ws_tests(
+            unseen_audit_tests,
+            num_shards=20,
+            threads_fn=threads_fn,
+            num_slots=4,
+        )
+        self.assertEqual(
+            sorted(p for s in audit_shards for p in s),
+            sorted(unseen_audit_tests),
+        )
+        self.assertEqual(
+            max(len(s) for s in audit_shards),
+            1,
+            "20 unseen heavy audit tests must spread 1-per-shard across 20 shards",
+        )
+
+    def test_ws_test_archive_cache_hit_miss_and_cold_producer_dispatch(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        parse_fn = shell_function(text, "parse_ws_test_shard_spec")
+        ws_body = case_branch(text, "ws-test")
+        dispatch_start = ws_body.index("    WS_HEAVY_CORRESP=")
+        dispatch_body = ws_body[dispatch_start:]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            checkout = tmp_path / "checkout"
+            checkout.mkdir()
+            log_file = tmp_path / "cmds.log"
+            env_leak_file = tmp_path / "env_leak.txt"
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            cache_dir = tmp_path / "ws-archive-cache"
+            cache_dir.mkdir()
+
+            cargo_stub = bin_dir / "cargo"
+            cargo_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'cargo[TD=%s] %s\\n' \"${{CARGO_TARGET_DIR-UNSET}}\" \"$*\" >> '{log_file}'\n"
+                f"printf '%s\\n' \"${{ANNEAL_CI_WS_ARCHIVE_CACHE_DIR-UNSET}}\" >> '{env_leak_file}'\n"
+                'if [[ "$1" == "nextest" && "${2:-}" == "archive" ]]; then\n'
+                '  mkdir -p "$CARGO_TARGET_DIR"\n'
+                '  printf "built\\n" > "$CARGO_TARGET_DIR/.producer-sentinel"\n'
+                'elif [[ "$1" == "nextest" && "${2:-}" == "list" && "$*" == *"--archive-file"* ]]; then\n'
+                f'  if [[ -e "{tmp_path}/scratch/ws-nextest-extracted/target/.producer-sentinel" ]]; then\n'
+                '    echo "producer build dir was not cleared before archive extract" >&2\n'
+                '    exit 99\n'
+                '  fi\n'
+                'fi\n',
+                encoding="utf-8",
+            )
+            cargo_stub.chmod(0o755)
+            nx_stub = bin_dir / "cargo-nextest"
+            nx_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            nx_stub.chmod(0o755)
+
+            py_stub = bin_dir / "py3"
+            py_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'python3 %s\\n' \"$*\" >> '{log_file}'\n"
+                'if [[ "$*" == *" restore-ws-archive "* ]]; then\n'
+                '  printf "%s\\n" "${STUB_ARCHIVE_STATUS:-miss}"\n'
+                'elif [[ "$*" == *" ws-partition "* ]]; then\n'
+                "  printf 'binary_id(=stub) & test(=t1)\\n'\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            py_stub.chmod(0o755)
+
+            adapted = dispatch_body.replace("/usr/bin/python3", f"'{bin_dir}/py3'")
+
+            def run_case(spec: str, status: str) -> list[str]:
+                log_file.unlink(missing_ok=True)
+                env_leak_file.unlink(missing_ok=True)
+                harness = (
+                    "set -euo pipefail\n"
+                    f"{parse_fn}\n"
+                    f'SHARD_SPEC="{spec}"\n'
+                    'parse_ws_test_shard_spec "$SHARD_SPEC"\n'
+                    f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                    'mkdir -p "$SCRATCH_ROOT"\n'
+                    f'CARGO_TARGET_DIR="{tmp_path}/target"\n'
+                    f'ANNEAL_SYSROOT="{tmp_path}/sysroot"\n'
+                    f'RUSTC="{bin_dir}/cargo"\n'
+                    'RUSTFLAGS="-Lnative=/fake/rust/lib"\n'
+                    f'export ANNEAL_CI_WS_ARCHIVE_CACHE_DIR="{cache_dir}"\n'
+                    "FULL_OPT_ARGS=(--config 'profile.dev.package.sha2.opt-level=3')\n"
+                    "build_differential_check_args() { DIFF_CHECK_ARGS=(--stub); }\n"
+                    f"{adapted}\n"
+                )
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                env["STUB_ARCHIVE_STATUS"] = status
+                subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", harness],
+                    cwd=checkout,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                for line in env_leak_file.read_text(encoding="utf-8").splitlines():
+                    self.assertEqual(line, "UNSET")
+                return log_file.read_text(encoding="utf-8").splitlines()
+
+            # 1. Warm HIT on partition shard 12/20 -> zero --workspace build,
+            #    single extract in `list`, reused via `--binaries-metadata`.
+            hit_cmds = run_case("12/20", "hit")
+            self.assertTrue(any(" restore-ws-archive " in c for c in hit_cmds))
+            self.assertTrue(
+                any(f"--target-dir {tmp_path}/scratch/ws-nextest-extracted/target" in c for c in hit_cmds)
+            )
+            self.assertTrue(any(f"--cargo-bin {bin_dir}/cargo" in c for c in hit_cmds))
+            self.assertTrue(any("nextest list --archive-file" in c for c in hit_cmds))
+            self.assertTrue(any("nextest run --binaries-metadata" in c for c in hit_cmds))
+            self.assertFalse(any("nextest list --workspace" in c for c in hit_cmds))
+            self.assertFalse(any("nextest run --workspace" in c for c in hit_cmds))
+            self.assertFalse(any("nextest archive" in c for c in hit_cmds))
+
+            # 2. Cold MISS on producer shard 1/20 -> builds archive with
+            #    CARGO_TARGET_DIR matching extract layout, stores best-effort,
+            #    clears extract dir, and runs from the archive.
+            cold_prod_cmds = run_case("1/20", "miss")
+            self.assertTrue(any(" restore-ws-archive " in c for c in cold_prod_cmds))
+            self.assertTrue(
+                any(
+                    f"cargo[TD={tmp_path}/scratch/ws-nextest-extracted/target] "
+                    "nextest archive --workspace --locked --offline" in c
+                    for c in cold_prod_cmds
+                )
+            )
+            self.assertTrue(
+                any(" store-ws-archive " in c and "--best-effort-store" in c for c in cold_prod_cmds)
+            )
+            self.assertTrue(any("nextest list --archive-file" in c for c in cold_prod_cmds))
+            self.assertTrue(any("nextest run --binaries-metadata" in c for c in cold_prod_cmds))
+
+            # 3. Cold MISS on non-producer shard 12/20 -> clean direct fallback
+            #    without redundant archive packing.
+            cold_other_cmds = run_case("12/20", "miss")
+            self.assertTrue(any(" restore-ws-archive " in c for c in cold_other_cmds))
+            self.assertFalse(any("nextest archive" in c for c in cold_other_cmds))
+            self.assertFalse(any(" store-ws-archive " in c for c in cold_other_cmds))
+            self.assertTrue(any("nextest list --workspace --locked --offline" in c for c in cold_other_cmds))
+            self.assertTrue(any("nextest run --workspace --locked --offline" in c for c in cold_other_cmds))
+
+            # 4. Warm HIT on heavy-batch -> runs directly from `--archive-file`.
+            heavy_hit_cmds = run_case("heavy-batch", "hit")
+            self.assertTrue(any("nextest run --archive-file" in c for c in heavy_hit_cmds))
+            self.assertFalse(any("-p cargo-anneal-tests" in c for c in heavy_hit_cmds))
+
+    def test_prepare_omnibus_payload_rustc_capture_cache_hit_miss_and_guards(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        prep_fn = shell_function(text, "prepare_omnibus_payload")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            checkout = tmp_path / "checkout"
+            (checkout / "ci").mkdir(parents=True)
+            (checkout / "ci" / "ws_build_cache.py").write_text("# stub\n", encoding="utf-8")
+            pack_stub = checkout / "ci" / "pack_omnibus_archive.sh"
+            pack_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            pack_stub.chmod(0o755)
+
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            log_file = tmp_path / "prep.log"
+
+            cargo_stub = bin_dir / "cargo"
+            cargo_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'cargo %s\\n' \"$*\" >> '{log_file}'\n",
+                encoding="utf-8",
+            )
+            cargo_stub.chmod(0o755)
+
+            rl_stub = bin_dir / "readlink"
+            rl_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                'if [[ "${2:-}" == /opt/anneal-nix/* ]]; then\n'
+                "  echo /fake/tc\n"
+                "else\n"
+                '  exec /usr/bin/readlink "$@"\n'
+                "fi\n",
+                encoding="utf-8",
+            )
+            rl_stub.chmod(0o755)
+
+            py_stub = bin_dir / "py3"
+            py_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'python3 %s\\n' \"$*\" >> '{log_file}'\n"
+                'if [[ "$*" == *" restore-rustc-capture "* ]]; then\n'
+                '  printf "%s\\n" "${STUB_CAPTURE_STATUS:-miss}"\n'
+                "fi\n",
+                encoding="utf-8",
+            )
+            py_stub.chmod(0o755)
+
+            adapted_fn = prep_fn.replace("/usr/bin/python3", f"'{bin_dir}/py3'")
+
+            def run_prep(cache_path: Path, status: str) -> list[str]:
+                log_file.unlink(missing_ok=True)
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                env["SCRATCH_ROOT"] = str(tmp_path / "scratch")
+                env["ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR"] = str(cache_path)
+                env["ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR"] = str(tmp_path / "absent-1")
+                env["ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR"] = str(tmp_path / "absent-2")
+                env["STUB_CAPTURE_STATUS"] = status
+                subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        f"set -euo pipefail\n{adapted_fn}\nprepare_omnibus_payload --stage-dir '{tmp_path}/stage'\n",
+                    ],
+                    cwd=checkout,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return log_file.read_text(encoding="utf-8").splitlines()
+
+            valid_cache = tmp_path / "cap-cache"
+            valid_cache.mkdir()
+
+            # Warm HIT skips cargo build entirely.
+            hit_cmds = run_prep(valid_cache, "hit")
+            self.assertTrue(any(" restore-rustc-capture " in c for c in hit_cmds))
+            self.assertFalse(any(c.startswith("cargo build") for c in hit_cmds))
+            self.assertFalse(any(" store-rustc-capture " in c for c in hit_cmds))
+
+            # Cold MISS builds and stores into writable cache (best-effort).
+            miss_cmds = run_prep(valid_cache, "miss")
+            self.assertTrue(any(" restore-rustc-capture " in c for c in miss_cmds))
+            self.assertTrue(any(c.startswith("cargo build") for c in miss_cmds))
+            self.assertTrue(
+                any(" store-rustc-capture " in c and "--best-effort-store" in c for c in miss_cmds)
+            )
+
+            # Symlinked or in-checkout cache dir is ignored fail-closed.
+            sym_cache = tmp_path / "sym-cap-cache"
+            sym_cache.symlink_to(valid_cache)
+            sym_cmds = run_prep(sym_cache, "hit")
+            self.assertFalse(any("restore-rustc-capture" in c for c in sym_cmds))
+            self.assertTrue(any(c.startswith("cargo build") for c in sym_cmds))
+
+            in_checkout = checkout / "nested-cache"
+            in_checkout.mkdir()
+            in_cmds = run_prep(in_checkout, "hit")
+            self.assertFalse(any("restore-rustc-capture" in c for c in in_cmds))
+            self.assertTrue(any(c.startswith("cargo build") for c in in_cmds))
 
     def test_dogfood_behavioral_dispatch_isolates_starnix_zerocopy_and_spec(self) -> None:
         text = SCRIPT.read_text(encoding="utf-8")
