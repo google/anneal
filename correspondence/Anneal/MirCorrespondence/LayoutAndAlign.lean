@@ -3025,9 +3025,10 @@ theorem execCoreCallOp_ptrAdd_spec (m : MirSemantics.MemoryState)
                 MirTy.eq_of_beq h_d, rfl, lay, p', rfl, h_pa, h_v.symm⟩
 
 /-- `evalPtrToPtrCastV2` accepts only raw-pointer inputs, forbids const-to-mut
-casts, rejects unsized thin pointees, requires identical slice element types on
-wide-to-wide casts, and drops slice metadata only when the destination pointee
-is sized. -/
+casts, rejects unsized thin pointees, preserves `(p, len)` verbatim across
+sized slice element types on wide-to-wide casts, and drops slice metadata when
+the destination pointee is sized (wide-to-thin relies on capture and local-type
+admission rather than checking `srcElem` inside `evalPtrToPtrCastV2`). -/
 theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
     (srcTy : MirTy) (srcVal : Val) (castMut : MirAst.Mutability)
     (castPt : MirTy) (res : Val)
@@ -3039,14 +3040,16 @@ theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
       (srcMut = .shared → castMut = .shared) ∧
       isUnsizedTy srcPt = false ∧
       isUnsizedTy castPt = false) ∨
-    (∃ srcMut elem p len,
-      srcTy = .rawPtr srcMut (.slice elem) ∧
-      castPt = .slice elem ∧
+    (∃ srcMut srcElem castElem p len,
+      srcTy = .rawPtr srcMut (.slice srcElem) ∧
+      castPt = .slice castElem ∧
       srcVal = .slicePtr p len ∧
       (srcMut = .shared → castMut = .shared) ∧
+      isUnsizedTy srcElem = false ∧
+      isUnsizedTy castElem = false ∧
       res = .slicePtr p len) ∨
-    (∃ srcMut elem p len,
-      srcTy = .rawPtr srcMut (.slice elem) ∧
+    (∃ srcMut srcElem p len,
+      srcTy = .rawPtr srcMut (.slice srcElem) ∧
       srcVal = .slicePtr p len ∧
       (srcMut = .shared → castMut = .shared) ∧
       isUnsizedTy castPt = false ∧
@@ -3087,15 +3090,19 @@ theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
           cases castPt with
           | slice castElem =>
             dsimp only at h_c
-            cases h_el : MirTy.beq srcElem castElem with
-            | false => rw [h_el] at h_c; cases h_c
-            | true =>
-              rw [h_el] at h_c
-              injection h_c with h_r
-              exact Or.inr (Or.inl ⟨srcMut, srcElem, p, len, rfl,
-                congrArg MirTy.slice (MirTy.eq_of_beq h_el).symm,
-                rfl, h_mut, h_r.symm⟩)
-          | str => dsimp only [isUnsizedTy] at h_c; cases h_c
+            cases h_us : isUnsizedTy srcElem with
+            | true => rw [h_us] at h_c; cases h_c
+            | false =>
+              cases h_uc : isUnsizedTy castElem with
+              | true => rw [h_us, h_uc] at h_c; cases h_c
+              | false =>
+                rw [h_us, h_uc] at h_c
+                injection h_c with h_r
+                exact Or.inr (Or.inl ⟨srcMut, srcElem, castElem, p, len, rfl,
+                  rfl, rfl, h_mut, h_us, h_uc, h_r.symm⟩)
+          | str =>
+            dsimp only [isUnsizedTy] at h_c
+            cases h_c
           | _ =>
             dsimp only [isUnsizedTy] at h_c
             injection h_c with h_r
@@ -3995,6 +4002,39 @@ theorem evalPtrToPtrCastV2_mut_to_shared_witness (pv : PtrVal) :
   dsimp only [evalPtrToPtrCastV2, isConstRawPtrTy, MirAst.Mutability.beq,
     isUnsizedTy]
   rfl
+
+/-- Non-vacuity witness: `evalPtrToPtrCastV2` preserves `(pv, len)` verbatim
+across distinct sized slice element types (`*const [u8] -> *const [u16]` and
+`*mut [u32] -> *const [u8]`). -/
+theorem evalPtrToPtrCastV2_distinct_slice_elem_witness (pv : PtrVal)
+    (len : UInt64) :
+    evalPtrToPtrCastV2 (.rawPtr .shared (.slice (.int .i8 false)))
+        (.slicePtr pv len) (.rawPtr .shared (.slice (.int .i16 false))) =
+      .ok (.slicePtr pv len) ∧
+    evalPtrToPtrCastV2 (.rawPtr .mut (.slice (.int .i32 false)))
+        (.slicePtr pv len) (.rawPtr .shared (.slice (.int .i8 false))) =
+      .ok (.slicePtr pv len) := by
+  exact ⟨rfl, rfl⟩
+
+/-- Non-vacuity witness: `evalPtrOffsetV2` accepts a `usize` count, advances
+within bounds, and faults `.undefined` when `count * elemSize >= isizeMaxBytes`.
+-/
+theorem evalPtrOffsetV2_usize_witness :
+    let m : MirSemantics.MemoryState := {
+      allocations := [{
+        allocId := 1, alignLog2 := 1, mutability := .mut,
+        bytes := [.init 1 none, .init 2 none, .init 3 none, .init 4 none],
+        live := true
+      }],
+      nextAllocId := 2
+    }
+    evalPtrOffsetV2 m 2 ⟨some 1, 0, .isize⟩
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 2⟩) =
+      .ok (.ptr ⟨some 1, 4, .isize⟩) ∧
+    evalPtrOffsetV2 m 1 ⟨some 1, 0, .isize⟩
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 (Nat.pow 2 63)⟩) =
+      .error .undefined := by
+  exact ⟨rfl, rfl⟩
 
 /-- Non-vacuity witness: `resolvePlaceDestV2` succeeds on `.deref` for a `.mut`
 pointer. -/

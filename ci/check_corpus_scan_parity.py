@@ -44,16 +44,17 @@ CORE_SEMANTICS_MODULES: tuple[str, ...] = tuple((
 ).split())
 EXPECTED_ANCHORS = {
     **dict.fromkeys((
-        "binop_arith_bitwise_cmp_unchecked_overflow binop_offset term_call_panic_abort "
-        "term_call_intra_safe_direct_and_local_trait term_call_core_slice_ops "
-        "term_call_sysroot_core_num term_call_core_scalar_cmp_mem_option term_call_alloc_vec_box "
+        "binop_arith_bitwise_cmp_unchecked_overflow binop_offset binop_shl_shr_unchecked "
+        "term_call_panic_abort term_call_intra_safe_direct_and_local_trait "
+        "term_call_core_slice_ops term_call_sysroot_core_num "
+        "term_call_core_scalar_cmp_mem_option term_call_alloc_vec_box "
         "term_drop_v2_admitted cast_box_as_ref ty_option_v2 ty_struct_v2_and_recursive "
         "ty_ref_shared_mut_single_level ty_raw_ptr_single_level"
     ).split(), "SUPPORTED_END_TO_END"),
     "term_call_intra_unsafe_fn_callee": "CAPTURED_ONLY_NO_SEMANTICS",
     "term_call_diverging_other_unsupported": "CAPTURED_ONLY_NO_SEMANTICS",
     **dict.fromkeys((
-        "binop_shl_shr_unchecked term_unwind_and_cleanup_blocks cast_transmute_and_box_as_raw_ptr "
+        "term_unwind_and_cleanup_blocks cast_transmute_and_box_as_raw_ptr "
         "ty_nested_refs_ptrs_mixed_body ty_enum_with_payload_or_uninhabited_or_overaligned"
     ).split(), "FAIL_CLOSED_REFUSED"),
 }
@@ -319,8 +320,8 @@ def check_taxonomy_and_capture_parity(
                      if (vs := lockstep.rust_enum_variants(txt, "BinOp")) is not None]
     if len(binop_matches) != 1:
         raise ParityCheckError("cannot uniquely locate `pub enum BinOp` in ir/")
-    if leaked := sorted(set(binop_matches[0][1]) & {"ShlUnchecked", "ShrUnchecked"}):
-        raise ParityCheckError(f"unchecked shift in ir::BinOp: {leaked}")
+    if missing := sorted({"ShlUnchecked", "ShrUnchecked"} - set(binop_matches[0][1])):
+        raise ParityCheckError(f"unchecked shift missing from ir::BinOp: {missing}")
     fn_matches = []
     for p, ext_s in ext_texts:
         ext = lockstep._strip_comments_and_strings(
@@ -335,10 +336,16 @@ def check_taxonomy_and_capture_parity(
     if len(fn_matches) != 1:
         raise ParityCheckError("cannot uniquely locate `fn bin_op` in extract/")
     body = fn_matches[0][1]
-    if "Err(" not in body or any(
-        bad in body for bad in ("ShlUnchecked", "ShrUnchecked")
+    if not all(
+        tok in body
+        for tok in (
+            "mir::BinOp::ShlUnchecked",
+            "ir::BinOp::ShlUnchecked",
+            "mir::BinOp::ShrUnchecked",
+            "ir::BinOp::ShrUnchecked",
+        )
     ):
-        raise ParityCheckError("extract/ bin_op fail-closed shift mismatch")
+        raise ParityCheckError("extract/ bin_op unchecked shift wiring mismatch")
     return {"construct_count": len(cs),
             "lean_toolchain": data.get("lean_toolchain")}
 

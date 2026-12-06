@@ -184,19 +184,25 @@ class CheckCorpusScanParityTests(unittest.TestCase):
             d = json.loads((tax := r1 / parity.TAXONOMY_REL).read_text())
             for item in d["constructs"]:
                 if item["id"] == "binop_shl_shr_unchecked":
-                    item["status"] = "SUPPORTED_END_TO_END"
-                    item["admissible_for_coverage"] = True
+                    item["status"] = "FAIL_CLOSED_REFUSED"
+                    item["admissible_for_coverage"] = False
             tax.write_text(json.dumps(d), "utf-8")
             with self.assertRaises(parity.ParityCheckError):
                 parity.check_taxonomy_and_capture_parity(r1, tax)
             _copy_subset(r2 := Path(t) / "r2")
             (ir := r2 / "trusted/rustc-capture/src/ir/rvalues.rs").write_text(
-                ir.read_text().replace(
-                    "pub enum BinOp {\n",
-                    "pub enum BinOp {\n  ShlUnchecked,\n", 1))
+                ir.read_text().replace("    ShlUnchecked,\n", "", 1))
             with self.assertRaises(parity.ParityCheckError):
                 parity.check_taxonomy_and_capture_parity(
                     r2, r2 / parity.TAXONOMY_REL)
+            _copy_subset(r2b := Path(t) / "r2b")
+            (ext := r2b / "trusted/rustc-capture/src/extract/rvalues.rs").write_text(
+                ext.read_text().replace(
+                    "        mir::BinOp::ShlUnchecked => ir::BinOp::ShlUnchecked,\n",
+                    "", 1))
+            with self.assertRaises(parity.ParityCheckError):
+                parity.check_taxonomy_and_capture_parity(
+                    r2b, r2b / parity.TAXONOMY_REL)
             _copy_subset(r3 := Path(t) / "r3")
             tax3 = r3 / parity.TAXONOMY_REL
             real_tax = r3 / "real_taxonomy.json"

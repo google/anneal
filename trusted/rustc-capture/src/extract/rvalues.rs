@@ -560,17 +560,18 @@ pub(super) fn cast_kind(kind: mir::CastKind) -> Result<ir::CastKind> {
     }
 }
 
-/// Preserve the ordinary MIR operators. In particular, ordinary shifts use
-/// "RHS.rem_euclid(LHS::BITS)"; the unchecked shift variants have a different
-/// UB contract and remain rejected, while `AddUnchecked`/`SubUnchecked`/
-/// `MulUnchecked` match Lean's `BinOp` UB guards directly. The model interprets
-/// these operators, including signed comparisons, division/remainder UB,
-/// three-way comparison (`Cmp`), unchecked arithmetic, and wrapping or
-/// `(T, bool)` overflowing arithmetic, rather than the adapter.
-/// `Offset` ("The `ptr.offset` operator") "has the same semantics as
-/// [`offset`](pointer::offset), except that the second parameter may be a
-/// `usize` as well"; `ir::Body::try_new` admits only a sized raw-pointer
-/// left operand with an `isize` right operand and matching destination.
+/// Preserve the ordinary MIR operators. Ordinary shifts use
+/// "RHS.rem_euclid(LHS::BITS)"; `ShlUnchecked`/`ShrUnchecked` ("Like `Shl`,
+/// but is UB if the RHS >= LHS::BITS or RHS < 0") and
+/// `AddUnchecked`/`SubUnchecked`/`MulUnchecked` match Lean's `BinOp` UB guards
+/// directly. The model interprets these operators, including signed
+/// comparisons, division/remainder UB, three-way comparison (`Cmp`), unchecked
+/// arithmetic and shifts, and wrapping or `(T, bool)` overflowing arithmetic,
+/// rather than the adapter. `Offset` ("The `ptr.offset` operator") "has the
+/// same semantics as [`offset`](pointer::offset), except that the second
+/// parameter may be a `usize` as well"; `ir::Body::try_new` admits a sized
+/// raw-pointer left operand with an `isize` or `usize` right operand and
+/// matching destination.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1621-L1708
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1410-L1411
 pub(super) fn bin_op(op: mir::BinOp) -> Result<ir::BinOp> {
@@ -579,7 +580,9 @@ pub(super) fn bin_op(op: mir::BinOp) -> Result<ir::BinOp> {
         mir::BinOp::BitOr => ir::BinOp::BitOr,
         mir::BinOp::BitXor => ir::BinOp::BitXor,
         mir::BinOp::Shl => ir::BinOp::Shl,
+        mir::BinOp::ShlUnchecked => ir::BinOp::ShlUnchecked,
         mir::BinOp::Shr => ir::BinOp::Shr,
+        mir::BinOp::ShrUnchecked => ir::BinOp::ShrUnchecked,
         mir::BinOp::Add => ir::BinOp::Add,
         mir::BinOp::Sub => ir::BinOp::Sub,
         mir::BinOp::Mul => ir::BinOp::Mul,
@@ -599,7 +602,6 @@ pub(super) fn bin_op(op: mir::BinOp) -> Result<ir::BinOp> {
         mir::BinOp::Ge => ir::BinOp::Ge,
         mir::BinOp::Cmp => ir::BinOp::Cmp,
         mir::BinOp::Offset => ir::BinOp::Offset,
-        other => return Err(format!("unsupported binary operator: {other:?}")),
     })
 }
 

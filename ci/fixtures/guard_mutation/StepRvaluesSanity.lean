@@ -99,8 +99,9 @@ noncomputable def v2DeadAlloc : Allocation :=
 
 /-- Anti-overreach canary for `step_v2_ptr_cast_const_to_mut`: `PtrToPtr`
 casts that do not add mutability (`*mut u32` to `*const u32`, `*mut u32` to
-`*mut u8`, `*const u32` to `*const u8`, and `*mut [u8]` to `*const [u8]`)
-still succeed. -/
+`*mut u8`, `*const u32` to `*const u8`, `*mut [u8]` to `*const [u8]`,
+`*const [u8]` to `*const [u16]`, `*mut [u32]` to `*const [u8]`, and wide-to-thin
+`*const [u16]` to `*const u8`) still succeed preserving `(ptr, len)`. -/
 theorem positive_step_v2_ptr_cast_keeps_or_drops_mut :
     (match evalPtrToPtrCastV2 (.rawPtr .mut (.int .i32 false))
         (.ptr ⟨some 1, 0, .isize⟩) (.rawPtr .shared (.int .i32 false)) with
@@ -117,8 +118,36 @@ theorem positive_step_v2_ptr_cast_keeps_or_drops_mut :
     (match evalPtrToPtrCastV2 (.rawPtr .mut (.slice (.int .i8 false)))
         (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .shared (.slice (.int .i8 false))) with
      | .ok (.slicePtr ⟨some 1, 0, .isize⟩ 4) => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .shared (.slice (.int .i8 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .shared (.slice (.int .i16 false))) with
+     | .ok (.slicePtr ⟨some 1, 0, .isize⟩ 4) => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .mut (.slice (.int .i32 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .shared (.slice (.int .i8 false))) with
+     | .ok (.slicePtr ⟨some 1, 0, .isize⟩ 4) => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .shared (.slice (.int .i16 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .shared (.int .i8 false)) with
+     | .ok (.ptr ⟨some 1, 0, .isize⟩) => True
      | _ => False) :=
-  ⟨trivial, trivial, trivial, trivial⟩
+  ⟨trivial, trivial, trivial, trivial, trivial, trivial, trivial⟩
+
+/-- Anti-overreach canary: `evalRvalueV2 .offset` with a `usize` count succeeds
+within bounds. -/
+theorem positive_step_v2_offset_usize :
+    (match evalRvalueV2
+        [.rawPtr .shared (.int .i16 false), .rawPtr .shared (.int .i16 false),
+          .int .isize false]
+        [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+          .immediate (some (v2UsizeVal 2))]
+        (v2MemOf v2MutInit4Alloc)
+        (.rawPtr .shared (.int .i16 false))
+        (.binaryOp .offset (.copy { localId := 1, projection := [] })
+          (.copy { localId := 2, projection := [] })) with
+     | .ok (.ptr ⟨some 1, 4, .isize⟩, _, _) => True
+     | _ => False) :=
+  trivial
 
 /-- Anti-overreach canary: `&raw const *p` through the same `*const u8`
 still succeeds. -/

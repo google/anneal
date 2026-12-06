@@ -89,13 +89,23 @@ fn ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut() {
     let u8_slice = Ty::Slice {
         elem: Box::new(u8_ty.clone()),
     };
+    let u16_ty = Ty::Int(IntTy {
+        width: IntWidth::I16,
+        signed: false,
+    });
+    let u16_slice = Ty::Slice {
+        elem: Box::new(u16_ty.clone()),
+    };
     let slice = |mutability| raw(mutability, &u8_slice);
+    let slice16 = |mutability| raw(mutability, &u16_slice);
     for (src, dst) in [
         (Mutability::Mut, Mutability::Shared),
         (Mutability::Mut, Mutability::Mut),
         (Mutability::Shared, Mutability::Shared),
     ] {
         check_cast_types(CastKind::PtrToPtr, &slice(src), &slice(dst), &slice(dst)).unwrap();
+        check_cast_types(CastKind::PtrToPtr, &slice(src), &slice16(dst), &slice16(dst)).unwrap();
+        check_cast_types(CastKind::PtrToPtr, &slice16(src), &slice(dst), &slice(dst)).unwrap();
     }
     let err = check_cast_types(
         CastKind::PtrToPtr,
@@ -105,6 +115,60 @@ fn ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut() {
     )
     .unwrap_err();
     assert!(err.contains("`*const T` to `*mut T`"), "{err}");
+    let err = check_cast_types(
+        CastKind::PtrToPtr,
+        &slice(Mutability::Shared),
+        &slice16(Mutability::Mut),
+        &slice16(Mutability::Mut),
+    )
+    .unwrap_err();
+    assert!(err.contains("`*const T` to `*mut T`"), "{err}");
+    // Unsized slice element (`[str]`) and `OverflowPair` slice element stay
+    // refused.
+    let unsized_slice = raw(
+        Mutability::Shared,
+        &Ty::Slice {
+            elem: Box::new(Ty::Str),
+        },
+    );
+    assert!(
+        check_cast_types(
+            CastKind::PtrToPtr,
+            &unsized_slice,
+            &slice(Mutability::Shared),
+            &slice(Mutability::Shared),
+        )
+        .is_err()
+    );
+    assert!(
+        check_cast_types(
+            CastKind::PtrToPtr,
+            &slice(Mutability::Shared),
+            &unsized_slice,
+            &unsized_slice,
+        )
+        .is_err()
+    );
+    assert!(
+        check_cast_types(CastKind::PtrToPtr, &unsized_slice, &const_u8, &const_u8).is_err()
+    );
+    let overflow_slice = raw(
+        Mutability::Shared,
+        &Ty::Slice {
+            elem: Box::new(Ty::OverflowPair(IntTy {
+                width: IntWidth::I8,
+                signed: false,
+            })),
+        },
+    );
+    let err = check_cast_types(
+        CastKind::PtrToPtr,
+        &slice(Mutability::Shared),
+        &overflow_slice,
+        &overflow_slice,
+    )
+    .unwrap_err();
+    assert!(err.contains("overflow pair"), "{err}");
     // Wide-to-thin metadata drop (`*const/*mut [T]` -> sized thin ptr).
     check_cast_types(CastKind::PtrToPtr, &slice(Mutability::Shared), &const_u8, &const_u8)
         .unwrap();
@@ -122,6 +186,95 @@ fn ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut() {
         let err =
             check_cast_types(CastKind::PtrToPtr, &reference, &const_u8, &const_u8).unwrap_err();
         assert!(err.contains("PtrToPtr cast from reference"), "{err}");
+    }
+}
+
+#[test]
+fn binop_offset_and_unchecked_shift_type_checks() {
+    let u8_ty = Ty::Int(IntTy {
+        width: IntWidth::I8,
+        signed: false,
+    });
+    let u32_ty = Ty::Int(IntTy {
+        width: IntWidth::I32,
+        signed: false,
+    });
+    let i8_ty = Ty::Int(IntTy {
+        width: IntWidth::I8,
+        signed: true,
+    });
+    let isize_ty = Ty::Int(IntTy {
+        width: IntWidth::Isize,
+        signed: true,
+    });
+    let usize_ty = Ty::Int(IntTy {
+        width: IntWidth::Isize,
+        signed: false,
+    });
+    let const_u8 = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(u8_ty.clone()),
+    };
+    let mut_u8 = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(u8_ty.clone()),
+    };
+    let const_slice = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice {
+            elem: Box::new(u8_ty.clone()),
+        }),
+    };
+
+    // `BinOp::Offset` admits both `isize` and `usize` RHS on sized raw pointers
+    // and validates cleanly through `Body::try_new` as a Profile v2 body.
+    check_binary_types(BinOp::Offset, &const_u8, &isize_ty, &const_u8).unwrap();
+    check_binary_types(BinOp::Offset, &const_u8, &usize_ty, &const_u8).unwrap();
+    check_binary_types(BinOp::Offset, &mut_u8, &usize_ty, &mut_u8).unwrap();
+    let offset_usize_body = Body::try_new(
+        2,
+        true,
+        vec![const_u8.clone(), const_u8.clone(), usize_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Binary {
+                    op: BinOp::Offset,
+                    left: Operand::Copy { local: 1 },
+                    right: Operand::Copy { local: 2 },
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::offset_usize_body".into(),
+    )
+    .expect("BinOp::Offset with usize RHS must validate in Body::try_new");
+    assert!(offset_usize_body.profile_v2_trigger().is_some());
+    assert!(check_binary_types(BinOp::Offset, &const_u8, &u32_ty, &const_u8).is_err());
+    assert!(
+        check_binary_types(
+            BinOp::Offset,
+            &const_u8,
+            &Ty::NonZero(IntTy {
+                width: IntWidth::Isize,
+                signed: false,
+            }),
+            &const_u8,
+        )
+        .is_err()
+    );
+    assert!(check_binary_types(BinOp::Offset, &const_slice, &usize_ty, &const_slice).is_err());
+    assert!(check_binary_types(BinOp::Offset, &const_u8, &usize_ty, &mut_u8).is_err());
+
+    // `BinOp::ShlUnchecked` / `ShrUnchecked` admit any integer RHS width and
+    // require destination type to equal LHS integer type.
+    for op in [BinOp::ShlUnchecked, BinOp::ShrUnchecked] {
+        check_binary_types(op, &u32_ty, &u32_ty, &u32_ty).unwrap();
+        check_binary_types(op, &u32_ty, &u8_ty, &u32_ty).unwrap();
+        check_binary_types(op, &u32_ty, &i8_ty, &u32_ty).unwrap();
+        assert!(check_binary_types(op, &u32_ty, &Ty::Bool, &u32_ty).is_err());
+        assert!(check_binary_types(op, &u32_ty, &u8_ty, &u8_ty).is_err());
+        assert!(check_binary_types(op, &Ty::Bool, &u8_ty, &Ty::Bool).is_err());
     }
 }
 

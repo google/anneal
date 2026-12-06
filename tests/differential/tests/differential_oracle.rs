@@ -485,6 +485,8 @@ mod drop_cleanup_abort_probes;
 mod prov_scalar_and_ptr_splice_probes;
 #[path = "differential_oracle/ptr_read_unaligned_ctfe_litmus.rs"]
 mod ptr_read_unaligned_ctfe_litmus;
+#[path = "differential_oracle/rvalues_v2_widening_litmus.rs"]
+mod rvalues_v2_widening_litmus;
 #[path = "differential_oracle/stage2_auth_probe.rs"]
 mod stage2_auth_probe;
 #[path = "differential_oracle/stage2_shrinker.rs"]
@@ -538,4 +540,9 @@ fn raw_address_of_ptr_and_ref_struct_ctfe_fail_closed_probes_pass_live() {
 #[test]
 fn drop_and_cleanup_abort_differential_probes_pass_live() {
     drop_cleanup_abort_probes::drop_and_cleanup_abort_differential_probes_pass_live();
+}
+
+#[test]
+fn rvalues_v2_widening_differential_probes_pass_live() {
+    rvalues_v2_widening_litmus::rvalues_v2_widening_differential_probes_pass_live();
 }

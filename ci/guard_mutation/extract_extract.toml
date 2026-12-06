@@ -360,31 +360,22 @@ pub unsafe fn selected() {
 expected_baseline_diagnostic = "unsupported terminator"
 
 [[guards]]
-guard_id = "extract_reject_unchecked_binop"
+guard_id = "extract_preserve_shl_unchecked_binop"
 target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
-mode = "capture"
-description = "bin_op() rejects unchecked shift operators (ShlUnchecked)"
-anchor = "        other => return Err(format!(\"unsupported binary operator: {other:?}\")),"
-replacement = """
-        mir::BinOp::ShlUnchecked => ir::BinOp::Shl,
-        other => return Err(format!("unsupported binary operator: {other:?}")),"""
-negative_source = """
-#![feature(no_core, lang_items, intrinsics)]
-#![allow(internal_features)]
-#![no_core]
-#[lang = "pointee_sized"] pub trait PointeeSized {}
-#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}
-#[lang = "sized"] pub trait Sized: MetaSized {}
-#[lang = "copy"] pub trait Copy {}
-impl Copy for u32 {}
-#[rustc_intrinsic]
-pub unsafe fn unchecked_shl<T: Copy, U: Copy>(x: T, y: U) -> T;
-pub unsafe fn selected(a: u32, b: u32) -> u32 {
-    unsafe { unchecked_shl(a, b) }
-}
-"""
-expected_baseline_diagnostic = "unsupported binary operator: ShlUnchecked"
-stdlib_crate = "core"
+mode = "unit"
+description = "bin_op() preserves mir::BinOp::ShlUnchecked instead of downgrading it to wrapping ir::BinOp::Shl"
+anchor = "        mir::BinOp::ShlUnchecked => ir::BinOp::ShlUnchecked,"
+replacement = "        mir::BinOp::ShlUnchecked => ir::BinOp::Shl,"
+unit_test_name = "extract::tests::operator_and_cast_extractors_admit_modeled_variants_and_refuse_others"
+
+[[guards]]
+guard_id = "extract_preserve_shr_unchecked_binop"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
+mode = "unit"
+description = "bin_op() preserves mir::BinOp::ShrUnchecked instead of downgrading it to wrapping ir::BinOp::Shr"
+anchor = "        mir::BinOp::ShrUnchecked => ir::BinOp::ShrUnchecked,"
+replacement = "        mir::BinOp::ShrUnchecked => ir::BinOp::Shr,"
+unit_test_name = "extract::tests::operator_and_cast_extractors_admit_modeled_variants_and_refuse_others"
 
 [[guards]]
 guard_id = "extract_reject_transmute_cast"

@@ -125,7 +125,8 @@ noncomputable def isConstRawPtrTy : MirTy → Bool
   | _ => false
 
 /-- Check pointer-to-pointer cast compatibility in Profile v2 (preserving
-provenance while disallowing forging references or mismatched slice elements).
+provenance while disallowing forging references or unsized pointee/element
+mismatches).
 
 `CastKind::PtrToPtr` is the identity on the pointer value whenever source and
 target have the same size
@@ -138,15 +139,18 @@ target have the same size
 >     // changed.
 >     return interp_ok(ImmTy::from_immediate(**src, cast_to));"
 
-Profile v2 supports thin-to-thin casts, wide `[E]`-to-`[E]` casts with
-the same element type (preserving address, provenance, and length), and
-wide-to-thin casts from `*const/*mut [T]` to a sized pointee `U` (dropping
-slice metadata and returning the thin pointer with the same address and
-provenance, matching `cast.rs:201-207`, `rust-lang/rust`
-`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Casting to an unsized target
-with mismatched metadata fails closed with `.unsupported`. Only raw-pointer
-sources are accepted, because MIR never expresses a reference-to-raw
-conversion as a cast (see `CastKind.ptrToPtr`).
+Profile v2 supports thin-to-thin casts, wide `[T]`-to-`[U]` casts across
+admitted sized element types (preserving address, provenance, and raw element
+count `len` verbatim without rescaling by element size, matching
+`cast.rs:197-200`), and wide-to-thin casts from `*const/*mut [T]` to a sized
+pointee `U` (dropping slice metadata and returning the thin pointer with the
+same address and provenance, matching `cast.rs:201-207`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`; wide-to-thin relies on capture and
+local-type admission for well-formed slice element types rather than inspecting
+`T` inside `evalPtrToPtrCastV2`). Casting to an unsized target with mismatched
+metadata or an unsized slice element on wide-to-wide casts fails closed with
+`.unsupported`. Only raw-pointer sources are accepted, because MIR never
+expresses a reference-to-raw conversion as a cast (see `CastKind.ptrToPtr`).
 
 A `*const T` to `*mut T` cast also fails closed with `.unsupported`. Profile
 v2 models no aliasing rules, and `allocateStack` makes every local's
@@ -181,12 +185,15 @@ noncomputable def evalPtrToPtrCastV2 (srcTy : MirTy) (srcVal : Val)
       | .rawPtr _ (.slice srcElem), .slicePtr p len =>
         match castPt with
         | .slice castElem =>
-          if MirTy.beq srcElem castElem then
-            .ok (.slicePtr p len)
-          else
+          if isUnsizedTy srcElem || isUnsizedTy castElem then
             .error .unsupported
+          else
+            .ok (.slicePtr p len)
         | _ =>
-          if isUnsizedTy castPt then .error .unsupported else .ok (.ptr p)
+          if isUnsizedTy castPt then
+            .error .unsupported
+          else
+            .ok (.ptr p)
       | _, _ => .error .unsupported
   | _ => .error .unsupported
 
@@ -913,10 +920,11 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
               match evalOperandToSlotV2 bodyLocals locals1 mem1 rhs with
               | .error k => .error k
               | .ok (_, none, _, _) => .error .undefined
-              | .ok (_, some rVal, locals2, mem2) =>
+              | .ok (.int .isize _, some rVal, locals2, mem2) =>
                 match evalPtrOffsetV2 mem2 lay.size p rVal with
                 | .error k => .error k
                 | .ok res => .ok (res, locals2, mem2)
+              | .ok (_, some _, _, _) => .error .unsupported
         | _ => .error .unsupported
       | some _ => .error .unsupported
   | .binaryOp op lhs rhs =>

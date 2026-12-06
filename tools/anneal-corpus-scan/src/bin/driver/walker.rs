@@ -250,7 +250,8 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
         match (*src.kind(), *dst.kind()) {
             (ty::RawPtr(_, Mutability::Not), ty::RawPtr(_, Mutability::Mut)) => false,
             (ty::RawPtr(s, _), ty::RawPtr(d, _)) => match (*s.kind(), *d.kind()) {
-                (ty::Slice(e1), ty::Slice(e2)) => e1 == e2,
+                (ty::Slice(e1), ty::Slice(e2)) => self.sized(e1) && self.sized(e2),
+                (ty::Slice(e), _) => self.sized(e) && self.sized(d),
                 _ => self.sized(s) && self.sized(d),
             },
             _ => false,
@@ -793,13 +794,12 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                     BO::Offset => {
                         if !lt.is_raw_ptr()
                             || !lt.builtin_deref(true).is_some_and(|pt| self.sized(pt))
-                            || rt != self.tcx.types.isize
+                            || (rt != self.tcx.types.isize && rt != self.tcx.types.usize)
                         {
                             self.blk("core_ptr_ops_unmodeled");
                         }
                         self.uop(UnsafeCls::RawPtrDeref, "binop_offset", sp);
                     }
-                    BO::ShlUnchecked | BO::ShrUnchecked => self.blk("binop_shl_shr_unchecked"),
                     BO::Eq | BO::Ne | BO::Lt | BO::Le | BO::Gt | BO::Ge | BO::Cmp
                         if lt.is_raw_ptr() =>
                     {
@@ -891,9 +891,6 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                     | AK::RemainderByZero(_)
                     | AK::MisalignedPointerDereference { .. }
                     | AK::NullPointerDereference => {}
-                    AK::Overflow(BO::ShlUnchecked | BO::ShrUnchecked, ..) => {
-                        self.blk("binop_shl_shr_unchecked")
-                    }
                     AK::Overflow(op, ..) if !matches!(op, BO::Offset) => {}
                     _ => self.blk("crate_tainted_errors_and_mir_phase"),
                 }

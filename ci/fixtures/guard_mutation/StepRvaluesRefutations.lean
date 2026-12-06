@@ -47,8 +47,9 @@ theorem refute_step_v2_offset_dst_type :
   trivial
 
 /-- Guard `step_v2_ptr_cast_const_to_mut`: `PtrToPtr` casts from `*const u32`
-to `*mut u32` and from `*const [u8]` to `*mut [u8]` fail closed, so
-`&raw const x as *mut u32` cannot write to an immutable binding `x`. -/
+to `*mut u32`, from `*const [u8]` to `*mut [u8]`, and from `*const [u8]` to
+`*mut [u16]` fail closed, so `&raw const x as *mut T` cannot write to an
+immutable binding `x`. -/
 theorem refute_step_v2_ptr_cast_const_to_mut :
     (match evalRvalueV2
         [.unit, .rawPtr .shared (.int .i32 false), .rawPtr .mut (.int .i32 false)]
@@ -69,8 +70,12 @@ theorem refute_step_v2_ptr_cast_const_to_mut :
     (match evalPtrToPtrCastV2 (.rawPtr .shared (.slice (.int .i8 false)))
         (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .mut (.slice (.int .i8 false))) with
      | .error .unsupported => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .shared (.slice (.int .i8 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .mut (.slice (.int .i16 false))) with
+     | .error .unsupported => True
      | _ => False) :=
-  ⟨trivial, trivial⟩
+  ⟨trivial, trivial, trivial⟩
 
 /-- Guard `step_v2_raw_borrow_mut_through_const`: `&raw mut *p` through a
 `*const u8` faults with `.undefined` instead of yielding a `*mut u8`. -/
@@ -1012,5 +1017,43 @@ theorem refute_step_v2_raw_address_of_ptr_struct_leak :
      | .ok (.ptr p, _, _) => p.allocId = some 3 ∧ p.offsetBytes = 0
      | _ => False) :=
   ⟨rfl, rfl, rfl, ⟨rfl, rfl⟩⟩
+
+/-- Guard `step_v2_ptr_cast_slice_unsized_elem`: `evalPtrToPtrCastV2` rejects
+unsized slice element types (`.str`) on wide-to-wide slice casts. -/
+theorem refute_step_v2_ptr_cast_slice_unsized_elem :
+    (match evalPtrToPtrCastV2 (.rawPtr .shared (.slice .str))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 2)
+        (.rawPtr .shared (.slice (.int .i8 false))) with
+     | .error .unsupported => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .shared (.slice (.int .i8 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 2)
+        (.rawPtr .shared (.slice .str)) with
+     | .error .unsupported => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-- Guard `step_v2_offset_rhs_int_ty`: `evalRvalueV2 .offset` rejects a
+`NonZero<usize>` RHS even though its runtime value is a `.scalar` of width
+`.isize`. -/
+theorem refute_step_v2_offset_rhs_int_ty :
+    (match evalRvalueV2
+        [.rawPtr .shared (.int .i8 false), .rawPtr .shared (.int .i8 false),
+          .nonZero .isize false]
+        [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+          .immediate (some (v2UsizeVal 1))]
+        { allocations := [{
+            allocId := 1
+            alignLog2 := 0
+            mutability := .mut
+            bytes := [.init 0 none, .init 0 none]
+            live := true
+          }], nextAllocId := 2 }
+        (.rawPtr .shared (.int .i8 false))
+        (.binaryOp .offset (.copy { localId := 1, projection := [] })
+          (.copy { localId := 2, projection := [] })) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
 
 end GuardMutation

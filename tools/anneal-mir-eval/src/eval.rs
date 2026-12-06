@@ -5249,13 +5249,26 @@ fn eval_ptr_to_ptr_cast_v2(src_ty: &Ty, src_val: Val, cast_ty: &Ty) -> Result<Va
         }
         (Ty::RawPtr { pointee: src_pt, .. }, Val::SlicePtr { ptr, len }) => {
             match (src_pt.as_ref(), cast_pt.as_ref()) {
-                (Ty::Slice { elem: src_elem }, Ty::Slice { elem: cast_elem })
-                    if src_elem.structural_eq(cast_elem) =>
-                {
-                    Ok(Val::SlicePtr { ptr, len })
+                (Ty::Slice { elem: src_elem }, Ty::Slice { elem: cast_elem }) => {
+                    if src_elem.is_unsized() || cast_elem.is_unsized() {
+                        Err(FaultDetail::unsupported(
+                            "wide PtrToPtr cast requires sized slice element types",
+                        ))
+                    } else {
+                        Ok(Val::SlicePtr { ptr, len })
+                    }
+                }
+                (Ty::Slice { .. }, _) => {
+                    if cast_pt.is_unsized() {
+                        Err(FaultDetail::unsupported(
+                            "wide-to-thin PtrToPtr cast requires sized target pointee",
+                        ))
+                    } else {
+                        Ok(Val::Ptr(ptr))
+                    }
                 }
                 _ => Err(FaultDetail::unsupported(
-                    "wide PtrToPtr cast requires matching slice element types",
+                    "wide PtrToPtr cast requires slice pointer source",
                 )),
             }
         }
@@ -5798,7 +5811,7 @@ fn eval_rvalue_v2(
             let Some(lay) = layout_of_ty(pointee, true) else {
                 return Err(FaultDetail::unsupported("Offset pointee has no Profile v2 layout"));
             };
-            let (_, rhs_slot) =
+            let (rhs_ty, rhs_slot) =
                 eval_operand_to_slot_v2(body_locals, locals, moved, mem, right, endian)?;
             let ReadSlotVal::Init(rhs_val) = rhs_slot else {
                 let ReadSlotVal::Uninit(class) = rhs_slot else { unreachable!() };
@@ -5807,6 +5820,11 @@ fn eval_rvalue_v2(
                     "Offset reading uninitialized count",
                 ));
             };
+            if !matches!(rhs_ty, Ty::Int(IntTy { width: IntWidth::Isize, .. })) {
+                return Err(FaultDetail::unsupported(
+                    "Offset count operand must be isize or usize",
+                ));
+            }
             eval_ptr_offset_v2(mem, lay.size, p, &rhs_val)
         }
         Rvalue::Binary { op, left, right } => {

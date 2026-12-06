@@ -284,7 +284,7 @@ impl LiveV2Env {
         }
     }
 
-    fn compile_lean_to_olean(
+    pub(super) fn compile_lean_to_olean(
         &self,
         work_dir: &Path,
         root_dir: &Path,

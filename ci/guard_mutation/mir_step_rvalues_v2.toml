@@ -975,3 +975,42 @@ fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_raw_address_of_ptr_struct_leak"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_cast_slice_unsized_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalPtrToPtrCastV2 rejects unsized slice element types on wide-to-wide casts"
+anchor = '''
+        | .slice castElem =>
+          if isUnsizedTy srcElem || isUnsizedTy castElem then
+            .error .unsupported'''
+replacement = '''
+        | .slice castElem =>
+          if false then
+            .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ptr_cast_slice_unsized_elem"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_offset_rhs_int_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .offset requires an isize or usize RHS type (rejecting NonZero<usize>)"
+anchor = '''
+              | .ok (.int .isize _, some rVal, locals2, mem2) =>
+                match evalPtrOffsetV2 mem2 lay.size p rVal with
+                | .error k => .error k
+                | .ok res => .ok (res, locals2, mem2)
+              | .ok (_, some _, _, _) => .error .unsupported'''
+replacement = '''
+              | .ok (_, some rVal, locals2, mem2) =>
+                match evalPtrOffsetV2 mem2 lay.size p rVal with
+                | .error k => .error k
+                | .ok res => .ok (res, locals2, mem2)'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_offset_rhs_int_ty"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false

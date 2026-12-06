@@ -702,7 +702,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                 return Err("unsupported rvalue `CopyForDeref` in family capture".into());
             }
             mir::Rvalue::BinaryOp(op, values) => FamilyRvalue::Binary {
-                op: translate_bin_op(*op)?,
+                op: translate_bin_op(*op),
                 left: self.lower_operand(local_decls, &values.0)?,
                 right: self.lower_operand(local_decls, &values.1)?,
             },
@@ -3243,13 +3243,15 @@ fn translate_cast_kind(kind: mir::CastKind) -> Result<ir::CastKind, String> {
     }
 }
 
-fn translate_bin_op(op: mir::BinOp) -> Result<ir::BinOp, String> {
-    Ok(match op {
+fn translate_bin_op(op: mir::BinOp) -> ir::BinOp {
+    match op {
         mir::BinOp::BitAnd => ir::BinOp::BitAnd,
         mir::BinOp::BitOr => ir::BinOp::BitOr,
         mir::BinOp::BitXor => ir::BinOp::BitXor,
         mir::BinOp::Shl => ir::BinOp::Shl,
+        mir::BinOp::ShlUnchecked => ir::BinOp::ShlUnchecked,
         mir::BinOp::Shr => ir::BinOp::Shr,
+        mir::BinOp::ShrUnchecked => ir::BinOp::ShrUnchecked,
         mir::BinOp::Add => ir::BinOp::Add,
         mir::BinOp::Sub => ir::BinOp::Sub,
         mir::BinOp::Mul => ir::BinOp::Mul,
@@ -3269,14 +3271,13 @@ fn translate_bin_op(op: mir::BinOp) -> Result<ir::BinOp, String> {
         mir::BinOp::Ge => ir::BinOp::Ge,
         mir::BinOp::Cmp => ir::BinOp::Cmp,
         mir::BinOp::Offset => ir::BinOp::Offset,
-        other => return Err(format!("unsupported binary operator `{other:?}`")),
-    })
+    }
 }
 
 fn translate_assert_msg(msg: &mir::AssertMessage<'_>) -> Result<ir::AssertKind, String> {
     Ok(match msg {
         mir::AssertKind::Overflow(op, _, _) => {
-            ir::AssertKind::Overflow { op: translate_bin_op(*op)? }
+            ir::AssertKind::Overflow { op: translate_bin_op(*op) }
         }
         mir::AssertKind::OverflowNeg(_) => ir::AssertKind::OverflowNeg,
         mir::AssertKind::DivisionByZero(_) => ir::AssertKind::DivByZero,

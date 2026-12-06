@@ -459,6 +459,10 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
     );
 
     for (mir_op, expected) in [
+        (mir::BinOp::Shl, ir::BinOp::Shl),
+        (mir::BinOp::ShlUnchecked, ir::BinOp::ShlUnchecked),
+        (mir::BinOp::Shr, ir::BinOp::Shr),
+        (mir::BinOp::ShrUnchecked, ir::BinOp::ShrUnchecked),
         (mir::BinOp::AddUnchecked, ir::BinOp::AddUnchecked),
         (mir::BinOp::SubUnchecked, ir::BinOp::SubUnchecked),
         (mir::BinOp::MulUnchecked, ir::BinOp::MulUnchecked),
@@ -490,13 +494,6 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
     }
     assert!(parse_sysroot_num_path("core::num::<impl u16>::saturating_add").is_none());
     assert!(parse_sysroot_num_path("core::num::<impl f32>::unchecked_add").is_none());
-    for refused_bin in [
-        mir::BinOp::ShlUnchecked,
-        mir::BinOp::ShrUnchecked,
-    ] {
-        let err = bin_op(refused_bin).unwrap_err();
-        assert!(err.contains("unsupported binary operator"), "{err}");
-    }
 }
 
 #[test]

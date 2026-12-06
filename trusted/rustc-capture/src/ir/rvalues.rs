@@ -143,7 +143,9 @@ pub enum BinOp {
     BitOr,
     BitXor,
     Shl,
+    ShlUnchecked,
     Shr,
+    ShrUnchecked,
     Add,
     Sub,
     Mul,
@@ -329,7 +331,7 @@ impl Statement {
 /// `Trusted.MirSemantics.evalBinOp` and `writePlace`.
 pub(super) fn check_binary_types(op: BinOp, l_ty: &Ty, r_ty: &Ty, dst_ty: &Ty) -> Result<(), String> {
     match op {
-        BinOp::Shl | BinOp::Shr => match (l_ty, r_ty) {
+        BinOp::Shl | BinOp::ShlUnchecked | BinOp::Shr | BinOp::ShrUnchecked => match (l_ty, r_ty) {
             (Ty::Int(l_ity), Ty::Int(_)) if *dst_ty == Ty::Int(*l_ity) => Ok(()),
             _ => Err(format!(
                 "invalid shift operand or destination types: ({l_ty:?}, {r_ty:?}) -> {dst_ty:?}"
@@ -399,8 +401,12 @@ pub(super) fn check_binary_types(op: BinOp, l_ty: &Ty, r_ty: &Ty, dst_ty: &Ty) -
                 ))
             }
         }
+        // `BinOp::Offset` accepts an `isize` or `usize` element count
+        // ("This uses the same type as `right`, which can be `isize` or
+        // `usize`.").
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/operator.rs#L321-L342
         BinOp::Offset => match (l_ty, r_ty) {
-            (Ty::RawPtr { pointee, .. }, Ty::Int(IntTy { width: IntWidth::Isize, signed: true }))
+            (Ty::RawPtr { pointee, .. }, Ty::Int(IntTy { width: IntWidth::Isize, .. }))
                 if pointee.is_sized() && dst_ty == l_ty =>
             {
                 Ok(())
@@ -487,9 +493,10 @@ pub(super) fn refuse_overflow_pair_pointee(pointee: &Ty, what: &str) -> Result<(
 ///
 /// `PtrToPtr` matches `ptr_to_ptr` ("Thin or wide pointer that just has the
 /// ptr kind of target type changed" plus wide-to-thin metadata drop to a sized
-/// target), admitting only raw-pointer sources with both pointees sized, both
-/// the same slice, or a slice wide pointer cast to a sized pointee, and
-/// never a `*const T` to `*mut T` cast, mirroring
+/// target), admitting only raw-pointer sources with both pointees sized, two
+/// slices with admitted sized element types (preserving `(ptr, len)` verbatim
+/// without rescaling `len`), or a slice wide pointer with a sized element cast
+/// to a sized pointee, and never a `*const T` to `*mut T` cast, mirroring
 /// `Trusted.MirSemantics.evalPtrToPtrCastV2`:
 /// Profile v2 models no aliasing rules, and that cast is how a body could
 /// write to an immutable binding. Reference sources stay
@@ -545,8 +552,15 @@ pub(super) fn check_cast_types(kind: CastKind, src_ty: &Ty, cast_ty: &Ty, dst_ty
             (pt @ Ty::OverflowPair(_), _) | (_, pt @ Ty::OverflowPair(_)) => {
                 refuse_overflow_pair_pointee(pt, "PtrToPtr cast")
             }
-            (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) if e1 == e2 => Ok(()),
-            (Ty::Slice { .. }, d) if d.is_sized() => Ok(()),
+            (Ty::Slice { elem }, _) | (_, Ty::Slice { elem })
+                if matches!(elem.as_ref(), Ty::OverflowPair(_)) =>
+            {
+                refuse_overflow_pair_pointee(elem, "PtrToPtr cast slice element")
+            }
+            (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) if e1.is_sized() && e2.is_sized() => {
+                Ok(())
+            }
+            (Ty::Slice { elem }, d) if elem.is_sized() && d.is_sized() => Ok(()),
             (s, d) if s.is_sized() && d.is_sized() => Ok(()),
             _ => Err(format!(
                 "unsupported PtrToPtr cast from {src_ty:?} to {cast_ty:?}"

@@ -255,3 +255,36 @@ replacement = """
                 return Err("NonZero constant must be non-zero".into());
             }"""
 unit_test_name = "ir::tests::core_scalar_slice_and_size_of_signature_guards"
+
+[[guards]]
+guard_id = "extract_ir_ptr_to_ptr_slice_unsized_elem"
+target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
+mode = "unit"
+description = "check_cast_types requires both slice element types to be sized on wide-to-wide PtrToPtr casts"
+anchor = "            (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) if e1.is_sized() && e2.is_sized() => {"
+replacement = "            (Ty::Slice { elem: _ }, Ty::Slice { elem: _ }) => {"
+unit_test_name = "ir::tests::body_places::ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut"
+
+[[guards]]
+guard_id = "extract_ir_ptr_to_ptr_slice_overflow_pair_elem"
+target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
+mode = "unit"
+description = "check_cast_types refuses OverflowPair slice elements on PtrToPtr casts"
+anchor = """
+            (Ty::Slice { elem }, _) | (_, Ty::Slice { elem })
+                if matches!(elem.as_ref(), Ty::OverflowPair(_)) =>
+            {
+                refuse_overflow_pair_pointee(elem, "PtrToPtr cast slice element")
+            }"""
+replacement = """
+            (Ty::Slice { elem: _ }, _) | (_, Ty::Slice { elem: _ }) if false => Ok(()),"""
+unit_test_name = "ir::tests::body_places::ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut"
+
+[[guards]]
+guard_id = "extract_ir_offset_rhs_pointer_width"
+target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
+mode = "unit"
+description = "check_binary_types requires isize or usize (IntWidth::Isize) RHS for BinOp::Offset"
+anchor = "            (Ty::RawPtr { pointee, .. }, Ty::Int(IntTy { width: IntWidth::Isize, .. }))"
+replacement = "            (Ty::RawPtr { pointee, .. }, Ty::Int(_))"
+unit_test_name = "ir::tests::body_places::binop_offset_and_unchecked_shift_type_checks"

@@ -15,9 +15,9 @@
 use std::{collections::BTreeSet, fs, path::PathBuf, process::Command};
 
 use anneal_mir_eval::{
-    AllocByte, Allocation, Block, Body, CallerMemory, CastKind, EnumTagRepr, EnumTy, EvalConfig,
-    FaultDetail, FaultKind, IntTy, IntWidth, MachineState, MemoryState, Mutability, Operand,
-    Outcome, PanicStrategy, Place, Program, PtrVal, Rvalue, Scope, Statement, StepOutcome,
+    AllocByte, Allocation, BinOp, Block, Body, CallerMemory, CastKind, EnumTagRepr, EnumTy,
+    EvalConfig, FaultDetail, FaultKind, IntTy, IntWidth, MachineState, MemoryState, Mutability,
+    Operand, Outcome, PanicStrategy, Place, Program, PtrVal, Rvalue, Scope, Statement, StepOutcome,
     TargetEndian, TerminalOut, Terminator, Ty, UbClass, Val, encode_val, eval_body_with_caller_mem,
     ref_valid_in_mem, refs_stay_in_caller_mem,
 };
@@ -26,6 +26,7 @@ const U8_TY: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
 const U16_TY: Ty = Ty::Int(IntTy { width: IntWidth::I16, signed: false });
 const U64_TY: Ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
 const ISIZE_TY: Ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: true });
+const USIZE_TY: Ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
 const I8_TY: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: true });
 
 fn ptr_ty(mutability: Mutability, pointee: Ty) -> Ty {
@@ -122,6 +123,174 @@ fn ptr_to_ptr_v2_rejects_non_raw_target_unsized_thin_and_non_raw_source() {
     match ok {
         Outcome::Returned(TerminalOut::Returned { ret, .. }) => assert_eq!(ret, ptr_val(None, 4)),
         other => panic!("expected returned pointer, got {other:?}"),
+    }
+
+    // Distinct sized slice element `PtrToPtr` casts preserve `(ptr, len)`
+    // verbatim without rescaling `len`; wide-to-thin drops `len`;
+    // `*const -> *mut` and unsized slice elements remain refused.
+    let slice_u8_const = ptr_ty(Mutability::Shared, Ty::Slice { elem: Box::new(U8_TY) });
+    let slice_u16_const = ptr_ty(Mutability::Shared, Ty::Slice { elem: Box::new(U16_TY) });
+    let slice_u16_mut = ptr_ty(Mutability::Mut, Ty::Slice { elem: Box::new(U16_TY) });
+    let slice_u8_mut = ptr_ty(Mutability::Mut, Ty::Slice { elem: Box::new(U8_TY) });
+    let slice_str_const = ptr_ty(Mutability::Shared, Ty::Slice { elem: Box::new(Ty::Str) });
+    let slice_arg = Val::SlicePtr {
+        ptr: PtrVal { alloc_id: None, offset_bytes: 8, width: IntWidth::Isize },
+        len: 5,
+    };
+    for (dst, src) in [
+        (slice_u16_const.clone(), slice_u8_const.clone()),
+        (slice_u8_const.clone(), slice_u16_mut.clone()),
+        (slice_u16_mut.clone(), slice_u8_mut.clone()),
+    ] {
+        match run_cast(dst, src, slice_arg.clone()) {
+            Outcome::Returned(TerminalOut::Returned { ret, .. }) => assert_eq!(ret, slice_arg),
+            other => panic!("expected preserved slice pointer, got {other:?}"),
+        }
+    }
+    match run_cast(ptr_ty(Mutability::Shared, U8_TY), slice_u16_const.clone(), slice_arg.clone()) {
+        Outcome::Returned(TerminalOut::Returned { ret, .. }) => assert_eq!(ret, ptr_val(None, 8)),
+        other => panic!("expected thin pointer from wide-to-thin cast, got {other:?}"),
+    }
+    match run_cast(slice_u16_mut, slice_u8_const.clone(), slice_arg.clone()) {
+        Outcome::Fault(d) => assert_unsup_fault(&d, "refuses *const T -> *mut T"),
+        other => panic!("expected Unsupported on const-to-mut slice cast, got {other:?}"),
+    }
+    // Load-time `body_static_admitted_v2` rejects `*const [str]` upfront.
+    // Mutating `local_tys` post-init verifies step-level defense in depth:
+    // `dst = *const [str]` fails inside `eval_ptr_to_ptr_cast_v2` ("sized
+    // slice element types"), while `src = *const [str]` is rejected earlier by
+    // `read_place_v2` ("local type outside Profile v2 fragment") before
+    // `eval_ptr_to_ptr_cast_v2` is reached.
+    for (dst, src, needle) in [
+        (slice_str_const.clone(), slice_u8_const.clone(), "sized slice element types"),
+        (slice_u8_const.clone(), slice_str_const.clone(), "local type outside Profile v2 fragment"),
+        (
+            ptr_ty(Mutability::Shared, U8_TY),
+            slice_str_const,
+            "local type outside Profile v2 fragment",
+        ),
+    ] {
+        match run_cast(dst.clone(), src.clone(), slice_arg.clone()) {
+            Outcome::Fault(d) => assert_eq!(d.kind, FaultKind::Unsupported),
+            other => panic!("expected load-time Unsupported for unsized slice elem, got {other:?}"),
+        }
+        let body = single_block_body(
+            "entry",
+            1,
+            vec![slice_u8_const.clone(), slice_u8_const.clone()],
+            vec![assign0(Rvalue::Cast {
+                cast_kind: CastKind::PtrToPtr,
+                operand: copy0(1),
+                ty: dst.clone(),
+            })],
+        );
+        let mut prog = prog_with_bodies(vec![body], 2);
+        let mut st =
+            MachineState::init(&prog, 0, std::slice::from_ref(&slice_arg), &cfg).expect("init");
+        prog.bodies[0].local_tys[0] = dst;
+        prog.bodies[0].local_tys[1] = src;
+        match st.step(&prog, &cfg) {
+            StepOutcome::Fault(d) => assert_unsup_fault(&d, needle),
+            other => panic!("expected step-level Unsupported ({needle}), got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn binop_offset_v2_usize_rhs_inbounds_zst_overflow_oob_and_bad_rhs_ty() {
+    let cfg = EvalConfig::profile_v2(TargetEndian::Little);
+    let make_body = |pt: Ty, rhs_ty: Ty| {
+        let p_ty = ptr_ty(Mutability::Shared, pt);
+        single_block_body(
+            "offset_usize",
+            2,
+            vec![p_ty.clone(), p_ty, rhs_ty],
+            vec![assign0(Rvalue::Binary { op: BinOp::Offset, left: copy0(1), right: copy0(2) })],
+        )
+    };
+    let aid = 1u64;
+    let cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: aid,
+            align_log2: 1,
+            mutability: Mutability::Shared,
+            bytes: vec![AllocByte::Init { byte: 0, prov: None }; 4],
+            live: true,
+        }],
+    };
+    let base = ptr_val(Some(aid), 0);
+
+    // In-bounds `usize` offset on `*const u16` advances by `count * 2`.
+    let prog_u16 = prog_with_bodies(vec![make_body(U16_TY, USIZE_TY)], 2);
+    match eval_body_with_caller_mem(
+        &prog_u16,
+        0,
+        &[base.clone(), Val::usize_val(2)],
+        cm.clone(),
+        32,
+        &cfg,
+    )
+    .outcome
+    {
+        Outcome::Returned(TerminalOut::Returned { ret, .. }) => {
+            assert_eq!(ret, ptr_val(Some(aid), 4));
+        }
+        other => panic!("expected in-bounds pointer, got {other:?}"),
+    }
+
+    // Out-of-bounds `usize` offset faults `.undefined`.
+    match eval_body_with_caller_mem(
+        &prog_u16,
+        0,
+        &[base.clone(), Val::usize_val(3)],
+        cm.clone(),
+        32,
+        &cfg,
+    )
+    .outcome
+    {
+        Outcome::Fault(d) => assert_eq!(d.kind, FaultKind::Undefined),
+        other => panic!("expected UB on OOB usize offset, got {other:?}"),
+    }
+
+    // `count * elem_size >= 2^63` overflows `isize::MAX` -> UB.
+    match eval_body_with_caller_mem(
+        &prog_u16,
+        0,
+        &[base.clone(), Val::usize_val(1u64 << 62)],
+        cm.clone(),
+        32,
+        &cfg,
+    )
+    .outcome
+    {
+        Outcome::Fault(d) => assert_eq!(d.kind, FaultKind::Undefined),
+        other => panic!("expected UB on usize offset overflow, got {other:?}"),
+    }
+
+    // Zero-sized pointee `()` with `usize::MAX` has `delta = 0` -> succeeds.
+    let prog_zst = prog_with_bodies(vec![make_body(Ty::Unit, USIZE_TY)], 2);
+    match eval_body_with_caller_mem(
+        &prog_zst,
+        0,
+        &[ptr_val(None, 1), Val::usize_val(u64::MAX)],
+        CallerMemory::default(),
+        32,
+        &cfg,
+    )
+    .outcome
+    {
+        Outcome::Returned(TerminalOut::Returned { ret, .. }) => {
+            assert_eq!(ret, ptr_val(None, 1));
+        }
+        other => panic!("expected ZST usize::MAX offset to succeed, got {other:?}"),
+    }
+
+    // Non-`isize`/`usize` RHS type (`u64`) fails closed Unsupported.
+    let prog_u64 = prog_with_bodies(vec![make_body(U8_TY, U64_TY)], 2);
+    match eval_body_with_caller_mem(&prog_u64, 0, &[base, Val::u64(1)], cm, 32, &cfg).outcome {
+        Outcome::Fault(d) => assert_unsup_fault(&d, "Offset count operand must be isize or usize"),
+        other => panic!("expected Unsupported on u64 offset RHS, got {other:?}"),
     }
 }
 

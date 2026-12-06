@@ -2649,10 +2649,9 @@ fn unmodeled_projections_tuples_casts_and_operators_fail_closed() {
         fixture.assert_no_capture_artifacts();
     }
 
-    // `BinOp::ShlUnchecked` stays explicitly refused in `extract::bin_op`
-    // even under `--stdlib-crate=core` where `#![feature(intrinsics)]` is
-    // allowlisted.
-    let shl_unchecked_core = b"#![feature(no_core, lang_items, intrinsics)]\n\
+    // `BinOp::{ShlUnchecked, ShrUnchecked}` capture cleanly in Profile v1 under
+    // `--stdlib-crate=core` (including distinct RHS integer widths).
+    let unchecked_shifts_core = b"#![feature(no_core, lang_items, intrinsics)]\n\
         #![allow(internal_features)]\n\
         #![no_core]\n\
         #[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
@@ -2660,25 +2659,144 @@ fn unmodeled_projections_tuples_casts_and_operators_fail_closed() {
         #[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
         #[lang = \"copy\"] pub trait Copy {}\n\
         impl Copy for u32 {}\n\
+        impl Copy for u8 {}\n\
+        impl Copy for i8 {}\n\
         #[rustc_intrinsic]\n\
         pub unsafe fn unchecked_shl<T: Copy, U: Copy>(x: T, y: U) -> T;\n\
-        pub unsafe fn selected(a: u32, b: u32) -> u32 {\n\
-            unsafe { unchecked_shl(a, b) }\n\
+        #[rustc_intrinsic]\n\
+        pub unsafe fn unchecked_shr<T: Copy, U: Copy>(x: T, y: U) -> T;\n\
+        pub unsafe fn selected(a: u32, b: u8, c: i8) -> u32 {\n\
+            let x = unsafe { unchecked_shl(a, b) };\n\
+            unsafe { unchecked_shr(x, c) }\n\
         }\n";
-    let shl_fixture = Capture::new(shl_unchecked_core);
-    let shl_output = shl_fixture
+    let shift_fixture = Capture::new(unchecked_shifts_core);
+    let shift_output = shift_fixture
         .command_with("core", true)
         .args(["--stdlib-crate=core", "--select=selected"])
         .output()
         .unwrap();
-    assert_eq!(shl_output.status.code(), Some(1), "{shl_output:?}");
-    let shl_failure = status(&shl_output);
-    assert_eq!(shl_failure["status"], "unsupported", "{shl_failure}");
+    assert!(shift_output.status.success(), "{shift_output:?}");
+    let shift_manifest = shift_fixture.manifest();
+    assert_eq!(shift_manifest["program"]["mir_profile_version"], 1);
+    let shift_lean = shift_fixture.lean_source();
+    for tok in ["BinOp.shlUnchecked", "BinOp.shrUnchecked"] {
+        assert!(shift_lean.contains(tok), "missing {tok}:\n{shift_lean}");
+    }
+}
+
+#[test]
+fn ptr_to_ptr_distinct_slice_elements_and_usize_offset_capture() {
+    // Distinct admitted slice element `PtrToPtr` casts capture cleanly in
+    // Profile v2, while `*const [T] as *mut [U]` remains refused fail-closed.
+    let slice_casts_ok = b"pub fn slice_const_cast(p: *const [u8]) -> *const [u16] {\n\
+            p as *const [u16]\n\
+        }\n\
+        pub fn slice_mut_cast(p: *mut [u8]) -> *mut [u32] {\n\
+            p as *mut [u32]\n\
+        }\n\
+        pub fn slice_mut_to_const_cast(p: *mut [u32]) -> *const [u8] {\n\
+            p as *const [u8]\n\
+        }\n";
+    let ok_fixture = Capture::new(slice_casts_ok);
+    let ok_out = ok_fixture
+        .command()
+        .args([
+            "--select=slice_const_cast",
+            "--select=slice_mut_cast",
+            "--select=slice_mut_to_const_cast",
+        ])
+        .output()
+        .unwrap();
+    assert!(ok_out.status.success(), "{ok_out:?}");
+    let ok_manifest = ok_fixture.manifest();
+    assert_eq!(ok_manifest["program"]["mir_profile_version"], 2);
+    let ok_lean = ok_fixture.lean_source();
+    assert!(ok_lean.contains("CastKind.ptrToPtr"), "{ok_lean}");
+
+    let slice_const_to_mut = b"pub fn selected(p: *const [u8]) -> *mut [u16] {\n\
+            p as *mut [u16]\n\
+        }\n";
+    let bad_fixture = Capture::new(slice_const_to_mut);
+    let bad_out = bad_fixture.selected_command().output().unwrap();
+    assert_eq!(bad_out.status.code(), Some(1), "{bad_out:?}");
+    let bad_status = status(&bad_out);
+    assert_eq!(bad_status["status"], "unsupported", "{bad_status}");
     assert!(
-        shl_failure.to_string().contains("unsupported binary operator: ShlUnchecked"),
-        "expected ShlUnchecked refusal, got {shl_failure}"
+        bad_status.to_string().contains("`*const T` to `*mut T`"),
+        "expected const-to-mut refusal, got {bad_status}"
     );
-    shl_fixture.assert_no_capture_artifacts();
+    bad_fixture.assert_no_capture_artifacts();
+
+    // End-to-end `rustc` MIR extraction and `ir::Program::try_new` admission
+    // of `BinOp::Offset` with `usize` RHS under `--stdlib-crate=core`:
+    // `core::intrinsics::offset(p, n: usize)` clears `extract` and
+    // `check_binary_types` (`unsupported: []`) and stops solely at
+    // `--stdlib-crate`'s Profile-v1-only policy gate, whereas a non-pointer-
+    // width `u32` RHS is rejected per-body inside `check_binary_types`.
+    let offset_usize_core = b"#![feature(no_core, lang_items, intrinsics)]\n\
+        #![allow(internal_features)]\n\
+        #![no_core]\n\
+        #[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
+        #[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n\
+        #[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
+        #[lang = \"copy\"] pub trait Copy {}\n\
+        impl Copy for u16 {}\n\
+        impl Copy for usize {}\n\
+        impl Copy for *const u16 {}\n\
+        #[rustc_intrinsic]\n\
+        pub unsafe fn offset<Ptr: Copy, Delta: Copy>(dst: Ptr, offset: Delta) -> Ptr;\n\
+        pub unsafe fn selected(p: *const u16, n: usize) -> *const u16 {\n\
+            unsafe { offset(p, n) }\n\
+        }\n";
+    let off_ok_fix = Capture::new(offset_usize_core);
+    let off_ok_out = off_ok_fix
+        .command_with("core", true)
+        .args(["--stdlib-crate=core", "--select=selected"])
+        .output()
+        .unwrap();
+    assert_eq!(off_ok_out.status.code(), Some(1), "{off_ok_out:?}");
+    let off_ok_status = status(&off_ok_out);
+    assert_eq!(off_ok_status["status"], "unsupported", "{off_ok_status}");
+    assert_eq!(
+        off_ok_status["unsupported"],
+        serde_json::json!([]),
+        "usize BinOp::Offset must clear body extraction & IR checks: {off_ok_status}"
+    );
+    assert!(
+        off_ok_status.to_string().contains("--stdlib-crate admits only Profile v1 bodies"),
+        "expected Profile-v1-only stdlib gate after IR admission, got {off_ok_status}"
+    );
+    off_ok_fix.assert_no_capture_artifacts();
+
+    let offset_u32_core = b"#![feature(no_core, lang_items, intrinsics)]\n\
+        #![allow(internal_features)]\n\
+        #![no_core]\n\
+        #[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
+        #[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n\
+        #[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
+        #[lang = \"copy\"] pub trait Copy {}\n\
+        impl Copy for u16 {}\n\
+        impl Copy for u32 {}\n\
+        impl Copy for *const u16 {}\n\
+        #[rustc_intrinsic]\n\
+        pub unsafe fn offset<Ptr: Copy, Delta: Copy>(dst: Ptr, offset: Delta) -> Ptr;\n\
+        pub unsafe fn selected(p: *const u16, n: u32) -> *const u16 {\n\
+            unsafe { offset(p, n) }\n\
+        }\n";
+    let off_bad_fix = Capture::new(offset_u32_core);
+    let off_bad_out = off_bad_fix
+        .command_with("core", true)
+        .args(["--stdlib-crate=core", "--select=selected"])
+        .output()
+        .unwrap();
+    assert_eq!(off_bad_out.status.code(), Some(1), "{off_bad_out:?}");
+    let off_bad_status = status(&off_bad_out);
+    assert_eq!(off_bad_status["status"], "unsupported", "{off_bad_status}");
+    assert!(
+        off_bad_status.to_string().contains("invalid pointer offset types"),
+        "expected check_binary_types refusal on u32 RHS, got {off_bad_status}"
+    );
+    off_bad_fix.assert_no_capture_artifacts();
 }
 
 #[test]
