@@ -479,6 +479,8 @@ fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
     }
 }
 
+#[path = "differential_oracle/prov_scalar_and_ptr_splice_probes.rs"]
+mod prov_scalar_and_ptr_splice_probes;
 #[path = "differential_oracle/stage2_auth_probe.rs"]
 mod stage2_auth_probe;
 #[path = "differential_oracle/stage2_shrinker.rs"]
@@ -492,4 +494,29 @@ fn stage2_shrinker_live_broken_oracle_reaches_1_minimal() {
 #[test]
 fn stage2_miri_fuzz_keeps_auth_token_secret_from_cfg_miri_fixtures() {
     stage2_auth_probe::stage2_miri_fuzz_keeps_auth_token_secret_from_cfg_miri_fixtures();
+}
+
+#[test]
+fn three_way_classifier_rejects_unsound_splice_accept_and_validates_wrapper() {
+    prov_scalar_and_ptr_splice_probes::three_way_classifier_rejects_unsound_splice_accept_and_validates_wrapper();
+}
+
+#[test]
+fn provenance_tagged_scalar_and_slice_differential_probes_pass_live() {
+    prov_scalar_and_ptr_splice_probes::provenance_tagged_scalar_and_slice_differential_probes_pass_live();
+}
+
+#[test]
+fn captured_ptr_handle_and_raw_ptr_splice_differential_probes_pass_live() {
+    prov_scalar_and_ptr_splice_probes::captured_ptr_handle_and_raw_ptr_splice_differential_probes_pass_live();
+}
+
+#[test]
+fn lean_bytes_codec_raw_ptr_splice_and_copy_litmus_kernel_checked() {
+    prov_scalar_and_ptr_splice_probes::lean_bytes_codec_raw_ptr_splice_and_copy_litmus_kernel_checked();
+}
+
+#[test]
+fn miri_copy_nonoverlapping_and_partial_ptr_splice_litmus_and_capture_fail_closed() {
+    prov_scalar_and_ptr_splice_probes::miri_copy_nonoverlapping_and_partial_ptr_splice_litmus_and_capture_fail_closed();
 }
