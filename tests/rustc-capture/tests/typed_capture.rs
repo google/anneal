@@ -910,14 +910,11 @@ fn enum_representations_follow_admitted_zst_and_scalar_tag_rules() {
             fixture.selected_command()
         };
         let output = cmd.output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        let failure = status(&output);
-        assert_eq!(failure["status"], "unsupported", "{failure}");
-        assert!(
-            failure.to_string().contains("uninhabited zero-variant enums are unsupported"),
-            "{failure}"
-        );
-        fixture.assert_no_capture_artifacts();
+        assert!(output.status.success(), "{output:?}");
+        let manifest = fixture.manifest();
+        assert_eq!(manifest["program"]["mir_profile_version"], 1, "{manifest}");
+        let ty = &manifest["program"]["bodies"][0]["local_tys"][1];
+        assert_eq!(ty["kind"], "never", "{ty}");
     }
 
     let repr_single =
@@ -19090,5 +19087,228 @@ pub fn raw_view_non_null(v: RawPtrView) -> bool {
             reason.contains(expected_reason),
             "{name}: expected unsupported[0].reason containing {expected_reason:?}, got {fail}"
         );
+    }
+}
+
+/// Crate-local non-generic `Drop`-free zero-variant enums lower to
+/// `MirTy.never` (`size = 0, align = 1`, uninhabited) in both Profile v1 and
+/// Profile v2, admitting derived marker trait method bodies (`Copy`, `Clone`,
+/// `Eq`, `PartialEq::eq`, `Ord::cmp`, `PartialOrd::partial_cmp`),
+/// `Option<Empty>`, `Result<T, Empty>`, `Result<Empty, E>`,
+/// `Result<&u32, Empty>`, local single-inhabited-variant enums,
+/// empty/non-empty arrays/slices/handles, raw pointers, `size_of`, and
+/// uninitialized unused locals, while failing closed on default
+/// `PartialEq::ne`, `PartialOrd::{lt, le, gt, ge}`,
+/// `<&Empty as PartialEq>::{eq, ne}`, and `Option<Empty>::{is_some, is_none}`
+/// calls, `Drop` zero-variant enums, uninhabited structs, uninhabited payload
+/// enums, and `Variants::Multiple` enums carrying an uninhabited variant.
+#[test]
+fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_aggregates() {
+    let src = br#"
+        extern crate alloc;
+        use alloc::boxed::Box;
+        use alloc::vec::Vec;
+
+        #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+        pub enum Marker {}
+
+        pub enum LocalRes {
+            Ok(u32),
+            Err(Marker),
+        }
+
+        pub fn take_val(x: Marker) -> u64 {
+            match x {}
+        }
+
+        pub fn take_ref(x: &Marker) -> u64 {
+            match *x {}
+        }
+
+        pub fn take_mut_ref(x: &mut Marker) -> u64 {
+            match *x {}
+        }
+
+        pub fn ptr_ops(p: *const Marker) -> (bool, bool, usize) {
+            (p.is_null(), p.is_aligned(), core::mem::size_of::<Marker>())
+        }
+
+        pub unsafe fn ptr_deref(p: *const Marker) {
+            let _ = unsafe { *p };
+        }
+
+        pub fn unused_local() -> u8 {
+            let _x: Marker;
+            42
+        }
+
+        pub fn opt_marker(o: Option<Marker>) -> bool {
+            match o {
+                None => true,
+                Some(m) => match m {},
+            }
+        }
+
+        pub fn res_ok(r: Result<u32, Marker>) -> u32 {
+            match r {
+                Ok(v) => v,
+                Err(m) => match m {},
+            }
+        }
+
+        pub fn res_err(r: Result<Marker, u16>) -> u16 {
+            match r {
+                Ok(m) => match m {},
+                Err(e) => e,
+            }
+        }
+
+        pub fn res_ref_ok<'a>(r: Result<&'a u32, Marker>) -> u32 {
+            match r {
+                Ok(v) => *v,
+                Err(m) => match m {},
+            }
+        }
+
+        pub fn local_res_ok(r: LocalRes) -> u32 {
+            match r {
+                LocalRes::Ok(v) => v,
+                LocalRes::Err(m) => match m {},
+            }
+        }
+
+        pub fn empty_arr_and_vec(a: [Marker; 0], s: &[Marker], v: Vec<Marker>, b: Box<[Marker]>) -> usize {
+            a.len() + s.len() + v.len() + b.len()
+        }
+
+        pub fn opt_ref_and_ptr(r: Option<&Marker>) -> bool {
+            match r {
+                None => true,
+                Some(_) => false,
+            }
+        }
+
+        pub fn opt_raw_ptr(p: Option<*const Marker>) -> bool {
+            match p {
+                None => true,
+                Some(_) => false,
+            }
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").arg("--panic=abort").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let find_body = |suffix: &str| {
+        bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(suffix))
+            .unwrap_or_else(|| panic!("missing body ending in {suffix}: {manifest}"))
+    };
+
+    // Derived trait impls on `Marker` (`Clone`, `PartialEq`, `Ord`,
+    // `PartialOrd`) capture cleanly with `&Never` / `Never` locals.
+    let clone_body = find_body("::clone");
+    assert_eq!(clone_body["local_tys"][0]["kind"], "never", "{clone_body}");
+    assert_eq!(clone_body["local_tys"][1]["kind"], "ref", "{clone_body}");
+    assert_eq!(clone_body["local_tys"][1]["pointee"]["kind"], "never", "{clone_body}");
+    let eq_body = find_body("::eq");
+    assert_eq!(eq_body["local_tys"][1]["pointee"]["kind"], "never", "{eq_body}");
+    let cmp_body = find_body("::cmp");
+    assert_eq!(cmp_body["local_tys"][0]["kind"], "ordering", "{cmp_body}");
+    let pcmp_body = find_body("::partial_cmp");
+    assert_eq!(pcmp_body["local_tys"][0]["kind"], "adt_enum", "{pcmp_body}");
+
+    // `Option<Marker>`, `Result<u32, Marker>`, `Result<Marker, u16>`,
+    // `Result<&u32, Marker>`, and `LocalRes` all capture as `Variants::Single`
+    // payload enums whose uninhabited variant holds `never`.
+    for (name, inhabited_idx) in [
+        ("opt_marker", 0usize),
+        ("res_ok", 0),
+        ("res_err", 1),
+        ("res_ref_ok", 0),
+        ("local_res_ok", 0),
+    ] {
+        let body = find_body(name);
+        let ty = &body["local_tys"][1];
+        assert_eq!(ty["kind"], "adt_enum", "{name}: {ty}");
+        assert_eq!(ty["layout"]["encoding"]["kind"], "single", "{name}: {ty}");
+        assert_eq!(ty["layout"]["tag_valid_start"], inhabited_idx.to_string(), "{name}: {ty}");
+        let uninit_var = &ty["variants"][1 - inhabited_idx];
+        assert_eq!(uninit_var["fields"][0]["kind"], "never", "{name}: {ty}");
+    }
+
+    // Fail-closed negative cases: default PartialEq::ne, PartialOrd::<, and
+    // <&Empty as PartialEq>::{eq, ne} calls on zero-variant enums, Drop
+    // zero-variant enum, uninhabited struct, uninhabited payload enum, and
+    // `Variants::Multiple` with an uninhabited variant.
+    for (name, bad_src, needle) in [
+        (
+            "empty-enum-default-ne",
+            &b"#[derive(PartialEq)]\npub enum Empty {}\npub fn selected(a: Empty, b: Empty) -> bool { a != b }\n"[..],
+            "PartialEq::ne between Empty and Empty is unsupported",
+        ),
+        (
+            "empty-enum-ref-eq",
+            &b"#[derive(PartialEq)]\npub enum Empty {}\npub fn selected(a: &Empty, b: &Empty) -> bool { a == b }\n"[..],
+            "PartialEq::eq on &Empty against &Empty is unsupported",
+        ),
+        (
+            "empty-enum-ref-ne",
+            &b"#[derive(PartialEq)]\npub enum Empty {}\npub fn selected(a: &Empty, b: &Empty) -> bool { a != b }\n"[..],
+            "PartialEq::ne on &Empty against &Empty is unsupported",
+        ),
+        (
+            "empty-enum-default-partial-ord-lt",
+            &b"#[derive(PartialEq, PartialOrd)]\npub enum Empty {}\npub fn selected(a: Empty, b: Empty) -> bool { a < b }\n"[..],
+            "PartialOrd between Empty and Empty is unsupported",
+        ),
+        (
+            "empty-enum-option-is-some",
+            &b"pub enum Empty {}\npub fn selected(o: &Option<Empty>) -> bool { o.is_some() }\n"[..],
+            "invalid CoreCall OptionIsSome",
+        ),
+        (
+            "empty-enum-option-is-none",
+            &b"pub enum Empty {}\npub fn selected(o: &Option<Empty>) -> bool { o.is_none() }\n"[..],
+            "invalid CoreCall OptionIsNone",
+        ),
+        (
+            "drop-empty-enum",
+            &b"pub enum DropEmpty {}\nimpl Drop for DropEmpty { fn drop(&mut self) {} }\npub fn selected(x: DropEmpty) -> u64 { match x {} }\n"[..],
+            "enums with a Drop impl are unsupported",
+        ),
+        (
+            "uninhabited-struct-with-empty",
+            &b"pub enum Empty {}\npub struct Wrap(pub u32, pub Empty);\npub fn selected(w: Wrap) -> u32 { w.0 }\n"[..],
+            "uninhabited structs are unsupported",
+        ),
+        (
+            "uninhabited-result-empty-empty",
+            &b"pub enum Empty {}\npub fn selected(r: Result<Empty, Empty>) -> u32 { match r { Ok(e) | Err(e) => match e {} } }\n"[..],
+            "uninhabited enums are unsupported",
+        ),
+        (
+            "uninhabited-single-variant-payload-enum",
+            &b"pub enum Empty {}\npub enum OnlyEmpty { A(Empty) }\npub fn selected(e: OnlyEmpty) -> u32 { match e { OnlyEmpty::A(x) => match x {} } }\n"[..],
+            "uninhabited enums are unsupported",
+        ),
+        (
+            "multiple-variants-with-uninhabited-variant",
+            &b"pub enum Empty {}\npub enum Three { A(u8), B(Empty), C(u16) }\npub fn selected(t: Three) -> u16 { match t { Three::A(x) => x as u16, Three::B(e) => match e {}, Three::C(y) => y } }\n"[..],
+            "uninhabited enum variants are unsupported",
+        ),
+    ] {
+        let bad = Capture::new(bad_src);
+        let bad_out = bad.selected_command().output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(
+            fail.to_string().contains(needle),
+            "{name}: expected {needle:?} in {fail}"
+        );
+        bad.assert_no_capture_artifacts();
     }
 }

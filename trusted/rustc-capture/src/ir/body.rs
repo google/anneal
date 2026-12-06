@@ -2052,11 +2052,14 @@ impl Body {
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Bool => {}
                         // An `Option<inner>` that is a payload enum
-                        // (`Trusted.MirSemantics.adtOptionShapeV2`).
+                        // (`Trusted.MirSemantics.adtOptionShapeV2`),
+                        // excluding zero-sized `Option<!>` / `Option<Empty>`
+                        // until `loadAdtRefVariantV2` accepts dangling ZSTs.
                         (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
                             [Ty::Ref { pointee, .. }],
                         ) if pointee.adt_option_payload() == Some(inner)
+                            && pointee.v2_layout().is_some_and(|(sz, _)| sz > 0)
                             && dst_ty == Ty::Bool => {}
                         (
                             CoreCallOp::OptionTake { inner },

@@ -3422,7 +3422,9 @@ pub(super) fn ref_forwarded_local_partial_eq<'tcx>(
     }
     let method_name = if is_ne { "ne" } else { "eq" };
     let context = format!("PartialEq::{method_name} on &{pointee:?}");
-    if pointee != rhs_pointee {
+    // Zero-variant enums lower to `ir::Ty::Never`, which `RefPartialEq` does
+    // not admit (matching `default_partial_eq_ne` and `ir/body.rs`).
+    if pointee != rhs_pointee || adt.variants().is_empty() {
         return Err(format!("{context} against &{rhs_pointee:?} is unsupported"));
     }
     let (impl_method_did, impl_args) =

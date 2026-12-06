@@ -732,3 +732,37 @@ expected_baseline_diagnostic = "recursive struct types cannot carry borrowed ref
 expected_fallback_diagnostic = "outside the Profile v2 type fragment"
 allow_downstream_fallback = true
 panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_empty_enum_reject_drop"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "empty_enum_ty refuses zero-variant enums implementing Drop"
+anchor = """
+fn empty_enum_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+) -> Result<ir::Ty> {
+    if adt.has_dtor(tcx) {
+        return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
+    }"""
+replacement = """
+fn empty_enum_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+) -> Result<ir::Ty> {
+    if false && adt.has_dtor(tcx) {
+        return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
+    }"""
+negative_source = """
+pub enum DropEmpty {}
+impl Drop for DropEmpty {
+    fn drop(&mut self) {}
+}
+pub fn selected(x: DropEmpty) -> usize {
+    match x {}
+}
+"""
+expected_baseline_diagnostic = "enums with a Drop impl are unsupported"

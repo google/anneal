@@ -52,6 +52,46 @@ pub(super) fn int_ty(t: ty::Ty<'_>) -> Result<IntTy> {
     Ok(IntTy { width, signed })
 }
 
+/// Validate a zero-variant uninhabited enum (`core::convert::Infallible` or a
+/// crate-local non-generic `Drop`-free empty enum) against `rustc`'s layout
+/// (`Variants::Empty`, uninhabited, size 0, alignment 1) and lower it to
+/// [`ir::Ty::Never`].
+///
+/// A zero-variant enum without a `Drop` impl has no valid values, zero size,
+/// alignment 1, and no drop glue, so its MIR runtime semantics (including
+/// uninhabited-type validity UB on reads, loads, and references, and
+/// `Variants::Single` elision in `Option<E>` / `Result<T, E>`) coincide with
+/// `!` (`Trusted.MirAst.MirTy.never`).
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/convert/mod.rs#L930
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1937-L1944
+fn empty_enum_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+) -> Result<ir::Ty> {
+    if adt.has_dtor(tcx) {
+        return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
+    }
+    let layout = tcx
+        .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+        .map_err(|err| format!("failed to compute enum layout for {t:?}: {err}"))?;
+    if !layout.is_uninhabited()
+        || !matches!(layout.variants, Variants::Empty)
+        || layout.size.bytes() != 0
+        || layout.align.abi.bytes() != 1
+    {
+        return Err(format!(
+            "zero-variant enum layout (size {}, align {}, variants {:?}, uninhabited {}) \
+             disagrees with uninhabited 1-aligned ZST: {t:?}",
+            layout.size.bytes(),
+            layout.align.abi.bytes(),
+            layout.variants,
+            layout.is_uninhabited(),
+        ));
+    }
+    Ok(ir::Ty::Never)
+}
+
 /// Extract the in-memory tag representation of a fieldless enum from `rustc`'s
 /// monomorphized `Variants` layout (`Empty`, `Single { index }`, `Multiple`
 /// where "each variant comes with a *discriminant* ... encoded as a *tag* on
@@ -624,7 +664,7 @@ pub(super) fn ty_in<'tcx>(
                 && core_def_path(tcx, adt.did()).as_deref()
                     == Some("core::convert::Infallible") =>
         {
-            Ok(ir::Ty::Never)
+            empty_enum_ty(tcx, t, adt)
         }
         // `Trusted.MirAst.EnumTy` keys nominal enum identity by the `u32` that
         // `enum_id` derives from the enum's semantic path, so the key does not
@@ -633,12 +673,13 @@ pub(super) fn ty_in<'tcx>(
         // being compiled" (`is_local()`). Their paths are crate-relative,
         // phantom generic instantiations cannot share one key, and `capture.rs`
         // refuses any emitted key shared by two local enum definitions.
+        // Crate-local `Drop`-free zero-variant enums lower to [`ir::Ty::Never`]
+        // via [`empty_enum_ty`] after layout verification (`Variants::Empty`,
+        // uninhabited, size 0, align 1).
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_span/src/def_id.rs#L291-L295
         ty::Adt(adt, args) if adt.did().is_local() && adt.is_enum() && args.is_empty() => {
             if adt.variants().is_empty() {
-                return Err(format!(
-                    "uninhabited zero-variant enums are unsupported: {t:?}"
-                ));
+                return empty_enum_ty(tcx, t, adt);
             }
             // A fieldless enum has no "Fields of this variant" in any variant.
             // Payload values have no tag-only scalar representation.

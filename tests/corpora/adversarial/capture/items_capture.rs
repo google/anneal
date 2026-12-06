@@ -79,11 +79,15 @@ pub fn id(x: usize) -> usize {
     x
 }
 
-// === case: zero_variant_enum_rejected ===
-//@ fail(capture): "uninhabited zero-variant enums are unsupported"
+// === case: drop_zero_variant_enum_rejected ===
+//@ fail(capture): "enums with a Drop impl are unsupported"
 
-pub enum Empty {}
+pub enum DropEmpty {}
 
-pub fn take_empty(x: Empty) -> usize {
+impl Drop for DropEmpty {
+    fn drop(&mut self) {}
+}
+
+pub fn take_drop_empty(x: DropEmpty) -> usize {
     match x {}
 }

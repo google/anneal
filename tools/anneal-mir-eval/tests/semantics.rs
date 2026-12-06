@@ -7179,3 +7179,205 @@ fn ptr_read_unaligned_rejects_provenance_bearing_bytes_as_unsupported() {
         }
     }
 }
+
+#[test]
+fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
+    // Lowered representation of zero-variant enums (`Ty::Never`):
+    // size = 0, align = 1 (`align_log2 = 0`), uninhabited (`check_val` false
+    // for every `Val`, `decode_val` returns `Ok(None)` so reads/derefs/refs
+    // trigger Miri-matching `FaultKind::Undefined` validity UB).
+    let lay_v1 = layout_of_ty(&Ty::Never, false).expect("Never has v1 layout");
+    let lay_v2 = layout_of_ty(&Ty::Never, true).expect("Never has v2 layout");
+    assert_eq!(lay_v1, LayoutData { size: 0, align_log2: 0 });
+    assert_eq!(lay_v2, LayoutData { size: 0, align_log2: 0 });
+
+    let probe_vals = [
+        Val::Unit,
+        Val::Bool(false),
+        Val::Scalar(ScalarVal::new(IntWidth::I8, false, 0)),
+        Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 1, width: IntWidth::Isize }),
+        Val::Tuple(Vec::new()),
+        Val::OptionVal(None),
+    ];
+    for v in &probe_vals {
+        assert!(!check_val(v, &Ty::Never, false), "v1 check_val accepted {v:?} for Never");
+        assert!(!check_val(v, &Ty::Never, true), "v2 check_val accepted {v:?} for Never");
+    }
+    assert_eq!(decode_val(TargetEndian::Little, &Ty::Never, &[], true).unwrap(), None);
+    assert_eq!(decode_val(TargetEndian::Big, &Ty::Never, &[], false).unwrap(), None);
+
+    // References `&Never` and `&mut Never` (both dangling-aligned and backed by
+    // a live allocation) must fail `ref_valid_in_mem` with `Undefined`.
+    let mem = memory::MemoryState {
+        next_alloc_id: 2,
+        allocations: vec![Allocation {
+            alloc_id: 1,
+            align_log2: 0,
+            mutability: Mutability::Mut,
+            bytes: Vec::new(),
+            live: true,
+        }],
+    };
+    for ptr in [
+        Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 1, width: IntWidth::Isize }),
+        Val::Ptr(PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize }),
+    ] {
+        for mutability in [Mutability::Shared, Mutability::Mut] {
+            let err =
+                memory::ref_valid_in_mem(&mem, TargetEndian::Little, mutability, &Ty::Never, &ptr)
+                    .expect_err("reference to Never must fail validity");
+            assert_eq!(err.kind, FaultKind::Undefined, "{mutability:?} {ptr:?}: {err:?}");
+        }
+    }
+
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let raw_ptr_never = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(Ty::Never) };
+    let cfg_v2 = EvalConfig::profile_v2(TargetEndian::Little);
+
+    // 1. Declaring an uninitialized local of type `Never` without reading it is
+    //    defined.
+    let unused_never_local = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Abort,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 0,
+            is_unsafe: false,
+            identity: "demo::unused_never_local".into(),
+            local_tys: vec![u8_ty.clone(), Ty::Never],
+            blocks: vec![Block {
+                statements: vec![
+                    Statement::StorageLive { local: 1 },
+                    Statement::Assign {
+                        local: 0,
+                        projection: Vec::new(),
+                        value: Rvalue::Use {
+                            operand: Operand::Constant {
+                                ty: u8_ty.clone(),
+                                lit: ConstLit::Scalar { bits: 42 },
+                            },
+                            with_retag: false,
+                        },
+                    },
+                    Statement::StorageDead { local: 1 },
+                ],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+        }],
+    };
+    let out = eval_body_with_config(&unused_never_local, 0, &[], 32, &cfg_v2);
+    assert_eq!(
+        out.outcome,
+        Outcome::Returned(TerminalOut::Returned {
+            ret: Val::Scalar(ScalarVal::new(IntWidth::I8, false, 42)),
+            caller_mem: CallerMemory::default(),
+        })
+    );
+
+    // 2. Reading an uninitialized local of type `Never` faults with `Undefined`
+    //    (unlike inhabited 1-variant ZSTs which auto-inhabit).
+    let read_uninit_never = Program {
+        bodies: vec![Body {
+            arg_count: 0,
+            is_unsafe: false,
+            identity: "demo::read_uninit_never".into(),
+            local_tys: vec![Ty::Unit, Ty::Never, Ty::Never],
+            blocks: vec![Block {
+                statements: vec![
+                    Statement::StorageLive { local: 1 },
+                    Statement::StorageLive { local: 2 },
+                    Statement::Assign {
+                        local: 2,
+                        projection: Vec::new(),
+                        value: Rvalue::Use {
+                            operand: Operand::Copy { local: 1, projection: Vec::new() },
+                            with_retag: false,
+                        },
+                    },
+                ],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+        }],
+        ..unused_never_local.clone()
+    };
+    match eval_body_with_config(&read_uninit_never, 0, &[], 32, &cfg_v2).outcome {
+        Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Undefined, "{f:?}"),
+        other => panic!("expected Undefined reading uninit Never local, got {other:?}"),
+    }
+
+    // 3. Dereferencing `*const Never` (even with a non-null aligned live
+    //    allocation) faults with `Undefined` (Miri uninhabited validity UB).
+    let deref_raw_never = Program {
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: true,
+            identity: "demo::deref_raw_never".into(),
+            local_tys: vec![Ty::Unit, raw_ptr_never.clone(), Ty::Never],
+            blocks: vec![Block {
+                statements: vec![
+                    Statement::StorageLive { local: 2 },
+                    Statement::Assign {
+                        local: 2,
+                        projection: Vec::new(),
+                        value: Rvalue::Use {
+                            operand: Operand::Copy {
+                                local: 1,
+                                projection: vec![ProjectionElem::Deref],
+                            },
+                            with_retag: false,
+                        },
+                    },
+                ],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+        }],
+        ..unused_never_local.clone()
+    };
+    let cm = CallerMemory { allocations: mem.allocations.clone() };
+    for ptr in [
+        Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 1, width: IntWidth::Isize }),
+        Val::Ptr(PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize }),
+    ] {
+        match eval_body_with_caller_mem(
+            &deref_raw_never,
+            0,
+            std::slice::from_ref(&ptr),
+            cm.clone(),
+            32,
+            &cfg_v2,
+        )
+        .outcome
+        {
+            Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Undefined, "{ptr:?}: {f:?}"),
+            other => {
+                panic!("expected Undefined dereferencing *const Never ({ptr:?}), got {other:?}")
+            }
+        }
+    }
+
+    // 4. `probe_body` marks `fn(x: Never) -> u8 { unreachable }` uninhabited.
+    let take_never_prog = Program {
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: false,
+            identity: "demo::take_never".into(),
+            local_tys: vec![u8_ty, Ty::Never],
+            blocks: vec![Block {
+                statements: Vec::new(),
+                terminator: Terminator::Unreachable,
+                cleanup: false,
+            }],
+        }],
+        ..unused_never_local
+    };
+    let rep = probe_body(&take_never_prog, 0, &ProbeConfig::default(), &cfg_v2);
+    assert!(rep.uninhabited_params, "{rep:?}");
+    assert_eq!(rep.unsupported_count, 0, "{rep:?}");
+}

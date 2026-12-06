@@ -1044,7 +1044,8 @@ pub(super) fn owned_data_info<'tcx>(
                     return (false, false);
                 };
                 let ok = owned_data_info(tcx, tenv, a, visiting, next).0
-                    && owned_data_info(tcx, tenv, b, visiting, next).0;
+                    && owned_data_info(tcx, tenv, b, visiting, next).0
+                    && tcx.layout_of(mono.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited());
                 return (ok, ok);
             }
             if args.len() == 1 && adt.is_struct() && classify::is_core_range(tcx, adt.did()) {
@@ -1053,7 +1054,9 @@ pub(super) fn owned_data_info<'tcx>(
                     return (false, false);
                 }
                 let ok = owned_data_info(tcx, tenv, idx, visiting, next).0
-                    && tcx.layout_of(tenv.as_query_input(t)).is_ok_and(|l| !l.is_unsized());
+                    && tcx
+                        .layout_of(mono.as_query_input(t))
+                        .is_ok_and(|l| !l.is_unsized() && !l.is_uninhabited());
                 return (ok, ok);
             }
             if !adt.did().is_local()
@@ -1065,8 +1068,11 @@ pub(super) fn owned_data_info<'tcx>(
                 return (false, false);
             }
             if adt.is_enum() {
-                let fieldless = !adt.variants().is_empty()
-                    && adt.variants().iter().all(|v| v.fields.is_empty());
+                if adt.variants().is_empty() {
+                    let ok = classify::enum_layout_ok(tcx, t, 0);
+                    return (ok, false);
+                }
+                let fieldless = adt.variants().iter().all(|v| v.fields.is_empty());
                 if fieldless {
                     let ok = classify::enum_layout_ok(tcx, t, adt.variants().len());
                     return (ok, ok);
@@ -1077,7 +1083,9 @@ pub(super) fn owned_data_info<'tcx>(
                         return false;
                     };
                     owned_data_info(tcx, tenv, ft, visiting, next).0
-                });
+                }) && tcx
+                    .layout_of(mono.as_query_input(t))
+                    .is_ok_and(|l| !l.is_uninhabited());
                 visiting.pop();
                 return (ok, ok);
             }

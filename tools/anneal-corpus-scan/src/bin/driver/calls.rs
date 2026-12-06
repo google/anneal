@@ -70,7 +70,6 @@ fn is_sized_no_ref<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         ty::Adt(adt, args) if is_ordering_enum(tcx, adt, args) => true,
         ty::Adt(adt, args) if adt.did().is_local() && args.is_empty() && adt.is_enum() => {
             !adt.has_dtor(tcx)
-                && !adt.variants().is_empty()
                 && adt.variants().iter().all(|v| v.fields.is_empty())
                 && classify::enum_layout_ok(tcx, t, adt.variants().len())
         }
@@ -460,6 +459,7 @@ fn default_local_cmp_callee<'tcx>(
         || !adt.did().is_local()
         || !args.is_empty()
         || (!adt.is_enum() && !adt.is_struct())
+        || adt.variants().is_empty()
         || classify::has_ty_blockers(tcx, s)
     {
         return None;
@@ -504,6 +504,7 @@ fn ref_forwarded_local_partial_eq<'tcx>(
         || !adt.did().is_local()
         || !args.is_empty()
         || (!adt.is_enum() && !adt.is_struct())
+        || adt.variants().is_empty()
         || classify::has_ty_blockers(tcx, pt)
     {
         return None;

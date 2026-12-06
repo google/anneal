@@ -291,6 +291,12 @@ pub(super) fn enum_layout_ok<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, variants_len:
         return false;
     };
     match &layout.variants {
+        Variants::Empty => {
+            variants_len == 0
+                && layout.is_uninhabited()
+                && layout.size.bytes() == 0
+                && layout.align.abi.bytes() == 1
+        }
         Variants::Single { index } => {
             index.as_usize() == 0
                 && layout.size.bytes() == 0
@@ -369,6 +375,25 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                 if ctx != TyCtx::Local {
                     let o = matches!(ctx, TyCtx::Owned | TyCtx::Data);
                     blk(self.rec, if o { B_STRUCT } else { B_MIXED });
+                } else {
+                    let mono = TypingEnv::fully_monomorphized();
+                    let mut all_owned = true;
+                    let mut has_non_prim = false;
+                    for e in ts.iter() {
+                        let (owned, non_prim) =
+                            super::walker::owned_data_info(self.tcx, mono, e, &mut Vec::new(), 0);
+                        all_owned &= owned;
+                        has_non_prim |= non_prim;
+                    }
+                    if all_owned
+                        && has_non_prim
+                        && self
+                            .tcx
+                            .layout_of(mono.as_query_input(t))
+                            .is_ok_and(|l| l.is_uninhabited())
+                    {
+                        blk(self.rec, B_STRUCT);
+                    }
                 }
                 for e in ts.iter() {
                     self.check(e, ctx, false, next);
@@ -529,7 +554,6 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
         }
         if adt.is_enum() {
             if !args.is_empty()
-                || adt.variants().is_empty()
                 || adt.variants().iter().any(|v| !v.fields.is_empty())
                 || adt.has_dtor(self.tcx)
                 || !enum_layout_ok(self.tcx, t, adt.variants().len())

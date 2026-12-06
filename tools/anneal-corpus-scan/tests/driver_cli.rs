@@ -326,6 +326,8 @@ pub struct MutB(Box<MutA>);
 #[repr(u8)] #[derive(Copy, Clone)] pub enum Tag { A = 0, B = 1 }
 #[repr(u8, align(16))] pub enum Over { A = 0, B = 1 }
 pub enum Zero {}
+pub enum DropZero {}
+impl Drop for DropZero { fn drop(&mut self) {} }
 
 pub fn ok_lt<'a>(x: &'a u8, t: Tag) -> (&'a u8, Option<bool>, Range<usize>, Ordering, Tag) {
     let r = *x; let y = &r; let yy = &y; let _v = **yy;
@@ -352,7 +354,12 @@ pub fn bad_deep_box_ptr(x: B4<B4<Box<*const u8>>>) -> usize { core::mem::size_of
 pub fn bad_float(x: f64) -> f64 { x }
 pub fn bad_union(x: MaybeUninit<u8>) -> MaybeUninit<u8> { x }
 pub fn bad_over_enum(e: Over) -> Over { e }
-pub fn bad_zero_enum(e: Zero) -> ! { match e {} }
+pub fn ok_zero_enum(e: Zero) -> ! { match e {} }
+pub fn ok_zero_slice_empty(s: &[Zero]) -> bool { s.is_empty() }
+pub fn bad_drop_zero_enum(e: DropZero) -> ! { match e {} }
+pub fn bad_uninhabited_tuple_arr(x: (Zero, [u8; 2])) -> (Zero, [u8; 2]) { x }
+pub fn bad_uninhabited_tuple_enum(x: (Zero, Tag)) -> (Zero, Tag) { x }
+pub fn bad_uninhabited_tuple_box(x: (Zero, Box<u8>)) -> (Zero, Box<u8>) { x }
 pub fn bad_opt_opt(x: Option<Option<u8>>) -> Option<Option<u8>> { x }
 pub fn bad_opt_ref_ref<'a>(x: Option<&'a &'a u8>) -> Option<&'a &'a u8> { x }
 pub fn bad_mut_str(s: &mut str) -> usize { s.len() }
@@ -402,7 +409,15 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
             .unwrap_or_else(|| panic!("missing fn {name}"))
             .direct_blockers
     };
-    for ok in ["ok_lt", "ok_box_deref", "ok_slice_str_len", "ok_rec_node", "ok_vec_opt_ref"] {
+    for ok in [
+        "ok_lt",
+        "ok_box_deref",
+        "ok_slice_str_len",
+        "ok_rec_node",
+        "ok_vec_opt_ref",
+        "ok_zero_enum",
+        "ok_zero_slice_empty",
+    ] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
     }
     for (b, ns) in [
@@ -415,7 +430,7 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
             "ty_enum_with_payload_or_uninhabited_or_overaligned",
             &[
                 "bad_over_enum",
-                "bad_zero_enum",
+                "bad_drop_zero_enum",
                 "bad_opt_opt",
                 "bad_drop_enum",
                 "bad_wrap_drop_enum",
@@ -442,6 +457,9 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
                 "bad_mut_rec",
                 "bad_slice_pair_pat",
                 "bad_huge_struct",
+                "bad_uninhabited_tuple_arr",
+                "bad_uninhabited_tuple_enum",
+                "bad_uninhabited_tuple_box",
             ],
         ),
         (
@@ -752,6 +770,8 @@ use core::slice::{from_raw_parts, from_raw_parts_mut};
 use core::sync::atomic::AtomicUsize;
 
 #[derive(Copy, Clone, PartialEq, PartialOrd)] pub struct Pair { pub a: u8, pub b: u8 }
+#[derive(Copy, Clone, PartialEq, PartialOrd)] pub enum Empty {}
+pub enum OnlyEmpty { A(Empty) }
 #[derive(PartialEq)] pub struct RecNode { pub v: usize, pub next: Option<Box<RecNode>> }
 pub struct RecManual { pub v: usize, pub next: Option<Box<RecManual>> }
 impl PartialEq for RecManual { fn eq(&self, other: &Self) -> bool { self.v == other.v } }
@@ -842,6 +862,12 @@ pub fn bad_ptr_null() -> *const u8 { null() } pub fn bad_atomic() -> AtomicUsize
 pub fn bad_atomic_as_ptr(a: &AtomicUsize) -> *mut usize { a.as_ptr() } pub fn bad_local_trait_gen<T: LocalTr>(x: &T) -> u8 { x.get() }
 pub fn bad_panic_fmt(x: u8) -> ! { panic!("x={x}") } pub fn bad_size_of_opt_ptr() -> usize { size_of::<Option<*const u8>>() }
 pub fn bad_size_of_range() -> usize { size_of::<Range<usize>>() } pub fn bad_non_triv_resize() -> usize { let mut v = Vec::new(); v.resize(1, NonTriv(0)); v.len() }
+pub fn bad_empty_ne(a: Empty, b: Empty) -> bool { a != b } pub fn bad_empty_ref_eq(a: &Empty, b: &Empty) -> bool { a == b }
+pub fn bad_empty_ref_ne(a: &Empty, b: &Empty) -> bool { a != b } pub fn bad_empty_lt(a: Empty, b: Empty) -> bool { a < b }
+pub fn bad_empty_opt_is_none(o: &Option<Empty>) -> bool { o.is_none() }
+pub fn bad_replace_uninhabited_res(a: &mut Option<Result<Empty, Empty>>, b: Option<Result<Empty, Empty>>) -> Option<Result<Empty, Empty>> { replace(a, b) }
+pub fn bad_replace_uninhabited_range(a: &mut Option<Range<Empty>>, b: Option<Range<Empty>>) -> Option<Range<Empty>> { replace(a, b) }
+pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpty>) -> Option<OnlyEmpty> { replace(a, b) }
 "#;
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
@@ -926,8 +952,25 @@ pub fn bad_size_of_range() -> usize { size_of::<Range<usize>>() } pub fn bad_non
         (eb, "bad_opt_box_is_some bad_opt_vec_take bad_replace_non_owned"),
         (eb, "bad_slice_struct_ops bad_get_unchecked_bool_range bad_unit_clone"),
         (eb, "bad_slice_as_ptr_range bad_maybe_uninit_as_ptr bad_vec_as_ptr"),
+        (eb, "bad_empty_ne bad_empty_ref_eq bad_empty_ref_ne bad_empty_lt"),
+        (
+            eb,
+            "bad_empty_opt_is_none bad_replace_uninhabited_res bad_replace_uninhabited_range bad_replace_uninhabited_enum",
+        ),
     ] {
         assert!(ns.split_whitespace().all(|n| has(&get(n).direct_blockers, b)), "{b}");
+    }
+    for n in [
+        "bad_empty_ne",
+        "bad_empty_ref_eq",
+        "bad_empty_ref_ne",
+        "bad_empty_lt",
+        "bad_empty_opt_is_none",
+        "bad_replace_uninhabited_res",
+        "bad_replace_uninhabited_range",
+        "bad_replace_uninhabited_enum",
+    ] {
+        assert!(!get(n).transitive_admissible, "{n}: {:?}", get(n));
     }
     assert!("bad_atomic bad_atomic_as_ptr bad_nonnull_as_ptr bad_maybe_uninit_as_ptr bad_slice_as_ptr_range bad_vec_as_ptr".split_whitespace().all(|n| !has(&get(n).direct_blockers, sb)));
     assert!(
