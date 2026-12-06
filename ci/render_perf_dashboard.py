@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 import json
 from pathlib import Path
 import re
@@ -71,6 +72,10 @@ def build_dashboard_bundle(
     repo_url: str = DEFAULT_REPO_URL,
     max_commits: int = 1000,
     generated_at: str | None = None,
+    suites_cfg: dict[str, Any] | None = None,
+    analysis: dict[str, Any] | None = None,
+    prior_cp_state: Mapping[str, Any] | None = None,
+    precomputed_descriptors: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compile `anneal-perf-record/v1` history into `anneal-perf-dashboard/v1`."""
     safe_repo_url = validate_repo_url(repo_url)
@@ -102,10 +107,23 @@ def build_dashboard_bundle(
     if len(filtered) > max_commits:
         filtered = filtered[-max_commits:]
 
-    analysis = perf_tracking.analyze_history(
-        filtered, budgets_cfg, profile=target_profile
-    )
+    if analysis is None or len(analysis.get("commits", [])) != len(filtered):
+        analysis = perf_tracking.analyze_history(
+            filtered,
+            budgets_cfg,
+            profile=target_profile,
+            suites_cfg=suites_cfg,
+            prior_cp_state=prior_cp_state,
+        )
     commits = analysis["commits"]
+
+    merged_rec_descs: dict[str, dict[str, Any]] = {}
+    for rec in filtered:
+        raw_descs = rec.get("metric_descriptors")
+        if isinstance(raw_descs, dict):
+            for mid, dval in raw_descs.items():
+                if isinstance(mid, str) and isinstance(dval, dict):
+                    merged_rec_descs[mid] = dict(dval)
 
     all_metric_ids = sorted(
         {metric_id for rec in filtered for metric_id in rec["metrics"].keys()}
@@ -114,7 +132,17 @@ def build_dashboard_bundle(
     series: dict[str, list[float | int | None]] = {}
 
     for metric_id in all_metric_ids:
-        desc = perf_tracking.describe_metric(metric_id)
+        if (
+            precomputed_descriptors is not None
+            and metric_id in precomputed_descriptors
+        ):
+            desc = dict(precomputed_descriptors[metric_id])
+        else:
+            desc = perf_tracking.describe_metric(
+                metric_id,
+                suites_cfg=suites_cfg,
+                record_descriptors=merged_rec_descs or None,
+            )
         if budgets_cfg is not None:
             b_min, b_max = perf_tracking.budget_bounds_for_metric(
                 budgets_cfg, metric_id

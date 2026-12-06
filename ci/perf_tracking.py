@@ -21,12 +21,15 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from typing import Any, Mapping
 
 _CI_DIR = Path(__file__).resolve().parent
@@ -34,14 +37,35 @@ if str(_CI_DIR) not in sys.path:
     sys.path.insert(0, str(_CI_DIR))
 
 import anneal_ci_lib  # noqa: E402
+import legacy_v1_descriptors  # noqa: E402
+import perf_changepoints  # noqa: E402
 import prebuild_bundled_oleans  # noqa: E402
 import verify_zerocopy  # noqa: E402
 
 RECORD_SCHEMA = "anneal-perf-record/v1"
+RECORD_SCHEMA_V2 = "anneal-perf-record/v2"
+SUPPORTED_RECORD_SCHEMAS = (RECORD_SCHEMA, RECORD_SCHEMA_V2)
 BUDGETS_SCHEMA = "anneal-perf-budgets/v1"
+BUDGETS_SCHEMA_V2 = "anneal-perf-budgets/v2"
+SUPPORTED_BUDGETS_SCHEMAS = (BUDGETS_SCHEMA, BUDGETS_SCHEMA_V2)
+SUITES_SCHEMA = "anneal-bench-suites/v1"
 
 ALLOWED_TOP_LEVEL_KEYS = frozenset(
     {"schema", "commit", "environment", "sampling", "metrics"}
+)
+REQUIRED_V2_TOP_LEVEL_KEYS = frozenset(
+    {
+        "schema",
+        "zone",
+        "commit",
+        "environment",
+        "sampling",
+        "suites_run",
+        "metrics",
+    }
+)
+ALLOWED_V2_TOP_LEVEL_KEYS = REQUIRED_V2_TOP_LEVEL_KEYS | frozenset(
+    {"metric_descriptors", "receipt_refs"}
 )
 REQUIRED_COMMIT_KEYS = frozenset(
     {"sha", "short_sha", "timestamp", "unix_ts", "subject", "branch"}
@@ -58,11 +82,44 @@ REQUIRED_ENV_KEYS = frozenset(
         "rustc_version",
     }
 )
+REQUIRED_V2_ENV_KEYS = REQUIRED_ENV_KEYS | frozenset(
+    {"runner_class", "target_pins"}
+)
+ALLOWED_V2_ENV_KEYS = REQUIRED_V2_ENV_KEYS | frozenset(
+    {"cache_state", "meter_digest"}
+)
 REQUIRED_SAMPLING_KEYS = frozenset({"verify_repeats", "aggregation"})
 ALLOWED_SAMPLING_KEYS = REQUIRED_SAMPLING_KEYS | frozenset({"rss_method"})
 
+VALID_SIGNAL_CLASSES = frozenset(
+    {
+        "deterministic_exact",
+        "deterministic_counter",
+        "low_variance_artifact_bytes",
+        "low_variance_memory",
+        "noisy_wall_clock",
+    }
+)
+VALID_DIRECTIONS = frozenset(
+    {"lower_is_better", "higher_is_better", "informational"}
+)
+VALID_DISPLAY_TIERS = frozenset({"primary", "secondary"})
+
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 METRIC_ID_RE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_-]+){2,}$")
+LEGACY_TWO_PART_METRIC_IDS = frozenset(
+    {
+        "artifact_size.prefix_ndjson_zst_bytes",
+        "theory_preflight.syntax_kind_errors",
+    }
+)
+
+
+def is_valid_metric_id(metric_id: Any) -> bool:
+    """Validate canonical dot-separated ASCII metric IDs and legacy keys."""
+    if not isinstance(metric_id, str):
+        return False
+    return bool(METRIC_ID_RE.match(metric_id)) or metric_id in LEGACY_TWO_PART_METRIC_IDS
 TARGET_CRATE_NAME_RE = re.compile(r"^[a-z0-9_]+$")
 TIME_RSS_RE = re.compile(r"__ANNEAL_TIME_MAXRSS_KIB__=(\d+)")
 DEFAULT_ZEROCOPY_FETCH_CMD = (
@@ -83,7 +140,8 @@ RENDER_ONLY_CATEGORIES = (
     # `analyze`, and `render_perf_dashboard.py` when callers invoke
     # `ci/check_mir_differential.py --perf-record-out` with Git or explicit
     # commit metadata; neither collected by `collect_record` / `anneal-perf.yml`
-    # nor uploaded from `.git`-less `ci-core` `anneal-ws-test` runs yet.
+    # nor uploaded from `.git`-less `ci-core` `anneal-ws-test` runs unless
+    # scheduled explicitly via `--suite` / `--cadence`.
     "differential_oracle",
 )
 CATEGORIES = (*COLLECTABLE_CATEGORIES, *RENDER_ONLY_CATEGORIES)
@@ -103,9 +161,15 @@ DEFAULT_ROLLING_POLICY: dict[str, Any] = {
     "mad_floor_rel": 0.015,
     "deterministic_rel_delta": 0.05,
     "deterministic_min_bytes": 4096,
+    "low_variance_artifact_bytes_tolerance": 1024,
+    "fdr_q": 0.05,
+    "episode_gap_commits": 10,
+    "cp_mad_dedup_obs": 3,
+    "w_ediv": 250,
 }
 
 DEFAULT_BUDGETS_PATH = _CI_DIR / "perf_budgets.json"
+DEFAULT_SUITES_PATH = _CI_DIR / "bench" / "suites.toml"
 
 LEAN_BASE_COMPILE_FLAGS = [
     "-j1",
@@ -124,23 +188,21 @@ THEORY_COMPILE_FLAGS = [
 # `receipt["audit"]["timingMs"]` (matching `NDJSON_TIMING_FIELDS` in
 # `trusted/cargo-anneal/src/core/inspect/schema.rs`), mapped to canonical
 # snake_case metric slugs.
-AUDIT_TIMING_MS_KEYS: tuple[tuple[str, str], ...] = (
-    ("conRon", "con_ron"),
-    ("exportExpected", "export_expected"),
-    ("exportProof", "export_proof"),
-    ("initPrimitives", "init_primitives"),
-    ("nanoda", "nanoda"),
-    ("paranoidQuorum", "paranoid_quorum"),
-    ("rustCompare", "rust_compare"),
-    ("sysrootPins", "sysroot_pins"),
-    ("targetConsts", "target_consts"),
-    ("total", "total"),
-)
+AUDIT_TIMING_MS_KEYS = legacy_v1_descriptors.AUDIT_TIMING_MS_KEYS
 _AUDIT_TIMING_SLUGS = frozenset(slug for _, slug in AUDIT_TIMING_MS_KEYS)
+
+_SUITES_CACHE: dict[Path, tuple[int, int, dict[str, Any]]] = {}
+# Keyed by `id(cfg)`; each entry also holds a strong reference to `cfg` so a
+# reused address from a garbage-collected manifest never yields a stale hit.
+_DESCRIPTOR_CACHE: dict[tuple[int, str], tuple[Any, dict[str, Any]]] = {}
 
 
 class ValidationError(ValueError):
     """Raised when telemetry or budget inputs violate schema invariants."""
+
+
+class DuplicateMetricOwnershipError(ValidationError):
+    """Raised when >=2 active suites claim the same metric ID."""
 
 
 class TargetCrateMissingError(RuntimeError):
@@ -245,24 +307,367 @@ def _is_finite_nonneg_number(value: Any) -> bool:
     return math.isfinite(value) and value >= 0
 
 
-def validate_record(record: Any) -> dict[str, Any]:
-    """Validate one `anneal-perf-record/v1` object fail-closed."""
-    if not isinstance(record, dict):
-        raise ValidationError("record must be a JSON object")
+def load_suites_manifest(
+    path: Path | None = None,
+    *,
+    allow_non_z2: bool = False,
+) -> dict[str, Any]:
+    """Load and validate `ci/bench/suites.toml` with stat cache."""
+    target = DEFAULT_SUITES_PATH if path is None else path
+    ensure_not_symlink(target, "suites manifest")
+    if not target.is_file():
+        raise ValidationError(f"missing suites manifest: {target}")
+    resolved = target.resolve(strict=True)
+    st = resolved.stat()
+    if not allow_non_z2:
+        cached = _SUITES_CACHE.get(resolved)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
 
-    keys = set(record.keys())
-    unknown = keys - ALLOWED_TOP_LEVEL_KEYS
-    if unknown:
-        raise ValidationError(f"unknown top-level keys: {sorted(unknown)}")
-    missing = ALLOWED_TOP_LEVEL_KEYS - keys
-    if missing:
-        raise ValidationError(f"missing top-level keys: {sorted(missing)}")
+    try:
+        data = tomllib.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ValidationError(f"invalid suites manifest {target}: {exc}") from exc
 
-    if record["schema"] != RECORD_SCHEMA:
-        raise ValidationError(
-            f"unsupported schema {record['schema']!r} (expected {RECORD_SCHEMA!r})"
+    if not isinstance(data, dict) or data.get("schema") != SUITES_SCHEMA:
+        raise ValidationError(f"unsupported suites schema in {target}")
+    subsystems = data.get("subsystems")
+    suites = data.get("suites")
+    if not isinstance(subsystems, dict) or not subsystems:
+        raise ValidationError(f"missing subsystems in {target}")
+    if not isinstance(suites, dict) or not suites:
+        raise ValidationError(f"missing suites in {target}")
+
+    seen_aliases: dict[str, str] = {}
+    root_prefixes: set[str] = set()
+    for suite_id, sdef in suites.items():
+        validate_suite_id(suite_id)
+        if not isinstance(sdef, dict):
+            raise ValidationError(f"suites.{suite_id} must be a table")
+        zone = sdef.get("zone")
+        if zone != "z2-public" and not allow_non_z2:
+            raise ValidationError(
+                f"suites.{suite_id}.zone must be 'z2-public', got {zone!r}"
+            )
+        sub_id = sdef.get("subsystem")
+        if not isinstance(sub_id, str) or sub_id not in subsystems:
+            raise ValidationError(
+                f"suites.{suite_id}.subsystem {sub_id!r} not in [subsystems]"
+            )
+        if "timeout_secs" in sdef:
+            t_val = sdef["timeout_secs"]
+            if (
+                not _is_finite_nonneg_number(t_val)
+                or float(t_val) <= 0.0
+            ):
+                raise ValidationError(
+                    f"suites.{suite_id}.timeout_secs must be positive number, got {t_val!r}"
+                )
+        for pfx in sdef.get("metric_prefixes", ()):
+            if not isinstance(pfx, str) or "{" in pfx or "}" in pfx:
+                raise ValidationError(
+                    f"invalid metric_prefixes entry in suites.{suite_id}: {pfx!r}"
+                )
+            root = pfx.split(".", 1)[0].strip()
+            if root:
+                root_prefixes.add(root)
+        for idx, tpl in enumerate(sdef.get("metric_templates", ())):
+            if not isinstance(tpl, dict) or not isinstance(tpl.get("pattern"), str):
+                raise ValidationError(
+                    f"suites.{suite_id}.metric_templates[{idx}] needs pattern"
+                )
+            pat = tpl["pattern"]
+            if "{" in pat or "}" in pat:
+                raise ValidationError(
+                    f"brace globs forbidden in suites.{suite_id}: {pat!r}"
+                )
+            if "." in pat and not pat.startswith("*"):
+                root_prefixes.add(pat.split(".", 1)[0])
+            direction = tpl.get("direction", "lower_is_better")
+            if direction not in VALID_DIRECTIONS:
+                raise ValidationError(
+                    f"invalid direction {direction!r} in suites.{suite_id}"
+                )
+            sig = tpl.get("signal_class")
+            if sig is not None and sig not in VALID_SIGNAL_CLASSES:
+                raise ValidationError(
+                    f"invalid signal_class {sig!r} in suites.{suite_id}"
+                )
+            tier = tpl.get("display_tier", "secondary")
+            if tier not in VALID_DISPLAY_TIERS:
+                raise ValidationError(
+                    f"invalid display_tier {tier!r} in suites.{suite_id}"
+                )
+        for alias in sdef.get("aliases", ()):
+            old_id = alias.get("old_id") if isinstance(alias, dict) else None
+            new_id = alias.get("new_id") if isinstance(alias, dict) else None
+            if not isinstance(old_id, str) or not isinstance(new_id, str):
+                raise ValidationError(f"invalid alias in suites.{suite_id}: {alias!r}")
+            owner = seen_aliases.get(old_id)
+            if owner is not None and owner != suite_id:
+                raise DuplicateMetricOwnershipError(
+                    f"alias {old_id!r} claimed by both {owner!r} and {suite_id!r}"
+                )
+            seen_aliases[old_id] = suite_id
+
+    # Strict 1:1 ownership: no two suites may claim the same or nested metric
+    # prefix, or the same metric template pattern. Without this check the
+    # conflict only surfaces later as a runtime `DuplicateMetricOwnershipError`.
+    prefix_owner: dict[str, str] = {}
+    pattern_owner: dict[str, str] = {}
+    for suite_id, sdef in suites.items():
+        if sdef.get("retired"):
+            continue
+        for pfx in sdef.get("metric_prefixes", ()):
+            for other_pfx, other_sid in prefix_owner.items():
+                if other_sid != suite_id and (
+                    pfx.startswith(other_pfx) or other_pfx.startswith(pfx)
+                ):
+                    raise DuplicateMetricOwnershipError(
+                        f"metric prefix {pfx!r} of suite {suite_id!r} overlaps "
+                        f"{other_pfx!r} of suite {other_sid!r}"
+                    )
+            prefix_owner[pfx] = suite_id
+        for tpl in sdef.get("metric_templates", ()):
+            if tpl.get("retired"):
+                continue
+            pat = tpl["pattern"]
+            other_sid = pattern_owner.get(pat)
+            if other_sid is not None and other_sid != suite_id:
+                raise DuplicateMetricOwnershipError(
+                    f"metric template {pat!r} claimed by both {other_sid!r} "
+                    f"and {suite_id!r}"
+                )
+            pattern_owner[pat] = suite_id
+
+    out = {
+        "schema": SUITES_SCHEMA,
+        "subsystems": subsystems,
+        "suites": suites,
+        "root_prefixes": frozenset(root_prefixes),
+    }
+    if not allow_non_z2:
+        _SUITES_CACHE[resolved] = (st.st_mtime_ns, st.st_size, out)
+    return out
+
+
+def resolve_suites_cfg(
+    explicit_path: Path | None = None,
+    *,
+    anneal_root: Path | None = None,
+) -> dict[str, Any] | None:
+    """Load explicit suites manifest fail-closed, or default manifest if present."""
+    if explicit_path is not None:
+        return load_suites_manifest(explicit_path)
+    if anneal_root is not None:
+        root_path = anneal_root / "ci" / "bench" / "suites.toml"
+        if root_path.exists() or root_path.is_symlink():
+            return load_suites_manifest(root_path)
+    if DEFAULT_SUITES_PATH.exists() or DEFAULT_SUITES_PATH.is_symlink():
+        return load_suites_manifest(DEFAULT_SUITES_PATH)
+    return None
+
+
+def allowed_metric_prefixes(suites_cfg: dict[str, Any] | None = None) -> frozenset[str]:
+    """Return allowed metric root categories from v1 and active `suites.toml`."""
+    cfg = resolve_suites_cfg() if suites_cfg is None else suites_cfg
+    if cfg and "root_prefixes" in cfg:
+        return ALLOWED_CATEGORIES | frozenset(cfg["root_prefixes"])
+    return ALLOWED_CATEGORIES
+
+
+def _resolve_suite_match(
+    metric_id: str,
+    suites_cfg: dict[str, Any],
+) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
+    active_matches: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    retired_matches: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for suite_id, sdef in suites_cfg.get("suites", {}).items():
+        suite_retired = bool(sdef.get("retired"))
+        for tpl in sdef.get("metric_templates", ()):
+            if not fnmatch.fnmatchcase(metric_id, tpl["pattern"]):
+                continue
+            if suite_retired or tpl.get("retired"):
+                retired_matches.append((suite_id, sdef, tpl))
+            else:
+                active_matches.append((suite_id, sdef, tpl))
+                break
+    if active_matches:
+        if len(active_matches) > 1:
+            owners = ", ".join(s for s, _, _ in active_matches)
+            raise DuplicateMetricOwnershipError(
+                f"metric {metric_id!r} matched multiple active suites: {owners}"
+            )
+        return active_matches[0]
+    if retired_matches:
+        return retired_matches[0]
+    return None
+
+
+def _default_group_for_metric(metric_id: str) -> str:
+    parts = metric_id.split(".")
+    return ".".join(parts[:2]) if len(parts) >= 2 else metric_id
+
+
+def _format_human_label(metric_id: str) -> str:
+    return metric_id.replace(".", " ").replace("_", " ")
+
+
+def _descriptor_from_suite_template(
+    metric_id: str,
+    suite_id: str,
+    sdef: dict[str, Any],
+    tpl: dict[str, Any],
+) -> dict[str, Any]:
+    legacy = legacy_v1_descriptors.describe_legacy_v1_metric(metric_id)
+    unit = str(tpl["unit"])
+    direction = str(tpl.get("direction", "lower_is_better"))
+    deterministic = bool(tpl.get("deterministic", False))
+    sig = tpl.get("signal_class")
+    if sig is None:
+        sig = "deterministic_exact" if deterministic else "noisy_wall_clock"
+    tier = str(tpl.get("display_tier", "secondary"))
+    group = str(tpl.get("group") or (legacy["group"] if legacy else _default_group_for_metric(metric_id)))
+    if group.endswith("*"):
+        group = _default_group_for_metric(metric_id)
+    label = legacy["label"] if legacy else _format_human_label(metric_id)
+    desc: dict[str, Any] = {
+        "id": metric_id,
+        "label": label,
+        "category": legacy["category"] if legacy else metric_id.split(".", 1)[0],
+        "suite": suite_id,
+        "subsystem": str(sdef["subsystem"]),
+        "group": group,
+        "unit": unit,
+        "direction": direction,
+        "deterministic": deterministic,
+        "signal_class": str(sig),
+        "display_tier": tier,
+        "zone": str(sdef.get("zone", "z2-public")),
+    }
+    if "workload_normalized_by" in tpl:
+        desc["workload_normalized_by"] = str(tpl["workload_normalized_by"])
+    if sdef.get("retired") or tpl.get("retired"):
+        desc["retired"] = True
+    return desc
+
+
+_MANIFEST_SEMANTIC_DESCRIPTOR_KEYS = frozenset(
+    {
+        "unit",
+        "direction",
+        "signal_class",
+        "deterministic",
+        "zone",
+        "category",
+        "suite",
+        "subsystem",
+        "workload_normalized_by",
+    }
+)
+
+
+def describe_metric(
+    metric_id: str,
+    *,
+    suites_cfg: dict[str, Any] | None = None,
+    record_descriptors: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Resolve canonical `MetricDescriptor`, active `suites.toml` over v1."""
+    if not is_valid_metric_id(metric_id):
+        raise ValidationError(f"invalid metric ID: {metric_id!r}")
+    cfg = resolve_suites_cfg() if suites_cfg is None else suites_cfg
+    cache_key = (id(cfg), metric_id)
+    if not record_descriptors:
+        cached_entry = _DESCRIPTOR_CACHE.get(cache_key)
+        if cached_entry is not None and cached_entry[0] is cfg:
+            return dict(cached_entry[1])
+    category = metric_id.split(".", 1)[0]
+    if category not in allowed_metric_prefixes(cfg):
+        raise ValidationError(f"unknown category in metric ID: {metric_id!r}")
+
+    base: dict[str, Any] | None = None
+    if cfg is not None:
+        hit = _resolve_suite_match(metric_id, cfg)
+        if hit is not None:
+            base = _descriptor_from_suite_template(metric_id, *hit)
+
+    if base is None:
+        base = legacy_v1_descriptors.describe_legacy_v1_metric(metric_id)
+
+    if record_descriptors and metric_id in record_descriptors:
+        raw_explicit = dict(record_descriptors[metric_id])
+        if base is not None:
+            merged = dict(base)
+            # Manifest/legacy definitions stay authoritative for semantic
+            # fields; record descriptors may only supply display metadata.
+            for k, v in raw_explicit.items():
+                if k not in _MANIFEST_SEMANTIC_DESCRIPTOR_KEYS:
+                    merged[k] = v
+        else:
+            matched_suite: str | None = None
+            matched_subsys: str | None = None
+            if cfg is not None:
+                for sid, sdef in cfg.get("suites", {}).items():
+                    if any(
+                        metric_id.startswith(str(pfx))
+                        for pfx in sdef.get("metric_prefixes", ())
+                    ):
+                        matched_suite = sid
+                        matched_subsys = str(sdef.get("subsystem") or "")
+                        break
+            merged = {
+                "id": metric_id,
+                "category": category,
+                "label": _format_human_label(metric_id),
+                "group": _default_group_for_metric(metric_id),
+                "suite": matched_suite or category,
+                "subsystem": matched_subsys or "verify_pipeline",
+                "zone": "z2-public",
+            }
+            merged.update(raw_explicit)
+        merged["id"] = metric_id
+        merged.setdefault("category", category)
+        merged.setdefault("label", _format_human_label(metric_id))
+        merged.setdefault("group", _default_group_for_metric(metric_id))
+        merged.setdefault("suite", category)
+        merged.setdefault("subsystem", "verify_pipeline")
+        sig_cls = str(merged.get("signal_class", "noisy_wall_clock"))
+        merged.setdefault(
+            "deterministic",
+            sig_cls in ("deterministic_exact", "deterministic_counter"),
         )
+        merged.setdefault("zone", "z2-public")
+        return merged
 
+    if base is None:
+        raise ValidationError(f"unregistered metric ID: {metric_id!r}")
+    if len(_DESCRIPTOR_CACHE) > 20000:
+        _DESCRIPTOR_CACHE.clear()
+    _DESCRIPTOR_CACHE[cache_key] = (cfg, base)
+    return dict(base)
+
+
+def _is_enum_metric(
+    metric_id: str,
+    *,
+    record: Mapping[str, Any] | None = None,
+    suites_cfg: dict[str, Any] | None = None,
+) -> bool:
+    descs = (record or {}).get("metric_descriptors")
+    if isinstance(descs, Mapping) and metric_id in descs:
+        entry = descs[metric_id]
+        if isinstance(entry, Mapping) and entry.get("unit") == "enum":
+            return True
+    try:
+        return describe_metric(metric_id, suites_cfg=suites_cfg).get("unit") == "enum"
+    except DuplicateMetricOwnershipError:
+        raise
+    except ValidationError:
+        return False
+
+
+def _validate_commit_and_sampling(record: dict[str, Any]) -> None:
     commit = record["commit"]
     if not isinstance(commit, dict):
         raise ValidationError("commit must be an object")
@@ -280,31 +685,6 @@ def validate_record(record: Any) -> dict[str, Any]:
             raise ValidationError(f"commit.{str_k} must be a non-empty string")
     if not _is_non_bool_int(commit["unix_ts"]) or commit["unix_ts"] < 0:
         raise ValidationError(f"invalid commit.unix_ts: {commit['unix_ts']!r}")
-
-    env = record["environment"]
-    if not isinstance(env, dict):
-        raise ValidationError("environment must be an object")
-    e_keys = set(env.keys())
-    if e_keys != REQUIRED_ENV_KEYS:
-        raise ValidationError(
-            f"environment keys mismatch: {sorted(e_keys)} vs {sorted(REQUIRED_ENV_KEYS)}"
-        )
-    for str_k in (
-        "profile",
-        "os",
-        "arch",
-        "cpu_model",
-        "lean_version",
-        "rustc_version",
-    ):
-        if not isinstance(env[str_k], str) or not env[str_k]:
-            raise ValidationError(f"environment.{str_k} must be a non-empty string")
-    if not _is_non_bool_int(env["vcpu_count"]) or env["vcpu_count"] < 1:
-        raise ValidationError(f"invalid environment.vcpu_count: {env['vcpu_count']!r}")
-    if not _is_non_bool_int(env["ram_total_kib"]) or env["ram_total_kib"] < 0:
-        raise ValidationError(
-            f"invalid environment.ram_total_kib: {env['ram_total_kib']!r}"
-        )
 
     sampling = record["sampling"]
     if not isinstance(sampling, dict):
@@ -324,25 +704,255 @@ def validate_record(record: Any) -> dict[str, Any]:
     ):
         raise ValidationError(f"invalid sampling.rss_method: {sampling['rss_method']!r}")
 
+
+PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+SUITE_ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def validate_profile_name(profile: Any) -> str:
+    """Validate an `environment.profile` slug safe for path joins."""
+    if (
+        not isinstance(profile, str)
+        or not profile
+        or profile in (".", "..")
+        or not PROFILE_NAME_RE.fullmatch(profile)
+    ):
+        raise ValidationError(f"invalid environment.profile: {profile!r}")
+    return profile
+
+
+def validate_suite_id(suite_id: Any) -> str:
+    """Validate a suite identifier safe for path joins."""
+    if not isinstance(suite_id, str) or not SUITE_ID_RE.fullmatch(suite_id):
+        raise ValidationError(f"invalid suite identifier: {suite_id!r}")
+    return suite_id
+
+
+def _validate_environment(env: Any, *, is_v2: bool) -> None:
+    if not isinstance(env, dict):
+        raise ValidationError("environment must be an object")
+    e_keys = set(env.keys())
+    if not is_v2:
+        if e_keys != REQUIRED_ENV_KEYS:
+            raise ValidationError(
+                f"environment keys mismatch: {sorted(e_keys)} vs {sorted(REQUIRED_ENV_KEYS)}"
+            )
+    else:
+        missing = REQUIRED_V2_ENV_KEYS - e_keys
+        unknown = e_keys - ALLOWED_V2_ENV_KEYS
+        if missing or unknown:
+            raise ValidationError(
+                f"v2 environment keys invalid (missing={sorted(missing)}, unknown={sorted(unknown)})"
+            )
+    for str_k in (
+        "profile",
+        "os",
+        "arch",
+        "cpu_model",
+        "lean_version",
+        "rustc_version",
+    ):
+        if not isinstance(env[str_k], str) or not env[str_k]:
+            raise ValidationError(f"environment.{str_k} must be a non-empty string")
+    validate_profile_name(env["profile"])
+    if not _is_non_bool_int(env["vcpu_count"]) or env["vcpu_count"] < 1:
+        raise ValidationError(f"invalid environment.vcpu_count: {env['vcpu_count']!r}")
+    if not _is_non_bool_int(env["ram_total_kib"]) or env["ram_total_kib"] < 0:
+        raise ValidationError(
+            f"invalid environment.ram_total_kib: {env['ram_total_kib']!r}"
+        )
+    if is_v2:
+        if not isinstance(env["runner_class"], str) or not env["runner_class"]:
+            raise ValidationError("environment.runner_class must be non-empty string")
+        pins = env["target_pins"]
+        if not isinstance(pins, dict) or not all(
+            isinstance(k, str) and k and isinstance(v, str) and v
+            for k, v in pins.items()
+        ):
+            raise ValidationError(f"invalid environment.target_pins: {pins!r}")
+
+
+def validate_record(
+    record: Any,
+    *,
+    suites_cfg: dict[str, Any] | None = None,
+    _validated_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Validate one `anneal-perf-record/v1` or `v2` object fail-closed."""
+    if not isinstance(record, dict):
+        raise ValidationError("record must be a JSON object")
+
+    schema = record.get("schema")
+    if schema not in SUPPORTED_RECORD_SCHEMAS:
+        raise ValidationError(
+            f"unsupported schema {schema!r} (expected one of {SUPPORTED_RECORD_SCHEMAS!r})"
+        )
+    is_v2 = schema == RECORD_SCHEMA_V2
+    keys = set(record.keys())
+    if not is_v2:
+        unknown = keys - ALLOWED_TOP_LEVEL_KEYS
+        missing = ALLOWED_TOP_LEVEL_KEYS - keys
+    else:
+        unknown = keys - ALLOWED_V2_TOP_LEVEL_KEYS
+        missing = REQUIRED_V2_TOP_LEVEL_KEYS - keys
+    if unknown:
+        raise ValidationError(f"unknown top-level keys: {sorted(unknown)}")
+    if missing:
+        raise ValidationError(f"missing top-level keys: {sorted(missing)}")
+
+    if is_v2:
+        if record.get("zone") != "z2-public":
+            raise ValidationError(
+                f"v2 record zone must be 'z2-public', got {record.get('zone')!r}"
+            )
+        suites_run = record.get("suites_run")
+        if (
+            not isinstance(suites_run, list)
+            or not suites_run
+            or not all(isinstance(s, str) and s for s in suites_run)
+        ):
+            raise ValidationError("v2 suites_run must be a non-empty list of strings")
+        for s in suites_run:
+            validate_suite_id(s)
+
+    _validate_commit_and_sampling(record)
+    _validate_environment(record["environment"], is_v2=is_v2)
+
+    if is_v2 and "metric_descriptors" in record:
+        descs = record["metric_descriptors"]
+        if not isinstance(descs, dict):
+            raise ValidationError("metric_descriptors must be an object")
+        for mid, entry in descs.items():
+            if not is_valid_metric_id(mid):
+                raise ValidationError(f"invalid descriptor metric ID: {mid!r}")
+            if not isinstance(entry, dict) or not entry.get("unit"):
+                raise ValidationError(f"descriptor for {mid!r} needs unit")
+            if entry.get("direction") not in VALID_DIRECTIONS:
+                raise ValidationError(
+                    f"invalid descriptor direction for {mid!r}: {entry.get('direction')!r}"
+                )
+            if entry.get("signal_class") not in VALID_SIGNAL_CLASSES:
+                raise ValidationError(
+                    f"invalid descriptor signal_class for {mid!r}: {entry.get('signal_class')!r}"
+                )
+            if entry.get("display_tier") not in VALID_DISPLAY_TIERS:
+                raise ValidationError(
+                    f"invalid descriptor display_tier for {mid!r}: {entry.get('display_tier')!r}"
+                )
+            if "suite" in entry and entry["suite"] is not None:
+                validate_suite_id(entry["suite"])
+            if "zone" in entry and entry["zone"] != "z2-public":
+                raise ValidationError(
+                    f"invalid descriptor zone for {mid!r}: {entry['zone']!r}"
+                )
+            cfg_for_desc = resolve_suites_cfg() if suites_cfg is None else suites_cfg
+            hit = (
+                _resolve_suite_match(mid, cfg_for_desc)
+                if cfg_for_desc is not None
+                else None
+            )
+            if hit is not None:
+                base_desc = _descriptor_from_suite_template(mid, *hit)
+                for skey in (
+                    "unit",
+                    "direction",
+                    "signal_class",
+                    "deterministic",
+                    "zone",
+                ):
+                    if skey in entry and entry[skey] != base_desc.get(skey):
+                        raise ValidationError(
+                            f"record descriptor for {mid!r} "
+                            f"conflicts with manifest {skey}: "
+                            f"{entry[skey]!r} != {base_desc.get(skey)!r}"
+                        )
+    if is_v2 and "receipt_refs" in record and not isinstance(record["receipt_refs"], dict):
+        raise ValidationError("receipt_refs must be an object")
+
     metrics = record["metrics"]
     if not isinstance(metrics, dict) or not metrics:
         raise ValidationError("metrics must be a non-empty object")
+    cfg = resolve_suites_cfg() if suites_cfg is None else suites_cfg
+    allowed_prefixes = allowed_metric_prefixes(cfg)
     for metric_id, val in metrics.items():
-        if not isinstance(metric_id, str) or not METRIC_ID_RE.match(metric_id):
-            raise ValidationError(f"invalid metric ID: {metric_id!r}")
-        category = metric_id.split(".", 1)[0]
-        if category not in ALLOWED_CATEGORIES:
+        if _validated_ids is None or metric_id not in _validated_ids:
+            if not is_valid_metric_id(metric_id):
+                raise ValidationError(f"invalid metric ID: {metric_id!r}")
+            category = metric_id.split(".", 1)[0]
+            if category not in allowed_prefixes:
+                raise ValidationError(
+                    f"unknown metric category {category!r} in {metric_id!r}"
+                )
+            if _validated_ids is not None:
+                _validated_ids.add(metric_id)
+        if _is_enum_metric(metric_id, record=record, suites_cfg=cfg):
+            if is_v2 and isinstance(val, str) and val:
+                continue
             raise ValidationError(
-                f"unknown metric category {category!r} in {metric_id!r}"
+                f"enum metric {metric_id!r} requires non-empty v2 string, "
+                f"got {val!r}"
             )
-        if not _is_finite_nonneg_number(val):
-            raise ValidationError(
-                f"metric {metric_id!r} must be finite non-negative number, got {val!r}"
-            )
+        if _is_finite_nonneg_number(val):
+            continue
+        raise ValidationError(
+            f"metric {metric_id!r} must be finite non-negative number, got {val!r}"
+        )
     return record
 
 
-def load_record(path: Path) -> dict[str, Any]:
+def upcast_v1_record(
+    record: Mapping[str, Any],
+    *,
+    suites_cfg: dict[str, Any] | None = None,
+    _validated_ids: set[str] | None = None,
+    _v1_suite_cache: dict[str, str] | None = None,
+    _copy_v2: bool = True,
+) -> dict[str, Any]:
+    """Losslessly upcast an `anneal-perf-record/v1` object to `v2` in memory."""
+    validate_record(
+        dict(record), suites_cfg=suites_cfg, _validated_ids=_validated_ids
+    )
+    if record["schema"] == RECORD_SCHEMA_V2:
+        return json.loads(json.dumps(record)) if _copy_v2 else dict(record)
+
+    cfg = resolve_suites_cfg() if suites_cfg is None else suites_cfg
+    suites_seen: list[str] = []
+    seen_set: set[str] = set()
+    for metric_id in sorted(record["metrics"]):
+        suite_id = _v1_suite_cache.get(metric_id) if _v1_suite_cache is not None else None
+        if suite_id is None:
+            desc = describe_metric(metric_id, suites_cfg=cfg)
+            suite_id = str(desc.get("suite") or desc["category"])
+            if _v1_suite_cache is not None:
+                _v1_suite_cache[metric_id] = suite_id
+        if suite_id not in seen_set:
+            seen_set.add(suite_id)
+            suites_seen.append(suite_id)
+
+    env = dict(record["environment"])
+    env["runner_class"] = "shared_cloud"
+    env["target_pins"] = {}
+    upcasted = {
+        "schema": RECORD_SCHEMA_V2,
+        "zone": "z2-public",
+        "commit": dict(record["commit"]),
+        "environment": env,
+        "sampling": dict(record["sampling"]),
+        "suites_run": suites_seen or ["verify_scalar"],
+        "metrics": dict(record["metrics"]),
+        "receipt_refs": {
+            "provenance_tag": "migrated_v1",
+            "upcast_from": RECORD_SCHEMA,
+        },
+    }
+    return upcasted
+
+
+def load_record(
+    path: Path,
+    *,
+    suites_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Read and validate one JSON telemetry record."""
     ensure_not_symlink(path, "record file")
     try:
@@ -350,15 +960,20 @@ def load_record(path: Path) -> dict[str, Any]:
         data = json.loads(raw)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValidationError(f"cannot parse record {path}: {exc}") from exc
-    return validate_record(data)
+    return validate_record(data, suites_cfg=suites_cfg)
 
 
-def load_records_jsonl(path: Path) -> list[dict[str, Any]]:
+def load_records_jsonl(
+    path: Path,
+    *,
+    suites_cfg: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """Read and validate all non-empty lines of a JSONL telemetry log."""
     ensure_not_symlink(path, "records JSONL")
     if not path.exists():
         return []
     records: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for lineno, line in enumerate(
         path.read_text(encoding="utf-8").splitlines(), start=1
     ):
@@ -367,25 +982,35 @@ def load_records_jsonl(path: Path) -> list[dict[str, Any]]:
             continue
         try:
             obj = json.loads(stripped)
-            records.append(validate_record(obj))
+            records.append(
+                validate_record(obj, suites_cfg=suites_cfg, _validated_ids=seen_ids)
+            )
         except (json.JSONDecodeError, ValidationError) as exc:
             raise ValidationError(f"{path}:{lineno}: {exc}") from exc
     return records
 
 
-def load_budgets(path: Path) -> dict[str, Any]:
-    """Read and validate `anneal-perf-budgets/v1` JSON."""
+def load_budgets(
+    path: Path,
+    *,
+    suites_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read and validate `anneal-perf-budgets/v1` or `v2` JSON."""
     ensure_not_symlink(path, "budgets file")
     if not path.is_file():
         raise ValidationError(f"missing budgets file: {path}")
     data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("schema") != BUDGETS_SCHEMA:
+    if not isinstance(data, dict) or data.get("schema") not in SUPPORTED_BUDGETS_SCHEMAS:
         raise ValidationError(f"unsupported budgets schema in {path}")
     rolling = dict(DEFAULT_ROLLING_POLICY)
     raw_rolling = data.get("rolling", {})
     if not isinstance(raw_rolling, dict):
         raise ValidationError("budgets.rolling must be an object")
     rolling.update(raw_rolling)
+
+    cfg = resolve_suites_cfg() if suites_cfg is None else suites_cfg
+    allowed_prefixes = allowed_metric_prefixes(cfg)
+
     budgets = data.get("budgets", [])
     if not isinstance(budgets, list):
         raise ValidationError("budgets.budgets must be a list")
@@ -397,6 +1022,16 @@ def load_budgets(path: Path) -> dict[str, Any]:
         for bound in ("max_value", "min_value", "max_regression_vs_trailing_median"):
             if bound in rule and not _is_finite_nonneg_number(rule[bound]):
                 raise ValidationError(f"budgets[{idx}].{bound} invalid: {rule[bound]!r}")
+        if "allowed_values" in rule:
+            allowed_vals = rule["allowed_values"]
+            if (
+                not isinstance(allowed_vals, list)
+                or not allowed_vals
+                or not all(isinstance(v, str) and v for v in allowed_vals)
+            ):
+                raise ValidationError(
+                    f"budgets[{idx}].allowed_values invalid: {allowed_vals!r}"
+                )
         for int_key in ("window", "min_history"):
             if int_key in rule and (
                 not _is_non_bool_int(rule[int_key]) or rule[int_key] < 1
@@ -413,9 +1048,8 @@ def load_budgets(path: Path) -> dict[str, Any]:
         if has_cnt_metric:
             cnt_m = rule["min_count_metric"]
             if (
-                not isinstance(cnt_m, str)
-                or not METRIC_ID_RE.match(cnt_m)
-                or cnt_m.split(".", 1)[0] not in ALLOWED_CATEGORIES
+                not is_valid_metric_id(cnt_m)
+                or cnt_m.split(".", 1)[0] not in allowed_prefixes
             ):
                 raise ValidationError(
                     f"budgets[{idx}].min_count_metric invalid: {cnt_m!r}"
@@ -424,392 +1058,57 @@ def load_budgets(path: Path) -> dict[str, Any]:
                 raise ValidationError(
                     f"budgets[{idx}].min_count_value invalid: {rule['min_count_value']!r}"
                 )
-    return {"schema": BUDGETS_SCHEMA, "rolling": rolling, "budgets": budgets}
+
+    ratchets = data.get("ratchets", [])
+    if not isinstance(ratchets, list):
+        raise ValidationError("budgets.ratchets must be a list")
+    for idx, ratchet in enumerate(ratchets):
+        if not isinstance(ratchet, dict):
+            raise ValidationError(f"ratchets[{idx}] must be an object")
+        r_metric = ratchet.get("metric")
+        if not is_valid_metric_id(r_metric):
+            raise ValidationError(f"ratchets[{idx}].metric invalid: {r_metric!r}")
+        if not _is_finite_nonneg_number(ratchet.get("current_cap")):
+            raise ValidationError(f"ratchets[{idx}].current_cap invalid")
+        if not _is_finite_nonneg_number(ratchet.get("target_cap")):
+            raise ValidationError(f"ratchets[{idx}].target_cap invalid")
+        if "tolerance_pct" not in ratchet or not _is_finite_nonneg_number(
+            ratchet.get("tolerance_pct")
+        ):
+            raise ValidationError(
+                f"ratchets[{idx}].tolerance_pct must be numeric >= 0 (no silent default)"
+            )
+
+    out = dict(data)
+    out["schema"] = str(data["schema"])
+    out["rolling"] = rolling
+    out["budgets"] = budgets
+    out["ratchets"] = ratchets
+    return out
 
 
-def resolve_budgets_cfg(explicit_path: Path | None) -> dict[str, Any] | None:
+def resolve_budgets_cfg(
+    explicit_path: Path | None,
+    *,
+    anneal_root: Path | None = None,
+    suites_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """Load explicit `--budgets` fail-closed, or default budgets if present."""
     if explicit_path is not None:
-        return load_budgets(explicit_path)
+        return load_budgets(explicit_path, suites_cfg=suites_cfg)
+    if anneal_root is not None:
+        root_path = anneal_root / "ci" / "perf_budgets.json"
+        if root_path.exists() or root_path.is_symlink():
+            # Validate against the same checkout's suites manifest.
+            cfg = (
+                suites_cfg
+                if suites_cfg is not None
+                else resolve_suites_cfg(anneal_root=anneal_root)
+            )
+            return load_budgets(root_path, suites_cfg=cfg)
     if DEFAULT_BUDGETS_PATH.exists() or DEFAULT_BUDGETS_PATH.is_symlink():
-        return load_budgets(DEFAULT_BUDGETS_PATH)
+        return load_budgets(DEFAULT_BUDGETS_PATH, suites_cfg=suites_cfg)
     return None
-
-
-def describe_metric(metric_id: str) -> dict[str, Any]:
-    """Infer canonical `MetricDescriptor` metadata from a metric ID."""
-    if not METRIC_ID_RE.match(metric_id):
-        raise ValidationError(f"invalid metric ID: {metric_id!r}")
-    parts = metric_id.split(".")
-    category = parts[0]
-    if category not in ALLOWED_CATEGORIES:
-        raise ValidationError(f"unknown category in metric ID: {metric_id!r}")
-
-    if category == "verify":
-        subject = parts[1]
-        measure = parts[2]
-        if measure == "f1_total_ms":
-            return {
-                "id": metric_id,
-                "label": f"{subject} verify (F1 total, capture included)",
-                "category": "verify",
-                "group": f"verify.{subject}.f1",
-                "unit": "ms",
-                "direction": "lower_is_better",
-                "deterministic": False,
-            }
-        if measure == "t_incr_ms":
-            return {
-                "id": metric_id,
-                "label": f"{subject} verify (T_incr warm incremental)",
-                "category": "verify",
-                "group": f"verify.{subject}.t_incr",
-                "unit": "ms",
-                "direction": "lower_is_better",
-                "deterministic": False,
-            }
-        if measure in ("proof_lines_count", "spec_lines_count", "rust_lines_count"):
-            kind = measure.removesuffix("_lines_count")
-            return {
-                "id": metric_id,
-                "label": f"{subject} {kind} lines",
-                "category": "verify",
-                "group": f"verify.{subject}.loc",
-                "unit": "count",
-                "direction": (
-                    "lower_is_better" if kind == "proof" else "informational"
-                ),
-                "deterministic": True,
-            }
-        if measure in ("proof_to_rust_ratio", "spec_to_rust_ratio"):
-            is_proof = measure == "proof_to_rust_ratio"
-            return {
-                "id": metric_id,
-                "label": (
-                    f"{subject} proof-to-Rust ratio (R)"
-                    if is_proof
-                    else f"{subject} spec-to-Rust ratio"
-                ),
-                "category": "verify",
-                "group": f"verify.{subject}.ratio",
-                "unit": "x",
-                "direction": "lower_is_better" if is_proof else "informational",
-                "deterministic": True,
-            }
-        if measure.endswith("_ms"):
-            mode_raw, sep, sub_raw = measure.removesuffix("_ms").partition("_audit_")
-            if sep and sub_raw in _AUDIT_TIMING_SLUGS:
-                return {
-                    "id": metric_id,
-                    "label": (
-                        f"{subject} verify ({mode_raw.replace('_', ' ')}, "
-                        f"audit {sub_raw.replace('_', ' ')})"
-                    ),
-                    "category": "verify",
-                    "group": f"verify.{subject}.audit_{sub_raw}",
-                    "unit": "ms",
-                    "direction": "lower_is_better",
-                    "deterministic": False,
-                }
-        if measure.endswith("_total_ms"):
-            phase = "total"
-        elif measure.endswith("_capture_ms"):
-            phase = "capture"
-        elif measure.endswith("_proof_audit_ms"):
-            phase = "proof_audit"
-        else:
-            phase = measure
-        mode = measure.removesuffix(f"_{phase}_ms").replace("_", " ")
-        return {
-            "id": metric_id,
-            "label": f"{subject} verify ({mode}, {phase.replace('_', ' ')})",
-            "category": "verify",
-            "group": f"verify.{subject}.{phase}",
-            "unit": "ms",
-            "direction": "lower_is_better",
-            "deterministic": False,
-        }
-
-    if category == "theory_elab":
-        if parts[1] == "summary":
-            return {
-                "id": metric_id,
-                "label": f"theory summary ({parts[2].replace('_', ' ')})",
-                "category": "theory_elab",
-                "group": "theory_elab.summary",
-                "unit": "ms",
-                "direction": "lower_is_better",
-                "deterministic": False,
-            }
-        mod_name = parts[1].replace("_", ".")
-        return {
-            "id": metric_id,
-            "label": f"{mod_name} (cold lean -j1)",
-            "category": "theory_elab",
-            "group": "theory_elab.module.cold_j1",
-            "unit": "ms",
-            "direction": "lower_is_better",
-            "deterministic": False,
-        }
-
-    if category == "memory_rss":
-        target = parts[1]
-        if target.startswith("theory_"):
-            mod_name = target[len("theory_") :].replace("_", ".")
-            label = f"{mod_name} peak RSS"
-            group = "memory_rss.theory_elab"
-        elif target == "theory_elab":
-            label = "theory_elab max module RSS"
-            group = "memory_rss.theory_elab"
-        elif target.startswith("zerocopy_"):
-            unit_name = target[len("zerocopy_") :]
-            label = f"zerocopy {unit_name} peak RSS"
-            group = "memory_rss.zerocopy_proofs"
-        else:
-            label = f"{target.replace('_', ' ')} ({parts[2].replace('_', ' ')})"
-            group = f"memory_rss.{target}"
-        return {
-            "id": metric_id,
-            "label": label,
-            "category": "memory_rss",
-            "group": group,
-            "unit": "KiB",
-            "direction": "lower_is_better",
-            "deterministic": False,
-        }
-
-    if category == "artifact_size":
-        scope = parts[1]
-        if scope == "module" and len(parts) >= 4:
-            mod_name = parts[2].replace("_", ".")
-            part_name = parts[3].removesuffix("_bytes").replace("_", ".")
-            return {
-                "id": metric_id,
-                "label": f"{mod_name} .{part_name} size",
-                "category": "artifact_size",
-                "group": f"artifact_size.module.{parts[2]}",
-                "unit": "B",
-                "direction": "lower_is_better",
-                "deterministic": True,
-            }
-        if scope == "bundled_olean":
-            part_name = parts[2].removesuffix("_bytes")
-            return {
-                "id": metric_id,
-                "label": f"bundled .olean* ({part_name})",
-                "category": "artifact_size",
-                "group": "artifact_size.bundled_olean",
-                "unit": "B",
-                "direction": "lower_is_better",
-                "deterministic": True,
-            }
-        return {
-            "id": metric_id,
-            "label": f"{scope} {parts[2].removesuffix('_bytes')}",
-            "category": "artifact_size",
-            "group": f"artifact_size.{scope}",
-            "unit": "B",
-            "direction": "lower_is_better",
-            "deterministic": True,
-        }
-
-    if category == "differential_oracle":
-        section = parts[1]
-        measure = parts[2]
-        if section == "mutants":
-            return {
-                "id": metric_id,
-                "label": f"differential oracle ({section} {measure.removesuffix('_pct').replace('_', ' ')})",
-                "category": "differential_oracle",
-                "group": "differential_oracle.mutants",
-                "unit": "%",
-                "direction": "higher_is_better",
-                "deterministic": True,
-            }
-        lower_measures = {
-            "unsound_missed_fault_count",
-            "value_mismatch_count",
-            "unexpected_conservative_count",
-            "leg_divergence_count",
-            "unsound_accept_count",
-            "authority_disagreement_count",
-            "conservative_over_approx_count",
-            "spurious_lean_ub_count",
-            "admitted_authority_ub_count",
-        }
-        direction = (
-            "lower_is_better" if measure in lower_measures else "higher_is_better"
-        )
-        return {
-            "id": metric_id,
-            "label": f"differential oracle ({section} {measure.replace('_', ' ')})",
-            "category": "differential_oracle",
-            "group": f"differential_oracle.{section}",
-            "unit": "count",
-            "direction": direction,
-            "deterministic": True,
-        }
-
-    # `zerocopy_proofs`
-    unit_name = parts[1]
-    measure = parts[2]
-    if unit_name == "suite" and measure == "verified_units_count":
-        return {
-            "id": metric_id,
-            "label": "zerocopy verified proof units",
-            "category": "zerocopy_proofs",
-            "group": "zerocopy_proofs.suite.count",
-            "unit": "count",
-            "direction": "higher_is_better",
-            "deterministic": True,
-        }
-    if unit_name == "suite" and measure == "verified_functions_count":
-        return {
-            "id": metric_id,
-            "label": "zerocopy verified functions",
-            "category": "zerocopy_proofs",
-            "group": "zerocopy_proofs.suite.count",
-            "unit": "count",
-            "direction": "higher_is_better",
-            "deterministic": True,
-        }
-    if unit_name == "suite" and measure == "t_batch_ms_per_fn":
-        return {
-            "id": metric_id,
-            "label": "zerocopy suite T_batch (capture included)",
-            "category": "zerocopy_proofs",
-            "group": "zerocopy_proofs.suite.throughput",
-            "unit": "ms/fn",
-            "direction": "lower_is_better",
-            "deterministic": False,
-        }
-    if unit_name == "suite" and measure == "t_proof_ms_per_fn":
-        return {
-            "id": metric_id,
-            "label": "zerocopy suite T_proof (capture excluded)",
-            "category": "zerocopy_proofs",
-            "group": "zerocopy_proofs.suite.throughput",
-            "unit": "ms/fn",
-            "direction": "lower_is_better",
-            "deterministic": False,
-        }
-    if unit_name == "suite" and measure == "t_incr_ms":
-        return {
-            "id": metric_id,
-            "label": "zerocopy suite T_incr (warm 1-unit)",
-            "category": "zerocopy_proofs",
-            "group": "zerocopy_proofs.suite.t_incr",
-            "unit": "ms",
-            "direction": "lower_is_better",
-            "deterministic": False,
-        }
-    if unit_name == "suite" and measure in ("proof_lines_count", "spec_lines_count"):
-        is_proof = measure == "proof_lines_count"
-        return {
-            "id": metric_id,
-            "label": (
-                "zerocopy suite authored proof lines"
-                if is_proof
-                else "zerocopy suite specification lines"
-            ),
-            "category": "zerocopy_proofs",
-            "group": "zerocopy_proofs.suite.loc",
-            "unit": "count",
-            "direction": "informational",
-            "deterministic": True,
-        }
-    if unit_name == "suite" and measure in ("proof_to_rust_ratio", "spec_to_rust_ratio"):
-        is_proof = measure == "proof_to_rust_ratio"
-        return {
-            "id": metric_id,
-            "label": (
-                "zerocopy suite proof-to-Rust ratio (R)"
-                if is_proof
-                else "zerocopy suite spec-to-Rust ratio"
-            ),
-            "category": "zerocopy_proofs",
-            "group": "zerocopy_proofs.suite.ratio",
-            "unit": "x",
-            "direction": "lower_is_better" if is_proof else "informational",
-            "deterministic": True,
-        }
-    if unit_name == "suite" and measure.startswith("audit_") and measure.endswith("_ms"):
-        sub = measure.removeprefix("audit_").removesuffix("_ms")
-        return {
-            "id": metric_id,
-            "label": f"zerocopy suite audit ({sub.replace('_', ' ')})",
-            "category": "zerocopy_proofs",
-            "group": "zerocopy_proofs.suite.audit_phases",
-            "unit": "ms",
-            "direction": "lower_is_better",
-            "deterministic": False,
-        }
-    if unit_name == "suite":
-        phase = measure.removesuffix("_ms")
-        label = (
-            "zerocopy suite total time"
-            if phase == "total"
-            else f"zerocopy suite {phase.replace('_', ' ')} time"
-        )
-        return {
-            "id": metric_id,
-            "label": label,
-            "category": "zerocopy_proofs",
-            "group": "zerocopy_proofs.suite.total",
-            "unit": "ms",
-            "direction": "lower_is_better",
-            "deterministic": False,
-        }
-    if measure == "verified_functions_count":
-        return {
-            "id": metric_id,
-            "label": f"zerocopy {unit_name} verified functions",
-            "category": "zerocopy_proofs",
-            "group": "zerocopy_proofs.verified_functions_count",
-            "unit": "count",
-            "direction": "higher_is_better",
-            "deterministic": True,
-        }
-    if measure in ("proof_lines_count", "spec_lines_count"):
-        is_proof = measure == "proof_lines_count"
-        return {
-            "id": metric_id,
-            "label": (
-                f"zerocopy {unit_name} authored proof lines"
-                if is_proof
-                else f"zerocopy {unit_name} specification lines"
-            ),
-            "category": "zerocopy_proofs",
-            "group": f"zerocopy_proofs.{measure}",
-            "unit": "count",
-            "direction": "lower_is_better" if is_proof else "informational",
-            "deterministic": True,
-        }
-    if measure in ("proof_to_rust_ratio", "spec_to_rust_ratio"):
-        is_proof = measure == "proof_to_rust_ratio"
-        return {
-            "id": metric_id,
-            "label": (
-                f"zerocopy {unit_name} proof-to-Rust ratio (R)"
-                if is_proof
-                else f"zerocopy {unit_name} spec-to-Rust ratio"
-            ),
-            "category": "zerocopy_proofs",
-            "group": f"zerocopy_proofs.{measure}",
-            "unit": "x",
-            "direction": "lower_is_better" if is_proof else "informational",
-            "deterministic": True,
-        }
-    phase = measure.removesuffix("_ms")
-    return {
-        "id": metric_id,
-        "label": f"zerocopy {unit_name} ({phase.replace('_', ' ')})",
-        "category": "zerocopy_proofs",
-        "group": f"zerocopy_proofs.{phase}",
-        "unit": "ms",
-        "direction": "lower_is_better",
-        "deterministic": False,
-    }
 
 
 def _run_fork_wait4(
@@ -1004,7 +1303,7 @@ def _discover_tools(
     install_root: Path | None,
     target_dir: Path | None,
 ) -> dict[str, Path | None]:
-    return anneal_ci_lib.discover_tools(
+    tools = anneal_ci_lib.discover_tools(
         anneal_root,
         cli=cli,
         capture=capture,
@@ -1014,6 +1313,9 @@ def _discover_tools(
         install_root=install_root,
         target_dir=target_dir,
     )
+    if install_root is not None:
+        tools["install_root"] = install_root.resolve(strict=True)
+    return tools
 
 
 def _find_scalar_fixture(anneal_root: Path) -> Path:
@@ -1510,6 +1812,8 @@ def collect_verify_scalar(
             ("warm_disk", verify_repeats, ["--no-rebuild-bundled"], warm_xdg, lean_bin)
         )
         for mode_name, repeats, flags, fixed_xdg, mode_lean in modes:
+            if repeats <= 0:
+                continue
             totals: list[float] = []
             captures: list[float] = []
             proof_audits: list[float] = []
@@ -1678,6 +1982,7 @@ def collect_theory_and_oleans(
     mod_deps: dict[str, list[str]] = {}
     mod_rss: dict[str, int] = {}
     sum_public = 0
+    sum_anneal_public = 0
     sum_server = 0
     sum_private = 0
 
@@ -1996,6 +2301,8 @@ def collect_theory_and_oleans(
                                 ] = sz
                                 if ext == "olean":
                                     sum_public += sz
+                                    if is_theory:
+                                        sum_anneal_public += sz
                                 elif ext == "olean.server":
                                     sum_server += sz
                                 else:
@@ -2024,12 +2331,14 @@ def collect_theory_and_oleans(
             max(mod_durations.values()), 3
         )
         metrics["memory_rss.theory_elab.max_module_maxrss_kib"] = max(mod_rss.values())
+        raw_total = sum_public + sum_server + sum_private
         metrics["artifact_size.bundled_olean.public_bytes"] = sum_public
+        metrics["artifact_size.bundled_olean_public.total_bytes"] = sum_public
+        metrics["artifact_size.bundled_olean.anneal_public_bytes"] = sum_anneal_public
         metrics["artifact_size.bundled_olean.server_bytes"] = sum_server
         metrics["artifact_size.bundled_olean.private_bytes"] = sum_private
-        metrics["artifact_size.bundled_olean.total_bytes"] = (
-            sum_public + sum_server + sum_private
-        )
+        metrics["artifact_size.bundled_olean.total_bytes"] = raw_total
+        metrics["artifact_size.bundled_toolchain_raw.total_bytes"] = raw_total
 
     return metrics, rss_methods
 
@@ -2068,6 +2377,7 @@ def collect_zerocopy_proofs(
     measure_incremental: bool = True,
     generated_paths: set[Path] | None = None,
     rust_lines_by_unit: dict[str, int] | None = None,
+    selected_units: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> tuple[dict[str, float | int], set[str]]:
     """Verify external `zerocopy` proofs against unmodified `zerocopy/src/`."""
     for req in ("cli", "capture", "sysroot", "lean"):
@@ -2086,6 +2396,13 @@ def collect_zerocopy_proofs(
         zc_root / "src",
         repo_root=zc_root.parent,
     )
+    if selected_units is not None:
+        sel_set = set(selected_units)
+        units = [(u, r) for (u, r) in units if u.name in sel_set]
+        if not units:
+            raise RuntimeError(
+                f"no zerocopy proof units matched {sorted(sel_set)}"
+            )
     metrics: dict[str, float | int] = {}
     rss_methods: set[str] = set()
     suite_started = time.monotonic()
@@ -2263,95 +2580,684 @@ def collect_zerocopy_proofs(
     return metrics, rss_methods
 
 
+def _read_target_pins(anneal_root: Path) -> dict[str, str]:
+    """Read pinned target crate revisions from `ci/pins/*.json`."""
+    pins_dir = anneal_root / "ci" / "pins"
+    if not pins_dir.is_dir():
+        return {}
+    out: dict[str, str] = {}
+    for pin_file in sorted(pins_dir.glob("*.json")):
+        if pin_file.is_symlink() or not pin_file.is_file():
+            continue
+        try:
+            data = json.loads(pin_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        rev = data.get("revision")
+        if not isinstance(rev, str) or not rev:
+            continue
+        stem = pin_file.stem
+        crate_name = "zerocopy" if stem == "zerocopy-dogfood" else stem.replace("-", "_")
+        out[crate_name] = rev[:12]
+    return out
+
+
+_ALLOWED_PYTHON_PATHS: frozenset[str] = frozenset({
+    "/usr/bin/python3",
+    "/usr/local/bin/python3",
+})
+
+
+def _is_allowed_python_token(tok0: str) -> bool:
+    """Return True iff `tok0` names `python3`, `sys.executable`, or a system python3."""
+    if tok0 == "python3":
+        return True
+    if sys.executable and tok0 == sys.executable:
+        return True
+    if tok0 in _ALLOWED_PYTHON_PATHS:
+        cand = Path(tok0)
+        if not cand.is_symlink():
+            return cand.is_file()
+        try:
+            resolved = cand.resolve(strict=True)
+        except OSError:
+            return False
+        return (
+            resolved.parent in {Path("/usr/bin"), Path("/usr/local/bin")}
+            and resolved.name.startswith("python3")
+            and resolved.is_file()
+        )
+    return False
+
+
+def validate_exec_adapter_command(
+    adapter: str,
+    repo_root: Path,
+    *,
+    suite_id: str = "<unknown>",
+) -> list[str]:
+    """Validate an `exec:` adapter command strictly inside `repo_root/ci/`."""
+    if not adapter.startswith("exec:"):
+        raise ValidationError(
+            f"adapter in suite {suite_id!r} must start with 'exec:'"
+        )
+    cmd_tpl = adapter[len("exec:") :].strip()
+    if not cmd_tpl:
+        raise ValidationError(f"empty exec adapter in suite {suite_id!r}")
+    try:
+        tokens = shlex.split(cmd_tpl)
+    except ValueError as exc:
+        raise ValidationError(
+            f"malformed exec adapter command in suite {suite_id!r}: {exc}"
+        ) from exc
+    if not tokens:
+        raise ValidationError(f"empty exec adapter in suite {suite_id!r}")
+
+    repo_abs = repo_root.resolve(strict=True)
+    ci_abs = (repo_abs / "ci").resolve(strict=True)
+    tok0 = tokens[0]
+    tok0_path = Path(tok0)
+    is_python = _is_allowed_python_token(tok0)
+    if is_python:
+        idx = 1
+        while idx < len(tokens) and tokens[idx].startswith("-"):
+            flag = tokens[idx]
+            if flag not in ("-I", "-B"):
+                raise ValidationError(
+                    f"disallowed python flag {flag!r} in exec adapter of "
+                    f"suite {suite_id!r}; only -I and -B are permitted"
+                )
+            idx += 1
+        if idx >= len(tokens):
+            raise ValidationError(
+                f"python3 exec adapter in suite {suite_id!r} requires a script path in ci/"
+            )
+        script_tok = tokens[idx]
+        if script_tok == "-" or Path(script_tok).is_absolute():
+            raise ValidationError(
+                f"exec adapter script {script_tok!r} in suite {suite_id!r} must be relative inside ci/"
+            )
+        script_cand = repo_abs / script_tok
+        ensure_not_symlink(script_cand, f"adapter script {script_tok}")
+        try:
+            script_abs = script_cand.resolve(strict=True)
+        except OSError as exc:
+            raise ValidationError(
+                f"missing exec adapter script {script_tok!r} in suite {suite_id!r}"
+            ) from exc
+        if (
+            not script_abs.is_relative_to(ci_abs)
+            or not script_abs.is_file()
+            or script_abs.suffix != ".py"
+        ):
+            raise ValidationError(
+                f"exec adapter script {script_tok!r} in suite {suite_id!r} "
+                "must be an existing regular .py file inside ci/"
+            )
+    else:
+        if tok0_path.is_absolute() or "/" not in tok0:
+            raise ValidationError(
+                f"exec adapter command {tok0!r} in suite {suite_id!r} must "
+                "use python3 (-I/-B) or a relative script inside ci/"
+            )
+        script_cand = repo_abs / tok0
+        ensure_not_symlink(script_cand, f"adapter script {tok0}")
+        try:
+            script_abs = script_cand.resolve(strict=True)
+        except OSError as exc:
+            raise ValidationError(
+                f"missing exec adapter script {tok0!r} in suite {suite_id!r}"
+            ) from exc
+        if not script_abs.is_relative_to(ci_abs) or not script_abs.is_file():
+            raise ValidationError(
+                f"exec adapter script {tok0!r} in suite {suite_id!r} "
+                "must be an existing regular file inside ci/"
+            )
+    return tokens
+
+
+def _run_exec_adapter(
+    suite_id: str,
+    sdef: Mapping[str, Any],
+    *,
+    anneal_root: Path,
+    git_repo: Path,
+    smoke: bool,
+    tools: Mapping[str, Path | None],
+    timeout: float,
+    commit_meta: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any]]:
+    """Run an `exec:<cmd>` adapter safely and return `(metrics, descs, receipt_refs)`."""
+    adapter = str(sdef["adapter"])
+    base_tokens = validate_exec_adapter_command(
+        adapter, anneal_root, suite_id=suite_id
+    )
+    if base_tokens and _is_allowed_python_token(base_tokens[0]) and sys.executable:
+        base_tokens = [sys.executable, *base_tokens[1:]]
+    cmd_tpl = adapter[len("exec:") :].strip()
+    env = anneal_ci_lib.strip_actions_env(os.environ, include_oidc=True)
+    if tools.get("capture") is not None:
+        env["ANNEAL_CAPTURE"] = str(tools["capture"])
+        env["ANNEAL_CAPTURE_BIN"] = str(tools["capture"])
+    if tools.get("lean") is not None:
+        env["ANNEAL_LEAN"] = str(tools["lean"])
+        env["ANNEAL_LEAN_BIN"] = str(tools["lean"])
+    if tools.get("sysroot") is not None:
+        env["ANNEAL_SYSROOT"] = str(tools["sysroot"])
+    if tools.get("install_root") is not None:
+        env["ANNEAL_TEST_INSTALL_ROOT"] = str(tools["install_root"])
+    env["ANNEAL_GIT_REPO"] = str(git_repo)
+
+    with tempfile.TemporaryDirectory(prefix=f"anneal-adapter-{suite_id}-") as tmp_str:
+        out_json = Path(tmp_str) / "adapter_out.json"
+        tokens = [
+            str(out_json) if tok == "{out_json}" else tok
+            for tok in base_tokens
+        ]
+        if "{out_json}" not in cmd_tpl and str(out_json) not in tokens:
+            tokens.extend(["--out-json", str(out_json)])
+        if suite_id == "differential_oracle":
+            diff_bin = anneal_root / "target" / "release" / "anneal-diff"
+            if diff_bin.is_file() and "--anneal-diff-bin" not in tokens:
+                tokens.extend(["--anneal-diff-bin", str(diff_bin)])
+            if commit_meta is not None:
+                if "--commit-sha" not in tokens and "--commit-unix-ts" not in tokens:
+                    tokens.extend(
+                        [
+                            "--commit-sha",
+                            str(commit_meta["sha"]),
+                            "--commit-unix-ts",
+                            str(commit_meta["unix_ts"]),
+                        ]
+                    )
+                if "--branch" not in tokens and commit_meta.get("branch"):
+                    tokens.extend(["--branch", str(commit_meta["branch"])])
+        if smoke:
+            tokens.extend(str(a) for a in sdef.get("smoke_args", ()))
+        suite_timeout = sdef.get("timeout_secs")
+        eff_timeout = (
+            max(float(timeout), float(suite_timeout))
+            if (
+                suite_timeout is not None
+                and _is_finite_nonneg_number(suite_timeout)
+                and float(suite_timeout) > 0.0
+            )
+            else float(timeout)
+        )
+        timed_out = False
+        os_error = False
+        returncode: int | None = None
+        out_bytes = b""
+        err_bytes = b""
+        try:
+            proc = subprocess.Popen(
+                tokens,
+                cwd=anneal_root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            os_error = True
+            err_bytes = str(exc).encode("utf-8", errors="replace")
+            proc = None
+        if proc is not None:
+            try:
+                out_bytes, err_bytes = proc.communicate(timeout=eff_timeout)
+                returncode = proc.returncode
+            except subprocess.TimeoutExpired as exc:
+                timed_out = True
+                if isinstance(exc.stdout, bytes):
+                    out_bytes = exc.stdout
+                if isinstance(exc.stderr, bytes):
+                    err_bytes = exc.stderr
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    tail_out, tail_err = proc.communicate(timeout=2.0)
+                    out_bytes += tail_out or b""
+                    err_bytes += tail_err or b""
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    tail_out, tail_err = proc.communicate()
+                    out_bytes += tail_out or b""
+                    err_bytes += tail_err or b""
+            except OSError as exc:
+                os_error = True
+                err_bytes += str(exc).encode("utf-8", errors="replace")
+
+        def _emit_diag(status_label: str) -> None:
+            out_txt = out_bytes.decode("utf-8", errors="replace")[-4096:]
+            err_txt = err_bytes.decode("utf-8", errors="replace")[-4096:]
+            if out_txt or err_txt:
+                print(
+                    f"::group::Perf suite adapter output ({suite_id}, "
+                    f"status={status_label}, rc={returncode})",
+                    file=sys.stderr,
+                )
+                if out_txt:
+                    print(f"[stdout tail]\n{out_txt}", file=sys.stderr)
+                if err_txt:
+                    print(f"[stderr tail]\n{err_txt}", file=sys.stderr)
+                print("::endgroup::", file=sys.stderr)
+
+        status_meta: dict[str, Any] = {
+            "status": (
+                "adapter_error"
+                if os_error
+                else (
+                    "timeout"
+                    if timed_out
+                    else ("ok" if returncode == 0 else "nonzero_exit")
+                )
+            ),
+            "returncode": returncode,
+            "timeout_secs": eff_timeout,
+        }
+        if status_meta["status"] != "ok":
+            _emit_diag(status_meta["status"])
+        if os_error:
+            status_meta["error"] = "spawn_failed"
+            return {}, {}, status_meta
+        if out_json.is_symlink():
+            status_meta["error"] = "symlink_output"
+            if status_meta["status"] == "ok":
+                _emit_diag("invalid_output")
+            return {}, {}, status_meta
+        if not out_json.is_file():
+            if status_meta["status"] == "ok":
+                status_meta["status"] = "missing_output"
+                _emit_diag("missing_output")
+            status_meta["error"] = "missing_output"
+            return {}, {}, status_meta
+        try:
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            if status_meta["status"] == "ok":
+                status_meta["status"] = "invalid_output"
+                _emit_diag("invalid_output")
+            status_meta["error"] = "invalid_json"
+            return {}, {}, status_meta
+
+    if not isinstance(payload, dict):
+        if status_meta["status"] == "ok":
+            status_meta["status"] = "invalid_output"
+        status_meta["error"] = "non_object_output"
+        return {}, {}, status_meta
+    schema = payload.get("schema")
+    if schema in SUPPORTED_RECORD_SCHEMAS:
+        raw_m = payload.get("metrics")
+        raw_d = payload.get("metric_descriptors")
+        raw_r = payload.get("receipt_refs")
+        if not isinstance(raw_m, dict):
+            if status_meta["status"] == "ok":
+                status_meta["status"] = "invalid_output"
+            status_meta["error"] = "invalid_metrics"
+            return {}, {}, status_meta
+        metrics = dict(raw_m)
+        descs = dict(raw_d) if isinstance(raw_d, dict) else {}
+        refs = dict(raw_r) if isinstance(raw_r, dict) else {}
+        refs.update(status_meta)
+        return metrics, descs, refs
+    if schema == "anneal-bench-adapter-output/v1" or "metrics" in payload:
+        raw_m = payload.get("metrics")
+        raw_d = payload.get("descriptors")
+        raw_r = payload.get("receipt_ref")
+        if not isinstance(raw_m, dict):
+            if status_meta["status"] == "ok":
+                status_meta["status"] = "invalid_output"
+            status_meta["error"] = "invalid_metrics"
+            return {}, {}, status_meta
+        metrics = dict(raw_m)
+        descs = dict(raw_d) if isinstance(raw_d, dict) else {}
+        merged_refs = dict(raw_r) if isinstance(raw_r, dict) else {}
+        merged_refs.update(status_meta)
+        return metrics, descs, merged_refs
+    if status_meta["status"] == "ok":
+        status_meta["status"] = "invalid_output"
+    status_meta["error"] = "unsupported_schema"
+    return {}, {}, status_meta
+
+
+def _validate_exec_adapter_payload(
+    suite_id: str,
+    sdef: Mapping[str, Any],
+    adapter_metrics: Mapping[str, Any],
+    adapter_descs: Mapping[str, Any],
+    *,
+    suites_cfg: dict[str, Any],
+) -> None:
+    """Validate one exec-adapter's metrics and descriptors in isolation."""
+    if adapter_descs:
+        for mid, entry in adapter_descs.items():
+            if not is_valid_metric_id(mid):
+                raise ValidationError(f"invalid descriptor metric ID: {mid!r}")
+            if not isinstance(entry, dict) or not entry.get("unit"):
+                raise ValidationError(f"descriptor for {mid!r} needs unit")
+            if entry.get("direction") not in VALID_DIRECTIONS:
+                raise ValidationError(
+                    f"invalid descriptor direction for {mid!r}: {entry.get('direction')!r}"
+                )
+            if entry.get("signal_class") not in VALID_SIGNAL_CLASSES:
+                raise ValidationError(
+                    f"invalid descriptor signal_class for {mid!r}: {entry.get('signal_class')!r}"
+                )
+            if entry.get("display_tier") not in VALID_DISPLAY_TIERS:
+                raise ValidationError(
+                    f"invalid descriptor display_tier for {mid!r}: {entry.get('display_tier')!r}"
+                )
+            if "suite" in entry and entry["suite"] is not None:
+                validate_suite_id(entry["suite"])
+            if "zone" in entry and entry["zone"] != "z2-public":
+                raise ValidationError(
+                    f"invalid descriptor zone for {mid!r}: {entry['zone']!r}"
+                )
+            hit = _resolve_suite_match(mid, suites_cfg)
+            if hit is not None:
+                base_desc = _descriptor_from_suite_template(mid, *hit)
+                for skey in (
+                    "unit",
+                    "direction",
+                    "signal_class",
+                    "deterministic",
+                    "zone",
+                ):
+                    if skey in entry and entry[skey] != base_desc.get(skey):
+                        raise ValidationError(
+                            f"suite {suite_id!r} descriptor for {mid!r} "
+                            f"conflicts with manifest {skey}: "
+                            f"{entry[skey]!r} != {base_desc.get(skey)!r}"
+                        )
+    allowed_prefixes = allowed_metric_prefixes(suites_cfg)
+    owned_prefixes = tuple(
+        str(p) for p in sdef.get("metric_prefixes", ()) if isinstance(p, str) and p
+    )
+    stub_rec: dict[str, Any] = {"metric_descriptors": dict(adapter_descs)}
+    for metric_id, val in adapter_metrics.items():
+        if not is_valid_metric_id(metric_id):
+            raise ValidationError(
+                f"suite {suite_id!r} emitted invalid metric ID: {metric_id!r}"
+            )
+        category = metric_id.split(".", 1)[0]
+        if category not in allowed_prefixes:
+            raise ValidationError(
+                f"suite {suite_id!r} emitted unknown category {category!r}"
+            )
+        if owned_prefixes and not any(
+            metric_id.startswith(p) for p in owned_prefixes
+        ):
+            raise ValidationError(
+                f"suite {suite_id!r} emitted out-of-prefix metric {metric_id!r}"
+            )
+        if _is_enum_metric(metric_id, record=stub_rec, suites_cfg=suites_cfg):
+            if not (isinstance(val, str) and val):
+                raise ValidationError(
+                    f"suite {suite_id!r} enum metric {metric_id!r} invalid: {val!r}"
+                )
+        elif not _is_finite_nonneg_number(val):
+            raise ValidationError(
+                f"suite {suite_id!r} metric {metric_id!r} invalid value: {val!r}"
+            )
+        describe_metric(
+            metric_id,
+            suites_cfg=suites_cfg,
+            record_descriptors=adapter_descs or None,
+        )
+
+
 def collect_record(
     *,
     anneal_root: Path,
     git_repo: Path | None = None,
     target_crates: Mapping[str, str | Path] | None = None,
     profile: str,
-    categories: set[str],
-    modules: list[str] | None,
-    verify_repeats: int,
-    cold_no_cache_repeats: int,
-    tools: dict[str, Path | None],
-    omnibus_archive: Path | None,
-    branch_override: str | None,
-    timeout: float,
-    time_bin: Path | None,
+    categories: set[str] | None = None,
+    modules: list[str] | None = None,
+    suites: list[str] | None = None,
+    cadence: str | None = None,
+    smoke: bool = False,
+    verify_repeats: int = 3,
+    cold_no_cache_repeats: int = 1,
+    tools: dict[str, Path | None] | None = None,
+    omnibus_archive: Path | None = None,
+    branch_override: str | None = None,
+    timeout: float = 600.0,
+    time_bin: Path | None = DEFAULT_TIME_BIN,
+    suites_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Collect one complete validated `anneal-perf-record/v1` object."""
-    _validate_collect_categories(categories)
+    """Collect one complete validated `anneal-perf-record/v2` object."""
+    effective_cats = set(COLLECTABLE_CATEGORIES) if categories is None else set(categories)
     zerocopy_root: Path | None = None
-    if "zerocopy_proofs" in categories:
-        zerocopy_root = resolve_target_crate("zerocopy", target_crates)
+    if suites is None and cadence is None:
+        _validate_collect_categories(effective_cats)
+        if "zerocopy_proofs" in effective_cats:
+            zerocopy_root = resolve_target_crate("zerocopy", target_crates)
     resolved_git_repo = anneal_root if git_repo is None else git_repo
-    metrics: dict[str, float | int] = {}
+    commit_meta = _read_git_commit_metadata(resolved_git_repo, branch_override)
+    resolved_tools = tools or {}
+    cfg = (
+        resolve_suites_cfg(anneal_root=anneal_root)
+        if suites_cfg is None
+        else suites_cfg
+    )
+
+    metrics: dict[str, Any] = {}
+    metric_descriptors: dict[str, dict[str, Any]] = {}
+    receipt_refs: dict[str, Any] = {"provenance_tag": "real_measurement"}
     rss_methods: set[str] = set()
+    suites_run: list[str] = []
 
-    if "verify" in categories:
-        v_metrics, v_rss = collect_verify_scalar(
-            anneal_root=anneal_root,
-            tools=tools,
-            verify_repeats=verify_repeats,
-            cold_no_cache_repeats=cold_no_cache_repeats,
-            timeout=timeout,
-            time_bin=time_bin,
-        )
-        metrics.update(v_metrics)
-        rss_methods.update(v_rss)
+    selected_suites: list[str] = []
+    if suites is not None or cadence is not None:
+        if cfg is None:
+            raise ValidationError("suites manifest missing for --suite/--cadence collection")
+        all_suites = cfg["suites"]
+        if suites is not None:
+            for sid in suites:
+                if sid not in all_suites:
+                    raise ValidationError(f"unknown suite {sid!r}")
+                selected_suites.append(sid)
+        else:
+            for sid, sdef in all_suites.items():
+                if (
+                    cadence in sdef.get("cadence", ())
+                    and sdef.get("adapter") != "manual:external"
+                    and not sdef.get("retired")
+                ):
+                    selected_suites.append(sid)
+        if not selected_suites:
+            raise ValidationError("no runnable suites matched selection")
+    elif cfg is not None:
+        # Derive suites_run labels matching selected legacy categories.
+        cat_to_suite = {
+            "verify": "verify_scalar",
+            "zerocopy_proofs": "zerocopy_proofs",
+            "theory_elab": "theory_elab",
+            "artifact_size": "artifact_footprints",
+        }
+        selected_suites = [
+            cat_to_suite[c] for c in COLLECTABLE_CATEGORIES if c in effective_cats and c in cat_to_suite
+        ]
 
-    if "theory_elab" in categories or (
-        "artifact_size" in categories and tools.get("lean") is not None
-    ):
-        if tools.get("lean") is None:
-            raise RuntimeError("missing `--lean` executable for theory_elab")
-        t_metrics, t_rss = collect_theory_and_oleans(
-            anneal_root=anneal_root,
-            lean_bin=tools["lean"],
-            selected_modules=modules,
-            timeout=timeout,
-            time_bin=time_bin,
-        )
-        for k, v in t_metrics.items():
-            cat = k.split(".", 1)[0]
-            if cat in categories:
-                metrics[k] = v
-        if "theory_elab" in categories or "memory_rss" in categories:
-            rss_methods.update(t_rss)
-
-    if "artifact_size" in categories:
-        metrics.update(
-            collect_binary_and_archive_sizes(
-                tools=tools, omnibus_archive=omnibus_archive
+    if suites is not None or cadence is not None:
+        assert cfg is not None
+        for sid in selected_suites:
+            sdef = cfg["suites"][sid]
+            adapter = str(sdef.get("adapter", ""))
+            if adapter == "builtin:collect_verify_scalar":
+                v_rep = 1 if smoke else verify_repeats
+                c_rep = 0 if smoke else cold_no_cache_repeats
+                v_m, v_rss = collect_verify_scalar(
+                    anneal_root=anneal_root,
+                    tools=resolved_tools,
+                    verify_repeats=v_rep,
+                    cold_no_cache_repeats=c_rep,
+                    timeout=timeout,
+                    time_bin=time_bin,
+                )
+                metrics.update(v_m)
+                rss_methods.update(v_rss)
+            elif adapter == "builtin:collect_theory_and_oleans":
+                if resolved_tools.get("lean") is None:
+                    raise RuntimeError("missing `--lean` executable for theory_elab")
+                sel_mods = ["Trusted"] if smoke and modules is None else modules
+                t_m, t_rss = collect_theory_and_oleans(
+                    anneal_root=anneal_root,
+                    lean_bin=resolved_tools["lean"],
+                    selected_modules=sel_mods,
+                    timeout=timeout,
+                    time_bin=time_bin,
+                )
+                metrics.update(t_m)
+                rss_methods.update(t_rss)
+            elif adapter == "builtin:collect_binary_and_archive_sizes":
+                metrics.update(
+                    collect_binary_and_archive_sizes(
+                        tools=resolved_tools, omnibus_archive=omnibus_archive
+                    )
+                )
+            elif adapter == "builtin:collect_zerocopy_proofs":
+                unit_filter: list[str] | None = None
+                if smoke:
+                    smoke_toks = [str(a) for a in sdef.get("smoke_args", ())]
+                    parsed_units: list[str] = []
+                    u_idx = 0
+                    while u_idx < len(smoke_toks):
+                        tok = smoke_toks[u_idx]
+                        if tok == "--unit" and u_idx + 1 < len(smoke_toks):
+                            parsed_units.append(smoke_toks[u_idx + 1])
+                            u_idx += 2
+                        elif tok.startswith("--unit="):
+                            parsed_units.append(tok.split("=", 1)[1])
+                            u_idx += 1
+                        else:
+                            u_idx += 1
+                    unit_filter = parsed_units or ["01_usize_pointer_metadata"]
+                z_m, z_rss = collect_zerocopy_proofs(
+                    target_crates=target_crates,
+                    tools=resolved_tools,
+                    timeout=timeout,
+                    time_bin=time_bin,
+                    selected_units=unit_filter,
+                )
+                metrics.update(z_m)
+                rss_methods.update(z_rss)
+            elif adapter.startswith("exec:"):
+                e_m, e_descs, e_refs = _run_exec_adapter(
+                    sid,
+                    sdef,
+                    anneal_root=anneal_root,
+                    git_repo=resolved_git_repo,
+                    smoke=smoke,
+                    tools=resolved_tools,
+                    timeout=timeout,
+                    commit_meta=commit_meta,
+                )
+                if e_m or e_descs:
+                    try:
+                        _validate_exec_adapter_payload(
+                            sid, sdef, e_m, e_descs, suites_cfg=cfg
+                        )
+                    except ValidationError:
+                        e_m = {}
+                        e_descs = {}
+                        e_refs = dict(e_refs)
+                        e_refs["status"] = "invalid_output"
+                        e_refs["error"] = "invalid_adapter_payload"
+                metrics.update(e_m)
+                metric_descriptors.update(e_descs)
+                if e_refs:
+                    receipt_refs.setdefault("adapters", {})[sid] = dict(e_refs)
+                    if e_refs.get("status") != "ok":
+                        print(
+                            f"::warning title=Perf suite adapter failure::"
+                            f"suite={sid} status={e_refs.get('status')} "
+                            f"returncode={e_refs.get('returncode')} "
+                            f"error={e_refs.get('error', 'none')}",
+                            file=sys.stderr,
+                        )
+                if e_m or e_refs.get("status") == "ok":
+                    suites_run.append(sid)
+                continue
+            else:
+                raise ValidationError(
+                    f"suite {sid!r} adapter {adapter!r} cannot run via collect"
+                )
+            suites_run.append(sid)
+    else:
+        if "verify" in effective_cats:
+            v_metrics, v_rss = collect_verify_scalar(
+                anneal_root=anneal_root,
+                tools=resolved_tools,
+                verify_repeats=verify_repeats,
+                cold_no_cache_repeats=cold_no_cache_repeats,
+                timeout=timeout,
+                time_bin=time_bin,
             )
-        )
+            metrics.update(v_metrics)
+            rss_methods.update(v_rss)
 
-    if "zerocopy_proofs" in categories:
-        z_metrics, z_rss = collect_zerocopy_proofs(
-            target_crate_root=zerocopy_root,
-            target_crates=target_crates,
-            tools=tools,
-            timeout=timeout,
-            time_bin=time_bin,
-        )
-        for k, v in z_metrics.items():
-            cat = k.split(".", 1)[0]
-            if cat in categories:
-                metrics[k] = v
-        rss_methods.update(z_rss)
+        if "theory_elab" in effective_cats or (
+            "artifact_size" in effective_cats and resolved_tools.get("lean") is not None
+        ):
+            if resolved_tools.get("lean") is None:
+                raise RuntimeError("missing `--lean` executable for theory_elab")
+            t_metrics, t_rss = collect_theory_and_oleans(
+                anneal_root=anneal_root,
+                lean_bin=resolved_tools["lean"],
+                selected_modules=modules,
+                timeout=timeout,
+                time_bin=time_bin,
+            )
+            for k, v in t_metrics.items():
+                cat = k.split(".", 1)[0]
+                if cat in effective_cats:
+                    metrics[k] = v
+            if "theory_elab" in effective_cats or "memory_rss" in effective_cats:
+                rss_methods.update(t_rss)
+
+        if "artifact_size" in effective_cats:
+            metrics.update(
+                collect_binary_and_archive_sizes(
+                    tools=resolved_tools, omnibus_archive=omnibus_archive
+                )
+            )
+
+        if "zerocopy_proofs" in effective_cats:
+            z_metrics, z_rss = collect_zerocopy_proofs(
+                target_crate_root=zerocopy_root,
+                target_crates=target_crates,
+                tools=resolved_tools,
+                timeout=timeout,
+                time_bin=time_bin,
+            )
+            for k, v in z_metrics.items():
+                cat = k.split(".", 1)[0]
+                if cat in effective_cats:
+                    metrics[k] = v
+            rss_methods.update(z_rss)
+        suites_run = selected_suites or [
+            c for c in sorted(effective_cats) if c != "memory_rss"
+        ]
 
     if not metrics:
         raise RuntimeError("collected zero metrics")
 
     lean_ver = "unknown"
-    if tools.get("lean") is not None:
-        raw_lean = _read_tool_version([str(tools["lean"]), "--version"], "unknown")
+    if resolved_tools.get("lean") is not None:
+        raw_lean = _read_tool_version([str(resolved_tools["lean"]), "--version"], "unknown")
         m = re.search(r"version\s+([0-9]+\.[0-9]+\.[0-9]+[^\s,]*)", raw_lean)
         lean_ver = m.group(1) if m else raw_lean
 
     rustc_ver = "unknown"
-    if tools.get("sysroot") is not None:
-        rustc_bin = tools["sysroot"] / "bin/rustc"
+    if resolved_tools.get("sysroot") is not None:
+        rustc_bin = resolved_tools["sysroot"] / "bin/rustc"
         if rustc_bin.is_file():
             rustc_ver = _read_tool_version([str(rustc_bin), "--version"], "unknown")
     if rustc_ver == "unknown":
@@ -2360,11 +3266,13 @@ def collect_record(
         )
 
     rss_method = "fallback_wait4" if "fallback_wait4" in rss_methods else "usr_bin_time"
-    record = {
-        "schema": RECORD_SCHEMA,
-        "commit": _read_git_commit_metadata(resolved_git_repo, branch_override),
+    record: dict[str, Any] = {
+        "schema": RECORD_SCHEMA_V2,
+        "zone": "z2-public",
+        "commit": commit_meta,
         "environment": {
             "profile": profile,
+            "runner_class": "shared_cloud",
             "os": platform.system() or "Linux",
             "arch": platform.machine() or "x86_64",
             "cpu_model": _read_linux_cpu_model(),
@@ -2372,21 +3280,66 @@ def collect_record(
             "ram_total_kib": _read_linux_ram_kib(),
             "lean_version": lean_ver,
             "rustc_version": rustc_ver,
+            "target_pins": _read_target_pins(anneal_root),
         },
         "sampling": {
-            "verify_repeats": verify_repeats,
+            "verify_repeats": max(1, verify_repeats),
             "aggregation": "median",
             "rss_method": rss_method,
         },
+        "suites_run": suites_run or ["verify_scalar"],
         "metrics": dict(sorted(metrics.items())),
+        "receipt_refs": receipt_refs,
     }
-    return validate_record(record)
+    if metric_descriptors:
+        record["metric_descriptors"] = dict(sorted(metric_descriptors.items()))
+    return validate_record(record, suites_cfg=cfg)
 
 
 def _rule_matches_metric(rule: dict[str, Any], metric_id: str) -> bool:
     if "metric" in rule:
         return metric_id == rule["metric"]
     return fnmatch.fnmatchcase(metric_id, rule["pattern"])
+
+
+def _has_budget_or_ratchet(
+    budgets_cfg: dict[str, Any] | None,
+    metric_id: str,
+    *,
+    exact_only: bool = False,
+) -> bool:
+    if budgets_cfg is None:
+        return False
+    for rule in budgets_cfg.get("budgets", ()):
+        if exact_only:
+            if rule.get("metric") == metric_id:
+                return True
+        elif _rule_matches_metric(rule, metric_id):
+            return True
+    for ratchet in budgets_cfg.get("ratchets", ()):
+        if ratchet.get("metric") == metric_id:
+            return True
+    return False
+
+
+def _rule_skips_max_value_for_metric(
+    rule: Mapping[str, Any], metric_id: str
+) -> bool:
+    """Return True if Band-1 `max_value` is waived by `ratcheted_exemptions` or unit waiver."""
+    exemptions = rule.get("ratcheted_exemptions")
+    if isinstance(exemptions, (list, tuple, set, frozenset)) and metric_id in exemptions:
+        return True
+    waived = rule.get("legacy_waived_units")
+    if isinstance(waived, (list, tuple, set, frozenset)):
+        parts = metric_id.split(".")
+        if len(parts) >= 3 and parts[0] == "zerocopy_proofs":
+            unit_slug = parts[1]
+            if any(
+                unit_slug == str(w) or unit_slug.startswith(f"{w}_")
+                for w in waived
+            ):
+                return True
+    return False
 
 
 def budget_bounds_for_metric(
@@ -2398,13 +3351,40 @@ def budget_bounds_for_metric(
     for rule in budgets_cfg.get("budgets", ()):
         if not _rule_matches_metric(rule, metric_id):
             continue
-        if "max_value" in rule:
-            v = float(rule["max_value"])
+        if "max_value" in rule and not _rule_skips_max_value_for_metric(
+            rule, metric_id
+        ):
+            gf = rule.get("grandfathered_public_evaluators")
+            if isinstance(gf, Mapping) and metric_id in gf:
+                v = float(gf[metric_id])
+            else:
+                v = float(rule["max_value"])
             max_val = v if max_val is None else min(max_val, v)
         if "min_value" in rule:
             v = float(rule["min_value"])
             min_val = v if min_val is None else max(min_val, v)
     return min_val, max_val
+
+
+def ratchet_bound_for_metric(
+    budgets_cfg: dict[str, Any] | None, metric_id: str
+) -> dict[str, Any] | None:
+    """Return Band-2 downward ratchet entry matching `metric_id`, if any."""
+    if budgets_cfg is None:
+        return None
+    for ratchet in budgets_cfg.get("ratchets", ()):
+        if ratchet.get("metric") == metric_id:
+            cap = float(ratchet["current_cap"])
+            tol_pct = float(ratchet["tolerance_pct"])
+            return {
+                "metric": metric_id,
+                "current_cap": cap,
+                "target_cap": float(ratchet["target_cap"]),
+                "tolerance_pct": tol_pct,
+                "effective_cap": cap * (1.0 + tol_pct / 100.0),
+                "debt_metric": bool(ratchet.get("debt_metric", False)),
+            }
+    return None
 
 
 def regression_rules_for_metric(
@@ -2419,20 +3399,24 @@ def regression_rules_for_metric(
     ]
 
 
+def _allowed_values_for_metric(
+    budgets_cfg: dict[str, Any], metric_id: str
+) -> list[str] | None:
+    for rule in budgets_cfg.get("budgets", ()):
+        if _rule_matches_metric(rule, metric_id) and "allowed_values" in rule:
+            return list(rule["allowed_values"])
+    return None
+
+
 def evaluate_budgets_with_diagnostics(
     record: dict[str, Any],
     budgets_cfg: dict[str, Any],
     *,
     history: list[dict[str, Any]] | None = None,
+    suites_cfg: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Evaluate Tier A ceilings/floors and trailing-median regression rules.
-
-    Returns `(violations, skipped_regression_gates)` so callers can surface
-    explicit diagnostics whenever a `max_regression_vs_trailing_median` gate
-    cannot be evaluated (for example due to insufficient same-SKU history,
-    missing `--history`, or a batch below `min_count_value`).
-    """
-    validate_record(record)
+    """Evaluate Band-1/2 ceilings, enum bounds, ratchets, and regression rules."""
+    validate_record(record, suites_cfg=suites_cfg)
     rolling = dict(DEFAULT_ROLLING_POLICY)
     rolling.update(budgets_cfg.get("rolling", {}))
 
@@ -2454,6 +3438,21 @@ def evaluate_budgets_with_diagnostics(
     violations: list[dict[str, Any]] = []
     skipped_regression_gates: list[dict[str, Any]] = []
     for metric_id, raw_val in sorted(record["metrics"].items()):
+        allowed_vals = _allowed_values_for_metric(budgets_cfg, metric_id)
+        if allowed_vals is not None:
+            if not isinstance(raw_val, str) or raw_val not in allowed_vals:
+                violations.append(
+                    {
+                        "metric": metric_id,
+                        "kind": "allowed_values",
+                        "value": raw_val,
+                        "limit": allowed_vals,
+                    }
+                )
+            continue
+        if isinstance(raw_val, str):
+            continue
+
         val = float(raw_val)
         min_val, max_val = budget_bounds_for_metric(budgets_cfg, metric_id)
         if max_val is not None and val > max_val:
@@ -2474,6 +3473,20 @@ def evaluate_budgets_with_diagnostics(
                     "limit": min_val,
                 }
             )
+        ratchet = ratchet_bound_for_metric(budgets_cfg, metric_id)
+        if ratchet is not None and val > ratchet["effective_cap"] + 1.0e-12:
+            violations.append(
+                {
+                    "metric": metric_id,
+                    "kind": "ratchet_cap",
+                    "value": val,
+                    "limit": ratchet["effective_cap"],
+                    "current_cap": ratchet["current_cap"],
+                    "target_cap": ratchet["target_cap"],
+                    "tolerance_pct": ratchet["tolerance_pct"],
+                }
+            )
+
         for rule in regression_rules_for_metric(budgets_cfg, metric_id):
             rule_window = int(rule.get("window", rolling["window"]))
             rule_min_history = int(rule.get("min_history", rolling["min_history"]))
@@ -2569,6 +3582,25 @@ def evaluate_budgets_with_diagnostics(
                             "history_count": len(trailing_vals),
                         }
                     )
+
+    raw_refs = record.get("receipt_refs")
+    adapters = raw_refs.get("adapters") if isinstance(raw_refs, dict) else None
+    if isinstance(adapters, dict):
+        for suite_id, info in sorted(adapters.items()):
+            if not isinstance(info, dict):
+                continue
+            status = info.get("status")
+            if status is not None and status != "ok":
+                violations.append(
+                    {
+                        "metric": f"adapter.{suite_id}",
+                        "kind": "adapter_failure",
+                        "value": str(status),
+                        "limit": "ok",
+                        "returncode": info.get("returncode"),
+                        "error": info.get("error"),
+                    }
+                )
     return violations, skipped_regression_gates
 
 
@@ -2577,10 +3609,11 @@ def evaluate_budgets(
     budgets_cfg: dict[str, Any],
     *,
     history: list[dict[str, Any]] | None = None,
+    suites_cfg: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Evaluate Tier A `max_value`, `min_value`, and trailing-median regression rules."""
+    """Evaluate Tier A ceilings/floors, ratchets, and regression rules."""
     violations, _ = evaluate_budgets_with_diagnostics(
-        record, budgets_cfg, history=history
+        record, budgets_cfg, history=history, suites_cfg=suites_cfg
     )
     return violations
 
@@ -2615,8 +3648,8 @@ def append_record(records_path: Path, record: dict[str, Any]) -> list[dict[str, 
 
 
 def compute_geomean_ratio(
-    baseline: dict[str, float | int],
-    current: dict[str, float | int],
+    baseline: dict[str, Any],
+    current: dict[str, Any],
     metric_ids: list[str] | None = None,
 ) -> float | None:
     """Compute inversion-symmetric `exp(mean(ln(current[m] / baseline[m])))`."""
@@ -2627,8 +3660,12 @@ def compute_geomean_ratio(
     for k in keys:
         if k not in baseline or k not in current:
             continue
-        a = float(baseline[k])
-        b = float(current[k])
+        raw_a = baseline[k]
+        raw_b = current[k]
+        if isinstance(raw_a, str) or isinstance(raw_b, str):
+            continue
+        a = float(raw_a)
+        b = float(raw_b)
         if a > 0.0 and b > 0.0 and math.isfinite(a) and math.isfinite(b):
             log_ratios.append(math.log(b / a))
     if not log_ratios:
@@ -2636,13 +3673,211 @@ def compute_geomean_ratio(
     return round(math.exp(sum(log_ratios) / len(log_ratios)), 6)
 
 
+def _bh_fdr_mask(
+    p_values: list[float],
+    q: float,
+    *,
+    total_tests: int | None = None,
+) -> list[bool]:
+    """Return Benjamini-Hochberg acceptance mask at FDR `q`."""
+    n_cands = len(p_values)
+    if n_cands == 0:
+        return []
+    m = max(n_cands, int(total_tests)) if total_tests is not None else n_cands
+    order = sorted(range(n_cands), key=lambda idx: p_values[idx])
+    k_max = -1
+    for rank, orig_idx in enumerate(order, start=1):
+        if p_values[orig_idx] <= (rank / m) * q:
+            k_max = rank
+    passed = [False] * n_cands
+    if k_max > 0:
+        for rank in range(k_max):
+            passed[order[rank]] = True
+    return passed
+
+
+def _merge_spotlight_changepoints(
+    per_sku_cps: dict[tuple[str, str], list[dict[str, Any]]],
+    descriptors: dict[str, dict[str, Any]],
+    commits_meta: list[dict[str, Any]],
+    *,
+    gap_commits: int = 10,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Merge finalized per-SKU E-Divisive CPs into one event per `(metric, span)`."""
+    by_metric: dict[str, list[dict[str, Any]]] = {}
+    for (metric_id, sku), cps in per_sku_cps.items():
+        for cp in cps:
+            if cp.get("status") != "finalized":
+                continue
+            by_metric.setdefault(metric_id, []).append({**cp, "sku": sku})
+
+    regressions: list[dict[str, Any]] = []
+    improvements: list[dict[str, Any]] = []
+    for metric_id, items in sorted(by_metric.items()):
+        desc = descriptors[metric_id]
+        if desc.get("signal_class") in (
+            "deterministic_exact",
+            "low_variance_artifact_bytes",
+            "deterministic_counter",
+        ) or desc.get("workload_normalized_by"):
+            continue
+        items.sort(key=lambda item: int(item["global_index"]))
+
+        def _delta_sign(val: float) -> int:
+            return 1 if val > 0.0 else (-1 if val < 0.0 else 0)
+
+        clusters: list[list[dict[str, Any]]] = []
+        for item in items:
+            g_idx = int(item["global_index"])
+            lo = int(item["suspect_lo_global"])
+            hi = int(item["suspect_hi_global"])
+            sku = str(item["sku"])
+            sign = _delta_sign(float(item["rel_delta"]))
+            merged = False
+            for cluster in reversed(clusters):
+                if _delta_sign(float(cluster[0]["rel_delta"])) != sign:
+                    continue
+                if any(str(c["sku"]) == sku for c in cluster):
+                    continue
+                c_lo = min(int(c["suspect_lo_global"]) for c in cluster)
+                c_hi = max(int(c["suspect_hi_global"]) for c in cluster)
+                c_max_g = max(int(c["global_index"]) for c in cluster)
+                overlaps = not (hi < c_lo or lo > c_hi)
+                near = abs(g_idx - c_max_g) <= gap_commits
+                if overlaps or near:
+                    cluster.append(item)
+                    merged = True
+                    break
+            if not merged:
+                clusters.append([item])
+
+        for cluster in clusters:
+            anchor = min(cluster, key=lambda c: (float(c["p_value"]), int(c["global_index"])))
+            det_idx = int(anchor["global_index"])
+            lo_idx = min(int(c["suspect_lo_global"]) for c in cluster)
+            hi_idx = max(int(c["suspect_hi_global"]) for c in cluster)
+            rel_deltas = [float(c["rel_delta"]) for c in cluster]
+            med_rel = float(statistics.median(rel_deltas))
+            is_regression = (
+                (desc["direction"] == "lower_is_better" and med_rel > 0.0)
+                or (desc["direction"] == "higher_is_better" and med_rel < 0.0)
+            )
+            skus = sorted({str(c["sku"]) for c in cluster})
+            event = {
+                "kind": "changepoint",
+                "metric": metric_id,
+                "suite": desc.get("suite"),
+                "subsystem": desc.get("subsystem"),
+                "signal_class": desc.get("signal_class"),
+                "direction": "regression" if is_regression else "improvement",
+                "severity": "error" if is_regression else "info",
+                "commit_index": det_idx,
+                "detected_sha": commits_meta[det_idx]["sha"],
+                "short_sha": commits_meta[det_idx]["short"],
+                "suspect_lo_global": lo_idx,
+                "suspect_hi_global": hi_idx,
+                "suspect_lo_sha": commits_meta[lo_idx]["sha"],
+                "suspect_hi_sha": commits_meta[hi_idx]["sha"],
+                "suspect_range_note": (
+                    "approximate suspect range — noisy shared-cloud estimate, not an exact CI"
+                ),
+                "skus": skus,
+                "before_median": round(
+                    float(statistics.median(float(c["before_median"]) for c in cluster)),
+                    4,
+                ),
+                "after_median": round(
+                    float(statistics.median(float(c["after_median"]) for c in cluster)),
+                    4,
+                ),
+                "rel_delta": round(med_rel, 4),
+                "p_value": round(min(float(c["p_value"]) for c in cluster), 5),
+                "status": "finalized",
+            }
+            if is_regression:
+                regressions.append(event)
+            elif desc["direction"] != "informational":
+                improvements.append(event)
+    return regressions, improvements
+
+
+def _coalesce_mad_episodes(
+    mad_anomalies: list[dict[str, Any]],
+    commits_meta: list[dict[str, Any]],
+    descriptors: dict[str, dict[str, Any]],
+    *,
+    gap_commits: int = 10,
+) -> list[dict[str, Any]]:
+    """Coalesce consecutive per-metric MAD regressions within `<= gap_commits`."""
+    by_metric: dict[str, list[dict[str, Any]]] = {}
+    for anom in mad_anomalies:
+        if anom.get("kind") != "confirmed_regression":
+            continue
+        if anom.get("status") == "artifact_bytes_delta" or "z_score" not in anom:
+            continue
+        if not anom.get("spotlight_eligible", True):
+            continue
+        if anom.get("deduped_by_cp"):
+            continue
+        by_metric.setdefault(anom["metric"], []).append(anom)
+
+    episodes: list[dict[str, Any]] = []
+    for metric_id, items in sorted(by_metric.items()):
+        items.sort(key=lambda a: int(a["commit_index"]))
+        desc = descriptors[metric_id]
+        groups: list[list[dict[str, Any]]] = []
+        for item in items:
+            if groups and int(item["commit_index"]) - int(groups[-1][-1]["commit_index"]) <= gap_commits:
+                groups[-1].append(item)
+            else:
+                groups.append([item])
+        for grp in groups:
+            first_idx = int(grp[0]["commit_index"])
+            last_idx = int(grp[-1]["commit_index"])
+            peak = max(grp, key=lambda a: float(a.get("z_score", 0.0)))
+            episodes.append(
+                {
+                    "kind": "mad_episode",
+                    "metric": metric_id,
+                    "suite": desc.get("suite"),
+                    "subsystem": desc.get("subsystem"),
+                    "severity": "error",
+                    "start_index": first_idx,
+                    "start_sha": commits_meta[first_idx]["sha"],
+                    "latest_index": last_idx,
+                    "commit_index": last_idx,
+                    "sha": commits_meta[last_idx]["sha"],
+                    "short_sha": commits_meta[last_idx]["short"],
+                    "alert_count": len(grp),
+                    "peak_z": float(peak.get("z_score", 0.0)),
+                    "rel_delta": float(peak.get("rel_delta", 0.0)),
+                    "baseline": peak.get("baseline"),
+                    "value": peak.get("value"),
+                }
+            )
+    return episodes
+
+
+def _fast_median(vals: list[float]) -> float:
+    n = len(vals)
+    s = sorted(vals)
+    mid = n >> 1
+    if n & 1:
+        return float(s[mid])
+    return 0.5 * (float(s[mid - 1]) + float(s[mid]))
+
+
 def analyze_history(
     records: list[dict[str, Any]],
     budgets_cfg: dict[str, Any] | None = None,
     *,
     profile: str | None = None,
+    prior_cp_state: dict[str, Any] | None = None,
+    include_secondary_changepoints: bool = False,
+    suites_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run Tier A + Tier B rolling `Median/MAD` analysis on `records`."""
+    """Run E-Divisive + per-SKU re-baselined Median/MAD + Band-1/2 analysis."""
+    empty_cp_state = {"schema": "anneal-perf-cp-state/v1", "series": {}}
     if not records:
         return {
             "profile": profile or "",
@@ -2651,9 +3886,20 @@ def analyze_history(
             "latest_anomalies": [],
             "category_geomean_vs_prev": {},
             "category_geomean_vs_baseline": {},
+            "subsystem_geomean_vs_baseline": {},
             "latest_budget_violations": [],
+            "changepoints": {},
+            "next_cp_state": empty_cp_state,
+            "spotlight_events": [],
+            "spotlight_improvements": [],
+            "mad_episodes": [],
+            "annotations": [],
+            "rolling_baselines": {},
+            "latest_observations": {},
+            "descriptors": {},
         }
 
+    cfg = resolve_suites_cfg() if suites_cfg is None else suites_cfg
     rolling = dict(DEFAULT_ROLLING_POLICY)
     if budgets_cfg is not None:
         rolling.update(budgets_cfg.get("rolling", {}))
@@ -2670,7 +3916,17 @@ def analyze_history(
             "latest_anomalies": [],
             "category_geomean_vs_prev": {},
             "category_geomean_vs_baseline": {},
+            "subsystem_geomean_vs_baseline": {},
             "latest_budget_violations": [],
+            "changepoints": {},
+            "next_cp_state": empty_cp_state,
+            "spotlight_events": [],
+            "spotlight_improvements": [],
+            "mad_episodes": [],
+            "annotations": [],
+            "rolling_baselines": {},
+            "latest_observations": {},
+            "descriptors": {},
         }
 
     window = int(rolling["window"])
@@ -2684,11 +3940,25 @@ def analyze_history(
     mad_floor_rel = float(rolling["mad_floor_rel"])
     det_rel_delta = float(rolling["deterministic_rel_delta"])
     det_min_bytes = int(rolling["deterministic_min_bytes"])
+    artifact_bytes_tol = int(
+        rolling.get("low_variance_artifact_bytes_tolerance", 1024)
+    )
+    fdr_q = float(rolling.get("fdr_q", 0.05))
+    episode_gap = int(rolling.get("episode_gap_commits", 10))
+    dedup_obs = int(rolling.get("cp_mad_dedup_obs", 3))
+    w_ediv = int(rolling.get("w_ediv", perf_changepoints.W_EDIV_DEFAULT))
 
+    merged_rec_descs: dict[str, dict[str, Any]] = {}
     commits_meta: list[dict[str, Any]] = []
+    annotations: list[dict[str, Any]] = []
     for idx, rec in enumerate(filtered):
-        cpu_model = rec["environment"]["cpu_model"]
-        prev_cpu = filtered[idx - 1]["environment"]["cpu_model"] if idx > 0 else cpu_model
+        if isinstance(rec.get("metric_descriptors"), Mapping):
+            for k, v in rec["metric_descriptors"].items():
+                merged_rec_descs[k] = dict(v)
+        env = rec["environment"]
+        cpu_model = env["cpu_model"]
+        prev_env = filtered[idx - 1]["environment"] if idx > 0 else env
+        hw_changed = idx > 0 and cpu_model != prev_env["cpu_model"]
         commits_meta.append(
             {
                 "sha": rec["commit"]["sha"],
@@ -2697,14 +3967,50 @@ def analyze_history(
                 "timestamp": rec["commit"]["timestamp"],
                 "subject": rec["commit"]["subject"],
                 "cpu_model": cpu_model,
-                "hw_changed": idx > 0 and cpu_model != prev_cpu,
+                "lean_version": env["lean_version"],
+                "rustc_version": env["rustc_version"],
+                "target_pins": env.get("target_pins", {}),
+                "hw_changed": hw_changed,
             }
         )
+        if idx > 0:
+            for field, ann_kind in (
+                ("cpu_model", "cpu_model_switch"),
+                ("lean_version", "lean_version_roll"),
+                ("rustc_version", "rustc_version_roll"),
+                ("meter_digest", "meter_digest_roll"),
+            ):
+                if env.get(field) != prev_env.get(field) and env.get(field):
+                    annotations.append(
+                        {
+                            "commit_index": idx,
+                            "sha": rec["commit"]["sha"],
+                            "kind": ann_kind,
+                            "detail": f"{prev_env.get(field)} -> {env.get(field)}",
+                        }
+                    )
+            if env.get("target_pins", {}) != prev_env.get("target_pins", {}):
+                annotations.append(
+                    {
+                        "commit_index": idx,
+                        "sha": rec["commit"]["sha"],
+                        "kind": "target_pin_roll",
+                        "detail": json.dumps(env.get("target_pins", {}), sort_keys=True),
+                    }
+                )
 
-    all_metric_ids = sorted(
-        {m for rec in filtered for m in rec["metrics"].keys()}
-    )
-    descriptors = {m: describe_metric(m) for m in all_metric_ids}
+    all_cpus = [meta["cpu_model"] for meta in commits_meta]
+    n_filtered = len(filtered)
+    metric_obs: dict[str, list[tuple[int, float | int | str]]] = {}
+    for idx, rec in enumerate(filtered):
+        for m, raw_v in rec["metrics"].items():
+            if raw_v is not None:
+                metric_obs.setdefault(m, []).append((idx, raw_v))
+    all_metric_ids = sorted(metric_obs)
+    descriptors = {
+        m: describe_metric(m, suites_cfg=cfg, record_descriptors=merged_rec_descs)
+        for m in all_metric_ids
+    }
     anomalies: list[dict[str, Any]] = []
 
     for idx, meta in enumerate(commits_meta):
@@ -2722,28 +4028,199 @@ def analyze_history(
                 }
             )
 
+    # 1. Build per-(metric, cpu_model) series and run bounded E-Divisive first.
+    ediv_series: dict[tuple[str, str], list[tuple[int, float]]] = {}
+    min_rel_by_metric: dict[str, float] = {}
+    full_sku_positions: dict[tuple[str, str], dict[int, int]] = {}
     for metric_id in all_metric_ids:
         desc = descriptors[metric_id]
-        if desc["direction"] != "lower_is_better":
+        if desc.get("unit") == "enum":
             continue
+        sig_class = str(desc.get("signal_class", "noisy_wall_clock"))
+        if sig_class in (
+            "deterministic_exact",
+            "low_variance_artifact_bytes",
+            "deterministic_counter",
+        ):
+            continue
+        if desc.get("workload_normalized_by"):
+            continue
+        is_budgeted = _has_budget_or_ratchet(budgets_cfg, metric_id, exact_only=True)
+        is_primary = desc.get("display_tier") == "primary" or is_budgeted
+        if not include_secondary_changepoints and not is_primary:
+            continue
+        min_rel_by_metric[metric_id] = perf_changepoints.SIGNAL_MIN_REL_DELTA.get(
+            sig_class, 0.08
+        )
+        by_cpu: dict[str, list[tuple[int, float]]] = {}
+        for idx, raw_v in metric_obs[metric_id]:
+            if isinstance(raw_v, str):
+                continue
+            cpu_key = all_cpus[idx]
+            pos_map = full_sku_positions.setdefault((metric_id, cpu_key), {})
+            pts = by_cpu.setdefault(cpu_key, [])
+            pos_map[idx] = len(pts)
+            pts.append((idx, float(raw_v)))
+        for cpu_key, pts in by_cpu.items():
+            if len(pts) >= 2 * perf_changepoints.MIN_SEG_DEFAULT:
+                ediv_series[(metric_id, cpu_key)] = pts
+
+    per_sku_cps, next_cp_state = perf_changepoints.detect_per_sku_changepoints(
+        ediv_series,
+        min_rel_by_metric,
+        prior_state=prior_cp_state,
+        global_shas=[m["sha"] for m in commits_meta],
+        w_ediv=w_ediv,
+    )
+    finalized_cp_globals: dict[tuple[str, str], list[int]] = {}
+    finalized_cp_sku_pos: dict[tuple[str, str], list[int]] = {}
+    for key, cps in per_sku_cps.items():
+        pos_map = full_sku_positions.get(key, {})
+        fins = sorted(
+            int(c["global_index"]) for c in cps if c.get("status") == "finalized"
+        )
+        if fins:
+            finalized_cp_globals[key] = fins
+            finalized_cp_sku_pos[key] = [
+                pos_map[g] for g in fins if g in pos_map
+            ]
+
+    def _last_cp_global(metric_id: str, cpu_key: str, idx: int) -> int:
+        fins = finalized_cp_globals.get((metric_id, cpu_key), ())
+        anchor = 0
+        for g in fins:
+            if g <= idx:
+                anchor = g
+            else:
+                break
+        return anchor
+
+    # 2. Evaluate workload scale changes, deterministic steps, low-variance
+    #    artifact bytes, and per-SKU re-baselined noisy MAD per metric.
+    pending_noisy: dict[int, list[dict[str, Any]]] = {}
+    eval_primary_noisy_by_idx: dict[int, int] = {}
+
+    for metric_id in all_metric_ids:
+        desc = descriptors[metric_id]
+        if desc.get("unit") == "enum" or desc["direction"] != "lower_is_better":
+            continue
+        is_budgeted = _has_budget_or_ratchet(budgets_cfg, metric_id, exact_only=True)
+        is_primary = desc.get("display_tier") == "primary" or is_budgeted
+        obs = metric_obs[metric_id]
+        norm_by = desc.get("workload_normalized_by")
+        if norm_by:
+            prev_scale: float | None = None
+            for idx, sv in metric_obs.get(norm_by, ()):
+                if isinstance(sv, str):
+                    continue
+                sval = float(sv)
+                if prev_scale is not None and sval != prev_scale:
+                    annotations.append(
+                        {
+                            "commit_index": idx,
+                            "sha": commits_meta[idx]["sha"],
+                            "metric": metric_id,
+                            "kind": "workload_scale_change",
+                            "detail": f"{norm_by}: {prev_scale:g} -> {sval:g}",
+                        }
+                    )
+                prev_scale = sval
+
         reg_rules = (
             regression_rules_for_metric(budgets_cfg, metric_id)
             if budgets_cfg is not None
             else []
         )
-        series = [rec["metrics"].get(metric_id) for rec in filtered]
+        sig_class = str(desc.get("signal_class", "noisy_wall_clock"))
+
+        if sig_class == "low_variance_artifact_bytes":
+            prior_vals: list[float] = []
+            for idx, raw_val in obs:
+                if isinstance(raw_val, str):
+                    continue
+                val = float(raw_val)
+                if prior_vals:
+                    base = (
+                        _fast_median(prior_vals[-window:])
+                        if len(prior_vals) >= min_history
+                        else prior_vals[-1]
+                    )
+                    delta = val - base
+                    if delta > artifact_bytes_tol:
+                        anomalies.append(
+                            {
+                                "commit_index": idx,
+                                "sha": commits_meta[idx]["sha"],
+                                "short_sha": commits_meta[idx]["short"],
+                                "metric": metric_id,
+                                "kind": "confirmed_regression",
+                                "status": "artifact_bytes_delta",
+                                "severity": "warning",
+                                "spotlight_eligible": is_primary,
+                                "value": val,
+                                "baseline": round(base, 3),
+                                "abs_delta": round(delta, 3),
+                                "rel_delta": round(delta / max(base, 1.0), 4),
+                            }
+                        )
+                prior_vals.append(val)
+            continue
 
         if desc["deterministic"]:
             prev_val: float | None = None
-            for idx, raw_val in enumerate(series):
-                if raw_val is None:
+            b_min, b_max = (
+                budget_bounds_for_metric(budgets_cfg, metric_id)
+                if budgets_cfg is not None
+                else (None, None)
+            )
+            r_bnd = (
+                ratchet_bound_for_metric(budgets_cfg, metric_id)
+                if budgets_cfg is not None
+                else None
+            )
+            r_cap = r_bnd["effective_cap"] + 1.0e-12 if r_bnd is not None else None
+            for idx, raw_val in obs:
+                if isinstance(raw_val, str):
                     continue
                 val = float(raw_val)
                 if prev_val is not None:
                     abs_delta = val - prev_val
                     rel_delta = abs_delta / max(prev_val, 1.0)
-                    min_abs = det_min_bytes if desc["unit"] == "B" else 0
-                    if rel_delta > det_rel_delta and abs_delta >= min_abs:
+                    if sig_class == "deterministic_counter":
+                        min_floor = (
+                            1_000_000.0
+                            if desc["unit"] == "instructions"
+                            else (10_000.0 if desc["unit"] == "heartbeats" else 0.0)
+                        )
+                        triggered = rel_delta >= 0.02 and abs_delta >= min_floor
+                    else:
+                        min_abs = det_min_bytes if desc["unit"] == "B" else 0
+                        triggered = rel_delta > det_rel_delta and abs_delta >= min_abs
+
+                    if triggered:
+                        breaches_cap = False
+                        if budgets_cfg is not None and (
+                            (b_max is not None and val > b_max)
+                            or (b_min is not None and val < b_min)
+                            or (r_cap is not None and val > r_cap)
+                        ):
+                            breaches_cap = True
+                        if sig_class == "deterministic_counter":
+                            det_status = "immediate_deterministic_step"
+                            sev = "warning"
+                            spot_ok = is_primary
+                        elif budgets_cfg is None:
+                            det_status = "deterministic_growth"
+                            sev = "warning"
+                            spot_ok = is_primary
+                        elif breaches_cap:
+                            det_status = "deterministic_step_budget_breach"
+                            sev = "error"
+                            spot_ok = True
+                        else:
+                            det_status = "deterministic_step_within_budget"
+                            sev = "info"
+                            spot_ok = False
                         anomalies.append(
                             {
                                 "commit_index": idx,
@@ -2751,7 +4228,9 @@ def analyze_history(
                                 "short_sha": commits_meta[idx]["short"],
                                 "metric": metric_id,
                                 "kind": "deterministic_growth",
-                                "severity": "warning",
+                                "status": det_status,
+                                "severity": sev,
+                                "spotlight_eligible": spot_ok,
                                 "value": val,
                                 "baseline": prev_val,
                                 "rel_delta": round(rel_delta, 4),
@@ -2760,22 +4239,22 @@ def analyze_history(
                 prev_val = val
             continue
 
-        # Non-contiguous same-CPU SKU lookback prevents hosted runner CPU
-        # alternation from resetting baselines and blinding KPIs or MAD.
+        # Noisy / low-variance memory metrics: per-SKU re-baselined Median/MAD.
+        # Iterate directly over `obs` so intervening commits omitting a sparse
+        # cadence metric (e.g. `main` pushes between `nightly` runs) do not
+        # reset `prev_z_by_cpu`.
         prev_z_by_cpu: dict[str, float | None] = {}
-        same_sku_history_by_cpu: dict[str, list[float]] = {}
-        for idx, raw_val in enumerate(series):
-            cpu_key = commits_meta[idx]["cpu_model"]
-            if raw_val is None:
-                prev_z_by_cpu[cpu_key] = None
+        sku_vals_by_cpu: dict[str, list[float]] = {}
+        sku_idxs_by_cpu: dict[str, list[int]] = {}
+        start_pos_by_cpu: dict[str, int] = {}
+        for idx, raw_val in obs:
+            if raw_val is None or isinstance(raw_val, str):
                 continue
+            cpu_key = all_cpus[idx]
             val = float(raw_val)
+            sku_vals = sku_vals_by_cpu.setdefault(cpu_key, [])
+            sku_idxs = sku_idxs_by_cpu.setdefault(cpu_key, [])
             if reg_rules:
-                # Evaluate explicit trailing-median budget rules per commit.
-                # Suppress generic Tier B MAD only on commits where at least
-                # one regression rule actually evaluated; if all rules skipped
-                # (e.g. small batch or insufficient same-SKU history), fall
-                # through to Tier B MAD so regressions remain visible.
                 reg_evaluated = False
                 same_cpu_prior = [
                     r
@@ -2788,8 +4267,7 @@ def analyze_history(
                     min_cnt_val = rule.get("min_count_value")
                     if cnt_metric is not None and min_cnt_val is not None and (
                         cnt_metric not in filtered[idx]["metrics"]
-                        or float(filtered[idx]["metrics"][cnt_metric])
-                        < float(min_cnt_val)
+                        or float(filtered[idx]["metrics"][cnt_metric]) < float(min_cnt_val)
                     ):
                         continue
                     rule_window = int(rule.get("window", window))
@@ -2810,13 +4288,9 @@ def analyze_history(
                     if len(trailing_vals) < rule_min_history:
                         continue
                     reg_evaluated = True
-                    # Historical breaches (idx < latest) are recorded here so
-                    # dashboard history preserves past regressions; the latest
-                    # commit's breaches are emitted via `evaluate_budgets`
-                    # below to avoid duplication.
-                    if idx < len(filtered) - 1:
+                    if idx < n_filtered - 1:
                         max_rel = float(rule["max_regression_vs_trailing_median"])
-                        baseline = float(statistics.median(trailing_vals))
+                        baseline = _fast_median(trailing_vals)
                         if baseline == 0.0:
                             if val > 0.0:
                                 anomalies.append(
@@ -2858,20 +4332,33 @@ def analyze_history(
                                 )
                 if reg_evaluated:
                     prev_z_by_cpu[cpu_key] = None
-                    same_sku_history_by_cpu.setdefault(cpu_key, []).append(val)
+                    sku_idxs.append(idx)
+                    sku_vals.append(val)
                     continue
 
-            sku_vals = same_sku_history_by_cpu.setdefault(cpu_key, [])
-            history = sku_vals[-window:]
-            if len(history) < min_history:
+            anchor_g = _last_cp_global(metric_id, cpu_key, idx)
+            p_start = start_pos_by_cpu.get(cpu_key, 0)
+            n_sku = len(sku_idxs)
+            while p_start < n_sku and sku_idxs[p_start] < anchor_g:
+                p_start += 1
+            start_pos_by_cpu[cpu_key] = p_start
+            post_start = p_start if n_sku - p_start <= window else n_sku - window
+            post_cp_vals = sku_vals[post_start:]
+            if len(post_cp_vals) < min_history:
                 prev_z_by_cpu[cpu_key] = None
+                sku_idxs.append(idx)
                 sku_vals.append(val)
                 continue
-            med = float(statistics.median(history))
-            mad = float(statistics.median(abs(y - med) for y in history))
+            if is_primary:
+                eval_primary_noisy_by_idx[idx] = (
+                    eval_primary_noisy_by_idx.get(idx, 0) + 1
+                )
+            med = _fast_median(post_cp_vals)
+            mad = _fast_median([abs(y - med) for y in post_cp_vals])
             if med == 0.0:
                 if val == 0.0:
                     prev_z_by_cpu[cpu_key] = 0.0
+                    sku_idxs.append(idx)
                     sku_vals.append(val)
                     continue
                 sigma = max(1.4826 * mad, 1.0)
@@ -2882,50 +4369,80 @@ def analyze_history(
                 z = (val - med) / sigma
                 rel_delta = (val - med) / med
 
+            sku_pos = full_sku_positions.get((metric_id, cpu_key), {}).get(idx, n_sku)
+            cp_sposes = finalized_cp_sku_pos.get((metric_id, cpu_key), ())
+            deduped = any(abs(sku_pos - c_pos) <= dedup_obs for c_pos in cp_sposes)
+
             prev_z = prev_z_by_cpu.get(cpu_key)
+            spot_ok = is_primary and norm_by is None
             if (
                 prev_z is not None
                 and z > confirmed_z
                 and prev_z > confirmed_z
                 and rel_delta > min_rel_delta
             ) or (z > severe_z and rel_delta > severe_rel_delta):
-                anomalies.append(
-                    {
-                        "commit_index": idx,
-                        "sha": commits_meta[idx]["sha"],
-                        "short_sha": commits_meta[idx]["short"],
-                        "metric": metric_id,
-                        "kind": "confirmed_regression",
-                        "severity": "error",
-                        "value": val,
-                        "baseline": round(med, 3),
-                        "sigma": round(sigma, 3),
-                        "z_score": round(z, 3),
-                        "rel_delta": round(rel_delta, 4),
-                    }
-                )
+                cand = {
+                    "commit_index": idx,
+                    "sha": commits_meta[idx]["sha"],
+                    "short_sha": commits_meta[idx]["short"],
+                    "metric": metric_id,
+                    "kind": "confirmed_regression",
+                    "severity": "error",
+                    "spotlight_eligible": spot_ok,
+                    "deduped_by_cp": deduped,
+                    "value": val,
+                    "baseline": round(med, 3),
+                    "sigma": round(sigma, 3),
+                    "z_score": round(z, 3),
+                    "rel_delta": round(rel_delta, 4),
+                    "_p_val": 0.5 * math.erfc(max(z, 0.0) / math.sqrt(2.0)),
+                }
+                if is_primary:
+                    pending_noisy.setdefault(idx, []).append(cand)
+                else:
+                    cand.pop("_p_val", None)
+                    anomalies.append(cand)
             elif z > spike_z and rel_delta > spike_min_rel_delta:
-                anomalies.append(
-                    {
-                        "commit_index": idx,
-                        "sha": commits_meta[idx]["sha"],
-                        "short_sha": commits_meta[idx]["short"],
-                        "metric": metric_id,
-                        "kind": "candidate_spike",
-                        "severity": "info",
-                        "value": val,
-                        "baseline": round(med, 3),
-                        "sigma": round(sigma, 3),
-                        "z_score": round(z, 3),
-                        "rel_delta": round(rel_delta, 4),
-                    }
-                )
+                spike = {
+                    "commit_index": idx,
+                    "sha": commits_meta[idx]["sha"],
+                    "short_sha": commits_meta[idx]["short"],
+                    "metric": metric_id,
+                    "kind": "candidate_spike",
+                    "severity": "info",
+                    "spotlight_eligible": False,
+                    "deduped_by_cp": deduped,
+                    "value": val,
+                    "baseline": round(med, 3),
+                    "sigma": round(sigma, 3),
+                    "z_score": round(z, 3),
+                    "rel_delta": round(rel_delta, 4),
+                    "_p_val": 0.5 * math.erfc(max(z, 0.0) / math.sqrt(2.0)),
+                }
+                if is_primary:
+                    pending_noisy.setdefault(idx, []).append(spike)
+                else:
+                    spike.pop("_p_val", None)
+                    anomalies.append(spike)
             prev_z_by_cpu[cpu_key] = z
+            sku_idxs.append(idx)
             sku_vals.append(val)
+
+    # Apply per-commit BH-FDR backstop across all evaluated primary noisy tests.
+    for idx, cands in sorted(pending_noisy.items()):
+        pvals = [float(c.pop("_p_val", 1.0)) for c in cands]
+        mask = _bh_fdr_mask(
+            pvals, fdr_q, total_tests=eval_primary_noisy_by_idx.get(idx, len(pvals))
+        )
+        for cand, ok in zip(cands, mask):
+            if ok:
+                anomalies.append(cand)
 
     latest_rec = filtered[-1]
     latest_budgets = (
-        evaluate_budgets(latest_rec, budgets_cfg, history=filtered[:-1])
+        evaluate_budgets(
+            latest_rec, budgets_cfg, history=filtered[:-1], suites_cfg=cfg
+        )
         if budgets_cfg is not None
         else []
     )
@@ -2937,6 +4454,7 @@ def analyze_history(
             "metric": b["metric"],
             "kind": "budget_breach",
             "severity": "error",
+            "spotlight_eligible": True,
             "value": b["value"],
             "limit": b["limit"],
             "bound": b["kind"],
@@ -2947,42 +4465,149 @@ def analyze_history(
         anomalies.append(anom)
 
     latest_idx = len(filtered) - 1
+    anomalies.sort(key=lambda a: (int(a["commit_index"]), str(a["metric"]), str(a["kind"])))
     latest_anomalies = [a for a in anomalies if a["commit_index"] == latest_idx]
 
-    # Category GeoMean summaries against previous commit and non-contiguous
-    # same-SKU rolling baseline.
+    # Merge cross-SKU E-Divisive changepoints and coalesce MAD episodes.
+    cp_regressions, cp_improvements = _merge_spotlight_changepoints(
+        per_sku_cps, descriptors, commits_meta, gap_commits=episode_gap
+    )
+    mad_episodes = _coalesce_mad_episodes(
+        anomalies, commits_meta, descriptors, gap_commits=episode_gap
+    )
+
+    spotlight_events: list[dict[str, Any]] = []
+    for b in latest_budgets:
+        d = descriptors.get(b["metric"], {})
+        spotlight_events.append(
+            {
+                "kind": "budget_breach",
+                "metric": b["metric"],
+                "suite": d.get("suite"),
+                "subsystem": d.get("subsystem"),
+                "severity": "error",
+                "commit_index": latest_idx,
+                "sha": latest_rec["commit"]["sha"],
+                "short_sha": latest_rec["commit"]["short_sha"],
+                "value": b["value"],
+                "limit": b["limit"],
+                "bound": b["kind"],
+            }
+        )
+    spotlight_events.extend(sorted(cp_regressions, key=lambda c: -c["commit_index"]))
+    for a in sorted(anomalies, key=lambda x: -int(x["commit_index"])):
+        if not a.get("spotlight_eligible"):
+            continue
+        if a.get("kind") == "deterministic_growth" or (
+            a.get("status") == "artifact_bytes_delta"
+        ):
+            d = descriptors.get(a["metric"], {})
+            ev: dict[str, Any] = {
+                "kind": a.get("status", "immediate_deterministic_step"),
+                "metric": a["metric"],
+                "suite": d.get("suite"),
+                "subsystem": d.get("subsystem"),
+                "severity": a["severity"],
+                "commit_index": a["commit_index"],
+                "sha": a["sha"],
+                "short_sha": a["short_sha"],
+                "value": a["value"],
+                "baseline": a["baseline"],
+                "rel_delta": a["rel_delta"],
+            }
+            if "abs_delta" in a:
+                ev["abs_delta"] = a["abs_delta"]
+            spotlight_events.append(ev)
+    spotlight_events.extend(sorted(mad_episodes, key=lambda e: -e["latest_index"]))
+
+    # Non-contiguous same-SKU rolling baselines anchored to last finalized CP
+    # (pre-CP same-SKU fallback strictly for KPI cards while < min_history).
+    # Track each metric's most recent non-null observation so sparse-cadence
+    # suites (e.g. nightly-only probes) stay visible across intervening pushes.
     prev_metrics = filtered[-2]["metrics"] if len(filtered) >= 2 else {}
-    latest_cpu = latest_rec["environment"]["cpu_model"]
+    latest_obs_info: dict[str, dict[str, Any]] = {}
+    effective_latest_metrics: dict[str, Any] = {}
     rolling_baselines: dict[str, float] = {}
-    for metric_id in latest_rec["metrics"]:
-        hist = [
-            float(r["metrics"][metric_id])
-            for r in filtered[:latest_idx]
-            if r["environment"]["cpu_model"] == latest_cpu
-            and metric_id in r["metrics"]
-        ][-window:]
-        if hist:
-            rolling_baselines[metric_id] = float(statistics.median(hist))
+    for metric_id in all_metric_ids:
+        obs_list = metric_obs.get(metric_id, ())
+        if not obs_list:
+            continue
+        obs_idx, cur_raw = obs_list[-1]
+        latest_obs_info[metric_id] = {
+            "commit_index": obs_idx,
+            "sha": commits_meta[obs_idx]["sha"],
+            "short_sha": commits_meta[obs_idx]["short"],
+            "value": cur_raw,
+        }
+        effective_latest_metrics[metric_id] = cur_raw
+        if isinstance(cur_raw, str):
+            continue
+        obs_cpu = all_cpus[obs_idx]
+        same_sku_pairs = [
+            (i, float(v))
+            for i, v in obs_list
+            if i < obs_idx and all_cpus[i] == obs_cpu and not isinstance(v, str)
+        ]
+        if not same_sku_pairs:
+            continue
+        anchor_g = _last_cp_global(metric_id, obs_cpu, obs_idx)
+        post_vals = [v for g_i, v in same_sku_pairs if g_i >= anchor_g][-window:]
+        chosen = (
+            post_vals
+            if len(post_vals) >= min_history
+            else [v for _, v in same_sku_pairs][-window:]
+        )
+        if chosen:
+            rolling_baselines[metric_id] = _fast_median(chosen)
 
     cat_prev: dict[str, float] = {}
     cat_base: dict[str, float] = {}
     for cat in CATEGORIES:
-        cat_ids = [
+        cat_ids_head = [
             m
             for m in latest_rec["metrics"]
             if descriptors[m]["category"] == cat
             and descriptors[m]["direction"] == "lower_is_better"
         ]
+        cat_ids_eff = [
+            m
+            for m in effective_latest_metrics
+            if descriptors[m]["category"] == cat
+            and descriptors[m]["direction"] == "lower_is_better"
+        ]
         if prev_metrics:
-            r_prev = compute_geomean_ratio(prev_metrics, latest_rec["metrics"], cat_ids)
+            r_prev = compute_geomean_ratio(prev_metrics, latest_rec["metrics"], cat_ids_head)
             if r_prev is not None:
                 cat_prev[cat] = r_prev
         if rolling_baselines:
             r_base = compute_geomean_ratio(
-                rolling_baselines, latest_rec["metrics"], cat_ids
+                rolling_baselines, effective_latest_metrics, cat_ids_eff
             )
             if r_base is not None:
                 cat_base[cat] = r_base
+
+    sub_base: dict[str, float] = {}
+    if rolling_baselines:
+        all_subs = sorted({str(d.get("subsystem", "")) for d in descriptors.values() if d.get("subsystem")})
+        for sub_id in all_subs:
+            sub_ids = [
+                m
+                for m in effective_latest_metrics
+                if descriptors[m].get("subsystem") == sub_id
+                and descriptors[m]["direction"] == "lower_is_better"
+            ]
+            r_sub = compute_geomean_ratio(
+                rolling_baselines, effective_latest_metrics, sub_ids
+            )
+            if r_sub is not None:
+                sub_base[sub_id] = r_sub
+
+    changepoints_by_metric: dict[str, list[dict[str, Any]]] = {}
+    for (metric_id, sku), cps in sorted(per_sku_cps.items()):
+        if cps:
+            lst = changepoints_by_metric.setdefault(metric_id, [])
+            for cp in cps:
+                lst.append({**cp, "sku": sku})
 
     return {
         "profile": target_profile,
@@ -2991,7 +4616,17 @@ def analyze_history(
         "latest_anomalies": latest_anomalies,
         "category_geomean_vs_prev": cat_prev,
         "category_geomean_vs_baseline": cat_base,
+        "subsystem_geomean_vs_baseline": sub_base,
         "latest_budget_violations": latest_budgets,
+        "changepoints": changepoints_by_metric,
+        "next_cp_state": next_cp_state,
+        "spotlight_events": spotlight_events,
+        "spotlight_improvements": sorted(cp_improvements, key=lambda c: -c["commit_index"]),
+        "mad_episodes": mad_episodes,
+        "annotations": annotations,
+        "rolling_baselines": rolling_baselines,
+        "latest_observations": latest_obs_info,
+        "descriptors": descriptors,
     }
 
 
@@ -3000,11 +4635,17 @@ def render_summary_markdown(
     budgets_cfg: dict[str, Any] | None = None,
     *,
     profile: str | None = None,
+    suites_cfg: dict[str, Any] | None = None,
+    analysis: dict[str, Any] | None = None,
+    latest_record: dict[str, Any] | None = None,
 ) -> str:
     """Render concise Markdown summary for `$GITHUB_STEP_SUMMARY`."""
     if not records:
         return "## Anneal Performance Summary\n\nNo telemetry records found.\n"
-    analysis = analyze_history(records, budgets_cfg, profile=profile)
+    if analysis is None:
+        analysis = analyze_history(
+            records, budgets_cfg, profile=profile, suites_cfg=suites_cfg
+        )
     target_profile = analysis["profile"]
     filtered = [r for r in records if r["environment"]["profile"] == target_profile]
     latest = filtered[-1]
@@ -3068,10 +4709,52 @@ def render_summary_markdown(
             ]
         )
         for k in present_keys:
-            desc = describe_metric(k)
+            desc = describe_metric(k, suites_cfg=suites_cfg)
             val = latest["metrics"][k]
             fmt_val = f"{val:,.1f}" if isinstance(val, float) else f"{val:,}"
             lines.append(f"| `{k}` | `{fmt_val}` | `{desc['unit']}` |")
+        lines.append("")
+
+    raw_latest_refs = latest.get("receipt_refs")
+    if (
+        not isinstance(raw_latest_refs, dict)
+        and isinstance(latest_record, dict)
+        and latest_record.get("commit", {}).get("sha") == latest["commit"]["sha"]
+        and latest_record.get("environment", {}).get("profile")
+        == latest["environment"]["profile"]
+    ):
+        raw_latest_refs = latest_record.get("receipt_refs")
+    latest_adapters = (
+        raw_latest_refs.get("adapters")
+        if isinstance(raw_latest_refs, dict)
+        else None
+    )
+    failed_adapters = [
+        (sid, info)
+        for sid, info in sorted(latest_adapters.items())
+        if isinstance(info, dict)
+        and info.get("status") is not None
+        and info.get("status") != "ok"
+    ] if isinstance(latest_adapters, dict) else []
+    if failed_adapters:
+        lines.extend(
+            [
+                "### Adapter Failures",
+                "",
+                "| Suite | Status | Return Code | Error |",
+                "| :--- | :--- | ---: | :--- |",
+            ]
+        )
+        for sid, info in failed_adapters:
+            rc_s = (
+                str(info["returncode"])
+                if info.get("returncode") is not None
+                else "n/a"
+            )
+            err_s = str(info.get("error") or "-")
+            lines.append(
+                f"| `{sid}` | `{info.get('status')}` | `{rc_s}` | `{err_s}` |"
+            )
         lines.append("")
 
     latest_anomalies = analysis["latest_anomalies"]
@@ -3083,7 +4766,7 @@ def render_summary_markdown(
                 f"value={anom.get('value', anom.get('detail'))}"
             )
         lines.append("")
-    else:
+    elif not failed_adapters:
         lines.append("No regressions or budget breaches detected on latest commit.\n")
 
     return "\n".join(lines) + "\n"
@@ -3141,6 +4824,27 @@ def main(argv: list[str] | None = None) -> int:
         default=f"{platform.system().lower()}-{platform.machine().lower()}",
     )
     p_collect.add_argument("--categories", help="Comma-separated category subset")
+    p_collect.add_argument(
+        "--suite",
+        action="append",
+        default=[],
+        help="Registered suite ID from bench/suites.toml (repeatable)",
+    )
+    p_collect.add_argument(
+        "--cadence",
+        help="Collect all suites matching cadence (e.g. pr_fast, main, nightly)",
+    )
+    p_collect.add_argument(
+        "--smoke",
+        action="store_true",
+        help="Run fast smoke arguments from bench/suites.toml",
+    )
+    p_collect.add_argument(
+        "--render-preview",
+        type=Path,
+        default=None,
+        help="Compile a local dashboard preview into this directory after collect",
+    )
     p_collect.add_argument("--modules", help="Comma-separated Lean module subset")
     p_collect.add_argument("--verify-repeats", type=int, default=3)
     p_collect.add_argument("--cold-no-cache-repeats", type=int, default=1)
@@ -3189,13 +4893,19 @@ def main(argv: list[str] | None = None) -> int:
     p_sum = sub.add_parser("summary-markdown", help="Emit Markdown summary")
     p_sum.add_argument("records_jsonl", type=Path)
     p_sum.add_argument("--budgets", type=Path, default=None)
+    p_sum.add_argument("--latest-record", type=Path, default=None)
     p_sum.add_argument("--profile")
     p_sum.add_argument("--output", type=Path)
 
     args = parser.parse_args(argv)
 
     if args.command == "collect":
-        categories = _parse_categories(args.categories)
+        suite_list = [s.strip() for raw in args.suite for s in raw.split(",") if s.strip()]
+        categories = (
+            _parse_categories(args.categories)
+            if (args.categories or (not suite_list and not args.cadence))
+            else None
+        )
         anneal_root = args.anneal_root.resolve(strict=True)
         git_repo = (args.git_repo or anneal_root).resolve(strict=True)
         target_crates = parse_target_crate_specs(args.target_crate)
@@ -3221,8 +4931,11 @@ def main(argv: list[str] | None = None) -> int:
             profile=args.profile,
             categories=categories,
             modules=modules,
+            suites=suite_list or None,
+            cadence=args.cadence,
+            smoke=args.smoke,
             verify_repeats=max(1, args.verify_repeats),
-            cold_no_cache_repeats=max(1, args.cold_no_cache_repeats),
+            cold_no_cache_repeats=max(0, args.cold_no_cache_repeats),
             tools=tools,
             omnibus_archive=args.omnibus_archive,
             branch_override=args.branch,
@@ -3234,6 +4947,66 @@ def main(argv: list[str] | None = None) -> int:
             _atomic_write_text(args.output, payload)
         else:
             sys.stdout.write(payload)
+        if args.render_preview is not None:
+            import bench_compile  # noqa: E402
+            import check_perf_zone2_clean  # noqa: E402
+
+            prev_dir = args.render_preview
+            ensure_not_symlink(prev_dir, "render-preview dir")
+            dash_dir = prev_dir / "dashboard"
+            ensure_not_symlink(dash_dir, "render-preview dashboard dir")
+
+            def _cleanup_preview_dir() -> None:
+                if dash_dir.exists() and not dash_dir.is_symlink():
+                    shutil.rmtree(dash_dir, ignore_errors=True)
+
+            try:
+                policy_p = anneal_root / "ci" / "zone2_denylist.toml"
+                if not policy_p.is_file():
+                    policy_p = check_perf_zone2_clean.DEFAULT_POLICY_PATH
+                env_hashed = os.environ.get("ANNEAL_ZONE2_HASHED_DENYLIST", "").strip()
+                if env_hashed:
+                    hashed_p = Path(env_hashed)
+                else:
+                    hashed_p = anneal_root / "ci" / "zone2_hashed_tokens.toml"
+                    if not hashed_p.is_file():
+                        hashed_p = check_perf_zone2_clean.DEFAULT_HASHED_PATH
+                env_extra = os.environ.get("ANNEAL_ZONE2_EXTRA_DENYLIST", "").strip()
+                extra_p = Path(env_extra) if env_extra else None
+                env_exempt = os.environ.get(
+                    "ANNEAL_ZONE2_EXTRA_SUBJECT_EXEMPTIONS", ""
+                ).strip()
+                exempt_p = Path(env_exempt) if env_exempt else None
+                policy = check_perf_zone2_clean.load_policy(
+                    policy_p,
+                    hashed_p,
+                    extra_denylist_path=extra_p,
+                    extra_subject_exemptions_path=exempt_p,
+                )
+                prev_dir.mkdir(parents=True, exist_ok=True)
+                bench_compile.compile_dashboard(
+                    [record],
+                    dash_dir,
+                    budgets_cfg=resolve_budgets_cfg(None, anneal_root=anneal_root),
+                    suites_cfg=resolve_suites_cfg(anneal_root=anneal_root),
+                    profile=args.profile,
+                )
+                res = check_perf_zone2_clean.sanitize_stage_dir(dash_dir, policy)
+            except Exception as exc:
+                _cleanup_preview_dir()
+                print(
+                    f"Zone-2 preview sanitization failed closed: {exc}",
+                    file=sys.stderr,
+                )
+                return 3
+            if res["rc"] != 0:
+                _cleanup_preview_dir()
+                print(
+                    f"Zone-2 sanitizer violations in preview: {res['findings']}",
+                    file=sys.stderr,
+                )
+                return 3
+            print(f"Compiled validated preview to {dash_dir}", file=sys.stderr)
         return 0
 
     if args.command == "validate":
@@ -3335,7 +5108,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "summary-markdown":
         recs = load_records_jsonl(args.records_jsonl)
         cfg = resolve_budgets_cfg(args.budgets)
-        md = render_summary_markdown(recs, cfg, profile=args.profile)
+        latest_rec = load_record(args.latest_record) if args.latest_record else None
+        md = render_summary_markdown(
+            recs, cfg, profile=args.profile, latest_record=latest_rec
+        )
         if args.output:
             _atomic_write_text(args.output, md)
         else:

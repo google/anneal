@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import shutil
 import subprocess
 import tarfile
 
@@ -116,8 +117,9 @@ class PerfWorkflowStaticCases:
             "/usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT",
             prep["run"],
         )
-        self.assertIn("perf_tracking.py", prep["run"])
-        self.assertIn("render_perf_dashboard.py", prep["run"])
+        self.assertIn("bench_compile.py", prep["run"])
+        self.assertIn("summary-markdown", prep["run"])
+        self.assertNotIn("--summary-markdown-out", prep["run"])
 
         self.assertEqual(
             c_steps[up_idx].get("uses"), "./.github/actions/upload-file-artifact"
@@ -213,6 +215,7 @@ class PerfWorkflowStaticCases:
                 "python3",
                 "perf_tracking.py",
                 "render_perf_dashboard.py",
+                "bench_compile.py",
                 "sudo",
             ):
                 self.assertNotIn(forbidden, step_run)
@@ -249,7 +252,7 @@ class PerfWorkflowStaticCases:
 
         collect_job = self.workflow["jobs"]["collect"]
         self.assertEqual(collect_job["runs-on"], "ubuntu-24.04")
-        self.assertEqual(collect_job["timeout-minutes"], "45")
+        self.assertEqual(collect_job["timeout-minutes"], "90")
 
         c_steps = collect_job["steps"]
         c_ids = [s.get("id") for s in c_steps]
@@ -270,6 +273,11 @@ class PerfWorkflowStaticCases:
         fetch_targets = next(
             s for s in c_steps if s.get("id") == "fetch-targets"
         )
+        build_step = next(s for s in c_steps if s.get("id") == "build")
+        unpack_step = next(s for s in c_steps if s.get("id") == "unpack")
+        self.assertNotIn("ANNEAL_MIRI_SYSROOT", build_step["run"])
+        self.assertIn("bin/miri bin/cargo-miri lib/rustlib/src", unpack_step["run"])
+        self.assertIn("--require-miri", unpack_step["run"])
         self.assertLess(
             c_ids.index("unpack"), c_ids.index("fetch-targets")
         )
@@ -277,6 +285,25 @@ class PerfWorkflowStaticCases:
         self.assertIn("fetch_zerocopy_dogfood.py", fetch_targets["run"])
         self.assertIn("ci/pins/zerocopy-dogfood.json", fetch_targets["run"])
         self.assertIn("perf_tracking.py collect", collect["run"])
+        self.assertIn('--cadence "$cadence"', collect["run"])
+        self.assertIn("cadence=main", collect["run"])
+        self.assertIn('if [ "$EVENT_NAME" = schedule ]; then\n  cadence=nightly', collect["run"])
+        self.assertEqual(collect["env"]["EVENT_NAME"], "${{ github.event_name }}")
+        self.assertNotIn("anneal-differential-tests", build_step["run"])
+        self.assertNotIn("anneal-mir-eval", build_step["run"])
+        build_diff_step = next(s for s in c_steps if s.get("id") == "build-diff")
+        self.assertLess(c_ids.index("unpack"), c_ids.index("build-diff"))
+        self.assertLess(c_ids.index("build-diff"), col_idx)
+        self.assertIn(
+            '"$ANNEAL_TEST_INSTALL_ROOT/rust/bin/cargo" build --locked --release',
+            build_diff_step["run"],
+        )
+        self.assertIn(
+            "-p anneal-differential-tests --bin anneal-diff",
+            build_diff_step["run"],
+        )
+        sandbox_step = next(s for s in c_steps if s.get("id") == "sandbox")
+        self.assertNotIn("valgrind", sandbox_step["run"])
         self.assertIn("--target-crate", collect["run"])
         self.assertIn("--git-repo", collect["run"])
         self.assertIn("perf_tracking.py validate", collect["run"])
@@ -417,6 +444,14 @@ class PerfWorkflowPublishExecutionCases:
             self.workflow, "collect-and-publish", step_id="enforce-budgets"
         )["run"]
 
+    def _require_tools(self, *tools: str) -> None:
+        missing = [tool for tool in tools if shutil.which(tool) is None]
+        if missing:
+            msg = f"required tools missing from PATH: {', '.join(missing)}"
+            if os.environ.get("ANNEAL_CI_STRICT") == "1":
+                self.fail(msg)
+            self.skipTest(msg)
+
     def _run_prepare(
         self,
         *,
@@ -427,6 +462,7 @@ class PerfWorkflowPublishExecutionCases:
         summary_path: Path,
         stage_archive: Path,
     ):
+        self._require_tools("zstd")
         rec_path = tmp_root / "record.json"
         rec_path.write_text(json.dumps(record), encoding="utf-8")
         runner_temp = tmp_root / "runner_temp"
@@ -648,8 +684,12 @@ class PerfWorkflowPublishExecutionCases:
 
             inspect = fx.clone_repo(bare, "inspect", branch="benchmark-data")
             self.assertTrue((inspect / "anneal/records.jsonl").is_file())
+            self.assertTrue((inspect / "anneal/records/index.json").is_file())
             self.assertTrue((inspect / "dashboard/index.html").is_file())
             self.assertTrue((inspect / "dashboard/data.json").is_file())
+            self.assertTrue((inspect / "dashboard/manifest.json").is_file())
+            self.assertTrue((inspect / "dashboard/latest.json").is_file())
+            self.assertTrue((inspect / "dashboard/metric-index.json").is_file())
 
             # 2. Pre-existing sibling branch files survive publishes.
             (inspect / "external").mkdir(parents=True, exist_ok=True)
@@ -769,7 +809,7 @@ class PerfWorkflowPublishExecutionCases:
                 stage_sha256=digest_conflict,
             )
             self.assertNotEqual(res_conflict.returncode, 0)
-            self.assertIn("modified anneal/records.jsonl", res_conflict.stderr)
+            self.assertIn("modified anneal/records", res_conflict.stderr)
 
     def test_publish_rejects_bad_digest_symlink_and_traversal_archives(self):
         with WorkflowRepoFixture(prefix="anneal-perf-badarc-") as fx:
@@ -903,18 +943,16 @@ class PerfWorkflowPublishExecutionCases:
             fx.git(landed_work, "config", "user.email", "o@example.com")
             with tarfile.open(stage_arc, "r:gz") as tf:
                 tf.extractall(root / "unpacked", filter="data")
-            (landed_work / "anneal/records.jsonl").write_bytes(
-                (root / "unpacked/anneal/records.jsonl").read_bytes()
-            )
-            for src in (root / "unpacked/dashboard").rglob("*"):
-                if src.is_file():
-                    dst = landed_work / src.relative_to(root / "unpacked")
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(src.read_bytes())
+            for sub_name in ("anneal", "dashboard"):
+                for src in (root / "unpacked" / sub_name).rglob("*"):
+                    if src.is_file():
+                        dst = landed_work / src.relative_to(root / "unpacked")
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        dst.write_bytes(src.read_bytes())
             landed_sha = fx.commit_all(
                 landed_work,
                 "Record Anneal performance telemetry",
-                paths=("anneal/records.jsonl", "dashboard"),
+                paths=("anneal", "dashboard"),
             )
             fx.git(
                 bare,
@@ -1136,4 +1174,52 @@ class PerfWorkflowPublishExecutionCases:
             )
             self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
             self.assertFalse(stage_arc.exists())
+            self.assertFalse(summary.exists())
             self.assertIn("ZONE-2 SANITIZER VIOLATION", res.stderr)
+
+    def test_prepare_publish_surfaces_v2_adapter_failure_in_step_summary(self):
+        with WorkflowRepoFixture(prefix="anneal-perf-adapter-fail-") as fx:
+            root = fx.root
+            bare = fx.init_repo("remote.git", bare=True)
+            summary = root / "summary.md"
+            stage_arc = root / "stage.tar.gz"
+            rec = perf_tracking.upcast_v1_record(
+                _make_record(1, 1000, subject="Oracle timeout run")
+            )
+            rec["receipt_refs"]["adapters"] = {
+                "differential_oracle": {
+                    "status": "timeout",
+                    "returncode": None,
+                    "timeout_secs": 1800.0,
+                    "error": "missing_output",
+                }
+            }
+            res, _ = self._run_prepare(
+                fx=fx,
+                bare_repo=bare,
+                record=rec,
+                tmp_root=root,
+                summary_path=summary,
+                stage_archive=stage_arc,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            summary_text = summary.read_text(encoding="utf-8")
+            self.assertIn("### Adapter Failures", summary_text)
+            self.assertIn(
+                "| `differential_oracle` | `timeout` | `n/a` | `missing_output` |",
+                summary_text,
+            )
+            self.assertNotIn(
+                "No regressions or budget breaches detected", summary_text
+            )
+            env = os.environ.copy()
+            env["RECORD_PATH"] = str(root / "record.json")
+            env["HISTORY_PATH"] = str(
+                root / "runner_temp" / "anneal-perf-records.jsonl"
+            )
+            chk = fx.run_bash(
+                self.check_budgets_script, cwd=ANNEAL_DIR, env=env, strict=False
+            )
+            self.assertNotEqual(chk.returncode, 0)
+            self.assertIn("adapter.differential_oracle", chk.stderr)
+            self.assertIn("adapter_failure", chk.stderr)

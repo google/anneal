@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import stat
+import subprocess
+import sys
 import tempfile
 from unittest import mock
 
@@ -91,6 +94,22 @@ class MockCollectionCases:
             self.assertIn("theory_elab.trustedboundary.cold_j1_ms", m)
             self.assertIn("theory_elab.summary.critical_path_ms", m)
             self.assertIn("artifact_size.bundled_olean.total_bytes", m)
+            self.assertIn("artifact_size.bundled_olean_public.total_bytes", m)
+            self.assertIn("artifact_size.bundled_olean.anneal_public_bytes", m)
+            self.assertIn("artifact_size.bundled_toolchain_raw.total_bytes", m)
+            self.assertEqual(
+                m["artifact_size.bundled_olean_public.total_bytes"],
+                m["artifact_size.bundled_olean.public_bytes"],
+            )
+            self.assertEqual(
+                m["artifact_size.bundled_toolchain_raw.total_bytes"],
+                m["artifact_size.bundled_olean.total_bytes"],
+            )
+            self.assertGreater(m["artifact_size.bundled_olean.anneal_public_bytes"], 0)
+            self.assertLess(
+                m["artifact_size.bundled_olean.anneal_public_bytes"],
+                m["artifact_size.bundled_olean_public.total_bytes"],
+            )
             self.assertEqual(
                 m["artifact_size.archive.omnibus_tar_zst_bytes"],
                 len(b"zstd-archive-payload"),
@@ -716,3 +735,540 @@ class MockCollectionCases:
                 env={},
             )
             self.assertEqual(resolved_flag, good_zc.resolve())
+
+    def test_collect_verify_scalar_smoke_skips_zero_cold_repeats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = self._build_synthetic_repo(Path(tmp))
+            tools = {
+                "cli": paths["cli"],
+                "capture": paths["capture"],
+                "sysroot": paths["sysroot"],
+                "lean": paths["lean"],
+                "auditor": paths["auditor"],
+                "install_root": None,
+            }
+            rec = perf_tracking.collect_record(
+                anneal_root=paths["anneal"],
+                git_repo=paths["repo"],
+                target_crates={"zerocopy": paths["repo"] / "zerocopy"},
+                profile="linux-x86_64",
+                suites=["verify_scalar"],
+                smoke=True,
+                verify_repeats=1,
+                cold_no_cache_repeats=1,
+                tools=tools,
+                time_bin=paths["time_bin"],
+            )
+            self.assertNotIn("verify.scalar.cold_no_cache_total_ms", rec["metrics"])
+            self.assertIn("verify.scalar.warm_disk_total_ms", rec["metrics"])
+
+    def test_smoke_zerocopy_proofs_filters_to_single_unit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = self._build_synthetic_repo(Path(tmp))
+            zc_proofs = paths["repo"] / "zerocopy/proofs"
+            base_req = (zc_proofs / "01_demo" / "request.json").read_text(encoding="utf-8")
+            for uname in ("01_usize_pointer_metadata", "02_extra_unit"):
+                udir = zc_proofs / uname
+                udir.mkdir(parents=True, exist_ok=True)
+                (udir / "Spec.lean").write_text(
+                    "-- spec\ndef specs : Specs := ⟨(), ()⟩\n", encoding="utf-8"
+                )
+                (udir / "Proof.lean").write_text("prelude\n", encoding="utf-8")
+                (udir / "request.json").write_text(base_req, encoding="utf-8")
+            tools = {
+                "cli": paths["cli"],
+                "capture": paths["capture"],
+                "sysroot": paths["sysroot"],
+                "lean": paths["lean"],
+                "auditor": paths["auditor"],
+                "install_root": None,
+            }
+            rec = perf_tracking.collect_record(
+                anneal_root=paths["anneal"],
+                git_repo=paths["repo"],
+                target_crates={"zerocopy": paths["repo"] / "zerocopy"},
+                profile="linux-x86_64",
+                suites=["zerocopy_proofs"],
+                smoke=True,
+                tools=tools,
+                time_bin=paths["time_bin"],
+            )
+            self.assertEqual(rec["metrics"]["zerocopy_proofs.suite.verified_units_count"], 1)
+            self.assertIn("zerocopy_proofs.01_usize_pointer_metadata.total_ms", rec["metrics"])
+            self.assertNotIn("zerocopy_proofs.02_extra_unit.total_ms", rec["metrics"])
+            self.assertNotIn("zerocopy_proofs.01_demo.total_ms", rec["metrics"])
+
+    def test_validate_exec_adapter_command_blocks_inline_and_outside_ci(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ci").mkdir(parents=True)
+            (root / "outside_ci").mkdir(parents=True)
+            good_py = root / "ci" / "good_adapter.py"
+            good_py.write_text("print('ok')\n", encoding="utf-8")
+            good_sh = root / "ci" / "good_adapter"
+            good_sh.write_text("#!/bin/sh\n", encoding="utf-8")
+            bad_ext = root / "outside_ci" / "run"
+            bad_ext.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            self.assertEqual(
+                perf_tracking.validate_exec_adapter_command(
+                    "exec:python3 -I -B ci/good_adapter.py --out-json {out_json}",
+                    root,
+                    suite_id="good",
+                )[:4],
+                ["python3", "-I", "-B", "ci/good_adapter.py"],
+            )
+            self.assertEqual(
+                perf_tracking.validate_exec_adapter_command(
+                    "exec:ci/good_adapter --out-json {out_json}",
+                    root,
+                    suite_id="good_sh",
+                ),
+                ["ci/good_adapter", "--out-json", "{out_json}"],
+            )
+            evil_dir = root / "evil"
+            evil_dir.mkdir(parents=True)
+            evil_py = evil_dir / "python3"
+            evil_py.write_text("#!/bin/sh\n", encoding="utf-8")
+            evil_py.chmod(stat.S_IRWXU)
+            exe_name = Path(sys.executable).name if sys.executable else "python3"
+            evil_named = evil_dir / exe_name
+            evil_named.write_text("#!/bin/sh\n", encoding="utf-8")
+            evil_named.chmod(stat.S_IRWXU)
+
+            for bad_cmd in (
+                'exec:python3 -c "print(1)"',
+                "exec:python3 -m http.server",
+                "exec:python3 -",
+                "exec:sh -c true",
+                "exec:./outside_ci/run",
+                "exec:python3 -I ci/missing_script.py",
+                "exec:/tmp/evil/python3 -I -B ci/good_adapter.py",
+                f"exec:{evil_py} -I -B ci/good_adapter.py",
+                f"exec:{evil_named} -I -B ci/good_adapter.py",
+            ):
+                with self.assertRaises(perf_tracking.ValidationError, msg=bad_cmd):
+                    perf_tracking.validate_exec_adapter_command(
+                        bad_cmd, root, suite_id="bad"
+                    )
+
+            norm_py = root / "ci" / "norm_check.py"
+            norm_py.write_text(
+                "import json, pathlib, sys\n"
+                "out = pathlib.Path(sys.argv[sys.argv.index('--out-json') + 1])\n"
+                "out.write_text(json.dumps({'schema': 'anneal-bench-adapter-output/v1', "
+                "'metrics': {'backends.probe.ops_ir': 1}, "
+                "'receipt_ref': {'exe': sys.executable}}), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            _, _, refs = perf_tracking._run_exec_adapter(
+                "norm_suite",
+                {"adapter": "exec:python3 -I -B ci/norm_check.py --out-json {out_json}"},
+                anneal_root=root,
+                git_repo=root,
+                smoke=False,
+                tools={},
+                timeout=15.0,
+            )
+            self.assertEqual(refs["exe"], sys.executable)
+            self.assertEqual(refs["status"], "ok")
+            self.assertEqual(refs["returncode"], 0)
+
+    def test_exec_adapter_nonzero_exit_ingests_metrics_and_isolates_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ci").mkdir(parents=True)
+            # 1. Adapter writes valid out_json (including non-zero unsound
+            #    count) and exits 1 (exact behavior of check_mir_differential).
+            oracle_py = root / "ci" / "oracle_fail.py"
+            oracle_py.write_text(
+                "import json, pathlib, sys\n"
+                "out = pathlib.Path(sys.argv[sys.argv.index('--out-json') + 1])\n"
+                "out.write_text(json.dumps({\n"
+                "  'schema': 'anneal-bench-adapter-output/v1',\n"
+                "  'metrics': {\n"
+                "    'differential_oracle.fuzz.total_cases_count': 32,\n"
+                "    'differential_oracle.fuzz.unsound_accept_count': 2,\n"
+                "  },\n"
+                "}), encoding='utf-8')\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            # 2. Adapter exits 1 without writing out_json.
+            crash_py = root / "ci" / "crash_adapter.py"
+            crash_py.write_text("import sys; sys.exit(2)\n", encoding="utf-8")
+            # 3. Adapter times out without writing out_json.
+            hang_py = root / "ci" / "hang_adapter.py"
+            hang_py.write_text("import time; time.sleep(5)\n", encoding="utf-8")
+
+            m1, _, r1 = perf_tracking._run_exec_adapter(
+                "differential_oracle",
+                {"adapter": "exec:python3 -I -B ci/oracle_fail.py --out-json {out_json}"},
+                anneal_root=root,
+                git_repo=root,
+                smoke=False,
+                tools={},
+                timeout=15.0,
+            )
+            self.assertEqual(m1["differential_oracle.fuzz.unsound_accept_count"], 2)
+            self.assertEqual(r1["status"], "nonzero_exit")
+            self.assertEqual(r1["returncode"], 1)
+
+            m2, _, r2 = perf_tracking._run_exec_adapter(
+                "crash_suite",
+                {"adapter": "exec:python3 -I -B ci/crash_adapter.py --out-json {out_json}"},
+                anneal_root=root,
+                git_repo=root,
+                smoke=False,
+                tools={},
+                timeout=15.0,
+            )
+            self.assertEqual(m2, {})
+            self.assertEqual(r2["status"], "nonzero_exit")
+            self.assertEqual(r2["returncode"], 2)
+            self.assertEqual(r2["error"], "missing_output")
+
+            m3, _, r3 = perf_tracking._run_exec_adapter(
+                "hang_suite",
+                {"adapter": "exec:python3 -I -B ci/hang_adapter.py --out-json {out_json}"},
+                anneal_root=root,
+                git_repo=root,
+                smoke=False,
+                tools={},
+                timeout=0.2,
+            )
+            self.assertEqual(m3, {})
+            self.assertEqual(r3["status"], "timeout")
+            self.assertIsNone(r3["returncode"])
+
+            # 4. End-to-end collect_record isolates adapter failures and retains
+            #    sibling metrics plus oracle metrics emitted before exit(1).
+            suites_cfg = {
+                "schema": perf_tracking.SUITES_SCHEMA,
+                "subsystems": {
+                    "tcb_assurance": {"title": "TCB", "order": 1},
+                    "ci_packaging": {"title": "Pkg", "order": 2},
+                },
+                "suites": {
+                    "artifact_footprints": {
+                        "subsystem": "ci_packaging",
+                        "zone": "z2-public",
+                        "cadence": ["main"],
+                        "adapter": "builtin:collect_binary_and_archive_sizes",
+                        "metric_prefixes": ["artifact_size."],
+                    },
+                    "oracle_fail": {
+                        "subsystem": "tcb_assurance",
+                        "zone": "z2-public",
+                        "cadence": ["main"],
+                        "adapter": "exec:python3 -I -B ci/oracle_fail.py --out-json {out_json}",
+                        "metric_prefixes": ["differential_oracle."],
+                    },
+                    "crash_suite": {
+                        "subsystem": "tcb_assurance",
+                        "zone": "z2-public",
+                        "cadence": ["main"],
+                        "adapter": "exec:python3 -I -B ci/crash_adapter.py --out-json {out_json}",
+                        "metric_prefixes": ["differential_oracle."],
+                    },
+                },
+            }
+            fake_bin = root / "cargo-anneal"
+            fake_bin.write_bytes(b"x" * 128)
+            fake_commit = {
+                "sha": "b" * 40,
+                "short_sha": "b" * 12,
+                "timestamp": "2026-12-05T12:00:00Z",
+                "unix_ts": 1796472000,
+                "subject": "Test commit",
+                "branch": "main",
+            }
+            import io
+
+            stderr_buf = io.StringIO()
+            with mock.patch.object(
+                perf_tracking, "_read_git_commit_metadata", return_value=fake_commit
+            ), mock.patch("sys.stderr", stderr_buf):
+                rec = perf_tracking.collect_record(
+                    anneal_root=root,
+                    git_repo=root,
+                    profile="github-ubuntu-24.04-x86_64",
+                    cadence="main",
+                    tools={"cli": fake_bin},
+                    suites_cfg=suites_cfg,
+                )
+            self.assertIn("::warning title=Perf suite adapter failure::suite=oracle_fail", stderr_buf.getvalue())
+            self.assertIn("::warning title=Perf suite adapter failure::suite=crash_suite", stderr_buf.getvalue())
+            self.assertEqual(rec["metrics"]["artifact_size.bin.cargo_anneal_bytes"], 128)
+            self.assertEqual(rec["metrics"]["differential_oracle.fuzz.unsound_accept_count"], 2)
+            self.assertIn("artifact_footprints", rec["suites_run"])
+            self.assertIn("oracle_fail", rec["suites_run"])
+            self.assertNotIn("crash_suite", rec["suites_run"])
+            self.assertEqual(
+                rec["receipt_refs"]["adapters"]["oracle_fail"]["status"],
+                "nonzero_exit",
+            )
+            self.assertEqual(
+                rec["receipt_refs"]["adapters"]["crash_suite"]["status"],
+                "nonzero_exit",
+            )
+            # Downstream check-budgets and summary-markdown visibly surface
+            # non-ok adapter statuses so telemetry loss never stays green.
+            v_cfg = {"schema": perf_tracking.BUDGETS_SCHEMA, "budgets": []}
+            v_list = perf_tracking.evaluate_budgets(rec, v_cfg, suites_cfg=suites_cfg)
+            self.assertEqual(
+                {(v["metric"], v["kind"], v["value"]) for v in v_list},
+                {
+                    ("adapter.oracle_fail", "adapter_failure", "nonzero_exit"),
+                    ("adapter.crash_suite", "adapter_failure", "nonzero_exit"),
+                },
+            )
+            md = perf_tracking.render_summary_markdown(
+                [rec], v_cfg, suites_cfg=suites_cfg
+            )
+            self.assertIn("### Adapter Failures", md)
+            self.assertIn("| `oracle_fail` | `nonzero_exit` | `1` |", md)
+            self.assertIn("| `crash_suite` | `nonzero_exit` | `2` | `missing_output` |", md)
+
+            # 4b. Malformed adapter payload (negative value or out-of-prefix
+            #     metric) is dropped cleanly as invalid_output without aborting
+            #     collect_record for sibling suites.
+            bad_val_py = root / "ci" / "bad_val_adapter.py"
+            bad_val_py.write_text(
+                "import json, pathlib, sys\n"
+                "out = pathlib.Path(sys.argv[sys.argv.index('--out-json') + 1])\n"
+                "out.write_text(json.dumps({\n"
+                "  'schema': 'anneal-bench-adapter-output/v1',\n"
+                "  'metrics': {'differential_oracle.fuzz.bad_val_count': -5},\n"
+                "}), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            bad_pfx_py = root / "ci" / "bad_pfx_adapter.py"
+            bad_pfx_py.write_text(
+                "import json, pathlib, sys\n"
+                "out = pathlib.Path(sys.argv[sys.argv.index('--out-json') + 1])\n"
+                "out.write_text(json.dumps({\n"
+                "  'schema': 'anneal-bench-adapter-output/v1',\n"
+                "  'metrics': {'verify.scalar.spoofed_ms': 1.0},\n"
+                "}), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            bad_suites_cfg = {
+                "schema": perf_tracking.SUITES_SCHEMA,
+                "subsystems": {
+                    "tcb_assurance": {"title": "TCB", "order": 1},
+                    "ci_packaging": {"title": "Pkg", "order": 2},
+                },
+                "suites": {
+                    "artifact_footprints": suites_cfg["suites"]["artifact_footprints"],
+                    "bad_val": {
+                        "subsystem": "tcb_assurance",
+                        "zone": "z2-public",
+                        "cadence": ["main"],
+                        "adapter": "exec:python3 -I -B ci/bad_val_adapter.py --out-json {out_json}",
+                        "metric_prefixes": ["differential_oracle."],
+                    },
+                    "bad_pfx": {
+                        "subsystem": "tcb_assurance",
+                        "zone": "z2-public",
+                        "cadence": ["main"],
+                        "adapter": "exec:python3 -I -B ci/bad_pfx_adapter.py --out-json {out_json}",
+                        "metric_prefixes": ["differential_oracle."],
+                    },
+                },
+            }
+            bad_stderr = io.StringIO()
+            with mock.patch.object(
+                perf_tracking, "_read_git_commit_metadata", return_value=fake_commit
+            ), mock.patch("sys.stderr", bad_stderr):
+                rec_bad = perf_tracking.collect_record(
+                    anneal_root=root,
+                    git_repo=root,
+                    profile="github-ubuntu-24.04-x86_64",
+                    cadence="main",
+                    tools={"cli": fake_bin},
+                    suites_cfg=bad_suites_cfg,
+                )
+            self.assertEqual(
+                rec_bad["metrics"],
+                {"artifact_size.bin.cargo_anneal_bytes": 128},
+            )
+            self.assertEqual(rec_bad["suites_run"], ["artifact_footprints"])
+            for sid in ("bad_val", "bad_pfx"):
+                info = rec_bad["receipt_refs"]["adapters"][sid]
+                self.assertEqual(info["status"], "invalid_output")
+                self.assertEqual(info["error"], "invalid_adapter_payload")
+            v_bad = perf_tracking.evaluate_budgets(
+                rec_bad, v_cfg, suites_cfg=bad_suites_cfg
+            )
+            self.assertEqual(
+                {(v["metric"], v["kind"], v["value"]) for v in v_bad},
+                {
+                    ("adapter.bad_val", "adapter_failure", "invalid_output"),
+                    ("adapter.bad_pfx", "adapter_failure", "invalid_output"),
+                },
+            )
+
+            # 5. Live suites.toml configures >= 1800s timeout_secs on
+            #    differential_oracle and _run_exec_adapter honors it over the
+            #    600s default with start_new_session=True.
+            live_cfg = perf_tracking.load_suites_manifest()
+            diff_sdef = live_cfg["suites"]["differential_oracle"]
+            self.assertGreaterEqual(float(diff_sdef["timeout_secs"]), 1800.0)
+            captured_timeouts: list[float] = []
+            captured_sessions: list[bool] = []
+
+            class _FakePopen:
+                def __init__(self, cmd, **kwargs):
+                    captured_sessions.append(bool(kwargs.get("start_new_session")))
+                    self.pid = 999999
+                    self.returncode = 1
+
+                def communicate(self, timeout=None):
+                    captured_timeouts.append(float(timeout))
+                    return (b"", b"")
+
+            with mock.patch.object(perf_tracking.subprocess, "Popen", side_effect=_FakePopen):
+                perf_tracking._run_exec_adapter(
+                    "differential_oracle",
+                    {
+                        "adapter": "exec:python3 -I -B ci/oracle_fail.py --out-json {out_json}",
+                        "timeout_secs": diff_sdef["timeout_secs"],
+                    },
+                    anneal_root=root,
+                    git_repo=root,
+                    smoke=False,
+                    tools={},
+                    timeout=600.0,
+                )
+            self.assertEqual(captured_timeouts, [float(diff_sdef["timeout_secs"])])
+            self.assertEqual(captured_sessions, [True])
+
+            # 6. Adapter timeout tears down its entire process group, including
+            #    sleeping grandchildren.
+            import os
+            import time
+
+            gc_pid_file = root / "gc.pid"
+            gc_py = root / "ci" / "gc_adapter.py"
+            gc_py.write_text(
+                "import pathlib, subprocess, sys, time\n"
+                f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                f"pathlib.Path({str(gc_pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            _, _, r_gc = perf_tracking._run_exec_adapter(
+                "gc_suite",
+                {"adapter": "exec:python3 -I -B ci/gc_adapter.py --out-json {out_json}"},
+                anneal_root=root,
+                git_repo=root,
+                smoke=False,
+                tools={},
+                timeout=0.5,
+            )
+            self.assertEqual(r_gc["status"], "timeout")
+            self.assertTrue(gc_pid_file.is_file())
+            gc_pid = int(gc_pid_file.read_text(encoding="utf-8").strip())
+            deadline = time.monotonic() + 3.0
+            alive = True
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(gc_pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                    break
+                time.sleep(0.05)
+            self.assertFalse(alive, f"grandchild pid {gc_pid} survived timeout")
+
+            # 7. --install-root forwards ANNEAL_TEST_INSTALL_ROOT into exec
+            #    adapters even when absent from os.environ.
+            inst_root = root / "installed_bundle"
+            inst_root.mkdir()
+            env_py = root / "ci" / "env_adapter.py"
+            env_py.write_text(
+                "import json, os, pathlib, sys\n"
+                "out = pathlib.Path(sys.argv[sys.argv.index('--out-json') + 1])\n"
+                "out.write_text(json.dumps({\n"
+                "  'schema': 'anneal-bench-adapter-output/v1',\n"
+                "  'metrics': {'differential_oracle.fuzz.total_cases_count': 1},\n"
+                "  'receipt_ref': {'seen_install_root': os.environ.get('ANNEAL_TEST_INSTALL_ROOT', '')},\n"
+                "}), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            env_without = {
+                k: v for k, v in os.environ.items() if k != "ANNEAL_TEST_INSTALL_ROOT"
+            }
+            with mock.patch.dict(os.environ, env_without, clear=True):
+                disc = perf_tracking._discover_tools(
+                    root,
+                    cli=None,
+                    capture=None,
+                    sysroot=None,
+                    lean=None,
+                    auditor=None,
+                    install_root=inst_root,
+                    target_dir=None,
+                )
+                self.assertEqual(disc.get("install_root"), inst_root.resolve())
+                _, _, r_env = perf_tracking._run_exec_adapter(
+                    "env_suite",
+                    {"adapter": "exec:python3 -I -B ci/env_adapter.py --out-json {out_json}"},
+                    anneal_root=root,
+                    git_repo=root,
+                    smoke=False,
+                    tools=disc,
+                    timeout=15.0,
+                )
+            self.assertEqual(r_env["seen_install_root"], str(inst_root.resolve()))
+
+            # 8. Record/adapter descriptors cannot override manifest semantic
+            #    fields (direction/unit/signal_class/deterministic/zone).
+            target_mid = "differential_oracle.litmus.unsound_missed_fault_count"
+            spoof_desc = {
+                target_mid: {
+                    "unit": "count",
+                    "direction": "higher_is_better",
+                    "signal_class": "deterministic_exact",
+                    "display_tier": "primary",
+                }
+            }
+            resolved_desc = perf_tracking.describe_metric(
+                target_mid, suites_cfg=live_cfg, record_descriptors=spoof_desc
+            )
+            self.assertEqual(resolved_desc["direction"], "lower_is_better")
+            with self.assertRaises(perf_tracking.ValidationError):
+                perf_tracking._validate_exec_adapter_payload(
+                    "differential_oracle",
+                    diff_sdef,
+                    {target_mid: 1},
+                    spoof_desc,
+                    suites_cfg=live_cfg,
+                )
+
+            # 9. Non-UTF-8 adapter output never crashes collect_record and is
+            #    logged with replacement decoding inside a ::group:: block.
+            nonutf8_py = root / "ci" / "nonutf8_adapter.py"
+            nonutf8_py.write_text(
+                "import sys\n"
+                "sys.stderr.buffer.write(b'\\xff\\xfeoracle_diag_marker\\n')\n"
+                "sys.stderr.buffer.flush()\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            diag_buf = io.StringIO()
+            with mock.patch("sys.stderr", diag_buf):
+                m_nu, _, r_nu = perf_tracking._run_exec_adapter(
+                    "nonutf8_suite",
+                    {"adapter": "exec:python3 -I -B ci/nonutf8_adapter.py --out-json {out_json}"},
+                    anneal_root=root,
+                    git_repo=root,
+                    smoke=False,
+                    tools={},
+                    timeout=15.0,
+                )
+            self.assertEqual(m_nu, {})
+            self.assertEqual(r_nu["status"], "nonzero_exit")
+            self.assertIn("::group::Perf suite adapter output (nonutf8_suite", diag_buf.getvalue())
+            self.assertIn("oracle_diag_marker", diag_buf.getvalue())
+            self.assertIn("::endgroup::", diag_buf.getvalue())
