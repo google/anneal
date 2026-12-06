@@ -24,5 +24,6 @@ public import Anneal.Stdlib.Try
 public import Anneal.Stdlib.Default
 public import Anneal.Stdlib.Str
 public import Anneal.Stdlib.Clone
+public import Anneal.Stdlib.Array
 -- `Anneal.Stdlib.Canaries` is decoupled from this runtime umbrella and
 -- audited separately.

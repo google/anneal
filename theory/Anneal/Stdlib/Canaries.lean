@@ -24,6 +24,7 @@ public import Anneal.Stdlib.Try
 public import Anneal.Stdlib.Default
 public import Anneal.Stdlib.Str
 public import Anneal.Stdlib.Clone
+public import Anneal.Stdlib.Array
 
 public section
 
@@ -38,6 +39,7 @@ open Anneal.Stdlib.Try
 open Anneal.Stdlib.Default
 open Anneal.Stdlib.Str
 open Anneal.Stdlib.Clone
+open Anneal.Stdlib.Array
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -46,7 +48,7 @@ Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
-`Default`, `Str`, and `Clone`).
+`Default`, `Str`, `Clone`, and `Array`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -1546,6 +1548,81 @@ theorem canary_clone_negative :
     injection hList with hHead _
     injection hHead with hSv
     have hVal : uintVal (mkUint .i32 7) = uintVal (mkUint .i32 9) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
+
+/-- Operational canaries for `Anneal.Stdlib.Array`: repeat `[7u8; 3]`,
+pair constructor `[7u8, 9]`, fixed constant index `1` of `[7u8, 9]`, and
+structural equality / inequality on `[u8; 2]`. -/
+theorem canary_array_helpers :
+    (PureStdlibResultV2 (arrayRepeatU8Body 3 7) { args := [], callerMem := emptyCm }
+      (.array [.scalar (mkUint .i8 7), .scalar (mkUint .i8 7),
+        .scalar (mkUint .i8 7)])) ∧
+    (PureStdlibResultV2 arrayFromPairU8Body
+      { args := [.scalar (mkUint .i8 7), .scalar (mkUint .i8 9)],
+        callerMem := emptyCm }
+      (.array [.scalar (mkUint .i8 7), .scalar (mkUint .i8 9)])) ∧
+    (PureStdlibResultV2 (arrayConstIndexU8Body 2 1)
+      { args := [.array [.scalar (mkUint .i8 7), .scalar (mkUint .i8 9)]],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i8 9))) ∧
+    (PureStdlibResultV2 arrayEqPairU8Body
+      { args := [
+          .array [.scalar (mkUint .i8 7), .scalar (mkUint .i8 9)],
+          .array [.scalar (mkUint .i8 7), .scalar (mkUint .i8 9)]
+        ],
+        callerMem := emptyCm }
+      (.bool true)) ∧
+    (PureStdlibResultV2 arrayEqPairU8Body
+      { args := [
+          .array [.scalar (mkUint .i8 7), .scalar (mkUint .i8 9)],
+          .array [.scalar (mkUint .i8 7), .scalar (mkUint .i8 8)]
+        ],
+        callerMem := emptyCm }
+      (.bool false)) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · exact arrayRepeatU8_exec emptyCm 3 7 emptyCm_valid
+  · exact arrayFromPairU8_exec emptyCm (mkUint .i8 7) (mkUint .i8 9)
+      emptyCm_valid (checkValV2_mkUint .i8 7) (checkValV2_mkUint .i8 9)
+  · have hUnif : checkValUniformV2 (fun v => checkValV2 v (.int .i8 false))
+        [.scalar (mkUint .i8 7), .scalar (mkUint .i8 9)] = true := by
+      have h7 := checkValV2_mkUint .i8 7
+      have h9 := checkValV2_mkUint .i8 9
+      simp only [checkValUniformV2, h7, h9, Bool.true_and]
+    exact arrayConstIndexU8_exec emptyCm 2 1
+      [.scalar (mkUint .i8 7), .scalar (mkUint .i8 9)]
+      (.scalar (mkUint .i8 9)) emptyCm_valid rfl hUnif (by decide) rfl
+  · exact arrayEqPairU8_exec emptyCm 7 9 7 9 emptyCm_valid
+  · exact arrayEqPairU8_exec emptyCm 7 9 7 8 emptyCm_valid
+
+/-- Negative soundness canary for `Anneal.Stdlib.Array`: unequal `[u8; 2]`
+inputs cannot return `true`, and `arrayRepeatU8Body` cannot return `[7, 8, 7]`.
+-/
+theorem canary_array_negative :
+    (¬ PureStdlibResultV2 arrayEqPairU8Body
+      { args := [
+          .array [.scalar (mkUint .i8 7), .scalar (mkUint .i8 9)],
+          .array [.scalar (mkUint .i8 7), .scalar (mkUint .i8 8)]
+        ],
+        callerMem := emptyCm }
+      (.bool true)) ∧
+    (¬ PureStdlibResultV2 (arrayRepeatU8Body 3 7) { args := [], callerMem := emptyCm }
+      (.array [.scalar (mkUint .i8 7), .scalar (mkUint .i8 8),
+        .scalar (mkUint .i8 7)])) := by
+  refine ⟨?_, ?_⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_array_helpers.2.2.2.2 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_array_helpers.1 hBad
+    injection hEq with hList
+    injection hList with _ hTail
+    injection hTail with hSecond _
+    injection hSecond with hSv
+    have hVal : uintVal (mkUint .i8 7) = uintVal (mkUint .i8 8) :=
       congrArg uintVal hSv
     rw [uintVal_mkUint, uintVal_mkUint,
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
