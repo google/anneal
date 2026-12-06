@@ -3092,7 +3092,7 @@ def extractTargetAuditEnvelopeFields (j : Json)
   let subjectMirProfile ←
     match profileExpr?.bind (extractNatLit? checkedEnv {}) with
     | some v =>
-      if v == 1 || v == 2 then pure v
+      if v == 1 || v == 2 || v == 3 then pure v
       else fail s!"unsupported captured Program.mirProfileVersion {v}"
     | none =>
       fail "unable to extract concrete Program.mirProfileVersion"

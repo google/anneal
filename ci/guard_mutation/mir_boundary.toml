@@ -423,3 +423,105 @@ replacement = "  True"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_entry_owned_tree"
 sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "boundary_tb_requires_profile_v3"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedTb requires mirProfileVersion = 3"
+anchor = """
+noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
+  Nat.beq p.pointerWidthBits 64 &&
+    Nat.beq p.mirProfileVersion 3 &&"""
+replacement = """
+noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
+  Nat.beq p.pointerWidthBits 64 &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_requires_profile_v3"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_rejects_external_body"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedTb rejects isExternal = true bodies"
+anchor = """
+    Nat.beq p.mirProfileVersion 3 &&
+    !stringIsEmpty body.identity &&
+    !(body.isExternal || body.basicBlocks.isEmpty) &&"""
+replacement = """
+    Nat.beq p.mirProfileVersion 3 &&
+    !stringIsEmpty body.identity &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_rejects_external_body"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stub_boundary_tb_requires_profile_v3"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "StubBodyStaticAdmittedTb requires mirProfileVersion = 3"
+anchor = """
+noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
+  Nat.beq p.pointerWidthBits 64 &&
+    Nat.beq p.mirProfileVersion 3 &&"""
+replacement = """
+noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
+  Nat.beq p.pointerWidthBits 64 &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_stub_boundary_tb_requires_profile_v3"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_rejects_heap_handle_raw_ptr_mix"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedTb rejects mixing Vec/Box heap handles with raw pointers"
+anchor = """
+    bodyFakeAddressOfValidV2 body &&
+    body.locals.all isSupportedTbLocalTy &&
+    !bodyMixesHeapHandleAndRawPtrTb body &&
+    programRecTysAdmittedV2 p"""
+replacement = """
+    bodyFakeAddressOfValidV2 body &&
+    body.locals.all isSupportedTbLocalTy &&
+    true &&
+    programRecTysAdmittedV2 p"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_rejects_heap_handle_raw_ptr_mix"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stub_boundary_tb_rejects_heap_handle_raw_ptr_mix"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "StubBodyStaticAdmittedTb rejects mixing Vec/Box heap handles with raw pointers"
+anchor = """
+    Nat.beq body.locals.length (body.argumentCount + 1) &&
+    !bodyHasNestedRefSignatureV2 body &&
+    body.locals.all isSupportedTbLocalTy &&
+    !bodyMixesHeapHandleAndRawPtrTb body &&
+    programRecTysAdmittedV2 p"""
+replacement = """
+    Nat.beq body.locals.length (body.argumentCount + 1) &&
+    !bodyHasNestedRefSignatureV2 body &&
+    body.locals.all isSupportedTbLocalTy &&
+    true &&
+    programRecTysAdmittedV2 p"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_stub_boundary_tb_rejects_heap_handle_raw_ptr_mix"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_owned_tree"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "ValidEntryArgsTbWith requires the owned heap buffers of entry arguments to form a forest"
+anchor = "  ownedTreeOkV2 tbEntryMem paramTys q.args = true"
+replacement = "  True"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_owned_tree"
+needs_wf_helper = false

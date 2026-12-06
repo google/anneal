@@ -314,8 +314,9 @@ impl StructTy {
     /// A crate-local struct whose fields may be owned data or borrowed
     /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]).
     /// [`Ty::is_supported_v2_local`] admits the struct only when it is purely
-    /// owned data or satisfies [`Ty::is_ptr_or_ref_struct_v2`] (preventing
-    /// structs that mix `Vec`/`Box` heap handles with refs/raw pointers).
+    /// owned data or satisfies [`Ty::is_ptr_or_ref_struct_field_v2`]
+    /// (preventing structs that mix `Vec`/`Box` heap handles with refs/raw
+    /// pointers).
     pub fn try_new_ptr_or_ref(
         id: u32,
         size: usize,
@@ -326,6 +327,26 @@ impl StructTy {
         Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
             f.is_owned_data() || f.is_ptr_or_ref_struct_field_v2()
         })
+    }
+
+    /// Raw-pointer wrapper structs admitted under Profile v3 Tree Borrows
+    /// (`Trusted.MirSemantics.isSupportedTbStructTy`), e.g. `WriteBackOnDrop`.
+    #[cfg(test)]
+    pub fn try_new_tb(
+        id: u32,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        Self::try_new_with(
+            id,
+            size,
+            align_log2,
+            field_offsets,
+            fields,
+            Ty::is_supported_tb_struct_field,
+        )
     }
 
     pub(super) fn try_new_with(
@@ -1584,6 +1605,43 @@ impl Ty {
         }
     }
 
+    /// Struct field admission under Profile v3 Tree Borrows
+    /// (`Trusted.MirSemantics.isSupportedTbStructFieldTy`). Disallows
+    /// `Vec`/`Box` heap handles so raw-pointer wrapper structs cannot expose
+    /// hardcoded handle layouts.
+    pub fn is_supported_tb_struct_field(&self) -> bool {
+        match self {
+            Self::RawPtr { pointee, .. } => match &**pointee {
+                Self::Slice { elem } => elem.is_sized_no_ref() && !elem.has_heap_handle_v2(),
+                other => other.is_supported_v2_pointee() && !other.has_heap_handle_v2(),
+            },
+            other => other.is_owned_data() && !other.has_heap_handle_v2(),
+        }
+    }
+
+    /// Structs whose fields satisfy [`Self::is_supported_tb_struct_field`]
+    /// (`Trusted.MirSemantics.isSupportedTbStructTy`).
+    pub fn is_supported_tb_struct(&self) -> bool {
+        match self {
+            Self::Struct(sty) => sty.fields().iter().all(Self::is_supported_tb_struct_field),
+            _ => false,
+        }
+    }
+
+    /// Local type admission under Profile v3 Tree Borrows
+    /// (`Trusted.MirSemantics.isSupportedTbLocalTy`).
+    pub fn is_supported_tb_local(&self) -> bool {
+        self.is_supported_v2_local()
+            || match self {
+                Self::Struct(_) => self.is_supported_tb_struct(),
+                Self::Ref { pointee, .. } => pointee.is_supported_tb_struct(),
+                Self::RawPtr { pointee, .. } => {
+                    pointee.is_supported_tb_struct() && !pointee.has_heap_handle_v2()
+                }
+                _ => false,
+            }
+    }
+
     /// Whether a value of this type has drop glue, mirroring
     /// `Trusted.MirSemantics.tyNeedsDropV2`: `Vec` and `Box` always do (they
     /// implement `Drop`); tuples, structs, `Option`, ranges, and slices do when
@@ -1757,6 +1815,73 @@ impl Ty {
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_heap_handle_v2),
             Self::RecAdt { defn, .. } => defn.has_heap_handle_v2(),
             _ => false,
+        }
+    }
+
+    /// Whether this type contains a raw pointer anywhere inside it, including
+    /// behind references and slices, mirroring
+    /// `Trusted.MirSemantics.tyHasRawPtrTb`.
+    pub fn has_raw_ptr_tb(&self) -> bool {
+        match self {
+            Self::RawPtr { .. } => true,
+            Self::Ref { pointee, .. } | Self::Box { pointee } => pointee.has_raw_ptr_tb(),
+            Self::Slice { elem }
+            | Self::Array { elem, .. }
+            | Self::Option { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem }
+            | Self::Vec { elem } => elem.has_raw_ptr_tb(),
+            Self::Tuple { fields } => fields.iter().any(Self::has_raw_ptr_tb),
+            Self::Struct(sty) => sty.fields().iter().any(Self::has_raw_ptr_tb),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_raw_ptr_tb),
+            Self::RecAdt { defn, .. } => defn.has_raw_ptr_tb(),
+            Self::Bool
+            | Self::Char
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
+            | Self::Enum(_)
+            | Self::OverflowPair(_)
+            | Self::RecSelf { .. }
+            | Self::Str => false,
+        }
+    }
+
+    /// Whether this type is or reaches a `Vec`/`Box` handle anywhere inside it,
+    /// including behind references, raw pointers, and slices, mirroring
+    /// `Trusted.MirSemantics.tyHasHeapHandleTb`.
+    pub fn has_heap_handle_tb(&self) -> bool {
+        match self {
+            Self::Vec { .. } | Self::Box { .. } => true,
+            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
+                pointee.has_heap_handle_tb()
+            }
+            Self::Slice { elem }
+            | Self::Array { elem, .. }
+            | Self::Option { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem } => elem.has_heap_handle_tb(),
+            Self::Tuple { fields } => fields.iter().any(Self::has_heap_handle_tb),
+            Self::Struct(sty) => sty.fields().iter().any(Self::has_heap_handle_tb),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_heap_handle_tb),
+            Self::RecAdt { defn, .. } => defn.has_heap_handle_tb(),
+            Self::Bool
+            | Self::Char
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
+            | Self::Enum(_)
+            | Self::OverflowPair(_)
+            | Self::RecSelf { .. }
+            | Self::Str => false,
         }
     }
 

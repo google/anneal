@@ -748,6 +748,7 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
     struct LocalCaptureState<'a, 'tcx> {
         features: FeaturePolicy<'a>,
         allow_foreign_exports: bool,
+        aliasing_mode: ir::AliasingMode,
         exclusion_index: &'a ExclusionIndex,
         stub_index: &'a StubIndex,
         crate_facts: &'a tripwires::CrateFacts<'a>,
@@ -803,12 +804,13 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
                 ) {
                     Err(reason)
                 } else {
-                    extract::extract_body(
+                    extract::extract_body_with_aliasing(
                         tcx,
                         target,
                         &body_ref,
                         self.features,
                         self.allow_foreign_exports,
+                        self.aliasing_mode,
                     )
                 }
             };
@@ -847,7 +849,7 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
         ) {
             let key = target.local_def_index.as_u32();
             let result = check_stub_hir_attrs(tcx, target)
-                .and_then(|()| extract::extract_stub_body(tcx, target, self.features));
+                .and_then(|()| extract::extract_stub_body_with_aliasing(tcx, target, self.features, self.aliasing_mode));
             match result {
                 Ok(extracted) => {
                     let body_index = self.raw_bodies.len();
@@ -864,7 +866,7 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
         ///
         /// It is captured exactly as an explicit `--instantiate` request is
         /// ([`mono::instantiate_resolved`],
-        /// [`extract::extract_instantiated_body`]).
+        /// [`extract::extract_instantiated_body_with_aliasing`]).
         /// It must not be excluded by `--exclude-trait`, and its body must be
         /// disjoint from the excluded items, as for a non-generic callee.
         /// `rustc`'s recursion limit rejects unbounded polymorphic recursion
@@ -951,11 +953,12 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
                     TypingEnv::fully_monomorphized(),
                     &resolved.body,
                 )?;
-                extract::extract_instantiated_body(
+                extract::extract_instantiated_body_with_aliasing(
                     tcx,
                     &resolved,
                     self.features,
                     self.allow_foreign_exports,
+                    self.aliasing_mode,
                 )
             });
             match extracted {
@@ -989,9 +992,15 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
         }
     }
 
+    let aliasing_mode = if args.experimental_tree_borrows {
+        ir::AliasingMode::TreeBorrowsV3
+    } else {
+        ir::AliasingMode::NoAliasingV2
+    };
     let mut state = LocalCaptureState {
         features: feature_policy,
         allow_foreign_exports: args.allow_foreign_exports,
+        aliasing_mode,
         exclusion_index: &exclusion_index,
         stub_index: &stub_index,
         crate_facts: &crate_facts,
@@ -1067,11 +1076,12 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
                     {
                         Err(reason)
                     } else {
-                        extract::extract_instantiated_body(
+                        extract::extract_instantiated_body_with_aliasing(
                             tcx,
                             &resolved,
                             feature_policy,
                             args.allow_foreign_exports,
+                            aliasing_mode,
                         )
                     };
                     match extracted {
@@ -1371,11 +1381,12 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
         .collect::<Result<_, _>>()?;
     declared_source_files.sort();
     let source_files = manifest_source_files(&reads, source_root)?;
-    let program = ir::Program::try_new_with_options(
+    let program = ir::Program::try_new_with_aliasing_mode(
         scope.clone(),
         profile.overflow_checks,
         requested_panic,
         has_local_panic_handler,
+        aliasing_mode,
         bodies,
     )
     .map_err(Failure::unsupported)?;
@@ -1446,6 +1457,7 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
                     .map(|(name, ext)| (name.clone(), ext.sha256.clone()))
                     .collect(),
                 pruned_native_libraries,
+                experimental_tree_borrows: args.experimental_tree_borrows,
             },
             source_files,
             census,

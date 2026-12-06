@@ -17,6 +17,7 @@ public import Trusted.MirSemantics.Ops
 public import Trusted.MirSemantics.Enum
 public import Trusted.MirSemantics.Layout
 public import Trusted.MirSemantics.Memory
+public import Trusted.MirSemantics.TreeBorrows
 public import Trusted.MirSemantics.Bytes
 public import Trusted.MirSemantics.CoreContracts
 public import Trusted.MirSemantics.AllocContracts

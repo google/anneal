@@ -1114,4 +1114,88 @@ theorem refute_boundary_v2_entry_owned_tree :
       sharedZeroCapQuery.args = false := rfl
   exact Bool.noConfusion (hFalse.symm.trans h.2.2.2.2)
 
+/-- Guard `boundary_tb_requires_profile_v3`: `BodyStaticAdmittedTb` rejects
+Profile v2 programs (`mirProfileVersion := 2`). -/
+theorem refute_boundary_tb_requires_profile_v3 :
+    BodyStaticAdmittedTb progUnreachableV2 bodyUnreachableV2 = false :=
+  rfl
+
+/-- Guard `boundary_tb_rejects_external_body`: `BodyStaticAdmittedTb` rejects
+external stub bodies even under `mirProfileVersion := 3`. -/
+theorem refute_boundary_tb_rejects_external_body :
+    BodyStaticAdmittedTb
+        { validExtStubProgV2 with mirProfileVersion := 3 }
+        validExtStubBodyV2 =
+      false :=
+  rfl
+
+/-- Guard `stub_boundary_tb_requires_profile_v3`: `StubBodyStaticAdmittedTb`
+rejects Profile v2 stub programs (`mirProfileVersion := 2`). -/
+theorem refute_stub_boundary_tb_requires_profile_v3 :
+    StubBodyStaticAdmittedTb validExtStubProgV2 validExtStubBodyV2 = false :=
+  rfl
+
+private def tbHeapRawMixStructTy : MirTy :=
+  .struct_ { id := 9105, size := 32, alignLog2 := 3, fieldOffsets := [0, 8] }
+    [.int .i64 false, .vec (.int .i8 false)]
+
+private def tbHeapRawMixBody : Body :=
+  { argumentCount := 1
+    isUnsafe := true
+    identity := "guard::tb_heap_raw_mix"
+    locals :=
+      [.unit, .ref .mut tbHeapRawMixStructTy, .rawPtr .mut (.int .i64 false)]
+    basicBlocks := [{ statements := [], terminator := .return_ }] }
+
+private def tbHeapRawMixProg : Program :=
+  { scope := .unit
+    bodies := [tbHeapRawMixBody]
+    entryDefId := 0
+    pointerWidthBits := 64
+    mirProfileVersion := 3 }
+
+/-- Guard `boundary_tb_rejects_heap_handle_raw_ptr_mix`: `BodyStaticAdmittedTb`
+rejects a Profile v3 body mixing a `Vec`-bearing struct reference with a raw
+pointer local. -/
+theorem refute_boundary_tb_rejects_heap_handle_raw_ptr_mix :
+    BodyStaticAdmittedTb tbHeapRawMixProg tbHeapRawMixBody = false :=
+  rfl
+
+private def tbStubHeapRawMixBody : Body :=
+  { argumentCount := 2
+    isUnsafe := true
+    isExternal := true
+    identity := "guard::tb_stub_heap_raw_mix"
+    locals :=
+      [.unit, .ref .shared (.vec (.int .i8 false)),
+       .rawPtr .shared (.int .i64 false)]
+    basicBlocks := [] }
+
+private def tbStubHeapRawMixProg : Program :=
+  { scope := .unit
+    bodies := [tbStubHeapRawMixBody]
+    entryDefId := 0
+    pointerWidthBits := 64
+    mirProfileVersion := 3 }
+
+/-- Guard `stub_boundary_tb_rejects_heap_handle_raw_ptr_mix`:
+`StubBodyStaticAdmittedTb` rejects a Profile v3 stub mixing `&Vec<u8>` with
+`*const u64`. -/
+theorem refute_stub_boundary_tb_rejects_heap_handle_raw_ptr_mix :
+    StubBodyStaticAdmittedTb tbStubHeapRawMixProg tbStubHeapRawMixBody = false :=
+  rfl
+
+/-- Guard `boundary_tb_entry_owned_tree`: `ValidEntryArgsTb` refuses two
+zero-capacity `Vec<u64>` arguments that share provenance for allocation `1`. -/
+theorem refute_boundary_tb_entry_owned_tree :
+    ¬ ValidEntryArgsTb sharedZeroCapBody sharedZeroCapQuery := by
+  intro h
+  have hFalse : ownedTreeOkV2
+      (entryMemoryForArgsV2 sharedZeroCapQuery.callerMem
+        ((sharedZeroCapBody.locals.drop 1).take sharedZeroCapBody.argumentCount)
+        sharedZeroCapQuery.args)
+      ((sharedZeroCapBody.locals.drop 1).take sharedZeroCapBody.argumentCount)
+      sharedZeroCapQuery.args = false := rfl
+  exact Bool.noConfusion (hFalse.symm.trans h.2.2.2.2)
+
 end GuardMutation

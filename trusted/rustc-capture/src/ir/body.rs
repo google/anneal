@@ -12,7 +12,8 @@ use serde::Serialize;
 
 use super::rvalues::{
     BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp, check_binary_types,
-    check_cast_types, check_unary_types, refuse_overflow_pair_pointee,
+    check_cast_types_for_mode, check_unary_types, refuse_overflow_pair_pointee,
+    AliasingMode,
 };
 use super::terminators::{
     AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, check_move_definitely_disjoint,
@@ -297,10 +298,51 @@ pub(crate) fn validate_local_ty_fragment(local_tys: &[Ty]) -> Result<(), String>
     Ok(())
 }
 
+pub(crate) fn validate_local_tb_fragment(local_tys: &[Ty]) -> Result<(), String> {
+    for (idx, lty) in local_tys.iter().enumerate() {
+        if !lty.is_sized() {
+            return Err(format!("unsized local _{idx} of type {lty:?} is unsupported"));
+        }
+        if !lty.is_supported_tb_local() {
+            return Err(format!(
+                "local _{idx} of type {lty:?} is outside the Profile v3 Tree Borrows type fragment"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validates that every local in a MIR body belongs to the Profile v2 local
 /// type fragment and does not mix reference and raw-pointer locals
 /// (`Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`), exempting
 /// `fake_meta_locals` from the mixing check.
+pub(crate) fn validate_local_tys_for_mode(
+    local_tys: &[Ty],
+    fake_meta_locals: &BTreeSet<usize>,
+    mode: AliasingMode,
+) -> Result<(), String> {
+    match mode {
+        AliasingMode::NoAliasingV2 => {
+            validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
+        }
+        AliasingMode::TreeBorrowsV3 => {
+            validate_local_tb_fragment(local_tys)?;
+            let has_non_fake_raw_ptr = local_tys
+                .iter()
+                .enumerate()
+                .any(|(idx, ty)| ty.has_raw_ptr_tb() && !fake_meta_locals.contains(&idx));
+            if local_tys.iter().any(Ty::has_heap_handle_tb) && has_non_fake_raw_ptr {
+                return Err(
+                    "body mixes Vec/Box heap-handle and raw-pointer locals, which Profile v3 \
+                     Tree Borrows refuses to preserve heap-handle layout encapsulation"
+                        .to_string(),
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
 pub(crate) fn validate_local_tys_with_exemptions(
     local_tys: &[Ty],
     fake_meta_locals: &BTreeSet<usize>,
@@ -371,6 +413,12 @@ pub struct Body {
     /// `capture_shards.json`.
     #[serde(skip)]
     pub(super) callees: BTreeSet<String>,
+    /// Aliasing validation mode under which this body was validated. Omitted
+    /// from `capture.json` and checked by `Program::try_new_with_aliasing_mode`
+    /// so `TreeBorrowsV3`-validated bodies cannot be stamped into a
+    /// `NoAliasingV2` (`mirProfileVersion = 2`) program.
+    #[serde(skip)]
+    pub(super) aliasing_mode: AliasingMode,
 }
 
 impl Body {
@@ -384,23 +432,65 @@ impl Body {
         local_tys: Vec<Ty>,
         identity: String,
     ) -> Result<Self, String> {
-        Self::try_new_external_stub_with_abi(
+        Self::try_new_external_stub_with_abi_and_mode(
             arg_count,
             is_unsafe,
             local_tys,
             identity,
             AbiKind::Rust,
+            AliasingMode::NoAliasingV2,
         )
     }
 
     /// Validate and construct a signature-only external stub body with an
-    /// explicit admitted [`AbiKind`].
+    /// explicit admitted [`AbiKind`] under default Profile v2 aliasing.
+    #[allow(dead_code)]
     pub fn try_new_external_stub_with_abi(
         arg_count: usize,
         is_unsafe: bool,
         local_tys: Vec<Ty>,
         identity: String,
         abi: AbiKind,
+    ) -> Result<Self, String> {
+        Self::try_new_external_stub_with_abi_and_mode(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            identity,
+            abi,
+            AliasingMode::NoAliasingV2,
+        )
+    }
+
+    /// Validate and construct a signature-only external stub body with an
+    /// explicit admitted [`AliasingMode`] and `AbiKind::Rust`.
+    #[cfg(test)]
+    pub fn try_new_external_stub_with_mode(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        identity: String,
+        mode: AliasingMode,
+    ) -> Result<Self, String> {
+        Self::try_new_external_stub_with_abi_and_mode(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            identity,
+            AbiKind::Rust,
+            mode,
+        )
+    }
+
+    /// Validate and construct a signature-only external stub body with an
+    /// explicit admitted [`AbiKind`] and [`AliasingMode`].
+    pub fn try_new_external_stub_with_abi_and_mode(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        identity: String,
+        abi: AbiKind,
+        mode: AliasingMode,
     ) -> Result<Self, String> {
         if matches!(abi, AbiKind::C { unwind: true } | AbiKind::System { unwind: true }) {
             return Err("unwinding foreign stub ABIs are unsupported".into());
@@ -415,7 +505,7 @@ impl Body {
                 arg_count + 1
             ));
         }
-        validate_local_tys_with_exemptions(&local_tys, &BTreeSet::new())?;
+        validate_local_tys_for_mode(&local_tys, &BTreeSet::new(), mode)?;
         if let Some((idx, ty)) = local_tys
             .iter()
             .enumerate()
@@ -435,6 +525,7 @@ impl Body {
             is_external: true,
             abi,
             callees: BTreeSet::new(),
+            aliasing_mode: mode,
         })
     }
     #[cfg(test)]
@@ -485,6 +576,28 @@ impl Body {
         callees: BTreeSet<String>,
         abi: AbiKind,
     ) -> Result<Self, String> {
+        Self::try_new_with_mode(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            blocks,
+            identity,
+            callees,
+            abi,
+            AliasingMode::NoAliasingV2,
+        )
+    }
+
+    pub fn try_new_with_mode(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        blocks: Vec<Block>,
+        identity: String,
+        callees: BTreeSet<String>,
+        abi: AbiKind,
+        mode: AliasingMode,
+    ) -> Result<Self, String> {
         if identity.is_empty() {
             return Err("captured function identity must not be empty".into());
         }
@@ -499,7 +612,7 @@ impl Body {
         }
         let fake_meta_locals =
             collect_fake_ptr_metadata_locals_v2(arg_count, &local_tys, &blocks);
-        validate_local_tys_with_exemptions(&local_tys, &fake_meta_locals)?;
+        validate_local_tys_for_mode(&local_tys, &fake_meta_locals, mode)?;
         // Locals that may be moved into stack memory (`promoteLocalToMemory` in
         // `Step.lean`), covering all four callers:
         // 1. `Rvalue::Ref` / `Rvalue::AddressOf` on a non-deref place.
@@ -1046,7 +1159,7 @@ impl Body {
                     ty,
                 } => {
                     let src_ty = check_operand(local_tys, operand)?;
-                    check_cast_types(*cast_kind, &src_ty, ty, dst_ty)?;
+                    check_cast_types_for_mode(*cast_kind, &src_ty, ty, dst_ty, mode)?;
                 }
                 Rvalue::Discriminant { place } => {
                     let src_ty = check_place(
@@ -1101,7 +1214,7 @@ impl Body {
                         // is already refused by
                         // `validate_local_tys_with_exemptions`; refuse it here
                         // too rather than keep an unreachable rule.
-                        if matches!(base, Ty::RawPtr { .. }) {
+                        if mode == AliasingMode::NoAliasingV2 && matches!(base, Ty::RawPtr { .. }) {
                             return Err(
                                 "Rvalue::Ref through a raw pointer is unsupported: \
                                  Profile v2 does not derive references from raw pointers"
@@ -1148,7 +1261,7 @@ impl Body {
                         // is already refused by
                         // `validate_local_tys_with_exemptions`; refuse it here
                         // too rather than keep an unreachable rule.
-                        if matches!(base, Ty::Ref { .. }) {
+                        if mode == AliasingMode::NoAliasingV2 && matches!(base, Ty::Ref { .. }) {
                             return Err(
                                 "Rvalue::AddressOf through a reference is unsupported: \
                                  Profile v2 does not derive raw pointers from references"
@@ -2700,6 +2813,7 @@ impl Body {
             is_external: false,
             abi,
             callees,
+            aliasing_mode: mode,
         })
     }
 

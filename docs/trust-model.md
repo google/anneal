@@ -419,9 +419,18 @@ without wrapping inner small-step execution rules:
   against the patched `deinitMovedPlace := true` reference) and `MirProfileV2`
   (`.unbridged "mir_profile_v2"`, requiring `mirProfileV2ModelGaps` and
   `.callerMemoryThreadIsolation` on every Profile v2 result plus
-  `.callerRawPtrAliasing` on bodies with non-fake raw-pointer locals) over
-  existing `WellFormed` / `WellFormedV2`, `Behavior` / `BehaviorV2`, and
-  `Diverges` / `DivergesV2`. `MirProfileV1` keeps
+  `.callerRawPtrAliasing` on bodies with non-fake raw-pointer locals) and
+  `MirProfileV3Tb` (`.unbridged "mir_profile_v3_tb"`, `mirProfileVersion = 3`,
+  integrating `Trusted.MirSemantics.TreeBorrows` into shared
+  `Memory`/`State`/`Step`/`Boundary` to enforce dynamic intra-body Tree Borrows
+  aliasing and entry/return `spansPairwiseDisjoint` while retaining
+  `mirProfileV3ModelGaps`, `.callerMemoryThreadIsolation`, and
+  `.callerRawPtrAliasing` on bodies with non-fake raw-pointer locals until
+  caller-side provenance narrowing and async Pass-2 `lean-miri` Tree Borrows
+  correspondence land) over
+  existing `WellFormed` / `WellFormedV2` / `WellFormedTbWith`,
+  `Behavior` / `BehaviorV2` / `BehaviorTbWith`, and
+  `Diverges` / `DivergesV2` / `DivergesTbWith`. `MirProfileV1` keeps
   `bodyIsExternal := fun _ => false` (and `BodyStaticAdmitted` /
   `singleBodyStaticAdmitted` / `initState` / `callsAdmitted` reject
   `isExternal = true`), while `MirProfileV2` wires

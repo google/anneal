@@ -298,9 +298,10 @@ theorem Proof.verify : ¬ Expected.claim := fun h => by
         assert_eq!(sorry_err.phase, "target-audit", "{label}: {sorry_err}");
     }
 
-    // Invalid captured `mirProfileVersion` values (`0` and `3`) are both
+    // Invalid captured `mirProfileVersion` values (`0` and `4`) are both
     // kernel-unprovable (`¬ Expected.claim` via `MirProfileV2.programAdmitted`)
-    // and rejected fail-closed by `targetAudit`.
+    // and rejected fail-closed by `targetAudit` (version `3` selects
+    // `MirProfileV3Tb`).
     let spec_min = "\
 prelude
 import Init.NotationExtra
@@ -322,7 +323,7 @@ import Expected
 theorem Proof.verify : ¬ Expected.claim := fun h =>
   Bool.noConfusion h.2.2.1.1.2.1
 ";
-    for bad_ver in [0_u32, 3_u32] {
+    for bad_ver in [0_u32, 4_u32] {
         let bad_refute = EnvelopeAuditCase::new_with_version(
             "Trusted.Framework.CrateMirEnvelopeTheorem",
             ".crate",

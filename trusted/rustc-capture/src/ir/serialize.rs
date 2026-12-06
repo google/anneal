@@ -13,7 +13,7 @@ use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
 
 use super::body::Body;
-use super::rvalues::Operand;
+use super::rvalues::{AliasingMode, Operand};
 use super::terminators::{Terminator, check_call_via_callee};
 use super::types::{Ty, check_rec_tys};
 
@@ -179,11 +179,30 @@ impl Program {
         Self::try_new_with_options(scope, false, PanicStrategy::Unwind, false, bodies)
     }
 
+    #[cfg(test)]
     pub fn try_new_with_options(
         scope: Scope,
         overflow_checks: bool,
         panic: PanicStrategy,
         has_local_panic_handler: bool,
+        bodies: Vec<Body>,
+    ) -> Result<Self, String> {
+        Self::try_new_with_aliasing_mode(
+            scope,
+            overflow_checks,
+            panic,
+            has_local_panic_handler,
+            AliasingMode::NoAliasingV2,
+            bodies,
+        )
+    }
+
+    pub fn try_new_with_aliasing_mode(
+        scope: Scope,
+        overflow_checks: bool,
+        panic: PanicStrategy,
+        has_local_panic_handler: bool,
+        aliasing_mode: AliasingMode,
         bodies: Vec<Body>,
     ) -> Result<Self, String> {
         if let Scope::SelectedUnit { roots, instantiations } = &scope
@@ -194,6 +213,17 @@ impl Program {
         }
         if bodies.is_empty() {
             return Err("captured program contains no executable bodies".into());
+        }
+        if aliasing_mode == AliasingMode::NoAliasingV2
+            && let Some(body) = bodies
+                .iter()
+                .find(|b| b.aliasing_mode == AliasingMode::TreeBorrowsV3)
+        {
+            return Err(format!(
+                "body `{}` was validated under TreeBorrowsV3 and cannot be included in a \
+                 NoAliasingV2 (mirProfileVersion = 2) program",
+                body.identity
+            ));
         }
         let mut identities = BTreeSet::new();
         for body in &bodies {
@@ -279,7 +309,13 @@ impl Program {
             }
         }
         let uses_profile_v2 = bodies.iter().any(|body| body.profile_v2_trigger().is_some());
-        let mir_profile_version = if uses_profile_v2 { 2 } else { 1 };
+        let mir_profile_version = if aliasing_mode == AliasingMode::TreeBorrowsV3 {
+            3
+        } else if uses_profile_v2 {
+            2
+        } else {
+            1
+        };
         Ok(Self {
             scope,
             overflow_checks,
@@ -426,6 +462,12 @@ pub struct Configuration {
     /// or `--extern` `#[link]` native-library directives. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pruned_native_libraries: bool,
+    /// True only when `--experimental-tree-borrows` was explicitly passed to
+    /// `anneal-rustc-capture` to emit MIR Profile v3
+    /// (`mir_profile_version = 3`). Omitted when false so default captures
+    /// keep their exact manifest bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub experimental_tree_borrows: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -540,11 +582,17 @@ impl Manifest {
             }
             new_bodies.push(body);
         }
-        self.program = Program::try_new_with_options(
+        let aliasing_mode = if self.program.mir_profile_version == 3 {
+            AliasingMode::TreeBorrowsV3
+        } else {
+            AliasingMode::NoAliasingV2
+        };
+        self.program = Program::try_new_with_aliasing_mode(
             self.program.scope.clone(),
             self.program.overflow_checks,
             self.program.panic,
             self.program.has_local_panic_handler,
+            aliasing_mode,
             new_bodies,
         )?;
         for sel in &mut self.selected {

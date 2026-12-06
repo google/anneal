@@ -669,7 +669,8 @@ MIR-specific semantics:
   reusable across multiple profiles or IRs.
 - **`Trusted/Framework/Instances.lean`** and **`Trusted/Framework/Bridge.lean`**
   (`candidate:mir_semantics`) instantiate `ExecutionModel` for Rust MIR
-  (`MirProfileV1`, `MirProfileV2`, `OracleCertificate`, and legacy
+  (`MirProfileV1`, `MirProfileV2`, `MirProfileV3Tb` for Ring-0 Tree Borrows,
+  `OracleCertificate`, and legacy
   `CrateEnvelopeTheorem` / `UnitEnvelopeTheorem` compatibility bridges) without
   contaminating `Trusted/Framework.lean` with MIR AST or semantics imports.
 - **`Trusted/Framework/Link.lean`** (`candidate:refinement`) defines the

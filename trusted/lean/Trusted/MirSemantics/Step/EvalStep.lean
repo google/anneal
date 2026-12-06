@@ -409,6 +409,42 @@ noncomputable def forceAllocation (p : Program) (s : State)
       | _, _ => .error .unsupported
   | _ => .error .unsupported
 
+
+/-! ### Cluster: EvalStep — Tree Borrows Small-Step Driver -/
+
+/-- Single small-step transition under Tree Borrows (`MirProfileV3Tb`). -/
+noncomputable def evalStepTbWith (p : Program) (progMeta : TbProgramMeta)
+    (_c : Choice) (s : StateTb) : StepResult StateTb TerminalOut :=
+  match s.frames with
+  | f :: rest =>
+    match activeFrameBody p f.frame with
+    | Option.none => .fault .unsupported
+    | Option.some body =>
+      match getElem? body.basicBlocks f.frame.blockIdx with
+      | Option.none => .fault .unsupported
+      | Option.some bb =>
+        let bMeta := lookupBodyTbMeta f.frame.defId progMeta.bodyMeta
+        match getElem? bb.statements f.frame.stmtIdx with
+        | Option.some stmt => evalStatementTb bMeta body f rest s stmt
+        | Option.none =>
+          if Nat.beq f.frame.stmtIdx bb.statements.length then
+            match bb.terminator with
+            | .call callee args dst target unwind
+            | .callNe callee args dst target unwind =>
+              evalCallTb progMeta p body f rest s callee args dst target unwind
+            | .return_ =>
+              match rest with
+              | [] =>
+                evalTerminatorTb bMeta body bb f rest s p.panicStrategy
+                  p.hasLocalPanicHandler p.overflowChecks
+              | caller :: callersRest =>
+                evalReturnToCallerTb progMeta p body bb f caller callersRest s
+            | _ =>
+              evalTerminatorTb bMeta body bb f rest s p.panicStrategy
+                p.hasLocalPanicHandler p.overflowChecks
+          else .fault .unsupported
+  | [] => .fault .unsupported
+
 end Trusted.MirSemantics
 
 end

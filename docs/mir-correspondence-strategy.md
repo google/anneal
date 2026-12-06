@@ -753,7 +753,16 @@ four outcome cases:
    are genuinely modeled; `MirProfileV2` discloses
    `DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"` (while `MirProfileV1`
    fails closed as `.fault .unsupported` on every failing `.assert` and carries
-   no `panicRuntimeAbstraction` gap), and `EnvelopeTheorem` gates
+   no `panicRuntimeAbstraction` gap), and `MirProfileV3Tb`
+   (`mirProfileVersion = 3`, integrating `Trusted.MirSemantics.TreeBorrows` into
+   shared `Memory`/`State`/`Step`/`Boundary`) likewise carries
+   `OracleGrade.unbridged "mir_profile_v3_tb"`,
+   `DisclosedGap.panicRuntimeAbstraction "mir_profile_v3_tb"`, and
+   `DisclosedGap.callerRawPtrAliasing "mir_profile_v3_tb"` on bodies with
+   non-fake raw-pointer locals (since caller raw pointers are currently
+   root-tagged) while async Pass-2 `lean-miri` Tree Borrows correspondence is
+   tracked against pinned `vendor/lean-miri/Miri/TreeBorrows/`;
+   `EnvelopeTheorem` gates
    `terminates = true` on `noAbort = true` whenever
    `DisclosedGap.panicRuntimeAbstraction` is disclosed in `gaps`. Crates with a
    crate-local `#[panic_handler]`,

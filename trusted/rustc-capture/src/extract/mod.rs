@@ -115,6 +115,7 @@ pub(crate) struct ExtractedBody<'tcx> {
     instances: Vec<ty::Instance<'tcx>>,
     callees: BTreeSet<String>,
     ffi_export: Option<crate::ffi_exports::ExtractedFfiExport>,
+    aliasing_mode: ir::AliasingMode,
 }
 
 impl<'tcx> ExtractedBody<'tcx> {
@@ -143,12 +144,13 @@ impl<'tcx> ExtractedBody<'tcx> {
             if !self.blocks.is_empty() {
                 return Err("external stub body must not contain basic blocks".into());
             }
-            return ir::Body::try_new_external_stub_with_abi(
+            return ir::Body::try_new_external_stub_with_abi_and_mode(
                 self.arg_count,
                 self.is_unsafe,
                 self.local_tys,
                 self.identity,
                 self.abi,
+                self.aliasing_mode,
             )
             .map(|body| (body, None));
         }
@@ -242,7 +244,7 @@ impl<'tcx> ExtractedBody<'tcx> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let body = ir::Body::try_new_with_callees_and_abi(
+        let body = ir::Body::try_new_with_mode(
             self.arg_count,
             self.is_unsafe,
             self.local_tys,
@@ -250,6 +252,7 @@ impl<'tcx> ExtractedBody<'tcx> {
             self.identity,
             self.callees,
             self.abi,
+            self.aliasing_mode,
         )?;
         Ok((body, self.ffi_export))
     }
@@ -283,19 +286,31 @@ fn admitted_abi_kind<'tcx>(
     }
 }
 
+/// Extract a signature-only stub body under default Profile v2 aliasing.
+#[allow(dead_code)]
+pub(crate) fn extract_stub_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: LocalDefId,
+    features: crate::capture::FeaturePolicy<'_>,
+) -> Result<ExtractedBody<'tcx>> {
+    extract_stub_body_with_aliasing(tcx, def, features, ir::AliasingMode::NoAliasingV2)
+}
+
 /// Extract only the signature (`is_external = true`, `blocks = []`) of an
 /// explicitly stubbed `Fn`, `AssocFn`, or `ForeignMod` `extern "Rust"`,
-/// non-unwinding `extern "C"`, or Linux `extern "system"` function item.
+/// non-unwinding `extern "C"`, or Linux `extern "system"` function item under
+/// `aliasing_mode`.
 ///
 /// Fails closed on intrinsics, non-lifetime generics, predicates that are not
 /// closed ([`crate::mono::check_closed_definition_bounds`]), variadic or
 /// unmodeled ABIs, unmodeled codegen attributes (admitting
 /// `#[target_feature]`), and any parameter or return type outside the modeled
-/// Profile v2 fragment.
-pub(crate) fn extract_stub_body<'tcx>(
+/// fragment.
+pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
     features: crate::capture::FeaturePolicy<'_>,
+    aliasing_mode: ir::AliasingMode,
 ) -> Result<ExtractedBody<'tcx>> {
     if let Some(intrinsic) = tcx.intrinsic(def) {
         return Err(format!(
@@ -368,20 +383,22 @@ pub(crate) fn extract_stub_body<'tcx>(
         instances: Vec::new(),
         callees: BTreeSet::new(),
         ffi_export: None,
+        aliasing_mode,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     Ok(extracted)
 }
 
-/// Translate the provider's exact body, evaluating all `required_consts`
-/// compile-time obligations before admitting the body.
+/// Translate the provider's exact body under `aliasing_mode`, evaluating all
+/// `required_consts` compile-time obligations before admitting the body.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L265-L271
-pub(crate) fn extract_body<'tcx>(
+pub(crate) fn extract_body_with_aliasing<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
     body: &mir::Body<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
+    aliasing_mode: ir::AliasingMode,
 ) -> Result<ExtractedBody<'tcx>> {
     body_inner(
         tcx,
@@ -391,15 +408,35 @@ pub(crate) fn extract_body<'tcx>(
         TypingEnv::fully_monomorphized(),
         features,
         allow_foreign_exports,
+        aliasing_mode,
     )
 }
 
-/// Translate an explicitly monomorphized body validated by [`crate::mono`].
+/// Translate an explicitly monomorphized body validated by [`crate::mono`]
+/// under default Profile v2 aliasing.
 pub(crate) fn extract_instantiated_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     resolved: &crate::mono::ResolvedMonoBody<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
+) -> Result<ExtractedBody<'tcx>> {
+    extract_instantiated_body_with_aliasing(
+        tcx,
+        resolved,
+        features,
+        allow_foreign_exports,
+        ir::AliasingMode::NoAliasingV2,
+    )
+}
+
+/// Translate an explicitly monomorphized body validated by [`crate::mono`]
+/// under `aliasing_mode`.
+pub(crate) fn extract_instantiated_body_with_aliasing<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    resolved: &crate::mono::ResolvedMonoBody<'tcx>,
+    features: crate::capture::FeaturePolicy<'_>,
+    allow_foreign_exports: bool,
+    aliasing_mode: ir::AliasingMode,
 ) -> Result<ExtractedBody<'tcx>> {
     body_inner(
         tcx,
@@ -409,6 +446,7 @@ pub(crate) fn extract_instantiated_body<'tcx>(
         resolved.typing_env,
         features,
         allow_foreign_exports,
+        aliasing_mode,
     )
 }
 
@@ -420,6 +458,7 @@ fn body_inner<'tcx>(
     typing_env: TypingEnv<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
+    aliasing_mode: ir::AliasingMode,
 ) -> Result<ExtractedBody<'tcx>> {
     // Refuse intrinsics before reading the body: calls to an intrinsic need
     // not execute its fallback body. Once `#![feature(intrinsics)]` is
@@ -694,7 +733,10 @@ fn body_inner<'tcx>(
             _ => t.clone(),
         })
         .collect();
-    ir::validate_local_ty_fragment(&promotable_view)?;
+    match aliasing_mode {
+        ir::AliasingMode::NoAliasingV2 => ir::validate_local_ty_fragment(&promotable_view)?,
+        ir::AliasingMode::TreeBorrowsV3 => ir::validate_local_tb_fragment(&promotable_view)?,
+    }
     let mut local_callees = Vec::new();
     let mut seen_callees = BTreeSet::new();
     let mut callees = BTreeSet::new();
@@ -712,7 +754,7 @@ fn body_inner<'tcx>(
             _ => t.clone(),
         })
         .collect();
-    ir::validate_local_tys_with_exemptions(&unpromotable_tys, &fake_meta_locals)?;
+    ir::validate_local_tys_for_mode(&unpromotable_tys, &fake_meta_locals, aliasing_mode)?;
     let mut closure_temps = closures::ClosureTemps::new(local_tys.len());
     let mut blocks = body
         .basic_blocks
@@ -829,6 +871,7 @@ fn body_inner<'tcx>(
         instances,
         callees,
         ffi_export,
+        aliasing_mode,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body

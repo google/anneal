@@ -1,0 +1,401 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+[[guards]]
+guard_id = "tb_child_write_frozen_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+target_module = "Trusted/MirSemantics/TreeBorrows"
+description = "miriChildWritePerm rejects writes through a Frozen borrow tag as UB"
+anchor = """
+  | .unique => .transition .unique
+  | .frozen => .undefinedBehavior
+  | .disabled => .undefinedBehavior"""
+replacement = """
+  | .unique => .transition .unique
+  | .frozen => .transition .unique
+  | .disabled => .undefinedBehavior"""
+fixture_module = "TreeBorrowsRefutations"
+theorem_name = "refute_tb_child_write_frozen_ub"
+sanity_module = "TreeBorrowsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_child_write_conflicted_protected_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+target_module = "Trusted/MirSemantics/TreeBorrows"
+description = "miriChildWritePerm rejects writing a conflicted protected ReservedFrz tag as UB"
+anchor = """
+    | true =>
+      if isProtected then .undefinedBehavior
+      else .transition .unique"""
+replacement = """
+    | true =>
+      if false then .undefinedBehavior
+      else .transition .unique"""
+fixture_module = "TreeBorrowsRefutations"
+theorem_name = "refute_tb_child_write_conflicted_protected_ub"
+sanity_module = "TreeBorrowsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_foreign_read_unique_protected_disables"
+target_file = "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+target_module = "Trusted/MirSemantics/TreeBorrows"
+description = "miriForeignReadPerm transitions a protected Unique tag to Disabled (not Frozen)"
+anchor = """
+  | .unique =>
+    if isProtected then .transition .disabled
+    else .transition .frozen"""
+replacement = """
+  | .unique =>
+    if false then .transition .disabled
+    else .transition .frozen"""
+fixture_module = "TreeBorrowsRefutations"
+theorem_name = "refute_tb_foreign_read_unique_protected_disables"
+sanity_module = "TreeBorrowsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_begin_frame_rejects_duplicate"
+target_file = "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+target_module = "Trusted/MirSemantics/TreeBorrows"
+description = "miriBeginFrame rejects duplicate frame ids fail-closed"
+anchor = """
+  match miriFindFrame? frameId st.frames with
+  | some _ => .err st (.duplicateFrame frameId)"""
+replacement = """
+  match (none : Option MiriFrameProtectors) with
+  | some _ => .err st (.duplicateFrame frameId)"""
+fixture_module = "TreeBorrowsRefutations"
+theorem_name = "refute_tb_begin_frame_rejects_duplicate"
+sanity_module = "TreeBorrowsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_access_mem_none_tag_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tbAccessMem rejects missing pointer provenance tag on backed allocation as UB"
+anchor = """
+  | Option.some aid =>
+    match tagOpt with
+    | Option.none => .error .undefined
+    | Option.some tag =>"""
+replacement = """
+  | Option.some aid =>
+    match tagOpt with
+    | Option.none => .ok st
+    | Option.some tag =>"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_access_mem_none_tag_ub"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_init_state_rejects_bad_entry_refs"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateTbWith rejects invalid entry references as UB"
+anchor = """
+          let entryMeta := lookupBodyTbMeta p.entryDefId progMeta.bodyMeta
+          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args then
+            .error .undefined"""
+replacement = """
+          let entryMeta := lookupBodyTbMeta p.entryDefId progMeta.bodyMeta
+          if false then
+            .error .undefined"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_init_state_rejects_bad_entry_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_core_call_operands_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorTb coreCall enforces coreCallOperandsAdmittedV2"
+anchor = """
+  | .coreCall op args dst (Option.some target) unwind =>
+    if !dst.projection.isEmpty ||
+        !coreCallOperandsAdmittedV2 f.frame.locals op args dst then
+      .fault .unsupported"""
+replacement = """
+  | .coreCall op args dst (Option.some target) unwind =>
+    if !dst.projection.isEmpty then
+      .fault .unsupported"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_core_call_operands_admitted"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_root_return_rejects_overlapping_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorTb root return rejects overlapping returned mutable references as UB"
+anchor = """
+            else if !refsStayInCallerMem st2.callerMem retTy retVal ||
+                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] ||
+                !spansPairwiseDisjoint
+                  (tbEntryValueSpans tmeta st2.mem 0 [retTy] [retVal]) then
+              .fault .undefined"""
+replacement = """
+            else if !refsStayInCallerMem st2.callerMem retTy retVal ||
+                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] then
+              .fault .undefined"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_root_return_rejects_overlapping_mut"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_root_return_exits_call_frame"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorTb root return fails UB if miriExitCallFrame fails"
+anchor = """
+        | .ok (retVal, retTag, st1) =>
+          match miriExitCallFrame st1.mem st1.tbState f.frameId with
+          | .err _ _ => .fault .undefined
+          | .ok tb' =>"""
+replacement = """
+        | .ok (retVal, retTag, st1) =>
+          match (.ok st1.tbState : MiriTbResult MiriTbState) with
+          | .err _ _ => .fault .undefined
+          | .ok tb' =>"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_root_return_exits_call_frame"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_root_return_retags_ret_val"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorTb root return retags returned references/boxes under Tree Borrows (rejecting disabled tags as UB)"
+anchor = """
+              match tbReborrowVal st2 Option.none .default_ false retTy retVal
+                  retTag (lookupLocalFacts 0 tmeta.localFacts)
+                  (lookupPointeeSize 0 tmeta.pointeeSizes) with
+              | .error k => .fault k
+              | .ok _ =>"""
+replacement = """
+              match (.ok (st2, retTag) : Except FaultKind (StateTb × TbTagVal)) with
+              | .error k => .fault k
+              | .ok _ =>"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_root_return_retags_ret_val"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_index_proj_rejects_prov"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "tbTouchIndexProjs enforces OFFSET_IS_ADDR=false provenance check via loadIndirectTb on indirect usize index locals"
+anchor = """
+    | Option.some (.int .isize false), Option.some (.indirect mplace) =>
+      match loadIndirectTb st (.int .isize false) mplace
+          (tbLookupRootTag mplace.allocId st.allocRootTags) with
+      | .error k => .error k
+      | .ok (st1, _, _) => tbTouchIndexProjs bodyLocals locals st1 rest"""
+replacement = """
+    | Option.some (.int .isize false), Option.some (.indirect mplace) =>
+      match tbAccessMem st (Option.some mplace.allocId)
+          (tbLookupRootTag mplace.allocId st.allocRootTags) mplace.offset 8 .read with
+      | .error k => .error k
+      | .ok st1 => tbTouchIndexProjs bodyLocals locals st1 rest"""
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_index_proj_rejects_prov"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_downcast_rejects_prov"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "tbDowncastOptionTag enforces OFFSET_IS_ADDR=false provenance check on Option downcast discriminant tag bytes"
+anchor = """
+        let tagBytes := (allBytes.drop tagRel).take tagSz
+        if needNoProv && !tbBytesHaveNoProv tagBytes then .error .unsupported"""
+replacement = """
+        let tagBytes := (allBytes.drop tagRel).take tagSz
+        if false then .error .unsupported"""
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_downcast_rejects_prov"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_address_of_ref_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalAddressOfRvalueTb validates reference liveness/alignment via refValidInMemTb on &raw (*r)"
+anchor = """
+        else
+          match readSlotValTb st baseTy slot ((getElem? lTags place.localId).getD .none) with
+          | .error k => .error k
+          | .ok (Option.none, _) => .error .undefined
+          | .ok (Option.some (v, pTval), st1) =>
+            match refValidInMemTb st1.mem srcMut pt v srcFacts srcPtSize with
+            | .error k => .error k
+            | .ok () => .ok (v, pTval, locals, lTags, st1)"""
+replacement = """
+        else
+          match readSlotValTb st baseTy slot ((getElem? lTags place.localId).getD .none) with
+          | .error k => .error k
+          | .ok (Option.none, _) => .error .undefined
+          | .ok (Option.some (v, pTval), st1) =>
+            .ok (v, pTval, locals, lTags, st1)"""
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_tb_address_of_ref_valid"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_move_deinit_writes"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceTb emits a Tree Borrows .write access when moving out of an .indirect local to deinitialize its bytes"
+anchor = """
+              match layoutOfTyV2 baseTy, deinitIndirectV2 st1.mem baseTy mplace with
+              | Option.some lay, .ok mem1 =>
+                match tbAccessMem st1 (Option.some mplace.allocId) rootTagOpt
+                    mplace.offset lay.size .write with
+                | .error k => .error k
+                | .ok st2 =>"""
+replacement = """
+              match layoutOfTyV2 baseTy, deinitIndirectV2 st1.mem baseTy mplace with
+              | Option.some lay, .ok mem1 =>
+                match (.ok st1 : Except FaultKind StateTb) with
+                | .error k => .error k
+                | .ok st2 =>"""
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_move_deinit_writes"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_init_state_rejects_vec_overlap"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateTbWith enforces spansPairwiseDisjoint on Vec/Box/implicitWrites entry arguments"
+anchor = """
+          else if (entryMeta.implicitWrites ||
+              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t)) &&
+              !spansPairwiseDisjoint
+                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args) then
+            .error .undefined"""
+replacement = """
+          else if false then
+            .error .undefined"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_init_state_rejects_vec_overlap"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_init_state_rejects_nested_heap_overlap"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateTbWith checks tyHasNestedHeapHandleV2 so aliased heap buffers behind &mut Box/&mut Vec cannot bypass spansPairwiseDisjoint when implicitWrites = false"
+anchor = """
+          else if (entryMeta.implicitWrites ||
+              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t)) &&
+              !spansPairwiseDisjoint
+                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args) then
+            .error .undefined"""
+replacement = """
+          else if (entryMeta.implicitWrites ||
+              paramTys.any tyHasHeapHandleV2) &&
+              !spansPairwiseDisjoint
+                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args) then
+            .error .undefined"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_init_state_rejects_nested_heap_overlap"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_core_call_rejects_indirect_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorTb coreCall fails closed on indirect destinations and in-place/overlapping moved arguments"
+anchor = """
+    else if !moveDefinitelyDisjoint args dst ||
+        callInPlaceArgsV2 f.frame.locals args ||
+        localIsIndirectV2 f.frame.locals dst.localId then
+      .fault .unsupported"""
+replacement = """
+    else if false then
+      .fault .unsupported"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_core_call_rejects_indirect_dst"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_sysroot_call_rejects_inplace_args"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorTb sysrootCall fails closed on in-place moved indirect arguments and overlapping moves"
+anchor = """
+  | .sysrootCall op args dst (Option.some target) unwind =>
+    if !dst.projection.isEmpty || localIsIndirectV2 f.frame.locals dst.localId ||
+        !moveDefinitelyDisjoint args dst || callInPlaceArgsV2 f.frame.locals args then
+      .fault .unsupported"""
+replacement = """
+  | .sysrootCall op args dst (Option.some target) unwind =>
+    if !dst.projection.isEmpty || localIsIndirectV2 f.frame.locals dst.localId then
+      .fault .unsupported"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_sysroot_call_rejects_inplace_args"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_init_state_rejects_heap_handle_raw_ptr_mix"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateTbWith rejects bodies mixing Vec/Box heap handles with raw pointers"
+anchor = """
+          !body.locals.all isSupportedTbLocalTy ||
+          bodyMixesHeapHandleAndRawPtrTb body then
+        .error .unsupported"""
+replacement = """
+          !body.locals.all isSupportedTbLocalTy ||
+          false then
+        .error .unsupported"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_init_state_rejects_heap_handle_raw_ptr_mix"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_rejects_heap_handle_raw_ptr_mix"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "bodyCallAdmittedTb rejects callees mixing Vec/Box heap handles with raw pointers"
+anchor = """
+    callee.locals.all isSupportedTbLocalTy &&
+    !bodyMixesHeapHandleAndRawPtrTb callee &&"""
+replacement = """
+    callee.locals.all isSupportedTbLocalTy &&
+    true &&"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_rejects_heap_handle_raw_ptr_mix"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_rejects_caller_heap_callee_raw"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallTb rejects calling a raw-pointer callee when any active caller frame reaches a Vec/Box heap handle"
+anchor = """
+        if !bodyCallAdmittedTb calleeBody ||
+            (bodyHasRawPtrLocalTb calleeBody &&
+              (f :: rest).any (fun fr =>
+                match getElem? p.bodies fr.frame.defId with
+                | Option.some b => b.locals.any tyHasHeapHandleTb
+                | Option.none => true)) then
+          .fault .unsupported"""
+replacement = """
+        if !bodyCallAdmittedTb calleeBody then
+          .fault .unsupported"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_rejects_caller_heap_callee_raw"
+needs_wf_helper = false

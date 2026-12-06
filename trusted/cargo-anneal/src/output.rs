@@ -1132,7 +1132,7 @@ fn is_profile_v2_receipt(receipt: &Value) -> bool {
         Some(
             "Trusted.Framework.CrateMirEnvelopeTheorem"
             | "Trusted.Framework.UnitMirEnvelopeTheorem",
-        ) => receipt["audit"]["mirProfileVersion"].as_u64() == Some(2),
+        ) => matches!(receipt["audit"]["mirProfileVersion"].as_u64(), Some(2 | 3)),
         _ => false,
     }
 }
@@ -2630,6 +2630,11 @@ mod tests {
             rec_v2["audit"]["canonicalRoot"] = json!(root);
             rec_v2["audit"]["mirProfileVersion"] = json!(2);
             assert!(is_profile_v2_receipt(&rec_v2), "expected is_profile_v2=true for {root} v2");
+
+            let mut rec_v3 = sample_success_receipt(json!({"kind": "crate"}), json!([]), json!([]));
+            rec_v3["audit"]["canonicalRoot"] = json!(root);
+            rec_v3["audit"]["mirProfileVersion"] = json!(3);
+            assert!(is_profile_v2_receipt(&rec_v3), "expected is_profile_v2=true for {root} v3");
 
             let mut rec_v1 = sample_success_receipt(json!({"kind": "crate"}), json!([]), json!([]));
             rec_v1["audit"]["canonicalRoot"] = json!(root);

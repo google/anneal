@@ -262,6 +262,11 @@ pub struct Args {
     /// `configuration.pruned_native_libraries`.
     #[arg(long, conflicts_with_all = ["scope", "stdlib_crate"])]
     allow_pruned_native_libraries: bool,
+    /// Opt-in experimental Profile v3 Tree Borrows MIR capture
+    /// (`mirProfileVersion := 3`), relaxing Profile v2's static
+    /// ref/raw-pointer mixing and `*const -> *mut` refusals.
+    #[arg(long, conflicts_with = "stdlib_crate")]
+    experimental_tree_borrows: bool,
 }
 
 fn parse_nonzero_usize(raw: &str) -> Result<usize, String> {

@@ -1254,6 +1254,344 @@ noncomputable def evalStepV2Choice (p : Program) (_c : Choice) (s : State) :
     StepResult State TerminalOut :=
   evalStepV2 p s
 
+
+/-! ### Cluster: CallsTermV2 — Tree Borrows Call & Terminator Hooks -/
+
+/-- Release protector frame `frameId`, deallocate callee stack locals, and
+purge freed stack allocations from `memTags`. -/
+noncomputable def tbExitFrameAndClean (st : StateTb) (frameId : Nat)
+    (slots : List LocalSlot) : Except FaultKind StateTb :=
+  match miriExitCallFrame st.mem st.tbState frameId with
+  | .err _ _ => .error .undefined
+  | .ok tb' =>
+    match deallocateFrameLocalsV2 st.mem slots with
+    | .error k => .error k
+    | .ok mem1 =>
+      let tags1 :=
+        (frameLocalAllocIds slots).foldl (fun acc aid => tbClearAllocTags aid acc)
+          st.memTags
+      .ok { st with tbState := tb', mem := mem1, memTags := tags1 }
+
+/-- Static admission of a non-external callee for Tree Borrows calls
+(lifts `!bodyMixesRefsAndRawPtrsV2` while enforcing
+`!bodyMixesHeapHandleAndRawPtrTb`). -/
+noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
+  !callee.isExternal && !callee.isUnsafe && !callee.basicBlocks.isEmpty &&
+    Nat.blt callee.argumentCount callee.locals.length &&
+    storageAnnotationsInBounds callee && discriminantTypesValidV2 callee &&
+    castTypesValid callee && assertConditionTypesValid callee &&
+    callee.locals.all isSupportedTbLocalTy &&
+    !bodyMixesHeapHandleAndRawPtrTb callee &&
+    bodyFakeAddressOfValidV2 callee && !bodyHasNestedRefSignatureV2 callee &&
+    callee.locals.all (recTyWfV2 Option.none)
+
+/-- Evaluate intra-crate call under Tree Borrows (pushing protector frame
+and retagging arguments with `.fnEntry`). -/
+noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
+    (callerBody : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (args : List Operand) (dst : Place)
+    (target : Option BasicBlockId) (unwind : UnwindAction) :
+    StepResult StateTb TerminalOut :=
+  match target, unwind with
+  | Option.none, _ | Option.some _, .cleanup _ => .fault .unsupported
+  | Option.some _, _ =>
+    if !dst.projection.isEmpty || !moveDefinitelyDisjoint args dst ||
+        callInPlaceArgsV2 f.frame.locals args ||
+        localIsIndirectV2 f.frame.locals dst.localId then .fault .unsupported
+    else
+      match getElem? callerBody.locals dst.localId, getElem? p.bodies callee with
+      | Option.some dstTy, Option.some calleeBody =>
+        if !bodyCallAdmittedTb calleeBody ||
+            (bodyHasRawPtrLocalTb calleeBody &&
+              (f :: rest).any (fun fr =>
+                match getElem? p.bodies fr.frame.defId with
+                | Option.some b => b.locals.any tyHasHeapHandleTb
+                | Option.none => true)) then
+          .fault .unsupported
+        else
+          let paramTys := (calleeBody.locals.drop 1).take calleeBody.argumentCount
+          match getElem? calleeBody.locals 0 with
+          | Option.none => .fault .unsupported
+          | Option.some retTy =>
+            if !MirTy.beq retTy dstTy then .fault .unsupported
+            else
+              match evalArgOperandsTb callerBody.locals f.frame.locals
+                  f.localTags st args with
+              | .error k => .fault k
+              | .ok (typedArgs, argTags, locals1, lTags1, st1) =>
+                match getElem? locals1 dst.localId with
+                | Option.none => .fault .unsupported
+                | Option.some .dead => .fault .undefined
+                | Option.some _ =>
+                  let argVals := argValues typedArgs
+                  let calleeMeta := lookupBodyTbMeta callee progMeta.bodyMeta
+                  if !typedArgsMatchV2 typedArgs paramTys ||
+                      !checkArgsMatchV2 argVals paramTys then .fault .unsupported
+                  else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals ||
+                      ((calleeMeta.implicitWrites ||
+                          paramTys.any (fun t =>
+                            tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t)) &&
+                        !spansPairwiseDisjoint
+                          (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals)) then
+                    .fault .undefined
+                  else
+                    let calleeFid := st1.nextFrameId
+                    match miriBeginFrame st1.tbState calleeFid with
+                    | .err _ _ => .fault .undefined
+                    | .ok tbBegin =>
+                      let st2 := { st1 with nextFrameId := calleeFid + 1, tbState := tbBegin }
+                      match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
+                          1 paramTys argVals argTags with
+                      | .error k => .fault k
+                      | .ok (st3, retaggedArgTags) =>
+                        let calleeTb : FrameTb := {
+                          frameId := calleeFid
+                          frame := {
+                            defId := callee, blockIdx := 0, stmtIdx := 0
+                            locals := initLocalsLoop calleeBody argVals 0 calleeBody.locals
+                            retDst? := Option.some dst, retTarget? := target
+                          }
+                          localTags := tbInitCallLocalTags calleeBody.argumentCount
+                            retaggedArgTags 0 calleeBody.locals
+                        }
+                        .step { st3 with
+                          frames := calleeTb ::
+                            { f with
+                              frame := { f.frame with locals := locals1 }
+                              localTags := lTags1 } :: rest }
+      | _, _ => .fault .unsupported
+
+/-- Read local 0 (`_0`) for function return under Tree Borrows. -/
+noncomputable def tbReadRetLocal (st : StateTb) (retTy : MirTy) (f : FrameTb) :
+    Except FaultKind (Val × TbTagVal × StateTb) :=
+  match getElem? f.frame.locals 0 with
+  | Option.some (.immediate (Option.some v)) =>
+    .ok (v, (getElem? f.localTags 0).getD .none, st)
+  | Option.some (.immediate Option.none) | Option.some .dead
+  | Option.some (.partialTuple _) | Option.some (.movedEnumDiscr _) => .error .undefined
+  | Option.some (.indirect mplace) =>
+    match loadIndirectTb st retTy mplace (tbLookupRootTag mplace.allocId st.allocRootTags) with
+    | .ok (st1, Option.some v, tv) => .ok (v, tv, st1)
+    | .ok (_, Option.none, _) => .error .undefined
+    | .error k => .error k
+  | Option.none => .error .unsupported
+
+/-- Return from callee frame to caller under Tree Borrows (forward protector
+release on `f.frameId`, stack local cleanup, return tag write). -/
+noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (bb : BasicBlock) (f caller : FrameTb)
+    (rest : List FrameTb) (st : StateTb) : StepResult StateTb TerminalOut :=
+  if bb.cleanup then .fault .unsupported
+  else match getElem? body.locals 0 with
+  | Option.none => .fault .unsupported
+  | Option.some retTy =>
+    match tbReadRetLocal st retTy f with
+    | .error k => .fault k
+    | .ok (retVal, retTag, st1) =>
+      match tbExitFrameAndClean st1 f.frameId f.frame.locals with
+      | .error k => .fault k
+      | .ok st2 =>
+        let retMeta := lookupBodyTbMeta f.frame.defId progMeta.bodyMeta
+        if !entryRefsValidTb retMeta st2.mem 0 [retTy] [retVal] ||
+            !spansPairwiseDisjoint (tbEntryValueSpans retMeta st2.mem 0 [retTy] [retVal]) then
+          .fault .undefined
+        else
+          match tbReborrowVal st2 Option.none .default_ false retTy retVal retTag
+              (lookupLocalFacts 0 retMeta.localFacts) (lookupPointeeSize 0 retMeta.pointeeSizes) with
+          | .error k => .fault k
+          | .ok (st2', retTag') =>
+            match f.frame.retDst?, f.frame.retTarget?, activeFrameBody p caller.frame with
+            | Option.some dst, Option.some t, Option.some callerBody =>
+              match getElem? callerBody.basicBlocks caller.frame.blockIdx,
+                  getElem? callerBody.locals dst.localId with
+              | Option.some callerBb, Option.some dstTy =>
+                if !Nat.beq caller.frame.stmtIdx callerBb.statements.length ||
+                    !dst.projection.isEmpty then .fault .unsupported
+                else
+                  let resRes : Except FaultKind Val :=
+                    match callerBb.terminator, retVal with
+                    | .call _ _ _ _ _, _ => .ok retVal
+                    | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
+                    | _, _ => .error .unsupported
+                  match resRes with
+                  | .error k => .fault k
+                  | .ok resVal =>
+                    match writePlaceTb callerBody.locals caller.frame.locals caller.localTags
+                        st2' dst dstTy resVal retTag' with
+                    | .error k => .fault k
+                    | .ok (locals3, lTags3, st3) =>
+                      .step { st3 with
+                        frames := { caller with
+                          frame := { caller.frame with blockIdx := t, stmtIdx := 0, locals := locals3 }
+                          localTags := lTags3 } :: rest }
+              | _, _ => .fault .unsupported
+            | _, _, _ => .fault .unsupported
+
+/-- Resolve receiver `MiriTypeFacts` for a `CoreCallOp` (failing closed when a
+slice/`&str` receiver is projected and `tmeta.localFacts` is non-empty). -/
+noncomputable def tbCoreRecvFacts (tmeta : TbTypeMeta) (args : List Operand)
+    (typedArgs : List (MirTy × Val)) : Except FaultKind MiriTypeFacts :=
+  match args with
+  | .copy ⟨lid, []⟩ :: _ | .move ⟨lid, []⟩ :: _ => .ok (lookupLocalFacts lid tmeta.localFacts)
+  | _ =>
+    match typedArgs with
+    | (.ref _ (.slice _), _) :: _ | (.ref _ .str, _) :: _ =>
+      if tmeta.localFacts.isEmpty then .ok { isFreeze := true } else .error .unsupported
+    | _ => .ok { isFreeze := true }
+
+/-- Evaluate non-call terminator under Tree Borrows: handles root `.return_`
+(releasing `FnEntry` protectors) and returning `.coreCall` (TB tag propagation),
+delegating all other terminators to `evalTerminatorV2` after TB operand checks.
+-/
+noncomputable def evalTerminatorTb (tmeta : TbTypeMeta) (body : Body)
+    (bb : BasicBlock) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (panicStrategy : PanicStrategy) (hasLocalPanicHandler overflowChecks : Bool) :
+    StepResult StateTb TerminalOut :=
+  let liftV2Step (st' : StateTb) (lTags' : List TbTagVal) (clearDst : Option LocalId) :
+      StepResult StateTb TerminalOut :=
+    match evalTerminatorV2 body bb f.frame st.mem st.callerMem panicStrategy
+        hasLocalPanicHandler overflowChecks with
+    | .fault k => .fault k
+    | .done out => .done out
+    | .step s' =>
+      match s'.frames with
+      | [frame'] =>
+        let lTags2 :=
+          match clearDst with
+          | Option.some did => (setElem? lTags' did .none).getD lTags'
+          | Option.none => lTags'
+        .step { st' with
+          mem := s'.mem, frames := { f with frame := frame', localTags := lTags2 } :: rest }
+      | _ => .fault .unsupported
+  match bb.terminator with
+  | .return_ =>
+    if bb.cleanup then .fault .unsupported
+    else
+      match getElem? body.locals 0 with
+      | Option.none => .fault .unsupported
+      | Option.some retTy =>
+        match tbReadRetLocal st retTy f with
+        | .error k => .fault k
+        | .ok (retVal, retTag, st1) =>
+          match miriExitCallFrame st1.mem st1.tbState f.frameId with
+          | .err _ _ => .fault .undefined
+          | .ok tb' =>
+            let st2 : StateTb := { st1 with tbState := tb' }
+            if hasEscapingRodataPtr st2.callerMem st2.mem retTy retVal then
+              .fault .unsupported
+            else if !refsStayInCallerMem st2.callerMem retTy retVal ||
+                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] ||
+                !spansPairwiseDisjoint
+                  (tbEntryValueSpans tmeta st2.mem 0 [retTy] [retVal]) then
+              .fault .undefined
+            else
+              match tbReborrowVal st2 Option.none .default_ false retTy retVal
+                  retTag (lookupLocalFacts 0 tmeta.localFacts)
+                  (lookupPointeeSize 0 tmeta.pointeeSizes) with
+              | .error k => .fault k
+              | .ok _ =>
+                .done (.returned
+                  ⟨retVal, extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals⟩)
+  | .coreCall op args dst (Option.some target) unwind =>
+    if !dst.projection.isEmpty ||
+        !coreCallOperandsAdmittedV2 f.frame.locals op args dst then
+      .fault .unsupported
+    else if !moveDefinitelyDisjoint args dst ||
+        callInPlaceArgsV2 f.frame.locals args ||
+        localIsIndirectV2 f.frame.locals dst.localId then
+      .fault .unsupported
+    else
+      match getElem? body.locals dst.localId with
+      | Option.none => .fault .unsupported
+      | Option.some dstTy =>
+        match evalArgOperandsTb body.locals f.frame.locals f.localTags st args with
+        | .error k => .fault k
+        | .ok (typedArgs, argTags, locals1, lTags1, st1) =>
+          match getElem? locals1 dst.localId with
+          | Option.none => .fault .unsupported
+          | Option.some .dead => .fault .undefined
+          | Option.some _ =>
+            match tbCoreRecvFacts tmeta args typedArgs with
+            | .error k => .fault k
+            | .ok recvFacts =>
+            let (out, resTag, st2) :=
+              execCoreCallTb tmeta dst.localId recvFacts st1 op typedArgs
+                argTags dstTy
+            match out with
+            | .fault k => .fault k
+            | .panicked =>
+              match evalCorePanicAbort panicStrategy unwind
+                  (extractCallerMemory st2.callerMem st2.mem) hasLocalPanicHandler with
+              | .done o => .done o
+              | .fault k => .fault k
+              | .step _ => .fault .unsupported
+            | .ok resVal mem2 =>
+              match writePlaceTb body.locals locals1 lTags1 { st2 with mem := mem2 }
+                  dst dstTy resVal resTag with
+              | .error k => .fault k
+              | .ok (locals2, lTags2, st3) =>
+                jumpToBlockTb
+                  { f with
+                    frame := { f.frame with locals := locals2 }
+                    localTags := lTags2 }
+                  rest st3 target
+  | .coreCall .panicAbort args dst Option.none _ =>
+    if !dst.projection.isEmpty || callInPlaceArgsV2 f.frame.locals args then
+      .fault .unsupported
+    else
+      match getElem? body.locals dst.localId, getElem? f.frame.locals dst.localId with
+      | Option.some .never, Option.some (.immediate _)
+      | Option.some .never, Option.some (.indirect _) =>
+        match evalArgOperandsTb body.locals f.frame.locals f.localTags st args with
+        | .error k => .fault k
+        | .ok (typedArgs, argTags, _, _, st1) =>
+          match tbCoreRecvFacts tmeta args typedArgs with
+          | .error k => .fault k
+          | .ok recvFacts =>
+            let tbCheck : Except FaultKind StateTb :=
+              match typedArgs, argTags with
+              | [(.ref .shared .str, .slicePtr p len)], t0 :: _ =>
+                match tbBeginTransientSliceCall tmeta recvFacts st1
+                    (.ref .shared .str) (.slicePtr p len) t0 with
+                | .error k => .error k
+                | .ok (fid, st2, selfTag) =>
+                  match tbAccessMem st2 p.allocId (tbExtractPtrTag? selfTag)
+                      p.offsetBytes.toNat len.toNat .read with
+                  | .error k => .error k
+                  | .ok st3 =>
+                    match miriExitCallFrame st3.mem st3.tbState fid with
+                    | .err _ _ => .error .undefined
+                    | .ok tbEnd => .ok { st3 with tbState := tbEnd }
+              | _, _ => .ok st1
+            match tbCheck with
+            | .error k => .fault k
+            | .ok _ =>
+              match evalTerminatorV2 body bb f.frame st.mem st.callerMem panicStrategy
+                  hasLocalPanicHandler overflowChecks with
+              | .fault k => .fault k
+              | .done out => .done out
+              | .step _ => .fault .unsupported
+      | _, _ => .fault .unsupported
+  | .goto _ | .unreachable | .unwindResume => liftV2Step st f.localTags Option.none
+  | .switchInt d _ | .assert d _ _ _ _ =>
+    match evalPrimitiveOperandTb body.locals f.frame.locals f.localTags st d with
+    | .error k => .fault k
+    | .ok (_, _, lTags1, st1) => liftV2Step st1 lTags1 Option.none
+  | .sysrootCall op args dst (Option.some target) unwind =>
+    if !dst.projection.isEmpty || localIsIndirectV2 f.frame.locals dst.localId ||
+        !moveDefinitelyDisjoint args dst || callInPlaceArgsV2 f.frame.locals args then
+      .fault .unsupported
+    else if !callTargetAdmitted body bb (sysrootNumBody op) args dst
+        (Option.some target) unwind then
+      .fault .unsupported
+    else
+      match evalArgOperandsTb body.locals f.frame.locals f.localTags st args with
+      | .error k => .fault k
+      | .ok (_, _, _, lTags1, st1) => liftV2Step st1 lTags1 (Option.some dst.localId)
+  | .drop _ _ _ | .callVia _ _ _ _ _ _ | .coreCall _ _ _ Option.none _
+  | .sysrootCall _ _ _ Option.none _ | .call _ _ _ _ _ | .callNe _ _ _ _ _
+  | .unsupported => .fault .unsupported
+
 end Trusted.MirSemantics
 
 end

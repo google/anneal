@@ -1596,3 +1596,227 @@ fn external_stub_body_validates_signature_and_selects_profile_v2() {
         .is_err()
     );
 }
+
+#[test]
+fn tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refuses() {
+    let u64_ty = Ty::Int(IntTy {
+        width: IntWidth::I64,
+        signed: false,
+    });
+    let mut_ref_u64 = Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(u64_ty.clone()),
+    };
+    let const_ptr_u64 = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(u64_ty.clone()),
+    };
+    let mut_ptr_u64 = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(u64_ty.clone()),
+    };
+    let shared_ref_u64 = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(u64_ty.clone()),
+    };
+    let locals = vec![
+        u64_ty.clone(),
+        mut_ref_u64,
+        const_ptr_u64.clone(),
+        mut_ptr_u64.clone(),
+        shared_ref_u64,
+    ];
+    let blocks = vec![Block {
+        statements: vec![
+            Statement::Assign {
+                local: 2,
+                value: Rvalue::AddressOf {
+                    mutability: Mutability::Shared,
+                    place: Place {
+                        local: 1,
+                        projection: vec![PlaceElem::Deref],
+                    },
+                },
+            },
+            Statement::Assign {
+                local: 3,
+                value: Rvalue::Cast {
+                    cast_kind: CastKind::PtrToPtr,
+                    operand: Operand::Copy { local: 2 },
+                    ty: mut_ptr_u64.clone(),
+                },
+            },
+            Statement::Assign {
+                local: 4,
+                value: Rvalue::Ref {
+                    mutability: Mutability::Shared,
+                    place: Place {
+                        local: 3,
+                        projection: vec![PlaceElem::Deref],
+                    },
+                },
+            },
+            Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::CopyPlace {
+                        place: Place {
+                            local: 4,
+                            projection: vec![PlaceElem::Deref],
+                        },
+                    },
+                    with_retag: false,
+                },
+            },
+        ],
+        terminator: Terminator::Ret,
+    }];
+    // Default Profile v2 refuses mixed ref+raw locals
+    assert!(Body::try_new_with_mode(
+        1,
+        true,
+        locals.clone(),
+        blocks.clone(),
+        "test::tb_mix".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::NoAliasingV2,
+    )
+    .is_err());
+    // Experimental TreeBorrowsV3 admits and stamps mirProfileVersion = 3
+    let tb_body = Body::try_new_with_mode(
+        1,
+        true,
+        locals,
+        blocks,
+        "test::tb_mix".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::TreeBorrowsV3,
+    )
+    .unwrap();
+    // Program::try_new (NoAliasingV2) must reject TreeBorrowsV3 bodies
+    assert!(Program::try_new(
+        Scope::Crate {
+            excluded_traits: BTreeSet::new(),
+        },
+        vec![tb_body.clone()],
+    )
+    .is_err());
+    let prog = Program::try_new_with_aliasing_mode(
+        Scope::Crate {
+            excluded_traits: BTreeSet::new(),
+        },
+        false,
+        PanicStrategy::Unwind,
+        false,
+        AliasingMode::TreeBorrowsV3,
+        vec![tb_body],
+    )
+    .unwrap();
+    assert_eq!(prog.mir_profile_version(), 3);
+
+    // TreeBorrowsV3 also admits structs carrying raw-pointer fields
+    // (`WriteBackOnDrop` shape).
+    let unalign_ty = Ty::Struct(
+        StructTy::try_new(9101, 8, 3, vec![0], vec![u64_ty.clone()]).unwrap(),
+    );
+    let wb_fields = vec![
+        u64_ty.clone(),
+        Ty::RawPtr {
+            mutability: Mutability::Mut,
+            pointee: Box::new(unalign_ty),
+        },
+    ];
+    assert!(StructTy::try_new(9102, 16, 3, vec![0, 8], wb_fields.clone()).is_err());
+    let wb_ty = Ty::Struct(
+        StructTy::try_new_tb(9102, 16, 3, vec![0, 8], wb_fields).unwrap(),
+    );
+    assert!(wb_ty.is_supported_tb_local());
+    let ref_wb_ty = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(wb_ty),
+    };
+    assert!(!ref_wb_ty.is_supported_v2_local());
+    assert!(ref_wb_ty.is_supported_tb_local());
+
+    // StructTy::try_new_tb refuses Vec/Box fields and raw pointers to them.
+    let u8_ty = Ty::Int(IntTy {
+        width: IntWidth::I8,
+        signed: false,
+    });
+    let vec_u8 = Ty::Vec {
+        elem: Box::new(u8_ty.clone()),
+    };
+    let box_u8 = Ty::Box {
+        pointee: Box::new(u8_ty),
+    };
+    assert!(StructTy::try_new_tb(
+        9103,
+        32,
+        3,
+        vec![0, 8],
+        vec![mut_ptr_u64.clone(), vec_u8.clone()],
+    )
+    .is_err());
+    assert!(StructTy::try_new_tb(
+        9104,
+        8,
+        3,
+        vec![0],
+        vec![Ty::RawPtr {
+            mutability: Mutability::Mut,
+            pointee: Box::new(box_u8),
+        }],
+    )
+    .is_err());
+
+    // TreeBorrowsV3 refuses mixing a Vec/Box-bearing struct (or ref to it)
+    // with any non-fake raw-pointer local, both on bodies and stubs.
+    let s_with_vec = Ty::Struct(
+        StructTy::try_new(
+            9105,
+            32,
+            3,
+            vec![0, 8],
+            vec![u64_ty, vec_u8.clone()],
+        )
+        .unwrap(),
+    );
+    assert!(Body::try_new_with_mode(
+        1,
+        true,
+        vec![
+            Ty::Unit,
+            Ty::Ref {
+                mutability: Mutability::Mut,
+                pointee: Box::new(s_with_vec),
+            },
+            mut_ptr_u64.clone(),
+        ],
+        vec![Block {
+            statements: vec![],
+            terminator: Terminator::Ret,
+        }],
+        "test::tb_heap_raw_mix".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::TreeBorrowsV3,
+    )
+    .is_err());
+    assert!(Body::try_new_external_stub_with_mode(
+        2,
+        true,
+        vec![
+            Ty::Unit,
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(vec_u8),
+            },
+            mut_ptr_u64,
+        ],
+        "test::tb_stub_heap_raw_mix".into(),
+        AliasingMode::TreeBorrowsV3,
+    )
+    .is_err());
+}

@@ -266,6 +266,9 @@
       "path": "theory/Anneal/MirWp/Scalars.lean"
     },
     {
+      "path": "theory/Anneal/MirWp/TbFraming.lean"
+    },
+    {
       "path": "theory/Anneal/MirWp/V2Memory.lean"
     },
     {

@@ -1,0 +1,465 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+prelude
+import Init.NotationExtra
+import Trusted.MirAst
+import Trusted.MirModel
+import Trusted.MirSemantics.Memory
+import Trusted.MirSemantics.TreeBorrows
+import Trusted.MirSemantics.State
+import Trusted.MirSemantics.Step
+
+/-!
+# Negative Refutations for Profile v3 Tree Borrows `State`/`Step` Guards
+
+Exercises key Tree Borrows execution-hook soundness and fail-closed admission
+guards in `Trusted.MirSemantics.State` and `Trusted.MirSemantics.Step`:
+
+- `tbAccessMem`: missing provenance tag (`tagOpt = none`) on a backed
+  allocation faults `.undefined`.
+- `initStateTbWith`: invalid entry reference (`!entryRefsValidTb`) faults
+  `.undefined`.
+- `evalTerminatorTb` (`.coreCall`): enforces `coreCallOperandsAdmittedV2`
+  (rejecting `mem::replace` when `dst` is `.indirect`).
+- `evalTerminatorTb` (root `.return_`): rejects overlapping returned `&mut`
+  values (`!spansPairwiseDisjoint`) and rejects missing protector frames
+  (`miriExitCallFrame` error) as `.undefined`.
+-/
+
+namespace GuardMutation
+
+open Trusted.MirAst Trusted.MirSemantics
+
+private noncomputable def emptyTbState : StateTb :=
+  { frames := []
+    nextFrameId := 1
+    nextTag := 1
+    tbState := { frames := [], allocTrees := [] }
+    memTags := []
+    allocRootTags := []
+    callerMem := ⟨[]⟩
+    mem := { nextAllocId := 1, allocations := [] } }
+
+/-- Guard `tb_access_mem_none_tag_ub`: backed allocation access with
+`tagOpt = none` must fault `.undefined`. -/
+theorem refute_tb_access_mem_none_tag_ub :
+    tbAccessMem emptyTbState (some 1) none 0 1 .read = .error .undefined :=
+  rfl
+
+private def badRefProg : Program :=
+  { scope := .unit
+    pointerWidthBits := 64
+    mirProfileVersion := 3
+    entryDefId := 0
+    bodies := [{
+      argumentCount := 1
+      isUnsafe := false
+      identity := "guard::tb_bad_ref"
+      locals := [.unit, .ref .shared (.int .i32 false)]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+    }] }
+
+private def badRefAlloc : Allocation :=
+  { allocId := 1
+    alignLog2 := 2
+    mutability := .mut
+    bytes := List.replicate 8 (AllocByte.init 0 none)
+    live := true }
+
+private def badRefQuery : Query :=
+  { args := [.ptr ⟨some 1, 1, .isize⟩], callerMem := ⟨[badRefAlloc]⟩ }
+
+/-- Guard `tb_init_state_rejects_bad_entry_refs`: `initStateTbWith` rejects
+misaligned entry references (even when live and in-bounds for retagging) as
+`.error .undefined`. -/
+theorem refute_tb_init_state_rejects_bad_entry_refs :
+    initStateTbWith badRefProg { bodyMeta := [] } badRefQuery =
+      .error .undefined :=
+  rfl
+
+private def coreCallIndirectDstBody : Body :=
+  { argumentCount := 0
+    isUnsafe := false
+    identity := "guard::tb_core_call_dst"
+    locals := [
+      .box (.int .i8 false),
+      .ref .mut (.box (.int .i8 false)),
+      .box (.int .i8 false)
+    ]
+    basicBlocks := [{
+      statements := []
+      terminator :=
+        .coreCall (.memReplace (.box (.int .i8 false)))
+          [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_
+    }] }
+
+private def coreCallIndirectFrame : FrameTb :=
+  { frameId := 1
+    frame := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate none, .immediate none, .immediate none]
+    }
+    localTags := [.none, .none, .none] }
+
+/-- Guard `tb_core_call_operands_admitted`: `evalTerminatorTb` `.coreCall`
+fails closed `.fault .unsupported` when `coreCallOperandsAdmittedV2` is false
+(here `mem::replace` copying a `Box<u8>` operand). -/
+theorem refute_tb_core_call_operands_admitted :
+    evalTerminatorTb { localFacts := [] } coreCallIndirectDstBody
+        { statements := []
+          terminator :=
+            .coreCall (.memReplace (.box (.int .i8 false)))
+              [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ }
+        coreCallIndirectFrame [] emptyTbState .unwind false false =
+      .fault .unsupported :=
+  rfl
+
+private def overlapRetTy : MirTy :=
+  .tuple [.ref .mut (.int .i8 false), .ref .mut (.int .i8 false)]
+
+private def overlapRetAlloc : Allocation :=
+  { allocId := 1
+    alignLog2 := 0
+    mutability := .mut
+    bytes := [AllocByte.init 7 none]
+    live := true }
+
+private def overlapRetBody : Body :=
+  { argumentCount := 0
+    isUnsafe := true
+    identity := "guard::tb_overlap_ret"
+    locals := [overlapRetTy]
+    basicBlocks := [{ statements := [], terminator := .return_ }] }
+
+private def overlapRetFrame : FrameTb :=
+  { frameId := 1
+    frame := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate (some (.tuple [
+        .ptr ⟨some 1, 0, .isize⟩,
+        .ptr ⟨some 1, 0, .isize⟩]))]
+    }
+    localTags := [.seq [.ptrTag (some 1), .ptrTag (some 1)]] }
+
+private noncomputable def overlapRetState : StateTb :=
+  { frames := [overlapRetFrame]
+    nextFrameId := 2
+    nextTag := 2
+    tbState :=
+      miriInitAllocTree
+        { frames := [{ frameId := 1, protectedTags := [] }], allocTrees := [] }
+        1 1 1
+    memTags := []
+    allocRootTags := [(1, 1)]
+    callerMem := ⟨[overlapRetAlloc]⟩
+    mem := { nextAllocId := 2, allocations := [overlapRetAlloc] } }
+
+/-- Guard `tb_root_return_rejects_overlapping_mut`: returning overlapping
+`(&mut u8, &mut u8)` from root `.return_` must fault `.undefined`. -/
+theorem refute_tb_root_return_rejects_overlapping_mut :
+    evalTerminatorTb { localFacts := [] } overlapRetBody
+        { statements := [], terminator := .return_ }
+        overlapRetFrame [] overlapRetState .unwind false false =
+      .fault .undefined :=
+  rfl
+
+private def unitRetBody : Body :=
+  { argumentCount := 0
+    isUnsafe := false
+    identity := "guard::tb_missing_frame_ret"
+    locals := [.unit]
+    basicBlocks := [{ statements := [], terminator := .return_ }] }
+
+private def unitRetFrame : FrameTb :=
+  { frameId := 99
+    frame := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate (some .unit)]
+    }
+    localTags := [.none] }
+
+/-- Guard `tb_root_return_exits_call_frame`: root `.return_` with a missing
+protector frame id must fault `.undefined` via `miriExitCallFrame`. -/
+theorem refute_tb_root_return_exits_call_frame :
+    evalTerminatorTb { localFacts := [] } unitRetBody
+        { statements := [], terminator := .return_ }
+        unitRetFrame [] emptyTbState .unwind false false =
+      .fault .undefined :=
+  rfl
+
+private def disabledRetBody : Body :=
+  { argumentCount := 0
+    isUnsafe := false
+    identity := "guard::tb_disabled_ret"
+    locals := [.ref .mut (.int .i8 false)]
+    basicBlocks := [{ statements := [], terminator := .return_ }] }
+
+private def disabledRetFrame : FrameTb :=
+  { frameId := 1
+    frame := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+    }
+    localTags := [.ptrTag (some 2)] }
+
+private noncomputable def disabledRetState : StateTb :=
+  { frames := [disabledRetFrame]
+    nextFrameId := 2
+    nextTag := 3
+    tbState := {
+      frames := [{ frameId := 1, protectedTags := [] }]
+      allocTrees := [{
+        allocId := 1
+        tree := [
+          { tag := 1, parent := none, children := [2] },
+          { tag := 2, parent := some 1, children := [] }
+        ]
+        segments := [{
+          offset := 0
+          size := 1
+          entries := [
+            { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+            { tag := 2, loc := { perm := .disabled, accessed := true, sifa := .none } }
+          ]
+        }]
+      }]
+    }
+    memTags := []
+    allocRootTags := [(1, 1)]
+    callerMem := ⟨[overlapRetAlloc]⟩
+    mem := { nextAllocId := 2, allocations := [overlapRetAlloc] } }
+
+/-- Guard `tb_root_return_retags_ret_val`: returning a `.disabled` `&mut u8`
+from root `.return_` must fault `.undefined` via `tbReborrowVal`. -/
+theorem refute_tb_root_return_retags_ret_val :
+    evalTerminatorTb { localFacts := [] } disabledRetBody
+        { statements := [], terminator := .return_ }
+        disabledRetFrame [] disabledRetState .unwind false false =
+      .fault .undefined :=
+  rfl
+
+private def vecOverlapProg : Program :=
+  { scope := .unit
+    pointerWidthBits := 64
+    mirProfileVersion := 3
+    entryDefId := 0
+    bodies := [{
+      argumentCount := 2
+      isUnsafe := false
+      identity := "guard::tb_vec_overlap"
+      locals := [.unit, .vec (.int .i8 false), .ref .shared (.int .i8 false)]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+    }] }
+
+private def vecOverlapQuery : Query :=
+  { args := [
+      .vec ⟨some 1, 0, .isize⟩ 1 1,
+      .ptr ⟨some 1, 0, .isize⟩
+    ]
+    callerMem := ⟨[overlapRetAlloc]⟩ }
+
+/-- Guard `tb_init_state_rejects_vec_overlap`: `initStateTbWith` rejects
+overlapping `(Vec<u8>, &u8)` entry arguments as `.error .undefined` even when
+`implicitWrites = false`. -/
+theorem refute_tb_init_state_rejects_vec_overlap :
+    initStateTbWith vecOverlapProg
+        { bodyMeta := [(0, { implicitWrites := false })] } vecOverlapQuery =
+      .error .undefined :=
+  rfl
+
+private def nestedHeapOverlapProg : Program :=
+  { scope := .unit
+    pointerWidthBits := 64
+    mirProfileVersion := 3
+    entryDefId := 0
+    bodies := [{
+      argumentCount := 2
+      isUnsafe := false
+      identity := "guard::tb_nested_heap_overlap"
+      locals := [
+        .unit,
+        .ref .mut (.box (.int .i8 false)),
+        .ref .shared (.int .i8 false)
+      ]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+    }] }
+
+private def nestedBoxSlotAlloc : Allocation :=
+  { allocId := 2
+    alignLog2 := 3
+    mutability := .mut
+    bytes := List.replicate 8 (AllocByte.init 0 (some 1))
+    live := true }
+
+private def nestedHeapOverlapQuery : Query :=
+  { args := [
+      .ptr ⟨some 2, 0, .isize⟩,
+      .ptr ⟨some 1, 0, .isize⟩
+    ]
+    callerMem := ⟨[overlapRetAlloc, nestedBoxSlotAlloc]⟩ }
+
+/-- Guard `tb_init_state_rejects_nested_heap_overlap`: `initStateTbWith`
+rejects `(&mut Box<u8>, &u8)` whose nested heap buffer aliases the `&u8`
+argument as `.error .undefined` even when `implicitWrites = false`. -/
+theorem refute_tb_init_state_rejects_nested_heap_overlap :
+    initStateTbWith nestedHeapOverlapProg
+        { bodyMeta := [(0, { implicitWrites := false })] }
+        nestedHeapOverlapQuery =
+      .error .undefined :=
+  rfl
+
+private def sliceLenIndirectDstBody : Body :=
+  { argumentCount := 0
+    isUnsafe := false
+    identity := "guard::tb_core_call_indirect_dst"
+    locals := [.int .isize false, .ref .shared (.slice (.int .i8 false))]
+    basicBlocks := [{
+      statements := []
+      terminator :=
+        .coreCall .sliceLen [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_
+    }] }
+
+private def sliceLenIndirectFrame : FrameTb :=
+  { frameId := 1
+    frame := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.indirect ⟨1, 0⟩, .immediate none]
+    }
+    localTags := [.none, .none] }
+
+/-- Guard `tb_core_call_rejects_indirect_dst`: `evalTerminatorTb` `.coreCall`
+fails closed `.fault .unsupported` when `dst` is an `.indirect` stack slot
+(even for ops admitted by `coreCallOperandsAdmittedV2` such as `.sliceLen`). -/
+theorem refute_tb_core_call_rejects_indirect_dst :
+    evalTerminatorTb { localFacts := [] } sliceLenIndirectDstBody
+        { statements := []
+          terminator :=
+            .coreCall .sliceLen [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_ }
+        sliceLenIndirectFrame [] emptyTbState .unwind false false =
+      .fault .unsupported :=
+  rfl
+
+private def sysrootInPlaceBody : Body :=
+  { argumentCount := 0
+    isUnsafe := false
+    identity := "guard::tb_sysroot_inplace_arg"
+    locals := [.int .i8 false, .int .i8 false, .int .i8 false]
+    basicBlocks := [{
+      statements := []
+      terminator :=
+        .sysrootCall { kind := .wrappingAdd, width := .i8, signed := false }
+          [.move ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_
+    }] }
+
+private def sysrootInPlaceFrame : FrameTb :=
+  { frameId := 1
+    frame := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate none, .indirect ⟨1, 0⟩, .immediate none]
+    }
+    localTags := [.none, .none, .none] }
+
+/-- Guard `tb_sysroot_call_rejects_inplace_args`: `evalTerminatorTb`
+`.sysrootCall` fails closed `.fault .unsupported` when an argument moves an
+`.indirect` local (`callInPlaceArgsV2`). -/
+theorem refute_tb_sysroot_call_rejects_inplace_args :
+    evalTerminatorTb { localFacts := [] } sysrootInPlaceBody
+        { statements := []
+          terminator :=
+            .sysrootCall { kind := .wrappingAdd, width := .i8, signed := false }
+              [.move ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ }
+        sysrootInPlaceFrame [] emptyTbState .unwind false false =
+      .fault .unsupported :=
+  rfl
+
+private def tbExecHeapRawMixBody : Body :=
+  { argumentCount := 0
+    isUnsafe := false
+    identity := "guard::tb_exec_heap_raw_mix"
+    locals := [.unit, .vec (.int .i8 false), .rawPtr .mut (.int .i64 false)]
+    basicBlocks := [{ statements := [], terminator := .return_ }] }
+
+private def tbExecHeapRawMixProg : Program :=
+  { scope := .unit
+    bodies := [tbExecHeapRawMixBody]
+    entryDefId := 0
+    pointerWidthBits := 64
+    mirProfileVersion := 3 }
+
+/-- Guard `tb_init_state_rejects_heap_handle_raw_ptr_mix`: `initStateTbWith`
+fails closed `.error .unsupported` when the entry body mixes a `Vec` local with
+a raw pointer local. -/
+theorem refute_tb_init_state_rejects_heap_handle_raw_ptr_mix :
+    initStateTbWith tbExecHeapRawMixProg { bodyMeta := [] }
+        { args := [], callerMem := ⟨[]⟩ } =
+      .error .unsupported :=
+  rfl
+
+/-- Guard `tb_call_rejects_heap_handle_raw_ptr_mix`: `bodyCallAdmittedTb`
+rejects a callee mixing a `Vec` local with a raw pointer local. -/
+theorem refute_tb_call_rejects_heap_handle_raw_ptr_mix :
+    bodyCallAdmittedTb tbExecHeapRawMixBody = false :=
+  rfl
+
+private def tbCallerHeapBody : Body :=
+  { argumentCount := 0
+    isUnsafe := false
+    identity := "guard::tb_caller_heap"
+    locals := [.unit, .vec (.int .i8 false)]
+    basicBlocks := [{
+      statements := []
+      terminator := .call 1 [] ⟨0, []⟩ (some 0) .continue_
+    }] }
+
+private def tbCalleeRawBody : Body :=
+  { argumentCount := 0
+    isUnsafe := false
+    identity := "guard::tb_callee_raw"
+    locals := [.unit, .rawPtr .mut (.int .i64 false)]
+    basicBlocks := [{ statements := [], terminator := .return_ }] }
+
+private def tbCrossHeapRawProg : Program :=
+  { scope := .unit
+    bodies := [tbCallerHeapBody, tbCalleeRawBody]
+    entryDefId := 0
+    pointerWidthBits := 64
+    mirProfileVersion := 3 }
+
+private def tbCallerHeapFrame : FrameTb :=
+  { frameId := 1
+    frame := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate none, .immediate none]
+    }
+    localTags := [.none, .none] }
+
+/-- Guard `tb_call_rejects_caller_heap_callee_raw`: `evalCallTb` fails closed
+`.fault .unsupported` when an active caller frame reaches a `Vec`/`Box` handle
+and the callee uses a raw pointer. -/
+theorem refute_tb_call_rejects_caller_heap_callee_raw :
+    evalCallTb { bodyMeta := [] } tbCrossHeapRawProg tbCallerHeapBody
+        tbCallerHeapFrame [] emptyTbState 1 [] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .unsupported :=
+  rfl
+
+end GuardMutation

@@ -251,14 +251,16 @@ fn capture_manifest_schema_config_and_source_binding_rejections() {
     for (s, ok_c, m, sc_i, src, msg) in [
         (4, true, 1, sc, "", "unexpected capture schema or compiler"),
         (5, false, 1, sc, "", "unexpected capture schema or compiler"),
+        (5, true, 0, sc, "", "unsupported captured MIR profile version 0"),
         (5, true, 3, sc, "", "unsupported captured MIR profile version 3"),
+        (5, true, 4, sc, "", "unsupported captured MIR profile version 4"),
         (5, true, 1, r#"{"kind":"selected_unit","roots":["other"]}"#, "", diff),
         (5, true, 1, sc, su, "compiler read an undeclared source"),
         (5, true, 1, sc, sd, "compiler read different source bytes"),
     ] {
         bad(&Cap::json(s, ok_c, m, "", sc_i, src), msg);
     }
-    for cfg in r#""crate_name":"wrong"|"crate_type":"bin"|"panic":"abort"|"overflow_checks":true|"target":"aarch64-unknown-linux-gnu"|"edition":"2021"|"cfg":["x"]|"env":{"K":"V"}"#.split('|') {
+    for cfg in r#""crate_name":"wrong"|"crate_type":"bin"|"panic":"abort"|"overflow_checks":true|"target":"aarch64-unknown-linux-gnu"|"edition":"2021"|"cfg":["x"]|"env":{"K":"V"}|"experimental_tree_borrows":true"#.split('|') {
         bad(&Cap::json(5, true, 1, &format!(",{cfg}"), sc, ""), diff);
     }
     // `cargo anneal verify` never requests `--extern` or

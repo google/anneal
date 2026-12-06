@@ -952,6 +952,16 @@ fn run_batch_main<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
 
 const FAST_CHECK_EXIT_CODE: u8 = 3;
 
+const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
+    experimental Profile v3 MIR semantics: Tree Borrows dynamic intra-body \
+    aliasing over caller memory, single-level references and raw pointers, \
+    little-endian byte order, reference validity, Unpin mutable reference \
+    disjointness, and Vec/Box unique heap-ownership forest checked at entry \
+    and return, and root-tagged caller raw pointers (retaining \
+    callerRawPtrAliasing until caller-side provenance narrowing is modeled); \
+    async Pass 2 lean-miri Tree Borrows correspondence is unbridged \
+    (OracleGrade.unbridged mir_profile_v3_tb)";
+
 const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     experimental Profile v2 MIR semantics: caller memory, single-level \
     references and raw pointers, little-endian byte order, and no \
@@ -2233,7 +2243,6 @@ impl Scope {
             }
         }
     }
-
     /// Return a copy of `self` with `assumed_stubs` cleared, matching the
     /// `program.scope` schema emitted by `anneal-rustc-capture` (which records
     /// `assumed_stubs` in `configuration.assumed_stubs` instead of
@@ -2251,12 +2260,14 @@ impl Scope {
             },
         }
     }
-    const fn root_theorem(&self, profile_version: u32) -> (&'static str, &'static str) {
+
+    const fn root_theorem(&self, profile_version: u32) -> Option<(&'static str, &'static str)> {
         match (self, profile_version) {
-            (Self::Crate { .. }, 2) => ("CrateTheoremV2", "CrateV2"),
-            (Self::SelectedUnit { .. }, 2) => ("UnitTheoremV2", "CrateV2"),
-            (Self::Crate { .. }, _) => ("CrateTheorem", "Crate"),
-            (Self::SelectedUnit { .. }, _) => ("UnitTheorem", "Crate"),
+            (Self::Crate { .. }, 2) => Some(("CrateTheoremV2", "CrateV2")),
+            (Self::SelectedUnit { .. }, 2) => Some(("UnitTheoremV2", "CrateV2")),
+            (Self::Crate { .. }, 1) => Some(("CrateTheorem", "Crate")),
+            (Self::SelectedUnit { .. }, 1) => Some(("UnitTheorem", "Crate")),
+            _ => None,
         }
     }
 
@@ -5440,7 +5451,10 @@ fn run_capture_process(
     let manifest = parse_capture_receipt(&capture_bytes)?;
     // Authenticate configuration and scope before compiling any authored
     // Lean. A valid theorem about another target or a narrower selection
-    // cannot satisfy this request.
+    // cannot satisfy this request. Default `cargo-anneal verify` requests do
+    // not pass `--experimental-tree-borrows`, so captured Profile v3 manifests
+    // and `configuration.experimental_tree_borrows` fail closed until a CLI
+    // opt-in flag is wired.
     if !matches!(manifest.program.mir_profile_version, 1 | 2) {
         return Err(error(
             "tool_failed",
@@ -5469,11 +5483,13 @@ fn run_capture_process(
         // a request that did not ask for it (or vice versa).
         || manifest.configuration.get("stdlib_crate").cloned()
             != compilation.stdlib_crate.map(|krate| json!(krate.as_str()))
-        // `cargo anneal verify` never passes `--extern` or
-        // `--allow-pruned-native-libraries` to capture, so a capture reporting
-        // either does not answer this request.
+        // `cargo anneal verify` never passes `--extern`,
+        // `--allow-pruned-native-libraries`, or `--experimental-tree-borrows`
+        // to capture, so a capture reporting any of them does not answer this
+        // request.
         || manifest.configuration.get("externs").is_some()
         || manifest.configuration.get("pruned_native_libraries").is_some()
+        || manifest.configuration.get("experimental_tree_borrows").is_some()
     {
         return Err(error(
             "tool_failed",
@@ -6957,7 +6973,18 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     let (root_name, crate_ctor_ty) = if is_envelope_request {
         request.scope.envelope_root_theorem()
     } else {
-        request.scope.root_theorem(manifest.program.mir_profile_version)
+        request.scope.root_theorem(manifest.program.mir_profile_version).ok_or_else(|| {
+            error(
+                "unsupported_profile",
+                "verification",
+                format!(
+                    "captured mir_profile_version {} requires an envelope specification \
+                     (`MirEnvelope`); legacy v1/v2 `UnitTheorem`/`CrateTheorem` roots only \
+                     support MIR profiles 1 and 2",
+                    manifest.program.mir_profile_version
+                ),
+            )
+        })?
     };
     let canonical_root_name = if is_envelope_request {
         format!("Trusted.Framework.{root_name}")
@@ -7183,6 +7210,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     let taint_reasons = taint_reason_strings(&taints);
     let status = request.scope.verified_status(!taints.is_empty());
     let profile_v2 = manifest.program.mir_profile_version == 2;
+    let profile_v3 = manifest.program.mir_profile_version == 3;
     let correspondence_provenance: Value = if args.allow_unpinned_lean {
         json!({
             "applicable": false,
@@ -7190,6 +7218,13 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
                 "unpinned Lean toolchain; bundled Pass 2 correspondence provenance \
                  applies only to pinned {TOOLCHAIN}"
             ),
+        })
+    } else if profile_v3 {
+        json!({
+            "applicable": false,
+            "reason": "bundled Pass 2 locked correspondence certifies arbitrary \
+                       targets under Profile v1 only; Profile v3 Tree Borrows \
+                       correspondence against pinned lean-miri is unbridged",
         })
     } else if profile_v2 {
         // Bundled Pass 2 correspondence certifies arbitrary targets under
@@ -7305,16 +7340,19 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // weaker for references passed to an `unsafe fn`, and ownership is a
     // library safety invariant, so the receipt states this narrowing
     // explicitly.
-    let semantics_assumption = if profile_v2 {
+    let semantics_assumption = if profile_v3 {
+        PROFILE_V3_TB_SEMANTICS_ASSUMPTION
+    } else if profile_v2 {
         PROFILE_V2_SEMANTICS_ASSUMPTION
     } else {
         "experimental pointer-free MIR semantics"
     };
     let mut assumptions: Vec<String> = vec!["faithful pinned compiler capture".to_owned()];
     // Without a candidate-tier module, the pointer-free semantics carries no
-    // `experimental` assumption. Profile v2's entry-validity narrowing bounds
-    // what results mean whatever the tier, so it is always recorded.
-    if profile_v2 || experimental {
+    // `experimental` assumption. Profile v2 and Profile v3 entry-validity
+    // narrowings bound what results mean whatever the tier, so they are always
+    // recorded.
+    if profile_v2 || profile_v3 || experimental {
         assumptions.push(semantics_assumption.to_owned());
     }
     assumptions.push(lean_assumption.clone());
@@ -7331,7 +7369,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     if request.compilation.panic == PanicStrategy::Abort
         && !manifest.program.has_local_panic_handler
     {
-        if profile_v2 {
+        if profile_v2 || profile_v3 {
             // With `--overflow-checks`, `evalAssertFailure` also aborts on
             // failed optional overflow checks, so the receipt must say so.
             assumptions.push(if request.compilation.overflow_checks {
@@ -11215,6 +11253,16 @@ mod tests {
             !PROFILE_V2_SEMANTICS_ASSUMPTION.contains("not yet excluded from aliasing"),
             "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
         );
+    }
+
+    #[test]
+    fn scope_root_theorem_rejects_profile_v3_legacy_roots() {
+        let crate_scope =
+            Scope::Crate { excluded_traits: BTreeSet::new(), assumed_stubs: BTreeSet::new() };
+        assert_eq!(crate_scope.root_theorem(1), Some(("CrateTheorem", "Crate")));
+        assert_eq!(crate_scope.root_theorem(2), Some(("CrateTheoremV2", "CrateV2")));
+        assert_eq!(crate_scope.root_theorem(3), None);
+        assert_eq!(crate_scope.envelope_root_theorem(), ("CrateMirEnvelopeTheorem", "MirEnvelope"));
     }
 
     #[test]

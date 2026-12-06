@@ -1115,4 +1115,35 @@ theorem refute_step_v2_ptr_cast_str_to_slice_unsized_elem :
      | _ => False) :=
   trivial
 
+private def tbDanglingRefAlloc : Allocation :=
+  { allocId := 1
+    alignLog2 := 0
+    mutability := .mut
+    bytes := [AllocByte.init 0 none]
+    live := false }
+
+private noncomputable def tbDanglingRefState : StateTb :=
+  { frames := []
+    nextFrameId := 1
+    nextTag := 1
+    tbState := { frames := [], allocTrees := [] }
+    memTags := []
+    allocRootTags := []
+    callerMem := ⟨[]⟩
+    mem := { nextAllocId := 2, allocations := [tbDanglingRefAlloc] } }
+
+/-- Guard `tb_address_of_ref_valid`: `evalAddressOfRvalueTb` rejects
+`&raw const (*r)` on a dangling reference as `.error .undefined`. -/
+theorem refute_tb_address_of_ref_valid :
+    evalAddressOfRvalueTb { localFacts := [] }
+        [.ref .shared (.int .i8 false)]
+        [.immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+        [.ptrTag (some 1)]
+        tbDanglingRefState
+        (.rawPtr .shared (.int .i8 false))
+        .shared
+        ⟨0, [.deref]⟩ =
+      .error .undefined :=
+  rfl
+
 end GuardMutation

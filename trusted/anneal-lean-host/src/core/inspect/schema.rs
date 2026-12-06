@@ -1758,10 +1758,10 @@ fn parse_success_receipt(
         && audit_obj.get("specWarnings").is_some_and(Value::is_array)
         && audit_obj.get("checkedAlternateProofs").is_some_and(Value::is_u64);
     if is_envelope_root {
-        if !matches!(audit_mir_profile_version, Some(1 | 2)) {
+        if !matches!(audit_mir_profile_version, Some(1..=3)) {
             violations.push(format!(
                 "envelope `audit.canonicalRoot` `{canonical_root}` requires \
-                 `audit.mirProfileVersion` in {{1, 2}} (got {audit_mir_profile_version:?})"
+                 `audit.mirProfileVersion` in {{1, 2, 3}} (got {audit_mir_profile_version:?})"
             ));
         }
         if spec_closure_sha256.is_none() {
@@ -1808,19 +1808,29 @@ fn parse_success_receipt(
     let is_v1_semantics = is_v1_root || (is_envelope_root && audit_mir_profile_version == Some(1));
     let is_v2_semantics =
         is_legacy_v2_root || (is_envelope_root && audit_mir_profile_version == Some(2));
+    let is_v3_semantics = is_envelope_root && audit_mir_profile_version == Some(3);
     let has_v2_assumption =
         assumptions.iter().any(|a| a.starts_with("experimental Profile v2 MIR semantics"));
+    let has_v3_assumption =
+        assumptions.iter().any(|a| a.starts_with("experimental Profile v3 MIR semantics"));
     if is_v2_semantics != has_v2_assumption {
         violations.push(format!(
             "audit.canonicalRoot `{canonical_root}` disagrees with Profile v2 `assumptions` \
              declaration"
         ));
     }
+    if is_v3_semantics != has_v3_assumption {
+        violations.push(format!(
+            "audit.canonicalRoot `{canonical_root}` disagrees with Profile v3 `assumptions` \
+             declaration"
+        ));
+    }
+    let profile_label = if is_v3_semantics { "Profile v3" } else { "Profile v2" };
     let has_v1_assumption =
         assumptions.iter().any(|a| a.starts_with("experimental pointer-free MIR semantics"));
-    if is_v2_semantics && has_v1_assumption {
+    if (is_v2_semantics || is_v3_semantics) && has_v1_assumption {
         violations.push(format!(
-            "Profile v2 `audit.canonicalRoot` `{canonical_root}` cannot retain Profile v1 \
+            "{profile_label} `audit.canonicalRoot` `{canonical_root}` cannot retain Profile v1 \
              pointer-free `assumptions`"
         ));
     }
@@ -1830,10 +1840,11 @@ fn parse_success_receipt(
             "pinned Profile v1 verification correspondence_provenance must omit `applicable: false`"
                 .into(),
         );
-    } else if !has_unpinned_taint && is_v2_semantics && prov_summary.applicable {
-        violations.push(
-            "Profile v2 verification expects correspondence_provenance.applicable == false".into(),
-        );
+    } else if !has_unpinned_taint && (is_v2_semantics || is_v3_semantics) && prov_summary.applicable
+    {
+        violations.push(format!(
+            "{profile_label} verification expects correspondence_provenance.applicable == false"
+        ));
     }
 
     let mut uses_sorry_ax = false;
@@ -6224,10 +6235,30 @@ pub(crate) mod tests {
         let ok_v1 = parse_and_validate_receipt(&serde_json::to_vec(&env_v1).unwrap()).unwrap();
         assert!(ok_v1.invariant_violations.is_empty(), "{:?}", ok_v1.invariant_violations);
 
+        let mut env_v3 = sample_envelope_v2_json();
+        env_v3["audit"]["mirProfileVersion"] = json!(3);
+        env_v3["assumptions"] = json!([
+            "faithful pinned compiler capture",
+            "experimental Profile v3 MIR semantics: Tree Borrows"
+        ]);
+        let ok_v3 = parse_and_validate_receipt(&serde_json::to_vec(&env_v3).unwrap()).unwrap();
+        assert!(ok_v3.invariant_violations.is_empty(), "{:?}", ok_v3.invariant_violations);
+
+        let mut bad_v3_assump = sample_envelope_v2_json();
+        bad_v3_assump["audit"]["mirProfileVersion"] = json!(3);
+        let e_v3_assump =
+            parse_and_validate_receipt(&serde_json::to_vec(&bad_v3_assump).unwrap()).unwrap();
+        assert!(
+            e_v3_assump
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("disagrees with Profile v3 `assumptions`"))
+        );
+
         let mut bad_ver = sample_envelope_v2_json();
-        bad_ver["audit"]["mirProfileVersion"] = json!(3);
-        let e_ver3 = parse_and_validate_receipt(&serde_json::to_vec(&bad_ver).unwrap()).unwrap();
-        assert!(e_ver3.invariant_violations.iter().any(|v| v.contains("mirProfileVersion")));
+        bad_ver["audit"]["mirProfileVersion"] = json!(4);
+        let e_ver4 = parse_and_validate_receipt(&serde_json::to_vec(&bad_ver).unwrap()).unwrap();
+        assert!(e_ver4.invariant_violations.iter().any(|v| v.contains("mirProfileVersion")));
 
         let mut legacy_extra = sample_success_json();
         legacy_extra["spec_closure_sha256"] = json!("d".repeat(64));

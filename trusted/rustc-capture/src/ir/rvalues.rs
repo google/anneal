@@ -492,6 +492,17 @@ pub(super) fn refuse_overflow_pair_pointee(pointee: &Ty, what: &str) -> Result<(
     Ok(())
 }
 
+/// Aliasing validation mode for MIR capture (`NoAliasingV2` is the default
+/// Profile v2 fail-closed mode; `TreeBorrowsV3` is opt-in experimental
+/// Profile v3 permitting mixed ref/raw-pointer locals, `*const -> *mut` casts,
+/// `&*raw`, and `&raw *ref` for `MirProfileV3Tb`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AliasingMode {
+    #[default]
+    NoAliasingV2,
+    TreeBorrowsV3,
+}
+
 /// Check static source, target, and destination typing for [`Rvalue::Cast`].
 ///
 /// `IntToInt` matches `cast_from_int_like` ("can take 'int-like' input type
@@ -519,7 +530,18 @@ pub(super) fn refuse_overflow_pair_pointee(pointee: &Ty, what: &str) -> Result<(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/cast.rs#L189-L218
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/cast.rs#L240-L256
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1499-L1500
+#[cfg(test)]
 pub(super) fn check_cast_types(kind: CastKind, src_ty: &Ty, cast_ty: &Ty, dst_ty: &Ty) -> Result<(), String> {
+    check_cast_types_for_mode(kind, src_ty, cast_ty, dst_ty, AliasingMode::NoAliasingV2)
+}
+
+pub(super) fn check_cast_types_for_mode(
+    kind: CastKind,
+    src_ty: &Ty,
+    cast_ty: &Ty,
+    dst_ty: &Ty,
+    mode: AliasingMode,
+) -> Result<(), String> {
     if cast_ty != dst_ty {
         return Err("cast target type disagrees with destination local".into());
     }
@@ -548,7 +570,7 @@ pub(super) fn check_cast_types(kind: CastKind, src_ty: &Ty, cast_ty: &Ty, dst_ty
                 mutability: Mutability::Mut,
                 ..
             },
-        ) => Err(format!(
+        ) if mode == AliasingMode::NoAliasingV2 => Err(format!(
             "PtrToPtr cast from {src_ty:?} to {cast_ty:?} is unsupported: \
              Profile v2 models no aliasing rules, so it refuses `*const T` to \
              `*mut T` casts, which could write to an immutable binding"

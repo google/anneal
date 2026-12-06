@@ -996,4 +996,105 @@ theorem refute_step_v2_moved_enum_discr_no_reread :
       .error .undefined :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+private def tbProvIndexAlloc : Allocation :=
+  { allocId := 1
+    alignLog2 := 3
+    mutability := .mut
+    bytes := List.replicate 8 (AllocByte.init 0 (some 1))
+    live := true }
+
+private noncomputable def tbProvIndexState : StateTb :=
+  { frames := []
+    nextFrameId := 2
+    nextTag := 2
+    tbState :=
+      miriInitAllocTree
+        { frames := [{ frameId := 1, protectedTags := [] }], allocTrees := [] }
+        1 1 8
+    memTags := []
+    allocRootTags := [(1, 1)]
+    callerMem := ⟨[]⟩
+    mem := { nextAllocId := 2, allocations := [tbProvIndexAlloc] } }
+
+/-- Guard `tb_index_proj_rejects_prov`: `tbTouchIndexProjs` rejects an indirect
+`usize` index local carrying pointer provenance with `.error .unsupported`. -/
+theorem refute_tb_index_proj_rejects_prov :
+    tbTouchIndexProjs [.int .isize false] [.indirect ⟨1, 0⟩] tbProvIndexState
+        [.index 0] =
+      .error .unsupported :=
+  rfl
+
+private def tbProvOptAlloc : Allocation :=
+  { allocId := 1
+    alignLog2 := 0
+    mutability := .mut
+    bytes := [AllocByte.init 1 (some 1), AllocByte.init 7 none]
+    live := true }
+
+private noncomputable def tbProvOptState : StateTb :=
+  { frames := []
+    nextFrameId := 2
+    nextTag := 2
+    tbState :=
+      miriInitAllocTree
+        { frames := [{ frameId := 1, protectedTags := [] }], allocTrees := [] }
+        1 1 2
+    memTags := []
+    allocRootTags := [(1, 1)]
+    callerMem := ⟨[]⟩
+    mem := { nextAllocId := 2, allocations := [tbProvOptAlloc] } }
+
+/-- Guard `tb_downcast_rejects_prov`: `projectMemoryPlaceTb` rejects an
+indirect `Option` downcast whose tag byte carries pointer provenance with
+`.error .unsupported`. -/
+theorem refute_tb_downcast_rejects_prov :
+    projectMemoryPlaceTb tbProvOptState 1 (some 1) 0
+        (.option (.int .i8 false)) []
+        [.downcast 1, .field 0 (.int .i8 false)] =
+      .error .unsupported :=
+  rfl
+
+private def tbMoveDeinitAlloc : Allocation :=
+  { allocId := 1
+    alignLog2 := 0
+    mutability := .mut
+    bytes := [AllocByte.init 7 none]
+    live := true }
+
+private noncomputable def tbMoveDeinitState : StateTb :=
+  { frames := []
+    nextFrameId := 2
+    nextTag := 3
+    tbState := {
+      frames := [{ frameId := 1, protectedTags := [(1, 2)] }]
+      allocTrees := [{
+        allocId := 1
+        tree := [
+          { tag := 1, parent := none, children := [2] },
+          { tag := 2, parent := some 1, children := [] }
+        ]
+        segments := [{
+          offset := 0
+          size := 1
+          entries := [
+            { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+            { tag := 2, loc := { perm := .reservedFrz false, accessed := true, sifa := .none } }
+          ]
+        }]
+      }]
+    }
+    memTags := []
+    allocRootTags := [(1, 1)]
+    callerMem := ⟨[]⟩
+    mem := { nextAllocId := 2, allocations := [tbMoveDeinitAlloc] } }
+
+/-- Guard `tb_move_deinit_writes`: moving out of an `.indirect` local emits a
+Tree Borrows `.write` access for deinitialization, trapping foreign-write UB on
+a protected `.reservedFrz false` child tag. -/
+theorem refute_tb_move_deinit_writes :
+    readPlaceTb [.int .i8 false] [.indirect ⟨1, 0⟩] [.none] tbMoveDeinitState
+        true ⟨0, []⟩ =
+      .error .undefined :=
+  rfl
+
 end GuardMutation

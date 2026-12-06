@@ -1342,6 +1342,534 @@ noncomputable def evalRodataRefConstV2 (ty : MirTy) (bytes : List RodataByte)
         .ok (ty, some (.ptr ptr), locals, mem1)
     | _, _ => .error .unsupported
 
+
+/-! ### Cluster: PlacesV2 — Tree Borrows Memory & Place Hooks -/
+
+/-- Project an immediate `TbTagVal` along one resolved projection element. -/
+noncomputable def tbProjectOneElem (ty : MirTy) (tval : TbTagVal) : ProjectionElem → TbTagVal
+  | .field idx _ =>
+    match ty, tval with
+    | .tuple _, .seq ts | .struct_ _ _, .seq ts | .recAdt _ _, .seq ts => (getElem? ts idx).getD .none
+    | _, _ => .none
+  | .constantIndex off minLen fromEnd =>
+    match ty, tval with
+    | .array _ len, .seq ts =>
+      match constantIndexOffset len off minLen fromEnd with
+      | .ok idx => (getElem? ts idx).getD .none
+      | .error _ => .none
+    | _, _ => .none
+  | _ => .none
+
+/-- Project `TbTagVal` across a list of resolved projections. -/
+noncomputable def tbProjectValField (ty : MirTy) (v : Val) (tval : TbTagVal) :
+    List ProjectionElem → TbTagVal
+  | [] => tval
+  | .downcast vi :: .field fi fTy :: rest =>
+    match ty, v, tval with
+    | .option inner, .optionVal (Option.some iv), .some it =>
+      if Nat.beq vi 1 && Nat.beq fi 0 && MirTy.beq inner fTy then
+        tbProjectValField inner iv it rest
+      else .none
+    | _, .adtVal w pv, .some it =>
+      match (adtVariantsV2 ty) with
+      | Option.some vs =>
+        match getElem? vs vi with
+        | Option.some pTy =>
+          if !Nat.beq vi w then .none
+          else match projectOneElemV2 pTy pv (.field fi fTy) with
+            | .ok (eTy, eV) =>
+              tbProjectValField eTy eV (tbProjectOneElem pTy it (.field fi fTy)) rest
+            | .error _ => .none
+        | Option.none => .none
+      | Option.none => .none
+    | _, _, _ => .none
+  | proj :: rest =>
+    match projectOneElemV2 ty v proj with
+    | .ok (eTy, eV) => tbProjectValField eTy eV (tbProjectOneElem ty tval proj) rest
+    | .error _ => .none
+
+/-- Pad a `TbTagVal` sequence with `.none` up to `len` elements so immediate
+aggregates initialized from `.constant` or `.none` tags preserve written leaf
+provenance tags on projected updates. -/
+noncomputable def tbPadTagList (len : Nat) (ts : List TbTagVal) : List TbTagVal :=
+  if Nat.blt ts.length len then ts ++ List.replicate (len - ts.length) .none else ts
+
+/-- Helper updating child `idx` inside tag list `ts` of length `arity`. -/
+noncomputable def tbUpdateChildTag (updateSub : List TbTagVal → Except FaultKind TbTagVal)
+    (arity idx : Nat) (ts : List TbTagVal) (rest : List ProjectionElem)
+    (newT : TbTagVal) : Except FaultKind TbTagVal :=
+  let ts0 := tbPadTagList arity ts
+  let oldSub := match getElem? ts0 idx with | Option.some (.seq s) => s | _ => []
+  let elemRes := if rest.isEmpty then .ok newT else updateSub oldSub
+  match elemRes with
+  | .error k => .error k
+  | .ok elem' =>
+    match setElem? ts0 idx elem' with
+    | Option.some ts' => .ok (.seq ts')
+    | Option.none => .error .unsupported
+
+/-- Update an immediate `TbTagVal` along non-deref projections, padding short
+tag lists to the aggregate arity and failing closed on out-of-bounds or
+unhandled projections. -/
+noncomputable def tbUpdateTagAtProj :
+    MirTy → List TbTagVal → List ProjectionElem → TbTagVal →
+      Except FaultKind TbTagVal
+  | _, _, [], newT => .ok newT
+  | .array elem len, ts, .constantIndex off minLen fromEnd :: rest, newT =>
+    match constantIndexOffset len off minLen fromEnd with
+    | .error k => .error k
+    | .ok idx => tbUpdateChildTag (fun s => tbUpdateTagAtProj elem s rest newT) len idx ts rest newT
+  | .tuple fs, ts, .field idx _ :: rest, newT
+  | .struct_ _ fs, ts, .field idx _ :: rest, newT =>
+    match getElem? fs idx with
+    | Option.none => .error .unsupported
+    | Option.some fTy =>
+      tbUpdateChildTag (fun s => tbUpdateTagAtProj fTy s rest newT) fs.length idx ts rest newT
+  | .recAdt id defn, ts, .field idx _ :: rest, newT =>
+    match unfoldRecV2 id defn with
+    | .struct_ _ fs =>
+      match getElem? fs idx with
+      | Option.none => .error .unsupported
+      | Option.some fTy =>
+        tbUpdateChildTag (fun s => tbUpdateTagAtProj fTy s rest newT) fs.length idx ts rest newT
+    | _ => .error .unsupported
+  | .rangeTo (.int .isize false), _, .field 0 (.int .isize false) :: [], _
+  | .rangeFrom (.int .isize false), _, .field 0 (.int .isize false) :: [], _
+  | .range (.int .isize false), _, .field 0 (.int .isize false) :: [], _
+  | .range (.int .isize false), _, .field 1 (.int .isize false) :: [], _ =>
+    .ok .none
+  | _, _, _, _ => .error .unsupported
+
+/-- Load value and Tree Borrows provenance tags from `(ty, place)` in memory,
+emitting a Tree Borrows `.read` access on `(aid, tagOpt)` and enforcing CTFE
+`OFFSET_IS_ADDR = false` provenance checks on non-pointer bytes. -/
+noncomputable def loadIndirectTb (st : StateTb) (ty : MirTy) (place : MemPlace)
+    (tagOpt : Option Nat) : Except FaultKind (StateTb × Option Val × TbTagVal) :=
+  match layoutOfTyV2 ty with
+  | Option.none => .error .unsupported
+  | Option.some lay =>
+    match tbAccessMem st (Option.some place.allocId) tagOpt place.offset lay.size .read with
+    | .error k => .error k
+    | .ok st1 =>
+      match loadIndirectV2 st1.mem ty place with
+      | .error k => .error k
+      | .ok Option.none => .ok (st1, Option.none, .none)
+      | .ok (Option.some v) =>
+        if !tbCheckMemProvOk st1.mem place.allocId place.offset lay.size ty v then
+          .error .unsupported
+        else
+          .ok (st1, Option.some v, tbReadValTags place.allocId place.offset ty v st1.memTags)
+
+/-- Store `(val, tval)` of type `ty` at `place` under `(aid, tagOpt)`, emitting
+a Tree Borrows `.write` access and updating stored `memTags`. -/
+noncomputable def storeIndirectTb (st : StateTb) (ty : MirTy) (place : MemPlace)
+    (tagOpt : Option Nat) (val : Val) (tval : TbTagVal) :
+    Except FaultKind StateTb :=
+  match layoutOfTyV2 ty with
+  | Option.none => .error .unsupported
+  | Option.some lay =>
+    match tbAccessMem st (Option.some place.allocId) tagOpt place.offset lay.size .write with
+    | .error k => .error k
+    | .ok st1 =>
+      match storeIndirectV2 st1.mem ty place val with
+      | .error k => .error k
+      | .ok mem1 =>
+        let cleared := tbClearMemTagsRange place.allocId place.offset lay.size st1.memTags
+        .ok { st1 with mem := mem1, memTags := tbRecordValTags place.allocId place.offset ty val tval cleared }
+
+/-- Deallocate stack-local slot storage after a TB `.write` access over
+`[0, alloc.bytes.length)` and remove any stored pointer tags in `aid`.
+Miri's `Tree::dealloc` (`vendor/lean-miri/Miri/TreeBorrows/TreeState.lean`)
+also runs a `ProtectedDealloc` check on protected tags; that pass is omitted
+here under the current stack-only fail-closed fragment (where `StorageDead`
+locals carry no active protectors and heap deallocation / `.drop` fail closed)
+and must be implemented before admitting heap deallocation or `.drop`. -/
+noncomputable def deallocateLocalTb (st : StateTb) :
+    LocalSlot → Except FaultKind StateTb
+  | .indirect mplace =>
+    match findAllocation mplace.allocId st.mem.allocations with
+    | Option.none => .error .undefined
+    | Option.some a =>
+      match tbAccessMem st (Option.some mplace.allocId)
+          (tbLookupRootTag mplace.allocId st.allocRootTags) 0 a.bytes.length .write with
+      | .error k => .error k
+      | .ok st1 =>
+        match deallocateStack st1.mem mplace with
+        | .error k => .error k
+        | .ok mem1 =>
+          .ok { st1 with mem := mem1, memTags := tbClearAllocTags mplace.allocId st1.memTags }
+  | _ => .ok st
+
+/-- Promote local `localId` to a stack `.indirect` allocation with a fresh root
+Tree Borrows tree, preserving `localTags[localId]` into `memTags`. -/
+noncomputable def promoteLocalToMemoryTb (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (lTags : List TbTagVal) (st : StateTb)
+    (localId : LocalId) :
+    Except FaultKind
+      (MirTy × MemPlace × List LocalSlot × List TbTagVal × StateTb) :=
+  match getElem? bodyLocals localId, getElem? locals localId with
+  | Option.some _, Option.some .dead => .error .undefined
+  | Option.some localTy, Option.some (.indirect mplace) =>
+    if isUnsizedTy localTy then .error .unsupported
+    else .ok (localTy, mplace, locals, lTags, st)
+  | Option.some localTy, Option.some (.immediate optVal) =>
+    match layoutOfTyV2 localTy with
+    | Option.none => .error .unsupported
+    | Option.some lay =>
+      let (mem1, mplace) := allocateStack st.mem lay
+      let rootTag := st.nextTag
+      let st1 : StateTb :=
+        { st with
+          nextTag := rootTag + 1
+          tbState := miriInitAllocTree st.tbState mplace.allocId rootTag lay.size
+          allocRootTags := (mplace.allocId, rootTag) :: st.allocRootTags
+          mem := mem1 }
+      let stRes : Except FaultKind StateTb :=
+        match optVal with
+        | Option.none => .ok st1
+        | Option.some v =>
+          storeIndirectTb st1 localTy mplace (Option.some rootTag) v
+            ((getElem? lTags localId).getD .none)
+      match stRes with
+      | .error k => .error k
+      | .ok st2 =>
+        match setElem? locals localId (.indirect mplace),
+            setElem? lTags localId .none with
+        | Option.some locals1, Option.some lTags1 =>
+          .ok (localTy, mplace, locals1, lTags1, st2)
+        | _, _ => .error .unsupported
+  | _, _ => .error .unsupported
+
+/-- Emit TB `.read` accesses and enforce CTFE `OFFSET_IS_ADDR = false`
+provenance checks (`loadIndirectTb`) for any indirect `.index l` locals in
+`projs`, then delegate projection resolution to `resolveIndexProjsV2`. -/
+noncomputable def tbTouchIndexProjs (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (st : StateTb) :
+    List ProjectionElem → Except FaultKind StateTb
+  | [] => .ok st
+  | .index l :: rest =>
+    match getElem? bodyLocals l, getElem? locals l with
+    | Option.some (.int .isize false), Option.some (.indirect mplace) =>
+      match loadIndirectTb st (.int .isize false) mplace
+          (tbLookupRootTag mplace.allocId st.allocRootTags) with
+      | .error k => .error k
+      | .ok (st1, _, _) => tbTouchIndexProjs bodyLocals locals st1 rest
+    | _, _ => tbTouchIndexProjs bodyLocals locals st rest
+  | _ :: rest => tbTouchIndexProjs bodyLocals locals st rest
+
+/-- Load `(Option (Val × TbTagVal), StateTb)` from a local slot. -/
+noncomputable def readSlotValTb (st : StateTb) (ty : MirTy) (slot : LocalSlot)
+    (lTag : TbTagVal) : Except FaultKind (Option (Val × TbTagVal) × StateTb) :=
+  match slot with
+  | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
+  | .immediate Option.none => .ok (Option.none, st)
+  | .immediate (Option.some v) => .ok (Option.some (v, lTag), st)
+  | .indirect mplace =>
+    match loadIndirectTb st ty mplace (tbLookupRootTag mplace.allocId st.allocRootTags) with
+    | .error k => .error k
+    | .ok (st1, Option.none, _) => .ok (Option.none, st1)
+    | .ok (st1, Option.some v, tv) => .ok (Option.some (v, tv), st1)
+
+/-- Emit TB `.read`, enforce provenance checks, read stored `memTags`, and
+(when `deinit`) emit a TB `.write` access before clearing `memTags` for a
+validated memory read/move of `leafTy` at `(aid, off)` under `tagOpt`. -/
+noncomputable def tbCommitMemRead (st : StateTb) (mem1 : MemoryState)
+    (leafTy : MirTy) (aid off : Nat) (tagOpt : Option Nat)
+    (optVal : Option Val) (deinit : Bool) : Except FaultKind (TbTagVal × StateTb) :=
+  match layoutOfTyV2 leafTy with
+  | Option.none => .error .unsupported
+  | Option.some lay =>
+    match tbAccessMem st (Option.some aid) tagOpt off lay.size .read with
+    | .error k => .error k
+    | .ok st1 =>
+      let provOk := match optVal with
+        | Option.some v => tbCheckMemProvOk st1.mem aid off lay.size leafTy v
+        | Option.none => true
+      if !provOk then .error .unsupported
+      else
+        let tv := match optVal with
+          | Option.some v => tbReadValTags aid off leafTy v st1.memTags
+          | Option.none => .none
+        let stAfterDeinit :=
+          if deinit then tbAccessMem st1 (Option.some aid) tagOpt off lay.size .write
+          else .ok st1
+        match stAfterDeinit with
+        | .error k => .error k
+        | .ok st2 =>
+          let tags1 :=
+            if deinit then tbClearMemTagsRange aid off lay.size st2.memTags else st2.memTags
+          .ok (tv, { st2 with mem := mem1, memTags := tags1 })
+
+/-- Read and provenance-check ONLY the discriminant/tag bytes of an in-memory
+`Option<inner>` during `.downcast 1` under Tree Borrows, leaving disjoint
+payload bytes untouched. -/
+noncomputable def tbDowncastOptionTag (st : StateTb) (aid base : Nat)
+    (tagOpt : Option Nat) (inner : MirTy) (someOff : Nat) : Except FaultKind StateTb :=
+  match layoutOfTyV2 (.option inner) with
+  | Option.none => .error .unsupported
+  | Option.some optLay =>
+    match readBytes st.mem ⟨aid, base⟩ optLay.size optLay.alignLog2 with
+    | .error k => .error k
+    | .ok allBytes =>
+      let (tagRel, tagSz, needNoProv) :=
+        match inner with
+        | .ref _ _ | .box _ => (0, 8, false)
+        | .vec _ => (vecCapOffsetV2, 8, true)
+        | _ => (0, someOff, true)
+      match tbAccessMem st (Option.some aid) tagOpt (base + tagRel) tagSz .read with
+      | .error k => .error k
+      | .ok st1 =>
+        let tagBytes := (allBytes.drop tagRel).take tagSz
+        if needNoProv && !tbBytesHaveNoProv tagBytes then .error .unsupported
+        else match inner, initBytes? tagBytes with
+          | _, Option.none => .error .undefined
+          | .ref _ _, Option.some raw | .box _, Option.some raw =>
+            match readPtrProv? tagBytes with
+            | Option.some prov =>
+              if prov.isNone && Nat.beq (decodeUInt profileV2TargetEndian raw) 0 then .error .undefined
+              else .ok st1
+            | Option.none => .error .undefined
+          | .vec _, Option.some raw =>
+            if Nat.blt (decodeUInt profileV2TargetEndian raw) isizeMaxBytes then .ok st1
+            else .error .undefined
+          | _, Option.some raw =>
+            if Nat.beq (decodeUInt profileV2TargetEndian raw) 1 then .ok st1 else .error .undefined
+
+/-- Read and provenance-check ONLY the discriminant/tag bytes of an in-memory
+`.adtEnum`/`.recAdt` during `.downcast vi` under Tree Borrows, leaving disjoint
+payload field bytes untouched so split-borrows of sibling fields stay valid. -/
+noncomputable def tbDowncastAdtTag (st : StateTb) (aid base vi : Nat)
+    (tagOpt : Option Nat) (eTy : MirTy) : Except FaultKind StateTb :=
+  let lOpt :=
+    match eTy with | .adtEnum l _ | .recAdt _ (.adtEnum l _) => Option.some l | _ => Option.none
+  match lOpt, layoutOfTyV2 eTy with
+  | Option.some l, Option.some eLay =>
+    match readBytes st.mem ⟨aid, base⟩ eLay.size eLay.alignLog2 with
+    | .error k => .error k
+    | .ok allBytes =>
+      let (tagRel, tagSz) :=
+        match l.encoding with | .single => (0, 0) | _ => (l.tagOffset, l.tagWidth.byteSize)
+      let stRes :=
+        if Nat.beq tagSz 0 then .ok st
+        else tbAccessMem st (Option.some aid) tagOpt (base + tagRel) tagSz .read
+      match stRes, adtDecodeVariantV2 profileV2TargetEndian l allBytes with
+      | .error k, _ | _, .error k => .error k
+      | _, .ok Option.none => .error .undefined
+      | .ok st1, .ok (Option.some w) =>
+        if !Nat.beq w vi then .error .undefined
+        else if adtVariantTaggedV2 l vi &&
+            !tbBytesHaveNoProv ((allBytes.drop tagRel).take tagSz) then .error .unsupported
+        else .ok st1
+  | _, _ => .error .unsupported
+
+/-- Project through memory starting at `(aid, base)` under Tree Borrows,
+emitting TB `.read` accesses and CTFE provenance checks ONLY on the enum/option
+discriminant/tag bytes during `.downcast` projections. -/
+noncomputable def projectMemoryPlaceTb (st : StateTb) (aid : AllocId)
+    (tagOpt : Option Nat) :
+    Nat → MirTy → List ProjectionElem → List ProjectionElem →
+      Except FaultKind (MirTy × Nat × StateTb)
+  | base, ty, pre, [] =>
+    match projectMemoryLayoutV2 ty pre with
+    | .error k => .error k
+    | .ok (leafTy, off) => .ok (leafTy, base + off, st)
+  | base, ty, pre, .downcast vi :: .field fi fTy :: rest =>
+    match projectMemoryLayoutV2 ty pre with
+    | .error k => .error k
+    | .ok (.option inner, off) =>
+      if !Nat.beq vi 1 || !Nat.beq fi 0 || !MirTy.beq inner fTy then .error .unsupported
+      else match optionSomeOffsetV2 inner with
+        | Option.none => .error .unsupported
+        | Option.some someOff =>
+          match tbDowncastOptionTag st aid (base + off) tagOpt inner someOff with
+          | .error k => .error k
+          | .ok st1 => projectMemoryPlaceTb st1 aid tagOpt (base + off + someOff) inner [] rest
+    | .ok (eTy, off) =>
+      match (adtVariantPayloadV2 eTy vi) with
+      | Option.none => .error .unsupported
+      | Option.some pTy =>
+        match tbDowncastAdtTag st aid (base + off) vi tagOpt eTy with
+        | .error k => .error k
+        | .ok st1 => projectMemoryPlaceTb st1 aid tagOpt (base + off) pTy [.field fi fTy] rest
+  | base, ty, pre, p :: rest =>
+    projectMemoryPlaceTb st aid tagOpt base ty (pre ++ [p]) rest
+
+/-- Run `projectMemoryPlaceTb` on any memory-backed `.downcast` projection so
+Tree Borrows `.read` and CTFE provenance checks run before V2 place helpers. -/
+noncomputable def tbCheckDowncastProjs (st : StateTb) (baseTy : MirTy)
+    (slot : LocalSlot) (ptrInfo : Option (Val × Option Nat)) (projs' : List ProjectionElem) :
+    Except FaultKind StateTb :=
+  if !projsHaveDowncastV2 projs' then .ok st
+  else match projs', baseTy, ptrInfo, slot with
+    | .deref :: rest', .ref _ pt, Option.some (.ptr pv, pTagOpt), _
+    | .deref :: rest', .rawPtr _ pt, Option.some (.ptr pv, pTagOpt), _ =>
+      match pv.allocId with
+      | Option.some aid =>
+        match projectMemoryPlaceTb st aid pTagOpt pv.offsetBytes.toNat pt [] rest' with
+        | .error k => .error k | .ok (_, _, st') => .ok st'
+      | Option.none => .ok st
+    | _, _, _, .indirect mplace =>
+      let rootTagOpt := tbLookupRootTag mplace.allocId st.allocRootTags
+      match projectMemoryPlaceTb st mplace.allocId rootTagOpt mplace.offset baseTy [] projs' with
+      | .error k => .error k | .ok (_, _, st') => .ok st'
+    | _, _, _, _ => .ok st
+
+/-- Read a `Place` under Tree Borrows: handles whole locals directly (for
+`isSupportedTbLocalTy`) and overlays TB `.read` accesses (including `.downcast`
+discriminant loads via `projectMemoryPlaceTb`) and tag extraction on projected
+places. -/
+noncomputable def readPlaceTb (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (lTags : List TbTagVal) (st : StateTb)
+    (isMove : Bool) (place : Place) :
+    Except FaultKind
+      (MirTy × Option Val × TbTagVal × List LocalSlot × List TbTagVal × StateTb) :=
+  match getElem? bodyLocals place.localId, getElem? locals place.localId with
+  | Option.some _, Option.some .dead => .error .undefined
+  | Option.some baseTy, Option.some slot =>
+    let lTag := (getElem? lTags place.localId).getD .none
+    match place.projection with
+    | [] =>
+      if !isSupportedTbLocalTy baseTy then .error .unsupported
+      else
+        match slot with
+        | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
+        | .immediate optVal =>
+          if isMove then
+            match setElem? locals place.localId (liveUninitSlot baseTy),
+                setElem? lTags place.localId .none with
+            | Option.some locals1, Option.some lTags1 =>
+              .ok (baseTy, optVal, lTag, locals1, lTags1, st)
+            | _, _ => .error .unsupported
+          else .ok (baseTy, optVal, lTag, locals, lTags, st)
+        | .indirect mplace =>
+          let rootTagOpt := tbLookupRootTag mplace.allocId st.allocRootTags
+          match loadIndirectTb st baseTy mplace rootTagOpt with
+          | .error k => .error k
+          | .ok (st1, optVal, tv) =>
+            if isMove then
+              match layoutOfTyV2 baseTy, deinitIndirectV2 st1.mem baseTy mplace with
+              | Option.some lay, .ok mem1 =>
+                match tbAccessMem st1 (Option.some mplace.allocId) rootTagOpt
+                    mplace.offset lay.size .write with
+                | .error k => .error k
+                | .ok st2 =>
+                  .ok (baseTy, optVal, tv, locals, lTags,
+                    { st2 with
+                      mem := mem1
+                      memTags := tbClearMemTagsRange mplace.allocId mplace.offset lay.size st2.memTags })
+              | Option.none, _ => .error .unsupported
+              | _, .error k => .error k
+            else .ok (baseTy, optVal, tv, locals, lTags, st1)
+    | .deref :: rest =>
+      if isMove then .error .unsupported
+      else
+        match baseTy with
+        | .ref _ pt | .rawPtr _ pt =>
+          match readSlotValTb st baseTy slot lTag with
+          | .error k => .error k
+          | .ok (Option.none, _) => .error .undefined
+          | .ok (Option.some (ptrVal, ptrTval), st1) =>
+            match tbTouchIndexProjs bodyLocals locals st1 rest,
+                resolveIndexProjsV2 bodyLocals locals st1.mem rest with
+            | .error k, _ | _, .error k => .error k
+            | .ok st2, .ok rest' =>
+              let pTagOpt := tbExtractPtrTag? ptrTval
+              match tbCheckDowncastProjs st2 baseTy slot
+                  (Option.some (ptrVal, pTagOpt)) (.deref :: rest') with
+              | .error k => .error k
+              | .ok st2' =>
+                match readPlaceV2 bodyLocals locals st2'.mem false place with
+                | .error k => .error k
+                | .ok (leafTy, optVal, locals1, mem1) =>
+                  let addrRes : Except FaultKind (Option (AllocId × Nat)) :=
+                    match ptrVal, pt with
+                    | .slicePtr p len, .slice elem =>
+                      match sliceElemAddrV2 st2'.mem elem p len.toNat rest' with
+                      | .ok (_, aid, off) => .ok (Option.some (aid, off))
+                      | .error k => .error k
+                    | .ptr pv, _ =>
+                      match pv.allocId with
+                      | Option.none =>
+                        match layoutOfTyV2 leafTy with
+                        | Option.some lay =>
+                          if rest'.isEmpty && Nat.beq lay.size 0 then .ok Option.none
+                          else .error .unsupported
+                        | Option.none => .error .unsupported
+                      | Option.some aid =>
+                        if rest'.isEmpty then
+                          .ok (Option.some (aid, pv.offsetBytes.toNat))
+                        else
+                          match projectMemoryLayoutV2 pt rest' with
+                          | .ok (_, subOff) =>
+                            .ok (Option.some (aid, pv.offsetBytes.toNat + subOff))
+                          | .error _ =>
+                            match projectMemoryPlaceTb st2' aid pTagOpt
+                                pv.offsetBytes.toNat pt [] rest' with
+                            | .ok (_, off, _) => .ok (Option.some (aid, off))
+                            | .error k => .error k
+                    | _, _ => .error .unsupported
+                  match addrRes with
+                  | .error k => .error k
+                  | .ok Option.none =>
+                    .ok (leafTy, optVal, .none, locals1, lTags, { st2' with mem := mem1 })
+                  | .ok (Option.some (aid, off)) =>
+                    match tbCommitMemRead st2' mem1 leafTy aid off pTagOpt optVal false with
+                    | .error k => .error k
+                    | .ok (tv, st3) => .ok (leafTy, optVal, tv, locals1, lTags, st3)
+        | _ => .error .unsupported
+    | projs =>
+      let needPromote :=
+        isMove &&
+          match baseTy, slot, projs with
+          | .tuple _, _, _ => false
+          | _, .immediate (Option.some _), .field _ _ :: _ => true
+          | _, _, _ => false
+      let preRes : Except FaultKind (List LocalSlot × List TbTagVal × StateTb) :=
+        if needPromote then
+          match promoteLocalToMemoryTb bodyLocals locals lTags st place.localId with
+          | .error k => .error k
+          | .ok (_, _, ls, ts, st1) => .ok (ls, ts, st1)
+        else .ok (locals, lTags, st)
+      match preRes with
+      | .error k => .error k
+      | .ok (locals0, lTags0, st0) =>
+        match tbTouchIndexProjs bodyLocals locals0 st0 projs,
+            resolveIndexProjsV2 bodyLocals locals0 st0.mem projs with
+        | .error k, _ | _, .error k => .error k
+        | .ok st1, .ok projs' =>
+          match readPlaceV2 bodyLocals locals0 st1.mem isMove place with
+          | .error k => .error k
+          | .ok (leafTy, optVal, locals1, mem1) =>
+            let curSlot := (getElem? locals0 place.localId).getD .dead
+            let curTag := (getElem? lTags0 place.localId).getD .none
+            match curSlot with
+            | .indirect mplace =>
+              let rootTagOpt := tbLookupRootTag mplace.allocId st1.allocRootTags
+              match projectMemoryPlaceTb st1 mplace.allocId rootTagOpt
+                  mplace.offset baseTy [] projs' with
+              | .error k => .error k
+              | .ok (_, off, st1') =>
+                let deinit := isMove && !projsHaveDowncastV2 projs'
+                match tbCommitMemRead st1' mem1 leafTy mplace.allocId off
+                    rootTagOpt optVal deinit with
+                | .error k => .error k
+                | .ok (tv, st2) => .ok (leafTy, optVal, tv, locals1, lTags0, st2)
+            | .immediate (Option.some _) | .partialTuple _ =>
+              let immV :=
+                match curSlot with
+                | .immediate (Option.some v) => v
+                | .partialTuple fs => .tuple (fs.map (fun x => x.getD .unit))
+                | _ => .unit
+              let lTags1 :=
+                match getElem? locals1 place.localId with
+                | Option.some (.immediate Option.none) =>
+                  (setElem? lTags0 place.localId .none).getD lTags0
+                | _ => lTags0
+              .ok (leafTy, optVal, tbProjectValField baseTy immV curTag projs',
+                locals1, lTags1, { st1 with mem := mem1 })
+            | _ => .error .undefined
+  | _, _ => .error .unsupported
+
 end Trusted.MirSemantics
 
 end

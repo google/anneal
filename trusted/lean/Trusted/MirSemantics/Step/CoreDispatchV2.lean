@@ -816,6 +816,185 @@ noncomputable def execCoreCallOpWithMemOutcome (m : MemoryState)
   | some res => res
   | none => execCoreCallWithMemOutcome m op args dstTy
 
+
+/-! ### Cluster: CoreDispatchV2 — Tree Borrows Core-Call Hooks -/
+
+/-- Retag the left/right slices produced by `CoreCallOp.sliceSplitAt` under TB.
+Fails closed on unexpected return value shapes. -/
+noncomputable def tbSplitSliceTags (st : StateTb) (inMut : Mutability)
+    (elem : MirTy) (origP : PtrVal) (origTagOpt : Option Nat)
+    (facts : MiriTypeFacts) (outVal : Val) :
+    Except FaultKind (StateTb × TbTagVal) :=
+  if !facts.freezeSpans.isEmpty then .error .unsupported
+  else
+  match outVal, origP.allocId, layoutOfTyV2 elem with
+  | .tuple [.slicePtr pL lenL, .slicePtr pR lenR], Option.some _, Option.some lay =>
+    let rk := if Mutability.beq inMut .mut then .mutable else .shared
+    match tbReborrowOnePtr st Option.none .default_ false rk false pL
+        (.ptrTag origTagOpt) facts (lenL.toNat * lay.size) with
+    | .error k => .error k
+    | .ok (st1, tvL) =>
+      match tbReborrowOnePtr st1 Option.none .default_ false rk false pR
+          (.ptrTag origTagOpt) facts (lenR.toNat * lay.size) with
+      | .error k => .error k
+      | .ok (st2, tvR) => .ok (st2, .seq [tvL, tvR])
+  | .tuple [.slicePtr _ _, .slicePtr _ _], Option.none, _ =>
+    .ok (st, .seq [.ptrTag Option.none, .ptrTag Option.none])
+  | _, _, _ => .error .unsupported
+
+/-- Begin a transient `FnEntry` protector frame for a slice-taking `CoreCallOp`
+and retag the full input slice `self` under `tmeta.implicitWrites` (failing
+`.undefined` on disabled or frozen `&mut` slices before any bounds check or
+empty-subslice return). -/
+noncomputable def tbBeginTransientSliceCall (tmeta : TbTypeMeta)
+    (recvFacts : MiriTypeFacts) (st : StateTb)
+    (inTy : MirTy) (inVal : Val) (inTag : TbTagVal) :
+    Except FaultKind (Nat × StateTb × TbTagVal) :=
+  let fid := st.nextFrameId
+  match miriBeginFrame st.tbState fid with
+  | .err _ _ => .error .undefined
+  | .ok tbBegin =>
+    let stFrame : StateTb :=
+      { st with nextFrameId := fid + 1, tbState := tbBegin }
+    match tbReborrowVal stFrame (Option.some fid) .fnEntry tmeta.implicitWrites
+        inTy inVal inTag recvFacts Option.none with
+    | .error fk => .error fk
+    | .ok (stRetagged, selfTag) => .ok (fid, stRetagged, selfTag)
+
+/-- Release the transient `FnEntry` protector frame `fid` opened by
+`tbBeginTransientSliceCall` before returning from a slice `CoreCallOp`. -/
+noncomputable def tbEndTransientSliceCall (fid : Nat)
+    (res : CoreCallOutcome × TbTagVal × StateTb) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  match res with
+  | (.fault k, _, stPost) => (.fault k, .none, stPost)
+  | (.panicked, _, stPost) =>
+    match miriExitCallFrame stPost.mem stPost.tbState fid with
+    | .err _ _ => (.fault .undefined, .none, stPost)
+    | .ok tbEnd => (.panicked, .none, { stPost with tbState := tbEnd })
+  | (.ok resV mem2, resTag, stPost) =>
+    match miriExitCallFrame mem2 stPost.tbState fid with
+    | .err _ _ => (.fault .undefined, .none, stPost)
+    | .ok tbEnd => (.ok resV mem2, resTag, { stPost with tbState := tbEnd })
+
+/-- Whether `op` is a pure scalar/value `CoreCallOp` that neither reads nor
+writes memory through pointer arguments and introduces no unmodeled heap
+allocations under `MirProfileV3Tb`. -/
+noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
+  | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
+  | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
+  | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numWrappingShl _ _
+  | .numWrappingShr _ _ | .numLeadingZeros _ _ | .numCountOnes _ _
+  | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _
+  | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
+  | .cmpMin _ _ | .cmpMax _ _ | .memSizeOf _ | .usizeUncheckedSub
+  | .intToLeBytes _ _ | .intFromLeBytes _ _ | .optionUnwrap _
+  | .tryBranchResult _ _ | .tryBranchOption _
+  | .fromResidualResult _ _ | .fromResidualOption _ | .panicAbort => true
+  | _ => false
+
+/-- Execute `CoreCallOp` with Tree Borrows tag propagation and reborrowing,
+running a transient `FnEntry` retag over the full input slice for slice core
+calls, delegating core value/memory semantics to `execCoreCallOpWithMemOutcome`,
+and failing closed on unmodeled memory-accessing or heap-allocating core calls.
+-/
+noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
+    (recvFacts : MiriTypeFacts) (st : StateTb) (op : CoreCallOp)
+    (args : List (MirTy × Val)) (argTags : List TbTagVal) (dstTy : MirTy) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  let dstFacts := lookupLocalFacts dstId tmeta.localFacts
+  let execPure (resTag : TbTagVal) : CoreCallOutcome × TbTagVal × StateTb :=
+    match execCoreCallOpWithMemOutcome st.mem op args dstTy with
+    | .fault k => (.fault k, .none, st)
+    | .panicked => (.panicked, .none, st)
+    | .ok resVal mem2 => (.ok resVal mem2, resTag, { st with mem := mem2 })
+  let runSlice (reqMut inMut : Mutability) (pt : MirTy) (inVal : Val) (t0 : TbTagVal)
+      (f : StateTb → TbTagVal → CoreCallOutcome × TbTagVal × StateTb) :=
+    if Mutability.beq inMut .shared && Mutability.beq reqMut .mut then (.fault .undefined, .none, st)
+    else match tbBeginTransientSliceCall tmeta recvFacts st (.ref reqMut pt) inVal t0 with
+      | .error k => (.fault k, .none, st)
+      | .ok (fid, st1, selfTag) => tbEndTransientSliceCall fid (f st1 selfTag)
+  let reborrowRes (st1 : StateTb) (resV : Val) (mem2 : MemoryState) (selfTag : TbTagVal) :=
+    match tbReborrowVal { st1 with mem := mem2 } Option.none .default_ false
+        dstTy resV selfTag dstFacts Option.none with
+    | .error k => (.fault k, .none, st1)
+    | .ok (st2, tv') => (.ok resV st2.mem, tv', st2)
+  match op, args, argTags with
+  | .sliceSplitAt reqMut elem,
+      [(.ref inMut (.slice inElem), .slicePtr p len), _], t0 :: _ =>
+    if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
+    else runSlice reqMut inMut (.slice elem) (.slicePtr p len) t0 fun st1 selfTag =>
+      match execSliceSplitAtCall st1.mem reqMut elem args dstTy with
+      | .fault k => (.fault k, .none, st1)
+      | .panicked => (.panicked, .none, st1)
+      | .ok resVal mem2 =>
+        match tbSplitSliceTags { st1 with mem := mem2 } reqMut elem p
+            (tbExtractPtrTag? selfTag) recvFacts resVal with
+        | .error k => (.fault k, .none, st1)
+        | .ok (st2, pairTag) => (.ok resVal mem2, pairTag, st2)
+  | .sliceLen, [(.ref _ pt, .slicePtr p len)], t0 :: _ =>
+    runSlice .shared .shared pt (.slicePtr p len) t0 fun st1 _ =>
+      match execCoreCallOp st1.mem op args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok v => (.ok v st1.mem, .none, st1)
+  | .sliceIsEmpty elem, [(.ref _ (.slice inElem), .slicePtr p len)], t0 :: _ =>
+    if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
+    else runSlice .shared .shared (.slice elem) (.slicePtr p len) t0 fun st1 _ =>
+      match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
+      | .fault k => (.fault k, .none, st1)
+      | .panicked => (.panicked, .none, st1)
+      | .ok v mem2 => (.ok v mem2, .none, { st1 with mem := mem2 })
+  | .sliceGetUncheckedRangeTo, [(.ref inMut pt, .slicePtr p len), _], t0 :: _
+  | .sliceGetUncheckedRangeFrom, [(.ref inMut pt, .slicePtr p len), _], t0 :: _
+  | .sliceGetUncheckedRange, [(.ref inMut pt, .slicePtr p len), _], t0 :: _
+  | .sliceGetUncheckedIndex, [(.ref inMut pt, .slicePtr p len), _], t0 :: _ =>
+    match dstTy with
+    | .ref outMut _ =>
+      runSlice outMut inMut pt (.slicePtr p len) t0 fun st1 selfTag =>
+        match execCoreCallOp st1.mem op args dstTy with
+        | .error k => (.fault k, .none, st1)
+        | .ok resV => reborrowRes st1 resV st1.mem selfTag
+    | _ => (.fault .unsupported, .none, st)
+  | .sliceIndexRange reqMut elem, [(.ref inMut (.slice inElem), .slicePtr p len), _], t0 :: _
+  | .sliceIndexRangeFrom reqMut elem, [(.ref inMut (.slice inElem), .slicePtr p len), _], t0 :: _ =>
+    if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
+    else runSlice reqMut inMut (.slice elem) (.slicePtr p len) t0 fun st1 selfTag =>
+      match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
+      | .fault k => (.fault k, .none, st1)
+      | .panicked => (.panicked, .none, st1)
+      | .ok resV mem2 => reborrowRes st1 resV mem2 selfTag
+  | .memReplace ty, [(.ref .mut argPt, .ptr p), (srcTy, srcVal)], t0 :: tSrc :: _ =>
+    if !MirTy.beq ty argPt || !MirTy.beq ty srcTy || !MirTy.beq ty dstTy ||
+        tyHasRefV2 ty then
+      (.fault .unsupported, .none, st)
+    else
+      match layoutOfTyV2 ty, p.allocId with
+      | Option.none, _ => (.fault .unsupported, .none, st)
+      | Option.some _, Option.none => execPure .none
+      | Option.some lay, Option.some aid =>
+        match tbAccessMem st (Option.some aid) (tbExtractPtrTag? t0)
+            p.offsetBytes.toNat lay.size .write with
+        | .error k => (.fault k, .none, st)
+        | .ok st1 =>
+          match execMemReplace st1.mem ty p srcVal with
+          | .error k => (.fault k, .none, st1)
+          | .ok (oldVal, mem2) =>
+            if !tbCheckMemProvOk st1.mem aid p.offsetBytes.toNat lay.size ty oldVal then
+              (.fault .unsupported, .none, st1)
+            else
+              let oldTv := tbReadValTags aid p.offsetBytes.toNat ty oldVal st1.memTags
+              let cleared := tbClearMemTagsRange aid p.offsetBytes.toNat lay.size st1.memTags
+              let tags2 := tbRecordValTags aid p.offsetBytes.toNat ty srcVal tSrc cleared
+              (.ok oldVal mem2, oldTv, { st1 with mem := mem2, memTags := tags2 })
+  | .ptrAdd _ _, _, t0 :: _ => execPure t0
+  | .defaultVal _, _, _ =>
+    if !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then execPure .none
+    else (.fault .unsupported, .none, st)
+  | _, _, _ =>
+    if isPureValueCoreCallOpTb op && !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then
+      execPure .none
+    else (.fault .unsupported, .none, st)
+
 end Trusted.MirSemantics
 
 end

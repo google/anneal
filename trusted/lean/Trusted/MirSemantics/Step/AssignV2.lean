@@ -1312,6 +1312,258 @@ noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
         }
   | .unsupported => .fault .unsupported
 
+
+/-! ### Cluster: AssignV2 — Tree Borrows Assignment & Statement Hooks -/
+
+/-- Destination place representation paired with optional deref pointer tag. -/
+structure PlaceDestTb where
+  dest : PlaceDestV2
+  ptrTag : Option Nat
+
+/-- Capture dereferenced base pointer value and optional provenance tag before
+mutating state when evaluating a place starting with `.deref`. -/
+noncomputable def tbReadDerefPtrInfo (st : StateTb) (baseTy : MirTy)
+    (slot : LocalSlot) (lTag : TbTagVal) (projs : List ProjectionElem) :
+    Except FaultKind (Option (Val × Option Nat) × StateTb) :=
+  match projs with
+  | .deref :: _ =>
+    match baseTy with
+    | .ref _ _ | .rawPtr _ _ =>
+      match readSlotValTb st baseTy slot lTag with
+      | .error k => .error k
+      | .ok (Option.some (pv, pTv), st1) =>
+        .ok (Option.some (pv, tbExtractPtrTag? pTv), st1)
+      | .ok (Option.none, _) => .error .undefined
+    | _ => .error .unsupported
+  | _ => .ok (Option.none, st)
+
+/-- Resolve assignment destination and capture dereference pointer tag before
+evaluating the RHS (`eval_rvalue_into_place`), touching any indirect LHS
+`.index` locals under Tree Borrows. -/
+noncomputable def resolvePlaceDestTb (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (lTags : List TbTagVal) (st : StateTb)
+    (dst : Place) (dstTy : MirTy) : Except FaultKind (PlaceDestTb × StateTb) :=
+  match dst.projection with
+  | [] => .ok (⟨.local dst.localId, Option.none⟩, st)
+  | _ :: _ =>
+    match tbTouchIndexProjs bodyLocals locals st dst.projection,
+        resolveIndexProjsV2 bodyLocals locals st.mem dst.projection with
+    | .error k, _ | _, .error k => .error k
+    | .ok st0, .ok projs' =>
+      match getElem? bodyLocals dst.localId, getElem? locals dst.localId with
+      | Option.some baseTy, Option.some slot =>
+        match tbReadDerefPtrInfo st0 baseTy slot ((getElem? lTags dst.localId).getD .none) projs' with
+        | .error k => .error k
+        | .ok (ptrInfo, st1) =>
+          match tbCheckDowncastProjs st1 baseTy slot ptrInfo projs' with
+          | .error k => .error k
+          | .ok st2 =>
+            match resolvePlaceDestV2 bodyLocals locals st2.mem dst dstTy with
+            | .error k => .error k
+            | .ok d => .ok (⟨d, ptrInfo.bind Prod.snd⟩, st2)
+      | _, _ => .error .unsupported
+
+/-- Record a Tree Borrows `.write` access and update `memTags` for an in-memory
+store at `(aid, off)` of type `ty` after `writePlaceDestV2` succeeds. -/
+noncomputable def tbCommitMemWrite (st : StateTb) (mem1 : MemoryState)
+    (ty : MirTy) (aid off : Nat) (tagOpt : Option Nat) (val : Val)
+    (tval : TbTagVal) : Except FaultKind StateTb :=
+  match layoutOfTyV2 ty with
+  | Option.none => .error .unsupported
+  | Option.some lay =>
+    match tbAccessMem st (Option.some aid) tagOpt off lay.size .write with
+    | .error k => .error k
+    | .ok st1 =>
+      let cleared := tbClearMemTagsRange aid off lay.size st1.memTags
+      let tags1 := tbRecordValTags aid off ty val tval cleared
+      .ok { st1 with mem := mem1, memTags := tags1 }
+
+/-- Write `(val, tval)` of type `dstTy` to `dest` under Tree Borrows,
+delegating byte/slot checks to `writePlaceDestV2` and overlaying TB write
+accesses and tag updates. -/
+noncomputable def writePlaceDestTb (locals : List LocalSlot)
+    (lTags : List TbTagVal) (st : StateTb) (dest : PlaceDestTb) (dstTy : MirTy)
+    (val : Val) (tval : TbTagVal) :
+    Except FaultKind (List LocalSlot × List TbTagVal × StateTb) :=
+  match writePlaceDestV2 locals st.mem dest.dest dstTy val with
+  | .error k => .error k
+  | .ok (locals1, mem1) =>
+    match dest.dest with
+    | .local localId =>
+      match getElem? locals localId with
+      | Option.some (.indirect mplace) =>
+        match tbCommitMemWrite st mem1 dstTy mplace.allocId mplace.offset
+            (tbLookupRootTag mplace.allocId st.allocRootTags) val tval with
+        | .error k => .error k
+        | .ok st1 => .ok (locals1, lTags, st1)
+      | _ =>
+        match setElem? lTags localId tval with
+        | Option.some lTags1 => .ok (locals1, lTags1, { st with mem := mem1 })
+        | Option.none => .error .unsupported
+    | .deref pt _ pv =>
+      match pv.allocId with
+      | Option.none => .ok (locals1, lTags, { st with mem := mem1 })
+      | Option.some aid =>
+        match tbCommitMemWrite st mem1 pt aid pv.offsetBytes.toNat dest.ptrTag
+            val tval with
+        | .error k => .error k
+        | .ok st1 => .ok (locals1, lTags, st1)
+    | .localProj localId baseTy projs =>
+      match getElem? locals localId with
+      | Option.some (.indirect mplace) =>
+        match projectMemoryLayoutV2 baseTy projs with
+        | .error k => .error k
+        | .ok (leafTy, subOff) =>
+          match tbCommitMemWrite st mem1 leafTy mplace.allocId
+              (mplace.offset + subOff)
+              (tbLookupRootTag mplace.allocId st.allocRootTags) val tval with
+          | .error k => .error k
+          | .ok st1 => .ok (locals1, lTags, st1)
+      | _ =>
+        let oldSeq :=
+          match (getElem? lTags localId).getD .none with | .seq ts => ts | _ => []
+        match tbUpdateTagAtProj baseTy oldSeq projs tval with
+        | .error k => .error k
+        | .ok updatedTag =>
+          match setElem? lTags localId updatedTag with
+          | Option.some lTags1 => .ok (locals1, lTags1, { st with mem := mem1 })
+          | Option.none => .error .unsupported
+    | .indirectProj leafTy mplace subOff =>
+      match tbCommitMemWrite st mem1 leafTy mplace.allocId
+          (mplace.offset + subOff)
+          (tbLookupRootTag mplace.allocId st.allocRootTags) val tval with
+      | .error k => .error k
+      | .ok st1 => .ok (locals1, lTags, st1)
+    | .derefProjected _ _ leafTy subOff pv =>
+      match pv.allocId with
+      | Option.none => .ok (locals1, lTags, { st with mem := mem1 })
+      | Option.some aid =>
+        match tbCommitMemWrite st mem1 leafTy aid
+            (pv.offsetBytes.toNat + subOff) dest.ptrTag val tval with
+        | .error k => .error k
+        | .ok st1 => .ok (locals1, lTags, st1)
+    | .derefSlice leafTy aid off =>
+      match tbCommitMemWrite st mem1 leafTy aid off dest.ptrTag val tval with
+      | .error k => .error k
+      | .ok st1 => .ok (locals1, lTags, st1)
+
+/-- Convenience `writePlaceTb` resolving destination then writing. -/
+noncomputable def writePlaceTb (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (lTags : List TbTagVal) (st : StateTb)
+    (dst : Place) (dstTy : MirTy) (val : Val) (tval : TbTagVal) :
+    Except FaultKind (List LocalSlot × List TbTagVal × StateTb) :=
+  match resolvePlaceDestTb bodyLocals locals lTags st dst dstTy with
+  | .error k => .error k
+  | .ok (dest, st1) => writePlaceDestTb locals lTags st1 dest dstTy val tval
+
+/-- Advance active frame to `(target, stmtIdx := 0)`. -/
+noncomputable def jumpToBlockTb (f : FrameTb) (rest : List FrameTb)
+    (st : StateTb) (target : BasicBlockId) : StepResult StateTb TerminalOut :=
+  .step { st with
+    frames :=
+      { f with frame := { f.frame with blockIdx := target, stmtIdx := 0 } } :: rest }
+
+/-- Evaluate one `StatementKind` in `body` under Tree Borrows. -/
+noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
+    (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (stmt : StatementKind) : StepResult StateTb TerminalOut :=
+  match stmt with
+  | .nop =>
+    .step { st with
+      frames :=
+        { f with frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1 } } :: rest }
+  | .storageLive localId =>
+    match getElem? body.locals localId, getElem? f.frame.locals localId with
+    | Option.some localTy, Option.some old =>
+      match setElem? f.frame.locals localId (liveUninitSlot localTy),
+          setElem? f.localTags localId .none, deallocateLocalTb st old with
+      | Option.some locals1, Option.some lTags1, .ok st1 =>
+        .step { st1 with
+          frames := { f with
+            frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1, locals := locals1 }
+            localTags := lTags1 } :: rest }
+      | Option.some _, Option.some _, .error k => .fault k
+      | _, _, _ => .fault .unsupported
+    | _, _ => .fault .unsupported
+  | .storageDead localId =>
+    if Nat.beq localId 0 then .fault .unsupported
+    else match getElem? f.frame.locals localId with
+      | Option.none => .fault .unsupported
+      | Option.some old =>
+        match setElem? f.frame.locals localId .dead,
+            setElem? f.localTags localId .none, deallocateLocalTb st old with
+        | Option.some locals1, Option.some lTags1, .ok st1 =>
+          .step { st1 with
+            frames := { f with
+              frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1, locals := locals1 }
+              localTags := lTags1 } :: rest }
+        | Option.some _, Option.some _, .error k => .fault k
+        | _, _, _ => .fault .unsupported
+  | .assign dst rvalue =>
+    match placeStaticTyV2 body.locals dst with
+    | Option.none => .fault .unsupported
+    | Option.some dstTy =>
+      match resolvePlaceDestTb body.locals f.frame.locals f.localTags st dst dstTy with
+      | .error k => .fault k
+      | .ok (dest, st0) =>
+        if !dst.projection.isEmpty && tyHasRefV2 dstTy &&
+            (!tmeta.localFacts.isEmpty || !tmeta.pointeeSizes.isEmpty) then
+          .fault .unsupported
+        else
+        let dstIdOpt := if dst.projection.isEmpty then Option.some dst.localId else Option.none
+        match evalRvalueTb tmeta dstIdOpt body.locals f.frame.locals
+            f.localTags st0 dstTy rvalue with
+        | .error k => .fault k
+        | .ok (val, tval, locals1, lTags1, st1) =>
+          match writePlaceDestTb locals1 lTags1 st1 dest dstTy val tval with
+          | .error k => .fault k
+          | .ok (locals2, lTags2, st2) =>
+            match checkAssignCopyHazardV2 body.locals f.frame.locals st.mem
+                dest.dest dstTy rvalue with
+            | .error k => .fault k
+            | .ok () =>
+              .step { st2 with
+                frames := { f with
+                  frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1, locals := locals2 }
+                  localTags := lTags2 } :: rest }
+  | .placeMention place =>
+    match getElem? body.locals place.localId, getElem? f.frame.locals place.localId with
+    | Option.some _, Option.some .dead => .fault .undefined
+    | Option.some baseTy, Option.some slot =>
+      let lTag := (getElem? f.localTags place.localId).getD .none
+      match tbTouchIndexProjs body.locals f.frame.locals st place.projection,
+          resolveIndexProjsV2 body.locals f.frame.locals st.mem place.projection with
+      | .error k, _ | _, .error k => .fault k
+      | .ok st0, .ok projs' =>
+        match tbReadDerefPtrInfo st0 baseTy slot lTag projs' with
+        | .error k => .fault k
+        | .ok (ptrInfo, st1) =>
+          match tbCheckDowncastProjs st1 baseTy slot ptrInfo projs' with
+          | .error k => .fault k
+          | .ok st2 =>
+            let validRes : Except FaultKind MirTy :=
+              if place.projection.isEmpty then
+                if !isSupportedTbLocalTy baseTy then .error .unsupported
+                else match slot with
+                  | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
+                  | .immediate _ => .ok baseTy
+                  | .indirect mplace =>
+                    match loadIndirectV2 st2.mem baseTy mplace with
+                    | .error k => .error k
+                    | .ok _ => .ok baseTy
+              else match readPlaceV2 body.locals f.frame.locals st2.mem false place with
+                | .error k => .error k
+                | .ok (ty, _, _, _) => .ok ty
+            match validRes with
+            | .error k => .fault k
+            | .ok ty =>
+              match placeMentionZstDerefV2 place ty with
+              | true => .fault .unsupported
+              | false => .step { st2 with
+                frames := { f with frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1 } } :: rest }
+    | _, _ => .fault .unsupported
+  | .unsupported => .fault .unsupported
+
 end Trusted.MirSemantics
 
 end

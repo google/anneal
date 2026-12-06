@@ -731,6 +731,9 @@ pub(super) fn ty_in<'tcx>(
             if adt.variants().is_empty() {
                 return empty_enum_ty(tcx, t, adt);
             }
+            if !t.is_unpin(tcx, TypingEnv::fully_monomorphized()) {
+                return Err(format!("!Unpin enums are unsupported: {t:?}"));
+            }
             // A fieldless enum has no "Fields of this variant" in any variant.
             // Payload values have no tag-only scalar representation.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/mod.rs#L1209-L1210
@@ -1146,6 +1149,9 @@ pub(super) fn adt_enum_ty<'tcx>(
     if t.has_unsafe_fields() || !t.is_freeze(tcx, typing_env) {
         return Err(format!("interior-mutable or unsafe-field enums are unsupported: {t:?}"));
     }
+    if !t.is_unpin(tcx, typing_env) {
+        return Err(format!("!Unpin enums are unsupported: {t:?}"));
+    }
     if adt.repr().packed() {
         return Err(format!("packed enum representations are unsupported: {t:?}"));
     }
@@ -1499,7 +1505,10 @@ pub(super) fn struct_ty<'tcx>(
 /// (checked by [`ir::StructTy::try_new_ptr_or_ref`] and
 /// [`ir::Ty::is_supported_v2_local`]), while synthetic structs refuse
 /// reference and raw-pointer fields outright. Each field's model layout must
-/// agree with `rustc`'s layout of the field type.
+/// agree with `rustc`'s layout of the field type. Note: opt-in Profile v3 Tree
+/// Borrows capture (`AliasingMode::TreeBorrowsV3`) still keeps `impl Drop` and
+/// `StructTy::try_new_tb` raw-pointer-wrapper lowering separate here until full
+/// `TbProgramMeta` and `Drop` glue extraction land.
 pub(super) fn struct_ty_with_args<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
@@ -1514,6 +1523,9 @@ pub(super) fn struct_ty_with_args<'tcx>(
     }
     if t.has_unsafe_fields() || !t.is_freeze(tcx, typing_env) {
         return Err(format!("interior-mutable or unsafe-field structs are unsupported: {t:?}"));
+    }
+    if !t.is_unpin(tcx, typing_env) {
+        return Err(format!("!Unpin structs are unsupported: {t:?}"));
     }
     let repr = adt.repr();
     if repr.packed() || repr.simd() || repr.scalable() {

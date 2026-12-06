@@ -124,6 +124,7 @@ SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/Enum",
     "Trusted/MirSemantics/Layout",
     "Trusted/MirSemantics/Memory",
+    "Trusted/MirSemantics/TreeBorrows",
     "Trusted/MirSemantics/Bytes",
     "Trusted/MirSemantics/CoreContracts",
     "Trusted/MirSemantics/AllocContracts",
@@ -163,6 +164,7 @@ BASELINE_SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/Enum",
     "Trusted/MirSemantics/Layout",
     "Trusted/MirSemantics/Memory",
+    "Trusted/MirSemantics/TreeBorrows",
     "Trusted/MirSemantics/Bytes",
     "Trusted/MirSemantics/CoreContracts",
     "Trusted/MirSemantics/AllocContracts",
@@ -195,6 +197,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Enum",
         "Trusted/MirSemantics/Layout",
         "Trusted/MirSemantics/Memory",
+        "Trusted/MirSemantics/TreeBorrows",
         "Trusted/MirSemantics/Bytes",
         "Trusted/MirSemantics/CoreContracts",
         "Trusted/MirSemantics/AllocContracts",
@@ -213,6 +216,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Enum",
         "Trusted/MirSemantics/Layout",
         "Trusted/MirSemantics/Memory",
+        "Trusted/MirSemantics/TreeBorrows",
         "Trusted/MirSemantics/Bytes",
         "Trusted/MirSemantics/CoreContracts",
         "Trusted/MirSemantics/AllocContracts",
@@ -234,6 +238,9 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     ),
     "Trusted/MirSemantics/Memory": (
         "Trusted/MirSemantics/Memory",
+    ),
+    "Trusted/MirSemantics/TreeBorrows": (
+        "Trusted/MirSemantics/TreeBorrows",
     ),
     "Trusted/MirSemantics/Bytes": (
         "Trusted/MirSemantics/Bytes",

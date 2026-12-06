@@ -878,11 +878,11 @@ fn validate_target_audit_report(
     }
     let is_envelope = canonical_root_is_envelope(&report.canonical_root);
     if is_envelope {
-        if !matches!(report.mir_profile_version, Some(1 | 2)) {
+        if !matches!(report.mir_profile_version, Some(1..=3)) {
             return Err(Failure::operational(
                 "target-audit",
                 format!(
-                    "target-audit envelope root report requires mirProfileVersion in {{1, 2}}, \
+                    "target-audit envelope root report requires mirProfileVersion in {{1, 2, 3}}, \
                      got {:?}",
                     report.mir_profile_version
                 ),
@@ -8052,9 +8052,14 @@ mod tests {
         });
         assert!(validate_target_audit_report(&bad_env, &request, &valid_graph).is_err());
 
+        // Profile v3 Tree Borrows envelope reports are accepted.
+        let mut valid_v3 = valid.clone();
+        valid_v3.mir_profile_version = Some(3);
+        validate_target_audit_report(&valid_v3, &request, &valid_graph).unwrap();
+
         // Missing or out-of-range mirProfileVersion on envelope roots fails
         // closed.
-        for bad_ver in [None, Some(0), Some(3)] {
+        for bad_ver in [None, Some(0), Some(4)] {
             let mut bad_v = valid.clone();
             bad_v.mir_profile_version = bad_ver;
             assert!(validate_target_audit_report(&bad_v, &request, &valid_graph).is_err());

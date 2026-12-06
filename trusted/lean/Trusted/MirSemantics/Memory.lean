@@ -390,6 +390,51 @@ mutual
 end
 
 mutual
+  /-- Return `true` when `ty` contains any raw pointer anywhere inside it,
+  including behind `.ref` or `.slice` (used by Profile v3 Tree Borrows to
+  detect caller-supplied raw pointers reachable through `&StructWithRawPtr`
+  and to prevent tag-wiping pure core calls from returning raw-pointer types).
+  Kept exhaustive over `MirTy`. -/
+  noncomputable def tyHasRawPtrTb : MirTy → Bool
+    | .rawPtr _ _ => true
+    | .ref _ pt => tyHasRawPtrTb pt
+    | .slice elem => tyHasRawPtrTb elem
+    | .array elem _ => tyHasRawPtrTb elem
+    | .option e | .rangeTo e | .rangeFrom e | .range e => tyHasRawPtrTb e
+    | .tuple fs => tyListHasRawPtrTb fs
+    | .struct_ _ fs | .adtEnum _ fs => tyListHasRawPtrTb fs
+    | .vec elem => tyHasRawPtrTb elem
+    | .box pointee => tyHasRawPtrTb pointee
+    | .recAdt _ defn => tyHasRawPtrTb defn
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str | .ordering | .enum _
+    | .recSelf _ | .unsupported => false
+
+  noncomputable def tyListHasRawPtrTb : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasRawPtrTb t || tyListHasRawPtrTb ts
+end
+
+mutual
+  /-- Return `true` when `ty` is or reaches a `Vec`/`Box` handle anywhere
+  inside it, including behind `.ref`, `.rawPtr`, or `.slice` (used by Profile
+  v3 Tree Borrows to preserve `Vec`/`Box` handle layout encapsulation against
+  sibling-field raw pointers). Kept exhaustive over `MirTy`. -/
+  noncomputable def tyHasHeapHandleTb : MirTy → Bool
+    | .vec _ | .box _ => true
+    | .ref _ pt | .rawPtr _ pt => tyHasHeapHandleTb pt
+    | .slice elem | .array elem _ | .option elem
+    | .rangeTo elem | .rangeFrom elem | .range elem => tyHasHeapHandleTb elem
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => tyListHasHeapHandleTb fs
+    | .recAdt _ defn => tyHasHeapHandleTb defn
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str | .ordering | .enum _
+    | .recSelf _ | .unsupported => false
+
+  noncomputable def tyListHasHeapHandleTb : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasHeapHandleTb t || tyListHasHeapHandleTb ts
+end
+
+mutual
   /-- Compute the largest provenance `allocId` occurring inside pointer or slice
   leaves of `v` (or `0` when `v` carries no provenance-bearing pointer). Kept
   exhaustive over `Val` so adding new value constructors forces updating
@@ -634,6 +679,83 @@ noncomputable def sliceGetUncheckedCheck (m : MemoryState) (p : PtrVal)
     match ptrAddInMem m elemSize p startOff with
     | .error k => .error k
     | .ok p' => .ok (.slicePtr p' (UInt64.ofNat (endOff - startOff)))
+
+/-! ## Tree Borrows Provenance Overlay (`MirProfileV3Tb`)
+
+Structural provenance tag trees (`TbTagVal`) and in-memory pointer-tag entries
+(`MemPtrTag`) overlaid alongside `MemoryState` for Profile v3 Tree Borrows
+execution (`mirProfileVersion = 3`). Kept separate from `MemoryState`'s fields
+so Profile v1 and Profile v2 proofs and `MemoryState.mk` callers remain
+definitionally untouched. -/
+
+/-- Structural Tree Borrows provenance tag tree parallel to `Val`. -/
+inductive TbTagVal where
+  | none
+  | ptrTag (tag? : Option Nat)
+  | seq (elems : List TbTagVal)
+  | some (inner : TbTagVal)
+
+/-- Stored pointer provenance tag inside `MemoryState` at
+`(allocId, byteOffset)`. -/
+structure MemPtrTag where
+  allocId : AllocId
+  byteOffset : Nat
+  tag : Nat
+
+/-- Extract optional pointer tag from a scalar/slice/box `TbTagVal`. -/
+noncomputable def tbExtractPtrTag? : TbTagVal → Option Nat
+  | .ptrTag t => t
+  | _ => Option.none
+
+/-- Lookup root tag allocated for `aid` in `allocRootTags`. -/
+noncomputable def tbLookupRootTag (aid : AllocId) :
+    List (AllocId × Nat) → Option Nat
+  | [] => Option.none
+  | (a, t) :: rest =>
+    if Nat.beq a aid then Option.some t else tbLookupRootTag aid rest
+
+mutual
+  /-- Build a structural `TbTagVal` matching `v` using allocation root tags for
+  initial caller-supplied values and freshly allocated buffers. -/
+  noncomputable def tbStampValFromRoots (roots : List (AllocId × Nat)) :
+      Val → TbTagVal
+    | .ptr p | .slicePtr p _ | .boxPtr p _ | .vec p _ _ =>
+      match p.allocId with
+      | Option.none => .ptrTag Option.none
+      | Option.some aid => .ptrTag (tbLookupRootTag aid roots)
+    | .tuple vs | .array vs => .seq (tbStampValListFromRoots roots vs)
+    | .optionVal (Option.some v) => .some (tbStampValFromRoots roots v)
+    | .adtVal _ payload => .some (tbStampValFromRoots roots payload)
+    | _ => .none
+
+  noncomputable def tbStampValListFromRoots (roots : List (AllocId × Nat)) :
+      List Val → List TbTagVal
+    | [] => []
+    | v :: vs =>
+      tbStampValFromRoots roots v :: tbStampValListFromRoots roots vs
+end
+
+/-- Clear stored 8-byte pointer tags whose span
+`[m.byteOffset, m.byteOffset + 8)` overlaps `[off, off + size)` of
+allocation `aid`. -/
+noncomputable def tbClearMemTagsRange (aid off size : Nat)
+    (tags : List MemPtrTag) : List MemPtrTag :=
+  tags.filter (fun m =>
+    !(Nat.beq m.allocId aid && Nat.blt 0 size &&
+      Nat.blt off (m.byteOffset + 8) && Nat.blt m.byteOffset (off + size)))
+
+/-- Clear all stored pointer tags owned by allocation `aid`. -/
+noncomputable def tbClearAllocTags (aid : AllocId) (tags : List MemPtrTag) :
+    List MemPtrTag :=
+  tags.filter (fun m => !Nat.beq m.allocId aid)
+
+/-- Lookup stored pointer provenance tag at `(aid, off)`. -/
+noncomputable def tbLookupMemTag (aid off : Nat) :
+    List MemPtrTag → Option Nat
+  | [] => Option.none
+  | m :: rest =>
+    if Nat.beq m.allocId aid && Nat.beq m.byteOffset off then Option.some m.tag
+    else tbLookupMemTag aid off rest
 
 end Trusted.MirSemantics
 

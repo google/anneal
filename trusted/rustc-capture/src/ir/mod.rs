@@ -20,9 +20,12 @@ mod tests;
 
 pub use body::{Block, Body};
 pub(crate) use body::{
-    dead_local_ty, validate_local_ty_fragment, validate_local_tys_with_exemptions,
+    dead_local_ty, validate_local_tb_fragment, validate_local_ty_fragment,
+    validate_local_tys_for_mode,
 };
-pub use rvalues::{BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp};
+pub use rvalues::{
+    AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
+};
 pub use serialize::{
     CensusItem, Compiler, Configuration, CrateType, DriverIdentity, DriverLinkage, ExcludedTrait,
     Instantiation, Manifest, PanicStrategy, Program, Scope, SelectedBody, SourceFile, StdlibCrate,

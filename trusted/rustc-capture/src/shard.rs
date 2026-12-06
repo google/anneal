@@ -1109,6 +1109,7 @@ mod tests {
                 allow_foreign_exports: false,
                 externs: BTreeMap::new(),
                 pruned_native_libraries: false,
+                experimental_tree_borrows: false,
             },
             source_files: Vec::new(),
             census: Vec::new(),
@@ -1407,6 +1408,34 @@ mod tests {
             checked_sharded.root_lean.contains("hasLocalPanicHandler := true"),
             "expected hasLocalPanicHandler := true in sharded root:\n{}",
             checked_sharded.root_lean
+        );
+
+        // Verify `AliasingMode::TreeBorrowsV3` (`mir_profile_version() == 3`)
+        // survives body reordering inside `maybe_shard_manifest`.
+        let mut tb_bodies = vec![synth_body(
+            "rust-path-v1::top_caller",
+            1,
+            &["rust-path-v1::leaf_0", "rust-path-v1::leaf_1"],
+        )];
+        for i in 0..3 {
+            tb_bodies.push(synth_body(&format!("rust-path-v1::leaf_{i}"), 1, &[]));
+        }
+        let mut tb_manifest = dummy_manifest(tb_bodies.clone());
+        tb_manifest.program = ir::Program::try_new_with_aliasing_mode(
+            Scope::Crate { excluded_traits: BTreeSet::new() },
+            false,
+            ir::PanicStrategy::Abort,
+            false,
+            ir::AliasingMode::TreeBorrowsV3,
+            tb_bodies,
+        )
+        .unwrap();
+        let tb_sharded = maybe_shard_manifest(&mut tb_manifest, cfg).unwrap().unwrap();
+        assert_eq!(tb_manifest.program.mir_profile_version(), 3);
+        assert!(
+            tb_sharded.root_lean.contains("mirProfileVersion := 3"),
+            "expected mirProfileVersion := 3 in sharded root:\n{}",
+            tb_sharded.root_lean
         );
     }
 

@@ -222,11 +222,15 @@ structure MirEnvelope where
 /-- Select the MIR `ExecutionModel` matching `p.mirProfileVersion`:
 `MirProfileV1` for Profile v1 captures (`p.mirProfileVersion = 1`, retaining
 Pass-2 `lean-miri` correspondence and intra-crate `.call`/`.sysrootCall`
-semantics), and `MirProfileV2` otherwise (where `MirProfileV2.programAdmitted`
-enforces `p.mirProfileVersion = 2`, rejecting `0` or `≥ 3` fail-closed). -/
+semantics), `MirProfileV3Tb` for experimental Profile v3 Tree Borrows captures
+(`p.mirProfileVersion = 3`), and `MirProfileV2` otherwise (where
+`MirProfileV2.programAdmitted` enforces `p.mirProfileVersion = 2`, rejecting
+`0` or `≥ 4` fail-closed). -/
 @[reducible] noncomputable def mirEnvelopeModel (p : Program) :
     ExecutionModel Program Body MirSignature Query Val CallerMemory :=
-  if Nat.beq p.mirProfileVersion 1 then MirProfileV1 else MirProfileV2
+  if Nat.beq p.mirProfileVersion 1 then MirProfileV1
+  else if Nat.beq p.mirProfileVersion 3 then MirProfileV3Tb
+  else MirProfileV2
 
 /-- Scope-pinned envelope predicate over `mirEnvelopeModel c.program`
 (`.selectedUnitScope` is defense-in-depth alongside `EnvelopeCommonValid` +

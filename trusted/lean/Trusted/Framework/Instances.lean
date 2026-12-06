@@ -305,6 +305,91 @@ unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. -/
     DivergesV2
     (fun p q => ReachesResultV2 p q (.fault .undefined))
 
+/-- Check that a returned Profile v3 `(ret, mem)` matches `body.locals[0]`,
+satisfies `validCallerMemory`, caller-memory reference confinement
+(`refsStayInCallerMem`), TB pointee validity (`entryRefsValidTb`), and mutable
+borrow disjointness (`spansPairwiseDisjoint` over `tbEntryValueSpans`). -/
+noncomputable def ValidMirReturnValTbWith (retMeta : TbTypeMeta) (body : Body)
+    (ret : Val) (mem : CallerMemory) : Prop :=
+  match MirSemantics.getElem? body.locals 0 with
+  | some retTy =>
+    checkValV2 ret retTy = true ∧
+    validCallerMemory mem = true ∧
+    refsStayInCallerMem mem retTy ret = true ∧
+    entryRefsValidTb retMeta (entryMemoryWithCaller mem) 0 [retTy] [ret] = true ∧
+    spansPairwiseDisjoint
+      (tbEntryValueSpans retMeta (entryMemoryWithCaller mem) 0 [retTy] [ret]) =
+      true
+  | none => False
+
+/-- Zero-meta return value validity predicate used by `MirProfileV3Tb`. -/
+noncomputable def ValidMirReturnValTb (body : Body) (ret : Val)
+    (mem : CallerMemory) : Prop :=
+  ValidMirReturnValTbWith { localFacts := [] } body ret mem
+
+/-- Per-body semantic gaps required by Profile v3 Tree Borrows
+(`mir_profile_v3_tb`): assumes single-threaded caller/callee memory isolation
+(`DisclosedGap.callerMemoryThreadIsolation "mir_profile_v3_tb"`). While Tree
+Borrows enforces intra-body ref/raw-pointer aliasing dynamically,
+`initStateTbWith` currently stamps caller-supplied raw pointers with root
+allocation tags (`tbStampValFromRoots`), so bodies with non-fake raw-pointer
+locals retain `DisclosedGap.callerRawPtrAliasing "mir_profile_v3_tb"` until
+caller-side raw-pointer provenance restrictions are modeled. External stub
+bodies retain `DisclosedGap.unverifiedDownstream "uninspected_stub_body"`. -/
+noncomputable def mirProfileV3RequiredGaps (body : Body) : List DisclosedGap :=
+  if bodyHasRawPtrLocalTb body then
+    if body.isExternal then
+      [.unverifiedDownstream "uninspected_stub_body",
+       .callerMemoryThreadIsolation "mir_profile_v3_tb",
+       .callerRawPtrAliasing "mir_profile_v3_tb"]
+    else
+      [.callerMemoryThreadIsolation "mir_profile_v3_tb",
+       .callerRawPtrAliasing "mir_profile_v3_tb"]
+  else if body.isExternal then
+    [.unverifiedDownstream "uninspected_stub_body",
+     .callerMemoryThreadIsolation "mir_profile_v3_tb"]
+  else
+    [.callerMemoryThreadIsolation "mir_profile_v3_tb"]
+
+/-- Model-wide gaps required by Profile v3 Tree Borrows (`mir_profile_v3_tb`),
+matching `mirProfileV2ModelGaps` for `--panic abort` runtime abstraction. -/
+@[reducible] def mirProfileV3ModelGaps : List DisclosedGap :=
+  .panicRuntimeAbstraction "mir_profile_v3_tb" :: defaultMirDownstreamGaps
+
+/-- Claim-shape gaps required by Profile v3 Tree Borrows (`mir_profile_v3_tb`):
+claiming `termination` discloses `panicRuntimeAbstraction`. -/
+def mirProfileV3ClaimShapeGaps : ClaimShape → List DisclosedGap
+  | .termination => [.panicRuntimeAbstraction "mir_profile_v3_tb"]
+  | _ => []
+
+/-- Default zero-meta Profile v3 Tree Borrows `ExecutionModel` used by
+`mirEnvelopeModel` when `p.mirProfileVersion = 3`. Uses zero-meta
+`ValidEntryArgsTb`, `ValidMirReturnValTb`, and `{ bodyMeta := [] }`
+consistently across entry, step, and return semantics under
+`OracleGrade.unbridged "mir_profile_v3_tb"` until async Pass-2 `lean-miri`
+Tree Borrows correspondence and per-body `ExecutionModel` metadata land.
+Callers with non-empty `TbProgramMeta` / `TbTypeMeta` use
+`ValidEntryArgsTbWith`, `ValidMirReturnValTbWith`, `WellFormedTbWith`,
+`BehaviorTbWith`, `DivergesTbWith`, and `ReachesResultTbWith` directly. -/
+@[reducible] noncomputable def MirProfileV3Tb :
+    ExecutionModel Program Body MirSignature Query Val CallerMemory :=
+  mkMirExecutionModel
+    "mir_profile_v3_tb"
+    3
+    (.unbridged "mir_profile_v3_tb")
+    MirBodyAdmittedTb
+    Body.isExternal
+    mirProfileV3ModelGaps
+    mirProfileV3RequiredGaps
+    mirProfileV3ClaimShapeGaps
+    ValidEntryArgsTb
+    ValidMirReturnValTb
+    (fun mem => validCallerMemory mem = true)
+    (fun p q => WellFormedTbWith p { bodyMeta := [] } q)
+    (fun p q out => BehaviorTbWith p { bodyMeta := [] } q out)
+    (fun p q => DivergesTbWith p { bodyMeta := [] } q)
+    (fun p q => ReachesResultTbWith p { bodyMeta := [] } q (.fault .undefined))
+
 /-- Unified MIR verified contract entry alias used by
 `MirEnvelopeTheoremV1`/`MirEnvelopeTheoremV2`. -/
 abbrev MirVerifiedEntry := VerifiedEntry MirSignature Query Val CallerMemory

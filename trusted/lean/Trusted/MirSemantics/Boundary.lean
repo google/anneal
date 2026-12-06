@@ -642,6 +642,122 @@ noncomputable def BodySatisfiesSafeContractV2 (p : Program) (defId : DefId)
     ValidEntryArgsV2 body q →
     SatisfiesSafeContractV2 (entryProgForBody p defId) q contract
 
+/-! ## Tree Borrows Execution Predicates (`MirProfileV3Tb`)
+
+Outer theorem-stating boundary for Profile v3 Tree Borrows
+(`mirProfileVersion = 3`), lifting Profile v2's static
+`!bodyMixesRefsAndRawPtrsV2` prohibition while keeping all other static
+well-formedness checks and fail-closed boundaries intact. -/
+
+/-- Static admission for executable Tree Borrows bodies
+(`mirProfileVersion = 3`): identical to `BodyStaticAdmittedV2` except lifting
+`!bodyMixesRefsAndRawPtrsV2` (while still rejecting
+`bodyMixesHeapHandleAndRawPtrTb` for `Vec`/`Box` encapsulation) and permitting
+`isSupportedTbLocalTy`. -/
+noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
+  Nat.beq p.pointerWidthBits 64 &&
+    Nat.beq p.mirProfileVersion 3 &&
+    !stringIsEmpty body.identity &&
+    !(body.isExternal || body.basicBlocks.isEmpty) &&
+    Nat.blt body.argumentCount body.locals.length &&
+    storageAnnotationsInBounds body &&
+    discriminantTypesValidV2 body &&
+    castTypesValid body &&
+    assertConditionTypesValid body &&
+    !bodyHasNestedRefSignatureV2 body &&
+    bodyFakeAddressOfValidV2 body &&
+    body.locals.all isSupportedTbLocalTy &&
+    !bodyMixesHeapHandleAndRawPtrTb body &&
+    programRecTysAdmittedV2 p
+
+/-- Static admission for external stub bodies under `mirProfileVersion = 3`. -/
+noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
+  Nat.beq p.pointerWidthBits 64 &&
+    Nat.beq p.mirProfileVersion 3 &&
+    !stringIsEmpty body.identity &&
+    body.isExternal && body.basicBlocks.isEmpty &&
+    Nat.beq body.locals.length (body.argumentCount + 1) &&
+    !bodyHasNestedRefSignatureV2 body &&
+    body.locals.all isSupportedTbLocalTy &&
+    !bodyMixesHeapHandleAndRawPtrTb body &&
+    programRecTysAdmittedV2 p
+
+/-- Unified body admission under Tree Borrows (`MirProfileV3Tb`). -/
+noncomputable def MirBodyAdmittedTb (p : Program) (body : Body) : Bool :=
+  if body.isExternal then StubBodyStaticAdmittedTb p body
+  else BodyStaticAdmittedTb p body
+
+/-- Choice admissibility under `StateTb`. -/
+noncomputable def ValidChoiceTb (_p : Program) (_s : StateTb)
+    (c : Choice) : Prop :=
+  c = 0
+
+/-- Single-step relation under `StateTb`. -/
+noncomputable def StepTbWith (p : Program) (progMeta : TbProgramMeta)
+    (s : StateTb) (res : StepResult StateTb TerminalOut) : Prop :=
+  ∃ c : Choice, ValidChoiceTb p s c ∧ evalStepTbWith p progMeta c s = res
+
+/-- Finite-step reachability under `StateTb`. -/
+inductive ReachesTbWith (p : Program) (progMeta : TbProgramMeta) :
+    StateTb → StateTb → Prop where
+  | refl (s : StateTb) : ReachesTbWith p progMeta s s
+  | tail {s₁ s₂ s₃ : StateTb} :
+      ReachesTbWith p progMeta s₁ s₂ →
+      StepTbWith p progMeta s₂ (.step s₃) →
+      ReachesTbWith p progMeta s₁ s₃
+
+/-- Outcome reachability under `StateTb`. -/
+noncomputable def ReachesResultTbWith (p : Program) (progMeta : TbProgramMeta)
+    (q : Query) (res : StepResult StateTb TerminalOut) : Prop :=
+  match initStateTbWith p progMeta q with
+  | .error k => res = .fault k
+  | .ok s₀ =>
+    ∃ s : StateTb, ReachesTbWith p progMeta s₀ s ∧ StepTbWith p progMeta s res
+
+/-- All-prefix well-formedness under Tree Borrows. -/
+noncomputable def WellFormedTbWith (p : Program) (progMeta : TbProgramMeta)
+    (q : Query) : Prop :=
+  (∃ s₀ : StateTb, initStateTbWith p progMeta q = .ok s₀ ∧
+    ∀ s : StateTb, ReachesTbWith p progMeta s₀ s →
+      ∃ c : Choice, ValidChoiceTb p s c) ∧
+  (∀ k : FaultKind, ¬ ReachesResultTbWith p progMeta q (.fault k))
+
+/-- Terminal behavior under `StateTb`. -/
+noncomputable def BehaviorTbWith (p : Program) (progMeta : TbProgramMeta)
+    (q : Query) (out : TerminalOut) : Prop :=
+  ReachesResultTbWith p progMeta q (.done out)
+
+/-- Divergence predicate under `StateTb`. -/
+noncomputable def DivergesTbWith (p : Program) (progMeta : TbProgramMeta)
+    (q : Query) : Prop :=
+  ∃ s₀ : StateTb,
+    initStateTbWith p progMeta q = .ok s₀ ∧
+    ∃ trace : Nat → StateTb,
+      trace 0 = s₀ ∧
+      ∀ n : Nat, StepTbWith p progMeta (trace n) (.step (trace (n + 1)))
+
+/-- Check that entry arguments match `body`'s parameter list under Tree Borrows
+(`ValidEntryArgsTbWith`), supporting `&dyn Tr` pointee sizes and `UnsafeCell`
+metadata while enforcing `spansPairwiseDisjoint` over `Unpin` mutable
+reference and heap-handle parameters (matching `initStateTbWith`) and
+`ownedTreeOkV2` over `Vec`/`Box` heap buffers (matching `ValidEntryArgsV2`). -/
+noncomputable def ValidEntryArgsTbWith (entryMeta : TbTypeMeta)
+    (body : Body) (q : Query) : Prop :=
+  let paramTys := (body.locals.drop 1).take body.argumentCount
+  let tbEntryMem := entryMemoryForArgsV2 q.callerMem paramTys q.args
+  validCallerMemory q.callerMem = true ∧
+  checkArgsMatchV2 q.args paramTys = true ∧
+  entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args = true ∧
+  ((entryMeta.implicitWrites ||
+      paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t)) = true →
+    spansPairwiseDisjoint
+      (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args) = true) ∧
+  ownedTreeOkV2 tbEntryMem paramTys q.args = true
+
+/-- Zero-meta entry domain predicate used by `MirProfileV3Tb`. -/
+noncomputable def ValidEntryArgsTb (body : Body) (q : Query) : Prop :=
+  ValidEntryArgsTbWith { localFacts := [] } body q
+
 end Trusted.MirSemantics
 
 end
