@@ -481,6 +481,8 @@ fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
 
 #[path = "differential_oracle/prov_scalar_and_ptr_splice_probes.rs"]
 mod prov_scalar_and_ptr_splice_probes;
+#[path = "differential_oracle/ptr_read_unaligned_ctfe_litmus.rs"]
+mod ptr_read_unaligned_ctfe_litmus;
 #[path = "differential_oracle/stage2_auth_probe.rs"]
 mod stage2_auth_probe;
 #[path = "differential_oracle/stage2_shrinker.rs"]
@@ -519,4 +521,14 @@ fn lean_bytes_codec_raw_ptr_splice_and_copy_litmus_kernel_checked() {
 #[test]
 fn miri_copy_nonoverlapping_and_partial_ptr_splice_litmus_and_capture_fail_closed() {
     prov_scalar_and_ptr_splice_probes::miri_copy_nonoverlapping_and_partial_ptr_splice_litmus_and_capture_fail_closed();
+}
+
+#[test]
+fn ptr_read_write_copy_ctfe_positive_and_ub_differential_probes_pass_live() {
+    ptr_read_unaligned_ctfe_litmus::ptr_read_write_copy_ctfe_positive_and_ub_differential_probes_pass_live();
+}
+
+#[test]
+fn raw_address_of_ptr_and_ref_struct_ctfe_fail_closed_probes_pass_live() {
+    ptr_read_unaligned_ctfe_litmus::raw_address_of_ptr_and_ref_struct_ctfe_fail_closed_probes_pass_live();
 }

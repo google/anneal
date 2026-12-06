@@ -59,13 +59,13 @@ const LEAN_COMPILE_FLAGS: &[&str] = &[
     "-Ddebug.skipKernelTC=false",
     "-DmaxRecDepth=8192",
 ];
-const DEFAULT_FUEL: usize = 256;
+pub(super) const DEFAULT_FUEL: usize = 256;
 
 // Serialize in-process cold `LeanSession::prepare` calls under `cargo test` so
 // concurrent tests share the populated `.olean` cache without double-building.
 static LEAN_PREP_LOCK: Mutex<()> = Mutex::new(());
 
-const BATCH_LEAN_PREAMBLE: &str = "\
+pub(super) const BATCH_LEAN_PREAMBLE: &str = "\
 import Trusted.MirAst
 import Trusted.MirModel
 import Trusted.MirSemantics.Step
@@ -177,7 +177,13 @@ fn lean_command_for(lean_bin: &Path, lean_path: &str) -> Command {
     cmd
 }
 
-fn check_lean_file_with(lean_bin: &Path, work_dir: &Path, lean_path: &str, name: &str, src: &str) {
+pub(super) fn check_lean_file_with(
+    lean_bin: &Path,
+    work_dir: &Path,
+    lean_path: &str,
+    name: &str,
+    src: &str,
+) {
     let file = work_dir.join(name);
     fs::write(&file, src).expect("write Lean check file");
     let res = lean_command_for(lean_bin, lean_path)
@@ -194,6 +200,7 @@ fn check_lean_file_with(lean_bin: &Path, work_dir: &Path, lean_path: &str, name:
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_capture_with(
     capture_bin: &Path,
     rust_sysroot: &Path,
@@ -231,23 +238,23 @@ fn run_capture_with(
     cmd.current_dir(work_dir).output().expect("spawn anneal-rustc-capture")
 }
 
-struct LiveV2Env {
+pub(super) struct LiveV2Env {
     _cap_dir: TempDir,
     _cache_guard: Option<TempDir>,
     _prepared_tools: PreparedSuiteToolchain,
-    lean_session: LeanSession,
-    miri_session: MiriSession,
-    mir_eval: Option<PreparedMirEval>,
+    pub(super) lean_session: LeanSession,
+    pub(super) miri_session: MiriSession,
+    pub(super) mir_eval: Option<PreparedMirEval>,
 }
 
-struct CompiledV2Capture {
-    capture_json: PathBuf,
-    lean_path: String,
-    body_ids_by_fn: BTreeMap<String, usize>,
+pub(super) struct CompiledV2Capture {
+    pub(super) capture_json: PathBuf,
+    pub(super) lean_path: String,
+    pub(super) body_ids_by_fn: BTreeMap<String, usize>,
 }
 
 impl LiveV2Env {
-    fn prepare() -> Self {
+    pub(super) fn prepare() -> Self {
         let (anneal_root, cache_root, cache_guard, cap_dir, prepared_tools) =
             resolve_base_toolchain();
         let miri_sysroot = resolve_miri_sysroot(&prepared_tools.tools.sysroot);
@@ -306,14 +313,14 @@ impl LiveV2Env {
         );
     }
 
-    fn capture_and_compile_v2(
+    pub(super) fn run_capture(
         &self,
         work_dir: &Path,
         crate_name: &str,
         source_abs: &Path,
         selected_fns: &[&str],
-    ) -> CompiledV2Capture {
-        let out = run_capture_with(
+    ) -> Output {
+        run_capture_with(
             &self.lean_session.capture_bin,
             &self.lean_session.rust_sysroot,
             &self.lean_session.ld_library_path,
@@ -322,7 +329,17 @@ impl LiveV2Env {
             crate_name,
             source_abs,
             selected_fns,
-        );
+        )
+    }
+
+    pub(super) fn capture_and_compile_v2(
+        &self,
+        work_dir: &Path,
+        crate_name: &str,
+        source_abs: &Path,
+        selected_fns: &[&str],
+    ) -> CompiledV2Capture {
+        let out = self.run_capture(work_dir, crate_name, source_abs, selected_fns);
         assert!(
             out.status.success(),
             "capture {crate_name} failed ({:?}):\nstdout:\n{}\nstderr:\n{}",
@@ -409,11 +426,11 @@ impl LiveV2Env {
         CompiledV2Capture { capture_json, lean_path, body_ids_by_fn }
     }
 
-    fn check_lean_file(&self, work_dir: &Path, lean_path: &str, name: &str, src: &str) {
+    pub(super) fn check_lean_file(&self, work_dir: &Path, lean_path: &str, name: &str, src: &str) {
         check_lean_file_with(&self.lean_session.lean_bin, work_dir, lean_path, name, src);
     }
 
-    fn run_mir_eval_query(
+    pub(super) fn run_mir_eval_query(
         &self,
         work_dir: &Path,
         capture_json: &Path,
@@ -453,7 +470,7 @@ impl LiveV2Env {
     }
 }
 
-fn width_str(w: LeanIntWidth) -> (&'static str, &'static str) {
+pub(super) fn width_str(w: LeanIntWidth) -> (&'static str, &'static str) {
     match w {
         LeanIntWidth::I8 => (".i8", "i8"),
         LeanIntWidth::I16 => (".i16", "i16"),
@@ -517,7 +534,7 @@ fn lean_query_to_mir_eval_json(q: &LeanQuery) -> Value {
     json!({ "args": args, "caller_mem": { "allocations": allocs } })
 }
 
-fn canonical_mir_value(v: &MirValue) -> String {
+pub(super) fn canonical_mir_value(v: &MirValue) -> String {
     match v {
         MirValue::Int { int_kind, bits } => format!("{int_kind:?}:{bits}"),
         MirValue::Bool { value } => format!("bool:{value}"),
@@ -527,7 +544,7 @@ fn canonical_mir_value(v: &MirValue) -> String {
     }
 }
 
-fn observed_to_leg(obs: &ObservedOutcome) -> LegOutcome {
+pub(super) fn observed_to_leg(obs: &ObservedOutcome) -> LegOutcome {
     match obs {
         ObservedOutcome::Returned { value } => LegOutcome::Ok(canonical_mir_value(value)),
         ObservedOutcome::UndefinedBehavior { detail } => LegOutcome::Ub(detail.clone()),
@@ -537,15 +554,15 @@ fn observed_to_leg(obs: &ObservedOutcome) -> LegOutcome {
     }
 }
 
-fn le_bytes_with_prov(bytes: &[u8], prov: Option<u64>) -> Vec<LeanAllocByte> {
+pub(super) fn le_bytes_with_prov(bytes: &[u8], prov: Option<u64>) -> Vec<LeanAllocByte> {
     bytes.iter().map(|&byte| LeanAllocByte::Init { byte, prov }).collect()
 }
 
-fn scalar_val(width: LeanIntWidth, bits: u128) -> LeanVal {
+pub(super) fn scalar_val(width: LeanIntWidth, bits: u128) -> LeanVal {
     LeanVal::Scalar(LeanScalarVal { width, signed: false, bits })
 }
 
-fn ptr_arg(alloc_id: Option<u64>, offset_bytes: u64) -> LeanVal {
+pub(super) fn ptr_arg(alloc_id: Option<u64>, offset_bytes: u64) -> LeanVal {
     LeanVal::Ptr(LeanPtrVal { alloc_id, offset_bytes, width: LeanIntWidth::Isize })
 }
 
@@ -556,7 +573,7 @@ fn slice_arg(alloc_id: Option<u64>, offset_bytes: u64, len: u64) -> LeanVal {
     }
 }
 
-fn u32_alloc(alloc_id: u64, val: u32) -> LeanAllocation {
+pub(super) fn u32_alloc(alloc_id: u64, val: u32) -> LeanAllocation {
     LeanAllocation {
         alloc_id,
         align_log2: 2,
@@ -566,7 +583,7 @@ fn u32_alloc(alloc_id: u64, val: u32) -> LeanAllocation {
     }
 }
 
-fn render_lean_query_literal(q: &LeanQuery) -> String {
+pub(super) fn render_lean_query_literal(q: &LeanQuery) -> String {
     let render_ptr = |p: LeanPtrVal| -> String {
         let aid = p.alloc_id.map_or_else(|| "none".to_owned(), |id| format!("(some {id})"));
         format!(
@@ -620,7 +637,7 @@ fn render_lean_query_literal(q: &LeanQuery) -> String {
     format!("({{ args := [{args}], callerMem := ⟨[{allocs}]⟩ }} : Query)")
 }
 
-fn mk_miri_case(
+pub(super) fn mk_miri_case(
     id: &str,
     src_abs: &Path,
     func: &str,
