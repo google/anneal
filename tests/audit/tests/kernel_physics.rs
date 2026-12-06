@@ -118,7 +118,12 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `519 -> 520`: adding the `.nonZero` diagonal arm to `mirTyEqExact` in
 ///   `Anneal.MirSymExec` adds 1 `_sparseCasesOn` splitter (verified by
 ///   `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 520;
+/// - `520 -> 530`: mechanically splitting `Anneal.MirWp.V2Memory` (5
+///   submodules) and `Anneal.MirSymExec` (4 submodules) resets Lean's
+///   per-module `_sparseCasesOn` deduplication cache across the 4
+///   `Anneal.MirSymExec.*` submodules (`+10` net; `Anneal.MirWp.V2Memory.*`
+///   is `+0`, verified by `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 530;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

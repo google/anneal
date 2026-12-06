@@ -199,15 +199,31 @@
     },
     {
       "path": "theory/Anneal/MirSymExec.lean",
-      "sha256": "64ca4fb0a58f9b495fc2a57845e7282966f8dd2a9ab6930039461418fef5e0a3"
+      "sha256": "44fee349bb1649bb8e0ce7c2504cae87fa87a73614cb6e33e517cdaf57267546"
     },
     {
       "path": "theory/Anneal/MirSymExec/Bits.lean",
       "sha256": "595ff08cf585e3dafb21a48096322563565e21723cfbc7d3b9b5331b25ac938b"
     },
     {
+      "path": "theory/Anneal/MirSymExec/Exec.lean",
+      "sha256": "cbb234289673008c23c2038306a2b747fad7602d6deff27864e7b80b139a10ef"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/Expr.lean",
+      "sha256": "7bdf8526e63afdea8e1dc9d9fdb1001923245fc638bd8a724c40b2f7a8db1b4f"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/Stmt.lean",
+      "sha256": "50597ac508b8f25bb5dae8456c29542e8c1a105ab408f8c5339b56e85c9e4f9e"
+    },
+    {
       "path": "theory/Anneal/MirSymExec/SymTree.lean",
       "sha256": "04a279768527de21a8a9969d1df7c4a26816195d722d3e0eeff30b1a9d2b3d10"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/TyEq.lean",
+      "sha256": "fafe32393dedec2543e4e4f599f6a0009006ad05855a25ab0fa0bbfe434a861d"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2.lean",
@@ -307,7 +323,27 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2Memory.lean",
-      "sha256": "3e056f077ef027909fb3be3f2aeb3f97f6b14e4f1737967124c74e72c82aa449"
+      "sha256": "5d2183efacbd0607010853e98f95f702b11b04ae403800eee5629d98b3cceea0"
+    },
+    {
+      "path": "theory/Anneal/MirWp/V2Memory/Core.lean",
+      "sha256": "aea23bdddb863583d9dd6557c60fb2d9aade548fe2dc95d1e4a28f1ab9b66e6c"
+    },
+    {
+      "path": "theory/Anneal/MirWp/V2Memory/InitPlaces.lean",
+      "sha256": "309e083c6c09e2fac5529177343c5340352682db98ad07b0fede9ceb3596d400"
+    },
+    {
+      "path": "theory/Anneal/MirWp/V2Memory/RefValidCore.lean",
+      "sha256": "9db297df18bf5b6668aef8191aeb94747ac1d12a52863fbb629f3903f7d12a81"
+    },
+    {
+      "path": "theory/Anneal/MirWp/V2Memory/RefValidVec.lean",
+      "sha256": "c89f26ee7273e1ffe2e6a1d161edd651dea87f83999b6462c8bd74f06cd006d6"
+    },
+    {
+      "path": "theory/Anneal/MirWp/V2Memory/Refs.lean",
+      "sha256": "98a856a8e26068156bf9a48a96b39e3068287e547dd72d599f574a6a68d243d2"
     },
     {
       "path": "theory/Anneal/MirWp/V2ReturnMem.lean",
