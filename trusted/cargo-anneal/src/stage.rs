@@ -35,10 +35,12 @@ use crate::ndjson_comparator::{
     STANDARD_PERMITTED_AXIOMS, build_nanoda_config_json,
 };
 use crate::olean_cache::{
-    CacheKind, OleanCache, OleanCacheKeyInput, build_import_bindings,
+    CacheImportBinding, CacheKind, OleanCache, OleanCacheKeyInput, build_import_bindings,
     canonical_compile_flags_with_skip_kernel_tc, canonical_inspector_flags,
-    is_cacheable_bundled_module, is_cacheable_target_shard_module,
+    compute_direct_transitive_sha256, is_cacheable_bundled_module,
+    is_cacheable_target_shard_module,
 };
+use crate::trusted_bundle::TRUSTED_BOUNDARY_SUBMODULES;
 use crate::sandbox::{
     ActiveSandbox, DEFAULT_CHILD_TIMEOUT, DEFAULT_MAX_INSPECTOR_RESULT_BYTES, MAX_OLEAN_BYTES,
     MountSpec, PathMapper, RLIMIT_FSIZE_BYTES, SandboxMode, SandboxPolicy, SandboxRuntime,
@@ -2366,6 +2368,7 @@ impl Checker {
         let inspector = control_dir.join("TrustedBoundary.lean");
         let inspector_sha256 = stage_regular_file(&inspector_src, &inspector, "tool-snapshot")?;
         set_mode(&inspector, 0o444)?;
+        let inspector_submodules = stage_trusted_boundary_submodules(&self.root, &control_dir)?;
         let (spec_preflight, spec_preflight_sha256) =
             match fs::symlink_metadata(&spec_preflight_src) {
                 Ok(_) => {
@@ -2388,6 +2391,7 @@ impl Checker {
             return self.tool_admission_unpinned(
                 inspector,
                 inspector_sha256,
+                inspector_submodules,
                 spec_preflight,
                 spec_preflight_sha256,
             );
@@ -2736,6 +2740,7 @@ impl Checker {
         self.admitted = Some(AdmittedToolchain {
             inspector,
             inspector_sha256,
+            inspector_submodules,
             spec_preflight,
             spec_preflight_sha256,
             lean_sha256: lean_sha,
@@ -2755,6 +2760,7 @@ impl Checker {
             expected_lean_sha: Some(expected_lean_sha.clone()),
             sysroot_manifest_sha256: Some(expected_sysroot_sha.to_owned()),
             inspector_olean: None,
+            inspector_submodule_oleans: Vec::new(),
             runtime_libs_verified,
             spec_preflight_olean: None,
             ndjson_tools,
@@ -2766,6 +2772,7 @@ impl Checker {
         &mut self,
         inspector: PathBuf,
         inspector_sha256: String,
+        inspector_submodules: Vec<(String, PathBuf, String)>,
         spec_preflight: Option<PathBuf>,
         spec_preflight_sha256: Option<String>,
     ) -> Result<&mut AdmittedToolchain, Failure> {
@@ -2858,6 +2865,7 @@ impl Checker {
         self.admitted = Some(AdmittedToolchain {
             inspector,
             inspector_sha256,
+            inspector_submodules,
             spec_preflight,
             spec_preflight_sha256,
             lean_sha256: lean_binary_sha256.clone(),
@@ -2877,6 +2885,7 @@ impl Checker {
             expected_lean_sha: None,
             sysroot_manifest_sha256: None,
             inspector_olean: None,
+            inspector_submodule_oleans: Vec::new(),
             runtime_libs_verified: false,
             spec_preflight_olean: None,
             ndjson_tools,
@@ -4022,6 +4031,24 @@ impl Checker {
                 ));
             }
         }
+        for (mod_name, sub_path, expected_sha) in &adm.inspector_submodules {
+            let actual = sha256_file(sub_path, "artifact-ledger")?;
+            if !actual.eq_ignore_ascii_case(expected_sha) {
+                return Err(Failure::operational(
+                    "artifact-ledger",
+                    format!("staged {mod_name} source changed during elaboration"),
+                ));
+            }
+        }
+        for (mod_name, olean_path, expected_olean_sha) in &adm.inspector_submodule_oleans {
+            let actual = sha256_file(olean_path, "artifact-ledger")?;
+            if !actual.eq_ignore_ascii_case(expected_olean_sha) {
+                return Err(Failure::operational(
+                    "artifact-ledger",
+                    format!("staged {mod_name}.olean changed during elaboration"),
+                ));
+            }
+        }
         if let (Some(sp_path), Some(sp_sha)) = (&adm.spec_preflight, &adm.spec_preflight_sha256) {
             let actual = sha256_file(sp_path, "artifact-ledger")?;
             if !actual.eq_ignore_ascii_case(sp_sha) {
@@ -4094,25 +4121,30 @@ impl Checker {
         })
     }
 
-    /// Compile staged `control/<stem>.lean` freshly (either directly or inside
-    /// `runtime_opt`), promote its Door 1 `.olean`, and return the promoted
-    /// path and SHA-256 digest without consulting or updating caches.
+    /// Compile staged `control/<mod_rel>.lean` freshly (either directly or
+    /// inside `runtime_opt`), promote its Door 1 `.olean`, and return the
+    /// promoted path and SHA-256 digest without consulting or updating caches.
     #[allow(clippy::too_many_arguments)]
     fn compile_inspector_fresh(
         &self,
         direct: bool,
-        runtime_opt: Option<SandboxRuntime>,
-        stem: &str,
+        runtime_opt: Option<&SandboxRuntime>,
+        mod_name: &str,
+        write_entry: bool,
         compile_phase: &str,
         inspector_host: &Path,
+        dep_oleans: &[(String, PathBuf)],
         control_dir: &Path,
         mem_limit: &str,
     ) -> Result<(PathBuf, String), Failure> {
+        let mod_rel = mod_name.replace('.', "/");
+        let leaf_name = mod_name.rsplit('.').next().unwrap_or(mod_name);
+        let out_leaf = format!("{leaf_name}.olean");
         if direct {
             let run_id = self.next_counter();
             let out_dir = self.stage.join(format!("inspector-compile-{run_id:03}"));
             create_dir_mode(&out_dir, 0o700)?;
-            let out_olean = out_dir.join(format!("{stem}.olean"));
+            let out_olean = out_dir.join(&out_leaf);
             let args = vec![
                 "-j1".to_string(),
                 mem_limit.to_string(),
@@ -4125,8 +4157,14 @@ impl Checker {
                 out_olean.to_string_lossy().into_owned(),
                 inspector_host.to_string_lossy().into_owned(),
             ];
-            let output =
-                self.run_direct_lean_with_path(compile_phase, &args, None, RLIMIT_FSIZE_BYTES);
+            let extra_lean_path =
+                if dep_oleans.is_empty() { None } else { Some(OsStr::new("control")) };
+            let output = self.run_direct_lean_with_path(
+                compile_phase,
+                &args,
+                extra_lean_path,
+                RLIMIT_FSIZE_BYTES,
+            );
             let output = match output {
                 Ok(out) => out,
                 Err(err) => {
@@ -4144,14 +4182,45 @@ impl Checker {
                     format!("Lean exited {:?}: {}", output.status.code(), stderr.trim()),
                 ));
             }
-            let promoted = promote_inspector_olean(control_dir, stem, &out_dir, compile_phase);
+            let promoted = promote_inspector_olean(
+                control_dir,
+                mod_name,
+                write_entry,
+                &out_dir,
+                &out_leaf,
+                compile_phase,
+            );
             let _ = fs::remove_dir_all(&out_dir);
             promoted
         } else {
             let runtime = runtime_opt.expect("sandbox runtime initialized");
             let (_run_dir, in_dir, out_dir, tmp_dir) = self.prepare_run_dirs()?;
-            let in_inspector = in_dir.join(format!("{stem}.lean"));
+            let in_inspector = in_dir.join(format!("{mod_rel}.lean"));
+            if let Some(parent) = in_inspector.parent()
+                && parent != in_dir
+            {
+                create_dir_mode(parent, 0o700)?;
+            }
             copy_readonly_file(inspector_host, &in_inspector, compile_phase)?;
+            let mut staged_in_dirs = BTreeSet::new();
+            if let Some(parent) = in_inspector.parent()
+                && parent != in_dir
+            {
+                staged_in_dirs.insert(parent.to_path_buf());
+            }
+            for (dep_mod, dep_olean_host) in dep_oleans {
+                let dep_dest = in_dir.join(format!("{}.olean", dep_mod.replace('.', "/")));
+                if let Some(parent) = dep_dest.parent()
+                    && parent != in_dir
+                {
+                    create_dir_mode(parent, 0o700)?;
+                    staged_in_dirs.insert(parent.to_path_buf());
+                }
+                copy_readonly_file(dep_olean_host, &dep_dest, compile_phase)?;
+            }
+            for dir in staged_in_dirs.into_iter().rev() {
+                set_mode(&dir, 0o500)?;
+            }
             set_mode(&in_dir, 0o500)?;
 
             let ro_mounts =
@@ -4160,8 +4229,8 @@ impl Checker {
                 MountSpec { host: out_dir.clone(), child: PathBuf::from("/work/out") };
             let rw_tmp =
                 MountSpec { host: tmp_dir.clone(), child: PathBuf::from("/work/tmp") };
-            let mapper = PathMapper::new(&runtime, &ro_mounts, &rw_out, &rw_tmp);
-            let out_olean = out_dir.join(format!("{stem}.olean"));
+            let mapper = PathMapper::new(runtime, &ro_mounts, &rw_out, &rw_tmp);
+            let out_olean = out_dir.join(&out_leaf);
             let args = vec![
                 "-j1".to_string(),
                 mem_limit.to_string(),
@@ -4174,6 +4243,10 @@ impl Checker {
                 mapper.map_str(&out_olean)?,
                 mapper.map_str(&in_inspector)?,
             ];
+            let mut extra_env = BTreeMap::new();
+            if !dep_oleans.is_empty() {
+                extra_env.insert("LEAN_PATH".to_string(), "../in".to_string());
+            }
             let policy = SandboxPolicy {
                 exec_bin: runtime.exec_lean.clone(),
                 args,
@@ -4181,7 +4254,7 @@ impl Checker {
                 rw_out,
                 rw_tmp,
                 child_cwd: None,
-                extra_env: BTreeMap::new(),
+                extra_env,
                 timeout: self.child_timeout,
             };
             self.record_subprocess();
@@ -4197,16 +4270,24 @@ impl Checker {
                     format!("Lean exited {:?}: {}", output.status.code(), stderr.trim()),
                 ));
             }
-            promote_inspector_olean(control_dir, stem, &out_dir, compile_phase)
+            promote_inspector_olean(
+                control_dir,
+                mod_name,
+                write_entry,
+                &out_dir,
+                &out_leaf,
+                compile_phase,
+            )
         }
     }
 
     /// Compile staged `control/<stem>.lean` (`SpecPreflight.lean` for runtime
-    /// preflight and module-index modes, or `TrustedBoundary.lean` for offline
-    /// Pass 1/Pass 2 and transitional legacy `v4.34.1` `target-audit`) once per
-    /// `(lean_sha256, sysroot_prefix, sysroot_content_key, stem,`
-    /// `source_sha256, unsandboxed)` into `control/<stem>.olean` (validated
-    /// through Door 1 and pinned by SHA-256 in [`AdmittedToolchain`]).
+    /// preflight and module-index modes, or `TrustedBoundary.lean` and any
+    /// staged `TrustedBoundary.*` submodules for offline Pass 1/Pass 2 and
+    /// transitional legacy `v4.34.1` `target-audit`) once per
+    /// `(lean_sha256, sysroot_prefix, sysroot_content_key, module, cache_key,`
+    /// `unsandboxed)` into `control/` (validated through Door 1 and pinned by
+    /// SHA-256 in [`AdmittedToolchain`]).
     fn ensure_inspector_compiled(
         &mut self,
         mode: &str,
@@ -4232,34 +4313,42 @@ impl Checker {
             ));
         }
         let compile_phase = if direct { "compile-inspector" } else { mode };
-        let (inspector_host, expected_sha, lean_sha, prefix) = {
+        let (modules_to_compile, lean_sha, prefix) = {
             let adm = self.admitted()?;
             if use_spec_preflight {
+                let sp_path = adm.spec_preflight.clone().ok_or_else(|| {
+                    Failure::operational(compile_phase, "missing staged SpecPreflight.lean")
+                })?;
+                let sp_sha = adm.spec_preflight_sha256.clone().ok_or_else(|| {
+                    Failure::operational(compile_phase, "missing SpecPreflight.lean digest")
+                })?;
                 (
-                    adm.spec_preflight.clone().ok_or_else(|| {
-                        Failure::operational(compile_phase, "missing staged SpecPreflight.lean")
-                    })?,
-                    adm.spec_preflight_sha256.clone().ok_or_else(|| {
-                        Failure::operational(compile_phase, "missing SpecPreflight.lean digest")
-                    })?,
+                    vec![("SpecPreflight".to_owned(), sp_path, sp_sha, true)],
                     adm.lean_sha256.clone(),
                     adm.prefix.clone(),
                 )
             } else {
-                (
+                let mut mods = Vec::with_capacity(adm.inspector_submodules.len() + 1);
+                for (sub_mod, sub_path, sub_sha) in &adm.inspector_submodules {
+                    mods.push((sub_mod.clone(), sub_path.clone(), sub_sha.clone(), false));
+                }
+                mods.push((
+                    "TrustedBoundary".to_owned(),
                     adm.inspector.clone(),
                     adm.inspector_sha256.clone(),
-                    adm.lean_sha256.clone(),
-                    adm.prefix.clone(),
-                )
+                    true,
+                ));
+                (mods, adm.lean_sha256.clone(), adm.prefix.clone())
             }
         };
-        let actual_sha = sha256_file(&inspector_host, compile_phase)?;
-        if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
-            return Err(Failure::operational(
-                compile_phase,
-                format!("staged {stem}.lean changed before compilation"),
-            ));
+        for (mod_name, src_path, expected_sha, _) in &modules_to_compile {
+            let actual_sha = sha256_file(src_path, compile_phase)?;
+            if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+                return Err(Failure::operational(
+                    compile_phase,
+                    format!("staged {mod_name}.lean changed before compilation"),
+                ));
+            }
         }
         let runtime_opt = if direct {
             None
@@ -4275,123 +4364,206 @@ impl Checker {
         let mem_limit =
             format!("-M{}", self.effective_lean_memory_limit_mb(Some("compile-inspector")));
 
-        let (olean_dest, olean_sha) = if !use_cache {
-            self.compile_inspector_fresh(
-                direct,
-                runtime_opt,
-                stem,
-                compile_phase,
-                &inspector_host,
-                &control_dir,
-                &mem_limit,
-            )?
-        } else {
+        let cache_context = if use_cache {
             let sysroot_manifest_sha256 = self.ensure_sysroot_manifest_sha256()?;
             let sysroot_key = sysroot_content_key(self.admitted()?);
             let prebuilt_dir = self.effective_prebuilt_dir();
             self.olean_cache.set_prebuilt_dir(prebuilt_dir);
-            let src_bytes = fs::read(&inspector_host)
-                .map_err(|e| Failure::operational(compile_phase, e.to_string()))?;
-            let inspector_cache_key = OleanCacheKeyInput {
-                kind: CacheKind::Inspector,
-                module: stem.to_owned(),
-                lean_sha256: lean_sha.clone(),
-                sysroot_manifest_sha256,
-                source_sha256: actual_sha.clone(),
-                is_module: source_starts_with_module_keyword(&src_bytes),
-                flags: canonical_inspector_flags(),
-                imports: Vec::new(),
-            };
-            let cache_key =
-                (lean_sha, prefix, sysroot_key, stem.to_owned(), actual_sha, unsandboxed);
-            let slot = {
-                let mut map = compiled_inspector_cache().lock().unwrap_or_else(|e| e.into_inner());
-                map.entry(cache_key).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
-            };
-            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-            // When an explicit `--prebuilt-dir` is required, check the prebuilt
-            // bundle before the process-global inspector cache so a stale or
-            // mismatched inspector entry fails closed even in multi-run
-            // processes.
-            let required_prebuilt_parts = if self.olean_cache.prebuilt_required() {
-                self.olean_cache.lookup_bytes(&inspector_cache_key)?
-            } else {
-                None
-            };
-            if let Some(parts) = required_prebuilt_parts {
-                let (bytes, sha) = parts
-                    .into_iter()
-                    .find(|(suffix, _, _)| suffix == "olean")
-                    .map(|(_, bytes, sha)| (bytes, sha))
-                    .ok_or_else(|| {
-                        Failure::operational("olean-cache", "cached inspector missing primary olean")
-                    })?;
-                let promoted = materialize_cached_inspector_olean(
-                    &control_dir,
-                    stem,
-                    &bytes,
-                    &sha,
-                    compile_phase,
-                )?;
-                *guard =
-                    Some(Arc::new(CompiledInspectorArtifacts { bytes, sha256: promoted.1.clone() }));
-                promoted
-            } else if let Some(cached) = guard.as_ref() {
-                materialize_cached_inspector_olean(
-                    &control_dir,
-                    stem,
-                    &cached.bytes,
-                    &cached.sha256,
-                    compile_phase,
-                )?
-            } else if !self.olean_cache.prebuilt_required()
-                && let Some(parts) = self.olean_cache.lookup_bytes(&inspector_cache_key)?
-            {
-                let (bytes, sha) = parts
-                    .into_iter()
-                    .find(|(suffix, _, _)| suffix == "olean")
-                    .map(|(_, bytes, sha)| (bytes, sha))
-                    .ok_or_else(|| {
-                        Failure::operational("olean-cache", "cached inspector missing primary olean")
-                    })?;
-                let promoted = materialize_cached_inspector_olean(
-                    &control_dir,
-                    stem,
-                    &bytes,
-                    &sha,
-                    compile_phase,
-                )?;
-                *guard =
-                    Some(Arc::new(CompiledInspectorArtifacts { bytes, sha256: promoted.1.clone() }));
-                promoted
-            } else {
-                let (olean_dest, olean_sha) = self.compile_inspector_fresh(
-                    direct,
-                    runtime_opt,
-                    stem,
-                    compile_phase,
-                    &inspector_host,
-                    &control_dir,
-                    &mem_limit,
-                )?;
-                self.olean_cache.store_compiled(
-                    &inspector_cache_key,
-                    &[("olean", olean_dest.as_path(), olean_sha.as_str())],
-                )?;
-                let bytes = fs::read(&olean_dest)
-                    .map_err(|e| Failure::operational(compile_phase, e.to_string()))?;
-                *guard = Some(Arc::new(CompiledInspectorArtifacts {
-                    bytes,
-                    sha256: olean_sha.clone(),
-                }));
-                (olean_dest, olean_sha)
-            }
+            Some((sysroot_manifest_sha256, sysroot_key))
+        } else {
+            None
         };
 
+        let mut compiled_deps: Vec<(String, PathBuf)> = Vec::new();
+        let mut compiled_sub_oleans: Vec<(String, PathBuf, String)> = Vec::new();
+        let mut compiled_meta: BTreeMap<String, (String, String)> = BTreeMap::new();
+        let mut root_result: Option<(PathBuf, String)> = None;
+
+        for (mod_name, src_path, actual_sha, is_root) in modules_to_compile {
+            let src_bytes = fs::read(&src_path)
+                .map_err(|e| Failure::operational(compile_phase, e.to_string()))?;
+            let direct_tb_imports = if use_spec_preflight {
+                Vec::new()
+            } else {
+                parse_trusted_boundary_imports(&src_bytes)
+            };
+            let mut import_bindings = Vec::with_capacity(direct_tb_imports.len());
+            for dep in &direct_tb_imports {
+                let (dep_olean_sha, dep_trans_sha) = compiled_meta.get(dep).ok_or_else(|| {
+                    Failure::operational(
+                        compile_phase,
+                        format!(
+                            "inspector module {mod_name} imports uncompiled or unlisted submodule \
+                             {dep}"
+                        ),
+                    )
+                })?;
+                import_bindings.push(CacheImportBinding {
+                    module: dep.clone(),
+                    is_exported: true,
+                    import_all: false,
+                    is_meta: false,
+                    part_sha256s: vec![dep_olean_sha.clone()],
+                    transitive_sha256: dep_trans_sha.clone(),
+                });
+            }
+
+            let (olean_dest, olean_sha) = if let Some((
+                ref sysroot_manifest_sha256,
+                ref sysroot_key,
+            )) = cache_context
+            {
+                let inspector_cache_key = OleanCacheKeyInput {
+                    kind: CacheKind::Inspector,
+                    module: mod_name.clone(),
+                    lean_sha256: lean_sha.clone(),
+                    sysroot_manifest_sha256: sysroot_manifest_sha256.clone(),
+                    source_sha256: actual_sha.clone(),
+                    is_module: source_starts_with_module_keyword(&src_bytes),
+                    flags: canonical_inspector_flags(),
+                    imports: import_bindings.clone(),
+                };
+                let mem_key_digest = inspector_cache_key.cache_key();
+                let cache_key = (
+                    lean_sha.clone(),
+                    prefix.clone(),
+                    sysroot_key.clone(),
+                    mod_name.clone(),
+                    mem_key_digest,
+                    unsandboxed,
+                );
+                let slot = {
+                    let mut map =
+                        compiled_inspector_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    map.entry(cache_key).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
+                };
+                let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                // When `--prebuilt-dir` is required, check the prebuilt bundle
+                // before the process-global inspector cache so a stale or
+                // mismatched entry fails closed even in multi-run processes.
+                let required_prebuilt_parts = if self.olean_cache.prebuilt_required() {
+                    self.olean_cache.lookup_bytes(&inspector_cache_key)?
+                } else {
+                    None
+                };
+                if let Some(parts) = required_prebuilt_parts {
+                    let (bytes, sha) = parts
+                        .into_iter()
+                        .find(|(suffix, _, _)| suffix == "olean")
+                        .map(|(_, bytes, sha)| (bytes, sha))
+                        .ok_or_else(|| {
+                            Failure::operational(
+                                "olean-cache",
+                                "cached inspector missing primary olean",
+                            )
+                        })?;
+                    let promoted = materialize_cached_inspector_olean(
+                        &control_dir,
+                        &mod_name,
+                        is_root,
+                        &bytes,
+                        &sha,
+                        compile_phase,
+                    )?;
+                    *guard = Some(Arc::new(CompiledInspectorArtifacts {
+                        bytes,
+                        sha256: promoted.1.clone(),
+                    }));
+                    promoted
+                } else if let Some(cached) = guard.as_ref() {
+                    materialize_cached_inspector_olean(
+                        &control_dir,
+                        &mod_name,
+                        is_root,
+                        &cached.bytes,
+                        &cached.sha256,
+                        compile_phase,
+                    )?
+                } else if !self.olean_cache.prebuilt_required()
+                    && let Some(parts) = self.olean_cache.lookup_bytes(&inspector_cache_key)?
+                {
+                    let (bytes, sha) = parts
+                        .into_iter()
+                        .find(|(suffix, _, _)| suffix == "olean")
+                        .map(|(_, bytes, sha)| (bytes, sha))
+                        .ok_or_else(|| {
+                            Failure::operational(
+                                "olean-cache",
+                                "cached inspector missing primary olean",
+                            )
+                        })?;
+                    let promoted = materialize_cached_inspector_olean(
+                        &control_dir,
+                        &mod_name,
+                        is_root,
+                        &bytes,
+                        &sha,
+                        compile_phase,
+                    )?;
+                    *guard = Some(Arc::new(CompiledInspectorArtifacts {
+                        bytes,
+                        sha256: promoted.1.clone(),
+                    }));
+                    promoted
+                } else {
+                    let (olean_dest, olean_sha) = self.compile_inspector_fresh(
+                        direct,
+                        runtime_opt.as_ref(),
+                        &mod_name,
+                        is_root,
+                        compile_phase,
+                        &src_path,
+                        &compiled_deps,
+                        &control_dir,
+                        &mem_limit,
+                    )?;
+                    self.olean_cache.store_compiled(
+                        &inspector_cache_key,
+                        &[("olean", olean_dest.as_path(), olean_sha.as_str())],
+                    )?;
+                    let bytes = fs::read(&olean_dest)
+                        .map_err(|e| Failure::operational(compile_phase, e.to_string()))?;
+                    *guard = Some(Arc::new(CompiledInspectorArtifacts {
+                        bytes,
+                        sha256: olean_sha.clone(),
+                    }));
+                    (olean_dest, olean_sha)
+                }
+            } else {
+                self.compile_inspector_fresh(
+                    direct,
+                    runtime_opt.as_ref(),
+                    &mod_name,
+                    is_root,
+                    compile_phase,
+                    &src_path,
+                    &compiled_deps,
+                    &control_dir,
+                    &mem_limit,
+                )?
+            };
+
+            let transitive_sha = compute_direct_transitive_sha256(
+                std::slice::from_ref(&olean_sha),
+                &import_bindings,
+            );
+            compiled_meta.insert(mod_name.clone(), (olean_sha.clone(), transitive_sha));
+            if is_root {
+                root_result = Some((olean_dest, olean_sha));
+            } else {
+                compiled_deps.push((mod_name.clone(), olean_dest.clone()));
+                compiled_sub_oleans.push((mod_name, olean_dest, olean_sha));
+            }
+        }
+
+        let (olean_dest, olean_sha) = root_result.ok_or_else(|| {
+            Failure::operational(compile_phase, format!("missing root inspector {stem}"))
+        })?;
         let adm = self.admitted.as_mut().unwrap();
         if use_spec_preflight {
             adm.spec_preflight_olean = Some((olean_dest.clone(), olean_sha));
         } else {
+            adm.inspector_submodule_oleans = compiled_sub_oleans;
             adm.inspector_olean = Some((olean_dest.clone(), olean_sha));
         }
         Ok(olean_dest)
@@ -4443,10 +4615,35 @@ impl Checker {
 
         let stem = if use_spec_preflight { "SpecPreflight" } else { "TrustedBoundary" };
         let olean_host = self.ensure_inspector_compiled(mode, false, use_spec_preflight)?;
+        let sub_oleans: Vec<(String, PathBuf)> = if use_spec_preflight {
+            Vec::new()
+        } else {
+            self.admitted()?
+                .inspector_submodule_oleans
+                .iter()
+                .map(|(m, p, _)| (m.clone(), p.clone()))
+                .collect()
+        };
         let runtime = self.ensure_sandbox_ready()?;
         let (_run_dir, in_dir, out_dir, tmp_dir) = self.prepare_run_dirs()?;
 
         copy_readonly_file(&olean_host, &in_dir.join(format!("{stem}.olean")), mode)?;
+        if !sub_oleans.is_empty() {
+            let mut sub_dirs = BTreeSet::new();
+            for (sub_mod, sub_olean_host) in &sub_oleans {
+                let sub_dest = in_dir.join(format!("{}.olean", sub_mod.replace('.', "/")));
+                if let Some(parent) = sub_dest.parent()
+                    && parent != in_dir
+                {
+                    create_dir_mode(parent, 0o700)?;
+                    sub_dirs.insert(parent.to_path_buf());
+                }
+                copy_readonly_file(sub_olean_host, &sub_dest, mode)?;
+            }
+            for d in sub_dirs.into_iter().rev() {
+                set_mode(&d, 0o500)?;
+            }
+        }
         let in_entry = in_dir.join(format!("{stem}Entry.lean"));
         fs::write(&in_entry, format!("import {stem}\n")).map_err(|e| {
             Failure::new(
@@ -5793,13 +5990,196 @@ fn prepare_run_dirs_at(
     Ok((run_dir, in_dir, out_dir, tmp_dir))
 }
 
+/// Stage all canonical `trusted/audit/TrustedBoundary/*.lean` submodules into
+/// `control/TrustedBoundary/` (`0o500` dir, `0o444` files) in topological
+/// order when `trusted/audit/TrustedBoundary/` is present under `root`.
+///
+/// Standalone synthetic test checkouts with a single `TrustedBoundary.lean`
+/// omit `trusted/audit/TrustedBoundary/` and return an empty list; if the root
+/// `TrustedBoundary.lean` imports any submodule, Lean compilation fails closed.
+/// Whenever `trusted/audit/TrustedBoundary/` exists, every canonical submodule
+/// in [`TRUSTED_BOUNDARY_SUBMODULES`] must be present as a regular non-symlink
+/// file and no unregistered or symlinked entries are permitted.
+fn stage_trusted_boundary_submodules(
+    root: &Path,
+    control_dir: &Path,
+) -> Result<Vec<(String, PathBuf, String)>, Failure> {
+    let phase = "tool-snapshot";
+    let sub_dir = root.join("trusted/audit/TrustedBoundary");
+    let meta = match fs::symlink_metadata(&sub_dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(Failure::operational(
+                phase,
+                format!("cannot inspect {}: {e}", sub_dir.display()),
+            ));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(Failure::policy(
+            phase,
+            format!("trusted/audit/TrustedBoundary must be a regular directory: {}", sub_dir.display()),
+        ));
+    }
+    let expected_names: BTreeSet<&str> = TRUSTED_BOUNDARY_SUBMODULES
+        .iter()
+        .filter_map(|rel| rel.strip_prefix("trusted/audit/TrustedBoundary/"))
+        .collect();
+    let entries = fs::read_dir(&sub_dir).map_err(|e| {
+        Failure::operational(phase, format!("cannot read {}: {e}", sub_dir.display()))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            Failure::operational(phase, format!("cannot inspect {} entry: {e}", sub_dir.display()))
+        })?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            return Err(Failure::policy(
+                phase,
+                "non-UTF-8 entry under trusted/audit/TrustedBoundary/",
+            ));
+        };
+        if !expected_names.contains(name_str) {
+            return Err(Failure::policy(
+                phase,
+                format!("unexpected entry under trusted/audit/TrustedBoundary/: {name_str}"),
+            ));
+        }
+        let md = fs::symlink_metadata(entry.path()).map_err(|e| {
+            Failure::operational(phase, format!("cannot inspect {}: {e}", entry.path().display()))
+        })?;
+        if md.file_type().is_symlink() || !md.is_file() {
+            return Err(Failure::policy(
+                phase,
+                format!("non-regular or symlinked inspector submodule: {}", entry.path().display()),
+            ));
+        }
+    }
+
+    let dest_sub_dir = control_dir.join("TrustedBoundary");
+    create_dir_mode(&dest_sub_dir, 0o700)?;
+    let mut staged = Vec::with_capacity(TRUSTED_BOUNDARY_SUBMODULES.len());
+    for rel in TRUSTED_BOUNDARY_SUBMODULES {
+        let leaf = rel
+            .strip_prefix("trusted/audit/TrustedBoundary/")
+            .and_then(|s| s.strip_suffix(".lean"))
+            .ok_or_else(|| {
+                Failure::operational(phase, format!("invalid inspector submodule path: {rel}"))
+            })?;
+        let mod_name = format!("TrustedBoundary.{leaf}");
+        let src_path = root.join(rel);
+        let dest_path = dest_sub_dir.join(format!("{leaf}.lean"));
+        let sha = stage_regular_file(&src_path, &dest_path, phase)?;
+        set_mode(&dest_path, 0o444)?;
+        staged.push((mod_name, dest_path, sha));
+    }
+    set_mode(&dest_sub_dir, 0o500)?;
+    Ok(staged)
+}
+
+/// Extract sorted unique `TrustedBoundary.*` module names from a Lean module's
+/// header `import` statements, skipping `--` line comments and nested
+/// `/- ... -/` block comments.
+fn parse_trusted_boundary_imports(raw: &[u8]) -> Vec<String> {
+    let mut i = 0;
+    let n = raw.len();
+    let skip_ws_and_comments = |mut pos: usize| -> usize {
+        while pos < n {
+            if matches!(raw[pos], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+                pos += 1;
+                continue;
+            }
+            if pos + 1 < n && raw[pos] == b'-' && raw[pos + 1] == b'-' {
+                pos += 2;
+                while pos < n && raw[pos] != b'\n' {
+                    pos += 1;
+                }
+                continue;
+            }
+            if pos + 1 < n && raw[pos] == b'/' && raw[pos + 1] == b'-' {
+                pos += 2;
+                let mut depth = 1usize;
+                while pos < n && depth > 0 {
+                    if pos + 1 < n && raw[pos] == b'/' && raw[pos + 1] == b'-' {
+                        depth += 1;
+                        pos += 2;
+                    } else if pos + 1 < n && raw[pos] == b'-' && raw[pos + 1] == b'/' {
+                        depth -= 1;
+                        pos += 2;
+                    } else {
+                        pos += 1;
+                    }
+                }
+                continue;
+            }
+            break;
+        }
+        pos
+    };
+    let next_token = |pos: usize| -> Option<(&str, usize)> {
+        let start = skip_ws_and_comments(pos);
+        if start >= n {
+            return None;
+        }
+        let mut end = start;
+        while end < n {
+            let b = raw[end];
+            if matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+                break;
+            }
+            if end + 1 < n
+                && ((b == b'-' && raw[end + 1] == b'-') || (b == b'/' && raw[end + 1] == b'-'))
+            {
+                break;
+            }
+            end += 1;
+        }
+        std::str::from_utf8(&raw[start..end]).ok().map(|tok| (tok, end))
+    };
+
+    let mut imports = BTreeSet::new();
+    let mut saw_import = false;
+    while let Some((tok, next_pos)) = next_token(i) {
+        i = next_pos;
+        if !saw_import && matches!(tok, "module" | "prelude") {
+            continue;
+        }
+        if matches!(tok, "public" | "meta") {
+            continue;
+        }
+        if tok == "import" {
+            saw_import = true;
+            let Some((mut target, after_target)) = next_token(i) else {
+                break;
+            };
+            i = after_target;
+            if target == "all" {
+                let Some((actual, after_actual)) = next_token(i) else {
+                    break;
+                };
+                target = actual;
+                i = after_actual;
+            }
+            if target.starts_with("TrustedBoundary.") {
+                imports.insert(target.to_owned());
+            }
+            continue;
+        }
+        break;
+    }
+    imports.into_iter().collect()
+}
+
 /// Materialize an already Door-1-validated in-memory inspector `.olean`
-/// (`SpecPreflight.olean` or `TrustedBoundary.olean`) into `control_dir`
-/// (`0o444`), emit `<stem>Entry.lean` (`0o444`), and re-lock `control_dir`
-/// (`0o500`).
+/// (`SpecPreflight.olean`, `TrustedBoundary.olean`, or a `TrustedBoundary.*`
+/// submodule `.olean`) into `control_dir` (`0o444`), optionally emit
+/// `<mod_name>Entry.lean` (`0o444`) when `write_entry` is true, and re-lock
+/// `control_dir` (and any `TrustedBoundary/` subdirectory) to `0o500`.
 fn materialize_cached_inspector_olean(
     control_dir: &Path,
-    stem: &str,
+    mod_name: &str,
+    write_entry: bool,
     bytes: &[u8],
     expected_sha: &str,
     mode: &str,
@@ -5807,12 +6187,20 @@ fn materialize_cached_inspector_olean(
     if !sha256_bytes(bytes).eq_ignore_ascii_case(expected_sha) {
         return Err(Failure::operational(
             mode,
-            format!("in-memory precompiled {stem}.olean digest mismatch"),
+            format!("in-memory precompiled {mod_name}.olean digest mismatch"),
         ));
     }
     set_mode(control_dir, 0o700)?;
+    let olean_dest = control_dir.join(format!("{}.olean", mod_name.replace('.', "/")));
+    let parent_sub = olean_dest.parent().filter(|p| *p != control_dir).map(Path::to_path_buf);
     let written = (|| {
-        let olean_dest = control_dir.join(format!("{stem}.olean"));
+        if let Some(ref sub) = parent_sub {
+            if sub.exists() {
+                set_mode(sub, 0o700)?;
+            } else {
+                create_dir_mode(sub, 0o700)?;
+            }
+        }
         if fs::symlink_metadata(&olean_dest).is_ok() {
             let _ = fs::remove_file(&olean_dest);
         }
@@ -5824,57 +6212,74 @@ fn materialize_cached_inspector_olean(
             )
         })?;
         set_mode(&olean_dest, 0o444)?;
-        let entry_dest = control_dir.join(format!("{stem}Entry.lean"));
-        if fs::symlink_metadata(&entry_dest).is_ok() {
-            let _ = fs::remove_file(&entry_dest);
+        if write_entry {
+            let entry_dest = control_dir.join(format!("{mod_name}Entry.lean"));
+            if fs::symlink_metadata(&entry_dest).is_ok() {
+                let _ = fs::remove_file(&entry_dest);
+            }
+            fs::write(&entry_dest, format!("import {mod_name}\n")).map_err(|e| {
+                Failure::new(
+                    2,
+                    mode,
+                    format!("cannot write inspector entry {}: {e}", entry_dest.display()),
+                )
+            })?;
+            set_mode(&entry_dest, 0o444)?;
         }
-        fs::write(&entry_dest, format!("import {stem}\n")).map_err(|e| {
-            Failure::new(
-                2,
-                mode,
-                format!("cannot write inspector entry {}: {e}", entry_dest.display()),
-            )
-        })?;
-        set_mode(&entry_dest, 0o444)?;
         Ok((olean_dest, expected_sha.to_string()))
     })();
+    let relock_sub =
+        parent_sub.as_deref().filter(|p| p.exists()).map_or(Ok(()), |sub| set_mode(sub, 0o500));
     let relock = set_mode(control_dir, 0o500);
-    written.and_then(|pair| relock.map(|()| pair))
+    written.and_then(|pair| relock_sub.and(relock).map(|()| pair))
 }
 
-/// Promote a Door-1-validated `<stem>.olean` into `control_dir` (`0o444`), emit
-/// `<stem>Entry.lean` (`0o444`), and unconditionally re-lock `control_dir` to
-/// `0o500`.
+/// Promote a Door-1-validated inspector `.olean` into `control_dir` (`0o444`),
+/// optionally emit `<mod_name>Entry.lean` (`0o444`), and unconditionally
+/// re-lock `control_dir` (and any `TrustedBoundary/` subdirectory) to `0o500`.
 fn promote_inspector_olean(
     control_dir: &Path,
-    stem: &str,
+    mod_name: &str,
+    write_entry: bool,
     out_dir: &Path,
+    out_filename: &str,
     mode: &str,
 ) -> Result<(PathBuf, String), Failure> {
     set_mode(control_dir, 0o700)?;
+    let olean_dest = control_dir.join(format!("{}.olean", mod_name.replace('.', "/")));
+    let parent_sub = olean_dest.parent().filter(|p| *p != control_dir).map(Path::to_path_buf);
     let promoted = (|| {
-        let olean_filename = format!("{stem}.olean");
-        let olean_dest = control_dir.join(&olean_filename);
+        if let Some(ref sub) = parent_sub {
+            if sub.exists() {
+                set_mode(sub, 0o700)?;
+            } else {
+                create_dir_mode(sub, 0o700)?;
+            }
+        }
         if fs::symlink_metadata(&olean_dest).is_ok() {
             let _ = fs::remove_file(&olean_dest);
         }
-        let sha = validate_and_promote_olean(out_dir, &olean_filename, &olean_dest)?;
-        let entry_dest = control_dir.join(format!("{stem}Entry.lean"));
-        if fs::symlink_metadata(&entry_dest).is_ok() {
-            let _ = fs::remove_file(&entry_dest);
+        let sha = validate_and_promote_olean(out_dir, out_filename, &olean_dest)?;
+        if write_entry {
+            let entry_dest = control_dir.join(format!("{mod_name}Entry.lean"));
+            if fs::symlink_metadata(&entry_dest).is_ok() {
+                let _ = fs::remove_file(&entry_dest);
+            }
+            fs::write(&entry_dest, format!("import {mod_name}\n")).map_err(|e| {
+                Failure::new(
+                    2,
+                    mode,
+                    format!("cannot write inspector entry {}: {e}", entry_dest.display()),
+                )
+            })?;
+            set_mode(&entry_dest, 0o444)?;
         }
-        fs::write(&entry_dest, format!("import {stem}\n")).map_err(|e| {
-            Failure::new(
-                2,
-                mode,
-                format!("cannot write inspector entry {}: {e}", entry_dest.display()),
-            )
-        })?;
-        set_mode(&entry_dest, 0o444)?;
         Ok((olean_dest, sha))
     })();
+    let relock_sub =
+        parent_sub.as_deref().filter(|p| p.exists()).map_or(Ok(()), |sub| set_mode(sub, 0o500));
     let relock = set_mode(control_dir, 0o500);
-    promoted.and_then(|pair| relock.map(|()| pair))
+    promoted.and_then(|pair| relock_sub.and(relock).map(|()| pair))
 }
 
 #[cfg(test)]
@@ -6375,6 +6780,7 @@ mod process_tests {
         checker.admitted = Some(AdmittedToolchain {
             inspector: checkout.path().join("TrustedBoundary.lean"),
             inspector_sha256: "0".repeat(64),
+            inspector_submodules: Vec::new(),
             spec_preflight: None,
             spec_preflight_sha256: None,
             lean_sha256: "0".repeat(64),
@@ -6394,6 +6800,7 @@ mod process_tests {
             expected_lean_sha: None,
             sysroot_manifest_sha256: None,
             inspector_olean: None,
+            inspector_submodule_oleans: Vec::new(),
             runtime_libs_verified: false,
             spec_preflight_olean: None,
             ndjson_tools: None,
@@ -6783,6 +7190,7 @@ mod process_tests {
         checker.admitted = Some(AdmittedToolchain {
             inspector: inspector.clone(),
             inspector_sha256: sha256_file(&inspector, "test").unwrap(),
+            inspector_submodules: Vec::new(),
             spec_preflight: None,
             spec_preflight_sha256: None,
             lean_sha256: String::new(),
@@ -6802,6 +7210,7 @@ mod process_tests {
             expected_lean_sha: None,
             sysroot_manifest_sha256: None,
             inspector_olean: Some((olean.clone(), sha256_file(&olean, "test").unwrap())),
+            inspector_submodule_oleans: Vec::new(),
             runtime_libs_verified: false,
             spec_preflight_olean: None,
             ndjson_tools: None,
@@ -7725,6 +8134,7 @@ exit 1
         let adm = AdmittedToolchain {
             inspector: root.join("TrustedBoundary.lean"),
             inspector_sha256: String::new(),
+            inspector_submodules: Vec::new(),
             lean_sha256: String::new(),
             version: "4.34.1".to_owned(),
             prefix: root.clone(),
@@ -7742,6 +8152,7 @@ exit 1
             expected_lean_sha: None,
             sysroot_manifest_sha256: None,
             inspector_olean: None,
+            inspector_submodule_oleans: Vec::new(),
             runtime_libs_verified: false,
             ndjson_tools: None,
             spec_preflight: None,
@@ -8432,6 +8843,7 @@ exit 1
         let mut adm = AdmittedToolchain {
             inspector: root.join("TrustedBoundary.lean"),
             inspector_sha256: String::new(),
+            inspector_submodules: Vec::new(),
             lean_sha256: "lean".to_owned(),
             version: "4.35.0".to_owned(),
             prefix: root.clone(),
@@ -8449,6 +8861,7 @@ exit 1
             expected_lean_sha: None,
             sysroot_manifest_sha256: None,
             inspector_olean: None,
+            inspector_submodule_oleans: Vec::new(),
             runtime_libs_verified: false,
             ndjson_tools: None,
             spec_preflight: None,
@@ -9153,6 +9566,7 @@ exit 1
         checker.admitted = Some(AdmittedToolchain {
             inspector: checkout.path().join("TrustedBoundary.lean"),
             inspector_sha256: "0".repeat(64),
+            inspector_submodules: Vec::new(),
             spec_preflight: None,
             spec_preflight_sha256: None,
             lean_sha256: "0".repeat(64),
@@ -9172,6 +9586,7 @@ exit 1
             expected_lean_sha: None,
             sysroot_manifest_sha256: None,
             inspector_olean: None,
+            inspector_submodule_oleans: Vec::new(),
             runtime_libs_verified: false,
             spec_preflight_olean: None,
             ndjson_tools: None,
@@ -9301,5 +9716,495 @@ exit 1
         assert_eq!(err.code, 2, "{err}");
         assert_eq!(err.phase, "recheck-purge", "{err}");
         assert!(checker.last_proof_skipped_kernel_tc, "flag must stay latched when purge fails");
+    }
+
+    #[test]
+    fn stage_trusted_boundary_submodules_positive_absent_and_canonical_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let control = dir.path().join("control");
+        fs::create_dir_all(root.join("trusted/audit")).unwrap();
+        fs::create_dir_all(&control).unwrap();
+
+        // 1. Synthetic checkout without `trusted/audit/TrustedBoundary/`
+        // returns an empty staged list.
+        let empty = stage_trusted_boundary_submodules(&root, &control).unwrap();
+        assert!(empty.is_empty(), "expected empty vec when TrustedBoundary/ absent: {empty:?}");
+        assert!(!control.join("TrustedBoundary").exists());
+
+        // 2. Populating all canonical submodules succeeds in exact topological
+        // `TRUSTED_BOUNDARY_SUBMODULES` order (`0o444` files in `0o500` dir).
+        let sub_dir = root.join("trusted/audit/TrustedBoundary");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let mut expected_shas = Vec::new();
+        for (idx, rel) in TRUSTED_BOUNDARY_SUBMODULES.iter().enumerate() {
+            let body = format!("-- canonical submodule {idx}: {rel}\n");
+            let path = root.join(rel);
+            fs::write(&path, body.as_bytes()).unwrap();
+            expected_shas.push(sha256_bytes(body.as_bytes()));
+        }
+
+        let staged = stage_trusted_boundary_submodules(&root, &control).unwrap();
+        assert_eq!(staged.len(), TRUSTED_BOUNDARY_SUBMODULES.len());
+        let expected_mods: Vec<String> = TRUSTED_BOUNDARY_SUBMODULES
+            .iter()
+            .map(|rel| {
+                let leaf = rel
+                    .strip_prefix("trusted/audit/TrustedBoundary/")
+                    .unwrap()
+                    .strip_suffix(".lean")
+                    .unwrap();
+                format!("TrustedBoundary.{leaf}")
+            })
+            .collect();
+        for (idx, ((mod_name, dest_path, sha), expected_mod)) in
+            staged.iter().zip(&expected_mods).enumerate()
+        {
+            assert_eq!(mod_name, expected_mod);
+            assert_eq!(sha, &expected_shas[idx]);
+            assert!(dest_path.is_file());
+            assert_eq!(sha256_file(dest_path, "test").unwrap(), *sha);
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(dest_path).unwrap().permissions().mode() & 0o777, 0o444);
+            }
+        }
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dest_sub = control.join("TrustedBoundary");
+            assert_eq!(fs::metadata(&dest_sub).unwrap().permissions().mode() & 0o777, 0o500);
+            // Restore writability so `TempDir::drop` cleans up cleanly.
+            fs::set_permissions(&dest_sub, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+
+    #[test]
+    fn stage_trusted_boundary_submodules_rejects_symlinks_unexpected_non_utf8_and_missing() {
+        let populate_canonical = |root: &Path| {
+            let sub_dir = root.join("trusted/audit/TrustedBoundary");
+            fs::create_dir_all(&sub_dir).unwrap();
+            for rel in TRUSTED_BOUNDARY_SUBMODULES {
+                fs::write(root.join(rel), format!("-- {rel}\n")).unwrap();
+            }
+            sub_dir
+        };
+
+        // 1a. Non-directory (regular file) at `trusted/audit/TrustedBoundary`.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("repo");
+            let control = dir.path().join("control");
+            fs::create_dir_all(root.join("trusted/audit")).unwrap();
+            fs::create_dir_all(&control).unwrap();
+            fs::write(root.join("trusted/audit/TrustedBoundary"), b"not-a-dir").unwrap();
+            let err = stage_trusted_boundary_submodules(&root, &control).unwrap_err();
+            assert_eq!(err.code, 1, "{err}");
+            assert_eq!(err.phase, "tool-snapshot", "{err}");
+            assert!(err.message.contains("must be a regular directory"), "{err}");
+        }
+
+        // 1b. Symlinked `trusted/audit/TrustedBoundary` pointing to a real dir.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let real_root = dir.path().join("real_repo");
+            let real_sub = populate_canonical(&real_root);
+            let root = dir.path().join("repo");
+            let control = dir.path().join("control");
+            fs::create_dir_all(root.join("trusted/audit")).unwrap();
+            fs::create_dir_all(&control).unwrap();
+            std::os::unix::fs::symlink(&real_sub, root.join("trusted/audit/TrustedBoundary"))
+                .unwrap();
+            let err = stage_trusted_boundary_submodules(&root, &control).unwrap_err();
+            assert_eq!(err.code, 1, "{err}");
+            assert_eq!(err.phase, "tool-snapshot", "{err}");
+            assert!(err.message.contains("must be a regular directory"), "{err}");
+        }
+
+        // 2a. Unexpected extra `.lean` file inside `TrustedBoundary/`.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("repo");
+            let control = dir.path().join("control");
+            let sub_dir = populate_canonical(&root);
+            fs::create_dir_all(&control).unwrap();
+            fs::write(sub_dir.join("Shadow.lean"), b"-- shadow\n").unwrap();
+            let err = stage_trusted_boundary_submodules(&root, &control).unwrap_err();
+            assert_eq!(err.code, 1, "{err}");
+            assert_eq!(err.phase, "tool-snapshot", "{err}");
+            assert!(
+                err.message.contains("unexpected entry") && err.message.contains("Shadow.lean"),
+                "{err}"
+            );
+        }
+
+        // 2b. Non-UTF-8 filename inside `TrustedBoundary/`.
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("repo");
+            let control = dir.path().join("control");
+            let sub_dir = populate_canonical(&root);
+            fs::create_dir_all(&control).unwrap();
+            let bad_name = OsString::from_vec(vec![0xff, b'.', b'l', b'e', b'a', b'n']);
+            fs::write(sub_dir.join(bad_name), b"-- non-utf8\n").unwrap();
+            let err = stage_trusted_boundary_submodules(&root, &control).unwrap_err();
+            assert_eq!(err.code, 1, "{err}");
+            assert_eq!(err.phase, "tool-snapshot", "{err}");
+            assert!(err.message.contains("non-UTF-8 entry"), "{err}");
+        }
+
+        // 3a. Symlinked canonical submodule file.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("repo");
+            let control = dir.path().join("control");
+            let sub_dir = populate_canonical(&root);
+            fs::create_dir_all(&control).unwrap();
+            let outside = dir.path().join("outside_types.lean");
+            fs::write(&outside, b"-- outside\n").unwrap();
+            fs::remove_file(sub_dir.join("Types.lean")).unwrap();
+            std::os::unix::fs::symlink(&outside, sub_dir.join("Types.lean")).unwrap();
+            let err = stage_trusted_boundary_submodules(&root, &control).unwrap_err();
+            assert_eq!(err.code, 1, "{err}");
+            assert_eq!(err.phase, "tool-snapshot", "{err}");
+            assert!(err.message.contains("non-regular or symlinked inspector submodule"), "{err}");
+        }
+
+        // 3b. Non-regular (directory) replacing a canonical submodule file.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("repo");
+            let control = dir.path().join("control");
+            let sub_dir = populate_canonical(&root);
+            fs::create_dir_all(&control).unwrap();
+            fs::remove_file(sub_dir.join("Preflight.lean")).unwrap();
+            fs::create_dir(sub_dir.join("Preflight.lean")).unwrap();
+            let err = stage_trusted_boundary_submodules(&root, &control).unwrap_err();
+            assert_eq!(err.code, 1, "{err}");
+            assert_eq!(err.phase, "tool-snapshot", "{err}");
+            assert!(err.message.contains("non-regular or symlinked inspector submodule"), "{err}");
+        }
+
+        // 4. Missing canonical submodule file when `TrustedBoundary/` exists.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("repo");
+            let control = dir.path().join("control");
+            let sub_dir = populate_canonical(&root);
+            fs::create_dir_all(&control).unwrap();
+            fs::remove_file(sub_dir.join("TargetAudit.lean")).unwrap();
+            let err = stage_trusted_boundary_submodules(&root, &control).unwrap_err();
+            assert_eq!(err.phase, "tool-snapshot", "{err}");
+            assert!(err.message.contains("TargetAudit.lean"), "{err}");
+        }
+    }
+
+    #[test]
+    fn artifact_ledger_validates_and_catches_tampered_inspector_submodules() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let sub_dir = root.join("TrustedBoundary");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let inspector = root.join("TrustedBoundary.lean");
+        let olean = root.join("TrustedBoundary.olean");
+        let sub_types_src = sub_dir.join("Types.lean");
+        let sub_preflight_src = sub_dir.join("Preflight.lean");
+        let sub_types_olean = sub_dir.join("Types.olean");
+        let sub_preflight_olean = sub_dir.join("Preflight.olean");
+        fs::write(&inspector, b"import TrustedBoundary.Types\nimport TrustedBoundary.Preflight\n")
+            .unwrap();
+        fs::write(&olean, b"root olean bytes").unwrap();
+        fs::write(&sub_types_src, b"-- types v1\n").unwrap();
+        fs::write(&sub_preflight_src, b"import TrustedBoundary.Types\n-- preflight v1\n").unwrap();
+        fs::write(&sub_types_olean, b"types olean bytes").unwrap();
+        fs::write(&sub_preflight_olean, b"preflight olean bytes").unwrap();
+
+        let types_src_sha = sha256_file(&sub_types_src, "test").unwrap();
+        let preflight_src_sha = sha256_file(&sub_preflight_src, "test").unwrap();
+        let types_olean_sha = sha256_file(&sub_types_olean, "test").unwrap();
+        let preflight_olean_sha = sha256_file(&sub_preflight_olean, "test").unwrap();
+
+        let mut checker = shell_checker(&root);
+        checker.admitted = Some(AdmittedToolchain {
+            inspector: inspector.clone(),
+            inspector_sha256: sha256_file(&inspector, "test").unwrap(),
+            inspector_submodules: vec![
+                ("TrustedBoundary.Types".to_owned(), sub_types_src.clone(), types_src_sha),
+                (
+                    "TrustedBoundary.Preflight".to_owned(),
+                    sub_preflight_src.clone(),
+                    preflight_src_sha,
+                ),
+            ],
+            spec_preflight: None,
+            spec_preflight_sha256: None,
+            lean_sha256: String::new(),
+            version: "Lean 4.35.0".to_string(),
+            prefix: root.clone(),
+            axioms: Vec::new(),
+            foundation_graph: BTreeMap::new(),
+            graph: BTreeMap::new(),
+            artifacts: BTreeMap::new(),
+            library_lock: None,
+            library_modules: BTreeSet::new(),
+            unpinned: false,
+            sysroot_package_roots: BTreeSet::new(),
+            unpinned_records: BTreeMap::new(),
+            lean_binary_sha256: None,
+            exec_lean: PathBuf::from("/bin/sh"),
+            expected_lean_sha: None,
+            sysroot_manifest_sha256: None,
+            inspector_olean: Some((olean.clone(), sha256_file(&olean, "test").unwrap())),
+            inspector_submodule_oleans: vec![
+                ("TrustedBoundary.Types".to_owned(), sub_types_olean.clone(), types_olean_sha),
+                (
+                    "TrustedBoundary.Preflight".to_owned(),
+                    sub_preflight_olean.clone(),
+                    preflight_olean_sha,
+                ),
+            ],
+            runtime_libs_verified: false,
+            spec_preflight_olean: None,
+            ndjson_tools: None,
+        });
+
+        // 1. Valid submodule `.lean` and `.olean` ledger passes.
+        checker.verify_artifact_ledger(&[]).unwrap();
+
+        // 2. Tampering a submodule `.lean` source file is caught.
+        let orig_preflight_src = fs::read(&sub_preflight_src).unwrap();
+        fs::write(&sub_preflight_src, b"import TrustedBoundary.Types\n-- tampered\n").unwrap();
+        let err_src = checker.verify_artifact_ledger(&[]).unwrap_err();
+        assert_eq!(err_src.code, 2, "{err_src}");
+        assert_eq!(err_src.phase, "artifact-ledger", "{err_src}");
+        assert!(
+            err_src.message.contains("TrustedBoundary.Preflight")
+                && err_src.message.contains("source changed"),
+            "{err_src}"
+        );
+        fs::write(&sub_preflight_src, orig_preflight_src).unwrap();
+        checker.verify_artifact_ledger(&[]).unwrap();
+
+        // 3. Tampering a submodule `.olean` artifact is caught.
+        fs::write(&sub_types_olean, b"tampered types olean bytes").unwrap();
+        let err_ol = checker.verify_artifact_ledger(&[]).unwrap_err();
+        assert_eq!(err_ol.code, 2, "{err_ol}");
+        assert_eq!(err_ol.phase, "artifact-ledger", "{err_ol}");
+        assert!(err_ol.message.contains("TrustedBoundary.Types.olean"), "{err_ol}");
+    }
+
+    #[test]
+    fn parse_trusted_boundary_imports_handles_comments_modifiers_and_live_dag() {
+        // 1. Sorted unique extraction; ignores non-`TrustedBoundary.` imports.
+        let standard = br#"
+import Lean
+import TrustedBoundary.Preflight
+import Init.Core
+import TrustedBoundary.Types
+import TrustedBoundary.Preflight
+import Anneal.Audit.TrustedBoundary.Types
+"#;
+        assert_eq!(
+            parse_trusted_boundary_imports(standard),
+            vec!["TrustedBoundary.Preflight".to_owned(), "TrustedBoundary.Types".to_owned()]
+        );
+
+        // 2. Nested/line/inline comments, `module`/`prelude`, `public`/`meta`/
+        // `import all` modifiers, and header-end cutoff.
+        let complex = br#"
+-- import TrustedBoundary.CommentedOut
+/- outer block
+   /- nested block
+      import TrustedBoundary.NestedComment
+   -/
+   import TrustedBoundary.StillCommented
+-/
+module
+prelude
+public import TrustedBoundary.Types--trailing-comment
+meta import all TrustedBoundary.KernelAudit
+public meta import/-inline-/all TrustedBoundary.Preflight
+import all TrustedBoundary.RepoAudit
+open Lean
+import TrustedBoundary.AfterHeaderMustBeIgnored
+"#;
+        assert_eq!(
+            parse_trusted_boundary_imports(complex),
+            vec![
+                "TrustedBoundary.KernelAudit".to_owned(),
+                "TrustedBoundary.Preflight".to_owned(),
+                "TrustedBoundary.RepoAudit".to_owned(),
+                "TrustedBoundary.Types".to_owned(),
+            ]
+        );
+
+        // 3. Live repository parity: every canonical submodule only imports
+        // strictly earlier submodules in `TRUSTED_BOUNDARY_SUBMODULES`, and
+        // root `TrustedBoundary.lean` imports all 6 canonical submodules.
+        let anneal_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let mut seen = BTreeSet::new();
+        for rel in TRUSTED_BOUNDARY_SUBMODULES {
+            let leaf = rel
+                .strip_prefix("trusted/audit/TrustedBoundary/")
+                .unwrap()
+                .strip_suffix(".lean")
+                .unwrap();
+            let mod_name = format!("TrustedBoundary.{leaf}");
+            let raw = fs::read(anneal_root.join(rel)).unwrap();
+            for dep in parse_trusted_boundary_imports(&raw) {
+                assert!(
+                    seen.contains(&dep),
+                    "{mod_name} imports {dep} which is not an earlier canonical submodule"
+                );
+            }
+            seen.insert(mod_name);
+        }
+        let root_raw = fs::read(anneal_root.join("trusted/audit/TrustedBoundary.lean")).unwrap();
+        let root_deps: BTreeSet<String> =
+            parse_trusted_boundary_imports(&root_raw).into_iter().collect();
+        assert_eq!(root_deps, seen);
+    }
+
+    #[test]
+    fn ensure_inspector_compiled_validates_submodule_dag_and_rejects_unlisted_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let fake_lean = root.join("fake-lean.sh");
+        write_executable_script(
+            &fake_lean,
+            r#"#!/bin/sh
+out=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-o" ]; then
+    shift
+    out="$1"
+  fi
+  shift
+done
+if [ -z "$out" ]; then
+  echo "missing -o" >&2
+  exit 1
+fi
+printf 'olean\0024.35.0\000%s' "$(basename "$out")" > "$out"
+"#,
+        );
+
+        let build_checker = |types_src: &[u8], preflight_src: &[u8], root_src: &[u8]| {
+            let mut checker = Checker::new_with_env(&root, Some(&fake_lean), []).unwrap();
+            checker.set_sandbox_mode(SandboxMode::Unsandboxed);
+            checker.olean_cache.set_enabled(false);
+            let control_dir = checker.stage.join("control");
+            let sub_dir = control_dir.join("TrustedBoundary");
+            fs::create_dir_all(&sub_dir).unwrap();
+            let p_types = sub_dir.join("Types.lean");
+            let p_preflight = sub_dir.join("Preflight.lean");
+            let p_root = control_dir.join("TrustedBoundary.lean");
+            fs::write(&p_types, types_src).unwrap();
+            fs::write(&p_preflight, preflight_src).unwrap();
+            fs::write(&p_root, root_src).unwrap();
+            checker.admitted = Some(AdmittedToolchain {
+                inspector: p_root.clone(),
+                inspector_sha256: sha256_bytes(root_src),
+                inspector_submodules: vec![
+                    ("TrustedBoundary.Types".to_owned(), p_types, sha256_bytes(types_src)),
+                    (
+                        "TrustedBoundary.Preflight".to_owned(),
+                        p_preflight,
+                        sha256_bytes(preflight_src),
+                    ),
+                ],
+                spec_preflight: None,
+                spec_preflight_sha256: None,
+                lean_sha256: sha256_file(&fake_lean, "test").unwrap(),
+                version: "Lean 4.35.0".to_string(),
+                prefix: root.clone(),
+                axioms: Vec::new(),
+                foundation_graph: BTreeMap::new(),
+                graph: BTreeMap::new(),
+                artifacts: BTreeMap::new(),
+                library_lock: None,
+                library_modules: BTreeSet::new(),
+                unpinned: false,
+                sysroot_package_roots: BTreeSet::new(),
+                unpinned_records: BTreeMap::new(),
+                lean_binary_sha256: None,
+                exec_lean: fake_lean.clone(),
+                expected_lean_sha: None,
+                sysroot_manifest_sha256: None,
+                inspector_olean: None,
+                inspector_submodule_oleans: Vec::new(),
+                runtime_libs_verified: false,
+                spec_preflight_olean: None,
+                ndjson_tools: None,
+            });
+            checker
+        };
+
+        // 1. Unlisted submodule import in a submodule fails before Lean runs.
+        let mut c_unlisted_sub = build_checker(
+            b"import TrustedBoundary.Unlisted\n",
+            b"import TrustedBoundary.Types\n",
+            b"import TrustedBoundary.Types\nimport TrustedBoundary.Preflight\n",
+        );
+        let err1 = c_unlisted_sub
+            .ensure_inspector_compiled("compile-inspector", true, false)
+            .unwrap_err();
+        assert_eq!(err1.code, 2, "{err1}");
+        assert!(
+            err1.message.contains("uncompiled or unlisted submodule TrustedBoundary.Unlisted"),
+            "{err1}"
+        );
+
+        // 2. Forward / out-of-order submodule import fails closed.
+        let mut c_forward = build_checker(
+            b"import TrustedBoundary.Preflight\n",
+            b"-- preflight\n",
+            b"import TrustedBoundary.Types\nimport TrustedBoundary.Preflight\n",
+        );
+        let err2 = c_forward
+            .ensure_inspector_compiled("compile-inspector", true, false)
+            .unwrap_err();
+        assert_eq!(err2.code, 2, "{err2}");
+        assert!(
+            err2.message.contains("uncompiled or unlisted submodule TrustedBoundary.Preflight"),
+            "{err2}"
+        );
+
+        // 3. Unlisted import in root `TrustedBoundary.lean` fails closed.
+        let mut c_unlisted_root = build_checker(
+            b"-- types\n",
+            b"import TrustedBoundary.Types\n",
+            b"import TrustedBoundary.Types\nimport TrustedBoundary.Shadow\n",
+        );
+        let err3 = c_unlisted_root
+            .ensure_inspector_compiled("compile-inspector", true, false)
+            .unwrap_err();
+        assert_eq!(err3.code, 2, "{err3}");
+        assert!(
+            err3.message.contains("uncompiled or unlisted submodule TrustedBoundary.Shadow"),
+            "{err3}"
+        );
+
+        // 4. Valid submodule DAG compiles and passes `verify_artifact_ledger`.
+        let mut c_valid = build_checker(
+            b"-- types\n",
+            b"import TrustedBoundary.Types\n",
+            b"import TrustedBoundary.Types\nimport TrustedBoundary.Preflight\n",
+        );
+        let root_olean =
+            c_valid.ensure_inspector_compiled("compile-inspector", true, false).unwrap();
+        assert!(root_olean.is_file());
+        let adm = c_valid.admitted().unwrap();
+        assert_eq!(adm.inspector_submodule_oleans.len(), 2);
+        assert_eq!(adm.inspector_submodule_oleans[0].0, "TrustedBoundary.Types");
+        assert_eq!(adm.inspector_submodule_oleans[1].0, "TrustedBoundary.Preflight");
+        assert!(adm.inspector_olean.is_some());
+        c_valid.verify_artifact_ledger(&[]).unwrap();
     }
 }

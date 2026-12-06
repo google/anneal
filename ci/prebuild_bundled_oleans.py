@@ -146,6 +146,7 @@ CANONICAL_COMPILE_FLAGS = [
     "-Ddebug.skipKernelTC=false",
 ]
 TRUSTED_SOURCE_RE = re.compile(r'"(trusted/lean/(?:Trusted\.lean|Trusted/[^"]+\.lean))"')
+TRUSTED_BOUNDARY_SUBMODULE_RE = re.compile(r'"(trusted/audit/TrustedBoundary/[^"]+\.lean)"')
 IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
@@ -211,6 +212,113 @@ def load_trusted_module_sources(anneal_root: Path) -> dict[str, Path]:
     if not modules:
         raise RuntimeError("discovered 0 bundled Trusted.* modules")
     return modules
+
+
+def load_trusted_boundary_submodule_sources(anneal_root: Path) -> list[tuple[str, Path]]:
+    """Return ordered `(module_name, path)` pairs for `TrustedBoundary.*` submodules."""
+    trusted_bundle_rs = anneal_root / "trusted/cargo-anneal/src/trusted_bundle.rs"
+    if not trusted_bundle_rs.is_file():
+        return []
+    text = trusted_bundle_rs.read_text(encoding="utf-8")
+    start = text.find("pub const TRUSTED_BOUNDARY_SUBMODULES")
+    if start < 0:
+        return []
+    end = text.find("];", start)
+    if end < 0:
+        raise RuntimeError(f"unterminated TRUSTED_BOUNDARY_SUBMODULES in {trusted_bundle_rs}")
+    submodules: list[tuple[str, Path]] = []
+    for rel in TRUSTED_BOUNDARY_SUBMODULE_RE.findall(text[start:end]):
+        mod = module_name_from_rel(rel, "trusted/audit/")
+        path = anneal_root / rel
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"missing or symlinked inspector submodule {path}")
+        submodules.append((mod, path))
+    return submodules
+
+
+def load_inspector_sources(anneal_root: Path) -> dict[str, Path]:
+    """Return ordered `{module_name: path}` for all inspector modules (submodules first)."""
+    sources: dict[str, Path] = {}
+    for mod, path in load_trusted_boundary_submodule_sources(anneal_root):
+        sources[mod] = path
+    for stem in INSPECTOR_STEMS:
+        src = anneal_root / f"trusted/audit/{stem}.lean"
+        if src.is_symlink() or not src.is_file():
+            raise RuntimeError(f"missing or symlinked inspector source: {src}")
+        sources[stem] = src
+    return sources
+
+
+def parse_trusted_boundary_imports(raw: bytes) -> list[str]:
+    """Extract sorted unique `TrustedBoundary.*` header imports, matching Rust `stage.rs`."""
+    n = len(raw)
+
+    def skip_ws_and_comments(pos: int) -> int:
+        while pos < n:
+            if raw[pos : pos + 1] in b" \t\n\r\x0c":
+                pos += 1
+                continue
+            if raw[pos : pos + 2] == b"--":
+                nl = raw.find(b"\n", pos + 2)
+                pos = n if nl < 0 else nl + 1
+                continue
+            if raw[pos : pos + 2] == b"/-":
+                pos += 2
+                depth = 1
+                while pos < n and depth > 0:
+                    if raw[pos : pos + 2] == b"/-":
+                        depth += 1
+                        pos += 2
+                    elif raw[pos : pos + 2] == b"-/":
+                        depth -= 1
+                        pos += 2
+                    else:
+                        pos += 1
+                continue
+            break
+        return pos
+
+    def next_token(pos: int) -> tuple[str, int] | None:
+        start = skip_ws_and_comments(pos)
+        if start >= n:
+            return None
+        end = start
+        while end < n:
+            if raw[end : end + 1] in b" \t\n\r\x0c":
+                break
+            if raw[end : end + 2] in (b"--", b"/-"):
+                break
+            end += 1
+        return raw[start:end].decode("utf-8"), end
+
+    imports: set[str] = set()
+    i = 0
+    saw_import = False
+    while True:
+        tok_pair = next_token(i)
+        if tok_pair is None:
+            break
+        tok, i = tok_pair
+        if not saw_import and tok in ("module", "prelude"):
+            continue
+        if tok in ("public", "meta"):
+            continue
+        if tok == "import":
+            saw_import = True
+            tgt_pair = next_token(i)
+            if tgt_pair is None:
+                break
+            target, i = tgt_pair
+            if target == "all":
+                act_pair = next_token(i)
+                if act_pair is None:
+                    break
+                target, i = act_pair
+            if target.startswith("TrustedBoundary."):
+                imports.add(target)
+            continue
+        break
+    return sorted(imports)
 
 
 def load_theory_module_sources(anneal_root: Path) -> dict[str, Path]:
@@ -837,18 +945,41 @@ def _validate_manifest_entry_schema(
         return None
 
     if kind == "inspector":
-        if imports != [] or len(parts) != 1:
+        if len(parts) != 1:
             return None
         part = parts[0]
+        expected_part_path = f"{mod.replace('.', '/')}.olean"
         if (
             not isinstance(part, dict)
             or set(part.keys()) != _PART_KEYS
             or part.get("suffix") != "olean"
-            or part.get("path") != f"{mod}.olean"
+            or part.get("path") != expected_part_path
             or not isinstance(part.get("sha256"), str)
             or not SHA256_HEX_RE.match(part["sha256"])
         ):
             return None
+        for edge in imports:
+            if not isinstance(edge, dict) or set(edge.keys()) != _IMPORT_EDGE_KEYS:
+                return None
+            dep = edge.get("module")
+            part_shas_field = edge.get("part_sha256s")
+            trans_sha = edge.get("transitive_sha256")
+            if (
+                not isinstance(dep, str)
+                or not dep
+                or type(edge.get("is_exported")) is not bool
+                or type(edge.get("import_all")) is not bool
+                or type(edge.get("is_meta")) is not bool
+                or not isinstance(part_shas_field, list)
+                or not part_shas_field
+                or not all(
+                    isinstance(s, str) and SHA256_HEX_RE.match(s)
+                    for s in part_shas_field
+                )
+                or not isinstance(trans_sha, str)
+                or not SHA256_HEX_RE.match(trans_sha)
+            ):
+                return None
         return kind, mod, entry
 
     rel_stem = f"lib/{mod.replace('.', '/')}"
@@ -996,7 +1127,7 @@ def _is_prunable_cache_rel_path(rel: str) -> bool:
     """Return True iff `rel` matches this script's own `.olean*` cache layout."""
     if rel in _PRUNABLE_INSPECTOR_FILES:
         return True
-    if not rel.startswith("lib/"):
+    if not (rel.startswith("lib/") or rel.startswith("TrustedBoundary/")):
         return False
     leaf = rel.rsplit("/", 1)[-1]
     for ext in OLEAN_PARTS:
@@ -1066,7 +1197,7 @@ def _collect_nofollow_prunable_files(root_fd: int) -> set[str] | None:
     except OSError:
         return None
     for name in names:
-        if name != "lib" and name not in _PRUNABLE_INSPECTOR_FILES:
+        if name not in ("lib", "TrustedBoundary") and name not in _PRUNABLE_INSPECTOR_FILES:
             continue
         try:
             st = os.lstat(name, dir_fd=root_fd)
@@ -1074,19 +1205,19 @@ def _collect_nofollow_prunable_files(root_fd: int) -> set[str] | None:
             return None
         if stat.S_ISLNK(st.st_mode):
             return None
-        if name == "lib":
+        if name in ("lib", "TrustedBoundary"):
             if not stat.S_ISDIR(st.st_mode):
                 return None
             try:
-                lib_fd = os.open(
+                sub_fd = os.open(
                     name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=root_fd
                 )
             except OSError:
                 return None
             try:
-                sub = _collect_nofollow_lib_prunable_files(lib_fd, "lib")
+                sub = _collect_nofollow_lib_prunable_files(sub_fd, name)
             finally:
-                os.close(lib_fd)
+                os.close(sub_fd)
             if sub is None:
                 return None
             found.update(sub)
@@ -1196,6 +1327,9 @@ def _verify_and_promote_full_cache(
     all_part_shas.update(module_part_shas)
 
     # Check source and Merkle-DAG invariants before staging files.
+    ins_graph: dict[str, list[dict]] = {}
+    ins_part_shas: dict[str, list[str]] = {}
+    ins_trans_memo: dict[str, str] = {}
     for stem, src_path in inspector_sources.items():
         entry = cand.inspectors[stem]
         src_bytes = src_path.read_bytes()
@@ -1204,6 +1338,43 @@ def _verify_and_promote_full_cache(
             or entry["is_module"] is not source_starts_with_module_keyword(src_bytes)
         ):
             return None
+        expected_deps = (
+            [] if stem == "SpecPreflight" else parse_trusted_boundary_imports(src_bytes)
+        )
+        if len(entry["imports"]) != len(expected_deps):
+            return None
+        for edge, dep in zip(entry["imports"], expected_deps):
+            if (
+                edge["module"] != dep
+                or edge["is_exported"] is not True
+                or edge["import_all"] is not False
+                or edge["is_meta"] is not False
+                or dep not in ins_part_shas
+                or dep not in ins_graph
+            ):
+                return None
+            if [s.lower() for s in edge["part_sha256s"]] != [
+                s.lower() for s in ins_part_shas[dep]
+            ]:
+                return None
+            try:
+                expected_trans = compute_transitive_module_sha256(
+                    dep, ins_part_shas, ins_graph, ins_trans_memo, set()
+                )
+            except RuntimeError:
+                return None
+            if edge["transitive_sha256"].lower() != expected_trans:
+                return None
+        ins_part_shas[stem] = [part["sha256"] for part in entry["parts"]]
+        ins_graph[stem] = [
+            {
+                "module": edge["module"],
+                "isExported": edge["is_exported"],
+                "importAll": edge["import_all"],
+                "isMeta": edge["is_meta"],
+            }
+            for edge in entry["imports"]
+        ]
 
     transitive_memo: dict[str, str] = {}
     for mod, entry in cand.modules.items():
@@ -1355,6 +1526,7 @@ def _topological_module_order(
 def _try_restore_inspector_from_caches(
     stem: str,
     src_bytes: bytes,
+    expected_imports: list[dict],
     caches: list[_ValidatedCache],
     output_dir: Path,
     stage_root: Path,
@@ -1369,6 +1541,7 @@ def _try_restore_inspector_from_caches(
         if (
             entry["source_sha256"].lower() != want_src_sha
             or entry["is_module"] is not want_is_mod
+            or entry["imports"] != expected_imports
         ):
             continue
         part = entry["parts"][0]
@@ -1603,21 +1776,27 @@ def _prune_stale_cache_entries(
             continue
         if stat.S_ISLNK(st.st_mode):
             continue
-        if name == "lib" and stat.S_ISDIR(st.st_mode):
+        if name in ("lib", "TrustedBoundary") and stat.S_ISDIR(st.st_mode):
             try:
-                lib_fd = os.open(
+                sub_fd = os.open(
                     name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=root_fd
                 )
             except OSError:
                 continue
             try:
                 _prune_stale_lib_entries(
-                    lib_fd, expected_rel_files, expected_rel_dirs, "lib"
+                    sub_fd, expected_rel_files, expected_rel_dirs, name
                 )
+                remaining = os.listdir(sub_fd) if name == "TrustedBoundary" else [name]
             except OSError:
-                pass
+                remaining = [name]
             finally:
-                os.close(lib_fd)
+                os.close(sub_fd)
+            if name == "TrustedBoundary" and not remaining and name not in expected_rel_dirs:
+                try:
+                    os.rmdir(name, dir_fd=root_fd)
+                except OSError:
+                    pass
         elif (
             stat.S_ISREG(st.st_mode)
             and name in _PRUNABLE_INSPECTOR_FILES
@@ -1761,12 +1940,7 @@ def prebuild(
     bundled_sources.update(load_trusted_module_sources(anneal_root))
     bundled_sources.update(load_theory_module_sources(anneal_root))
 
-    inspector_sources: dict[str, Path] = {}
-    for stem in INSPECTOR_STEMS:
-        src = anneal_root / f"trusted/audit/{stem}.lean"
-        if not src.is_file():
-            raise RuntimeError(f"missing inspector source: {src}")
-        inspector_sources[stem] = src
+    inspector_sources = load_inspector_sources(anneal_root)
 
     configured_cache_dirs: list[Path] = []
     for flag_name, cand_dir in (
@@ -1848,26 +2022,81 @@ def prebuild(
         entry_file.write_text("import TrustedBoundary\n", encoding="utf-8")
 
         inspector_outputs: dict[str, Path] = {}
+        inspector_part_shas: dict[str, list[str]] = {}
+        inspector_graph: dict[str, list[dict]] = {}
+        inspector_trans_memo: dict[str, str] = {}
         for stem, inspector_src in inspector_sources.items():
             inspector_bytes = inspector_src.read_bytes()
+            rel_mod = stem.replace(".", "/")
+            direct_deps = (
+                []
+                if stem == "SpecPreflight"
+                else parse_trusted_boundary_imports(inspector_bytes)
+            )
+            edges = [
+                {
+                    "module": dep,
+                    "isExported": True,
+                    "importAll": False,
+                    "isMeta": False,
+                }
+                for dep in direct_deps
+            ]
+            expected_imports: list[dict] = []
+            for dep in direct_deps:
+                if dep not in inspector_part_shas or dep not in inspector_graph:
+                    raise RuntimeError(
+                        f"inspector {stem} imports uncompiled or unlisted submodule {dep}"
+                    )
+                expected_imports.append(
+                    {
+                        "module": dep,
+                        "is_exported": True,
+                        "import_all": False,
+                        "is_meta": False,
+                        "part_sha256s": inspector_part_shas[dep],
+                        "transitive_sha256": compute_transitive_module_sha256(
+                            dep,
+                            inspector_part_shas,
+                            inspector_graph,
+                            inspector_trans_memo,
+                            set(),
+                        ),
+                    }
+                )
             restored_ins = _try_restore_inspector_from_caches(
                 stem,
                 inspector_bytes,
+                expected_imports,
                 validated_caches,
                 output_dir,
                 restore_stage_dir,
             )
             if restored_ins is not None:
-                inspector_outputs[stem] = output_dir / restored_ins["parts"][0]["path"]
+                out_path = output_dir / restored_ins["parts"][0]["path"]
+                inspector_outputs[stem] = out_path
                 inspector_entries[stem] = restored_ins
+                inspector_part_shas[stem] = [restored_ins["parts"][0]["sha256"]]
+                inspector_graph[stem] = edges
+                if stem == "TrustedBoundary" or stem.startswith("TrustedBoundary."):
+                    ctrl_olean = control_dir / f"{rel_mod}.olean"
+                    ctrl_olean.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(out_path, ctrl_olean)
                 ins_restored += 1
                 continue
 
-            staged_inspector = control_dir / f"{stem}.lean"
+            staged_inspector = control_dir / f"{rel_mod}.lean"
+            staged_inspector.parent.mkdir(parents=True, exist_ok=True)
             staged_inspector.write_bytes(inspector_bytes)
 
-            _clean_stale_output_parts(output_dir, stem, set())
-            inspector_out = output_dir / f"{stem}.olean"
+            _clean_stale_output_parts(output_dir, rel_mod, set())
+            inspector_out = output_dir / f"{rel_mod}.olean"
+            inspector_out.parent.mkdir(parents=True, exist_ok=True)
+            compile_lean_path = (
+                os.pathsep.join([str(control_dir), str(lean_prefix_resolved / "lib/lean")])
+                if direct_deps
+                else str(lean_prefix_resolved / "lib/lean")
+            )
             compile_ins = run_lean(
                 lean_exec_resolved,
                 [
@@ -1881,7 +2110,7 @@ def prebuild(
                     str(staged_inspector),
                 ],
                 cwd=tmp,
-                lean_path=str(lean_prefix_resolved / "lib/lean"),
+                lean_path=compile_lean_path,
             )
             if compile_ins.returncode != 0:
                 raise RuntimeError(
@@ -1891,6 +2120,12 @@ def prebuild(
             ins_compiled += 1
             inspector_outputs[stem] = inspector_out
             inspector_olean_sha = sha256_file(inspector_out)
+            inspector_part_shas[stem] = [inspector_olean_sha]
+            inspector_graph[stem] = edges
+            if stem == "TrustedBoundary" or stem.startswith("TrustedBoundary."):
+                ctrl_olean = control_dir / f"{rel_mod}.olean"
+                ctrl_olean.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(inspector_out, ctrl_olean)
             inspector_entries[stem] = {
                 "kind": "inspector",
                 "module": stem,
@@ -1899,11 +2134,11 @@ def prebuild(
                 "source_sha256": sha256_bytes(inspector_bytes),
                 "is_module": source_starts_with_module_keyword(inspector_bytes),
                 "flags": list(CANONICAL_COMPILE_FLAGS),
-                "imports": [],
+                "imports": expected_imports,
                 "parts": [
                     {
                         "suffix": "olean",
-                        "path": f"{stem}.olean",
+                        "path": f"{rel_mod}.olean",
                         "sha256": inspector_olean_sha,
                     }
                 ],

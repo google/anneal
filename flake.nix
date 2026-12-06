@@ -340,6 +340,7 @@
             leanTheory = ./theory;
             targetSpecPreflight = ./trusted/audit/SpecPreflight.lean;
             targetInspector = ./trusted/audit/TrustedBoundary.lean;
+            targetInspectorDir = ./trusted/audit/TrustedBoundary;
             targetLibraryLock = ./trusted/audit/library-lock.json;
             trustedBundleSource = ./trusted/cargo-anneal/src/trusted_bundle.rs;
             upstreamPin = ./vendor/lean-miri/UPSTREAM_PIN.json;
@@ -363,6 +364,7 @@
                 --lean-theory "$leanTheory"
                 --target-spec-preflight "$targetSpecPreflight"
                 --target-inspector "$targetInspector"
+                --target-inspector-dir "$targetInspectorDir"
                 --target-library-lock "$targetLibraryLock"
                 --trusted-bundle-source "$trustedBundleSource"
                 --upstream-pin "$upstreamPin"

@@ -17,7 +17,7 @@ from test_lean_template_hygiene import strip_lean_comments_and_strings
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TRUSTED_BOUNDARY = REPO_ROOT / "trusted" / "audit" / "TrustedBoundary.lean"
+TRUSTED_BOUNDARY = REPO_ROOT / "trusted" / "audit" / "TrustedBoundary" / "RepoAudit.lean"
 INSTALLED_SMOKE = (
     REPO_ROOT / "tests" / "cargo-anneal" / "tests" / "installed_smoke.rs"
 )

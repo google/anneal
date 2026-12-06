@@ -179,6 +179,14 @@
       "unit": "B"
     },
     {
+      "pattern": "artifact_size.module.trustedboundary_*.olean_bytes",
+      "max_value": 10485760,
+      "warn_value": 9437184,
+      "severity": "fail",
+      "unit": "B",
+      "description": "Per-module TrustedBoundary.* public .olean byte ceiling (10 MiB)"
+    },
+    {
       "pattern": "artifact_size.module.*.olean_private_bytes",
       "max_value": 6291456,
       "warn_value": 3145728,

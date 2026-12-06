@@ -54,8 +54,7 @@ pub(super) fn run(spec_base: &str, vectors: &[(&str, &str, &str)]) {
             ],
         )
         .unwrap();
-    let mut source = fs::read_to_string(&adm.inspector).unwrap();
-    source.push_str(&format!(
+    let source = format!(
         r#"
 
 #eval do
@@ -195,13 +194,11 @@ pub(super) fn run(spec_base: &str, vectors: &[(&str, &str, &str)]) {
         adm.prefix.to_string_lossy(),
         vectors_json_path.to_string_lossy(),
         struct_rec_olean.to_string_lossy()
-    ));
-    let probe = checker.stage().join("SpecPreflightRoundTrip.lean");
-    fs::write(&probe, source).unwrap();
-    checker
-        .process(
-            "spec-preflight-roundtrip",
-            &[probe.to_string_lossy().into_owned()],
-        )
-        .unwrap();
+    );
+    crate::run_trusted_boundary_probe(
+        &mut checker,
+        "spec-preflight-roundtrip",
+        "SpecPreflightRoundTrip.lean",
+        &source,
+    );
 }

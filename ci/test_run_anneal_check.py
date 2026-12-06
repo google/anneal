@@ -689,6 +689,12 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
             "trusted/lean/Trusted/MirSemantics.lean": b"-- MirSemantics\n",
             "trusted/audit/SpecPreflight.lean": b"-- SpecPreflight\n",
             "trusted/audit/TrustedBoundary.lean": b"-- TrustedBoundary\n",
+            "trusted/audit/TrustedBoundary/Types.lean": b"-- Types\n",
+            "trusted/audit/TrustedBoundary/Preflight.lean": b"-- Preflight\n",
+            "trusted/audit/TrustedBoundary/KernelAudit.lean": b"-- KernelAudit\n",
+            "trusted/audit/TrustedBoundary/RepoAudit.lean": b"-- RepoAudit\n",
+            "trusted/audit/TrustedBoundary/SpecLint.lean": b"-- SpecLint\n",
+            "trusted/audit/TrustedBoundary/TargetAudit.lean": b"-- TargetAudit\n",
             "trusted/audit/library-lock.json": ("\n".join(lock_lines) + "\n").encode("utf-8"),
             "trusted/cargo-anneal/src/trusted_bundle.rs": b"// bundle\n",
             "vendor/lean-miri/UPSTREAM_PIN.json": b"{}\n",
@@ -750,8 +756,11 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
             "(out / 'lib/Trusted').mkdir(parents=True, exist_ok=True)\n"
             "(out / 'lib/Anneal').mkdir(parents=True, exist_ok=True)\n"
             "(out / 'manifest.json').write_text(json.dumps({'schema_version': 1}) + '\\n')\n"
+            "(out / 'TrustedBoundary').mkdir(parents=True, exist_ok=True)\n"
             "(out / 'SpecPreflight.olean').write_bytes(b'sp-olean')\n"
             "(out / 'TrustedBoundary.olean').write_bytes(b'tb-olean')\n"
+            "for _sub in ('Types', 'Preflight', 'KernelAudit', 'RepoAudit', 'SpecLint', 'TargetAudit'):\n"
+            "    (out / 'TrustedBoundary' / f'{_sub}.olean').write_bytes(b'tb-sub-olean')\n"
             "(out / 'lib/Trusted/MirAst.olean').write_bytes(b'ast-olean')\n"
             "(out / 'lib/Anneal/MirWp.olean').write_bytes(b'wp-olean')\n"
             "(out / 'lib/Anneal/Scalar.olean').write_bytes(b'scalar-olean')\n"

@@ -24,10 +24,7 @@ mod reconciliation;
 fn reconciles_equal_theorem_bodies_before_discarding_inventory_metadata() {
     let fixture = Fixture::new(PROOF);
     let mut checker = fixture.checker();
-    let inspector = checker.tool_admission().unwrap().inspector.clone();
-    let mut source = fs::read_to_string(inspector).unwrap();
-    source.push_str(
-        r#"
+    let source = r#"
 
 #eval do
   let original : Lean.TheoremVal := {
@@ -64,16 +61,13 @@ fn reconciles_equal_theorem_bodies_before_discarding_inventory_metadata() {
       unless rejected do accepted := accepted.push label
   unless accepted.isEmpty do
     throw <| IO.userError s!"equal-body metadata was accepted: {accepted}"
-"#,
+"#;
+    run_trusted_boundary_probe(
+        &mut checker,
+        "theorem-metadata-unit",
+        "TheoremMetadata.lean",
+        source,
     );
-    let probe = checker.stage().join("TheoremMetadata.lean");
-    fs::write(&probe, source).unwrap();
-    checker
-        .process(
-            "theorem-metadata-unit",
-            &[probe.to_string_lossy().into_owned()],
-        )
-        .unwrap();
 }
 
 /// Exercise typed result handling without a resource race or large allocation.
@@ -83,10 +77,7 @@ fn reconciles_equal_theorem_bodies_before_discarding_inventory_metadata() {
 fn kernel_result_channels_preserve_success_mismatch_and_operational_error() {
     let fixture = Fixture::new(PROOF);
     let mut checker = fixture.checker();
-    let inspector = checker.tool_admission().unwrap().inspector.clone();
-    let mut source = fs::read_to_string(inspector).unwrap();
-    source.push_str(
-        r#"
+    let source = r#"
 
 #eval do
   TrustedBoundary.requireKernelEquality "success" "mismatch" (.ok true)
@@ -102,14 +93,11 @@ fn kernel_result_channels_preserve_success_mismatch_and_operational_error() {
   unless operational do throw <| IO.userError "kernel exception lost operational status"
   let value ← TrustedBoundary.kernelResult "value" (α := Nat) (.ok 7)
   unless value == 7 do throw <| IO.userError "kernel success value changed"
-"#,
+"#;
+    run_trusted_boundary_probe(
+        &mut checker,
+        "kernel-result-channels",
+        "KernelResultChannels.lean",
+        source,
     );
-    let probe = checker.stage().join("KernelResultChannels.lean");
-    fs::write(&probe, source).unwrap();
-    checker
-        .process(
-            "kernel-result-channels",
-            &[probe.to_string_lossy().into_owned()],
-        )
-        .unwrap();
 }

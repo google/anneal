@@ -83,9 +83,11 @@ from prebuild_bundled_oleans import (  # noqa: E402
     collect_sysroot_artifacts,
     compute_sysroot_manifest,
     compute_transitive_module_sha256,
+    load_inspector_sources,
     load_theory_module_sources,
     load_trusted_module_sources,
     parse_and_verify_library_lock,
+    parse_trusted_boundary_imports,
     prebuild,
     source_starts_with_module_keyword,
 )
@@ -770,12 +772,7 @@ def _validate_and_stage_prebuilt_dir(
     bundled_sources: dict[str, Path] = {}
     bundled_sources.update(load_trusted_module_sources(anneal_root))
     bundled_sources.update(load_theory_module_sources(anneal_root))
-    inspector_sources: dict[str, Path] = {}
-    for stem in ("TrustedBoundary", "SpecPreflight"):
-        src = anneal_root / f"trusted/audit/{stem}.lean"
-        if src.is_symlink() or not src.is_file():
-            raise RuntimeError(f"missing or symlinked inspector source: {src}")
-        inspector_sources[stem] = src
+    inspector_sources = load_inspector_sources(anneal_root)
 
     expected_inspectors = set(inspector_sources.keys())
     expected_modules = set(bundled_sources.keys())
@@ -784,6 +781,8 @@ def _validate_and_stage_prebuilt_dir(
     expected_lib_rels: set[str] = set()
     module_part_shas: dict[str, list[str]] = {}
     module_entries: dict[str, dict[str, Any]] = {}
+    inspector_part_shas: dict[str, list[str]] = {}
+    inspector_entries: dict[str, dict[str, Any]] = {}
 
     for entry in manifest["entries"]:
         if not isinstance(entry, dict) or set(entry.keys()) != _ENTRY_KEYS:
@@ -823,11 +822,12 @@ def _validate_and_stage_prebuilt_dir(
                 )
             seen_inspectors.add(mod)
             src_bytes = inspector_sources[mod].read_bytes()
+            imports = entry.get("imports")
             if (
                 entry.get("source_sha256") != sha256_bytes(src_bytes)
                 or entry.get("is_module")
                 is not source_starts_with_module_keyword(src_bytes)
-                or entry.get("imports") != []
+                or not isinstance(imports, list)
                 or len(parts) != 1
             ):
                 raise RuntimeError(
@@ -835,11 +835,13 @@ def _validate_and_stage_prebuilt_dir(
                     f"source digest mismatch for {mod}"
                 )
             part = parts[0]
+            expected_part_path = f"{mod.replace('.', '/')}.olean"
             if (
                 not isinstance(part, dict)
                 or set(part.keys()) != _PART_KEYS
                 or part.get("suffix") != "olean"
-                or part.get("path") != f"{mod}.olean"
+                or part.get("path") != expected_part_path
+                or not _is_safe_rel_path(expected_part_path)
                 or not isinstance(part.get("sha256"), str)
                 or not SHA256_HEX_RE.match(part["sha256"])
             ):
@@ -858,6 +860,8 @@ def _validate_and_stage_prebuilt_dir(
                     f"invalid --prebuilt-dir {prebuilt_dir}: symlink, "
                     f"corrupt header, or SHA-256 mismatch for {part['path']}"
                 )
+            inspector_part_shas[mod] = [part["sha256"]]
+            inspector_entries[mod] = entry
         elif kind == "module":
             if mod not in expected_modules or mod in seen_modules:
                 raise RuntimeError(
@@ -935,6 +939,69 @@ def _validate_and_stage_prebuilt_dir(
             f"invalid --prebuilt-dir {prebuilt_dir}: missing manifest "
             f"entries (modules={missing_mods}, inspectors={missing_ins})"
         )
+
+    ins_graph: dict[str, list[dict[str, Any]]] = {}
+    ins_trans_memo: dict[str, str] = {}
+    for ins_mod, ins_src in inspector_sources.items():
+        ins_entry = inspector_entries[ins_mod]
+        expected_deps = (
+            []
+            if ins_mod == "SpecPreflight"
+            else parse_trusted_boundary_imports(ins_src.read_bytes())
+        )
+        ins_imports = ins_entry["imports"]
+        if len(ins_imports) != len(expected_deps):
+            raise RuntimeError(
+                f"invalid --prebuilt-dir {prebuilt_dir}: inspector import "
+                f"mismatch for {ins_mod}"
+            )
+        ins_edges: list[dict[str, Any]] = []
+        for edge, dep in zip(ins_imports, expected_deps):
+            if (
+                not isinstance(edge, dict)
+                or set(edge.keys()) != _IMPORT_EDGE_KEYS
+                or edge.get("module") != dep
+                or edge.get("is_exported") is not True
+                or edge.get("import_all") is not False
+                or edge.get("is_meta") is not False
+                or dep not in inspector_part_shas
+                or dep not in ins_graph
+            ):
+                raise RuntimeError(
+                    f"invalid --prebuilt-dir {prebuilt_dir}: invalid inspector "
+                    f"import edge for {ins_mod} -> {dep}"
+                )
+            part_shas_field = edge.get("part_sha256s")
+            trans_sha = edge.get("transitive_sha256")
+            if (
+                not isinstance(part_shas_field, list)
+                or not part_shas_field
+                or not all(
+                    isinstance(s, str) and SHA256_HEX_RE.match(s)
+                    for s in part_shas_field
+                )
+                or not isinstance(trans_sha, str)
+                or not SHA256_HEX_RE.match(trans_sha)
+                or [s.lower() for s in part_shas_field]
+                != [s.lower() for s in inspector_part_shas[dep]]
+                or trans_sha.lower()
+                != compute_transitive_module_sha256(
+                    dep, inspector_part_shas, ins_graph, ins_trans_memo, set()
+                )
+            ):
+                raise RuntimeError(
+                    f"invalid --prebuilt-dir {prebuilt_dir}: inspector Merkle "
+                    f"digest mismatch for {ins_mod} -> {dep}"
+                )
+            ins_edges.append(
+                {
+                    "module": dep,
+                    "isExported": True,
+                    "importAll": False,
+                    "isMeta": False,
+                }
+            )
+        ins_graph[ins_mod] = ins_edges
 
     cached_graph: dict[str, list[dict[str, Any]]] = dict(foundation_graph)
     all_part_shas: dict[str, list[str]] = dict(foundation_part_shas)

@@ -240,7 +240,7 @@ fn direct_inventory_shape_and_extra_const_collision_invariants() {
 
     let f = Fixture::new(PROOF);
     let mut checker = f.checker();
-    let inspector = checker.tool_admission().unwrap().inspector.clone();
+    let _ = checker.tool_admission().unwrap();
     let sysroot_lit =
         serde_json::to_string(&checker.admitted().unwrap().prefix.to_string_lossy().into_owned())
             .unwrap();
@@ -260,8 +260,7 @@ fn direct_inventory_shape_and_extra_const_collision_invariants() {
         &checker.stage().join("RoleModD.olean").to_string_lossy().into_owned(),
     )
     .unwrap();
-    let mut src = fs::read_to_string(inspector).unwrap();
-    src.push_str(&format!(
+    let src = format!(
         "\n#eval do\n  TrustedBoundary.initHermeticSearchPath {sysroot_lit}\n  \
          let tA : Lean.ConstantInfo := .thmInfo {{ name := `Inv.a, levelParams := [], type := .const `True [], value := .const `True.intro [], all := [`Inv.a] }}\n  \
          let mdOk : Lean.ModuleData := {{ isModule := false, imports := #[], constNames := #[`Inv.a], constants := #[tA], extraConstNames := #[], entries := #[] }}\n  \
@@ -305,8 +304,11 @@ fn direct_inventory_shape_and_extra_const_collision_invariants() {
          unless roleMap.get? `RoleProbe.overwritten == some 2 do throw <| IO.userError \"buildStoredRoleMap failed forward overwrite\"\n  \
          unless roleMap.get? `RoleProbe.erased == none do throw <| IO.userError \"buildStoredRoleMap failed unmapped-module erase\"\n  \
          unless roleMap.get? `RoleProbe.shapeSkip == some 2 do throw <| IO.userError \"buildStoredRoleMap failed sameConstantShape skip\"\n"
-    ));
-    let probe = checker.stage().join("DirectInventoryShapeProbe.lean");
-    fs::write(&probe, src).unwrap();
-    checker.process("direct-inventory-shape", &[probe.to_string_lossy().into_owned()]).unwrap();
+    );
+    run_trusted_boundary_probe(
+        &mut checker,
+        "direct-inventory-shape",
+        "DirectInventoryShapeProbe.lean",
+        &src,
+    );
 }

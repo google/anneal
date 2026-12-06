@@ -19,16 +19,23 @@ pub(super) fn checks_sysroot_alternate_order(mut checker: Checker, stage: PathBu
     //     also alternates.
     let probe_dir = stage.join("p2-sysroot-alt-order");
     fs::create_dir_all(&probe_dir).unwrap();
-    let inspector = checker.tool_admission().unwrap().inspector.clone();
-    let mut probe_src = fs::read_to_string(inspector).unwrap();
+    if checker.admitted().is_err() {
+        checker.tool_admission().unwrap();
+    }
+    checker
+        .inspect(InspectorRequest::Headers { sources: Vec::new() })
+        .unwrap();
+    let mut probe_src = String::from("import TrustedBoundary\n");
     fixtures_and_sysroot_order::append_setup_and_sysroot_order(&mut probe_src, &probe_dir);
     repo_and_collision_checks::append_repo_and_collision_checks(&mut probe_src);
     let probe_path = stage.join("CheckSysrootAlternatesOrder.lean");
     fs::write(&probe_path, probe_src).unwrap();
+    let control_dir = stage.join("control");
     checker
-        .process(
+        .process_with_path(
             "check-sysroot-alternates-order",
             &[probe_path.to_string_lossy().into_owned()],
+            Some(control_dir.as_os_str()),
         )
         .unwrap();
 }

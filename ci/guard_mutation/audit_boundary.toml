@@ -8,7 +8,7 @@
 # Audit boundary guards for spec-preflight, target-audit, and audit.
 [[guards]]
 guard_id = "spec_preflight_reject_auto_implicit"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "validateSpecSetOption rejects `set_option autoImplicit true`"
 anchor = """
@@ -21,7 +21,7 @@ fixture_id = "spec_auto_implicit"
 
 [[guards]]
 guard_id = "spec_preflight_reject_bang_ident"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "inspectSpecSyntax rejects bang helpers like `List.head!`"
 anchor = "if hasForbiddenSpecIdentComponent cand || hasBangComponent cand then"
@@ -30,7 +30,7 @@ fixture_id = "spec_bang_ident"
 
 [[guards]]
 guard_id = "spec_preflight_reject_dbg_trace"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "inspectSpecSyntax rejects `dbgTrace` identifier references"
 anchor = """
@@ -43,7 +43,7 @@ fixture_id = "spec_dbg_trace"
 
 [[guards]]
 guard_id = "spec_preflight_reject_uv_open"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "rejectForbiddenSpecNamespace blocks `open Std.Internal.UV`"
 anchor = """
@@ -56,7 +56,7 @@ fixture_id = "spec_uv_open"
 
 [[guards]]
 guard_id = "target_audit_reject_expected_mismatch"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit enforces Expected isDefEq canonical root"
 anchor = """
@@ -68,7 +68,7 @@ fixture_id = "target_expected_true"
 
 [[guards]]
 guard_id = "target_audit_reject_theorem_type"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit enforces proof theorem type isDefEq canonical root"
 anchor = """
@@ -80,7 +80,7 @@ fixture_id = "target_bad_theorem_type"
 
 [[guards]]
 guard_id = "target_audit_reject_proof_sorry"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
 mode = "target-audit"
 description = "runTargetClosurePhase blocks sorryAx in Proof without allowSorry"
 anchor = """
@@ -93,7 +93,7 @@ fixture_id = "target_proof_sorry"
 
 [[guards]]
 guard_id = "target_audit_reject_compiler_override"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit rejects @[implemented_by] on logical dependencies"
 anchor = """
@@ -104,7 +104,7 @@ fixture_id = "target_impl_by"
 
 [[guards]]
 guard_id = "target_audit_reject_transitive_spec_dbg"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit enforces transitive spec ban over Model helpers"
 anchor = """
@@ -117,7 +117,7 @@ fixture_id = "target_spec_transitive_dbg"
 
 [[guards]]
 guard_id = "target_audit_reject_dup_library"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "target-audit"
 description = "verifyModuleHeaderInventory rejects intra-module duplicates"
 anchor = """
@@ -130,7 +130,7 @@ fixture_id = "target_dup_library"
 
 [[guards]]
 guard_id = "target_audit_reject_unsafe_rec_type_mismatch"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "target-audit"
 description = "pairedSpecUnsafeRecParent? checks _unsafe_rec type and levelParams"
 anchor = """
@@ -144,7 +144,7 @@ fixture_id = "target_unsafe_rec_type_mismatch"
 
 [[guards]]
 guard_id = "target_audit_reject_foundation_propext_hijack"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit foundation loop rejects subsumed propext theorem"
 anchor = """
@@ -158,7 +158,7 @@ fixture_id = "target_foundation_propext_hijack"
 
 [[guards]]
 guard_id = "spec_preflight_reject_default_or_ofNonempty"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "forbiddenSpecTermKinds rejects `default_or_ofNonempty% unsafe`"
 anchor = """
@@ -169,7 +169,7 @@ fixture_id = "spec_default_or_ofNonempty"
 
 [[guards]]
 guard_id = "spec_preflight_reject_value_of"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "forbiddenSpecTermKinds rejects `value_of%`"
 anchor = """
@@ -180,7 +180,7 @@ fixture_id = "spec_value_of"
 
 [[guards]]
 guard_id = "spec_preflight_reject_open_only_uv"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "validateSpecOpenDecl openOnly checks dotted `Std.Internal (UV.Loop.alive)`"
 anchor = """
@@ -194,7 +194,7 @@ fixture_id = "spec_uv_open_only"
 
 [[guards]]
 guard_id = "spec_preflight_reject_open_renaming_uv"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "validateSpecOpenDecl openRenaming checks `UV.Loop.alive -> uvAlive`"
 anchor = """
@@ -225,7 +225,7 @@ fixture_id = "spec_uv_open_renaming"
 
 [[guards]]
 guard_id = "spec_preflight_reject_export_uv"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "validateSpecExport checks `export Std.Internal (UV.Loop.alive)`"
 anchor = """
@@ -238,7 +238,7 @@ fixture_id = "spec_uv_export"
 
 [[guards]]
 guard_id = "spec_preflight_reject_reserved_expected_ns"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "forbiddenSpecDeclRootNamespaces reserves `Expected` and `Captured`"
 anchor = "    `Trusted, `Anneal, `Proof, `Expected, `Captured,"
@@ -247,7 +247,7 @@ fixture_id = "spec_reserved_expected_ns"
 
 [[guards]]
 guard_id = "spec_preflight_reject_reserved_tb_ns"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "forbiddenSpecDeclRootNamespaces reserves `SpecPreflight` and `TrustedBoundary`"
 anchor = "    `SpecPreflight, `TrustedBoundary, `Init, `Std,"
@@ -256,7 +256,7 @@ fixture_id = "spec_reserved_tb_ns"
 
 [[guards]]
 guard_id = "spec_preflight_reject_transitive_std_async"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "preflightSpecs rejects transitive `Std.Async.*` library admission"
 anchor = """
@@ -270,7 +270,7 @@ fixture_id = "spec_transitive_std_async"
 
 [[guards]]
 guard_id = "target_audit_reject_transitive_std_async"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit rejects transitive `Std.Async.*` library admission"
 anchor = """
@@ -284,7 +284,7 @@ fixture_id = "target_transitive_std_async"
 
 [[guards]]
 guard_id = "target_audit_reject_reserved_captured_in_spec"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "isReservedTargetRootForbidden rejects `Captured.*` outside capture role"
 anchor = """
@@ -299,7 +299,7 @@ fixture_id = "target_reserved_captured_in_spec"
 
 [[guards]]
 guard_id = "target_audit_reject_reserved_proof_in_spec"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "isReservedTargetRootForbidden rejects `Proof.*` outside authored proof role"
 anchor = """
@@ -312,7 +312,7 @@ fixture_id = "target_reserved_proof_in_spec"
 
 [[guards]]
 guard_id = "target_audit_reject_reserved_anneal_in_authored"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "isReservedTargetRootForbidden rejects `Anneal.*` outside bundled theory modules, including unreferenced homonyms in authored proofs"
 anchor = """
@@ -326,7 +326,7 @@ fixture_id = "target_reserved_anneal_in_proof"
 
 [[guards]]
 guard_id = "target_audit_reject_anneal_helper_unknown_parent"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "target-audit"
 description = "isBundledTheoryHelper exempts helper-shaped `Anneal.*` theorems only when their parent is an imported public bundled theory declaration"
 anchor = """
@@ -341,7 +341,7 @@ fixture_id = "target_anneal_helper_unknown_parent"
 
 [[guards]]
 guard_id = "target_audit_reject_reserved_tb_in_spec"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "target-audit"
 description = "reservedKernelRoots blocks `SpecPreflight` and `TrustedBoundary` in compiled target oleans"
 anchor = """
@@ -355,7 +355,7 @@ fixture_id = "target_reserved_tb_in_spec"
 
 [[guards]]
 guard_id = "target_audit_reject_spec_alias_opaque"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit aliasExtension scan rejects exported `opaque` alias in Spec"
 anchor = """
@@ -367,7 +367,7 @@ fixture_id = "target_spec_alias_opaque"
 
 [[guards]]
 guard_id = "target_audit_reject_spec_alias_extern"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit aliasExtension scan rejects exported `@[extern]` alias in Spec"
 anchor = """
@@ -380,7 +380,7 @@ fixture_id = "target_spec_alias_extern"
 
 [[guards]]
 guard_id = "target_audit_reject_spec_alias_impl_by"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit aliasExtension scan rejects exported `@[implemented_by]` alias in Spec"
 anchor = """
@@ -393,7 +393,7 @@ fixture_id = "target_spec_alias_impl_by"
 
 [[guards]]
 guard_id = "target_audit_reject_spec_alias_unsafe"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit aliasExtension scan rejects exported `unsafe` declaration"
 anchor = "            if targetCi.isUnsafe then"
@@ -402,7 +402,7 @@ fixture_id = "target_spec_alias_unsafe"
 
 [[guards]]
 guard_id = "target_audit_reject_spec_alias_partial"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit aliasExtension scan rejects exported `partial` declaration in Spec"
 anchor = "              if targetCi.isPartial then"
@@ -411,7 +411,7 @@ fixture_id = "target_spec_alias_partial"
 
 [[guards]]
 guard_id = "target_audit_reject_spec_alias_axiom"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit aliasExtension scan rejects exported unapproved axiom in Spec"
 anchor = """
@@ -423,7 +423,7 @@ fixture_id = "target_spec_alias_axiom"
 
 [[guards]]
 guard_id = "target_audit_reject_spec_autoparam_ref"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
 mode = "target-audit"
 description = "targetAudit Phase 1 rejects direct `autoParam` references in Spec"
 anchor = "        if isLeanSyntaxConst dep || isPanicSpecConst dep || isAutoParamConst dep then"
@@ -432,7 +432,7 @@ fixture_id = "target_spec_autoparam_ref"
 
 [[guards]]
 guard_id = "target_audit_reject_spec_alias_forbidden"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit aliasExtension scan rejects exported panic/disallowed alias in Spec"
 anchor = """
@@ -449,7 +449,7 @@ fixture_id = "target_spec_alias_forbidden"
 
 [[guards]]
 guard_id = "target_audit_reject_cap_alias_trusted_root"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit aliasExtension scan rejects `Trusted`-root alias outside Model"
 anchor = """
@@ -464,7 +464,7 @@ fixture_id = "target_cap_alias_trusted_root"
 
 [[guards]]
 guard_id = "target_audit_reject_cap_alias_reserved_root"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit aliasExtension scan rejects reserved-root alias outside owning role"
 anchor = """
@@ -479,7 +479,7 @@ fixture_id = "target_cap_alias_reserved_root"
 
 [[guards]]
 guard_id = "target_audit_reject_cap_alias_anneal_root"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit aliasExtension scan rejects `Anneal`-root alias outside bundled theory modules"
 anchor = """
@@ -492,7 +492,7 @@ fixture_id = "target_cap_alias_anneal_root"
 
 [[guards]]
 guard_id = "audit_repo_reject_non_auto_syntax"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAutoParamAndMeta rejects non-`_auto_<N>` `Lean.Syntax` constants"
 anchor = """
@@ -503,7 +503,7 @@ fixture_id = "audit_non_auto_syntax"
 
 [[guards]]
 guard_id = "audit_repo_reject_non_literal_auto_syntax"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAutoParamAndMeta rejects obfuscated non-literal `_auto_<N>` bodies"
 anchor = """
@@ -518,7 +518,7 @@ fixture_id = "audit_obf_auto_syntax"
 
 [[guards]]
 guard_id = "audit_repo_reject_bad_tactic_auto_syntax"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAutoParamAndMeta runs inspectSyntax on decoded `_auto_<N>` tactics"
 anchor = """
@@ -530,7 +530,7 @@ fixture_id = "audit_bad_tactic_auto_syntax"
 
 [[guards]]
 guard_id = "audit_repo_reject_preresolved_auto_syntax"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAutoParamAndMeta runs inspectDecodedAutoPreresolved on `_auto_<N>` tactics"
 anchor = "        inspectDecodedAutoPreresolved stx"
@@ -539,7 +539,7 @@ fixture_id = "audit_preresolved_auto_syntax"
 
 [[guards]]
 guard_id = "audit_repo_reject_private_preresolved_auto_syntax"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "inspectDecodedAutoPreresolved normalizes private-mangled names before namespace checks"
 anchor = "        let u := stripRootAndPrivatePrefixes c0"
@@ -548,7 +548,7 @@ fixture_id = "audit_private_preresolved_auto_syntax"
 
 [[guards]]
 guard_id = "audit_repo_reject_private_mod_preresolved_auto_syntax"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "inspectDecodedAutoPreresolved rejects private-mangled names from forbidden modules"
 anchor = "        if hasEmbeddedRootOrScope || privModForbidden ||"
@@ -557,7 +557,7 @@ fixture_id = "audit_private_mod_preresolved_auto_syntax"
 
 [[guards]]
 guard_id = "audit_repo_reject_multi_root_preresolved_auto_syntax"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "inspectDecodedAutoPreresolved strips arbitrary leading `_root_` prefixes and rejects embedded `_root_`"
 anchor = """
@@ -572,7 +572,7 @@ fixture_id = "audit_multi_root_preresolved_auto_syntax"
 
 [[guards]]
 guard_id = "audit_repo_reject_lean_root_const"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "isForbiddenRepoMetaConst rejects root `Lean.*` constants via banLeanRoot := true"
 anchor = """
@@ -585,7 +585,7 @@ fixture_id = "audit_lean_root_const"
 
 [[guards]]
 guard_id = "audit_repo_reject_disallowed_autoparam_tactic"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "checkRepoExprAutoAndMeta rejects autoParam applications referencing unvalidated tactics"
 anchor = """
@@ -596,7 +596,7 @@ fixture_id = "audit_disallowed_autoparam_tactic"
 
 [[guards]]
 guard_id = "spec_preflight_reject_export_reserved_alias"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "validateSpecExport rejects `export` creating aliases in reserved/forbidden namespaces"
 anchor = """
@@ -607,7 +607,7 @@ fixture_id = "spec_export_reserved_alias"
 
 [[guards]]
 guard_id = "spec_preflight_reject_open_renaming_reserved_alias"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "spec-preflight"
 description = "validateSpecOpenDecl openRenaming rejects reserved/forbidden `toId` aliases"
 anchor = "      validateSpecAliasTarget \"open renaming\" toId"
@@ -616,7 +616,7 @@ fixture_id = "spec_open_renaming_reserved_alias"
 
 [[guards]]
 guard_id = "audit_repo_reject_trusted_alias"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAliases rejects `Trusted.*` aliases exported by non-Trusted modules"
 anchor = """
@@ -630,7 +630,7 @@ fixture_id = "audit_export_trusted_alias"
 
 [[guards]]
 guard_id = "audit_repo_reject_reserved_alias"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAliases rejects reserved-kernel-root aliases"
 anchor = """
@@ -646,7 +646,7 @@ fixture_id = "audit_export_reserved_alias"
 
 [[guards]]
 guard_id = "audit_repo_reject_forbidden_alias"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAliases rejects forbidden pure identifier/namespace aliases"
 anchor = """
@@ -662,7 +662,7 @@ fixture_id = "audit_export_forbidden_alias"
 
 [[guards]]
 guard_id = "audit_repo_reject_target_decl_root"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoConstant rejects target specification/refutation root declarations in repository modules"
 anchor = """
@@ -675,7 +675,7 @@ fixture_id = "audit_target_decl_root"
 
 [[guards]]
 guard_id = "audit_repo_reject_panic_const"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "isForbiddenRepoMetaConst rejects runtime panic references in compiled repository declarations"
 anchor = "      forbiddenPureIdentifiers.contains u || isForbiddenRepoPanicRef u ||"
@@ -684,7 +684,7 @@ fixture_id = "audit_panic_const"
 
 [[guards]]
 guard_id = "audit_repo_reject_panic_preresolved_auto"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "inspectDecodedAutoPreresolved rejects runtime panic and bang preresolutions in `_auto_<N>` tactics"
 anchor = """
@@ -697,7 +697,7 @@ fixture_id = "audit_panic_preresolved_auto_syntax"
 
 [[guards]]
 guard_id = "audit_repo_reject_panic_alias"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAliases rejects runtime panic and bang export aliases in repository modules"
 anchor = """
@@ -710,7 +710,7 @@ fixture_id = "audit_export_panic_alias"
 
 [[guards]]
 guard_id = "audit_repo_reject_ptr_const"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
 mode = "audit"
 description = "forbiddenPureIdentifiers blocks Init.Util pointer-identity primitives in compiled repository declarations"
 anchor = "  `withPtrAddr, `withPtrEq, `withPtrEqDecEq,"
@@ -719,7 +719,7 @@ fixture_id = "audit_ptr_const"
 
 [[guards]]
 guard_id = "audit_repo_reject_alias_role_edge"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAliases enforces role-edge authority on exported targets"
 anchor = """
@@ -731,7 +731,7 @@ fixture_id = "audit_export_role_edge"
 
 [[guards]]
 guard_id = "audit_repo_reject_alias_meta_target"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAliases rejects forbidden metaprogramming/effectful targets"
 anchor = """
@@ -744,7 +744,7 @@ fixture_id = "audit_export_meta_target"
 
 [[guards]]
 guard_id = "audit_repo_reject_alias_opaque_target"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAliases rejects `opaque` export targets outside Trusted"
 anchor = """
@@ -758,7 +758,7 @@ fixture_id = "audit_export_opaque_target"
 
 [[guards]]
 guard_id = "audit_repo_reject_alias_unsafe_target"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoAliases rejects unsafe/partial/unapproved-axiom export targets"
 anchor = """
@@ -771,7 +771,7 @@ fixture_id = "audit_export_unsafe_target"
 
 [[guards]]
 guard_id = "target_audit_reject_companion_extra_const"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "target-audit"
 description = "validateCompanionOleanParts rejects companion `.olean` constants absent from `.olean.private`"
 anchor = """
@@ -785,7 +785,7 @@ fixture_id = "target_companion_extra_const"
 
 [[guards]]
 guard_id = "target_audit_reject_companion_imports_mismatch"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "target-audit"
 description = "validateCompanionOleanParts rejects companion `.olean` parts whose imports differ from `.olean.private`"
 anchor = """
@@ -796,7 +796,7 @@ fixture_id = "target_companion_imports_mismatch"
 
 [[guards]]
 guard_id = "target_audit_reject_companion_const_mismatch"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "target-audit"
 description = "validateCompanionOleanParts rejects companion `.olean` constants inconsistent with `.olean.private`"
 anchor = """
@@ -810,7 +810,7 @@ fixture_id = "target_companion_const_mismatch"
 
 [[guards]]
 guard_id = "target_audit_reject_root_prefixed_alias"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit normalizes `_root_`-prefixed alias keys before root checks"
 anchor = """
@@ -823,7 +823,7 @@ fixture_id = "target_root_prefixed_alias"
 
 [[guards]]
 guard_id = "target_audit_reject_spec_bad_alias_name"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit rejects specification export aliases violating isForbiddenSpecAliasUser"
 anchor = """
@@ -838,7 +838,7 @@ fixture_id = "target_spec_bad_alias_name"
 
 [[guards]]
 guard_id = "target_audit_reject_alias_role_edge"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit enforces role-edge authority on exported target aliases"
 anchor = """
@@ -850,7 +850,7 @@ fixture_id = "target_alias_role_edge"
 
 [[guards]]
 guard_id = "target_audit_reject_source_root_trusted_const"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit source loop normalizes `_root_`/`_private` prefixes before `Trusted` root check"
 anchor = """
@@ -863,7 +863,7 @@ fixture_id = "target_source_root_trusted_const"
 
 [[guards]]
 guard_id = "target_audit_reject_proof_root_trusted_const"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAudit proof-export loop normalizes `_root_`/`_private` prefixes before `Trusted` root check"
 anchor = """
@@ -876,7 +876,7 @@ fixture_id = "target_proof_root_trusted_const"
 
 [[guards]]
 guard_id = "target_audit_reject_nested_private_reserved_const"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "isReservedTargetRootForbidden strips interleaved `_private`/`_root_` prefixes to a fixpoint"
 anchor = "    let userRoot := (stripRootAndPrivatePrefixes ci.name).getRoot"
@@ -887,7 +887,7 @@ fixture_id = "target_nested_private_reserved_const"
 
 [[guards]]
 guard_id = "target_audit_reject_sealed_admission"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"
 description = "targetAuditObligation fails closed on sealed module admission before sealed-prefix verification is enabled"
 anchor = """
@@ -900,7 +900,7 @@ fixture_id = "target_sealed_admission"
 
 [[guards]]
 guard_id = "audit_repo_reject_root_trusted_const"
-target_file = "trusted/audit/TrustedBoundary.lean"
+target_file = "trusted/audit/TrustedBoundary/KernelAudit.lean"
 mode = "audit"
 description = "validateRepoConstant normalizes `_root_`/`_private` prefixes before `Trusted`/reserved root checks"
 anchor = """

@@ -810,7 +810,7 @@ structure Program where
 fn extract_captured_bodies_direct_struct_and_arity_guards() {
     let f = Fixture::new(PROOF);
     let mut checker = f.checker();
-    let inspector = checker.tool_admission().unwrap().inspector.clone();
+    let _ = checker.tool_admission().unwrap();
     let sysroot_lit =
         serde_json::to_string(&checker.admitted().unwrap().prefix.to_string_lossy().into_owned())
             .unwrap();
@@ -818,8 +818,7 @@ fn extract_captured_bodies_direct_struct_and_arity_guards() {
         &checker.stage().join("StructArityProbe.olean").to_string_lossy().into_owned(),
     )
     .unwrap();
-    let mut src = fs::read_to_string(inspector).unwrap();
-    src.push_str(&format!(
+    let src = format!(
         r#"
 #eval do
   TrustedBoundary.initHermeticSearchPath {sysroot_lit}
@@ -939,8 +938,11 @@ fn extract_captured_bodies_direct_struct_and_arity_guards() {
   failProbe "wrong-program-ctor" "unexpected Program constructor" <|
     TrustedBoundary.extractCapturedBodies forgedEnv `Captured.wrongProgCtor
 "#
-    ));
-    let probe = checker.stage().join("DirectStructArityProbe.lean");
-    fs::write(&probe, src).unwrap();
-    checker.process("direct-struct-arity", &[probe.to_string_lossy().into_owned()]).unwrap();
+    );
+    run_trusted_boundary_probe(
+        &mut checker,
+        "direct-struct-arity",
+        "DirectStructArityProbe.lean",
+        &src,
+    );
 }

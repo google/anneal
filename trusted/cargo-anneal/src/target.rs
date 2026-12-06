@@ -2775,9 +2775,11 @@ impl Checker {
     ) -> Result<Json, Failure> {
         let PreparedTarget { filtered_request, roles, is_module, staged, .. } = elaborated;
         // Re-hash `stage/control/TrustedBoundary.lean`,
-        // `stage/control/TrustedBoundary.olean`, every staged source snapshot
-        // in `stage/ro/`, and every Door-1-promoted `.olean` in `stage/lib/`
-        // immediately before `"target-audit"` (`ArtifactLedger`).
+        // `stage/control/TrustedBoundary.olean`, all staged
+        // `stage/control/TrustedBoundary/*.{lean,olean}` submodules, every
+        // staged source snapshot in `stage/ro/`, and every Door-1-promoted
+        // `.olean` in `stage/lib/` immediately before `"target-audit"`
+        // (`ArtifactLedger`).
         on_progress(TargetProgress::Audit);
         let ledger_sources: Vec<(PathBuf, &str)> = filtered_request
             .modules

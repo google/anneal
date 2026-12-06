@@ -50,7 +50,7 @@ RUN mkdir -p /opt/nix-cache \
       /tmp/anneal-seed/anneal/ci \
       /tmp/anneal-seed/anneal/correspondence \
       /tmp/anneal-seed/anneal/theory \
-      /tmp/anneal-seed/anneal/trusted/audit \
+      /tmp/anneal-seed/anneal/trusted/audit/TrustedBoundary \
       /tmp/anneal-seed/anneal/trusted/cargo-anneal/src \
       /tmp/anneal-seed/anneal/trusted/correspondence \
       /tmp/anneal-seed/anneal/trusted/rustc-capture/src \

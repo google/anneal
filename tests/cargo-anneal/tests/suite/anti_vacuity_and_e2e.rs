@@ -36,7 +36,10 @@ fn balances_large_captured_lists_through_lean_and_target_audit() {
         "trusted/lean/foundation-lock.json",
         "trusted/lean/lean-toolchain",
         "trusted/lean/Trusted.lean",
-    ] {
+    ]
+    .into_iter()
+    .chain(cargo_anneal::bundle::TRUSTED_BOUNDARY_SUBMODULES.iter().copied())
+    {
         let dest = bundle_root.join(rel);
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         fs::copy(repo_root.join(rel), dest).unwrap();

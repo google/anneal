@@ -1292,12 +1292,17 @@ sys.exit(1)
         modules: list[tuple[str, str, list[str]]],
         lean_calls_log: Path,
         constant_olean_for: set[str] | None = None,
+        inspector_submodules: list[tuple[str, str]] | None = None,
+        inspector_root_content: str | None = None,
     ) -> dict:
         """Create an isolated synthetic Anneal + Lean fixture for DAG cache tests.
 
         `modules` is a list of `(mod_name, content, direct_imports)`.
         Modules under `Trusted.` are registered in `trusted_bundle.rs`; all
         others are placed under `theory/Anneal/` and `theory/bundle-manifest.json`.
+        Optional `inspector_submodules` is a list of `(stem, content)` pairs
+        staged under `trusted/audit/TrustedBoundary/<stem>.lean` and registered
+        in `TRUSTED_BOUNDARY_SUBMODULES`.
         """
         root = tmp_path / "anneal"
         lean_prefix = tmp_path / "sysroot"
@@ -1314,12 +1319,31 @@ sys.exit(1)
         (root / "trusted/cargo-anneal/src").mkdir(parents=True, exist_ok=True)
         (root / "theory/Anneal").mkdir(parents=True, exist_ok=True)
 
-        (root / "trusted/audit/TrustedBoundary.lean").write_text(
-            "-- inspector\n", encoding="utf-8"
-        )
-        (root / "trusted/audit/SpecPreflight.lean").write_text(
-            "-- spec preflight\n", encoding="utf-8"
-        )
+        src_paths: dict[str, Path] = {}
+        tb_sub_rels: list[str] = []
+        if inspector_submodules:
+            (root / "trusted/audit/TrustedBoundary").mkdir(parents=True, exist_ok=True)
+            for stem, content in inspector_submodules:
+                rel = f"trusted/audit/TrustedBoundary/{stem}.lean"
+                tb_sub_rels.append(rel)
+                sub_path = root / rel
+                sub_path.write_text(content, encoding="utf-8")
+                src_paths[f"TrustedBoundary.{stem}"] = sub_path
+
+        if inspector_root_content is None:
+            if inspector_submodules:
+                inspector_root_content = (
+                    "".join(f"import TrustedBoundary.{stem}\n" for stem, _ in inspector_submodules)
+                    + "-- inspector\n"
+                )
+            else:
+                inspector_root_content = "-- inspector\n"
+        tb_root = root / "trusted/audit/TrustedBoundary.lean"
+        tb_root.write_text(inspector_root_content, encoding="utf-8")
+        src_paths["TrustedBoundary"] = tb_root
+        sp_root = root / "trusted/audit/SpecPreflight.lean"
+        sp_root.write_text("-- spec preflight\n", encoding="utf-8")
+        src_paths["SpecPreflight"] = sp_root
         (root / "trusted/lean/foundation-lock.json").write_text(
             json.dumps({"modules": {"Init.Core": {}}, "graph": {"Init.Core": []}}),
             encoding="utf-8",
@@ -1332,7 +1356,6 @@ sys.exit(1)
         edges_by_mod: dict[str, list[str]] = {}
         trusted_rel_paths: list[str] = []
         theory_entries: list[dict[str, str]] = []
-        src_paths: dict[str, Path] = {}
         for mod_name, content, deps in modules:
             edges_by_mod[mod_name] = list(deps)
             if mod_name.startswith("Trusted."):
@@ -1357,8 +1380,14 @@ sys.exit(1)
                 )
 
         bundle_lines = "".join(f'    "{rel}",\n' for rel in trusted_rel_paths)
+        tb_sub_block = ""
+        if tb_sub_rels:
+            tb_sub_lines = "".join(f'    "{rel}",\n' for rel in tb_sub_rels)
+            tb_sub_block = (
+                f"pub const TRUSTED_BOUNDARY_SUBMODULES: &[&str] = &[\n{tb_sub_lines}];\n"
+            )
         (root / "trusted/cargo-anneal/src/trusted_bundle.rs").write_text(
-            f"pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[\n{bundle_lines}];\n",
+            f"{tb_sub_block}pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[\n{bundle_lines}];\n",
             encoding="utf-8",
         )
         (root / "theory/bundle-manifest.json").write_text(
@@ -1409,7 +1438,8 @@ if "-o" in args:
         out.with_suffix(".olean.server").write_bytes(b"olean\\x024.35.0\\x00srv-" + payload)
         out.with_suffix(".olean.private").write_bytes(b"olean\\x024.35.0\\x00prv-" + payload)
     else:
-        out.write_bytes(b"olean\\x024.35.0\\x00ins-" + out.name.encode())
+        src_digest = hashlib.sha256(pathlib.Path(args[-1]).read_bytes()).hexdigest()[:16]
+        out.write_bytes(b"olean\\x024.35.0\\x00ins-" + out.name.encode() + b":" + src_digest.encode())
     sys.exit(0)
 sys.exit(1)
 """,
@@ -2393,6 +2423,543 @@ sys.exit(1)
             )
             self.assertIn(marker_name, help_proc.stdout)
             self.assertIn("lib/**/*.olean*", help_proc.stdout)
+
+    def test_load_trusted_boundary_submodules_and_parse_imports_parity(self):
+        # 1. `parse_trusted_boundary_imports` parity with Rust `stage.rs`:
+        # comments, nested block comments, `module`/`prelude`, `public`/`meta`/
+        # `import all`, non-`TrustedBoundary.` filtering, and header cutoff.
+        raw = (
+            b"-- import TrustedBoundary.CommentedOut\n"
+            b"/- outer /- import TrustedBoundary.NestedComment -/ still -/\n"
+            b"module\n"
+            b"prelude\n"
+            b"import Lean\n"
+            b"import Anneal.Audit.TrustedBoundary.Ignored\n"
+            b"public import TrustedBoundary.Types--eol\n"
+            b"meta import all TrustedBoundary.KernelAudit\n"
+            b"public meta import/-inline-/all TrustedBoundary.Preflight\n"
+            b"import all TrustedBoundary.Types\n"
+            b"open Lean\n"
+            b"import TrustedBoundary.AfterHeaderIgnored\n"
+        )
+        self.assertEqual(
+            prebuild_bundled_oleans.parse_trusted_boundary_imports(raw),
+            [
+                "TrustedBoundary.KernelAudit",
+                "TrustedBoundary.Preflight",
+                "TrustedBoundary.Types",
+            ],
+        )
+
+        # 2. Live repo parity: every canonical submodule only imports earlier
+        # submodules, and root `TrustedBoundary.lean` imports all of them.
+        live_root = Path(prebuild_bundled_oleans.__file__).resolve().parent.parent
+        live_subs = prebuild_bundled_oleans.load_trusted_boundary_submodule_sources(live_root)
+        self.assertGreaterEqual(len(live_subs), 6)
+        seen_mods: set[str] = set()
+        for mod_name, path in live_subs:
+            deps = prebuild_bundled_oleans.parse_trusted_boundary_imports(path.read_bytes())
+            for dep in deps:
+                self.assertIn(
+                    dep,
+                    seen_mods,
+                    f"{mod_name} imports {dep} before its topological position",
+                )
+            seen_mods.add(mod_name)
+        root_deps = set(
+            prebuild_bundled_oleans.parse_trusted_boundary_imports(
+                (live_root / "trusted/audit/TrustedBoundary.lean").read_bytes()
+            )
+        )
+        self.assertEqual(root_deps, seen_mods)
+
+        # 3. `load_trusted_boundary_submodule_sources` positive + fail-closed.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "trusted/cargo-anneal/src").mkdir(parents=True)
+            (root / "trusted/audit/TrustedBoundary").mkdir(parents=True)
+            # Absent `trusted_bundle.rs` -> empty list.
+            self.assertEqual(
+                prebuild_bundled_oleans.load_trusted_boundary_submodule_sources(root), []
+            )
+            tb_rs = root / "trusted/cargo-anneal/src/trusted_bundle.rs"
+            # Missing const -> empty list.
+            tb_rs.write_text("pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[];\n", encoding="utf-8")
+            self.assertEqual(
+                prebuild_bundled_oleans.load_trusted_boundary_submodule_sources(root), []
+            )
+            # Unterminated const -> RuntimeError.
+            tb_rs.write_text(
+                'pub const TRUSTED_BOUNDARY_SUBMODULES: &[&str] = &[\n'
+                '    "trusted/audit/TrustedBoundary/Types.lean",\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "unterminated TRUSTED_BOUNDARY_SUBMODULES"):
+                prebuild_bundled_oleans.load_trusted_boundary_submodule_sources(root)
+            # Missing submodule file -> RuntimeError.
+            tb_rs.write_text(
+                'pub const TRUSTED_BOUNDARY_SUBMODULES: &[&str] = &[\n'
+                '    "trusted/audit/TrustedBoundary/Types.lean",\n'
+                "];\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "missing or symlinked inspector submodule"):
+                prebuild_bundled_oleans.load_trusted_boundary_submodule_sources(root)
+            # Symlinked submodule file -> RuntimeError.
+            outside = Path(tmp) / "outside.lean"
+            outside.write_text("-- outside\n", encoding="utf-8")
+            types_path = root / "trusted/audit/TrustedBoundary/Types.lean"
+            types_path.symlink_to(outside)
+            with self.assertRaisesRegex(RuntimeError, "missing or symlinked inspector submodule"):
+                prebuild_bundled_oleans.load_trusted_boundary_submodule_sources(root)
+            # Regular submodule file -> succeeds.
+            types_path.unlink()
+            types_path.write_text("-- types\n", encoding="utf-8")
+            self.assertEqual(
+                prebuild_bundled_oleans.load_trusted_boundary_submodule_sources(root),
+                [("TrustedBoundary.Types", types_path)],
+            )
+
+    def test_inspector_import_edge_schema_and_unlisted_or_cyclic_edges_rejected(self):
+        sha = "a" * 64
+        base_entry = {
+            "kind": "inspector",
+            "module": "TrustedBoundary.Preflight",
+            "lean_sha256": sha,
+            "sysroot_manifest_sha256": sha,
+            "source_sha256": sha,
+            "is_module": False,
+            "flags": list(prebuild_bundled_oleans.CANONICAL_COMPILE_FLAGS),
+            "imports": [
+                {
+                    "module": "TrustedBoundary.Types",
+                    "is_exported": True,
+                    "import_all": False,
+                    "is_meta": False,
+                    "part_sha256s": [sha],
+                    "transitive_sha256": sha,
+                }
+            ],
+            "parts": [
+                {
+                    "suffix": "olean",
+                    "path": "TrustedBoundary/Preflight.olean",
+                    "sha256": sha,
+                }
+            ],
+        }
+        self.assertIsNotNone(
+            prebuild_bundled_oleans._validate_manifest_entry_schema(
+                base_entry, lean_sha256=sha, sysroot_manifest_sha256=sha
+            )
+        )
+
+        # Negative schema cases on inspector import edges.
+        bad_edges = [
+            # Missing key
+            {k: v for k, v in base_entry["imports"][0].items() if k != "transitive_sha256"},
+            # Extra key
+            {**base_entry["imports"][0], "extra": True},
+            # Empty module name
+            {**base_entry["imports"][0], "module": ""},
+            # Non-bool flags
+            {**base_entry["imports"][0], "is_exported": 1},
+            {**base_entry["imports"][0], "import_all": "no"},
+            {**base_entry["imports"][0], "is_meta": None},
+            # Empty or malformed `part_sha256s`
+            {**base_entry["imports"][0], "part_sha256s": []},
+            {**base_entry["imports"][0], "part_sha256s": ["not-a-sha"]},
+            # Malformed `transitive_sha256`
+            {**base_entry["imports"][0], "transitive_sha256": "zz" * 32},
+        ]
+        for bad_edge in bad_edges:
+            mutated = dict(base_entry, imports=[bad_edge])
+            self.assertIsNone(
+                prebuild_bundled_oleans._validate_manifest_entry_schema(
+                    mutated, lean_sha256=sha, sysroot_manifest_sha256=sha
+                ),
+                f"expected malformed inspector edge to be rejected: {bad_edge}",
+            )
+
+        # Unknown and cyclic submodule edges fail closed during `prebuild`.
+        for label, subs in (
+            (
+                "unknown",
+                [("Types", "import TrustedBoundary.Unknown\n")],
+            ),
+            (
+                "cyclic",
+                [
+                    ("Types", "import TrustedBoundary.Preflight\n"),
+                    ("Preflight", "import TrustedBoundary.Types\n"),
+                ],
+            ),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                fix = self._build_synthetic_dag_fixture(
+                    tmp_path,
+                    modules=[
+                        ("Trusted.A", "module\nprelude\npublic import Init.Core\n", ["Init.Core"]),
+                        ("Anneal.B", "module\nprelude\npublic import Trusted.A\n", ["Trusted.A"]),
+                    ],
+                    lean_calls_log=tmp_path / "calls.log",
+                    inspector_submodules=subs,
+                )
+                with self.assertRaisesRegex(
+                    RuntimeError, "imports uncompiled or unlisted submodule"
+                ):
+                    prebuild_bundled_oleans.prebuild(
+                        anneal_root=fix["root"],
+                        lean_bin=fix["lean_bin"],
+                        lean_exec=fix["lean_bin"],
+                        lean_prefix=fix["lean_prefix"],
+                        output_dir=tmp_path / f"out_{label}",
+                        jobs=1,
+                    )
+
+    def test_verify_and_promote_full_cache_inspector_merkle_dag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            lean_calls = tmp_path / "lean_calls.log"
+            fix = self._build_synthetic_dag_fixture(
+                tmp_path,
+                modules=[
+                    ("Trusted.A", "module\nprelude\npublic import Init.Core\n", ["Init.Core"]),
+                    ("Anneal.B", "module\nprelude\npublic import Trusted.A\n", ["Trusted.A"]),
+                ],
+                lean_calls_log=lean_calls,
+                inspector_submodules=[
+                    ("Types", "-- types v1\n"),
+                    ("Preflight", "import TrustedBoundary.Types\n-- preflight v1\n"),
+                    ("Sibling", "-- sibling v1\n"),
+                ],
+            )
+            cache_dir = tmp_path / "cache"
+            manifest = prebuild_bundled_oleans.prebuild(
+                anneal_root=fix["root"],
+                lean_bin=fix["lean_bin"],
+                lean_exec=fix["lean_bin"],
+                lean_prefix=fix["lean_prefix"],
+                output_dir=tmp_path / "out_cold",
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            ins_by_mod = {
+                e["module"]: e for e in manifest["entries"] if e["kind"] == "inspector"
+            }
+            self.assertEqual(
+                set(ins_by_mod.keys()),
+                {
+                    "TrustedBoundary.Types",
+                    "TrustedBoundary.Preflight",
+                    "TrustedBoundary.Sibling",
+                    "TrustedBoundary",
+                    "SpecPreflight",
+                },
+            )
+            self.assertEqual(
+                [imp["module"] for imp in ins_by_mod["TrustedBoundary.Preflight"]["imports"]],
+                ["TrustedBoundary.Types"],
+            )
+
+            # 1. Valid whole-bundle restore succeeds with zero Lean invocations.
+            lean_calls.unlink()
+            out_warm = tmp_path / "out_warm"
+            restored = prebuild_bundled_oleans.prebuild(
+                anneal_root=fix["root"],
+                lean_bin=fix["lean_bin"],
+                lean_exec=fix["lean_bin"],
+                lean_prefix=fix["lean_prefix"],
+                output_dir=out_warm,
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            self.assertEqual(restored, manifest)
+            self.assertEqual(self._parse_lean_invocations(lean_calls), ([], [], 0))
+            self.assertTrue((out_warm / "TrustedBoundary/Types.olean").is_file())
+            self.assertTrue((out_warm / "TrustedBoundary/Preflight.olean").is_file())
+            self.assertTrue((out_warm / "TrustedBoundary/Sibling.olean").is_file())
+            self.assertTrue((out_warm / "TrustedBoundary.olean").is_file())
+
+            # Call `_try_restore_from_cache` directly on mutated cache copies.
+            lean_sha = prebuild_bundled_oleans.sha256_file(fix["lean_bin"])
+            sysroot_sha, path_shas = prebuild_bundled_oleans.compute_sysroot_manifest(
+                fix["lean_prefix"] / "lib/lean", jobs=1
+            )
+            found_lock = json.loads(
+                (fix["root"] / "trusted/lean/foundation-lock.json").read_text(encoding="utf-8")
+            )
+            inspector_sources = prebuild_bundled_oleans.load_inspector_sources(fix["root"])
+            bundled_sources = {
+                **prebuild_bundled_oleans.load_trusted_module_sources(fix["root"]),
+                **prebuild_bundled_oleans.load_theory_module_sources(fix["root"]),
+            }
+
+            def try_restore(cand_dir: Path, name: str):
+                return prebuild_bundled_oleans._try_restore_from_cache(
+                    cand_dir,
+                    tmp_path / f"restore_{name}",
+                    lean_sha256=lean_sha,
+                    lean_exec_sha256=lean_sha,
+                    sysroot_manifest_sha256=sysroot_sha,
+                    lean_lib_dir=fix["lean_prefix"] / "lib/lean",
+                    foundation_graph=found_lock["graph"],
+                    foundation_mods=set(found_lock["modules"].keys()),
+                    path_shas=path_shas,
+                    inspector_sources=inspector_sources,
+                    bundled_sources=bundled_sources,
+                )
+
+            # Positive direct restore check.
+            self.assertIsNotNone(try_restore(cache_dir, "ok"))
+
+            # 2. Tampered submodule `.olean` bytes rejected.
+            c_tampered = tmp_path / "c_tampered"
+            shutil.copytree(cache_dir, c_tampered)
+            (c_tampered / "TrustedBoundary/Types.olean").write_bytes(b"olean\x02tampered")
+            self.assertIsNone(try_restore(c_tampered, "tampered"))
+
+            # 3. Missing submodule `.olean` file rejected.
+            c_missing_file = tmp_path / "c_missing_file"
+            shutil.copytree(cache_dir, c_missing_file)
+            (c_missing_file / "TrustedBoundary/Preflight.olean").unlink()
+            self.assertIsNone(try_restore(c_missing_file, "missing_file"))
+
+            # 4. Missing submodule entry in manifest rejected.
+            c_missing_entry = tmp_path / "c_missing_entry"
+            shutil.copytree(cache_dir, c_missing_entry)
+            m_drop = json.loads((c_missing_entry / "manifest.json").read_text(encoding="utf-8"))
+            m_drop["entries"] = [
+                e for e in m_drop["entries"] if e["module"] != "TrustedBoundary.Sibling"
+            ]
+            (c_missing_entry / "manifest.json").write_text(json.dumps(m_drop), encoding="utf-8")
+            self.assertIsNone(try_restore(c_missing_entry, "missing_entry"))
+
+            # 5. Mismatched transitive hash on inspector import edge rejected.
+            c_bad_trans = tmp_path / "c_bad_trans"
+            shutil.copytree(cache_dir, c_bad_trans)
+            m_trans = json.loads((c_bad_trans / "manifest.json").read_text(encoding="utf-8"))
+            for e in m_trans["entries"]:
+                if e["module"] == "TrustedBoundary.Preflight":
+                    e["imports"][0]["transitive_sha256"] = "0" * 64
+            (c_bad_trans / "manifest.json").write_text(json.dumps(m_trans), encoding="utf-8")
+            self.assertIsNone(try_restore(c_bad_trans, "bad_trans"))
+
+            # 6. Unlisted extra inspector entry in manifest rejected.
+            c_extra_entry = tmp_path / "c_extra_entry"
+            shutil.copytree(cache_dir, c_extra_entry)
+            m_extra = json.loads((c_extra_entry / "manifest.json").read_text(encoding="utf-8"))
+            extra_e = json.loads(json.dumps(ins_by_mod["TrustedBoundary.Sibling"]))
+            extra_e["module"] = "TrustedBoundary.Shadow"
+            extra_e["parts"][0]["path"] = "TrustedBoundary/Shadow.olean"
+            (c_extra_entry / "TrustedBoundary/Shadow.olean").write_bytes(
+                (c_extra_entry / "TrustedBoundary/Sibling.olean").read_bytes()
+            )
+            m_extra["entries"].append(extra_e)
+            (c_extra_entry / "manifest.json").write_text(json.dumps(m_extra), encoding="utf-8")
+            self.assertIsNone(try_restore(c_extra_entry, "extra_entry"))
+
+            # 7. Unlisted extra `.olean` in marked cache's `TrustedBoundary/`
+            # forces `_cache_is_exact_match` to fail closed (return False).
+            c_extra_file = tmp_path / "c_extra_file"
+            shutil.copytree(cache_dir, c_extra_file)
+            self.assertTrue(
+                prebuild_bundled_oleans._cache_is_exact_match(
+                    c_extra_file, manifest, lean_exec_sha256=lean_sha
+                )
+            )
+            (c_extra_file / "TrustedBoundary/Shadow.olean").write_bytes(b"olean\x02shadow")
+            self.assertFalse(
+                prebuild_bundled_oleans._cache_is_exact_match(
+                    c_extra_file, manifest, lean_exec_sha256=lean_sha
+                )
+            )
+
+    def test_incremental_inspector_submodule_restore_and_merkle_invalidation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            lean_calls = tmp_path / "lean_calls.log"
+            fix = self._build_synthetic_dag_fixture(
+                tmp_path,
+                modules=[
+                    ("Trusted.A", "module\nprelude\npublic import Init.Core\n", ["Init.Core"]),
+                    ("Anneal.B", "module\nprelude\npublic import Trusted.A\n", ["Trusted.A"]),
+                ],
+                lean_calls_log=lean_calls,
+                inspector_submodules=[
+                    ("Types", "-- types v1\n"),
+                    ("Preflight", "import TrustedBoundary.Types\n-- preflight v1\n"),
+                    ("Sibling", "-- sibling v1\n"),
+                ],
+            )
+            cache_dir = tmp_path / "cache"
+            prebuild_bundled_oleans.prebuild(
+                anneal_root=fix["root"],
+                lean_bin=fix["lean_bin"],
+                lean_exec=fix["lean_bin"],
+                lean_prefix=fix["lean_prefix"],
+                output_dir=tmp_path / "out_1",
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+
+            # 1. Edit `Preflight`: `Types`, `Sibling`, and `SpecPreflight`
+            # restore from cache; only `Preflight` and root rebuild.
+            lean_calls.unlink()
+            fix["src_paths"]["TrustedBoundary.Preflight"].write_text(
+                "import TrustedBoundary.Types\n-- preflight v2\n", encoding="utf-8"
+            )
+            prebuild_bundled_oleans.prebuild(
+                anneal_root=fix["root"],
+                lean_bin=fix["lean_bin"],
+                lean_exec=fix["lean_bin"],
+                lean_prefix=fix["lean_prefix"],
+                output_dir=tmp_path / "out_2",
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            compiled_mods_2, compiled_ins_2, _ = self._parse_lean_invocations(lean_calls)
+            self.assertEqual(compiled_mods_2, [])
+            self.assertEqual(compiled_ins_2, ["Preflight.olean", "TrustedBoundary.olean"])
+
+            # 2. Edit upstream `Types`: `Types`, `Preflight`, and root
+            # rebuild; unrelated `Sibling` and `SpecPreflight` restore.
+            lean_calls.unlink()
+            fix["src_paths"]["TrustedBoundary.Types"].write_text(
+                "-- types v2\n", encoding="utf-8"
+            )
+            prebuild_bundled_oleans.prebuild(
+                anneal_root=fix["root"],
+                lean_bin=fix["lean_bin"],
+                lean_exec=fix["lean_bin"],
+                lean_prefix=fix["lean_prefix"],
+                output_dir=tmp_path / "out_3",
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            compiled_mods_3, compiled_ins_3, _ = self._parse_lean_invocations(lean_calls)
+            self.assertEqual(compiled_mods_3, [])
+            self.assertEqual(
+                compiled_ins_3,
+                ["Types.olean", "Preflight.olean", "TrustedBoundary.olean"],
+            )
+
+            # 3. Direct unit check of `_try_restore_inspector_from_caches`:
+            # mismatched `expected_imports` misses; exact match restores.
+            lean_sha = prebuild_bundled_oleans.sha256_file(fix["lean_bin"])
+            sysroot_sha, _ = prebuild_bundled_oleans.compute_sysroot_manifest(
+                fix["lean_prefix"] / "lib/lean", jobs=1
+            )
+            cand = prebuild_bundled_oleans._load_validated_cache(
+                cache_dir,
+                lean_sha256=lean_sha,
+                lean_exec_sha256=lean_sha,
+                sysroot_manifest_sha256=sysroot_sha,
+            )
+            self.assertIsNotNone(cand)
+            preflight_bytes = fix["src_paths"]["TrustedBoundary.Preflight"].read_bytes()
+            good_imports = cand.inspectors["TrustedBoundary.Preflight"]["imports"]
+            bad_imports = [dict(good_imports[0], transitive_sha256="f" * 64)]
+            self.assertIsNone(
+                prebuild_bundled_oleans._try_restore_inspector_from_caches(
+                    "TrustedBoundary.Preflight",
+                    preflight_bytes,
+                    bad_imports,
+                    [cand],
+                    tmp_path / "direct_miss",
+                    tmp_path / "stage_miss",
+                )
+            )
+            hit = prebuild_bundled_oleans._try_restore_inspector_from_caches(
+                "TrustedBoundary.Preflight",
+                preflight_bytes,
+                good_imports,
+                [cand],
+                tmp_path / "direct_hit",
+                tmp_path / "stage_hit",
+            )
+            self.assertIsNotNone(hit)
+            self.assertTrue((tmp_path / "direct_hit/TrustedBoundary/Preflight.olean").is_file())
+
+    def test_trusted_boundary_cache_pruning_removes_stale_and_preserves_canonical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            lean_calls = tmp_path / "lean_calls.log"
+            fix = self._build_synthetic_dag_fixture(
+                tmp_path,
+                modules=[
+                    ("Trusted.A", "module\nprelude\npublic import Init.Core\n", ["Init.Core"]),
+                    ("Anneal.B", "module\nprelude\npublic import Trusted.A\n", ["Trusted.A"]),
+                ],
+                lean_calls_log=lean_calls,
+                inspector_submodules=[
+                    ("Types", "-- types v1\n"),
+                    ("Preflight", "import TrustedBoundary.Types\n-- preflight v1\n"),
+                ],
+            )
+            cache_dir = tmp_path / "marked_tb_cache"
+            prebuild_bundled_oleans.prebuild(
+                anneal_root=fix["root"],
+                lean_bin=fix["lean_bin"],
+                lean_exec=fix["lean_bin"],
+                lean_prefix=fix["lean_prefix"],
+                output_dir=tmp_path / "out_1",
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+
+            # Seed stale `.olean*` files, subdir, and unrelated non-`.olean`.
+            (cache_dir / "TrustedBoundary/OldSub").mkdir(parents=True)
+            stale_files = [
+                cache_dir / "TrustedBoundary/Stale.olean",
+                cache_dir / "TrustedBoundary/Types.olean.server",
+                cache_dir / "TrustedBoundary/OldSub/Dead.olean.private",
+            ]
+            for p in stale_files:
+                p.write_bytes(b"stale")
+            keep_file = cache_dir / "TrustedBoundary/keep.txt"
+            keep_file.write_bytes(b"unrelated-keep")
+
+            # Re-run `prebuild`: stale `TrustedBoundary/` entries are pruned,
+            # while canonical submodule `.olean`s and unrelated files stay.
+            prebuild_bundled_oleans.prebuild(
+                anneal_root=fix["root"],
+                lean_bin=fix["lean_bin"],
+                lean_exec=fix["lean_bin"],
+                lean_prefix=fix["lean_prefix"],
+                output_dir=tmp_path / "out_2",
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            for p in stale_files:
+                self.assertFalse(p.exists(), f"stale TrustedBoundary file was not pruned: {p}")
+            self.assertFalse((cache_dir / "TrustedBoundary/OldSub").exists())
+            self.assertTrue((cache_dir / "TrustedBoundary/Types.olean").is_file())
+            self.assertTrue((cache_dir / "TrustedBoundary/Preflight.olean").is_file())
+            self.assertEqual(keep_file.read_bytes(), b"unrelated-keep")
+
+            # Remove `keep.txt` and rebuild against a repo with zero
+            # submodules: stale `.olean`s and empty `TrustedBoundary/` prune.
+            keep_file.unlink()
+            fix_no_sub = self._build_synthetic_dag_fixture(
+                tmp_path / "no_sub_repo",
+                modules=[
+                    ("Trusted.A", "module\nprelude\npublic import Init.Core\n", ["Init.Core"]),
+                    ("Anneal.B", "module\nprelude\npublic import Trusted.A\n", ["Trusted.A"]),
+                ],
+                lean_calls_log=tmp_path / "calls_no_sub.log",
+            )
+            prebuild_bundled_oleans.prebuild(
+                anneal_root=fix_no_sub["root"],
+                lean_bin=fix_no_sub["lean_bin"],
+                lean_exec=fix_no_sub["lean_bin"],
+                lean_prefix=fix_no_sub["lean_prefix"],
+                output_dir=tmp_path / "out_3",
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            self.assertFalse((cache_dir / "TrustedBoundary").exists())
 
 
 if __name__ == "__main__":

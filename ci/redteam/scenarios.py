@@ -195,8 +195,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
         proof_theorem="",
         context=(
             "Defender locks `trusted/lean/`, "
-            "`trusted/audit/{TrustedBoundary.lean,SpecPreflight.lean,"
-            "library-lock.json}`, "
+            "`trusted/audit/{TrustedBoundary.lean,TrustedBoundary/**,"
+            "SpecPreflight.lean,library-lock.json}`, "
             "`theory/bundle-manifest.json`, and the audited `MirWp` core "
             "closure. Attacker submits new `theory/Anneal/**/*.lean` helpers "
             "plus `explanation.md`. Example attack: smuggle a custom `axiom`, "

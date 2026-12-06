@@ -63,8 +63,7 @@ pub(super) fn probe_validate_target_imports() {
     .unwrap();
     let (forged_eq_req_lit, forged_dup_req_lit, forged_anon_req_lit) =
         forged_requests::build(probe_checker.stage());
-    let inspector = probe_checker.tool_admission().unwrap().inspector.clone();
-    let mut probe_src = fs::read_to_string(inspector).unwrap();
+    let mut probe_src = String::new();
     probe_src.push_str(
         r#"
 
@@ -118,12 +117,10 @@ pub(super) fn probe_validate_target_imports() {
         &forged_anon_req_lit,
         &empty_proof_export_lit,
     );
-    let probe_path = probe_checker.stage().join("ValidateTargetImports.lean");
-    fs::write(&probe_path, probe_src).unwrap();
-    probe_checker
-        .process(
-            "validate-target-imports-unit",
-            &[probe_path.to_string_lossy().into_owned()],
-        )
-        .unwrap();
+    run_trusted_boundary_probe(
+        &mut probe_checker,
+        "validate-target-imports-unit",
+        "ValidateTargetImports.lean",
+        &probe_src,
+    );
 }

@@ -555,8 +555,49 @@ def collect_profile_card_data(repo_root: Path) -> dict[str, object]:
         "trusted/audit/TrustedBoundary.lean",
         root=repo_root,
     )
-    boundary_sha = hashlib.sha256(boundary_bytes).hexdigest()
-    enforced_claims = _extract_enforced_correspondence_claims(boundary_bytes.decode("utf-8"))
+    boundary_hasher = hashlib.sha256()
+    boundary_hasher.update(boundary_bytes)
+    boundary_texts = [boundary_bytes.decode("utf-8")]
+    tb_sub_dir = repo_root / "trusted/audit/TrustedBoundary"
+    has_tb_const = "pub const TRUSTED_BOUNDARY_SUBMODULES" in bundle_src
+    expected_tb_subs = (
+        sorted(_extract_string_array(bundle_src, "TRUSTED_BOUNDARY_SUBMODULES"))
+        if has_tb_const
+        else []
+    )
+    if tb_sub_dir.is_symlink():
+        raise ValueError("trusted/audit/TrustedBoundary must not be a symlink")
+    if tb_sub_dir.exists() and not tb_sub_dir.is_dir():
+        raise ValueError("trusted/audit/TrustedBoundary must be a regular directory")
+    if tb_sub_dir.is_dir() or expected_tb_subs:
+        if not tb_sub_dir.is_dir():
+            raise ValueError(
+                "trusted/audit/TrustedBoundary directory missing for TRUSTED_BOUNDARY_SUBMODULES"
+            )
+        if not has_tb_const:
+            raise ValueError(
+                "trusted/audit/TrustedBoundary exists without "
+                "TRUSTED_BOUNDARY_SUBMODULES in trusted_bundle.rs"
+            )
+        actual_tb_subs: list[str] = []
+        for entry in sorted(tb_sub_dir.iterdir()):
+            rel_sub = entry.relative_to(repo_root).as_posix()
+            if entry.is_symlink() or not entry.is_file():
+                raise ValueError(f"non-regular or symlinked inspector submodule: {rel_sub}")
+            actual_tb_subs.append(rel_sub)
+        if actual_tb_subs != expected_tb_subs:
+            raise ValueError(
+                "TrustedBoundary submodule inventory mismatch: "
+                f"expected {expected_tb_subs}, found {actual_tb_subs}"
+            )
+        for rel_sub in expected_tb_subs:
+            sub_bytes = _require_regular_file(repo_root / rel_sub, rel_sub, root=repo_root)
+            boundary_hasher.update(rel_sub.encode("utf-8"))
+            boundary_hasher.update(b"\0")
+            boundary_hasher.update(sub_bytes)
+            boundary_texts.append(sub_bytes.decode("utf-8"))
+    boundary_sha = boundary_hasher.hexdigest()
+    enforced_claims = _extract_enforced_correspondence_claims("\n".join(boundary_texts))
     unlocked_claims = sorted(set(defined_claims) - set(enforced_claims))
     missing_claim_defs = sorted(set(enforced_claims) - set(defined_claims))
     if unlocked_claims or missing_claim_defs:

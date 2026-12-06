@@ -340,6 +340,26 @@ impl LeanAuditFixture {
             fs::copy(checkout.join(rel), &dst)
                 .map_err(|error| format!("copy {rel} into fixture: {error}"))?;
         }
+        let tb_sub_src = checkout.join("trusted/audit/TrustedBoundary");
+        if tb_sub_src.is_dir() {
+            let tb_sub_dst = root.join("trusted/audit/TrustedBoundary");
+            fs::create_dir_all(&tb_sub_dst)
+                .map_err(|error| format!("create {}: {error}", tb_sub_dst.display()))?;
+            for entry in fs::read_dir(&tb_sub_src)
+                .map_err(|error| format!("read {}: {error}", tb_sub_src.display()))?
+            {
+                let entry = entry.map_err(|error| {
+                    format!("inspect {} entry: {error}", tb_sub_src.display())
+                })?;
+                let src = entry.path();
+                if src.extension().and_then(|e| e.to_str()) == Some("lean") {
+                    let dst = tb_sub_dst.join(entry.file_name());
+                    fs::copy(&src, &dst).map_err(|error| {
+                        format!("copy {} into fixture: {error}", src.display())
+                    })?;
+                }
+            }
+        }
 
         write_regular_file(
             &root.join("trusted/lean/Trusted.lean"),

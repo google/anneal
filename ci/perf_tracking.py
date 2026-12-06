@@ -1659,18 +1659,24 @@ def collect_theory_and_oleans(
     inspector_src = anneal_root / "trusted/audit/TrustedBoundary.lean"
     if not inspector_src.is_file():
         raise RuntimeError(f"missing inspector source: {inspector_src}")
+    tb_submodules = prebuild_bundled_oleans.load_trusted_boundary_submodule_sources(
+        anneal_root
+    )
+    tb_submodule_names = {m for m, _ in tb_submodules}
 
     if selected_modules:
         unknown = [
             m
             for m in selected_modules
-            if m != "TrustedBoundary" and m not in bundled_sources
+            if m != "TrustedBoundary"
+            and m not in tb_submodule_names
+            and m not in bundled_sources
         ]
         if unknown:
             raise RuntimeError(f"unknown --modules selection: {unknown}")
         record_set = set(selected_modules)
     else:
-        record_set = set(bundled_sources.keys()) | {"TrustedBoundary"}
+        record_set = set(bundled_sources.keys()) | {"TrustedBoundary"} | tb_submodule_names
 
     metrics: dict[str, float | int] = {}
     rss_methods: set[str] = set()
@@ -1690,63 +1696,82 @@ def collect_theory_and_oleans(
         control_dir.mkdir(parents=True)
         setup_dir.mkdir(parents=True)
 
-        staged_inspector = control_dir / "TrustedBoundary.lean"
-        staged_inspector.write_bytes(inspector_src.read_bytes())
         entry_file = control_dir / "TrustedBoundaryEntry.lean"
         entry_file.write_text("import TrustedBoundary\n", encoding="utf-8")
 
+        tb_chain = [*tb_submodules, ("TrustedBoundary", inspector_src)]
         inspector_out = out_dir / "TrustedBoundary.olean"
-        ins_meas = run_measured_subprocess(
-            [
-                str(lean_exec),
-                *LEAN_BASE_COMPILE_FLAGS,
-                "-R",
-                str(control_dir),
-                "-o",
-                str(inspector_out),
-                str(staged_inspector),
-            ],
-            cwd=tmp,
-            env=_lean_subprocess_env(str(lean_prefix / "lib/lean")),
-            timeout=timeout,
-            time_bin=time_bin,
-        )
-        if ins_meas.returncode != 0:
-            raise RuntimeError(
-                f"failed compiling TrustedBoundary.lean (rc={ins_meas.returncode}):\n"
-                f"stdout:\n{ins_meas.stdout}\nstderr:\n{ins_meas.stderr}"
+        for tb_mod, tb_src in tb_chain:
+            rel_mod = tb_mod.replace(".", "/")
+            tb_bytes = tb_src.read_bytes()
+            staged_tb = control_dir / f"{rel_mod}.lean"
+            staged_tb.parent.mkdir(parents=True, exist_ok=True)
+            staged_tb.write_bytes(tb_bytes)
+            tb_out = out_dir / f"{rel_mod}.olean"
+            tb_out.parent.mkdir(parents=True, exist_ok=True)
+            tb_deps = prebuild_bundled_oleans.parse_trusted_boundary_imports(tb_bytes)
+            tb_lean_path = (
+                os.pathsep.join([str(control_dir), str(lean_prefix / "lib/lean")])
+                if tb_deps
+                else str(lean_prefix / "lib/lean")
             )
-        rss_methods.add(ins_meas.rss_method)
+            ins_meas = run_measured_subprocess(
+                [
+                    str(lean_exec),
+                    *LEAN_BASE_COMPILE_FLAGS,
+                    "-R",
+                    str(control_dir),
+                    "-o",
+                    str(tb_out),
+                    str(staged_tb),
+                ],
+                cwd=tmp,
+                env=_lean_subprocess_env(tb_lean_path),
+                timeout=timeout,
+                time_bin=time_bin,
+            )
+            if ins_meas.returncode != 0:
+                raise RuntimeError(
+                    f"failed compiling {tb_mod} (rc={ins_meas.returncode}):\n"
+                    f"stdout:\n{ins_meas.stdout}\nstderr:\n{ins_meas.stderr}"
+                )
+            rss_methods.add(ins_meas.rss_method)
+            ctrl_olean = control_dir / f"{rel_mod}.olean"
+            ctrl_olean.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(tb_out, ctrl_olean)
 
-        if "TrustedBoundary" in record_set:
-            mod_durations["TrustedBoundary"] = round(ins_meas.elapsed_ms, 3)
-            mod_deps["TrustedBoundary"] = []
-            mod_rss["TrustedBoundary"] = ins_meas.maxrss_kib
-            metrics["theory_elab.trustedboundary.cold_j1_ms"] = round(
-                ins_meas.elapsed_ms, 3
-            )
-            metrics["memory_rss.theory_trustedboundary.cold_j1_maxrss_kib"] = (
-                ins_meas.maxrss_kib
-            )
-            for ext, suffix_key in (
-                ("olean", "olean_bytes"),
-                ("olean.server", "olean_server_bytes"),
-                ("olean.private", "olean_private_bytes"),
-            ):
-                p = out_dir / f"TrustedBoundary.{ext}"
-                if p.is_file():
-                    sz = p.stat().st_size
-                    metrics[f"artifact_size.module.trustedboundary.{suffix_key}"] = sz
-                    if ext == "olean":
-                        sum_public += sz
-                    elif ext == "olean.server":
-                        sum_server += sz
-                    else:
-                        sum_private += sz
+            if tb_mod in record_set:
+                slug = tb_mod.lower().replace(".", "_")
+                mod_durations[tb_mod] = round(ins_meas.elapsed_ms, 3)
+                mod_deps[tb_mod] = [d for d in tb_deps if d in record_set]
+                mod_rss[tb_mod] = ins_meas.maxrss_kib
+                metrics[f"theory_elab.{slug}.cold_j1_ms"] = round(
+                    ins_meas.elapsed_ms, 3
+                )
+                metrics[f"memory_rss.theory_{slug}.cold_j1_maxrss_kib"] = (
+                    ins_meas.maxrss_kib
+                )
+                for ext, suffix_key in (
+                    ("olean", "olean_bytes"),
+                    ("olean.server", "olean_server_bytes"),
+                    ("olean.private", "olean_private_bytes"),
+                ):
+                    p = out_dir / f"{rel_mod}.{ext}"
+                    if p.is_file():
+                        sz = p.stat().st_size
+                        metrics[f"artifact_size.module.{slug}.{suffix_key}"] = sz
+                        if ext == "olean":
+                            sum_public += sz
+                        elif ext == "olean.server":
+                            sum_server += sz
+                        else:
+                            sum_private += sz
 
         # Discover exact module DAG if any bundled Trusted.*/Anneal.* modules
         # are selected.
-        needed_bundled = {m for m in record_set if m != "TrustedBoundary"}
+        needed_bundled = {
+            m for m in record_set if m != "TrustedBoundary" and m not in tb_submodule_names
+        }
         if needed_bundled:
             shutil.copyfile(inspector_out, control_dir / "TrustedBoundary.olean")
             headers_req = tmp / "headers.req.json"

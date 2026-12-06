@@ -87,6 +87,12 @@ _RESERVED_LEAN_ROOTS = frozenset({
 _OLEAN_AUDIT_SCRIPT = Path(__file__).resolve().with_name("olean_audit.lean")
 _THEORY_AUDIT_TRUSTED_FILES = (
     "trusted/audit/TrustedBoundary.lean",
+    "trusted/audit/TrustedBoundary/Types.lean",
+    "trusted/audit/TrustedBoundary/Preflight.lean",
+    "trusted/audit/TrustedBoundary/KernelAudit.lean",
+    "trusted/audit/TrustedBoundary/RepoAudit.lean",
+    "trusted/audit/TrustedBoundary/SpecLint.lean",
+    "trusted/audit/TrustedBoundary/TargetAudit.lean",
     "trusted/audit/SpecPreflight.lean",
     "trusted/audit/library-lock.json",
 )

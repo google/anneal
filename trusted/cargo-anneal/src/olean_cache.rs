@@ -1778,6 +1778,36 @@ pub(crate) fn build_import_bindings(
     Ok(bindings)
 }
 
+/// Compute a module's canonical bottom-up transitive import-DAG Merkle digest
+/// directly from its own ordered `.olean*` part digests and already-resolved
+/// direct [`CacheImportBinding`] entries.
+pub(crate) fn compute_direct_transitive_sha256(
+    part_shas: &[String],
+    imports: &[CacheImportBinding],
+) -> String {
+    let mut sorted: Vec<&CacheImportBinding> = imports.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.module
+            .cmp(&b.module)
+            .then(a.is_exported.cmp(&b.is_exported))
+            .then(a.import_all.cmp(&b.import_all))
+            .then(a.is_meta.cmp(&b.is_meta))
+    });
+    let mut h = Sha256::new();
+    h.update(b"anneal-olean-transitive-v1\0");
+    h.update((part_shas.len() as u64).to_le_bytes());
+    for sha in part_shas {
+        feed_len_str(&mut h, &sha.to_ascii_lowercase());
+    }
+    h.update((sorted.len() as u64).to_le_bytes());
+    for imp in sorted {
+        feed_len_str(&mut h, &imp.module);
+        h.update([u8::from(imp.is_exported), u8::from(imp.import_all), u8::from(imp.is_meta)]);
+        feed_len_str(&mut h, &imp.transitive_sha256.to_ascii_lowercase());
+    }
+    format!("{:x}", h.finalize())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3082,5 +3112,294 @@ mod tests {
                 && err.message.contains("--prebuilt-dir"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn compute_direct_transitive_sha256_matches_graph_and_invalidates_downstream_merkle() {
+        let dir = tempfile::tempdir().unwrap();
+        let types_ol = dir.path().join("Types.olean");
+        let preflight_ol = dir.path().join("Preflight.olean");
+        let kernel_ol = dir.path().join("KernelAudit.olean");
+        let sibling_ol = dir.path().join("Sibling.olean");
+        fs::write(&types_ol, b"olean\x02types-v1").unwrap();
+        fs::write(&preflight_ol, b"olean\x02preflight-const").unwrap();
+        fs::write(&kernel_ol, b"olean\x02kernel-const").unwrap();
+        fs::write(&sibling_ol, b"olean\x02sibling-const").unwrap();
+
+        let types_sha_v1 = sha256_bytes(b"olean\x02types-v1");
+        let preflight_sha = sha256_bytes(b"olean\x02preflight-const");
+        let kernel_sha = sha256_bytes(b"olean\x02kernel-const");
+        let sibling_sha = sha256_bytes(b"olean\x02sibling-const");
+
+        let mk_edge = |m: &str| ImportEdge {
+            module: m.to_owned(),
+            is_exported: true,
+            import_all: false,
+            is_meta: false,
+        };
+        let mk_art = |p: &Path| ModuleArtifacts {
+            olean_parts: vec![p.to_string_lossy().into_owned()],
+            ir_parts: Vec::new(),
+        };
+        let artifacts = BTreeMap::from([
+            ("TrustedBoundary.Types".to_owned(), mk_art(&types_ol)),
+            ("TrustedBoundary.Preflight".to_owned(), mk_art(&preflight_ol)),
+            ("TrustedBoundary.KernelAudit".to_owned(), mk_art(&kernel_ol)),
+            ("TrustedBoundary.Sibling".to_owned(), mk_art(&sibling_ol)),
+        ]);
+        let graph = BTreeMap::from([
+            ("TrustedBoundary.Types".to_owned(), vec![]),
+            ("TrustedBoundary.Preflight".to_owned(), vec![mk_edge("TrustedBoundary.Types")]),
+            ("TrustedBoundary.KernelAudit".to_owned(), vec![mk_edge("TrustedBoundary.Preflight")]),
+            ("TrustedBoundary.Sibling".to_owned(), vec![]),
+        ]);
+
+        // 1. Direct bottom-up digest matches `compute_transitive_module_sha256`
+        // bit-for-bit across every node in the inspector submodule DAG.
+        let mut path_shas = BTreeMap::new();
+        let mut memo = BTreeMap::new();
+        let graph_types = compute_transitive_module_sha256(
+            "TrustedBoundary.Types",
+            &artifacts,
+            &graph,
+            &mut path_shas,
+            &mut memo,
+        )
+        .unwrap();
+        let graph_preflight = compute_transitive_module_sha256(
+            "TrustedBoundary.Preflight",
+            &artifacts,
+            &graph,
+            &mut path_shas,
+            &mut memo,
+        )
+        .unwrap();
+        let graph_kernel = compute_transitive_module_sha256(
+            "TrustedBoundary.KernelAudit",
+            &artifacts,
+            &graph,
+            &mut path_shas,
+            &mut memo,
+        )
+        .unwrap();
+        let graph_sibling = compute_transitive_module_sha256(
+            "TrustedBoundary.Sibling",
+            &artifacts,
+            &graph,
+            &mut path_shas,
+            &mut memo,
+        )
+        .unwrap();
+
+        let direct_types_v1 =
+            compute_direct_transitive_sha256(std::slice::from_ref(&types_sha_v1), &[]);
+        let bind_types_v1 = CacheImportBinding {
+            module: "TrustedBoundary.Types".to_owned(),
+            is_exported: true,
+            import_all: false,
+            is_meta: false,
+            part_sha256s: vec![types_sha_v1.clone()],
+            transitive_sha256: direct_types_v1.clone(),
+        };
+        let direct_preflight_v1 = compute_direct_transitive_sha256(
+            std::slice::from_ref(&preflight_sha),
+            std::slice::from_ref(&bind_types_v1),
+        );
+        let bind_preflight_v1 = CacheImportBinding {
+            module: "TrustedBoundary.Preflight".to_owned(),
+            is_exported: true,
+            import_all: false,
+            is_meta: false,
+            part_sha256s: vec![preflight_sha.clone()],
+            transitive_sha256: direct_preflight_v1.clone(),
+        };
+        let direct_kernel_v1 = compute_direct_transitive_sha256(
+            std::slice::from_ref(&kernel_sha),
+            std::slice::from_ref(&bind_preflight_v1),
+        );
+        let direct_sibling_v1 =
+            compute_direct_transitive_sha256(std::slice::from_ref(&sibling_sha), &[]);
+
+        assert_eq!(direct_types_v1, graph_types);
+        assert_eq!(direct_preflight_v1, graph_preflight);
+        assert_eq!(direct_kernel_v1, graph_kernel);
+        assert_eq!(direct_sibling_v1, graph_sibling);
+
+        // 2. Order-independence & lowercase hex canonicalization.
+        let bind_a = CacheImportBinding {
+            module: "TrustedBoundary.Types".to_owned(),
+            is_exported: true,
+            import_all: false,
+            is_meta: false,
+            part_sha256s: vec![types_sha_v1.to_ascii_uppercase()],
+            transitive_sha256: direct_types_v1.to_ascii_uppercase(),
+        };
+        let bind_b = CacheImportBinding {
+            module: "TrustedBoundary.Sibling".to_owned(),
+            is_exported: true,
+            import_all: false,
+            is_meta: false,
+            part_sha256s: vec![sibling_sha.clone()],
+            transitive_sha256: direct_sibling_v1.clone(),
+        };
+        let order_ab = compute_direct_transitive_sha256(
+            &[kernel_sha.to_ascii_uppercase()],
+            &[bind_a.clone(), bind_b.clone()],
+        );
+        let order_ba = compute_direct_transitive_sha256(
+            std::slice::from_ref(&kernel_sha),
+            &[bind_b, bind_a],
+        );
+        assert_eq!(order_ab, order_ba);
+
+        // 3. Bottom-up Merkle invalidation: mutating `Types` (even while
+        // `Preflight`'s own `.olean` bytes stay identical) changes downstream
+        // `Preflight` and `KernelAudit` hashes and inspector cache keys, while
+        // unrelated `Sibling` stays completely unchanged.
+        let mk_inspector_key = |mod_name: &str, imports: Vec<CacheImportBinding>| {
+            OleanCacheKeyInput {
+                kind: CacheKind::Inspector,
+                module: mod_name.to_owned(),
+                lean_sha256: "1".repeat(64),
+                sysroot_manifest_sha256: "2".repeat(64),
+                source_sha256: "3".repeat(64),
+                is_module: false,
+                flags: canonical_inspector_flags(),
+                imports,
+            }
+            .cache_key()
+        };
+        let kernel_key_v1 = mk_inspector_key("TrustedBoundary.KernelAudit", vec![bind_preflight_v1]);
+        let sibling_key_v1 = mk_inspector_key("TrustedBoundary.Sibling", vec![]);
+
+        let types_sha_v2 = sha256_bytes(b"olean\x02types-v2-mutated");
+        let direct_types_v2 =
+            compute_direct_transitive_sha256(std::slice::from_ref(&types_sha_v2), &[]);
+        let bind_types_v2 = CacheImportBinding {
+            module: "TrustedBoundary.Types".to_owned(),
+            is_exported: true,
+            import_all: false,
+            is_meta: false,
+            part_sha256s: vec![types_sha_v2],
+            transitive_sha256: direct_types_v2.clone(),
+        };
+        let direct_preflight_v2 = compute_direct_transitive_sha256(
+            std::slice::from_ref(&preflight_sha),
+            std::slice::from_ref(&bind_types_v2),
+        );
+        let bind_preflight_v2 = CacheImportBinding {
+            module: "TrustedBoundary.Preflight".to_owned(),
+            is_exported: true,
+            import_all: false,
+            is_meta: false,
+            part_sha256s: vec![preflight_sha],
+            transitive_sha256: direct_preflight_v2.clone(),
+        };
+        let direct_kernel_v2 = compute_direct_transitive_sha256(
+            std::slice::from_ref(&kernel_sha),
+            std::slice::from_ref(&bind_preflight_v2),
+        );
+        let direct_sibling_v2 =
+            compute_direct_transitive_sha256(std::slice::from_ref(&sibling_sha), &[]);
+        let kernel_key_v2 = mk_inspector_key("TrustedBoundary.KernelAudit", vec![bind_preflight_v2]);
+        let sibling_key_v2 = mk_inspector_key("TrustedBoundary.Sibling", vec![]);
+
+        assert_ne!(direct_types_v1, direct_types_v2);
+        assert_ne!(direct_preflight_v1, direct_preflight_v2);
+        assert_ne!(direct_kernel_v1, direct_kernel_v2);
+        assert_ne!(kernel_key_v1, kernel_key_v2);
+        assert_eq!(direct_sibling_v1, direct_sibling_v2);
+        assert_eq!(sibling_key_v1, sibling_key_v2);
+    }
+
+    #[test]
+    fn compute_transitive_module_sha256_rejects_cycles_and_missing_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let a_ol = dir.path().join("A.olean");
+        let b_ol = dir.path().join("B.olean");
+        fs::write(&a_ol, b"olean\x02a").unwrap();
+        fs::write(&b_ol, b"olean\x02b").unwrap();
+
+        let mk_edge = |m: &str| ImportEdge {
+            module: m.to_owned(),
+            is_exported: true,
+            import_all: false,
+            is_meta: false,
+        };
+        let mk_art = |p: &Path| ModuleArtifacts {
+            olean_parts: vec![p.to_string_lossy().into_owned()],
+            ir_parts: Vec::new(),
+        };
+        let artifacts = BTreeMap::from([
+            ("TrustedBoundary.A".to_owned(), mk_art(&a_ol)),
+            ("TrustedBoundary.B".to_owned(), mk_art(&b_ol)),
+        ]);
+
+        // 1. Two-node dependency cycle fails closed.
+        let cyclic_graph = BTreeMap::from([
+            ("TrustedBoundary.A".to_owned(), vec![mk_edge("TrustedBoundary.B")]),
+            ("TrustedBoundary.B".to_owned(), vec![mk_edge("TrustedBoundary.A")]),
+        ]);
+        let err_cyc = compute_transitive_module_sha256(
+            "TrustedBoundary.A",
+            &artifacts,
+            &cyclic_graph,
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert_eq!(err_cyc.code, 2, "{err_cyc}");
+        assert_eq!(err_cyc.phase, "olean-cache", "{err_cyc}");
+        assert!(err_cyc.message.contains("import cycle detected"), "{err_cyc}");
+
+        // 2. Self-cycle fails closed.
+        let self_cycle = BTreeMap::from([(
+            "TrustedBoundary.A".to_owned(),
+            vec![mk_edge("TrustedBoundary.A")],
+        )]);
+        let err_self = compute_transitive_module_sha256(
+            "TrustedBoundary.A",
+            &artifacts,
+            &self_cycle,
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert_eq!(err_self.code, 2, "{err_self}");
+        assert!(err_self.message.contains("import cycle detected"), "{err_self}");
+
+        // 3. Missing graph node for a declared dependency fails closed.
+        let missing_graph_node = BTreeMap::from([(
+            "TrustedBoundary.A".to_owned(),
+            vec![mk_edge("TrustedBoundary.B")],
+        )]);
+        let err_graph = compute_transitive_module_sha256(
+            "TrustedBoundary.A",
+            &artifacts,
+            &missing_graph_node,
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert_eq!(err_graph.code, 2, "{err_graph}");
+        assert_eq!(err_graph.phase, "olean-cache", "{err_graph}");
+        assert!(err_graph.message.contains("missing import graph entry"), "{err_graph}");
+
+        // 4. Missing artifact entry for a declared dependency fails closed.
+        let missing_art_graph = BTreeMap::from([
+            ("TrustedBoundary.A".to_owned(), vec![mk_edge("TrustedBoundary.Missing")]),
+            ("TrustedBoundary.Missing".to_owned(), vec![]),
+        ]);
+        let err_art = compute_transitive_module_sha256(
+            "TrustedBoundary.A",
+            &artifacts,
+            &missing_art_graph,
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert_eq!(err_art.code, 2, "{err_art}");
+        assert_eq!(err_art.phase, "olean-cache", "{err_art}");
+        assert!(err_art.message.contains("TrustedBoundary.Missing"), "{err_art}");
     }
 }

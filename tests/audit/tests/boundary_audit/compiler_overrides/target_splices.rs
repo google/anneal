@@ -36,7 +36,10 @@ pub(super) fn target_audit_rejects_spliced_overrides(
         "trusted/audit/library-lock.json",
         "trusted/lean/foundation-lock.json",
         "trusted/lean/lean-toolchain",
-    ] {
+    ]
+    .into_iter()
+    .chain(cargo_anneal::bundle::TRUSTED_BOUNDARY_SUBMODULES.iter().copied())
+    {
         fs::create_dir_all(target_dir.join(rel).parent().unwrap()).unwrap();
         fs::copy(checkout.join(rel), target_dir.join(rel)).unwrap();
     }

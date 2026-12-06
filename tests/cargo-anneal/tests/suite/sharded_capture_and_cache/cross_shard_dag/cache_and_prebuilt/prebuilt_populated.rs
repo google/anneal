@@ -149,6 +149,11 @@ fn expected_bundled_sources() -> BTreeMap<(String, String), (String, bool)> {
     for &(rel, src) in cargo_anneal::EMBEDDED_BUNDLE_SOURCES {
         let slot = if rel == "trusted/audit/TrustedBoundary.lean" {
             Some(("inspector".to_owned(), "TrustedBoundary".to_owned()))
+        } else if let Some(sub) = rel
+            .strip_prefix("trusted/audit/TrustedBoundary/")
+            .and_then(|s| s.strip_suffix(".lean"))
+        {
+            Some(("inspector".to_owned(), format!("TrustedBoundary.{sub}")))
         } else if rel == "trusted/audit/SpecPreflight.lean" {
             Some(("inspector".to_owned(), "SpecPreflight".to_owned()))
         } else {
@@ -351,10 +356,14 @@ fn select_warm_entries(
                     status = ImportStatus::Stale;
                     break;
                 };
-                if !is_bundled_module(imp_mod) {
+                let dep_kind = if is_bundled_module(imp_mod) {
+                    "module"
+                } else if cand.slot.0 == "inspector" && imp_mod.starts_with("TrustedBoundary.") {
+                    "inspector"
+                } else {
                     continue;
-                }
-                let Some(dep) = resolved.get(&("module".to_owned(), imp_mod.to_owned())) else {
+                };
+                let Some(dep) = resolved.get(&(dep_kind.to_owned(), imp_mod.to_owned())) else {
                     status = ImportStatus::Pending;
                     continue;
                 };
@@ -427,6 +436,8 @@ fn select_warm_entries(
             let imp_mod = imp["module"].as_str().unwrap();
             if is_bundled_module(imp_mod) {
                 stack.push(("module".to_owned(), imp_mod.to_owned()));
+            } else if slot.0 == "inspector" && imp_mod.starts_with("TrustedBoundary.") {
+                stack.push(("inspector".to_owned(), imp_mod.to_owned()));
             }
         }
     }

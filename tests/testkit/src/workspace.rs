@@ -217,6 +217,23 @@ impl WorkspaceBuilder<Building> {
                 .map_err(|error| format!("read {}: {error}", src.display()))?;
             self.write_work_file(rel, &bytes)?;
         }
+        let tb_sub_src = checkout.join("trusted/audit/TrustedBoundary");
+        if tb_sub_src.is_dir() {
+            for entry in fs::read_dir(&tb_sub_src)
+                .map_err(|error| format!("read {}: {error}", tb_sub_src.display()))?
+            {
+                let entry = entry.map_err(|error| {
+                    format!("inspect {} entry: {error}", tb_sub_src.display())
+                })?;
+                let src = entry.path();
+                if src.extension().and_then(|e| e.to_str()) == Some("lean") {
+                    let bytes = fs::read(&src)
+                        .map_err(|error| format!("read {}: {error}", src.display()))?;
+                    let rel = Path::new("trusted/audit/TrustedBoundary").join(entry.file_name());
+                    self.write_work_file(rel, &bytes)?;
+                }
+            }
+        }
         Ok(self)
     }
 

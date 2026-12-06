@@ -84,6 +84,7 @@ RUN mkdir -p /opt/anneal-nix/lean-toolchain /opt/anneal-nix/rust-toolchain \
       /tmp/anneal-seed/anneal/correspondence \
       /tmp/anneal-seed/anneal/theory \
       /tmp/anneal-seed/anneal/trusted/anneal-tcb-verify/src \
+      /tmp/anneal-seed/anneal/trusted/audit/TrustedBoundary \
       /tmp/anneal-seed/anneal/trusted/audit/src \
       /tmp/anneal-seed/anneal/trusted/cargo-anneal/examples \
       /tmp/anneal-seed/anneal/trusted/cargo-anneal/src \

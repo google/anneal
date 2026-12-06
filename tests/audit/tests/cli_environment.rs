@@ -98,7 +98,10 @@ fn preserves_non_utf8_repository_and_lean_path_arguments() {
         "trusted/lean/lean-toolchain",
         "trusted/lean/foundation-lock.json",
         "trusted/audit/TrustedBoundary.lean",
-    ] {
+    ]
+    .into_iter()
+    .chain(cargo_anneal::bundle::TRUSTED_BOUNDARY_SUBMODULES.iter().copied())
+    {
         let target = non_utf8.join(relative);
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::copy(checkout.join(relative), target).unwrap();

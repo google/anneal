@@ -118,6 +118,10 @@ path_prefix = "trusted/audit/TrustedBoundary.lean"
 reason = "Audits Lean Trusted.Framework.AssumedStub declarations rather than JSON receipt envelopes"
 
 [[exemptions]]
+path_prefix = "trusted/audit/TrustedBoundary/"
+reason = "Audits Lean Trusted.Framework.AssumedStub declarations across modularized TrustedBoundary submodules rather than JSON receipt envelopes"
+
+[[exemptions]]
 path_prefix = "trusted/lean/Trusted/MirAst/Body.lean"
 reason = "Documents Body.isExternal relation to #[anneal::assume_stub]; Lean AST module does not parse JSON envelopes"
 

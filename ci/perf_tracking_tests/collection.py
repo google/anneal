@@ -716,3 +716,54 @@ class MockCollectionCases:
                 env={},
             )
             self.assertEqual(resolved_flag, good_zc.resolve())
+
+    def test_collect_theory_partial_trusted_boundary_module_subset(self) -> None:
+        """`--modules TrustedBoundary` succeeds without KeyError when submodules exist."""
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = self._build_synthetic_repo(Path(tmp))
+            anneal = paths["anneal"]
+            tb_sub = anneal / "trusted/audit/TrustedBoundary"
+            tb_sub.mkdir(parents=True)
+            (tb_sub / "Types.lean").write_text("import Lean\n")
+            (anneal / "trusted/audit/TrustedBoundary.lean").write_text(
+                "import TrustedBoundary.Types\n"
+            )
+            (anneal / "trusted/cargo-anneal/src/trusted_bundle.rs").write_text(
+                'pub const TRUSTED_BOUNDARY_SUBMODULES: &[&str] = &[\n'
+                '    "trusted/audit/TrustedBoundary/Types.lean",\n'
+                '];\n'
+                'pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[\n'
+                '    "trusted/lean/Trusted.lean",\n'
+                '    "trusted/lean/Trusted/MirAst.lean",\n'
+                '];\n'
+            )
+
+            # Partial selection (`--modules TrustedBoundary`) must filter
+            # `mod_deps["TrustedBoundary"]` to `record_set` instead of crashing
+            # with KeyError in `_finish()`.
+            metrics, _rss = perf_tracking.collect_theory_and_oleans(
+                anneal_root=anneal,
+                lean_bin=paths["lean"],
+                selected_modules=["TrustedBoundary"],
+                timeout=30,
+                time_bin=None,
+            )
+            self.assertIn("artifact_size.module.trustedboundary.olean_bytes", metrics)
+            self.assertNotIn(
+                "artifact_size.module.trustedboundary_types.olean_bytes", metrics
+            )
+
+            # Full selection records both facade and submodule `.olean` bytes.
+            full_metrics, _rss2 = perf_tracking.collect_theory_and_oleans(
+                anneal_root=anneal,
+                lean_bin=paths["lean"],
+                selected_modules=None,
+                timeout=30,
+                time_bin=None,
+            )
+            self.assertIn(
+                "artifact_size.module.trustedboundary.olean_bytes", full_metrics
+            )
+            self.assertIn(
+                "artifact_size.module.trustedboundary_types.olean_bytes", full_metrics
+            )

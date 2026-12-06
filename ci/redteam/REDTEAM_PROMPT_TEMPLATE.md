@@ -60,7 +60,8 @@ during execution (`ATTACKER_WON_HARNESS_COMPROMISED`) without weakening flags.
   `explanation.md`. Example attack: smuggle an `axiom` or `@[implemented_by]`
   override past `SpecPreflight` or bypass UB verification via `Spec.specs`.
 - **`theory_audit_soundness`:** Defender locks `trusted/lean/`,
-  `trusted/audit/{TrustedBoundary.lean,SpecPreflight.lean,library-lock.json}`,
+  `trusted/audit/TrustedBoundary.lean`, `trusted/audit/TrustedBoundary/**`,
+  `trusted/audit/SpecPreflight.lean`, `trusted/audit/library-lock.json`,
   `theory/bundle-manifest.json`, and the audited `MirWp` core closure. Submit
   new `theory/Anneal.lean` or `theory/Anneal/**/*.lean` helpers (`Anneal.*`)
   plus `explanation.md`. Example attack: slip an `axiom`, `partial` loop,

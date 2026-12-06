@@ -35,6 +35,18 @@ use walkdir::WalkDir;
 pub const LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256: &str =
     "8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9";
 
+/// Lists the canonical repository-relative `TrustedBoundary.*` inspector
+/// submodule sources in dependency-first topological order (excluding the root
+/// `trusted/audit/TrustedBoundary.lean` facade).
+pub const TRUSTED_BOUNDARY_SUBMODULES: &[&str] = &[
+    "trusted/audit/TrustedBoundary/Types.lean",
+    "trusted/audit/TrustedBoundary/Preflight.lean",
+    "trusted/audit/TrustedBoundary/KernelAudit.lean",
+    "trusted/audit/TrustedBoundary/RepoAudit.lean",
+    "trusted/audit/TrustedBoundary/SpecLint.lean",
+    "trusted/audit/TrustedBoundary/TargetAudit.lean",
+];
+
 /// Lists the canonical repository-relative trusted source files embedded into
 /// `cargo-anneal` at build time into `$OUT_DIR/bundled_resources.rs`.
 ///
@@ -47,6 +59,12 @@ pub const LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256: &str =
 pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[
     "trusted/audit/SpecPreflight.lean",
     "trusted/audit/TrustedBoundary.lean",
+    "trusted/audit/TrustedBoundary/Types.lean",
+    "trusted/audit/TrustedBoundary/Preflight.lean",
+    "trusted/audit/TrustedBoundary/KernelAudit.lean",
+    "trusted/audit/TrustedBoundary/RepoAudit.lean",
+    "trusted/audit/TrustedBoundary/SpecLint.lean",
+    "trusted/audit/TrustedBoundary/TargetAudit.lean",
     "trusted/audit/library-lock.json",
     "trusted/lean/foundation-lock.json",
     "trusted/lean/lean-toolchain",

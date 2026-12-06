@@ -229,25 +229,27 @@ struct PbCtx {
 }
 
 impl PbCtx {
-    /// Returns a staged context, an unmodified inspector manifest entry, and
-    /// whether the positive control (`--no-rebuild-bundled` against an empty
-    /// disk cache) has already passed for that entry.
+    /// Returns a staged context, the root inspector manifest entry (target for
+    /// mutation cases), any unmodified companion inspector entries (e.g. the
+    /// `TrustedBoundary.*` submodules on pinned toolchains), and whether the
+    /// positive control (`--no-rebuild-bundled` against an empty disk cache)
+    /// has already passed for that set.
     ///
     /// When the active Lean toolchain ships
-    /// `share/anneal/prebuilt/manifest.json` with a matching inspector entry,
-    /// reuses that prebuilt entry directly (avoiding any cold Lean
+    /// `share/anneal/prebuilt/manifest.json` with a matching inspector set,
+    /// reuses those prebuilt entries directly (avoiding any cold Lean
     /// compilation); otherwise warms `warm/v2` once via `PROBE_SENTINEL` so
     /// only the inspector compiles (`Trusted.*` and `Anneal.MirWp` are never
     /// compiled).
-    fn warm(prefix: &str) -> (Self, Value, bool) {
+    fn warm(prefix: &str) -> (Self, Value, Vec<Value>, bool) {
         let st = new_workspace(prefix).stage().unwrap();
         let (_, _, req) = mini_pkg(st.work_dir());
         let [warm, src_pb, ep] = ["warm", "pb-src", "ep"].map(|s| st.root_dir().join(s));
         fs::create_dir_all(&src_pb).and_then(|()| fs::create_dir_all(&ep)).unwrap();
         let ctx = Self { st, req, warm, src_pb };
 
-        if let Some(entry) = ctx.try_load_toolchain_prebuilt_inspector() {
-            return (ctx, entry, true);
+        if let Some((entry, companions)) = ctx.try_load_toolchain_prebuilt_inspector() {
+            return (ctx, entry, companions, true);
         }
 
         fs::write(ep.join("manifest.json"), EMPTY_PB).unwrap();
@@ -259,31 +261,58 @@ impl PbCtx {
             Some("audit"),
             &format!("unsupported import {PROBE_SENTINEL}"),
         );
-        let entry = fs::read_dir(ctx.warm.join("v2"))
+        let mut entry_dirs: Vec<PathBuf> = fs::read_dir(ctx.warm.join("v2"))
             .unwrap()
             .flatten()
-            .find_map(|d| {
-                let meta: Value =
-                    serde_json::from_slice(&fs::read(d.path().join("metadata.json")).ok()?).ok()?;
-                (meta["input"]["kind"] == "inspector").then(|| {
-                    for pt in meta["parts"].as_array().unwrap() {
-                        let rel = pt["path"].as_str().unwrap();
-                        let dst = ctx.src_pb.join(rel);
-                        if let Some(parent) = dst.parent() {
-                            fs::create_dir_all(parent).unwrap();
-                        }
-                        fs::copy(d.path().join(rel), dst).unwrap();
-                    }
-                    let mut e = meta["input"].as_object().unwrap().clone();
-                    e.insert("parts".into(), meta["parts"].clone());
-                    Value::Object(e)
-                })
-            })
-            .unwrap();
-        (ctx, entry, false)
+            .map(|d| d.path())
+            .filter(|p| p.join("metadata.json").is_file())
+            .collect();
+        entry_dirs.sort();
+        let mut collected: Vec<Value> = Vec::new();
+        for dir in entry_dirs {
+            let Some(meta) = fs::read(dir.join("metadata.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            else {
+                continue;
+            };
+            if meta["input"]["kind"] != "inspector" {
+                continue;
+            }
+            let key_name = dir.file_name().unwrap().to_string_lossy().into_owned();
+            let mut new_parts = Vec::new();
+            for pt in meta["parts"].as_array().unwrap() {
+                let rel_src = pt["path"].as_str().unwrap();
+                let rel_dst = format!("{key_name}/{rel_src}");
+                let dst = ctx.src_pb.join(&rel_dst);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                fs::copy(dir.join(rel_src), dst).unwrap();
+                new_parts.push(json!({
+                    "suffix": pt["suffix"],
+                    "path": rel_dst,
+                    "sha256": pt["sha256"],
+                }));
+            }
+            let mut e = meta["input"].as_object().unwrap().clone();
+            e.insert("parts".into(), Value::Array(new_parts));
+            collected.push(Value::Object(e));
+        }
+        assert!(
+            !collected.is_empty(),
+            "expected at least one inspector entry in warm cache {}",
+            ctx.warm.display()
+        );
+        let target_idx = collected
+            .iter()
+            .position(|e| matches!(e["module"].as_str(), Some("TrustedBoundary" | "SpecPreflight")))
+            .unwrap_or(0);
+        let entry = collected.remove(target_idx);
+        (ctx, entry, collected, false)
     }
 
-    fn try_load_toolchain_prebuilt_inspector(&self) -> Option<Value> {
+    fn try_load_toolchain_prebuilt_inspector(&self) -> Option<(Value, Vec<Value>)> {
         let pb_root =
             workspace_tools().lean.parent()?.parent()?.parent()?.join("share/anneal/prebuilt");
         let manifest: Value =
@@ -294,41 +323,64 @@ impl PbCtx {
         let entries = manifest["entries"].as_array()?;
         let sentinel_msg = format!("unsupported import {PROBE_SENTINEL}");
         for (idx, stem) in ["SpecPreflight", "TrustedBoundary"].into_iter().enumerate() {
-            let Some(entry) =
-                entries.iter().find(|e| e["kind"] == "inspector" && e["module"] == stem)
-            else {
+            let group: Vec<&Value> = entries
+                .iter()
+                .filter(|e| {
+                    e["kind"] == "inspector"
+                        && e["module"].as_str().is_some_and(|m| {
+                            m == stem
+                                || (stem == "TrustedBoundary"
+                                    && m.starts_with("TrustedBoundary."))
+                        })
+                })
+                .collect();
+            let Some(target) = group.iter().copied().find(|e| e["module"] == stem) else {
                 continue;
             };
-            let Some(parts) = entry["parts"].as_array() else {
-                continue;
-            };
-            if parts.is_empty() {
-                continue;
-            }
+            let companions: Vec<Value> =
+                group.iter().copied().filter(|e| e["module"] != stem).cloned().collect();
             let mut copied = true;
-            for pt in parts {
-                let Some(rel) = pt["path"].as_str() else {
+            for item in group.iter().copied() {
+                let Some(parts) = item["parts"].as_array() else {
                     copied = false;
                     break;
                 };
-                let src = pb_root.join(rel);
-                let dst = self.src_pb.join(rel);
-                if let Some(parent) = dst.parent()
-                    && fs::create_dir_all(parent).is_err()
-                {
+                if parts.is_empty() {
                     copied = false;
                     break;
                 }
-                if fs::copy(&src, &dst).is_err() {
-                    copied = false;
+                for pt in parts {
+                    let Some(rel) = pt["path"].as_str() else {
+                        copied = false;
+                        break;
+                    };
+                    let src = pb_root.join(rel);
+                    let dst = self.src_pb.join(rel);
+                    if let Some(parent) = dst.parent()
+                        && fs::create_dir_all(parent).is_err()
+                    {
+                        copied = false;
+                        break;
+                    }
+                    if fs::copy(&src, &dst).is_err() {
+                        copied = false;
+                        break;
+                    }
+                }
+                if !copied {
                     break;
                 }
             }
             if !copied {
                 continue;
             }
-            let rels: Vec<&str> = parts.iter().filter_map(|pt| pt["path"].as_str()).collect();
-            let probe_pb = self.stage_case_dir(&format!("pb-tc-probe-{idx}"), entry, &rels);
+            let rels: Vec<&str> = target["parts"]
+                .as_array()?
+                .iter()
+                .filter_map(|pt| pt["path"].as_str())
+                .collect();
+            let probe_pb =
+                self.stage_case_dir(&format!("pb-tc-probe-{idx}"), target, &rels, &companions);
             let probe_cache = self.st.root_dir().join(format!("tc-probe-cache-{idx}"));
             let inv = pbi_req(&self.req, &probe_cache, &probe_pb).arg("--no-rebuild-bundled");
             let out = run_verify_inv(&self.st, &inv);
@@ -342,16 +394,22 @@ impl PbCtx {
                 .is_ok()
                 && !probe_cache.join("v2").exists();
             if accepted {
-                return Some(entry.clone());
+                return Some((target.clone(), companions));
             }
         }
         None
     }
 
-    fn stage_case_dir(&self, name: &str, entry: &Value, link_parts: &[&str]) -> PathBuf {
+    fn stage_case_dir(
+        &self,
+        name: &str,
+        entry: &Value,
+        link_parts: &[&str],
+        companions: &[Value],
+    ) -> PathBuf {
         let dir = self.st.root_dir().join(name);
         fs::create_dir_all(&dir).unwrap();
-        for rel in link_parts {
+        let link_one = |rel: &str| {
             let src = self.src_pb.join(rel);
             let dst = dir.join(rel);
             if let Some(parent) = dst.parent() {
@@ -360,8 +418,24 @@ impl PbCtx {
             if fs::hard_link(&src, &dst).is_err() {
                 fs::copy(&src, &dst).unwrap();
             }
+        };
+        for comp in companions {
+            if let Some(parts) = comp["parts"].as_array() {
+                for pt in parts {
+                    if let Some(rel) = pt["path"].as_str() {
+                        link_one(rel);
+                    }
+                }
+            }
         }
-        let body = serde_json::to_vec(&json!({"schema_version": 2, "entries": [entry]})).unwrap();
+        for rel in link_parts {
+            link_one(rel);
+        }
+        let mut all_entries = Vec::with_capacity(companions.len() + 1);
+        all_entries.extend(companions.iter().cloned());
+        all_entries.push(entry.clone());
+        let body =
+            serde_json::to_vec(&json!({"schema_version": 2, "entries": all_entries})).unwrap();
         fs::write(dir.join("manifest.json"), body).unwrap();
         dir
     }
@@ -369,7 +443,7 @@ impl PbCtx {
 
 #[test]
 fn rejects_tampered_prebuilt_entry_inputs_and_part_artifacts() {
-    let (ctx, orig, control_verified) = PbCtx::warm("anneal-pb-tamper-");
+    let (ctx, orig, companions, control_verified) = PbCtx::warm("anneal-pb-tamper-");
     let parts = orig["parts"].as_array().unwrap();
     let all_rels: Vec<&str> = parts.iter().map(|pt| pt["path"].as_str().unwrap()).collect();
     let p0 = &parts[0];
@@ -398,7 +472,7 @@ fn rejects_tampered_prebuilt_entry_inputs_and_part_artifacts() {
     if !control_verified {
         let ctrl_cache = ctx.st.root_dir().join("ctrl-cache");
         cases.push(Case {
-            pb_dir: ctx.stage_case_dir("pb-ctrl", &orig, &all_rels),
+            pb_dir: ctx.stage_case_dir("pb-ctrl", &orig, &all_rels, &companions),
             kind: CaseKind::PositiveControl { cache_dir: ctrl_cache },
         });
     }
@@ -407,7 +481,7 @@ fn rejects_tampered_prebuilt_entry_inputs_and_part_artifacts() {
         let mut e = orig.clone();
         f(&mut e);
         cases.push(Case {
-            pb_dir: ctx.stage_case_dir(name, &e, link),
+            pb_dir: ctx.stage_case_dir(name, &e, link, &companions),
             kind: CaseKind::ExpectReject(msg),
         });
     };
@@ -458,7 +532,7 @@ fn rejects_tampered_prebuilt_entry_inputs_and_part_artifacts() {
 
     let mut sym_entry = orig.clone();
     sym_entry["parts"][0]["path"] = json!("s.olean");
-    let sym_dir = ctx.stage_case_dir("pb-part-sym", &sym_entry, &[]);
+    let sym_dir = ctx.stage_case_dir("pb-part-sym", &sym_entry, &[], &companions);
     std::os::unix::fs::symlink(ctx.src_pb.join(rel), sym_dir.join("s.olean")).unwrap();
     cases.push(Case { pb_dir: sym_dir, kind: CaseKind::ExpectReject("refusing symlink") });
 
@@ -469,13 +543,13 @@ fn rejects_tampered_prebuilt_entry_inputs_and_part_artifacts() {
         }
         fs::write(dst, b"tampered-bytes").unwrap();
     };
-    let sha_dir = ctx.stage_case_dir("pb-part-sha", &orig, &[]);
+    let sha_dir = ctx.stage_case_dir("pb-part-sha", &orig, &[], &companions);
     write_tampered(&sha_dir);
     cases.push(Case { pb_dir: sha_dir, kind: CaseKind::ExpectReject("SHA-256 mismatch") });
 
     let mut magic_entry = orig.clone();
     magic_entry["parts"][0]["sha256"] = json!(bad_sha);
-    let magic_dir = ctx.stage_case_dir("pb-part-magic", &magic_entry, &[]);
+    let magic_dir = ctx.stage_case_dir("pb-part-magic", &magic_entry, &[], &companions);
     write_tampered(&magic_dir);
     cases.push(Case { pb_dir: magic_dir, kind: CaseKind::ExpectReject("expected v2 magic") });
 
@@ -492,7 +566,7 @@ fn rejects_tampered_prebuilt_entry_inputs_and_part_artifacts() {
             "path": rel_path,
             "sha256": v3_sha,
         }));
-        let dir = ctx.stage_case_dir(name, &entry, &[rel]);
+        let dir = ctx.stage_case_dir(name, &entry, &[rel], &companions);
         fs::write(dir.join(rel_path), v3_payload).unwrap();
         cases.push(Case { pb_dir: dir, kind: CaseKind::ExpectReject("expected v2 magic") });
     }
@@ -503,7 +577,8 @@ fn rejects_tampered_prebuilt_entry_inputs_and_part_artifacts() {
         "path": rel,
         "sha256": orig_sha,
     }));
-    let dup_suffix_dir = ctx.stage_case_dir("pb-part-dup-suffix", &dup_suffix_entry, &[rel]);
+    let dup_suffix_dir =
+        ctx.stage_case_dir("pb-part-dup-suffix", &dup_suffix_entry, &[rel], &companions);
     cases.push(Case {
         pb_dir: dup_suffix_dir,
         kind: CaseKind::ExpectReject("duplicate cached olean suffix"),

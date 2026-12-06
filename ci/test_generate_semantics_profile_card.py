@@ -549,6 +549,49 @@ class TestGenerateSemanticsProfileCard(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing expected Profile v2 edge witness"):
                 gspc.collect_profile_card_data(root)
 
+    def test_trusted_boundary_submodules_inventory_enforced_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_synthetic_repo(root)
+            tb_rs = root / "trusted/cargo-anneal/src/trusted_bundle.rs"
+            orig_tb_rs = tb_rs.read_text(encoding="utf-8")
+            tb_sub_dir = root / "trusted/audit/TrustedBoundary"
+            tb_sub_dir.mkdir(parents=True)
+            (tb_sub_dir / "Types.lean").write_text("-- types\n", encoding="utf-8")
+
+            # 1. Directory without `TRUSTED_BOUNDARY_SUBMODULES` -> rejected.
+            with self.assertRaisesRegex(
+                ValueError, "without TRUSTED_BOUNDARY_SUBMODULES"
+            ):
+                gspc.collect_profile_card_data(root)
+
+            # 2. Exact canonical membership -> passes.
+            tb_rs.write_text(
+                orig_tb_rs
+                + 'pub const TRUSTED_BOUNDARY_SUBMODULES: &[&str] = &[\n'
+                + '    "trusted/audit/TrustedBoundary/Types.lean",\n'
+                + "];\n",
+                encoding="utf-8",
+            )
+            data = gspc.collect_profile_card_data(root)
+            self.assertIn("content_sha256", data)
+
+            # 3. Extra unlisted file under `TrustedBoundary/` -> rejected.
+            extra = tb_sub_dir / "Shadow.lean"
+            extra.write_text("-- shadow\n", encoding="utf-8")
+            with self.assertRaisesRegex(
+                ValueError, "TrustedBoundary submodule inventory mismatch"
+            ):
+                gspc.collect_profile_card_data(root)
+            extra.unlink()
+
+            # 4. Missing canonical submodule file -> rejected.
+            (tb_sub_dir / "Types.lean").unlink()
+            with self.assertRaisesRegex(
+                ValueError, "TrustedBoundary submodule inventory mismatch"
+            ):
+                gspc.collect_profile_card_data(root)
+
 
 if __name__ == "__main__":
     unittest.main()

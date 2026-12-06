@@ -92,6 +92,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -2952,21 +2953,148 @@ def _check_one_mir_guard(
         )
 
 
+TRUSTED_BOUNDARY_SUBMODULES: tuple[str, ...] = (
+    "TrustedBoundary/Types",
+    "TrustedBoundary/Preflight",
+    "TrustedBoundary/KernelAudit",
+    "TrustedBoundary/RepoAudit",
+    "TrustedBoundary/SpecLint",
+    "TrustedBoundary/TargetAudit",
+)
+
+
+def _audit_entry_module_for_target(target_file: str) -> str:
+    """Return the executable entry module (`SpecPreflight` or `TrustedBoundary`)."""
+    if target_file == "trusted/audit/SpecPreflight.lean":
+        return "SpecPreflight"
+    return "TrustedBoundary"
+
+
+def _compile_baseline_audit_module(
+    lean_bin: Path,
+    tb_src_dir: Path,
+    entry_mod: str,
+    tb_olean_dir: Path,
+    *,
+    timeout_sec: int,
+) -> None:
+    """Compile baseline `SpecPreflight` or `TrustedBoundary` (and its submodules)."""
+    if entry_mod == "TrustedBoundary" and (tb_src_dir / "TrustedBoundary").is_dir():
+        chain = [*TRUSTED_BOUNDARY_SUBMODULES, "TrustedBoundary"]
+        for mod in chain:
+            comp = _compile_module(
+                lean_bin,
+                tb_src_dir,
+                mod,
+                tb_olean_dir,
+                lean_path=[tb_olean_dir],
+                timeout_sec=timeout_sec,
+            )
+            if comp.returncode != 0:
+                raise RuntimeError(
+                    f"baseline {mod}.lean failed to compile:\n"
+                    f"{comp.stdout}\n{comp.stderr}"
+                )
+        return
+    comp = _compile_module(
+        lean_bin,
+        tb_src_dir,
+        entry_mod,
+        tb_olean_dir,
+        lean_path=[],
+        timeout_sec=timeout_sec,
+    )
+    if comp.returncode != 0:
+        raise RuntimeError(
+            f"baseline {entry_mod}.lean failed to compile:\n"
+            f"{comp.stdout}\n{comp.stderr}"
+        )
+
+
 def _compile_mutated_tb(
     lean_bin: Path,
     mutated_text: str,
     tmp_path: Path,
     *,
     module_name: str = "TrustedBoundary",
+    target_file: str | None = None,
+    anneal_root: Path | None = None,
+    base_olean_dir: Path | None = None,
     timeout_sec: int,
 ) -> tuple[Path | None, str]:
-    """Compile mutated `TrustedBoundary.lean` or `SpecPreflight.lean`."""
+    """Compile mutated `TrustedBoundary` (or submodule) or `SpecPreflight.lean`."""
     mut_src_dir = tmp_path / "src"
     mut_src_dir.mkdir()
-    src_name = f"{module_name}.lean"
-    (mut_src_dir / src_name).write_text(mutated_text, encoding="utf-8")
     mut_olean_dir = tmp_path / "olean"
     mut_olean_dir.mkdir()
+
+    is_tb_tree = (
+        module_name == "TrustedBoundary"
+        and anneal_root is not None
+        and (anneal_root / "trusted/audit/TrustedBoundary").is_dir()
+    )
+    if is_tb_tree:
+        assert anneal_root is not None
+        audit_dir = anneal_root / "trusted/audit"
+        chain = [*TRUSTED_BOUNDARY_SUBMODULES, "TrustedBoundary"]
+        target_rel_mod = (
+            target_file.removeprefix("trusted/audit/").removesuffix(".lean")
+            if target_file is not None
+            else "TrustedBoundary"
+        )
+        if target_rel_mod not in chain:
+            return None, f"unrecognized TrustedBoundary target module: {target_rel_mod}"
+        root_dst = mut_src_dir / "TrustedBoundary.lean"
+        shutil.copy2(audit_dir / "TrustedBoundary.lean", root_dst)
+        root_dst.chmod(root_dst.stat().st_mode | stat.S_IWUSR)
+        sub_dest = mut_src_dir / "TrustedBoundary"
+        sub_dest.mkdir(parents=True, exist_ok=True)
+        for sub in TRUSTED_BOUNDARY_SUBMODULES:
+            dst = mut_src_dir / f"{sub}.lean"
+            shutil.copy2(audit_dir / f"{sub}.lean", dst)
+            dst.chmod(dst.stat().st_mode | stat.S_IWUSR)
+        (mut_src_dir / f"{target_rel_mod}.lean").write_text(
+            mutated_text, encoding="utf-8"
+        )
+        start_idx = chain.index(target_rel_mod)
+        for mod in chain[:start_idx]:
+            if base_olean_dir is not None and (base_olean_dir / f"{mod}.olean").is_file():
+                dst = mut_olean_dir / f"{mod}.olean"
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(base_olean_dir / f"{mod}.olean", dst)
+                dst.chmod(dst.stat().st_mode | stat.S_IWUSR)
+            else:
+                comp = _compile_module(
+                    lean_bin,
+                    mut_src_dir,
+                    mod,
+                    mut_olean_dir,
+                    lean_path=[mut_olean_dir],
+                    timeout_sec=timeout_sec,
+                )
+                if comp.returncode != 0:
+                    return None, (
+                        f"upstream {mod}.lean failed to compile: "
+                        f"{(comp.stdout + comp.stderr).strip()[:300]}"
+                    )
+        for mod in chain[start_idx:]:
+            comp = _compile_module(
+                lean_bin,
+                mut_src_dir,
+                mod,
+                mut_olean_dir,
+                lean_path=[mut_olean_dir],
+                timeout_sec=timeout_sec,
+            )
+            if comp.returncode != 0:
+                return None, (
+                    f"mutated {mod}.lean failed to compile: "
+                    f"{(comp.stdout + comp.stderr).strip()[:300]}"
+                )
+        return mut_olean_dir, ""
+
+    src_name = f"{module_name}.lean"
+    (mut_src_dir / src_name).write_text(mutated_text, encoding="utf-8")
     comp = _compile_module(
         lean_bin,
         mut_src_dir,
@@ -2989,11 +3117,12 @@ def _check_one_audit_guard(
     anneal_root: Path,
     lean_bin: Path,
     sysroot: str,
+    base_olean_dir: Path | None = None,
     timeout_sec: int,
 ) -> GuardResult:
     t0 = time.monotonic()
     tb_path = anneal_root / guard.target_file
-    mod_name = Path(guard.target_file).stem
+    mod_name = _audit_entry_module_for_target(guard.target_file)
     original_text = tb_path.read_text(encoding="utf-8")
     try:
         mutated_text = apply_single_guard_mutation(
@@ -3021,6 +3150,9 @@ def _check_one_audit_guard(
             mutated_text,
             tmp_path,
             module_name=mod_name,
+            target_file=guard.target_file,
+            anneal_root=anneal_root,
+            base_olean_dir=base_olean_dir,
             timeout_sec=timeout_sec,
         )
         if mut_olean_dir is None:
@@ -3082,6 +3214,7 @@ def _check_one_boundary_guard(
     lean_bin: Path,
     sanity_req: dict[str, object],
     negative_req: dict[str, object],
+    base_olean_dir: Path | None = None,
     timeout_sec: int,
 ) -> GuardResult:
     t0 = time.monotonic()
@@ -3109,7 +3242,14 @@ def _check_one_boundary_guard(
     ) as tmp:
         tmp_path = Path(tmp)
         mut_olean_dir, comp_err = _compile_mutated_tb(
-            lean_bin, mutated_text, tmp_path, timeout_sec=timeout_sec
+            lean_bin,
+            mutated_text,
+            tmp_path,
+            module_name="TrustedBoundary",
+            target_file=guard.target_file,
+            anneal_root=anneal_root,
+            base_olean_dir=base_olean_dir,
+            timeout_sec=timeout_sec,
         )
         if mut_olean_dir is None:
             return GuardResult(
@@ -5987,8 +6127,14 @@ def select_guards_for_changed_files(
             if audit_dir.is_symlink() or not audit_dir.is_dir():
                 errs.append(f"directory missing or symlink: {audit_dir}")
             else:
-                for p in sorted(audit_dir.glob("*.lean")):
-                    mod = p.stem
+                audit_lean_files = list(sorted(audit_dir.glob("*.lean")))
+                tb_sub_dir = audit_dir / "TrustedBoundary"
+                if tb_sub_dir.is_symlink():
+                    errs.append(f"symlinked audit directory: {tb_sub_dir}")
+                elif tb_sub_dir.is_dir():
+                    audit_lean_files.extend(sorted(tb_sub_dir.glob("*.lean")))
+                for p in audit_lean_files:
+                    mod = p.relative_to(audit_dir).as_posix().removesuffix(".lean")
                     if p.is_symlink() or not p.is_file():
                         errs.append(f"non-regular or symlinked audit file: {p}")
                         continue
@@ -6280,12 +6426,19 @@ def select_guards_for_changed_files(
                     "no Lean audit guard impact (Rust audit CLI source)",
                 )
                 continue
-            if rel in (
-                "trusted/audit/SpecPreflight.lean",
-                "trusted/audit/TrustedBoundary.lean",
+            if (
+                rel
+                in (
+                    "trusted/audit/SpecPreflight.lean",
+                    "trusted/audit/TrustedBoundary.lean",
+                )
+                or (
+                    rel.startswith("trusted/audit/TrustedBoundary/")
+                    and rel.endswith(".lean")
+                )
             ):
                 audit_rev, audit_mods, audit_errs = _get_audit_graph()
-                mod = Path(rel).stem
+                mod = rel.removeprefix("trusted/audit/").removesuffix(".lean")
                 if audit_errs or mod not in audit_mods:
                     detail = audit_errs[0] if audit_errs else f"{rel} missing on disk"
                     for sname in ("audit_headers", "audit_boundary"):
@@ -6295,8 +6448,25 @@ def select_guards_for_changed_files(
                             f"fail-closed audit fallback: {detail}",
                         )
                 else:
-                    closure = _reverse_import_closure(audit_rev, mod)
-                    target_files = {f"trusted/audit/{m}.lean" for m in closure}
+                    if mod == "TrustedBoundary" or mod.startswith("TrustedBoundary/"):
+                        # Editing `TrustedBoundary.lean` or any submodule can
+                        # affect header and boundary guards anchored in sibling
+                        # or callee submodules across the audit pipeline.
+                        target_files = {
+                            f"trusted/audit/{m}.lean"
+                            for m in audit_mods
+                            if m == "TrustedBoundary"
+                            or m.startswith("TrustedBoundary/")
+                        }
+                        closure = {
+                            m
+                            for m in audit_mods
+                            if m == "TrustedBoundary"
+                            or m.startswith("TrustedBoundary/")
+                        }
+                    else:
+                        closure = _reverse_import_closure(audit_rev, mod)
+                        target_files = {f"trusted/audit/{m}.lean" for m in closure}
                     matched_hdr = [
                         g for g in AUDIT_HEADER_GUARDS if g.target_file in target_files
                     ]
@@ -6777,21 +6947,15 @@ def run_guard_mutation_suite(
             tb_src_dir = anneal_root / "trusted/audit"
             compiled_mods: set[str] = set()
             for guard in audit_guards:
-                mod_name = Path(guard.target_file).stem
+                mod_name = _audit_entry_module_for_target(guard.target_file)
                 if mod_name not in compiled_mods:
-                    comp = _compile_module(
+                    _compile_baseline_audit_module(
                         lean_bin,
                         tb_src_dir,
                         mod_name,
                         tb_olean_dir,
-                        lean_path=[],
                         timeout_sec=timeout_sec,
                     )
-                    if comp.returncode != 0:
-                        raise RuntimeError(
-                            f"baseline {Path(guard.target_file).name} failed to compile:\n"
-                            f"{comp.stdout}\n{comp.stderr}"
-                        )
                     compiled_mods.add(mod_name)
                 check_dir = base_path / f"base_{guard.guard_id}"
                 check_dir.mkdir()
@@ -6820,19 +6984,13 @@ def run_guard_mutation_suite(
             audit_reqs: dict[str, dict[str, object]] = {}
             if boundary_guards:
                 if "TrustedBoundary" not in compiled_mods:
-                    comp = _compile_module(
+                    _compile_baseline_audit_module(
                         lean_bin,
                         tb_src_dir,
                         "TrustedBoundary",
                         tb_olean_dir,
-                        lean_path=[],
                         timeout_sec=timeout_sec,
                     )
-                    if comp.returncode != 0:
-                        raise RuntimeError(
-                            "baseline TrustedBoundary.lean failed to compile:\n"
-                            f"{comp.stdout}\n{comp.stderr}"
-                        )
                     compiled_mods.add("TrustedBoundary")
                 fixtures_root = base_path / "boundary_fixtures"
                 fixtures_root.mkdir()
@@ -6913,6 +7071,7 @@ def run_guard_mutation_suite(
                             anneal_root=anneal_root,
                             lean_bin=lean_bin,
                             sysroot=sysroot,
+                            base_olean_dir=tb_olean_dir,
                             timeout_sec=timeout_sec,
                         ): guard
                         for guard in audit_guards
@@ -6943,6 +7102,7 @@ def run_guard_mutation_suite(
                                 if guard.mode == "target-audit"
                                 else audit_reqs[guard.fixture_id]
                             ),
+                            base_olean_dir=tb_olean_dir,
                             timeout_sec=timeout_sec,
                         ): guard
                         for guard in boundary_guards

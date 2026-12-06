@@ -181,7 +181,7 @@ fn direct_cross_module_imports_and_realized_helper_unit_probes() {
     let stage = checker.stage().to_path_buf();
     let exp_lit =
         serde_json::to_string(&stage.join("cross_probe_export.json").to_string_lossy()).unwrap();
-    let mut src = fs::read_to_string(&checker.tool_admission().unwrap().inspector).unwrap();
+    let mut src = String::new();
     src.push_str(&format!(r##"
 #eval do
   let failExpect (lbl want : String) (act : IO Unit) : IO Unit := do
@@ -240,7 +240,10 @@ fn direct_cross_module_imports_and_realized_helper_unit_probes() {
   failExpect "missMod" "missing exported proof module Proof" (discard <| TrustedBoundary.targetAudit (← mkReq [("Proof", true, "proof")] [] (("Proof", ci) :: baseG)) found)
   failExpect "dagDiff" "compiled module/import DAG differs" (discard <| TrustedBoundary.targetAudit (← mkReq [("Proof", true, "proof")] [("Proof", [7], [th 7 0])] (("Proof", Lean.Json.arr #[]) :: baseG)) found)
 "##));
-    let p = stage.join("CrossModuleProbe.lean");
-    fs::write(&p, src).unwrap();
-    checker.process("cross-module-unit-probe", &[p.to_string_lossy().into_owned()]).unwrap();
+    run_trusted_boundary_probe(
+        &mut checker,
+        "cross-module-unit-probe",
+        "CrossModuleProbe.lean",
+        &src,
+    );
 }

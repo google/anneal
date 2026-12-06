@@ -983,7 +983,12 @@ class GuardMutationUnitTests(unittest.TestCase):
 
     def test_spec_preflight_parity_with_trusted_boundary(self):
         audit_dir = ANNEAL_ROOT / "trusted/audit"
-        tb_text = (audit_dir / "TrustedBoundary.lean").read_text(encoding="utf-8")
+        tb_parts = [(audit_dir / "TrustedBoundary.lean").read_text(encoding="utf-8")]
+        tb_sub_dir = audit_dir / "TrustedBoundary"
+        if tb_sub_dir.is_dir():
+            for sub in sorted(tb_sub_dir.glob("*.lean")):
+                tb_parts.append(sub.read_text(encoding="utf-8"))
+        tb_text = "\n".join(tb_parts)
         sp_text = (audit_dir / "SpecPreflight.lean").read_text(encoding="utf-8")
 
         decl_re = re.compile(
@@ -1022,7 +1027,25 @@ class GuardMutationUnitTests(unittest.TestCase):
             "(requirePrelude := false) (checkPureRefs := false)",
             "inspectHeaderSyntax header.raw (requirePrelude := false)",
         )
-        substituted = {"inspectHeader": [header_check], "preflightSpecs": [header_check]}
+        substituted = {
+            "inspectHeader": [header_check],
+            "preflightSpecs": [header_check],
+            # `partExtEntries` and `validateTargetModuleIsModuleConsistency` are
+            # shared across `TrustedBoundary.*` submodules (non-`private`),
+            # whereas single-file `SpecPreflight.lean` keeps them `private`.
+            "partExtEntries": [
+                (
+                    "def partExtEntries",
+                    "private def partExtEntries",
+                )
+            ],
+            "validateTargetModuleIsModuleConsistency": [
+                (
+                    "def validateTargetModuleIsModuleConsistency",
+                    "private def validateTargetModuleIsModuleConsistency",
+                )
+            ],
+        }
         spec_preflight_only = {
             "importSysrootEnv",
             "inspectHeaderSyntax",
@@ -2770,6 +2793,10 @@ class GuardMutationUnitTests(unittest.TestCase):
                     ANNEAL_ROOT / "trusted/audit" / audit_name,
                     sandbox / "trusted/audit" / audit_name,
                 )
+            shutil.copytree(
+                ANNEAL_ROOT / "trusted/audit/TrustedBoundary",
+                sandbox / "trusted/audit/TrustedBoundary",
+            )
 
             # Default 4-suite validation still requires `trusted/rustc-capture`.
             full_errs = check_guard_mutation.validate_catalog_invariants(
@@ -5546,22 +5573,32 @@ class GuardMutationDiffConeTests(unittest.TestCase):
             {"trusted/audit/SpecPreflight.lean"},
         )
 
-        # TrustedBoundary.lean -> TrustedBoundary audit_headers + all
-        # audit_boundary guards.
-        tb_cone = check_guard_mutation.select_guards_for_changed_files(
-            anneal_root=ANNEAL_ROOT,
-            changed_files=("trusted/audit/TrustedBoundary.lean",),
-        )
-        self.assertEqual(tb_cone.mir_guards, ())
-        self.assertEqual(tb_cone.extract_guards, ())
-        self.assertEqual(
-            {g.target_file for g in tb_cone.audit_guards},
-            {"trusted/audit/TrustedBoundary.lean"},
-        )
-        self.assertEqual(
-            len(tb_cone.boundary_guards),
-            len(check_guard_mutation.AUDIT_BOUNDARY_GUARDS),
-        )
+        # TrustedBoundary.lean and every TrustedBoundary/*.lean submodule ->
+        # TrustedBoundary audit_headers + all audit_boundary guards (including
+        # guards anchored in callee submodules).
+        for tb_rel in (
+            "trusted/audit/TrustedBoundary.lean",
+            "trusted/audit/TrustedBoundary/RepoAudit.lean",
+            "trusted/audit/TrustedBoundary/TargetAudit.lean",
+            "trusted/audit/TrustedBoundary/SpecLint.lean",
+            "trusted/audit/TrustedBoundary/KernelAudit.lean",
+        ):
+            tb_cone = check_guard_mutation.select_guards_for_changed_files(
+                anneal_root=ANNEAL_ROOT,
+                changed_files=(tb_rel,),
+            )
+            self.assertEqual(tb_cone.mir_guards, (), tb_rel)
+            self.assertEqual(tb_cone.extract_guards, (), tb_rel)
+            self.assertEqual(
+                {g.target_file for g in tb_cone.audit_guards},
+                {"trusted/audit/TrustedBoundary/Preflight.lean"},
+                tb_rel,
+            )
+            self.assertEqual(
+                len(tb_cone.boundary_guards),
+                len(check_guard_mutation.AUDIT_BOUNDARY_GUARDS),
+                tb_rel,
+            )
 
         # Single guard shard edit -> exact guards in that shard.
         shard_cone = check_guard_mutation.select_guards_for_changed_files(
@@ -6273,7 +6310,7 @@ class GuardMutationDiffConeTests(unittest.TestCase):
         self.assertEqual(multi_cone.boundary_guards, ())
         self.assertEqual(
             {g.target_file for g in multi_cone.audit_guards},
-            {"trusted/audit/TrustedBoundary.lean"},
+            {"trusted/audit/TrustedBoundary/Preflight.lean"},
         )
         self.assertIn("mir_semantics", multi_cone.excluded_by_suite)
         self.assertIn("audit_boundary", multi_cone.excluded_by_suite)
@@ -6371,6 +6408,74 @@ class GuardMutationDiffConeTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 1)
             self.assertIn("FAIL:", err_buf.getvalue())
+
+    def test_compile_mutated_tb_handles_readonly_anneal_root(self) -> None:
+        """_compile_mutated_tb succeeds when anneal_root sources are 0o444."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ro_repo"
+            audit_dir = root / "trusted/audit"
+            sub_dir = audit_dir / "TrustedBoundary"
+            sub_dir.mkdir(parents=True)
+            base_oleans = Path(tmp) / "ro_oleans"
+            (base_oleans / "TrustedBoundary").mkdir(parents=True)
+
+            files_to_lock = [audit_dir / "TrustedBoundary.lean"]
+            (audit_dir / "TrustedBoundary.lean").write_text("-- facade\n", encoding="utf-8")
+            for sub in check_guard_mutation.TRUSTED_BOUNDARY_SUBMODULES:
+                src = audit_dir / f"{sub}.lean"
+                src.write_text(f"-- {sub}\n", encoding="utf-8")
+                files_to_lock.append(src)
+                olean = base_oleans / f"{sub}.olean"
+                olean.write_bytes(b"fake-olean")
+                files_to_lock.append(olean)
+            for p in files_to_lock:
+                p.chmod(0o444)
+
+            work = Path(tmp) / "work"
+            work.mkdir()
+            compiled: list[str] = []
+
+            def fake_compile(_lean_bin, src_dir, mod, _olean_dir, **_kwargs):
+                compiled.append(mod)
+                if mod == "TrustedBoundary/Preflight":
+                    self.assertEqual(
+                        (src_dir / f"{mod}.lean").read_text(encoding="utf-8"),
+                        "-- mutated preflight\n",
+                    )
+                return subprocess.CompletedProcess(
+                    args=["lean"], returncode=0, stdout="", stderr=""
+                )
+
+            try:
+                with mock.patch.object(
+                    check_guard_mutation, "_compile_module", side_effect=fake_compile
+                ):
+                    olean_dir, err = check_guard_mutation._compile_mutated_tb(
+                        Path("/fake/lean"),
+                        "-- mutated preflight\n",
+                        work,
+                        target_file="trusted/audit/TrustedBoundary/Preflight.lean",
+                        anneal_root=root,
+                        base_olean_dir=base_oleans,
+                        timeout_sec=30,
+                    )
+                self.assertEqual(err, "")
+                self.assertIsNotNone(olean_dir)
+                self.assertTrue((olean_dir / "TrustedBoundary/Types.olean").is_file())
+                self.assertEqual(
+                    compiled,
+                    [
+                        "TrustedBoundary/Preflight",
+                        "TrustedBoundary/KernelAudit",
+                        "TrustedBoundary/RepoAudit",
+                        "TrustedBoundary/SpecLint",
+                        "TrustedBoundary/TargetAudit",
+                        "TrustedBoundary",
+                    ],
+                )
+            finally:
+                for p in files_to_lock:
+                    p.chmod(0o644)
 
 
 if __name__ == "__main__":

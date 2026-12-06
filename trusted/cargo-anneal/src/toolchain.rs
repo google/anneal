@@ -640,6 +640,10 @@ pub struct AdmittedToolchain {
     pub inspector: PathBuf,
     /// SHA-256 digest of staged `control/TrustedBoundary.lean` at admission.
     pub(crate) inspector_sha256: String,
+    /// Ordered `(module_name, staged_path, sha256)` entries for staged
+    /// `control/TrustedBoundary/*.lean` inspector submodules in topological
+    /// dependency order (empty for standalone single-file synthetic fixtures).
+    pub(crate) inspector_submodules: Vec<(String, PathBuf, String)>,
     /// Optional staged path of `control/SpecPreflight.lean` used for
     /// `"headers"`, `"spec-preflight"`, `"resolve-imports"`,
     /// `"sysroot-consts"`, and `"target-consts"`.
@@ -695,6 +699,10 @@ pub struct AdmittedToolchain {
     /// Staged precompiled `control/TrustedBoundary.olean` built once per
     /// `Checker` from `control/TrustedBoundary.lean`, plus its SHA-256 digest.
     pub(crate) inspector_olean: Option<(PathBuf, String)>,
+    /// Staged precompiled `control/TrustedBoundary/*.olean` artifacts built in
+    /// topological order alongside `control/TrustedBoundary.olean`, each
+    /// recorded as `(module_name, staged_olean_path, olean_sha256)`.
+    pub(crate) inspector_submodule_oleans: Vec<(String, PathBuf, String)>,
     /// Whether this toolchain's runtime shared libraries were verified against
     /// its distribution's pinned runtime-library allowlist
     /// (`LOCKED_LEAN_RUNTIMES`). Pinned admission fails closed otherwise

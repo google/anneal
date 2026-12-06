@@ -192,6 +192,7 @@ inputs = [
     "theory/bundle-manifest.json",
     "trusted/audit/SpecPreflight.lean",
     "trusted/audit/TrustedBoundary.lean",
+    "trusted/audit/TrustedBoundary/**",
     "trusted/audit/library-lock.json",
     "trusted/cargo-anneal/src/trusted_bundle.rs",
     "ci/anneal_ci_lib.py",
@@ -470,6 +471,7 @@ shard_group = "meta-fast"
 inputs = [
   { kind = "glob", include = [
     "trusted/audit/TrustedBoundary.lean",
+    "trusted/audit/TrustedBoundary/**",
     "trusted/cargo-anneal/src/trusted_bundle.rs",
     "trusted/lean/**",
     "trusted/correspondence/**",
@@ -794,6 +796,7 @@ inputs = [
     "trusted/lean/**",
     "trusted/audit/SpecPreflight.lean",
     "trusted/audit/TrustedBoundary.lean",
+    "trusted/audit/TrustedBoundary/**",
   ] },
   { kind = "glob", include = [
     ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",

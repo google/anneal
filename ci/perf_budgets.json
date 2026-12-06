@@ -63,6 +63,12 @@
       "description": "TrustedBoundary inspector public .olean byte ceiling (24 MiB)"
     },
     {
+      "pattern": "artifact_size.module.trustedboundary_*.olean_bytes",
+      "max_value": 10485760,
+      "unit": "B",
+      "description": "Per-module TrustedBoundary.* public .olean byte ceiling (10 MiB)"
+    },
+    {
       "pattern": "artifact_size.module.*.olean_private_bytes",
       "max_value": 12582912,
       "unit": "B",

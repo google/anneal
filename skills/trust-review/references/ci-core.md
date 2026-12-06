@@ -166,7 +166,8 @@ scopes to its single job:
   mount them). `anneal-bundled-oleans-v1`'s key binds the `anneal-tc` image
   manifest digest and `flake.nix`, `flake.lock`, `trusted/lean/**`,
   `theory/bundle-manifest.json`, `trusted/audit/SpecPreflight.lean`,
-  `trusted/audit/TrustedBoundary.lean`, `trusted/audit/library-lock.json`,
+  `trusted/audit/TrustedBoundary.lean`, `trusted/audit/TrustedBoundary/**`,
+  `trusted/audit/library-lock.json`,
   `trusted/cargo-anneal/src/trusted_bundle.rs`, `ci/anneal_ci_lib.py`,
   `ci/pack_omnibus_archive.sh`, `ci/prebuild_bundled_oleans.py`,
   `ci/run_anneal_check.sh`, and `ci/workflow_yaml.py`.

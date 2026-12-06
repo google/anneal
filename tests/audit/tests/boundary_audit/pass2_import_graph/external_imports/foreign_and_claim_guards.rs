@@ -10,31 +10,62 @@
 
 use super::*;
 
-pub(super) fn assert_foreign_import_and_empty_req_consts_rejected(
-    checker: &mut Checker,
-    stage: &Path,
-) {
-    // 6. `checkHeaderImports` defensive `"foreign import"` rejection on a
-    // `ModuleData` whose header imports a module absent from `roles`.
+fn compile_trusted_boundary_into(checker: &mut Checker, tb_lib: &Path) {
+    fs::create_dir_all(tb_lib.join("TrustedBoundary")).unwrap();
     let inspector_path = checker.admitted().unwrap().inspector.clone();
-    let tb_lib = stage.join("tb-lib");
-    fs::create_dir_all(&tb_lib).unwrap();
+    let control_dir = inspector_path.parent().unwrap().to_path_buf();
+    let tb_path = env::join_paths([tb_lib]).unwrap();
+    for rel in cargo_anneal::bundle::TRUSTED_BOUNDARY_SUBMODULES {
+        let leaf = rel
+            .strip_prefix("trusted/audit/TrustedBoundary/")
+            .and_then(|s| s.strip_suffix(".lean"))
+            .unwrap();
+        let src = control_dir.join("TrustedBoundary").join(format!("{leaf}.lean"));
+        let out = tb_lib.join("TrustedBoundary").join(format!("{leaf}.olean"));
+        checker
+            .process_with_path(
+                &format!("compile-TrustedBoundary.{leaf}"),
+                &[
+                    "-j1".to_string(),
+                    "-M4096".to_string(),
+                    "-t0".to_string(),
+                    "-R".to_string(),
+                    control_dir.to_string_lossy().into_owned(),
+                    "-o".to_string(),
+                    out.to_string_lossy().into_owned(),
+                    src.to_string_lossy().into_owned(),
+                ],
+                Some(&tb_path),
+            )
+            .unwrap();
+    }
     let tb_olean = tb_lib.join("TrustedBoundary.olean");
     checker
-        .process(
+        .process_with_path(
             "compile-TrustedBoundary",
             &[
                 "-j1".to_string(),
                 "-M4096".to_string(),
                 "-t0".to_string(),
                 "-R".to_string(),
-                inspector_path.parent().unwrap().to_string_lossy().into_owned(),
+                control_dir.to_string_lossy().into_owned(),
                 "-o".to_string(),
                 tb_olean.to_string_lossy().into_owned(),
                 inspector_path.to_string_lossy().into_owned(),
             ],
+            Some(&tb_path),
         )
         .unwrap();
+}
+
+pub(super) fn assert_foreign_import_and_empty_req_consts_rejected(
+    checker: &mut Checker,
+    stage: &Path,
+) {
+    // 6. `checkHeaderImports` defensive `"foreign import"` rejection on a
+    // `ModuleData` whose header imports a module absent from `roles`.
+    let tb_lib = stage.join("tb-lib");
+    compile_trusted_boundary_into(checker, &tb_lib);
     let driver = stage.join("check_foreign_import.lean");
     fs::write(
         &driver,
@@ -106,23 +137,7 @@ fn check_header_imports_role_pairs_edge_and_claim_proof_guards() {
 
     let stage = checker.stage().to_path_buf();
     let tb_lib = stage.join("tb-lib");
-    fs::create_dir_all(&tb_lib).unwrap();
-    let inspector_path = checker.admitted().unwrap().inspector.clone();
-    let tb_olean = tb_lib.join("TrustedBoundary.olean");
-    let insp_dir = inspector_path.parent().unwrap().to_string_lossy().into_owned();
-    let tb_out = tb_olean.to_string_lossy().into_owned();
-    let insp_str = inspector_path.to_string_lossy().into_owned();
-    let tb_args = [
-        "-j1".into(),
-        "-M4096".into(),
-        "-t0".into(),
-        "-R".into(),
-        insp_dir,
-        "-o".into(),
-        tb_out,
-        insp_str,
-    ];
-    checker.process("compile-TrustedBoundary", &tb_args).unwrap();
+    compile_trusted_boundary_into(&mut checker, &tb_lib);
 
     // Compile tiny claim/proof modules so `requireClaimProof` sees real
     // `getModuleIdxFor?` origins across `OtherMod`/`ClaimMod`/`ProofMod`.

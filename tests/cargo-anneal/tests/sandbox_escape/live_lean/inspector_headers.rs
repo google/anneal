@@ -13,6 +13,39 @@
 
 use super::*;
 
+fn stage_tb_submodules_compiled(lean: &Path, prefix: &Path, in_dir: &Path) {
+    let tb_sub_dir = in_dir.join("TrustedBoundary");
+    create_dir_mode(&tb_sub_dir, 0o700).unwrap();
+    let audit_root = repo_root().join("trusted/audit");
+    let sysroot_lib = prefix.join("lib/lean");
+    let lean_path = std::env::join_paths([in_dir, &sysroot_lib]).unwrap();
+    for rel in cargo_anneal::bundle::TRUSTED_BOUNDARY_SUBMODULES {
+        let leaf = rel
+            .strip_prefix("trusted/audit/TrustedBoundary/")
+            .and_then(|s| s.strip_suffix(".lean"))
+            .unwrap();
+        let src = repo_root().join(rel);
+        let out = tb_sub_dir.join(format!("{leaf}.olean"));
+        let status = std::process::Command::new(lean)
+            .args(["-j1", "-M2048", "-t0", "-DElab.async=false", "-Ddebug.skipKernelTC=false"])
+            .arg("-R")
+            .arg(&audit_root)
+            .arg("-o")
+            .arg(&out)
+            .arg(&src)
+            .env("LEAN_PATH", &lean_path)
+            .output()
+            .expect("compile TrustedBoundary submodule");
+        assert!(
+            status.status.success(),
+            "failed to compile {rel}: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        set_mode(&out, 0o444).unwrap();
+    }
+    set_mode(&tb_sub_dir, 0o500).unwrap();
+}
+
 pub(super) fn run_inspector_headers_check(
     label: &str,
     runtime: &SandboxRuntime,
@@ -36,6 +69,7 @@ pub(super) fn run_inspector_headers_check(
     )
     .unwrap();
     set_mode(&tb_dst, 0o444).unwrap();
+    stage_tb_submodules_compiled(lean, prefix, &i_in);
     let sample_src = i_in.join("Sample.lean");
     fs::write(&sample_src, b"prelude\ndef x : Prop := True\n").unwrap();
     set_mode(&sample_src, 0o444).unwrap();
@@ -79,7 +113,7 @@ pub(super) fn run_inspector_headers_check(
         rw_out: i_rw_out,
         rw_tmp: i_rw_tmp,
         child_cwd: None,
-        extra_env: BTreeMap::new(),
+        extra_env: BTreeMap::from([("LEAN_PATH".to_string(), "../in".to_string())]),
         timeout: Duration::from_secs(120),
     };
     let i_out_res = runtime.execute(&i_policy).unwrap();
@@ -216,6 +250,7 @@ fn trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source() {
         let tb = in_d.join("TrustedBoundary.lean");
         fs::copy(repo_root().join("trusted/audit/TrustedBoundary.lean"), &tb).unwrap();
         set_mode(&tb, 0o444).unwrap();
+        stage_tb_submodules_compiled(&lean, &prefix, &in_d);
         let sample = in_d.join("Sample.lean");
         fs::write(&sample, b"import Init.System.IO\ndef x : Nat := 1\n").unwrap();
         set_mode(&sample, 0o444).unwrap();
@@ -246,7 +281,7 @@ fn trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source() {
                 rw_out,
                 rw_tmp,
                 child_cwd: None,
-                extra_env: BTreeMap::new(),
+                extra_env: BTreeMap::from([("LEAN_PATH".to_string(), "../in".to_string())]),
                 timeout: Duration::from_secs(120),
             })
             .unwrap();

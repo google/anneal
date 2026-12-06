@@ -53,6 +53,7 @@ lean_foundation=""
 lean_theory=""
 target_spec_preflight=""
 target_inspector=""
+target_inspector_dir=""
 target_library_lock=""
 trusted_bundle_source=""
 upstream_pin=""
@@ -127,6 +128,11 @@ while [[ $# -gt 0 ]]; do
     --target-inspector)
       [[ $# -ge 2 ]] || usage
       target_inspector="$2"
+      shift 2
+      ;;
+    --target-inspector-dir)
+      [[ $# -ge 2 ]] || usage
+      target_inspector_dir="$2"
       shift 2
       ;;
     --target-library-lock)
@@ -231,6 +237,7 @@ if [[ -n "$anneal_root" ]]; then
   : "${lean_theory:=$anneal_root/theory}"
   : "${target_spec_preflight:=$anneal_root/trusted/audit/SpecPreflight.lean}"
   : "${target_inspector:=$anneal_root/trusted/audit/TrustedBoundary.lean}"
+  : "${target_inspector_dir:=$anneal_root/trusted/audit/TrustedBoundary}"
   : "${target_library_lock:=$anneal_root/trusted/audit/library-lock.json}"
   : "${trusted_bundle_source:=$anneal_root/trusted/cargo-anneal/src/trusted_bundle.rs}"
   : "${upstream_pin:=$anneal_root/vendor/lean-miri/UPSTREAM_PIN.json}"
@@ -358,6 +365,21 @@ done < "$work_dir/theory_manifest_paths.txt"
 
 cp "$target_spec_preflight" "$dist_staging/share/anneal/trusted/audit/SpecPreflight.lean"
 cp "$target_inspector" "$dist_staging/share/anneal/trusted/audit/TrustedBoundary.lean"
+if [[ -z "$target_inspector_dir" && -d "$(dirname "$target_inspector")/TrustedBoundary" ]]; then
+  target_inspector_dir="$(dirname "$target_inspector")/TrustedBoundary"
+fi
+if [[ -n "$target_inspector_dir" ]]; then
+  if [[ ! -d "$target_inspector_dir" ]]; then
+    echo "ERROR: missing target inspector submodule directory: $target_inspector_dir" >&2
+    exit 1
+  fi
+  mkdir -p "$dist_staging/share/anneal/trusted/audit/TrustedBoundary"
+  for sub_lean in "$target_inspector_dir"/*.lean; do
+    if [[ -f "$sub_lean" ]]; then
+      cp "$sub_lean" "$dist_staging/share/anneal/trusted/audit/TrustedBoundary/$(basename "$sub_lean")"
+    fi
+  done
+fi
 cp "$target_library_lock" "$dist_staging/share/anneal/trusted/audit/library-lock.json"
 
 # Render correspondence provenance directly from the canonical inputs so
@@ -405,6 +427,9 @@ if [[ -n "$prebuilt_oleans_cache" || -n "$prebuilt_oleans_base_cache" ]]; then
       --checkout-root "$(dirname "$target_library_lock")"
       --checkout-root "$(dirname "$trusted_bundle_source")"
     )
+    if [[ -n "$target_inspector_dir" ]]; then
+      prebuild_cache_args+=(--checkout-root "$target_inspector_dir")
+    fi
   fi
 fi
 "$python_bin" -I -B "$prebuild_oleans_script" \
@@ -565,12 +590,24 @@ for full_path in \
   "$dist_staging/share/anneal/prebuilt/manifest.json" \
   "$dist_staging/share/anneal/prebuilt/SpecPreflight.olean" \
   "$dist_staging/share/anneal/prebuilt/TrustedBoundary.olean" \
+  "$dist_staging/share/anneal/prebuilt/TrustedBoundary/Types.olean" \
+  "$dist_staging/share/anneal/prebuilt/TrustedBoundary/Preflight.olean" \
+  "$dist_staging/share/anneal/prebuilt/TrustedBoundary/KernelAudit.olean" \
+  "$dist_staging/share/anneal/prebuilt/TrustedBoundary/RepoAudit.olean" \
+  "$dist_staging/share/anneal/prebuilt/TrustedBoundary/SpecLint.olean" \
+  "$dist_staging/share/anneal/prebuilt/TrustedBoundary/TargetAudit.olean" \
   "$dist_staging/share/anneal/prebuilt/lib/Trusted/MirAst.olean" \
   "$dist_staging/share/anneal/prebuilt/lib/Anneal/MirWp.olean" \
   "$dist_staging/share/anneal/prebuilt/lib/Anneal/Scalar.olean" \
   "$dist_staging/share/anneal/prebuilt/lib/Anneal/Wp.olean" \
   "$dist_staging/share/anneal/trusted/audit/SpecPreflight.lean" \
   "$dist_staging/share/anneal/trusted/audit/TrustedBoundary.lean" \
+  "$dist_staging/share/anneal/trusted/audit/TrustedBoundary/Types.lean" \
+  "$dist_staging/share/anneal/trusted/audit/TrustedBoundary/Preflight.lean" \
+  "$dist_staging/share/anneal/trusted/audit/TrustedBoundary/KernelAudit.lean" \
+  "$dist_staging/share/anneal/trusted/audit/TrustedBoundary/RepoAudit.lean" \
+  "$dist_staging/share/anneal/trusted/audit/TrustedBoundary/SpecLint.lean" \
+  "$dist_staging/share/anneal/trusted/audit/TrustedBoundary/TargetAudit.lean" \
   "$dist_staging/share/anneal/trusted/audit/library-lock.json" \
   "$dist_staging/share/anneal/trusted/lean/foundation-lock.json" \
   "$dist_staging/share/anneal/trusted/lean/lean-toolchain" \
@@ -896,12 +933,24 @@ expected_entries = [
     "share/anneal/prebuilt/manifest.json",
     "share/anneal/prebuilt/SpecPreflight.olean",
     "share/anneal/prebuilt/TrustedBoundary.olean",
+    "share/anneal/prebuilt/TrustedBoundary/Types.olean",
+    "share/anneal/prebuilt/TrustedBoundary/Preflight.olean",
+    "share/anneal/prebuilt/TrustedBoundary/KernelAudit.olean",
+    "share/anneal/prebuilt/TrustedBoundary/RepoAudit.olean",
+    "share/anneal/prebuilt/TrustedBoundary/SpecLint.olean",
+    "share/anneal/prebuilt/TrustedBoundary/TargetAudit.olean",
     "share/anneal/prebuilt/lib/Trusted/MirAst.olean",
     "share/anneal/prebuilt/lib/Anneal/MirWp.olean",
     "share/anneal/prebuilt/lib/Anneal/Scalar.olean",
     "share/anneal/prebuilt/lib/Anneal/Wp.olean",
     "share/anneal/trusted/audit/SpecPreflight.lean",
     "share/anneal/trusted/audit/TrustedBoundary.lean",
+    "share/anneal/trusted/audit/TrustedBoundary/Types.lean",
+    "share/anneal/trusted/audit/TrustedBoundary/Preflight.lean",
+    "share/anneal/trusted/audit/TrustedBoundary/KernelAudit.lean",
+    "share/anneal/trusted/audit/TrustedBoundary/RepoAudit.lean",
+    "share/anneal/trusted/audit/TrustedBoundary/SpecLint.lean",
+    "share/anneal/trusted/audit/TrustedBoundary/TargetAudit.lean",
     "share/anneal/trusted/audit/library-lock.json",
     "share/anneal/trusted/lean/foundation-lock.json",
     "share/anneal/trusted/lean/lean-toolchain",

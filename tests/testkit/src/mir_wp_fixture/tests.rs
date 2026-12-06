@@ -22,7 +22,7 @@ mod parse;
 fn synthetic_mir_wp_fixture_matches_trusted_boundary_lean_100_percent() {
     let repo_root = ToolchainEnv::repo_root_from_manifest(Path::new(env!("CARGO_MANIFEST_DIR")))
         .expect("resolve anneal repo root");
-    let tb_path = repo_root.join("trusted/audit/TrustedBoundary.lean");
+    let tb_path = repo_root.join("trusted/audit/TrustedBoundary/RepoAudit.lean");
     let source =
         fs::read_to_string(&tb_path).unwrap_or_else(|e| panic!("read {}: {e}", tb_path.display()));
     let body = parse::extract_verify_mir_wp_body(&source);

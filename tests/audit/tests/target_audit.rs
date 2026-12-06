@@ -21,9 +21,34 @@ use std::{
 };
 
 use anneal_audit::{
-    Checker, Failure, Json, TargetAuditRequest, TargetBindings, TargetModule, TargetRole,
-    sha256_bytes,
+    Checker, Failure, InspectorRequest, Json, TargetAuditRequest, TargetBindings, TargetModule,
+    TargetRole, sha256_bytes,
 };
+
+/// Compile or restore `TrustedBoundary` (and its submodules) into
+/// `checker.stage()/control` via the shared `.olean` cache, then run a direct
+/// `#eval` probe that imports `TrustedBoundary` against that precompiled
+/// directory.
+fn run_trusted_boundary_probe(checker: &mut Checker, phase: &str, filename: &str, eval_body: &str) {
+    if checker.admitted().is_err() {
+        checker.tool_admission().unwrap();
+    }
+    checker
+        .inspect(InspectorRequest::Headers { sources: Vec::new() })
+        .unwrap();
+    let probe_path = checker.stage().join(filename);
+    let mut source = String::from("import TrustedBoundary\n");
+    source.push_str(eval_body);
+    fs::write(&probe_path, source).unwrap();
+    let control_dir = checker.stage().join("control");
+    checker
+        .process_with_path(
+            phase,
+            &[probe_path.to_string_lossy().into_owned()],
+            Some(control_dir.as_os_str()),
+        )
+        .unwrap();
+}
 use anneal_testkit::{LeanAuditFixture, OleanCachePolicy};
 
 struct Fixture {

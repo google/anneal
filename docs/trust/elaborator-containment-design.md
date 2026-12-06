@@ -102,7 +102,7 @@ flowchart LR
 | Primitive | TCB location | Property owned | Failure / relaxation mode |
 | :--- | :--- | :--- | :--- |
 | **`ExecSeal`** | [`trusted/cargo-anneal/src/sandbox.rs`](../../trusted/cargo-anneal) (shared with [`trusted/audit/`](../../trusted/audit)) | Confines target-verification and repository Pass 2 Lean compiler and inspector children (repository Pass 1 relies on syntactic preflight), isolates staging directories, validates single-file promotion (Door 1), and verifies pre-audit integrity (`ArtifactLedger`). | Fail closed (`tool_failed`, exit `2`). Bypassed only via `--allow-unsandboxed-elaboration` (taints receipt). |
-| **`ClaimAudit`** | [`trusted/audit/TrustedBoundary.lean`](../../trusted/audit) (21 toolchain imports) | Validates headers on all target modules, enforces pure declarative syntax on `Specification` modules only, and performs standalone 2-phase kernel replay (`loadExts := false`). | Fail closed (`proof_failed`, exit `1` for policy; `tool_failed`, exit `2` for kernel/operational error). Optional `--allow-sorry-in-proof` (Proof-only outside Phase 1; always taints). |
+| **`ClaimAudit`** | [`trusted/audit/TrustedBoundary.lean`](../../trusted/audit) + 6 submodules (`Types.lean`: 22 toolchain imports) | Validates headers on all target modules, enforces pure declarative syntax on `Specification` modules only, and performs standalone 2-phase kernel replay (`loadExts := false`). | Fail closed (`proof_failed`, exit `1` for policy; `tool_failed`, exit `2` for kernel/operational error). Optional `--allow-sorry-in-proof` (Proof-only outside Phase 1; always taints). |
 | **`TaintMonoid`** | [`trusted/cargo-anneal/src/verify.rs`](../../trusted/cargo-anneal) | Projects active `--allow-*` relaxation flags and sandbox mode onto Receipt Schema v3 (`status`, `taint_reasons`, `elaboration_sandbox`, `sorry_declarations`, `deferred`). | Uniform Flag-Driven Taint Law: active `--allow-*` flag ⟺ present in `taint_reasons`. |
 
 ## 3. `ExecSeal`: OS containment, staging, Door 1, and `ArtifactLedger`
@@ -148,8 +148,12 @@ pub enum SandboxMode {
 Each verification run creates a private `0o700` staging directory `<stage>/`
 under the canonicalized system temp root with four disjoint subtrees:
 
-- `<stage>/control/` (`0o500`): holds `TrustedBoundary.lean` and the precompiled
-  `TrustedBoundary.olean` (`0o444`). **Never** mounted into any child process.
+- `<stage>/control/` (`0o500`): holds `TrustedBoundary.lean`, the six
+  submodules under `<stage>/control/TrustedBoundary/` (`0o500`: `Types.lean`,
+  `Preflight.lean`, `KernelAudit.lean`, `RepoAudit.lean`, `SpecLint.lean`, and
+  `TargetAudit.lean`), and their precompiled `.olean`s (`TrustedBoundary.olean`
+  and `TrustedBoundary/*.olean`, `0o444`). **Never** mounted into any child
+  process.
 - `<stage>/ro/` (`0o700` directory containing `0o444` files): holds immutable
   source snapshots staged from the host. **Never** mounted into any child
   process.
@@ -161,13 +165,17 @@ under the canonicalized system temp root with four disjoint subtrees:
   per-invocation directories (disjoint across concurrent DAG workers).
   - `in/` (`0o500`) receives physical `0o444` copies (never hardlinks) of
     **only** the inputs required by that single invocation: `<Mod>.lean` and
-    `setup.json` for a compiler run; `TrustedBoundary.lean` alone during cold
+    `setup.json` for a compiler run; the target source
+    (`TrustedBoundary/<Sub>.lean` or `TrustedBoundary.lean`) plus
+    already-compiled upstream dependency `.olean`s (`TrustedBoundary/*.olean`,
+    with `LEAN_PATH=../in` when dependencies are non-empty) during cold
     inspector precompilation; `TrustedBoundary.olean`,
-    `TrustedBoundaryEntry.lean`, `request.json`, and the exact `.lean` source
-    files inspected for `"headers"` / `"spec-preflight"`; or
-    `TrustedBoundary.olean`, `TrustedBoundaryEntry.lean`, and `request.json` for
-    `"target-audit"` (which reads compiled `.olean` artifacts in `lib/` only and
-    never reads `.lean` sources).
+    `TrustedBoundary/*.olean`, `TrustedBoundaryEntry.lean`, `request.json`, and
+    the exact `.lean` source files inspected for `"headers"` /
+    `"spec-preflight"`; or `TrustedBoundary.olean`, `TrustedBoundary/*.olean`,
+    `TrustedBoundaryEntry.lean`, and `request.json` for `"target-audit"` (which
+    reads compiled `.olean` artifacts in `lib/` only and never reads `.lean`
+    sources).
   - `out/` is the sole deliverable directory validated by Door 1 after the child
     exits.
   - `tmp/` is the per-run host scratch directory (`cwd` / `HOME` / `TMPDIR`) for
@@ -443,7 +451,10 @@ explicitly passed (producing a tainted Receipt v3).
 - **`ArtifactLedger` and `--export-lean-lib`:** Immediately before running
   `"target-audit"`, `Checker::run_target` re-hashes
   `stage/control/TrustedBoundary.lean`, `stage/control/TrustedBoundary.olean`,
-  `stage/ro/*.lean`, and every promoted `.olean` in `stage/lib/`.
+  the six submodule sources and `.olean`s under
+  `stage/control/TrustedBoundary/*.{lean,olean}` (`Types`, `Preflight`,
+  `KernelAudit`, `RepoAudit`, `SpecLint`, `TargetAudit`), `stage/ro/*.lean`,
+  and every promoted `.olean` in `stage/lib/`.
   `--export-lean-lib` exports nothing on `tool_failed` or Door 1 failure; on
   `proof_failed` (exit `1`), it exports `Model`, `Capture`, `Specification`,
   `Expected`, and bundled `Anneal.*` modules, whereas
@@ -469,8 +480,12 @@ comparator binaries are absent or differ from `LOCKED_LEAN_RUNTIMES`. On
 `con-ron`, the preflight and index modes run through `SpecPreflight.lean` and
 final verification through the comparator alone.
 
-`trusted/audit/TrustedBoundary.lean` uses **21 toolchain imports**
-(`Lean.Elab.Import`, `Lean.Parser.Tactic`, `Lean.Replay`, `Lean.Util.PtrSet`,
+`trusted/audit/TrustedBoundary.lean` is a thin facade importing six local
+submodules (`Types`, `Preflight`, `KernelAudit`, `RepoAudit`, `SpecLint`, and
+`TargetAudit` under `trusted/audit/TrustedBoundary/`); the **22 toolchain
+imports** live in `trusted/audit/TrustedBoundary/Types.lean`
+(`Lean.Elab.{Import,Term}`, `Lean.Parser.Tactic`, `Lean.Replay`,
+`Lean.Util.PtrSet`,
 `Lean.Compiler.{ImplementedBy,Extern,Export,Init,CSimp}Attr`,
 `Lean.Compiler.Old`, `Lean.Compiler.LCNF.{Main,Passes,Simp.ConstantFold}`, and
 eight `Lean.Meta.*` structural and equation-lemma helpers). Its compiler

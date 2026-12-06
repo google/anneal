@@ -358,7 +358,28 @@ class FarkasCertGenTests(unittest.TestCase):
             # Confirm emitted snippets also pass Pass-1 preflight.
             tb = _ANNEAL_ROOT / "trusted/audit/TrustedBoundary.lean"
             sysroot = str(lean_bin.parent.parent)
-            pf_env = {**lean_env, "LEAN_PATH": f"{_ANNEAL_ROOT / 'theory'}:{sysroot}/lib/lean"}
+            tb_olean_dir = t / "tb_olean"
+            (tb_olean_dir / "TrustedBoundary").mkdir(parents=True)
+            tb_compile_env = {
+                **lean_env,
+                "LEAN_PATH": f"{tb_olean_dir}:{sysroot}/lib/lean",
+            }
+            for sub in ("Types", "Preflight", "KernelAudit", "RepoAudit", "SpecLint", "TargetAudit"):
+                subprocess.check_call(
+                    [
+                        str(lean_bin), "-j1", "-M2048", "-t0",
+                        "-DElab.async=false", "-Ddebug.skipKernelTC=false",
+                        "-R", str(_ANNEAL_ROOT / "trusted/audit"),
+                        "-o", str(tb_olean_dir / "TrustedBoundary" / f"{sub}.olean"),
+                        str(_ANNEAL_ROOT / f"trusted/audit/TrustedBoundary/{sub}.lean"),
+                    ],
+                    env=tb_compile_env,
+                    timeout=120,
+                )
+            pf_env = {
+                **lean_env,
+                "LEAN_PATH": f"{tb_olean_dir}:{_ANNEAL_ROOT / 'theory'}:{sysroot}/lib/lean",
+            }
             g_req, g_out = t / "greq.json", t / "gout.json"
             g_req.write_text(json.dumps(
                 {"mode": "resolve-imports", "sysroot": sysroot, "modules": ["Init"]}

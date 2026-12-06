@@ -128,8 +128,19 @@ class TestCheckFixturesLean(unittest.TestCase):
         (repo / "trusted/lean/lean-toolchain").write_text(
             "leanprover/lean4:v4.35.0\n", encoding="utf-8"
         )
+        (repo / "trusted/audit/TrustedBoundary").mkdir(parents=True)
+        (repo / "trusted/audit/TrustedBoundary/Types.lean").write_text(
+            "-- inspector types\n", encoding="utf-8"
+        )
+        (repo / "trusted/audit/TrustedBoundary/Preflight.lean").write_text(
+            "import TrustedBoundary.Types\n-- inspector preflight\n",
+            encoding="utf-8",
+        )
         (repo / "trusted/audit/TrustedBoundary.lean").write_text(
-            "-- inspector\n", encoding="utf-8"
+            "import TrustedBoundary.Types\n"
+            "import TrustedBoundary.Preflight\n"
+            "-- inspector\n",
+            encoding="utf-8",
         )
         (repo / "trusted/audit/SpecPreflight.lean").write_text(
             "-- spec preflight\n", encoding="utf-8"
@@ -146,6 +157,10 @@ class TestCheckFixturesLean(unittest.TestCase):
             "module\nprelude\npublic import Init.Core\n", encoding="utf-8"
         )
         (repo / "trusted/cargo-anneal/src/trusted_bundle.rs").write_text(
+            'pub const TRUSTED_BOUNDARY_SUBMODULES: &[&str] = &[\n'
+            '    "trusted/audit/TrustedBoundary/Types.lean",\n'
+            '    "trusted/audit/TrustedBoundary/Preflight.lean",\n'
+            '];\n'
             'pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[\n'
             '    "trusted/lean/Trusted/MirAst.lean",\n'
             '];\n',
@@ -844,6 +859,167 @@ class TestCheckFixturesLean(unittest.TestCase):
                 {"IgnoredOne", "IgnoredTwo", "Spec", "Expected"},
             )
             self.assertEqual(deps, ["Spec", "Expected"])
+
+    def test_prebuilt_dir_inspector_submodule_merkle_dag_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            paths = self._build_synthetic_repo(Path(td))
+            pb = paths["prebuilt"]
+
+            # 1. Valid prebuilt dir with `TRUSTED_BOUNDARY_SUBMODULES` passes.
+            man = json.loads((pb / "manifest.json").read_text(encoding="utf-8"))
+            ins_mods = {
+                e["module"] for e in man["entries"] if e["kind"] == "inspector"
+            }
+            self.assertEqual(
+                ins_mods,
+                {
+                    "TrustedBoundary.Types",
+                    "TrustedBoundary.Preflight",
+                    "TrustedBoundary",
+                    "SpecPreflight",
+                },
+            )
+            rc, rep = cfl.run_fixtures(
+                repo_root=paths["repo"],
+                prebuilt_dir=pb,
+                lean_bin=paths["lean"],
+                capture_bin=paths["capture"],
+                sysroot=paths["sysroot"],
+                filters=("profile_v2_alpha",),
+                jobs=1,
+            )
+            self.assertEqual(rc, 0, rep)
+            self.assertTrue(rep["prebuilt_reused"])
+
+            def run_with_pb(pb_dir: Path) -> None:
+                cfl.run_fixtures(
+                    repo_root=paths["repo"],
+                    prebuilt_dir=pb_dir,
+                    lean_bin=paths["lean"],
+                    capture_bin=paths["capture"],
+                    sysroot=paths["sysroot"],
+                    filters=("profile_v2_alpha",),
+                    jobs=1,
+                )
+
+            # 2. Tampered submodule `.olean` bytes rejected fail-closed.
+            pb_tampered = Path(td) / "pb_tampered_sub"
+            shutil.copytree(pb, pb_tampered)
+            (pb_tampered / "TrustedBoundary/Types.olean").write_bytes(
+                b"olean\x02tampered-types"
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "SHA-256 mismatch for TrustedBoundary/Types.olean"
+            ):
+                run_with_pb(pb_tampered)
+
+            # 3. Symlinked submodule `.olean` rejected fail-closed.
+            pb_sym = Path(td) / "pb_sym_sub"
+            shutil.copytree(pb, pb_sym)
+            sub_ol = pb_sym / "TrustedBoundary/Preflight.olean"
+            ext_copy = Path(td) / "ext_preflight.olean"
+            ext_copy.write_bytes(sub_ol.read_bytes())
+            sub_ol.unlink()
+            sub_ol.symlink_to(ext_copy)
+            with self.assertRaisesRegex(
+                RuntimeError, "symlink.*TrustedBoundary/Preflight.olean"
+            ):
+                run_with_pb(pb_sym)
+
+            # 4. Missing submodule `.olean` file rejected fail-closed.
+            pb_missing_file = Path(td) / "pb_missing_sub_file"
+            shutil.copytree(pb, pb_missing_file)
+            (pb_missing_file / "TrustedBoundary/Preflight.olean").unlink()
+            with self.assertRaisesRegex(
+                RuntimeError, "TrustedBoundary/Preflight.olean"
+            ):
+                run_with_pb(pb_missing_file)
+
+            # 5. Missing submodule manifest entry rejected fail-closed.
+            pb_missing_entry = Path(td) / "pb_missing_sub_entry"
+            shutil.copytree(pb, pb_missing_entry)
+            m_drop = json.loads(
+                (pb_missing_entry / "manifest.json").read_text(encoding="utf-8")
+            )
+            m_drop["entries"] = [
+                e for e in m_drop["entries"] if e["module"] != "TrustedBoundary.Preflight"
+            ]
+            (pb_missing_entry / "manifest.json").write_text(
+                json.dumps(m_drop), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(RuntimeError, "missing manifest entries"):
+                run_with_pb(pb_missing_entry)
+
+            # 6. Extra/unexpected inspector submodule manifest entry rejected.
+            pb_extra_entry = Path(td) / "pb_extra_sub_entry"
+            shutil.copytree(pb, pb_extra_entry)
+            m_extra = json.loads(
+                (pb_extra_entry / "manifest.json").read_text(encoding="utf-8")
+            )
+            types_entry = next(
+                e for e in m_extra["entries"] if e["module"] == "TrustedBoundary.Types"
+            )
+            shadow_entry = json.loads(json.dumps(types_entry))
+            shadow_entry["module"] = "TrustedBoundary.Shadow"
+            shadow_entry["parts"][0]["path"] = "TrustedBoundary/Shadow.olean"
+            (pb_extra_entry / "TrustedBoundary/Shadow.olean").write_bytes(
+                (pb_extra_entry / "TrustedBoundary/Types.olean").read_bytes()
+            )
+            m_extra["entries"].append(shadow_entry)
+            (pb_extra_entry / "manifest.json").write_text(
+                json.dumps(m_extra), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "unexpected or duplicate inspector TrustedBoundary.Shadow"
+            ):
+                run_with_pb(pb_extra_entry)
+
+            # 7. Mismatched inspector Merkle `transitive_sha256` rejected.
+            pb_bad_merkle = Path(td) / "pb_bad_merkle"
+            shutil.copytree(pb, pb_bad_merkle)
+            m_merkle = json.loads(
+                (pb_bad_merkle / "manifest.json").read_text(encoding="utf-8")
+            )
+            for e in m_merkle["entries"]:
+                if e["module"] == "TrustedBoundary.Preflight":
+                    e["imports"][0]["transitive_sha256"] = "0" * 64
+            (pb_bad_merkle / "manifest.json").write_text(
+                json.dumps(m_merkle), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "inspector Merkle digest mismatch"
+            ):
+                run_with_pb(pb_bad_merkle)
+
+            # 8. Mismatched inspector import list (missing edge) rejected.
+            pb_bad_edge = Path(td) / "pb_bad_edge"
+            shutil.copytree(pb, pb_bad_edge)
+            m_edge = json.loads(
+                (pb_bad_edge / "manifest.json").read_text(encoding="utf-8")
+            )
+            for e in m_edge["entries"]:
+                if e["module"] == "TrustedBoundary.Preflight":
+                    e["imports"] = []
+            (pb_bad_edge / "manifest.json").write_text(
+                json.dumps(m_edge), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "inspector import mismatch for TrustedBoundary.Preflight"
+            ):
+                run_with_pb(pb_bad_edge)
+
+            # 9. Editing a submodule source invalidates stale prebuilt dir.
+            types_src = paths["repo"] / "trusted/audit/TrustedBoundary/Types.lean"
+            orig_types = types_src.read_text(encoding="utf-8")
+            types_src.write_text(orig_types + "-- edited\n", encoding="utf-8")
+            try:
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "inspector source digest mismatch for TrustedBoundary.Types",
+                ):
+                    run_with_pb(pb)
+            finally:
+                types_src.write_text(orig_types, encoding="utf-8")
 
 
 if __name__ == "__main__":

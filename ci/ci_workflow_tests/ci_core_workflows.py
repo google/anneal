@@ -488,6 +488,7 @@ class CiCoreWorkflowCases:
             "theory/bundle-manifest.json",
             "trusted/audit/SpecPreflight.lean",
             "trusted/audit/TrustedBoundary.lean",
+            "trusted/audit/TrustedBoundary/**",
             "trusted/audit/library-lock.json",
             "trusted/cargo-anneal/src/trusted_bundle.rs",
             "ci/anneal_ci_lib.py",
@@ -537,6 +538,7 @@ class CiCoreWorkflowCases:
             "theory/**/*.lean",
             "theory/bundle-manifest.json",
             "trusted/audit/TrustedBoundary.lean",
+            "trusted/audit/TrustedBoundary/**",
             "trusted/audit/SpecPreflight.lean",
             "trusted/cargo-anneal/src/trusted_bundle.rs",
         ):
