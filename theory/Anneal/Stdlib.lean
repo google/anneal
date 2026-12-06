@@ -17,5 +17,6 @@ public import Anneal.Stdlib.Range
 public import Anneal.Stdlib.Slice
 public import Anneal.Stdlib.Convert
 public import Anneal.Stdlib.Char
+public import Anneal.Stdlib.Cmp
 -- `Anneal.Stdlib.Canaries` is decoupled from this runtime umbrella and
 -- audited separately.

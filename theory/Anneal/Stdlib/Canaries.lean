@@ -17,6 +17,7 @@ public import Anneal.Stdlib.Range
 public import Anneal.Stdlib.Slice
 public import Anneal.Stdlib.Convert
 public import Anneal.Stdlib.Char
+public import Anneal.Stdlib.Cmp
 
 public section
 
@@ -26,6 +27,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 open Anneal.Stdlib Anneal.Stdlib.Option Anneal.Stdlib.Result
 open Anneal.Stdlib.Ord Anneal.Stdlib.Num Anneal.Stdlib.Range
 open Anneal.Stdlib.Slice Anneal.Stdlib.Convert Anneal.Stdlib.Char
+open Anneal.Stdlib.Cmp
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -33,7 +35,7 @@ open Anneal.Stdlib.Slice Anneal.Stdlib.Convert Anneal.Stdlib.Char
 Positive, boundary, and negative soundness witnesses exercising every Tier-1
 hand-written stdlib MIR model directly through `execProgV2` (`Option`,
 `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`, `Slice`,
-`Convert` / `Ordering` / `mem`, and `Char`).
+`Convert` / `Ordering` / `mem`, `Char`, and `Cmp`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -601,6 +603,257 @@ theorem canary_char_helpers :
     charLenUtf16_exec emptyCm 'A' emptyCm_valid,
     charLenUtf16_exec emptyCm '🦀' emptyCm_valid,
     hBadAscii⟩
+
+/-- Canary 10: `core::cmp` helpers across `()` (`eq`, `ne`), `bool` (`eq`,
+`ne`, `lt`, `le`, `gt`, `ge`, `cmp`), and signed/unsigned integers (`intEq`,
+`intNe`, `intLt`, `intLe`, `intGt`, `intGe`, `intCmp`, `intMin`, `intMax`,
+`intClamp`, `intClamp_abort_exec`), plus negative soundness witness. -/
+theorem canary_cmp_helpers :
+    PureStdlibResultV2 unitEqBody
+      { args := [.unit, .unit], callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 unitNeBody
+      { args := [.unit, .unit], callerMem := emptyCm } (.bool false) ∧
+    PureStdlibResultV2 boolEqBody
+      { args := [.bool true, .bool false], callerMem := emptyCm }
+      (.bool false) ∧
+    PureStdlibResultV2 boolNeBody
+      { args := [.bool true, .bool false], callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 boolLtBody
+      { args := [.bool false, .bool true], callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 boolLeBody
+      { args := [.bool true, .bool true], callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 boolGtBody
+      { args := [.bool true, .bool false], callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 boolGeBody
+      { args := [.bool false, .bool true], callerMem := emptyCm }
+      (.bool false) ∧
+    PureStdlibResultV2 boolCmpBody
+      { args := [.bool false, .bool true], callerMem := emptyCm }
+      (.ordering .less) ∧
+    PureStdlibResultV2 (intEqBody .i32 true)
+      { args := [.scalar (mkSint .i32 7), .scalar (mkSint .i32 7)],
+        callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 (intNeBody .i32 true)
+      { args := [.scalar (mkSint .i32 7), .scalar (mkSint .i32 9)],
+        callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 (intLtBody .i8 true)
+      { args := [.scalar (mkSint .i8 251), .scalar (mkSint .i8 3)],
+        callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 (intLeBody .i8 true)
+      { args := [.scalar (mkSint .i8 251), .scalar (mkSint .i8 251)],
+        callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 (intGtBody .i8 true)
+      { args := [.scalar (mkSint .i8 3), .scalar (mkSint .i8 251)],
+        callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 (intGeBody .i32 false)
+      { args := [.scalar (mkUint .i32 5), .scalar (mkUint .i32 5)],
+        callerMem := emptyCm } (.bool true) ∧
+    PureStdlibResultV2 (intCmpBody .i8 true)
+      { args := [.scalar (mkSint .i8 251), .scalar (mkSint .i8 3)],
+        callerMem := emptyCm } (.ordering .less) ∧
+    PureStdlibResultV2 (intMinBody .i8 true)
+      { args := [.scalar (mkSint .i8 251), .scalar (mkSint .i8 3)],
+        callerMem := emptyCm } (.scalar (mkSint .i8 251)) ∧
+    PureStdlibResultV2 (intMaxBody .i8 true)
+      { args := [.scalar (mkSint .i8 251), .scalar (mkSint .i8 3)],
+        callerMem := emptyCm } (.scalar (mkSint .i8 3)) ∧
+    PureStdlibResultV2 (intClampBody .i8 true)
+      { args := [.scalar (mkSint .i8 246), .scalar (mkSint .i8 251),
+                 .scalar (mkSint .i8 5)], callerMem := emptyCm }
+      (.scalar (mkSint .i8 251)) ∧
+    PureStdlibResultV2 (intClampBody .i8 true)
+      { args := [.scalar (mkSint .i8 0), .scalar (mkSint .i8 251),
+                 .scalar (mkSint .i8 5)], callerMem := emptyCm }
+      (.scalar (mkSint .i8 0)) ∧
+    PureStdlibResultV2 (intClampBody .i8 true)
+      { args := [.scalar (mkSint .i8 10), .scalar (mkSint .i8 251),
+                 .scalar (mkSint .i8 5)], callerMem := emptyCm }
+      (.scalar (mkSint .i8 5)) ∧
+    PureStdlibAbortResultV2 (intClampBody .i8 true)
+      { args := [.scalar (mkSint .i8 0), .scalar (mkSint .i8 251),
+                 .scalar (mkSint .i8 5)], callerMem := emptyCm }
+      (.scalar (mkSint .i8 0)) ∧
+    (∃ r : ScalarVal,
+      PureStdlibResultV2 (intMinBody .i8 true)
+        { args := [.scalar (mkSint .i8 251), .scalar (mkSint .i8 3)],
+          callerMem := emptyCm } (.scalar r) ∧
+      decodeScalar r =
+        specIntMin (decodeScalar (mkSint .i8 251))
+          (decodeScalar (mkSint .i8 3))) ∧
+    PureStdlibAbortV2 (intClampBody .i8 true)
+      { args := [.scalar (mkSint .i8 0), .scalar (mkSint .i8 10),
+                 .scalar (mkSint .i8 2)], callerMem := emptyCm } ∧
+    (¬ PureStdlibResultV2 unitEqBody
+        { args := [.unit, .unit], callerMem := emptyCm } (.bool false)) ∧
+    (¬ PureStdlibResultV2 (intLtBody .i8 true)
+        { args := [.scalar (mkSint .i8 251), .scalar (mkSint .i8 3)],
+          callerMem := emptyCm } (.bool false)) := by
+  have hBadUnit : ¬ PureStdlibResultV2 unitEqBody
+      { args := [.unit, .unit], callerMem := emptyCm } (.bool false) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique (unitEq_exec emptyCm emptyCm_valid) hBad
+    cases hEq
+  have hLtPos : PureStdlibResultV2 (intLtBody .i8 true)
+      { args := [.scalar (mkSint .i8 251), .scalar (mkSint .i8 3)],
+        callerMem := emptyCm } (.bool true) := by
+    have h := intLt_exec emptyCm .i8 true (mkSint .i8 251) (mkSint .i8 3)
+      emptyCm_valid (checkValV2_mkSint .i8 251) (checkValV2_mkSint .i8 3)
+    rw [decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+      decodeScalar_mkSint_of_lt_half (by decide)] at h
+    rw [decide_eq_true (Anneal.InitLemmas.int_negSucc_lt_ofNat _ 3)] at h
+    exact h
+  have hBadSignedLt : ¬ PureStdlibResultV2 (intLtBody .i8 true)
+      { args := [.scalar (mkSint .i8 251), .scalar (mkSint .i8 3)],
+        callerMem := emptyCm } (.bool false) := by
+    intro hBad
+    have hEq := pureStdlibResultV2_ret_unique hLtPos hBad
+    cases hEq
+  refine ⟨unitEq_exec emptyCm emptyCm_valid,
+    unitNe_exec emptyCm emptyCm_valid,
+    boolEq_exec emptyCm true false emptyCm_valid,
+    boolNe_exec emptyCm true false emptyCm_valid,
+    boolLt_exec emptyCm false true emptyCm_valid,
+    boolLe_exec emptyCm true true emptyCm_valid,
+    boolGt_exec emptyCm true false emptyCm_valid,
+    boolGe_exec emptyCm false true emptyCm_valid,
+    boolCmp_exec emptyCm false true emptyCm_valid,
+    ?_, ?_, hLtPos, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    hBadUnit, hBadSignedLt⟩
+  · exact intEq_exec emptyCm .i32 true (mkSint .i32 7) (mkSint .i32 7)
+      emptyCm_valid (checkValV2_mkSint .i32 7) (checkValV2_mkSint .i32 7)
+  · have h := intNe_exec emptyCm .i32 true (mkSint .i32 7) (mkSint .i32 9)
+      emptyCm_valid (checkValV2_mkSint .i32 7) (checkValV2_mkSint .i32 9)
+    rw [decodeScalar_mkSint_of_lt_half (by decide),
+      decodeScalar_mkSint_of_lt_half (by decide)] at h
+    have hDec : decide (Int.ofNat 7 = Int.ofNat 9) = false := by decide
+    rw [hDec] at h; exact h
+  · exact intLe_exec emptyCm .i8 true (mkSint .i8 251) (mkSint .i8 251)
+      emptyCm_valid (checkValV2_mkSint .i8 251) (checkValV2_mkSint .i8 251)
+  · have h := intGt_exec emptyCm .i8 true (mkSint .i8 3) (mkSint .i8 251)
+      emptyCm_valid (checkValV2_mkSint .i8 3) (checkValV2_mkSint .i8 251)
+    rw [decodeScalar_mkSint_of_lt_half (by decide),
+      decodeScalar_mkSint_of_ge_half (by decide) (by decide)] at h
+    rw [decide_eq_true (Anneal.InitLemmas.int_negSucc_lt_ofNat _ 3)] at h
+    exact h
+  · exact intGe_exec emptyCm .i32 false (mkUint .i32 5) (mkUint .i32 5)
+      emptyCm_valid (checkValV2_mkUint .i32 5) (checkValV2_mkUint .i32 5)
+  · have h := intCmp_exec emptyCm .i8 true (mkSint .i8 251) (mkSint .i8 3)
+      emptyCm_valid (checkValV2_mkSint .i8 251) (checkValV2_mkSint .i8 3)
+    rw [decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+      decodeScalar_mkSint_of_lt_half (by decide)] at h
+    have h256 : uintMod .i8 = 256 := rfl
+    rw [h256] at h
+    have hCmp : specIntCmp (Int.negSucc (256 - 251 - 1))
+        (Int.ofNat 3) = .less := by
+      unfold specIntCmp cmpOrderingOfInt
+      change (if decide (Int.negSucc 4 < Int.ofNat 3) = true then
+        OrderingVal.less else _) = _
+      rw [decide_eq_true (Anneal.InitLemmas.int_negSucc_lt_ofNat 4 3)]
+      rfl
+    rw [hCmp] at h; exact h
+  · have h := intMin_exec emptyCm .i8 true (mkSint .i8 251) (mkSint .i8 3)
+      emptyCm_valid (checkValV2_mkSint .i8 251) (checkValV2_mkSint .i8 3)
+    rw [decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+      decodeScalar_mkSint_of_lt_half (by decide)] at h
+    have hDec : decide (Int.negSucc (uintMod .i8 - 251 - 1) ≤
+        Int.ofNat 3) = true :=
+      decide_eq_true (Anneal.InitLemmas.int_negSucc_le_ofNat _ 3)
+    rw [hDec] at h; exact h
+  · have h := intMax_exec emptyCm .i8 true (mkSint .i8 251) (mkSint .i8 3)
+      emptyCm_valid (checkValV2_mkSint .i8 251) (checkValV2_mkSint .i8 3)
+    rw [decodeScalar_mkSint_of_lt_half (by decide),
+      decodeScalar_mkSint_of_ge_half (by decide) (by decide)] at h
+    have hDec : decide (Int.ofNat 3 <
+        Int.negSucc (uintMod .i8 - 251 - 1)) = false :=
+      decide_eq_false (Anneal.InitLemmas.int_not_ofNat_lt_negSucc 3 _)
+    rw [hDec] at h; exact h
+  · have hBounds : decodeScalar (mkSint .i8 251) ≤
+        decodeScalar (mkSint .i8 5) := by
+      rw [decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+        decodeScalar_mkSint_of_lt_half (by decide)]
+      exact Anneal.InitLemmas.int_negSucc_le_ofNat _ 5
+    have hNeg10LtNeg5 : Int.negSucc (uintMod .i8 - 246 - 1) <
+        Int.negSucc (uintMod .i8 - 251 - 1) :=
+      (Anneal.InitLemmas.int_negSucc_lt_negSucc_iff _ _).mpr (by decide)
+    have h := intClamp_exec emptyCm .i8 true (mkSint .i8 246)
+      (mkSint .i8 251) (mkSint .i8 5) emptyCm_valid
+      (checkValV2_mkSint .i8 246) (checkValV2_mkSint .i8 251)
+      (checkValV2_mkSint .i8 5) hBounds
+    rw [decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+      decodeScalar_mkSint_of_ge_half (by decide) (by decide)] at h
+    rw [decide_eq_true hNeg10LtNeg5] at h; exact h
+  · have hBounds : decodeScalar (mkSint .i8 251) ≤
+        decodeScalar (mkSint .i8 5) := by
+      rw [decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+        decodeScalar_mkSint_of_lt_half (by decide)]
+      exact Anneal.InitLemmas.int_negSucc_le_ofNat _ 5
+    have h := intClamp_exec emptyCm .i8 true (mkSint .i8 0)
+      (mkSint .i8 251) (mkSint .i8 5) emptyCm_valid
+      (checkValV2_mkSint .i8 0) (checkValV2_mkSint .i8 251)
+      (checkValV2_mkSint .i8 5) hBounds
+    rw [decodeScalar_mkSint_of_lt_half (by decide),
+      decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+      decodeScalar_mkSint_of_lt_half (by decide)] at h
+    have hNotLtLo : decide (Int.ofNat 0 <
+        Int.negSucc (uintMod .i8 - 251 - 1)) = false :=
+      decide_eq_false (Anneal.InitLemmas.int_not_ofNat_lt_negSucc 0 _)
+    have hNotGtHi : decide (Int.ofNat 5 < Int.ofNat 0) = false := by decide
+    rw [hNotLtLo, Anneal.InitLemmas.ite_false_of (fun hc => by cases hc),
+      hNotGtHi] at h
+    exact h
+  · have hBounds : decodeScalar (mkSint .i8 251) ≤
+        decodeScalar (mkSint .i8 5) := by
+      rw [decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+        decodeScalar_mkSint_of_lt_half (by decide)]
+      exact Anneal.InitLemmas.int_negSucc_le_ofNat _ 5
+    have h := intClamp_exec emptyCm .i8 true (mkSint .i8 10)
+      (mkSint .i8 251) (mkSint .i8 5) emptyCm_valid
+      (checkValV2_mkSint .i8 10) (checkValV2_mkSint .i8 251)
+      (checkValV2_mkSint .i8 5) hBounds
+    rw [decodeScalar_mkSint_of_lt_half (by decide),
+      decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+      decodeScalar_mkSint_of_lt_half (by decide)] at h
+    have hNotLtLo : decide (Int.ofNat 10 <
+        Int.negSucc (uintMod .i8 - 251 - 1)) = false :=
+      decide_eq_false (Anneal.InitLemmas.int_not_ofNat_lt_negSucc 10 _)
+    have hGtHi : decide (Int.ofNat 5 < Int.ofNat 10) = true := by decide
+    rw [hNotLtLo, Anneal.InitLemmas.ite_false_of (fun hc => by cases hc),
+      hGtHi] at h
+    exact h
+  · have hBounds : decodeScalar (mkSint .i8 251) ≤
+        decodeScalar (mkSint .i8 5) := by
+      rw [decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+        decodeScalar_mkSint_of_lt_half (by decide)]
+      exact Anneal.InitLemmas.int_negSucc_le_ofNat _ 5
+    have h := intClamp_exec_abort emptyCm .i8 true (mkSint .i8 0)
+      (mkSint .i8 251) (mkSint .i8 5) emptyCm_valid
+      (checkValV2_mkSint .i8 0) (checkValV2_mkSint .i8 251)
+      (checkValV2_mkSint .i8 5) hBounds
+    rw [decodeScalar_mkSint_of_lt_half (by decide),
+      decodeScalar_mkSint_of_ge_half (by decide) (by decide),
+      decodeScalar_mkSint_of_lt_half (by decide)] at h
+    have hNotLtLo : decide (Int.ofNat 0 <
+        Int.negSucc (uintMod .i8 - 251 - 1)) = false :=
+      decide_eq_false (Anneal.InitLemmas.int_not_ofNat_lt_negSucc 0 _)
+    have hNotGtHi : decide (Int.ofNat 5 < Int.ofNat 0) = false := by decide
+    rw [hNotLtLo, Anneal.InitLemmas.ite_false_of (fun hc => by cases hc),
+      hNotGtHi] at h
+    exact h
+  · exact intMin_exec_spec emptyCm .i8 true (mkSint .i8 251) (mkSint .i8 3)
+      emptyCm_valid (checkValV2_mkSint .i8 251) (checkValV2_mkSint .i8 3)
+  · have hPanic : decodeScalar (mkSint .i8 2) <
+        decodeScalar (mkSint .i8 10) := by
+      rw [decodeScalar_mkSint_of_lt_half (by decide),
+        decodeScalar_mkSint_of_lt_half (by decide)]
+      exact (Anneal.InitLemmas.int_ofNat_lt_iff 2 10).mpr (by decide)
+    exact intClamp_abort_exec emptyCm .i8 true (mkSint .i8 0)
+      (mkSint .i8 10) (mkSint .i8 2) emptyCm_valid
+      (checkValV2_mkSint .i8 0) (checkValV2_mkSint .i8 10)
+      (checkValV2_mkSint .i8 2) hPanic
 
 end Anneal.Stdlib.Canaries
 
