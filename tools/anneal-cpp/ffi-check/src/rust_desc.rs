@@ -44,11 +44,17 @@ pub enum FfiDirection {
 /// Rust FFI ABI string from `extern "..."` blocks or exported functions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RustAbi {
-    /// `extern "C"` (undefined behavior if a C++ exception unwinds across it).
+    /// `extern "C"` (undefined behavior if a foreign exception unwinds across
+    /// it; panics in exported Rust functions abort the process).
     C,
-    /// `extern "C-unwind"` (admits foreign unwind across the FFI boundary).
+    /// `extern "C-unwind"` (admits unwinding across the FFI boundary).
     CUnwind,
-    /// Any other ABI string (rejected fail-closed against C/C++ `extern "C"`).
+    /// `extern "system"` (platform C calling convention on Linux/Android and
+    /// standard JNI ABI; non-unwinding).
+    System,
+    /// `extern "system-unwind"` (unwinding variant of `extern "system"`).
+    SystemUnwind,
+    /// Any other ABI string (rejected fail-closed).
     Other(String),
 }
 
@@ -57,9 +63,231 @@ impl RustAbi {
         match self {
             RustAbi::C => "C",
             RustAbi::CUnwind => "C-unwind",
+            RustAbi::System => "system",
+            RustAbi::SystemUnwind => "system-unwind",
             RustAbi::Other(s) => s.as_str(),
         }
     }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "C" => RustAbi::C,
+            "C-unwind" => RustAbi::CUnwind,
+            "system" => RustAbi::System,
+            "system-unwind" => RustAbi::SystemUnwind,
+            other => RustAbi::Other(other.to_owned()),
+        }
+    }
+
+    /// Returns true if this ABI permits unwinding across the FFI boundary.
+    pub fn is_unwinding(&self) -> bool {
+        matches!(self, RustAbi::CUnwind | RustAbi::SystemUnwind)
+    }
+
+    /// Returns true if this ABI uses the target's C calling convention on
+    /// `os`. On Linux and Android ELF targets, `extern "system"` is identical
+    /// to `extern "C"`; other targets fail closed for `"system"` ABIs.
+    pub fn is_c_compatible_on(&self, os: &TargetOs) -> bool {
+        match self {
+            RustAbi::C | RustAbi::CUnwind => true,
+            RustAbi::System | RustAbi::SystemUnwind => {
+                matches!(os, TargetOs::Linux | TargetOs::Android)
+            }
+            RustAbi::Other(_) => false,
+        }
+    }
+}
+
+/// Target operating system inferred from a Rust/LLVM target triple.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetOs {
+    /// Android targets (e.g. `aarch64-linux-android`,
+    /// `armv7-linux-androideabi`, `x86_64-linux-android`).
+    Android,
+    /// Non-Android Linux targets (e.g. `x86_64-unknown-linux-gnu`).
+    Linux,
+    /// Any other target operating system.
+    Other(String),
+}
+
+impl TargetOs {
+    /// Classifies a target triple into `Android`, `Linux`, or `Other`.
+    ///
+    /// Requires at least 3 non-empty `-`-separated segments, rejects any
+    /// non-Linux/Android OS marker (such as `windows`, `mingw`, `darwin`,
+    /// `macos`, `freebsd`), and inspects only OS/env slots (`parts[1..]`),
+    /// checking exact Android markers before Linux because Android triples
+    /// embed `-linux-android` / `-linux-androideabi`.
+    pub fn from_triple(triple: &str) -> Self {
+        let lower = triple.to_ascii_lowercase();
+        let parts: Vec<&str> = lower.split('-').collect();
+        if parts.len() < 3 || parts.iter().any(|p| p.is_empty()) {
+            return TargetOs::Other(triple.to_owned());
+        }
+        let os_env = &parts[1..];
+        let has_non_linux_os = os_env.iter().any(|p| {
+            matches!(
+                *p,
+                "windows"
+                    | "mingw"
+                    | "mingw32"
+                    | "cygwin"
+                    | "uefi"
+                    | "darwin"
+                    | "macos"
+                    | "ios"
+                    | "tvos"
+                    | "watchos"
+                    | "freebsd"
+                    | "netbsd"
+                    | "openbsd"
+                    | "dragonfly"
+                    | "fuchsia"
+                    | "solaris"
+                    | "illumos"
+                    | "wasi"
+                    | "emscripten"
+                    | "elf"
+                    | "msvc"
+            ) || p.starts_with("darwin")
+                || p.starts_with("macos")
+                || p.starts_with("freebsd")
+                || p.starts_with("netbsd")
+                || p.starts_with("openbsd")
+                || p.starts_with("windows")
+        });
+        if has_non_linux_os {
+            return TargetOs::Other(triple.to_owned());
+        }
+        let is_android = os_env.iter().any(|p| {
+            *p == "android"
+                || *p == "androideabi"
+                || p.strip_prefix("android").is_some_and(|rest| {
+                    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                })
+                || p.strip_prefix("androideabi").is_some_and(|rest| {
+                    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                })
+        });
+        // Treat `none` as bare-metal only when neither `android*` nor `linux`
+        // appears in the triple, so standard Android NDK Clang triples such as
+        // `aarch64-none-linux-android21` and `armv7-none-linux-androideabi21`
+        // classify as `Android` while `*-unknown-none` / `*-none-eabihf` remain
+        // `Other`.
+        if is_android {
+            TargetOs::Android
+        } else if os_env.contains(&"linux") {
+            TargetOs::Linux
+        } else {
+            TargetOs::Other(triple.to_owned())
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            TargetOs::Android => "android",
+            TargetOs::Linux => "linux",
+            TargetOs::Other(s) => s.as_str(),
+        }
+    }
+}
+
+/// Effective `-Cpanic` compilation strategy of the Rust target build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanicStrategy {
+    /// `-Cpanic=unwind`: panics unwind and can be caught by `catch_unwind` or
+    /// `EnvUnowned::with_env`.
+    Unwind,
+    /// `-Cpanic=abort`: panics abort immediately; catching guards are
+    /// runtime-inert.
+    Abort,
+    /// `-Cpanic=immediate-abort`: panics trap/abort immediately without
+    /// formatting or unwinding; catching guards are runtime-inert.
+    ImmediateAbort,
+}
+
+impl PanicStrategy {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "unwind" => Some(PanicStrategy::Unwind),
+            "abort" => Some(PanicStrategy::Abort),
+            "immediate-abort" | "immediate_abort" => Some(PanicStrategy::ImmediateAbort),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PanicStrategy::Unwind => "unwind",
+            PanicStrategy::Abort => "abort",
+            PanicStrategy::ImmediateAbort => "immediate-abort",
+        }
+    }
+
+    /// Returns true when catching guards (`catch_unwind`, `with_env`) are
+    /// runtime-inert under this panic strategy.
+    pub fn guards_are_inert(self) -> bool {
+        matches!(self, PanicStrategy::Abort | PanicStrategy::ImmediateAbort)
+    }
+}
+
+/// Panic-catching guard form detected at the entry of an exported Rust FFI
+/// function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanicGuardKind {
+    /// No panic-catching guard is present.
+    None,
+    /// Exact `EnvUnowned::with_env` JNI catching guard.
+    EnvUnownedWithEnv,
+    /// Non-catching look-alike `EnvUnowned::with_env_no_catch` (never catches
+    /// panics).
+    EnvUnownedWithEnvNoCatch,
+    /// Standard `std::panic::catch_unwind` guard.
+    CatchUnwind,
+    /// Unrecognized guard form (rejected fail-closed).
+    Other(String),
+}
+
+impl PanicGuardKind {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "none" => PanicGuardKind::None,
+            "with_env" | "env_unowned_with_env" => PanicGuardKind::EnvUnownedWithEnv,
+            "with_env_no_catch" | "env_unowned_with_env_no_catch" => {
+                PanicGuardKind::EnvUnownedWithEnvNoCatch
+            }
+            "catch_unwind" => PanicGuardKind::CatchUnwind,
+            other => PanicGuardKind::Other(other.to_owned()),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            PanicGuardKind::None => "none",
+            PanicGuardKind::EnvUnownedWithEnv => "with_env",
+            PanicGuardKind::EnvUnownedWithEnvNoCatch => "with_env_no_catch",
+            PanicGuardKind::CatchUnwind => "catch_unwind",
+            PanicGuardKind::Other(s) => s.as_str(),
+        }
+    }
+}
+
+/// Panic-guard and panic-freedom analysis metadata for an exported Rust FFI
+/// function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanicAnalysis {
+    pub guard: PanicGuardKind,
+    /// `Some(false)` when attested that no fallible/panicking operations
+    /// execute outside the catching guard block, `Some(true)` when fallible
+    /// work executes outside the guard, or `None` when unattested (fails closed
+    /// under `-Cpanic=unwind`).
+    pub has_fallible_outside_guard: Option<bool>,
+    /// `Some(false)` when attested panic-free, `Some(true)` when a reachable
+    /// panic site exists, or `None` when unattested (fails closed under
+    /// `-Cpanic=abort` / `-Cpanic=immediate-abort`).
+    pub has_reachable_panic: Option<bool>,
+    /// Optional descriptions of detected panicking calls/expressions.
+    pub panic_sites: Vec<String>,
 }
 
 /// Rust FFI type descriptor.
@@ -179,6 +407,8 @@ pub struct RustFunction {
     pub return_ty: RustType,
     pub params: Vec<RustParam>,
     pub abi_witness: Option<RustAbiWitness>,
+    /// Optional panic-guard and panic-freedom metadata for exported functions.
+    pub panic_analysis: Option<PanicAnalysis>,
 }
 
 /// Complete target-matched Rust FFI descriptor.
@@ -193,6 +423,9 @@ pub struct RustFfiDescriptor {
     /// Bit width of `core::ffi::c_long` on the Rust target (`64` on LP64, `32`
     /// on LLP64/ILP32). If omitted, inferred from `target_triple` when known.
     pub c_long_bits: Option<u64>,
+    /// Effective `-Cpanic` compilation strategy (`unwind`, `abort`, or
+    /// `immediate-abort`), when attested.
+    pub panic_strategy: Option<PanicStrategy>,
     pub records: Vec<RustRecord>,
     pub enums: Vec<RustEnum>,
     pub functions: Vec<RustFunction>,
@@ -212,6 +445,18 @@ pub fn parse_rust_descriptor_json(text: &str) -> Result<RustFfiDescriptor, Parse
     let pointer_width_bits = req_u64(root, "pointer_width_bits", "rust_ffi")?;
     let c_char_is_signed = req_bool(root, "c_char_is_signed", "rust_ffi")?;
     let c_long_bits = opt_u64(root, "c_long_bits", "rust_ffi")?;
+    let panic_strategy = match opt_str(root, "panic_strategy", "rust_ffi")? {
+        None => None,
+        Some(s) => match PanicStrategy::parse(&s) {
+            Some(ps) => Some(ps),
+            None => {
+                return Err(ParseError::Schema(format!(
+                    "rust_ffi: unknown panic_strategy `{s}` \
+                     (expected `unwind`, `abort`, or `immediate-abort`)"
+                )));
+            }
+        },
+    };
 
     let mut records = Vec::new();
     if let Some(arr_v) = opt_field(root, "records") {
@@ -248,6 +493,7 @@ pub fn parse_rust_descriptor_json(text: &str) -> Result<RustFfiDescriptor, Parse
         pointer_width_bits: Some(pointer_width_bits),
         c_char_is_signed: Some(c_char_is_signed),
         c_long_bits,
+        panic_strategy,
         records,
         enums,
         functions,
@@ -415,11 +661,7 @@ fn parse_rust_function(v: &Value) -> Result<RustFunction, ParseError> {
         }
     };
     let abi_str = req_str(o, "abi", &ctx)?;
-    let abi = match abi_str.as_str() {
-        "C" => RustAbi::C,
-        "C-unwind" => RustAbi::CUnwind,
-        other => RustAbi::Other(other.to_owned()),
-    };
+    let abi = RustAbi::parse(&abi_str);
     let is_variadic = opt_bool(o, "is_variadic", &ctx)?.unwrap_or(false);
     let return_ty = parse_rust_type(req_field(o, "return_ty", &ctx)?, &format!("{ctx}.return_ty"))?;
     let mut params = Vec::new();
@@ -453,6 +695,17 @@ fn parse_rust_function(v: &Value) -> Result<RustFunction, ParseError> {
             Some(RustAbiWitness { return_passing, param_passing })
         }
     };
+    let panic_analysis = match opt_field(o, "panic_analysis") {
+        None => None,
+        Some(_) if direction == FfiDirection::Import => {
+            return Err(ParseError::Schema(format!(
+                "{ctx}: `panic_analysis` is only valid on `direction: \"export\"` \
+                 functions (omit `panic_analysis` on imports or set \
+                 `direction: \"export\"`)"
+            )));
+        }
+        Some(pv) => Some(parse_panic_analysis(pv, &format!("{ctx}.panic_analysis"))?),
+    };
 
     Ok(RustFunction {
         rust_name,
@@ -463,7 +716,37 @@ fn parse_rust_function(v: &Value) -> Result<RustFunction, ParseError> {
         return_ty,
         params,
         abi_witness,
+        panic_analysis,
     })
+}
+
+/// Parses a `panic_analysis` object shared by `rust_ffi` and
+/// `rust_jni_exports` descriptors.
+pub(crate) fn parse_panic_analysis(v: &Value, ctx: &str) -> Result<PanicAnalysis, ParseError> {
+    let po = as_obj(v, ctx)?;
+    let guard_str = opt_str(po, "guard", ctx)?.unwrap_or_else(|| "none".to_owned());
+    let guard = PanicGuardKind::parse(&guard_str);
+    let has_fallible_outside_guard = opt_bool(po, "has_fallible_outside_guard", ctx)?;
+    let has_reachable_panic = opt_bool(po, "has_reachable_panic", ctx)?;
+    let mut panic_sites = Vec::new();
+    if let Some(sv) = opt_field(po, "panic_sites") {
+        let arr = sv
+            .as_array()
+            .ok_or_else(|| ParseError::Schema(format!("{ctx}: `panic_sites` must be an array")))?;
+        for item in arr {
+            let s = item.as_str().ok_or_else(|| {
+                ParseError::Schema(format!("{ctx}: each `panic_sites` entry must be a string"))
+            })?;
+            panic_sites.push(s.to_owned());
+        }
+    }
+    if has_reachable_panic == Some(false) && !panic_sites.is_empty() {
+        return Err(ParseError::Schema(format!(
+            "{ctx}: contradictory `has_reachable_panic: false` with non-empty \
+             `panic_sites`"
+        )));
+    }
+    Ok(PanicAnalysis { guard, has_fallible_outside_guard, has_reachable_panic, panic_sites })
 }
 
 fn parse_rust_type(v: &Value, ctx: &str) -> Result<RustType, ParseError> {

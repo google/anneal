@@ -48,6 +48,7 @@ pub enum DiagnosticCategory {
     CallingConvention,
     UnwindAndObjectModel,
     CrossCheck,
+    JniBoundary,
 }
 
 /// Stable machine-readable diagnostic identifier.
@@ -102,6 +103,50 @@ pub enum DiagnosticCode {
     NonTriviallyCopyableByValue,
     CxxBasesUnsupported,
     PrintTypeSizesMismatch,
+    /// Non-catching guard look-alike (such as `EnvUnowned::with_env_no_catch`)
+    /// used on a foreign export.
+    NonCatchingPanicGuard,
+    /// Foreign export lacks a required panic-catching guard under
+    /// `-Cpanic=unwind`.
+    MissingPanicGuard,
+    /// Fallible operation executes outside the panic-catching guard under
+    /// `-Cpanic=unwind`.
+    FallibleOutsidePanicGuard,
+    /// Reachable panic site under `-Cpanic=abort` / `-Cpanic=immediate-abort`
+    /// where catching guards are runtime-inert.
+    PanicFreedomViolation,
+    /// Panic freedom is unattested under `-Cpanic=abort` /
+    /// `-Cpanic=immediate-abort`.
+    PanicFreedomUnattested,
+    /// Stored JNI mangled symbol disagrees with JNI Specification §2 escaping.
+    JniManglingMismatch,
+    /// Overloaded `ACC_NATIVE` method bound only by its short JNI symbol.
+    JniOverloadedShortSymbol,
+    /// Ambiguous JNI native binding (multiple conflicting implementations).
+    JniAmbiguousBinding,
+    /// `ACC_NATIVE` method has no matching Rust or C/C++ implementation.
+    JniMissingNativeImpl,
+    /// Rust `Java_*` export matches no declared `ACC_NATIVE` method.
+    JniOrphanNativeExport,
+    /// JNI parameter 0 is not a valid `JNIEnv` / `EnvUnowned` handle.
+    JniEnvParamMismatch,
+    /// JNI receiver parameter 1 disagrees with `is_static` (`jclass` vs
+    /// `jobject`).
+    JniReceiverMismatch,
+    /// JNI parameter or return type disagrees with the JVM descriptor.
+    JniTypeMismatch,
+    /// `RegisterNatives` entry disagrees with the compiled JVM manifest or
+    /// native symbol table.
+    JniRegisterNativesMismatch,
+    /// Runtime-computed JNI signature, class, method, or field lookup string
+    /// (fails closed).
+    JniDynamicLookupUnsupported,
+    /// Static `FindClass` / `Get{,Static}MethodID` / `Get{,Static}FieldID` /
+    /// `LazyGet` target is absent or has a mismatched descriptor.
+    JniLookupTargetMissing,
+    /// Static vs instance mismatch on `Get{,Static}MethodID` /
+    /// `Get{,Static}FieldID` / `LazyGet`.
+    JniLookupStaticMismatch,
 }
 
 /// Stable machine-readable non-fatal warning identifier.
@@ -112,6 +157,11 @@ pub enum WarningCode {
     /// invariants (`bool`, field-less `enum`, or non-null reference/pointer)
     /// that C callers must uphold.
     ExportValidityObligation,
+    /// A panic-catching guard (`with_env` / `catch_unwind`) is compiled under
+    /// `-Cpanic=abort` or `-Cpanic=immediate-abort`, where catching is
+    /// runtime-inert; panic-freedom still passed, and unwind-ABI UB is
+    /// structurally eliminated.
+    InertPanicGuardUnderAbort,
 }
 
 /// One non-fatal FFI disclosure warning (does not fail ABI parity checks).

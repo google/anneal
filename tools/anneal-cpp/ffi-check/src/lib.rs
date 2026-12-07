@@ -25,6 +25,7 @@
 pub mod c_asserts;
 pub mod check;
 pub mod cpp_bundle;
+pub mod jni;
 pub mod lean_emit;
 pub mod print_type_sizes;
 pub mod report;
@@ -41,7 +42,18 @@ pub use c_asserts::emit_c_asserts;
 pub use check::{
     check_ffi, CheckOutcome, MatchedEnum, MatchedExport, MatchedRecord, VerifiedTargetPolicy,
 };
-pub use cpp_bundle::{parse_cpp_bundle, CppBundle};
+pub use cpp_bundle::{
+    parse_cpp_bundle, CppBundle, CppJniLookup, CppJniNativeMethod, CppJniRegistration,
+    JniLookupKind,
+};
+pub use jni::{
+    check_jni, extract_rust_jni_exports_from_source, jni_long_symbol, jni_mangle_component,
+    jni_short_symbol, parse_jni_manifest_json, parse_jvm_field_descriptor,
+    parse_jvm_method_descriptor, parse_rust_jni_exports_json, verify_jni_inputs, JniCheckOutcome,
+    JniManifest, JniNativeMethodEntry, JvmClassEntry, JvmFieldEntry, JvmMethodDescriptor,
+    JvmMethodEntry, JvmType, RustJniEnvKind, RustJniExport, RustJniExports, RustJniParam,
+    RustJniReceiver, RustJniType,
+};
 pub use lean_emit::emit_lean_parity;
 pub use print_type_sizes::{
     cross_check_print_type_sizes, cross_check_print_type_sizes_with_bundle,
@@ -51,7 +63,10 @@ pub use report::{
     CheckReport, Diagnostic, DiagnosticCategory, DiagnosticCode, PaddingKind, PaddingRegionReport,
     PaddingResolution, ParseError, Warning, WarningCode,
 };
-pub use rust_desc::{parse_rust_descriptor_json, FfiDirection, RustFfiDescriptor};
+pub use rust_desc::{
+    parse_rust_descriptor_json, FfiDirection, PanicAnalysis, PanicGuardKind, PanicStrategy,
+    RustAbi, RustFfiDescriptor, TargetOs,
+};
 
 /// High-level verification entry point combining a `RawCppBundle` JSON string
 /// with an optional Rust FFI JSON descriptor and optional

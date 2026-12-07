@@ -358,12 +358,22 @@ fn rust_desc_function_directions_abis_and_type_variants() {
         {
             "rust_name": "f_sys", "direction": "import", "abi": "system",
             "return_ty": { "kind": "unit" }, "params": []
+        },
+        {
+            "rust_name": "f_sys_u", "direction": "import", "abi": "system-unwind",
+            "return_ty": { "kind": "unit" }, "params": []
+        },
+        {
+            "rust_name": "f_stdcall", "direction": "import", "abi": "stdcall",
+            "return_ty": { "kind": "unit" }, "params": []
         }
     ]);
     let parsed = parse_rust_descriptor_json(&desc.to_string()).expect("valid funcs");
     let f0 = &parsed.functions[0];
     let f1 = &parsed.functions[1];
     let f2 = &parsed.functions[2];
+    let f3 = &parsed.functions[3];
+    let f4 = &parsed.functions[4];
     assert_eq!(f0.direction, FfiDirection::Import);
     assert_eq!((&f0.abi, f0.abi.as_str()), (&RustAbi::C, "C"));
     assert_eq!(f0.params[0].ty, RustType::CChar);
@@ -375,7 +385,9 @@ fn rust_desc_function_directions_abis_and_type_variants() {
     assert_eq!((&f1.abi, f1.abi.as_str()), (&RustAbi::CUnwind, "C-unwind"));
     assert_eq!(f1.return_ty, RustType::CLong);
     assert!(f1.abi_witness.is_some());
-    assert_eq!((&f2.abi, f2.abi.as_str()), (&RustAbi::Other("system".into()), "system"));
+    assert_eq!((&f2.abi, f2.abi.as_str()), (&RustAbi::System, "system"));
+    assert_eq!((&f3.abi, f3.abi.as_str()), (&RustAbi::SystemUnwind, "system-unwind"));
+    assert_eq!((&f4.abi, f4.abi.as_str()), (&RustAbi::Other("stdcall".into()), "stdcall"));
 
     check_bad_cases(
         &desc,
