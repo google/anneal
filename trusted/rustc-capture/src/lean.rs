@@ -232,6 +232,10 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             ity.width.lean_name(),
             ity.signed
         ),
+        Ty::Float { width } => format!(
+            "(Trusted.MirAst.MirTy.float Trusted.MirAst.FloatWidth.{})",
+            width.lean_name()
+        ),
         Ty::OverflowPair(ity) => format!(
             "(Trusted.MirAst.MirTy.tuple [(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.{} {}), Trusted.MirAst.MirTy.bool])",
             ity.width.lean_name(),
@@ -468,6 +472,7 @@ fn cast_kind(kind: CastKind) -> &'static str {
         CastKind::Unsize => "unsize",
         CastKind::BoxAsRawPtr => unreachable!("refused by ir::check_cast_types"),
         CastKind::BoxAsRef => "boxAsRef",
+        CastKind::Transmute => "transmute",
     }
 }
 

@@ -228,7 +228,7 @@ theorem auxTyOfCode_auxTyCode {ty : MirTy} {code : Nat}
   | never | char | ordering | enum _ | tuple _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
   | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ => cases h
+  | nonZero _ _ | float _ => cases h
 
 theorem indexOfTy_some_getElem? {ts : List MirTy} {ty : MirTy} {idx : TyId}
     (h : indexOfTy ts ty = some idx) :
@@ -410,7 +410,7 @@ theorem refHasPadding_ok (types : List MirTy) (ty : MirTy) :
   | bool | unit | never | char | ordering | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
   | option _ | unsupported | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ => exact ⟨_, rfl⟩
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ => exact ⟨_, rfl⟩
   | enum ety =>
     dsimp only [refHasPadding, refLocalLayoutForTy, refLayoutDataForTy,
       refAsEnumTy?, refEnumLayoutData]
@@ -496,7 +496,7 @@ theorem slotMatchesTy_liveUninitSlot (ty : MirTy) :
   | bool | int _ _ | never | char | ordering | tuple _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
   | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ =>
+  | nonZero _ _ | float _ =>
     exact ⟨fun h => (by cases h), fun _ h => (by cases h)⟩
   | enum ety =>
     dsimp only [liveUninitSlot]
@@ -794,7 +794,7 @@ theorem evalConstLit_checkVal {ty : MirTy} {lit : ConstLit} {v : Val}
     | scalar _ | rodataBytes _ | rodataRef _ _ _ _ => cases h
   | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
   | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
     cases lit <;> cases h
   | int w s =>
     cases lit with
@@ -1262,7 +1262,7 @@ theorem evalRvalue_slotsMatchTys {bodyLocals : List MirTy}
         exact evalPrimitiveOperand_slotsMatchTys h_inv h_op
   | cast k opnd castTy =>
     cases k with
-    | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef => cases h
+    | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef | transmute => cases h
     | intToInt =>
       dsimp only [evalRvalue] at h
       cases h_op : evalOperandToSlot bodyLocals locals mem isIntLikeTy opnd with

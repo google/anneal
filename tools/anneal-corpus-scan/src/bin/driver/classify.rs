@@ -350,6 +350,9 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
         let next = depth + 1;
         match *t.kind() {
             ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => {}
+            // `f32` and `f64` are admitted as opaque bit patterns; operations
+            // that interpret their bits are blocked in `BodyWalker::rvalue`.
+            ty::Float(f) if matches!(f.bit_width(), 32 | 64) => {}
             ty::Float(_) => blk(self.rec, "ty_floats"),
             ty::Str => {
                 if ctx != (TyCtx::Ref { shared: true }) {

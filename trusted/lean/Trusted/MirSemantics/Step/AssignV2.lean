@@ -547,6 +547,7 @@ mutual
     | .unit | .never => .zst 0
     | .bool | .ordering => .scalar 0
     | .int w _ | .nonZero w _ => .scalar (intLayout w).alignLog2
+    | .float w => .scalar (intLayout w.bitsWidth).alignLog2
     | .char => .scalar 2
     | .enum ety =>
       if !enumAdmitted ety then

@@ -150,6 +150,18 @@ end BinOp
   > the source could be a thin or wide pointer."
 - `.boxAsRef` represents a verified single-purpose shared dereference of
   `Box<P>` promoted to `&P` (`MirTy.ref .shared P`).
+- `.transmute` corresponds to `CastKind::Transmute`
+  (`compiler/rustc_middle/src/mir/syntax.rs:1515-1519`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+  > "Reinterpret the bits of the input as a different type.
+  > ...
+  > MIR is well-formed if the input and output types have different sizes,
+  > but running a transmute between differently-sized types is UB."
+
+  Profile v2 executes it only between an integer and a float of the same
+  size (see `evalBitsTransmuteV2`); every other transmute fails closed with
+  `FaultKind.unsupported`.
 - `.unsupported` represents every other `CastKind` variant, causing
   $M_{\text{anneal}}$ to fail closed with `FaultKind.unsupported`. -/
 inductive CastKind where
@@ -158,6 +170,7 @@ inductive CastKind where
   | intToPtr
   | unsize
   | boxAsRef
+  | transmute
   | unsupported
 
 /-- MIR unary operators (`rustc_middle::mir::UnOp` in

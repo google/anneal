@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       81e87c07f1d07c44797a661b7d23dff15f7fe8c4643c19938f0a56c992a977e3 -->
+       2bb5def5cf5f64a8b1aacd86d55d40b4aeb255d82ac0f57f07e912812ebc1b2c -->
 
 # Anneal Semantics Profile Card
 
@@ -40,7 +40,7 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `81e87c07f1d07c44797a661b7d23dff15f7fe8c4643c19938f0a56c992a977e3` |
+| Canonical Content Hash (`SHA-256`) | `2bb5def5cf5f64a8b1aacd86d55d40b4aeb255d82ac0f57f07e912812ebc1b2c` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
@@ -89,10 +89,10 @@ and `trusted/lean/Trusted/MirModel.lean`:
 | `IntWidth` | 6 | `i8`, `i16`, `i32`, `i64`, `i128`, `isize` |
 | `FaultKind` | 2 | `undefined`, `unsupported` |
 | `AllocByte` | 2 | `uninit`, `init` |
-| `MirTy` | 25 | `bool`, `int`, `unit`, `never`, `char`, `ordering`, `enum`, `tuple`, `ref`, `rawPtr`, `slice`, `str`, `array`, `vec`, `box`, `rangeTo`, `rangeFrom`, `range`, `option`, `struct_`, `recAdt`, `recSelf`, `adtEnum`, `nonZero`, `unsupported` |
+| `MirTy` | 26 | `bool`, `int`, `unit`, `never`, `char`, `ordering`, `enum`, `tuple`, `ref`, `rawPtr`, `slice`, `str`, `array`, `vec`, `box`, `rangeTo`, `rangeFrom`, `range`, `option`, `struct_`, `recAdt`, `recSelf`, `adtEnum`, `nonZero`, `float`, `unsupported` |
 | `UnOp` | 3 | `not`, `neg`, `ptrMetadata` |
 | `BinOp` | 26 | `add`, `addUnchecked`, `addWithOverflow`, `sub`, `subUnchecked`, `subWithOverflow`, `mul`, `mulUnchecked`, `mulWithOverflow`, `div`, `rem`, `bitXor`, `bitAnd`, `bitOr`, `shl`, `shlUnchecked`, `shr`, `shrUnchecked`, `eq`, `lt`, `le`, `ne`, `ge`, `gt`, `cmp`, `offset` |
-| `CastKind` | 6 | `intToInt`, `ptrToPtr`, `intToPtr`, `unsize`, `boxAsRef`, `unsupported` |
+| `CastKind` | 7 | `intToInt`, `ptrToPtr`, `intToPtr`, `unsize`, `boxAsRef`, `transmute`, `unsupported` |
 | `Rvalue` | 20 | `use`, `binaryOp`, `unaryOp`, `cast`, `discriminant`, `useRetag`, `ref`, `addressOf`, `fakeAddressOf`, `aggregateTuple`, `aggregateArray`, `repeat_`, `aggregateRangeTo`, `aggregateRangeFrom`, `aggregateRange`, `aggregateOption`, `aggregateStruct`, `aggregateAdtEnum`, `aggregateOrdering`, `unsupported` |
 | `StatementKind` | 6 | `assign`, `storageLive`, `storageDead`, `nop`, `placeMention`, `unsupported` |
 | `AssertKind` | 8 | `overflow`, `overflowNeg`, `divByZero`, `remByZero`, `boundsCheck`, `misalignedPtrDeref`, `nullPtrDeref`, `unsupported` |

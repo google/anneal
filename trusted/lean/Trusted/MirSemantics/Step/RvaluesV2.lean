@@ -47,7 +47,7 @@ noncomputable def evalOperandToSlotV2 (bodyLocals : List MirTy)
     match c.lit with
     | .scalar _ =>
       match (match c.ty with
-        | .nonZero _ _ => evalConstLitV2 c.ty c.lit
+        | .nonZero _ _ | .float _ => evalConstLitV2 c.ty c.lit
         | _ => evalConstLit c.ty c.lit) with
       | .ok v => .ok (c.ty, some v, locals, mem)
       | .error k => .error k
@@ -756,6 +756,34 @@ noncomputable def evalFakeAddressOfRvalueV2 (bodyLocals : List MirTy)
     | _, _ => .error .unsupported
   | _ => .error .unsupported
 
+/-- Return `true` when `CastKind::Transmute` from `srcTy` to `castTy` is a
+bit reinterpretation that Profile v2 executes: from an integer to a float of
+the same size or back (`u32`/`i32` and `f32`, `u64`/`i64` and `f64`). Every
+bit pattern is a valid value of both types. -/
+noncomputable def isBitsTransmutePairV2 : MirTy → MirTy → Bool
+  | .int w _, .float fw | .float fw, .int w _ => IntWidth.beq w fw.bitsWidth
+  | _, _ => false
+
+/-- Evaluate `CastKind::Transmute` of `srcVal : srcTy` to `castTy`, which
+"Reinterpret[s] the bits of the input as a different type"
+(`compiler/rustc_middle/src/mir/syntax.rs:1515`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): the result is the value of
+`castTy` whose bytes are the bytes of `srcVal`, as `encodeValV2` and
+`decodeValV2` lay them out. Only `isBitsTransmutePairV2` pairs are executed;
+every other transmute fails closed with `.unsupported`. -/
+noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
+    (castTy : MirTy) : Except FaultKind Val :=
+  if !isBitsTransmutePairV2 srcTy castTy then
+    .error .unsupported
+  else
+    match encodeValV2 profileV2TargetEndian srcTy srcVal with
+    | .error k => .error k
+    | .ok bytes =>
+      match decodeValV2 profileV2TargetEndian castTy bytes with
+      | .error k => .error k
+      | .ok none => .error .undefined
+      | .ok (some v) => .ok v
+
 /-- Evaluate `CastKind.boxAsRef`: the shared dereference `&*b` of a
 `Box<pt>` value, checking `refValidInMem mem .shared pt` of the result. -/
 noncomputable def evalCastKindV2 (mem : MemoryState) (dstTy srcTy : MirTy)
@@ -846,6 +874,8 @@ The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
 - `.cast .ptrToPtr` is `CastKind::PtrToPtr` (see `evalPtrToPtrCastV2`).
 - `.cast .boxAsRef` is the shared dereference `&*b` of a `Box` (see
   `evalCastKindV2`).
+- `.cast .transmute` is `CastKind::Transmute` between an integer and a float
+  of the same size (see `evalBitsTransmuteV2`).
 - `.cast .intToPtr` is `CastKind::PointerWithExposedProvenance` from `usize`.
   The result has no provenance, exactly as in the CTFE machine
   (`compiler/rustc_const_eval/src/interpret/machine.rs:743-746`):
@@ -1062,6 +1092,17 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
           else
             .ok (.slicePtr p (UInt64.ofNat len), locals1, mem1)
         | _, _, _ => .error .unsupported
+  | .cast .transmute opnd castTy =>
+    if !MirTy.beq dstTy castTy then
+      .error .unsupported
+    else
+      match evalOperandToSlotV2 bodyLocals locals mem opnd with
+      | .error k => .error k
+      | .ok (_, none, _, _) => .error .undefined
+      | .ok (srcTy, some v, locals1, mem1) =>
+        match evalBitsTransmuteV2 srcTy v castTy with
+        | .error k => .error k
+        | .ok res => .ok (res, locals1, mem1)
   | .cast .boxAsRef opnd castTy =>
     match evalOperandToSlotV2 bodyLocals locals mem opnd with
     | .error k => .error k

@@ -219,7 +219,7 @@ theorem layoutOfTy_aligned :
             | cons _ _ => unfold layoutOfTy at h; cases h
           | _ => unfold layoutOfTy at h; cases h
       | _ => unfold layoutOfTy at h; cases h
-  | .nonZero _ _, _, h | .str, _, h | .array _ _, _, h | .slice _, _, h
+  | .nonZero _ _, _, h | .float _, _, h | .str, _, h | .array _ _, _, h | .slice _, _, h
   | .rawPtr _ _, _, h | .ref _ _, _, h | .box _, _, h | .vec _, _, h
   | .option _, _, h | .rangeTo _, _, h | .rangeFrom _, _, h | .range _, _, h
   | .struct_ _ _, _, h | .adtEnum _ _, _, h | .recAdt _ _, _, h
@@ -251,6 +251,10 @@ private theorem layoutOfPtrOrRangeV2_aligned {ty : MirTy} {lay : LayoutData}
     unfold layoutOfPtrOrRangeV2 at h
     injection h with hEq; subst hEq
     cases w <;> (unfold intLayout specAlignOf; rfl)
+  | float w =>
+    unfold layoutOfPtrOrRangeV2 at h
+    injection h with hEq; subst hEq
+    cases w <;> (unfold FloatWidth.bitsWidth intLayout specAlignOf; rfl)
   | _ => unfold layoutOfPtrOrRangeV2 at h; cases h
 
 /-- Every Profile v2 array/struct/ADT/handle layout
@@ -335,7 +339,7 @@ theorem layoutOfArrayV2_aligned :
       dsimp only
       exact (nat_beq_iff _ 0).mp
         (bool_and_right (bool_and_left hHead))
-  | .bool, lay, h | .int _ _, lay, h | .nonZero _ _, lay, h | .unit, lay, h | .never, lay, h
+  | .bool, lay, h | .int _ _, lay, h | .nonZero _ _, lay, h | .float _, lay, h | .unit, lay, h | .never, lay, h
   | .char, lay, h | .str, lay, h | .ordering, lay, h | .enum _, lay, h
   | .slice _, lay, h | .rawPtr _ _, lay, h | .ref _ _, lay, h
   | .rangeTo _, lay, h | .rangeFrom _, lay, h | .range _, lay, h
@@ -404,7 +408,7 @@ theorem layoutOfTyV2_aligned {ty : MirTy} {lay : LayoutData}
     | struct_ _ _ | recAdt _ _ | adtEnum _ _ =>
       dsimp only at h; exact layoutOfArrayV2_aligned h
     | recSelf _ => dsimp only at h; cases h
-    | bool | int _ _ | nonZero _ _ | unit | never | char | str | ordering | enum _
+    | bool | int _ _ | nonZero _ _ | float _ | unit | never | char | str | ordering | enum _
     | slice _ | rawPtr _ _ | ref _ _ | rangeTo _ | rangeFrom _ | range _
     | tuple _ | unsupported =>
       dsimp only at h; exact layoutOfPtrOrRangeV2_aligned h

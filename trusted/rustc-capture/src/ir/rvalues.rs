@@ -134,6 +134,12 @@ pub enum CastKind {
     // lowering.
     BoxAsRawPtr,
     BoxAsRef,
+    /// `CastKind::Transmute` ("Reinterpret the bits of the input as a
+    /// different type."). [`check_cast_types`] admits it only between an
+    /// integer and a float of the same size, matching
+    /// `Trusted.MirSemantics.isBitsTransmutePairV2`.
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1515-L1519
+    Transmute,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -622,6 +628,14 @@ pub(super) fn check_cast_types(kind: CastKind, src_ty: &Ty, cast_ty: &Ty, dst_ty
                 pointee: dst_pt,
             },
         ) if src_pt == dst_pt => Ok(()),
+        // Every bit pattern is a valid integer and a valid float, so a
+        // same-size transmute between them never fails validity.
+        (CastKind::Transmute, Ty::Int(ity), Ty::Float { width })
+        | (CastKind::Transmute, Ty::Float { width }, Ty::Int(ity))
+            if ity.width == width.bits_width() =>
+        {
+            Ok(())
+        }
         _ => Err(format!(
             "unsupported cast {kind:?} from {src_ty:?} to {cast_ty:?}"
         )),

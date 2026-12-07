@@ -347,11 +347,13 @@ pub struct D14(f64);
 macro_rules! nest { ($a:ident, $b:ident) => { pub struct $a($b); }; }
 nest!(D13, D14); nest!(D12, D13); nest!(D11, D12); nest!(D10, D11); nest!(D9, D10); nest!(D8, D9);
 nest!(D7, D8); nest!(D6, D7); nest!(D5, D6); nest!(D4, D5); nest!(D3, D4); nest!(D2, D3); nest!(D1, D2);
-pub fn bad_deep_float(x: &D1) -> &D1 { x }
+pub fn deep_float_struct_ref(x: &D1) -> &D1 { x }
 type B2<T> = Box<Box<T>>; type B4<T> = B2<B2<T>>;
 pub fn bad_deep_box_ptr(x: B4<B4<Box<*const u8>>>) -> usize { core::mem::size_of_val(&x) }
 
-pub fn bad_float(x: f64) -> f64 { x }
+pub fn ok_float_copy(x: f64) -> f64 { x }
+pub fn ok_float_tuple_ref(p: &(f32, u32)) -> u32 { p.1 }
+pub fn ok_float_slice_len(s: &[f32]) -> bool { s.is_empty() }
 pub fn bad_union(x: MaybeUninit<u8>) -> MaybeUninit<u8> { x }
 pub fn bad_over_enum(e: Over) -> Over { e }
 pub fn ok_zero_enum(e: Zero) -> ! { match e {} }
@@ -404,6 +406,7 @@ pub fn bad_ref_ref_str<'a>(s: &'a &'a str) -> usize { s.len() }
 pub fn bad_ref_ref_mut_str<'a>(s: &'a &'a mut str) -> usize { s.len() }
 pub fn bad_ref_ref_slice<'a>(s: &'a &'a [u8]) -> usize { s.len() }
 pub fn bad_ref_ref_float_slice<'a>(s: &'a &'a [f64]) -> usize { s.len() }
+pub fn bad_float_neg(x: f32) -> f32 { -x }
 pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s.len() }
 "#;
     let x = Ctx::new("ty");
@@ -430,14 +433,15 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "ok_nested_mut_slice_local",
         "ok_prim_tuple_ref",
         "ok_prim_tuple_array",
+        "ok_float_copy",
+        "deep_float_struct_ref",
+        "ok_float_tuple_ref",
+        "ok_float_slice_len",
     ] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
     }
     for (b, ns) in [
-        (
-            "ty_floats",
-            &["bad_float", "bad_deep_float", "bad_ref_raw_float", "bad_ref_ref_float_slice"][..],
-        ),
+        ("ty_floats", &["bad_float_neg"][..]),
         ("ty_union", &["bad_union"]),
         (
             "ty_enum_with_payload_or_uninhabited_or_overaligned",

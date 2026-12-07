@@ -863,6 +863,29 @@ Capture refuses calls of `std::rt::begin_panic` and `std::panic::panic_any`
 outright, because their caller locations depend on the build. Panic hooks and
 handlers themselves remain unverified as described above.
 
+### `f32` and `f64` as opaque bit patterns
+
+Profile v2 admits `f32` and `f64` (`MirTy.float`) only as fixed-size data
+whose value is its raw IEEE 754 bit pattern, stored like the unsigned integer
+of the same width (`u32` or `u64`). Every bit pattern is a valid value,
+including every NaN payload, and float bytes carry no provenance. Capture
+checks that `tcx.layout_of` gives each float type the size and alignment of
+that integer. The model executes only the operations that never interpret the
+bits, and each one preserves them exactly: moves, copies, reads and writes
+through admitted pointers, fields of admitted aggregates, constants (whose
+literal is the compiler's exact bit pattern), and `CastKind::Transmute`
+between a float and an integer of the same size (`u32`/`i32` and `f32`,
+`u64`/`i64` and `f64`), which `evalBitsTransmuteV2` defines as encoding the
+operand's bytes and decoding them at the target type.
+
+Every operation that does interpret the bits stays refused, both in capture
+and in Lean (`isPrimitiveReadableTy` and `isIntLikeTy` reject `MirTy.float`):
+float arithmetic and negation, comparisons, `as` casts to or from integers and
+between float types, every other transmute, float intrinsics, and calls such
+as `f32::to_bits`. Rounding modes, NaN payload propagation, and the
+nondeterministic NaN results that Rust allows for arithmetic are therefore
+never modeled, so no proof can depend on them. `f16` and `f128` stay refused.
+
 ### Sysroot calls that run a captured callee (`callVia`)
 
 `TerminatorKind.callVia` models a direct call of a sysroot function whose

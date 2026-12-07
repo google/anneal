@@ -418,7 +418,7 @@ private theorem isSupportedV2LocalTy_box_of_owned {pt : MirTy}
     isSupportedV2LocalTy (.box pt) = true := by
   cases pt with
   | slice _ => cases hUnsized
-  | bool | int _ _ | nonZero _ _ | unit | never | char | str | ordering | enum _
+  | bool | int _ _ | nonZero _ _ | float _ | unit | never | char | str | ordering | enum _
   | array _ _ | rawPtr _ _ | ref _ _ | box _ | vec _ | option _
   | rangeTo _ | rangeFrom _ | range _ | tuple _ | struct_ _ _
   | adtEnum _ _ | recAdt _ _ | recSelf _ | unsupported =>
@@ -441,7 +441,7 @@ private theorem evalCastKindV2_boxAsRef_sized {mem : MemoryState} {pt : MirTy}
   rw [hNotPt, ite_false_of (fun hc => by cases hc)]
   cases pt with
   | slice _ | str => cases hUnsized
-  | bool | int _ _ | nonZero _ _ | unit | never | char | ordering | enum _
+  | bool | int _ _ | nonZero _ _ | float _ | unit | never | char | ordering | enum _
   | array _ _ | rawPtr _ _ | ref _ _ | box _ | vec _ | option _
   | rangeTo _ | rangeFrom _ | range _ | tuple _ | struct_ _ _
   | adtEnum _ _ | recAdt _ _ | recSelf _ | unsupported =>
@@ -1567,7 +1567,7 @@ theorem allocCall_boxDeref_sized_ok {m : MemoryState} {reqMut : Mutability}
   rw [hBpt, hBLen]
   cases hMatch : pointee with
   | slice _ | str => rw [hMatch] at hSized; cases hSized
-  | bool | int _ _ | nonZero _ _ | unit | never | char | ordering | enum _
+  | bool | int _ _ | nonZero _ _ | float _ | unit | never | char | ordering | enum _
   | array _ _ | rawPtr _ _ | ref _ _ | box _ | vec _ | option _
   | rangeTo _ | rangeFrom _ | range _ | tuple _ | struct_ _ _
   | adtEnum _ _ | recAdt _ _ | recSelf _ | unsupported =>

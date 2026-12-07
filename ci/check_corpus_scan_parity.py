@@ -168,7 +168,7 @@ pub fn helper_safe(x: u32) -> u32 { x ^ 1 }
 pub fn litmus_calls_safe(x: u32) -> u32 { helper_safe(x) }
 pub unsafe fn helper_unsafe(x: u32) -> u32 { x ^ 1 }
 pub fn litmus_calls_unsafe(x: u32) -> u32 { unsafe { helper_unsafe(x) } }
-pub fn litmus_float_refused(x: f32) -> f32 { x }
+pub fn litmus_float_refused(x: f32) -> f32 { x * 2.0 }
 """
 
 

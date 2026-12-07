@@ -10,7 +10,7 @@ pub fn zero() -> u64 {
     0
 }
 
-pub fn unsupported(value: f64) -> usize {
+pub fn unsupported(value: fn()) -> usize {
     let _ = value;
     0
 }

@@ -620,6 +620,9 @@ fn render_ir_ty(ty: &Ty) -> String {
             int_width_name(ity.width),
             bool_lit(ity.signed)
         ),
+        Ty::Float { width } => {
+            format!("(Trusted.MirAst.MirTy.float Trusted.MirAst.FloatWidth.{})", width.lean_name())
+        }
         Ty::Tuple { fields } => {
             format!("(Trusted.MirAst.MirTy.tuple {})", balanced_list(fields, render_ir_ty))
         }
@@ -1041,6 +1044,7 @@ fn cast_kind_name(kind: CastKind) -> &'static str {
         CastKind::Unsize => "unsize",
         CastKind::BoxAsRawPtr => "unsupported",
         CastKind::BoxAsRef => "boxAsRef",
+        CastKind::Transmute => "transmute",
     }
 }
 

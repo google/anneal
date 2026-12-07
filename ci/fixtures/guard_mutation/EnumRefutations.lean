@@ -756,4 +756,13 @@ theorem refute_enum_v2_nested_str_shared_only :
     isSupportedV2LocalTy (.ref .shared (.ref .shared .str)) = true :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `enum_v2_check_val_float_width`: `checkValV2` accepts a `MirTy.float`
+value only as an unsigned scalar of the float's bit width. -/
+theorem refute_enum_v2_check_val_float_width :
+    checkValV2 (.scalar ⟨.i8, false, BitVec.ofNat 128 0⟩) (.float .f32) = false ∧
+    checkValV2 (.scalar ⟨.i64, false, BitVec.ofNat 128 0⟩) (.float .f32) = false ∧
+    checkValV2 (.scalar ⟨.i32, false, BitVec.ofNat 128 0xff800001⟩)
+        (.float .f32) = true :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

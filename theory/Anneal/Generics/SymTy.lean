@@ -53,7 +53,7 @@ mutual
   satisfy `copyOkV2`; `false` for `&mut`, `Box`, `Vec`, `Range`/`RangeFrom`,
   `.recAdt`, `.recSelf`, unsized `.slice`/`.str`, and `.unsupported`. -/
   noncomputable def copyOkV2 : MirTy → Bool
-    | .bool | .int _ _ | .nonZero _ _ | .unit | .never | .char | .ordering | .enum _ => true
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .ordering | .enum _ => true
     | .ref .shared _ | .rawPtr _ _ => true
     | .ref .mut _ => false
     | .array elem _ => copyOkV2 elem

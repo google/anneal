@@ -325,14 +325,14 @@ target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2DataTy rejects overflow pairs as pointees or array elements"
 anchor = '''
   noncomputable def isSupportedV2DataTy : MirTy → Bool
-    | .nonZero _ _ => true
+    | .nonZero _ _ | .float _ => true
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
     | .adtEnum _ vs => isSupportedV2DataTyList vs
     | ty => !isOverflowPairTy ty && isSupportedScalarOrUnitTy ty'''
 replacement = '''
   noncomputable def isSupportedV2DataTy : MirTy → Bool
-    | .nonZero _ _ => true
+    | .nonZero _ _ | .float _ => true
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
     | .adtEnum _ vs => isSupportedV2DataTyList vs
@@ -776,3 +776,14 @@ replacement = "    | .rawPtr _ (.slice _) => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_ptr_or_ref_struct_field_arms"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_check_val_float_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "checkValV2 accepts MirTy.float values only at the float's unsigned bit width"
+anchor = "    | .scalar sv, .float w => checkVal (.scalar sv) (.int w.bitsWidth false)"
+replacement = "    | .scalar _, .float _ => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_check_val_float_width"
+needs_wf_helper = true

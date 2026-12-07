@@ -762,7 +762,7 @@ wildcards). -/
   | .recAdt _ _ => false
   | .recSelf _ => false
   | .adtEnum _ _ => false
-  | .nonZero _ _ => false
+  | .nonZero _ _ | .float _ => false
   | .unsupported => false
 
 theorem eq_int_unsigned_of_isUnsignedIntTy {w : IntWidth} {ty : MirTy}
@@ -797,7 +797,7 @@ theorem eq_int_unsigned_of_isUnsignedIntTy {w : IntWidth} {ty : MirTy}
   | recAdt _ _ => nomatch h
   | recSelf _ => nomatch h
   | adtEnum _ _ => nomatch h
-  | nonZero _ _ => nomatch h
+  | nonZero _ _ | float _ => nomatch h
   | unsupported => nomatch h
 
 /-- Computable `stmtHasStorageMarker` mirror (zero wildcards). -/

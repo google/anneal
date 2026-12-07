@@ -133,7 +133,7 @@ and index locals differ from `dstLid`. -/
                                 | .rawPtr _ _ | .slice _ | .array _ _ | .vec _
                                 | .box _ | .rangeTo _ | .rangeFrom _ | .range _
                                 | .option _ | .struct_ _ _ | .recAdt _ _
-                                | .recSelf _ | .nonZero _ _ | .adtEnum _ _ | .unsupported =>
+                                | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported =>
                                   false
                           | .deref | .field _ _ | .downcast _ | .unsupported =>
                             false
@@ -175,7 +175,7 @@ and index locals differ from `dstLid`. -/
   | .cast kind _ _ =>
     match kind with
     | .intToInt | .ptrToPtr => true
-    | .intToPtr | .unsize | .boxAsRef | .unsupported => false
+    | .intToPtr | .unsize | .boxAsRef | .transmute | .unsupported => false
   | .discriminant p => p.projection.isEmpty || isSingleDerefProj p.projection
   | .aggregateTuple fields =>
     isZstCopyReprV2 (copyReprOfTyV2 dstTy) ||

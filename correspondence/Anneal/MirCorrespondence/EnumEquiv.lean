@@ -669,7 +669,7 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
   cases ty with
   | unit | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _
   | array _ _ | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
     cases lit <;> rfl
   | char =>
     cases lit with
@@ -886,7 +886,7 @@ theorem checkRefVal_eq (v : Val) (ty : MirTy) :
       cases ty with
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
-      | adtEnum _ _ | nonZero _ _
+      | adtEnum _ _ | nonZero _ _ | float _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
       | unsupported =>
         dsimp only [checkRefVal, checkVal, Val.ty?]
@@ -2117,7 +2117,7 @@ private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
               subst h_rv_eq
               let ⟨h_did, h_demp⟩ := decodePlace_inv h_d
               cases k with
-              | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef => rfl
+              | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef | transmute => rfl
               | intToInt =>
                 dsimp only [refCastStmtOk, castStmtOk]
                 rw [h_demp, h_did, h_t]

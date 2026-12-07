@@ -86,6 +86,10 @@ pub(super) fn lean_ty(ty: &Value) -> Result<String, String> {
             int_width(ty, "width")?,
             json_bool(ty, "signed")?
         ),
+        "float" => match ty.get("width").and_then(Value::as_str) {
+            Some(w @ ("f32" | "f64")) => format!("(MirTy.float FloatWidth.{w})"),
+            _ => return Err("float has no valid width".into()),
+        },
         "overflow_pair" => format!(
             "(MirTy.tuple [(MirTy.int IntWidth.{} {}), MirTy.bool])",
             int_width(ty, "width")?,

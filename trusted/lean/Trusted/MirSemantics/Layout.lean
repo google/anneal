@@ -187,6 +187,10 @@ noncomputable abbrev layoutOfPtrOrRangeV2 : MirTy → Option LayoutData
     if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
   | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => some ⟨8, 3⟩
   | .nonZero w _ => some (intLayout w)
+  -- `f32` and `f64` have the size and natural alignment of `u32` and `u64`;
+  -- the capture adapter checks both against `tcx.layout_of` for every float
+  -- type it admits.
+  | .float w => some (intLayout w.bitsWidth)
   | _ => none
 
 /-- Exclusive upper bound on the size of a Profile v2 struct layout on 64-bit

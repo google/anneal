@@ -149,7 +149,7 @@ private theorem openLiveUninitSlot_slotRel (prog : OpenProgram)
       | bool | int _ _ | never | char | ordering | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _ | array _ _
       | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
           exact .inr (.inl ⟨rfl, rfl⟩)
   | none =>
       cases hM : eraseOpenTy
@@ -167,7 +167,7 @@ private theorem openLiveUninitSlot_slotRel (prog : OpenProgram)
       | bool | int _ _ | never | char | ordering | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _ | array _ _
       | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
           exact .inr (.inl ⟨rfl, rfl⟩)
 
 private theorem localsRel_getElem? (prog : OpenProgram) (σ : List OpenMirTy) :
@@ -1701,6 +1701,9 @@ mutual
         dsimp only [MirTy.beq]
         rw [intWidth_beq_self w, beq_self_eq_true s]
         rfl
+    | .float w => by
+        dsimp only [MirTy.beq]
+        cases w <;> rfl
 
   private theorem mirTyList_beq_self :
       ∀ fs : List MirTy, MirTy.beqList fs fs = true
@@ -2546,7 +2549,7 @@ private theorem openStep_assign_sim (prog : OpenProgram)
                                           rfl, hOMem, hRel₂⟩
           | cast kind opnd castTy =>
               cases kind with
-              | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef =>
+              | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef | transmute =>
                   exact False.elim (hNoFault .unsupported rfl)
               | intToInt =>
                   dsimp only at hNoFault

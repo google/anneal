@@ -66,6 +66,7 @@ fn is_sized_no_ref<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     }
     match *t.kind() {
         ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => true,
+        ty::Float(f) if matches!(f.bit_width(), 32 | 64) => true,
         ty::Tuple(ts) => ts.is_empty(),
         ty::Adt(adt, args) if is_ordering_enum(tcx, adt, args) => true,
         ty::Adt(adt, args) if adt.did().is_local() && args.is_empty() && adt.is_enum() => {

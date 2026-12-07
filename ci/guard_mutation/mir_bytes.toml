@@ -1804,3 +1804,18 @@ replacement = """
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_eval_const_lit_nonzero_zero"
 sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_v2_eval_const_lit_float_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "evalConstLitV2 refuses MirTy.float literals wider than the float"
+anchor = """
+    if truncateBits w.bitsWidth bits != bits then
+      .error .unsupported"""
+replacement = """
+    if false then
+      .error .unsupported"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_eval_const_lit_float_width"
+sanity_module = "PositiveSanity"

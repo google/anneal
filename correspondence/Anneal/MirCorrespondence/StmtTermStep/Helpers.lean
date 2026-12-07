@@ -777,7 +777,7 @@ theorem updateCacheLoop_rvalueCacheTouch (dstId : LocalId) (rv : Rvalue)
       dsimp only [rvalueCacheTouch]
       rw [h_f]
       exact updateCacheLoop_operandCacheTouch (cacheTouch cache dstId) op
-    | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef =>
+    | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef | transmute =>
       change updateCacheLoop (fun _ => false) 0 (cacheTouch cache dstId) =
         cacheTouch cache dstId
       exact updateCacheLoop_false _ 0 _ (fun _ _ => rfl)

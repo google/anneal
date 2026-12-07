@@ -324,7 +324,7 @@ theorem layoutOfTy_props (ty : MirTy) (lay : MirSemantics.LayoutData)
       | _ => dsimp only [layoutOfTy] at h; cases h
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
   | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
     dsimp only [layoutOfTy] at h; cases h
 
 /-- Every zero-sized `MirTy` layout admitted by `layoutOfTy` (`.unit`,
@@ -375,7 +375,7 @@ theorem zst_day1_alignLog2_zero (ty : MirTy) (lay : MirSemantics.LayoutData)
       | _ => dsimp only [layoutOfTy] at h; cases h
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
   | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
     dsimp only [layoutOfTy] at h; cases h
 
 /-- `Trusted.MirSemantics.readBytes` at `size = 0` resolves the allocation
@@ -2524,7 +2524,7 @@ theorem refValidInMem_slice_general_spec
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | option _ | range _ | unsupported | box _ | vec _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
         dsimp only at h_rv
         let ⟨h_inh, h_lt, h_none, h_some⟩ := h_other h_rv
         exact ⟨h_sz_true, h_inh, lay, rfl, h_lt, h_none, h_some⟩
@@ -2735,7 +2735,7 @@ theorem evalRefRvalueV2_requires_refValidInMem
               | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
               | rangeFrom _ | unsupported | option _ | range _ | box _
               | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-              | nonZero _ _ =>
+              | nonZero _ _ | float _ =>
                 dsimp only at h_ref; cases h_ref
             | immediate optVal =>
               rw [h_sl] at h_ref
@@ -2774,7 +2774,7 @@ theorem evalRefRvalueV2_requires_refValidInMem
               | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
               | rangeFrom _ | unsupported | option _ | range _ | box _
               | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-              | nonZero _ _ =>
+              | nonZero _ _ | float _ =>
                 dsimp only at h_ref; cases h_ref
             | indirect mplace =>
               rw [h_sl] at h_ref
@@ -2818,7 +2818,7 @@ theorem evalRefRvalueV2_requires_refValidInMem
               | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
               | rangeFrom _ | unsupported | option _ | range _ | box _
               | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-              | nonZero _ _ =>
+              | nonZero _ _ | float _ =>
                 dsimp only at h_ref; cases h_ref
     | field _ _ | constantIndex _ _ _ | unsupported | downcast _ | index _ =>
       rw [h_proj] at h_ref
@@ -2879,17 +2879,17 @@ theorem execCoreCallOp_sliceGetUncheckedRangeTo_spec
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
         dsimp only at h_op; cases h_op
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | str | array _ _ | rangeTo _ | rangeFrom _
     | unsupported | option _ | range _ | box _ | vec _
-    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
       dsimp only at h_op; cases h_op
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
     dsimp only at h_op; cases h_op
 
 /-- `execCoreCallOp .sliceGetUncheckedRangeFrom` rejects `.shared -> .mut`
@@ -2946,17 +2946,17 @@ theorem execCoreCallOp_sliceGetUncheckedRangeFrom_spec
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
         dsimp only at h_op; cases h_op
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | str | array _ _ | rangeTo _ | rangeFrom _
     | unsupported | option _ | range _ | box _ | vec _
-    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
       dsimp only at h_op; cases h_op
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
     dsimp only at h_op; cases h_op
 
 /-- `execCoreCallOp .sliceLen` validates the slice reference via
@@ -3158,7 +3158,7 @@ theorem aggregateTuple_evalRvalueV2_preserves_checkValV2
   | bool | int _ _ | never | char | ordering | enum _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
     dsimp only at h_ev; cases h_ev
 
 /-- Every successful `writePlaceDestV2` (used by both `evalStatementV2 .assign`
@@ -3291,7 +3291,7 @@ theorem resolvePlaceDestV2_deref_requires_mut_ptr
         | bool | int _ _ | unit | never | char | ordering | enum _
         | tuple _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
         | unsupported | option _ | range _ | box _ | vec _
-        | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+        | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
           cases h_res
       | partialTuple _ | movedEnumDiscr _ =>
         rw [h_sl] at h_res
@@ -3315,7 +3315,7 @@ theorem resolvePlaceDestV2_deref_requires_mut_ptr
         | bool | int _ _ | unit | never | char | ordering | enum _
         | tuple _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
         | unsupported | option _ | range _ | box _ | vec _
-        | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ =>
+        | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
           cases h_res
 
 /-- Any `.deref` store accepted by `writePlaceV2` must originate from a
@@ -3575,7 +3575,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
             | vec _ | box _ | struct_ _ _
             | recAdt _ _
             | recSelf _
-            | adtEnum _ _ | nonZero _ _
+            | adtEnum _ _ | nonZero _ _ | float _
             | unsupported =>
               cases h_sl : MirSemantics.getElem? frame.locals dst.localId <;>
                 (rw [h_sl] at h_t; cases h_t)

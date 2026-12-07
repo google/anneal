@@ -213,8 +213,8 @@ fn refuses_unmodeled_generic_local_adts() {
             "unsupported-payload",
             "--select=selected",
             "pub enum U<T> { A(T), N }\n\
-             pub fn selected(u: &U<f32>) -> u8 { match u { U::A(_) => 1, U::N => 0 } }\n",
-            "f32",
+             pub fn selected(u: &U<fn()>) -> u8 { match u { U::A(_) => 1, U::N => 0 } }\n",
+            "fn()",
         ),
         (
             "nested-instantiation",

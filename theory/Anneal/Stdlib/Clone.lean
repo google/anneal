@@ -269,7 +269,7 @@ theorem coreCall_scalarClone_nonPrim_unsupported {m : MemoryState}
   | unit | never | ordering | enum _ | array _ _ | tuple _ | ref _ _ | rawPtr _ _
   | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
   | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ | unsupported => rfl
+  | nonZero _ _ | float _ | unsupported => rfl
 
 /-- `CoreCallOp.scalarClone` fails closed `.unsupported` on `&mut` receivers.
 -/
@@ -306,7 +306,7 @@ theorem coreCall_scalarClone_mismatch_unsupported {m : MemoryState}
     | unit | never | ordering | enum _ | array _ _ | tuple _ | ref _ _
     | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
     | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | nonZero _ _ | unsupported => rfl
+    | adtEnum _ _ | nonZero _ _ | float _ | unsupported => rfl
   | inr hDst =>
     cases ty with
     | bool =>
@@ -324,7 +324,7 @@ theorem coreCall_scalarClone_mismatch_unsupported {m : MemoryState}
     | unit | never | ordering | enum _ | array _ _ | tuple _ | ref _ _
     | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
     | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | nonZero _ _ | unsupported => rfl
+    | adtEnum _ _ | nonZero _ _ | float _ | unsupported => rfl
 
 /-! ## Pure-MIR `Clone::clone` Models (Zero `CoreCallOp`) -/
 

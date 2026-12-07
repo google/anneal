@@ -2256,4 +2256,14 @@ theorem refute_bytes_v2_ref_valid_nested_slice_outer_alias :
         (.ptr ⟨some 5, 0, .isize⟩) = .ok () :=
   ⟨rfl, rfl⟩
 
+/-- Guard `bytes_v2_eval_const_lit_float_width`: `evalConstLitV2` refuses a
+`MirTy.float` literal wider than the float, and keeps an in-range bit pattern
+(here a quiet NaN) exactly. -/
+theorem refute_bytes_v2_eval_const_lit_float_width :
+    evalConstLitV2 (.float .f32) (.scalar (BitVec.ofNat 128 0x100000000)) =
+      .error .unsupported ∧
+    evalConstLitV2 (.float .f32) (.scalar (BitVec.ofNat 128 0x7fc00001)) =
+      .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 0x7fc00001⟩) :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

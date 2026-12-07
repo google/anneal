@@ -904,8 +904,8 @@ mutual
     | .array elem n => !Nat.beq n 0 && tyNeedsDropV2 elem
     | .slice elem | .option elem | .rangeTo elem | .rangeFrom elem
     | .range elem => tyNeedsDropV2 elem
-    | .bool | .int _ _ | .nonZero _ _ | .unit | .never | .char | .ordering | .enum _
-    | .str | .ref _ _ | .rawPtr _ _ => false
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
+    | .ordering | .enum _ | .str | .ref _ _ | .rawPtr _ _ => false
 
   noncomputable def tyNeedsDropV2List : List MirTy → Bool
     | [] => false

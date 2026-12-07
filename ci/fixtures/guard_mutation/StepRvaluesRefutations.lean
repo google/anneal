@@ -1056,4 +1056,16 @@ theorem refute_step_v2_offset_rhs_int_ty :
      | _ => False) :=
   trivial
 
+/-- Guard `step_v2_bits_transmute_same_width`: `CastKind::Transmute` executes
+only between an integer and a float of the same width (here `usize` and `f64`,
+which have the same size but are not admitted, are refused), while `u32` to
+`f32` reinterprets a signaling NaN bit pattern exactly. -/
+theorem refute_step_v2_bits_transmute_same_width :
+    isBitsTransmutePairV2 (.int .isize false) (.float .f64) = false ∧
+    isBitsTransmutePairV2 (.int .i64 false) (.float .f32) = false ∧
+    evalBitsTransmuteV2 (.int .i32 false)
+        (.scalar ⟨.i32, false, BitVec.ofNat 128 0x7f800001⟩) (.float .f32) =
+      .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 0x7f800001⟩) :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

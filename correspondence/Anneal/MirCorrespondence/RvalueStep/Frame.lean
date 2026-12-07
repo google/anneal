@@ -74,7 +74,7 @@ theorem slotToMiriLocalValue_liveUninit (ty : MirTy) :
   | bool | int _ _ | never | char | ordering | tuple _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
   | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ => rfl
+  | nonZero _ _ | float _ => rfl
   | enum ety =>
     dsimp only [liveUninitSlot]
     cases h_zst : isZstEnumTy ety with
@@ -103,7 +103,7 @@ theorem refLayoutDataForTy_isUnsized (ty : MirTy) :
   | bool | unit | never | char | ordering | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
   | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ => rfl
+  | nonZero _ _ | float _ => rfl
   | enum ety =>
     dsimp only [refLayoutDataForTy, refAsEnumTy?, refEnumLayoutData]
     cases ety.tagRepr <;> rfl

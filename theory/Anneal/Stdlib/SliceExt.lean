@@ -1540,7 +1540,7 @@ theorem ptrAddInMem_preserves_meta {m : MemoryState} {elemSize count : Nat}
 private theorem tyHasHeapHandleV2_of_sizedNoRef :
     ∀ {elem : MirTy}, isSizedNoRefV2Ty elem = true →
       tyHasHeapHandleV2 elem = false
-  | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .char, _ | .ordering, _
+  | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .char, _ | .ordering, _
   | .unit, _ | .never, _ | .enum _, _ => rfl
   | .option _, h => by
     unfold isSizedNoRefV2Ty at h
@@ -1558,13 +1558,13 @@ private theorem isUnsizedTy_of_sizedNoRef {elem : MirTy}
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
   | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-  | adtEnum _ _ | nonZero _ _ | unsupported => rfl
+  | adtEnum _ _ | nonZero _ _ | float _ | unsupported => rfl
 
 private theorem isSupportedV2LocalTy_ref_of_sizedNoRef {muta : Mutability}
     {elem : MirTy} (hElem : isSizedNoRefV2Ty elem = true) :
     isSupportedV2LocalTy (.ref muta elem) = true := by
   cases elem with
-  | bool | int _ _ | nonZero _ _ | char | ordering | unit | never =>
+  | bool | int _ _ | nonZero _ _ | float _ | char | ordering | unit | never =>
     cases muta <;> rfl
   | enum ety =>
     cases muta <;> (
@@ -1585,7 +1585,7 @@ private theorem tyHasNestedHeapHandleV2_ref_of_sizedNoRef {muta : Mutability}
     {elem : MirTy} (hElem : isSizedNoRefV2Ty elem = true) :
     tyHasNestedHeapHandleV2 (.ref muta elem) = false := by
   cases elem with
-  | bool | int _ _ | nonZero _ _ | char | ordering | unit | never
+  | bool | int _ _ | nonZero _ _ | float _ | char | ordering | unit | never
   | enum _ => rfl
   | option inner =>
     change tyHasHeapHandleV2 (.option inner) = false
@@ -1599,7 +1599,7 @@ private theorem refAllocIds_ref_ptr_of_sizedNoRef {muta : Mutability}
     refAllocIds (.ref muta elem) (.ptr p) =
       match p.allocId with | some aid => [aid] | none => [] := by
   cases elem with
-  | bool | int _ _ | nonZero _ _ | char | ordering | unit | never
+  | bool | int _ _ | nonZero _ _ | float _ | char | ordering | unit | never
   | enum _ | option _ => rfl
   | tuple _ | array _ _ | vec _ | box _ | ref _ _ | rawPtr _ _ | slice _
   | unsupported | str | rangeTo _ | rangeFrom _ | range _ | struct_ _ _
@@ -1661,7 +1661,7 @@ private theorem refAccessSpans_ref_ptr_of_sizedNoRef {muta : Mutability}
         [(Mutability.beq muta .mut, aid, p.offsetBytes.toNat, lay.size)]
       | _, _ => [] := by
   cases elem with
-  | bool | int _ _ | nonZero _ _ | char | ordering | unit | never
+  | bool | int _ _ | nonZero _ _ | float _ | char | ordering | unit | never
   | enum _ | option _ => rfl
   | tuple _ | array _ _ | vec _ | box _ | ref _ _ | rawPtr _ _ | slice _
   | unsupported | str | rangeTo _ | rangeFrom _ | range _ | struct_ _ _

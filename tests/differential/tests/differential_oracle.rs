@@ -495,6 +495,8 @@ mod stage2_auth_probe;
 mod static_closure_probes;
 #[path = "differential_oracle/stage2_shrinker.rs"]
 mod stage2_shrinker;
+#[path = "differential_oracle/float_scalar_probes.rs"]
+mod float_scalar_probes;
 
 #[test]
 fn stage2_shrinker_live_broken_oracle_reaches_1_minimal() {
@@ -559,4 +561,9 @@ fn rvalues_v2_widening_differential_probes_pass_live() {
 #[test]
 fn static_closure_differential_probes_pass_live() {
     static_closure_probes::static_closure_differential_probes_pass_live();
+}
+
+#[test]
+fn float_scalar_differential_probes_pass_live() {
+    float_scalar_probes::float_scalar_differential_probes_pass_live();
 }

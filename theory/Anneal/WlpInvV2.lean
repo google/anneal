@@ -183,6 +183,17 @@ theorem evalOperandToSlotV2_const_scalar {bl : List MirTy}
         rw [hC] at h
         cases h
         exact ⟨v, rfl, rfl, rfl, rfl, rfl⟩
+    | float w =>
+      unfold evalOperandToSlotV2 at h
+      dsimp only at h
+      cases hC : evalConstLitV2 (.float w) (.scalar bits) with
+      | error e =>
+        rw [hC] at h
+        cases h
+      | ok v =>
+        rw [hC] at h
+        cases h
+        exact ⟨v, rfl, rfl, rfl, rfl, rfl⟩
     | _ =>
       unfold evalOperandToSlotV2 at h
       dsimp only at h

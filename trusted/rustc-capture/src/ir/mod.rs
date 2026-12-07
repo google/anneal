@@ -33,7 +33,8 @@ pub use terminators::{
     UnwindAction, UnwindTerminateReason,
 };
 pub use types::{
-    AdtEnumTy, AdtTagEncoding, ConstLit, EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability,
+    AdtEnumTy, AdtTagEncoding, ConstLit, EnumTagRepr, EnumTy, FloatWidth, IntTy, IntWidth,
+    Mutability,
     OptionHandleNicheKind, RodataByte, StructTy, Ty, check_niche_option_handle_layout,
     check_enum_instance_ids, check_synthetic_struct_ids, check_vec_layout, synthetic_struct_id,
     validate_constant,

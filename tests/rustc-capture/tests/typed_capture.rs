@@ -208,7 +208,7 @@ fn typed_options_do_not_select_typed_mode_without_the_subcommand() {
 fn selected_capture_keeps_unselected_unsupported_items_in_the_census() {
     let fixture = Capture::new(
         b"pub fn selected(value: u64) -> u64 { value }\n\
-          pub fn unsupported(value: f64) -> f64 { value }\n",
+          pub fn unsupported(value: f64) -> f64 { value * 2.0 }\n",
     );
     let output = fixture.selected_command().output().expect("capture selected supported function");
     assert!(output.status.success(), "{output:?}");
@@ -235,7 +235,7 @@ fn selected_capture_keeps_unselected_unsupported_items_in_the_census() {
 fn whole_crate_capture_refuses_an_unsupported_function() {
     let fixture = Capture::new(
         b"pub fn selected(value: u64) -> u64 { value }\n\
-          pub fn unsupported(value: f64) -> f64 { value }\n",
+          pub fn unsupported(value: f64) -> f64 { value * 2.0 }\n",
     );
     let output = fixture
         .command()
@@ -2749,7 +2749,7 @@ fn unmodeled_projections_tuples_casts_and_operators_fail_closed() {
             b"pub unsafe fn selected(x: u32) -> i32 {\n\
                   unsafe { core::mem::transmute::<u32, i32>(x) }\n\
               }\n",
-            "unsupported cast kind: Transmute",
+            "unsupported cast Transmute",
         ),
         (
             "raw_slice_len_core_call_unsupported",
@@ -3102,7 +3102,7 @@ fn unsupported_calls_fail_closed() {
         ),
         (
             "transitive_unsupported_helper",
-            b"fn bad_helper(a: f32) -> f32 { a }\n\
+            b"fn bad_helper(a: f32) -> f32 { a + 1.0 }\n\
               pub fn selected(a: u32) -> u32 { let _ = bad_helper(1.0); a }\n",
             "unsupported",
         ),
@@ -8913,11 +8913,11 @@ fn profile_v2_erases_only_dead_locals_of_unsupported_types() {
         assert_eq!(units, erased, "{name}: {body}");
     }
 
-    let fixture = Capture::new(b"pub fn uninit() -> u8 { let _x: f64; 0 }\n");
+    let fixture = Capture::new(b"pub fn uninit() -> u8 { let _x: fn(); 0 }\n");
     let out = fixture.command().arg("--scope=crate").output().unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let failure = status(&out);
-    assert!(failure.to_string().contains("f64"), "{failure}");
+    assert!(failure.to_string().contains("fn()"), "{failure}");
 }
 
 /// A match guard binds by reference, so a binding of a field reached through
@@ -10668,12 +10668,14 @@ fn exclude_trait_refuses_non_allowlisted_select_spoof_and_unsafe_nested_items() 
     let spoof = Capture::new(
         b"pub mod core {\n\
               pub mod fmt {\n\
-                  pub trait Debug { fn bad(&self) -> f64; }\n\
+                  pub trait Debug { fn bad(&self) -> fn(); }\n\
               }\n\
           }\n\
           pub enum S { A }\n\
           impl crate::core::fmt::Debug for S {\n\
-              fn bad(&self) -> f64 { 1.0 }\n\
+              fn bad(&self) -> fn() { spoof_target }\n\
+          }\n\
+          fn spoof_target() {\n\
           }\n\
           pub fn zero() -> u64 { 0 }\n",
     );
@@ -10682,7 +10684,7 @@ fn exclude_trait_refuses_non_allowlisted_select_spoof_and_unsafe_nested_items() 
         .args(["--scope=crate", "--exclude-trait=core::fmt::Debug"])
         .output()
         .unwrap();
-    assert_refused("local Debug trait spoof", &spoof, &out, "unsupported type: f64");
+    assert_refused("local Debug trait spoof", &spoof, &out, "unsupported type: Binder { value: fn()");
 
     // Crate-wide escape hatches nested inside an excluded impl stay refused.
     let smuggled_export = Capture::new(
@@ -10839,13 +10841,13 @@ fn exclude_trait_keeps_unsafe_and_asm_items_required() {
 
     // A nested `unsafe fn` may perform unsafe operations without an `unsafe`
     // block, so its signature alone keeps it required (here it then fails
-    // for its own reason, an `f64` return).
+    // for its own reason, a function-pointer return).
     let unsafe_fn = Capture::new(
         b"pub enum S { A }\n\
           impl core::fmt::Display for S {\n\
               fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {\n\
                   #[allow(dead_code)]\n\
-                  unsafe fn poke() -> f64 { 1.0 }\n\
+                  unsafe fn poke() -> fn() { panic!() }\n\
                   f.write_str(\"s\")\n\
               }\n\
           }\n\
@@ -15653,11 +15655,11 @@ pub fn portable(x: u32) -> u32 { x }
         (
             "stub_with_unsupported_signature_type",
             br#"#![no_std]
-pub fn bad_sig(x: f64) -> f64 { x }
+pub fn bad_sig(x: fn()) -> fn() { x }
 pub fn portable(x: u32) -> u32 { x }
 "#,
             &["--scope=crate", "--assume-stub=bad_sig"],
-            &["unsupported", "f64", "Float"],
+            &["unsupported", "fn()", "FnPtr"],
         ),
         (
             "stub_generic_fn_refused",
@@ -18766,35 +18768,35 @@ pub fn no_std_panics(c: bool, a: u32, b: u32) -> u32 {
             "Arguments",
         ),
         (
-            "dead_uninit_f64_stays_refused",
+            "dead_uninit_fn_ptr_stays_refused",
             &b"pub fn selected() -> u32 {\n\
-                   let _x: f64;\n\
+                   let _x: fn();\n\
                    0\n\
                }\n"[..],
-            "f64",
+            "fn()",
         ),
         (
-            "dead_f64_scope_exiting_into_erased_panic",
+            "dead_fn_ptr_scope_exiting_into_erased_panic",
             &b"pub fn selected(c: bool, x: u32) -> u32 {\n\
                    {\n\
-                       let _dead: f64;\n\
+                       let _dead: fn();\n\
                        if c {\n\
                            return x;\n\
                        }\n\
                    }\n\
                    panic!(\"x={x}\");\n\
                }\n"[..],
-            "f64",
+            "fn()",
         ),
         (
-            "dead_f64_inside_erased_panic_branch",
+            "dead_fn_ptr_inside_erased_panic_branch",
             &b"pub fn selected(c: bool, x: u32) {\n\
                    if !c {\n\
-                       let _dead: f64;\n\
+                       let _dead: fn();\n\
                        panic!(\"x={x}\");\n\
                    }\n\
                }\n"[..],
-            "f64",
+            "fn()",
         ),
         (
             "dead_mut_ref_in_raw_ptr_fn_with_erased_panic",
@@ -19829,15 +19831,15 @@ fn panic_abort_elides_dead_cleanup_blocks_for_rust_abi_and_fails_closed_otherwis
     );
     c_cap.assert_no_capture_artifacts();
 
-    // Negative 3: Unrelated dead unsupported locals (`f64`) and live custom
+    // Negative 3: Unrelated dead unsupported locals (`fn()`) and live custom
     // `Drop` impls stay refused under `--panic=abort` even with cleanup blocks.
     for (name, bad_src, needle) in [
         (
-            "dead-float-alongside-cleanup",
+            "dead-fn-ptr-alongside-cleanup",
             &b"extern crate alloc;\n\
                unsafe extern \"C-unwind\" { fn foreign_may_unwind() -> !; }\n\
                pub fn selected(flag: bool, x: u32) -> u32 {\n\
-                   let _dead: f64;\n\
+                   let _dead: fn();\n\
                    let _v = alloc::vec::Vec::<u8>::new();\n\
                    if flag { unsafe { foreign_may_unwind() } }\n\
                    x\n\
@@ -20838,6 +20840,75 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
         // Under `-Cpanic=abort` a captured `Vec` adds no cleanup block, so
         // the closure type itself is what is refused.
         let bad_out = bad.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(fail.to_string().contains(needle), "{name}: expected {needle:?} in {fail}");
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+/// Profile v2 captures `f32` and `f64` as opaque bit patterns: arguments,
+/// returns, struct fields, constants (as exact bit patterns), reads and writes
+/// through raw pointers, and transmutes to and from integers of the same size.
+/// Every operation that interprets the bits stays refused: arithmetic,
+/// negation, comparisons, numeric casts, other transmutes, and `f32::to_bits`.
+#[test]
+fn profile_v2_captures_floats_as_opaque_bit_patterns() {
+    let source = b"
+pub struct Pair {
+    pub a: f32,
+    pub b: f64,
+}
+
+pub fn selected(x: f32, p: Pair, out: *mut f64) -> (f32, Pair) {
+    let nan = f32::NAN;
+    let neg_zero: f64 = -0.0;
+    unsafe { *out = neg_zero };
+    let q = Pair { a: nan, b: p.b };
+    let _keep = p.a;
+    let bits: u32 = unsafe { core::mem::transmute(x) };
+    let back: f32 = unsafe { core::mem::transmute(bits) };
+    (back, q)
+}
+";
+    let fixture = Capture::new(source);
+    let out = fixture.selected_command().output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(status(&out)["status"], "captured");
+    let lean = fixture.lean_source();
+    for width in ["f32", "f64"] {
+        assert!(
+            lean.contains(&format!("Trusted.MirAst.MirTy.float Trusted.MirAst.FloatWidth.{width}")),
+            "{lean}"
+        );
+    }
+    // `-0.0_f64` is the bit pattern `0x8000_0000_0000_0000`.
+    assert!(lean.contains("9223372036854775808"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CastKind.transmute"), "{lean}");
+
+    for (name, bad_src, needle) in [
+        ("add", "pub fn selected(x: f32) -> f32 { x + x }\n", "invalid arithmetic operand"),
+        ("neg", "pub fn selected(x: f64) -> f64 { -x }\n", "Neg"),
+        ("cmp", "pub fn selected(x: f32, y: f32) -> bool { x < y }\n", "invalid comparison"),
+        ("eq", "pub fn selected(x: f64, y: f64) -> bool { x == y }\n", "invalid comparison"),
+        ("float_to_int", "pub fn selected(x: f32) -> u32 { x as u32 }\n", "FloatToInt"),
+        ("int_to_float", "pub fn selected(x: u32) -> f32 { x as f32 }\n", "IntToFloat"),
+        ("float_to_float", "pub fn selected(x: f32) -> f64 { x as f64 }\n", "FloatToFloat"),
+        ("to_bits", "pub fn selected(x: f32) -> u32 { x.to_bits() }\n", "to_bits"),
+        (
+            "transmute_usize_to_f64",
+            "pub fn selected(x: usize) -> f64 { unsafe { core::mem::transmute(x) } }\n",
+            "unsupported cast Transmute",
+        ),
+        (
+            "transmute_bytes_to_f32",
+            "pub fn selected(x: [u8; 4]) -> f32 { unsafe { core::mem::transmute(x) } }\n",
+            "unsupported cast Transmute",
+        ),
+    ] {
+        let bad = Capture::new(bad_src.as_bytes());
+        let bad_out = bad.selected_command().output().unwrap();
         assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
         let fail = status(&bad_out);
         assert_eq!(fail["status"], "unsupported", "{name}: {fail}");

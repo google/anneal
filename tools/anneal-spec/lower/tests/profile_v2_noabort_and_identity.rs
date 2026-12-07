@@ -1006,6 +1006,38 @@ fn v2_specs_capture_json_panic_parity_non_zero_and_never_help() {
     assert_eq!(nz_sig.params_lean, vec![".nonZero .i32 false"]);
     assert!(!cap_nz.bodies[1].has_raw_ptr_local);
 
+    // `capture_ty_to_lean` and `ty_contains_raw_ptr` also handle `float`
+    // (`f32`/`f64`) types, and refuse unknown float widths.
+    let float_capture = |width: &str| {
+        parse_capture_json(
+            &json!({
+                "program": {
+                    "scope": "unit",
+                    "mir_profile_version": 2,
+                    "bodies": [
+                        {
+                            "identity": "rust-path-v1::float_helper",
+                            "is_unsafe": false,
+                            "arg_count": 1,
+                            "local_tys": [
+                                {"kind": "float", "width": width},
+                                {"kind": "float", "width": width}
+                            ]
+                        }
+                    ]
+                }
+            })
+            .to_string(),
+        )
+    };
+    let cap_f = float_capture("f64").unwrap();
+    let f_sig = cap_f.bodies[0].signature.as_ref().expect("float signature should lower");
+    assert_eq!(f_sig.ret_lean, ".float .f64");
+    assert_eq!(f_sig.params_lean, vec![".float .f64"]);
+    assert!(!cap_f.bodies[0].has_raw_ptr_local);
+    let cap_f16 = float_capture("f16").unwrap();
+    assert!(cap_f16.bodies[0].signature.is_err());
+
     // 3. `E_ANNEAL_UNSATISFIABLE_NEVER_EFFECTS` help under
     //    `--format v2-specs --panic abort` suggests `may_abort` and omits
     //    `may_unwind`.

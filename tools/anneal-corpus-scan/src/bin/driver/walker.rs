@@ -61,6 +61,7 @@ pub(super) fn is_const_plain_data<'tcx>(
     let mono = TypingEnv::fully_monomorphized();
     match *t.kind() {
         ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) => true,
+        ty::Float(f) if matches!(f.bit_width(), 32 | 64) => true,
         ty::Tuple(ts) => ts.is_empty(),
         ty::Array(e, len) => {
             len.try_to_target_usize(tcx).is_some_and(|n| usize::try_from(n).is_ok())
@@ -122,6 +123,7 @@ fn const_ty_supported<'tcx>(tcx: TyCtxt<'tcx>, raw_ty: Ty<'tcx>) -> bool {
     let mut visiting = Vec::new();
     match *raw_ty.kind() {
         ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) => true,
+        ty::Float(f) if matches!(f.bit_width(), 32 | 64) => true,
         ty::Tuple(ts) => ts.is_empty(),
         ty::Array(..) | ty::Adt(..) => is_const_plain_data(tcx, raw_ty, &mut visiting, 0),
         ty::Ref(_, pt, m) | ty::RawPtr(pt, m) if m.is_not() => match *pt.kind() {
@@ -147,6 +149,7 @@ fn check_drop_ty<'tcx>(
     let next = depth + 1;
     Some(match *t.kind() {
         ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => false,
+        ty::Float(f) if matches!(f.bit_width(), 32 | 64) => false,
         ty::Ref(..) | ty::RawPtr(..) => false,
         ty::Slice(e) => check_drop_ty(tcx, tenv, e, visiting, next)?,
         ty::Array(e, len) => {
@@ -602,7 +605,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
     fn const_val_ok(&self, raw_ty: Ty<'tcx>, cv: mir::ConstValue) -> bool {
         match *raw_ty.kind() {
             ty::Tuple(ts) if ts.is_empty() => matches!(cv, mir::ConstValue::ZeroSized),
-            ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) => {
+            ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_) => {
                 let Some(l) = self.layout(raw_ty) else { return false };
                 let Some(bits) = self.decode_scalar_const_bits(l, cv) else {
                     return false;
@@ -675,12 +678,10 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             }
             mir::ConstValue::ZeroSized | mir::ConstValue::Scalar(Scalar::Int(_)) => {}
         }
-        if matches!(raw_ty.kind(), ty::Float(_)) {
+        if matches!(raw_ty.kind(), ty::Float(f) if !matches!(f.bit_width(), 32 | 64)) {
             self.blk("ty_floats");
         }
-        let float_lit =
-            matches!((raw_ty.kind(), cv), (ty::Float(_), mir::ConstValue::Scalar(Scalar::Int(_))));
-        if !float_lit && (!const_ty_supported(self.tcx, raw_ty) || !self.const_val_ok(raw_ty, cv)) {
+        if !const_ty_supported(self.tcx, raw_ty) || !self.const_val_ok(raw_ty, cv) {
             self.blk(PROV_B);
         }
     }
@@ -737,7 +738,24 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             K::PointerExposeProvenance => {
                 self.fail(UnsafeTransmute, "cast_pointer_expose_provenance", sp)
             }
-            K::Transmute => self.fail(UnsafeTransmute, "cast_transmute_and_box_as_raw_ptr", sp),
+            K::Transmute => {
+                let same_width_int_float = match (src_ty.kind(), to_ty.kind()) {
+                    (ty::Int(i), ty::Float(f)) | (ty::Float(f), ty::Int(i)) => {
+                        i.bit_width().is_some_and(|w| w == f.bit_width())
+                            && matches!(f.bit_width(), 32 | 64)
+                    }
+                    (ty::Uint(u), ty::Float(f)) | (ty::Float(f), ty::Uint(u)) => {
+                        u.bit_width().is_some_and(|w| w == f.bit_width())
+                            && matches!(f.bit_width(), 32 | 64)
+                    }
+                    _ => false,
+                };
+                if same_width_int_float {
+                    self.uop(UnsafeTransmute, "cast_transmute_int_float_bits_v2", sp);
+                } else {
+                    self.fail(UnsafeTransmute, "cast_transmute_and_box_as_raw_ptr", sp);
+                }
+            }
             K::FloatToInt | K::FloatToFloat | K::IntToFloat => self.blk("cast_float_numeric"),
             K::PointerCoercion(PC::Unsize, _) => {
                 if to_ty.builtin_deref(true).is_some_and(|t| matches!(t.kind(), ty::Dynamic(..))) {
@@ -760,7 +778,14 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
         use mir::Rvalue as RV;
         const AGG_B: &str = "rvalue_aggregate_closure_coroutine_rawptr_union_enum";
         match rv {
-            RV::Use(op, _) | RV::UnaryOp(_, op) => self.operand(op, sp),
+            RV::Use(op, _) => self.operand(op, sp),
+            RV::UnaryOp(_, op) => {
+                self.operand(op, sp);
+                // Float negation interprets the bits, which is unmodeled.
+                if op.ty(&self.body.local_decls, self.tcx).is_floating_point() {
+                    self.blk("ty_floats");
+                }
+            }
             RV::Repeat(op, c) => {
                 self.operand(op, sp);
                 if c.try_to_target_usize(self.tcx).is_none() {
@@ -790,6 +815,11 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 self.operand(&ops.1, sp);
                 let lt = ops.0.ty(&self.body.local_decls, self.tcx);
                 let rt = ops.1.ty(&self.body.local_decls, self.tcx);
+                // Float arithmetic and comparisons interpret the bits, which
+                // is unmodeled.
+                if lt.is_floating_point() || rt.is_floating_point() {
+                    self.blk("ty_floats");
+                }
                 match op {
                     BO::Offset => {
                         if !lt.is_raw_ptr()
@@ -949,6 +979,7 @@ pub(super) fn owned_data_info<'tcx>(
     let mono = TypingEnv::fully_monomorphized();
     match *t.kind() {
         ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => (true, false),
+        ty::Float(f) if matches!(f.bit_width(), 32 | 64) => (true, false),
         ty::Tuple(ts) if ts.is_empty() => (true, false),
         ty::Tuple(ts) if is_overflow_pair(ts) => (false, false),
         ty::Tuple(ts) => {

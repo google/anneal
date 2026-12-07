@@ -242,6 +242,7 @@ pub(super) fn operand<'tcx>(
                     return Err(format!("constants of compound/pointer type {t:?} are unsupported"));
                 }
                 ir::Ty::Int(ity) | ir::Ty::NonZero(ity) => ity.width.bits(),
+                ir::Ty::Float { width } => width.bits_width().bits(),
                 ir::Ty::Enum(ety) => match ety.tag_repr() {
                     ir::EnumTagRepr::ZeroSized => {
                         if matches!(const_val, mir::ConstValue::ZeroSized) {
@@ -524,7 +525,9 @@ pub(super) fn un_op(op: mir::UnOp) -> Result<ir::UnOp> {
 /// an exposed provenance", rendered as `ir::CastKind::IntToPtr`), and
 /// `PointerCoercion::Unsize` (rendered as `ir::CastKind::Unsize`;
 /// `ir::Body::try_new` admits only array-to-slice pointer/reference unsizing).
-/// Pointer-expose, float, transmute, and subtype casts stay refused
+/// `Transmute` is rendered as `ir::CastKind::Transmute`, which
+/// `ir::Body::try_new` admits only between an integer and a float of the same
+/// size. Pointer-expose, numeric float, and subtype casts stay refused
 /// exhaustively.
 ///
 /// Every other `PointerCoercion` is refused outright rather than normalized.
@@ -549,13 +552,13 @@ pub(super) fn cast_kind(kind: mir::CastKind) -> Result<ir::CastKind> {
             rustc_middle::ty::adjustment::PointerCoercion::Unsize,
             _,
         ) => Ok(ir::CastKind::Unsize),
+        mir::CastKind::Transmute => Ok(ir::CastKind::Transmute),
         mir::CastKind::PointerExposeProvenance
         | mir::CastKind::PointerCoercion(..)
         | mir::CastKind::FloatToInt
         | mir::CastKind::FloatToFloat
         | mir::CastKind::IntToFloat
         | mir::CastKind::FnPtrToPtr
-        | mir::CastKind::Transmute
         | mir::CastKind::Subtype => Err(format!("unsupported cast kind: {kind:?}")),
     }
 }

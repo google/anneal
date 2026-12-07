@@ -120,6 +120,7 @@ private theorem mirTyListEqExact_eq
       | .recAdt _ _, .recAdt _ _ => none
       | .adtEnum _ _, .adtEnum _ _ => none
       | .nonZero _ _, .nonZero _ _ => none
+      | .float _, .float _ => none
       | .recSelf i1, .recSelf i2 => some (Nat.beq i1 i2)
       | _, _ => some false)
     (fun _ ih x y =>
@@ -153,6 +154,7 @@ private theorem mirTyListEqExact_eq
         if Nat.beq i1 i2 then ih d1 d2 else some false
       | .adtEnum _ _, .adtEnum _ _ => none
       | .nonZero _ _, .nonZero _ _ => none
+      | .float _, .float _ => none
       | .recSelf i1, .recSelf i2 => some (Nat.beq i1 i2)
       | .unsupported, .unsupported => some true
       | _, _ => some false)
@@ -273,7 +275,7 @@ theorem mirTyEqExact_eq :
         | false => rw [hi] at h; cases h; rfl
         | true => rw [hi] at h; exact mirTyEqExact_eq fuel d1 d2 r h
       | _ => cases h; rfl
-    | adtEnum _ _ | nonZero _ _ =>
+    | adtEnum _ _ | nonZero _ _ | float _ =>
       cases b <;> first | (cases h; rfl) | (change none = some r at h; cases h)
     | recSelf i1 =>
       cases b <;> (cases h; rfl)

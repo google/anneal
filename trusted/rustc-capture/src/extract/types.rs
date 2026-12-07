@@ -57,6 +57,33 @@ pub(super) fn int_ty(t: ty::Ty<'_>) -> Result<IntTy> {
     Ok(IntTy { width, signed })
 }
 
+/// Decode `f32` or `f64` into [`ir::Ty::Float`], an opaque scalar holding the
+/// value's raw IEEE 754 bit pattern ("The IEEE 754-2008 "binary32" and
+/// "binary64" floating-point types are `f32` and `f64`, respectively.").
+/// `f16` and `f128` are refused. The model gives `f32` and `f64` the size and
+/// alignment of `u32` and `u64`, so `tcx.layout_of` must agree exactly.
+/// https://github.com/rust-lang/reference/blob/a286e1ecb8ce193d50056e4bb042eea9b23876ef/src/types/numeric.md?plain=1#L32
+fn float_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
+    let width = match *t.kind() {
+        ty::Float(f) if f.bit_width() == 32 => ir::FloatWidth::F32,
+        ty::Float(f) if f.bit_width() == 64 => ir::FloatWidth::F64,
+        _ => return Err(format!("unsupported float type {t:?}")),
+    };
+    let layout = tcx
+        .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+        .map_err(|err| format!("failed to compute float layout for {t:?}: {err}"))?;
+    let bytes = u64::from(width.bits_width().bits() / 8);
+    if layout.size.bytes() != bytes || layout.align.abi.bytes() != bytes {
+        return Err(format!(
+            "float layout (size {}, align {}) disagrees with modeled size and \
+             alignment {bytes}: {t:?}",
+            layout.size.bytes(),
+            layout.align.abi.bytes(),
+        ));
+    }
+    Ok(ir::Ty::Float { width })
+}
+
 /// Validate a zero-variant uninhabited enum (`core::convert::Infallible` or a
 /// crate-local non-generic `Drop`-free empty enum) against `rustc`'s layout
 /// (`Variants::Empty`, uninhabited, size 0, alignment 1) and lower it to
@@ -462,6 +489,7 @@ pub(super) fn ty_in<'tcx>(
             })
         }
         ty::Uint(_) | ty::Int(_) => Ok(ir::Ty::Int(int_ty(t)?)),
+        ty::Float(_) => float_ty(tcx, t),
         // `core::cmp::Ordering` ("a lang item only so that `BinOp::Cmp` in MIR
         // can return it") maps to `Trusted.MirAst.MirTy.ordering` before the
         // crate-local fieldless enum arm (`capture.rs` refuses crate-local

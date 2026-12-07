@@ -400,7 +400,9 @@ noncomputable def deinitIndirect (mem : MemoryState) (ty : MirTy)
 
 /-- Profile v2 constant literal evaluator: extends `evalConstLit` with
 `MirTy.nonZero` scalar literals, faulting with `.error .undefined` on the
-all-zero bit pattern. -/
+all-zero bit pattern, and `MirTy.float` scalar literals, whose value is the
+literal's exact bit pattern (every bit pattern, including every NaN, is a
+valid float). -/
 noncomputable def evalConstLitV2 (ty : MirTy) (lit : ConstLit) :
     Except FaultKind Val :=
   match ty, lit with
@@ -411,6 +413,11 @@ noncomputable def evalConstLitV2 (ty : MirTy) (lit : ConstLit) :
       .error .undefined
     else
       .ok (.scalar ⟨w, s, truncateBits w bits⟩)
+  | .float w, .scalar bits =>
+    if truncateBits w.bitsWidth bits != bits then
+      .error .unsupported
+    else
+      .ok (.scalar ⟨w.bitsWidth, false, truncateBits w.bitsWidth bits⟩)
   | _, _ => evalConstLit ty lit
 
 /-- Accumulate uniform provenance across remaining bytes of an encoded pointer.
@@ -855,6 +862,9 @@ mutual
       | .nonZero w _, .scalar sv =>
         .ok ((encodeUInt endian w.byteSize sv.bits.toNat).map
           (fun b => AllocByte.init b none))
+      | .float w, .scalar sv =>
+        .ok ((encodeUInt endian w.bitsWidth.byteSize sv.bits.toNat).map
+          (fun b => AllocByte.init b none))
       -- A payload enum encodes its variant's payload struct, then its tag
       -- (`adtFinishEncodeV2`).
       | .adtEnum l vs, .adtVal i p =>
@@ -1119,6 +1129,17 @@ mutual
         | none => .ok none
         | some raw =>
           match evalConstLitV2 (.nonZero w s)
+              (.scalar (BitVec.ofNat 128 (decodeUInt endian raw))) with
+          | .ok v => .ok (some v)
+          | .error k => .error k
+    | .float w, bytes =>
+      if !Nat.beq bytes.length w.bitsWidth.byteSize then
+        .error .unsupported
+      else
+        match initBytes? bytes with
+        | none => .ok none
+        | some raw =>
+          match evalConstLitV2 (.float w)
               (.scalar (BitVec.ofNat 128 (decodeUInt endian raw))) with
           | .ok v => .ok (some v)
           | .error k => .error k

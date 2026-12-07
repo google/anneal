@@ -140,7 +140,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .struct_ _ _ => none
   | .recAdt _ _ => none
   | .recSelf _ => none
-  | .nonZero _ _ => none
+  | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
   | .unsupported => none
 
@@ -167,7 +167,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .struct_ _ _ => false
   | .recAdt _ _ => false
   | .recSelf _ => false
-  | .nonZero _ _ => false
+  | .nonZero _ _ | .float _ => false
   | .adtEnum _ _ => false
   | .unsupported => false
 
@@ -194,7 +194,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .struct_ _ _ => false
   | .recAdt _ _ => false
   | .recSelf _ => false
-  | .nonZero _ _ => false
+  | .nonZero _ _ | .float _ => false
   | .adtEnum _ _ => false
   | .unsupported => false
 
@@ -221,7 +221,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .struct_ _ _ => none
   | .recAdt _ _ => none
   | .recSelf _ => none
-  | .nonZero _ _ => none
+  | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
   | .unsupported => none
 
@@ -233,11 +233,11 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
     | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
     | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .adtEnum _ _ | .unsupported => none
+    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
   | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-  | .recSelf _ | .nonZero _ _ | .adtEnum _ _ | .unsupported => none
+  | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
 
 @[expose] noncomputable def asTupleOrStructFields? : MirTy → Option (List MirTy)
   | .tuple fs => some fs
@@ -248,7 +248,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
     | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
     | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .adtEnum _ _ | .unsupported => none
+    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
   | .bool => none
   | .int _ _ => none
   | .unit => none
@@ -268,7 +268,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .range _ => none
   | .option _ => none
   | .recSelf _ => none
-  | .nonZero _ _ => none
+  | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
   | .unsupported => none
 
@@ -303,7 +303,7 @@ definitionally. -/
   | .struct_ _ _ => none
   | .recAdt _ _ => none
   | .recSelf _ => none
-  | .nonZero _ _ => none
+  | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
   | .unsupported => none
 
@@ -330,7 +330,7 @@ definitionally. -/
   | .struct_ _ _ => none
   | .recAdt _ _ => none
   | .recSelf _ => none
-  | .nonZero _ _ => none
+  | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
   | .unsupported => none
 
@@ -357,7 +357,7 @@ definitionally. -/
   | .struct_ _ _ => none
   | .recAdt _ _ => none
   | .recSelf _ => none
-  | .nonZero _ _ => none
+  | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
   | .unsupported => none
 
@@ -366,7 +366,7 @@ definitionally. -/
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .str | .array _ _ | .vec _ | .box _
   | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .adtEnum _ _ | .unsupported => none
+  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
 
 @[expose] def isBoolTy : MirTy → Bool
   | .bool => true
@@ -391,7 +391,7 @@ definitionally. -/
   | .struct_ _ _ => false
   | .recAdt _ _ => false
   | .recSelf _ => false
-  | .nonZero _ _ => false
+  | .nonZero _ _ | .float _ => false
   | .adtEnum _ _ => false
   | .unsupported => false
 
@@ -418,7 +418,7 @@ definitionally. -/
   | .struct_ _ _ => none
   | .recAdt _ _ => none
   | .recSelf _ => none
-  | .nonZero _ _ => none
+  | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
   | .unsupported => none
 
@@ -445,7 +445,7 @@ definitionally. -/
   | .struct_ _ _ => none
   | .recAdt _ _ => none
   | .recSelf _ => none
-  | .nonZero _ _ => none
+  | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
   | .unsupported => none
 
@@ -461,7 +461,7 @@ definitionally. -/
   | .bool | .int _ _ | .unit | .never | .char | .ordering
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _
   | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .adtEnum _ _ | .unsupported => none
+  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
 
 @[expose] def isZstCopyReprV2 : CopyReprV2 → Bool
   | .zst _ => true
@@ -480,11 +480,11 @@ definitionally. -/
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
     | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .unsupported => none
+    | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .unsupported => none
   | .bool | .int _ _ | .unit | .never | .char | .str
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _ | .vec _
   | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
-  | .recSelf _ | .nonZero _ _ | .unsupported => none
+  | .recSelf _ | .nonZero _ _ | .float _ | .unsupported => none
 
 /-- Build the post-move optional symbolic field value matching
 `liveUninitSlot elemTy` (`0` `_sparseCasesOn`). -/

@@ -412,8 +412,8 @@ fn ty_contains_raw_ptr(v: &Value) -> bool {
         Some("box") => v.get("pointee").is_some_and(ty_contains_raw_ptr),
         Some("rec_adt") => v.get("defn").is_some_and(ty_contains_raw_ptr),
         Some(
-            "bool" | "int" | "non_zero" | "overflow_pair" | "unit" | "never" | "char" | "str"
-            | "ordering" | "enum" | "ref" | "slice" | "rec_self",
+            "bool" | "int" | "non_zero" | "float" | "overflow_pair" | "unit" | "never" | "char"
+            | "str" | "ordering" | "enum" | "ref" | "slice" | "rec_self",
         ) => false,
         _ => false,
     }
@@ -762,6 +762,11 @@ fn capture_ty_to_lean(v: &Value) -> Result<String, String> {
                 .ok_or_else(|| "non_zero type missing `signed`".to_string())?;
             Ok(format!(".nonZero {w} {signed}"))
         }
+        "float" => match v.get("width").and_then(Value::as_str) {
+            Some("f32") => Ok(".float .f32".into()),
+            Some("f64") => Ok(".float .f64".into()),
+            other => Err(format!("unknown float width {other:?}")),
+        },
         "overflow_pair" => {
             let w = parse_int_width(v.get("width").unwrap_or(&Value::Null))?;
             let signed = v

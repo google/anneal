@@ -228,6 +228,8 @@ mutual
     | .adtEnum l vs => insertTy (.adtEnum l vs) acc
     -- `NonZero<Int>` is Profile v2 only, interned alone fail-closed.
     | .nonZero w s => insertTy (.nonZero w s) acc
+    -- `f32`/`f64` are Profile v2 only, likewise interned alone.
+    | .float w => insertTy (.float w) acc
 
   /-- Intern a list of `MirTy` descriptors left-to-right. -/
   noncomputable def collectTyList (acc : List MirTy) : List MirTy → List MirTy

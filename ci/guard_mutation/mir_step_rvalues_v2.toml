@@ -1014,3 +1014,15 @@ fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_offset_rhs_int_ty"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_bits_transmute_same_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "isBitsTransmutePairV2 admits Transmute only between an integer and a float of the same width"
+anchor = "  | .int w _, .float fw | .float fw, .int w _ => IntWidth.beq w fw.bitsWidth"
+replacement = "  | .int _ _, .float _ | .float _, .int _ _ => true"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_bits_transmute_same_width"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false

@@ -60,6 +60,33 @@ impl IntWidth {
     }
 }
 
+/// Admitted binary floating-point widths, corresponding 1-to-1 to
+/// `Trusted.MirAst.FloatWidth`. `f16` and `f128` stay refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FloatWidth {
+    F32,
+    F64,
+}
+
+impl FloatWidth {
+    /// The unsigned integer width with the same size and alignment, which
+    /// stores the raw bit pattern (`Trusted.MirAst.FloatWidth.bitsWidth`).
+    pub const fn bits_width(self) -> IntWidth {
+        match self {
+            Self::F32 => IntWidth::I32,
+            Self::F64 => IntWidth::I64,
+        }
+    }
+
+    pub const fn lean_name(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct IntTy {
     pub width: IntWidth,
@@ -989,6 +1016,11 @@ pub enum Ty {
     RecSelf { id: u32 },
     /// `core::num::NonZero<T>` (`Trusted.MirAst.MirTy.nonZero`).
     NonZero(IntTy),
+    /// `f32` or `f64` (`Trusted.MirAst.MirTy.float`): an opaque fixed-size
+    /// scalar whose value is its raw bit pattern. Only moves, copies, memory
+    /// accesses, and constants are admitted for it; float arithmetic,
+    /// comparisons, and casts stay refused.
+    Float { width: FloatWidth },
     /// A payload enum (`Trusted.MirAst.MirTy.adtEnum`): a crate-local
     /// non-generic enum with a variant that has fields, `Result<T, E>`, or an
     /// `Option<T>` whose payload has no [`Self::Option`] layout.
@@ -1019,6 +1051,7 @@ impl Ty {
             | Self::Never
             | Self::Int(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
@@ -1074,6 +1107,7 @@ impl Ty {
             | Self::Never
             | Self::Int(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
@@ -1112,7 +1146,7 @@ impl Ty {
             Self::Array { elem, .. } => elem.is_supported_v2_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_supported_v2_data),
             Self::OverflowPair(_) => false,
-            Self::NonZero(_) => true,
+            Self::NonZero(_) | Self::Float { .. } => true,
             Self::AdtEnum(aty) => aty.variants().iter().all(Self::is_supported_v2_data),
             _ => self.is_supported_scalar_or_unit(),
         }
@@ -1130,6 +1164,7 @@ impl Ty {
             | Self::Enum(_)
             | Self::Struct(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::OverflowPair(_)
             | Self::Tuple { .. }
             | Self::Ref { .. }
@@ -1160,6 +1195,11 @@ impl Ty {
                 IntWidth::I64 | IntWidth::Isize => (8, 3),
                 IntWidth::I128 => (16, 4),
             }),
+            Self::Float { width } => Self::Int(IntTy {
+                width: width.bits_width(),
+                signed: false,
+            })
+            .v2_layout(),
             Self::Char => Some((4, 2)),
             Self::Unit | Self::Never => Some((0, 0)),
             Self::Enum(ety) => match ety.tag_repr() {
@@ -1254,6 +1294,7 @@ impl Ty {
             Self::Bool
             | Self::Int(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Char
             | Self::Ordering
             | Self::Unit
@@ -1469,6 +1510,7 @@ impl Ty {
             Self::Bool
             | Self::Int(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Char
             | Self::Ordering
             | Self::Unit
@@ -1565,6 +1607,7 @@ impl Ty {
             | Self::Never
             | Self::Int(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
@@ -1600,6 +1643,7 @@ impl Ty {
             | Self::Never
             | Self::Int(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
@@ -1635,6 +1679,7 @@ impl Ty {
             | Self::Never
             | Self::Int(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
@@ -1728,6 +1773,7 @@ impl Ty {
             | Self::RecAdt { .. }
             | Self::RecSelf { .. }
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::AdtEnum(_) => true,
             Self::Bool
             | Self::Char
@@ -1818,6 +1864,7 @@ impl Ty {
             | Self::Never
             | Self::Int(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_) => true,
         }
@@ -1988,6 +2035,7 @@ impl Ty {
             | Self::Never
             | Self::Int(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_) => Ok(()),
         }
@@ -2085,6 +2133,7 @@ impl Ty {
             | Self::Str
             | Self::Int(_)
             | Self::NonZero(_)
+            | Self::Float { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_) => {}
         }
@@ -2099,7 +2148,8 @@ impl Ty {
             | Self::Never
             | Self::Str
             | Self::Int(_)
-            | Self::NonZero(_) => 1,
+            | Self::NonZero(_)
+            | Self::Float { .. } => 1,
             Self::OverflowPair(_) => 3,
             Self::Enum(ety) => 1 + ety.discriminants.len(),
             Self::Tuple { fields } => 1 + fields.iter().map(Self::ast_nodes).sum::<usize>(),
@@ -2485,6 +2535,18 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             Ok(())
         }
         (Ty::NonZero(_), _) => Err("NonZero constant must use Scalar literal".into()),
+        // A float constant is its exact IEEE 754 bit pattern; every pattern
+        // (including every NaN payload) is a valid value.
+        (Ty::Float { width }, ConstLit::Scalar { bits }) => {
+            if *bits > width.bits_width().mask() {
+                return Err(format!(
+                    "scalar constant {bits:#x} exceeds {}-bit width",
+                    width.bits_width().bits()
+                ));
+            }
+            Ok(())
+        }
+        (Ty::Float { .. }, _) => Err("float constant must use Scalar literal".into()),
         // A zero-sized struct value is the compiler's `ZeroSized` constant
         // ("Only for ZSTs."), and every other struct constant is a by-value
         // byte image of its full layout size, padding included.

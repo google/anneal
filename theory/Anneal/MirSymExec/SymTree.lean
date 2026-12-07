@@ -263,7 +263,7 @@ private theorem liveUninitSlot_not_indirect (ty : MirTy) (mp : MemPlace) :
   | bool | int _ _ | char | ordering | unit | never | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ | nonZero _ _ | unsupported =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | unsupported =>
     intro h; cases h
 
 private theorem localsHaveIndirect_initLocalsLoop (body : Body)
@@ -517,7 +517,7 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
           | ok _ => intro h; cases h; exact hSub
   | cast ck opnd castTy =>
     cases ck with
-    | ptrToPtr | intToPtr | unsize | unsupported | boxAsRef => intro h; cases h
+    | ptrToPtr | intToPtr | unsize | unsupported | boxAsRef | transmute => intro h; cases h
     | intToInt =>
       dsimp only [evalRvalue]
       cases hOp : evalOperandToSlot tys ls entryMemory isIntLikeTy opnd with
@@ -627,7 +627,7 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
             | bool | int _ _ | char | unit | never | tuple _ | ref _ _
             | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
             | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-            | recSelf _ | adtEnum _ _ | nonZero _ _ | unsupported =>
+            | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | unsupported =>
               intro h; cases h
 
 private theorem evalStatement_step_shape {body : Body} {f : FrameState}

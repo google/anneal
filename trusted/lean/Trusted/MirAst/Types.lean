@@ -109,6 +109,36 @@ noncomputable def bitWidth (w : IntWidth) : Nat := w.byteSize * 8
 
 end IntWidth
 
+/-- Binary floating-point widths (`f32` and `f64`), corresponding to
+`rustc_ast_ir::FloatTy` in `compiler/rustc_ast_ir/src/lib.rs` (`rust-lang/rust`
+`8144389c895da997dbdecaa635e41d6a50be6ffd`):
+
+> "pub enum FloatTy { F16, F32, F64, F128, }"
+
+`f16` and `f128` have no constructor. -/
+inductive FloatWidth where
+  | f32 | f64
+
+namespace FloatWidth
+
+/-- The unsigned integer width with the same size and alignment, which stores
+the float's raw IEEE 754 bit pattern: `f32` is stored like `u32` and `f64`
+like `u64` (Rust Reference, `src/types/numeric.md`, `rust-lang/reference`
+`a286e1ecb8ce193d50056e4bb042eea9b23876ef`: "The IEEE 754-2008 "binary32"
+and "binary64" floating-point types are `f32` and `f64`, respectively.";
+`src/type-layout.md`: `f32` has size 4 and `f64` has size 8). -/
+noncomputable def bitsWidth : FloatWidth → IntWidth
+  | .f32 => .i32
+  | .f64 => .i64
+
+/-- Explicit structural equality on `FloatWidth`. -/
+noncomputable def beq : FloatWidth → FloatWidth → Bool
+  | .f32, .f32 => true
+  | .f64, .f64 => true
+  | _, _ => false
+
+end FloatWidth
+
 /-- Reference and raw-pointer mutability (`rustc_ast_ir::Mutability` in
 `compiler/rustc_ast_ir/src/lib.rs`, `rust-lang/rust`
 `8144389c895da997dbdecaa635e41d6a50be6ffd`):
@@ -465,7 +495,13 @@ Constructor correspondence:
 
   Profile v2 restricts `T` to primitive integer types (excluding
   `NonZero<char>`).
-- `.unsupported` represents all other `TyKind` variants (`Float`,
+- `.float w` corresponds to `TyKind::Float(FloatTy::F32)` (`f32`) or
+  `TyKind::Float(FloatTy::F64)` (`f64`) (Profile v2). A float value is
+  its raw bit pattern (`Val.scalar` of width `w.bitsWidth`, unsigned), so
+  every bit pattern is a valid value and copies, moves, memory accesses, and
+  constants are exact. No operation interprets the bits: arithmetic,
+  comparisons, and casts on floats fail closed.
+- `.unsupported` represents all other `TyKind` variants (`f16`, `f128`,
   other `Adt`, `Foreign`, `Pat`, `FnDef`,
   `FnPtr`, `Dynamic`, `Closure`, `CoroutineClosure`, `Coroutine`, etc.), causing
   $M_{\text{anneal}}$ to fail closed with `FaultKind.unsupported`. -/
@@ -494,6 +530,7 @@ inductive MirTy where
   | recSelf (id : Nat)
   | adtEnum (layout : AdtEnumLayout) (variants : List MirTy)
   | nonZero (width : IntWidth) (signed : Bool)
+  | float (width : FloatWidth)
   | unsupported
 
 /-- Return `true` when `ty` is an unsized dynamically-sized MIR type
@@ -596,6 +633,7 @@ mutual
     | .adtEnum l₁ vs₁, .adtEnum l₂ vs₂ =>
       AdtEnumLayout.beq l₁ l₂ && MirTy.beqList vs₁ vs₂
     | .nonZero w₁ s₁, .nonZero w₂ s₂ => IntWidth.beq w₁ w₂ && (s₁ == s₂)
+    | .float w₁, .float w₂ => FloatWidth.beq w₁ w₂
     | .unsupported, .unsupported => true
     | _, _ => false
 

@@ -75,6 +75,17 @@ def intWidthBeq : IntWidth → IntWidth → Bool
 theorem intWidthBeq_eq (a b : IntWidth) : intWidthBeq a b = IntWidth.beq a b := by
   cases a <;> cases b <;> rfl
 
+/-- Computable structural equality on `FloatWidth`, matching
+`FloatWidth.beq`. -/
+def floatWidthBeq : FloatWidth → FloatWidth → Bool
+  | .f32, .f32 => true
+  | .f64, .f64 => true
+  | _, _ => false
+
+theorem floatWidthBeq_eq (a b : FloatWidth) :
+    floatWidthBeq a b = FloatWidth.beq a b := by
+  cases a <;> cases b <;> rfl
+
 /-- Computable structural equality on `Mutability`, matching
 `Mutability.beq`. -/
 def mutabilityBeq : Mutability → Mutability → Bool
@@ -214,7 +225,7 @@ mutual
   compound types have depth `child depth + 1`). `mirTyBeqAt fuel a b` and
   `mirTyEqExact fuel a b` are exact whenever `mirTyDepth a ≤ fuel`. -/
   noncomputable def mirTyDepth : MirTy → Nat
-    | .bool | .int _ _ | .nonZero _ _ | .unit | .never | .char | .ordering
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .ordering
     | .enum _ | .str | .recSelf _ | .unsupported => 1
     | .tuple fs => mirTyListDepth fs + 1
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
@@ -330,6 +341,7 @@ def mirTyBeqStep (ih : MirTy → MirTy → Bool) (a b : MirTy) : Bool :=
   | .bool, .bool => true
   | .int w₁ s₁, .int w₂ s₂ => intWidthBeq w₁ w₂ && boolBeq s₁ s₂
   | .nonZero w₁ s₁, .nonZero w₂ s₂ => intWidthBeq w₁ w₂ && boolBeq s₁ s₂
+  | .float w₁, .float w₂ => floatWidthBeq w₁ w₂
   | .unit, .unit => true
   | .never, .never => true
   | .char, .char => true
@@ -379,6 +391,7 @@ def mirTyEqExactZero (a b : MirTy) : Option Bool :=
   | .bool, .bool => some true
   | .int w₁ s₁, .int w₂ s₂ => some (intWidthBeq w₁ w₂ && boolBeq s₁ s₂)
   | .nonZero w₁ s₁, .nonZero w₂ s₂ => some (intWidthBeq w₁ w₂ && boolBeq s₁ s₂)
+  | .float w₁, .float w₂ => some (floatWidthBeq w₁ w₂)
   | .unit, .unit => some true
   | .never, .never => some true
   | .char, .char => some true
@@ -410,6 +423,7 @@ def mirTyEqExactStep (ih : MirTy → MirTy → Option Bool) (a b : MirTy) :
   | .bool, .bool => some true
   | .int w₁ s₁, .int w₂ s₂ => some (intWidthBeq w₁ w₂ && boolBeq s₁ s₂)
   | .nonZero w₁ s₁, .nonZero w₂ s₂ => some (intWidthBeq w₁ w₂ && boolBeq s₁ s₂)
+  | .float w₁, .float w₂ => some (floatWidthBeq w₁ w₂)
   | .unit, .unit => some true
   | .never, .never => some true
   | .char, .char => some true
@@ -495,6 +509,7 @@ theorem mirTyBeqAt_true_sound :
       | exact h
       | exact Bool.noConfusion h
       | (rw [intWidthBeq_eq, boolBeq_eq] at h; exact h)
+      | (rw [floatWidthBeq_eq] at h; exact h)
       | (rw [enumTyBeq_eq] at h; exact h)
       | exact mirTyListBeqWith_true_sound (mirTyBeqAt fuel) ih _ _ h
       | exact ih _ _ h
@@ -534,6 +549,7 @@ theorem mirTyBeqAt_eq_of_depth :
       first
       | rfl
       | rw [intWidthBeq_eq, boolBeq_eq]
+      | exact floatWidthBeq_eq _ _
       | exact enumTyBeq_eq _ _
       | exact mirTyListBeqWith_eq (mirTyBeqAt fuel) ih _ _ (Nat.le_of_succ_le_succ hDepth)
       | (rw [mutabilityBeq_eq, ih _ _ (Nat.le_of_succ_le_succ hDepth)])
@@ -556,6 +572,7 @@ theorem mirTyEqExact_sound :
       first
       | rfl
       | rw [intWidthBeq_eq, boolBeq_eq]
+      | exact floatWidthBeq_eq _ _
       | exact enumTyBeq_eq _ _
   | fuel + 1, a, b, r, h => by
     rw [mirTyEqExact_succ] at h
@@ -566,6 +583,7 @@ theorem mirTyEqExact_sound :
       first
       | (cases h; rfl)
       | (cases h; rw [intWidthBeq_eq, boolBeq_eq])
+      | (cases h; exact floatWidthBeq_eq _ _)
       | (cases h; exact enumTyBeq_eq _ _)
       | exact mirTyListEqExactWith_sound (mirTyEqExact fuel) ih _ _ r h
       | exact ih _ _ r h
@@ -606,6 +624,7 @@ theorem mirTyEqExact_complete :
       first
       | rfl
       | rw [intWidthBeq_eq, boolBeq_eq]
+      | rw [floatWidthBeq_eq]
       | rw [enumTyBeq_eq]
       | exact mirTyListEqExactWith_complete (mirTyEqExact fuel) ih _ _
           (Nat.le_of_succ_le_succ hDepth)
@@ -676,6 +695,7 @@ def sampleTys : List MirTy :=
     .adtEnum sampleAdtEnumLayout
       [.struct_ sampleLayout [.int .i32 false, .int .i32 false]],
     .nonZero .i32 false,
+    .float .f32,
     .unsupported ]
 
 /-- Check pairwise diagonal equality across `tys` under both `mirTyBeqAt` and
@@ -691,7 +711,7 @@ def checkPairwiseMatrix (fuel : Nat) (tys : List MirTy) : Bool :=
         | none => false
       b1 && b2))
 
-/-- All `25 × 25` constructor pairs in `sampleTys` agree under both
+/-- All `26 × 26` constructor pairs in `sampleTys` agree under both
 `mirTyBeqAt 4` and `mirTyEqExact 4` by kernel reduction (`rfl`). -/
 theorem canary_sampleTys_pairwise_parity :
     checkPairwiseMatrix 4 sampleTys = true := rfl

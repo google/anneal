@@ -183,7 +183,7 @@ theorem isPrimitiveReadableTy_cases {ty : MirTy}
   | unit | never | ordering | enum _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
   | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ =>
+  | nonZero _ _ | float _ =>
     cases h
   | tuple fs =>
     cases fs with
@@ -217,7 +217,7 @@ private theorem readImmediate_imm_nonprim_err (ty : MirTy)
   | unit | never | ordering | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
   | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ =>
+  | nonZero _ _ | float _ =>
     exact ⟨_, _, rfl, rfl⟩
   | tuple fs =>
     cases fs with

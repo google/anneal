@@ -2284,6 +2284,10 @@ fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'
             let inner = int_ty_to_rustc(tcx, *ity);
             ty::Ty::new_adt(tcx, tcx.adt_def(did), tcx.mk_args(&[inner.into()]))
         }
+        ir::Ty::Float { width } => match width {
+            ir::FloatWidth::F32 => tcx.types.f32,
+            ir::FloatWidth::F64 => tcx.types.f64,
+        },
         ir::Ty::OverflowPair(ity) => {
             ty::Ty::new_tup(tcx, &[int_ty_to_rustc(tcx, *ity), tcx.types.bool])
         }
@@ -2743,6 +2747,7 @@ fn collect_synthetic_structs_in_ty<'a>(ty_ir: &'a ir::Ty, out: &mut Vec<&'a Stru
         | ir::Ty::OverflowPair(_)
         | ir::Ty::Int(_)
         | ir::Ty::NonZero(_)
+        | ir::Ty::Float { .. }
         | ir::Ty::Str
         | ir::Ty::RecSelf { .. }
         | ir::Ty::Enum(_) => {}
@@ -3160,6 +3165,7 @@ fn validate_generic_drop_type<'tcx>(
         | ty::Char
         | ty::Int(_)
         | ty::Uint(_)
+        | ty::Float(_)
         | ty::Never
         | ty::Ref(..)
         | ty::RawPtr(..)
@@ -3338,11 +3344,17 @@ fn decode_closed_const_lit<'tcx>(
                 Err("unit constant lacks ZeroSized representation".into())
             }
         }
-        ir::Ty::Bool | ir::Ty::Ordering | ir::Ty::Char | ir::Ty::Int(_) | ir::Ty::NonZero(_) => {
+        ir::Ty::Bool
+        | ir::Ty::Ordering
+        | ir::Ty::Char
+        | ir::Ty::Int(_)
+        | ir::Ty::NonZero(_)
+        | ir::Ty::Float { .. } => {
             let width = match ty_ir {
                 ir::Ty::Bool | ir::Ty::Ordering => 8,
                 ir::Ty::Char => 32,
                 ir::Ty::Int(ity) | ir::Ty::NonZero(ity) => ity.width.bits(),
+                ir::Ty::Float { width } => width.bits_width().bits(),
                 _ => unreachable!(),
             };
             let bits = decode_scalar_bits(tcx, typing_env, const_val, raw_ty, width)?;

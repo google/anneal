@@ -379,21 +379,24 @@ unit_test_name = "extract::tests::operator_and_cast_extractors_admit_modeled_var
 
 [[guards]]
 guard_id = "extract_reject_transmute_cast"
-target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
+target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
 mode = "capture"
-description = "cast_kind() rejects CastKind::Transmute"
+description = "check_cast_types admits CastKind::Transmute only between an integer and a float of the same size"
 anchor = """
-        | mir::CastKind::Transmute
-        | mir::CastKind::Subtype => Err(format!("unsupported cast kind: {kind:?}")),"""
+        (CastKind::Transmute, Ty::Int(ity), Ty::Float { width })
+        | (CastKind::Transmute, Ty::Float { width }, Ty::Int(ity))
+            if ity.width == width.bits_width() =>
+        {
+            Ok(())
+        }"""
 replacement = """
-        | mir::CastKind::Subtype => Err(format!("unsupported cast kind: {kind:?}")),
-        mir::CastKind::Transmute => Ok(ir::CastKind::IntToInt),"""
+        (CastKind::Transmute, _, _) => Ok(()),"""
 negative_source = """
 pub fn selected(x: u32) -> i32 {
     unsafe { core::mem::transmute(x) }
 }
 """
-expected_baseline_diagnostic = "unsupported cast kind: Transmute"
+expected_baseline_diagnostic = "unsupported cast Transmute"
 
 [[guards]]
 guard_id = "extract_reject_expose_provenance_cast"
@@ -525,7 +528,7 @@ replacement = "    let _ = (tcx, typing_env, body);"
 negative_source = """
 pub fn pme<T>() -> usize {
     if false {
-        let _ = const { assert!(core::mem::size_of::<T>() > 0); 0f32 };
+        let _ = const { assert!(core::mem::size_of::<T>() > 0); None::<fn()> };
     }
     2
 }

@@ -758,6 +758,7 @@ mod tests {
              discriminants := [0, 1] }))"
         );
         assert!(lean_ty(&serde_json::json!({ "kind": "float" })).is_err());
+        assert!(lean_ty(&serde_json::json!({ "kind": "float", "width": "f16" })).is_err());
         assert!(
             lean_ty(&serde_json::json!({ "kind": "int", "width": "i7", "signed": true })).is_err()
         );
@@ -822,6 +823,10 @@ mod tests {
             (
                 serde_json::json!({ "kind": "non_zero", "width": "isize", "signed": false }),
                 "(MirTy.nonZero IntWidth.isize false)",
+            ),
+            (
+                serde_json::json!({ "kind": "float", "width": "f64" }),
+                "(MirTy.float FloatWidth.f64)",
             ),
         ];
         for (ty, expected) in cases.into_iter().chain(more) {
@@ -892,6 +897,11 @@ mod tests {
                     "encoding": { "kind": "single" },
                 },
             });
+            let mut ty = ty;
+            if kind == "float" {
+                // Float widths are `f32`/`f64`, not integer widths.
+                ty["width"] = serde_json::json!("f32");
+            }
             let rendered = lean_ty(&ty).unwrap_or_else(|e| panic!("{variant}: {e}"));
             let arm = emitter
                 .match_indices(&format!("Ty::{variant}"))
@@ -1094,8 +1104,8 @@ mod tests {
             assert_eq!(scaffold.matches("(MirTy.option ").count(), depth);
         }
         // A malformed type deep inside is reported, not a crash.
-        let bad = render(&nested_option_capture(200, "{\"kind\":\"float\"}"), "AutoScaffold");
-        assert!(bad.unwrap_err().0.contains("unknown type kind `float`"));
+        let bad = render(&nested_option_capture(200, "{\"kind\":\"dyn\"}"), "AutoScaffold");
+        assert!(bad.unwrap_err().0.contains("unknown type kind `dyn`"));
         let missing = render(&nested_option_capture(200, "{}"), "AutoScaffold");
         assert!(missing.unwrap_err().0.contains("type has no kind"));
         // Beyond the bound, the capture is refused before it is parsed.
