@@ -30,6 +30,7 @@ public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
 public import Anneal.Stdlib.SysrootNum
+public import Anneal.Stdlib.SliceCopy
 
 public section
 
@@ -50,6 +51,7 @@ open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
 open Anneal.Stdlib.SliceExt
 open Anneal.Stdlib.SysrootNum
+open Anneal.Stdlib.SliceCopy
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -59,7 +61,7 @@ and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
 `Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`,
-`SliceExt`, and `SysrootNum`).
+`SliceExt`, `SysrootNum`, and `SliceCopy`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -3243,6 +3245,89 @@ theorem canary_sysrootNum_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+@[expose] noncomputable def sliceCopyPairCm : CallerMemory :=
+  ⟨[{ allocId := 1
+      alignLog2 := 2
+      mutability := .mut
+      bytes := List.replicate 8 (.init 0 none) },
+    { allocId := 2
+      alignLog2 := 2
+      mutability := .shared
+      bytes := [.init 11, .init 22, .init 33, .init 44,
+                .init 55, .init 66, .init 77, .init 88] }]⟩
+
+private theorem sliceCopyPairCm_valid :
+    validCallerMemory sliceCopyPairCm = true := by
+  unfold sliceCopyPairCm validCallerMemory allocIdsValid isizeMaxBytes
+  decide
+
+/-- Positive operational canaries for `Anneal.Stdlib.SliceCopy`:
+`mem::size_of_val` on `[u8]` and `u32`, plus `[u32]::copy_from_slice` copying
+8 bytes cleanly between distinct caller allocations. -/
+theorem canary_sliceCopy_ops :
+    PureStdlibResultV2 (memSizeOfValBody (.slice (.int .i8 false)))
+      { args := [.slicePtr ⟨some 1, 0, .isize⟩ 3], callerMem := slice3Cm }
+      (.scalar (mkUint .isize 3)) ∧
+    PureStdlibResultV2 (memSizeOfValBody (.int .i32 false))
+      { args := [.ptr ⟨some 1, 0, .isize⟩], callerMem := ptr4Cm }
+      (.scalar (mkUint .isize 4)) ∧
+    (let dstAlloc : Allocation :=
+      { allocId := 1, alignLog2 := 2, mutability := .mut,
+        bytes := List.replicate 8 (.init 0 none) }
+     let srcBytes : List AllocByte :=
+      [.init 11, .init 22, .init 33, .init 44,
+       .init 55, .init 66, .init 77, .init 88]
+     let dst' := specSliceReplaceBytesAlloc dstAlloc 0 srcBytes
+     SliceCopyMemResultV2 (rawSliceCopyBody (.int .i32 false))
+       { args := [.slicePtr ⟨some 1, 0, .isize⟩ 2,
+                  .slicePtr ⟨some 2, 0, .isize⟩ 2],
+         callerMem := sliceCopyPairCm }
+       .unit ⟨replaceAllocation dst' sliceCopyPairCm.allocations⟩) := by
+  refine ⟨?_, ?_, ?_⟩
+  · exact memSizeOfVal_slice_exec slice3Cm (elem := .int .i8 false)
+      (elemLay := ⟨1, 0⟩) ⟨some 1, 0, .isize⟩ 3 slice3Cm_valid rfl rfl rfl
+      (by decide) slice3_ref_valid
+  · exact memSizeOfVal_sized_exec ptr4Cm (pointee := .int .i32 false)
+      (lay := ⟨4, 2⟩) ⟨some 1, 0, .isize⟩ ptr4Cm_valid rfl rfl rfl (by decide)
+      rfl
+  · exact rawSliceCopy_eq_len_exec sliceCopyPairCm (.int .i32 false) ⟨4, 2⟩
+      ⟨some 1, 0, .isize⟩ ⟨some 2, 0, .isize⟩ 2 2 2 1
+      { allocId := 2, alignLog2 := 2, mutability := .shared,
+        bytes := [.init 11, .init 22, .init 33, .init 44,
+                  .init 55, .init 66, .init 77, .init 88] }
+      { allocId := 1, alignLog2 := 2, mutability := .mut,
+        bytes := List.replicate 8 (.init 0 none) }
+      sliceCopyPairCm_valid rfl rfl rfl rfl rfl (by decide) (by decide) rfl rfl
+      (Or.inl (by decide)) rfl rfl (by decide) (by decide) (by decide) rfl rfl rfl
+      (by decide) (by decide)
+
+/-- Negative soundness / panic canaries for `Anneal.Stdlib.SliceCopy`:
+null slice pointer in `mem::size_of_val`, mismatched-length `copy_from_slice`
+panic abort, and overlapping same-allocation `[u32]::copy_from_slice` UB
+(`¬ WellFormedV2`). -/
+theorem canary_sliceCopy_negative :
+    (¬ WellFormedV2 (stdlibProg (memSizeOfValBody (.slice (.int .i8 false))))
+      { args := [.slicePtr ⟨none, 0, .isize⟩ 3], callerMem := emptyCm }) ∧
+    PureStdlibAbortV2 (rawSliceCopyBody (.int .i32 false))
+      { args := [.slicePtr ⟨none, 0, .isize⟩ 2,
+                 .slicePtr ⟨none, 0, .isize⟩ 3],
+        callerMem := emptyCm } ∧
+    (ReachesResultV2 (stdlibProg (rawSliceCopyBody (.int .i32 false)))
+        { args := [.slicePtr ⟨some 1, 0, .isize⟩ 2,
+                   .slicePtr ⟨some 1, 4, .isize⟩ 2],
+          callerMem := emptyCm }
+        (.fault .undefined) ∧
+      ¬ WellFormedV2 (stdlibProg (rawSliceCopyBody (.int .i32 false)))
+        { args := [.slicePtr ⟨some 1, 0, .isize⟩ 2,
+                   .slicePtr ⟨some 1, 4, .isize⟩ 2],
+          callerMem := emptyCm }) :=
+  ⟨memSizeOfVal_slice_null_not_wf emptyCm 3 rfl,
+   rawSliceCopy_mismatch_aborts emptyCm (.int .i32 false)
+     ⟨none, 0, .isize⟩ ⟨none, 0, .isize⟩ 2 3 emptyCm_valid rfl rfl rfl
+     (by decide),
+   rawSliceCopy_overlap_ub emptyCm (.int .i32 false) ⟨4, 2⟩ 1 0 4 2
+     emptyCm_valid rfl rfl (by decide) (by decide) (by decide)⟩
 
 end Anneal.Stdlib.Canaries
 
