@@ -30,6 +30,7 @@ public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
 public import Anneal.Stdlib.SysrootNum
+public import Anneal.Stdlib.SignedOverflow
 
 public section
 
@@ -50,6 +51,7 @@ open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
 open Anneal.Stdlib.SliceExt
 open Anneal.Stdlib.SysrootNum
+open Anneal.Stdlib.SignedOverflow
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -3243,6 +3245,183 @@ theorem canary_sysrootNum_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+/-- Canary 20: signed `iN::overflowing_{add,sub,mul}` operational and
+`CoreContracts`-correspondence witnesses across `i8`, `i64`, `i128`, and
+`isize`, covering asymmetric `INT_MIN`/`INT_MAX` wraparound and opposite-sign
+or same-sign non-overflowing branches. -/
+theorem canary_signedOverflow :
+    BodyStaticAdmittedV2 (stdlibProg (sintOverflowingAddBody .i8))
+      (sintOverflowingAddBody .i8) = true ∧
+    BodyStaticAdmittedV2 (stdlibProg (sintOverflowingSubBody .isize))
+      (sintOverflowingSubBody .isize) = true ∧
+    BodyStaticAdmittedV2 (stdlibProg (sintOverflowingMulBody .i128))
+      (sintOverflowingMulBody .i128) = true ∧
+    PureStdlibResultV2 (sintOverflowingAddBody .i8)
+      { args := [.scalar (encodeScalar .i8 true (scalarMaxInt .i8 true)),
+                 .scalar (encodeScalar .i8 true 1)],
+        callerMem := emptyCm }
+      (.tuple [.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)),
+               .bool true]) ∧
+    PureStdlibResultV2 (sintOverflowingSubBody .i8)
+      { args := [.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)),
+                 .scalar (encodeScalar .i8 true 1)],
+        callerMem := emptyCm }
+      (.tuple [.scalar (encodeScalar .i8 true (scalarMaxInt .i8 true)),
+               .bool true]) ∧
+    PureStdlibResultV2 (sintOverflowingMulBody .i128)
+      { args := [.scalar (encodeScalar .i128 true (scalarMinInt .i128 true)),
+                 .scalar (encodeScalar .i128 true (Neg.neg 1))],
+        callerMem := emptyCm }
+      (.tuple [.scalar (encodeScalar .i128 true (scalarMinInt .i128 true)),
+               .bool true]) ∧
+    PureStdlibResultV2 (sintOverflowingAddBody .i64)
+      { args := [.scalar (encodeScalar .i64 true (Neg.neg 10)),
+                 .scalar (encodeScalar .i64 true 3)],
+        callerMem := emptyCm }
+      (.tuple [.scalar (encodeScalar .i64 true (Neg.neg 7)),
+               .bool false]) ∧
+    PureStdlibResultV2 (sintOverflowingSubBody .isize)
+      { args := [.scalar (encodeScalar .isize true (Neg.neg 5)),
+                 .scalar (encodeScalar .isize true (Neg.neg 12))],
+        callerMem := emptyCm }
+      (.tuple [.scalar (encodeScalar .isize true 7),
+               .bool false]) := by
+  have hI8_Max : decodeScalar (encodeScalar .i8 true (scalarMaxInt .i8 true)) =
+      scalarMaxInt .i8 true := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds (scalarInBounds_max .i8 true)
+  have hI8_Min : decodeScalar (encodeScalar .i8 true (scalarMinInt .i8 true)) =
+      scalarMinInt .i8 true := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds (scalarInBounds_min .i8 true)
+  have hI8_1 : decodeScalar (encodeScalar .i8 true 1) = 1 := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+  have hI128_Min :
+      decodeScalar (encodeScalar .i128 true (scalarMinInt .i128 true)) =
+        scalarMinInt .i128 true := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds (scalarInBounds_min .i128 true)
+  have hI128_Neg1 : decodeScalar (encodeScalar .i128 true (Neg.neg 1)) =
+      Neg.neg 1 := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+  have hI64_Neg10 : decodeScalar (encodeScalar .i64 true (Neg.neg 10)) =
+      Neg.neg 10 := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+  have hI64_3 : decodeScalar (encodeScalar .i64 true 3) = 3 := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+  have hIsz_Neg5 : decodeScalar (encodeScalar .isize true (Neg.neg 5)) =
+      Neg.neg 5 := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+  have hIsz_Neg12 : decodeScalar (encodeScalar .isize true (Neg.neg 12)) =
+      Neg.neg 12 := by
+    rw [decodeScalar_encodeScalar]
+    exact specWrapInt_eq_self_of_inBounds ⟨by decide, by decide⟩
+  refine ⟨sintOverflowingAddBody_admitted .i8,
+    sintOverflowingSubBody_admitted .isize,
+    sintOverflowingMulBody_admitted .i128, ?_, ?_, ?_, ?_, ?_⟩
+  · have h := sintOverflowingAdd_exec .i8 emptyCm
+      (encodeScalar .i8 true (scalarMaxInt .i8 true))
+      (encodeScalar .i8 true 1) emptyCm_valid
+      (checkValV2_encodeScalar .i8 true _) (checkValV2_encodeScalar .i8 true _)
+    rw [hI8_Max, hI8_1, specSignedOverflowingAdd_max_one .i8] at h
+    exact h
+  · have h := sintOverflowingSub_exec .i8 emptyCm
+      (encodeScalar .i8 true (scalarMinInt .i8 true))
+      (encodeScalar .i8 true 1) emptyCm_valid
+      (checkValV2_encodeScalar .i8 true _) (checkValV2_encodeScalar .i8 true _)
+    rw [hI8_Min, hI8_1, specSignedOverflowingSub_min_one .i8] at h
+    exact h
+  · have h := sintOverflowingMul_exec .i128 emptyCm
+      (encodeScalar .i128 true (scalarMinInt .i128 true))
+      (encodeScalar .i128 true (Neg.neg 1)) emptyCm_valid
+      (checkValV2_encodeScalar .i128 true _)
+      (checkValV2_encodeScalar .i128 true _)
+    rw [hI128_Min, hI128_Neg1, specSignedOverflowingMul_min_neg_one .i128] at h
+    exact h
+  · have h := sintOverflowingAdd_exec .i64 emptyCm
+      (encodeScalar .i64 true (Neg.neg 10)) (encodeScalar .i64 true 3)
+      emptyCm_valid (checkValV2_encodeScalar .i64 true _)
+      (checkValV2_encodeScalar .i64 true _)
+    rw [hI64_Neg10, hI64_3] at h
+    have hSpec := specSignedOverflowingAdd_opposite_signs_no_overflow
+      (w := .i64) (a := Neg.neg 10) (b := 3)
+      ⟨by decide, by decide⟩ ⟨by decide, by decide⟩
+      (Or.inr ⟨by decide, by decide⟩)
+    rw [hSpec] at h
+    exact h
+  · have h := sintOverflowingSub_exec .isize emptyCm
+      (encodeScalar .isize true (Neg.neg 5))
+      (encodeScalar .isize true (Neg.neg 12)) emptyCm_valid
+      (checkValV2_encodeScalar .isize true _)
+      (checkValV2_encodeScalar .isize true _)
+    rw [hIsz_Neg5, hIsz_Neg12] at h
+    have hSpec := specSignedOverflowingSub_same_signs_no_overflow
+      (w := .isize) (a := Neg.neg 5) (b := Neg.neg 12)
+      ⟨by decide, by decide⟩ ⟨by decide, by decide⟩
+      (Or.inr ⟨by decide, by decide⟩)
+    rw [hSpec] at h
+    exact h
+
+/-- Canary 20b (Negative soundness): falsified signed overflowing postconditions
+(wrong overflow flag on `I_MAX + 1` or wrong wrapped value on `I_MIN * (-1)`)
+are refutable via `pureStdlibResultV2_ret_unique`, and
+`sintOverflowingAdd_corresponds_to_coreCall` rejects the falsified postcondition
+against trusted `CoreContracts` as well. -/
+theorem canary_signedOverflow_negative_soundness :
+    (¬ PureStdlibResultV2 (sintOverflowingAddBody .i8)
+        { args := [.scalar (encodeScalar .i8 true (scalarMaxInt .i8 true)),
+                   .scalar (encodeScalar .i8 true 1)],
+          callerMem := emptyCm }
+        (.tuple [.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)),
+                 .bool false])) ∧
+    (execCoreContractOpInfallible (entryMemoryWithCaller emptyCm)
+        (.numOverflowingAdd .i8 true)
+        [(.int .i8 true,
+           .scalar (encodeScalar .i8 true (scalarMaxInt .i8 true))),
+         (.int .i8 true, .scalar (encodeScalar .i8 true 1))]
+        (.tuple [.int .i8 true, .bool]) ≠
+      .ok (.tuple [.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)),
+                   .bool false],
+           entryMemoryWithCaller emptyCm)) ∧
+    (¬ PureStdlibResultV2 (sintOverflowingMulBody .i128)
+        { args := [.scalar (encodeScalar .i128 true (scalarMinInt .i128 true)),
+                   .scalar (encodeScalar .i128 true (Neg.neg 1))],
+          callerMem := emptyCm }
+        (.tuple [.scalar (encodeScalar .i128 true (scalarMaxInt .i128 true)),
+                 .bool true])) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_signedOverflow.2.2.2.1 hBad
+    cases hEq
+  · intro hCoreBad
+    have hBad := (sintOverflowingAdd_corresponds_to_coreCall .i8 emptyCm
+      (encodeScalar .i8 true (scalarMaxInt .i8 true))
+      (encodeScalar .i8 true 1) emptyCm_valid
+      (checkValV2_encodeScalar .i8 true _)
+      (checkValV2_encodeScalar .i8 true _)
+      (.tuple [.scalar (encodeScalar .i8 true (scalarMinInt .i8 true)),
+               .bool false])).mpr hCoreBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_signedOverflow.2.2.2.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_signedOverflow.2.2.2.2.2.1 hBad
+    injection hEq with hElems
+    injection hElems with hHead
+    injection hHead with hSv
+    have hDec := congrArg decodeScalar hSv
+    rw [decodeScalar_encodeScalar, decodeScalar_encodeScalar,
+      specWrapInt_eq_self_of_inBounds (scalarInBounds_min .i128 true),
+      specWrapInt_eq_self_of_inBounds (scalarInBounds_max .i128 true)] at hDec
+    exact (by decide : scalarMinInt .i128 true ≠ scalarMaxInt .i128 true) hDec
 
 end Anneal.Stdlib.Canaries
 

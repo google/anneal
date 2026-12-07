@@ -49,7 +49,8 @@ than captured sysroot `core::num` MIR; automated bridging to captured sysroot
 `.undefined` on zero divisors or alignment overflow (witnessed by explicit UB
 negative soundness theorems), whereas `CoreContracts` fails closed via
 `corePanicTrap` (`FaultKind.unsupported`) on those branches; signed
-`numOverflowing{Add,Sub,Mul}` (`s = true`) remains follow-up work.
+`numOverflowing{Add,Sub,Mul}` (`s = true`) are verified separately in
+`Anneal.Stdlib.SignedOverflow`.
 -/
 
 /-! ## Pure Specifications & Algebraic Laws -/
