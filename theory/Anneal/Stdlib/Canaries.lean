@@ -30,6 +30,7 @@ public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
 public import Anneal.Stdlib.SysrootNum
+public import Anneal.Stdlib.PartialEq
 
 public section
 
@@ -50,6 +51,7 @@ open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
 open Anneal.Stdlib.SliceExt
 open Anneal.Stdlib.SysrootNum
+open Anneal.Stdlib.PartialEq
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -59,7 +61,7 @@ and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
 `Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`,
-`SliceExt`, and `SysrootNum`).
+`SliceExt`, `SysrootNum`, and `PartialEq`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -3243,6 +3245,182 @@ theorem canary_sysrootNum_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+@[expose] noncomputable def peU32_42 : Allocation :=
+  { allocId := 1
+    bytes := (encodeUInt profileV2TargetEndian 4 42).map
+      (fun b => AllocByte.init b none)
+    alignLog2 := 2
+    mutability := .shared
+    live := true }
+
+@[expose] noncomputable def peU32_99 : Allocation :=
+  { allocId := 2
+    bytes := (encodeUInt profileV2TargetEndian 4 99).map
+      (fun b => AllocByte.init b none)
+    alignLog2 := 2
+    mutability := .shared
+    live := true }
+
+@[expose] noncomputable def peBoolTrue : Allocation :=
+  { allocId := 3
+    bytes := [.init 1 none]
+    alignLog2 := 0
+    mutability := .shared
+    live := true }
+
+@[expose] noncomputable def peBoolFalse : Allocation :=
+  { allocId := 4
+    bytes := [.init 0 none]
+    alignLog2 := 0
+    mutability := .shared
+    live := true }
+
+@[expose] noncomputable def peOuterRef42 : Allocation :=
+  { allocId := 5
+    bytes := (encodeUInt profileV2TargetEndian 8 0).map
+      (fun b => AllocByte.init b (some 1))
+    alignLog2 := 3
+    mutability := .shared
+    live := true }
+
+@[expose] noncomputable def peOuterRef99 : Allocation :=
+  { allocId := 6
+    bytes := (encodeUInt profileV2TargetEndian 8 0).map
+      (fun b => AllocByte.init b (some 2))
+    alignLog2 := 3
+    mutability := .shared
+    live := true }
+
+@[expose] noncomputable def peCm : CallerMemory :=
+  ⟨[peU32_42, peU32_99, peBoolTrue, peBoolFalse, peOuterRef42, peOuterRef99]⟩
+
+private theorem peCm_valid : validCallerMemory peCm = true := rfl
+
+/-- Positive operational witnesses for `Anneal.Stdlib.PartialEq` covering
+`<() as PartialEq>::{eq, ne}`, `<bool as PartialEq>::ne`,
+`<u32 as PartialEq>::ne`, and `<&u32 as PartialEq>::{eq, ne}` forwarding. -/
+theorem canary_partialEq_ops :
+    PureStdlibResultV2 (unitPartialEqBody .shared .shared false)
+      { args := [.ptr ⟨none, 1, .isize⟩, .ptr ⟨none, 1, .isize⟩],
+        callerMem := emptyCm }
+      (.bool true) ∧
+    PureStdlibResultV2 (unitPartialEqBody .mut .shared true)
+      { args := [.ptr ⟨none, 1, .isize⟩, .ptr ⟨none, 2, .isize⟩],
+        callerMem := emptyCm }
+      (.bool false) ∧
+    PureStdlibResultV2 (primPartialEqNeBody .shared .shared .bool)
+      { args := [.ptr ⟨some 3, 0, .isize⟩, .ptr ⟨some 4, 0, .isize⟩],
+        callerMem := peCm }
+      (.bool true) ∧
+    PureStdlibResultV2 (primPartialEqNeBody .shared .shared (.int .i32 false))
+      { args := [.ptr ⟨some 1, 0, .isize⟩, .ptr ⟨some 1, 0, .isize⟩],
+        callerMem := peCm }
+      (.bool false) ∧
+    PureStdlibResultV2 (primPartialEqNeBody .shared .shared (.int .i32 false))
+      { args := [.ptr ⟨some 1, 0, .isize⟩, .ptr ⟨some 2, 0, .isize⟩],
+        callerMem := peCm }
+      (.bool true) ∧
+    execCoreContractOpInfallible (entryMemoryWithCaller peCm)
+        (.refIntPartialEq .i32 false false)
+        [(.ref .shared (.ref .shared (.int .i32 false)),
+          .ptr ⟨some 5, 0, .isize⟩),
+         (.ref .shared (.ref .shared (.int .i32 false)),
+          .ptr ⟨some 6, 0, .isize⟩)] .bool =
+      .ok (.bool false, entryMemoryWithCaller peCm) ∧
+    execCoreContractOpInfallible (entryMemoryWithCaller peCm)
+        (.refIntPartialEq .i32 false true)
+        [(.ref .shared (.ref .shared (.int .i32 false)),
+          .ptr ⟨some 5, 0, .isize⟩),
+         (.ref .shared (.ref .shared (.int .i32 false)),
+          .ptr ⟨some 6, 0, .isize⟩)] .bool =
+      .ok (.bool true, entryMemoryWithCaller peCm) := by
+  have hBoolT := primPartialEqNe_ok_exec peCm peCm_valid rfl rfl rfl
+    (m1 := .shared) (m2 := .shared) (ty := .bool)
+    (p1 := ⟨some 3, 0, .isize⟩) (p2 := ⟨some 4, 0, .isize⟩)
+    (v1 := .bool true) (v2 := .bool false) (b := false)
+    rfl rfl rfl rfl rfl rfl
+  have hU32Eq := primPartialEqNe_ok_exec peCm peCm_valid rfl rfl rfl
+    (m1 := .shared) (m2 := .shared) (ty := .int .i32 false)
+    (p1 := ⟨some 1, 0, .isize⟩) (p2 := ⟨some 1, 0, .isize⟩)
+    (v1 := .scalar (mkUint .i32 42)) (v2 := .scalar (mkUint .i32 42))
+    (b := true) rfl rfl rfl rfl rfl rfl
+  have hU32Ne := primPartialEqNe_ok_exec peCm peCm_valid rfl rfl rfl
+    (m1 := .shared) (m2 := .shared) (ty := .int .i32 false)
+    (p1 := ⟨some 1, 0, .isize⟩) (p2 := ⟨some 2, 0, .isize⟩)
+    (v1 := .scalar (mkUint .i32 42)) (v2 := .scalar (mkUint .i32 99))
+    (b := false) rfl rfl rfl rfl rfl rfl
+  have hLoad5 : loadRefIntV2 (entryMemoryWithCaller peCm) .i32 false
+      ⟨some 5, 0, .isize⟩ = .ok (.scalar (mkUint .i32 42)) :=
+    loadRefIntV2_ok_of_load (innerP := ⟨some 1, 0, .isize⟩) rfl rfl rfl rfl rfl
+  have hLoad6 : loadRefIntV2 (entryMemoryWithCaller peCm) .i32 false
+      ⟨some 6, 0, .isize⟩ = .ok (.scalar (mkUint .i32 99)) :=
+    loadRefIntV2_ok_of_load (innerP := ⟨some 2, 0, .isize⟩) rfl rfl rfl rfl rfl
+  have hRefEq := coreCall_refIntPartialEq_ok (w := .i32) (s := false)
+    (isNe := false) (sv1 := mkUint .i32 42) (sv2 := mkUint .i32 99)
+    rfl rfl rfl rfl hLoad5 hLoad6
+  have hRefNe := coreCall_refIntPartialEq_ok (w := .i32) (s := false)
+    (isNe := true) (sv1 := mkUint .i32 42) (sv2 := mkUint .i32 99)
+    rfl rfl rfl rfl hLoad5 hLoad6
+  exact ⟨unitPartialEq_zst_exec emptyCm .shared .shared false 1 1 emptyCm_valid
+      (by decide) (by decide),
+    unitPartialEq_zst_exec emptyCm .mut .shared true 1 2 emptyCm_valid
+      (by decide) (by decide),
+    hBoolT, hU32Eq, hU32Ne, hRefEq, hRefNe⟩
+
+/-- Negative soundness and UB/fail-closed witnesses for
+`Anneal.Stdlib.PartialEq`: wrong boolean return values are refutable via
+`pureStdlibResultV2_ret_unique`, null `&()` and null `&u32` refute
+`WellFormedV2`, and
+`coreCall_refIntPartialEq_null_outer_err` / `coreCall_partialEqNe_unsupported`
+fail closed. -/
+theorem canary_partialEq_negative :
+    (¬ PureStdlibResultV2 (unitPartialEqBody .shared .shared false)
+      { args := [.ptr ⟨none, 1, .isize⟩, .ptr ⟨none, 1, .isize⟩],
+        callerMem := emptyCm }
+      (.bool false)) ∧
+    (¬ PureStdlibResultV2 (primPartialEqNeBody .shared .shared (.int .i32 false))
+      { args := [.ptr ⟨some 1, 0, .isize⟩, .ptr ⟨some 2, 0, .isize⟩],
+        callerMem := peCm }
+      (.bool false)) ∧
+    (¬ WellFormedV2 (stdlibProg (unitPartialEqBody .shared .shared false))
+      { args := [.ptr ⟨none, 0, .isize⟩, .ptr ⟨none, 1, .isize⟩],
+        callerMem := emptyCm }) ∧
+    (¬ WellFormedV2 (stdlibProg (unitPartialEqBody .shared .shared false))
+      { args := [.ptr ⟨some 99, 0, .isize⟩, .ptr ⟨none, 1, .isize⟩],
+        callerMem := emptyCm }) ∧
+    (¬ WellFormedV2
+      (stdlibProg (primPartialEqNeBody .shared .shared (.int .i32 false)))
+      { args := [.ptr ⟨none, 0, .isize⟩, .ptr ⟨some 1, 0, .isize⟩],
+        callerMem := peCm }) ∧
+    (execCoreContractOpInfallible (entryMemoryWithCaller peCm)
+        (.refIntPartialEq .i32 false false)
+        [(.ref .shared (.ref .shared (.int .i32 false)),
+          .ptr ⟨none, 0, .isize⟩),
+         (.ref .shared (.ref .shared (.int .i32 false)),
+          .ptr ⟨some 5, 0, .isize⟩)] .bool = .error .undefined) ∧
+    (execCoreCallOp (entryMemoryWithCaller peCm) (.partialEqNe .str)
+        [(.ref .shared .str, .ptr ⟨some 1, 0, .isize⟩),
+         (.ref .shared .str, .ptr ⟨some 2, 0, .isize⟩)] .bool =
+      .error .unsupported) := by
+  refine ⟨?_, ?_,
+    unitPartialEq_null_left_not_wf emptyCm .shared .shared false
+      ⟨none, 1, .isize⟩,
+    unitPartialEq_dangling_not_wf emptyCm .shared .shared false 99
+      ⟨none, 1, .isize⟩ rfl,
+    primPartialEqNe_null_left_not_wf peCm .shared .shared
+      ⟨some 1, 0, .isize⟩ rfl,
+    coreCall_refIntPartialEq_null_outer_err (entryMemoryWithCaller peCm)
+      .i32 false false ⟨some 5, 0, .isize⟩,
+    coreCall_partialEqNe_unsupported (entryMemoryWithCaller peCm)
+      .shared .shared ⟨some 1, 0, .isize⟩ ⟨some 2, 0, .isize⟩ rfl⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_partialEq_ops.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_partialEq_ops.2.2.2.2.1 hBad
+    cases hEq
 
 end Anneal.Stdlib.Canaries
 
