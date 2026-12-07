@@ -30,6 +30,7 @@ public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
 public import Anneal.Stdlib.SysrootNum
+public import Anneal.Stdlib.EndianBytes
 
 public section
 
@@ -50,6 +51,7 @@ open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
 open Anneal.Stdlib.SliceExt
 open Anneal.Stdlib.SysrootNum
+open Anneal.Stdlib.EndianBytes
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -58,8 +60,8 @@ Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
-`Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`,
-`SliceExt`, and `SysrootNum`).
+`Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`, `SliceExt`,
+`SysrootNum`, and `EndianBytes`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -3243,6 +3245,64 @@ theorem canary_sysrootNum_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+/-- Canary exercising `Anneal.Stdlib.EndianBytes`: pure-MIR
+`u16`/`u32::to_be_bytes`, `CoreCallOp` byte-order wrappers across signed and
+unsigned widths, `usizeUncheckedSubCoreBody` cleanly returning `5 - 3 = 2`,
+and fail-closed `.fault .undefined` on `3 - 5` underflow. -/
+theorem canary_endian_bytes_ops :
+    PureStdlibResultV2 u16ToBeBytesBody
+      { args := [.scalar (mkUint .i16 0x1234)], callerMem := emptyCm }
+      (byteArrayVal (specToBeBytes .i16
+        (uintVal (mkUint .i16 0x1234)))) ∧
+    PureStdlibResultV2 u32ToBeBytesBody
+      { args := [.scalar (mkUint .i32 0x12345678)], callerMem := emptyCm }
+      (byteArrayVal (specToBeBytes .i32
+        (uintVal (mkUint .i32 0x12345678)))) ∧
+    PureStdlibResultV2 (intToBytesCoreBody .big .i16 true)
+      { args := [.scalar (mkScalar .i16 true 0x8001)], callerMem := emptyCm }
+      (byteArrayVal (encodeUInt .big 2
+        (scalarBitsNat (mkScalar .i16 true 0x8001)))) ∧
+    PureStdlibResultV2 (intFromBytesCoreBody .little .i32 false)
+      { args := [byteArrayVal [0x78, 0x56, 0x34, 0x12]],
+        callerMem := emptyCm }
+      (.scalar (mkScalar .i32 false
+        (decodeUInt .little [0x78, 0x56, 0x34, 0x12]))) ∧
+    PureStdlibResultV2 usizeUncheckedSubCoreBody
+      { args := [.scalar (mkUint .isize 5), .scalar (mkUint .isize 3)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .isize 2)) ∧
+    (ReachesResultV2 (stdlibProg usizeUncheckedSubCoreBody)
+        { args := [.scalar (mkUint .isize 3), .scalar (mkUint .isize 5)],
+          callerMem := emptyCm } (.fault .undefined) ∧
+      ¬ WellFormedV2 (stdlibProg usizeUncheckedSubCoreBody)
+        { args := [.scalar (mkUint .isize 3), .scalar (mkUint .isize 5)],
+          callerMem := emptyCm }) := by
+  have hSub2 : uintVal (mkUint .isize 5) - uintVal (mkUint .isize 3) = 2 := by
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  refine ⟨u16_toBeBytes_exec emptyCm (mkUint .i16 0x1234) emptyCm_valid
+      (checkValV2_mkUint .i16 0x1234),
+    u32_toBeBytes_exec emptyCm (mkUint .i32 0x12345678) emptyCm_valid
+      (checkValV2_mkUint .i32 0x12345678),
+    intToBytes_core_exec .big .i16 true emptyCm (mkScalar .i16 true 0x8001)
+      emptyCm_valid (checkValV2_mkScalar .i16 true 0x8001),
+    intFromBytes_core_exec .little .i32 false emptyCm
+      [0x78, 0x56, 0x34, 0x12] emptyCm_valid rfl,
+    by rw [← hSub2]
+       exact usizeUncheckedSub_exec emptyCm (mkUint .isize 5) (mkUint .isize 3)
+         emptyCm_valid (checkValV2_mkUint .isize 5) (checkValV2_mkUint .isize 3)
+         (by rw [uintVal_mkUint, uintVal_mkUint,
+               Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+               Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+             decide),
+    usizeUncheckedSub_underflow_ub emptyCm (mkUint .isize 3) (mkUint .isize 5)
+      emptyCm_valid (checkValV2_mkUint .isize 3) (checkValV2_mkUint .isize 5)
+      (by rw [uintVal_mkUint, uintVal_mkUint,
+            Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+            Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+          decide)⟩
 
 end Anneal.Stdlib.Canaries
 
