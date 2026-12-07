@@ -98,20 +98,36 @@ class CiCoreWorkflowCases:
         )
         self.assertEqual(tcb_cfg["caller"]["gate_check_name"], "ci-core / gate")
 
+        # Candidate surfaces are deliberately unowned; see
+        # `ci/check_codeowners_boundary.py`, which fails closed on any other
+        # unowned file under `trusted/` or `ci/`.
         for owner_rule in (
             "/.github/**",
-            "/ci/**",
-            "/tools/**",
-            "/crates/**",
+            "/ci/*.py",
+            "/ci/*.sh",
+            "/ci/scripts/**",
+            "/ci/docker/**",
+            "/ci/pins/**",
+            "/tools/**/Cargo.toml",
+            "/crates/**/Cargo.toml",
             "/flake.nix",
             "/flake.lock",
             "/Cargo.toml",
             "/Cargo.lock",
-            "/trusted/**",
-            "/theory/bundle-manifest.json",
+            "/trusted/locks/**",
+            "/trusted/audit/**",
+            "/trusted/anneal-tcb-verify/**",
+            "/trusted/cargo-anneal/**",
+            "/trusted/*/Cargo.toml",
             "/vendor/lean-miri/UPSTREAM_PIN.json",
         ):
-            self.assertIn(owner_rule, self.codeowners)
+            self.assertIn(f"\n{owner_rule} ", self.codeowners)
+        # Every rule names exactly the `ci-core` caller's owners.
+        owners = tcb_cfg["caller"]["codeowners"]
+        self.assertEqual(len(owners), len(tcb_cfg["owner_user_ids"]))
+        for line in self.codeowners.splitlines():
+            if line.strip() and not line.startswith("#"):
+                self.assertEqual(line.split()[1:], owners, line)
 
     def test_anneal_checks_nested_bwrap_and_miri_cache_isolation(self):
         checks_by_id = {c["id"]: c for c in self.checks_cfg["checks"]}

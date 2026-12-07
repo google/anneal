@@ -39,7 +39,7 @@ the single repository-wide ownership map:
 | [`skills/trust-review/SKILL.md`](../skills/trust-review/SKILL.md) | Path-to-surface map, repo-wide filesystem/Unicode hygiene, Pass 1 untrusted/seam/spec audit, Pass 2 TCB/CI checklists, and pre-existing hazard reporting |
 | [`skills/source-control/SKILL.md`](../skills/source-control/SKILL.md) | Commit sizing, bottom-up stack self-containment, commit messages, delegated-worker quarantine, PR/stack publication and readiness, and stack locking/rebasing |
 | [`docs/codex-review.md`](codex-review.md) | Merge gates (including Gate 2 cross-family review), live ruleset state, read-only `ci/codex_review.py` diagnostics, and re-enablement criteria |
-| [`docs/review-policy-design.md`](review-policy-design.md) | Maintainer architecture contract, drift checks, non-bootstrap self-modification rule, and empirical evaluation methodology |
+| [`docs/review-policy-design.md`](review-policy-design.md) | Maintainer architecture contract, drift checks, non-bootstrap self-modification rule, human review boundary, and empirical evaluation methodology |
 | [`docs/rustc-workarounds.md`](rustc-workarounds.md) | Upstream `rustc` workaround tracking: inclusion criteria, code anchors, public/private boundary, evaluation rubric, sub-issue template, and compiler-bump retirement checklist |
 | [`skills/README.md`](../skills/README.md) | Index of Anneal policy skills, author routing table, architecture, `trusted/` commenting and dependency conventions, reference-corpus guidance, and pointer to shared [`../../skills/README.md`](https://github.com/google/zerocopy/blob/main/skills/README.md) |
 
@@ -267,6 +267,117 @@ weakened rules:
   [`docs/codex-review.md`](codex-review.md).
 - Treat structural and drift checks as **design checks**, never as proof of
   reviewer behavioral effectiveness.
+
+## Human review boundary
+
+`.github/CODEOWNERS` lists every path that needs a code owner's approval
+before it merges; GitHub requires no code owner's approval for any other
+path. This boundary waives no merge gate. Every pull request, including one
+that touches only candidate paths, still passes required CI and all five
+[merge gates](codex-review.md#merge-gates), including Gate 5's human
+maintainer approval of its `Human review surface` (which includes all of
+`trusted/` and `ci/`). Merging candidate paths without a human approval
+would take a separate pull request that amends Gate 5 and discloses that
+relaxation.
+
+**Owned (a code owner must approve):**
+
+- **CI:** `.github/**`; scripts, configuration, images, pins, contracts,
+  schemas, test suites, and canary fixtures under `ci/`; and
+  `.config/nextest.toml`.
+- **Build inputs:** `flake.nix`, `flake.lock`, `Cargo.toml`, `Cargo.lock`,
+  toolchain files, every crate manifest under `trusted/` and `tests/`, every
+  manifest and lockfile under `tools/` and `crates/`, upstream pins, spec
+  goldens, and Python bytecode (`__pycache__/` and `*.pyc`) anywhere.
+- **Policy:** the governance and trust-model documents, this document,
+  review rules, skills, and agent or editor configuration.
+- **`trusted/`:** the root manifest, the toolchain epoch lock,
+  `trusted/locks/**`, the Lean toolchain and foundation lock, vetted Lean
+  (`trusted/lean/Trusted.lean` and `trusted/lean/Trusted/Vetted/**`), the
+  boundary auditor (`trusted/audit/**`), the receipt verifier
+  (`trusted/anneal-tcb-verify/**`) and the `trusted/core-verified/**`
+  primitives it depends on, and the verifier CLI (`trusted/cargo-anneal/**`).
+  An owned crate is only as reviewed as its path dependencies, so they must
+  be owned too.
+
+**Candidate (no owner):**
+
+- **Candidate Lean:** `trusted/lean/Trusted/**` outside `Vetted/`, and
+  `trusted/correspondence/**`. These modules declare
+  `-- anneal-trust-tier: candidate:<feature>`, and `TrustedBoundary.lean`
+  keeps vetted modules from depending on them (see
+  [`docs/trust-model.md`](trust-model.md)).
+- **Candidate Rust sources:** `src/**` of `trusted/rustc-capture` and
+  `trusted/mir-ir`. Their manifests stay owned, so new dependencies and
+  build scripts still need review. Unlike candidate Lean, these sources
+  declare no tier, and a receipt does not mark a result experimental because
+  it relied on them, even though `rustc-capture` generates the theorem
+  statement that every result checks. Before any change lets them merge
+  without a human approval, they need a tier that receipts report, or they
+  must be owned again. Until they are owned, no Lean module besides
+  `trusted/lean/Trusted.lean` may be vetted (see **Graduating a candidate
+  path** below).
+- **Guard-mutation catalogs follow the code they guard:**
+  `ci/guard_mutation/mir_*.toml` (candidate Lean),
+  `ci/guard_mutation/extract_*.toml` (`rustc-capture`), and
+  `ci/fixtures/guard_mutation/**` are candidate;
+  `ci/guard_mutation/audit_*.toml` (the boundary auditor) stays owned.
+- `ci/stdlib_intrinsics.toml`, a declarative registry that the owned
+  `ci/gen_stdlib_intrinsics.py` validates.
+- Everything outside `trusted/`, `ci/`, and the lists above, such as
+  `theory/`, most of `correspondence/` and `tests/`, tool and crate sources,
+  and documentation that is not policy.
+
+`ci/check_codeowners_boundary.py`, run by `anneal-structure-lint` and
+`anneal-ci-tests`, fails closed if an unowned file under `trusted/` or `ci/`
+is outside its allowlist of candidate surfaces (so a new crate, build
+script, CI script, or vetted module cannot land unowned by accident), if an
+unowned module under `trusted/` declares the vetted tier, if a module
+besides `trusted/lean/Trusted.lean` declares it while any file under
+`trusted/rustc-capture/src/` or `trusted/mir-ir/src/` is unowned, if a
+module's tier directive is one it might read differently from the Lean
+boundary audit, or if an owned crate under `trusted/` has a path dependency
+(direct or transitive; inline, or inherited with `workspace = true` from the
+root `[workspace.dependencies]`) with unowned files. A crate counts as owned
+unless every file besides its manifest is unowned. The check rejects
+`CODEOWNERS` patterns that GitHub and `ci-core` read differently, and
+scans `__pycache__` directories, which `CODEOWNERS` owns everywhere
+(together with every `.pyc` file), since Python can load stray bytecode in
+place of an owned script.
+
+A pull request from a fork also needs an owner's `APPROVED` review of its
+head commit, and no owner's latest review may request changes; otherwise
+GitHub would enforce no review on a fork PR that touches only candidate
+paths. The
+`PR hygiene` job enforces this with `ci/check_fork_approval.py`, reading the
+script and owner list from the base branch. Review events do not re-run
+that job, and merge groups pass it immediately so a review-API failure
+cannot evict queue entries. The accepted residual: a fork PR whose approval
+is dismissed (or whose owner requests changes) after `PR hygiene` passed
+keeps a green check until the job is re-run, so maintainers must re-run
+`PR hygiene` after dismissing a fork approval or requesting changes, and
+before enqueueing.
+
+**Graduating a candidate path** takes one ordinary pull request. It changes
+the module's header to `-- anneal-trust-tier: vetted`, marks it vetted in
+`trusted/locks/cartridges.lock.json`, and either moves it under
+`trusted/lean/Trusted/Vetted/` or adds a `.github/CODEOWNERS` rule for it (a
+Rust crate's sources graduate by adding a rule). Because the PR edits owned
+files, a code owner must approve it, and that review covers the whole
+graduated closure: the module, its correspondence statements and proofs, its
+guard-mutation coverage, and its entry in `docs/unstable/`. Releasing an
+owned path edits `.github/CODEOWNERS` and the allowlist in
+`ci/check_codeowners_boundary.py`, so it needs the same approval.
+
+A Lean module can graduate only after the `src/` trees of `rustc-capture`
+and `mir-ir` are owned again. Every result also rests on the theorem
+statement that capture code generates, and that code declares no tier that
+receipts report, so a result that relies only on vetted modules could still
+rest on capture code that `CODEOWNERS` does not cover. Until then,
+`ci/check_codeowners_boundary.py` rejects every vetted module besides
+`trusted/lean/Trusted.lean`. Giving capture code a tier that receipts
+report instead would mean relaxing that check, an owned change made in the
+same reviewed pull request.
 
 ## Boundary design checks
 

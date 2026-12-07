@@ -23,8 +23,10 @@ Apply the rules below in addition to the
 [Code Review Rules](../../../AGENTS.md#code-review-rules) and
 [Pass 2](../SKILL.md#pass-2-tcb-and-ci-surfaces). They relax no base rule
 except the per-workflow `permissions:` scopes listed under
-[Least privilege](#least-privilege) (which apply only to these four callers)
-and the non-audit write-boundary scopes documented under the
+[Least privilege](#least-privilege) (which apply only to the workflows listed
+there), the narrowed `.github/CODEOWNERS` boundary under
+[Gate integrity and `CODEOWNERS`](#gate-integrity-and-codeowners), and the
+non-audit write-boundary scopes documented under the
 [`anneal-bundled-oleans-v1` cache](#attested-anneal-bundled-oleans-v1-cache)
 and
 [`anneal-rustc-capture-v1` / `anneal-ws-nextest-archive-v1` caches](#attested-anneal-rustc-capture-v1-and-anneal-ws-nextest-archive-v1-caches)
@@ -57,11 +59,17 @@ sections.
   one that hides a trust or soundness defect. The tree invariants
   `agents-budget` and `code-review-rules-parity` run in `ci-core`'s
   `skills-check` and are never waivable.
-- `anneal-pr-hygiene.yml` holds only `contents: read` and runs
-  `check_pr_hygiene.py` on every `opened`, `synchronize`, `reopened`, and
-  `edited` pull-request event; only `merge_group` runs skip checkout and exit
-  0. Reject any fast path that reports success for a pull-request event
-  without running the check.
+- `anneal-pr-hygiene.yml` holds only `contents: read` and
+  `pull-requests: read` and runs `check_pr_hygiene.py` on every `opened`,
+  `synchronize`, `reopened`, and `edited` pull-request event; only
+  `merge_group` runs skip checkout and exit 0. Reject any fast path that
+  reports success for a pull-request event without running the check.
+- On a PR from a fork, before any checked-out code runs, the same job reads
+  `ci/check_fork_approval.py` and `ci/checks.toml` from the base branch and
+  runs the script with `python3 -I -B`; it fails unless a user in
+  `[tcb].owner_user_ids` approved the head commit and no owner's latest
+  review requests changes. Reject running either file from the PR's
+  checkout, dropping `-I`, or skipping the step for any fork PR.
 
 ## SHA pinning
 
@@ -76,8 +84,8 @@ sections.
 
 ## Least privilege
 
-Every caller sets workflow-level `permissions: {}` and grants only these
-scopes to its single job:
+Every caller, and `anneal-pr-hygiene.yml`, sets workflow-level
+`permissions: {}` and grants only these scopes to its single job:
 
 | Workflow | Triggers | Job scopes |
 | :--- | :--- | :--- |
@@ -85,6 +93,7 @@ scopes to its single job:
 | `ci-core-trusted.yml` | `merge_group`, `push` to `main` | `actions`, `contents`, `pull-requests`: `read`; `packages`, `id-token`: `write` |
 | `ci-review-signal.yml` | `pull_request_review` | `{}` |
 | `ci-review-rerun.yml` | `workflow_run` of `CI Review Signal` | `actions`: `write`; `contents`, `pull-requests`: `read` |
+| `anneal-pr-hygiene.yml` | `pull_request`, `merge_group` | `contents`, `pull-requests`: `read` |
 
 - The pinned reusable workflows narrow these scopes per job. In
   `ci-core-trusted.yml`, only the `publish` job holds `packages: write` and
@@ -93,7 +102,10 @@ scopes to its single job:
 - `ci-review-signal.yml` runs no code beyond `true` and uploads no artifacts.
   `ci-review-rerun.yml` consumes no artifacts and passes `workflow_run` fields
   to the engine only through `env:`, never by interpolation into `run:`.
-- These scopes are the only exceptions, for these four callers, to the base
+- `anneal-pr-hygiene.yml` uses `pull-requests: read` only to list a fork
+  PR's reviews for the owner-approval step. A job's scopes cannot vary by
+  event, so `merge_group` runs hold the scope too but never use it.
+- These scopes are the only exceptions, for these five workflows, to the base
   rules that keep `permissions: contents: read` on PR- and comment-triggered
   jobs and reserve write or OIDC scopes for release jobs in `release.yml`.
   Reject any broader or additional scope, and any job that runs PR-controlled
@@ -107,8 +119,20 @@ scopes to its single job:
 - `ci-core` requires an unoverridden recursive `/.github/**` rule owned by
   `[tcb.caller] codeowners` and checks that those owners dominate consumer-TCB
   paths under last-match-wins. Keep `.github/CODEOWNERS` rules free of
-  backslashes, negations, and character classes, and never narrow owner
-  coverage of Anneal-trusted paths.
+  backslashes, negations, and character classes.
+- `.github/CODEOWNERS` owns paths with positive rules only, so it does not
+  own all of `trusted/` and `ci/`. The human review
+  [boundary](../../../docs/review-policy-design.md#human-review-boundary)
+  lists what stays owned and what is candidate, and
+  `ci/check_codeowners_boundary.py` enforces it. Never narrow owner coverage
+  beyond that boundary without a PR that edits both `.github/CODEOWNERS` and
+  that check's allowlist, updates the boundary list, and discloses the
+  release as a policy relaxation. Reject releasing any path that an owned
+  crate depends on, or any module that declares
+  `-- anneal-trust-tier: vetted`. Reject vetting any Lean module besides
+  `trusted/lean/Trusted.lean` while the `src/` trees of `rustc-capture` or
+  `mir-ir` are unowned, and reject weakening that check unless the same PR
+  makes receipts report a tier for capture code.
 - `[tcb] non_tcb_workflows` is empty, so `ci-core` treats every workflow as
   TCB. Reject any entry: `ci-core` cannot prove that a workflow reads no
   secrets, uses no OIDC token, and spoofs no required check name. Reject

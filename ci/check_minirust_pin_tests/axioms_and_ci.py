@@ -305,12 +305,12 @@ print(f"'{p}.minirust_bi_fault_equiv_holds' does not depend on any axioms")
             for ln in codeowners_path.read_text(encoding="utf-8").splitlines()
             if ln.strip() and not ln.lstrip().startswith("#")
         ]
-        for expected_rule in (
-            "/correspondence/Anneal/MiniRust/ @joshlf @jswrenn",
-            "/correspondence/Anneal/MiniRustProof.lean @joshlf @jswrenn",
-            "/vendor/minirust/UPSTREAM_PIN.json @joshlf @jswrenn",
+        for path in (
+            "/correspondence/Anneal/MiniRust/",
+            "/correspondence/Anneal/MiniRustProof.lean",
+            "/vendor/minirust/UPSTREAM_PIN.json",
         ):
-            self.assertIn(expected_rule, codeowners_lines)
+            self.assertIn(f"{path} @joshlf @jswrenn @mdittmer", codeowners_lines)
 
     def test_tier0_ci_script_invokes_check_minirust_pin_on_checkout(
         self,

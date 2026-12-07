@@ -48,7 +48,10 @@ class PrHygieneWorkflowCases:
         job = self.job
         self.assertEqual(job["name"], "PR hygiene")
         self.assertEqual(job["runs-on"], "ubuntu-latest")
-        self.assertEqual(job["permissions"], {"contents": "read"})
+        # The fork approval step lists the PR's reviews.
+        self.assertEqual(
+            job["permissions"], {"contents": "read", "pull-requests": "read"}
+        )
         self.assertNotIn("defaults", job)
         self.assertEqual(job["env"], {
             "ACTIONS_CACHE_URL": "",
@@ -79,7 +82,9 @@ class PrHygieneWorkflowCases:
         steps = self.job["steps"]
         self.assertEqual(
             [s.get("if") for s in steps],
-            [self.ON_PR, self.ON_PR, self.ON_MERGE_GROUP],
+            [self.ON_PR, self.ON_PR,
+             "${{ !cancelled() && " + self.ON_PR + " }}",
+             self.ON_MERGE_GROUP],
         )
         checkout = steps[0]
         self.assertEqual(
@@ -91,11 +96,13 @@ class PrHygieneWorkflowCases:
             checkout["with"],
             {"fetch-depth": "0", "persist-credentials": "false"},
         )
-        self.assertIs(steps[1], self.step)
+        # The fork approval step runs before any checked-out code.
+        self.assertEqual(steps[1]["name"], "Require owner approval on fork PRs")
+        self.assertIs(steps[2], self.step)
         self.assertNotIn("working-directory", self.step)
 
     def test_merge_group_step_needs_no_checkout(self):
-        step = self.job["steps"][2]
+        step = self.job["steps"][-1]
         self.assertEqual(step["name"], "Skip PR hygiene on merge groups")
         self.assertNotIn("uses", step)
         self.assertNotIn("working-directory", step)
@@ -191,3 +198,99 @@ class PrHygieneWorkflowCases:
             res = run(sha=waived, title=f"{marker}: header")
             self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
             self.assertIn("[pr-title-policy]", res.stderr)
+
+    def test_fork_step_reads_event_data_from_env(self):
+        step = self.job["steps"][1]
+        self.assertEqual(step["name"], "Require owner approval on fork PRs")
+        self.assertNotIn("${{", step["run"])
+        self.assertEqual(step["env"], {
+            "PR_BASE_REF": "${{ github.event.pull_request.base.ref }}",
+            "PR_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+            "PR_HEAD_REPO":
+                "${{ github.event.pull_request.head.repo.full_name }}",
+            "PR_NUMBER": "${{ github.event.pull_request.number }}",
+            "REPO": "${{ github.repository }}",
+            "GH_TOKEN": "${{ github.token }}",
+            "API_URL": "${{ github.api_url }}",
+        })
+        self.assertIn("set -euo pipefail", step["run"])
+        # The script and owner list come from the live base branch, never
+        # the fork's checkout, and run in isolated mode.
+        self.assertIn('base="refs/remotes/origin/$PR_BASE_REF"', step["run"])
+        self.assertIn('git show "$base:ci/check_fork_approval.py"',
+                      step["run"])
+        self.assertIn('git show "$base:ci/checks.toml"', step["run"])
+        self.assertIn('python3 -I -B "$RUNNER_TEMP/check_fork_approval.py"',
+                      step["run"])
+
+    def test_fork_step_behavior(self):
+        from test_check_fork_approval import fake_github, review
+
+        step = self.job["steps"][1]
+        with WorkflowRepoFixture(prefix="anneal-pr-hygiene-fork-") as fx:
+            root = fx.init_repo("repo")
+            fx.write_file("repo/README.md", "x\n")
+            no_script = fx.commit_all(root, "init")
+            fx.write_bytes(
+                "repo/ci/check_fork_approval.py",
+                (SOURCE / "check_fork_approval.py").read_bytes(),
+            )
+            fx.write_file("repo/ci/checks.toml",
+                          "[tcb]\nowner_user_ids = [1, 2]\n")
+            base = fx.commit_all(root, "add the check")
+            fx.write_file("repo/ci/checks.toml",
+                          "[tcb]\nowner_user_ids = [1, 2, 3]\n")
+            newer = fx.commit_all(root, "add an owner")
+            # The fork branches from `base`, rewrites the check to pass, and
+            # adds itself as an owner.
+            fx.git(root, "checkout", "-q", "-b", "fork", base)
+            fx.write_file("repo/ci/check_fork_approval.py",
+                          "import sys\nsys.exit(0)\n")
+            fx.write_file("repo/ci/checks.toml",
+                          "[tcb]\nowner_user_ids = [1, 2, 9]\n")
+            fx.write_file("repo/json.py", "import sys\nsys.exit(0)\n")
+            head = fx.commit_all(root, "fork edits")
+            runner_temp = fx.mkdir("runner-temp")
+
+            def run(url, head_repo="evil/r", base_commit=newer):
+                fx.git(root, "update-ref", "refs/remotes/origin/main",
+                       base_commit)
+                env = os.environ.copy()
+                env.update(
+                    PR_BASE_REF="main",
+                    PR_HEAD_SHA=head,
+                    PR_HEAD_REPO=head_repo,
+                    PR_NUMBER="7",
+                    REPO="o/r",
+                    GH_TOKEN="tok",
+                    API_URL=url,
+                    RUNNER_TEMP=str(runner_temp),
+                )
+                return fx.run_bash(step["run"], cwd=root, env=env)
+
+            unapproved = [review(9, "APPROVED", head),
+                          review(2, "APPROVED", base)]
+            with fake_github(unapproved) as url:
+                res = run(url, head_repo="o/r", base_commit=no_script)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn("Not a fork PR", res.stdout)
+                res = run(url)
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                self.assertIn("::error::", res.stdout)
+                # A deleted fork has no head repository name.
+                res = run(url, head_repo="")
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                # Before the check exists on the base branch, forks fail.
+                res = run(url, base_commit=no_script)
+                self.assertNotEqual(res.returncode, 0,
+                                    res.stdout + res.stderr)
+            with fake_github([review(2, "APPROVED", head)]) as url:
+                res = run(url)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            # The owner list is read from the base branch as fetched, not
+            # from the commit the PR was opened against.
+            with fake_github([review(3, "APPROVED", head)]) as url:
+                res = run(url, base_commit=base)
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                res = run(url)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

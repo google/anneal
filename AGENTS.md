@@ -334,9 +334,10 @@ never proves defect absence or substitutes for CI or merge gates.
     `actions`/`packages`/`pull-requests` read; `ci-core-trusted.yml`, on
     `merge_group` and push to `main`, `packages`/`id-token` write (used only
     by its reusable `publish` job) and `actions`/`pull-requests` read;
-    `ci-review-signal.yml`, none; and `ci-review-rerun.yml`, on
-    `workflow_run`, `actions` write and `contents`/`pull-requests` read.
-    Reject any other or broader scope. Strip
+    `anneal-pr-hygiene.yml`, on `pull_request` and `merge_group`,
+    `pull-requests` read; `ci-review-signal.yml`, none; and
+    `ci-review-rerun.yml`, on `workflow_run`, `actions` write and
+    `contents`/`pull-requests` read. Reject any other or broader scope. Strip
     `ACTIONS_CACHE_URL`, `ACTIONS_RESULTS_URL`, and `ACTIONS_RUNTIME_TOKEN`
     when running scripts outside `trusted/`. Allow no new in-checkout caches or
     PR-writable trusted substituters, and verify caches cannot bypass

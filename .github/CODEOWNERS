@@ -6,38 +6,113 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-# Consumer-TCB and CI configuration ownership enforced by `ci-core` and GitHub
-# branch rulesets. Keep all rules free of backslashes, negations, and character
-# classes so static last-match-wins verification remains exact.
+# Paths that need a code owner's approval to merge, enforced by `ci-core` and
+# GitHub branch rulesets. The "Human review boundary" section of
+# `docs/review-policy-design.md` explains which paths are deliberately left
+# out and how a path moves in here.
+#
+# Only positive rules: every line names all owners, and no rule uses
+# backslashes, negations, or character classes, so static last-match-wins
+# verification stays exact. `ci/check_codeowners_boundary.py` fails closed if
+# an unowned file under `trusted/` or `ci/` falls outside its allowlist, so
+# narrowing a rule below can never silently release a new file.
 
-/.github/** @joshlf @jswrenn
-/ci/** @joshlf @jswrenn
-/flake.nix @joshlf @jswrenn
-/flake.lock @joshlf @jswrenn
-/Cargo.toml @joshlf @jswrenn
-/Cargo.lock @joshlf @jswrenn
-/trusted/** @joshlf @jswrenn
-/theory/bundle-manifest.json @joshlf @jswrenn
-/tests/testkit/Cargo.toml @joshlf @jswrenn
-/tests/audit/Cargo.toml @joshlf @jswrenn
-/tests/cargo-anneal/Cargo.toml @joshlf @jswrenn
-/tests/differential/Cargo.toml @joshlf @jswrenn
-/tests/rustc-capture/Cargo.toml @joshlf @jswrenn
-/tests/itree_diff/Cargo.toml @joshlf @jswrenn
-/tests/cargo-anneal/tests/fixtures/starnix/source.json @joshlf @jswrenn
-/correspondence/Anneal/MiniRust/ @joshlf @jswrenn
-/correspondence/Anneal/MiniRustProof.lean @joshlf @jswrenn
-/correspondence/Anneal/MirCorrespondence/ProfileV2*.lean @joshlf @jswrenn
-/correspondence/Anneal/MirCorrespondenceProof.lean @joshlf @jswrenn
-/vendor/lean-miri/UPSTREAM_PIN.json @joshlf @jswrenn
-/vendor/minirust/UPSTREAM_PIN.json @joshlf @jswrenn
-/tools/** @joshlf @jswrenn
-/crates/** @joshlf @jswrenn
-/experimental/README.md @joshlf @jswrenn
-**/*.spec-kernel.golden @joshlf @jswrenn
-**/*.spec-surface.golden.json @joshlf @jswrenn
-**/spec-surface.golden.json @joshlf @jswrenn
-.cargo @joshlf @jswrenn
-.cargo/ @joshlf @jswrenn
-rust-toolchain @joshlf @jswrenn
-rust-toolchain.toml @joshlf @jswrenn
+# CI workflows, scripts, images, pins, contracts, and test configuration.
+/.github/** @joshlf @jswrenn @mdittmer
+/ci/*.py @joshlf @jswrenn @mdittmer
+/ci/*.sh @joshlf @jswrenn @mdittmer
+/ci/*.json @joshlf @jswrenn @mdittmer
+/ci/checks.toml @joshlf @jswrenn @mdittmer
+/ci/fast_checks.toml @joshlf @jswrenn @mdittmer
+/ci/zone2_*.toml @joshlf @jswrenn @mdittmer
+/ci/anneal-lean-run @joshlf @jswrenn @mdittmer
+/ci/anneal-lsp @joshlf @jswrenn @mdittmer
+/ci/anneal_lsp/** @joshlf @jswrenn @mdittmer
+/ci/scripts/** @joshlf @jswrenn @mdittmer
+/ci/docker/** @joshlf @jswrenn @mdittmer
+/ci/pins/** @joshlf @jswrenn @mdittmer
+/ci/contracts/** @joshlf @jswrenn @mdittmer
+/ci/schemas/** @joshlf @jswrenn @mdittmer
+/ci/tripwire_checker/** @joshlf @jswrenn @mdittmer
+/ci/redteam/** @joshlf @jswrenn @mdittmer
+/ci/fixtures/canaries/** @joshlf @jswrenn @mdittmer
+/ci/guard_mutation/audit_*.toml @joshlf @jswrenn @mdittmer
+/ci/*_tests/** @joshlf @jswrenn @mdittmer
+/.config/nextest.toml @joshlf @jswrenn @mdittmer
+/flake.nix @joshlf @jswrenn @mdittmer
+/flake.lock @joshlf @jswrenn @mdittmer
+/Cargo.toml @joshlf @jswrenn @mdittmer
+/Cargo.lock @joshlf @jswrenn @mdittmer
+.cargo @joshlf @jswrenn @mdittmer
+.cargo/ @joshlf @jswrenn @mdittmer
+rust-toolchain @joshlf @jswrenn @mdittmer
+rust-toolchain.toml @joshlf @jswrenn @mdittmer
+
+# Python bytecode anywhere: an interpreter can load a stray `.pyc` in place of
+# an owned script, so committing one needs the same approval.
+**/__pycache__/ @joshlf @jswrenn @mdittmer
+**/*.pyc @joshlf @jswrenn @mdittmer
+
+# Governance, trust-model, review-policy, and agent or editor configuration.
+**/AGENTS.md @joshlf @jswrenn @mdittmer
+**/AGENTS.override.md @joshlf @jswrenn @mdittmer
+**/CLAUDE.md @joshlf @jswrenn @mdittmer
+**/GEMINI.md @joshlf @jswrenn @mdittmer
+/.gemini/** @joshlf @jswrenn @mdittmer
+/.agents/** @joshlf @jswrenn @mdittmer
+/.codex/** @joshlf @jswrenn @mdittmer
+/.claude/** @joshlf @jswrenn @mdittmer
+/.cursor/** @joshlf @jswrenn @mdittmer
+**/.mcp.json @joshlf @jswrenn @mdittmer
+**/.cursorrules @joshlf @jswrenn @mdittmer
+**/.windsurfrules @joshlf @jswrenn @mdittmer
+**/.clinerules @joshlf @jswrenn @mdittmer
+**/.envrc @joshlf @jswrenn @mdittmer
+**/.gitattributes @joshlf @jswrenn @mdittmer
+**/.gitmodules @joshlf @jswrenn @mdittmer
+/skills/** @joshlf @jswrenn @mdittmer
+/META_PRINCIPLES.md @joshlf @jswrenn @mdittmer
+/PRINCIPLES.md @joshlf @jswrenn @mdittmer
+/THREAT_MODEL.md @joshlf @jswrenn @mdittmer
+/docs/trust-model.md @joshlf @jswrenn @mdittmer
+/docs/review-policy-design.md @joshlf @jswrenn @mdittmer
+/docs/codex-review.md @joshlf @jswrenn @mdittmer
+/docs/rustc-workarounds.md @joshlf @jswrenn @mdittmer
+/docs/unstable/README.md @joshlf @jswrenn @mdittmer
+
+# `trusted/`: locks, toolchain roots, vetted Lean, the boundary auditor, the
+# receipt verifier and the `core-verified` primitives it depends on, the
+# verifier CLI, and every crate manifest. Candidate Lean
+# (`trusted/lean/Trusted/**`, `trusted/correspondence/**`) and the sources of
+# `rustc-capture` and `mir-ir` are deliberately unowned.
+/trusted/root-manifest.sha256 @joshlf @jswrenn @mdittmer
+/trusted/toolchain-epoch-lock.json @joshlf @jswrenn @mdittmer
+/trusted/locks/** @joshlf @jswrenn @mdittmer
+/trusted/lean/foundation-lock.json @joshlf @jswrenn @mdittmer
+/trusted/lean/lean-toolchain @joshlf @jswrenn @mdittmer
+/trusted/lean/Trusted.lean @joshlf @jswrenn @mdittmer
+/trusted/lean/Trusted/Vetted/** @joshlf @jswrenn @mdittmer
+/trusted/audit/** @joshlf @jswrenn @mdittmer
+/trusted/anneal-tcb-verify/** @joshlf @jswrenn @mdittmer
+/trusted/core-verified/** @joshlf @jswrenn @mdittmer
+/trusted/cargo-anneal/** @joshlf @jswrenn @mdittmer
+/trusted/*/Cargo.toml @joshlf @jswrenn @mdittmer
+
+# Test, tool, and crate manifests, unlocked claim statements, upstream pins,
+# and spec goldens.
+/tests/**/Cargo.toml @joshlf @jswrenn @mdittmer
+/tests/cargo-anneal/tests/fixtures/starnix/source.json @joshlf @jswrenn @mdittmer
+/correspondence/Anneal/MiniRust/ @joshlf @jswrenn @mdittmer
+/correspondence/Anneal/MiniRustProof.lean @joshlf @jswrenn @mdittmer
+/correspondence/Anneal/MirCorrespondence/ProfileV2*.lean @joshlf @jswrenn @mdittmer
+/correspondence/Anneal/MirCorrespondenceProof.lean @joshlf @jswrenn @mdittmer
+/vendor/lean-miri/UPSTREAM_PIN.json @joshlf @jswrenn @mdittmer
+/vendor/minirust/UPSTREAM_PIN.json @joshlf @jswrenn @mdittmer
+/experimental/README.md @joshlf @jswrenn @mdittmer
+/tools/**/Cargo.toml @joshlf @jswrenn @mdittmer
+/tools/**/Cargo.lock @joshlf @jswrenn @mdittmer
+/crates/**/Cargo.toml @joshlf @jswrenn @mdittmer
+/crates/**/Cargo.lock @joshlf @jswrenn @mdittmer
+**/*.spec-kernel.golden @joshlf @jswrenn @mdittmer
+**/*.spec-surface.golden.json @joshlf @jswrenn @mdittmer
+**/spec-surface.golden.json @joshlf @jswrenn @mdittmer

@@ -24,7 +24,7 @@ trusted_engine_shas = [
 ]
 
 [tcb]
-owner_user_ids = [1046063, 3820879]
+owner_user_ids = [1046063, 3820879, 1775176]
 allow_owner_self_approval = true
 non_tcb_workflows = []
 non_tcb_subtrees = ["skills"]
@@ -41,7 +41,7 @@ caller_workflows = [
   ".github/workflows/ci-core-trusted.yml",
 ]
 gate_check_name = "ci-core / gate"
-codeowners = ["@joshlf", "@jswrenn"]
+codeowners = ["@joshlf", "@jswrenn", "@mdittmer"]
 
 [commit_policy]
 # Character class avoids triggering `ci/check_todo.sh` on this manifest itself.

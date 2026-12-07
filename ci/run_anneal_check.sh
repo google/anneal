@@ -669,6 +669,7 @@ case "$MODE" in
     /usr/bin/python3 -I -B ci/check_experimental_isolation.py
     /usr/bin/python3 -I -B ci/check_unstable_registry.py
     /usr/bin/python3 -I -B ci/check_cartridges_lock.py
+    /usr/bin/python3 -I -B ci/check_codeowners_boundary.py
     sha256sum --check --strict trusted/locks/verdict-locks.sha256
     /usr/bin/python3 -I -B ci/check_verdict_locks.py
     ;;
@@ -693,6 +694,7 @@ case "$MODE" in
     "$PY_BIN" -I -B ./ci/check_phase0_tripwires.py --mode tree
     "$PY_BIN" -I -B ./ci/check_unstable_registry.py
     "$PY_BIN" -I -B ./ci/check_cartridges_lock.py
+    "$PY_BIN" -I -B ./ci/check_codeowners_boundary.py
     "$PY_BIN" -I -B ./ci/check_verdict_locks.py
     "$PY_BIN" -I -B ./ci/check_experimental_isolation.py
     "$PY_BIN" -I -B ./ci/run_py_tests.py -s ci -p 'test_*.py' --jobs 4 -v

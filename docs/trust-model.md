@@ -65,7 +65,7 @@ five zones.
 
 | Zone | Directory | Role | Trust status |
 | :--- | :--- | :--- | :--- |
-| **Trusted foundation** | [`trusted/`](../trusted) | Extracts MIR and emits pure proof scripts (`trusted/rustc-capture/`), defines captured MIR syntax and verification operational semantics (`trusted/lean/`), states MIR correspondence claims and reference-adapter specifications (`trusted/correspondence/`), orchestrates CLI invocation (`trusted/cargo-anneal/`), audits the Anneal repository in CI (`trusted/audit/`), stages two-root policy and toolchain lock manifests (`trusted/toolchain-epoch-lock.json` and `trusted/locks/`, sealed by `trusted/locks/verdict-locks.sha256` and cross-checked in CI by `ci/check_verdict_locks.py` and `ci/check_cartridges_lock.py`; staged in Phase 1a and not yet runtime-bound by `cargo-anneal` or `anneal-audit`), and provides zero-external-dependency verification primitives (`trusted/core-verified/`), `serde`-free Stage-O/L MIR IR definitions (`trusted/mir-ir/`), and standalone cartridge-lock and unstable-channel checking (`trusted/anneal-tcb-verify/`, where `check-unstable-channel` gates only envelope status, candidate features, and unstable-feature admission and must be composed with full Receipt v3 validation such as `cargo anneal inspect --check`; all three crates intentionally take zero external Cargo dependencies under the Ring-0 exception documented in `skills/README.md` and Section 3 so non-Cargo build systems and independent verifiers can compile the standalone verifier and Stage-O/L IR directly with `rustc` without importing third-party `crates.io` transitives into the verification TCB). | **In the TCB.** Audited by humans (alongside external files pinned by hash manifests inside `trusted/`). |
+| **Trusted foundation** | [`trusted/`](../trusted) | Extracts MIR and emits pure proof scripts (`trusted/rustc-capture/`), defines captured MIR syntax and verification operational semantics (`trusted/lean/`), states MIR correspondence claims and reference-adapter specifications (`trusted/correspondence/`), orchestrates CLI invocation (`trusted/cargo-anneal/`), audits the Anneal repository in CI (`trusted/audit/`), stages two-root policy and toolchain lock manifests (`trusted/toolchain-epoch-lock.json` and `trusted/locks/`, sealed by `trusted/locks/verdict-locks.sha256` and cross-checked in CI by `ci/check_verdict_locks.py` and `ci/check_cartridges_lock.py`; staged in Phase 1a and not yet runtime-bound by `cargo-anneal` or `anneal-audit`), and provides zero-external-dependency verification primitives (`trusted/core-verified/`), `serde`-free Stage-O/L MIR IR definitions (`trusted/mir-ir/`), and standalone cartridge-lock and unstable-channel checking (`trusted/anneal-tcb-verify/`, where `check-unstable-channel` gates only envelope status, candidate features, and unstable-feature admission and must be composed with full Receipt v3 validation such as `cargo anneal inspect --check`; all three crates intentionally take zero external Cargo dependencies under the Ring-0 exception documented in `skills/README.md` and Section 3 so non-Cargo build systems and independent verifiers can compile the standalone verifier and Stage-O/L IR directly with `rustc` without importing third-party `crates.io` transitives into the verification TCB). | **In the TCB.** Audited by humans (alongside external files pinned by hash manifests inside `trusted/`): every change needs a human maintainer's approval, and `CODEOWNERS` also requires a code owner's approval for everything except candidate Lean (`trusted/lean/Trusted/` outside `Vetted/`, and `trusted/correspondence/`) and the `src/` trees of `trusted/rustc-capture/` and `trusted/mir-ir/` (see [Merge governance](#merge-governance)). |
 | **Integration test suites** | [`tests/`](../tests) | Hosts shared test scaffolding (`tests/testkit/`), workspace integration test suites and fixtures for `anneal-audit`, `cargo-anneal`, `anneal-rustc-capture`, and `anneal-differential-tests` (`tests/audit/`, `tests/cargo-anneal/`, `tests/rustc-capture/`, `tests/differential/`, `tests/corpora/differential/`), and the multi-call observable-trace differential fuzzer (`tests/itree_diff/`). | **Outside the production TCB.** Enforced as `publish = false` crates under the monotonic lattice (`trusted/` = zone 0 < `tests/` = zone 1 < `tools/` = zone 2: `tests/` may depend on `trusted/` or shared `tests/` helpers such as `tests/testkit/`, while `trusted/` may never depend on `tests/` or `tools/`) with no `build.rs` or proc-macros. |
 | **Developer tools** | [`tools/`](../tools) | Hosts untrusted standalone developer tools such as [`tools/anneal-spec/`](../tools/anneal-spec) that lower Rust-syntax surface contracts into reviewable `Spec.lean` modules and [`tools/anneal-stage-elab/`](../tools/anneal-stage-elab) that stages canonical `captured.ndjson` into sharded Lean 4 modules. | **Outside the TCB.** Enforced as `publish = false`, `build.rs`-free crates in zone 2 (`proc-macro` targets allowed here only; neither `trusted/` nor `tests/` may depend on `tools/`). |
 | **Proof theory & correspondence** | `theory/`, `correspondence/` | Defines the normalized `StableAst`, proves lowering passes (`Abstracts`), provides WP calculi (`theory/Anneal/MirWp.lean`), separation logic, and proof tactics (`theory/`), and proves the MIR correspondence theorems and canaries (`correspondence/Anneal/MirCorrespondence*`, discharging locked `Trusted.Correspondence` claims alongside the `8` unlocked Profile v2 modules `correspondence/Anneal/MirCorrespondence/ProfileV2*.lean` + `MirCorrespondenceProof.lean`, and the `10` unlocked MiniRust witness modules `correspondence/Anneal/MiniRust/*` + `MiniRustProof.lean`). | **Outside the TCB.** Treated as potentially adversarial; audited mechanically in Anneal's CI and checked by the Lean 4 kernel (`correspondence/` is checked by the `anneal-audit` correspondence stage in CI only, hashed into correspondence provenance, and excluded from the user toolchain archive; unlocked MiniRust claim statements in `correspondence/` have theorem-name, hygiene, and `SpecAnchor` checks in `ci/check_minirust_pin.py`, and both unlocked MiniRust claims and unlocked Profile v2 claim definitions, domain predicates, reference machine, and theorem exports rely on `CODEOWNERS`-gated per-PR human review of statement bodies). |
@@ -97,7 +97,9 @@ flowchart TD
 1. **On the user's machine (`trusted/rustc-capture/` + Lean 4 kernel):**
    - Users do not write raw Lean files that could spoof the theorem statement or
      introduce `sorry`. Instead, users annotate their Rust source code, and
-     `trusted/rustc-capture/` (which is part of the human-audited TCB)
+     `trusted/rustc-capture/` (which is part of the human-audited TCB; see
+     [Merge governance](#merge-governance) for which of its files need a code
+     owner's approval)
      deterministically generates both `Mir.lean` (defining
      `Mir.crate : Trusted.Crate`) and `Proof.lean` (a pure proof script that
      states `theorem Proof.verify_crate : Trusted.CrateTheorem Mir.crate` for
@@ -1530,11 +1532,40 @@ always passes. A second ruleset contains that: it requires `CODEOWNERS`
 review and dismisses stale approvals on push, so an approval of one commit
 never carries over to a later commit that swaps a caller workflow.
 
+`CODEOWNERS` covers CI, build inputs, policy files, and the non-candidate
+parts of `trusted/`, including every path dependency of an owned crate.
+Candidate Lean modules (`trusted/lean/Trusted/` outside `Vetted/`, and
+`trusted/correspondence/`) and the `src/` trees of `rustc-capture` and
+`mir-ir` are unowned, so GitHub requires no code owner's approval for them;
+`core-verified` stays owned because the owned receipt verifier,
+`anneal-tcb-verify`, depends on it.
+[`docs/review-policy-design.md`](review-policy-design.md#human-review-boundary)
+lists the boundary and how a path graduates. The boundary waives no merge
+gate: Gate 5 in [`docs/codex-review.md`](codex-review.md#merge-gates) still
+requires a human maintainer to approve every PR, candidate-only ones
+included, so all of `trusted/` remains human-audited. `TrustedBoundary.lean`'s
+rule that vetted modules never depend on candidate ones keeps candidate Lean
+out of vetted code, and receipts mark results that rely on candidate Lean as
+experimental. Neither holds for candidate capture code: it declares no tier,
+it generates the theorem statement every result checks, and receipts do not
+flag results that rely on it. So `rustc-capture` and `mir-ir` need a tier
+that receipts report, or must be owned again, before any change lets
+candidate paths merge without a human approval. Until they are owned again,
+`ci/check_codeowners_boundary.py` also keeps every Lean module besides
+`trusted/lean/Trusted.lean` from being vetted, since a vetted result would
+rest on capture code that `CODEOWNERS` does not cover.
+
+Because GitHub requires no approval for a PR that touches no owned path,
+`anneal-pr-hygiene.yml` requires a code owner's approval of the head commit
+on PRs from forks, using a script and owner list read from the base branch
+and run with `python3 -I -B` before any checked-out code runs.
+
 `anneal-pr-hygiene.yml` clears `ACTIONS_CACHE_URL`, `ACTIONS_RESULTS_URL`,
 `ACTIONS_RUNTIME_TOKEN`, and `ACTIONS_RUNTIME_URL` before running
 `check_pr_hygiene.py`. That is defense in depth, not an isolation boundary:
-the primary controls are the job's `contents: read` token and GitHub's
-scoping of pull-request caches to the pull request's ref.
+the primary controls are the job's read-only token (`contents` and
+`pull-requests`) and GitHub's scoping of pull-request caches to the pull
+request's ref.
 
 Repository administrators are exempt from the review ruleset, and GitHub logs
 no ruleset-bypass entry when an exempt actor enqueues a PR; only the PR

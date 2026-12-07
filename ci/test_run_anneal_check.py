@@ -208,6 +208,19 @@ class OmnibusPackWiringTests(unittest.TestCase):
         )
         self.assertTrue(
             any(
+                line.strip() == '"$PY_BIN" -I -B ./ci/check_codeowners_boundary.py'
+                for line in ci_tests_mode.splitlines()
+            ),
+            "ci-tests must invoke check_codeowners_boundary.py",
+        )
+        self.assertIn(
+            "/usr/bin/python3 -I -B ci/check_codeowners_boundary.py",
+            [line.strip() for line in
+             case_branch(self.script_text, "structure-lint").splitlines()],
+            "structure-lint must invoke check_codeowners_boundary.py",
+        )
+        self.assertTrue(
+            any(
                 line.strip() == '"$PY_BIN" -I -B ./ci/check_experimental_isolation.py'
                 for line in ci_tests_mode.splitlines()
             ),
@@ -1766,7 +1779,7 @@ class DifferentialAdapterParityTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn(
-            "/tests/differential/Cargo.toml @joshlf @jswrenn",
+            "\n/tests/**/Cargo.toml @joshlf @jswrenn @mdittmer\n",
             codeowners,
         )
 

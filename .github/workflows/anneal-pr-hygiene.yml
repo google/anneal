@@ -38,8 +38,10 @@ jobs:
     runs-on: ubuntu-latest
     name: PR hygiene
     permissions:
-      # Read the repository to diff the PR; nothing else.
+      # Read the repository to diff the PR, and the PR's reviews for the
+      # fork approval check; nothing else.
       contents: read
+      pull-requests: read
     # Strip GitHub Actions cache and artifact service credentials so scripts in
     # `ci/` (outside `trusted/`) cannot poison workflow caches or artifacts.
     # This is defense in depth alongside `contents: read`.
@@ -55,8 +57,40 @@ jobs:
           # `check_pr_hygiene.py` needs history for `merge_base(base, head)`.
           fetch-depth: 0
           persist-credentials: false
-      - name: Run PR hygiene check
+      - name: Require owner approval on fork PRs
         if: github.event_name == 'pull_request'
+        # A PR that touches no `CODEOWNERS` path needs no approving review,
+        # so a PR from a fork must carry a code owner's approval of its head
+        # commit instead (see `ci/check_fork_approval.py`). This step runs
+        # before any checked-out code, and the script and owner list come
+        # from the live base branch and run in isolated mode, so nothing
+        # from the fork's checkout is imported or executed.
+        env:
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          API_URL: ${{ github.api_url }}
+        run: |
+          set -euo pipefail
+          if [ "$PR_HEAD_REPO" = "$REPO" ]; then
+            echo "Not a fork PR; no owner approval needed."
+            exit 0
+          fi
+          umask 077
+          # `fetch-depth: 0` fetched the base branch as of this run, so a
+          # re-run picks up owner-list changes.
+          base="refs/remotes/origin/$PR_BASE_REF"
+          git show "$base:ci/check_fork_approval.py" \
+            > "$RUNNER_TEMP/check_fork_approval.py"
+          git show "$base:ci/checks.toml" > "$RUNNER_TEMP/checks.toml"
+          python3 -I -B "$RUNNER_TEMP/check_fork_approval.py" \
+            --checks "$RUNNER_TEMP/checks.toml"
+      - name: Run PR hygiene check
+        # Report hygiene findings even when a fork PR still lacks approval.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         # PR descriptions and Review Receipts are checked by publishing and
         # Gate 2 tooling with `--pr-body-file` and `--receipt-file`. A
         # multi-commit PR's title becomes its squash commit subject, so the

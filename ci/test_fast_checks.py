@@ -578,6 +578,30 @@ class TestFastChecks(unittest.TestCase):
             self.assertTrue(any("contents: read" in e for e in errs_sig), errs_sig)
             sig_wf.unlink()
 
+            # 3b. anneal-pr-hygiene.yml may read pull requests only on its
+            # own triggers.
+            hyg_wf = wf_dir / "anneal-pr-hygiene.yml"
+
+            def write_hygiene(on: str, prs: str) -> None:
+                hyg_wf.write_text(
+                    f"name: Hygiene\non: {on}\npermissions: {{}}\njobs:\n"
+                    "  pr-hygiene:\n    permissions:\n      contents: read\n"
+                    f"      pull-requests: {prs}\n"
+                    "    steps:\n      - run: echo ok\n"
+                )
+
+            write_hygiene("[pull_request, merge_group]", "read")
+            self.assertEqual(man_chk.check_repo(root), [])
+            for on, prs in (("[pull_request, merge_group]", "write"),
+                            ("[pull_request, pull_request_review]", "read"),
+                            ("pull_request_target", "read")):
+                write_hygiene(on, prs)
+                errs_hyg = man_chk.check_repo(root)
+                self.assertTrue(
+                    any(f"pull-requests: {prs}" in e for e in errs_hyg),
+                    (on, prs, errs_hyg))
+            hyg_wf.unlink()
+
             # 4. Escaping symlinks under workflows/ or actions/ report errors
             # rather than raising ValueError.
             ext_wf = ext / "outside.yml"
