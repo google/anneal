@@ -30,6 +30,7 @@ public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
 public import Anneal.Stdlib.SysrootNum
+public import Anneal.Stdlib.PtrMemory
 
 public section
 
@@ -50,6 +51,7 @@ open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
 open Anneal.Stdlib.SliceExt
 open Anneal.Stdlib.SysrootNum
+open Anneal.Stdlib.PtrMemory
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -59,7 +61,7 @@ and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
 `Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`,
-`SliceExt`, and `SysrootNum`).
+`SliceExt`, `SysrootNum`, and `PtrMemory`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -3243,6 +3245,281 @@ theorem canary_sysrootNum_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+private theorem ptrMemResultV2_mem_unique {b : Body} {q : Query}
+    {v1 v2 : Val} {cm1 cm2 : CallerMemory}
+    (h1 : PtrMemResultV2 b q v1 cm1) (h2 : PtrMemResultV2 b q v2 cm2) :
+    cm1 = cm2 := by
+  let ⟨hWf1, hBeh1, _⟩ := h1
+  let ⟨_, hBeh2, _⟩ := h2
+  let ⟨⟨s0, hInit, _⟩, _⟩ := hWf1
+  unfold BehaviorV2 ReachesResultV2 at hBeh1 hBeh2
+  rw [hInit] at hBeh1 hBeh2
+  let ⟨s1, hR1, hD1⟩ := hBeh1
+  let ⟨s2, hR2, hD2⟩ := hBeh2
+  have hOut : TerminalOut.returned ⟨v1, cm1⟩ =
+      TerminalOut.returned ⟨v2, cm2⟩ :=
+    reachesV2Head_det_done (reachesV2_to_head hR1) hD1
+      (reachesV2_to_head hR2) hD2
+  injection hOut with hRet
+  injection hRet
+
+/-- Unaligned mutable 8-byte caller allocation `[1..8]` at `allocId = 1`. -/
+@[expose] def pmBufA : Allocation :=
+  { allocId := 1
+    bytes := [.init 1 none, .init 2 none, .init 3 none, .init 4 none,
+      .init 5 none, .init 6 none, .init 7 none, .init 8 none]
+    alignLog2 := 0
+    mutability := .mut
+    live := true }
+
+/-- Four-byte-aligned mutable zeroed 8-byte allocation at `allocId = 2`. -/
+@[expose] def pmBufB : Allocation :=
+  { allocId := 2
+    bytes := List.replicate 8 (.init 0 none)
+    alignLog2 := 2
+    mutability := .mut
+    live := true }
+
+@[expose] def pmCm : CallerMemory := ⟨[pmBufA, pmBufB]⟩
+
+theorem pmCm_valid : validCallerMemory pmCm = true := by
+  unfold pmCm validCallerMemory allocIdsValid isizeMaxBytes
+  decide
+
+/-- Read-only 4-byte caller allocation at `allocId = 1` for write-UB tests. -/
+@[expose] def pmSharedCm : CallerMemory :=
+  ⟨[{ allocId := 1
+      bytes := [.init 10 none, .init 20 none, .init 30 none, .init 40 none]
+      alignLog2 := 0
+      mutability := .shared
+      live := true }]⟩
+
+theorem pmSharedCm_valid : validCallerMemory pmSharedCm = true := by
+  unfold pmSharedCm validCallerMemory allocIdsValid isizeMaxBytes
+  decide
+
+/-- Positive and boundary operational canaries for `Anneal.Stdlib.PtrMemory`
+(`is_aligned`, unaligned `u32` `read_unaligned`, `write_unaligned`,
+two-step `unalignedWriteRead`, `copy_nonoverlapping`,
+`copy_from_nonoverlapping`, and zero-byte null copy). -/
+theorem canary_ptrMemory_helpers :
+    PureStdlibResultV2 (ptrIsAlignedBody .shared (.int .i32 false))
+      { args := [.ptr ⟨some 2, 4, .isize⟩], callerMem := pmCm }
+      (.bool true) ∧
+    PureStdlibResultV2 (ptrIsAlignedBody .shared (.int .i32 false))
+      { args := [.ptr ⟨some 2, 1, .isize⟩], callerMem := pmCm }
+      (.bool false) ∧
+    PureStdlibResultV2 (ptrReadUnalignedBody .shared (.int .i32 false))
+      { args := [.ptr ⟨some 1, 1, .isize⟩], callerMem := pmCm }
+      (.scalar (mkUint .i32 84148994)) ∧
+    PtrMemResultV2 (ptrWriteUnalignedBody (.int .i32 false))
+      { args := [.ptr ⟨some 1, 1, .isize⟩, .scalar (mkUint .i32 0x12345678)],
+        callerMem := pmCm }
+      .unit
+      ⟨replaceAllocation
+        (specReplaceBytesAlloc pmBufA 1
+          ((encodeUInt profileV2TargetEndian 4
+            (mkUint .i32 0x12345678).bits.toNat).map
+            (fun b => AllocByte.init b none)))
+        pmCm.allocations⟩ ∧
+    PtrMemResultV2 (unalignedWriteReadBody (.int .i32 false))
+      { args := [.ptr ⟨some 1, 3, .isize⟩, .scalar (mkUint .i32 0x01020304)],
+        callerMem := pmCm }
+      (.scalar (mkUint .i32 0x01020304))
+      ⟨replaceAllocation
+        (specReplaceBytesAlloc pmBufA 3
+          ((encodeUInt profileV2TargetEndian 4
+            (mkUint .i32 0x01020304).bits.toNat).map
+            (fun b => AllocByte.init b none)))
+        pmCm.allocations⟩ ∧
+    PtrMemResultV2 (ptrCopyNonoverlappingBody .shared (.int .i8 false))
+      { args := [.ptr ⟨some 1, 2, .isize⟩, .ptr ⟨some 2, 1, .isize⟩,
+          .scalar (mkUint .isize 3)],
+        callerMem := pmCm }
+      .unit
+      ⟨replaceAllocation
+        (specReplaceBytesAlloc pmBufB 1 ((pmBufA.bytes.drop 2).take 3))
+        pmCm.allocations⟩ ∧
+    PtrMemResultV2 (ptrCopyFromNonoverlappingBody (.int .i8 false))
+      { args := [.ptr ⟨some 2, 4, .isize⟩, .ptr ⟨some 1, 0, .isize⟩,
+          .scalar (mkUint .isize 3)],
+        callerMem := pmCm }
+      .unit
+      ⟨replaceAllocation
+        (specReplaceBytesAlloc pmBufB 4 ((pmBufA.bytes.drop 0).take 3))
+        pmCm.allocations⟩ ∧
+    execCoreContractOpInfallible (entryMemoryWithCaller pmCm)
+        (.ptrCopyNonoverlapping .shared (.int .i32 false))
+        [(.rawPtr .shared (.int .i32 false), .ptr ⟨none, 0, .isize⟩),
+         (.rawPtr .mut (.int .i32 false), .ptr ⟨none, 0, .isize⟩),
+         (.int .isize false, .scalar (mkUint .isize 0))] .unit =
+      .ok (.unit, entryMemoryWithCaller pmCm) := by
+  have hAlTrue : specAlignedTo (4 : UInt64).toNat 2 = true := rfl
+  have hAlFalse : specAlignedTo (1 : UInt64).toNat 2 = false := rfl
+  have hRdVal :
+      decodeUInt profileV2TargetEndian [2, 3, 4, 5] = 84148994 := rfl
+  have hRdDec :
+      (⟨.i32, false, BitVec.ofNat 128
+          (decodeUInt profileV2TargetEndian [2, 3, 4, 5])⟩ : ScalarVal) =
+        mkUint .i32 84148994 := by
+    rw [hRdVal]; rfl
+  have hMod3 : (truncateBits .isize (mkUint .isize 3).bits).toNat = 3 := by
+    change uintVal (mkUint .isize 3) = 3
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by
+      change 3 < Nat.pow 2 64; exact Nat.le_of_ble_eq_true rfl)]
+  have hAlExecT := ptrIsAligned_prov_exec pmCm .shared (.int .i32 false)
+    ⟨some 2, 4, .isize⟩ 2 pmBufB ⟨4, 2⟩ pmCm_valid rfl rfl rfl rfl rfl rfl
+    rfl (by decide)
+  rw [hAlTrue] at hAlExecT
+  have hAlExecF := ptrIsAligned_prov_exec pmCm .shared (.int .i32 false)
+    ⟨some 2, 1, .isize⟩ 2 pmBufB ⟨4, 2⟩ pmCm_valid rfl rfl rfl rfl rfl rfl
+    rfl (by decide)
+  rw [hAlFalse] at hAlExecF
+  have hRdExec := ptrReadUnaligned_int_exec pmCm .shared .i32 false
+    ⟨some 1, 1, .isize⟩ 1 pmBufA [2, 3, 4, 5] pmCm_valid rfl rfl rfl rfl
+    (by decide) rfl rfl
+  rw [hRdDec] at hRdExec
+  exact ⟨hAlExecT, hAlExecF, hRdExec,
+    ptrWriteUnaligned_int_exec pmCm .i32 false ⟨some 1, 1, .isize⟩ 1 pmBufA
+      (mkUint .i32 0x12345678) pmCm_valid rfl (checkValV2_mkUint .i32 _)
+      rfl rfl rfl rfl (by decide),
+    unalignedWriteRead_int_exec pmCm .i32 false ⟨some 1, 3, .isize⟩ 1 pmBufA
+      (mkUint .i32 0x01020304) pmCm_valid rfl (checkValV2_mkUint .i32 _)
+      rfl rfl rfl rfl (by decide),
+    ptrCopyNonoverlapping_exec pmCm .shared (.int .i8 false) ⟨1, 0⟩
+      ⟨some 1, 2, .isize⟩ ⟨some 2, 1, .isize⟩ 1 2 pmBufA pmBufB
+      (mkUint .isize 3) 3 pmCm_valid rfl rfl rfl rfl rfl rfl
+      (checkValV2_mkUint .isize 3) hMod3.symm rfl
+      (by change 3 * 1 < Nat.pow 2 63; exact Nat.le_of_ble_eq_true rfl)
+      (by decide)
+      rfl rfl (Or.inl (by decide)) rfl rfl (by decide) rfl rfl rfl rfl rfl
+      (by decide) rfl,
+    ptrCopyFromNonoverlapping_exec pmCm (.int .i8 false) ⟨1, 0⟩
+      ⟨some 1, 0, .isize⟩ ⟨some 2, 4, .isize⟩ 1 2 pmBufA pmBufB
+      (mkUint .isize 3) 3 pmCm_valid rfl rfl rfl rfl rfl rfl
+      (checkValV2_mkUint .isize 3) hMod3.symm rfl
+      (by change 3 * 1 < Nat.pow 2 63; exact Nat.le_of_ble_eq_true rfl)
+      (by decide)
+      rfl rfl (Or.inl (by decide)) rfl rfl (by decide) rfl rfl rfl rfl rfl
+      (by decide) rfl,
+    coreCall_ptrCopyNonoverlapping_zero_null_ok (m := entryMemoryWithCaller pmCm)
+      rfl rfl rfl⟩
+
+private theorem pm_list_map_len {α β : Type} (f : α → β) :
+    ∀ xs : List α, (xs.map f).length = xs.length
+  | [] => rfl
+  | _ :: rest => congrArg Nat.succ (pm_list_map_len f rest)
+
+/-- Negative soundness, UB, and fail-closed witnesses for
+`Anneal.Stdlib.PtrMemory`: wrong unaligned read/write outcomes are refutable,
+insufficient allocation alignment and byte provenance fail closed with
+`.error .unsupported`, and null reads, readonly writes, and overlapping copies
+fault with `.fault .undefined` (`¬ WellFormedV2`). -/
+theorem canary_ptrMemory_negative :
+    (¬ PureStdlibResultV2 (ptrReadUnalignedBody .shared (.int .i32 false))
+      { args := [.ptr ⟨some 1, 1, .isize⟩], callerMem := pmCm }
+      (.scalar (mkUint .i32 0))) ∧
+    (¬ PtrMemResultV2 (ptrWriteUnalignedBody (.int .i32 false))
+      { args := [.ptr ⟨some 1, 1, .isize⟩, .scalar (mkUint .i32 0x12345678)],
+        callerMem := pmCm }
+      .unit pmCm) ∧
+    (execCoreCallOp (entryMemoryWithCaller pmCm)
+        (.ptrIsAligned .shared (.int .i32 false))
+        [(.rawPtr .shared (.int .i32 false), .ptr ⟨some 1, 0, .isize⟩)]
+        .bool = .error .unsupported) ∧
+    (¬ WellFormedV2 (stdlibProg (ptrReadUnalignedBody .shared (.int .i32 false)))
+      { args := [.ptr ⟨none, 0, .isize⟩], callerMem := pmCm }) ∧
+    (¬ WellFormedV2 (stdlibProg (ptrWriteUnalignedBody (.int .i32 false)))
+      { args := [.ptr ⟨some 1, 0, .isize⟩, .scalar (mkUint .i32 42)],
+        callerMem := pmSharedCm }) ∧
+    (¬ WellFormedV2
+      (stdlibProg (ptrCopyNonoverlappingBody .mut (.int .i8 false)))
+      { args := [.ptr ⟨some 1, 0, .isize⟩, .ptr ⟨some 1, 2, .isize⟩,
+          .scalar (mkUint .isize 4)],
+        callerMem := pmCm }) ∧
+    (execCoreCallOp
+        { nextAllocId := 2
+          allocations :=
+            [{ allocId := 1
+               bytes := [.init 1 (some 1), .init 2 none, .init 3 none, .init 4 none]
+               alignLog2 := 0, mutability := .mut, live := true }] }
+        (.ptrReadUnaligned .shared (.int .i32 false))
+        [(.rawPtr .shared (.int .i32 false), .ptr ⟨some 1, 0, .isize⟩)]
+        (.int .i32 false) = .error .unsupported) ∧
+    (execCoreContractOpInfallible
+        { nextAllocId := 3
+          allocations :=
+            [{ allocId := 1
+               bytes := [.init 1 (some 1), .init 2 none, .init 3 none, .init 4 none]
+               alignLog2 := 0, mutability := .mut, live := true }, pmBufB] }
+        (.ptrCopyNonoverlapping .shared (.int .i8 false))
+        [(.rawPtr .shared (.int .i8 false), .ptr ⟨some 1, 0, .isize⟩),
+         (.rawPtr .mut (.int .i8 false), .ptr ⟨some 2, 0, .isize⟩),
+         (.int .isize false, .scalar (mkUint .isize 4))]
+        .unit = .error .unsupported) := by
+  have hMod4 : (truncateBits .isize (mkUint .isize 4).bits).toNat = 4 := by
+    change uintVal (mkUint .isize 4) = 4
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by
+      change 4 < Nat.pow 2 64; exact Nat.le_of_ble_eq_true rfl)]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_ptrMemory_helpers.2.2.1 hBad
+    injection hEq with hSc
+    have hNe : (mkUint .i32 84148994).bits.toNat ≠
+        (mkUint .i32 0).bits.toNat := by decide
+    exact hNe (congrArg (fun x : ScalarVal => x.bits.toNat) hSc)
+  · intro hBad
+    have hEq := ptrMemResultV2_mem_unique
+      canary_ptrMemory_helpers.2.2.2.1 hBad
+    have hAllocs := congrArg CallerMemory.allocations hEq
+    let wrote :=
+      (encodeUInt profileV2TargetEndian 4
+        (mkUint .i32 0x12345678).bits.toNat).map
+        (fun b => AllocByte.init b none)
+    have hWroteLen : wrote.length = 4 := by
+      let f : UInt8 → AllocByte := fun b => AllocByte.init b none
+      change ((encodeUInt profileV2TargetEndian 4
+        (mkUint .i32 0x12345678).bits.toNat).map f).length = 4
+      rw [pm_list_map_len f, Anneal.MirWp.LeBytesBridge.encodeUInt_length]
+    change (specReplaceBytesAlloc pmBufA 1 wrote) :: [pmBufB] =
+      [pmBufA, pmBufB] at hAllocs
+    injection hAllocs with hA' _
+    have hBytes := congrArg Allocation.bytes hA'
+    have hSlice := congrArg (fun bs => (bs.drop 1).take 4) hBytes
+    dsimp only [specReplaceBytesAlloc] at hSlice
+    rw [← hWroteLen, specWriteSlice_readBack pmBufA.bytes wrote 1 (by
+      rw [hWroteLen]; decide)] at hSlice
+    have hB0 := congrArg (fun bs => match bs with
+      | AllocByte.init x _ :: _ => x.toNat
+      | _ => 0) hSlice
+    have hLhs : (match wrote with
+      | AllocByte.init x _ :: _ => x.toNat
+      | _ => 0) = 120 := rfl
+    have hRhs : (match (pmBufA.bytes.drop 1).take 4 with
+      | AllocByte.init x _ :: _ => x.toNat
+      | _ => 0) = 2 := rfl
+    rw [hWroteLen, hLhs, hRhs] at hB0
+    cases hB0
+  · exact coreCall_ptrIsAligned_insufficientAlign_err rfl rfl rfl rfl
+      (by decide) rfl rfl (by decide)
+  · exact (ptrReadUnaligned_null_ub pmCm .shared .i32 false pmCm_valid).2
+  · exact (ptrWriteUnaligned_readonly_ub pmSharedCm .i32 false
+      ⟨some 1, 0, .isize⟩ 1 _ (mkUint .i32 42) pmSharedCm_valid rfl
+      (checkValV2_mkUint .i32 42) rfl rfl rfl rfl (by decide)).2
+  · exact (ptrCopyNonoverlapping_overlap_ub pmCm .mut (.int .i8 false) ⟨1, 0⟩
+      1 0 2 (mkUint .isize 4) 4 pmCm_valid rfl rfl rfl rfl
+      (checkValV2_mkUint .isize 4) hMod4.symm rfl
+      (by change 4 * 1 < Nat.pow 2 63; exact Nat.le_of_ble_eq_true rfl)
+      (by decide)
+      (by decide)).2
+  · exact coreCall_ptrReadUnaligned_prov_err rfl rfl rfl rfl (by decide) rfl
+  · exact coreCall_ptrCopyNonoverlapping_prov_err rfl rfl rfl rfl
+      (checkValV2_mkUint .isize 4) hMod4.symm rfl
+      (by change 4 * 1 < Nat.pow 2 63; exact Nat.le_of_ble_eq_true rfl)
+      (by decide)
+      rfl rfl (Or.inl (by decide)) rfl rfl (by decide) rfl rfl
 
 end Anneal.Stdlib.Canaries
 
