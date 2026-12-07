@@ -22,6 +22,7 @@ use crate::ctfe;
 use crate::ir::{self, IntTy, IntWidth};
 
 use super::Result;
+use super::atomic::raw_ptr_pointee_ty;
 use super::calls::{
     CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_core_option,
     is_global_allocator, top_level_non_null_ty,
@@ -471,9 +472,10 @@ pub(super) fn ty_in<'tcx>(
                 rustc_ast::Mutability::Not => ir::Mutability::Shared,
                 rustc_ast::Mutability::Mut => ir::Mutability::Mut,
             };
+            // An atomic is admitted only here, as a raw-pointer pointee.
             Ok(ir::Ty::RawPtr {
                 mutability,
-                pointee: Box::new(ty_in(tcx, pointee, visiting)?),
+                pointee: Box::new(raw_ptr_pointee_ty(tcx, pointee, visiting)?),
             })
         }
         ty::Slice(elem) => {

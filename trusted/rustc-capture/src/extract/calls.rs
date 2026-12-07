@@ -25,6 +25,7 @@ use rustc_span::def_id::DefId;
 use crate::ctfe;
 use crate::ir;
 
+use super::atomic::check_core_call;
 use super::closures::{ClosureTemps, closure_call};
 use super::drops::{
     check_drop_glue_tree, check_no_manually_drop_ty, lower_validated_drop_terminator,
@@ -368,7 +369,9 @@ pub(super) fn terminator<'tcx>(
                 // remaining `core::num` arithmetic goes through the shared
                 // sysroot path (both profiles), where `verify_sysroot_num_call`
                 // re-checks the callee's `instance_mir` shape.
-                match core_call_op(tcx, typing_env, callee_did, generic_args) {
+                match core_call_op(tcx, typing_env, callee_did, generic_args).and_then(|op| {
+                    check_core_call(tcx, callee_did, generic_args, &op).map(|()| op)
+                }) {
                     Ok(op) => {
                         let unwind = unwind_action(*unwind, "call", call_erased_cleanup)?;
                         RawTerminator::Resolved(ir::Terminator::CoreCall {

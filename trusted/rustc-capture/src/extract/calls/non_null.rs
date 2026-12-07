@@ -49,6 +49,7 @@
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 
 use crate::extract::Result;
+use crate::extract::atomic::raw_ptr_pointee_ty;
 use crate::extract::types::ty_in;
 use crate::ir;
 pub(crate) use crate::mir_shared::check_non_null_rvalue;
@@ -58,13 +59,15 @@ use super::is_nonnull_ptr_ty;
 /// Lower `t` to `*mut T` if it is sysroot `core::ptr::NonNull<T>` (pinned by
 /// [`is_nonnull_ptr_ty`]), or return `None`.
 ///
-/// Only `types::ty` calls this, for a type at the top level of a local; the
-/// pointee goes through `types::ty_in`, so a nested `NonNull` is refused (see
-/// the module documentation). `NonNull<T>` must be `#[repr(transparent)]` and
-/// have exactly `*mut T`'s `rustc` layout, which must equal the modeled
-/// Profile v2 layout of `*mut T`; `as_ptr` documents that "`NonNull` is
-/// `transparent` over a `*const T`, and `*const T` and `*mut T` have the same
-/// layout" (`library/core/src/ptr/non_null.rs:401-403`, same pin).
+/// Only `types::ty` calls this, for a type at the top level of a local. The
+/// pointee is translated as a raw-pointer pointee, which admits an atomic
+/// (see `extract::atomic`) and otherwise goes through `types::ty_in`, so a
+/// nested `NonNull` is refused (see the module documentation). `NonNull<T>`
+/// must be `#[repr(transparent)]` and have exactly `*mut T`'s `rustc` layout,
+/// which must equal the modeled Profile v2 layout of `*mut T`; `as_ptr`
+/// documents that "`NonNull` is `transparent` over a `*const T`, and
+/// `*const T` and `*mut T` have the same layout"
+/// (`library/core/src/ptr/non_null.rs:401-403`, same pin).
 pub(in crate::extract) fn top_level_non_null_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
@@ -85,7 +88,7 @@ fn non_null_as_mut_ptr<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::T
     }
     let model = ir::Ty::RawPtr {
         mutability: ir::Mutability::Mut,
-        pointee: Box::new(ty_in(tcx, pointee, &mut Vec::new())?),
+        pointee: Box::new(raw_ptr_pointee_ty(tcx, pointee, &mut Vec::new())?),
     };
     let Some((size, align_log2)) = model.v2_layout() else {
         return Err(format!("{t:?} lowers to {model:?}, which lacks a Profile v2 layout"));

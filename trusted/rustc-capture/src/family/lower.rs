@@ -59,7 +59,10 @@ use super::{
 use crate::{
     capture::{finalize_session_ctfe_audit, verify_session_crate_admission},
     ctfe,
-    extract::{ty as extract_closed_ty, ty_nested as extract_closed_nested_ty},
+    extract::{
+        mentions_core_atomic, ty as extract_any_closed_ty,
+        ty_nested as extract_any_closed_nested_ty,
+    },
     ir::{self, ConstLit, IntTy, IntWidth, StructTy},
     mir_shared::{
         canonical_def_path, check_nested_mut_ref_copies, check_non_null_rvalue, codegen_attrs,
@@ -70,6 +73,36 @@ use crate::{
     },
     tripwires,
 };
+
+/// `extract::ty` for a closed type in family lowering, refusing atomics (see
+/// [`refuse_atomic`]) once `extract::ty` has admitted the type.
+fn extract_closed_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty, String> {
+    let lowered = extract_any_closed_ty(tcx, t)?;
+    refuse_atomic(tcx, t)?;
+    Ok(lowered)
+}
+
+/// `extract::ty_nested` for a closed type in family lowering, refusing
+/// atomics (see [`refuse_atomic`]) once `extract::ty_nested` has admitted
+/// the type.
+fn extract_closed_nested_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty, String> {
+    let lowered = extract_any_closed_nested_ty(tcx, t)?;
+    refuse_atomic(tcx, t)?;
+    Ok(lowered)
+}
+
+/// Refuse a closed type that mentions `core::sync::atomic::Atomic<T>`, even
+/// in a field of a struct or enum. Concrete capture admits an atomic as a
+/// raw-pointer pointee only together with its refusal of every deref of, and
+/// every `core` call other than a pointer cast on, such a pointer
+/// (`extract::atomic`). Family lowering does not repeat those checks, so it
+/// admits no atomic at all.
+fn refuse_atomic<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<(), String> {
+    if mentions_core_atomic(tcx, t) {
+        return Err(format!("atomic types are unsupported in generic family capture: {t:?}"));
+    }
+    Ok(())
+}
 
 struct LoweringCtx<'tcx> {
     tcx: TyCtxt<'tcx>,
@@ -4003,6 +4036,78 @@ pub fn unsize_nn<T>(x: NonNull<[u8; 2]>, _y: *const T) -> NonNull<[u8]> {
             collect_synthetic_structs_in_ty(&nested, &mut found)
                 .expect("collect_synthetic_structs_in_ty on supported types");
             assert_eq!(found, vec![&synth]);
+        });
+    }
+
+    #[test]
+    fn atomic_pointee_in_family_ty_fails_closed() {
+        let src = r#"
+use std::sync::atomic::AtomicU8;
+pub struct Holder { pub p: *mut AtomicU8 }
+pub fn atomic_ptr<T>(p: *mut AtomicU8, h: Holder, y: *const T) -> *const T {
+    let _p = p;
+    let _h = h;
+    y
+}
+"#;
+        run_unit_tcx("atomic_pointee_family_test", src, |tcx| {
+            let helper = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == "atomic_ptr")
+                .expect("find atomic_ptr");
+            let mut ctx = LoweringCtx::new(tcx, helper).expect("init LoweringCtx");
+            let mir_body = tcx.mir_drops_elaborated_and_const_checked(helper).borrow();
+            let ptr_ty = mir_body
+                .local_decls
+                .iter()
+                .map(|decl| decl.ty)
+                .find(|t| matches!(t.kind(), ty::RawPtr(pointee, _) if pointee.is_adt()))
+                .expect("find *mut AtomicU8 local");
+            let err = ctx.lower_ty(ptr_ty).expect_err("an atomic pointee must fail closed");
+            assert!(
+                err.contains("atomic types are unsupported in generic family capture"),
+                "unexpected error: {err}"
+            );
+            let holder_ty = mir_body
+                .local_decls
+                .iter()
+                .map(|decl| decl.ty)
+                .find(|t| t.is_adt())
+                .expect("find Holder local");
+            let err =
+                ctx.lower_ty(holder_ty).expect_err("a struct-wrapped atomic must fail closed");
+            assert!(
+                err.contains("atomic types are unsupported in generic family capture"),
+                "unexpected error: {err}"
+            );
+        });
+    }
+
+    #[test]
+    fn atomic_mention_check_terminates_on_polymorphic_recursion() {
+        let src = r#"
+pub struct Poly<T>(pub *const Poly<Option<T>>, pub T);
+pub fn poly<T>(p: Poly<u8>, y: *const T) -> *const T {
+    let _p = p;
+    y
+}
+"#;
+        run_unit_tcx("atomic_poly_family_test", src, |tcx| {
+            let helper = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == "poly")
+                .expect("find poly");
+            let mir_body = tcx.mir_drops_elaborated_and_const_checked(helper).borrow();
+            let poly_ty = mir_body
+                .local_decls
+                .iter()
+                .map(|decl| decl.ty)
+                .find(|t| t.is_adt())
+                .expect("find Poly<u8> local");
+            // The expansion cap stops the walk, which then fails closed.
+            assert!(mentions_core_atomic(tcx, poly_ty));
         });
     }
 }

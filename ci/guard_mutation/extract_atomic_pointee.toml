@@ -1,0 +1,87 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Guards for `core::sync::atomic::Atomic<T>` admitted only as an unaccessed
+# raw-pointer pointee (`extract::atomic`). Every other occurrence of an atomic
+# stays refused by `types::ty_in`, which `atomic_pointee_capture.rs` covers.
+# The layout check in `atomic_pointee_ty` has no negative witness on the
+# x86-64 target, where every admitted atomic has its operand's size and is
+# aligned to it.
+
+[[guards]]
+guard_id = "extract_atomic_pointee_deref_refused"
+target_file = "trusted/rustc-capture/src/extract/atomic.rs"
+mode = "capture"
+description = "check_body refuses every Deref through a pointer to an atomic, so no Atomic<T> place is accessed"
+anchor = "                    && is_core_atomic(self.tcx, pointee)"
+replacement = "                    && false"
+negative_source = """
+pub unsafe fn selected(
+    p: *mut core::sync::atomic::AtomicU8,
+) -> *mut core::sync::atomic::AtomicU8 {
+    unsafe { &raw mut *p }
+}
+"""
+expected_baseline_diagnostic = "dereferencing a pointer to"
+
+[[guards]]
+guard_id = "extract_atomic_pointee_core_call_refused"
+target_file = "trusted/rustc-capture/src/extract/atomic.rs"
+mode = "capture"
+description = "check_core_call refuses every core call other than a pointer cast whose generic arguments or signature mention an atomic"
+anchor = "    if mentions {"
+replacement = "    if mentions && false {"
+negative_source = """
+pub fn selected() -> usize {
+    core::mem::size_of::<*mut core::sync::atomic::AtomicU32>()
+}
+"""
+expected_baseline_diagnostic = "only pointer casts may mention an atomic type"
+
+[[guards]]
+guard_id = "extract_atomic_pointee_operand_refused"
+target_file = "trusted/rustc-capture/src/extract/atomic.rs"
+mode = "capture"
+description = "atomic_pointee_ty admits only atomics of bool and primitive integers, refusing AtomicPtr<U>, whose storage carries provenance"
+anchor = "    if !matches!(operand.kind(), ty::Bool | ty::Int(_) | ty::Uint(_)) {"
+replacement = "    if false {"
+negative_source = """
+pub fn selected(
+    p: *mut core::sync::atomic::AtomicPtr<u8>,
+) -> *mut core::sync::atomic::AtomicPtr<u8> {
+    p
+}
+"""
+expected_baseline_diagnostic = "only atomics of `bool` and primitive integers are admitted"
+
+[[guards]]
+guard_id = "extract_atomic_pointee_family_refused"
+target_file = "trusted/rustc-capture/src/family/lower.rs"
+mode = "unit"
+description = "family lowering refuses every closed type that mentions an atomic, since it does not repeat concrete capture's deref and core-call refusals"
+anchor = "    if mentions_core_atomic(tcx, t) {"
+replacement = "    if false {"
+unit_test_name = "family::lower::tests::atomic_pointee_in_family_ty_fails_closed"
+
+[[guards]]
+guard_id = "extract_atomic_pointee_struct_field_mention_refused"
+target_file = "trusted/rustc-capture/src/extract/atomic.rs"
+mode = "capture"
+description = "mentions_core_atomic looks through struct and enum fields, so a core call on a struct holding a pointer to an atomic is refused"
+anchor = "            for field in adt.all_fields() {"
+replacement = "            for field in adt.all_fields().take(0) {"
+negative_source = """
+pub struct Holder {
+    pub p: *mut core::sync::atomic::AtomicU32,
+}
+
+pub fn selected() -> usize {
+    core::mem::size_of::<Holder>()
+}
+"""
+expected_baseline_diagnostic = "only pointer casts may mention an atomic type"
