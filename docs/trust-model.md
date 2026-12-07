@@ -968,6 +968,27 @@ function is itself a captured obligation (neither stubbed nor excluded).
 Closures inside a stubbed function stay body-internal children of the stub:
 like the stub's own body, they are not captured.
 
+### Closed where-clauses on non-generic definitions
+
+Capture records no hypotheses for a body it captures without instantiation, so
+a where-clause on such a body would be an entry assumption that nothing checks.
+Capture therefore refuses bounds on these bodies, with one exception: a
+definition that has no generic parameters, itself or through its parent impl
+or trait (late-bound lifetimes of its signature, which no where-clause can
+name, are not generic parameters in this sense), may carry bounds when each
+one is a positive trait predicate that mentions no parameters, regions, or
+bound variables at any depth, and region-aware trait solving proves it in the
+empty, fully monomorphized environment
+(`mono::check_closed_definition_bounds`). Such a bound is a closed fact rather
+than an assumption: it holds at every call site, and the body's identity
+instantiation is the only one. The typical case is `where Self: Sized` on a
+method of an impl for a concrete type. A false bound (which
+`#![feature(trivial_bounds)]` allows a crate to declare), an ambiguous one,
+outlives bounds, and any bound on a definition with early-bound lifetime
+parameters (such as those of an enclosing impl) stay refused. Calls apply the
+same rule (`is_uninstantiated_callable`), so a call to such a method is a
+definition-keyed call to the captured body.
+
 ### Concurrency
 
 Anneal's MIR semantics model a single thread of execution, with no other

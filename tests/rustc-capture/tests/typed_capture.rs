@@ -1430,6 +1430,115 @@ fn entry_conditions_outside_the_scalar_model_are_refused() {
     }
 }
 
+// Closed where-clauses on definitions without generic parameters, such as
+// `where Self: Sized` on a method of an impl for a concrete type. Capture
+// admits them only when trait solving proves every bound outright.
+
+const CLOSED_SELF_SIZED_IMPL: &[u8] = b"pub trait Tr { fn only() where Self: Sized; }\n\
+    pub struct S;\n\
+    impl Tr for S { fn only() where Self: Sized {} }\n\
+    pub fn selected(x: u32) -> u32 { <S as Tr>::only(); x }\n";
+
+#[test]
+fn closed_where_clauses_on_non_generic_definitions_are_admitted() {
+    let selected_cases: &[(&str, &[u8], &str)] = &[
+        ("free fn", b"pub fn selected(x: u32) -> u32 where u32: Copy { x }\n", "selected"),
+        // `'a` is late-bound, so it is not a generic parameter of `selected`.
+        (
+            "late-bound lifetime",
+            b"pub fn selected<'a>(x: &'a u32) -> u32 where u32: Copy { *x }\n",
+            "selected",
+        ),
+        ("call of impl method", CLOSED_SELF_SIZED_IMPL, "selected"),
+        ("impl method root", CLOSED_SELF_SIZED_IMPL, "<S as Tr>::only"),
+    ];
+    for (name, source, root) in selected_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.command().arg(format!("--select={root}")).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
+        assert_eq!(status(&output)["status"], "captured", "{name}");
+    }
+    // The call reaches the impl method's body as a definition-keyed callee.
+    let fixture = Capture::new(CLOSED_SELF_SIZED_IMPL);
+    let output = fixture.selected_command().output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let bodies = fixture.lean_source().lines().filter(|line| line.starts_with("def body_")).count();
+    assert_eq!(bodies, 2, "{}", fixture.lean_source());
+    // Whole-crate capture requires every body, including the impl method.
+    let fixture = Capture::new(CLOSED_SELF_SIZED_IMPL);
+    let output = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "whole crate: {output:?}");
+}
+
+#[test]
+fn where_clauses_that_are_not_closed_proven_trait_bounds_are_refused() {
+    let trivial_bounds: &[&str] = &["--allow-unstable-feature=trivial_bounds"];
+    let refused_cases: &[(&str, &[u8], &[&str], &str)] = &[
+        (
+            "unsatisfiable bound",
+            b"#![feature(trivial_bounds)]\n\
+              pub struct NotCopy;\n\
+              pub fn selected(x: u32) -> u32 where NotCopy: Copy { x }\n",
+            trivial_bounds,
+            "closed bound trait or well-formedness predicates unsatisfied",
+        ),
+        (
+            "outlives bound",
+            b"pub fn selected(x: u32) -> u32 where u32: 'static { x }\n",
+            &[],
+            "is not a closed positive trait predicate",
+        ),
+        (
+            "trait bound naming a region",
+            b"pub fn selected(x: u32) -> u32 where &'static u32: Copy { x }\n",
+            &[],
+            "is not a closed positive trait predicate",
+        ),
+        (
+            "trait bound with a nested late-bound region",
+            b"pub fn selected(x: u32) -> u32 where fn(&u32): Copy { x }\n",
+            &[],
+            "is not a closed positive trait predicate",
+        ),
+        (
+            "bound in an impl with an early-bound lifetime",
+            b"pub struct S<'a>(pub &'a u32);\n\
+              impl<'a> S<'a> { pub fn selected(x: u32) -> u32 where u32: Copy { x } }\n",
+            &["--scope=crate"],
+            "functions with generic or lifetime bounds are unsupported",
+        ),
+    ];
+    for (name, source, args, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let mut command = fixture.command();
+        if !args.iter().any(|arg| arg.starts_with("--scope=")) {
+            command.arg("--select=selected");
+        }
+        let output = command.args(*args).output().unwrap();
+        assert_refused(name, &fixture, &output, expected);
+        let failure = status(&output);
+        assert!(
+            failure["status"] == "unsupported" && failure.to_string().contains(expected),
+            "{name}: {failure}"
+        );
+    }
+    // A closed bound whose solving overflows (the only way a closed goal is
+    // ambiguous) never reaches capture: `rustc` rejects the crate even under
+    // `trivial_bounds`. Capture's own refusal of ambiguous obligations is
+    // defense in depth.
+    let overflowing = Capture::new(
+        b"#![feature(trivial_bounds)]\n\
+          #![recursion_limit = \"16\"]\n\
+          pub struct W<T>(T);\n\
+          pub trait Tr {}\n\
+          impl<T> Tr for T where W<T>: Tr {}\n\
+          pub fn selected(x: u32) -> u32 where u8: Tr { x }\n",
+    );
+    let output = overflowing.selected_command().args(trivial_bounds).output().unwrap();
+    assert_refused("overflowing bound", &overflowing, &output, "rustc rejected the compilation");
+    assert_eq!(status(&output)["status"], "compiler_failed");
+}
+
 #[test]
 fn unmodeled_codegen_attributes_are_refused_in_selected_and_crate_scope() {
     // Linked calls need not execute a weak or available_externally body, and

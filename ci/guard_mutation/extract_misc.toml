@@ -30,6 +30,61 @@ instantiate_json = "{\"path\":\"f\",\"args\":[\"[[u8]]\"]}"
 expected_baseline_diagnostic = "trait or well-formedness predicates unsatisfied"
 
 [[guards]]
+guard_id = "extract_closed_bounds_require_no_generics"
+target_file = "trusted/rustc-capture/src/mono.rs"
+mode = "capture"
+description = "check_closed_definition_bounds keeps refusing bounds on definitions with generic parameters (here an impl's early-bound lifetime)"
+anchor = """
+    if tcx.generics_of(def_id).count() != 0 {
+        return Err("functions with generic or lifetime bounds are unsupported".into());
+    }"""
+replacement = "    let _ = tcx.generics_of(def_id);"
+negative_source = """
+pub struct S<'a>(pub &'a u32);
+impl<'a> S<'a> { pub fn selected(x: u32) -> u32 where u32: Copy { x } }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "functions with generic or lifetime bounds are unsupported"
+
+[[guards]]
+guard_id = "extract_closed_bounds_require_closed_trait_predicate"
+target_file = "trusted/rustc-capture/src/mono.rs"
+mode = "capture"
+description = "check_closed_definition_bounds admits only positive trait predicates without bound vars, params, infer vars, placeholders, errors, or regions at any depth"
+anchor = """
+        if !positive_trait
+            || raw.has_param()
+            || raw.has_infer()
+            || raw.has_placeholders()
+            || raw.references_error()
+            || raw.visit_with(&mut AnyRegionFinder).is_break()
+        {"""
+replacement = """
+        if false && !positive_trait {"""
+negative_source = """
+pub fn selected(x: u32) -> u32 where u32: 'static { x }
+"""
+expected_baseline_diagnostic = "is not a closed positive trait predicate"
+
+[[guards]]
+guard_id = "extract_closed_bounds_must_be_proven"
+target_file = "trusted/rustc-capture/src/mono.rs"
+mode = "capture"
+description = "check_closed_definition_bounds refuses closed bounds that trait solving does not prove (false bounds under trivial_bounds)"
+anchor = """    check_registered_obligations(ocx, param_env, "closed bound", subject)"""
+replacement = """    {
+        let _ = (ocx, param_env, subject);
+        Ok(())
+    }"""
+negative_source = """
+#![feature(trivial_bounds)]
+pub struct NotCopy;
+pub fn selected(x: u32) -> u32 where NotCopy: Copy { x }
+"""
+expected_baseline_diagnostic = "closed bound trait or well-formedness predicates unsatisfied"
+allow_unstable_features = ["trivial_bounds"]
+
+[[guards]]
 guard_id = "capture_exclude_trait_select_scope"
 target_file = "trusted/rustc-capture/src/lib.rs"
 mode = "capture"

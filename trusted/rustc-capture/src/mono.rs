@@ -1298,6 +1298,87 @@ fn verify_predicates_and_wf<'tcx>(
     })
 }
 
+/// Require the predicates of a crate-local callable captured without
+/// instantiation, `def_id` together with its parents, to be closed facts
+/// rather than entry assumptions.
+///
+/// A predicate of an uninstantiated body is something its callers would have
+/// to prove, but capture records no hypotheses for such a body, so a bound it
+/// relied on would be silently assumed. A bound with nothing to instantiate
+/// is different: if trait solving proves it once, under the fully
+/// monomorphized (empty, reveal-all) environment, it holds at every call site
+/// and the body's identity instantiation is the only one. This is what
+/// `where Self: Sized` on a method of an impl for a concrete type looks like.
+///
+/// Admitted only when:
+/// - the definition and its parents declare no generic parameters at all
+///   (`Generics::count() == 0`), so no lifetime, type, or const parameter
+///   (including a trait's implicit `Self`) can occur in a predicate; a
+///   definition with early-bound lifetime parameters (such as those of an
+///   enclosing impl) and any predicate keeps the existing refusal. Late-bound
+///   lifetimes of the signature are not generic parameters here, and a
+///   lifetime that a where-clause names is early-bound, so they never occur
+///   in a predicate;
+/// - every predicate is a positive trait predicate that mentions no bound
+///   variables, parameters, inference variables, placeholders, errors, or
+///   regions at any depth (not even `'static`, nor the late-bound region of a
+///   nested binder such as `fn(&u32)`). Given `count() == 0`, the parameter,
+///   inference, and placeholder checks are defense in depth;
+/// - region-aware trait solving proves every predicate after normalization.
+///   [`check_registered_obligations`] refuses ambiguity as well as errors, so
+///   a false bound (which `#![feature(trivial_bounds)]` lets a crate declare)
+///   or an ambiguous one stays refused.
+pub(crate) fn check_closed_definition_bounds(
+    tcx: TyCtxt<'_>,
+    def_id: DefId,
+) -> Result<(), String> {
+    let predicates = tcx.predicates_of(def_id).instantiate_identity(tcx);
+    if predicates.is_empty() {
+        return Ok(());
+    }
+    if tcx.generics_of(def_id).count() != 0 {
+        return Err("functions with generic or lifetime bounds are unsupported".into());
+    }
+    let subject = || crate::extract::canonical_def_path(tcx, def_id);
+    let (infcx, param_env) =
+        tcx.infer_ctxt().build_with_typing_env(ty::TypingEnv::fully_monomorphized());
+    let ocx = ObligationCtxt::new(&infcx);
+    for (clause, span) in predicates {
+        let raw = clause.skip_norm_wip();
+        let positive_trait = matches!(
+            raw.kind().no_bound_vars(),
+            Some(ty::ClauseKind::Trait(pred)) if pred.polarity == ty::PredicatePolarity::Positive
+        );
+        if !positive_trait
+            || raw.has_param()
+            || raw.has_infer()
+            || raw.has_placeholders()
+            || raw.references_error()
+            || raw.visit_with(&mut AnyRegionFinder).is_break()
+        {
+            return Err(format!(
+                "bound `{raw:?}` of `{}` is not a closed positive trait predicate",
+                subject()
+            ));
+        }
+        let cause = ObligationCause::dummy_with_span(span);
+        let normalized = ocx.normalize(&cause, param_env, clause);
+        ocx.register_obligation(Obligation::new(tcx, cause, param_env, normalized));
+    }
+    check_registered_obligations(ocx, param_env, "closed bound", subject)
+}
+
+/// Finds any region in a value, free or bound at any binder depth.
+struct AnyRegionFinder;
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for AnyRegionFinder {
+    type Result = ControlFlow<()>;
+
+    fn visit_region(&mut self, _: ty::Region<'tcx>) -> Self::Result {
+        ControlFlow::Break(())
+    }
+}
+
 pub(crate) struct ResolvedMonoBody<'tcx> {
     pub(crate) instance: Instance<'tcx>,
     pub(crate) resolved_local: LocalDefId,

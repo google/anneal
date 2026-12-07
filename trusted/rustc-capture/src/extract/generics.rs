@@ -19,10 +19,12 @@ use super::Result;
 
 /// Whether the crate-local callable `def` is captured as its own definition,
 /// without instantiation, as `body_inner` does for a body with no instance:
-/// every generic parameter of `def` and its parents is a lifetime, and none of
-/// them has predicates. Lifetimes select no runtime value or layout, so every
-/// instantiation of such a definition captures to the same body, and a call
-/// to it is a [`super::RawTerminator::LocalCall`] keyed by the definition
+/// every generic parameter of `def` and its parents is a lifetime, and their
+/// predicates are closed facts
+/// ([`crate::mono::check_closed_definition_bounds`]). Lifetimes select no
+/// runtime value or layout, so every instantiation of such a definition
+/// captures to the same body, and a call to it is a
+/// [`super::RawTerminator::LocalCall`] keyed by the definition
 /// rather than an instance with its own (equal) identity.
 pub(crate) fn is_uninstantiated_callable(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let mut cur = Some(def);
@@ -32,13 +34,12 @@ pub(crate) fn is_uninstantiated_callable(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .own_params
             .iter()
             .any(|param| !matches!(param.kind, ty::GenericParamDefKind::Lifetime))
-            || !tcx.predicates_of(did).predicates.is_empty()
         {
             return false;
         }
         cur = gens.parent;
     }
-    true
+    crate::mono::check_closed_definition_bounds(tcx, def).is_ok()
 }
 
 /// The crate-local callee of a [`super::RawTerminator::LocalCall`] (a

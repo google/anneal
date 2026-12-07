@@ -523,7 +523,8 @@ fn admitted_abi_kind<'tcx>(
 /// explicitly stubbed `Fn`, `AssocFn`, or `ForeignMod` `extern "Rust"`,
 /// non-unwinding `extern "C"`, or Linux `extern "system"` function item.
 ///
-/// Fails closed on intrinsics, non-lifetime generics or predicates, variadic or
+/// Fails closed on intrinsics, non-lifetime generics, predicates that are not
+/// closed ([`crate::mono::check_closed_definition_bounds`]), variadic or
 /// unmodeled ABIs, unmodeled codegen attributes (admitting
 /// `#[target_feature]`), and any parameter or return type outside the modeled
 /// Profile v2 fragment.
@@ -563,11 +564,9 @@ pub(crate) fn extract_stub_body<'tcx>(
                 );
             }
         }
-        if !tcx.predicates_of(did).predicates.is_empty() {
-            return Err("functions with generic or lifetime bounds are unsupported".into());
-        }
         cur_gen = gens.parent;
     }
+    crate::mono::check_closed_definition_bounds(tcx, def.to_def_id())?;
     let bound_sig = tcx.fn_sig(def).instantiate_identity();
     let normalized_sig = tcx
         .try_normalize_erasing_regions(TypingEnv::fully_monomorphized(), bound_sig)
@@ -752,15 +751,16 @@ fn body_inner<'tcx>(
         None => {
             // Admit uninstantiated bodies whose own and parent generics are
             // all `GenericParamDefKind::Lifetime` (of `Lifetime`, `Type`, and
-            // `Const`) and carry no predicates (`predicates_of` returns "the
+            // `Const`) and whose predicates (`predicates_of` returns "the
             // (elaborated) *predicates* of the definition ... that must be
-            // proven true at usage sites"). Walking `parent` covers impl and
-            // trait parameters, including a trait's implicit `Self` (a
-            // `Type` parameter). Lifetime parameters select no runtime value
-            // or layout: [`ty`] ignores the region of `ty::Ref`, so every
-            // instantiation of such a body captures to the same IR. Bounds
-            // (including `'a: 'b`) are refused because they would be
-            // unrecorded entry assumptions.
+            // proven true at usage sites") are closed facts
+            // ([`crate::mono::check_closed_definition_bounds`]). Walking
+            // `parent` covers impl and trait parameters, including a trait's
+            // implicit `Self` (a `Type` parameter). Lifetime parameters select
+            // no runtime value or layout: [`ty`] ignores the region of
+            // `ty::Ref`, so every instantiation of such a body captures to the
+            // same IR. Other bounds (including `'a: 'b`) are refused because
+            // they would be unrecorded entry assumptions.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L12-L17
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L112-L121
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/queries.rs#L416-L423
@@ -774,13 +774,11 @@ fn body_inner<'tcx>(
                         );
                     }
                 }
-                if !tcx.predicates_of(did).predicates.is_empty() {
-                    return Err("functions with generic or lifetime bounds are unsupported".into());
-                }
                 cur_gen = gens.parent;
             }
-            // With non-lifetime generics and bounds refused, the identity
-            // instantiation is the only one. Normalize projections and
+            crate::mono::check_closed_definition_bounds(tcx, def.to_def_id())?;
+            // With non-lifetime generics refused and bounds closed, the
+            // identity instantiation is the only one. Normalize projections and
             // instantiate late-bound regions with `ReErased` so signature types
             // forwarded to `ffi_exports::extract_export` never retain
             // unnormalized aliases or escaping `ReBound` regions.
