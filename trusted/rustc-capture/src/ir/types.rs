@@ -249,6 +249,12 @@ pub struct StructTy {
     /// share a layout and field list.
     #[serde(skip)]
     pub(super) synthetic: Option<String>,
+    /// The key of the generic crate-local struct definition that this
+    /// synthetic struct instantiates ([`StructTy::with_instance_def`]), which
+    /// [`Ty::collect_struct_ids`] records so that definitions sharing a
+    /// printed path are refused.
+    #[serde(skip)]
+    pub(super) instance_def: Option<u32>,
 }
 
 impl StructTy {
@@ -356,6 +362,7 @@ impl StructTy {
             layout: StructLayout { id, size, align_log2, field_offsets },
             fields,
             synthetic: None,
+            instance_def: None,
         })
     }
 
@@ -394,6 +401,15 @@ impl StructTy {
     ) -> Result<Self, String> {
         let key = tuple_struct_key(size, align_log2, &field_offsets, &fields)?;
         Self::try_new_synthetic(key, size, align_log2, field_offsets, fields)
+    }
+
+    /// Mark this synthetic struct as an instantiation of the generic
+    /// crate-local struct definition keyed by `def`.
+    pub fn with_instance_def(self, def: u32) -> Result<Self, String> {
+        if !self.is_synthetic() || self.instance_def.is_some() {
+            return Err("only a synthetic struct can instantiate a generic definition".into());
+        }
+        Ok(Self { instance_def: Some(def), ..self })
     }
 
     /// Whether this is a synthetic (non-local) struct (such as a tuple or
@@ -467,6 +483,32 @@ pub fn check_synthetic_struct_ids<'a>(
             _ => {
                 seen.insert(id, sty);
             }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an id of a generic crate-local enum instantiation that is
+/// `reserved` (a crate-local struct or enum definition key, or a synthetic
+/// struct id) or that another, different enum in `keyed` shares (the
+/// instantiations and sysroot payload enums that
+/// [`Ty::collect_keyed_enums`] gathers), so every instantiation id that
+/// enters the program names one type.
+pub fn check_enum_instance_ids<'a>(
+    keyed: impl IntoIterator<Item = &'a AdtEnumTy>,
+    reserved: &BTreeSet<u32>,
+) -> Result<(), String> {
+    let mut seen: BTreeMap<u32, &AdtEnumTy> = BTreeMap::new();
+    for aty in keyed {
+        let id = aty.layout().id();
+        let prev = seen.insert(id, aty);
+        if aty.instance.is_none() && prev.is_none_or(|p| p.instance.is_none()) {
+            continue;
+        }
+        if reserved.contains(&id) || prev.is_some_and(|p| p != aty) {
+            return Err(format!(
+                "enum instantiation identity collision: id {id} names another type"
+            ));
         }
     }
     Ok(())
@@ -575,6 +617,15 @@ pub struct AdtEnumTy {
     pub(super) local: bool,
     #[serde(serialize_with = "serialize_ty_slice")]
     pub(super) variants: Vec<Ty>,
+    /// For an instantiation of a generic crate-local enum
+    /// ([`AdtEnumTy::with_instance_key`]), its canonical pre-hash key and
+    /// the key of its definition; `None` otherwise. Its own id names no
+    /// definition, so [`Ty::collect_enum_ids`] records the definition key
+    /// instead (catching definitions that share a printed path) and
+    /// [`check_enum_instance_ids`] checks the id. The model sees an ordinary
+    /// `.adtEnum` either way.
+    #[serde(skip)]
+    pub(super) instance: Option<(String, u32)>,
 }
 
 impl AdtEnumTy {
@@ -697,7 +748,18 @@ impl AdtEnumTy {
                 }
             }
         }
-        Ok(Self { layout, local, variants })
+        Ok(Self { layout, local, variants, instance: None })
+    }
+
+    /// Mark this crate-local enum as the instantiation keyed by `key` of the
+    /// definition keyed by `def`. The digest of `key` ([`synthetic_struct_id`])
+    /// must be its id, so the emitted id always derives from the whole
+    /// instantiation key.
+    pub fn with_instance_key(self, key: String, def: u32) -> Result<Self, String> {
+        if !self.local || self.instance.is_some() || synthetic_struct_id(&key) != self.layout.id {
+            return Err(format!("enum instantiation id does not derive from its key `{key}`"));
+        }
+        Ok(Self { instance: Some((key, def)), ..self })
     }
 
     pub fn layout(&self) -> &AdtEnumLayout {
@@ -1688,10 +1750,29 @@ impl Ty {
             Self::Enum(ety) => {
                 out.insert(ety.id());
             }
-            Self::AdtEnum(aty) if aty.local => {
-                out.insert(aty.layout().id());
-            }
+            Self::AdtEnum(aty) => match &aty.instance {
+                Some((_, def)) => {
+                    out.insert(*def);
+                }
+                None if aty.local => {
+                    out.insert(aty.layout().id());
+                }
+                None => {}
+            },
             _ => {}
+        });
+    }
+
+    /// Collect every payload enum embedded in this type whose id is not a
+    /// nominal definition key: generic enum instantiations and sysroot
+    /// instantiations such as `Result<T, E>`.
+    pub fn collect_keyed_enums(&self, out: &mut Vec<AdtEnumTy>) {
+        self.for_each_nested(&mut |ty| {
+            if let Self::AdtEnum(aty) = ty
+                && (aty.instance.is_some() || !aty.local)
+            {
+                out.push((**aty).clone());
+            }
         });
     }
 
@@ -1774,11 +1855,13 @@ impl Ty {
                 layout: sty.layout.clone(),
                 fields: sty.fields.iter().map(|t| t.subst_rec_self(id, r)).collect(),
                 synthetic: sty.synthetic.clone(),
+                instance_def: sty.instance_def,
             }),
             Self::AdtEnum(aty) => Self::AdtEnum(Box::new(AdtEnumTy {
                 layout: aty.layout.clone(),
                 local: aty.local,
                 variants: aty.variants.iter().map(|t| t.subst_rec_self(id, r)).collect(),
+                instance: aty.instance.clone(),
             })),
             other => other.clone(),
         }
@@ -1926,13 +2009,16 @@ impl Ty {
         Ok(())
     }
 
-    /// Record every nominal [`StructLayout::id`] embedded in this type.
+    /// Record every nominal [`StructLayout::id`] embedded in this type, and
+    /// the definition key of every generic struct instantiation.
     pub fn collect_struct_ids(&self, out: &mut BTreeSet<u32>) {
         self.for_each_nested(&mut |ty| {
-            if let Self::Struct(sty) = ty
-                && !sty.is_synthetic()
-            {
-                out.insert(sty.layout().id());
+            if let Self::Struct(sty) = ty {
+                if let Some(def) = sty.instance_def {
+                    out.insert(def);
+                } else if !sty.is_synthetic() {
+                    out.insert(sty.layout().id());
+                }
             }
         });
     }

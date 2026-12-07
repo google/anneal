@@ -35,7 +35,8 @@ pub use terminators::{
 pub use types::{
     AdtEnumTy, AdtTagEncoding, ConstLit, EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability,
     OptionHandleNicheKind, RodataByte, StructTy, Ty, check_niche_option_handle_layout,
-    check_synthetic_struct_ids, check_vec_layout, synthetic_struct_id, validate_constant,
+    check_enum_instance_ids, check_synthetic_struct_ids, check_vec_layout, synthetic_struct_id,
+    validate_constant,
 };
 #[cfg(test)]
 pub use types::check_use_retag;

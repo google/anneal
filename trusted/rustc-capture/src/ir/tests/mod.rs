@@ -38,6 +38,7 @@ fn raw_struct(id: u32, size: usize, field_offsets: Vec<usize>, fields: Vec<Ty>) 
         layout: StructLayout { id, size, align_log2: 3, field_offsets },
         fields,
         synthetic: None,
+        instance_def: None,
     })
 }
 

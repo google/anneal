@@ -138,6 +138,7 @@ fn recursive_payload_enum_mirrors_lean() {
         layout: aty.layout().clone(),
         local: true,
         variants: vec![aty.variants()[0].clone(), aty.variants()[0].clone()],
+        instance: None,
     }));
     assert!(check_rec_tys([&t, &plain]).is_err());
 }
@@ -1003,6 +1004,99 @@ fn synthetic_structs_are_keyed_and_checked_for_collisions() {
             .unwrap_err()
             .contains("non-synthetic struct")
     );
+}
+
+/// Generic crate-local enum instantiations carry their pre-hash key, from
+/// which their id must derive; `collect_enum_ids` records their definition's
+/// key instead of their id, and
+/// `check_enum_instance_ids` refuses an instantiation id that is reserved
+/// (a definition or synthetic struct key) or that a different
+/// instantiation or sysroot payload enum shares.
+#[test]
+fn enum_instances_are_keyed_and_checked_for_collisions() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let make = |id: u32, local: bool, size: usize| {
+        AdtEnumTy::try_new(
+            id,
+            local,
+            size,
+            0,
+            IntTy { width: IntWidth::Isize, signed: true },
+            vec![0, 1],
+            0,
+            IntTy { width: IntWidth::I8, signed: false },
+            (0, 1),
+            AdtTagEncoding::Direct,
+            vec![
+                Ty::Struct(StructTy::try_new(61, size, 0, vec![1], vec![u8_ty.clone()]).unwrap()),
+                Ty::Struct(StructTy::try_new(62, size, 0, vec![], vec![]).unwrap()),
+            ],
+        )
+        .unwrap()
+    };
+    let key_u8 = "anneal:enum-inst:v1:rust-path-v1::E<u8>".to_owned();
+    let key_u32 = "anneal:enum-inst:v1:rust-path-v1::E<u32>".to_owned();
+    let id_u8 = synthetic_struct_id(&key_u8);
+    let id_u32 = synthetic_struct_id(&key_u32);
+    assert_ne!(id_u8, id_u32);
+    let e_u8 = make(id_u8, true, 2).with_instance_key(key_u8.clone(), 40).unwrap();
+    let e_u32 = make(id_u32, true, 2).with_instance_key(key_u32.clone(), 40).unwrap();
+    // The id must derive from the key, and only local enums take one key.
+    for bad in [
+        make(id_u32, true, 2).with_instance_key(key_u8.clone(), 40),
+        make(id_u8, false, 2).with_instance_key(key_u8.clone(), 40),
+        e_u8.clone().with_instance_key(key_u8.clone(), 40),
+    ] {
+        assert!(bad.unwrap_err().contains("does not derive"));
+    }
+    let mut ids = BTreeSet::new();
+    let mut keyed = Vec::new();
+    for aty in [&e_u8, &e_u32] {
+        let ty = Ty::AdtEnum(Box::new(aty.clone()));
+        ty.collect_enum_ids(&mut ids);
+        ty.collect_keyed_enums(&mut keyed);
+    }
+    // Both instantiations record their definition's key instead.
+    assert_eq!(ids, BTreeSet::from([40]));
+    let sysroot = make(7, false, 2);
+    Ty::AdtEnum(Box::new(sysroot.clone())).collect_keyed_enums(&mut keyed);
+    assert_eq!(keyed, vec![e_u8.clone(), e_u32.clone(), sysroot.clone()]);
+    let none = BTreeSet::new();
+    assert_eq!(check_enum_instance_ids(&keyed, &none), Ok(()));
+    // Repeated occurrences of one instantiation are fine.
+    assert_eq!(check_enum_instance_ids([&e_u8, &e_u8, &sysroot, &sysroot], &none), Ok(()));
+    // A reserved definition or synthetic struct key fails closed.
+    assert!(
+        check_enum_instance_ids([&e_u8], &BTreeSet::from([id_u8]))
+            .unwrap_err()
+            .contains("collision")
+    );
+    // A forced collision with a different instantiation (same id, other key
+    // or layout) or a sysroot payload enum fails closed in either order.
+    let forged_key = AdtEnumTy { instance: Some((key_u32.clone(), 40)), ..e_u8.clone() };
+    let forged_layout = make(id_u8, true, 3).with_instance_key(key_u8.clone(), 40).unwrap();
+    let forged_sysroot = make(id_u8, false, 2);
+    for other in [&forged_key, &forged_layout, &forged_sysroot] {
+        for pair in [[&e_u8, other], [other, &e_u8]] {
+            assert!(check_enum_instance_ids(pair, &none).unwrap_err().contains("collision"));
+        }
+    }
+    // A generic struct instantiation is a synthetic struct that records its
+    // definition's key for the nominal collision check.
+    let w_u8 = StructTy::try_new_synthetic(
+        "anneal:struct-inst:v1:rust-path-v1::W<u8>".into(),
+        1,
+        0,
+        vec![0],
+        vec![u8_ty.clone()],
+    )
+    .unwrap();
+    let mut ids = BTreeSet::new();
+    Ty::Struct(w_u8.clone().with_instance_def(41).unwrap()).collect_struct_ids(&mut ids);
+    assert_eq!(ids, BTreeSet::from([41]));
+    let nominal = StructTy::try_new(41, 1, 0, vec![0], vec![u8_ty]).unwrap();
+    assert!(nominal.with_instance_def(41).is_err());
+    assert!(w_u8.with_instance_def(41).unwrap().with_instance_def(41).is_err());
 }
 
 #[test]

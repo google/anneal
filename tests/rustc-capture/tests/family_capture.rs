@@ -643,7 +643,7 @@ pub fn wrap_twice<T>(x: T) -> Wrapper<Wrapper<T>> {
         assert!(err.contains("parity"), "unexpected constant-fold error: {err}");
 
         // `#[repr(transparent)]` Wrapper<T> lowering, `GenArgs`, instantiation.
-        // Concrete capture omits generic structs (`args.is_empty`).
+        // Concrete capture keys `Wrapper<u32>` by its whole instantiation.
         let w_new = find_local_fn(tcx, "Wrapper::<T>::new");
         let w_new_family = lower_family(tcx, w_new).expect("lower Wrapper::new");
         assert_eq!(w_new_family.schema.layouts[0].repr, StructReprKind::ReprTransparent);
@@ -661,7 +661,11 @@ pub fn wrap_twice<T>(x: T) -> Wrapper<Wrapper<T>> {
         assert_eq!(w_ga.layouts[0].align_log2, 2);
         assert_eq!(w_ga.layouts[0].field_offsets, vec![0]);
         assert!(w_new_family.instantiate_concrete(&w_ga).is_ok());
-        assert!(extract_concrete_body(tcx, w_inst, &|_| None).is_err());
+        let w_concrete =
+            extract_concrete_body(tcx, w_inst, &|_| None).expect("concrete Wrapper<u32>::new");
+        // Family capture keys `Wrapper<u32>` by its own scheme, so parity
+        // with the concrete body fails closed.
+        assert!(check_parity(&w_new_family, &w_ga, &w_concrete).is_err());
 
         let w_box_inst = ty::Instance::try_resolve(
             tcx,

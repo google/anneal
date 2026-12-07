@@ -10,7 +10,7 @@
 //@ fail(capture): "captured program contains no executable bodies"
 
 // === case: generic_enum_payload_rejected ===
-//@ fail(capture): "unsupported type: E<usize>"
+//@ fail(capture): "enum instantiations with non-concrete arguments are unsupported"
 
 pub enum E<T> {
     A(T),

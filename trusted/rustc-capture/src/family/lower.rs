@@ -1512,10 +1512,12 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
     let mut used_structs = BTreeSet::new();
     let mut used_enums = BTreeSet::new();
     let mut concrete_synthetics: Vec<&StructTy> = Vec::new();
+    let mut keyed_enums = Vec::new();
     visit_concrete_tys_in_family_body(&family_body, &mut |inner| {
         inner.collect_struct_ids(&mut used_structs);
         inner.collect_enum_ids(&mut used_enums);
         collect_synthetic_structs_in_ty(inner, &mut concrete_synthetics);
+        inner.collect_keyed_enums(&mut keyed_enums);
     });
     check_nominal_ids_unique(tcx, &local_structs, &local_enums, &used_structs, &used_enums)?;
     let local_struct_id_set: BTreeSet<u32> = local_structs.keys().copied().collect();
@@ -1525,6 +1527,7 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
         &local_struct_id_set,
         &local_enum_id_set,
     )?;
+    check_keyed_enums(&keyed_enums, &local_struct_id_set, &local_enum_id_set, &concrete_synthetics)?;
 
     finalize_session_ctfe_audit(tcx)?;
 
@@ -1620,15 +1623,18 @@ pub fn extract_closed_gen_args<'tcx>(
     let mut used_structs = BTreeSet::new();
     let mut used_enums = BTreeSet::new();
     let mut concrete_synthetics: Vec<&StructTy> = Vec::new();
+    let mut keyed_enums = Vec::new();
     for ty_ir in &tys {
         ty_ir.collect_struct_ids(&mut used_structs);
         ty_ir.collect_enum_ids(&mut used_enums);
         collect_synthetic_structs_in_ty(ty_ir, &mut concrete_synthetics);
+        ty_ir.collect_keyed_enums(&mut keyed_enums);
     }
     visit_concrete_tys_in_family_body(family, &mut |inner| {
         inner.collect_struct_ids(&mut used_structs);
         inner.collect_enum_ids(&mut used_enums);
         collect_synthetic_structs_in_ty(inner, &mut concrete_synthetics);
+        inner.collect_keyed_enums(&mut keyed_enums);
     });
     check_nominal_ids_unique(tcx, &local_structs, &local_enums, &used_structs, &used_enums)?;
     ir::check_synthetic_struct_ids(
@@ -1636,8 +1642,14 @@ pub fn extract_closed_gen_args<'tcx>(
         &local_struct_ids,
         &local_enum_ids,
     )?;
-    let concrete_synthetic_ids: BTreeSet<u32> =
-        concrete_synthetics.iter().map(|sty| sty.layout().id()).collect();
+    check_keyed_enums(&keyed_enums, &local_struct_ids, &local_enum_ids, &concrete_synthetics)?;
+    // Generic struct ids below must not reuse a synthetic struct's or a keyed
+    // payload enum's id.
+    let concrete_synthetic_ids: BTreeSet<u32> = concrete_synthetics
+        .iter()
+        .map(|sty| sty.layout().id())
+        .chain(keyed_enums.iter().map(|aty| aty.layout().id()))
+        .collect();
 
     let mut layouts = Vec::with_capacity(family.schema.layouts.len());
     let mut seen_generic_struct_ids: BTreeMap<u32, ty::Ty<'tcx>> = BTreeMap::new();
@@ -1753,7 +1765,7 @@ pub fn extract_closed_gen_args<'tcx>(
         if concrete_synthetic_ids.contains(&inst_struct_id) {
             return Err(format!(
                 "generic struct nominal id collision ({inst_struct_id}) between `{inst_key}` and \
-                 a concrete synthetic struct"
+                 a concrete synthetic struct or keyed payload enum"
             ));
         }
         if let Some(prev_ty) = seen_generic_struct_ids.insert(inst_struct_id, adt_ty)
@@ -2174,6 +2186,28 @@ fn reconstruct_vec_ty<'tcx>(tcx: TyCtxt<'tcx>, elem: ty::Ty<'tcx>) -> Result<ty:
     Ok(ty::Ty::new_adt(tcx, adt, tcx.mk_args(&args)))
 }
 
+/// Refuse a generic enum instantiation id that a local definition, a
+/// synthetic struct, or a different keyed payload enum shares
+/// ([`ir::check_enum_instance_ids`]), as concrete capture does.
+fn check_keyed_enums(
+    keyed_enums: &[ir::AdtEnumTy],
+    local_struct_ids: &BTreeSet<u32>,
+    local_enum_ids: &BTreeSet<u32>,
+    synthetics: &[&StructTy],
+) -> Result<(), String> {
+    let reserved: BTreeSet<u32> = local_struct_ids
+        .iter()
+        .chain(local_enum_ids)
+        .copied()
+        .chain(synthetics.iter().map(|sty| sty.layout().id()))
+        .collect();
+    ir::check_enum_instance_ids(keyed_enums, &reserved)
+}
+
+// Concrete capture keys a generic struct instantiation as a synthetic struct
+// under `anneal:struct-inst:v1:` (`extract::types::local_instance_key`), so
+// parity between a family instance over such a struct and its concrete body
+// fails closed until the two schemes are unified.
 fn generic_adt_key(t: ty::Ty<'_>) -> String {
     let printed = rustc_middle::ty::print::with_no_trimmed_paths!(
         rustc_middle::ty::print::with_no_visible_paths!(format!("{t:?}"))

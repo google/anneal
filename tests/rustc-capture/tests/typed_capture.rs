@@ -5685,11 +5685,11 @@ fn crate_named_core_cannot_spoof_trusted_core_items() {
             crate::core::mem::replace(dst, src)\n\
         }\n";
     for (name, source, expected) in [
-        ("two-field struct RangeTo", &struct_spoof[..], "unsupported type"),
-        ("payload enum RangeTo", &enum_spoof[..], "unsupported type"),
-        ("local struct Range", &range_spoof[..], "unsupported type"),
-        ("local enum Option", &option_enum_spoof[..], "unsupported type"),
-        ("local struct Option", &option_struct_spoof[..], "unsupported type"),
+        ("two-field struct RangeTo", &struct_spoof[..], "external crate shadowing"),
+        ("payload enum RangeTo", &enum_spoof[..], "external crate shadowing"),
+        ("local struct Range", &range_spoof[..], "external crate shadowing"),
+        ("local enum Option", &option_enum_spoof[..], "external crate shadowing"),
+        ("local struct Option", &option_struct_spoof[..], "external crate shadowing"),
         ("local core::cmp::min call", &free_fn_spoof[..], "external crate shadowing"),
         ("local core::mem::replace call", &mem_replace_spoof[..], "external crate shadowing"),
     ] {
@@ -5852,7 +5852,10 @@ fn crate_named_core_cannot_spoof_trusted_core_items() {
         "no_core stdlib spoof checked",
         &stdlib_checked_fixture,
         &stdlib_checked_output,
-        "unsupported type",
+        // The local generic `Option<u64>` reaches the instantiation's
+        // `Freeze` check, which `rustc` cannot answer in a crate without a
+        // `freeze` language item, so the compilation fails closed.
+        "rustc rejected the compilation",
     );
 }
 
@@ -6410,7 +6413,7 @@ fn profile_v2_refuses_unsupported_array_and_rodata_shapes() {
             "wrapper-unsize",
             "pub struct Wrap<T: ?Sized>(pub T);\n\
              pub fn selected<'a>(w: &'a Wrap<[u8; 2]>) -> &'a Wrap<[u8]> { w }\n",
-            "unsupported type: Wrap",
+            "lacks layout",
         ),
         (
             "rodata-with-provenance",
@@ -7720,7 +7723,12 @@ fn profile_v2_refuses_local_owned_box_lang_item_under_stdlib_crate() {
         .args(["--stdlib-crate=core", "--select=selected", "--panic=abort"])
         .output()
         .unwrap();
-    assert_refused("local owned_box lang item", &fixture, &output, "unsupported type");
+    assert_refused(
+        "local owned_box lang item",
+        &fixture,
+        &output,
+        "generic language-item struct types are unsupported",
+    );
 }
 
 #[test]
@@ -7747,7 +7755,7 @@ fn profile_v2_refuses_local_alloc_vec_look_alike_in_crate_named_alloc() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let failure = status(&out);
     assert_eq!(failure["status"], "unsupported", "{failure}");
-    assert!(failure.to_string().contains("unsupported type: alloc::vec::Vec<u8>"), "{failure}");
+    assert!(failure.to_string().contains("external crate shadowing"), "{failure}");
     fixture.assert_no_capture_artifacts();
 }
 
@@ -8395,8 +8403,8 @@ fn profile_v2_refuses_unsupported_structs_and_calls() {
         ),
         (
             "generic-struct",
-            "pub struct W<T>(pub T);\npub fn selected(w: W<u8>) -> u8 { w.0 }\n",
-            "unsupported type",
+            "pub struct W<T: Copy>(pub T);\npub fn selected(w: W<u8>) -> u8 { w.0 }\n",
+            "bounded by more than sizedness",
         ),
         (
             "nested-ref-struct",
@@ -18391,7 +18399,7 @@ fn profile_v2_refuses_uninhabited_recursive_spoofed_and_const_ranges() {
                    }\n\
                }\n\
                pub fn selected(r: crate::core::ops::range::Range<u64>) -> u64 { r.start }\n"[..],
-            "unsupported type",
+            "external crate shadowing",
         ),
     ] {
         let fixture = Capture::new(source);

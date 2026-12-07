@@ -147,6 +147,15 @@ pub fn extract_concrete_body<'tcx>(
     let local_struct_id_set: BTreeSet<u32> = local_structs.keys().copied().collect();
     let local_enum_id_set: BTreeSet<u32> = local_enums.keys().copied().collect();
     ir::check_synthetic_struct_ids(synthetics.iter(), &local_struct_id_set, &local_enum_id_set)?;
+    let mut keyed_enums = Vec::new();
+    body.collect_keyed_enums(&mut keyed_enums);
+    let reserved: BTreeSet<u32> = local_struct_id_set
+        .iter()
+        .chain(&local_enum_id_set)
+        .copied()
+        .chain(synthetics.iter().map(|sty| sty.layout().id()))
+        .collect();
+    ir::check_enum_instance_ids(&keyed_enums, &reserved)?;
     finalize_session_ctfe_audit(tcx)?;
     Ok(body)
 }

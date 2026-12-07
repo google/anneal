@@ -1,0 +1,200 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Guards for crate-local generic struct and enum instantiations
+# (`extract::types::local_instance_key` and `ir::check_enum_instance_ids`).
+# The refusal of recursion through a generic definition is a termination
+# guard: without it translation never returns, so, like the non-generic
+# re-entry refusals, it is covered by `generic_adt_capture.rs` instead.
+
+[[guards]]
+guard_id = "extract_generic_adt_reject_lang_item"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "local_instance_key refuses instantiations of generic language-item ADTs (ahead of the --stdlib-crate Profile v1 refusal)"
+anchor = """
+    if tcx.as_lang_item(adt.did()).is_some() {
+        return Err(format!("generic language-item {kind} types are unsupported: {t:?}"));
+    }"""
+replacement = """
+    if false && tcx.as_lang_item(adt.did()).is_some() {
+        return Err(format!("generic language-item {kind} types are unsupported: {t:?}"));
+    }"""
+negative_source = """
+#![feature(no_core, lang_items, auto_traits)]
+#![allow(internal_features)]
+#![no_core]
+#[lang = "pointee_sized"] pub trait PointeeSized {}
+#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}
+#[lang = "sized"] pub trait Sized: MetaSized {}
+#[lang = "copy"] pub trait Copy {}
+impl Copy for u8 {}
+#[lang = "freeze"] pub unsafe auto trait Freeze {}
+#[lang = "Option"] pub enum Option<T> { None, Some(T) }
+pub fn selected(x: &Option<u8>) -> u8 { match x { Option::Some(v) => *v, Option::None => 0 } }
+"""
+expected_baseline_diagnostic = "generic language-item enum types are unsupported"
+expected_fallback_diagnostic = "--stdlib-crate admits only Profile v1 bodies"
+allow_downstream_fallback = true
+stdlib_crate = "core"
+
+[[guards]]
+guard_id = "extract_generic_adt_reject_const_args"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "local_instance_key refuses const generic arguments ahead of the predicate check"
+anchor = """
+    if args.consts().next().is_some() {"""
+replacement = """
+    if false && args.consts().next().is_some() {"""
+negative_source = """
+pub enum C<T, const N: usize> { A([T; N]), B }
+pub fn selected(c: &C<u8, 2>) -> u8 { match c { C::A(_) => 1, C::B => 0 } }
+"""
+expected_baseline_diagnostic = "const generic arguments of enum types are unsupported"
+expected_fallback_diagnostic = "bounded by more than sizedness or outlives"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_generic_adt_reject_non_concrete_args"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "local_instance_key refuses instantiations whose arguments remain generic"
+anchor = """
+    if t.has_non_region_param()
+        || t.has_non_region_infer()"""
+replacement = """
+    if false
+        || t.has_non_region_infer()"""
+negative_source = """
+pub enum G<T> { A(T), N }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "enum instantiations with non-concrete arguments are unsupported"
+expected_fallback_diagnostic = "interior-mutable or unsafe-field enums are unsupported"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_generic_adt_reject_trait_bounds"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "local_instance_key refuses generic ADTs bounded by traits other than Sized"
+anchor = """
+        if !admitted {
+            return Err(format!(
+                "generic {kind} types bounded by more than sizedness or outlives are unsupported: {t:?}"
+            ));
+        }"""
+replacement = """
+        let _ = admitted;"""
+negative_source = """
+pub trait Tr {}
+impl Tr for u8 {}
+pub enum B<T: Tr> { A(T), N }
+pub fn selected(b: &B<u8>) -> u8 { match b { B::A(x) => *x, B::N => 0 } }
+"""
+expected_baseline_diagnostic = "bounded by more than sizedness or outlives"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_ir_enum_instance_id_derives_from_key"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "AdtEnumTy::with_instance_key refuses an id that is not the digest of the key"
+anchor = """
+        if !self.local || self.instance.is_some() || synthetic_struct_id(&key) != self.layout.id {"""
+replacement = """
+        if !self.local || self.instance.is_some() {"""
+unit_test_name = "ir::tests::types_layout::enum_instances_are_keyed_and_checked_for_collisions"
+
+[[guards]]
+guard_id = "extract_ir_enum_instance_id_not_reserved"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "check_enum_instance_ids refuses an instantiation id equal to a definition or synthetic struct key"
+anchor = """
+        if reserved.contains(&id) || prev.is_some_and(|p| p != aty) {"""
+replacement = """
+        if prev.is_some_and(|p| p != aty) {"""
+unit_test_name = "ir::tests::types_layout::enum_instances_are_keyed_and_checked_for_collisions"
+
+[[guards]]
+guard_id = "extract_ir_enum_instance_id_unique"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "check_enum_instance_ids refuses an instantiation id shared with a different keyed enum"
+anchor = """
+        if reserved.contains(&id) || prev.is_some_and(|p| p != aty) {"""
+replacement = """
+        if reserved.contains(&id) {"""
+unit_test_name = "ir::tests::types_layout::enum_instances_are_keyed_and_checked_for_collisions"
+
+[[guards]]
+guard_id = "extract_generic_adt_reject_external_crate_shadowing"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "local_instance_key refuses generic ADTs under a local module named like a loaded crate"
+anchor = """
+    if let Some((ext, shadowed)) = check_shadowed_def_id(tcx, adt.did(), &mut visited)"""
+replacement = """
+    if false
+        && let Some((ext, shadowed)) = check_shadowed_def_id(tcx, adt.did(), &mut visited)"""
+negative_source = """
+pub mod core { pub mod option { pub struct Option<T>(pub T); } }
+pub fn selected(x: &crate::core::option::Option<u8>) -> u8 { x.0 }
+"""
+expected_baseline_diagnostic = "external crate shadowing"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_ir_collect_enum_instance_def_key"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "capture"
+description = "collect_enum_ids records the definition key of a generic enum instantiation, so definitions sharing a printed path are refused"
+anchor = """
+                Some((_, def)) => {
+                    out.insert(*def);
+                }"""
+replacement = """
+                Some((_, def)) => {
+                    let _ = def;
+                }"""
+negative_source = """
+pub fn selected(x: u8) -> u8 {
+    let a = { pub enum E<T> { A(T), N } match E::A(x) { E::A(v) => v, E::N => 0 } };
+    let b = { pub enum E<T> { A(T), N } match E::A(x) { E::A(v) => v, E::N => 0 } };
+    a ^ b
+}
+"""
+expected_baseline_diagnostic = "enum identity collision"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_ir_collect_struct_instance_def_key"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "capture"
+description = "collect_struct_ids records the definition key of a generic struct instantiation, so definitions sharing a printed path are refused"
+anchor = """
+                if let Some(def) = sty.instance_def {
+                    out.insert(def);
+                } else if"""
+replacement = """
+                if let Some(def) = sty.instance_def {
+                    let _ = def;
+                } else if"""
+negative_source = """
+pub fn selected(x: u8) -> u8 {
+    let a = { pub struct W<T>(pub T); W(x).0 };
+    let b = { pub struct W<T>(pub T); W(x).0 };
+    a ^ b
+}
+"""
+expected_baseline_diagnostic = "struct identity collision"
+panic_strategy = "abort"

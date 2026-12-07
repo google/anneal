@@ -19,7 +19,7 @@ use super::terminators::{
     check_move_disjoint, check_switch_targets,
 };
 use super::types::{
-    AdtTagEncoding, IntTy, IntWidth, Mutability, StructTy, Ty, check_place_mention,
+    AdtEnumTy, AdtTagEncoding, IntTy, IntWidth, Mutability, StructTy, Ty, check_place_mention,
     check_use_retag, niche_field_untagged, validate_constant,
 };
 
@@ -2886,6 +2886,12 @@ impl Body {
     /// Collect every synthetic (non-local) struct in this body.
     pub fn collect_synthetic_structs(&self, out: &mut Vec<StructTy>) {
         self.for_each_ty(&mut |ty| ty.collect_synthetic_structs(out));
+    }
+
+    /// Collect every non-nominal payload enum in this body
+    /// ([`Ty::collect_keyed_enums`]).
+    pub fn collect_keyed_enums(&self, out: &mut Vec<AdtEnumTy>) {
+        self.for_each_ty(&mut |ty| ty.collect_keyed_enums(out));
     }
 
     /// Visit every type written in this body: local types, projection field

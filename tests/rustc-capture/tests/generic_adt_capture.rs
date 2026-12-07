@@ -1,0 +1,265 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Capture of crate-local generic structs and enums instantiated with
+//! concrete type arguments (such as `zerocopy`'s `SizeInfo<usize>`), each
+//! keyed by its whole instantiation, and the instantiations capture refuses.
+
+// The typed capture profile requires the x86-64 Linux standard library.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+struct Capture {
+    directory: tempfile::TempDir,
+    source: PathBuf,
+    output: PathBuf,
+}
+
+impl Capture {
+    fn new(source: &str) -> Self {
+        let directory = tempfile::tempdir().expect("create capture fixture");
+        let source_path = directory.path().join("input.rs");
+        std::fs::write(&source_path, source).expect("write capture fixture");
+        let output = directory.path().join("output");
+        Self { directory, source: source_path, output }
+    }
+
+    fn run(&self, scope: &str) -> Output {
+        let sysroot =
+            anneal_testkit::default_rust_sysroot().expect("resolve pinned compiler sysroot");
+        Command::new(env!("CARGO_BIN_EXE_anneal-rustc-capture-test-bin"))
+            .current_dir(self.directory.path())
+            .arg("capture")
+            .arg("--crate-root")
+            .arg(&self.source)
+            .arg("--crate-name=session")
+            .arg("--target=x86_64-unknown-linux-gnu")
+            .arg("--panic=abort")
+            .arg("--out-dir")
+            .arg(&self.output)
+            .arg("--sysroot")
+            .arg(sysroot)
+            .arg("--source-file")
+            .arg(&self.source)
+            .arg(scope)
+            .output()
+            .expect("run anneal-rustc-capture")
+    }
+
+    fn manifest(&self) -> Value {
+        serde_json::from_slice(
+            &std::fs::read(self.output.join("capture.json")).expect("read capture manifest"),
+        )
+        .expect("parse capture manifest")
+    }
+}
+
+/// The `u32` key that capture derives from a pre-hash identity string.
+fn key_id(key: &str) -> u64 {
+    let digest = Sha256::digest(key.as_bytes());
+    u64::from(u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]))
+}
+
+fn local_tys(manifest: &Value, name: &str) -> Vec<Value> {
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let body = bodies
+        .iter()
+        .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+        .unwrap_or_else(|| panic!("missing {name}: {manifest}"));
+    body["local_tys"].as_array().unwrap().clone()
+}
+
+/// Two instantiations of one generic enum (and of the generic struct in its
+/// payload) capture in one program with distinct ids, each derived from the
+/// whole instantiation key, with layouts read from `rustc`.
+#[test]
+fn captures_distinct_instantiations_of_generic_local_adts() {
+    let fixture = Capture::new(
+        "pub struct Tail<E> { pub offset: usize, pub elem: E }\n\
+         pub enum Info<E> { Sized { size: usize }, Slice(Tail<E>) }\n\
+         pub fn wide(i: &Info<usize>) -> usize {\n\
+             match i { Info::Sized { size } => *size, Info::Slice(t) => t.elem }\n\
+         }\n\
+         pub fn narrow(x: u8) -> Info<u8> {\n\
+             if x > 3 { Info::Slice(Tail { offset: 1, elem: x }) } else { Info::Sized { size: 2 } }\n\
+         }\n\
+         pub fn selected(x: u8, i: Info<usize>) -> usize {\n\
+             match narrow(x) { Info::Slice(t) => t.offset, Info::Sized { .. } => wide(&i) }\n\
+         }\n",
+    );
+    let out = fixture.run("--select=selected");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let manifest = fixture.manifest();
+    let wide = &local_tys(&manifest, "::selected")[2];
+    let narrow = &local_tys(&manifest, "::narrow")[0];
+    for (ty, arg) in [(wide, "usize"), (narrow, "u8")] {
+        assert_eq!(ty["kind"], "adt_enum", "{ty}");
+        let key = format!("anneal:enum-inst:v1:rust-path-v1::Info<{arg}>");
+        assert_eq!(ty["layout"]["id"], key_id(&key), "{key}: {ty}");
+        let tail = &ty["variants"][1]["fields"][0];
+        assert_eq!(tail["kind"], "struct", "{ty}");
+        let key = format!("anneal:struct-inst:v1:rust-path-v1::Tail<{arg}>");
+        assert_eq!(tail["layout"]["id"], key_id(&key), "{key}: {tail}");
+    }
+    assert_ne!(wide["layout"]["id"], narrow["layout"]["id"]);
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("Trusted.MirAst.MirTy.adtEnum"), "{lean}");
+    assert!(lean.contains("Rvalue.aggregateAdtEnum"), "{lean}");
+}
+
+/// A generic struct instantiation that owns a heap buffer is dropped with
+/// the drop glue of its fields, as a non-generic struct is.
+#[test]
+fn captures_drop_of_generic_struct_instantiation() {
+    let fixture = Capture::new(
+        "pub struct W<T>(pub T);\n\
+         pub fn selected(w: W<Vec<u8>>) -> usize { w.0.len() }\n",
+    );
+    let out = fixture.run("--select=selected");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("TerminatorKind.drop"), "{lean}");
+}
+
+/// What generic instantiation capture refuses: const arguments, bounds other
+/// than `Sized`, `Drop` impls, recursion or nesting through the definition,
+/// reference fields in a generic struct, packed representations, non-`Freeze`
+/// or unsupported payloads, distinct definitions that print the same path,
+/// definitions under a module named like a loaded crate, and (in whole-crate
+/// scope) a generic definition itself.
+#[test]
+fn refuses_unmodeled_generic_local_adts() {
+    for (name, scope, source, needle) in [
+        (
+            "const-arg",
+            "--select=selected",
+            "pub enum C<T, const N: usize> { A([T; N]), B }\n\
+             pub fn selected(c: &C<u8, 2>) -> u8 { match c { C::A(_) => 1, C::B => 0 } }\n",
+            "const generic arguments of enum types are unsupported",
+        ),
+        (
+            "trait-bound",
+            "--select=selected",
+            "pub trait Tr {}\nimpl Tr for u8 {}\n\
+             pub enum B<T: Tr> { A(T), N }\n\
+             pub fn selected(b: &B<u8>) -> u8 { match b { B::A(x) => *x, B::N => 0 } }\n",
+            "bounded by more than sizedness or outlives",
+        ),
+        (
+            "enum-drop",
+            "--select=selected",
+            "pub enum D<T> { A(T), N }\nimpl<T> Drop for D<T> { fn drop(&mut self) {} }\n\
+             pub fn selected(d: &D<u8>) -> u8 { match d { D::A(x) => *x, D::N => 0 } }\n",
+            "enums with a Drop impl are unsupported",
+        ),
+        (
+            "struct-drop",
+            "--select=selected",
+            "pub struct W<T>(pub T);\nimpl<T> Drop for W<T> { fn drop(&mut self) {} }\n\
+             pub fn selected(w: &W<u8>) -> u8 { w.0 }\n",
+            "structs with a Drop impl are unsupported",
+        ),
+        (
+            "recursive",
+            "--select=selected",
+            "pub enum L<T> { Nil, Cons(T, Box<L<T>>) }\n\
+             pub fn selected(l: &L<u8>) -> u8 { match l { L::Cons(x, _) => *x, L::Nil => 0 } }\n",
+            "recursive generic enum types are unsupported",
+        ),
+        (
+            "struct-ref-field",
+            "--select=selected",
+            "pub struct R<'a, T> { pub r: &'a T }\n\
+             pub fn selected(r: R<'_, u8>) -> u8 { *r.r }\n",
+            "contains a reference or raw pointer",
+        ),
+        (
+            "packed",
+            "--select=selected",
+            "#[repr(packed)] pub struct P<T>(pub T);\n\
+             pub fn selected(p: &P<u8>) -> u8 { p.0 }\n",
+            "packed, simd, or scalable struct representations are unsupported",
+        ),
+        (
+            "interior-mutable",
+            "--select=selected",
+            "pub enum I<T> { A(T), N }\n\
+             pub fn selected(i: &I<core::cell::UnsafeCell<u8>>) -> u8 {\n\
+                 match i { I::A(_) => 1, I::N => 0 }\n\
+             }\n",
+            "interior-mutable or unsafe-field enums are unsupported",
+        ),
+        (
+            "unsupported-payload",
+            "--select=selected",
+            "pub enum U<T> { A(T), N }\n\
+             pub fn selected(u: &U<f32>) -> u8 { match u { U::A(_) => 1, U::N => 0 } }\n",
+            "f32",
+        ),
+        (
+            "nested-instantiation",
+            "--select=selected",
+            "pub struct W<T>(pub T);\npub fn selected(w: &W<W<u8>>) -> u8 { (w.0).0 }\n",
+            "recursive generic struct types are unsupported",
+        ),
+        (
+            "sibling-enums",
+            "--select=selected",
+            "pub fn selected(x: u8) -> u8 {\n\
+                 let a = { pub enum E<T> { A(T), N } match E::A(x) { E::A(v) => v, E::N => 0 } };\n\
+                 let b = { pub enum E<T> { A(T), N } match E::A(x) { E::A(v) => v, E::N => 0 } };\n\
+                 a ^ b\n\
+             }\n",
+            "enum identity collision",
+        ),
+        (
+            "sibling-structs",
+            "--select=selected",
+            "pub fn selected(x: u8) -> u8 {\n\
+                 let a = { pub struct W<T>(pub T); W(x).0 };\n\
+                 let b = { pub struct W<T>(pub T); W(x).0 };\n\
+                 a ^ b\n\
+             }\n",
+            "struct identity collision",
+        ),
+        (
+            "external-crate-shadowing",
+            "--select=selected",
+            "pub mod core { pub mod option { pub struct Option<T>(pub T); } }\n\
+             pub fn selected(x: &crate::core::option::Option<u8>) -> u8 { x.0 }\n",
+            "external crate shadowing",
+        ),
+        (
+            "generic-definition",
+            "--scope=crate",
+            "pub enum G<T> { A(T), N }\n",
+            "enum instantiations with non-concrete arguments are unsupported",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.run(scope);
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = String::from_utf8_lossy(&out.stdout);
+        assert!(failure.contains(needle), "{name}: {failure}");
+    }
+}

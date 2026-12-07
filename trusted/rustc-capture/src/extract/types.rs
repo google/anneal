@@ -6,13 +6,15 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
+use std::collections::HashSet;
+
 use rustc_abi::{
     FieldIdx, FieldsShape, HasDataLayout, Integer, Primitive, Size, TagEncoding, VariantIdx,
     Variants,
 };
 use rustc_ast::Mutability;
 use rustc_middle::mir;
-use rustc_middle::ty::{self, TyCtxt, TypingEnv};
+use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv};
 use rustc_span::def_id::DefId;
 use sha2::{Digest, Sha256};
 
@@ -24,7 +26,10 @@ use super::calls::{
     CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_core_option,
     is_global_allocator,
 };
-use super::generics::item_identity;
+use super::generics::{
+    canonical_def_path_with_args, check_shadowed_def_id, find_shadowed_local_def_in_args_visited,
+    item_identity,
+};
 use super::rvalues::operand;
 
 /// Decode a `TyKind::Int` or `TyKind::Uint` into [`IntTy`], preserving pointer-
@@ -671,10 +676,10 @@ pub(super) fn ty_in<'tcx>(
         }
         // `Trusted.MirAst.EnumTy` keys nominal enum identity by the `u32` that
         // `enum_id` derives from the enum's semantic path, so the key does not
-        // move when unrelated items shift compiler indices. Admission requires
+        // move when unrelated items shift compiler indices. This arm admits
         // non-generic (`args.is_empty()`) enums "defined in the crate currently
         // being compiled" (`is_local()`). Their paths are crate-relative,
-        // phantom generic instantiations cannot share one key, and `capture.rs`
+        // generic instantiations take the instance arm below, and `capture.rs`
         // refuses any emitted key shared by two local enum definitions.
         // Crate-local `Drop`-free zero-variant enums lower to [`ir::Ty::Never`]
         // via [`empty_enum_ty`] after layout verification (`Variants::Empty`,
@@ -796,8 +801,150 @@ pub(super) fn ty_in<'tcx>(
                 Ok(sty)
             }
         }
+        // A crate-local struct or enum instantiated with type arguments, such
+        // as `SizeInfo<usize>`. Its key names the whole instantiation
+        // ([`local_instance_key`]), so distinct instantiations of one
+        // definition get distinct ids; `capture.rs` refuses any such id that a
+        // definition or a different type shares.
+        ty::Adt(adt, args)
+            if adt.did().is_local()
+                && (adt.is_struct() || adt.is_enum())
+                && args.types().next().is_some() =>
+        {
+            local_instance_ty(tcx, t, adt, args, visiting)
+        }
         _ => Err(format!("unsupported type: {t:?}")),
     }
+}
+
+/// The identity key of the crate-local struct or enum `t`, which `args`
+/// instantiates: `anneal:struct-inst:v1:` or `anneal:enum-inst:v1:`, then
+/// `rust-path-v1::` and the definition's path applied to the region-erased
+/// `args` ([`canonical_def_path_with_args`]). The prefixes keep these keys
+/// apart from definition keys ([`struct_id`], [`enum_id`]) and from sysroot
+/// keys ([`std_adt_key`]).
+///
+/// Every argument must be concrete: no type or const parameter, inference
+/// variable, unnormalized alias, or bound variable. Const arguments are
+/// refused outright, as are language items, whose types the model may give
+/// meaning beyond their layout, and definitions or arguments under a local
+/// module named like a loaded crate, which would print as that crate's. The
+/// definition may bound its parameters only by sizedness (`Sized`, or the
+/// `MetaSized` and `PointeeSized` bounds of `?Sized`) and outlives
+/// requirements. Neither carries runtime meaning (an unsized argument fails
+/// layout instead), and without a trait bound a field can project a
+/// parameter away only through a blanket impl. Even then the layout, `Freeze`
+/// check, drop glue, and fields all come from the instantiation itself, so
+/// two instantiations that share a key and a translation have the same model
+/// meaning.
+fn local_instance_key<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+    kind: &str,
+) -> Result<String> {
+    if tcx.as_lang_item(adt.did()).is_some() {
+        return Err(format!("generic language-item {kind} types are unsupported: {t:?}"));
+    }
+    // As for instance identities, a definition or argument under a local
+    // module named like a loaded crate would print as that crate's item.
+    let mut visited = HashSet::new();
+    if let Some((ext, shadowed)) = check_shadowed_def_id(tcx, adt.did(), &mut visited)
+        .or_else(|| find_shadowed_local_def_in_args_visited(tcx, args, &mut visited))
+    {
+        return Err(format!(
+            "external crate shadowing: {kind} instantiation {t:?} references crate-local \
+             `{shadowed}` shadowing external crate `{ext}`"
+        ));
+    }
+    if args.consts().next().is_some() {
+        return Err(format!("const generic arguments of {kind} types are unsupported: {t:?}"));
+    }
+    if t.has_non_region_param()
+        || t.has_non_region_infer()
+        || t.has_aliases()
+        || t.has_escaping_bound_vars()
+        || t.has_placeholders()
+        || t.references_error()
+    {
+        return Err(format!("{kind} instantiations with non-concrete arguments are unsupported: {t:?}"));
+    }
+    for (clause, _) in tcx.predicates_of(adt.did()).predicates {
+        let admitted = match clause.kind().skip_binder() {
+            ty::ClauseKind::Trait(pred) => {
+                pred.polarity == ty::PredicatePolarity::Positive
+                    && [
+                        rustc_hir::LangItem::Sized,
+                        rustc_hir::LangItem::MetaSized,
+                        rustc_hir::LangItem::PointeeSized,
+                    ]
+                    .into_iter()
+                    .any(|item| tcx.is_lang_item(pred.def_id(), item))
+                    && matches!(pred.self_ty().kind(), ty::Param(_))
+            }
+            ty::ClauseKind::RegionOutlives(_) | ty::ClauseKind::TypeOutlives(_) => true,
+            _ => false,
+        };
+        if !admitted {
+            return Err(format!(
+                "generic {kind} types bounded by more than sizedness or outlives are unsupported: {t:?}"
+            ));
+        }
+    }
+    let args = tcx.erase_and_anonymize_regions(args);
+    Ok(format!(
+        "anneal:{kind}-inst:v1:rust-path-v1::{}",
+        canonical_def_path_with_args(tcx, adt.did(), args)
+    ))
+}
+
+/// Translate the crate-local struct or enum `t`, which `args` instantiates
+/// with concrete types, exactly as a non-generic one ([`struct_ty_with_args`],
+/// [`adt_enum_ty`]: layout and every field verified against `rustc`'s layout
+/// of this instantiation), but keyed by [`local_instance_key`] and recording
+/// the key of its definition, so that `capture.rs` refuses definitions that
+/// share a printed path. A struct
+/// becomes a synthetic struct, so it refuses reference and raw-pointer
+/// fields. Any recursion through the definition is refused, including a
+/// finite nesting such as `W<W<u8>>`.
+fn local_instance_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
+    let kind = if adt.is_struct() { "struct" } else { "enum" };
+    let key = local_instance_key(tcx, t, adt, args, kind)?;
+    if visiting.iter().any(|v| v.did == adt.did()) {
+        return Err(format!("recursive generic {kind} types are unsupported: {t:?}"));
+    }
+    // [`handle_pointee_ty`] never emits a back edge to a generic definition,
+    // so this entry only refuses re-entry.
+    visiting.push(RecVisit {
+        did: adt.did(),
+        back_edge: false,
+    });
+    let result = if adt.is_struct() {
+        struct_ty_with_args(tcx, t, adt, args, StructIdentity::Synthetic(key), visiting).and_then(
+            |sty| match sty {
+                ir::Ty::Struct(sty) => Ok(ir::Ty::Struct(sty.with_instance_def(struct_id(tcx, adt.did()))?)),
+                _ => Err(format!("struct instantiation {t:?} is not a struct")),
+            },
+        )
+    } else {
+        let id = ir::synthetic_struct_id(&key);
+        let def = enum_id(tcx, adt.did());
+        adt_enum_ty(tcx, t, adt, args, id, true, visiting).and_then(|aty| match aty {
+            ir::Ty::AdtEnum(aty) => {
+                Ok(ir::Ty::AdtEnum(Box::new((*aty).with_instance_key(key, def)?)))
+            }
+            _ => Err(format!("enum instantiation {t:?} is not a payload enum")),
+        })
+    };
+    visiting.pop();
+    result
 }
 
 /// Translate `Rvalue::Aggregate(AggregateKind::Adt(def, variant, ..), ops)`
@@ -926,7 +1073,8 @@ pub(super) fn variant_struct_id(id: u32, vidx: usize) -> u32 {
     u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
 }
 
-/// Translate the payload enum `t` (a crate-local non-generic enum with a
+/// Translate the payload enum `t` (a crate-local enum, or a concrete
+/// instantiation of a generic one, with a
 /// variant that has fields, `Result<T, E>`, or an `Option<T>` without a
 /// `MirTy.option` layout) into [`ir::Ty::AdtEnum`], reading its tag and
 /// every variant's field offsets from `rustc`'s layout (`Variants::Single`,
@@ -1291,8 +1439,9 @@ pub(super) fn struct_ty<'tcx>(
     )
 }
 
-/// Translate a monomorphic struct type (either a crate-local non-generic
-/// struct or an admitted monomorphized sysroot struct such as non-`usize`
+/// Translate a monomorphic struct type (a crate-local non-generic struct, a
+/// concrete instantiation of a generic one, or an admitted monomorphized
+/// sysroot struct such as non-`usize`
 /// `core::ops::{Range, RangeTo, RangeFrom}<I>`), taking its size, alignment,
 /// and per-field offsets from `rustc`'s layout rather than from declaration
 /// order: `FieldsShape::Arbitrary` stores "Offsets for the first byte of each

@@ -1272,6 +1272,21 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
         &enum_ids.keys().copied().collect(),
     )
     .map_err(Failure::unsupported)?;
+    // Generic crate-local enum instantiations (`extract::types` keys each by
+    // its canonical instantiation) name no definition; refuse any id they
+    // share with a local definition, a synthetic struct, or a different
+    // instantiation or sysroot payload enum.
+    let mut keyed_enums = Vec::new();
+    for body in &bodies {
+        body.collect_keyed_enums(&mut keyed_enums);
+    }
+    let reserved: BTreeSet<u32> = struct_ids
+        .keys()
+        .chain(enum_ids.keys())
+        .copied()
+        .chain(synthetic_structs.iter().map(|sty| sty.layout().id()))
+        .collect();
+    ir::check_enum_instance_ids(&keyed_enums, &reserved).map_err(Failure::unsupported)?;
     // Defense in depth: confirm `rustc`'s logical environment still matches the
     // explicit `--env` map installed in `Callbacks::config`.
     if tcx.sess.opts.logical_env.len() != declared_env.len()
