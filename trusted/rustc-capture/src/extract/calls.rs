@@ -24,6 +24,7 @@ use rustc_span::def_id::DefId;
 use crate::ctfe;
 use crate::ir;
 
+use super::closures::{ClosureTemps, closure_call};
 use super::drops::{
     check_drop_glue_tree, check_no_manually_drop_ty, lower_validated_drop_terminator,
     unwind_action,
@@ -143,6 +144,7 @@ pub(super) fn terminator<'tcx>(
     term: &mir::TerminatorKind<'tcx>,
     instances: &mut Vec<ty::Instance<'tcx>>,
     erased_cleanup_blocks: Option<&[bool]>,
+    closure_temps: &mut ClosureTemps,
 ) -> Result<RawTerminator> {
     let local_decls = &body.local_decls;
     Ok(match term {
@@ -261,6 +263,27 @@ pub(super) fn terminator<'tcx>(
             // under `-Cpanic=abort`) stay admitted.
             let call_erased_cleanup =
                 erased_cleanup_blocks.filter(|_| !tcx.is_foreign_item(callee_did));
+            // A `Fn*` trait call on a static closure is a direct call of the
+            // closure body with its argument tuple untupled.
+            if let Some(call) = closure_call(
+                tcx,
+                typing_env,
+                body,
+                term,
+                *destination,
+                callee_did,
+                generic_args,
+                args,
+                closure_temps,
+            )? {
+                return Ok(RawTerminator::LocalCall {
+                    callee: call.callee,
+                    args: call.args,
+                    dst: local(destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                });
+            }
             let args = args
                 .iter()
                 .map(|spanned| operand(tcx, typing_env, &spanned.node))

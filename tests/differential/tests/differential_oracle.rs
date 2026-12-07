@@ -489,6 +489,8 @@ mod ptr_read_unaligned_ctfe_litmus;
 mod rvalues_v2_widening_litmus;
 #[path = "differential_oracle/stage2_auth_probe.rs"]
 mod stage2_auth_probe;
+#[path = "differential_oracle/static_closure_probes.rs"]
+mod static_closure_probes;
 #[path = "differential_oracle/stage2_shrinker.rs"]
 mod stage2_shrinker;
 
@@ -545,4 +547,9 @@ fn drop_and_cleanup_abort_differential_probes_pass_live() {
 #[test]
 fn rvalues_v2_widening_differential_probes_pass_live() {
     rvalues_v2_widening_litmus::rvalues_v2_widening_differential_probes_pass_live();
+}
+
+#[test]
+fn static_closure_differential_probes_pass_live() {
+    static_closure_probes::static_closure_differential_probes_pass_live();
 }

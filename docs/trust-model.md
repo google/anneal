@@ -844,6 +844,85 @@ materialized:
   that `is_some_and(Ordering::is_*)` computes. Capture checks the provided
   body as `core` ships it, with `is_some_and` and `is_*` inlined.
 
+### Static, non-escaping closures
+
+`trusted/rustc-capture/` admits a closure whose every call resolves at compile
+time to its own body and whose value never leaves the body that builds it,
+without altering `Trusted.MirAst` or `Trusted.MirSemantics`
+(`extract/closures.rs`). A closure's value is only its captured variables
+(upvars), and calling it runs the one MIR body its definition owns, so it
+lowers to existing constructs:
+
+- **Type and value:** a closure type lowers to a synthetic `MirTy.struct_` of
+  its upvar types, keyed by the closure's path. `rustc` lays a closure out as a
+  `repr(Rust)` struct of its upvars (`univariant(upvar_tys, AlwaysSized)`), and
+  capture takes the size, alignment, and field offsets from `tcx.layout_of`
+  and checks each upvar's model layout against `rustc`'s, as for tuples.
+  `Rvalue::Aggregate(AggregateKind::Closure, upvars)` lowers to the struct
+  aggregate of the upvar operands, and the closure body's `(*_1).k` reads
+  field `k`. Upvars must be owned data, so by-reference captures are refused,
+  as are closures that capture closures and closures with drop glue
+  (`needs_drop`).
+- **Calls:** a `Fn::call`, `FnMut::call_mut`, or `FnOnce::call_once` call whose
+  `Self` type is the closure lowers to a direct `TerminatorKind.call` of the
+  closure body. The trait's closure kind must equal the closure's own kind, the
+  call must resolve (`Instance::try_resolve`) to `InstanceKind::Item` of the
+  closure with the closure's own arguments, and the environment operand must
+  have the body's first parameter type (`closure_env_ty`: `&C`, `&mut C`, or
+  `C`). A `Fn` closure called through `FnMut`, and every `ClosureOnceShim`
+  (a `Fn`/`FnMut` closure called through `FnOnce`), stay refused. The `Fn*`
+  traits use the `rust-call` ABI, whose last argument is a tuple of the
+  closure's parameters, while the closure body takes them as separate locals
+  after the environment (`spread_arg` is `None`). Miri's `init_fn_call`
+  untuples a `rust-call` caller's last argument into its fields
+  (`fn_arg_project_field` keeps copies as copies and in-place moves in place).
+  Capture admits the tuple operand only as `move t` of a fresh temporary: `t`
+  is an unprojected non-argument local, not the call's destination, built by
+  one whole-local tuple aggregate in the call's own block and otherwise
+  mentioned only by storage markers, debug info, and this call. No pointer to
+  `t` or its fields can exist, so the in-place argument protection and move
+  disjointness that `Trusted.MirSemantics` applies to call operands cannot be
+  observed for `t`. A captured `TerminatorKind.call` takes only unprojected
+  locals and constants (`moveDefinitelyDisjoint`), so capture appends one
+  fresh local per field after the body's own locals (keeping every original
+  index), assigns `_m_k = move t.k` just before the call, and passes
+  `move _m_k`. A `()` constant (which must evaluate to the zero-sized unit
+  constant) or a fresh `()` temporary passes nothing; `copy t`, any other
+  constant tuple, and any other tuple local are refused. The fresh locals
+  have no storage markers, so like `rustc`'s own always-live temporaries
+  (`always_storage_live_locals`) they are live for the whole frame, and each
+  receives exactly the value Miri passes for that field.
+- **Body:** the closure body is captured as an ordinary callee with the
+  untupled Rust-ABI signature `fn(env, p_1, ..., p_n) -> R`, after checking
+  that its closure signature is `extern "rust-call" fn((p_1, ..., p_n)) -> R`
+  and that its argument and return locals have exactly these types. The
+  closure must be a plain (non-coroutine) closure without `#[track_caller]`,
+  nested only in other closures inside a non-generic crate-local function or
+  method; `generics_of` gives it its parent's parameters plus three synthetic
+  ones fixed by type checking, so it has exactly one type and its body exactly
+  one instantiation. Closures in constants, statics, and generic functions
+  stay refused.
+- **No escape:** in every captured body, a local whose type mentions a closure
+  must have type `C`, `&C`, or `&mut C`; the return local never may, and an
+  argument local only may when it is a closure body's own environment. Only
+  `Use`, `Ref`, and the closure's own aggregate may read a closure value, so
+  casts (`ClosureFnPointer`, unsizing to `dyn Fn*`), raw borrows, and storing a
+  closure inside another aggregate are refused, and a call whose operands or
+  callee arguments mention a closure must be one of the `Fn*` calls above, so
+  passing a closure (or a reference to one) to any other function, generic or
+  not, is refused.
+
+Together these make the lowering exact: the closure value never reaches code
+that could call it indirectly or reinterpret it, every call of it executes the
+captured closure body with the arguments Miri passes, and the struct the model
+sees has `rustc`'s layout. In whole-crate scope every admitted closure body is
+extracted and audited as a non-root body whether or not any captured body
+calls it (a closure is compiled, with any assembly in it, whenever its
+enclosing function is), and a closure is admitted only when its enclosing
+function is itself a captured obligation (neither stubbed nor excluded).
+Closures inside a stubbed function stay body-internal children of the stub:
+like the stub's own body, they are not captured.
+
 ### Concurrency
 
 Anneal's MIR semantics model a single thread of execution, with no other

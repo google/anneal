@@ -14,6 +14,7 @@
 //! simplification.
 
 mod calls;
+mod closures;
 mod drops;
 mod generics;
 mod places;
@@ -39,6 +40,7 @@ use crate::ir;
 pub(crate) use calls::{
     core_def_path, core_or_alloc_def_path, is_core_range, is_global_allocator, sysroot_core_crate,
 };
+pub(crate) use closures::check_static_closure_def;
 pub(crate) use generics::{
     alpha_callable_owner_tag, alpha_normalized_def_paths, canonical_def_path,
     canonical_def_path_with_args, find_shadowed_impl_header_component,
@@ -740,6 +742,13 @@ fn body_inner<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L112-L116
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L153-L156
     let (signature, identity) = match instance {
+        // A static closure body has the untupled signature that its lowered
+        // calls use ([`closures::closure_call`]); its synthetic generic
+        // parameters are fixed by its non-generic parent.
+        None if tcx.def_kind(def) == rustc_hir::def::DefKind::Closure => (
+            closures::closure_body_signature(tcx, def, body, typing_env)?,
+            item_identity(tcx, def.to_def_id()),
+        ),
         None => {
             // Admit uninstantiated bodies whose own and parent generics are
             // all `GenericParamDefKind::Lifetime` (of `Lifetime`, `Type`, and
@@ -806,6 +815,7 @@ fn body_inner<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/extern_abi.rs#L31-L32
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/abi_map.rs#L108-L117
     let abi = admitted_abi_kind(tcx, signature, allow_foreign_exports)?;
+    closures::check_closure_escapes(tcx, def, body)?;
     // Codegen attributes can make calls execute another definition or add
     // entry and link-time obligations that the signature does not record.
     // Foreign-ABI export definitions additionally admit `#[no_mangle]` and
@@ -936,6 +946,7 @@ fn body_inner<'tcx>(
         })
         .collect();
     ir::validate_local_tys_with_exemptions(&unpromotable_tys, &fake_meta_locals)?;
+    let mut closure_temps = closures::ClosureTemps::new(local_tys.len());
     let mut blocks = body
         .basic_blocks
         .iter_enumerated()
@@ -947,7 +958,7 @@ fn body_inner<'tcx>(
                 ));
             }
             collect_block_callees(tcx, typing_env, body, block, &mut callees);
-            let statements = block
+            let mut statements = block
                 .statements
                 .iter()
                 .enumerate()
@@ -970,8 +981,12 @@ fn body_inner<'tcx>(
                 &term.kind,
                 &mut instances,
                 erased_cleanup_slice,
+                &mut closure_temps,
             )
             .map_err(|error| format!("{id:?} terminator: {error}"))?;
+            // Untupled closure arguments are moved into their appended locals
+            // just before the call ([`closures::ClosureTemps`]).
+            statements.extend(closure_temps.take_prelude());
             if let RawTerminator::LocalCall { callee, .. }
             | RawTerminator::LocalCallNe {
                 eq_callee: callee, ..
@@ -998,6 +1013,7 @@ fn body_inner<'tcx>(
             Ok((statements, terminator))
         })
         .collect::<Result<Vec<_>>>()?;
+    local_tys.extend(closure_temps.into_tys());
     promote_box_as_ref(body.arg_count, &mut local_tys, &mut blocks);
     // fn_sig lowers ordinary declarations with "sig.header.safety()";
     // lower_fn_ty preserves it with ".set_safety(safety)". FnSig::safety

@@ -68,7 +68,9 @@ pub(super) static OBSERVED_HOOK: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new
 pub(super) fn hook<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx Steal<mir::Body<'tcx>> {
     let provider = DEFAULT_PROVIDER.get().expect("provider installed before queries");
     let original = provider(tcx, def);
-    if callable(tcx.def_kind(def)) {
+    // Closure bodies are recorded too: capture extracts a static closure's
+    // body as the callee of a lowered closure call.
+    if callable(tcx.def_kind(def)) || tcx.def_kind(def) == rustc_hir::def::DefKind::Closure {
         OBSERVED_HOOK
             .lock()
             .expect("capture hook mutex poisoned")

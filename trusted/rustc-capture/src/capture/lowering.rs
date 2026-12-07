@@ -424,6 +424,9 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
     let mut found = BTreeSet::new();
     let mut census = Vec::new();
     let mut selected_defs = Vec::new();
+    // Whole-crate closure obligations: captured as non-root bodies, so each
+    // one is extracted and audited even if no captured body calls it.
+    let mut closure_defs = Vec::new();
     let mut unsupported = Vec::new();
     // `extract::ty` admits only crate-local enums and keys each one by
     // `extract::enum_id`, so every emitted `EnumTy.id` belongs to a definition
@@ -700,6 +703,9 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
                 collisions.mark_def_checked_with_paths(tcx, def, &canon, &visible, true);
                 selected_defs.push((def, emitted_path));
             }
+            Ok(()) if kind == DefKind::Closure && !is_stub_child => {
+                closure_defs.push((def, emitted_path))
+            }
             Ok(()) => {
                 if matches!(kind, DefKind::Impl { .. }) {
                     collisions.mark_impl_checked(tcx, def);
@@ -808,7 +814,12 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
             };
             match result {
                 Ok(extracted) => {
-                    self.seen_instances.insert(ty::Instance::mono(tcx, target.to_def_id()));
+                    // A closure is never an instance callee; its identity
+                    // `Instance` carries synthetic parameters, so
+                    // `Instance::mono` does not apply.
+                    if tcx.def_kind(target) != DefKind::Closure {
+                        self.seen_instances.insert(ty::Instance::mono(tcx, target.to_def_id()));
+                    }
                     let body_index = self.raw_bodies.len();
                     self.body_indices.insert(key, body_index);
                     if is_root {
@@ -1004,6 +1015,12 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
             state.record_local_body(tcx, def, path, true)?;
         }
     }
+    for (def, path) in closure_defs {
+        if visited_callees.insert(def.local_def_index.as_u32()) {
+            collisions.record_and_mark_callee(tcx, def);
+            state.record_local_body(tcx, def, path, false)?;
+        }
+    }
     let mut seen_instance_paths: BTreeSet<String> = BTreeSet::new();
     if let ir::Scope::SelectedUnit { instantiations, .. } = scope {
         for inst in instantiations {
@@ -1132,7 +1149,9 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
                 state.record_stub_body(tcx, callee, path);
                 continue;
             }
-            if !callable(kind) || !body_owners.contains(&key) {
+            // Static closures enter the queue only as the callees of lowered
+            // closure calls, and `extract_body` admits their bodies.
+            if !(callable(kind) || kind == DefKind::Closure) || !body_owners.contains(&key) {
                 state.unsupported.push(ir::Unsupported {
                     def_id: key,
                     path,

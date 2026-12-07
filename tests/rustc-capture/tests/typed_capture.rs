@@ -20279,3 +20279,298 @@ fn selected_unit_native_library_directives_require_explicit_opt_in() {
     assert!(out.status.success(), "{}", stdout(&out));
     assert!(fixture.manifest()["configuration"].get("pruned_native_libraries").is_none());
 }
+
+#[test]
+fn static_non_escaping_closures_lower_to_upvar_structs_and_direct_calls() {
+    // Each closure is built and called in the body that defines it, with a
+    // statically resolved `Fn*` call: `Fn::call` (`&C` environment),
+    // `FnMut::call_mut` (`&mut C`), and `FnOnce::call_once` (`C` by value),
+    // with zero, one, and two untupled arguments, and with owned upvars.
+    for (name, src) in [
+        (
+            "fn-one-arg",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let f = move |x: u32| x.wrapping_add(y);\n\
+                   f(3)\n\
+               }\n"[..],
+        ),
+        (
+            "fn-two-args",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let f = move |x: u32, z: u8| x.wrapping_add(y).wrapping_add(z as u32);\n\
+                   f(3, 4)\n\
+               }\n"[..],
+        ),
+        (
+            "fn-zero-args-no-captures",
+            &b"pub fn selected() -> u32 {\n\
+                   let f = || 7u32;\n\
+                   f()\n\
+               }\n"[..],
+        ),
+        (
+            "fn-mut-owned-state",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let mut acc = y;\n\
+                   let mut f = move |x: u32| { acc = acc.wrapping_add(x); acc };\n\
+                   let a = f(1);\n\
+                   a.wrapping_add(f(2))\n\
+               }\n"[..],
+        ),
+        (
+            "fn-once-moves-owned-upvar",
+            &b"pub struct S(pub u32);\n\
+               pub fn selected(y: u32) -> u32 {\n\
+                   let s = S(y);\n\
+                   let f = move || { let t = s; t.0 };\n\
+                   f()\n\
+               }\n"[..],
+        ),
+        (
+            "nested-closure-called-in-closure",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let f = move |x: u32| { let g = move |z: u32| z.wrapping_mul(2); g(x).wrapping_add(y) };\n\
+                   f(5)\n\
+               }\n"[..],
+        ),
+    ] {
+        let cap = Capture::new(src);
+        let out = cap.selected_command().output().unwrap();
+        assert!(out.status.success(), "{name}:\n{}\n{}", stdout(&out), stderr(&out));
+        let manifest = cap.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().expect("bodies");
+        let closure_bodies: Vec<_> = bodies
+            .iter()
+            .filter(|b| b["identity"].as_str().unwrap_or("").contains("{closure#"))
+            .collect();
+        assert!(!closure_bodies.is_empty(), "{name}: no closure body captured: {manifest}");
+        // The closure body is captured as an ordinary callee, never a root.
+        let selected = manifest["selected"].as_array().expect("selected");
+        assert_eq!(selected.len(), 1, "{name}: {manifest}");
+        // The call is lowered to a direct `call` terminator.
+        let calls = bodies
+            .iter()
+            .flat_map(|b| b["blocks"].as_array().unwrap().iter())
+            .filter(|blk| blk["terminator"]["kind"] == "call")
+            .count();
+        assert!(calls >= 1, "{name}: no direct call terminator: {manifest}");
+        let lean = cap.lean_source();
+        assert!(lean.contains("Trusted.MirAst.TerminatorKind.call"), "{name}: {lean}");
+    }
+}
+
+#[test]
+fn static_closures_admit_whole_crate_scope_when_their_function_is_captured() {
+    let cap = Capture::new(
+        b"pub fn selected(y: u32) -> u32 {\n\
+              let f = move |x: u32| x.wrapping_add(y);\n\
+              f(3)\n\
+          }\n\
+          pub fn unused_closure() -> u32 {\n\
+              let _f = || 9u32;\n\
+              1\n\
+          }\n",
+    );
+    let out = cap.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    let census = manifest["census"].as_array().expect("census");
+    let closures: Vec<_> =
+        census.iter().filter(|item| item["kind"] == "Closure").collect();
+    assert_eq!(closures.len(), 2, "{manifest}");
+    for item in closures {
+        assert_eq!(item["required"], true, "{item}");
+    }
+    // Every admitted closure body, called or not, is captured and audited.
+    let bodies = manifest["program"]["bodies"].as_array().expect("bodies");
+    for identity in ["selected::{closure#0}", "unused_closure::{closure#0}"] {
+        assert!(
+            bodies
+                .iter()
+                .any(|b| b["identity"].as_str().unwrap_or("").ends_with(identity)),
+            "missing captured closure body {identity}: {manifest}"
+        );
+    }
+
+    // An uncalled closure body is still audited: inline assembly in it is
+    // refused even though no captured body calls it.
+    let asm = Capture::new(
+        b"pub fn selected() -> u32 {\n\
+              let _f = || unsafe { core::arch::asm!(\"nop\") };\n\
+              1\n\
+          }\n",
+    );
+    let out = asm.command().arg("--scope=crate").arg("--panic=abort").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let fail = status(&out);
+    assert_eq!(fail["status"], "unsupported", "{fail}");
+    assert!(fail.to_string().to_lowercase().contains("asm"), "{fail}");
+    assert!(
+        fail["unsupported"]
+            .as_array()
+            .expect("unsupported obligations")
+            .iter()
+            .any(|item| item["path"] == "selected::{closure#0}"
+                && item["reason"].as_str().unwrap_or("").to_lowercase().contains("asm")),
+        "{fail}"
+    );
+    asm.assert_no_capture_artifacts();
+}
+
+#[test]
+fn closures_inside_stubbed_functions_stay_uncaptured_in_whole_crate_scope() {
+    // A stubbed function's closures are body-internal children of the stub:
+    // neither the admitted static closure nor the by-reference one (which
+    // would be refused if captured) enters `program.bodies`.
+    let cap = Capture::new(
+        b"pub fn stubbed(y: u32) -> u32 {\n\
+              let f = move |x: u32| x.wrapping_add(y);\n\
+              let g = |x: u32| x.wrapping_add(y);\n\
+              f(1).wrapping_add(g(2))\n\
+          }\n\
+          pub fn selected() -> u32 {\n\
+              1\n\
+          }\n",
+    );
+    let out =
+        cap.command().args(["--scope=crate", "--assume-stub=stubbed"]).output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().expect("bodies");
+    assert!(
+        !bodies.iter().any(|b| b["identity"].as_str().unwrap_or("").contains("{closure#")),
+        "closures of a stubbed function must not be captured: {manifest}"
+    );
+    let census = manifest["census"].as_array().expect("census");
+    for item in census.iter().filter(|item| item["kind"] == "Closure") {
+        assert_eq!(item["selected"], false, "{item}");
+    }
+}
+
+#[test]
+fn closure_argument_tuples_must_be_fresh_temporaries() {
+    // A tuple passed through an explicit `Fn*` call must be a fresh
+    // temporary built by a tuple aggregate in the call's block; a tuple local
+    // (here one whose field address is taken) moved into the call's
+    // temporary is refused.
+    let bad = Capture::new(
+        b"#![feature(fn_traits, unboxed_closures)]\n\
+          pub struct S(pub u32);\n\
+          pub fn selected() -> u32 {\n\
+              let k = S(2);\n\
+              let f = move |x: S| { let k = k; x.0.wrapping_add(k.0) };\n\
+              let mut t = (S(1),);\n\
+              let p = &raw mut t.0;\n\
+              let _ = p;\n\
+              core::ops::FnOnce::call_once(f, t)\n\
+          }\n",
+    );
+    let out = bad
+        .selected_command()
+        .arg("--panic=abort")
+        .arg("--allow-unstable-feature=fn_traits")
+        .arg("--allow-unstable-feature=unboxed_closures")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let fail = status(&out);
+    assert_eq!(fail["status"], "unsupported", "{fail}");
+    assert!(fail.to_string().contains("is not built in the call's block"), "{fail}");
+    bad.assert_no_capture_artifacts();
+}
+
+#[test]
+fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
+    for (name, src, needle) in [
+        (
+            "by-reference-capture",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let f = |x: u32| x.wrapping_add(y);\n\
+                   f(3)\n\
+               }\n"[..],
+            "by-reference captures are unsupported",
+        ),
+        (
+            "escapes-into-external-call",
+            &b"pub fn selected(y: u32) -> Option<u32> {\n\
+                   Some(3u32).map(move |x| x.wrapping_add(y))\n\
+               }\n"[..],
+            "closure value escapes into a call",
+        ),
+        (
+            "returned-closure",
+            &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 {\n\
+                   move |x| x.wrapping_add(y)\n\
+               }\n"[..],
+            "returning a closure",
+        ),
+        (
+            "fn-pointer-coercion",
+            &b"pub fn selected() -> u32 {\n\
+                   let f: fn(u32) -> u32 = |x| x.wrapping_add(1);\n\
+                   f(3)\n\
+               }\n"[..],
+            "closure value escapes through",
+        ),
+        (
+            "dyn-fn-coercion",
+            &b"pub fn selected() -> u32 {\n\
+                   let c = |x: u32| x.wrapping_add(1);\n\
+                   let f: &dyn Fn(u32) -> u32 = &c;\n\
+                   f(3)\n\
+               }\n"[..],
+            "closure value escapes through",
+        ),
+        (
+            "stored-in-tuple",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let p = (move || y, 1u8);\n\
+                   (p.0)()\n\
+               }\n"[..],
+            "holds a closure inside another type",
+        ),
+        (
+            "passed-to-generic-local-fn",
+            &b"fn apply<F: Fn() -> u32>(f: F) -> u32 { f() }\n\
+               pub fn selected(y: u32) -> u32 {\n\
+                   apply(move || y)\n\
+               }\n"[..],
+            "closure value escapes into a call",
+        ),
+        (
+            "closure-captures-closure",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let g = move || y;\n\
+                   let h = move || g();\n\
+                   h()\n\
+               }\n"[..],
+            "closures capturing closures are unsupported",
+        ),
+        (
+            "closure-with-drop-glue",
+            &b"extern crate alloc;\n\
+               pub fn selected() -> usize {\n\
+                   let v = alloc::vec::Vec::<u8>::new();\n\
+                   let f = move || v.len();\n\
+                   f()\n\
+               }\n"[..],
+            "closures with drop glue are unsupported",
+        ),
+        (
+            "closure-in-generic-function",
+            &b"fn helper<T: Copy>(_t: T) -> u32 { let f = || 1u32; f() }\n\
+               pub fn selected() -> u32 { helper(0u8) }\n"[..],
+            "closures in generic functions",
+        ),
+    ] {
+        let bad = Capture::new(src);
+        // Under `-Cpanic=abort` a captured `Vec` adds no cleanup block, so
+        // the closure type itself is what is refused.
+        let bad_out = bad.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(fail.to_string().contains(needle), "{name}: expected {needle:?} in {fail}");
+        bad.assert_no_capture_artifacts();
+    }
+}

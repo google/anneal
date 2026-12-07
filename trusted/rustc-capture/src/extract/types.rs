@@ -595,6 +595,9 @@ pub(super) fn ty_in<'tcx>(
             }
             Ok(ir::Ty::NonZero(int_ty(arg_ty)?))
         }
+        // A static closure is the struct of its upvars
+        // ([`super::closures::closure_ty`]).
+        ty::Closure(def, args) => super::closures::closure_ty(tcx, t, def, args, visiting),
         // `core::option::Option<T>` (`#[lang = "Option"]`, variants `None` = 0
         // and `Some(T)` = 1) maps to `MirTy.option` when `T` is sized, pinned
         // to the authenticated sysroot `core` crate ([`is_core_option`]).

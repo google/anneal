@@ -945,6 +945,9 @@ pub(super) fn rvalue<'tcx>(
                 }
                 ir::Rvalue::AggregateOrdering { tag_bits }
             }
+            mir::AggregateKind::Closure(def, args) => {
+                super::closures::closure_aggregate(tcx, typing_env, *def, args, &ops.raw)?
+            }
             _ => return Err(format!("unsupported rvalue aggregate: {value:?}")),
         },
         other => return Err(format!("unsupported rvalue: {other:?}")),
