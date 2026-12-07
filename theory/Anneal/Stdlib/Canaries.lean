@@ -30,6 +30,7 @@ public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
 public import Anneal.Stdlib.SysrootNum
+public import Anneal.Stdlib.AllocMut
 
 public section
 
@@ -50,6 +51,7 @@ open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
 open Anneal.Stdlib.SliceExt
 open Anneal.Stdlib.SysrootNum
+open Anneal.Stdlib.AllocMut
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -58,8 +60,8 @@ Positive, boundary, and negative soundness witnesses exercising hand-written
 and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
-`Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`,
-`SliceExt`, and `SysrootNum`).
+`Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`, `SliceExt`,
+`SysrootNum`, and `AllocMut`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -3243,6 +3245,110 @@ theorem canary_sysrootNum_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+/-- Canonical caller-owned `Box<()>` (dangling non-null aligned `ptr = 1`,
+stored in `allocId = 1`) for `AllocMut` canaries. -/
+@[expose] noncomputable def boxUnitAlloc : Allocation :=
+  { allocId := 1
+    bytes := [.init 1 none, .init 0 none, .init 0 none, .init 0 none,
+              .init 0 none, .init 0 none, .init 0 none, .init 0 none]
+    alignLog2 := 3
+    mutability := .mut
+    live := true }
+
+@[expose] noncomputable def boxUnitCm : CallerMemory := ⟨[boxUnitAlloc]⟩
+
+private theorem boxUnitCm_valid : validCallerMemory boxUnitCm = true := rfl
+
+private theorem boxUnit_self_valid :
+    refsValidInMem (entryMemoryWithCaller boxUnitCm)
+      (.ref .shared (.box .unit)) (.ptr ⟨some 1, 0, .isize⟩) = true := rfl
+
+private theorem boxUnit_read_ok :
+    readBoxFromRef (entryMemoryWithCaller boxUnitCm) false .unit
+      ⟨some 1, 0, .isize⟩ = .ok ⟨.unit, ⟨none, 1, .isize⟩, none⟩ := rfl
+
+/-- Canonical `Box<[Vec<u8>; 0]>` (`ptr = danglingAligned 3`, 8-byte pointer at
+`allocId = 1`): `isOwnedDataTyV2` holds so `readBoxFromRef` succeeds, while
+`isSupportedV2DataTy` is `false` so `CoreCallOp.boxClone` rejects it at the
+non-data gate. -/
+@[expose] noncomputable def boxEmptyVecArrAlloc : Allocation :=
+  { allocId := 1
+    bytes := [.init 8 none, .init 0 none, .init 0 none, .init 0 none,
+              .init 0 none, .init 0 none, .init 0 none, .init 0 none]
+    alignLog2 := 3
+    mutability := .shared
+    live := true }
+
+@[expose] noncomputable def boxEmptyVecArrCm : CallerMemory :=
+  ⟨[boxEmptyVecArrAlloc]⟩
+
+private theorem boxEmptyVecArr_read_ok :
+    readBoxFromRef (entryMemoryWithCaller boxEmptyVecArrCm) false
+        (.array (.vec (.int .i8 false)) 0) ⟨some 1, 0, .isize⟩ =
+      .ok ⟨.array (.vec (.int .i8 false)) 0, ⟨none, 8, .isize⟩, none⟩ := rfl
+
+/-- Canonical caller-owned `Vec<()>` (`cap = 0`, `ptr = 1`, `len = 3`,
+stored in `allocId = 1`) for `AllocMut` ZST & bounds-check panic canaries. -/
+@[expose] noncomputable def vecUnit3Alloc : Allocation :=
+  { allocId := 1
+    bytes := [.init 0 none, .init 0 none, .init 0 none, .init 0 none,
+              .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+              .init 1 none, .init 0 none, .init 0 none, .init 0 none,
+              .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+              .init 3 none, .init 0 none, .init 0 none, .init 0 none,
+              .init 0 none, .init 0 none, .init 0 none, .init 0 none]
+    alignLog2 := 3
+    mutability := .mut
+    live := true }
+
+@[expose] noncomputable def vecUnit3Cm : CallerMemory := ⟨[vecUnit3Alloc]⟩
+
+private theorem vecUnit3Cm_valid : validCallerMemory vecUnit3Cm = true := rfl
+
+private theorem vecUnit3_self_valid :
+    refsValidInMem (entryMemoryWithCaller vecUnit3Cm)
+      (.ref .mut (.vec .unit)) (.ptr ⟨some 1, 0, .isize⟩) = true := rfl
+
+private theorem vecUnit3_read_ok :
+    readVecFromRef (entryMemoryWithCaller vecUnit3Cm) true .unit
+      ⟨some 1, 0, .isize⟩ = .ok ⟨.unit, ⟨none, 1, .isize⟩, 0, 3⟩ := rfl
+
+private theorem vecUnit3_slice_valid :
+    refValidInMem (entryMemoryWithCaller vecUnit3Cm) .mut (.slice .unit)
+      (.slicePtr ⟨none, 1, .isize⟩ 3) = .ok () := rfl
+
+/-- Canary exercising `Anneal.Stdlib.AllocMut`: `CoreCallOp.vecDerefMut`
+(`vecUnit3Cm -> &mut [()]` of length 3), `CoreCallOp.vecIndexMut` OOB abort
+(`idx = 3` at `len = 3`), `CoreCallOp.boxClone` on `Box<()>`, and `boxClone`
+fail-closed rejection for owned non-data types (`Box<[Vec<u8>; 0]>`). -/
+theorem canary_allocMut_ops :
+    PureStdlibResultV2 (vecDerefMutCallBody .unit)
+      { args := [.ptr ⟨some 1, 0, .isize⟩], callerMem := vecUnit3Cm }
+      (.slicePtr ⟨none, 1, .isize⟩ 3) ∧
+    PureStdlibAbortV2 (vecIndexMutCallBody .unit)
+      { args := [.ptr ⟨some 1, 0, .isize⟩, .scalar (mkUint .isize 3)],
+        callerMem := vecUnit3Cm } ∧
+    PureStdlibResultV2 (boxCloneCallBody .unit)
+      { args := [.ptr ⟨some 1, 0, .isize⟩], callerMem := boxUnitCm }
+      (.boxPtr (danglingAligned 0) none) ∧
+    execAllocCoreCallInfallible (entryMemoryWithCaller boxEmptyVecArrCm) .boxClone
+      [(.ref .shared (.box (.array (.vec (.int .i8 false)) 0)),
+        .ptr ⟨some 1, 0, .isize⟩)]
+      (.box (.array (.vec (.int .i8 false)) 0)) =
+      some (.error .unsupported) := by
+  refine ⟨vecDerefMutCall_exec vecUnit3Cm .unit ⟨some 1, 0, .isize⟩
+      ⟨.unit, ⟨none, 1, .isize⟩, 0, 3⟩ vecUnit3Cm_valid rfl rfl rfl
+      vecUnit3_self_valid rfl vecUnit3_read_ok vecUnit3_slice_valid rfl rfl,
+    vecIndexMutCall_oob_aborts vecUnit3Cm .unit ⟨0, 0⟩
+      ⟨some 1, 0, .isize⟩ (mkUint .isize 3) ⟨.unit, ⟨none, 1, .isize⟩, 0, 3⟩
+      vecUnit3Cm_valid rfl rfl rfl (checkValV2_mkUint .isize 3)
+      vecUnit3_self_valid rfl vecUnit3_read_ok rfl (by decide),
+    boxCloneCall_unit_exec boxUnitCm ⟨some 1, 0, .isize⟩
+      ⟨.unit, ⟨none, 1, .isize⟩, none⟩ boxUnitCm_valid rfl boxUnit_self_valid
+      rfl boxUnit_read_ok rfl rfl,
+    allocCall_boxClone_nonData_unsupported boxEmptyVecArr_read_ok
+      rfl rfl rfl rfl⟩
 
 end Anneal.Stdlib.Canaries
 
