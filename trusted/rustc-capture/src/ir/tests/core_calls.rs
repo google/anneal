@@ -1485,6 +1485,41 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         CoreCallOp::PtrCast { mutability: Mutability::Shared },
     );
 
+    // `NonNull::new_unchecked(ptr: *mut T) -> NonNull<T>`, with `NonNull<T>`
+    // modeled as `*mut T`, for thin and slice pointees.
+    let raw_mut = |pointee: Ty| Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+    let raw_const = |pointee: Ty| Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let u16_slice = Ty::Slice { elem: Box::new(u16_ty.clone()) };
+    assert!(
+        call_body(
+            raw_mut(u32_ty()),
+            vec![raw_mut(u32_ty())],
+            CoreCallOp::NonNullNewUnchecked { pointee: u32_ty() },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            raw_mut(u16_slice.clone()),
+            vec![raw_mut(u16_slice.clone())],
+            CoreCallOp::NonNullNewUnchecked { pointee: u16_slice },
+        )
+        .is_ok()
+    );
+    for (label, dst_ty, arg_ty, pointee) in [
+        ("non_null_new_unchecked_const_arg", raw_mut(u32_ty()), raw_const(u32_ty()), u32_ty()),
+        ("non_null_new_unchecked_const_dst", raw_const(u32_ty()), raw_mut(u32_ty()), u32_ty()),
+        ("non_null_new_unchecked_arg_pointee", raw_mut(u32_ty()), raw_mut(u8_ty()), u32_ty()),
+        ("non_null_new_unchecked_dst_pointee", raw_mut(u8_ty()), raw_mut(u32_ty()), u32_ty()),
+    ] {
+        assert_invalid_call(
+            label,
+            dst_ty,
+            vec![arg_ty],
+            CoreCallOp::NonNullNewUnchecked { pointee },
+        );
+    }
+
     let u32_ity = IntTy { width: IntWidth::I32, signed: false };
     let u32_bytes = Ty::Array { elem: Box::new(u8_ty()), len: 4 };
     assert!(
@@ -1607,10 +1642,10 @@ fn raw_ptr_core_calls_enforce_move_definitely_disjoint() {
     // 4. Duplicate `Move` operand local is rejected fail-closed.
     let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
     let err_dup = mk_body(
-        vec![Ty::Unit, raw_mut_u32, usize_ty],
+        vec![Ty::Unit, raw_mut_u32.clone(), usize_ty],
         CoreCallOp::PtrCopyNonoverlapping {
             src_mutability: Mutability::Mut,
-            elem: u32_ty,
+            elem: u32_ty.clone(),
         },
         vec![
             Operand::Move { local: 1 },
@@ -1621,4 +1656,54 @@ fn raw_ptr_core_calls_enforce_move_definitely_disjoint() {
     )
     .unwrap_err();
     assert!(err_dup.contains("duplicate Move operand"), "{err_dup}");
+
+    // 5. `CoreCallOp::PtrCast` enforces `check_move_definitely_disjoint`:
+    //    aliased move/dst and projected `MovePlace` fail closed, while
+    //    `Copy` and disjoint `Move` pass.
+    let raw_mut_u8 = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Int(IntTy { width: IntWidth::I8, signed: false })),
+    };
+    let pair_mut_ptr_ty = Ty::Tuple { fields: vec![raw_mut_u32.clone()] };
+    let err_cast_alias = mk_body(
+        vec![raw_mut_u8.clone(), raw_mut_u32.clone()],
+        CoreCallOp::PtrCast { mutability: Mutability::Mut },
+        vec![Operand::Move { local: 0 }],
+        0,
+    )
+    .unwrap_err();
+    assert!(err_cast_alias.contains("aliases a Move operand"), "{err_cast_alias}");
+
+    let err_cast_proj = mk_body(
+        vec![raw_mut_u8.clone(), pair_mut_ptr_ty],
+        CoreCallOp::PtrCast { mutability: Mutability::Mut },
+        vec![Operand::MovePlace {
+            place: Place {
+                local: 1,
+                projection: vec![PlaceElem::Field { index: 0, ty: raw_mut_u32.clone() }],
+            },
+        }],
+        0,
+    )
+    .unwrap_err();
+    assert!(err_cast_proj.contains("projected MovePlace"), "{err_cast_proj}");
+
+    assert!(
+        mk_body(
+            vec![raw_mut_u8.clone(), raw_mut_u32.clone()],
+            CoreCallOp::PtrCast { mutability: Mutability::Mut },
+            vec![Operand::Copy { local: 0 }],
+            0,
+        )
+        .is_ok()
+    );
+    assert!(
+        mk_body(
+            vec![raw_mut_u8, raw_mut_u32],
+            CoreCallOp::PtrCast { mutability: Mutability::Mut },
+            vec![Operand::Move { local: 1 }],
+            0,
+        )
+        .is_ok()
+    );
 }

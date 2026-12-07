@@ -24,7 +24,7 @@ use crate::ir::{self, IntTy, IntWidth};
 use super::Result;
 use super::calls::{
     CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_core_option,
-    is_global_allocator,
+    is_global_allocator, top_level_non_null_ty,
 };
 use super::generics::{
     canonical_def_path_with_args, check_shadowed_def_id, find_shadowed_local_def_in_args_visited,
@@ -372,7 +372,20 @@ pub(super) fn verify_addressable_option_layout<'tcx>(
 /// variant index."
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/util.rs#L35-L39
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1433-L1443
+///
+/// A `core::ptr::NonNull<T>` is admitted only here, at the top level of a
+/// type, never through [`ty_in`] (see [`top_level_non_null_ty`]).
 pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
+    if let Some(non_null) = top_level_non_null_ty(tcx, t) {
+        return non_null;
+    }
+    ty_in(tcx, t, &mut Vec::new())
+}
+
+/// Translate `t` in a nested type position (inside tuples, arrays, slices,
+/// structs, references, raw pointers, `Box`, `Vec`, cast targets, etc.), where
+/// top-level `core::ptr::NonNull<T>` is refused via [`ty_in`].
+pub(crate) fn ty_nested<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     ty_in(tcx, t, &mut Vec::new())
 }
 

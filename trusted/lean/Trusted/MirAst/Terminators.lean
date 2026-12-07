@@ -173,7 +173,10 @@ Every other external `Call` remains `.unsupported`.
 - `.ptrCast mutability` is `core::ptr::const_ptr::<impl *const T>::cast::<U>`
   (`.shared`, `library/core/src/ptr/const_ptr.rs:48-50`, same pin) or
   `core::ptr::mut_ptr::<impl *mut T>::cast::<U>` (`.mut`,
-  `library/core/src/ptr/mut_ptr.rs:31-33`, same pin).
+  `library/core/src/ptr/mut_ptr.rs:31-33`, same pin). With `.mut`, it is also
+  `core::ptr::NonNull::<T>::cast::<U>` and `NonNull::<T>::as_ptr` on the
+  `*mut T` model of `NonNull<T>`, both of which keep the address and
+  provenance (`library/core/src/ptr/non_null.rs:398-404,499-502`, same pin).
 - `.arrayEq elem len` is structural `<[T; N] as PartialEq>::eq`
   (`library/core/src/array/equality.rs`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -229,6 +232,10 @@ Every other external `Call` remains `.unsupported`.
   `<*mut T>::copy_from_nonoverlapping` (`mut_ptr.rs:1379`, reversed
   destination/source argument order; see `execPtrCopyNonoverlapping` and
   `execCoreContractOpInfallible`).
+- `.nonNullNewUnchecked pointee` models
+  `core::ptr::NonNull::<T>::new_unchecked(ptr: *mut T)` on the `*mut T` model
+  of `NonNull<T>` (`library/core/src/ptr/non_null.rs:230-239`, same pin; see
+  `execCoreCallOp`).
 - `.panicAbort` is a diverging call (`target = none`) to
   `core::panicking::{panic, panic_nounwind}` taking its evaluated shared
   `&'static str` operand (`args = [expr]`,
@@ -297,6 +304,7 @@ inductive CoreCallOp where
   | ptrWriteUnaligned (ty : MirTy)
   | ptrCopyNonoverlapping (srcMutability : Mutability) (elem : MirTy)
   | ptrCopyFromNonoverlapping (elem : MirTy)
+  | nonNullNewUnchecked (pointee : MirTy)
   | usizeUncheckedSub
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)

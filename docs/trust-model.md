@@ -1027,6 +1027,50 @@ parameters (such as those of an enclosing impl) stay refused. Calls apply the
 same rule (`is_uninstantiated_callable`), so a call to such a method is a
 definition-keyed call to the captured body.
 
+### `NonNull<T>` as a raw pointer
+
+`core::ptr::NonNull<T>` is "`*mut T` but non-zero and covariant": a
+`#[repr(transparent)]` wrapper of a `*const T` whose validity invariant
+excludes null. Capture models a `NonNull<T>` value as the `*mut T` it wraps,
+after checking that `rustc`'s layouts of `NonNull<T>` and `*mut T` both equal
+the modeled layout of `*mut T`. The model type has no non-null invariant, so
+the lowering is sound only if no `NonNull`-typed value in a captured body can
+be null where Rust requires it not to be. Capture establishes that as follows:
+
+- `NonNull` is admitted only as the whole type of a local (including arguments
+  and the return place). Inside any other type (a struct, enum, tuple, array,
+  or `Option` component, a closure upvar, or the pointee of a reference, raw
+  pointer, `Box`, `Vec`, or another `NonNull`) it stays refused. So no
+  `NonNull`-typed memory is reachable through a pointer: nothing can overwrite
+  a `NonNull` with null through a pointer of another type, and the null niche
+  of `Option<NonNull<T>>` never arises.
+- A new `NonNull` value comes only from `NonNull::new_unchecked` or
+  `NonNull::cast`. `new_unchecked` lowers to `CoreCallOp.nonNullNewUnchecked`,
+  which faults `.undefined` on a null argument (`NonNull::new_unchecked`
+  documents that case as undefined behavior; with UB checks enabled it aborts
+  instead, which the model also treats as a fault), returns the pointer
+  unchanged when it is provably non-null (provenance-free with a nonzero
+  address, or in bounds or one past the end of a known allocation), and fails
+  closed with `.unsupported` otherwise. `NonNull::cast` and `NonNull::as_ptr`
+  keep the address and provenance, so they lower to the existing
+  `CoreCallOp.ptrCast .mut`, and `cast` of a non-null pointer is non-null.
+- Every other way to build one is refused: casts whose target is `NonNull`
+  (`transmute`, and unsizing such as `NonNull<[T; N]>` to `NonNull<[T]>`),
+  `NonNull` aggregates (which only `core` can write), constants (the model type
+  is a mutable raw pointer), `mem::zeroed::<NonNull<T>>()`, `NonNull::new`
+  (its `Option<NonNull<T>>` result is a nested `NonNull`),
+  `NonNull::dangling`, `NonNull::slice_from_raw_parts`, and `as_ptr` on
+  `NonNull<[T]>`. `From<&T>` and `From<&mut T>` are refused too, and could not
+  otherwise be reached: Profile v2 refuses any body holding both a reference and
+  a raw pointer, and `NonNull` is a raw pointer in the model.
+
+Otherwise a `NonNull` value is a copy or move of a `NonNull` local, or the
+result of a captured intra-crate call whose body obeys the same rules. The one
+exception is an argument of the function being verified, which the model lets
+be any `*mut T`, null included. That over-approximates the arguments Rust
+admits, which is sound for proofs that the function is free of undefined
+behavior; those proofs just cannot assume the argument is non-null.
+
 ### Concurrency
 
 Anneal's MIR semantics model a single thread of execution, with no other

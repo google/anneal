@@ -38,7 +38,8 @@ use rustc_span::def_id::{DefId, LocalDefId};
 use crate::ir;
 
 pub(crate) use calls::{
-    core_def_path, core_or_alloc_def_path, is_core_range, is_global_allocator, sysroot_core_crate,
+    check_non_null_rvalue, core_def_path, core_or_alloc_def_path, is_core_range,
+    is_global_allocator, is_nonnull_ptr_ty, sysroot_core_crate,
 };
 pub(crate) use closures::check_static_closure_def;
 pub(crate) use generics::{
@@ -49,6 +50,7 @@ pub(crate) use generics::{
 };
 pub(crate) use places::check_nested_mut_ref_copies;
 pub(crate) use rvalues::{decode_rodata_ref_lit, read_rodata_scalar_from_alloc};
+pub(crate) use types::ty_nested;
 pub use types::{enum_id, struct_id, ty};
 
 use calls::{collect_block_callees, compute_panic_format_erasure, terminator};

@@ -61,12 +61,12 @@ use crate::{
     capture::{finalize_session_ctfe_audit, verify_session_crate_admission},
     ctfe,
     extract::{
-        canonical_def_path, check_nested_mut_ref_copies, codegen_attrs, core_def_path,
-        core_or_alloc_def_path, decode_rodata_ref_lit, enum_id,
+        canonical_def_path, check_nested_mut_ref_copies, check_non_null_rvalue, codegen_attrs,
+        core_def_path, core_or_alloc_def_path, decode_rodata_ref_lit, enum_id,
         find_shadowed_impl_header_component, find_shadowed_local_def_in_args, instance_path,
-        is_core_range, is_global_allocator, is_uninstantiated_callable,
+        is_core_range, is_global_allocator, is_nonnull_ptr_ty, is_uninstantiated_callable,
         local_def_shadowed_external_crate, read_rodata_scalar_from_alloc, struct_id,
-        ty as extract_closed_ty,
+        ty as extract_closed_ty, ty_nested as extract_closed_nested_ty,
     },
     ir::{self, ConstLit, IntTy, IntWidth, StructTy},
     tripwires,
@@ -177,10 +177,35 @@ impl<'tcx> LoweringCtx<'tcx> {
             .map_err(|_| format!("unnormalizable generic type `{t:?}` in `{}`", self.def_path))
     }
 
+    /// Lower a top-level local, argument, return, `Drop`, `size_of`, or
+    /// predicate type, admitting a top-level closed `core::ptr::NonNull<T>`
+    /// (matching concrete `extract::types::ty`) while refusing `NonNull<T>`
+    /// in every nested position via [`Self::lower_nested_ty`].
     fn lower_ty(&mut self, raw: ty::Ty<'tcx>) -> Result<FamilyTy, String> {
+        self.lower_ty_inner(raw, true)
+    }
+
+    /// Lower a nested type component (pointee, slice/array/tuple element,
+    /// `Box`/`Vec` argument, generic struct argument/field, place field, cast
+    /// target, etc.), where `core::ptr::NonNull<T>` is refused fail-closed to
+    /// match concrete `extract::types::ty_in`.
+    fn lower_nested_ty(&mut self, raw: ty::Ty<'tcx>) -> Result<FamilyTy, String> {
+        self.lower_ty_inner(raw, false)
+    }
+
+    fn lower_ty_inner(
+        &mut self,
+        raw: ty::Ty<'tcx>,
+        allow_top_level_non_null: bool,
+    ) -> Result<FamilyTy, String> {
         let t = self.normalize_ty(raw)?;
         if !t.has_non_region_param() {
-            return Ok(FamilyTy::Concrete(extract_closed_ty(self.tcx, t)?));
+            let closed = if allow_top_level_non_null {
+                extract_closed_ty(self.tcx, t)?
+            } else {
+                extract_closed_nested_ty(self.tcx, t)?
+            };
+            return Ok(FamilyTy::Concrete(closed));
         }
         match *t.kind() {
             ty::Param(p) => {
@@ -191,15 +216,15 @@ impl<'tcx> LoweringCtx<'tcx> {
             }
             ty::Ref(_, pointee, mutability) => Ok(FamilyTy::Ref {
                 mutability: ir_mutability(mutability),
-                pointee: Box::new(self.lower_ty(pointee)?),
+                pointee: Box::new(self.lower_nested_ty(pointee)?),
             }),
             ty::RawPtr(pointee, mutability) => Ok(FamilyTy::RawPtr {
                 mutability: ir_mutability(mutability),
-                pointee: Box::new(self.lower_ty(pointee)?),
+                pointee: Box::new(self.lower_nested_ty(pointee)?),
             }),
-            ty::Slice(elem) => Ok(FamilyTy::Slice(Box::new(self.lower_ty(elem)?))),
+            ty::Slice(elem) => Ok(FamilyTy::Slice(Box::new(self.lower_nested_ty(elem)?))),
             ty::Array(elem, len) => Ok(FamilyTy::Array {
-                elem: Box::new(self.lower_ty(elem)?),
+                elem: Box::new(self.lower_nested_ty(elem)?),
                 len: self.lower_array_len(len)?,
             }),
             ty::Tuple(elems) => {
@@ -217,7 +242,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                             "member-dependent generic tuple `{t:?}` is unsupported in family capture"
                         ));
                     }
-                    fields.push(self.lower_ty(norm_elem)?);
+                    fields.push(self.lower_nested_ty(norm_elem)?);
                 }
                 Ok(FamilyTy::Tuple(fields))
             }
@@ -245,7 +270,7 @@ impl<'tcx> LoweringCtx<'tcx> {
             let pointee = args[0]
                 .as_type()
                 .ok_or_else(|| format!("missing Box type argument in `{raw_ty:?}`"))?;
-            return Ok(FamilyTy::Box(Box::new(self.lower_ty(pointee)?)));
+            return Ok(FamilyTy::Box(Box::new(self.lower_nested_ty(pointee)?)));
         }
 
         if is_sysroot_alloc_path(self.tcx, adt.did(), "alloc::vec::Vec")
@@ -260,11 +285,11 @@ impl<'tcx> LoweringCtx<'tcx> {
                 self.tcx.mk_args(&[self.tcx.types.u8.into()])
             };
             let vec_probe = ty::Ty::new_adt(self.tcx, adt, vec_probe_args);
-            let _ = extract_closed_ty(self.tcx, vec_probe)?;
+            let _ = extract_closed_nested_ty(self.tcx, vec_probe)?;
             let elem = args[0]
                 .as_type()
                 .ok_or_else(|| format!("missing Vec type argument in `{raw_ty:?}`"))?;
-            return Ok(FamilyTy::Vec(Box::new(self.lower_ty(elem)?)));
+            return Ok(FamilyTy::Vec(Box::new(self.lower_nested_ty(elem)?)));
         }
 
         // `Option<T>` lowers to `MirTy.option` vs `MirTy.adtEnum` depending on
@@ -332,7 +357,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                     arg_templates.push(FamilyGenericArg::LifetimeErased)
                 }
                 ty::GenericArgKind::Type(t) => {
-                    let fty = self.lower_ty(t)?;
+                    let fty = self.lower_nested_ty(t)?;
                     ensure_reconstructible_family_ty(self.tcx, &fty)?;
                     arg_templates.push(FamilyGenericArg::Type(fty))
                 }
@@ -441,7 +466,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                         "interior-mutable field `{fty_raw:?}` in `{raw_ty:?}` is unsupported"
                     ));
                 }
-                let fty = self.lower_ty(fty_raw)?;
+                let fty = self.lower_nested_ty(fty_raw)?;
                 if mentions_rec_binder_id(&fty, sid) {
                     return Err(format!("recursive generic struct `{raw_ty:?}` is unsupported"));
                 }
@@ -581,7 +606,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                 mir::ProjectionElem::Deref => projection.push(FamilyPlaceElem::Deref),
                 mir::ProjectionElem::Field(idx, fty) => projection.push(FamilyPlaceElem::Field {
                     index: idx.as_usize(),
-                    ty: self.lower_ty(fty)?,
+                    ty: self.lower_nested_ty(fty)?,
                 }),
                 mir::ProjectionElem::ConstantIndex { offset, min_length, from_end } => projection
                     .push(FamilyPlaceElem::ConstantIndex {
@@ -652,7 +677,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                 }
                 let mono_env = TypingEnv::fully_monomorphized();
                 let raw_ty = self.normalize_ty(constant.const_.ty())?;
-                let ty_ir = extract_closed_ty(self.tcx, raw_ty)?;
+                let ty_ir = extract_closed_nested_ty(self.tcx, raw_ty)?;
                 let cval = ctfe::eval_mir_const_audited(
                     self.tcx,
                     mono_env,
@@ -675,6 +700,7 @@ impl<'tcx> LoweringCtx<'tcx> {
         local_decls: &mir::LocalDecls<'tcx>,
         value: &mir::Rvalue<'tcx>,
     ) -> Result<FamilyRvalue, String> {
+        check_non_null_rvalue(self.tcx, value)?;
         Ok(match value {
             // Emit `.useRetag` whenever `WithRetag::Yes` on param operands;
             // concrete non-param operands match concrete capture.
@@ -710,11 +736,14 @@ impl<'tcx> LoweringCtx<'tcx> {
                 op: translate_un_op(*op),
                 operand: self.lower_operand(local_decls, opnd)?,
             },
-            mir::Rvalue::Cast(kind, opnd, target_ty) => FamilyRvalue::Cast {
-                cast_kind: translate_cast_kind(*kind)?,
-                operand: self.lower_operand(local_decls, opnd)?,
-                ty: self.lower_ty(*target_ty)?,
-            },
+            mir::Rvalue::Cast(kind, opnd, target_ty) => {
+                let norm_target = self.normalize_ty(*target_ty)?;
+                FamilyRvalue::Cast {
+                    cast_kind: translate_cast_kind(*kind)?,
+                    operand: self.lower_operand(local_decls, opnd)?,
+                    ty: self.lower_nested_ty(norm_target)?,
+                }
+            }
             mir::Rvalue::Discriminant(p) => {
                 FamilyRvalue::Discriminant { place: self.lower_place(local_decls, p)? }
             }
@@ -743,7 +772,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                     {
                         return Err("unsupported downcast projection in Rvalue::AddressOf".into());
                     }
-                    let pointee_fty = self.lower_ty(p.ty(local_decls, self.tcx).ty)?;
+                    let pointee_fty = self.lower_nested_ty(p.ty(local_decls, self.tcx).ty)?;
                     if matches!(pointee_fty, FamilyTy::Concrete(ir::Ty::OverflowPair(_))) {
                         return Err(
                             "Rvalue::AddressOf on overflow-pair place is unsupported in family \
@@ -751,7 +780,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                                 .into(),
                         );
                     }
-                    let base_fty = self.lower_ty(local_decls[p.local].ty)?;
+                    let base_fty = self.lower_nested_ty(local_decls[p.local].ty)?;
                     match place.projection.as_slice() {
                         [FamilyPlaceElem::Deref] => match &base_fty {
                             FamilyTy::Concrete(ir::Ty::RawPtr { mutability: src_mut, .. })
@@ -822,7 +851,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                 }
             },
             mir::Rvalue::Repeat(op, count) => {
-                let elem_ty = self.lower_ty(op.ty(local_decls, self.tcx))?;
+                let elem_ty = self.lower_nested_ty(op.ty(local_decls, self.tcx))?;
                 FamilyRvalue::Repeat {
                     operand: self.lower_operand(local_decls, op)?,
                     elem_ty,
@@ -831,7 +860,7 @@ impl<'tcx> LoweringCtx<'tcx> {
             }
             mir::Rvalue::Aggregate(agg_kind, ops) => match &**agg_kind {
                 mir::AggregateKind::Array(elem_ty) => {
-                    let elem_ir = self.lower_ty(*elem_ty)?;
+                    let elem_ir = self.lower_nested_ty(*elem_ty)?;
                     let mut elems = Vec::with_capacity(ops.len());
                     for op in ops.iter() {
                         elems.push(self.lower_operand(local_decls, op)?);
@@ -847,7 +876,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                     }
                     let tuple_raw = self.normalize_ty(ty::Ty::new_tup(self.tcx, &elem_tys))?;
                     if !tuple_raw.has_non_region_param() {
-                        match extract_closed_ty(self.tcx, tuple_raw)? {
+                        match extract_closed_nested_ty(self.tcx, tuple_raw)? {
                             ty_ir @ ir::Ty::Struct(_) => FamilyRvalue::AggregateStruct {
                                 ty: FamilyTy::Concrete(ty_ir),
                                 fields,
@@ -855,7 +884,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                             _ => FamilyRvalue::AggregateTuple { fields },
                         }
                     } else {
-                        let _ = self.lower_ty(tuple_raw)?;
+                        let _ = self.lower_nested_ty(tuple_raw)?;
                         FamilyRvalue::AggregateTuple { fields }
                     }
                 }
@@ -866,7 +895,7 @@ impl<'tcx> LoweringCtx<'tcx> {
                         return Err(format!("unsupported struct aggregate: {value:?}"));
                     }
                     let struct_raw = ty::Ty::new_adt(self.tcx, self.tcx.adt_def(*adt_did), substs);
-                    let struct_fty = self.lower_ty(struct_raw)?;
+                    let struct_fty = self.lower_nested_ty(struct_raw)?;
                     let mut fields = Vec::with_capacity(ops.len());
                     for op in ops.iter() {
                         fields.push(self.lower_operand(local_decls, op)?);
@@ -1029,7 +1058,10 @@ impl<'tcx> LoweringCtx<'tcx> {
                             Some("core::panicking::panic" | "core::panicking::panic_nounwind")
                         )
                         && let Ok(ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee }) =
-                            extract_closed_ty(self.tcx, args[0].node.ty(local_decls, self.tcx))
+                            extract_closed_nested_ty(
+                                self.tcx,
+                                args[0].node.ty(local_decls, self.tcx),
+                            )
                         && *pointee == ir::Ty::Str
                     {
                         let msg_arg = self.lower_operand(local_decls, &args[0].node)?;
@@ -1263,9 +1295,9 @@ impl<'tcx> LoweringCtx<'tcx> {
             }
             "core::mem::replace" => {
                 let raw = self.normalize_ty(arg_ty(0)?)?;
-                let fty = self.lower_ty(raw)?;
+                let fty = self.lower_nested_ty(raw)?;
                 if !raw.has_non_region_param() {
-                    let closed = extract_closed_ty(self.tcx, raw)?;
+                    let closed = extract_closed_nested_ty(self.tcx, raw)?;
                     if !closed.is_sized_no_ref() && !closed.is_owned_data() {
                         return Err(format!(
                             "unsupported core::mem::replace type {closed:?}: requires \
@@ -1282,21 +1314,21 @@ impl<'tcx> LoweringCtx<'tcx> {
             }
             "core::ptr::const_ptr::<impl *const T>::add" => Ok(FamilyCoreCallOp::PtrAdd {
                 mutability: ir::Mutability::Shared,
-                pointee: self.lower_ty(arg_ty(0)?)?,
+                pointee: self.lower_nested_ty(arg_ty(0)?)?,
             }),
             "core::ptr::mut_ptr::<impl *mut T>::add" => Ok(FamilyCoreCallOp::PtrAdd {
                 mutability: ir::Mutability::Mut,
-                pointee: self.lower_ty(arg_ty(0)?)?,
+                pointee: self.lower_nested_ty(arg_ty(0)?)?,
             }),
             "core::slice::<impl [T]>::len" => {
-                let _ = self.lower_ty(arg_ty(0)?)?;
+                let _ = self.lower_nested_ty(arg_ty(0)?)?;
                 Ok(FamilyCoreCallOp::SliceLen)
             }
             "core::slice::<impl [T]>::is_empty" => {
                 let raw = self.normalize_ty(arg_ty(0)?)?;
-                let fty = self.lower_ty(raw)?;
+                let fty = self.lower_nested_ty(raw)?;
                 if !raw.has_non_region_param() {
-                    let closed = extract_closed_ty(self.tcx, raw)?;
+                    let closed = extract_closed_nested_ty(self.tcx, raw)?;
                     if !closed.is_sized_no_ref() {
                         return Err(format!(
                             "unsupported core::slice::is_empty element type {closed:?}: requires \
@@ -1588,6 +1620,7 @@ pub fn extract_closed_gen_args<'tcx>(
     )?;
     let instance = verified_inst;
 
+    let mono_env = TypingEnv::fully_monomorphized();
     let mut tys = Vec::with_capacity(family.schema.tys.len());
     for slot in &family.schema.tys {
         let raw_arg =
@@ -1599,7 +1632,17 @@ pub fn extract_closed_gen_args<'tcx>(
                     )
                 },
             )?;
-        tys.push(extract_closed_ty(tcx, raw_arg)?);
+        let norm_arg = tcx
+            .try_normalize_erasing_regions(mono_env, ty::Unnormalized::new(raw_arg))
+            .map_err(|_| format!("unnormalizable concrete type argument `{raw_arg:?}`"))?;
+        if is_nonnull_ptr_ty(tcx, norm_arg) && family_uses_param_nested(family, slot.slot) {
+            return Err(format!(
+                "cannot instantiate nested type parameter `{}` with `{norm_arg:?}`: \
+                 `NonNull` is admitted only at the top level of a local",
+                slot.name
+            ));
+        }
+        tys.push(extract_closed_ty(tcx, norm_arg)?);
     }
 
     let mut consts = Vec::with_capacity(family.schema.consts.len());
@@ -1615,8 +1658,6 @@ pub fn extract_closed_gen_args<'tcx>(
             )?;
         consts.push(extract_const_val(tcx, raw_ct, slot.kind)?);
     }
-
-    let mono_env = TypingEnv::fully_monomorphized();
     let (local_structs, local_enums) = collect_local_nominal_ids(tcx);
     let local_struct_ids: BTreeSet<u32> = local_structs.keys().copied().collect();
     let local_enum_ids: BTreeSet<u32> = local_enums.keys().copied().collect();
@@ -1727,6 +1768,15 @@ pub fn extract_closed_gen_args<'tcx>(
                      raw pointer: `{adt_ty:?}`"
                 ));
             }
+            if field_raw
+                .walk()
+                .any(|inner| inner.as_type().is_some_and(|t| is_nonnull_ptr_ty(tcx, t)))
+            {
+                return Err(format!(
+                    "struct field {fidx:?} of type `{field_raw:?}` contains nested NonNull: \
+                     `{adt_ty:?}`"
+                ));
+            }
             let partial_ga = FamilyGenArgs {
                 tys: tys.clone(),
                 consts: consts.clone(),
@@ -1735,6 +1785,11 @@ pub fn extract_closed_gen_args<'tcx>(
                 inst_name: String::new(),
             };
             let field_ir = fty_template.instantiate(&partial_ga)?;
+            if !field_ir.is_owned_data() {
+                return Err(format!(
+                    "struct field {fidx:?} of type `{field_ir:?}` is not owned data: `{adt_ty:?}`"
+                ));
+            }
             let (field_size, field_align_log2) = field_ir
                 .v2_layout()
                 .ok_or_else(|| format!("struct field {fidx:?} lacks layout in `{adt_ty:?}`"))?;
@@ -2754,6 +2809,151 @@ fn collect_synthetic_structs_in_ty<'a>(ty_ir: &'a ir::Ty, out: &mut Vec<&'a Stru
     }
 }
 
+fn family_ty_mentions_param(fty: &FamilyTy, slot: usize) -> bool {
+    match fty {
+        FamilyTy::Concrete(_) => false,
+        FamilyTy::Param(s) => *s == slot,
+        FamilyTy::Ref { pointee, .. }
+        | FamilyTy::RawPtr { pointee, .. }
+        | FamilyTy::Slice(pointee)
+        | FamilyTy::Box(pointee)
+        | FamilyTy::Vec(pointee) => family_ty_mentions_param(pointee, slot),
+        FamilyTy::Array { elem, .. } => family_ty_mentions_param(elem, slot),
+        FamilyTy::Tuple(fields) | FamilyTy::Struct { fields, .. } => {
+            fields.iter().any(|f| family_ty_mentions_param(f, slot))
+        }
+    }
+}
+
+fn family_ty_mentions_param_nested(fty: &FamilyTy, slot: usize) -> bool {
+    match fty {
+        FamilyTy::Concrete(_) | FamilyTy::Param(_) => false,
+        _ => family_ty_mentions_param(fty, slot),
+    }
+}
+
+fn place_uses_param_nested(place: &FamilyPlace, slot: usize) -> bool {
+    place.projection.iter().any(|elem| match elem {
+        FamilyPlaceElem::Field { ty, .. } => family_ty_mentions_param(ty, slot),
+        _ => false,
+    })
+}
+
+fn operand_uses_param_nested(op: &FamilyOperand, slot: usize) -> bool {
+    match op {
+        FamilyOperand::Copy { .. } | FamilyOperand::Move { .. } => false,
+        FamilyOperand::CopyPlace { place } | FamilyOperand::MovePlace { place } => {
+            place_uses_param_nested(place, slot)
+        }
+        FamilyOperand::Constant { ty, .. } => family_ty_mentions_param(ty, slot),
+    }
+}
+
+fn rvalue_uses_param_nested(rv: &FamilyRvalue, slot: usize) -> bool {
+    match rv {
+        FamilyRvalue::Use { operand, .. }
+        | FamilyRvalue::UseRetag { operand }
+        | FamilyRvalue::Unary { operand, .. } => operand_uses_param_nested(operand, slot),
+        FamilyRvalue::Binary { left, right, .. } => {
+            operand_uses_param_nested(left, slot) || operand_uses_param_nested(right, slot)
+        }
+        FamilyRvalue::Cast { operand, ty, .. } => {
+            operand_uses_param_nested(operand, slot) || family_ty_mentions_param(ty, slot)
+        }
+        FamilyRvalue::Discriminant { place }
+        | FamilyRvalue::Ref { place, .. }
+        | FamilyRvalue::AddressOf { place, .. }
+        | FamilyRvalue::FakeAddressOf { place } => place_uses_param_nested(place, slot),
+        FamilyRvalue::AggregateTuple { fields } => {
+            fields.iter().any(|f| operand_uses_param_nested(f, slot))
+        }
+        FamilyRvalue::AggregateArray { elem_ty, elems } => {
+            family_ty_mentions_param(elem_ty, slot)
+                || elems.iter().any(|e| operand_uses_param_nested(e, slot))
+        }
+        FamilyRvalue::AggregateStruct { ty, fields } => {
+            family_ty_mentions_param(ty, slot)
+                || fields.iter().any(|f| operand_uses_param_nested(f, slot))
+        }
+        FamilyRvalue::Repeat { operand, elem_ty, .. } => {
+            operand_uses_param_nested(operand, slot) || family_ty_mentions_param(elem_ty, slot)
+        }
+    }
+}
+
+/// Whether type parameter `slot` appears anywhere in `family` outside a
+/// top-level local, top-level `size_of::<T>()`, or top-level builtin bound
+/// (such as inside a struct, tuple, array, pointer/reference/`Box`/`Vec`,
+/// field projection, cast target, or nested core call). Substituting
+/// `core::ptr::NonNull<U>` for such a slot would violate the top-level-only
+/// `NonNull` invariant enforced by concrete extraction.
+fn family_uses_param_nested(family: &FamilyBody, slot: usize) -> bool {
+    if family.local_tys.iter().any(|t| family_ty_mentions_param_nested(t, slot)) {
+        return true;
+    }
+    if family.schema.layouts.iter().any(|layout_slot| {
+        layout_slot
+            .generic_args
+            .iter()
+            .any(|arg| matches!(arg, FamilyGenericArg::Type(t) if family_ty_mentions_param(t, slot)))
+            || layout_slot.fields.iter().any(|t| family_ty_mentions_param(t, slot))
+    }) {
+        return true;
+    }
+    if family.schema.size_of_tys.iter().any(|t| family_ty_mentions_param_nested(t, slot))
+        || family
+            .schema
+            .slice_is_empty_elems
+            .iter()
+            .chain(&family.schema.mem_replace_tys)
+            .chain(&family.schema.address_of_base_tys)
+            .any(|t| family_ty_mentions_param(t, slot))
+    {
+        return true;
+    }
+    if family.hypotheses.builtins.iter().any(|hyp| match hyp {
+        BuiltinHyp::CopyOk(t) | BuiltinHyp::Sized(t) => family_ty_mentions_param_nested(t, slot),
+    }) {
+        return true;
+    }
+    family.blocks.iter().any(|blk| {
+        blk.statements.iter().any(|stmt| match stmt {
+            FamilyStatement::Assign { value, .. } => rvalue_uses_param_nested(value, slot),
+            FamilyStatement::AssignPlace { place, value } => {
+                place_uses_param_nested(place, slot) || rvalue_uses_param_nested(value, slot)
+            }
+            FamilyStatement::PlaceMentionPlace { place } => place_uses_param_nested(place, slot),
+            FamilyStatement::StorageLive { .. }
+            | FamilyStatement::StorageDead { .. }
+            | FamilyStatement::PlaceMention { .. }
+            | FamilyStatement::Nop => false,
+        }) || match &blk.terminator {
+            FamilyTerminator::SwitchInt { operand, .. } => operand_uses_param_nested(operand, slot),
+            FamilyTerminator::Assert { cond, .. } => operand_uses_param_nested(cond, slot),
+            FamilyTerminator::CoreCall { op, args, dst, .. } => {
+                let op_nested = match op {
+                    FamilyCoreCallOp::MemSizeOf(t) => family_ty_mentions_param_nested(t, slot),
+                    FamilyCoreCallOp::MemReplace(t)
+                    | FamilyCoreCallOp::PtrAdd { pointee: t, .. }
+                    | FamilyCoreCallOp::SliceIsEmpty(t) => family_ty_mentions_param(t, slot),
+                    FamilyCoreCallOp::PanicAbort | FamilyCoreCallOp::SliceLen => false,
+                };
+                op_nested
+                    || args.iter().any(|a| operand_uses_param_nested(a, slot))
+                    || place_uses_param_nested(dst, slot)
+            }
+            FamilyTerminator::Call { args, .. } => {
+                args.iter().any(|a| operand_uses_param_nested(a, slot))
+            }
+            FamilyTerminator::Drop { place, .. } => place_uses_param_nested(place, slot),
+            FamilyTerminator::Goto { .. }
+            | FamilyTerminator::Ret
+            | FamilyTerminator::Unreachable
+            | FamilyTerminator::Unsupported => false,
+        }
+    })
+}
+
 fn visit_concrete_tys_in_family_body<'a>(body: &'a FamilyBody, f: &mut impl FnMut(&'a ir::Ty)) {
     for fty in &body.local_tys {
         visit_concrete_tys_in_family_ty(fty, f);
@@ -3565,6 +3765,77 @@ pub fn core_call_helper<T>(out: &mut usize, pair: (u32, u32)) -> usize {
             assert!(
                 drop_err.contains("projected Drop"),
                 "unexpected projected non-drop Drop error: {drop_err}"
+            );
+        });
+    }
+
+    #[test]
+    fn nested_non_null_in_family_ty_fails_closed() {
+        let src = r#"
+use std::ptr::NonNull;
+pub fn tup_nn<T>(x: NonNull<u8>, y: *const T) -> *const T {
+    let _p = (x, y);
+    y
+}
+"#;
+        run_unit_tcx("nested_non_null_family_test", src, |tcx| {
+            let helper = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == "tup_nn")
+                .expect("find tup_nn");
+            let mut ctx = LoweringCtx::new(tcx, helper).expect("init LoweringCtx");
+            let mir_body = tcx.mir_drops_elaborated_and_const_checked(helper).borrow();
+            let tuple_ty = mir_body
+                .local_decls
+                .iter()
+                .map(|decl| decl.ty)
+                .find(|t| matches!(t.kind(), ty::Tuple(elems) if elems.len() == 2))
+                .expect("find (NonNull<u8>, *const T) local");
+            let err = ctx
+                .lower_ty(tuple_ty)
+                .expect_err("nested NonNull in generic tuple must fail closed");
+            assert!(err.contains("NonNull"), "unexpected error: {err}");
+        });
+    }
+
+    #[test]
+    fn cast_to_non_null_in_family_rvalue_fails_closed() {
+        let src = r#"
+use std::ptr::NonNull;
+pub fn unsize_nn<T>(x: NonNull<[u8; 2]>, _y: *const T) -> NonNull<[u8]> {
+    x
+}
+"#;
+        run_unit_tcx("cast_to_non_null_family_test", src, |tcx| {
+            let helper = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == "unsize_nn")
+                .expect("find unsize_nn");
+            let mut ctx = LoweringCtx::new(tcx, helper).expect("init LoweringCtx");
+            let mir_body = tcx.mir_drops_elaborated_and_const_checked(helper).borrow();
+            let cast_rv = mir_body
+                .basic_blocks
+                .iter()
+                .flat_map(|bb| bb.statements.iter())
+                .find_map(|stmt| match &stmt.kind {
+                    mir::StatementKind::Assign(assign)
+                        if matches!(assign.1, mir::Rvalue::Cast(..)) =>
+                    {
+                        Some(assign.1.clone())
+                    }
+                    _ => None,
+                })
+                .expect("find Unsize cast targeting NonNull<[u8]>");
+            let err = ctx
+                .lower_rvalue(&mir_body.local_decls, &cast_rv)
+                .expect_err("Unsize cast targeting NonNull must fail closed");
+            assert!(
+                err.contains(
+                    "only `NonNull::new_unchecked` and `NonNull::cast` may produce a NonNull"
+                ),
+                "unexpected error: {err}"
             );
         });
     }

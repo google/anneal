@@ -74,7 +74,7 @@ private theorem execCoreCallOpWithMemOutcome_of_pure {m : MemoryState}
   | optionIsSome _ | optionIsNone _ | optionTake _ | optionUnwrap _
   | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
-  | ptrCopyFromNonoverlapping _
+  | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _
   | tryBranchResult _ _ | tryBranchOption _ | fromResidualResult _ _
   | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _
   | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _
@@ -107,7 +107,7 @@ private theorem coreCallOperandsAdmittedV2_of_symSupported
   | optionIsSome _ | optionIsNone _ | optionTake _ | optionUnwrap _
   | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
-  | ptrCopyFromNonoverlapping _
+  | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _
   | tryBranchResult _ _ | tryBranchOption _ | fromResidualResult _ _
   | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _
   | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _

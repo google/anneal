@@ -250,6 +250,11 @@ pub enum CoreCallOp {
     PtrCopyFromNonoverlapping {
         elem: Ty,
     },
+    /// `core::ptr::NonNull::<T>::new_unchecked(ptr: *mut T)`, on the `*mut T`
+    /// model of `NonNull<T>` (`extract::non_null_core_call_op`).
+    NonNullNewUnchecked {
+        pointee: Ty,
+    },
     UsizeUncheckedSub,
     IntToLeBytes { int_ty: IntTy },
     IntFromLeBytes { int_ty: IntTy },
@@ -532,6 +537,7 @@ impl Terminator {
                     | CoreCallOp::MemSizeOfVal { pointee }
                     | CoreCallOp::PtrIsNull { pointee, .. }
                     | CoreCallOp::PtrIsAligned { pointee, .. }
+                    | CoreCallOp::NonNullNewUnchecked { pointee }
                     | CoreCallOp::BoxNew { pointee } => 1 + pointee.ast_nodes(),
                     CoreCallOp::SliceIndexRange { elem, .. }
                     | CoreCallOp::SliceIndexRangeFrom { elem, .. }

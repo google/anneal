@@ -109,7 +109,7 @@ pub(in crate::extract) fn is_unique_ptr_ty(tcx: TyCtxt<'_>, t: ty::Ty<'_>) -> bo
     }
 }
 
-pub(in crate::extract) fn is_nonnull_ptr_ty(tcx: TyCtxt<'_>, t: ty::Ty<'_>) -> bool {
+pub(crate) fn is_nonnull_ptr_ty(tcx: TyCtxt<'_>, t: ty::Ty<'_>) -> bool {
     match *t.kind() {
         ty::Adt(adt, _) => matches!(
             core_or_alloc_def_path(tcx, adt.did()).as_deref(),

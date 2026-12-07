@@ -288,3 +288,19 @@ description = "check_binary_types requires isize or usize (IntWidth::Isize) RHS 
 anchor = "            (Ty::RawPtr { pointee, .. }, Ty::Int(IntTy { width: IntWidth::Isize, .. }))"
 replacement = "            (Ty::RawPtr { pointee, .. }, Ty::Int(_))"
 unit_test_name = "ir::tests::body_places::binop_offset_and_unchecked_shift_type_checks"
+
+[[guards]]
+guard_id = "extract_ir_ptr_cast_move_definitely_disjoint"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new enforces check_move_definitely_disjoint on CoreCallOp::PtrCast"
+anchor = """
+                        | CoreCallOp::PtrCopyFromNonoverlapping { .. }
+                        | CoreCallOp::NonNullNewUnchecked { .. }
+                        | CoreCallOp::PtrCast { .. } => {
+                            check_move_definitely_disjoint(args, dst.local)?;"""
+replacement = """
+                        | CoreCallOp::PtrCopyFromNonoverlapping { .. }
+                        | CoreCallOp::NonNullNewUnchecked { .. } => {
+                            check_move_definitely_disjoint(args, dst.local)?;"""
+unit_test_name = "ir::tests::core_calls::raw_ptr_core_calls_enforce_move_definitely_disjoint"

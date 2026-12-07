@@ -128,6 +128,26 @@ noncomputable def execIntFromBytes (endian : TargetEndian) (w : IntWidth)
         .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 raw)⟩)
   | _ => .error .unsupported
 
+/-- Whether the thin (or slice data) pointer `p` is null, decided as
+`.ptrIsNull` decides it in `execCoreCallOp`: a provenance-free pointer is null
+iff its offset is `0`; a pointer in bounds or one past the end of a known
+allocation is not null; and a pointer into an unknown allocation or out of
+bounds of a known one (which may alias address `0` at runtime) fails closed
+with `.unsupported`. `.nonNullNewUnchecked` faults `.undefined` on `true`. -/
+noncomputable def nonNullPtrNullInMem (m : MemoryState) (p : PtrVal) :
+    Except FaultKind Bool :=
+  if !IntWidth.beq p.width .isize then
+    .error .unsupported
+  else
+    match p.allocId with
+    | none => .ok (Nat.beq p.offsetBytes.toNat 0)
+    | some aid =>
+      match findAllocation aid m.allocations with
+      | none => .error .unsupported
+      | some a =>
+        if Nat.ble p.offsetBytes.toNat a.bytes.length then .ok false
+        else .error .unsupported
+
 /-- Execute a closed-world `CoreCallOp` primitive in Profile v2 against memory
 `m`. Every argument and result is checked against the callee's `core`
 signature, and any mismatch is `.unsupported`.
@@ -273,6 +293,30 @@ signature, and any mismatch is `.unsupported`.
   > "pub const fn cast<U>(self) -> *const U { self as _ }"
   > "pub const fn cast<U>(self) -> *mut U { self as _ }"
 
+  On the `*mut T` model of `NonNull<T>`, `.ptrCast .mut` is also
+  `NonNull::<T>::cast::<U>` and `NonNull::<T>::as_ptr`
+  (`library/core/src/ptr/non_null.rs:398-404,499-502`, same pin):
+
+  > "unsafe { mem::transmute::<Self, *mut T>(self) }"
+  > "unsafe { transmute(self.as_ptr() as *mut U) }"
+- `.nonNullNewUnchecked`: `NonNull::<T>::new_unchecked(ptr: *mut T)` returns
+  `ptr` unchanged as the `*mut T` model of `NonNull<T>` when `ptr` is
+  non-null, and faults with `.undefined` when it is null, deciding nullness of
+  the (data) pointer as `.ptrIsNull` does (`nonNullPtrNullInMem`, failing
+  closed with `.unsupported` when that is unknown;
+  `library/core/src/ptr/non_null.rs:213-218,230-239`, same pin):
+
+  > "// NEVER DO THAT!!! This is undefined behavior. ...
+  > let ptr = unsafe { NonNull::<u32>::new_unchecked(std::ptr::null_mut()) };"
+  > "assert_unsafe_precondition!(
+  >     check_language_ub,
+  >     "NonNull::new_unchecked requires that the pointer is non-null",
+  >     (ptr: *mut () = ptr as *mut ()) => !ptr.is_null()
+  > );
+  > transmute(ptr)"
+
+  A failed check either aborts (`panic_nounwind`, when UB checks are enabled)
+  or produces an invalid `NonNull`; both fault here.
 A failed `core` precondition faults with `.undefined` instead of panicking,
 so no call unwinds (see `UnwindAction`). -/
 noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
@@ -635,6 +679,23 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
           if isUnsizedTy argPt then .error .unsupported else .ok (.ptr p)
         | _, _ => .error .unsupported
     | _ => .error .unsupported
+  | .nonNullNewUnchecked pointee, [(.rawPtr .mut argPt, argV)] =>
+    if !MirTy.beq pointee argPt || !MirTy.beq dstTy (.rawPtr .mut pointee) ||
+        !isSupportedV2LocalTy (.rawPtr .mut pointee) then
+      .error .unsupported
+    else
+      let dataPtr? : Option PtrVal :=
+        match isUnsizedTy pointee, pointee, argV with
+        | false, _, .ptr p => some p
+        | true, .slice _, .slicePtr p _ => some p
+        | _, _, _ => none
+      match dataPtr? with
+      | none => .error .unsupported
+      | some p =>
+        match nonNullPtrNullInMem m p with
+        | .error k => .error k
+        | .ok true => .error .undefined
+        | .ok false => .ok argV
   | _, _ => .error .unsupported
 
 /-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
@@ -654,6 +715,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .intToBeBytes _ _ | .intFromBeBytes _ _ | .intToNeBytes _ _
   | .intFromNeBytes _ _ | .memZeroed _ | .memSizeOfVal _ | .strAsBytes
   | .ptrCast _
+  | .nonNullNewUnchecked _
   | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _

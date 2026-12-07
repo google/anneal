@@ -523,3 +523,68 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_ptr_read_unaligned_no_prov"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_non_null_new_unchecked_null_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "nonNullNewUnchecked faults .undefined on a null pointer instead of returning it"
+anchor = """
+        | .ok true => .error .undefined
+        | .ok false => .ok argV"""
+replacement = """
+        | .ok _ => .ok argV"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_non_null_new_unchecked_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_non_null_null_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "nonNullPtrNullInMem treats a provenance-free pointer at offset 0 as null"
+anchor = """
+    | none => .ok (Nat.beq p.offsetBytes.toNat 0)"""
+replacement = """
+    | none => .ok false"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_non_null_new_unchecked_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_non_null_oob_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "nonNullPtrNullInMem fails closed with .unsupported on out-of-bounds provenance pointers"
+anchor = """
+      | some a =>
+        if Nat.ble p.offsetBytes.toNat a.bytes.length then .ok false
+        else .error .unsupported"""
+replacement = """
+      | some _ => .ok false"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_non_null_new_unchecked_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_non_null_unknown_alloc"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "nonNullPtrNullInMem fails closed with .unsupported on unknown allocation ids"
+anchor = """
+      match findAllocation aid m.allocations with
+      | none => .error .unsupported
+      | some a =>
+        if Nat.ble p.offsetBytes.toNat a.bytes.length then .ok false"""
+replacement = """
+      match findAllocation aid m.allocations with
+      | none => .ok false
+      | some a =>
+        if Nat.ble p.offsetBytes.toNat a.bytes.length then .ok false"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_non_null_new_unchecked_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

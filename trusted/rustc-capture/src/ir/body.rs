@@ -1739,6 +1739,26 @@ impl Body {
                             && elem.is_supported_v2_pointee()
                             && *count_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
+                        // `NonNull::new_unchecked(ptr: *mut T) -> NonNull<T>`
+                        // on the `*mut T` model of `NonNull<T>`, for the
+                        // pointees `ptrIsNull` admits.
+                        (
+                            CoreCallOp::NonNullNewUnchecked { pointee },
+                            [Ty::RawPtr {
+                                mutability: Mutability::Mut,
+                                pointee: arg_pt,
+                            }],
+                        ) if **arg_pt == *pointee
+                            && (pointee.is_supported_v2_pointee()
+                                || matches!(
+                                    pointee,
+                                    Ty::Slice { elem } if elem.is_sized_no_ref()
+                                ))
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(pointee.clone()),
+                                } => {}
                         (CoreCallOp::UsizeUncheckedSub, [l_ty, r_ty])
                             if *l_ty == usize_ty && *r_ty == usize_ty && dst_ty == usize_ty => {}
                         (
@@ -2345,7 +2365,9 @@ impl Body {
                         | CoreCallOp::PtrReadUnaligned { .. }
                         | CoreCallOp::PtrWriteUnaligned { .. }
                         | CoreCallOp::PtrCopyNonoverlapping { .. }
-                        | CoreCallOp::PtrCopyFromNonoverlapping { .. } => {
+                        | CoreCallOp::PtrCopyFromNonoverlapping { .. }
+                        | CoreCallOp::NonNullNewUnchecked { .. }
+                        | CoreCallOp::PtrCast { .. } => {
                             check_move_definitely_disjoint(args, dst.local)?;
                         }
                         _ => {}
@@ -2987,6 +3009,7 @@ impl Body {
                         | CoreCallOp::PtrWriteUnaligned { ty }
                         | CoreCallOp::PtrCopyNonoverlapping { elem: ty, .. }
                         | CoreCallOp::PtrCopyFromNonoverlapping { elem: ty }
+                        | CoreCallOp::NonNullNewUnchecked { pointee: ty }
                         | CoreCallOp::MemReplace { ty }
                         | CoreCallOp::DefaultVal { ty }
                         | CoreCallOp::MemSizeOf { ty }

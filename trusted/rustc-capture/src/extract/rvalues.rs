@@ -17,8 +17,8 @@ use crate::ir::{self, ConstLit, IntTy, IntWidth};
 
 use super::Result;
 use super::calls::{
-    CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_core_option,
-    is_global_allocator, is_nonnull_ptr_ty, is_unique_ptr_ty,
+    CoreRange, check_non_null_rvalue, core_def_path, core_or_alloc_def_path, core_range,
+    is_core_option, is_global_allocator, is_nonnull_ptr_ty, is_unique_ptr_ty,
 };
 use super::places::place;
 use super::types::{adt_enum_aggregate, int_ty, ty};
@@ -624,6 +624,7 @@ pub(super) fn rvalue<'tcx>(
     local_decls: &mir::LocalDecls<'tcx>,
     value: &mir::Rvalue<'tcx>,
 ) -> Result<ir::Rvalue> {
+    check_non_null_rvalue(tcx, value)?;
     Ok(match value {
         mir::Rvalue::Use(op, with_retag) => {
             let op_ty = ty(tcx, op.ty(local_decls, tcx))?;

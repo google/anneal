@@ -1800,7 +1800,7 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     | memReplace _ | optionTake _
     | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
     | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
-    | ptrCopyFromNonoverlapping _ =>
+    | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _ | ptrCast _ =>
       cases dst with
       | mk k projs => cases projs <;> cases tgt <;> (intro hOk; cases hOk)
     | _ =>

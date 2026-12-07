@@ -392,7 +392,8 @@ matching `projectValFieldV2`. -/
   | .unitPartialEq _ | .scalarClone _
   | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .usizeUncheckedSub | .arrayEq _ _
+  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _
+  | .usizeUncheckedSub | .arrayEq _ _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
   | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut

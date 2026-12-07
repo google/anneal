@@ -17,8 +17,9 @@ use crate::extract::types::ty;
 use crate::ir::{self, IntTy, IntWidth};
 
 use super::{
-    core_or_alloc_def_path, is_global_allocator, parse_core_num_impl_method,
-    try_verify_sysroot_default_call, try_verify_sysroot_partial_eq_call,
+    core_or_alloc_def_path, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op,
+    parse_core_num_impl_method, try_verify_sysroot_default_call,
+    try_verify_sysroot_partial_eq_call,
 };
 
 /// Verify that `rustc`'s computed layout for `raw_ty` is sized and agrees in
@@ -246,6 +247,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             _ => Err(format!("unsupported core call `{path}`")),
         };
     }
+    if let Some(op) = non_null_core_call_op(tcx, &path, fn_args) {
+        return op;
+    }
     match path.as_str() {
         "core::slice::<impl [T]>::len" => Ok(ir::CoreCallOp::SliceLen),
         "core::slice::<impl [T]>::get_unchecked" => {
@@ -365,6 +369,12 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing type argument in {path}"))?;
             let ty_ir = ty(tcx, arg_ty)?;
+            // `ty` admits a top-level `NonNull<T>` as `*mut T`, whose
+            // all-zero value (null) the model would accept; `rustc`'s
+            // `assert_zero_valid` aborts instead, so refuse it.
+            if is_zeroed && is_nonnull_ptr_ty(tcx, arg_ty) {
+                return Err(format!("unsupported {path} type {arg_ty:?}: null NonNull"));
+            }
             if !ty_ir.is_sized()
                 || !ty_ir.is_supported_v2_local()
                 || (is_zeroed

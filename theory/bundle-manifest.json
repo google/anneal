@@ -107,7 +107,7 @@
     },
     {
       "path": "theory/Anneal/EffectGenV2.lean",
-      "sha256": "805410db86ab2e3643b012e2a8d5c8bb8be8635027fd0f4765e3c04459e1e97d"
+      "sha256": "d339e66b440973d5a6e0ccaf72cb12de3544219cb76ae0dead7b869ff84cf990"
     },
     {
       "path": "theory/Anneal/ElfAArch64.lean",
@@ -255,7 +255,7 @@
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/Exec/OpsAndCoreCalls.lean",
-      "sha256": "e688f1258f032e06786c0351d5b434b0f88f6df10a2c68313989e76441254079"
+      "sha256": "f06d9e082f7ae0ea2a0171590dddf2061e5e1d632514fbc602001f49d8914ca3"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/Exec/Step.lean",
@@ -283,7 +283,7 @@
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/Soundness/CoreCalls.lean",
-      "sha256": "376e29a3e157168095f678e0dd8519200befaab6de9d600adb3e12407c850da3"
+      "sha256": "cc365e4299ce730afdd8a379582ef0914989732acbcdd6906c7202aa9e42e54e"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/Soundness/TermSteps.lean",
@@ -291,7 +291,7 @@
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/Soundness/Tree.lean",
-      "sha256": "c792717d222f28c78f8e273ea70a91241aeca6cf29cb4ce39a2a10ddb74af633"
+      "sha256": "4461ae12ba630918721f8a74c474aa7047f940ad06cf209fd51d620cb33a4a77"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/SoundnessCopyHazard.lean",

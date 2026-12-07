@@ -20916,3 +20916,162 @@ pub fn selected(x: f32, p: Pair, out: *mut f64) -> (f32, Pair) {
         bad.assert_no_capture_artifacts();
     }
 }
+
+/// Profile v2 captures `core::ptr::NonNull<T>` as `*mut T` at the top level of
+/// a local, with `NonNull::cast` and `NonNull::as_ptr` lowered to
+/// `CoreCallOp.ptrCast .mut` and `NonNull::new_unchecked` to
+/// `CoreCallOp.nonNullNewUnchecked`. The trait method mirrors zerocopy's
+/// `KnownLayout::raw_from_ptr_len` for sized types.
+#[test]
+fn profile_v2_captures_non_null_cast_as_ptr_and_new_unchecked() {
+    let src = br#"
+use core::ptr::NonNull;
+
+pub trait Known {
+    fn raw_from_ptr_len(bytes: NonNull<u8>, meta: ()) -> NonNull<Self>;
+}
+
+impl Known for u32 {
+    fn raw_from_ptr_len(bytes: NonNull<u8>, _meta: ()) -> NonNull<Self> {
+        bytes.cast::<Self>()
+    }
+}
+
+pub fn cast_known(bytes: NonNull<u8>) -> NonNull<u32> {
+    <u32 as Known>::raw_from_ptr_len(bytes, ())
+}
+
+pub fn as_ptr_of(p: NonNull<[u16; 2]>) -> *mut [u16; 2] {
+    p.as_ptr()
+}
+
+pub unsafe fn from_raw(p: *mut u64) -> NonNull<u64> {
+    unsafe { NonNull::new_unchecked(p) }
+}
+
+pub unsafe fn from_raw_slice(p: *mut [u8]) -> NonNull<[u8]> {
+    unsafe { NonNull::new_unchecked(p) }
+}
+
+pub fn size_of_non_null() -> usize {
+    core::mem::size_of::<NonNull<u8>>()
+}
+"#;
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args([
+            "--panic=abort",
+            "--select=cast_known",
+            "--select=as_ptr_of",
+            "--select=from_raw",
+            "--select=from_raw_slice",
+            "--select=size_of_non_null",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let lean_path = cap.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    for needle in [
+        "(Trusted.MirAst.CoreCallOp.ptrCast Trusted.MirAst.Mutability.mut)",
+        "Trusted.MirAst.CoreCallOp.nonNullNewUnchecked ",
+        "Trusted.MirAst.CoreCallOp.memSizeOf ",
+        "Trusted.MirAst.MirTy.rawPtr Trusted.MirAst.Mutability.mut",
+    ] {
+        assert!(lean.contains(needle), "missing {needle} in:\n{lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+}
+
+/// `NonNull` stays refused everywhere except the top level of a local, and
+/// every producer other than `NonNull::new_unchecked` and `NonNull::cast` is
+/// refused, so no null `NonNull` can reach a captured body.
+#[test]
+fn refuses_nested_and_unmodeled_non_null() {
+    for (name, src, needle) in [
+        (
+            "struct-field",
+            "pub struct S { pub p: core::ptr::NonNull<u8> }\n\
+             pub fn selected(s: S) -> *mut u8 { s.p.as_ptr() }\n",
+            "NonNull",
+        ),
+        (
+            "option-niche",
+            "pub fn selected(p: *mut u8) -> Option<core::ptr::NonNull<u8>> {\n\
+                 core::ptr::NonNull::new(p)\n\
+             }\n",
+            "NonNull",
+        ),
+        (
+            "raw-pointer-pointee",
+            "pub unsafe fn selected(p: *const core::ptr::NonNull<u8>) -> *mut u8 {\n\
+                 unsafe { (*p).as_ptr() }\n\
+             }\n",
+            "NonNull",
+        ),
+        (
+            "array-element",
+            "pub fn selected(p: [core::ptr::NonNull<u8>; 1]) -> *mut u8 { p[0].as_ptr() }\n",
+            "NonNull",
+        ),
+        (
+            "tuple-component",
+            "pub fn selected(p: (core::ptr::NonNull<u8>, u8)) -> *mut u8 { p.0.as_ptr() }\n",
+            "NonNull",
+        ),
+        (
+            "non-null-pointee",
+            "pub fn selected(\n\
+                 p: core::ptr::NonNull<core::ptr::NonNull<u8>>,\n\
+             ) -> *mut core::ptr::NonNull<u8> {\n\
+                 p.as_ptr()\n\
+             }\n",
+            "NonNull",
+        ),
+        (
+            "mem-zeroed",
+            "pub unsafe fn selected() -> core::ptr::NonNull<u8> {\n\
+                 unsafe { core::mem::zeroed::<core::ptr::NonNull<u8>>() }\n\
+             }\n",
+            "null NonNull",
+        ),
+        (
+            "unsize-coercion",
+            "pub fn selected(p: core::ptr::NonNull<[u8; 2]>) -> core::ptr::NonNull<[u8]> { p }\n",
+            "only `NonNull::new_unchecked` and `NonNull::cast` may produce a NonNull",
+        ),
+        (
+            "transmute",
+            "pub unsafe fn selected(p: *mut u8) -> core::ptr::NonNull<u8> {\n\
+                 unsafe { core::mem::transmute::<*mut u8, core::ptr::NonNull<u8>>(p) }\n\
+             }\n",
+            "NonNull",
+        ),
+        (
+            "dangling",
+            "pub fn selected() -> core::ptr::NonNull<u8> { core::ptr::NonNull::dangling() }\n",
+            "dangling",
+        ),
+        (
+            "slice-as-ptr",
+            "pub fn selected(p: core::ptr::NonNull<[u8]>) -> *mut [u8] { p.as_ptr() }\n",
+            "PtrCast",
+        ),
+        (
+            "from-ref",
+            "pub fn selected(r: &u8) -> core::ptr::NonNull<u8> { core::ptr::NonNull::from(r) }\n",
+            "unsupported",
+        ),
+    ] {
+        let bad = Capture::new(src.as_bytes());
+        let bad_out = bad.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(fail.to_string().contains(needle), "{name}: expected {needle:?} in {fail}");
+        bad.assert_no_capture_artifacts();
+    }
+}

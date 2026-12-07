@@ -15,7 +15,7 @@ use rustc_middle::ty::{self, TyCtxt};
 use crate::ir;
 
 use super::calls::PanicFormatErasure;
-use super::types::ty;
+use super::types::ty_nested;
 use super::{RawTerminator, Result};
 
 /// `Place` has a local plus projections. This adapter preserves the compiler
@@ -34,7 +34,7 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
             mir::ProjectionElem::Deref => projection.push(ir::PlaceElem::Deref),
             mir::ProjectionElem::Field(idx, field_ty) => projection.push(ir::PlaceElem::Field {
                 index: idx.as_usize(),
-                ty: ty(tcx, field_ty)?,
+                ty: ty_nested(tcx, field_ty)?,
             }),
             mir::ProjectionElem::ConstantIndex {
                 offset,

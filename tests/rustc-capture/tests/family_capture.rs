@@ -3256,3 +3256,207 @@ pub fn sibling_block_colliding_enums_scope() {
         );
     });
 }
+
+#[test]
+fn family_non_null_matches_concrete_refusals_and_top_level_parity() {
+    let src = r#"
+use core::ptr::NonNull;
+
+pub struct Wrap<T>(pub T);
+
+pub fn tup_nn<T>(x: NonNull<u8>, y: *const T) -> *const T {
+    let _p = (x, y);
+    y
+}
+
+pub fn unsize_nn_generic<T>(x: NonNull<[u8; 2]>, _y: *const T) -> NonNull<[u8]> {
+    x
+}
+
+pub fn arr_nn_const<const N: usize>(x: [NonNull<u8>; N]) -> [NonNull<u8>; N] {
+    x
+}
+
+pub fn repeat_nn_const<const N: usize>(x: NonNull<u8>) -> [NonNull<u8>; N] {
+    [x; N]
+}
+
+pub fn arr_nn_concrete<T>(x: [NonNull<u8>; 2], _y: *const T) -> *const T {
+    let _ = x;
+    _y
+}
+
+pub fn unwrap_wrap<T>(w: Wrap<T>) -> T {
+    w.0
+}
+
+pub fn pass_nn_top_level<T>(x: NonNull<u8>, _y: *const T) -> NonNull<u8> {
+    x
+}
+
+pub fn id_generic<T>(x: T) -> T {
+    x
+}
+"#;
+    run_with_crate_source(src, "family_non_null_parity", &["-Cpanic=abort"], |tcx| {
+        let mono_env = TypingEnv::fully_monomorphized();
+
+        // 1. Nested `NonNull<u8>` in a generic tuple `(NonNull<u8>, *const T)`
+        //    must fail closed in both family and concrete extraction.
+        let tup_fn = find_local_fn(tcx, "tup_nn");
+        let tup_fam_err = lower_family(tcx, tup_fn)
+            .expect_err("tup_nn nested NonNull tuple must fail closed in lower_family");
+        assert!(
+            tup_fam_err.contains("NonNull"),
+            "unexpected tup_nn lower_family error: {tup_fam_err}"
+        );
+        let tup_inst = ty::Instance::try_resolve(
+            tcx,
+            mono_env,
+            tup_fn.to_def_id(),
+            tcx.mk_args(&[tcx.types.u8.into()]),
+        )
+        .unwrap()
+        .unwrap();
+        let tup_conc_err = extract_concrete_body(tcx, tup_inst, &|_| None)
+            .expect_err("tup_nn::<u8> must fail closed in extract_concrete_body");
+        assert!(
+            tup_conc_err.contains("NonNull"),
+            "unexpected tup_nn concrete error: {tup_conc_err}"
+        );
+
+        // 2. Unsizing cast targeting `NonNull<[u8]>` in a generic body must
+        //    fail closed in both family and concrete extraction.
+        let unsize_fn = find_local_fn(tcx, "unsize_nn_generic");
+        let unsize_fam_err = lower_family(tcx, unsize_fn)
+            .expect_err("unsize_nn_generic cast to NonNull must fail closed in lower_family");
+        assert!(
+            unsize_fam_err.contains(
+                "only `NonNull::new_unchecked` and `NonNull::cast` may produce a NonNull"
+            ),
+            "unexpected unsize_nn_generic lower_family error: {unsize_fam_err}"
+        );
+        let unsize_inst = ty::Instance::try_resolve(
+            tcx,
+            mono_env,
+            unsize_fn.to_def_id(),
+            tcx.mk_args(&[tcx.types.u8.into()]),
+        )
+        .unwrap()
+        .unwrap();
+        let unsize_conc_err = extract_concrete_body(tcx, unsize_inst, &|_| None)
+            .expect_err("unsize_nn_generic::<u8> must fail closed in extract_concrete_body");
+        assert!(
+            unsize_conc_err.contains(
+                "only `NonNull::new_unchecked` and `NonNull::cast` may produce a NonNull"
+            ),
+            "unexpected unsize_nn_generic concrete error: {unsize_conc_err}"
+        );
+
+        // 3. Nested `NonNull<u8>` inside const-generic and concrete arrays
+        //    must fail closed in both family and concrete extraction.
+        for fn_name in ["arr_nn_const", "repeat_nn_const"] {
+            let arr_fn = find_local_fn(tcx, fn_name);
+            let arr_fam_err = lower_family(tcx, arr_fn)
+                .expect_err(&format!("{fn_name} nested NonNull array must fail closed"));
+            assert!(
+                arr_fam_err.contains("NonNull"),
+                "unexpected {fn_name} lower_family error: {arr_fam_err}"
+            );
+            let two = ty::Const::from_target_usize(tcx, 2);
+            let arr_inst = ty::Instance::try_resolve(
+                tcx,
+                mono_env,
+                arr_fn.to_def_id(),
+                tcx.mk_args(&[two.into()]),
+            )
+            .unwrap()
+            .unwrap();
+            let arr_conc_err = extract_concrete_body(tcx, arr_inst, &|_| None)
+                .expect_err(&format!("{fn_name}::<2> must fail closed in extract_concrete_body"));
+            assert!(
+                arr_conc_err.contains("NonNull"),
+                "unexpected {fn_name} concrete error: {arr_conc_err}"
+            );
+        }
+
+        let arr_conc_fn = find_local_fn(tcx, "arr_nn_concrete");
+        let arr_conc_fam_err = lower_family(tcx, arr_conc_fn)
+            .expect_err("arr_nn_concrete nested NonNull array must fail closed in lower_family");
+        assert!(
+            arr_conc_fam_err.contains("NonNull"),
+            "unexpected arr_nn_concrete lower_family error: {arr_conc_fam_err}"
+        );
+
+        // 4. Instantiating a generic struct's nested type parameter with
+        //    `NonNull<u8>` must fail closed in both `extract_closed_gen_args`
+        //    and `extract_concrete_body`.
+        let pass_fn = find_local_fn(tcx, "pass_nn_top_level");
+        let non_null_u8 = tcx
+            .instantiate_bound_regions_with_erased(
+                tcx.try_normalize_erasing_regions(
+                    TypingEnv::non_body_analysis(tcx, pass_fn.to_def_id()),
+                    tcx.fn_sig(pass_fn.to_def_id()).instantiate_identity(),
+                )
+                .expect("normalize pass_nn_top_level signature"),
+            )
+            .output();
+        let wrap_fn = find_local_fn(tcx, "unwrap_wrap");
+        let wrap_fam = lower_family(tcx, wrap_fn).expect("lower unwrap_wrap family");
+        let wrap_inst = ty::Instance::try_resolve(
+            tcx,
+            mono_env,
+            wrap_fn.to_def_id(),
+            tcx.mk_args(&[non_null_u8.into()]),
+        )
+        .unwrap()
+        .unwrap();
+        let wrap_ga_err = extract_closed_gen_args(tcx, &wrap_fam, wrap_inst, &|_| None)
+            .expect_err("unwrap_wrap::<NonNull<u8>> must fail closed in extract_closed_gen_args");
+        assert!(
+            wrap_ga_err.contains("NonNull"),
+            "unexpected unwrap_wrap::<NonNull<u8>> gen_args error: {wrap_ga_err}"
+        );
+        let wrap_conc_err = extract_concrete_body(tcx, wrap_inst, &|_| None)
+            .expect_err("unwrap_wrap::<NonNull<u8>> must fail closed in extract_concrete_body");
+        assert!(
+            wrap_conc_err.contains("NonNull"),
+            "unexpected unwrap_wrap::<NonNull<u8>> concrete error: {wrap_conc_err}"
+        );
+
+        // 5. Positive controls: top-level `NonNull<u8>` locals/args/returns
+        //    remain admitted and match concrete extraction exactly.
+        let pass_fam = lower_family(tcx, pass_fn).expect("lower pass_nn_top_level family");
+        let pass_inst = ty::Instance::try_resolve(
+            tcx,
+            mono_env,
+            pass_fn.to_def_id(),
+            tcx.mk_args(&[tcx.types.u8.into()]),
+        )
+        .unwrap()
+        .unwrap();
+        let pass_ga = extract_closed_gen_args(tcx, &pass_fam, pass_inst, &|_| None)
+            .expect("extract_closed_gen_args pass_nn_top_level::<u8>");
+        let pass_conc = extract_concrete_body(tcx, pass_inst, &|_| None)
+            .expect("extract_concrete_body pass_nn_top_level::<u8>");
+        check_parity(&pass_fam, &pass_ga, &pass_conc)
+            .expect("pass_nn_top_level::<u8> family/concrete parity");
+
+        let id_fn = find_local_fn(tcx, "id_generic");
+        let id_fam = lower_family(tcx, id_fn).expect("lower id_generic family");
+        let id_inst = ty::Instance::try_resolve(
+            tcx,
+            mono_env,
+            id_fn.to_def_id(),
+            tcx.mk_args(&[non_null_u8.into()]),
+        )
+        .unwrap()
+        .unwrap();
+        let id_ga = extract_closed_gen_args(tcx, &id_fam, id_inst, &|_| None)
+            .expect("extract_closed_gen_args id_generic::<NonNull<u8>>");
+        let id_conc = extract_concrete_body(tcx, id_inst, &|_| None)
+            .expect("extract_concrete_body id_generic::<NonNull<u8>>");
+        check_parity(&id_fam, &id_ga, &id_conc)
+            .expect("id_generic::<NonNull<u8>> family/concrete parity");
+    });
+}

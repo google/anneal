@@ -370,4 +370,33 @@ theorem refute_step_v2_ptr_read_unaligned_no_prov :
       .error .unsupported :=
   ⟨rfl, rfl⟩
 
+/-- Guards `step_v2_core_call_non_null_new_unchecked_null_ub`,
+`step_v2_core_call_non_null_null_offset`, and
+`step_v2_core_call_non_null_oob_bounds`: `nonNullNewUnchecked` faults
+`.undefined` on a null pointer (a provenance-free pointer at offset `0`, as a
+thin pointer or as the data pointer of a slice pointer) and fails closed with
+`.unsupported` on an out-of-bounds provenance pointer, whose address is
+unknown. -/
+theorem refute_step_v2_non_null_new_unchecked_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 1, .init 2, .init 3, .init 4], live := true } ],
+        nextAllocId := 2 }
+    execCoreCallOp mem (.nonNullNewUnchecked u8Ty)
+      [(.rawPtr .mut u8Ty, .ptr ⟨none, 0, .isize⟩)] (.rawPtr .mut u8Ty) =
+      .error .undefined ∧
+    execCoreCallOp mem (.nonNullNewUnchecked (.slice u8Ty))
+      [(.rawPtr .mut (.slice u8Ty), .slicePtr ⟨none, 0, .isize⟩ 3)]
+      (.rawPtr .mut (.slice u8Ty)) =
+      .error .undefined ∧
+    execCoreCallOp mem (.nonNullNewUnchecked u8Ty)
+      [(.rawPtr .mut u8Ty, .ptr ⟨some 1, 5, .isize⟩)] (.rawPtr .mut u8Ty) =
+      .error .unsupported ∧
+    execCoreCallOp mem (.nonNullNewUnchecked u8Ty)
+      [(.rawPtr .mut u8Ty, .ptr ⟨some 99, 0, .isize⟩)] (.rawPtr .mut u8Ty) =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

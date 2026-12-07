@@ -876,6 +876,10 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             "(Trusted.MirAst.CoreCallOp.ptrCast Trusted.MirAst.Mutability.{})",
             mutability.lean_name()
         ),
+        CoreCallOp::NonNullNewUnchecked { pointee } => format!(
+            "(Trusted.MirAst.CoreCallOp.nonNullNewUnchecked {})",
+            ty_at(tys, pointee, indent)
+        ),
         CoreCallOp::OptionIsSome { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionIsSome {})", ty_at(tys, inner, indent))
         }

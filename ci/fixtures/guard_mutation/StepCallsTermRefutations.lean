@@ -2621,4 +2621,19 @@ theorem refute_step_v2_raw_ptr_core_call_operand_guards :
       (.ptrReadUnaligned .shared u32Ty) [.copy ⟨1, []⟩] ⟨0, []⟩ = false :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `step_v2_core_call_ptr_cast_move_disjoint`: `.ptrCast` refuses
+aliased move/dst locals, in-place moved indirect arguments, and indirect
+destinations just like the other raw-pointer core calls. -/
+theorem refute_step_v2_ptr_cast_operand_guards :
+    coreCallOperandsAdmittedV2
+      [.immediate (some (.ptr ⟨none, 0, .isize⟩))]
+      (.ptrCast .mut) [.move ⟨0, []⟩] ⟨0, []⟩ = false ∧
+    coreCallOperandsAdmittedV2
+      [.immediate none, .indirect ⟨1, 0⟩]
+      (.ptrCast .mut) [.move ⟨1, []⟩] ⟨0, []⟩ = false ∧
+    coreCallOperandsAdmittedV2
+      [.indirect ⟨1, 0⟩, .immediate (some (.ptr ⟨none, 0, .isize⟩))]
+      (.ptrCast .mut) [.copy ⟨1, []⟩] ⟨0, []⟩ = false :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

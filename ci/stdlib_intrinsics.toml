@@ -161,6 +161,8 @@ taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
 rust_paths = [
   "core::ptr::const_ptr::<impl *const T>::cast",
   "core::ptr::mut_ptr::<impl *mut T>::cast",
+  "core::ptr::non_null::NonNull::<T>::cast",
+  "core::ptr::non_null::NonNull::<T>::as_ptr",
 ]
 can_panic = false
 diverges = false
@@ -957,13 +959,13 @@ params = [
 [[intrinsics]]
 id = "non_null_new_unchecked"
 tier = "tier2_intrinsic"
-status = "planned"
+status = "implemented"
 category = "raw_ptr"
 lean_ctor = "nonNullNewUnchecked"
 rust_variant = "NonNullNewUnchecked"
 rust_style = "struct"
 taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
-rust_paths = ["core::ptr::non_null::NonNull::new_unchecked"]
+rust_paths = ["core::ptr::non_null::NonNull::<T>::new_unchecked"]
 can_panic = false
 diverges = false
 requires_unsafe = true
