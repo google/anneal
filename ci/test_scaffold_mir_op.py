@@ -291,10 +291,17 @@ class ScaffoldCoreCallTests(unittest.TestCase):
                     self.assertIn(fn_name, lean_skel)
                     self.assertIn(pat_frag, lean_skel)
                     self.assertIn(ret_expr, lean_skel)
+                    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+                    rust_extract = manifest["target_paths"]["rust_extract"]
+                    self.assertTrue((REPO_ROOT / rust_extract).is_file(), msg=rust_extract)
                     if category == "panic_intrinsic":
                         self.assertIn("terminator", rust_skel)
+                        self.assertEqual(rust_extract, "trusted/rustc-capture/src/extract/calls.rs")
                     else:
                         self.assertIn("core_call_op", rust_skel)
+                        self.assertEqual(
+                            rust_extract, "trusted/rustc-capture/src/extract/calls/core_ops.rs"
+                        )
 
     def test_isolated_python_cli_invocation(self) -> None:
         res = subprocess.run(

@@ -610,7 +610,7 @@ def render_taxonomy_patch(req: ScaffoldRequest, *, repo_root: Path) -> dict[str,
             "memory_refs_slices" if req.category in ("slice_intrinsic", "alloc_intrinsic")
             else ("unsafe_ops" if req.requires_unsafe else "scalars_control_flow")
         )
-        rust_ref = "trusted/rustc-capture/src/extract/calls.rs#core_call_op,terminator"
+        rust_ref = "trusted/rustc-capture/src/extract/calls/core_ops.rs#core_call_op; trusted/rustc-capture/src/extract/calls.rs#terminator"
         lean_sem_map = {
             "alloc_intrinsic": "trusted/lean/Trusted/MirSemantics/AllocContracts.lean#execAllocCoreCallOutcome",
             "panic_intrinsic": "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean#evalTerminatorV2",
@@ -865,7 +865,7 @@ def render_rust_skeleton(req: ScaffoldRequest) -> str:
         extract_loc = (
             "trusted/rustc-capture/src/extract/calls.rs (`terminator` / `admit_core_panicking_abort`)"
             if req.category == "panic_intrinsic"
-            else "trusted/rustc-capture/src/extract/calls.rs (`core_call_op`)"
+            else "trusted/rustc-capture/src/extract/calls/core_ops.rs (`core_call_op`)"
         )
         return (
             "// 1. trusted/rustc-capture/src/ir/terminators.rs\n"
@@ -952,6 +952,12 @@ def build_scaffold_bundle(req: ScaffoldRequest, *, repo_root: Path) -> dict[str,
     validate_request(req, repo_root=repo_root)
     target = _guard_target_for(req)
     is_cc = req.kind == "core-call"
+    if not is_cc:
+        rust_extract = "trusted/rustc-capture/src/extract/types.rs"
+    elif req.category == "panic_intrinsic":
+        rust_extract = "trusted/rustc-capture/src/extract/calls.rs"
+    else:
+        rust_extract = "trusted/rustc-capture/src/extract/calls/core_ops.rs"
     return {
         "schema": SCHEMA_ID,
         "kind": req.kind,
@@ -972,7 +978,7 @@ def build_scaffold_bundle(req: ScaffoldRequest, *, repo_root: Path) -> dict[str,
             "lean_semantics": target.target_file,
             "rust_ir": "trusted/rustc-capture/src/ir/terminators.rs" if is_cc else "trusted/rustc-capture/src/ir/types.rs",
             "rust_lean_emitter": "trusted/rustc-capture/src/lean.rs",
-            "rust_extract": "trusted/rustc-capture/src/extract/calls.rs" if is_cc else "trusted/rustc-capture/src/extract/types.rs",
+            "rust_extract": rust_extract,
             "typed_capture_tests": "tests/rustc-capture/tests/typed_capture.rs",
         },
         "artifacts": {

@@ -22,7 +22,7 @@ This script is strictly read-only (never mutates `trusted/`):
   live `CoreCallOp` in `Terminators.lean` and `ir/terminators.rs` must be
   classified as either `implemented` or `[[excluded]]` (`rust_paths` is
   informational human-facing metadata and is not validated against
-  `extract/calls.rs` dispatch tables).
+  `extract/calls/core_ops.rs` dispatch tables).
 - `--dry-run` (or default output mode) prints deterministic boilerplate
   fragments for future batched `--tcb` intrinsic PR trains.
 """

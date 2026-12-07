@@ -99,7 +99,7 @@ unit_test_name = "capture::tests::target_profile_gate_requires_64_bit_little_end
 
 [[guards]]
 guard_id = "extract_reject_enum_id_collision"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/collisions.rs"
 mode = "capture"
 description = "check_admitted_enum_collisions rejects duplicate local enum keys"
 anchor = """
@@ -203,7 +203,7 @@ expected_baseline_diagnostic = "Impl { of_trait: true } (unsafe impl)"
 
 [[guards]]
 guard_id = "extract_crate_reject_unsafe_const"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/consts.rs"
 mode = "capture"
 description = "admit_const_item rejects unsafe blocks in const items"
 anchor = "    check_const_hir_safety(tcx, def, false, &context)?;"
@@ -217,11 +217,11 @@ expected_baseline_diagnostic = "unsafe blocks are unsupported in constants"
 
 [[guards]]
 guard_id = "capture_exclude_trait_reachability"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion_body.rs"
 mode = "capture"
 description = "ExclusionIndex::check_body_disjoint refuses verified bodies or constants referencing excluded trait impl items"
 anchor = """
-    pub(super) fn check_body_disjoint<'tcx>(
+    pub(in crate::capture) fn check_body_disjoint<'tcx>(
         &self,
         tcx: TyCtxt<'tcx>,
         typing_env: TypingEnv<'tcx>,
@@ -231,7 +231,7 @@ anchor = """
             return Ok(());
         }"""
 replacement = """
-    pub(super) fn check_body_disjoint<'tcx>(
+    pub(in crate::capture) fn check_body_disjoint<'tcx>(
         &self,
         tcx: TyCtxt<'tcx>,
         typing_env: TypingEnv<'tcx>,
@@ -252,7 +252,7 @@ exclude_traits = ["core::fmt::Debug"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_nested_def"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
 description = "find_excluded_ancestor keeps unexcludable nested items (e.g. #[no_mangle] fns) out of the exclusion set"
 anchor = """
@@ -280,7 +280,7 @@ exclude_traits = ["core::fmt::Display"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_nested_impl_descendant"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
 description = "find_excluded_ancestor short-circuits on unexcludable ancestor impls so their descendant methods stay in the required census"
 anchor = """
@@ -310,7 +310,7 @@ exclude_traits = ["core::fmt::Display"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_impl_header"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
 description = "build_exclusion_index requires excluded trait impls to pass admit_safe_impl (refusing negative/unsafe/default/const impls)"
 anchor = """
@@ -338,7 +338,7 @@ exclude_traits = ["core::fmt::Display"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_supertrait_dyn"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
 description = "check_trait_or_supertraits elaborates supertraits so dyn subtraits of excluded traits fail closed"
 anchor = """
@@ -365,7 +365,7 @@ exclude_traits = ["core::fmt::Debug"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_nonlocal_predicates"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
 description = "check_fn_ty elaborates instantiated predicates_of for non-local FnDefs to reject external callees with excluded-trait bounds"
 anchor = """
@@ -386,7 +386,7 @@ exclude_traits = ["core::fmt::Debug"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_resolved_instance_predicates"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
 description = "check_fn_ty elaborates predicates_of for the non-local item a trait method resolves to, so blanket impls bounded on excluded traits fail closed"
 anchor = """
@@ -411,7 +411,7 @@ exclude_traits = ["core::fmt::Display"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_user_unsafe_block"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
 description = "is_unexcludable_nested_def keeps items whose bodies contain user-written unsafe blocks out of the exclusion set"
 anchor = "        if matches!(b.rules, hir::BlockCheckMode::UnsafeBlock(hir::UnsafeSource::UserProvided)) {"
@@ -432,7 +432,7 @@ exclude_traits = ["core::fmt::Debug"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_inline_asm"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
 description = "is_unexcludable_nested_def keeps items whose bodies contain inline assembly (including naked_asm!) out of the exclusion set"
 anchor = "        if matches!(ex.kind, hir::ExprKind::InlineAsm(_)) {"
@@ -454,7 +454,7 @@ exclude_traits = ["core::fmt::Display"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_unsafe_fn"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
 description = "is_unexcludable_nested_def keeps unsafe fns, which need no unsafe block for unsafe operations, out of the exclusion set"
 anchor = """
@@ -480,7 +480,7 @@ exclude_traits = ["core::fmt::Display"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_promoted_mir"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion_body.rs"
 mode = "capture"
 description = "check_mir_const inspects tcx.promoted_mir(uv.def)[promoted] so promoted constants referencing excluded items fail closed"
 anchor = """

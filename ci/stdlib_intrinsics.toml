@@ -21,8 +21,9 @@
 #   `--check` is two-way exhaustive and fails closed if any new `CoreCallOp` is
 #   added unclassified.
 # - `rust_paths` is informational human-facing metadata documenting the
-#   corresponding `core`/`alloc` paths (not checked against `extract/calls.rs`
-#   dispatch tables, which match polymorphic/index-dispatched paths).
+#   corresponding `core`/`alloc` paths (not checked against
+#   `extract/calls/core_ops.rs` dispatch tables, which match
+#   polymorphic/index-dispatched paths).
 # - `status = "planned"` entries drive deterministic dry-run boilerplate
 #   generation (`ci/gen_stdlib_intrinsics.py`) for future batched `--tcb`
 #   intrinsic PR trains and fail `--check` once landed until flipped to
@@ -50,7 +51,7 @@ requires_unsafe = false
 tier1_ineligible_reason = "Reads wide-pointer slice metadata via ptr_metadata."
 params = []
 
-# Note: `trusted/rustc-capture/src/extract/calls.rs` intercepts
+# Note: `trusted/rustc-capture/src/extract/calls/core_ops.rs` intercepts
 # `core::slice::<impl [T]>::get_unchecked` and dispatches on index type `I`
 # matching the four `core::slice::index::SliceIndex` trait impls below.
 
