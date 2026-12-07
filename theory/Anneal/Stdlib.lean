@@ -30,5 +30,6 @@ public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
 public import Anneal.Stdlib.SysrootNum
+public import Anneal.Stdlib.NumBits
 -- `Anneal.Stdlib.Canaries` is decoupled from this runtime umbrella and
 -- audited separately.

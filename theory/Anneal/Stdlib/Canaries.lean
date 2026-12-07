@@ -30,6 +30,7 @@ public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
 public import Anneal.Stdlib.SysrootNum
+public import Anneal.Stdlib.NumBits
 
 public section
 
@@ -50,6 +51,7 @@ open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
 open Anneal.Stdlib.SliceExt
 open Anneal.Stdlib.SysrootNum
+open Anneal.Stdlib.NumBits
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -59,7 +61,7 @@ and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
 `Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`,
-`SliceExt`, and `SysrootNum`).
+`SliceExt`, `SysrootNum`, and `NumBits`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -3243,6 +3245,158 @@ theorem canary_sysrootNum_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+/-- Canary 20: `NumBits` positive and boundary witnesses covering
+`checked_mul`, `checked_shl`, `wrapping_shl`, `wrapping_shr`, `count_ones`,
+`trailing_zeros`, `is_power_of_two`, and `next_power_of_two`. -/
+theorem canary_numBits_helpers :
+    PureStdlibResultV2 (uintCheckedMulBody .i32)
+      { args := [.scalar (mkUint .i32 6), .scalar (mkUint .i32 7)],
+        callerMem := emptyCm }
+      (.optionVal (some (.scalar (mkUint .i32 42)))) ∧
+    PureStdlibResultV2 (uintCheckedMulBody .i32)
+      { args := [.scalar (mkUint .i32 65536), .scalar (mkUint .i32 65536)],
+        callerMem := emptyCm }
+      (.optionVal none) ∧
+    PureStdlibResultV2 (uintCheckedShlBody .i32)
+      { args := [.scalar (mkUint .i32 1), .scalar (mkUint .i32 4)],
+        callerMem := emptyCm }
+      (.optionVal (some (.scalar (mkUint .i32 16)))) ∧
+    PureStdlibResultV2 (uintCheckedShlBody .i32)
+      { args := [.scalar (mkUint .i32 1), .scalar (mkUint .i32 32)],
+        callerMem := emptyCm }
+      (.optionVal none) ∧
+    PureStdlibResultV2 (uintWrappingShlBody .i32)
+      { args := [.scalar (mkUint .i32 1), .scalar (mkUint .i32 36)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i32 16)) ∧
+    PureStdlibResultV2 (uintWrappingShrBody .i32)
+      { args := [.scalar (mkUint .i32 32), .scalar (mkUint .i32 33)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i32 16)) ∧
+    PureStdlibResultV2 (uintCountOnesBody .i32)
+      { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }
+      (.scalar (mkUint .i32 0)) ∧
+    PureStdlibResultV2 (uintCountOnesBody .i32)
+      { args := [.scalar (mkUint .i32 1)], callerMem := emptyCm }
+      (.scalar (mkUint .i32 1)) ∧
+    PureStdlibResultV2 (uintTrailingZerosBody .i32)
+      { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }
+      (.scalar (mkUint .i32 32)) ∧
+    PureStdlibResultV2 (uintIsPowerOfTwoBody .i32)
+      { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }
+      (.bool false) ∧
+    PureStdlibResultV2 (uintIsPowerOfTwoBody .i32)
+      { args := [.scalar (mkUint .i32 1)], callerMem := emptyCm }
+      (.bool true) ∧
+    execCoreContractOpInfallible (entryMemoryWithCaller emptyCm)
+        (.numNextPowerOfTwo .i32 false)
+        [(.int .i32 false, .scalar (mkUint .i32 0))] (.int .i32 false) =
+      .ok (.scalar (mkUint .i32 1), entryMemoryWithCaller emptyCm) := by
+  have h6 : uintVal (mkUint .i32 6) = 6 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have h7 : uintVal (mkUint .i32 7) = 7 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have h64k : uintVal (mkUint .i32 65536) = 65536 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have h1 : uintVal (mkUint .i32 1) = 1 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have h4 : uintVal (mkUint .i32 4) = 4 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have h32 : uintVal (mkUint .i32 32) = 32 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have h36 : uintVal (mkUint .i32 36) = 36 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have h33 : uintVal (mkUint .i32 33) = 33 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have h0 : uintVal (mkUint .i32 0) = 0 := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+  have hMulOk := u32_checkedMul_exec emptyCm (mkUint .i32 6) (mkUint .i32 7)
+    emptyCm_valid (checkValV2_mkUint .i32 6) (checkValV2_mkUint .i32 7)
+  rw [h6, h7, (by rfl : specUintCheckedMul .i32 6 7 = some 42)] at hMulOk
+  have hMulNone := u32_checkedMul_exec emptyCm (mkUint .i32 65536)
+    (mkUint .i32 65536) emptyCm_valid
+    (checkValV2_mkUint .i32 65536) (checkValV2_mkUint .i32 65536)
+  rw [h64k, (by decide : specUintCheckedMul .i32 65536 65536 = none)] at hMulNone
+  have hShlOk := uintCheckedShl_exec .i32 emptyCm (mkUint .i32 1) (mkUint .i32 4)
+    emptyCm_valid (checkValV2_mkUint .i32 1) (checkValV2_mkUint .i32 4)
+  rw [h1, h4, (by decide : specUintCheckedShl .i32 1 4 = some 16)] at hShlOk
+  have hShlNone := uintCheckedShl_exec .i32 emptyCm (mkUint .i32 1)
+    (mkUint .i32 32) emptyCm_valid
+    (checkValV2_mkUint .i32 1) (checkValV2_mkUint .i32 32)
+  rw [h1, h32, (by decide : specUintCheckedShl .i32 1 32 = none)] at hShlNone
+  have hWShl := uintWrappingShl_exec .i32 emptyCm (mkUint .i32 1)
+    (mkUint .i32 36) emptyCm_valid
+    (checkValV2_mkUint .i32 1) (checkValV2_mkUint .i32 36)
+  rw [h1, h36, (by decide : specUintWrappingShl .i32 1 36 = 16)] at hWShl
+  have hWShr := uintWrappingShr_exec .i32 emptyCm (mkUint .i32 32)
+    (mkUint .i32 33) emptyCm_valid
+    (checkValV2_mkUint .i32 32) (checkValV2_mkUint .i32 33)
+  rw [h32, h33, (by decide : specUintWrappingShr .i32 32 33 = 16)] at hWShr
+  have hC0 := uintCountOnes_exec .i32 emptyCm (mkUint .i32 0) emptyCm_valid
+    (checkValV2_mkUint .i32 0)
+  rw [h0, specUintCountOnes_zero .i32] at hC0
+  have hC1 := uintCountOnes_exec .i32 emptyCm (mkUint .i32 1) emptyCm_valid
+    (checkValV2_mkUint .i32 1)
+  rw [h1, specUintCountOnes_one .i32] at hC1
+  have hTz0 := uintTrailingZeros_exec .i32 emptyCm (mkUint .i32 0)
+    emptyCm_valid (checkValV2_mkUint .i32 0)
+  rw [h0, specUintTrailingZeros_zero .i32] at hTz0
+  have hPow0 := uintIsPowerOfTwo_exec .i32 emptyCm (mkUint .i32 0)
+    emptyCm_valid (checkValV2_mkUint .i32 0)
+  rw [h0, specUintIsPowerOfTwo_zero .i32] at hPow0
+  have hPow1 := uintIsPowerOfTwo_exec .i32 emptyCm (mkUint .i32 1)
+    emptyCm_valid (checkValV2_mkUint .i32 1)
+  rw [h1, specUintIsPowerOfTwo_one .i32] at hPow1
+  have hNext0 := coreCall_numNextPowerOfTwo_ok_eq_spec
+    (m := entryMemoryWithCaller emptyCm) (w := .i32) (a := mkUint .i32 0)
+    (out := 1) (checkValV2_mkUint .i32 0)
+    (by rw [h0]; exact specUintNextPowerOfTwo_zero .i32)
+  exact ⟨hMulOk, hMulNone, hShlOk, hShlNone, hWShl, hWShr, hC0, hC1, hTz0,
+    hPow0, hPow1, hNext0⟩
+
+/-- Canary 21 (Negative soundness): wrong `checked_mul`, `wrapping_shl`, and
+`is_power_of_two` postconditions are refutable, and `numNextPowerOfTwo` on
+overflow traps with `corePanicTrap`. -/
+theorem canary_numBits_negative :
+    (¬ PureStdlibResultV2 (uintCheckedMulBody .i32)
+      { args := [.scalar (mkUint .i32 6), .scalar (mkUint .i32 7)],
+        callerMem := emptyCm }
+      (.optionVal none)) ∧
+    (¬ PureStdlibResultV2 (uintWrappingShlBody .i32)
+      { args := [.scalar (mkUint .i32 1), .scalar (mkUint .i32 36)],
+        callerMem := emptyCm }
+      (.scalar (mkUint .i32 0))) ∧
+    (¬ PureStdlibResultV2 (uintIsPowerOfTwoBody .i32)
+      { args := [.scalar (mkUint .i32 0)], callerMem := emptyCm }
+      (.bool true)) ∧
+    execCoreContractOpInfallible (entryMemoryWithCaller emptyCm)
+        (.numNextPowerOfTwo .i32 false)
+        [(.int .i32 false, .scalar (mkUint .i32 2147483649))] (.int .i32 false) =
+      .error corePanicTrap := by
+  have hOvf : Nat.pow 2 ((IntWidth.i32).bitWidth - 1) <
+      uintVal (mkUint .i32 2147483649) := by
+    rw [uintVal_mkUint, Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)]
+    decide
+  refine ⟨?_, ?_, ?_, coreCall_numNextPowerOfTwo_overflow_err
+    (checkValV2_mkUint .i32 2147483649) hOvf⟩
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique canary_numBits_helpers.1 hBad
+    cases hEq
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_numBits_helpers.2.2.2.2.1 hBad
+    injection hEq with hSv
+    have hVal : uintVal (mkUint .i32 16) = uintVal (mkUint .i32 0) :=
+      congrArg uintVal hSv
+    rw [uintVal_mkUint, uintVal_mkUint,
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
+      Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
+    cases hVal
+  · intro hBad
+    have hEq := pureStdlibResultV2_ret_unique
+      canary_numBits_helpers.2.2.2.2.2.2.2.2.2.1 hBad
+    cases hEq
 
 end Anneal.Stdlib.Canaries
 
