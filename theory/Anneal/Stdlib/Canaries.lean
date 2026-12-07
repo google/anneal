@@ -30,6 +30,7 @@ public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
 public import Anneal.Stdlib.SysrootNum
+public import Anneal.Stdlib.SliceLen
 
 public section
 
@@ -50,6 +51,7 @@ open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
 open Anneal.Stdlib.SliceExt
 open Anneal.Stdlib.SysrootNum
+open Anneal.Stdlib.SliceLen
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -59,7 +61,7 @@ and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
 `Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`,
-`SliceExt`, and `SysrootNum`).
+`SliceExt`, `SysrootNum`, and `SliceLen`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -3243,6 +3245,42 @@ theorem canary_sysrootNum_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+/-- Canonical 3-byte mutable caller slice memory (`allocId = 7`, `[10, 20, 30]`)
+for `Anneal.Stdlib.SliceLen` operational canaries. -/
+@[expose] noncomputable def slUnitCm : CallerMemory :=
+  ⟨[{ allocId := 7,
+      bytes := [.init 10, .init 20, .init 30],
+      alignLog2 := 0,
+      mutability := .mut,
+      live := true }]⟩
+
+private theorem slUnitCm_valid : validCallerMemory slUnitCm = true := rfl
+
+private theorem slUnitRef_valid :
+    refValidInMem (entryMemoryWithCaller slUnitCm) .mut (.slice (.int .i8 false))
+      (.slicePtr ⟨some 7, 0, .isize⟩ 3) = .ok () :=
+  rfl
+
+/-- Canary: `CoreCallOp.sliceLen` and pure-MIR `ptrMetadata` slice length
+over a 3-element `&mut [u8]` slice (`len = 3`), plus null-pointer
+`¬ WellFormedV2` rejection. -/
+theorem canary_sliceLen_ops :
+    PureStdlibResultV2 (sliceLenCallBody .mut (.int .i8 false))
+      { args := [.slicePtr ⟨some 7, 0, .isize⟩ 3], callerMem := slUnitCm }
+      (.scalar (mkUint .isize 3)) ∧
+    PureStdlibResultV2 (sliceLenPtrMetaBody .mut (.int .i8 false))
+      { args := [.slicePtr ⟨some 7, 0, .isize⟩ 3], callerMem := slUnitCm }
+      (.scalar (mkUint .isize 3)) ∧
+    uintVal (mkUint .isize (3 : UInt64).toNat) = 3 ∧
+    ¬ WellFormedV2 (stdlibProg (sliceLenCallBody .shared (.int .i8 false)))
+      { args := [.slicePtr ⟨none, 0, .isize⟩ 3], callerMem := emptyCm } :=
+  ⟨sliceLenCall_exec slUnitCm .mut (.int .i8 false) ⟨some 7, 0, .isize⟩ 3
+     slUnitCm_valid rfl rfl slUnitRef_valid,
+   sliceLenPtrMeta_exec slUnitCm .mut (.int .i8 false) ⟨some 7, 0, .isize⟩ 3
+     slUnitCm_valid rfl rfl slUnitRef_valid,
+   coreCall_sliceLen_uintVal_eq,
+   sliceLenCall_null_not_wf emptyCm .shared (.int .i8 false) 3 rfl⟩
 
 end Anneal.Stdlib.Canaries
 
