@@ -903,6 +903,82 @@ refused:
   exported symbols bind uniquely and do not interpose symbols called by
   verified code, compiler builtins, C runtime startup, or libc/std.
 
+### Pinned dependency crates in selected-unit capture (`--extern`)
+
+A multi-module library often has a module that uses a dependency crate even
+though the functions selected for verification never do. `rustc` cannot
+compile such a crate without the dependency, so `anneal-rustc-capture` accepts
+repeatable `--extern NAME=PATH` flags (`.rlib` or `.rmeta`) on library
+`--select` / `--instantiate` captures. Whole-crate, binary, and
+`--stdlib-crate` captures still load only the authenticated sysroot.
+
+Capture does not try to prove that the selected code is independent of the
+dependency at compile time. Instead it relies on the boundary that already
+closes captured MIR: the captured bodies are the `Runtime(PostCleanup)` MIR
+handed to code generation, and capture refuses any call, type, or drop glue
+outside the modeled crate-local and sysroot surface. The receipt states
+exactly what that boundary establishes:
+
+> Verified MIR contains no modeled runtime calls, types, or drop glue from the
+> pinned `--extern` crates except `--assume-stub` targets and unreachable
+> diverging calls. Compile-time macro expansion, name resolution, trait
+> selection, constant evaluation, and link-time effects (such as
+> `.init_array` constructors or `.globl` symbol definitions) depend on the
+> SHA-256-pinned `--extern` artifacts recorded in the receipt.
+
+The mechanisms behind this statement:
+
+- **Artifact pinning.** Each `--extern` must name a non-reserved crate
+  identifier and a regular `.rlib` or `.rmeta` file. Capture opens the file
+  once with `O_NONBLOCK`, checks through that descriptor that it is a regular
+  file, hashes the bytes, and writes them to a `0o444` copy in a fresh
+  `0o700` directory. `rustc` receives only that copy, and capture checks that
+  the compiler session bound each name to it. After compilation, capture
+  re-reads both the copy and the original and refuses the capture if either
+  changed. `configuration.externs` records `name -> sha256`.
+- **Metadata admission.** Every declared crate is force-loaded, so an unused
+  `--extern` is still checked. Capture refuses an `--extern` crate that is a
+  proc-macro or dynamic library, whose metadata crate name is one of the
+  reserved or listed standard-library crate names (so name-keyed sysroot
+  checks keep meaning the sysroot crate; other names such as `libc` or
+  `memchr` are allowed), that is a compiler, panic, or profiler runtime, that
+  defines a language item or a global allocator, that names a target sysroot
+  artifact, or that duplicates another loaded crate. `-L` and `-l` stay
+  forbidden.
+- **Sysroot dependencies.** `rustc` binds a dependency of a crate being loaded
+  to an already-loaded crate with the same name and SVH, so an `--extern`
+  crate loaded first could stand in for a sysroot crate's private dependency
+  (such as `libc`). Crate numbers follow registration order, so capture
+  refuses any sysroot crate loaded after the first `--extern` crate unless all
+  of its dependencies have reserved names (`core`, `alloc`, and
+  `compiler_builtins`).
+- **Native libraries.** `#[link]` directives, crate-local or from an
+  `--extern` crate, are refused unless `--allow-pruned-native-libraries` is
+  passed; then `configuration.pruned_native_libraries` records them. Calls
+  into foreign functions still require `--assume-stub`.
+- **Interactions.** `--extern` cannot be combined with
+  `--allow-foreign-exports`, whose C type-alias tags trust any external
+  crate named `libc`, and receipt inspection refuses the combination. A
+  diagnostic that points into an `--extern` crate makes `rustc` probe that
+  crate's sources for a snippet at whatever path it was built at; with
+  `--extern`, capture answers any undeclared text read as such a probe (no
+  bytes are returned, and a read that defines the crate's contents fails
+  to compile without them). If the sysroot ships `rustc-dev`, an `--extern`
+  crate that depends on one of its proc-macro crates makes `rustc` load
+  that toolchain-provided library while loading crates, before capture
+  refuses the dependency.
+
+Receipt inspection validates both fields, requires the matching assumption in
+`assumptions`, and `cargo anneal inspect --diff` treats an added binding or a
+changed digest as Tier A. `cargo anneal verify` does not yet pass `--extern`
+and refuses a capture that reports either field. Two consequences follow from
+the design: updating a dependency changes its pinned digest even when the
+selected code never touched it, and a selected body may fold a constant or
+expand a declarative macro from a pinned crate. In both cases verification
+still covers exactly the MIR that `rustc` compiled. A crate that wants no
+pinned dependencies can move the dependency-using modules behind a Cargo
+feature or into a separate crate.
+
 ## 2. Repository CI boundary enforcement (`anneal-audit`)
 
 [`trusted/audit/`](../trusted/audit) implements the CI gatekeeper

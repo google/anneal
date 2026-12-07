@@ -417,6 +417,15 @@ pub struct Configuration {
     /// default Rust-only captures keep their exact manifest bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_foreign_exports: bool,
+    /// SHA-256 digest of each `--extern` artifact loaded by the compilation
+    /// (`name -> sha256`). Omitted when empty so captures without `--extern`
+    /// keep their exact manifest bytes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub externs: BTreeMap<String, String>,
+    /// True only when `--allow-pruned-native-libraries` admitted crate-local
+    /// or `--extern` `#[link]` native-library directives. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pruned_native_libraries: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

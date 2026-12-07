@@ -1209,6 +1209,37 @@ pub fn diff_receipts(
                 "target stdlib crate configuration changed",
             );
         }
+        // Adding an `--extern` binding or changing a pinned digest changes
+        // what the compilation could depend on (Tier A); retiring bindings or
+        // native-library admission only narrows it (Tier B).
+        if b.externs != h.externs {
+            let fmt = |m: &BTreeMap<String, String>| {
+                m.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",")
+            };
+            let added = h.externs.iter().any(|(k, v)| b.externs.get(k) != Some(v));
+            push(
+                &mut changes,
+                if added { DiffTier::TierA } else { DiffTier::TierB },
+                "configuration.externs",
+                fmt(&b.externs),
+                fmt(&h.externs),
+                if added {
+                    "--extern artifact added or its pinned digest changed"
+                } else {
+                    "--extern artifact retired"
+                },
+            );
+        }
+        if b.pruned_native_libraries != h.pruned_native_libraries {
+            push(
+                &mut changes,
+                if h.pruned_native_libraries { DiffTier::TierA } else { DiffTier::TierB },
+                "configuration.pruned_native_libraries",
+                b.pruned_native_libraries.to_string(),
+                h.pruned_native_libraries.to_string(),
+                "native-library directive admission changed",
+            );
+        }
         if b.mir_preserve_ub != h.mir_preserve_ub {
             push(
                 &mut changes,

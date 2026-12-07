@@ -29,14 +29,14 @@ use rustc_middle::mir;
 use rustc_middle::ty::TyCtxt;
 use rustc_middle::util::Providers;
 use rustc_session::EarlyDiagCtxt;
-use rustc_session::config::{CrateType, OptLevel, Options};
-use rustc_span::def_id::{DefId, LOCAL_CRATE, LocalDefId};
+use rustc_session::config::{CrateType, ExternLocation, Externs, OptLevel, Options};
+use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_span::hygiene::{ExpnData, ExpnKind, LocalExpnId, MacroKind};
 use rustc_span::source_map::{FileLoader, RealFileLoader};
 use rustc_span::{DUMMY_SP, Symbol, kw, sym};
 use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 
-use crate::{Args, Failure, ctfe, identity, ir};
+use crate::{Args, DeclaredExtern, Failure, ctfe, identity, ir};
 
 use super::lowering::collect;
 use super::scope::callable;
@@ -100,6 +100,11 @@ pub(super) struct RecordingLoader {
     /// snippet probe for an imported standard-library source (see
     /// [`Self::is_snippet_probe`]), never an input of this compilation.
     pub(super) snippet_roots: Vec<PathBuf>,
+    /// Set when `--extern` crates are declared: their imported sources keep
+    /// whatever (absolute or relative) paths they were built at, so every
+    /// undeclared text read is answered as a snippet probe (see
+    /// [`Self::is_snippet_probe`]).
+    pub(super) all_text_probes: bool,
 }
 
 impl RecordingLoader {
@@ -121,6 +126,7 @@ impl RecordingLoader {
             allowed,
             directories,
             snippet_roots,
+            all_text_probes: false,
         }
     }
 
@@ -155,6 +161,9 @@ impl RecordingLoader {
     /// [`snippet_roots`], so the component-wise prefix test compares like
     /// with like.
     pub(super) fn is_snippet_probe(&self, path: &Path) -> bool {
+        if self.all_text_probes {
+            return true;
+        }
         if !path.is_absolute() {
             return false;
         }
@@ -316,6 +325,7 @@ pub(crate) struct CaptureArtifacts {
 pub(super) struct Callbacks<'a> {
     pub(super) args: &'a Args,
     pub(super) declared_env: &'a BTreeMap<String, String>,
+    pub(super) declared_externs: &'a BTreeMap<String, DeclaredExtern>,
     pub(super) verified_sysroot: &'a Path,
     pub(super) verified_compiler: &'a identity::VerifiedCompiler,
     pub(super) scope: &'a ir::Scope,
@@ -337,11 +347,24 @@ impl rustc_driver::Callbacks for Callbacks<'_> {
             self.args.panic.into(),
             self.args.overflow_checks,
             FeaturePolicy::of(self.args),
+            self.declared_externs,
         ) {
             if let Ok(mut reads) = self.reads.lock() {
                 reads.tool_errors.push(reason.clone());
             }
             EarlyDiagCtxt::new(config.opts.error_format).early_fatal(reason);
+        }
+        // Load every declared `--extern` even if nothing names it, so each
+        // artifact passes the metadata admission gates in
+        // `verify_sysroot_only_crates` rather than silently going unchecked.
+        if !self.declared_externs.is_empty() {
+            let mut forced = BTreeMap::new();
+            for (name, entry) in config.opts.externs.iter() {
+                let mut entry = entry.clone();
+                entry.force = true;
+                forced.insert(name.clone(), entry);
+            }
+            config.opts.externs = Externs::new(forced);
         }
         // Populate `rustc`'s logical compile-time environment directly instead
         // of mutating process environment variables or passing `--env-set`
@@ -361,11 +384,20 @@ impl rustc_driver::Callbacks for Callbacks<'_> {
         // the sysroot pinned above (following one symlink). Use the session
         // value rather than recomputing it so the roots match the decoder's
         // names. See `snippet_roots` and `RecordingLoader::is_snippet_probe`.
-        config.file_loader = Some(Box::new(RecordingLoader::new(
+        //
+        // An `--extern` crate's imported sources keep whatever paths it was
+        // built at (absolute or relative), so with `--extern` every
+        // undeclared text read is answered as a snippet probe. That stays
+        // sound for the reason `is_snippet_probe` gives: no bytes are
+        // returned, and every read that defines this crate's contents fails
+        // to compile on `NotFound`.
+        let mut loader = RecordingLoader::new(
             self.reads.clone(),
             self.args.source_file.iter().cloned().collect(),
             snippet_roots(config.opts.real_rust_source_base_dir.as_deref()),
-        )));
+        );
+        loader.all_text_probes = !self.declared_externs.is_empty();
+        config.file_loader = Some(Box::new(loader));
     }
 
     fn after_crate_root_parsing(
@@ -421,15 +453,7 @@ impl rustc_driver::Callbacks for Callbacks<'_> {
     }
 
     fn after_analysis<'tcx>(&mut self, _: &interface::Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
-        self.result = Some(collect(
-            tcx,
-            self.args,
-            self.declared_env,
-            self.verified_sysroot,
-            self.verified_compiler,
-            self.scope,
-            &self.reads,
-        ));
+        self.result = Some(collect(tcx, self));
         // Continue through metadata/object emission and rustc's final check.
         // A candidate manifest is published only after the session returns
         // successfully, so errors after this callback still prohibit capture.
@@ -1181,21 +1205,56 @@ pub(super) fn validate_profile_options(opts: &Options, expected_overflow_checks:
     Ok(opt_level)
 }
 
+/// Require the session's `--extern` entries to be exactly the declared ones,
+/// each bound to its single staged artifact (by canonical path and inode).
+/// With nothing declared, any `--extern` is refused.
+pub(super) fn validate_session_externs(
+    opts: &Options,
+    declared_externs: &BTreeMap<String, DeclaredExtern>,
+) -> Result<(), String> {
+    let mut seen = 0;
+    for (name, entry) in opts.externs.iter() {
+        let Some(expected) = declared_externs.get(name) else {
+            return Err(format!("undeclared external crate flag `--extern {name}` is forbidden"));
+        };
+        let ExternLocation::ExactPaths(paths) = &entry.location else {
+            return Err(format!("--extern `{name}` must bind an exact artifact path"));
+        };
+        let mut paths = paths.iter();
+        let (Some(path), None) = (paths.next(), paths.next()) else {
+            return Err(format!("--extern `{name}` must bind exactly one artifact path"));
+        };
+        let path = path.canonicalized();
+        if path != expected.path.as_path()
+            || identity::regular_file_dev_ino(path).ok() != Some(expected.dev_ino)
+        {
+            return Err(format!("compiler session --extern `{name}` is not the staged artifact"));
+        }
+        seen += 1;
+    }
+    if seen != declared_externs.len() {
+        return Err("compiler session dropped a declared --extern artifact".into());
+    }
+    Ok(())
+}
+
 pub(super) fn validate_compiler_options(
     opts: &Options,
     expected_crate_type: ir::CrateType,
     expected_panic: ir::PanicStrategy,
     expected_overflow_checks: bool,
     features: FeaturePolicy<'_>,
+    declared_externs: &BTreeMap<String, DeclaredExtern>,
 ) -> Result<(), String> {
     if opts.sysroot.explicit.is_none() {
         return Err("explicit --sysroot is required during capture".into());
     }
-    if opts.externs.iter().next().is_some() {
-        return Err("external crate flags (--extern) are forbidden during capture".into());
-    }
+    validate_session_externs(opts, declared_externs)?;
     if !opts.search_paths.is_empty() {
         return Err("library search path flags (-L) are forbidden during capture".into());
+    }
+    if !opts.libs.is_empty() {
+        return Err("native library link flags (-l) are forbidden during capture".into());
     }
     let expected_rustc_ct = rustc_crate_type(expected_crate_type);
     if opts.crate_types.as_slice() != [expected_rustc_ct] {
@@ -1331,13 +1390,23 @@ pub(super) fn parsed_crate_type_attr_admitted(types: &[CrateType], expected: Cra
 }
 
 /// Defense-in-depth sysroot-only and no-proc-macro gate run in
-/// `after_analysis`.
+/// `after_analysis`, extended to declared `--extern` crates. Returns the
+/// `CrateNum`s loaded from declared `--extern` artifacts.
+///
+/// Each declared artifact must load as its own crate (matched to its staged
+/// inode) and pass the same proc-macro/dylib checks as sysroot crates. Its
+/// metadata crate name may not be one of the reserved or listed
+/// standard-library crate names (`crate::RESERVED_OR_SYSROOT_CRATE_NAMES`), so
+/// name-keyed sysroot checks (such as `extract::core_or_alloc_def_path` and the
+/// `std` allocator exemption) still mean the authenticated sysroot crate. It
+/// may not be a compiler, panic, or profiler runtime or define a language item.
 pub(super) fn verify_sysroot_only_crates(
     tcx: TyCtxt<'_>,
     sysroot: &Path,
     target: &str,
     expected_crate_type: ir::CrateType,
-) -> Result<(), Failure> {
+    declared_externs: &BTreeMap<String, DeclaredExtern>,
+) -> Result<BTreeSet<CrateNum>, Failure> {
     let crate_types = tcx.crate_types();
     let expected_rustc_ct = rustc_crate_type(expected_crate_type);
     if crate_types != [expected_rustc_ct] {
@@ -1359,12 +1428,16 @@ pub(super) fn verify_sysroot_only_crates(
     if tcx.proc_macro_decls_static(()).is_some() {
         return Err(Failure::unsupported("proc-macro declarations are unsupported during capture"));
     }
-    if tcx.sess.opts.externs.iter().next().is_some() || !tcx.sess.opts.search_paths.is_empty() {
+    validate_session_externs(&tcx.sess.opts, declared_externs).map_err(Failure::tool)?;
+    if !tcx.sess.opts.search_paths.is_empty() || !tcx.sess.opts.libs.is_empty() {
         return Err(Failure::tool(
-            "external crate flags and search paths are forbidden during capture",
+            "library search paths (-L) and native library flags (-l) are forbidden during capture",
         ));
     }
     let allowed_ids = collect_sysroot_lib_identities(sysroot, target)?;
+    let declared_by_id = index_declared_externs(declared_externs, &allowed_ids)?;
+    let mut declared_cnums = BTreeSet::new();
+    let mut sysroot_crates = Vec::new();
     for &cnum in tcx.crates(()) {
         let crate_name = tcx.crate_name(cnum);
         let dep_kind = tcx.crate_dep_kind(cnum);
@@ -1376,21 +1449,186 @@ pub(super) fn verify_sysroot_only_crates(
                 paths.push(path.as_path());
             }
         }
-        admit_external_crate(
-            &ExternalCrate {
-                name: crate_name.as_str(),
-                macros_only: dep_kind.macros_only(),
-                has_rlib: source.rlib.is_some(),
-                has_dylib: source.dylib.is_some(),
-                has_sdylib: source.sdylib_interface.is_some(),
-                paths: &paths,
-            },
-            expected_crate_type == ir::CrateType::Bin,
-            &allowed_ids,
-            identity::regular_file_dev_ino,
-        )?;
+        let external = ExternalCrate {
+            name: crate_name.as_str(),
+            macros_only: dep_kind.macros_only(),
+            has_rlib: source.rlib.is_some(),
+            has_dylib: source.dylib.is_some(),
+            has_sdylib: source.sdylib_interface.is_some(),
+            paths: &paths,
+        };
+        let declared = paths
+            .first()
+            .and_then(|path| identity::regular_file_dev_ino(path).ok())
+            .and_then(|id| declared_by_id.get(&id));
+        if let Some(ext) = declared {
+            let is_runtime = tcx.is_compiler_builtins(cnum)
+                || tcx.is_panic_runtime(cnum)
+                || tcx.is_profiler_runtime(cnum);
+            admit_declared_extern(
+                &external,
+                is_runtime,
+                ext.dev_ino,
+                identity::regular_file_dev_ino,
+            )?;
+            declared_cnums.insert(cnum);
+        } else {
+            admit_external_crate(
+                &external,
+                expected_crate_type == ir::CrateType::Bin,
+                &allowed_ids,
+                identity::regular_file_dev_ino,
+            )?;
+            sysroot_crates.push((cnum, crate_name));
+        }
+    }
+    let sysroot_crates: Vec<(CrateNum, &str)> =
+        sysroot_crates.iter().map(|(cnum, name)| (*cnum, name.as_str())).collect();
+    check_extern_crate_graph(
+        declared_externs.len(),
+        &declared_cnums,
+        &sysroot_crates,
+        tcx.lang_items().iter().map(|(lang_item, def_id)| (lang_item, def_id.krate)),
+    )?;
+    Ok(declared_cnums)
+}
+
+/// Map each declared `--extern` by its staged inode, refusing one whose
+/// caller-supplied path is itself a target sysroot artifact.
+pub(super) fn index_declared_externs<'a>(
+    declared_externs: &'a BTreeMap<String, DeclaredExtern>,
+    allowed_sysroot_ids: &BTreeSet<identity::DevIno>,
+) -> Result<BTreeMap<identity::DevIno, &'a DeclaredExtern>, Failure> {
+    let mut by_id = BTreeMap::new();
+    for (name, ext) in declared_externs {
+        if allowed_sysroot_ids.contains(&ext.source_dev_ino) {
+            return Err(Failure::unsupported(format!(
+                "--extern `{name}` cannot name a target sysroot artifact"
+            )));
+        }
+        by_id.insert(ext.dev_ino, ext);
+    }
+    Ok(by_id)
+}
+
+/// Admission for a crate loaded from a declared `--extern` artifact: the
+/// checks [`admit_external_crate`] applies to sysroot crates, against its
+/// staged inode, plus a non-reserved metadata crate name and no runtime role.
+pub(super) fn admit_declared_extern<F>(
+    krate: &ExternalCrate<'_>,
+    is_runtime: bool,
+    staged_id: identity::DevIno,
+    stat_dev_ino: F,
+) -> Result<(), Failure>
+where
+    F: Fn(&Path) -> io::Result<identity::DevIno>,
+{
+    if crate::RESERVED_OR_SYSROOT_CRATE_NAMES.contains(&krate.name) {
+        return Err(Failure::unsupported(format!(
+            "--extern crate cannot use reserved or sysroot crate name `{}`",
+            krate.name
+        )));
+    }
+    if is_runtime {
+        return Err(Failure::unsupported(format!(
+            "--extern crate `{}` cannot be a compiler, panic, or profiler runtime",
+            krate.name
+        )));
+    }
+    admit_external_crate(krate, false, &BTreeSet::from([staged_id]), stat_dev_ino)
+}
+
+/// Sysroot crates whose dependencies all have reserved names (`core` has
+/// none; `compiler_builtins` depends on `core`; `alloc` on `core` and
+/// `compiler_builtins`), so none of them can depend on an `--extern` crate.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/Cargo.toml
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/Cargo.toml#L17-L19
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/compiler-builtins/compiler-builtins/Cargo.toml#L30-L31
+const SYSROOT_CRATES_WITH_RESERVED_DEPS: &[&str] = &["core", "compiler_builtins", "alloc"];
+
+/// Crate-graph checks once every loaded crate is admitted: each declared
+/// `--extern` loaded as its own crate, none defines a language item, and no
+/// sysroot crate can have bound one of its dependencies to an `--extern`
+/// crate (which would let an `--extern` artifact replace a sysroot crate's
+/// private dependency, such as `libc`).
+///
+/// `rustc` resolves a dependency of a crate being loaded either to an
+/// already-registered crate with the same name and SVH (`existing_match`, or
+/// the same check in `load`) or by searching library paths, which never
+/// include `--extern` artifacts for dependencies (`exact_paths` is filled
+/// only when `hash.is_none()`) and, with `-L` forbidden, cover only the
+/// sysroot. Crate numbers are allocated in registration order, and a crate's
+/// number is allocated immediately before its dependencies are resolved. So
+/// a sysroot crate can depend on an `--extern` crate only if its number is
+/// larger. Crates `rustc` loads with the standard library precede every
+/// `--extern`; a later sysroot crate is admitted only if all its
+/// dependencies have reserved names, which no `--extern` crate may have.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_metadata/src/creader.rs#L206-L227
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_metadata/src/creader.rs#L557-L575
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_metadata/src/creader.rs#L597-L645
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_metadata/src/creader.rs#L867-L892
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_metadata/src/locator.rs#L323-L333
+pub(super) fn check_extern_crate_graph(
+    declared_count: usize,
+    extern_cnums: &BTreeSet<CrateNum>,
+    sysroot_crates: &[(CrateNum, &str)],
+    lang_items: impl IntoIterator<Item = (LangItem, CrateNum)>,
+) -> Result<(), Failure> {
+    if extern_cnums.len() != declared_count {
+        return Err(Failure::unsupported(
+            "a declared --extern artifact was not loaded as its own crate (it duplicates another \
+             loaded crate) and cannot be checked",
+        ));
+    }
+    if let Some((lang_item, _)) =
+        lang_items.into_iter().find(|(_, krate)| extern_cnums.contains(krate))
+    {
+        return Err(Failure::unsupported(format!(
+            "--extern crate defines language item {lang_item:?}"
+        )));
+    }
+    let Some(&first_extern) = extern_cnums.first() else {
+        return Ok(());
+    };
+    for &(cnum, name) in sysroot_crates {
+        if cnum > first_extern && !SYSROOT_CRATES_WITH_RESERVED_DEPS.contains(&name) {
+            return Err(Failure::unsupported(format!(
+                "sysroot crate `{name}` was loaded after an --extern crate and could depend on \
+                 it; load the sysroot crates that use it before any --extern crate"
+            )));
+        }
     }
     Ok(())
+}
+
+/// Policy for the library selected-unit capabilities `--extern` and
+/// `--allow-pruned-native-libraries`. Native-library directives (crate-local
+/// `#[link]` or `-l`, or those of an `--extern` crate) carry unmodeled
+/// link-time obligations, so they need the explicit opt-in. Returns whether
+/// such directives were admitted, as recorded in
+/// `configuration.pruned_native_libraries`.
+pub(super) fn check_extern_capabilities(
+    selected_lib: bool,
+    has_externs: bool,
+    allow_native: bool,
+    local_native: bool,
+    extern_native: bool,
+) -> Result<bool, Failure> {
+    if (has_externs || allow_native) && !selected_lib {
+        return Err(Failure::unsupported(
+            "--extern and --allow-pruned-native-libraries require a library selected-unit capture",
+        ));
+    }
+    if local_native && !allow_native {
+        return Err(Failure::unsupported("crate-local native libraries are unsupported"));
+    }
+    if extern_native && !allow_native {
+        return Err(Failure::unsupported(
+            "--extern crate native libraries are unsupported without \
+             --allow-pruned-native-libraries",
+        ));
+    }
+    Ok(local_native || extern_native)
 }
 
 /// Verify that the active compiler session's logical sysroot matches the
@@ -1968,9 +2206,32 @@ pub(super) fn check_current_inputs(reads: &Reads) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Re-read both the caller's and the staged copy of every `--extern` artifact
+/// after compilation and require each to keep its inode and SHA-256.
+pub(super) fn check_current_externs(
+    declared_externs: &BTreeMap<String, DeclaredExtern>,
+) -> Result<(), Failure> {
+    for (name, ext) in declared_externs {
+        for (path, expected_id) in
+            [(&ext.path, ext.dev_ino), (&ext.source_path, ext.source_dev_ino)]
+        {
+            let (bytes, id) =
+                identity::read_regular_file_with_dev_ino(path).map_err(Failure::io)?;
+            if id != expected_id || identity::sha256_bytes(&bytes) != ext.sha256 {
+                return Err(Failure::unsupported(format!(
+                    "--extern `{name}` artifact changed during capture: {}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn run(
     args: &Args,
     declared_env: &BTreeMap<String, String>,
+    declared_externs: &BTreeMap<String, DeclaredExtern>,
     verified_sysroot: &Path,
     verified_compiler: &identity::VerifiedCompiler,
 ) -> Result<CaptureArtifacts, Failure> {
@@ -2074,10 +2335,16 @@ pub(crate) fn run(
         compiler_args.push(format!("--cfg={cfg}"));
     }
     validate_compiler_args(&compiler_args)?;
+    // Added after `validate_compiler_args`, which refuses caller-supplied
+    // `--extern`; each binding names the private staged copy.
+    for (name, ext) in declared_externs {
+        compiler_args.push(format!("--extern={name}={}", compiler_path(&ext.path)?));
+    }
     let reads = Arc::new(Mutex::new(Reads::default()));
     let mut callbacks = Callbacks {
         args,
         declared_env,
+        declared_externs,
         verified_sysroot,
         verified_compiler,
         scope: &scope,
@@ -2117,6 +2384,7 @@ pub(crate) fn run(
         return Err(Failure::unsupported("compiler inputs changed after the analysis snapshot"));
     }
     check_current_inputs(&reads)?;
+    check_current_externs(declared_externs)?;
     ctfe::finalize_and_check(args.stdlib_crate.map(Into::into))?;
     let _ =
         verify_session_sysroot(verified_sysroot, verified_sysroot, verified_compiler.sysroot_id)?;

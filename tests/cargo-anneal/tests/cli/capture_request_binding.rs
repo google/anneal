@@ -261,5 +261,15 @@ fn capture_manifest_schema_config_and_source_binding_rejections() {
     for cfg in r#""crate_name":"wrong"|"crate_type":"bin"|"panic":"abort"|"overflow_checks":true|"target":"aarch64-unknown-linux-gnu"|"edition":"2021"|"cfg":["x"]|"env":{"K":"V"}"#.split('|') {
         bad(&Cap::json(5, true, 1, &format!(",{cfg}"), sc, ""), diff);
     }
+    // `cargo anneal verify` never requests `--extern` or
+    // `--allow-pruned-native-libraries`, so a capture reporting either is
+    // refused.
+    let digest = "a".repeat(64);
+    for cfg in [
+        format!(r#""externs":{{"dep":"{digest}"}}"#),
+        r#""pruned_native_libraries":true"#.to_owned(),
+    ] {
+        bad(&Cap::json(5, true, 1, &format!(",{cfg}"), sc, ""), diff);
+    }
     assert!(!e.0.path().join("lean.ran").exists());
 }

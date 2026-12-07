@@ -65,6 +65,47 @@ pub const UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION: &str = "--allow-stdlib-crate 
     pinned stdlib feature allowlist, crate-local #[lang] items, reduced whole-crate CTFE \
     seeding, and metadata-only capture without authenticating that the crate sources match \
     the pinned Rust sysroot";
+/// Static assumption `cargo anneal verify` records when
+/// `configuration.externs` is non-empty. Captured MIR is the
+/// `Runtime(PostCleanup)` MIR passed to code generation, so the first clause
+/// is enforced by capture's MIR admission (which refuses calls, types, and
+/// drop glue outside the modeled sysroot surface); everything that shaped that
+/// MIR before it existed depends on the pinned artifacts.
+pub const PINNED_EXTERNS_ASSUMPTION: &str = "external crates supplied via --extern are \
+    pinned by the SHA-256 digests in configuration.externs; verified MIR contains no modeled \
+    runtime calls, types, or drop glue from them except --assume-stub targets and unreachable \
+    diverging calls, but compile-time macro expansion, name resolution, trait selection, \
+    constant evaluation, and link-time effects (such as .init_array constructors or .globl \
+    symbol definitions) depend on those pinned artifacts and are not verified";
+/// Static assumption `cargo anneal verify` records when
+/// `configuration.pruned_native_libraries` is true.
+pub const PRUNED_NATIVE_LIBRARIES_ASSUMPTION: &str = "crate-local or --extern #[link] native \
+    libraries were admitted by --allow-pruned-native-libraries; verified MIR reaches foreign \
+    functions only through --assume-stub targets or unreachable diverging calls, and the \
+    libraries' link-time and load-time effects (such as .init_array constructors or .globl \
+    symbol interposition) are not verified";
+/// Crate names an `--extern` binding may not use, kept in lockstep with
+/// `anneal-rustc-capture`'s `RESERVED_OR_SYSROOT_CRATE_NAMES` (checked by
+/// test).
+pub const RESERVED_OR_SYSROOT_CRATE_NAMES: &[&str] = &[
+    "core",
+    "std",
+    "alloc",
+    "proc_macro",
+    "test",
+    "compiler_builtins",
+    "panic_unwind",
+    "panic_abort",
+    "unwind",
+    "profiler_builtins",
+    "std_detect",
+    "rustc_std_workspace_core",
+    "rustc_std_workspace_alloc",
+    "rustc_std_workspace_std",
+    "self",
+    "super",
+    "crate",
+];
 const ALLOWED_SANDBOXES: &[&str] = &["linux_bwrap", "linux_landlock_seccomp", "none"];
 const ALLOWED_FAILURE_REASONS: &[&str] = &["heartbeat_limit_exceeded", "recursion_depth_exceeded"];
 const ALLOWED_FOUNDATION_AXIOMS: &[&str] = &["Classical.choice", "Quot.sound", "propext"];
@@ -600,6 +641,10 @@ pub struct SuccessReceipt {
     pub allow_foreign_exports: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assumed_stubs: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub externs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pruned_native_libraries: bool,
     pub selected: Vec<ReceiptSelectedBody>,
     pub census: Vec<ReceiptCensusItem>,
     pub sources: Vec<ReceiptSourceIdentity>,
@@ -1422,6 +1467,45 @@ fn parse_success_receipt(
             return Err("field `/configuration/allow_foreign_exports` must be a boolean".into());
         }
     };
+    let mut externs = BTreeMap::new();
+    if let Some(obj) = cfg.opt_obj("externs")? {
+        if obj.is_empty() {
+            violations.push("`/configuration/externs` must be omitted rather than empty".into());
+        }
+        for (name, digest) in obj {
+            let mut chars = name.chars();
+            let valid_name = name != "_"
+                && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !RESERVED_OR_SYSROOT_CRATE_NAMES.contains(&name.as_str());
+            let digest = digest.as_str().filter(|d| is_sha256_hex(d));
+            if !valid_name || digest.is_none() {
+                violations.push(format!(
+                    "`/configuration/externs` entry `{name}` must map a non-reserved crate \
+                     identifier to a lowercase SHA-256 hex digest"
+                ));
+            }
+            externs.insert(name.clone(), digest.unwrap_or_default().to_owned());
+        }
+    }
+    let pruned_native_libraries = match cfg.get("pruned_native_libraries") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => {
+            violations
+                .push("`/configuration/pruned_native_libraries` must be omitted or true".into());
+            false
+        }
+    };
+    if (!externs.is_empty() || pruned_native_libraries)
+        && (scope_kind != "selected_unit" || crate_type != "lib" || stdlib_crate.is_some())
+    {
+        violations.push(
+            "`/configuration/externs` and `/configuration/pruned_native_libraries` require a \
+             `selected_unit` `lib` capture without `stdlib_crate`"
+                .into(),
+        );
+    }
     cfg.collect_unrecognized(unknown);
 
     let timing_obj = root.req_obj("timing_ms")?;
@@ -1508,6 +1592,21 @@ fn parse_success_receipt(
     }
     if stdlib_crate.is_some() && allow_foreign_exports {
         violations.push("configuration.stdlib_crate excludes allow_foreign_exports".into());
+    }
+    if !externs.is_empty() && allow_foreign_exports {
+        violations.push("configuration.externs excludes allow_foreign_exports".into());
+    }
+    for (present, assumption, field) in [
+        (!externs.is_empty(), PINNED_EXTERNS_ASSUMPTION, "configuration.externs"),
+        (
+            pruned_native_libraries,
+            PRUNED_NATIVE_LIBRARIES_ASSUMPTION,
+            "configuration.pruned_native_libraries",
+        ),
+    ] {
+        if usize::from(present) != assumptions.iter().filter(|a| *a == assumption).count() {
+            violations.push(format!("`{field}` must match exactly one disclosing assumption"));
+        }
     }
     // FIXME: Interim cross-check requiring `configuration.stdlib_crate`
     // receipts to carry `unauthenticated_stdlib_crate` taint and its
@@ -2144,6 +2243,8 @@ fn parse_success_receipt(
         stdlib_crate,
         allow_foreign_exports,
         assumed_stubs: cfg_assumed_stubs,
+        externs,
+        pruned_native_libraries,
         selected,
         census,
         sources,

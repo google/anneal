@@ -5468,6 +5468,11 @@ fn run_capture_process(
         // a request that did not ask for it (or vice versa).
         || manifest.configuration.get("stdlib_crate").cloned()
             != compilation.stdlib_crate.map(|krate| json!(krate.as_str()))
+        // `cargo anneal verify` never passes `--extern` or
+        // `--allow-pruned-native-libraries` to capture, so a capture reporting
+        // either does not answer this request.
+        || manifest.configuration.get("externs").is_some()
+        || manifest.configuration.get("pruned_native_libraries").is_some()
     {
         return Err(error(
             "tool_failed",

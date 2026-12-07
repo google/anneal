@@ -9,24 +9,23 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
 };
 
 use rustc_hir::{LangItem, def::DefKind};
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::{
     FileName,
-    def_id::{LOCAL_CRATE, LocalDefId},
+    def_id::{CrateNum, LOCAL_CRATE, LocalDefId},
 };
 use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 
 use super::{
     driver::{
-        CaptureArtifacts, FeaturePolicy, OBSERVED_HOOK, Reads, check_allowed_features,
-        check_current_inputs, check_env_depinfo, check_no_ambient_builtin_macros,
-        check_no_cfg_miri, check_no_custom_allocator, check_stdlib_capability,
-        manifest_source_files, validate_allow_features_option, verified_profile_config,
-        verify_session_sysroot, verify_sysroot_only_crates,
+        Callbacks, CaptureArtifacts, FeaturePolicy, OBSERVED_HOOK, check_allowed_features,
+        check_current_inputs, check_env_depinfo, check_extern_capabilities,
+        check_no_ambient_builtin_macros, check_no_cfg_miri, check_no_custom_allocator,
+        check_stdlib_capability, manifest_source_files, validate_allow_features_option,
+        verified_profile_config, verify_session_sysroot, verify_sysroot_only_crates,
     },
     scope::{
         CallableCollisionIndex, ExclusionIndex, MAX_CALLED_INSTANCES, MAX_INSTANTIATION_DEPTH,
@@ -34,7 +33,7 @@ use super::{
         check_admitted_nominal_collisions, check_stub_hir_attrs, required, whole_crate_item,
     },
 };
-use crate::{Args, Failure, ctfe, extract, identity, ir, mono, tripwires};
+use crate::{DeclaredExtern, Failure, ctfe, extract, identity, ir, mono, tripwires};
 
 pub(super) struct CrateAdmissionConfig<'a> {
     pub(super) expected_overflow_checks: bool,
@@ -45,6 +44,7 @@ pub(super) struct CrateAdmissionConfig<'a> {
     pub(super) requested_panic: ir::PanicStrategy,
     pub(super) stdlib_crate: Option<ir::StdlibCrate>,
     pub(super) scope: Option<&'a ir::Scope>,
+    pub(super) declared_externs: &'a BTreeMap<String, DeclaredExtern>,
     pub(super) feature_policy: FeaturePolicy<'a>,
 }
 
@@ -53,6 +53,7 @@ pub(super) struct AdmittedCrate {
     pub(super) sysroot: PathBuf,
     pub(super) has_local_panic_handler: bool,
     pub(super) observed_features: super::driver::ObservedFeatures,
+    pub(super) extern_cnums: BTreeSet<CrateNum>,
 }
 
 /// Run the crate-level admission guards shared by concrete capture and generic
@@ -89,7 +90,13 @@ pub(super) fn verify_crate_admission(
             cfg.requested_panic.as_str()
         )));
     }
-    verify_sysroot_only_crates(tcx, cfg.verified_sysroot, cfg.target, cfg.requested_crate_type)?;
+    let extern_cnums = verify_sysroot_only_crates(
+        tcx,
+        cfg.verified_sysroot,
+        cfg.target,
+        cfg.requested_crate_type,
+        cfg.declared_externs,
+    )?;
     validate_allow_features_option(&tcx.sess.opts, cfg.feature_policy).map_err(Failure::tool)?;
     check_no_cfg_miri(tcx.sess.config.iter().map(|(name, _)| name.as_str()))
         .map_err(Failure::unsupported)?;
@@ -138,7 +145,7 @@ pub(super) fn verify_crate_admission(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/mod.rs#L350-L407
     let observed_features =
         check_allowed_features(tcx, cfg.feature_policy).map_err(Failure::unsupported)?;
-    Ok(AdmittedCrate { profile, sysroot, has_local_panic_handler, observed_features })
+    Ok(AdmittedCrate { profile, sysroot, has_local_panic_handler, observed_features, extern_cnums })
 }
 
 /// Validated crate-level facts returned by [`verify_session_crate_admission`]
@@ -288,6 +295,7 @@ pub(crate) fn verify_session_crate_admission(
             requested_panic,
             stdlib_crate: None,
             scope: None,
+            declared_externs: &BTreeMap::new(),
             feature_policy: FeaturePolicy::Normal(&[]),
         },
     )
@@ -350,34 +358,36 @@ pub(crate) fn finalize_session_ctfe_audit(tcx: TyCtxt<'_>) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn collect(
-    tcx: TyCtxt<'_>,
-    args: &Args,
-    declared_env: &BTreeMap<String, String>,
-    verified_sysroot: &Path,
-    verified_compiler: &identity::VerifiedCompiler,
-    scope: &ir::Scope,
-    reads: &Arc<Mutex<Reads>>,
-) -> Result<CaptureArtifacts, Failure> {
+pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArtifacts, Failure> {
+    let Callbacks {
+        args, declared_env, declared_externs, verified_sysroot, verified_compiler, ..
+    } = *ctx;
+    let (scope, reads) = (ctx.scope, &ctx.reads);
     let requested_crate_type: ir::CrateType = args.crate_type.into();
     let requested_panic: ir::PanicStrategy = args.panic.into();
     let stdlib_crate = args.stdlib_crate.map(ir::StdlibCrate::from);
     let feature_policy = FeaturePolicy::of(args);
-    let AdmittedCrate { profile, sysroot, has_local_panic_handler, observed_features } =
-        verify_crate_admission(
-            tcx,
-            &CrateAdmissionConfig {
-                expected_overflow_checks: args.overflow_checks,
-                verified_sysroot,
-                verified_sysroot_id: verified_compiler.sysroot_id,
-                target: &args.target,
-                requested_crate_type,
-                requested_panic,
-                stdlib_crate,
-                scope: Some(scope),
-                feature_policy,
-            },
-        )?;
+    let AdmittedCrate {
+        profile,
+        sysroot,
+        has_local_panic_handler,
+        observed_features,
+        extern_cnums,
+    } = verify_crate_admission(
+        tcx,
+        &CrateAdmissionConfig {
+            expected_overflow_checks: args.overflow_checks,
+            verified_sysroot,
+            verified_sysroot_id: verified_compiler.sysroot_id,
+            target: &args.target,
+            requested_crate_type,
+            requested_panic,
+            stdlib_crate,
+            scope: Some(scope),
+            declared_externs,
+            feature_policy,
+        },
+    )?;
     let crate_facts = tripwires::CrateFacts {
         crate_name: &args.crate_name,
         crate_type: requested_crate_type,
@@ -1207,13 +1217,20 @@ pub(super) fn collect(
             extracted_ffi_exports.push(export);
         }
     }
-    // Belt-and-suspenders guard complementing `DefKind::ForeignMod`: refuse
-    // any crate carrying native-library link directives in crate metadata
-    // (such as item-less `#[link(name = ...)]` blocks or `-l` flags), since
-    // link-time native-library obligations are unmodeled in the scalar profile.
-    if !tcx.native_libraries(LOCAL_CRATE).is_empty() {
-        return Err(Failure::unsupported("crate-local native libraries are unsupported"));
-    }
+    // Belt-and-suspenders guard complementing `DefKind::ForeignMod`:
+    // native-library link directives in crate metadata (such as item-less
+    // `#[link(name = ...)]` blocks or `-l` flags) carry link-time obligations
+    // unmodeled in the scalar profile. Calls into foreign functions still
+    // require `--assume-stub` even when the directives are admitted.
+    let pruned_native_libraries = check_extern_capabilities(
+        matches!(scope, ir::Scope::SelectedUnit { .. })
+            && requested_crate_type == ir::CrateType::Lib
+            && stdlib_crate.is_none(),
+        !declared_externs.is_empty(),
+        args.allow_pruned_native_libraries,
+        !tcx.native_libraries(LOCAL_CRATE).is_empty(),
+        extern_cnums.iter().any(|&cnum| !tcx.native_libraries(cnum).is_empty()),
+    )?;
     for body in &bodies {
         body.collect_enum_ids(&mut admitted_enum_ids);
         body.collect_struct_ids(&mut admitted_struct_ids);
@@ -1390,6 +1407,11 @@ pub(super) fn collect(
                     &visible_param_owners,
                 ),
                 allow_foreign_exports: args.allow_foreign_exports,
+                externs: declared_externs
+                    .iter()
+                    .map(|(name, ext)| (name.clone(), ext.sha256.clone()))
+                    .collect(),
+                pruned_native_libraries,
             },
             source_files,
             census,

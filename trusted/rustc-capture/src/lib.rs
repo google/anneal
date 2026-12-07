@@ -47,6 +47,7 @@ mod tripwires;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
@@ -243,6 +244,23 @@ pub struct Args {
     /// `ffi_exports.json` and enforce foreign-entry contract obligations.
     #[arg(long, conflicts_with = "stdlib_crate")]
     allow_foreign_exports: bool,
+    /// Load a dependency artifact (`NAME=PATH`, `.rlib` or `.rmeta`) for a
+    /// library `--select` / `--instantiate` capture. The artifact is pinned by
+    /// SHA-256 in `configuration.externs`; captured MIR must still contain no
+    /// modeled calls, types, or drop glue from it.
+    #[arg(
+        long = "extern",
+        action = clap::ArgAction::Append,
+        value_name = "NAME=PATH",
+        value_parser = parse_extern_binding,
+        conflicts_with_all = ["scope", "stdlib_crate"]
+    )]
+    externs: Vec<(String, PathBuf)>,
+    /// Admit crate-local or `--extern` `#[link]` native-library directives in a
+    /// library `--select` / `--instantiate` capture, recorded as
+    /// `configuration.pruned_native_libraries`.
+    #[arg(long, conflicts_with_all = ["scope", "stdlib_crate"])]
+    allow_pruned_native_libraries: bool,
 }
 
 fn parse_nonzero_usize(raw: &str) -> Result<usize, String> {
@@ -282,6 +300,61 @@ fn parse_env_binding(raw: &str) -> Result<(String, String), String> {
         return Err("environment binding must not contain NUL bytes".to_owned());
     }
     Ok((key.to_owned(), value.to_owned()))
+}
+
+/// Crate names reserved by Rust or belonging to the standard library that an
+/// `--extern` binding or a loaded `--extern` crate's metadata may not use.
+/// This is a fixed list; other crate names (for example `libc`, `hashbrown`,
+/// or `memchr`) are allowed even if the sysroot also ships a crate by that
+/// name.
+/// Kept in lockstep with `cargo-anneal`'s receipt schema (checked by test).
+pub(crate) const RESERVED_OR_SYSROOT_CRATE_NAMES: &[&str] = &[
+    "core",
+    "std",
+    "alloc",
+    "proc_macro",
+    "test",
+    "compiler_builtins",
+    "panic_unwind",
+    "panic_abort",
+    "unwind",
+    "profiler_builtins",
+    "std_detect",
+    "rustc_std_workspace_core",
+    "rustc_std_workspace_alloc",
+    "rustc_std_workspace_std",
+    "self",
+    "super",
+    "crate",
+];
+
+fn parse_extern_binding(raw: &str) -> Result<(String, PathBuf), String> {
+    let Some((name, path)) = raw.split_once('=') else {
+        return Err(format!("expected NAME=PATH external crate binding, got {raw:?}"));
+    };
+    if path.is_empty() || path.contains('\0') {
+        return Err(format!("--extern path must be non-empty and NUL-free, got {raw:?}"));
+    }
+    let mut chars = name.chars();
+    let valid_ident = name != "_"
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid_ident || RESERVED_OR_SYSROOT_CRATE_NAMES.contains(&name) {
+        return Err(format!("invalid or reserved --extern crate name {name:?}"));
+    }
+    Ok((name.to_owned(), PathBuf::from(path)))
+}
+
+/// An `--extern` artifact after staging: `path` is a private read-only copy
+/// written from the exact bytes hashed into `sha256`, so `rustc` never reads
+/// the caller's (possibly mutable) `source_path`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeclaredExtern {
+    pub(crate) source_path: PathBuf,
+    pub(crate) source_dev_ino: identity::DevIno,
+    pub(crate) path: PathBuf,
+    pub(crate) dev_ino: identity::DevIno,
+    pub(crate) sha256: String,
 }
 
 impl Args {
@@ -343,6 +416,85 @@ impl Args {
             stubs.insert(raw.clone());
         }
         Ok(stubs)
+    }
+
+    /// Validate the `--extern` / `--allow-pruned-native-libraries` mode and
+    /// stage each `--extern` artifact: read it through one descriptor, hash
+    /// it, write a `0o444` copy into a fresh `0o700` directory (returned so it
+    /// outlives the compiler session), and re-read the copy to confirm the
+    /// digest and record its inode.
+    pub(crate) fn resolved_externs(
+        &self,
+    ) -> Result<(BTreeMap<String, DeclaredExtern>, Option<tempfile::TempDir>), Failure> {
+        use std::os::unix::fs::PermissionsExt;
+
+        if (!self.externs.is_empty() || self.allow_pruned_native_libraries)
+            && self.crate_type == CliCrateType::Bin
+        {
+            return Err(Failure::unsupported(
+                "--extern and --allow-pruned-native-libraries require --crate-type=lib",
+            ));
+        }
+        if self.externs.is_empty() {
+            return Ok((BTreeMap::new(), None));
+        }
+        // `ffi_exports` trusts C type aliases from any external crate named
+        // `libc`, which an `--extern` crate may legitimately be called.
+        if self.allow_foreign_exports {
+            return Err(Failure::unsupported(
+                "--extern cannot be combined with --allow-foreign-exports",
+            ));
+        }
+        let staging = tempfile::Builder::new()
+            .prefix("anneal-extern-stage-")
+            .tempdir()
+            .map_err(Failure::io)?;
+        fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))
+            .map_err(Failure::io)?;
+        let mut declared = BTreeMap::new();
+        for (name, source_path) in &self.externs {
+            if declared.contains_key(name) {
+                return Err(Failure::tool(format!("duplicate --extern binding for `{name}`")));
+            }
+            let ext = match source_path.extension().and_then(|e| e.to_str()) {
+                Some(ext @ ("rlib" | "rmeta")) if source_path.to_str().is_some() => ext,
+                _ => {
+                    return Err(Failure::unsupported(format!(
+                        "--extern `{name}` must name a UTF-8 `.rlib` or `.rmeta` path: {}",
+                        source_path.display()
+                    )));
+                }
+            };
+            let read = |path: &Path| {
+                identity::read_regular_file_with_dev_ino(path).map_err(|error| {
+                    Failure::tool(format!(
+                        "cannot read --extern `{name}` at {}: {error}",
+                        path.display()
+                    ))
+                })
+            };
+            let (bytes, source_dev_ino) = read(source_path)?;
+            let sha256 = identity::sha256_bytes(&bytes);
+            let staged = staging.path().join(format!("lib{name}.{ext}"));
+            fs::write(&staged, &bytes).map_err(Failure::io)?;
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o444)).map_err(Failure::io)?;
+            let path = fs::canonicalize(&staged).map_err(Failure::io)?;
+            let (staged_bytes, dev_ino) = read(&path)?;
+            if identity::sha256_bytes(&staged_bytes) != sha256 {
+                return Err(Failure::unsupported(format!(
+                    "staged --extern `{name}` digest disagreed with its source"
+                )));
+            }
+            let entry = DeclaredExtern {
+                source_path: source_path.clone(),
+                source_dev_ino,
+                path,
+                dev_ino,
+                sha256,
+            };
+            declared.insert(name.clone(), entry);
+        }
+        Ok((declared, Some(staging)))
     }
 }
 
@@ -525,6 +677,9 @@ fn resolve_input_paths(args: &mut Args, resolver: &mut InputResolver) -> Result<
     for path in &mut args.source_file {
         *path = resolver.canonicalize(path).map_err(Failure::io)?;
     }
+    for (_, path) in &mut args.externs {
+        *path = resolver.canonicalize(path).map_err(Failure::io)?;
+    }
     if let Some(source_root) = args.source_root.as_mut() {
         *source_root = resolver.canonicalize(source_root).map_err(Failure::io)?;
         if !source_root.is_dir() {
@@ -588,6 +743,7 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
     let resolved_stubs = args.resolved_assume_stubs()?;
     args.assume_stub = resolved_stubs.into_iter().collect();
     let declared_env = args.resolved_env()?;
+    let (declared_externs, _extern_staging) = args.resolved_externs()?;
     // Resolve explicit or packaged sysroot lexically (preserving virtual
     // symlink-forest layouts such as `<sysroot>/bin/rustc` beside
     // `<sysroot>/lib/rustlib`) and verify compiler identity and Linux driver
@@ -614,7 +770,7 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
     let verify_shard_plan =
         resolve_verify_shard_plan(args.verify_shard_plan.take(), &mut resolver)?;
     let capture::CaptureArtifacts { mut manifest, ffi_exports } =
-        capture::run(&args, &declared_env, &sysroot, &verified)?;
+        capture::run(&args, &declared_env, &declared_externs, &sysroot, &verified)?;
     let prepared_shards =
         shard::maybe_shard_manifest(&mut manifest, shard_config).map_err(Failure::tool)?;
     if let Some(ref plan_path) = verify_shard_plan {

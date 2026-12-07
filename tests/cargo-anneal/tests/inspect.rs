@@ -252,6 +252,8 @@ mod assume_stub_contract;
 mod cli_and_policy_gates;
 #[path = "inspect/correspondence_provenance.rs"]
 mod correspondence_provenance;
+#[path = "inspect/pinned_externs.rs"]
+mod pinned_externs;
 #[path = "inspect/pure_core_io_audit.rs"]
 mod pure_core_io_audit;
 #[path = "inspect/sharded_proof.rs"]

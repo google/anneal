@@ -19958,3 +19958,324 @@ fn profile_v2_admits_nested_wide_refs_and_owned_primitive_tuples_and_fails_close
         bad.assert_no_capture_artifacts();
     }
 }
+
+/// Compile `src` as an `rlib` (or `.rmeta` when `extra` asks for metadata
+/// only) named `name` against the pinned sysroot, for `--extern` fixtures.
+fn compile_extern_dep(dir: &Path, name: &str, src: &str, out: &str, extra: &[&str]) -> PathBuf {
+    let sysroot_dir = sysroot();
+    let rs = dir.join(format!("{name}_{out}.rs"));
+    std::fs::write(&rs, src).unwrap();
+    let artifact = dir.join(out);
+    let compile = Command::new(sysroot_dir.join("bin/rustc"))
+        .current_dir(dir)
+        .env("RUSTC_BOOTSTRAP", "1")
+        .arg(&rs)
+        .args(["--edition=2024", &format!("--crate-name={name}"), "--crate-type=rlib"])
+        .args(["--target=x86_64-unknown-linux-gnu", "-Cpanic=abort", "-L", &dir.to_string_lossy()])
+        .args(extra)
+        .arg("--sysroot")
+        .arg(&sysroot_dir)
+        .arg("-o")
+        .arg(&artifact)
+        .output()
+        .expect("run rustc for --extern fixture");
+    assert!(compile.status.success(), "compile {name} failed: {}", stderr(&compile));
+    artifact
+}
+
+fn extern_flag(name: &str, path: &Path) -> String {
+    format!("--extern={name}={}", path.display())
+}
+
+/// Run a library `--select` capture of `src` with `extra` flags.
+fn capture_with_externs(src: &str, select: &str, extra: &[String]) -> (Capture, Output) {
+    let fixture = Capture::new(src.as_bytes());
+    let out = fixture
+        .command()
+        .arg("--panic=abort")
+        .arg(format!("--select={select}"))
+        .args(extra)
+        .output()
+        .unwrap();
+    (fixture, out)
+}
+
+fn assert_extern_refusal(fixture: &Capture, out: &Output, needle: &str) {
+    assert_eq!(out.status.code(), Some(1), "{needle}: {out:?}");
+    let failure = status(out);
+    assert_ne!(failure["status"], "captured", "{needle}: {failure}");
+    assert!(
+        failure.to_string().contains(needle) || stderr(out).contains(needle),
+        "expected {needle:?} in {failure} / {}",
+        stderr(out)
+    );
+    fixture.assert_no_capture_artifacts();
+}
+
+const EXTERN_DEP_SRC: &str = "pub fn helper(x: u64) -> u64 { x.wrapping_add(1) }\n\
+    pub fn die() -> ! { loop {} }\n\
+    pub const DEP_CONST: u64 = 7;\n\
+    #[derive(Clone, Copy)]\n\
+    pub struct DepValue(pub u64);\n\
+    pub struct DepDrop(pub u64);\n\
+    impl Drop for DepDrop { fn drop(&mut self) {} }\n\
+    #[macro_export]\n\
+    macro_rules! dep_double { ($x:expr) => { $x.wrapping_mul(2) }; }\n";
+
+/// A multi-module library whose unselected module uses an `--extern` crate
+/// captures its selected pure-Rust roots, pinning the artifact's SHA-256 in
+/// `configuration.externs` (for both `.rlib` and `.rmeta`), while captures
+/// without `--extern` keep omitting the field.
+#[test]
+fn selected_unit_admits_pinned_extern_used_only_by_unselected_modules() {
+    let deps = tempfile::tempdir().unwrap();
+    let rlib = compile_extern_dep(deps.path(), "dep", EXTERN_DEP_SRC, "libdep.rlib", &[]);
+    let rmeta = compile_extern_dep(
+        deps.path(),
+        "dep",
+        EXTERN_DEP_SRC,
+        "libdep.rmeta",
+        &["--emit=metadata", "-Zalways-encode-mir"],
+    );
+    let src = "mod uses_dep {\n\
+            pub fn call(x: u64) -> u64 { dep::helper(x) + dep::DEP_CONST }\n\
+            pub fn hold(v: dep::DepValue) -> u64 { v.0 }\n\
+            pub fn drops(v: dep::DepDrop) -> u64 { let _d = v; 0 }\n\
+        }\n\
+        pub mod pure {\n\
+            pub fn selected(x: u64) -> u64 { x.wrapping_add(1) }\n\
+            pub fn folded() -> u64 { dep::DEP_CONST.wrapping_add(dep::dep_double!(3u64)) }\n\
+        }\n\
+        pub fn outer(x: u64) -> u64 { uses_dep::call(x) + uses_dep::hold(dep::DepValue(x)) }\n";
+    for artifact in [&rlib, &rmeta] {
+        let (fixture, out) =
+            capture_with_externs(src, "pure::selected", &[extern_flag("dep", artifact)]);
+        assert!(out.status.success(), "{}: {}", artifact.display(), stdout(&out));
+        let manifest = fixture.manifest();
+        let digest = sha256_hex(&std::fs::read(artifact).unwrap());
+        assert_eq!(manifest["configuration"]["externs"], serde_json::json!({ "dep": digest }));
+        assert!(manifest["configuration"].get("pruned_native_libraries").is_none(), "{manifest}");
+        assert_eq!(manifest["program"]["bodies"].as_array().unwrap().len(), 1, "{manifest}");
+    }
+    // Constants and declarative macros from the pinned crate are folded into
+    // the captured MIR before capture sees it.
+    let (fixture, out) = capture_with_externs(src, "pure::folded", &[extern_flag("dep", &rlib)]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert!(fixture.manifest()["configuration"]["externs"]["dep"].is_string());
+
+    // A diagnostic that points into the pinned crate's sources makes rustc
+    // probe them for a snippet; that probe is not a capture input, so the
+    // capture fails with the compiler's own error.
+    let (fixture, out) = capture_with_externs(
+        "pub fn selected(x: u64) -> u64 { x }\npub fn bad() -> u64 { dep::helper(true) }\n",
+        "selected",
+        &[extern_flag("dep", &rlib)],
+    );
+    assert_eq!(status(&out)["status"], "compiler_failed", "{}", stdout(&out));
+    assert!(stderr(&out).contains("dep_libdep.rlib.rs"), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("undeclared compiler read"), "{}", stderr(&out));
+    fixture.assert_no_capture_artifacts();
+
+    let (plain, out) = capture_with_externs(
+        "pub mod pure { pub fn selected(x: u64) -> u64 { x.wrapping_add(1) } }\n",
+        "pure::selected",
+        &[],
+    );
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert!(plain.manifest()["configuration"].get("externs").is_none());
+}
+
+/// Selected MIR that calls into, holds a type from, or drops a value from a
+/// pinned `--extern` crate stays refused by the MIR admission gates, while
+/// `--assume-stub` boundaries and diverging calls (lowered to unreachable
+/// `unsupported` terminators) are the only admitted contact points.
+#[test]
+fn selected_unit_refuses_runtime_calls_types_and_drop_glue_from_pinned_externs() {
+    let deps = tempfile::tempdir().unwrap();
+    let rlib = compile_extern_dep(deps.path(), "dep", EXTERN_DEP_SRC, "libdep.rlib", &[]);
+    let flag = [extern_flag("dep", &rlib)];
+    let src = "pub fn calls(x: u64) -> u64 { dep::helper(x) }\n\
+        pub fn holds(x: u64) -> u64 { let v = dep::DepValue(x); v.0 }\n\
+        pub fn takes(v: dep::DepValue) -> u64 { v.0 }\n\
+        pub fn drops(x: u64) -> u64 { let _d = dep::DepDrop(x); x }\n\
+        pub fn reifies() -> u64 { let f: fn(u64) -> u64 = dep::helper; f(1) }\n\
+        fn wraps(x: u64) -> u64 { dep::helper(x) }\n\
+        pub fn via_stub(x: u64) -> u64 { wraps(x) }\n\
+        pub fn diverges(x: u64) -> u64 { if x == 0 { dep::die() } x }\n";
+    for (root, reason) in [
+        ("calls", "calls to external function `dep::helper` are unsupported"),
+        ("holds", "unsupported type: dep::DepValue"),
+        ("takes", "unsupported type: dep::DepValue"),
+        ("drops", "unsupported type: dep::DepDrop"),
+        ("reifies", "unsupported type"),
+        ("via_stub", "calls to external function `dep::helper` are unsupported"),
+    ] {
+        let (fixture, out) = capture_with_externs(src, root, &flag);
+        assert_eq!(out.status.code(), Some(1), "{root} must be refused: {}", stdout(&out));
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{root}: {failure}");
+        assert!(failure.to_string().contains(reason), "{root}: expected {reason:?} in {failure}");
+        fixture.assert_no_capture_artifacts();
+    }
+    let mut stub = flag.to_vec();
+    stub.push("--assume-stub=wraps".to_owned());
+    let (fixture, out) = capture_with_externs(src, "via_stub", &stub);
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert_eq!(fixture.manifest()["configuration"]["assumed_stubs"], serde_json::json!(["wraps"]));
+    let (fixture, out) = capture_with_externs(src, "diverges", &flag);
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert!(fixture.lean_source().contains("unsupported"), "{}", fixture.lean_source());
+}
+
+/// Each declared artifact passes the metadata admission gates even when
+/// nothing names it: proc-macro, reserved-name, language-item,
+/// global-allocator, panic-runtime, duplicate, and sysroot-artifact
+/// `--extern`s are refused, as are sysroot crates loaded after an `--extern`.
+#[test]
+fn selected_unit_extern_admission_refuses_unsafe_dependency_artifacts() {
+    let deps = tempfile::tempdir().unwrap();
+    let dir = deps.path();
+    let clean_src = "pub fn selected(x: u64) -> u64 { x.wrapping_add(1) }\n";
+    let plain =
+        compile_extern_dep(dir, "plain", "#![no_std]\npub fn f() {}\n", "libplain.rlib", &[]);
+    let plain_copy = dir.join("libplain_copy.rlib");
+    std::fs::copy(&plain, &plain_copy).unwrap();
+    let spoof =
+        compile_extern_dep(dir, "core", "#![no_std]\npub fn f() {}\n", "libspoof.rlib", &[]);
+    let lang = compile_extern_dep(
+        dir,
+        "lang",
+        "#![no_std]\n#[panic_handler]\nfn p(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }\n",
+        "liblang.rlib",
+        &[],
+    );
+    let alloc = compile_extern_dep(
+        dir,
+        "galloc",
+        "use std::alloc::{GlobalAlloc, Layout, System};\npub struct A;\n\
+         unsafe impl GlobalAlloc for A {\n\
+             unsafe fn alloc(&self, l: Layout) -> *mut u8 { unsafe { System.alloc(l) } }\n\
+             unsafe fn dealloc(&self, p: *mut u8, l: Layout) { unsafe { System.dealloc(p, l) } }\n\
+         }\n#[global_allocator]\nstatic G: A = A;\n",
+        "libgalloc.rlib",
+        &[],
+    );
+    let runtime = compile_extern_dep(
+        dir,
+        "rt",
+        "#![no_std]\n#![feature(panic_runtime)]\n#![panic_runtime]\n",
+        "librt.rlib",
+        &[],
+    );
+    let mac_rs = dir.join("mac.rs");
+    std::fs::write(&mac_rs, "extern crate proc_macro;\n#[proc_macro]\npub fn m(i: proc_macro::TokenStream) -> proc_macro::TokenStream { i }\n").unwrap();
+    let mac_so = dir.join("libmac.so");
+    let mac = Command::new(sysroot().join("bin/rustc"))
+        .arg(&mac_rs)
+        .args(["--edition=2024", "--crate-type=proc-macro", "--crate-name=mac", "--sysroot"])
+        .arg(sysroot())
+        .arg("-o")
+        .arg(&mac_so)
+        .output()
+        .unwrap();
+    assert!(mac.status.success(), "{}", stderr(&mac));
+    let mac_rlib = dir.join("libmac.rlib");
+    std::fs::copy(&mac_so, &mac_rlib).unwrap();
+    let sysroot_libc =
+        std::fs::read_dir(sysroot().join("lib/rustlib/x86_64-unknown-linux-gnu/lib"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                name.starts_with("liblibc-") && name.ends_with(".rmeta")
+            })
+            .expect("sysroot liblibc rmeta");
+
+    for (src, flags, needle) in [
+        (clean_src, vec![extern_flag("shim", &spoof)], "reserved or sysroot crate name `core`"),
+        (
+            "#![no_std]\npub fn selected(x: u64) -> u64 { x.wrapping_add(1) }\n",
+            vec![extern_flag("lang", &lang)],
+            "language item PanicImpl",
+        ),
+        (clean_src, vec![extern_flag("galloc", &alloc)], "#[global_allocator] in external crate"),
+        (clean_src, vec![extern_flag("rt", &runtime)], "runtime"),
+        (clean_src, vec![extern_flag("mac", &mac_so)], "`.rlib` or `.rmeta`"),
+        (clean_src, vec![extern_flag("mac", &mac_rlib)], "mac"),
+        (clean_src, vec![extern_flag("libc", &sysroot_libc)], "target sysroot artifact"),
+        (
+            clean_src,
+            vec![extern_flag("plain", &plain), extern_flag("plain_copy", &plain_copy)],
+            "not loaded as its own crate",
+        ),
+        (
+            "#![no_std]\nextern crate plain;\nextern crate std;\n\
+             pub fn selected(x: u64) -> u64 { x.wrapping_add(1) }\n",
+            vec![extern_flag("plain", &plain)],
+            "loaded after an --extern crate",
+        ),
+        (clean_src, vec![extern_flag("std", &plain)], "invalid or reserved --extern crate name"),
+    ] {
+        let (fixture, out) = capture_with_externs(src, "selected", &flags);
+        if needle.starts_with("invalid or reserved") {
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            fixture.assert_no_capture_artifacts();
+            continue;
+        }
+        assert_extern_refusal(&fixture, &out, needle);
+    }
+
+    // A `no_std` crate whose `compiler_builtins` loads after the `no_std`
+    // `--extern` is admitted: `compiler_builtins` depends only on `core`.
+    let (fixture, out) = capture_with_externs(
+        "#![no_std]\npub fn selected(x: u64) -> u64 { x.wrapping_add(1) }\n\
+         pub fn unselected() { plain::f() }\n",
+        "selected",
+        &[extern_flag("plain", &plain)],
+    );
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert!(fixture.manifest()["configuration"]["externs"]["plain"].is_string());
+
+    // Whole-crate, binary, and `--stdlib-crate` captures still refuse
+    // `--extern` before running the compiler.
+    for extra in [["--scope=crate"], ["--crate-type=bin"], ["--stdlib-crate=core"]] {
+        let fixture = Capture::new(clean_src.as_bytes());
+        let out = fixture.command().args(extra).arg(extern_flag("plain", &plain)).output().unwrap();
+        assert_ne!(out.status.code(), Some(0), "{extra:?}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// `#[link]` native-library directives, crate-local or from an `--extern`
+/// crate, need `--allow-pruned-native-libraries` and are then recorded in
+/// `configuration.pruned_native_libraries`.
+#[test]
+fn selected_unit_native_library_directives_require_explicit_opt_in() {
+    let deps = tempfile::tempdir().unwrap();
+    let linked = compile_extern_dep(
+        deps.path(),
+        "linked",
+        "#[link(name = \"m\")]\nunsafe extern \"C\" { pub fn cos(x: f64) -> f64; }\n",
+        "liblinked.rlib",
+        &[],
+    );
+    let clean = "pub fn selected(x: u64) -> u64 { x.wrapping_add(1) }\n";
+    let local = "#[link(name = \"m\")]\nunsafe extern \"C\" { fn cos(x: f64) -> f64; }\n\
+        pub fn selected(x: u64) -> u64 { x.wrapping_add(1) }\n";
+    let allow = "--allow-pruned-native-libraries".to_owned();
+    for (src, mut flags, needle) in [
+        (clean, vec![extern_flag("linked", &linked)], "--extern crate native libraries"),
+        (local, vec![], "crate-local native libraries are unsupported"),
+    ] {
+        let (fixture, out) = capture_with_externs(src, "selected", &flags);
+        assert_extern_refusal(&fixture, &out, needle);
+        flags.push(allow.clone());
+        let (fixture, out) = capture_with_externs(src, "selected", &flags);
+        assert!(out.status.success(), "{needle}: {}", stdout(&out));
+        assert_eq!(fixture.manifest()["configuration"]["pruned_native_libraries"], true);
+    }
+    // The opt-in alone, with no directive present, records nothing.
+    let (fixture, out) = capture_with_externs(clean, "selected", &[allow]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert!(fixture.manifest()["configuration"].get("pruned_native_libraries").is_none());
+}

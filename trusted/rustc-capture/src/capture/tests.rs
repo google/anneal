@@ -81,6 +81,7 @@ fn compiler_options_gate_requires_mir_preserve_ub_and_matching_crate_type_and_pa
         ir::PanicStrategy::Unwind,
         false,
         FeaturePolicy::Normal(&[]),
+        &BTreeMap::new(),
     )
     .unwrap_err();
     assert!(err.contains("-Zmir-preserve-ub"), "{err}");
@@ -93,6 +94,7 @@ fn compiler_options_gate_requires_mir_preserve_ub_and_matching_crate_type_and_pa
             ir::PanicStrategy::Unwind,
             false,
             FeaturePolicy::Normal(&[]),
+            &BTreeMap::new(),
         )
         .is_ok()
     );
@@ -103,6 +105,7 @@ fn compiler_options_gate_requires_mir_preserve_ub_and_matching_crate_type_and_pa
             ir::PanicStrategy::Unwind,
             false,
             FeaturePolicy::Normal(&[]),
+            &BTreeMap::new(),
         )
         .is_err()
     );
@@ -116,6 +119,7 @@ fn compiler_options_gate_requires_mir_preserve_ub_and_matching_crate_type_and_pa
             ir::PanicStrategy::Abort,
             false,
             FeaturePolicy::Normal(&[]),
+            &BTreeMap::new(),
         )
         .is_ok()
     );
@@ -126,6 +130,7 @@ fn compiler_options_gate_requires_mir_preserve_ub_and_matching_crate_type_and_pa
             ir::PanicStrategy::Unwind,
             false,
             FeaturePolicy::Normal(&[]),
+            &BTreeMap::new(),
         )
         .is_err()
     );
@@ -137,6 +142,7 @@ fn compiler_options_gate_requires_mir_preserve_ub_and_matching_crate_type_and_pa
         ir::PanicStrategy::Unwind,
         false,
         FeaturePolicy::Normal(&[]),
+        &BTreeMap::new(),
     )
     .unwrap_err();
     assert!(err.contains("--env-set"), "{err}");
@@ -153,6 +159,7 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
             ir::PanicStrategy::Unwind,
             false,
             FeaturePolicy::Normal(&[]),
+            &BTreeMap::new(),
         )
         .is_ok()
     );
@@ -172,6 +179,7 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
             ir::PanicStrategy::Unwind,
             false,
             FeaturePolicy::Normal(&[]),
+            &BTreeMap::new(),
         )
         .unwrap_err();
         assert!(err.contains("-Copt-level=0"), "{level:?}: {err}");
@@ -185,6 +193,7 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
         ir::PanicStrategy::Unwind,
         false,
         FeaturePolicy::Normal(&[]),
+        &BTreeMap::new(),
     )
     .unwrap_err();
     assert!(err.contains("-Cdebug-assertions=no"), "{err}");
@@ -198,6 +207,7 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
             ir::PanicStrategy::Unwind,
             false,
             FeaturePolicy::Normal(&[]),
+            &BTreeMap::new(),
         )
         .unwrap_err();
         assert!(err.contains("-Coverflow-checks=no"), "{overflow:?}: {err}");
@@ -212,6 +222,7 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
             ir::PanicStrategy::Unwind,
             true,
             FeaturePolicy::Normal(&[]),
+            &BTreeMap::new(),
         )
         .is_ok()
     );
@@ -224,6 +235,7 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
             ir::PanicStrategy::Unwind,
             true,
             FeaturePolicy::Normal(&[]),
+            &BTreeMap::new(),
         )
         .unwrap_err();
         assert!(err.contains("-Coverflow-checks=yes"), "{overflow:?}: {err}");
@@ -238,6 +250,7 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
             ir::PanicStrategy::Unwind,
             false,
             FeaturePolicy::Normal(&[]),
+            &BTreeMap::new(),
         )
         .unwrap_err();
         assert!(err.contains("-Zmir-opt-level=0"), "{mir_opt:?}: {err}");
@@ -1452,4 +1465,304 @@ fn callable_path_collision_check_refuses_distinct_defs_and_allows_unreferenced_c
         trait_val.to_string().contains("distinct traits share canonical path"),
         "{trait_val}"
     );
+}
+
+fn extern_message(err: &crate::Failure) -> String {
+    serde_json::to_value(err).unwrap().to_string()
+}
+
+fn staged_extern(dir: &Path, name: &str, bytes: &[u8]) -> crate::DeclaredExtern {
+    let path = dir.join(format!("lib{name}.rlib"));
+    std::fs::write(&path, bytes).unwrap();
+    let id = identity::regular_file_dev_ino(&path).unwrap();
+    crate::DeclaredExtern {
+        source_path: path.clone(),
+        source_dev_ino: id,
+        path,
+        dev_ino: id,
+        sha256: identity::sha256_bytes(bytes),
+    }
+}
+
+#[test]
+fn extern_bindings_require_unreserved_crate_identifiers() {
+    let (name, path) = crate::parse_extern_binding("dep_1=/deps/libdep_1.rlib").unwrap();
+    assert_eq!((name.as_str(), path.as_path()), ("dep_1", Path::new("/deps/libdep_1.rlib")));
+    for bad in [
+        "core=/deps/libcore.rlib",
+        "std=/deps/libstd.rlib",
+        "compiler_builtins=/deps/x.rlib",
+        "self=/deps/x.rlib",
+        "bad-name=/deps/x.rlib",
+        "1dep=/deps/x.rlib",
+        "_=/deps/x.rlib",
+        "=/deps/x.rlib",
+        "dep=",
+        "dep",
+    ] {
+        assert!(crate::parse_extern_binding(bad).is_err(), "{bad:?} must be refused");
+    }
+}
+
+#[test]
+fn extern_staging_requires_library_rlib_artifacts_and_pins_their_digest() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use clap::Parser as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rlib = dir.path().join("libdep.rlib");
+    std::fs::write(&rlib, b"dependency bytes").unwrap();
+    let dylib = dir.path().join("libdep.so");
+    std::fs::write(&dylib, b"dependency bytes").unwrap();
+    let parse = |extra: &[String]| {
+        let base = [
+            "anneal-rustc-capture capture",
+            "--crate-root=lib.rs",
+            "--crate-name=demo",
+            "--target=x86_64-unknown-linux-gnu",
+            "--out-dir=out",
+            "--select=f",
+            "--source-file=lib.rs",
+        ];
+        crate::Args::try_parse_from(base.iter().map(|s| (*s).to_owned()).chain(extra.to_vec()))
+            .unwrap()
+    };
+    let bind = |path: &Path| format!("--extern=dep={}", path.display());
+
+    let (declared, staging) = parse(&[bind(&rlib)]).resolved_externs().unwrap();
+    let staging = staging.expect("staging directory");
+    let ext = &declared["dep"];
+    assert_eq!(ext.sha256, identity::sha256_bytes(b"dependency bytes"));
+    assert_eq!(ext.source_path, rlib);
+    assert!(ext.path.starts_with(staging.path().canonicalize().unwrap()), "{ext:?}");
+    assert_eq!(std::fs::metadata(&ext.path).unwrap().permissions().mode() & 0o777, 0o444);
+    assert_eq!(std::fs::metadata(staging.path()).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(std::fs::read(&ext.path).unwrap(), b"dependency bytes");
+
+    let (none, no_staging) = parse(&[]).resolved_externs().unwrap();
+    assert!(none.is_empty() && no_staging.is_none());
+
+    for (extra, needle) in [
+        (vec![bind(&dylib)], "`.rlib` or `.rmeta`"),
+        (vec![bind(&rlib), "--crate-type=bin".to_owned()], "require --crate-type=lib"),
+        (
+            vec!["--allow-pruned-native-libraries".to_owned(), "--crate-type=bin".to_owned()],
+            "require --crate-type=lib",
+        ),
+        (vec![bind(&dir.path().join("missing.rlib"))], "cannot read --extern"),
+        (vec![bind(&rlib), bind(&rlib)], "duplicate --extern binding for `dep`"),
+        (
+            vec![bind(&rlib), "--allow-foreign-exports".to_owned()],
+            "cannot be combined with --allow-foreign-exports",
+        ),
+    ] {
+        let err = parse(&extra).resolved_externs().unwrap_err();
+        assert!(extern_message(&err).contains(needle), "{extra:?}: {err:?}");
+    }
+}
+
+#[test]
+fn extern_artifacts_must_keep_their_digest_and_inode_through_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let ext = staged_extern(dir.path(), "dep", b"v1");
+    let declared = BTreeMap::from([("dep".to_owned(), ext.clone())]);
+    assert!(check_current_externs(&declared).is_ok());
+
+    std::fs::write(&ext.path, b"v2").unwrap();
+    let err = check_current_externs(&declared).unwrap_err();
+    assert!(extern_message(&err).contains("changed during capture"), "{err:?}");
+
+    // Same bytes under a new inode: write a sibling, then rename it over.
+    let replacement = dir.path().join("replacement.rlib");
+    std::fs::write(&replacement, b"v1").unwrap();
+    std::fs::rename(&replacement, &ext.path).unwrap();
+    let err = check_current_externs(&declared).unwrap_err();
+    assert!(extern_message(&err).contains("changed during capture"), "{err:?}");
+}
+
+#[test]
+fn session_externs_must_be_exactly_the_staged_artifacts() {
+    use rustc_session::config::{ExternEntry, ExternLocation, Externs};
+    use rustc_session::utils::CanonicalizedPath;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ext = staged_extern(dir.path(), "dep", b"dep");
+    let other = staged_extern(dir.path(), "other", b"other");
+    let declared = BTreeMap::from([("dep".to_owned(), ext.clone())]);
+    let with = |entries: &[(&str, Vec<&Path>)]| {
+        let mut opts = valid_capture_options(CrateType::Rlib);
+        opts.externs = Externs::new(
+            entries
+                .iter()
+                .map(|(name, paths)| {
+                    let paths = paths.iter().map(|p| CanonicalizedPath::new(p.to_path_buf()));
+                    let entry = ExternEntry {
+                        location: ExternLocation::ExactPaths(paths.collect()),
+                        is_private_dep: false,
+                        add_prelude: true,
+                        nounused_dep: false,
+                        force: false,
+                    };
+                    ((*name).to_owned(), entry)
+                })
+                .collect(),
+        );
+        opts
+    };
+    let check = |opts: &Options, declared| {
+        validate_compiler_options(
+            opts,
+            ir::CrateType::Lib,
+            ir::PanicStrategy::Unwind,
+            false,
+            FeaturePolicy::Normal(&[]),
+            declared,
+        )
+    };
+    assert!(check(&with(&[("dep", vec![&ext.path])]), &declared).is_ok());
+    let empty = BTreeMap::new();
+    for (opts, decl, needle) in [
+        (with(&[("dep", vec![&ext.path])]), &empty, "undeclared"),
+        (with(&[("dep", vec![&ext.path]), ("x", vec![&ext.path])]), &declared, "undeclared"),
+        (with(&[("dep", vec![&other.path])]), &declared, "not the staged artifact"),
+        (with(&[("dep", vec![&ext.path, &other.path])]), &declared, "exactly one"),
+        (with(&[]), &declared, "dropped a declared"),
+    ] {
+        let err = check(&opts, decl).unwrap_err();
+        assert!(err.contains(needle), "{needle}: {err}");
+    }
+    let mut search = with(&[]);
+    search.externs = Externs::new(BTreeMap::from([(
+        "dep".to_owned(),
+        ExternEntry {
+            location: ExternLocation::FoundInLibrarySearchDirectories,
+            is_private_dep: false,
+            add_prelude: true,
+            nounused_dep: false,
+            force: false,
+        },
+    )]));
+    assert!(check(&search, &declared).unwrap_err().contains("exact artifact path"));
+    let mut native = valid_capture_options(CrateType::Rlib);
+    native.libs = vec![rustc_session::utils::NativeLib {
+        name: "c".to_owned(),
+        new_name: None,
+        kind: rustc_hir::attrs::NativeLibKind::Unspecified,
+        verbatim: None,
+    }];
+    assert!(check(&native, &BTreeMap::new()).unwrap_err().contains("(-l)"));
+}
+
+#[test]
+fn declared_extern_admission_refuses_sysroot_aliases_reserved_names_and_runtimes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ext = staged_extern(dir.path(), "dep", b"dep");
+    let declared = BTreeMap::from([("dep".to_owned(), ext.clone())]);
+    let indexed = index_declared_externs(&declared, &BTreeSet::new()).unwrap();
+    assert_eq!(indexed.get(&ext.dev_ino), Some(&&ext));
+    let err = index_declared_externs(&declared, &BTreeSet::from([ext.source_dev_ino]))
+        .expect_err("an --extern naming a sysroot artifact must be refused");
+    assert!(extern_message(&err).contains("target sysroot artifact"), "{err:?}");
+
+    let paths = [ext.path.as_path()];
+    let krate = |name| ExternalCrate {
+        name,
+        macros_only: false,
+        has_rlib: true,
+        has_dylib: false,
+        has_sdylib: false,
+        paths: &paths,
+    };
+    let admit = |krate: &ExternalCrate<'_>, is_runtime, id| {
+        admit_declared_extern(krate, is_runtime, id, identity::regular_file_dev_ino)
+    };
+    assert!(admit(&krate("dep"), false, ext.dev_ino).is_ok());
+    for (name, is_runtime, id, needle) in [
+        ("core", false, ext.dev_ino, "reserved or sysroot crate name"),
+        ("rustc_std_workspace_core", false, ext.dev_ino, "reserved or sysroot crate name"),
+        ("dep", true, ext.dev_ino, "runtime"),
+        ("dep", false, (0, 0), "resolved outside target sysroot"),
+    ] {
+        let err = admit(&krate(name), is_runtime, id).unwrap_err();
+        assert!(extern_message(&err).contains(needle), "{name}: {err:?}");
+    }
+    let proc_macro = ExternalCrate { macros_only: true, ..krate("dep") };
+    assert!(admit(&proc_macro, false, ext.dev_ino).is_err());
+    let dylib = ExternalCrate { has_dylib: true, ..krate("dep") };
+    assert!(admit(&dylib, false, ext.dev_ino).is_err());
+    let sdylib = ExternalCrate { has_sdylib: true, ..krate("dep") };
+    assert!(admit(&sdylib, false, ext.dev_ino).is_err());
+}
+
+#[test]
+fn extern_crate_graph_refuses_unloaded_externs_lang_items_and_later_sysroot_crates() {
+    use rustc_hir::LangItem;
+    use rustc_span::def_id::CrateNum;
+
+    let cnum = CrateNum::from_u32;
+    let externs = BTreeSet::from([cnum(5)]);
+    let early = [(cnum(1), "std"), (cnum(2), "libc"), (cnum(3), "hashbrown")];
+    let no_items = || std::iter::empty::<(LangItem, CrateNum)>();
+    assert!(check_extern_crate_graph(1, &externs, &early, no_items()).is_ok());
+    assert!(check_extern_crate_graph(0, &BTreeSet::new(), &early, no_items()).is_ok());
+    let late_reserved_deps = [(cnum(6), "compiler_builtins"), (cnum(7), "alloc")];
+    assert!(check_extern_crate_graph(1, &externs, &late_reserved_deps, no_items()).is_ok());
+    let core_items = [(LangItem::Sized, cnum(1))];
+    assert!(check_extern_crate_graph(1, &externs, &early, core_items).is_ok());
+
+    for (declared, sysroot, items, needle) in [
+        (2, &early[..], vec![], "not loaded as its own crate"),
+        (1, &early[..], vec![(LangItem::PanicImpl, cnum(5))], "language item"),
+        (1, &[(cnum(6), "std")][..], vec![], "loaded after an --extern crate"),
+        (1, &[(cnum(9), "libc")][..], vec![], "loaded after an --extern crate"),
+    ] {
+        let err = check_extern_crate_graph(declared, &externs, sysroot, items).unwrap_err();
+        assert!(extern_message(&err).contains(needle), "{needle}: {err:?}");
+    }
+}
+
+#[test]
+fn extern_capabilities_require_selected_library_and_native_library_opt_in() {
+    // (selected_lib, has_externs, allow_native, local_native, extern_native)
+    assert!(!check_extern_capabilities(false, false, false, false, false).unwrap());
+    assert!(!check_extern_capabilities(true, true, false, false, false).unwrap());
+    assert!(!check_extern_capabilities(true, true, true, false, false).unwrap());
+    assert!(check_extern_capabilities(true, false, true, true, false).unwrap());
+    assert!(check_extern_capabilities(true, true, true, false, true).unwrap());
+    for (args, needle) in [
+        ((false, true, false, false, false), "library selected-unit capture"),
+        ((false, false, true, false, false), "library selected-unit capture"),
+        ((true, false, false, true, false), "crate-local native libraries are unsupported"),
+        ((false, false, false, true, false), "crate-local native libraries are unsupported"),
+        ((true, true, false, false, true), "--extern crate native libraries"),
+    ] {
+        let (selected_lib, has_externs, allow, local, ext) = args;
+        let err =
+            check_extern_capabilities(selected_lib, has_externs, allow, local, ext).unwrap_err();
+        assert!(extern_message(&err).contains(needle), "{args:?}: {err:?}");
+    }
+}
+
+#[test]
+fn extern_mode_answers_every_undeclared_text_read_as_a_snippet_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let declared = dir.path().canonicalize().unwrap().join("lib.rs");
+    std::fs::write(&declared, "pub fn f() {}\n").unwrap();
+    let dep_source = dir.path().canonicalize().unwrap().join("dep.rs");
+    std::fs::write(&dep_source, "pub fn helper() {}\n").unwrap();
+    let reads = Arc::new(Mutex::new(Reads::default()));
+    let mut loader =
+        RecordingLoader::new(reads.clone(), BTreeSet::from([declared.clone()]), Vec::new());
+    loader.all_text_probes = true;
+    for probe in [dep_source.as_path(), Path::new("crates/dep/src/lib.rs")] {
+        let error = loader.read_file(probe).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{probe:?}");
+    }
+    // Declared inputs are still read and recorded; binary reads still refuse.
+    assert_eq!(loader.read_file(&declared).unwrap(), "pub fn f() {}\n");
+    assert!(loader.read_binary_file(&dep_source).is_err());
+    let reads = reads.lock().unwrap();
+    assert_eq!(reads.refusals.len(), 1, "{:?}", reads.refusals);
+    assert_eq!(reads.files.len(), 1);
 }
