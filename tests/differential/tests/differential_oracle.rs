@@ -481,6 +481,8 @@ fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
 
 #[path = "differential_oracle/drop_cleanup_abort_probes.rs"]
 mod drop_cleanup_abort_probes;
+#[path = "differential_oracle/panic_fmt_abort_probes.rs"]
+mod panic_fmt_abort_probes;
 #[path = "differential_oracle/prov_scalar_and_ptr_splice_probes.rs"]
 mod prov_scalar_and_ptr_splice_probes;
 #[path = "differential_oracle/ptr_read_unaligned_ctfe_litmus.rs"]
@@ -542,6 +544,11 @@ fn raw_address_of_ptr_and_ref_struct_ctfe_fail_closed_probes_pass_live() {
 #[test]
 fn drop_and_cleanup_abort_differential_probes_pass_live() {
     drop_cleanup_abort_probes::drop_and_cleanup_abort_differential_probes_pass_live();
+}
+
+#[test]
+fn panic_fmt_abort_differential_probes_pass_live() {
+    panic_fmt_abort_probes::panic_fmt_abort_differential_probes_pass_live();
 }
 
 #[test]

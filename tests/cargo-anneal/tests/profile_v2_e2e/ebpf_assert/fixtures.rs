@@ -516,3 +516,287 @@ theorem verify : Expected.claim := by
 
 end Proof
 "#;
+
+/// `body0_safeContract` for the formatted `assert!(dst < 16, "bad reg")`
+/// variant of `check_ebpf_reg`, which [`ebpf_reg_fmt_proof`] splices into
+/// [`EBPF_REG_PROOF`] in place of the unformatted one. Its body has three more
+/// locals than the unformatted body (the `panic!` expression's unused `!`
+/// temporary, the `!` destination of the panic, and the erased
+/// `fmt::Arguments` temporary, retyped to `()`), none with storage markers,
+/// and its panic block aborts with the 7-byte message `"bad reg"` without
+/// executing any statements first.
+const EBPF_REG_FMT_SAFE_CONTRACT: &str = r#"private theorem body0_safeContract :
+    BodySatisfiesSafeContractV2 Captured.program 0 Captured.body_0
+      Spec.ebpfRegAllowAbort := by
+  refine safeContract_soundness_of_execV2_base.2.1
+    Captured.program 0 Captured.body_0 Spec.ebpfRegAllowAbort
+    rfl body0_static_admitted (fun q hValid _ => ?_)
+  cases q with
+  | mk args cm =>
+    let ⟨hMem, hArgs, _, _, _⟩ := hValid
+    let ⟨bits, hEq, hWf, hSv⟩ := checkArgs_u8 hArgs
+    subst hEq
+    let sv : ScalarVal := ⟨.i8, false, bits⟩
+    have hTr : truncateBits .i8 bits = bits := by
+      unfold ScalarVal.wf at hWf
+      exact eq_of_beq hWf
+    let mem := entryMemoryWithCaller cm
+    have hInit :
+        initStateV2 (entryProgForBody Captured.program 0)
+          ⟨[.scalar sv], cm⟩ =
+        .ok (mkS 0 0
+          [.immediate none, .immediate (some (.scalar sv)),
+           .dead, .dead, .dead, .immediate none, .immediate none, .immediate (some .unit)]
+          cm mem) :=
+      initStateV2_ok_of_admitted (p := entryProgForBody Captured.program 0)
+        rfl body0_static_admitted hValid
+    have hCopy4 :
+        evalStepV2 (entryProgForBody Captured.program 0)
+          (mkS 0 3 [.immediate none, .immediate (some (.scalar sv)),
+            .immediate (some .unit), .immediate none, .immediate none, .immediate none, .immediate none, .immediate (some .unit)] cm mem) =
+        .step (mkS 0 4 [.immediate none, .immediate (some (.scalar sv)),
+            .immediate (some .unit), .immediate none,
+            .immediate (some (.scalar sv)), .immediate none, .immediate none, .immediate (some .unit)] cm mem) := by
+      change (match (if (!checkValV2 (Val.scalar sv) (MirTy.int IntWidth.i8 false)) = true then
+          Except.error FaultKind.unsupported
+        else
+          Except.ok
+            ([LocalSlot.immediate none, LocalSlot.immediate (some (Val.scalar sv)),
+              LocalSlot.immediate (some Val.unit), LocalSlot.immediate none,
+              LocalSlot.immediate (some (Val.scalar sv)), LocalSlot.immediate none, LocalSlot.immediate none,
+                LocalSlot.immediate (some Val.unit)], mem)) with
+        | Except.error k => StepResult.fault k
+        | Except.ok (locals', mem') => StepResult.step (mkS 0 4 locals' cm mem')) = _
+      rw [hSv]
+      rfl
+    let bLt : Bool :=
+      decide (Int.ofNat (truncateBits .i8 bits).toNat < Int.ofNat 16)
+    have hLtStep :
+        evalStepV2 (entryProgForBody Captured.program 0)
+          (mkS 0 4 [.immediate none, .immediate (some (.scalar sv)),
+            .immediate (some .unit), .immediate none,
+            .immediate (some (.scalar sv)), .immediate none, .immediate none, .immediate (some .unit)] cm mem) =
+        .step (mkS 0 5 [.immediate none, .immediate (some (.scalar sv)),
+            .immediate (some .unit), .immediate (some (.bool bLt)),
+            .immediate none, .immediate none, .immediate none, .immediate (some .unit)] cm mem) := by
+      have hBin :
+          evalBinOp .lt (.scalar sv)
+            (.scalar ⟨.i8, false, BitVec.ofNat 128 16⟩) =
+          .ok (.bool bLt) := rfl
+      change (match (match evalBinOp .lt (.scalar sv)
+            (.scalar ⟨.i8, false, BitVec.ofNat 128 16⟩) with
+          | Except.error k => Except.error k
+          | Except.ok res =>
+            Except.ok (res,
+              [LocalSlot.immediate none, LocalSlot.immediate (some (Val.scalar sv)),
+               LocalSlot.immediate (some Val.unit), LocalSlot.immediate none,
+               LocalSlot.immediate none, LocalSlot.immediate none, LocalSlot.immediate none,
+                LocalSlot.immediate (some Val.unit)], mem)) with
+        | Except.error k => StepResult.fault k
+        | Except.ok (val, locals1, mem1) =>
+          match writePlaceDestV2 locals1 mem1 (.local 3) .bool val with
+          | Except.error k => StepResult.fault k
+          | Except.ok (locals2, mem2) =>
+            StepResult.step (mkS 0 5 locals2 cm mem2)) = _
+      rw [hBin]
+      have hChkBool : (!checkValV2 (.bool bLt) .bool) = false := by
+        cases bLt <;> rfl
+      change (match (if (!checkValV2 (.bool bLt) .bool) = true then
+            Except.error FaultKind.unsupported
+          else
+            Except.ok
+              ([LocalSlot.immediate none, LocalSlot.immediate (some (Val.scalar sv)),
+                LocalSlot.immediate (some Val.unit),
+                LocalSlot.immediate (some (Val.bool bLt)),
+                LocalSlot.immediate none, LocalSlot.immediate none, LocalSlot.immediate none,
+                LocalSlot.immediate (some Val.unit)], mem)) with
+        | Except.error k => StepResult.fault k
+        | Except.ok (locals2, mem2) =>
+          StepResult.step (mkS 0 5 locals2 cm mem2)) = _
+      rw [hChkBool]
+      rfl
+    cases hBLt : bLt with
+    | false =>
+      have hGe16 : 16 ≤ bits.toNat := by
+        have hNotLtI : ¬ (Int.ofNat (truncateBits .i8 bits).toNat < Int.ofNat 16) :=
+          of_decide_eq_false hBLt
+        rw [hTr] at hNotLtI
+        have hNotLt : ¬ (bits.toNat < 16) := fun h => hNotLtI (Int.ofNat_lt.mpr h)
+        exact Nat.le_of_not_lt hNotLt
+      refine ⟨10, ?_⟩
+      unfold execProgV2
+      rw [hInit]
+      refine execOutcomeStateV2_step (s' := mkS 0 1
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .dead, .dead, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      refine execOutcomeStateV2_step (s' := mkS 0 2
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .immediate none, .dead, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      refine execOutcomeStateV2_step (s' := mkS 0 3
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .immediate none, .immediate none, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      refine execOutcomeStateV2_step hCopy4 ?_
+      have hLtStepF := hLtStep
+      rw [hBLt] at hLtStepF
+      refine execOutcomeStateV2_step hLtStepF ?_
+      refine execOutcomeStateV2_step (s' := mkS 2 0
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .immediate none, .immediate none, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      let roRawBytes : List RodataByte :=
+        [RodataByte.init 98, RodataByte.init 97, RodataByte.init 100,
+         RodataByte.init 32, RodataByte.init 114, RodataByte.init 101,
+         RodataByte.init 103]
+      let roAid : AllocId := mem.nextAllocId
+      let roAlloc : Allocation := {
+        allocId := roAid
+        bytes := roRawBytes.map rodataByteToAllocByte
+        alignLog2 := 0
+        mutability := .shared
+        live := true
+      }
+      let mem1 : MemoryState := {
+        nextAllocId := roAid + 1
+        allocations := roAlloc :: mem.allocations
+      }
+      have hFindRo : findAllocation roAid mem1.allocations = some roAlloc := by
+        change (if Nat.beq roAid roAid then some roAlloc else _) = some roAlloc
+        rw [Nat.beq_refl]; rfl
+      have hRefRo :
+          refValidInMem mem1 .shared .str
+            (.slicePtr ⟨some roAid, UInt64.ofNat 0, .isize⟩ (UInt64.ofNat 7)) =
+          .ok () := by
+        dsimp only [refValidInMem, sliceFromRawPartsCheck, sliceRefRawCheck]
+        rw [hFindRo]
+        rfl
+      have hUtf8Ro :
+          (!strSliceUtf8InMem mem1 ⟨some roAid, UInt64.ofNat 0, .isize⟩
+            (UInt64.ofNat 7)) = false := by
+        dsimp only [strSliceUtf8InMem]
+        rw [hFindRo]
+        rfl
+      let roConst : ConstOperand :=
+        ⟨.ref .shared .str, .rodataRef roRawBytes 0 0 (some 7)⟩
+      let abortLocals : List LocalSlot :=
+        [.immediate none, .immediate (some (.scalar sv)),
+         .immediate (some .unit), .immediate none, .immediate none, .immediate none,
+         .immediate none, .immediate (some .unit)]
+      have hRodata :
+          evalOperandToSlotV2 Captured.body_0.locals abortLocals mem
+            (.constant roConst) =
+          .ok (.ref .shared .str,
+            some (.slicePtr ⟨some roAid, UInt64.ofNat 0, .isize⟩
+              (UInt64.ofNat 7)),
+            abortLocals, mem1) := by
+        dsimp only [evalOperandToSlotV2, evalRodataRefConstV2, roConst,
+          allocRodataMemory, MemoryState.reserveAllocId]
+        have hG1 :
+            (!Nat.blt roRawBytes.length isizeMaxBytes ||
+              !Nat.ble 0 29 || !Nat.blt 0 (Nat.pow 2 64)) = false := by
+          decide
+        have hG2 : (!Nat.blt 7 (Nat.pow 2 64)) = false := by decide
+        have hG3 : Mutability.beq .shared .mut = false := rfl
+        rw [ite_bool_false hG1, ite_bool_false hG2, ite_bool_false hG3, hRefRo]
+        dsimp only
+        rw [ite_bool_false hUtf8Ro]
+      have hAbortStep :
+          evalStepV2 (entryProgForBody Captured.program 0)
+            (mkS 2 0 abortLocals cm mem) =
+          .done (.aborted (extractCallerMemory cm mem1)) := by
+        change (match (match evalOperandToSlotV2 Captured.body_0.locals
+              abortLocals mem (.constant roConst) with
+            | Except.error k => Except.error k
+            | Except.ok (_, none, _, _) => Except.error FaultKind.undefined
+            | Except.ok (ty, some v, locals1, mem1') =>
+              Except.ok ([(ty, v)], locals1, mem1')) with
+          | Except.error k => StepResult.fault k
+          | Except.ok (typedArgs, _, mem1') =>
+            match validatePanicAbortArgs mem1' typedArgs with
+            | Except.error k => StepResult.fault k
+            | Except.ok () =>
+              evalCorePanicAbort .abort .unreachable
+                (extractCallerMemory cm mem1') false) = _
+        rw [hRodata]
+        dsimp only [validatePanicAbortArgs, IntWidth.beq]
+        rw [hRefRo]
+        dsimp only
+        rw [ite_bool_false hUtf8Ro]
+        rfl
+      have hRoGt : maxAllocId cm.allocations < roAid := by
+        change maxAllocId cm.allocations <
+          Nat.max entryMemory.nextAllocId (maxAllocAndProvId cm.allocations + 1)
+        exact Nat.lt_of_lt_of_le (Nat.lt_succ_of_le (Nat.le_max_left _ _))
+          (Nat.le_max_right _ _)
+      have hCmEq : extractCallerMemory cm mem1 = cm :=
+        (extractCallerMemory_cons_fresh hRoGt).trans
+          (extractCallerMemory_entry cm hMem)
+      exact execOutcomeStateV2_done hAbortStep ⟨rfl, hGe16, hCmEq⟩
+    | true =>
+      have hLt16 : bits.toNat < 16 := by
+        have hLtI : Int.ofNat (truncateBits .i8 bits).toNat < Int.ofNat 16 :=
+          of_decide_eq_true hBLt
+        rw [hTr] at hLtI
+        exact Int.ofNat_lt.mp hLtI
+      refine ⟨15, ?_⟩
+      unfold execProgV2
+      rw [hInit]
+      refine execOutcomeStateV2_step (s' := mkS 0 1
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .dead, .dead, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      refine execOutcomeStateV2_step (s' := mkS 0 2
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .immediate none, .dead, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      refine execOutcomeStateV2_step (s' := mkS 0 3
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .immediate none, .immediate none, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      refine execOutcomeStateV2_step hCopy4 ?_
+      have hLtStepT := hLtStep
+      rw [hBLt] at hLtStepT
+      refine execOutcomeStateV2_step hLtStepT ?_
+      refine execOutcomeStateV2_step (s' := mkS 1 0
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .immediate none, .immediate none, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      refine execOutcomeStateV2_step (s' := mkS 1 1
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .immediate none, .dead, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      refine execOutcomeStateV2_step (s' := mkS 1 2
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .immediate none, .dead, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      refine execOutcomeStateV2_step (s' := mkS 1 3
+        [.immediate none, .immediate (some (.scalar sv)), .immediate (some .unit),
+         .dead, .dead, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      refine execOutcomeStateV2_step (s' := mkS 1 4
+        [.immediate none, .immediate (some (.scalar sv)),
+         .dead, .dead, .dead, .immediate none, .immediate none, .immediate (some .unit)] cm mem) rfl ?_
+      have hWrite0 :
+          evalStepV2 (entryProgForBody Captured.program 0)
+            (mkS 1 4 [.immediate none, .immediate (some (.scalar sv)),
+              .dead, .dead, .dead, .immediate none, .immediate none, .immediate (some .unit)] cm mem) =
+          .step (mkS 1 5 [.immediate (some (.scalar sv)),
+              .immediate (some (.scalar sv)),
+              .dead, .dead, .dead, .immediate none, .immediate none, .immediate (some .unit)] cm mem) := by
+        change (match (if (!checkValV2 (Val.scalar sv) (MirTy.int IntWidth.i8 false)) = true then
+            Except.error FaultKind.unsupported
+          else
+            Except.ok
+              ([LocalSlot.immediate (some (Val.scalar sv)),
+                LocalSlot.immediate (some (Val.scalar sv)),
+                LocalSlot.dead, LocalSlot.dead, LocalSlot.dead, LocalSlot.immediate none, LocalSlot.immediate none,
+                LocalSlot.immediate (some Val.unit)], mem)) with
+          | Except.error k => StepResult.fault k
+          | Except.ok (locals', mem') => StepResult.step (mkS 1 5 locals' cm mem')) = _
+        rw [hSv]
+        rfl
+      refine execOutcomeStateV2_step hWrite0 ?_
+      exact execOutcomeStateV2_done rfl ⟨hLt16, rfl,
+        (rm2_extractReturnMemoryV2_entry cm _).trans
+          (extractCallerMemory_entry cm hMem)⟩
+
+"#;
+
+/// [`EBPF_REG_PROOF`] with `body0_safeContract` replaced by
+/// [`EBPF_REG_FMT_SAFE_CONTRACT`].
+pub(super) fn ebpf_reg_fmt_proof() -> String {
+    let start = EBPF_REG_PROOF.find("private theorem body0_safeContract").unwrap();
+    let end = EBPF_REG_PROOF.find("theorem verify : Expected.claim").unwrap();
+    format!("{}{EBPF_REG_FMT_SAFE_CONTRACT}{}", &EBPF_REG_PROOF[..start], &EBPF_REG_PROOF[end..])
+}

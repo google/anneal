@@ -20,16 +20,17 @@ use anneal_testkit::VerifyReceipt;
 use serde_json::json;
 use tempfile::TempDir;
 
-use self::fixtures::{EBPF_REG_PROOF, EBPF_REG_SPEC};
+use self::fixtures::{EBPF_REG_PROOF, EBPF_REG_SPEC, ebpf_reg_fmt_proof};
 use crate::common::{run_request, tools};
 
 /// End-to-end verification of `assert!(dst < 16)` (`ebpf_core`
 /// `EbpfInstruction::new` static `&str` `core::panicking::panic` pattern)
 /// aborting under `--panic abort` (`CoreCallOp.panicAbort [rodataRef]`),
-/// rejection under `--panic unwind`, `EffectMaskV2.noAbort`, crate-local
-/// `#[panic_handler]`, formatted `assert!(dst < 16, "bad reg")` (erased to
-/// `TerminatorKind.unsupported` rather than `CoreCallOp.panicAbort`), and
-/// non-panic `core::format_args!` (refused at capture), plus Profile v1
+/// rejection under `--panic unwind`, `EffectMaskV2.noAbort`, and crate-local
+/// `#[panic_handler]`, verification of formatted
+/// `assert!(dst < 16, "bad reg")` (lowered to `CoreCallOp.panicAbort`) against
+/// the same contract, and non-panic `core::format_args!` (refused at capture),
+/// plus Profile v1
 /// verification of `x / 16` with its verbatim preserved
 /// `TerminatorKind.assert` (`AssertKind.divByZero`).
 pub(crate) fn verifies_ebpf_assert_aborts_under_panic_abort_and_const_div_stays_v1() {
@@ -182,8 +183,8 @@ pub(crate) fn verifies_ebpf_assert_aborts_under_panic_abort_and_const_div_stays_
     // Check 4: `#![no_std]` binary with crate-local `#[panic_handler]` keeps
     // `assert!(dst < 16)` unlowered as `TerminatorKind.unsupported` even under
     // `--panic abort` and fails verification; formatted
-    // `assert!(dst < 16, "bad reg")` erases its formatting tail to
-    // `TerminatorKind.unsupported` (failing verification below), while
+    // `assert!(dst < 16, "bad reg")` lowers its formatting tail to
+    // `CoreCallOp.panicAbort` (verifying below), while
     // non-panic `core::format_args!` stays refused fail-closed at capture.
     let lh_rust = dir.path().join("ebpf-reg-lh-rust");
     fs::create_dir_all(&lh_rust).unwrap();
@@ -226,8 +227,12 @@ pub(crate) fn verifies_ebpf_assert_aborts_under_panic_abort_and_const_div_stays_
     });
     run_request(dir.path(), "ebpf-reg-local-handler", &lh_request).expect_proof_failed();
 
-    let fmt_rust = dir.path().join("assert-fmt-unsupported-rust");
+    let fmt_rust = dir.path().join("assert-fmt-abort-rust");
+    let fmt_lean_dir = dir.path().join("assert-fmt-abort-lean");
     fs::create_dir_all(&fmt_rust).unwrap();
+    fs::create_dir_all(&fmt_lean_dir).unwrap();
+    fs::write(fmt_lean_dir.join("Spec.lean"), EBPF_REG_SPEC).unwrap();
+    fs::write(fmt_lean_dir.join("Proof.lean"), ebpf_reg_fmt_proof()).unwrap();
     fs::write(
         fmt_rust.join("lib.rs"),
         "pub fn check_ebpf_reg(dst: u8) -> u8 {\n\
@@ -238,21 +243,21 @@ pub(crate) fn verifies_ebpf_assert_aborts_under_panic_abort_and_const_div_stays_
     .unwrap();
     let mut fmt_request = abort_request.clone();
     fmt_request["compilation"]["source_root"] = json!(fmt_rust.to_str().unwrap());
-    fmt_request["compilation"]["crate_name"] = json!("assert_fmt_unsupported");
-    // Formatted `assert!(dst < 16, "bad reg")` uses the same `check_ebpf_reg`
-    // signature and `--panic abort` proof that passed above, but erases its
-    // diverging formatting tail to `TerminatorKind.unsupported` (not
-    // `CoreCallOp.panicAbort`), so it stays Profile v1 and cannot verify as
-    // `.aborted`.
-    run_request(dir.path(), "assert-fmt-unsupported", &fmt_request).expect_proof_failed();
-    let fmt_lean = fs::read_to_string(
-        dir.path().join("artifacts-assert-fmt-unsupported/capture/Captured.lean"),
-    )
-    .unwrap();
+    fmt_request["compilation"]["crate_name"] = json!("assert_fmt_abort");
+    fmt_request["proof"]["source_root"] = json!(fmt_lean_dir.to_str().unwrap());
+    // Formatted `assert!(dst < 16, "bad reg")` builds its message with
+    // `fmt::Arguments::from_str`, so its formatting tail lowers to
+    // `CoreCallOp.panicAbort ["bad reg"]`, and the same `SafeContractV2`
+    // (abort exactly when `dst >= 16`) verifies with a proof adapted to its
+    // locals and blocks.
+    run_request(dir.path(), "assert-fmt-abort", &fmt_request).expect_ok("crate_verified");
+    let fmt_lean =
+        fs::read_to_string(dir.path().join("artifacts-assert-fmt-abort/capture/Captured.lean"))
+            .unwrap();
     assert!(
-        fmt_lean.contains("TerminatorKind.unsupported")
-            && !fmt_lean.contains("CoreCallOp.panicAbort"),
-        "formatted assert must erase to TerminatorKind.unsupported, not panicAbort:\n{fmt_lean}"
+        fmt_lean.contains("Trusted.MirAst.CoreCallOp.panicAbort [")
+            && !fmt_lean.contains("TerminatorKind.unsupported"),
+        "formatted assert must lower to CoreCallOp.panicAbort:\n{fmt_lean}"
     );
 
     let non_panic_fmt_rust = dir.path().join("non-panic-fmt-refused-rust");

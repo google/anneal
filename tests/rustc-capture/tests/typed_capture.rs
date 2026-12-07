@@ -6925,16 +6925,16 @@ pub fn str_id<'a>(s: &'a str) -> &'a str {
         );
     }
 
-    // All diverging `panic_fmt` / `core::fmt::Arguments` forms — custom
-    // `assert!(c, "msg")`, Rust 2021 `panic!("boom")`, and runtime formatted
-    // `assert!(c, "x={}", x)` — capture by erasing their unconditionally
-    // diverging formatting tails to `TerminatorKind.unsupported` (never
-    // `CoreCallOp.panicAbort`), while non-panic `format_args!` still fails
+    // Rust 2021 `panic!("boom")` and custom `assert!(c, "msg")` build their
+    // literal message with `fmt::Arguments::from_str` and lower to
+    // `CoreCallOp.panicAbort` under `--panic=abort`, while runtime formatted
+    // `assert!(c, "x={}", x)` still erases its formatting tail to
+    // `TerminatorKind.unsupported` and non-panic `format_args!` still fails
     // closed on `core::fmt::Arguments`.
-    for (label, src) in [
-        ("assert_custom_msg", &b"pub fn f(c: bool) { assert!(c, \"bad cond\"); }\n"[..]),
-        ("panic_2021_msg", &b"pub fn f() -> u32 { panic!(\"boom\") }\n"[..]),
-        ("assert_runtime_fmt", &b"pub fn f(c: bool, x: u32) { assert!(c, \"x={}\", x); }\n"[..]),
+    for (label, src, aborts) in [
+        ("assert_custom_msg", &b"pub fn f(c: bool) { assert!(c, \"bad cond\"); }\n"[..], true),
+        ("panic_2021_msg", &b"pub fn f() -> u32 { panic!(\"boom\") }\n"[..], true),
+        ("assert_runtime_fmt", &b"pub fn f(c: bool, x: u32) { assert!(c, \"x={}\", x); }\n"[..], false),
     ] {
         let fmt_fix = Capture::new(src);
         let fmt_out = fmt_fix
@@ -6944,15 +6944,18 @@ pub fn str_id<'a>(s: &'a str) -> &'a str {
             .unwrap();
         assert!(
             fmt_out.status.success(),
-            "{label} must capture cleanly with erased panic format tail:\n{}\n{}",
+            "{label} must capture cleanly:\n{}\n{}",
             stdout(&fmt_out),
             stderr(&fmt_out)
         );
         let fmt_lean = fmt_fix.lean_source();
-        assert!(
-            !fmt_lean.contains("CoreCallOp.panicAbort")
-                && fmt_lean.contains("TerminatorKind.unsupported"),
-            "{label} must erase panic format tail to TerminatorKind.unsupported:\n{fmt_lean}"
+        assert_eq!(
+            (
+                fmt_lean.contains("CoreCallOp.panicAbort"),
+                fmt_lean.contains("TerminatorKind.unsupported")
+            ),
+            (aborts, !aborts),
+            "{label}: unexpected panic lowering:\n{fmt_lean}"
         );
     }
 
@@ -18727,6 +18730,157 @@ pub fn no_std_panics(c: bool, a: u32, b: u32) -> u32 {
             "{label}: expected {needle:?} in {failure}"
         );
     }
+}
+
+/// Under an eligible `--panic=abort` capture, panics whose message is a single
+/// literal (Rust 2021 `panic!("boom")`, `assert!(c, "msg")`,
+/// `unreachable!("msg")`, which build `fmt::Arguments::from_str`) lower to
+/// `CoreCallOp.panicAbort` with the literal as the message, exactly like
+/// `core::panicking::panic`. Panics whose message has arguments still erase
+/// to `TerminatorKind.unsupported`, because the panic hook reads (and, for
+/// user types, formats) the arguments outside the model before the abort, as
+/// do literal panics whose erased blocks contain other statements and literal
+/// panics under `-Cpanic=unwind` or with a crate-local `#[panic_handler]`.
+/// Capture refuses `std::panic::panic_any` and `std::rt::begin_panic`
+/// outright.
+#[test]
+fn panic_abort_lowers_literal_panic_fmt_and_keeps_formatted_unsupported() {
+    let boom = Capture::new(b"pub fn selected() -> u32 { panic!(\"boom\") }\n");
+    let out = boom.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = boom.lean_source();
+    assert!(
+        lean.contains("Trusted.MirAst.CoreCallOp.panicAbort [")
+            && lean.contains("RodataByte.init 98")
+            && lean.contains("(some 4)")
+            && !lean.contains("TerminatorKind.unsupported"),
+        "panic!(\"boom\") must abort with its 4-byte literal message:\n{lean}"
+    );
+    compile_captured_lean_if_trusted_sources_present(&boom.output.join("Captured.lean"));
+
+    for (label, source) in [
+        ("assert_lit", &b"pub fn selected(c: bool) { assert!(c, \"bad cond\"); }\n"[..]),
+        ("unreachable_lit", b"pub fn selected(x: u8) -> u8 { if x > 3 { unreachable!(\"x\") } x }\n"),
+        (
+            "match_arm_lit",
+            b"pub enum E { A(u8), B }\n\
+              pub fn selected(e: E) -> u8 { match e { E::A(x) => x, E::B => panic!(\"no B\") } }\n",
+        ),
+        ("no_std_assert", b"#![no_std]\npub fn selected(c: bool) { assert!(c, \"bad\"); }\n"),
+    ] {
+        let fix = Capture::new(source);
+        let out = fix.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{label}: {out:?}");
+        let lean = fix.lean_source();
+        assert!(
+            lean.contains("Trusted.MirAst.CoreCallOp.panicAbort [")
+                && !lean.contains("TerminatorKind.unsupported"),
+            "{label}: literal panic must lower to CoreCallOp.panicAbort:\n{lean}"
+        );
+        compile_captured_lean_if_trusted_sources_present(&fix.output.join("Captured.lean"));
+    }
+
+    for (label, source) in [
+        ("inline_u32", &b"pub fn selected(x: u32) -> u32 { panic!(\"x={x}\") }\n"[..]),
+        ("display_u32", b"pub fn selected(x: u32) -> u32 { panic!(\"{}\", x) }\n"),
+        ("assert_msg", b"pub fn selected(c: bool, x: i64) { assert!(c, \"bad {}\", x); }\n"),
+        ("unreachable_fmt", b"pub fn selected(x: u8) -> u32 { unreachable!(\"u {}\", x) }\n"),
+        ("bool_arg", b"pub fn selected(b: bool) -> u32 { panic!(\"{b}\") }\n"),
+        (
+            "user_display",
+            b"pub struct W(pub u32);\n\
+              impl core::fmt::Display for W {\n\
+                  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {\n\
+                      write!(f, \"{}\", self.0)\n\
+                  }\n\
+              }\n\
+              pub fn selected(w: W) -> u32 { panic!(\"w={}\", w) }\n",
+        ),
+        ("str_arg", b"pub fn selected(s: &str) -> u32 { panic!(\"s={s}\") }\n"),
+        ("pointer_fmt", b"pub fn selected(p: *const u8) -> u32 { panic!(\"p={p:p}\") }\n"),
+        (
+            "raw_ptr_borrow",
+            b"pub unsafe fn selected(p: *const u32) -> u32 { unsafe { panic!(\"{}\", *p) } }\n",
+        ),
+        ("assert_eq", b"pub fn selected(a: u32, b: u32) { assert_eq!(a, b, \"a\"); }\n"),
+        (
+            "region_with_assignment",
+            b"pub fn selected(c: bool, d: bool) -> u32 {\n\
+                  if c {\n\
+                      if d {\n\
+                          let _y = 5u32;\n\
+                      }\n\
+                      panic!(\"boom\")\n\
+                  }\n\
+                  1\n\
+              }\n",
+        ),
+    ] {
+        let fix = Capture::new(source);
+        let out = fix.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{label}: {out:?}");
+        let lean = fix.lean_source();
+        assert!(
+            lean.contains("TerminatorKind.unsupported") && !lean.contains("CoreCallOp.panicAbort"),
+            "{label}: formatted panic must stay TerminatorKind.unsupported:\n{lean}"
+        );
+    }
+
+    // `std::panic::panic_any` and `std::rt::begin_panic` (Rust 2015
+    // `panic!(x)`) are `#[track_caller]` items outside `core`, so capture
+    // refuses their caller-location constants outright.
+    for (label, source, extra_args, needle) in [
+        (
+            "panic_any",
+            &b"pub fn selected() -> u32 { std::panic::panic_any(7u32) }\n"[..],
+            &[] as &[&str],
+            "panic_any",
+        ),
+        (
+            "begin_panic_2015",
+            b"pub fn selected(x: u32) -> u32 { panic!(x) }\n",
+            &["--edition=2015"][..],
+            "begin_panic",
+        ),
+    ] {
+        let fix = Capture::new(source);
+        let out = fix
+            .selected_command()
+            .arg("--panic=abort")
+            .args(extra_args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: {out:?}");
+        assert!(status(&out).to_string().contains(needle), "{label}: {out:?}");
+    }
+
+    let unwind = Capture::new(b"pub fn selected() -> u32 { panic!(\"boom\") }\n");
+    let out = unwind.selected_command().output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = unwind.lean_source();
+    assert!(
+        lean.contains("TerminatorKind.unsupported") && !lean.contains("CoreCallOp.panicAbort"),
+        "-Cpanic=unwind must keep literal panics unsupported:\n{lean}"
+    );
+
+    let local_handler = Capture::new(
+        b"#![no_std]\n\
+          #![no_main]\n\
+          #[panic_handler]\n\
+          fn on_panic(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }\n\
+          pub fn selected() -> u32 { panic!(\"boom\") }\n",
+    );
+    let out = local_handler
+        .command()
+        .args(["--crate-type=bin", "--panic=abort", "--select=selected"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = local_handler.lean_source();
+    assert!(
+        lean.contains("TerminatorKind.unsupported") && !lean.contains("CoreCallOp.panicAbort"),
+        "a crate-local #[panic_handler] must keep literal panics unsupported:\n{lean}"
+    );
 }
 
 #[test]

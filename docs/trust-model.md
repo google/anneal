@@ -818,6 +818,51 @@ on `Runtime(PostCleanup)` MIR without altering `Trusted.MirAst` or
   generic overwrites (`*r = v`, `s[i] = v`, `*p = v`) and keeping scalar
   instantiations in Profile v1.
 
+### Literal-message panics under `--panic abort`
+
+In Rust 2021 and later, `panic!("boom")`, `assert!(c, "msg")`, and
+`unreachable!("msg")` call `core::panicking::panic_fmt` with
+`fmt::Arguments::from_str("...")`, not `core::panicking::panic`. Capture
+erases the blocks that build a panic's `Arguments` value: they contain only
+`format_args!` plumbing and lead unconditionally to the panic, so they keep
+their indices but lose their statements, and locals used only there are
+retyped to `()`. Normally each such block becomes
+`TerminatorKind.unsupported`. Under `--panic abort` without a crate-local
+`#[panic_handler]`, every erased block leading to one panic instead becomes a
+diverging `CoreCallOp.panicAbort`, which terminates as `.aborted`, when all of
+the following hold:
+
+- The panic calls sysroot `core::panicking::panic_fmt`, and its argument is a
+  local that no statement assigns and that exactly one call defines:
+  `Arguments::from_str(s)` or `Arguments::from_str_nonconst(s)` with a
+  constant `&str` operand `s`, in one of those erased blocks.
+- Every other call in those blocks is also `Arguments::from_str` or
+  `Arguments::from_str_nonconst`, and every statement in them is a storage
+  marker or `Nop`.
+- The panic's `!` destination is used only in the erased blocks.
+
+`panic_fmt(Arguments::from_str(s))` is the body of
+`core::panicking::panic(s)`, which capture already lowers to
+`CoreCallOp.panicAbort` with operand `s`, so such a panic lowers to the same
+terminator with the same message. The dropped steps only change the storage of
+locals of the current frame and build `Arguments` values, which
+`Arguments::from_str` does without reading the string.
+
+Panics whose message has arguments keep `TerminatorKind.unsupported`, including
+`panic!("x={x}")`, `assert!(c, "msg {}", n)`, `panic!("{}", n)`
+(`core::panicking::panic_display`), `assert_eq!` and `assert_ne!`
+(`core::panicking::assert_failed`), and panics under `--panic unwind` or with
+a crate-local `#[panic_handler]`. The arguments are read after `panic_fmt` is
+called, outside the model, but before the process aborts: `std`'s panic
+handler runs the panic hook first, and the default hook formats the message.
+Those reads can be undefined behavior (for example, of a `bool` whose byte a
+raw-pointer write made invalid, or of an integer whose bytes a raw copy left
+uninitialized), and a user `Display` or `Debug` implementation can loop, panic
+again, or exhibit undefined behavior, none of which `.aborted` would describe.
+Capture refuses calls of `std::rt::begin_panic` and `std::panic::panic_any`
+outright, because their caller locations depend on the build. Panic hooks and
+handlers themselves remain unverified as described above.
+
 ### Sysroot calls that run a captured callee (`callVia`)
 
 `TerminatorKind.callVia` models a direct call of a sysroot function whose

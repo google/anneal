@@ -873,7 +873,9 @@ fn body_inner<'tcx>(
     // erased-only locals keep their indices retyped to `()` (with remaining
     // live-block storage markers lowered to `Nop`), which is sound because
     // erased blocks fault `.unsupported` if reachable and erased locals have
-    // no non-storage use outside them.
+    // no non-storage use outside them. Under `-Cpanic=abort`, erased blocks
+    // leading to an admitted literal-message panic instead become empty
+    // `PanicAbort` blocks, and the `!` locals they write keep type `!`.
     let panic_erasure =
         compute_panic_format_erasure(tcx, typing_env, body, erased_cleanup_slice)?;
     check_nested_mut_ref_copies(body, &panic_erasure.erased_blocks)?;
@@ -883,7 +885,9 @@ fn body_inner<'tcx>(
         .iter_enumerated()
         .map(|(local, decl)| {
             let idx = local.as_usize();
-            if panic_erasure.erased_locals[idx] {
+            if panic_erasure.never_locals[idx] {
+                Ok(ir::Ty::Never)
+            } else if panic_erasure.erased_locals[idx] {
                 Ok(ir::Ty::Unit)
             } else {
                 ir::dead_local_ty(idx, body.arg_count, mentioned[idx], ty(tcx, decl.ty))
@@ -952,9 +956,10 @@ fn body_inner<'tcx>(
         .iter_enumerated()
         .map(|(id, block)| {
             if panic_erasure.erased_blocks[id.as_usize()] {
+                let abort = panic_erasure.abort_terminators[id.as_usize()].clone();
                 return Ok((
                     Vec::new(),
-                    RawTerminator::Resolved(ir::Terminator::Unsupported),
+                    RawTerminator::Resolved(abort.unwrap_or(ir::Terminator::Unsupported)),
                 ));
             }
             collect_block_callees(tcx, typing_env, body, block, &mut callees);

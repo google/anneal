@@ -138,6 +138,23 @@ def _isolated_extract_env(
 
 
 class GuardMutationUnitTests(unittest.TestCase):
+    def test_classify_lean_needle_capture(self):
+        classify = check_guard_mutation._classify_lean_needle_capture
+        with tempfile.TemporaryDirectory(prefix="anneal-gmut-needle-") as tmp:
+            lean = Path(tmp) / "Captured.lean"
+            lean.write_text("TerminatorKind.unsupported\n", encoding="utf-8")
+            ok = {"status": "captured", "lean": str(lean)}
+            needle = "CoreCallOp.panicAbort"
+            self.assertEqual(classify(0, ok, needle), "absent")
+            lean.write_text("Trusted.MirAst.CoreCallOp.panicAbort [\n", encoding="utf-8")
+            self.assertEqual(classify(0, ok, needle), "present")
+            self.assertEqual(classify(1, ok, needle), "failed")
+            self.assertEqual(classify(0, {"status": "unsupported"}, needle), "failed")
+            self.assertEqual(classify(0, {"status": "captured"}, needle), "failed")
+            self.assertEqual(classify(0, None, needle), "failed")
+            missing = {"status": "captured", "lean": str(Path(tmp) / "missing")}
+            self.assertEqual(classify(0, missing, needle), "failed")
+
     def test_live_catalog_static_invariants_and_cli_list(self):
         errors = check_guard_mutation.validate_catalog_invariants(ANNEAL_ROOT)
         self.assertEqual(errors, [], f"catalog invariant errors: {errors}")

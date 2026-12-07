@@ -15,12 +15,25 @@ use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use crate::ctfe;
 use crate::extract::Result;
 use crate::extract::drops::unwind_action;
+use crate::extract::places::place;
+use crate::extract::rvalues::operand;
+use crate::ir;
 
-use super::{check_call_source, core_def_path, direct_core_call_callee, is_core_option};
+use super::{
+    admit_core_panicking_abort, check_call_source, core_def_path, direct_core_call_callee,
+    is_core_option,
+};
 
 pub(in crate::extract) struct PanicFormatErasure {
     pub(in crate::extract) erased_blocks: Vec<bool>,
     pub(in crate::extract) erased_locals: Vec<bool>,
+    /// For each erased block, the `CoreCallOp::PanicAbort` terminator it
+    /// lowers to instead of `Terminator::Unsupported` (see
+    /// [`compute_panic_abort_lowering`]).
+    pub(in crate::extract) abort_terminators: Vec<Option<ir::Terminator>>,
+    /// Erased locals that are the `!` destination of some terminator in
+    /// `abort_terminators`; they keep type `!` rather than `()`.
+    pub(in crate::extract) never_locals: Vec<bool>,
 }
 
 impl PanicFormatErasure {
@@ -35,7 +48,8 @@ impl PanicFormatErasure {
 
 /// Diverging sysroot `core::panicking::*` sinks whose `format_args!` setup tail
 /// (`core::fmt::Arguments` / `core::fmt::rt::Argument` / `AssertKind`) can be
-/// erased to [`ir::Terminator::Unsupported`].
+/// erased to [`ir::Terminator::Unsupported`] (or, for the subset that
+/// [`compute_panic_abort_lowering`] admits, to `ir::CoreCallOp::PanicAbort`).
 ///
 /// Under `std`, `std::rt::panic_fmt` and `std::rt::panic_display` are
 /// re-exports of `core::panicking::{panic_fmt, panic_display}`
@@ -166,7 +180,9 @@ fn is_erased_panic_format_stmt<'tcx>(
 /// (`Terminator::Unsupported`), and every erased cleanup block lies strictly
 /// on a dead unwind path under `-Cpanic=abort` (verified unreachable from
 /// normal edges by [`crate::extract::drops::validate_dead_cleanup_blocks`]);
-/// both fault `.unsupported` in `Trusted.MirSemantics` if ever reached.
+/// both fault `.unsupported` in `Trusted.MirSemantics` if ever reached. The
+/// exception is the subset of panic-erased blocks that
+/// [`compute_panic_abort_lowering`] admits, which abort instead.
 /// `eval_required_consts`, `check_call_source`, and
 /// `ctfe::check_diverging_call_no_location` still enforce compile-time constant
 /// validity, `CallSource::Use` rejection, and `Location` hygiene.
@@ -309,11 +325,276 @@ pub(in crate::extract) fn compute_panic_format_erasure<'tcx>(
             );
         }
     }
-    let erased_locals = (0..local_count)
+    let erased_locals: Vec<bool> = (0..local_count)
         .map(|idx| idx > body.arg_count && in_erased.0[idx] && !in_non_erased_use.0[idx])
         .collect();
+    let mut abort_terminators = vec![None; block_count];
+    let mut never_locals = vec![false; local_count];
+    if admit_core_panicking_abort(tcx) {
+        abort_terminators = compute_panic_abort_lowering(
+            tcx,
+            typing_env,
+            body,
+            erased_cleanup_blocks,
+            &erased_blocks,
+            &erased_locals,
+        )?;
+        for term in abort_terminators.iter().flatten() {
+            if let ir::Terminator::CoreCall { dst, .. } = term {
+                never_locals[dst.local as usize] = true;
+            }
+        }
+    }
     Ok(PanicFormatErasure {
         erased_blocks,
         erased_locals,
+        abort_terminators,
+        never_locals,
     })
+}
+
+/// Whether `func` is sysroot `core::fmt::Arguments::from_str` or
+/// `from_str_nonconst`, which build the static-string representation of
+/// `Arguments` that `format_args!` emits for a message without arguments.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/fmt/mod.rs#L737-L823
+fn is_arguments_from_str<'tcx>(tcx: TyCtxt<'tcx>, func: &mir::Operand<'tcx>) -> bool {
+    let Some((callee, _, _)) = direct_core_call_callee(tcx, func) else {
+        return false;
+    };
+    let Some(impl_did) = tcx.impl_of_assoc(callee) else {
+        return false;
+    };
+    if tcx.associated_item(callee).trait_item_def_id().is_some() {
+        return false;
+    }
+    let self_ty = tcx.type_of(impl_did).instantiate_identity().skip_norm_wip();
+    let ty::Adt(adt, _) = *self_ty.kind() else {
+        return false;
+    };
+    core_def_path(tcx, adt.did()).as_deref() == Some("core::fmt::Arguments")
+        && matches!(tcx.item_name(callee).as_str(), "from_str" | "from_str_nonconst")
+}
+
+/// Whether `op` is a constant of type `&str`.
+fn is_str_constant(op: &ir::Operand) -> bool {
+    matches!(
+        op,
+        ir::Operand::Constant {
+            ty: ir::Ty::Ref {
+                mutability: ir::Mutability::Shared,
+                pointee,
+            },
+            ..
+        } if **pointee == ir::Ty::Str
+    )
+}
+
+/// The `&'static str` message of an admitted sink, or `None` if the diverging
+/// call is not one: `core::panicking::panic_fmt(args)`, where `args` is a
+/// local that no statement assigns and that exactly one call defines, an
+/// `Arguments::from_str(s)` or `Arguments::from_str_nonconst(s)` call in a
+/// block of the sink's region with a constant `&str` operand `s`.
+///
+/// `panic_fmt(Arguments::from_str(s))` is the body of
+/// `core::panicking::panic(s)`, which capture lowers to
+/// `CoreCallOp::PanicAbort` with operand `s`; this lowers it the same way.
+/// Captured crates cannot call `panic_fmt` directly (`core::panicking` is
+/// behind the `panic_internals` feature, which capture always refuses), so
+/// `s` is always the literal that `format_args!` passes; the checks on
+/// `args` and `s` keep that assumption from being load-bearing.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/panicking.rs#L138-L151
+fn abort_sink_message<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    in_region: impl Fn(mir::BasicBlock) -> bool,
+    func: &mir::Operand<'tcx>,
+    args: &[rustc_span::Spanned<mir::Operand<'tcx>>],
+) -> Option<ir::Operand> {
+    let (_, generic_args, path) = direct_core_call_callee(tcx, func)?;
+    let [arg] = args else {
+        return None;
+    };
+    if path != "core::panicking::panic_fmt" || !generic_args.is_empty() {
+        return None;
+    }
+    let (mir::Operand::Copy(fmt) | mir::Operand::Move(fmt)) = &arg.node else {
+        return None;
+    };
+    let fmt = fmt.as_local()?;
+    let mut message = None;
+    for (bb, data) in body.basic_blocks.iter_enumerated() {
+        if data.statements.iter().any(
+            |stmt| matches!(&stmt.kind, mir::StatementKind::Assign(a) if a.0.local == fmt),
+        ) {
+            return None;
+        }
+        let Some(mir::TerminatorKind::Call {
+            func, args, destination, ..
+        }) = data.terminator.as_ref().map(|t| &t.kind)
+        else {
+            continue;
+        };
+        if destination.local != fmt {
+            continue;
+        }
+        let [s] = &args[..] else {
+            return None;
+        };
+        if message.is_some()
+            || !destination.projection.is_empty()
+            || !in_region(bb)
+            || !is_arguments_from_str(tcx, func)
+        {
+            return None;
+        }
+        let op = operand(tcx, typing_env, &s.node).ok()?;
+        if !is_str_constant(&op) {
+            return None;
+        }
+        message = Some(op);
+    }
+    message
+}
+
+/// Under an eligible `-Cpanic=abort` capture ([`admit_core_panicking_abort`]),
+/// select the erased panic-formatting blocks that lower to a diverging
+/// `CoreCallOp::PanicAbort` (terminating as `.aborted`) instead of
+/// `Terminator::Unsupported`.
+///
+/// The erased blocks that reach one diverging sink form a region (each erased
+/// block has a single successor until the sink). Every block of a region
+/// lowers to the same `PanicAbort` when the sink is admitted
+/// ([`abort_sink_message`]), every statement in the region is a storage
+/// marker or `Nop`, and every call in the region is an
+/// [`is_arguments_from_str`] call; otherwise the whole
+/// region stays `Unsupported`. Each block then aborts immediately, which
+/// matches the program: the dropped steps only change the storage of locals
+/// of the current frame and build `Arguments` values from `&'static str`s
+/// (which `Arguments::from_str` stores without reading), and the sink never
+/// returns.
+///
+/// Panics whose message has arguments stay `Unsupported`. Their arguments are
+/// read only after `panic_fmt` is called, outside the model, but before the
+/// process aborts: without a crate-local `#[panic_handler]`, `std`'s handler
+/// runs the panic hook first, and the default hook formats the message. Those
+/// reads can be undefined behavior (for example, of a `bool` local whose
+/// byte a raw-pointer write made invalid), and a user `Display` or `Debug`
+/// implementation can loop or exhibit undefined behavior, none of which an
+/// abort would model.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std/src/panicking.rs#L776-L840
+///
+/// The `!` destination of the sink must be an erased-only local so that, in
+/// lowered MIR, it has no storage markers and is live in every block that
+/// aborts into it.
+fn compute_panic_abort_lowering<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    erased_cleanup_blocks: Option<&[bool]>,
+    erased_blocks: &[bool],
+    erased_locals: &[bool],
+) -> Result<Vec<Option<ir::Terminator>>> {
+    let block_count = body.basic_blocks.len();
+    let is_region_block = |bb: mir::BasicBlock| {
+        erased_blocks[bb.as_usize()] && !body.basic_blocks[bb].is_cleanup
+    };
+    // For each erased non-cleanup block: its successor within the erased
+    // region (`None` at a sink) and whether the block is admissible by itself.
+    let mut succ = vec![None; block_count];
+    let mut own_ok = vec![false; block_count];
+    for (bb, data) in body.basic_blocks.iter_enumerated() {
+        if !is_region_block(bb) {
+            continue;
+        }
+        let storage_only = data.statements.iter().all(|stmt| {
+            matches!(
+                stmt.kind,
+                mir::StatementKind::StorageLive(_)
+                    | mir::StatementKind::StorageDead(_)
+                    | mir::StatementKind::Nop
+            )
+        });
+        let term_ok = match data.terminator.as_ref().map(|t| &t.kind) {
+            Some(mir::TerminatorKind::Goto { target }) => {
+                succ[bb.as_usize()] = Some(*target);
+                true
+            }
+            Some(mir::TerminatorKind::Call {
+                func,
+                target: Some(target),
+                ..
+            }) => {
+                succ[bb.as_usize()] = Some(*target);
+                is_arguments_from_str(tcx, func)
+            }
+            Some(mir::TerminatorKind::Call { target: None, .. }) => true,
+            _ => false,
+        };
+        own_ok[bb.as_usize()] = storage_only && term_ok;
+    }
+    // The erasure only adds a block whose successor is already erased, so
+    // following successors reaches a sink within `block_count` steps.
+    let sink_of = |bb: mir::BasicBlock| {
+        let mut cur = bb;
+        for _ in 0..=block_count {
+            match succ[cur.as_usize()] {
+                Some(next) => cur = next,
+                None => return Some(cur),
+            }
+        }
+        None
+    };
+    let sinks: Vec<Option<mir::BasicBlock>> = body
+        .basic_blocks
+        .indices()
+        .map(|bb| if is_region_block(bb) { sink_of(bb) } else { None })
+        .collect();
+    let mut sink_term = vec![None; block_count];
+    for (bb, data) in body.basic_blocks.iter_enumerated() {
+        let Some(mir::TerminatorKind::Call {
+            func,
+            args,
+            destination,
+            target: None,
+            unwind,
+            ..
+        }) = data.terminator.as_ref().map(|t| &t.kind)
+        else {
+            continue;
+        };
+        let Some(dst) = destination.as_local() else {
+            continue;
+        };
+        let region_ok = sinks
+            .iter()
+            .zip(&own_ok)
+            .all(|(sink, &ok)| ok || *sink != Some(bb));
+        if !is_region_block(bb)
+            || !region_ok
+            || !erased_locals[dst.as_usize()]
+            || !body.local_decls[dst].ty.is_never()
+        {
+            continue;
+        }
+        let Ok(unwind) = unwind_action(*unwind, "call", erased_cleanup_blocks) else {
+            continue;
+        };
+        let in_region = |b: mir::BasicBlock| sinks[b.as_usize()] == Some(bb);
+        let Some(message) = abort_sink_message(tcx, typing_env, body, in_region, func, args)
+        else {
+            continue;
+        };
+        sink_term[bb.as_usize()] = Some(ir::Terminator::CoreCall {
+            op: ir::CoreCallOp::PanicAbort,
+            args: vec![message],
+            dst: place(tcx, destination)?,
+            target: None,
+            unwind,
+        });
+    }
+    Ok(sinks
+        .iter()
+        .map(|sink| sink.and_then(|s| sink_term[s.as_usize()].clone()))
+        .collect())
 }

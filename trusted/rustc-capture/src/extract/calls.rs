@@ -75,7 +75,9 @@ pub(super) fn check_call_source(call_source: mir::CallSource) -> Result<()> {
 }
 
 /// Whether capture should lower admitted diverging `core::panicking::*` calls
-/// (`panic` and `panic_nounwind` with a shared `&str` operand) into Profile v2
+/// (`panic` and `panic_nounwind` with a shared `&str` operand, and
+/// literal-message `panic_fmt` panics admitted by
+/// `compute_panic_abort_lowering`) into Profile v2
 /// [`ir::CoreCallOp::PanicAbort`] terminators. Enabled only under
 /// `-Cpanic=abort` without a crate-local `#[panic_handler]`; otherwise
 /// `evalCorePanicAbort` would always fault `.unsupported`, so keeping

@@ -1,0 +1,45 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture guards for lowering literal-message `panic_fmt` panics to
+# `CoreCallOp.panicAbort` under `-Cpanic=abort` (extract/calls/panic_format.rs).
+#
+# Each refusal keeps the panic `TerminatorKind.unsupported` while capture still
+# succeeds, so these guards use `mutant_lean_needle`: the baseline captures
+# `negative_source` without `CoreCallOp.panicAbort`, and the mutant is killed
+# when it emits one.
+
+[[guards]]
+guard_id = "panic_abort_fmt_requires_panic_abort_strategy"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_format.rs"
+mode = "capture"
+description = "literal-message panic_fmt panics lower to PanicAbort only under an eligible -Cpanic=abort capture"
+anchor = "    if admit_core_panicking_abort(tcx) {"
+replacement = "    if true {"
+negative_source = """
+pub fn selected(c: bool) -> u32 { if c { panic!("boom") } 1 }
+"""
+mutant_lean_needle = "CoreCallOp.panicAbort"
+
+[[guards]]
+guard_id = "panic_abort_fmt_region_storage_statements_only"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_format.rs"
+mode = "capture"
+description = "every statement dropped from an aborting panic region is a storage marker or Nop"
+anchor = "        own_ok[bb.as_usize()] = storage_only"
+replacement = "        own_ok[bb.as_usize()] = true"
+negative_source = """
+pub fn selected(c: bool) -> u32 {
+    if c {
+        let _y = 5u32;
+        panic!("boom")
+    }
+    1
+}
+"""
+panic_strategy = "abort"
+mutant_lean_needle = "CoreCallOp.panicAbort"

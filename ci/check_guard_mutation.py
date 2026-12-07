@@ -420,6 +420,13 @@ class ExtractGuard:
     # `EXCLUDE_TRAIT_POSITIVE_SANITY_SOURCE` as their positive sanity input.
     exclude_traits: tuple[str, ...] = ()
     unit_test_name: str = ""
+    # Capture mode only: instead of a rejected baseline, require the baseline
+    # to capture `negative_source` with this needle absent from Captured.lean,
+    # and kill the mutant when it captures with the needle present. This
+    # guards fallbacks that keep capture succeeding but lower more weakly,
+    # such as panics that stay `TerminatorKind.unsupported` rather than
+    # `CoreCallOp.panicAbort`.
+    mutant_lean_needle: str = ""
     sanity_unit_test: str = (
         "extract::tests::use_retag_is_admitted_only_for_retag_noop_types"
     )
@@ -4376,6 +4383,27 @@ def _run_extract_capture(
     return proc.returncode, parsed, combined
 
 
+def _classify_lean_needle_capture(
+    rc: int, parsed: dict[str, object] | None, needle: str
+) -> str:
+    """Classify a capture for a `mutant_lean_needle` extract guard.
+
+    Returns `"present"` or `"absent"` for a successful capture whose
+    Captured.lean does or does not contain `needle`, and `"failed"` when the
+    capture did not succeed or its Captured.lean cannot be read.
+    """
+    if rc != 0 or not isinstance(parsed, dict) or parsed.get("status") != "captured":
+        return "failed"
+    lean_path = parsed.get("lean")
+    if not isinstance(lean_path, str):
+        return "failed"
+    try:
+        lean = Path(lean_path).read_text(encoding="utf-8")
+    except OSError:
+        return "failed"
+    return "present" if needle in lean else "absent"
+
+
 def _run_extract_unit_test(
     unit_bin: Path,
     test_name: str,
@@ -4804,6 +4832,24 @@ def _check_one_extract_guard(
             timeout_sec=timeout_sec,
         )
         status_field = parsed.get("status") if isinstance(parsed, dict) else None
+        if guard.mutant_lean_needle:
+            verdict = _classify_lean_needle_capture(
+                rc, parsed, guard.mutant_lean_needle
+            )
+            return GuardResult(
+                suite="extract_guards",
+                guard_id=guard.guard_id,
+                target_file=guard.target_file,
+                status={"present": "KILLED", "absent": "SURVIVED"}.get(
+                    verdict, "ERROR"
+                ),
+                duration_sec=time.monotonic() - t0,
+                detail=(
+                    f"mutant capture {verdict} for Captured.lean needle "
+                    f"{guard.mutant_lean_needle!r} (rc={rc}, "
+                    f"status={status_field!r}): {out[:160]}"
+                ),
+            )
         if rc == 0 and status_field == "captured":
             return GuardResult(
                 suite="extract_guards",
@@ -5512,6 +5558,10 @@ def validate_catalog_invariants(
         elif guard.mode == "unit":
             if not guard.unit_test_name:
                 errors.append(f"{guard.guard_id}: missing unit_test_name")
+            if guard.mutant_lean_needle:
+                errors.append(
+                    f"{guard.guard_id}: mutant_lean_needle requires capture mode"
+                )
         else:
             if not guard.negative_source.strip():
                 errors.append(f"{guard.guard_id}: missing negative_source")
@@ -7290,6 +7340,19 @@ def run_guard_mutation_suite(
                             if isinstance(b_parsed, dict)
                             else None
                         )
+                        if guard.mutant_lean_needle:
+                            b_verdict = _classify_lean_needle_capture(
+                                b_rc, b_parsed, guard.mutant_lean_needle
+                            )
+                            if b_verdict != "absent":
+                                raise RuntimeError(
+                                    f"baseline anneal-rustc-capture did not "
+                                    f"capture {guard.guard_id} without "
+                                    f"{guard.mutant_lean_needle!r} in "
+                                    f"Captured.lean ({b_verdict}, rc={b_rc}, "
+                                    f"status={b_status!r}):\n{b_out[-400:]}"
+                                )
+                            return
                         b_diag = _extract_diag_text(b_parsed)
                         if b_rc != 1 or b_status != guard.expected_baseline_status:
                             raise RuntimeError(
