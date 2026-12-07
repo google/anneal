@@ -30,6 +30,7 @@ public import Anneal.Stdlib.NonZero
 public import Anneal.Stdlib.NumAlign
 public import Anneal.Stdlib.SliceExt
 public import Anneal.Stdlib.SysrootNum
+public import Anneal.Stdlib.Zeroed
 
 public section
 
@@ -50,6 +51,7 @@ open Anneal.Stdlib.NonZero
 open Anneal.Stdlib.NumAlign
 open Anneal.Stdlib.SliceExt
 open Anneal.Stdlib.SysrootNum
+open Anneal.Stdlib.Zeroed
 
 /-!
 # Concrete Operational Canaries (`Anneal.Stdlib.Canaries`)
@@ -59,7 +61,7 @@ and `CoreCallOp`-backed stdlib MIR models directly through `execProgV2`
 (`Option`, `Result`, `Ord`, `u32`/`u64`/`usize` arithmetic, `Range::contains`,
 `Slice`, `Convert` / `Ordering`, `Char`, `Cmp`, `Mem`, `Alloc`, `Try`,
 `Default`, `Str`, `Clone`, `Array`, `Ptr`, `NonZero`, `NumAlign`,
-`SliceExt`, and `SysrootNum`).
+`SliceExt`, `SysrootNum`, and `Zeroed`).
 -/
 
 @[expose] noncomputable def emptyCm : CallerMemory := ⟨[]⟩
@@ -3243,6 +3245,31 @@ theorem canary_sysrootNum_negative_soundness :
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide),
       Anneal.InitLemmas.nat_mod_eq_of_lt (by decide)] at hVal
     cases hVal
+
+/-- Zero-TCB operational canary for `Anneal.Stdlib.Zeroed`
+(`zerocopy::FromZeros`-motivated positive `u32` / `Option<()>` / `[u8; 4]`
+zeroing and negative `&u32` / `NonZero<u32>` fail-closed checks). -/
+theorem canary_zeroed_ops :
+    PureStdlibResultV2 (memZeroedBody (.int .i32 false))
+      { args := [], callerMem := emptyCm }
+      (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩) ∧
+    PureStdlibResultV2 (memZeroedBody (.option .unit))
+      { args := [], callerMem := emptyCm } (.optionVal none) ∧
+    PureStdlibResultV2 (memZeroedBody (.array (.int .i8 false) 4))
+      { args := [], callerMem := emptyCm }
+      (.array (List.replicate 4 (.scalar ⟨.i8, false, BitVec.ofNat 128 0⟩))) ∧
+    ¬ WellFormedV2 (stdlibProg (memZeroedBody (.ref .shared (.int .i32 false))))
+      { args := [], callerMem := emptyCm } ∧
+    ¬ WellFormedV2 (stdlibProg (memZeroedBody (.nonZero .i32 false)))
+      { args := [], callerMem := emptyCm } := by
+  exact ⟨Anneal.Stdlib.Zeroed.memZeroed_int_exec emptyCm .i32 false emptyCm_valid,
+    Anneal.Stdlib.Zeroed.memZeroed_optionUnit_exec emptyCm emptyCm_valid,
+    Anneal.Stdlib.Zeroed.memZeroed_intArray_exec emptyCm .i8 false 4 emptyCm_valid
+      (by decide),
+    (Anneal.Stdlib.Zeroed.memZeroed_ref_unsupported emptyCm .shared
+      emptyCm_valid rfl rfl).2,
+    (Anneal.Stdlib.Zeroed.memZeroed_nonZero_unsupported emptyCm .i32 false
+      emptyCm_valid).2⟩
 
 end Anneal.Stdlib.Canaries
 
