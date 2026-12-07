@@ -121,6 +121,7 @@ fn sharding_is_transparent_to_unsharded_module_mode_proofs() {
     let inspect_out = Command::new(cli)
         .args([
             "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
             receipt_path.to_str().unwrap(),
             "--verify-artifacts",
             artifacts_dir.to_str().unwrap(),
@@ -233,7 +234,14 @@ fn rejects_tampered_artifacts_and_enforces_eq_threshold_and_sharded_spec() {
         run_verify_inv(&staged, &with_host_cargo_env(&staged, i))
     };
     let insp = |r: &Path, d: &Path| {
-        let a = ["inspect", s(r), "--verify-artifacts", s(d), "--require-exact-artifacts"];
+        let a = [
+            "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
+            s(r),
+            "--verify-artifacts",
+            s(d),
+            "--require-exact-artifacts",
+        ];
         Command::new(cli).args(a).output().unwrap()
     };
     let insp_ok = |r: &Path, d: &Path| {

@@ -7172,6 +7172,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         validate_and_extract_candidate_features(&audit, &model_tiers, &model_modules)
             .map_err(|e| e.with_sandbox(Some(active_sandbox.as_str())))?;
     let experimental = !candidate_features.is_empty();
+    let observed_anneal_unstable_features = observed_candidate_features(&candidate_features);
     let taints = active_taints(args);
     let taint_reasons = taint_reason_strings(&taints);
     let status = request.scope.verified_status(!taints.is_empty());
@@ -7460,6 +7461,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         "elaboration_sandbox": active_sandbox.as_str(),
         "experimental": experimental,
         "candidate_features": candidate_features,
+        "observed_anneal_unstable_features": observed_anneal_unstable_features,
         "request_sha256": request_sha256,
         "capture_sha256": capture_sha256,
         "capture_binary_sha256": capture_binary_sha256,
@@ -7705,6 +7707,29 @@ pub fn check_bundled_model_audit(audit: &Value) -> std::result::Result<Vec<&'sta
         .map_err(describe)?;
     validate_sorry_declarations(audit, false).map_err(describe)?;
     Ok(features)
+}
+
+/// Project the candidate features a proof reached into Receipt v3's
+/// `observed_anneal_unstable_features[]`, one `source: "cartridge"` entry per
+/// feature, sorted by `(id, source)`.
+///
+/// This puts candidate-tier dependencies in the list that receipt consumers
+/// read for unstable features. `cargo anneal inspect --check` also folds
+/// `candidate_features` back in, so it rejects a receipt that depends on
+/// candidate-tier semantics unless the auditor passes
+/// `--allow-anneal-unstable=<id>`, even if this list is missing.
+fn observed_candidate_features(
+    candidate_features: &[&str],
+) -> Vec<crate::core::unstable::ObservedUnstableFeature> {
+    use crate::core::unstable::{ObservedUnstableFeature, ObservedUnstableSource};
+    let observed: BTreeSet<ObservedUnstableFeature> = candidate_features
+        .iter()
+        .map(|id| ObservedUnstableFeature {
+            id: (*id).to_owned(),
+            source: ObservedUnstableSource::Cartridge,
+        })
+        .collect();
+    observed.into_iter().collect()
 }
 
 /// Validate that bundled `Model` modules respect `vetted -/-> candidate:*`
@@ -13332,6 +13357,31 @@ mod tests {
         let err = resolve_cargo_package_cfg(&unsafe_feat_pkg, &[], false, true).unwrap_err();
         assert_eq!(err.status, "unsupported");
         assert_eq!(err.phase, "cargo");
+    }
+
+    #[test]
+    fn observed_candidate_features_mirror_candidate_features() {
+        use crate::core::unstable::{StabilityChannel, evaluate_unstable_channel};
+
+        assert!(observed_candidate_features(&[]).is_empty());
+        let observed = observed_candidate_features(&["mir_semantics", "mir_ast", "mir_semantics"]);
+        assert_eq!(
+            serde_json::to_value(&observed).unwrap(),
+            json!([
+                { "id": "mir_ast", "source": "cartridge" },
+                { "id": "mir_semantics", "source": "cartridge" },
+            ])
+        );
+        // The default (empty) auditor allowlist rejects every projected
+        // feature, and an explicit allowlist admits them.
+        let default_audit = evaluate_unstable_channel(&observed, &BTreeSet::new());
+        assert_eq!(default_audit.stability_channel, StabilityChannel::Unstable);
+        assert_eq!(
+            default_audit.blocking_taints,
+            ["unallowed_unstable_feature:mir_ast", "unallowed_unstable_feature:mir_semantics"]
+        );
+        let allowed = BTreeSet::from(["mir_ast".to_owned(), "mir_semantics".to_owned()]);
+        assert!(evaluate_unstable_channel(&observed, &allowed).blocking_taints.is_empty());
     }
 
     #[test]

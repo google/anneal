@@ -27,6 +27,8 @@ use anneal_testkit::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::helpers::ALLOW_CANDIDATE_CARTRIDGES;
+
 pub(super) fn tools() -> &'static ToolchainEnv {
     static TOOLS: OnceLock<ToolchainEnv> = OnceLock::new();
     TOOLS.get_or_init(|| {
@@ -348,6 +350,7 @@ end Proof
             work,
             &[
                 OsStr::new("inspect"),
+                OsStr::new(ALLOW_CANDIDATE_CARTRIDGES),
                 receipt_path.as_os_str(),
                 OsStr::new("--verify-artifacts"),
                 art_dir.as_os_str(),
@@ -381,6 +384,7 @@ end Proof
         work,
         &[
             OsStr::new("inspect"),
+            OsStr::new(ALLOW_CANDIDATE_CARTRIDGES),
             receipt_path.as_os_str(),
             OsStr::new("--verify-artifacts"),
             art_dir.as_os_str(),
@@ -398,6 +402,7 @@ end Proof
         work,
         &[
             OsStr::new("inspect"),
+            OsStr::new(ALLOW_CANDIDATE_CARTRIDGES),
             receipt_path.as_os_str(),
             OsStr::new("--verify-artifacts"),
             art_dir.as_os_str(),
@@ -441,6 +446,7 @@ end Proof
         work,
         &[
             OsStr::new("inspect"),
+            OsStr::new(ALLOW_CANDIDATE_CARTRIDGES),
             replay_receipt_path.as_os_str(),
             OsStr::new("--verify-artifacts"),
             art_dir2.as_os_str(),
@@ -1285,6 +1291,7 @@ end Proof
         work,
         &[
             OsStr::new("inspect"),
+            OsStr::new(ALLOW_CANDIDATE_CARTRIDGES),
             receipt_path.as_os_str(),
             OsStr::new("--verify-artifacts"),
             art_dir.as_os_str(),

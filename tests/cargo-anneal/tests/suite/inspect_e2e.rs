@@ -11,8 +11,8 @@
 use std::{fs, process::Command};
 
 use crate::helpers::{
-    expect_verified, new_workspace, run_verify_strs, workspace_tools, write_json_file,
-    write_scalar_baseline,
+    ALLOW_CANDIDATE_CARTRIDGES, expect_verified, new_workspace, run_verify_strs, workspace_tools,
+    write_json_file, write_scalar_baseline,
 };
 
 #[test]
@@ -32,22 +32,46 @@ fn real_verify_receipt_and_artifacts_pass_strict_inspect() {
     fs::write(&receipt_file, &run.process.stdout).unwrap();
 
     let cli = workspace_tools().cli.as_deref().expect("cargo-anneal binary");
-    // Bare default invocation must pass on a clean, untainted receipt.
+    // Every real receipt reaches candidate Lean cartridges, so a bare default
+    // inspection must reject it until the auditor admits each observed
+    // candidate feature.
     let bare = Command::new(cli)
         .args(["inspect", receipt_file.to_str().unwrap(), "--unknown-fields", "deny"])
         .output()
         .expect("run bare cargo anneal inspect on real receipt");
-    assert!(
-        bare.status.success(),
-        "bare inspect failed: code={:?}\nstdout={}\nstderr={}",
+    let bare_stdout = String::from_utf8_lossy(&bare.stdout);
+    assert_eq!(
         bare.status.code(),
-        String::from_utf8_lossy(&bare.stdout),
+        Some(1),
+        "bare inspect must reject candidate features: stdout={bare_stdout}\nstderr={}",
         String::from_utf8_lossy(&bare.stderr)
+    );
+    assert!(
+        bare_stdout.contains("unallowed_unstable_feature:mir_semantics"),
+        "bare inspect must name mir_semantics: {bare_stdout}"
+    );
+    let admitted = Command::new(cli)
+        .args([
+            "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
+            receipt_file.to_str().unwrap(),
+            "--unknown-fields",
+            "deny",
+        ])
+        .output()
+        .expect("run admitted cargo anneal inspect on real receipt");
+    assert!(
+        admitted.status.success(),
+        "admitted inspect failed: code={:?}\nstdout={}\nstderr={}",
+        admitted.status.code(),
+        String::from_utf8_lossy(&admitted.stdout),
+        String::from_utf8_lossy(&admitted.stderr)
     );
     for fmt in ["json", "human", "ledger", "markdown"] {
         let out = Command::new(cli)
             .args([
                 "inspect",
+                ALLOW_CANDIDATE_CARTRIDGES,
                 receipt_file.to_str().unwrap(),
                 "--verify-artifacts",
                 artifacts_dir.to_str().unwrap(),
@@ -103,8 +127,13 @@ fn verify_with_cache(
 
 fn run_inspect(receipt: &std::path::Path, extra: &[&str], code: i32) -> (String, String) {
     let cli = workspace_tools().cli.as_deref().expect("cargo-anneal binary");
+    // `--passive` conflicts with `--allow-anneal-unstable` and already skips
+    // the unstable-channel gate.
+    let allow: &[&str] =
+        if extra.contains(&"--passive") { &[] } else { &[ALLOW_CANDIDATE_CARTRIDGES] };
     let out = Command::new(cli)
         .arg("inspect")
+        .args(allow)
         .arg(receipt)
         .args(extra)
         .args(["--color", "never"])

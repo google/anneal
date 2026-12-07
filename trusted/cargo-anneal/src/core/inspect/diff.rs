@@ -300,10 +300,15 @@ pub fn diff_receipts(
             );
         }
 
+        // Compare the features each receipt depends on, folding in unmirrored
+        // `candidate_features`, so that mirroring them (or stripping the
+        // mirror) is not itself reported as a new or retired dependency.
+        let b_eff = b.effective_anneal_unstable_features();
+        let h_eff = h.effective_anneal_unstable_features();
         let b_obs: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
-            b.observed_anneal_unstable_features.iter().collect();
+            b_eff.iter().collect();
         let h_obs: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
-            h.observed_anneal_unstable_features.iter().collect();
+            h_eff.iter().collect();
         if b_obs != h_obs {
             let regressed = h_obs.difference(&b_obs).next().is_some();
             let fmt_obs = |set: &BTreeSet<&crate::core::unstable::ObservedUnstableFeature>| {
@@ -3660,6 +3665,31 @@ mod tests {
             "{:?}",
             perm_diff.changes
         );
+    }
+
+    #[test]
+    fn diff_treats_mirroring_candidate_features_as_no_dependency_change() {
+        let parse = |v: &serde_json::Value| {
+            parse_and_validate_receipt(&serde_json::to_vec(v).unwrap()).unwrap()
+        };
+        let mut legacy = sample_success_json();
+        legacy["experimental"] = json!(true);
+        legacy["candidate_features"] = json!(["mir_semantics"]);
+        let mut mirrored = legacy.clone();
+        mirrored["observed_anneal_unstable_features"] =
+            json!([{ "id": "mir_semantics", "source": "cartridge" }]);
+        let (legacy, mirrored) = (parse(&legacy), parse(&mirrored));
+        // Adding the mirror to an unchanged proof is not a regression, and
+        // stripping it is not a retirement.
+        for (base, head) in [(&legacy, &mirrored), (&mirrored, &legacy)] {
+            let d = diff_receipts(base, head, false);
+            assert!(!d.has_regressions, "{:?}", d.changes);
+            assert!(
+                !d.changes.iter().any(|c| c.field == "observed_anneal_unstable_features"),
+                "{:?}",
+                d.changes
+            );
+        }
     }
 
     #[test]

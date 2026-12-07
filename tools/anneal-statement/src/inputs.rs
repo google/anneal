@@ -2110,12 +2110,20 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
     candidate_features.dedup();
     let observed_anneal_unstable_features =
         extract_unstable_feature_ids(rec, "observed_anneal_unstable_features", "receipt")?;
-    let unstable_channel = !observed_anneal_unstable_features.is_empty();
+    let experimental = rec.get("experimental").and_then(Value::as_bool).unwrap_or(false);
+    // Mirrors `SuccessReceipt::stability_channel` in `cargo anneal inspect`:
+    // `candidate_features` count as cartridge-sourced unstable features even
+    // when a receipt predates their mirror in
+    // `observed_anneal_unstable_features`, and `experimental: true` alone
+    // marks a dependency on candidate-tier semantics.
+    let unstable_channel = experimental
+        || !candidate_features.is_empty()
+        || !observed_anneal_unstable_features.is_empty();
     if let Some(sc) = opt_str(inspect_root, "stability_channel") {
         let expected_sc = if unstable_channel { "unstable" } else { "stable" };
         if sc != expected_sc {
             return Err(format!(
-                "inspect `stability_channel` ({sc}) disagrees with observed_anneal_unstable_features (expected `{expected_sc}`)"
+                "inspect `stability_channel` ({sc}) disagrees with the receipt's `experimental`, `candidate_features`, and observed_anneal_unstable_features (expected `{expected_sc}`)"
             ));
         }
     }
@@ -2127,7 +2135,6 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
     correspondence_taint_reasons.dedup();
     let elaboration_sandbox =
         opt_str(rec, "elaboration_sandbox").unwrap_or_else(|| "none".to_owned());
-    let experimental = rec.get("experimental").and_then(Value::as_bool).unwrap_or(false);
     let assurance_stage = opt_str(rec, "assurance_stage");
     let horizon = extract_horizon(rec, "horizon", "receipt")?;
     let mir_preserve_ub = opt_bool_default(rec, "mir_preserve_ub", true, "receipt")?;

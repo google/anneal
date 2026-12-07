@@ -60,6 +60,7 @@ pub(super) fn run_first_sharded_verify_and_inspect_checks(
         let inspect_out = Command::new(cli)
             .args([
                 "inspect",
+                ALLOW_CANDIDATE_CARTRIDGES,
                 first_receipt_path.to_str().unwrap(),
                 "--verify-artifacts",
                 artifacts_dir.to_str().unwrap(),
@@ -89,6 +90,7 @@ pub(super) fn run_first_sharded_verify_and_inspect_checks(
     let bad_id_tree = Command::new(cli)
         .args([
             "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
             first_receipt_path.to_str().unwrap(),
             "--verify-artifacts",
             artifacts_dir.to_str().unwrap(),
@@ -106,6 +108,7 @@ pub(super) fn run_first_sharded_verify_and_inspect_checks(
     let bad_shards_json = Command::new(cli)
         .args([
             "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
             first_receipt_path.to_str().unwrap(),
             "--verify-artifacts",
             artifacts_dir.to_str().unwrap(),

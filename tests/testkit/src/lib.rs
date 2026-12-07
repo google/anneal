@@ -30,7 +30,8 @@ pub mod workspace;
 
 pub use assertions::{
     AuditReport, CaptureFailureStatus, CaptureStatus, CaptureSuccessStatus,
-    TimingMs, VerifyFailureReceipt, VerifyReceipt, VerifySuccessReceipt,
+    ObservedAnnealUnstableFeature, TimingMs, VerifyFailureReceipt,
+    VerifyReceipt, VerifySuccessReceipt,
     assert_audit_passed, assert_capture_rejected, assert_captured,
     assert_outcome_exit, assert_rejected, assert_verified_untainted,
 };

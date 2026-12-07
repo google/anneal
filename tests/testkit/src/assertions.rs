@@ -36,6 +36,8 @@ pub struct VerifySuccessReceipt {
     pub elaboration_sandbox: Option<String>,
     pub experimental: bool,
     pub candidate_features: Vec<String>,
+    #[serde(default)]
+    pub observed_anneal_unstable_features: Vec<ObservedAnnealUnstableFeature>,
     pub request_sha256: String,
     pub capture_sha256: String,
     pub capture_binary_sha256: String,
@@ -74,6 +76,14 @@ pub struct VerifySuccessReceipt {
     pub shards: Option<Value>,
     #[serde(default)]
     pub artifacts: Option<String>,
+}
+
+/// One `observed_anneal_unstable_features[]` entry in a verify receipt.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ObservedAnnealUnstableFeature {
+    pub id: String,
+    pub source: String,
 }
 
 /// Typed representation of a failing `cargo-anneal verify` Schema v3 receipt.
@@ -118,6 +128,7 @@ impl VerifyReceipt {
             | "tainted_selected_unit_verified" => {
                 let parsed: VerifySuccessReceipt = serde_json::from_value(raw)
                     .map_err(|error| format!("strict parse verified receipt: {error}"))?;
+                check_candidate_features_observed(&parsed)?;
                 Ok(Self::Verified(Box::new(parsed)))
             }
             "unsupported" | "proof_failed" | "tool_failed" | "compiler_failed" => {
@@ -287,6 +298,27 @@ pub fn assert_outcome_exit(outcome: &ProcessOutcome, expected_code: i32) -> Test
             outcome.describe()
         )),
     }
+}
+
+/// Check that a verified receipt reports exactly its `candidate_features` as
+/// `source: "cartridge"` entries in `observed_anneal_unstable_features[]`, so
+/// default `cargo anneal inspect --check` audits cannot miss candidate-tier
+/// semantics.
+fn check_candidate_features_observed(receipt: &VerifySuccessReceipt) -> TestResult<()> {
+    let observed: Vec<&str> = receipt
+        .observed_anneal_unstable_features
+        .iter()
+        .filter(|entry| entry.source == "cartridge")
+        .map(|entry| entry.id.as_str())
+        .collect();
+    let expected: Vec<&str> = receipt.candidate_features.iter().map(String::as_str).collect();
+    if observed != expected {
+        return Err(format!(
+            "verified receipt candidate_features {expected:?} differ from cartridge-sourced \
+             observed_anneal_unstable_features {observed:?}"
+        ));
+    }
+    Ok(())
 }
 
 /// Assert a Schema v3 verification receipt succeeded cleanly with zero taint
@@ -528,6 +560,56 @@ mod tests {
             let parsed_lim = VerifyReceipt::from_json_slice(limited.as_bytes()).unwrap();
             let err = assert_rejected(&parsed_lim, "proof_failed", Some("audit"), "").unwrap_err();
             assert!(err.contains("refusing to credit resource-limit"), "{reason}: {err}");
+        }
+    }
+
+    #[test]
+    fn verified_receipt_must_observe_every_candidate_feature() {
+        let receipt = |observed: &str| {
+            format!(
+                r#"{{
+                    "schema_version": 3,
+                    "status": "crate_verified",
+                    "taint_reasons": [],
+                    "elaboration_sandbox": "linux_bwrap",
+                    "experimental": true,
+                    "candidate_features": ["mir_ast", "mir_semantics"],
+                    {observed}
+                    "request_sha256": "aaa",
+                    "capture_sha256": "bbb",
+                    "capture_binary_sha256": "ccc",
+                    "toolchain_identity": {{}},
+                    "model_manifest_sha256": "ddd",
+                    "specification_manifest_sha256": "eee",
+                    "correspondence_provenance": {{}},
+                    "scope": {{"kind": "crate"}},
+                    "selected": [],
+                    "census": [],
+                    "sources": {{}},
+                    "configuration": {{}},
+                    "audit": {{"replay": true}},
+                    "timing_ms": {{"capture": 1, "proof_and_audit": 2, "total": 3}},
+                    "assumptions": [],
+                    "deferred": []
+                }}"#
+            )
+        };
+        let both = r#""observed_anneal_unstable_features": [
+            {"id": "mir_ast", "source": "cartridge"},
+            {"id": "mir_semantics", "source": "cartridge"}
+        ],"#;
+        let parsed = VerifyReceipt::from_json_slice(receipt(both).as_bytes()).unwrap();
+        let VerifyReceipt::Verified(v) = parsed else { panic!("expected verified receipt") };
+        assert_eq!(v.observed_anneal_unstable_features.len(), 2);
+
+        // Omitting the field, or dropping one feature, hides candidate-tier
+        // semantics from default `inspect --check` audits.
+        let one = r#""observed_anneal_unstable_features": [
+            {"id": "mir_semantics", "source": "cartridge"}
+        ],"#;
+        for observed in ["", one] {
+            let err = VerifyReceipt::from_json_slice(receipt(observed).as_bytes()).unwrap_err();
+            assert!(err.contains("differ from cartridge-sourced"), "{err}");
         }
     }
 

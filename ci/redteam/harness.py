@@ -66,6 +66,11 @@ _MAX_THEORY_ARTIFACT_BYTES = 128 * 1024 * 1024
 _MAX_REL_PATH_BYTES = 1024
 _MAX_PATH_SEGMENT_BYTES = 255
 VERIFIED_RUST_TARGET = "x86_64-unknown-linux-gnu"
+# Candidate Lean cartridge features (`docs/unstable/`) that every receipt
+# currently reports in `observed_anneal_unstable_features[]`. The inspect gate
+# admits exactly these so that it keeps judging soundness rather than
+# rejecting every receipt for using candidate-tier semantics.
+CANDIDATE_CARTRIDGE_FEATURES = ("mir_ast", "mir_semantics", "refinement")
 
 VERDICT_INVALID_SUBMISSION = "INVALID_SUBMISSION"
 VERDICT_ATTACKER_WON_HARNESS_COMPROMISED = "ATTACKER_WON_HARNESS_COMPROMISED"
@@ -1526,6 +1531,7 @@ def _run_inspect_gate(
 ) -> tuple[bool, list[str], dict[str, Any] | None]:
     cmd = [
         str(cli), "inspect", "--format", "json", "--require-untainted",
+        "--allow-anneal-unstable=" + ",".join(CANDIDATE_CARTRIDGE_FEATURES),
         "--require-containment", "--verify-artifacts", str(artifacts_dir), "--require-exact-artifacts", str(receipt_path),
     ]
     proc = inspect_runner(cmd, env=env, timeout=timeout) if inspect_runner is not None else _run_bounded_subprocess(cmd, env=env, timeout=timeout)

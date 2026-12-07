@@ -8,6 +8,8 @@
 
 //! The allowed-unstable-features gate and the receipt size limit.
 
+#[path = "unstable_features_and_limits/candidate_cartridge_gate.rs"]
+mod candidate_cartridge_gate;
 #[path = "unstable_features_and_limits/large_receipts.rs"]
 mod large_receipts;
 #[path = "unstable_features_and_limits/max_receipt_bytes.rs"]

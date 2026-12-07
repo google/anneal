@@ -490,14 +490,19 @@ fn renders_synthetic_zerocopy_shaped_receipt_from_supplied_inspect_json() {
     assert_eq!(
         stmt.claim.kinds,
         vec![
-            "UB-freedom (correspondence inapplicable, experimental)".to_owned(),
-            "panic-freedom (correspondence inapplicable, experimental)".to_owned(),
-            "termination (correspondence inapplicable, experimental)".to_owned(),
+            "UB-freedom (correspondence inapplicable, unstable channel, experimental)".to_owned(),
+            "panic-freedom (correspondence inapplicable, unstable channel, experimental)"
+                .to_owned(),
+            "termination (correspondence inapplicable, unstable channel, experimental)".to_owned(),
         ]
     );
     assert_eq!(
         stmt.claim.qualification_tags,
-        vec!["correspondence=inapplicable".to_owned(), "experimental".to_owned()]
+        vec![
+            "correspondence=inapplicable".to_owned(),
+            "stability_channel=unstable".to_owned(),
+            "experimental".to_owned()
+        ]
     );
     assert_eq!(stmt.claim.non_normative_kinds, vec!["functional (non-normative)".to_owned()]);
     assert!(stmt.claim.envelope_present);
@@ -517,6 +522,94 @@ fn renders_synthetic_zerocopy_shaped_receipt_from_supplied_inspect_json() {
     assert!(!md.contains("quorum disabled/failed"));
     assert!(md.contains("Supplied `--inspect-json` input (NOT live-verified)"));
     assert!(md.contains("[receipt-supplied — NOT live-verified]"));
+}
+
+/// `anneal-statement` derives the stability channel exactly as
+/// `cargo anneal inspect` does: `experimental: true`, `candidate_features`,
+/// or `observed_anneal_unstable_features` each put a receipt on the unstable
+/// channel, whether or not `inspect --format=json` reports the field.
+#[test]
+fn stability_channel_matches_inspect_for_candidate_tier_receipts() {
+    let td = TempDir::new("stability-channel");
+    let fx_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zerocopy_split_at");
+    let raw: Value =
+        serde_json::from_str(&fs::read_to_string(fx_dir.join("receipt.json")).unwrap()).unwrap();
+    let insp: Value =
+        serde_json::from_str(&fs::read_to_string(fx_dir.join("inspect.json")).unwrap()).unwrap();
+    let build =
+        |name: &str, edit: &dyn Fn(&mut serde_json::Map<String, Value>), channel: Option<&str>| {
+            let mut raw = raw.clone();
+            let mut insp = insp.clone();
+            edit(raw.as_object_mut().unwrap());
+            edit(insp["receipt"].as_object_mut().unwrap());
+            let raw_bytes = serde_json::to_vec_pretty(&raw).unwrap();
+            insp["receipt_sha256"] = json!(sha256_hex(&raw_bytes));
+            match channel {
+                Some(sc) => insp["stability_channel"] = json!(sc),
+                None => {
+                    insp.as_object_mut().unwrap().remove("stability_channel");
+                }
+            }
+            let receipt_path = td.path().join(format!("{name}-receipt.json"));
+            let inspect_path = td.path().join(format!("{name}-inspect.json"));
+            fs::write(&receipt_path, &raw_bytes).unwrap();
+            fs::write(&inspect_path, serde_json::to_vec_pretty(&insp).unwrap()).unwrap();
+            build_statement(&RenderInputs {
+                receipt_path,
+                inspect_json_path: Some(inspect_path),
+                cargo_anneal_bin: None,
+                artifacts_dir: None,
+                source_root: None,
+                spec_closure_path: None,
+                spec_lean_path: None,
+                capture_json_path: None,
+                root_manifest_path: None,
+                profile_card_path: None,
+            })
+        };
+    let is_unstable = |stmt: &anneal_statement::VerificationStatement| {
+        stmt.claim.qualification_tags.iter().any(|t| t == "stability_channel=unstable")
+            && stmt.claim.kinds.iter().all(|k| k.contains("unstable channel"))
+    };
+    let mirror = |rec: &mut serde_json::Map<String, Value>| {
+        let observed: Vec<Value> = rec["candidate_features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| json!({ "id": id, "source": "cartridge" }))
+            .collect();
+        rec.insert("observed_anneal_unstable_features".into(), Value::Array(observed));
+    };
+    let unnamed = |rec: &mut serde_json::Map<String, Value>| {
+        rec.insert("candidate_features".into(), json!([]));
+    };
+    let stable = |rec: &mut serde_json::Map<String, Value>| {
+        rec.insert("experimental".into(), json!(false));
+        rec.insert("candidate_features".into(), json!([]));
+    };
+
+    // Receipts as `cargo anneal verify` now writes them (candidate features
+    // mirrored as cartridge-sourced observed features), legacy receipts
+    // without the mirror, and `experimental: true` without named features.
+    for (name, edit) in [
+        ("mirrored", &mirror as &dyn Fn(&mut serde_json::Map<String, Value>)),
+        ("legacy", &|_: &mut serde_json::Map<String, Value>| {}),
+        ("unnamed", &unnamed),
+    ] {
+        for channel in [Some("unstable"), None] {
+            let stmt = build(name, edit, channel)
+                .unwrap_or_else(|e| panic!("{name} ({channel:?}) must build: {e}"));
+            assert!(is_unstable(&stmt), "{name} ({channel:?}): {:?}", stmt.claim);
+        }
+        let err = build(name, edit, Some("stable")).unwrap_err();
+        assert!(err.contains("stability_channel"), "{name}: {err}");
+    }
+
+    let stmt = build("stable", &stable, Some("stable")).expect("stable receipt builds");
+    assert!(!stmt.claim.qualification_tags.iter().any(|t| t.starts_with("stability_channel")));
+    assert!(stmt.claim.kinds.iter().all(|k| !k.contains("unstable channel")), "{:?}", stmt.claim);
+    let err = build("stable", &stable, Some("unstable")).unwrap_err();
+    assert!(err.contains("stability_channel"), "{err}");
 }
 
 #[test]
@@ -564,9 +657,10 @@ pub unsafe fn split_at_unchecked(self, mid: usize) -> (&[u8], &[u8]) {
     assert_eq!(
         stmt.claim.kinds,
         vec![
-            "UB-freedom (correspondence inapplicable, experimental)".to_owned(),
-            "panic-freedom (correspondence inapplicable, experimental)".to_owned(),
-            "termination (correspondence inapplicable, experimental)".to_owned(),
+            "UB-freedom (correspondence inapplicable, unstable channel, experimental)".to_owned(),
+            "panic-freedom (correspondence inapplicable, unstable channel, experimental)"
+                .to_owned(),
+            "termination (correspondence inapplicable, unstable channel, experimental)".to_owned(),
         ]
     );
     assert!(stmt.claim.non_normative_kinds.contains(&"functional (non-normative)".to_owned()));
@@ -737,9 +831,12 @@ pub unsafe fn split_at_unchecked(self, mid: usize) -> (&[u8], &[u8]) {
 
     // Mixed entries must emit `(partial)` qualifiers (and trivial `True`
     // post_return must not count as a functional contract).
-    assert!(stmt_mixed.claim.kinds.contains(
-        &"panic-freedom (partial, correspondence inapplicable, experimental)".to_owned()
-    ));
+    assert!(
+        stmt_mixed.claim.kinds.contains(
+            &"panic-freedom (partial, correspondence inapplicable, unstable channel, experimental)"
+                .to_owned()
+        )
+    );
     assert!(!stmt_mixed.claim.kinds.contains(&"panic-freedom".to_owned()));
     assert!(
         stmt_mixed
@@ -750,12 +847,9 @@ pub unsafe fn split_at_unchecked(self, mid: usize) -> (&[u8], &[u8]) {
     assert!(
         !stmt_mixed.claim.non_normative_kinds.contains(&"functional (non-normative)".to_owned())
     );
-    assert!(
-        stmt_mixed
-            .claim
-            .kinds
-            .contains(&"termination (correspondence inapplicable, experimental)".to_owned())
-    );
+    assert!(stmt_mixed.claim.kinds.contains(
+        &"termination (correspondence inapplicable, unstable channel, experimental)".to_owned()
+    ));
 
     // Under `panic = "unwind"`, `no_unwind: false` + `no_abort: true` must NOT
     // claim panic-freedom.
@@ -3359,9 +3453,12 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
     assert_eq!(
         bounded_stmt.claim.kinds,
         vec![
-            "UB-freedom (bounded k=12, provenance qualified, experimental)".to_owned(),
-            "panic-freedom (bounded k=12, provenance qualified, experimental)".to_owned(),
-            "termination (bounded k=12, provenance qualified, experimental)".to_owned(),
+            "UB-freedom (bounded k=12, provenance qualified, unstable channel, experimental)"
+                .to_owned(),
+            "panic-freedom (bounded k=12, provenance qualified, unstable channel, experimental)"
+                .to_owned(),
+            "termination (bounded k=12, provenance qualified, unstable channel, experimental)"
+                .to_owned(),
         ]
     );
     let md = render_statement_markdown(&bounded_stmt);
@@ -4286,8 +4383,8 @@ pub unsafe fn div_unchecked(a: u32, d: u32) -> u32 {
     assert!(
         md.contains(
             "- `rust-path-v1::inc_bounded`:\n  \
-             - **Qualified UB-freedom guarantee (disclosed gaps, `correspondence=inapplicable`, `experimental`):** Free of undefined behavior on all valid inputs within the recorded qualifications.\n  \
-             - **Envelope-recorded effects (qualified: disclosed gaps, `correspondence=inapplicable`, `experimental`):** When the `Spec.lean` behavioral precondition holds, terminates without panicking.\n  \
+             - **Qualified UB-freedom guarantee (disclosed gaps, `correspondence=inapplicable`, `stability_channel=unstable`, `experimental`):** Free of undefined behavior on all valid inputs within the recorded qualifications.\n  \
+             - **Envelope-recorded effects (qualified: disclosed gaps, `correspondence=inapplicable`, `stability_channel=unstable`, `experimental`):** When the `Spec.lean` behavioral precondition holds, terminates without panicking.\n  \
              - **Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x < 100` holds, recorded postcondition `ret == x + 1` (recorded step bound: `16` steps)."
         ),
         "safe fn scope rendering mismatch:\n{md}"
@@ -4299,9 +4396,9 @@ pub unsafe fn div_unchecked(a: u32, d: u32) -> u32 {
     assert!(
         md.contains(
             "- `rust-path-v1::div_unchecked`:\n  \
-             - **Caller safety precondition (qualified: disclosed gaps, `correspondence=inapplicable`, `experimental`):** `unsafe` function (caller must uphold its `Spec.lean` safety contract).\n  \
+             - **Caller safety precondition (qualified: disclosed gaps, `correspondence=inapplicable`, `stability_channel=unstable`, `experimental`):** `unsafe` function (caller must uphold its `Spec.lean` safety contract).\n  \
              - **Recorded non-normative safety precondition (NOT live-verified against `Spec.lean`):** `d != 0`\n  \
-             - **Envelope-recorded effects (qualified: disclosed gaps, `correspondence=inapplicable`, `experimental`):** When caller safety and `Spec.lean` behavioral preconditions hold, terminates without panicking.\n  \
+             - **Envelope-recorded effects (qualified: disclosed gaps, `correspondence=inapplicable`, `stability_channel=unstable`, `experimental`):** When caller safety and `Spec.lean` behavioral preconditions hold, terminates without panicking.\n  \
              - **Recorded non-normative clause (NOT live-verified against `Spec.lean`):** Recorded postcondition `ret <= a`."
         ),
         "unsafe fn scope rendering mismatch:\n{md}"

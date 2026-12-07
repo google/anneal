@@ -772,7 +772,14 @@ present, and retained `capture/ffi_exports.json` hashing plus
 `foreign_entry_contracts` re-derivation when `ffi_exports_manifest_sha256` is
 present). Bare single-receipt `inspect` fails closed on
 failed, tainted, or warn-mode extension receipts (`exit 1`, or `exit 2` with
-`--unknown-fields deny`). Under `--diff <BASE> <HEAD>`, invariant violations
+`--unknown-fields deny`), and on receipts that depend on an Anneal unstable
+feature the auditor has not admitted (listed in
+`observed_anneal_unstable_features[]` or `candidate_features`). Every alpha
+receipt currently lists the candidate Lean semantics it
+used (`mir_ast`, `mir_semantics`, and, for envelope roots, `refinement`; see
+[`docs/unstable/`](unstable/README.md)), so pass
+`--allow-anneal-unstable=mir_ast,mir_semantics,refinement` to accept them.
+Under `--diff <BASE> <HEAD>`, invariant violations
 and default warn-mode extension fields also fail closed (`exit 1`, or `exit 2`
 with `--unknown-fields deny`), while `--no-regressions` gates on Tier A
 assurance downgrades. Pass `--passive` to inspect receipts without status,

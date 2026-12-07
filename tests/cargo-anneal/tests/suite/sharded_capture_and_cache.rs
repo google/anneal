@@ -22,8 +22,8 @@ use anneal_testkit::{Invocation, assertions::assert_outcome_exit};
 use serde_json::{Value, json};
 
 use crate::helpers::{
-    expect_failed, expect_verified, lean_module_source, new_workspace, run_verify_inv,
-    verify_invocation, with_host_cargo_env, workspace_tools,
+    ALLOW_CANDIDATE_CARTRIDGES, expect_failed, expect_verified, lean_module_source, new_workspace,
+    run_verify_inv, verify_invocation, with_host_cargo_env, workspace_tools,
 };
 
 mod cross_shard_dag;

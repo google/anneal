@@ -1,7 +1,7 @@
 {
   "receipt_sha256": "c4556199fec7df668fe0274bea4cc0f81365c43e606d9af0d043cf84cd2ecbd8",
   "status": "selected_unit_verified",
-  "stability_channel": "stable",
+  "stability_channel": "unstable",
   "tainted": false,
   "taint_reasons": [],
   "profile": {

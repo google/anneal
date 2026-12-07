@@ -846,13 +846,19 @@ impl ReceiptEnvelope {
                 if (policy.check || policy.require_untainted) && !residual_taints.is_empty() {
                     failures.push(format!("receipt is tainted ({})", residual_taints.join(", ")));
                 }
-                if (policy.check || !policy.allowed_anneal_unstable.is_empty())
-                    && !s.observed_anneal_unstable_features.is_empty()
-                {
-                    let audit = evaluate_unstable_channel(
-                        &s.observed_anneal_unstable_features,
-                        &policy.allowed_anneal_unstable,
+                let unstable = s.effective_anneal_unstable_features();
+                let audit_unstable = policy.check || !policy.allowed_anneal_unstable.is_empty();
+                if audit_unstable && s.has_unnamed_experimental_features() {
+                    failures.push(
+                        "unallowed_experimental_receipt (the receipt sets `experimental: true` \
+                         without naming its `candidate_features`, so no \
+                         --allow-anneal-unstable value can admit it)"
+                            .to_owned(),
                     );
+                }
+                if audit_unstable && !unstable.is_empty() {
+                    let audit =
+                        evaluate_unstable_channel(&unstable, &policy.allowed_anneal_unstable);
                     for taint in audit.blocking_taints {
                         let fid = taint
                             .strip_prefix("unallowed_unstable_feature:")
@@ -3816,13 +3822,43 @@ fn validate_claim_kind_relation(
 }
 
 impl SuccessReceipt {
-    /// Stability channel derived from `observed_anneal_unstable_features[]`,
-    /// orthogonal to verification grade and taint waivers.
+    /// The Anneal unstable features this receipt depends on: every
+    /// `observed_anneal_unstable_features[]` entry, plus a
+    /// `source: "cartridge"` entry for each `candidate_features` ID, sorted and
+    /// deduplicated.
+    ///
+    /// `cargo anneal verify` records each candidate feature in both lists, but
+    /// older receipts carry only `candidate_features`, and the observed list
+    /// can be dropped without making the receipt malformed. Folding
+    /// `candidate_features` in keeps such receipts audited and on the unstable
+    /// channel, as `anneal-tcb-verify check-unstable-channel` treats them.
+    pub fn effective_anneal_unstable_features(&self) -> Vec<ObservedUnstableFeature> {
+        let mut set: BTreeSet<ObservedUnstableFeature> =
+            self.observed_anneal_unstable_features.iter().cloned().collect();
+        for id in self.candidate_features.iter().flatten() {
+            set.insert(ObservedUnstableFeature {
+                id: id.clone(),
+                source: ObservedUnstableSource::Cartridge,
+            });
+        }
+        set.into_iter().collect()
+    }
+
+    /// True when the receipt sets `experimental: true` without naming any
+    /// `candidate_features`, so it depends on candidate-tier semantics that no
+    /// `--allow-anneal-unstable` value can admit.
+    pub fn has_unnamed_experimental_features(&self) -> bool {
+        self.experimental && self.candidate_features.as_ref().is_none_or(Vec::is_empty)
+    }
+
+    /// Stability channel derived from `experimental` and
+    /// [`Self::effective_anneal_unstable_features`], orthogonal to verification
+    /// grade and taint waivers.
     pub fn stability_channel(&self) -> StabilityChannel {
-        if self.observed_anneal_unstable_features.is_empty() {
-            StabilityChannel::Stable
-        } else {
+        if self.experimental || !self.effective_anneal_unstable_features().is_empty() {
             StabilityChannel::Unstable
+        } else {
+            StabilityChannel::Stable
         }
     }
 }
@@ -4146,7 +4182,7 @@ pub(crate) mod tests {
             "status": "crate_verified",
             "taint_reasons": [],
             "elaboration_sandbox": "linux_bwrap",
-            "experimental": true,
+            "experimental": false,
             "request_sha256": h,
             "capture_sha256": h,
             "capture_binary_sha256": h,
@@ -5955,6 +5991,7 @@ pub(crate) mod tests {
         let mut r = sample_success_json();
         let h = "b".repeat(64);
         r["candidate_features"] = json!(["mir_semantics", "refinement"]);
+        r["experimental"] = json!(true);
         r["spec_closure_sha256"] = json!(h);
         r["correspondence_provenance"] = json!({
             "applicable": false,
@@ -6108,6 +6145,7 @@ pub(crate) mod tests {
 
         let mut ndjson_env = sample_ndjson_success_json();
         ndjson_env["candidate_features"] = json!(["mir_semantics", "refinement"]);
+        ndjson_env["experimental"] = json!(true);
         ndjson_env["spec_closure_sha256"] = json!("b".repeat(64));
         ndjson_env["audit"]["canonicalRoot"] = json!("Trusted.Framework.CrateMirEnvelopeTheorem");
         ndjson_env["audit"]["mirProfileVersion"] = json!(2);
@@ -6167,6 +6205,7 @@ pub(crate) mod tests {
 
         let mut env_v1 = sample_success_json();
         env_v1["candidate_features"] = json!(["mir_semantics", "refinement"]);
+        env_v1["experimental"] = json!(true);
         env_v1["spec_closure_sha256"] = json!("b".repeat(64));
         env_v1["assumptions"] = json!([
             "faithful pinned compiler capture",
@@ -6379,6 +6418,88 @@ pub(crate) mod tests {
             parse_and_validate_receipt(&serde_json::to_vec(&fail_json).unwrap()).unwrap();
         let fail_gate = fail_env.evaluate_policy(&partial_passive);
         assert!(fail_gate.iter().any(|f| f.contains("did not succeed")), "{fail_gate:?}");
+    }
+
+    #[test]
+    fn candidate_features_count_as_unstable_without_observed_list() {
+        // Receipts that name candidate features but carry no (or an empty)
+        // observed list are still audited and never `Stable`.
+        for observed in [None, Some(json!([]))] {
+            let mut r = sample_success_json();
+            r["experimental"] = json!(true);
+            r["candidate_features"] = json!(["mir_ast", "mir_semantics"]);
+            if let Some(list) = &observed {
+                r["observed_anneal_unstable_features"] = list.clone();
+            }
+            let env = parse_and_validate_receipt(&serde_json::to_vec(&r).unwrap()).unwrap();
+            assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+            let ParsedReceipt::Success(ref s) = env.receipt else {
+                panic!("expected SuccessReceipt");
+            };
+            assert_eq!(s.stability_channel(), StabilityChannel::Unstable, "{observed:?}");
+            let effective = s.effective_anneal_unstable_features();
+            let ids: Vec<&str> = effective.iter().map(|f| f.id.as_str()).collect();
+            assert_eq!(ids, ["mir_ast", "mir_semantics"], "{observed:?}");
+            let fails = env.evaluate_policy(&PolicyRequirements::default());
+            for id in ["mir_ast", "mir_semantics"] {
+                assert!(
+                    fails.iter().any(|f| f.contains(&format!("unallowed_unstable_feature:{id}"))),
+                    "{observed:?}: {fails:?}"
+                );
+            }
+            let allowed = PolicyRequirements {
+                allowed_anneal_unstable: BTreeSet::from([
+                    "mir_ast".to_owned(),
+                    "mir_semantics".to_owned(),
+                ]),
+                ..PolicyRequirements::default()
+            };
+            assert!(
+                env.evaluate_policy(&allowed).is_empty(),
+                "{:?}",
+                env.evaluate_policy(&allowed)
+            );
+        }
+
+        // A mirrored entry and its `candidate_features` source fold into one.
+        let mut mirrored = sample_success_json();
+        mirrored["experimental"] = json!(true);
+        mirrored["candidate_features"] = json!(["mir_ast"]);
+        mirrored["observed_anneal_unstable_features"] =
+            json!([{ "id": "mir_ast", "source": "cartridge" }]);
+        let env = parse_and_validate_receipt(&serde_json::to_vec(&mirrored).unwrap()).unwrap();
+        let ParsedReceipt::Success(ref s) = env.receipt else {
+            panic!("expected SuccessReceipt");
+        };
+        assert_eq!(s.effective_anneal_unstable_features().len(), 1);
+
+        // `experimental: true` with no named features fails closed whatever
+        // the allowlist, while a plain stable receipt stays `Stable`.
+        let mut unnamed = sample_success_json();
+        unnamed["experimental"] = json!(true);
+        let env = parse_and_validate_receipt(&serde_json::to_vec(&unnamed).unwrap()).unwrap();
+        let ParsedReceipt::Success(ref s) = env.receipt else {
+            panic!("expected SuccessReceipt");
+        };
+        assert_eq!(s.stability_channel(), StabilityChannel::Unstable);
+        let allow_all = PolicyRequirements {
+            allowed_anneal_unstable: BTreeSet::from(["mir_ast".to_owned()]),
+            ..PolicyRequirements::default()
+        };
+        for policy in [PolicyRequirements::default(), allow_all] {
+            let fails = env.evaluate_policy(&policy);
+            assert!(
+                fails.iter().any(|f| f.contains("unallowed_experimental_receipt")),
+                "{fails:?}"
+            );
+        }
+        let stable =
+            parse_and_validate_receipt(&serde_json::to_vec(&sample_success_json()).unwrap())
+                .unwrap();
+        let ParsedReceipt::Success(ref s) = stable.receipt else {
+            panic!("expected SuccessReceipt");
+        };
+        assert_eq!(s.stability_channel(), StabilityChannel::Stable);
     }
 
     #[test]

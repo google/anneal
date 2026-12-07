@@ -651,6 +651,19 @@ constants in a `vetted` module may reference only the locked `Init.*`
 foundation and other `vetted` modules, never a `candidate:<feature>`,
 `vendorMiri`, or `sysrootFoundation` module.
 
+`trusted/locks/cartridges.lock.json` pins this tiering. Its root `Trusted`
+cartridge (`vetted`) covers only `trusted/lean/Trusted.lean`, and every other
+`Trusted.*` module must fall under a more specific cartridge whose stability
+equals the module's header. `ci/check_cartridges_lock.py` enforces that parity
+and requires a `.github/CODEOWNERS` owner for every `vetted` Lean file, so a
+module can become `vetted` only through a reviewed lock and ownership change.
+It also requires each cartridge's `parents` to match the cartridges its
+modules import, so the lock's rule that a `vetted` cartridge never depends on
+a candidate one applies to the real import graph.
+The candidate features are registered in [`docs/unstable/`](unstable/README.md),
+which also discloses the capture-side Rust that is reviewed at candidate tier
+and is not reflected in receipt fields.
+
 ### Capture profile and the binary seam
 
 A verification result covers the MIR that `trusted/rustc-capture/` extracts
@@ -1005,7 +1018,10 @@ dynamically discovers and records the `Init`/`Std` sysroot import closure when
 opted in with `--allow-unpinned-lean`), enforces pre-elaboration declarative
 `"spec-preflight"` over `Specification` modules, verifies bundled
 `trusted/lean/` module trust tiers (`vetted -/-> candidate:*`) and records
-reached `"candidate_features"` from `modelClosure` in Receipt v3, promotes
+reached `"candidate_features"` from `modelClosure` in Receipt v3 (mirrored as
+`source: "cartridge"` entries in `"observed_anneal_unstable_features"`, so
+default `cargo anneal inspect --check` audits reject candidate-tier results
+unless `--allow-anneal-unstable=<id>` admits them), promotes
 single-file `.olean` outputs through Door 1 with pre-audit `ArtifactLedger`
 hashing, and checks the bound obligation with two-phase standalone
 `"target-audit"` kernel replay and, as a second required engine, the NDJSON

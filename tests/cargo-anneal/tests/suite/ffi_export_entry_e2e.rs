@@ -18,8 +18,9 @@ use cargo_anneal::{
 use serde_json::{Value, json};
 
 use crate::helpers::{
-    expect_failed, expect_verified, lean_source, new_workspace, run_verify_inv, run_verify_strs,
-    sha256_hex, verify_invocation, workspace_tools, write_json_file,
+    ALLOW_CANDIDATE_CARTRIDGES, expect_failed, expect_verified, lean_source, new_workspace,
+    run_verify_inv, run_verify_strs, sha256_hex, verify_invocation, workspace_tools,
+    write_json_file,
 };
 
 const OVERFLOW_STEP_LEMMAS: &str = include_str!("../fixtures/profile_v2_overflow/StepLemmas.lean");
@@ -31,6 +32,7 @@ fn run_strict_inspect(receipt_path: &std::path::Path) -> Value {
     let out = Command::new(cli)
         .args([
             OsStr::new("inspect"),
+            OsStr::new(ALLOW_CANDIDATE_CARTRIDGES),
             receipt_path.as_os_str(),
             OsStr::new("--unknown-fields"),
             OsStr::new("deny"),
@@ -218,6 +220,7 @@ end Spec"#,
     let inspect_ok = Command::new(cli)
         .args([
             "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
             "--format",
             "json",
             "--unknown-fields",
@@ -241,7 +244,13 @@ end Spec"#,
     // Human text `inspect` also surfaces the baseline non-omission caveat even
     // for pure scalar exports with zero extra-validity warnings.
     let inspect_text = Command::new(cli)
-        .args(["inspect", "--unknown-fields", "deny", receipt_path.to_str().unwrap()])
+        .args([
+            "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
+            "--unknown-fields",
+            "deny",
+            receipt_path.to_str().unwrap(),
+        ])
         .output()
         .expect("run cargo anneal inspect text");
     assert!(inspect_text.status.success());
@@ -261,6 +270,7 @@ end Spec"#,
     let inspect_missing_allow = Command::new(cli)
         .args([
             "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
             "--format",
             "json",
             "--unknown-fields",
@@ -293,6 +303,7 @@ end Spec"#,
     let inspect_missing_assumption = Command::new(cli)
         .args([
             "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
             "--format",
             "json",
             "--unknown-fields",
@@ -319,6 +330,7 @@ end Spec"#,
     let inspect_stripped = Command::new(cli)
         .args([
             "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
             "--format",
             "json",
             "--unknown-fields",
@@ -351,6 +363,7 @@ end Spec"#,
     let inspect_tampered = Command::new(cli)
         .args([
             "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
             "--format",
             "json",
             "--unknown-fields",
@@ -395,6 +408,7 @@ end Spec"#,
     let inspect_bad_sig = Command::new(cli)
         .args([
             "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
             "--format",
             "json",
             "--unknown-fields",
@@ -419,6 +433,7 @@ end Spec"#,
     let inspect_bad_sym = Command::new(cli)
         .args([
             "inspect",
+            ALLOW_CANDIDATE_CARTRIDGES,
             "--format",
             "json",
             "--unknown-fields",

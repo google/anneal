@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::spec_envelope_e2e::{run_cli, run_verify, spec_module_golden};
+use crate::helpers::ALLOW_CANDIDATE_CARTRIDGES;
 
 const ZEROCOPY_SOURCE_FILES: &[&str] = &[
     "anneal_hints.rs",
@@ -362,6 +363,7 @@ end Proof
         work,
         &[
             OsStr::new("inspect"),
+            OsStr::new(ALLOW_CANDIDATE_CARTRIDGES),
             receipt_path.as_os_str(),
             OsStr::new("--verify-artifacts"),
             art_dir.as_os_str(),

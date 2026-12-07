@@ -18,7 +18,7 @@ use crate::core::{
     inspect::{
         diff::{DiffTier, ReceiptDiff},
         profile::{ArtifactAxis, ContainmentAxis, ReplayAxis, ScopeAxis, TaintAxis},
-        schema::{ParsedReceipt, ReceiptEnvelope},
+        schema::{ParsedReceipt, ReceiptEnvelope, SuccessReceipt},
     },
     sanitize::{
         SanitizedBlock, SanitizedInline, escape_gfm_cell, format_fenced_code_block,
@@ -583,18 +583,12 @@ fn render_human(
                         sanitize_inline_string(&cf.join(", "))
                     );
                 }
-                if !s.observed_anneal_unstable_features.is_empty() {
-                    let sorted: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
-                        s.observed_anneal_unstable_features.iter().collect();
-                    let entries: Vec<String> = sorted
-                        .into_iter()
-                        .map(|e| format!("{}:{}", e.id, e.source.as_str()))
-                        .collect();
+                if s.stability_channel() == crate::core::unstable::StabilityChannel::Unstable {
                     let _ = writeln!(
                         out,
                         "  stability_channel: {} ({})",
                         s.stability_channel().as_str(),
-                        sanitize_inline_string(&entries.join(", "))
+                        sanitize_inline_string(&unstable_channel_reasons(s).join(", "))
                     );
                 }
                 let stdlib_suffix = s
@@ -1003,6 +997,9 @@ fn render_ledger(
                 let _ =
                     writeln!(out, "candidate_features={}", sanitize_inline_string(&cf.join(",")));
             }
+            if s.stability_channel() == crate::core::unstable::StabilityChannel::Unstable {
+                let _ = writeln!(out, "stability_channel={}", s.stability_channel().as_str());
+            }
             if !s.observed_anneal_unstable_features.is_empty() {
                 let sorted: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
                     s.observed_anneal_unstable_features.iter().collect();
@@ -1010,7 +1007,6 @@ fn render_ledger(
                     .into_iter()
                     .map(|e| sanitize_inline_string(&format!("{}:{}", e.id, e.source.as_str())))
                     .collect();
-                let _ = writeln!(out, "stability_channel={}", s.stability_channel().as_str());
                 let _ = writeln!(out, "observed_anneal_unstable_features={}", entries.join(","));
             }
             if let Some(pa) = &s.permitted_axioms {
@@ -1297,16 +1293,12 @@ fn render_markdown(
             let _ =
                 writeln!(out, "| Candidate Features | {} |", format_gfm_code_cell(&cf.join(", ")));
         }
-        if !s.observed_anneal_unstable_features.is_empty() {
-            let sorted: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
-                s.observed_anneal_unstable_features.iter().collect();
-            let entries: Vec<String> =
-                sorted.into_iter().map(|e| format!("{}:{}", e.id, e.source.as_str())).collect();
+        if s.stability_channel() == crate::core::unstable::StabilityChannel::Unstable {
             let _ = writeln!(
                 out,
                 "| Stability Channel | {} ({}) |",
                 format_gfm_code_cell(s.stability_channel().as_str()),
-                format_gfm_code_cell(&entries.join(", "))
+                format_gfm_code_cell(&unstable_channel_reasons(s).join(", "))
             );
         }
         let _ = writeln!(out, "| Axioms | {} |", format_gfm_code_cell(&s.axioms.join(", ")));
@@ -1531,6 +1523,22 @@ fn render_markdown(
         }
     }
     out
+}
+
+/// Why `s` is on the `unstable` channel, as `<id>:<source>` entries for each
+/// Anneal unstable feature it depends on (including `candidate_features`
+/// that the observed list does not mirror), or a note when it sets
+/// `experimental: true` without naming any feature.
+fn unstable_channel_reasons(s: &SuccessReceipt) -> Vec<String> {
+    let mut reasons: Vec<String> = s
+        .effective_anneal_unstable_features()
+        .iter()
+        .map(|e| format!("{}:{}", e.id, e.source.as_str()))
+        .collect();
+    if s.has_unnamed_experimental_features() {
+        reasons.push("experimental without named candidate features".to_owned());
+    }
+    reasons
 }
 
 #[cfg(test)]
@@ -2080,6 +2088,57 @@ mod tests {
                 { "id": "spec_models", "source": "dependency" }
             ])
         );
+    }
+
+    #[test]
+    fn renders_unstable_channel_for_unmirrored_and_unnamed_receipts() {
+        let render = |r: &serde_json::Value, format: InspectFormat| {
+            let env = parse_and_validate_receipt(&serde_json::to_vec(r).unwrap()).unwrap();
+            render_inspection(
+                &env,
+                None,
+                &[],
+                &RenderOptions { format, ..RenderOptions::default() },
+            )
+        };
+        // `candidate_features` without (or only partly in) the observed list.
+        let mut partial = sample_success_json();
+        partial["experimental"] = json!(true);
+        partial["candidate_features"] = json!(["mir_ast", "mir_semantics"]);
+        partial["observed_anneal_unstable_features"] =
+            json!([{ "id": "mir_ast", "source": "cartridge" }]);
+        let human = render(&partial, InspectFormat::Human);
+        assert!(
+            human.contains(
+                "  stability_channel: unstable (mir_ast:cartridge, mir_semantics:cartridge)\n"
+            ),
+            "{human}"
+        );
+        let ledger = render(&partial, InspectFormat::Ledger);
+        assert!(ledger.contains("stability_channel=unstable\n"), "{ledger}");
+        let md = render(&partial, InspectFormat::Markdown);
+        assert!(
+            md.contains(
+                "| Stability Channel | `unstable` (`mir_ast:cartridge, mir_semantics:cartridge`) |\n"
+            ),
+            "{md}"
+        );
+
+        let mut unnamed = sample_success_json();
+        unnamed["experimental"] = json!(true);
+        let human = render(&unnamed, InspectFormat::Human);
+        assert!(
+            human.contains(
+                "  stability_channel: unstable (experimental without named candidate features)\n"
+            ),
+            "{human}"
+        );
+        let ledger = render(&unnamed, InspectFormat::Ledger);
+        assert!(ledger.contains("stability_channel=unstable\n"), "{ledger}");
+
+        // A stable receipt prints no channel line.
+        let stable = render(&sample_success_json(), InspectFormat::Human);
+        assert!(!stable.contains("stability_channel"), "{stable}");
     }
 
     #[test]

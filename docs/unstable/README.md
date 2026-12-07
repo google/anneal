@@ -26,15 +26,59 @@ capabilities that are not yet ready for default verification.
   audit gating (`observed_anneal_unstable_features[]` and
   `--allow-anneal-unstable=<id>`, with `--allow-unmodeled-rust-feature` as the
   primary flag for unmodeled target Rust `#![feature(...)]` gates) are also
-  active. `trusted/locks/cartridges.lock.json` is staged with the single vetted
-  monolithic `Trusted` cartridge (checked by `ci/check_cartridges_lock.py` and
-  `ci/check_verdict_locks.py`), and no active unstable features exist on
-  `main` yet.
-- **Planned follow-up PRs (as runtime verdict binding and the first unstable
-  feature register):** Stage-O / Stage-L emission of
-  `observed_anneal_unstable_features[]`, runtime verdict-binding of
-  `trusted/locks/cartridges.lock.json`, and opt-in `Anneal.Unstable.<id>`
+  active.
+- **Candidate Lean cartridges (active today):**
+  `trusted/locks/cartridges.lock.json` maps every `Trusted.*` Lean module to
+  one of ten cartridges: the vetted root `Trusted` (the single module
+  `trusted/lean/Trusted.lean`) and nine candidate cartridges registered here as
+  [`mir_ast`](mir_ast.md), [`mir_semantics`](mir_semantics.md), and
+  [`refinement`](refinement.md). `ci/check_cartridges_lock.py` checks that each
+  module's `-- anneal-trust-tier:` header equals its cartridge's stability
+  (parsing headers exactly as `TrustedBoundary.extractSourceRole` does), that
+  every candidate feature is one the Lean auditor accepts, that every
+  `vetted` Lean file under `trusted/` has a code owner in `.github/CODEOWNERS`,
+  and that each cartridge's `parents` are exactly the cartridges its modules
+  import (plus its enclosing cartridge; see [`refinement`](refinement.md) for
+  the one deliberate over-approximation), so a `vetted` cartridge can never
+  depend on a candidate one. `--print-required-parents` prints the derived
+  `parents`.
+  `cargo anneal verify` copies the candidate features its proof reached
+  (`candidate_features`) into `observed_anneal_unstable_features[]` with
+  `source: "cartridge"`, so `cargo anneal inspect --check` and
+  `anneal-tcb-verify check-unstable-channel` reject the receipt unless the
+  auditor passes `--allow-anneal-unstable=<id>` for each feature;
+  `inspect --check` also reads `candidate_features` directly, so a receipt
+  that names candidate features without the observed list is rejected too.
+  `cargo anneal verify` does not yet record `source: "dependency"` entries,
+  while `anneal-tcb-verify check-unstable-channel --dep-receipt` requires the
+  subject receipt to list every feature a dependency receipt observed with
+  that source. Until verify records them, that mode rejects every
+  subject/dependency pair of receipts that verify produced.
+  These
+  features run by default today; `-Z <id>` does not yet gate them.
+- **Planned follow-up PRs:** runtime verdict-binding of
+  `trusted/locks/cartridges.lock.json`, `-Z <id>` invocation gating for
+  candidate cartridges once the first MIR cartridge graduates, `capture`,
+  `spec_prelude`, and `dependency` sources for
+  `observed_anneal_unstable_features[]`, and opt-in `Anneal.Unstable.<id>`
   proof libraries.
+
+## Candidate-tier review disclosure
+
+Every receipt that `cargo anneal verify` produces today is on the `unstable`
+channel, because every proof reaches the candidate `mir_semantics` cartridge.
+Candidate-tier code has not completed the full audit that `vetted` code has,
+and the review policy lets it merge without a human code owner's review once
+`.github/CODEOWNERS` stops owning it. Besides the candidate Lean cartridges
+above, the capture-side Rust sources are also candidate-tier: the `src/` trees
+of `trusted/rustc-capture/` and `trusted/mir-ir/` (`.github/CODEOWNERS`
+currently owns all of `trusted/`; when it stops owning these `src/` trees,
+their `Cargo.toml` manifests and any files outside `src/` stay owned).
+Receipt fields do not separately report this capture-side tier:
+`candidate_features` and `observed_anneal_unstable_features[]` describe Lean
+cartridges only, and no receipt field names the capture code that produced the
+MIR. Treat a receipt's "faithful pinned compiler capture" assumption
+accordingly.
 
 ## Verdict-binding facts vs. governance metadata
 
