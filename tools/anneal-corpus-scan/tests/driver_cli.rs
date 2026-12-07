@@ -365,7 +365,12 @@ pub fn bad_uninhabited_tuple_box(x: (Zero, Box<u8>)) -> (Zero, Box<u8>) { x }
 pub fn bad_opt_opt(x: Option<Option<u8>>) -> Option<Option<u8>> { x }
 pub fn bad_opt_ref_ref<'a>(x: Option<&'a &'a u8>) -> Option<&'a &'a u8> { x }
 pub fn bad_mut_str(s: &mut str) -> usize { s.len() }
-pub fn bad_raw_str(p: *const str) -> *const str { p }
+pub fn ok_raw_str(p: *const str) -> *const str { p }
+pub fn ok_raw_str_casts(p: *mut [u8]) -> (*mut str, *mut [u8], *const u8) {
+    let s = p as *mut str;
+    (s, s as *mut [u8], s as *const u8)
+}
+pub fn bad_raw_str_const_to_mut(p: *const str) -> *mut str { p as *mut str }
 pub fn bad_u32_range(r: Range<u32>) -> Range<u32> { r }
 pub fn bad_full_range(r: RangeFull) -> RangeFull { r }
 pub fn bad_inc_range(r: RangeInclusive<usize>) -> RangeInclusive<usize> { r }
@@ -428,6 +433,8 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "ok_vec_opt_ref",
         "ok_zero_enum",
         "ok_zero_slice_empty",
+        "ok_raw_str",
+        "ok_raw_str_casts",
         "ok_nested_slice_local",
         "ok_nested_str_local",
         "ok_nested_mut_slice_local",
@@ -457,7 +464,6 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
             "ty_mut_str_bare_str_nonusize_range",
             &[
                 "bad_mut_str",
-                "bad_raw_str",
                 "bad_u32_range",
                 "bad_full_range",
                 "bad_inc_range",
@@ -512,6 +518,7 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         ("ty_closure_or_fnptr", &["bad_closure"]),
         ("ty_dyn_trait_object", &["bad_dyn", "bad_ref_raw_dyn", "bad_ref_ref_raw_dyn_slice"]),
         ("trait_objects_and_vtables", &["bad_dyn", "bad_ref_raw_dyn", "bad_ref_ref_raw_dyn_slice"]),
+        ("cast_transmute_and_box_as_raw_ptr", &["bad_raw_str_const_to_mut"]),
     ] {
         for n in ns {
             assert!(has(blk_of(n), b), "{n} missing {b}: {:?}", blk_of(n));
@@ -529,6 +536,7 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
     );
     for n in [
         "bad_eq_str",
+        "bad_raw_str_const_to_mut",
         "bad_ref_ref_str",
         "bad_ref_ref_slice",
         "bad_ref_ref_float_slice",
@@ -1011,6 +1019,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     assert!(
         !has(&get("bad_atomic").direct_blockers, eb)
             && !has(&get("bad_atomic_as_ptr").direct_blockers, eb)
+            && !has(&get("bad_ptr_cast_str").direct_blockers, "ty_mut_str_bare_str_nonusize_range")
     );
     assert!(
         !has(&get("bad_local_trait_gen").transitive_blockers, "term_call_intra_unresolved_callee")

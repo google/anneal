@@ -184,4 +184,38 @@ theorem alloc_sanity_box_as_ref :
       .ok (.ptr rvBufPtr) :=
   rfl
 
+/-- Anti-overreach canary for the raw `str` pointer cast guards: `PtrToPtr`
+casts between raw `str` pointers and raw byte-slice pointers (`*mut str` to
+`*mut [u8]`, `*mut [u8]` to `*mut str`, `*mut str` to `*const str`) preserve
+`(ptr, len)`, and a wide-to-thin `*const str` to `*const u8` cast drops the
+length. -/
+theorem positive_step_v2_ptr_cast_raw_str :
+    (match evalPtrToPtrCastV2 (.rawPtr .mut .str)
+        (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .mut (.slice (.int .i8 false))) with
+     | .ok (.slicePtr ⟨some 1, 0, .isize⟩ 4) => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .mut (.slice (.int .i8 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .mut .str) with
+     | .ok (.slicePtr ⟨some 1, 0, .isize⟩ 4) => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .mut .str)
+        (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .shared .str) with
+     | .ok (.slicePtr ⟨some 1, 0, .isize⟩ 4) => True
+     | _ => False) ∧
+    (match evalPtrToPtrCastV2 (.rawPtr .shared .str)
+        (.slicePtr ⟨some 1, 0, .isize⟩ 4) (.rawPtr .shared (.int .i8 false)) with
+     | .ok (.ptr ⟨some 1, 0, .isize⟩) => True
+     | _ => False) :=
+  ⟨trivial, trivial, trivial, trivial⟩
+
+/-- Positive round-trip witness for `encodeValV2`, `decodeValV2`, and
+`ptrOrRefAllocIds` on provenance-bearing `.rawPtr _ .str`. -/
+theorem positive_bytes_raw_str_roundtrip :
+    (let ty := MirTy.rawPtr .mut .str
+     let v : Val := .slicePtr ⟨some 7, 16, .isize⟩ 5
+     (encodeValV2 profileV2TargetEndian ty v >>= decodeValV2 profileV2TargetEndian ty) =
+       .ok (some v)) ∧
+    ptrOrRefAllocIds (.rawPtr .mut .str) (.slicePtr ⟨some 7, 16, .isize⟩ 5) = [7] :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

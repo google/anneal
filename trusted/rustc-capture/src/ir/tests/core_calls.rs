@@ -345,8 +345,15 @@ fn core_panic_ops_validate_diverging_signatures() {
     assert!(mut_str_ref_ty.is_sized());
     assert_eq!(mut_str_ref_ty.v2_layout(), Some((16, 3)));
     assert!(!mut_str_ref_ty.is_supported_v2_local());
-    assert!(!const_str_ptr_ty.is_supported_v2_local());
-    assert!(!mut_str_ptr_ty.is_supported_v2_local());
+    // Raw `str` pointers of both mutabilities are admitted wide locals, but
+    // not struct fields (`Trusted.MirSemantics.isPtrOrRefStructFieldTyV2`).
+    for raw_str_ptr_ty in [&const_str_ptr_ty, &mut_str_ptr_ty] {
+        assert!(raw_str_ptr_ty.is_sized());
+        assert_eq!(raw_str_ptr_ty.v2_layout(), Some((16, 3)));
+        assert!(raw_str_ptr_ty.is_supported_v2_local());
+        assert!(raw_str_ptr_ty.is_profile_v2());
+        assert!(!raw_str_ptr_ty.is_ptr_or_ref_struct_field_v2());
+    }
 
     // `check_unary_types` for `UnOp::PtrMetadata` across shared/mut `&str`,
     // raw `str` pointers, slice references/pointers, and sized pointers.
@@ -366,9 +373,64 @@ fn core_panic_ops_validate_diverging_signatures() {
     assert!(check_unary_types(UnOp::PtrMetadata, &str_ref_ty, &Ty::Unit).is_err());
     assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ref_ty, &usize_ty).is_err());
     assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ref_ty, &Ty::Unit).is_err());
-    assert!(check_unary_types(UnOp::PtrMetadata, &const_str_ptr_ty, &usize_ty).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &const_str_ptr_ty, &usize_ty).is_ok());
+    assert!(check_unary_types(UnOp::PtrMetadata, &const_str_ptr_ty, &u64_ty).is_err());
     assert!(check_unary_types(UnOp::PtrMetadata, &const_str_ptr_ty, &Ty::Unit).is_err());
-    assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ptr_ty, &usize_ty).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ptr_ty, &usize_ty).is_ok());
+    assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ptr_ty, &u64_ty).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ptr_ty, &Ty::Unit).is_err());
+
+    // `check_cast_types` for `PtrToPtr` between raw `str` pointers, raw slice
+    // pointers, and thin raw pointers
+    // (`Trusted.MirSemantics.evalPtrToPtrCastV2`).
+    let raw = |mutability, pointee: &Ty| Ty::RawPtr {
+        mutability,
+        pointee: Box::new(pointee.clone()),
+    };
+    let nested_slice_ty = Ty::Slice {
+        elem: Box::new(u8_slice_ty.clone()),
+    };
+    for (src_mut, dst_mut) in [
+        (Mutability::Shared, Mutability::Shared),
+        (Mutability::Mut, Mutability::Mut),
+        (Mutability::Mut, Mutability::Shared),
+    ] {
+        for (src_pt, dst_pt) in [
+            (&Ty::Str, &Ty::Str),
+            (&Ty::Str, &u8_slice_ty),
+            (&u8_slice_ty, &Ty::Str),
+            (&Ty::Str, &u8_ty),
+        ] {
+            let (src, dst) = (raw(src_mut, src_pt), raw(dst_mut, dst_pt));
+            check_cast_types(CastKind::PtrToPtr, &src, &dst, &dst).unwrap();
+        }
+        // A thin pointer has no length to give a `str` pointer, and a slice
+        // of an unsized element is not a type.
+        for (src_pt, dst_pt) in [
+            (&u8_ty, &Ty::Str),
+            (&Ty::Str, &nested_slice_ty),
+            (&nested_slice_ty, &Ty::Str),
+        ] {
+            let (src, dst) = (raw(src_mut, src_pt), raw(dst_mut, dst_pt));
+            assert!(check_cast_types(CastKind::PtrToPtr, &src, &dst, &dst).is_err());
+        }
+    }
+    // `*const str` to `*mut str` stays refused like every const-to-mut cast,
+    // and a `&str` source is never a `PtrToPtr` operand.
+    assert!(check_cast_types(
+        CastKind::PtrToPtr,
+        &const_str_ptr_ty,
+        &mut_str_ptr_ty,
+        &mut_str_ptr_ty
+    )
+    .is_err());
+    assert!(check_cast_types(
+        CastKind::PtrToPtr,
+        &str_ref_ty,
+        &const_str_ptr_ty,
+        &const_str_ptr_ty
+    )
+    .is_err());
     assert!(check_unary_types(UnOp::PtrMetadata, &Ty::Str, &usize_ty).is_err());
     for mutability in [Mutability::Shared, Mutability::Mut] {
         let slice_ref = Ty::Ref {

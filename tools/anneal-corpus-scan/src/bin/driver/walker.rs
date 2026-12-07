@@ -254,6 +254,9 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             (ty::RawPtr(_, Mutability::Not), ty::RawPtr(_, Mutability::Mut)) => false,
             (ty::RawPtr(s, _), ty::RawPtr(d, _)) => match (*s.kind(), *d.kind()) {
                 (ty::Slice(e1), ty::Slice(e2)) => self.sized(e1) && self.sized(e2),
+                (ty::Slice(e), ty::Str) | (ty::Str, ty::Slice(e)) => self.sized(e),
+                (ty::Str, ty::Str) => true,
+                (ty::Str, _) => self.sized(d),
                 (ty::Slice(e), _) => self.sized(e) && self.sized(d),
                 _ => self.sized(s) && self.sized(d),
             },

@@ -448,7 +448,10 @@ pub(super) fn check_unary_types(op: UnOp, op_ty: &Ty, dst_ty: &Ty) -> Result<(),
                 )),
             },
             Ty::RawPtr { pointee, .. } => match &**pointee {
-                Ty::Slice { .. }
+                // A raw `str` pointer's metadata is its byte length, like a
+                // raw slice pointer's element count; neither read validates
+                // the target (`Trusted.MirSemantics.evalRvalueV2`).
+                Ty::Slice { .. } | Ty::Str
                     if *dst_ty
                         == Ty::Int(IntTy {
                             width: IntWidth::Isize,
@@ -566,6 +569,16 @@ pub(super) fn check_cast_types(kind: CastKind, src_ty: &Ty, cast_ty: &Ty, dst_ty
             (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) if e1.is_sized() && e2.is_sized() => {
                 Ok(())
             }
+            // `str` is a wide pointee whose metadata is a byte length, so a
+            // raw `str` pointer casts like a raw slice pointer: `(ptr, len)`
+            // is preserved verbatim to another wide pointee, and the length
+            // is dropped to a sized one
+            // (`Trusted.MirSemantics.evalPtrToPtrCastV2`).
+            (Ty::Slice { elem }, Ty::Str) | (Ty::Str, Ty::Slice { elem }) if elem.is_sized() => {
+                Ok(())
+            }
+            (Ty::Str, Ty::Str) => Ok(()),
+            (Ty::Str, d) if d.is_sized() => Ok(()),
             (Ty::Slice { elem }, d) if elem.is_sized() && d.is_sized() => Ok(()),
             (s, d) if s.is_sized() && d.is_sized() => Ok(()),
             _ => Err(format!(

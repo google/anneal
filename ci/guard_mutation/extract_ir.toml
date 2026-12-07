@@ -266,6 +266,15 @@ replacement = "            (Ty::Slice { elem: _ }, Ty::Slice { elem: _ }) => {"
 unit_test_name = "ir::tests::body_places::ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut"
 
 [[guards]]
+guard_id = "extract_ir_ptr_to_ptr_slice_str_unsized_elem"
+target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
+mode = "unit"
+description = "check_cast_types requires the slice element type to be sized on raw slice <-> str PtrToPtr casts"
+anchor = "            (Ty::Slice { elem }, Ty::Str) | (Ty::Str, Ty::Slice { elem }) if elem.is_sized() => {"
+replacement = "            (Ty::Slice { elem: _ }, Ty::Str) | (Ty::Str, Ty::Slice { elem: _ }) => {"
+unit_test_name = "ir::tests::core_calls::core_panic_ops_validate_diverging_signatures"
+
+[[guards]]
 guard_id = "extract_ir_ptr_to_ptr_slice_overflow_pair_elem"
 target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
 mode = "unit"

@@ -871,12 +871,13 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
         exact IntWidth.beq_iff.mpr hW
 
 /-- Exact characterization of `checkValV2` at raw pointer types `*const T` /
-`*mut T`, covering thin pointers and wide slice pointers. -/
+`*mut T`, covering thin pointers, wide slice pointers, and wide `str`
+pointers. -/
 theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
     checkValV2 v (.rawPtr reqMut pt) = true ↔
       (isUnsizedTy pt = false ∧
         ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize) ∨
-      ((∃ elem, pt = .slice elem) ∧
+      (((∃ elem, pt = .slice elem) ∨ pt = .str) ∧
         ∃ p : PtrVal, ∃ len : UInt64,
           v = .slicePtr p len ∧ p.width = .isize) := by
   constructor
@@ -892,8 +893,10 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
     | slicePtr p len =>
       cases pt with
       | slice elem =>
-        exact Or.inr ⟨⟨elem, rfl⟩, p, len, rfl, IntWidth.beq_iff.mp h⟩
-      | str | bool | int _ _ | unit | never | char | ordering | enum _
+        exact Or.inr ⟨Or.inl ⟨elem, rfl⟩, p, len, rfl, IntWidth.beq_iff.mp h⟩
+      | str =>
+        exact Or.inr ⟨Or.inr rfl, p, len, rfl, IntWidth.beq_iff.mp h⟩
+      | bool | int _ _ | unit | never | char | ordering | enum _
       | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
       | recAdt _ _ | recSelf _ | adtEnum _ _
@@ -912,9 +915,16 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       rw [hSized, IntWidth.beq_iff.mpr hW]
       rfl
     | inr h2 =>
-      let ⟨⟨elem, he⟩, p, len, hv, hW⟩ := h2
-      subst he hv
-      exact IntWidth.beq_iff.mpr hW
+      let ⟨hWide, p, len, hv, hW⟩ := h2
+      subst hv
+      cases hWide with
+      | inl hEl =>
+        let ⟨elem, he⟩ := hEl
+        subst he
+        exact IntWidth.beq_iff.mpr hW
+      | inr hStr =>
+        subst hStr
+        exact IntWidth.beq_iff.mpr hW
 
 /-- Exact inversion and introduction law for `checkValV2` at sized references
 `&pt` / `&mut pt`, insulating callers from `Val` variants. -/
@@ -950,8 +960,12 @@ theorem checkValV2_rawPtr_sized_iff {v : Val} {reqMut : Mutability}
     cases h with
     | inl h1 => exact h1.2
     | inr h2 =>
-      let ⟨_, hSl⟩ := h2.1
-      subst hSl; cases hSized
+      cases h2.1 with
+      | inl hEl =>
+        let ⟨_, hSl⟩ := hEl
+        subst hSl; cases hSized
+      | inr hStr =>
+        subst hStr; cases hSized
   · intro hp
     exact Or.inl ⟨hSized, hp⟩
 

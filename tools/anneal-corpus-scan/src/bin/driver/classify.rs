@@ -450,7 +450,7 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                     blk(self.rec, B_MIXED);
                 }
                 match *pt.kind() {
-                    ty::Str => blk(self.rec, B_STR),
+                    ty::Str => {}
                     ty::Slice(e) => self.check(e, TyCtx::SliceElem { raw: true }, false, next),
                     ty::Ref(..) | ty::RawPtr(..) => {
                         blk(self.rec, B_MIXED);

@@ -765,4 +765,15 @@ theorem refute_enum_v2_check_val_float_width :
         (.float .f32) = true :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `enum_v2_check_val_raw_str_ptr_width`: `checkValV2` requires the
+address of a raw `str` pointer to have pointer width. Raw `*const str` and
+`*mut str` are admitted locals, while `&mut str` stays refused. -/
+theorem refute_enum_v2_check_val_raw_str_ptr_width :
+    checkValV2 (.slicePtr ⟨none, 0, .i32⟩ 0) (.rawPtr .shared .str) = false ∧
+    checkValV2 (.slicePtr ⟨none, 0, .isize⟩ 0) (.rawPtr .mut .str) = true ∧
+    isSupportedV2LocalTy (.rawPtr .shared .str) = true ∧
+    isSupportedV2LocalTy (.rawPtr .mut .str) = true ∧
+    isSupportedV2LocalTy (.ref .mut .str) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

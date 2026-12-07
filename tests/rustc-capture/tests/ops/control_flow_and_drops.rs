@@ -357,7 +357,8 @@ pub fn panic_2015_boom() -> u32 {
     compile_captured_lean_if_trusted_sources_present(&lean_2015_path);
 
     // Shared `&str` is also admitted as a Profile v2 parameter/local type,
-    // while `&mut str`, `*const str`, and `*mut str` fail closed at capture.
+    // while `&mut str` fails closed at capture. Raw `*const str` and
+    // `*mut str` are admitted (`raw_str_pointer_casts_capture`).
     let str_local_src = br#"#![no_std]
 pub fn str_id<'a>(s: &'a str) -> &'a str {
     s
@@ -385,8 +386,6 @@ pub fn str_id<'a>(s: &'a str) -> &'a str {
 
     for (label, bad_str_src) in [
         ("mut_str_ref", &b"#![no_std]\npub fn f<'a>(s: &'a mut str) -> &'a mut str { s }\n"[..]),
-        ("const_str_ptr", &b"#![no_std]\npub fn f(s: *const str) -> *const str { s }\n"[..]),
-        ("mut_str_ptr", &b"#![no_std]\npub fn f(s: *mut str) -> *mut str { s }\n"[..]),
     ] {
         let bad_fix = Capture::new(bad_str_src);
         let bad_out = bad_fix.command().args(["--panic=abort", "--scope=crate"]).output().unwrap();

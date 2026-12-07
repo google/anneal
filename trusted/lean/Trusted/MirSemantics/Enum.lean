@@ -948,6 +948,11 @@ mutual
     | .ref .shared (.ref .shared .str) => true
     | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt
     | .ref _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
+    -- A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)` pointer
+    -- with no validity invariant on its target: unlike `&str`, neither
+    -- dereferenceability nor UTF-8 is required, so both mutabilities are
+    -- admitted. `&mut str` stays refused above.
+    | .rawPtr _ .str => true
     | .rawPtr _ pt => isSupportedV2PointeeTy pt
     | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => true
     | .range (.int .isize false) => true
@@ -1251,6 +1256,7 @@ mutual
     | .ptr p, .rawPtr _ pt => !isUnsizedTy pt && IntWidth.beq p.width .isize
     | .ptr p, .ref _ pt => !isUnsizedTy pt && IntWidth.beq p.width .isize
     | .slicePtr p _, .rawPtr _ (.slice _) => IntWidth.beq p.width .isize
+    | .slicePtr p _, .rawPtr _ .str => IntWidth.beq p.width .isize
     | .slicePtr p _, .ref _ (.slice _) => IntWidth.beq p.width .isize
     | .slicePtr p _, .ref .shared .str => IntWidth.beq p.width .isize
     -- A `Vec`'s capacity is `alloc`'s `Cap`, `UsizeNoHighBit`, whose

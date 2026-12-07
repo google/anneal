@@ -180,8 +180,8 @@ private theorem checkValV2_rawPtr_sized_ptr {reqMut : Mutability} {pt : MirTy}
   | ptr p => exact ⟨p, rfl⟩
   | slicePtr _ _ =>
     cases pt with
-    | slice _ => cases hUns
-    | bool | int _ _ | unit | never | char | str | ordering | enum _ | tuple _
+    | slice _ | str => cases hUns
+    | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
     | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported => cases hChk

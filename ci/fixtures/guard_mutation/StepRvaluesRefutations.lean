@@ -1068,4 +1068,51 @@ theorem refute_step_v2_bits_transmute_same_width :
       .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 0x7f800001⟩) :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `step_v2_ptr_metadata_raw_str_dst_ty`: `evalRvalueV2`
+`.unaryOp .ptrMetadata` on a raw `*const str` requires a `usize` destination
+type. The read validates nothing about the target: the pointer below claims 9
+bytes of a 2-byte allocation that is not UTF-8, and its metadata is still
+9. -/
+theorem refute_step_v2_ptr_metadata_raw_str_dst_ty :
+    let localsTys : List MirTy := [.int .isize false, .rawPtr .shared .str]
+    let rawStr : Val := .slicePtr ⟨some 2, 0, .isize⟩ 9
+    let locals : List LocalSlot := [.immediate none, .immediate (some rawStr)]
+    let mem : MemoryState := {
+      nextAllocId := 3
+      allocations := [{
+        allocId := 2
+        bytes := [.init 255 none, .init 254 none]
+        alignLog2 := 0
+        mutability := .shared
+        live := true
+      }]
+    }
+    evalRvalueV2 localsTys locals mem (.int .isize false)
+      (.unaryOp .ptrMetadata (.copy { localId := 1, projection := [] })) =
+      .ok (.scalar ⟨.isize, false, BitVec.ofNat 128 9⟩, locals, mem) ∧
+    evalRvalueV2 localsTys locals mem .bool
+      (.unaryOp .ptrMetadata (.copy { localId := 1, projection := [] })) =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_ptr_cast_slice_to_str_unsized_elem`: `evalPtrToPtrCastV2`
+rejects a raw slice pointer with an unsized element type cast to a raw `str`
+pointer. -/
+theorem refute_step_v2_ptr_cast_slice_to_str_unsized_elem :
+    (match evalPtrToPtrCastV2 (.rawPtr .shared (.slice .str))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 2) (.rawPtr .shared .str) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_ptr_cast_str_to_slice_unsized_elem`: `evalPtrToPtrCastV2`
+rejects a raw `str` pointer cast to a raw slice pointer with an unsized
+element type. -/
+theorem refute_step_v2_ptr_cast_str_to_slice_unsized_elem :
+    (match evalPtrToPtrCastV2 (.rawPtr .shared .str)
+        (.slicePtr ⟨some 1, 0, .isize⟩ 2) (.rawPtr .shared (.slice .str)) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
 end GuardMutation

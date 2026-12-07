@@ -3026,7 +3026,8 @@ theorem execCoreCallOp_ptrAdd_spec (m : MirSemantics.MemoryState)
 
 /-- `evalPtrToPtrCastV2` accepts only raw-pointer inputs, forbids const-to-mut
 casts, rejects unsized thin pointees, preserves `(p, len)` verbatim across
-sized slice element types on wide-to-wide casts, and drops slice metadata when
+sized slice element types and `str` on wide-to-wide casts, and drops slice or
+`str` metadata when
 the destination pointee is sized (wide-to-thin relies on capture and local-type
 admission rather than checking `srcElem` inside `evalPtrToPtrCastV2`). -/
 theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
@@ -3050,6 +3051,20 @@ theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
       res = .slicePtr p len) ∨
     (∃ srcMut srcElem p len,
       srcTy = .rawPtr srcMut (.slice srcElem) ∧
+      srcVal = .slicePtr p len ∧
+      (srcMut = .shared → castMut = .shared) ∧
+      isUnsizedTy castPt = false ∧
+      res = .ptr p) ∨
+    (∃ srcMut srcPt p len,
+      srcTy = .rawPtr srcMut srcPt ∧
+      srcVal = .slicePtr p len ∧
+      (srcMut = .shared → castMut = .shared) ∧
+      (srcPt = .str ∨ castPt = .str) ∧
+      (srcPt = .str ∨ ∃ srcElem, srcPt = .slice srcElem ∧ isUnsizedTy srcElem = false) ∧
+      (castPt = .str ∨ ∃ castElem, castPt = .slice castElem ∧ isUnsizedTy castElem = false) ∧
+      res = .slicePtr p len) ∨
+    (∃ srcMut p len,
+      srcTy = .rawPtr srcMut .str ∧
       srcVal = .slicePtr p len ∧
       (srcMut = .shared → castMut = .shared) ∧
       isUnsizedTy castPt = false ∧
@@ -3101,13 +3116,43 @@ theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
                 exact Or.inr (Or.inl ⟨srcMut, srcElem, castElem, p, len, rfl,
                   rfl, rfl, h_mut, h_us, h_uc, h_r.symm⟩)
           | str =>
-            dsimp only [isUnsizedTy] at h_c
-            cases h_c
+            dsimp only at h_c
+            cases h_us : isUnsizedTy srcElem with
+            | true => rw [h_us] at h_c; cases h_c
+            | false =>
+              rw [h_us] at h_c
+              injection h_c with h_r
+              exact Or.inr (Or.inr (Or.inr (Or.inl
+                ⟨srcMut, .slice srcElem, p, len, rfl, rfl, h_mut, Or.inr rfl,
+                  Or.inr ⟨srcElem, rfl, h_us⟩, Or.inl rfl, h_r.symm⟩)))
           | _ =>
             dsimp only [isUnsizedTy] at h_c
             injection h_c with h_r
-            exact Or.inr (Or.inr
-              ⟨srcMut, srcElem, p, len, rfl, rfl, h_mut, rfl, h_r.symm⟩)
+            exact Or.inr (Or.inr (Or.inl
+              ⟨srcMut, srcElem, p, len, rfl, rfl, h_mut, rfl, h_r.symm⟩))
+        | str =>
+          cases castPt with
+          | slice castElem =>
+            dsimp only at h_c
+            cases h_uc : isUnsizedTy castElem with
+            | true => rw [h_uc] at h_c; cases h_c
+            | false =>
+              rw [h_uc] at h_c
+              injection h_c with h_r
+              exact Or.inr (Or.inr (Or.inr (Or.inl
+                ⟨srcMut, .str, p, len, rfl, rfl, h_mut, Or.inl rfl, Or.inl rfl,
+                  Or.inr ⟨castElem, rfl, h_uc⟩, h_r.symm⟩)))
+          | str =>
+            dsimp only at h_c
+            injection h_c with h_r
+            exact Or.inr (Or.inr (Or.inr (Or.inl
+              ⟨srcMut, .str, p, len, rfl, rfl, h_mut, Or.inl rfl, Or.inl rfl,
+                Or.inl rfl, h_r.symm⟩)))
+          | _ =>
+            dsimp only [isUnsizedTy] at h_c
+            injection h_c with h_r
+            exact Or.inr (Or.inr (Or.inr (Or.inr
+              ⟨srcMut, p, len, rfl, rfl, h_mut, rfl, h_r.symm⟩)))
         | _ => dsimp only at h_c; cases h_c
       | _ => dsimp only at h_c; cases h_c
   | _ => dsimp only [isConstRawPtrTy] at h_c; cases h_c

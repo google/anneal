@@ -39,6 +39,112 @@ fn retag_flags_are_recorded_on_scalar_use_and_reference_assignments_are_refused(
 }
 
 #[test]
+fn raw_str_pointer_casts_capture() {
+    // Raw `*const str` / `*mut str` are wide `(ptr, byte_len)` pointers with
+    // no validity invariant on their target, so Profile v2 admits them as
+    // locals and admits `PtrToPtr` casts between them, raw slice pointers,
+    // and thin raw pointers. `str_ptr_to_bytes` and `bytes_to_str_ptr` are
+    // the casts `zerocopy`'s `KnownLayout for str` performs in
+    // `pointer_to_metadata` and `raw_from_ptr_len`.
+    let str_casts_ok = b"pub fn str_ptr_to_bytes(p: *mut str) -> *mut [u8] {\n\
+            p as *mut [u8]\n\
+        }\n\
+        pub fn bytes_to_str_ptr(p: *mut [u8]) -> *mut str {\n\
+            p as *mut str\n\
+        }\n\
+        pub fn const_bytes_to_str_ptr(p: *const [u8]) -> *const str {\n\
+            p as *const str\n\
+        }\n\
+        pub fn str_ptr_mut_to_const(p: *mut str) -> *const str {\n\
+            p as *const str\n\
+        }\n\
+        pub fn str_ptr_to_thin(p: *const str) -> *const u8 {\n\
+            p as *const u8\n\
+        }\n\
+        pub fn const_str_ptr_id(p: *const str) -> *const str {\n\
+            p\n\
+        }\n\
+        pub fn mut_str_ptr_id(p: *mut str) -> *mut str {\n\
+            p\n\
+        }\n\
+        pub fn non_utf8_raw_str_roundtrip_byte(b0: u8, b1: u8, b2: u8, b3: u8, idx: usize) -> u8 {\n\
+            let mut buf: [u8; 4] = [b0, b1, b2, b3];\n\
+            let slice_ptr: *mut [u8] = &raw mut buf;\n\
+            let str_mut: *mut str = slice_ptr as *mut str;\n\
+            let str_const: *const str = str_mut as *const str;\n\
+            let back_slice: *const [u8] = str_const as *const [u8];\n\
+            unsafe { (*back_slice)[idx] }\n\
+        }\n\
+        pub fn raw_str_zeroed_is_null() -> u8 {\n\
+            let p: *mut str = unsafe { core::mem::zeroed() };\n\
+            let thin: *mut u8 = p as *mut u8;\n\
+            if thin.is_null() { 1 } else { 0 }\n\
+        }\n\
+        pub fn raw_str_to_thin_read(b0: u8, b1: u8) -> u8 {\n\
+            let mut buf: [u8; 2] = [b0, b1];\n\
+            let slice_ptr: *mut [u8] = &raw mut buf;\n\
+            let str_ptr: *const str = (slice_ptr as *mut str) as *const str;\n\
+            let thin: *const u8 = str_ptr as *const u8;\n\
+            unsafe { *thin }\n\
+        }\n";
+    let ok_fixture = Capture::new(str_casts_ok);
+    let ok_out = ok_fixture
+        .command()
+        .args([
+            "--select=str_ptr_to_bytes",
+            "--select=bytes_to_str_ptr",
+            "--select=const_bytes_to_str_ptr",
+            "--select=str_ptr_mut_to_const",
+            "--select=str_ptr_to_thin",
+            "--select=const_str_ptr_id",
+            "--select=mut_str_ptr_id",
+            "--select=non_utf8_raw_str_roundtrip_byte",
+            "--select=raw_str_zeroed_is_null",
+            "--select=raw_str_to_thin_read",
+        ])
+        .output()
+        .unwrap();
+    assert!(ok_out.status.success(), "{ok_out:?}");
+    let ok_manifest = ok_fixture.manifest();
+    assert_eq!(ok_manifest["program"]["mir_profile_version"], 2);
+    let ok_lean = ok_fixture.lean_source();
+    assert!(ok_lean.contains("CastKind.ptrToPtr"), "{ok_lean}");
+    assert!(ok_lean.contains("CoreCallOp.memZeroed"), "{ok_lean}");
+    compile_captured_lean_if_trusted_sources_present(&ok_fixture.output.join("Captured.lean"));
+
+    // `*const str as *mut str`, structs holding raw `str` pointers, and
+    // static raw `str` pointer constants stay refused fail-closed.
+    for (label, bad_src, needle) in [
+        (
+            "const_to_mut",
+            &b"pub fn selected(p: *const str) -> *mut str { p as *mut str }\n"[..],
+            "`*const T` to `*mut T`",
+        ),
+        (
+            "struct_field",
+            &b"pub struct S { pub p: *const str }\npub fn selected(s: S) -> usize { let _ = s; 0 }\n"[..],
+            "RawPtr",
+        ),
+        (
+            "static_const",
+            &b"const P: *const str = \"ok\" as *const str;\npub fn selected() -> *const str { P }\n"[..],
+            "unsupported",
+        ),
+    ] {
+        let bad_fixture = Capture::new(bad_src);
+        let bad_out = bad_fixture.selected_command().output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{label}: {bad_out:?}");
+        let bad_status = status(&bad_out);
+        assert_eq!(bad_status["status"], "unsupported", "{label}: {bad_status}");
+        assert!(
+            bad_status.to_string().contains(needle),
+            "{label}: expected `{needle}` refusal, got {bad_status}"
+        );
+        bad_fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn ptr_to_ptr_distinct_slice_elements_and_usize_offset_capture() {
     // Distinct admitted slice element `PtrToPtr` casts capture cleanly in
     // Profile v2, while `*const [T] as *mut [U]` remains refused fail-closed.

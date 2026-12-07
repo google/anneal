@@ -760,6 +760,7 @@ mutual
           .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
             (fun b => AllocByte.init b p.allocId))
       | .rawPtr _ (.slice _), .slicePtr p len
+      | .rawPtr _ .str, .slicePtr p len
       | .ref _ (.slice _), .slicePtr p len
       | .ref .shared .str, .slicePtr p len =>
         .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
@@ -965,7 +966,7 @@ mutual
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
   noncomputable def decodeValV2 (endian : TargetEndian) :
       MirTy → List AllocByte → Except FaultKind (Option Val)
-  | .rawPtr _ .str, _ | .ref .mut .str, _ => .error .unsupported
+  | .ref .mut .str, _ => .error .unsupported
     | .rawPtr _ pt, bytes => decodePtrLikeV2 endian pt bytes
     | .ref _ pt, bytes => decodePtrLikeV2 endian pt bytes
     | .rangeTo (.int .isize false), bytes =>
@@ -2495,6 +2496,7 @@ mutual
   noncomputable def ptrOrRefAllocIds : MirTy → Val → List AllocId
     | .ref _ (.slice _), .slicePtr p _
     | .rawPtr _ (.slice _), .slicePtr p _
+    | .rawPtr _ .str, .slicePtr p _
     | .ref _ .str, .slicePtr p _ =>
       match p.allocId with
       | some aid => [aid]

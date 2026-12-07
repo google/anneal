@@ -1026,3 +1026,57 @@ fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_bits_transmute_same_width"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_metadata_raw_str_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 UnOp.ptrMetadata on a raw str pointer requires usize destination type"
+anchor = '''
+      | .rawPtr _ .str, .slicePtr _ strLen =>
+        if !MirTy.beq dstTy (.int .isize false) then
+          .error .unsupported'''
+replacement = '''
+      | .rawPtr _ .str, .slicePtr _ strLen =>
+        if false then
+          .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ptr_metadata_raw_str_dst_ty"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_cast_slice_to_str_unsized_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalPtrToPtrCastV2 rejects unsized slice element types on raw slice to raw str casts"
+anchor = '''
+        | .str =>
+          if isUnsizedTy srcElem then
+            .error .unsupported'''
+replacement = '''
+        | .str =>
+          if false then
+            .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ptr_cast_slice_to_str_unsized_elem"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_cast_str_to_slice_unsized_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalPtrToPtrCastV2 rejects unsized slice element types on raw str to raw slice casts"
+anchor = '''
+        | .slice strCastElem =>
+          if isUnsizedTy strCastElem then
+            .error .unsupported'''
+replacement = '''
+        | .slice strCastElem =>
+          if false then
+            .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ptr_cast_str_to_slice_unsized_elem"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false

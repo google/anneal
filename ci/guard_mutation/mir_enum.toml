@@ -787,3 +787,13 @@ replacement = "    | .scalar _, .float _ => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_check_val_float_width"
 needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_check_val_raw_str_ptr_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "checkValV2 requires a pointer-width address in a raw str pointer"
+anchor = "    | .slicePtr p _, .rawPtr _ .str => IntWidth.beq p.width .isize"
+replacement = "    | .slicePtr p _, .rawPtr _ .str => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_check_val_raw_str_ptr_width"

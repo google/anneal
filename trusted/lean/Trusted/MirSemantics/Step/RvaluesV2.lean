@@ -189,6 +189,24 @@ noncomputable def evalPtrToPtrCastV2 (srcTy : MirTy) (srcVal : Val)
             .error .unsupported
           else
             .ok (.slicePtr p len)
+        | .str =>
+          if isUnsizedTy srcElem then
+            .error .unsupported
+          else
+            .ok (.slicePtr p len)
+        | _ =>
+          if isUnsizedTy castPt then
+            .error .unsupported
+          else
+            .ok (.ptr p)
+      | .rawPtr _ .str, .slicePtr p len =>
+        match castPt with
+        | .slice strCastElem =>
+          if isUnsizedTy strCastElem then
+            .error .unsupported
+          else
+            .ok (.slicePtr p len)
+        | .str => .ok (.slicePtr p len)
         | _ =>
           if isUnsizedTy castPt then
             .error .unsupported
@@ -998,6 +1016,16 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
           .error .unsupported
         else
           .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩,
+            locals1, mem1)
+      -- The metadata of a raw `*const str` / `*mut str` is its byte length,
+      -- read without `refValidInMem`: a raw pointer need not be
+      -- dereferenceable or point at UTF-8.
+      | .rawPtr _ .str, .slicePtr _ strLen =>
+        if !MirTy.beq dstTy (.int .isize false) then
+          .error .unsupported
+        else
+          .ok (.scalar ⟨.isize, false,
+            truncateBits .isize (BitVec.ofNat 128 strLen.toNat)⟩,
             locals1, mem1)
       | .ref srcMut pt, .ptr p =>
         if isUnsizedTy pt || !MirTy.beq dstTy .unit then

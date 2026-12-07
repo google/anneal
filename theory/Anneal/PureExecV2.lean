@@ -810,7 +810,7 @@ theorem ptrMeta_keep {bl : List MirTy} {l : List LocalSlot}
                   | _ => exact Function.comp False.elim eq_error_not_ok
               | rawPtr _ pt =>
                 cases pt with
-                | slice _ =>
+                | slice _ | str =>
                   cases w with
                   | slicePtr _ _ => dsimp only; intro h; exact ok_val_frame (ite_err_ok h)
                   | ptr _ => dsimp only; intro h; exact ok_val_frame (ite_err_ok h)

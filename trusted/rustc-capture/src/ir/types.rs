@@ -1560,6 +1560,12 @@ impl Ty {
             },
             Self::RawPtr { pointee, .. } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref(),
+                // A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)`
+                // pointer with no validity invariant on its target, so both
+                // mutabilities are admitted
+                // (`Trusted.MirSemantics.isSupportedV2LocalTy`); `&mut str`
+                // stays refused above.
+                Self::Str => true,
                 other => other.is_supported_v2_pointee(),
             },
             Self::RangeTo { elem } | Self::RangeFrom { elem } | Self::Range { elem } => {
