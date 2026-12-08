@@ -320,7 +320,11 @@ pub fn lean_ident(raw: &str) -> String {
 /// Emit non-trusted theory-side `bodyOf_<slug>` and `hyp_<slug>` declarations:
 /// `def bodyOf_<slug> (a : Anneal.Generics.GenArgs) : Trusted.MirAst.Body` and
 /// `def hyp_<slug> (p : Trusted.MirAst.Program) (a : Anneal.Generics.GenArgs)`.
-pub fn emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) {
+///
+/// Fails closed if `body` contains any concrete `ir::*` variant unsupported by
+/// family Lean emission, without writing partial output to `out`.
+pub fn try_emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) -> Result<(), String> {
+    let mut buf = String::new();
     let safe_slug = lean_ident(slug);
     if !body.schema.declared_env.is_empty() {
         let bindings = body
@@ -330,20 +334,22 @@ pub fn emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) {
             .map(|(k, v)| format!("{k:?}={v:?}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let _ = writeln!(out, "-- declared_env: {bindings}");
+        let _ = writeln!(buf, "-- declared_env: {bindings}");
     }
+    let locals_str = try_balanced_list(&body.local_tys, render_family_ty)?;
+    let blocks_str = try_balanced_list(&body.blocks, render_block)?;
     let _ = writeln!(
-        out,
+        buf,
         "def bodyOf_{safe_slug} (a : Anneal.Generics.GenArgs) : Trusted.MirAst.Body := {{"
     );
-    let _ = writeln!(out, "  argumentCount := {}", body.arg_count);
-    let _ = writeln!(out, "  isUnsafe := {}", bool_lit(body.is_unsafe));
-    let _ = writeln!(out, "  locals := {}", balanced_list(&body.local_tys, render_family_ty));
-    let _ = writeln!(out, "  basicBlocks := {}", balanced_list(&body.blocks, render_block));
-    let _ = writeln!(out, "  identity := a.instName");
-    let _ = writeln!(out, "  isExternal := false");
-    let _ = writeln!(out, "  abi := {}", render_abi(body.abi));
-    let _ = writeln!(out, "}}\n");
+    let _ = writeln!(buf, "  argumentCount := {}", body.arg_count);
+    let _ = writeln!(buf, "  isUnsafe := {}", bool_lit(body.is_unsafe));
+    let _ = writeln!(buf, "  locals := {locals_str}");
+    let _ = writeln!(buf, "  basicBlocks := {blocks_str}");
+    let _ = writeln!(buf, "  identity := a.instName");
+    let _ = writeln!(buf, "  isExternal := false");
+    let _ = writeln!(buf, "  abi := {}", render_abi(body.abi));
+    let _ = writeln!(buf, "}}\n");
 
     let mut conjuncts = Vec::new();
     conjuncts.push("Anneal.Generics.ProgramWfV2 p".to_owned());
@@ -358,10 +364,11 @@ pub fn emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) {
         match hyp {
             BuiltinHyp::CopyOk(fty) => {
                 conjuncts
-                    .push(format!("Anneal.Generics.copyOkV2 {} = true", render_family_ty(fty)));
+                    .push(format!("Anneal.Generics.copyOkV2 {} = true", render_family_ty(fty)?));
             }
             BuiltinHyp::Sized(fty) => {
-                conjuncts.push(format!("Anneal.Generics.sizedV2 {} = true", render_family_ty(fty)));
+                conjuncts
+                    .push(format!("Anneal.Generics.sizedV2 {} = true", render_family_ty(fty)?));
             }
         }
     }
@@ -395,10 +402,11 @@ pub fn emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) {
 
     for layout in &body.schema.layouts {
         let layout_expr = render_layout_slot(layout.slot);
-        let field_tys: Vec<String> = layout.fields.iter().map(render_family_ty).collect();
+        let field_tys: Vec<String> =
+            layout.fields.iter().map(render_family_ty).collect::<Result<Vec<_>, _>>()?;
         let struct_ty_expr = format!(
             "(Trusted.MirAst.MirTy.struct_ {layout_expr} {})",
-            balanced_list(&layout.fields, render_family_ty)
+            try_balanced_list(&layout.fields, render_family_ty)?
         );
         conjuncts
             .push(format!("(Trusted.MirSemantics.layoutOfArrayV2 {struct_ty_expr}).isSome = true"));
@@ -421,7 +429,7 @@ pub fn emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) {
     }
 
     for sfty in &body.schema.size_of_tys {
-        let ty_expr = render_family_ty(sfty);
+        let ty_expr = render_family_ty(sfty)?;
         conjuncts.push(format!("Trusted.MirAst.isUnsizedTy {ty_expr} = false"));
         conjuncts.push(format!("Trusted.MirSemantics.isSupportedV2LocalTy {ty_expr} = true"));
         conjuncts.push(format!(
@@ -432,12 +440,12 @@ pub fn emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) {
     }
 
     for elem in &body.schema.slice_is_empty_elems {
-        let elem_expr = render_family_ty(elem);
+        let elem_expr = render_family_ty(elem)?;
         conjuncts.push(format!("Trusted.MirSemantics.isSizedNoRefV2Ty {elem_expr} = true"));
     }
 
     for rty in &body.schema.mem_replace_tys {
-        let ty_expr = render_family_ty(rty);
+        let ty_expr = render_family_ty(rty)?;
         conjuncts.push(format!(
             "(Trusted.MirSemantics.isSizedNoRefV2Ty {ty_expr} || \
              Trusted.MirSemantics.isOwnedDataTyV2 {ty_expr}) = true"
@@ -445,7 +453,7 @@ pub fn emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) {
     }
 
     for aty in &body.schema.address_of_base_tys {
-        let ty_expr = render_family_ty(aty);
+        let ty_expr = render_family_ty(aty)?;
         conjuncts.push(format!("Trusted.MirSemantics.tyHasPtrOrRefLeafV2 {ty_expr} = false"));
         conjuncts.push(format!("Trusted.MirSemantics.tyHasHeapHandleV2 {ty_expr} = false"));
         conjuncts.push(format!("(Trusted.MirSemantics.layoutOfTyV2 {ty_expr}).isSome = true"));
@@ -463,17 +471,38 @@ pub fn emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) {
     }
 
     let _ = writeln!(
-        out,
+        buf,
         "def hyp_{safe_slug} (p : Trusted.MirAst.Program) (a : Anneal.Generics.GenArgs) : Prop :="
     );
-    let _ = writeln!(out, "  {}", conjuncts.join(" ∧\n  "));
-    let _ = writeln!(out);
+    let _ = writeln!(buf, "  {}", conjuncts.join(" ∧\n  "));
+    let _ = writeln!(buf);
+    out.push_str(&buf);
+    Ok(())
 }
 
-/// Emit a concrete `def genArgs_<slug> : Anneal.Generics.GenArgs := ...`.
-pub fn emit_lean_gen_args(out: &mut String, slug: &str, args: &FamilyGenArgs) {
+/// Emit non-trusted theory-side `bodyOf_<slug>` and `hyp_<slug>` declarations:
+/// `def bodyOf_<slug> (a : Anneal.Generics.GenArgs) : Trusted.MirAst.Body` and
+/// `def hyp_<slug> (p : Trusted.MirAst.Program) (a : Anneal.Generics.GenArgs)`.
+///
+/// Panics (failing closed) if `body` contains any concrete `ir::*` variant
+/// unsupported by family Lean emission; prefer [`try_emit_lean_family`] when
+/// propagating errors.
+pub fn emit_lean_family(out: &mut String, slug: &str, body: &FamilyBody) {
+    try_emit_lean_family(out, slug, body)
+        .unwrap_or_else(|err| panic!("family Lean emission failed closed: {err}"));
+}
+
+/// Emit a concrete `def genArgs_<slug> : Anneal.Generics.GenArgs := ...`,
+/// failing closed on any concrete `ir::*` variant unsupported by family Lean
+/// emission without writing partial output to `out`.
+pub fn try_emit_lean_gen_args(
+    out: &mut String,
+    slug: &str,
+    args: &FamilyGenArgs,
+) -> Result<(), String> {
+    let mut buf = String::new();
     let safe_slug = lean_ident(slug);
-    let tys_str = balanced_list(&args.tys, render_ir_ty);
+    let tys_str = try_balanced_list(&args.tys, render_ir_ty)?;
     let consts_str = balanced_list(&args.consts, |c| match *c {
         FamilyConstVal::Signed(v) if v < 0 => format!("({v} : Int)"),
         FamilyConstVal::Signed(v) => format!("{v}"),
@@ -483,7 +512,7 @@ pub fn emit_lean_gen_args(out: &mut String, slug: &str, args: &FamilyGenArgs) {
     let callees_str = balanced_list(&args.callees, usize::to_string);
     let escaped_name = escape_lean_string(&args.inst_name);
     let _ = writeln!(
-        out,
+        buf,
         "def genArgs_{safe_slug} : Anneal.Generics.GenArgs := {{\n\
            tys := {tys_str},\n\
            consts := {consts_str},\n\
@@ -492,6 +521,18 @@ pub fn emit_lean_gen_args(out: &mut String, slug: &str, args: &FamilyGenArgs) {
            instName := {escaped_name}\n\
          }}\n"
     );
+    out.push_str(&buf);
+    Ok(())
+}
+
+/// Emit a concrete `def genArgs_<slug> : Anneal.Generics.GenArgs := ...`.
+///
+/// Panics (failing closed) if `args` contains any concrete `ir::*` variant
+/// unsupported by family Lean emission; prefer [`try_emit_lean_gen_args`] when
+/// propagating errors.
+pub fn emit_lean_gen_args(out: &mut String, slug: &str, args: &FamilyGenArgs) {
+    try_emit_lean_gen_args(out, slug, args)
+        .unwrap_or_else(|err| panic!("family GenArgs Lean emission failed closed: {err}"));
 }
 
 fn render_repr_c_match(field_tys: &[String], kind_expr: &str, layout_expr: &str) -> String {
@@ -552,43 +593,45 @@ fn render_struct_layout_val(layout: &FamilyStructLayoutVal) -> String {
     )
 }
 
-fn render_family_ty(ty: &FamilyTy) -> String {
-    match ty {
-        FamilyTy::Concrete(inner) => render_ir_ty(inner),
+fn render_family_ty(ty: &FamilyTy) -> Result<String, String> {
+    Ok(match ty {
+        FamilyTy::Concrete(inner) => render_ir_ty(inner)?,
         FamilyTy::Param(slot) => {
             format!("(a.tys[{slot}]?.getD Trusted.MirAst.MirTy.unsupported)")
         }
         FamilyTy::Ref { mutability, pointee } => format!(
             "(Trusted.MirAst.MirTy.ref Trusted.MirAst.Mutability.{} {})",
-            mutability_name(*mutability),
-            render_family_ty(pointee)
+            mutability_name(*mutability)?,
+            render_family_ty(pointee)?
         ),
         FamilyTy::RawPtr { mutability, pointee } => format!(
             "(Trusted.MirAst.MirTy.rawPtr Trusted.MirAst.Mutability.{} {})",
-            mutability_name(*mutability),
-            render_family_ty(pointee)
+            mutability_name(*mutability)?,
+            render_family_ty(pointee)?
         ),
-        FamilyTy::Slice(elem) => format!("(Trusted.MirAst.MirTy.slice {})", render_family_ty(elem)),
+        FamilyTy::Slice(elem) => {
+            format!("(Trusted.MirAst.MirTy.slice {})", render_family_ty(elem)?)
+        }
         FamilyTy::Array { elem, len } => format!(
             "(Trusted.MirAst.MirTy.array {} {})",
-            render_family_ty(elem),
+            render_family_ty(elem)?,
             render_array_len(*len)
         ),
         FamilyTy::Tuple(fields) => {
-            format!("(Trusted.MirAst.MirTy.tuple {})", balanced_list(fields, render_family_ty))
+            format!("(Trusted.MirAst.MirTy.tuple {})", try_balanced_list(fields, render_family_ty)?)
         }
         FamilyTy::Box(pointee) => {
-            format!("(Trusted.MirAst.MirTy.box {})", render_family_ty(pointee))
+            format!("(Trusted.MirAst.MirTy.box {})", render_family_ty(pointee)?)
         }
         FamilyTy::Vec(elem) => {
-            format!("(Trusted.MirAst.MirTy.vec {})", render_family_ty(elem))
+            format!("(Trusted.MirAst.MirTy.vec {})", render_family_ty(elem)?)
         }
         FamilyTy::Struct { layout_slot, fields } => format!(
             "(Trusted.MirAst.MirTy.struct_ {} {})",
             render_layout_slot(*layout_slot),
-            balanced_list(fields, render_family_ty)
+            try_balanced_list(fields, render_family_ty)?
         ),
-    }
+    })
 }
 
 fn render_array_len(len: FamilyArrayLen) -> String {
@@ -598,8 +641,8 @@ fn render_array_len(len: FamilyArrayLen) -> String {
     }
 }
 
-fn render_ir_ty(ty: &Ty) -> String {
-    match ty {
+fn render_ir_ty(ty: &Ty) -> Result<String, String> {
+    Ok(match ty {
         Ty::Bool => "Trusted.MirAst.MirTy.bool".to_owned(),
         Ty::Char => "Trusted.MirAst.MirTy.char".to_owned(),
         Ty::Ordering => "Trusted.MirAst.MirTy.ordering".to_owned(),
@@ -607,51 +650,51 @@ fn render_ir_ty(ty: &Ty) -> String {
         Ty::Never => "Trusted.MirAst.MirTy.never".to_owned(),
         Ty::OverflowPair(ity) => format!(
             "(Trusted.MirAst.MirTy.tuple [(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.{} {}), Trusted.MirAst.MirTy.bool])",
-            int_width_name(ity.width),
+            int_width_name(ity.width)?,
             bool_lit(ity.signed)
         ),
         Ty::Int(ity) => format!(
             "(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.{} {})",
-            int_width_name(ity.width),
+            int_width_name(ity.width)?,
             bool_lit(ity.signed)
         ),
         Ty::NonZero(ity) => format!(
             "(Trusted.MirAst.MirTy.nonZero Trusted.MirAst.IntWidth.{} {})",
-            int_width_name(ity.width),
+            int_width_name(ity.width)?,
             bool_lit(ity.signed)
         ),
         Ty::Float { width } => {
             format!("(Trusted.MirAst.MirTy.float Trusted.MirAst.FloatWidth.{})", width.lean_name())
         }
         Ty::Tuple { fields } => {
-            format!("(Trusted.MirAst.MirTy.tuple {})", balanced_list(fields, render_ir_ty))
+            format!("(Trusted.MirAst.MirTy.tuple {})", try_balanced_list(fields, render_ir_ty)?)
         }
         Ty::Ref { mutability, pointee } => format!(
             "(Trusted.MirAst.MirTy.ref Trusted.MirAst.Mutability.{} {})",
-            mutability_name(*mutability),
-            render_ir_ty(pointee)
+            mutability_name(*mutability)?,
+            render_ir_ty(pointee)?
         ),
         Ty::RawPtr { mutability, pointee } => format!(
             "(Trusted.MirAst.MirTy.rawPtr Trusted.MirAst.Mutability.{} {})",
-            mutability_name(*mutability),
-            render_ir_ty(pointee)
+            mutability_name(*mutability)?,
+            render_ir_ty(pointee)?
         ),
-        Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", render_ir_ty(elem)),
+        Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", render_ir_ty(elem)?),
         Ty::Str => "Trusted.MirAst.MirTy.str".to_owned(),
         Ty::Array { elem, len } => {
-            format!("(Trusted.MirAst.MirTy.array {} {len})", render_ir_ty(elem))
+            format!("(Trusted.MirAst.MirTy.array {} {len})", render_ir_ty(elem)?)
         }
-        Ty::Vec { elem } => format!("(Trusted.MirAst.MirTy.vec {})", render_ir_ty(elem)),
-        Ty::Box { pointee } => format!("(Trusted.MirAst.MirTy.box {})", render_ir_ty(pointee)),
-        Ty::Struct(sty) => render_ir_struct(sty),
-        Ty::RangeTo { elem } => format!("(Trusted.MirAst.MirTy.rangeTo {})", render_ir_ty(elem)),
+        Ty::Vec { elem } => format!("(Trusted.MirAst.MirTy.vec {})", render_ir_ty(elem)?),
+        Ty::Box { pointee } => format!("(Trusted.MirAst.MirTy.box {})", render_ir_ty(pointee)?),
+        Ty::Struct(sty) => render_ir_struct(sty)?,
+        Ty::RangeTo { elem } => format!("(Trusted.MirAst.MirTy.rangeTo {})", render_ir_ty(elem)?),
         Ty::RangeFrom { elem } => {
-            format!("(Trusted.MirAst.MirTy.rangeFrom {})", render_ir_ty(elem))
+            format!("(Trusted.MirAst.MirTy.rangeFrom {})", render_ir_ty(elem)?)
         }
-        Ty::Range { elem } => format!("(Trusted.MirAst.MirTy.range {})", render_ir_ty(elem)),
-        Ty::Option { elem } => format!("(Trusted.MirAst.MirTy.option {})", render_ir_ty(elem)),
+        Ty::Range { elem } => format!("(Trusted.MirAst.MirTy.range {})", render_ir_ty(elem)?),
+        Ty::Option { elem } => format!("(Trusted.MirAst.MirTy.option {})", render_ir_ty(elem)?),
         Ty::RecAdt { id, defn } => {
-            format!("(Trusted.MirAst.MirTy.recAdt {id} {})", render_ir_ty(defn))
+            format!("(Trusted.MirAst.MirTy.recAdt {id} {})", render_ir_ty(defn)?)
         }
         Ty::RecSelf { id } => format!("(Trusted.MirAst.MirTy.recSelf {id})"),
         Ty::Enum(ety) => {
@@ -659,15 +702,21 @@ fn render_ir_ty(ty: &Ty) -> String {
                 ir::EnumTagRepr::ZeroSized => "Trusted.MirAst.EnumTagRepr.zeroSized".to_owned(),
                 ir::EnumTagRepr::Scalar(tag) => format!(
                     "(Trusted.MirAst.EnumTagRepr.scalar Trusted.MirAst.IntWidth.{} {})",
-                    int_width_name(tag.width),
+                    int_width_name(tag.width)?,
                     bool_lit(tag.signed)
                 ),
+                #[allow(unreachable_patterns)]
+                other => {
+                    return Err(format!(
+                        "unsupported enum tag repr `{other:?}` in family Lean emission"
+                    ));
+                }
             };
             let discrs = balanced_list(ety.discriminants(), u128::to_string);
             format!(
                 "(Trusted.MirAst.MirTy.enum {{ id := {}, discrWidth := Trusted.MirAst.IntWidth.{}, discrSigned := {}, tagRepr := {tag_repr}, discriminants := {discrs} }})",
                 ety.id(),
-                int_width_name(ety.discr().width),
+                int_width_name(ety.discr().width)?,
                 bool_lit(ety.discr().signed),
             )
         }
@@ -679,59 +728,71 @@ fn render_ir_ty(ty: &Ty) -> String {
                 ir::AdtTagEncoding::Niche { untagged, first, last, start } => format!(
                     "(Trusted.MirAst.AdtTagEncoding.niche {untagged} {first} {last} {start})"
                 ),
+                #[allow(unreachable_patterns)]
+                other => {
+                    return Err(format!(
+                        "unsupported ADT tag encoding `{other:?}` in family Lean emission"
+                    ));
+                }
             };
             let (vs, ve) = l.tag_valid_range();
             let discrs = balanced_list(l.discriminants(), u128::to_string);
-            let vars = balanced_list(aty.variants(), render_ir_ty);
+            let vars = try_balanced_list(aty.variants(), render_ir_ty)?;
             format!(
                 "(Trusted.MirAst.MirTy.adtEnum {{ id := {}, size := {}, alignLog2 := {}, discrWidth := Trusted.MirAst.IntWidth.{}, discrSigned := {}, discriminants := {discrs}, tagOffset := {}, tagWidth := Trusted.MirAst.IntWidth.{}, tagSigned := {}, tagValidStart := {vs}, tagValidEnd := {ve}, encoding := {enc} }} {vars})",
                 l.id(),
                 l.size(),
                 l.align_log2(),
-                int_width_name(l.discr().width),
+                int_width_name(l.discr().width)?,
                 bool_lit(l.discr().signed),
                 l.tag_offset(),
-                int_width_name(l.tag().width),
+                int_width_name(l.tag().width)?,
                 bool_lit(l.tag().signed),
             )
         }
-    }
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(format!("unsupported concrete ir::Ty `{other:?}` in family Lean emission"));
+        }
+    })
 }
 
-fn render_ir_struct(sty: &StructTy) -> String {
+fn render_ir_struct(sty: &StructTy) -> Result<String, String> {
     let l = sty.layout();
     let offs = balanced_list(l.field_offsets(), usize::to_string);
-    let fields = balanced_list(sty.fields(), render_ir_ty);
-    format!(
+    let fields = try_balanced_list(sty.fields(), render_ir_ty)?;
+    Ok(format!(
         "(Trusted.MirAst.MirTy.struct_ {{ id := {}, size := {}, alignLog2 := {}, fieldOffsets := {offs} }} {fields})",
         l.id(),
         l.size(),
         l.align_log2()
-    )
+    ))
 }
 
-fn render_place(place: &FamilyPlace) -> String {
-    let projs = balanced_list(&place.projection, |e| match e {
-        FamilyPlaceElem::Deref => "Trusted.MirAst.ProjectionElem.deref".to_owned(),
-        FamilyPlaceElem::Field { index, ty } => {
-            format!("(Trusted.MirAst.ProjectionElem.field {index} {})", render_family_ty(ty))
-        }
-        FamilyPlaceElem::ConstantIndex { offset, min_length, from_end } => format!(
-            "(Trusted.MirAst.ProjectionElem.constantIndex {offset} {min_length} {})",
-            bool_lit(*from_end)
-        ),
-        FamilyPlaceElem::Downcast { variant_idx } => {
-            format!("(Trusted.MirAst.ProjectionElem.downcast {variant_idx})")
-        }
-        FamilyPlaceElem::Index { local } => {
-            format!("(Trusted.MirAst.ProjectionElem.index {local})")
-        }
-    });
-    format!("(Trusted.MirAst.Place.mk {} {projs})", place.local)
+fn render_place(place: &FamilyPlace) -> Result<String, String> {
+    let projs = try_balanced_list(&place.projection, |e| {
+        Ok(match e {
+            FamilyPlaceElem::Deref => "Trusted.MirAst.ProjectionElem.deref".to_owned(),
+            FamilyPlaceElem::Field { index, ty } => {
+                format!("(Trusted.MirAst.ProjectionElem.field {index} {})", render_family_ty(ty)?)
+            }
+            FamilyPlaceElem::ConstantIndex { offset, min_length, from_end } => format!(
+                "(Trusted.MirAst.ProjectionElem.constantIndex {offset} {min_length} {})",
+                bool_lit(*from_end)
+            ),
+            FamilyPlaceElem::Downcast { variant_idx } => {
+                format!("(Trusted.MirAst.ProjectionElem.downcast {variant_idx})")
+            }
+            FamilyPlaceElem::Index { local } => {
+                format!("(Trusted.MirAst.ProjectionElem.index {local})")
+            }
+        })
+    })?;
+    Ok(format!("(Trusted.MirAst.Place.mk {} {projs})", place.local))
 }
 
-fn render_operand(op: &FamilyOperand) -> String {
-    match op {
+fn render_operand(op: &FamilyOperand) -> Result<String, String> {
+    Ok(match op {
         FamilyOperand::Copy { local } => {
             format!("(Trusted.MirAst.Operand.copy (Trusted.MirAst.Place.mk {local} []))")
         }
@@ -739,22 +800,22 @@ fn render_operand(op: &FamilyOperand) -> String {
             format!("(Trusted.MirAst.Operand.move (Trusted.MirAst.Place.mk {local} []))")
         }
         FamilyOperand::CopyPlace { place } => {
-            format!("(Trusted.MirAst.Operand.copy {})", render_place(place))
+            format!("(Trusted.MirAst.Operand.copy {})", render_place(place)?)
         }
         FamilyOperand::MovePlace { place } => {
-            format!("(Trusted.MirAst.Operand.move {})", render_place(place))
+            format!("(Trusted.MirAst.Operand.move {})", render_place(place)?)
         }
         FamilyOperand::Constant { ty, val } => format!(
             "(Trusted.MirAst.Operand.constant (Trusted.MirAst.ConstOperand.mk {} {}))",
-            render_family_ty(ty),
-            render_const(val)
+            render_family_ty(ty)?,
+            render_const(val)?
         ),
-    }
+    })
 }
 
-fn render_const(val: &FamilyConst) -> String {
-    match val {
-        FamilyConst::Concrete(lit) => render_const_lit(lit),
+fn render_const(val: &FamilyConst) -> Result<String, String> {
+    Ok(match val {
+        FamilyConst::Concrete(lit) => render_const_lit(lit)?,
         FamilyConst::ConstParam { slot, kind } => {
             let c = format!("(a.consts[{slot}]?.getD (0 : Int))");
             match kind {
@@ -790,17 +851,17 @@ fn render_const(val: &FamilyConst) -> String {
                 }
             }
         }
-    }
+    })
 }
 
-fn render_const_lit(lit: &ConstLit) -> String {
-    match lit {
+fn render_const_lit(lit: &ConstLit) -> Result<String, String> {
+    Ok(match lit {
         ConstLit::ZeroSized => "Trusted.MirAst.ConstLit.zeroSized".to_owned(),
         ConstLit::Scalar { bits } => {
             format!("(Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 {bits}))")
         }
         ConstLit::RodataBytes { bytes } => {
-            format!("(Trusted.MirAst.ConstLit.rodataBytes {})", render_rodata_bytes(bytes))
+            format!("(Trusted.MirAst.ConstLit.rodataBytes {})", render_rodata_bytes(bytes)?)
         }
         ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len } => {
             let sl = match slice_len {
@@ -809,93 +870,103 @@ fn render_const_lit(lit: &ConstLit) -> String {
             };
             format!(
                 "(Trusted.MirAst.ConstLit.rodataRef {} {align_log2} {offset_bytes} {sl})",
-                render_rodata_bytes(bytes)
+                render_rodata_bytes(bytes)?
             )
         }
-    }
-}
-
-fn render_rodata_bytes(bytes: &[RodataByte]) -> String {
-    balanced_list(bytes, |b| match b {
-        RodataByte::Uninit => "Trusted.MirAst.RodataByte.uninit".to_owned(),
-        RodataByte::Init { byte } => format!("(Trusted.MirAst.RodataByte.init {byte})"),
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(format!("unsupported ConstLit `{other:?}` in family Lean emission"));
+        }
     })
 }
 
-fn render_rvalue(rv: &FamilyRvalue) -> String {
-    match rv {
+fn render_rodata_bytes(bytes: &[RodataByte]) -> Result<String, String> {
+    try_balanced_list(bytes, |b| {
+        Ok(match b {
+            RodataByte::Uninit => "Trusted.MirAst.RodataByte.uninit".to_owned(),
+            RodataByte::Init { byte } => format!("(Trusted.MirAst.RodataByte.init {byte})"),
+            #[allow(unreachable_patterns)]
+            other => {
+                return Err(format!("unsupported RodataByte `{other:?}` in family Lean emission"));
+            }
+        })
+    })
+}
+
+fn render_rvalue(rv: &FamilyRvalue) -> Result<String, String> {
+    Ok(match rv {
         FamilyRvalue::Use { operand, .. } => {
-            format!("(Trusted.MirAst.Rvalue.use {})", render_operand(operand))
+            format!("(Trusted.MirAst.Rvalue.use {})", render_operand(operand)?)
         }
         FamilyRvalue::UseRetag { operand } => {
-            format!("(Trusted.MirAst.Rvalue.useRetag {})", render_operand(operand))
+            format!("(Trusted.MirAst.Rvalue.useRetag {})", render_operand(operand)?)
         }
         FamilyRvalue::Binary { op, left, right } => format!(
             "(Trusted.MirAst.Rvalue.binaryOp Trusted.MirAst.BinOp.{} {} {})",
-            bin_op_name(*op),
-            render_operand(left),
-            render_operand(right)
+            bin_op_name(*op)?,
+            render_operand(left)?,
+            render_operand(right)?
         ),
         FamilyRvalue::Unary { op, operand } => format!(
             "(Trusted.MirAst.Rvalue.unaryOp Trusted.MirAst.UnOp.{} {})",
-            un_op_name(*op),
-            render_operand(operand)
+            un_op_name(*op)?,
+            render_operand(operand)?
         ),
         FamilyRvalue::Cast { cast_kind, operand, ty } => format!(
             "(Trusted.MirAst.Rvalue.cast Trusted.MirAst.CastKind.{} {} {})",
-            cast_kind_name(*cast_kind),
-            render_operand(operand),
-            render_family_ty(ty)
+            cast_kind_name(*cast_kind)?,
+            render_operand(operand)?,
+            render_family_ty(ty)?
         ),
         FamilyRvalue::Discriminant { place } => {
-            format!("(Trusted.MirAst.Rvalue.discriminant {})", render_place(place))
+            format!("(Trusted.MirAst.Rvalue.discriminant {})", render_place(place)?)
         }
         FamilyRvalue::Ref { mutability, place } => format!(
             "(Trusted.MirAst.Rvalue.ref Trusted.MirAst.Mutability.{} {})",
-            mutability_name(*mutability),
-            render_place(place)
+            mutability_name(*mutability)?,
+            render_place(place)?
         ),
         FamilyRvalue::AddressOf { mutability, place } => format!(
             "(Trusted.MirAst.Rvalue.addressOf Trusted.MirAst.Mutability.{} {})",
-            mutability_name(*mutability),
-            render_place(place)
+            mutability_name(*mutability)?,
+            render_place(place)?
         ),
         FamilyRvalue::FakeAddressOf { place } => {
-            format!("(Trusted.MirAst.Rvalue.fakeAddressOf {})", render_place(place))
+            format!("(Trusted.MirAst.Rvalue.fakeAddressOf {})", render_place(place)?)
         }
         FamilyRvalue::AggregateTuple { fields } => format!(
             "(Trusted.MirAst.Rvalue.aggregateTuple {})",
-            balanced_list(fields, render_operand)
+            try_balanced_list(fields, render_operand)?
         ),
         FamilyRvalue::AggregateArray { elem_ty, elems } => format!(
             "(Trusted.MirAst.Rvalue.aggregateArray {} {})",
-            render_family_ty(elem_ty),
-            balanced_list(elems, render_operand)
+            render_family_ty(elem_ty)?,
+            try_balanced_list(elems, render_operand)?
         ),
         FamilyRvalue::AggregateStruct { ty, fields } => format!(
             "(Trusted.MirAst.Rvalue.aggregateStruct {} {})",
-            render_family_ty(ty),
-            balanced_list(fields, render_operand)
+            render_family_ty(ty)?,
+            try_balanced_list(fields, render_operand)?
         ),
         FamilyRvalue::Repeat { operand, elem_ty, count } => format!(
             "(Trusted.MirAst.Rvalue.repeat_ {} {} {})",
-            render_operand(operand),
-            render_family_ty(elem_ty),
+            render_operand(operand)?,
+            render_family_ty(elem_ty)?,
             render_array_len(*count)
         ),
-    }
+    })
 }
 
-fn render_statement(stmt: &FamilyStatement) -> String {
-    match stmt {
+fn render_statement(stmt: &FamilyStatement) -> Result<String, String> {
+    Ok(match stmt {
         FamilyStatement::Assign { local, value } => format!(
             "(Trusted.MirAst.StatementKind.assign (Trusted.MirAst.Place.mk {local} []) {})",
-            render_rvalue(value)
+            render_rvalue(value)?
         ),
         FamilyStatement::AssignPlace { place, value } => format!(
             "(Trusted.MirAst.StatementKind.assign {} {})",
-            render_place(place),
-            render_rvalue(value)
+            render_place(place)?,
+            render_rvalue(value)?
         ),
         FamilyStatement::StorageLive { local } => {
             format!("(Trusted.MirAst.StatementKind.storageLive {local})")
@@ -907,99 +978,106 @@ fn render_statement(stmt: &FamilyStatement) -> String {
             "Trusted.MirAst.StatementKind.nop".to_owned()
         }
         FamilyStatement::PlaceMentionPlace { place } => {
-            format!("(Trusted.MirAst.StatementKind.placeMention {})", render_place(place))
+            format!("(Trusted.MirAst.StatementKind.placeMention {})", render_place(place)?)
         }
-    }
+    })
 }
 
-fn render_core_call_op(op: &FamilyCoreCallOp) -> String {
-    match op {
+fn render_core_call_op(op: &FamilyCoreCallOp) -> Result<String, String> {
+    Ok(match op {
         FamilyCoreCallOp::PanicAbort => "Trusted.MirAst.CoreCallOp.panicAbort".to_owned(),
         FamilyCoreCallOp::MemSizeOf(ty) => {
-            format!("(Trusted.MirAst.CoreCallOp.memSizeOf {})", render_family_ty(ty))
+            format!("(Trusted.MirAst.CoreCallOp.memSizeOf {})", render_family_ty(ty)?)
         }
         FamilyCoreCallOp::MemReplace(ty) => {
-            format!("(Trusted.MirAst.CoreCallOp.memReplace {})", render_family_ty(ty))
+            format!("(Trusted.MirAst.CoreCallOp.memReplace {})", render_family_ty(ty)?)
         }
         FamilyCoreCallOp::PtrAdd { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrAdd Trusted.MirAst.Mutability.{} {})",
-            mutability_name(*mutability),
-            render_family_ty(pointee)
+            mutability_name(*mutability)?,
+            render_family_ty(pointee)?
         ),
         FamilyCoreCallOp::SliceLen => "Trusted.MirAst.CoreCallOp.sliceLen".to_owned(),
         FamilyCoreCallOp::SliceIsEmpty(elem) => {
-            format!("(Trusted.MirAst.CoreCallOp.sliceIsEmpty {})", render_family_ty(elem))
+            format!("(Trusted.MirAst.CoreCallOp.sliceIsEmpty {})", render_family_ty(elem)?)
         }
-    }
+    })
 }
 
-fn render_terminator(term: &FamilyTerminator) -> String {
-    match term {
+fn render_terminator(term: &FamilyTerminator) -> Result<String, String> {
+    Ok(match term {
         FamilyTerminator::Goto { block } => format!("(Trusted.MirAst.TerminatorKind.goto {block})"),
         FamilyTerminator::SwitchInt { operand, targets, otherwise } => {
             let branches =
                 balanced_list(targets, |(v, b)| format!("((BitVec.ofNat 128 {v}), {b})"));
             format!(
                 "(Trusted.MirAst.TerminatorKind.switchInt {} (Trusted.MirAst.SwitchTargets.mk {branches} {otherwise}))",
-                render_operand(operand)
+                render_operand(operand)?
             )
         }
         FamilyTerminator::Assert { cond, expected, msg, target, unwind } => format!(
             "(Trusted.MirAst.TerminatorKind.assert {} {} {} {target} {})",
-            render_operand(cond),
+            render_operand(cond)?,
             bool_lit(*expected),
-            render_assert_kind(*msg),
-            render_unwind(*unwind)
+            render_assert_kind(*msg)?,
+            render_unwind(*unwind)?
         ),
         FamilyTerminator::CoreCall { op, args, dst, target, unwind } => format!(
             "(Trusted.MirAst.TerminatorKind.coreCall {} {} {} {} {})",
-            render_core_call_op(op),
-            balanced_list(args, render_operand),
-            render_place(dst),
+            render_core_call_op(op)?,
+            try_balanced_list(args, render_operand)?,
+            render_place(dst)?,
             render_opt_u32(*target),
-            render_unwind(*unwind)
+            render_unwind(*unwind)?
         ),
         FamilyTerminator::Call { callee_slot, args, dst, target, unwind } => format!(
             "(Trusted.MirAst.TerminatorKind.call (a.callees[{callee_slot}]?.getD (0 : Trusted.MirAst.DefId)) {} (Trusted.MirAst.Place.mk {dst} []) {} {})",
-            balanced_list(args, render_operand),
+            try_balanced_list(args, render_operand)?,
             render_opt_u32(*target),
-            render_unwind(*unwind)
+            render_unwind(*unwind)?
         ),
         FamilyTerminator::Drop { place, target, unwind } => format!(
             "(Trusted.MirAst.TerminatorKind.drop {} {target} {})",
-            render_place(place),
-            render_unwind(*unwind)
+            render_place(place)?,
+            render_unwind(*unwind)?
         ),
         FamilyTerminator::Ret => "Trusted.MirAst.TerminatorKind.return_".to_owned(),
         FamilyTerminator::Unreachable => "Trusted.MirAst.TerminatorKind.unreachable".to_owned(),
         FamilyTerminator::Unsupported => "Trusted.MirAst.TerminatorKind.unsupported".to_owned(),
-    }
+    })
 }
 
-fn render_block(blk: &FamilyBlock) -> String {
-    format!(
+fn render_block(blk: &FamilyBlock) -> Result<String, String> {
+    Ok(format!(
         "{{ statements := {}, terminator := {}, cleanup := false }}",
-        balanced_list(&blk.statements, render_statement),
-        render_terminator(&blk.terminator)
-    )
+        try_balanced_list(&blk.statements, render_statement)?,
+        render_terminator(&blk.terminator)?
+    ))
 }
 
 fn render_abi(abi: AbiKind) -> &'static str {
     abi.lean_expr()
 }
 
-fn render_unwind(u: UnwindAction) -> &'static str {
-    match u {
+fn render_unwind(u: UnwindAction) -> Result<&'static str, String> {
+    Ok(match u {
         UnwindAction::Continue => "Trusted.MirAst.UnwindAction.continue_",
         UnwindAction::Unreachable => "Trusted.MirAst.UnwindAction.unreachable",
         UnwindAction::Terminate { .. } => "Trusted.MirAst.UnwindAction.terminate",
-    }
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(format!("unsupported UnwindAction `{other:?}` in family Lean emission"));
+        }
+    })
 }
 
-fn render_assert_kind(kind: AssertKind) -> String {
-    match kind {
+fn render_assert_kind(kind: AssertKind) -> Result<String, String> {
+    Ok(match kind {
         AssertKind::Overflow { op } => {
-            format!("(Trusted.MirAst.AssertKind.overflow Trusted.MirAst.BinOp.{})", bin_op_name(op))
+            format!(
+                "(Trusted.MirAst.AssertKind.overflow Trusted.MirAst.BinOp.{})",
+                bin_op_name(op)?
+            )
         }
         AssertKind::OverflowNeg => "Trusted.MirAst.AssertKind.overflowNeg".to_owned(),
         AssertKind::DivByZero => "Trusted.MirAst.AssertKind.divByZero".to_owned(),
@@ -1007,37 +1085,53 @@ fn render_assert_kind(kind: AssertKind) -> String {
         AssertKind::BoundsCheck => "Trusted.MirAst.AssertKind.boundsCheck".to_owned(),
         AssertKind::MisalignedPtrDeref => "Trusted.MirAst.AssertKind.misalignedPtrDeref".to_owned(),
         AssertKind::NullPtrDeref => "Trusted.MirAst.AssertKind.nullPtrDeref".to_owned(),
-    }
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(format!("unsupported AssertKind `{other:?}` in family Lean emission"));
+        }
+    })
 }
 
-fn mutability_name(m: Mutability) -> &'static str {
-    match m {
+fn mutability_name(m: Mutability) -> Result<&'static str, String> {
+    Ok(match m {
         Mutability::Shared => "shared",
         Mutability::Mut => "mut",
-    }
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(format!("unsupported Mutability `{other:?}` in family Lean emission"));
+        }
+    })
 }
 
-fn int_width_name(w: IntWidth) -> &'static str {
-    match w {
+fn int_width_name(w: IntWidth) -> Result<&'static str, String> {
+    Ok(match w {
         IntWidth::I8 => "i8",
         IntWidth::I16 => "i16",
         IntWidth::I32 => "i32",
         IntWidth::I64 => "i64",
         IntWidth::I128 => "i128",
         IntWidth::Isize => "isize",
-    }
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(format!("unsupported IntWidth `{other:?}` in family Lean emission"));
+        }
+    })
 }
 
-fn un_op_name(op: UnOp) -> &'static str {
-    match op {
+fn un_op_name(op: UnOp) -> Result<&'static str, String> {
+    Ok(match op {
         UnOp::Not => "not",
         UnOp::Neg => "neg",
         UnOp::PtrMetadata => "ptrMetadata",
-    }
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(format!("unsupported UnOp `{other:?}` in family Lean emission"));
+        }
+    })
 }
 
-fn cast_kind_name(kind: CastKind) -> &'static str {
-    match kind {
+fn cast_kind_name(kind: CastKind) -> Result<&'static str, String> {
+    Ok(match kind {
         CastKind::IntToInt => "intToInt",
         CastKind::PtrToPtr => "ptrToPtr",
         CastKind::IntToPtr => "intToPtr",
@@ -1045,11 +1139,15 @@ fn cast_kind_name(kind: CastKind) -> &'static str {
         CastKind::BoxAsRawPtr => "unsupported",
         CastKind::BoxAsRef => "boxAsRef",
         CastKind::Transmute => "transmute",
-    }
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(format!("unsupported CastKind `{other:?}` in family Lean emission"));
+        }
+    })
 }
 
-fn bin_op_name(op: BinOp) -> &'static str {
-    match op {
+fn bin_op_name(op: BinOp) -> Result<&'static str, String> {
+    Ok(match op {
         BinOp::BitAnd => "bitAnd",
         BinOp::BitOr => "bitOr",
         BinOp::BitXor => "bitXor",
@@ -1076,7 +1174,11 @@ fn bin_op_name(op: BinOp) -> &'static str {
         BinOp::Ge => "ge",
         BinOp::Cmp => "cmp",
         BinOp::Offset => "offset",
-    }
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(format!("unsupported BinOp `{other:?}` in family Lean emission"));
+        }
+    })
 }
 
 fn bool_lit(b: bool) -> &'static str {
@@ -1113,11 +1215,43 @@ fn join_balanced_with<T>(
     }
 }
 
+fn try_join_balanced_with<T>(
+    chunks: &[T],
+    empty: &str,
+    join_op: &str,
+    render_leaf: &impl Fn(&T) -> Result<String, String>,
+) -> Result<String, String> {
+    match chunks {
+        [] => Ok(empty.to_owned()),
+        [single] => render_leaf(single),
+        _ => {
+            let mid = chunks.len() / 2;
+            let (left, right) = chunks.split_at(mid);
+            Ok(format!(
+                "({join_op} {} {})",
+                try_join_balanced_with(left, empty, join_op, render_leaf)?,
+                try_join_balanced_with(right, empty, join_op, render_leaf)?
+            ))
+        }
+    }
+}
+
 fn balanced_list<T>(values: &[T], render: impl Fn(&T) -> String) -> String {
     let chunks: Vec<&[T]> = values.chunks(MAX_LIST_CHUNK_LEN).collect();
     join_balanced_with(&chunks, "[]", "_root_.List.append", &|chunk| {
         let items: Vec<String> = chunk.iter().map(&render).collect();
         format!("[{}]", items.join(", "))
+    })
+}
+
+fn try_balanced_list<T>(
+    values: &[T],
+    render: impl Fn(&T) -> Result<String, String>,
+) -> Result<String, String> {
+    let chunks: Vec<&[T]> = values.chunks(MAX_LIST_CHUNK_LEN).collect();
+    try_join_balanced_with(&chunks, "[]", "_root_.List.append", &|chunk| {
+        let items: Vec<String> = chunk.iter().map(&render).collect::<Result<Vec<_>, _>>()?;
+        Ok(format!("[{}]", items.join(", ")))
     })
 }
 
@@ -1278,5 +1412,106 @@ mod tests {
             !out.lines().any(|line| line.trim_start().starts_with("axiom ")),
             "declared_env key/value must never inject a standalone Lean axiom line:\n{out}"
         );
+    }
+
+    #[test]
+    fn try_emit_lean_family_and_gen_args_match_infallible_wrappers() {
+        use std::collections::BTreeMap;
+
+        use super::super::{
+            hypotheses::HypSpec,
+            ir::{FamilySchema, TyParamSlot},
+        };
+        use crate::ir::{FloatWidth, IntTy};
+
+        let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+        let body = FamilyBody {
+            schema: FamilySchema {
+                def_path: "sample".to_owned(),
+                declared_env: BTreeMap::new(),
+                tys: vec![TyParamSlot { slot: 0, rust_index: 0, name: "T".to_owned() }],
+                consts: Vec::new(),
+                layouts: Vec::new(),
+                callees: Vec::new(),
+                dropped_tys: Vec::new(),
+                size_of_tys: Vec::new(),
+                slice_is_empty_elems: Vec::new(),
+                mem_replace_tys: Vec::new(),
+                address_of_base_tys: Vec::new(),
+            },
+            arg_count: 1,
+            is_unsafe: false,
+            abi: AbiKind::Rust,
+            local_tys: vec![FamilyTy::Concrete(u32_ty.clone()), FamilyTy::Param(0)],
+            blocks: vec![FamilyBlock {
+                statements: vec![
+                    FamilyStatement::Assign {
+                        local: 0,
+                        value: FamilyRvalue::Binary {
+                            op: BinOp::Add,
+                            left: FamilyOperand::Constant {
+                                ty: FamilyTy::Concrete(u32_ty.clone()),
+                                val: FamilyConst::Concrete(ConstLit::Scalar { bits: 1 }),
+                            },
+                            right: FamilyOperand::Constant {
+                                ty: FamilyTy::Concrete(u32_ty.clone()),
+                                val: FamilyConst::Concrete(ConstLit::Scalar { bits: 2 }),
+                            },
+                        },
+                    },
+                    FamilyStatement::Assign {
+                        local: 0,
+                        value: FamilyRvalue::Unary {
+                            op: UnOp::Not,
+                            operand: FamilyOperand::Copy { local: 0 },
+                        },
+                    },
+                    FamilyStatement::Assign {
+                        local: 0,
+                        value: FamilyRvalue::Cast {
+                            cast_kind: CastKind::IntToInt,
+                            operand: FamilyOperand::Copy { local: 0 },
+                            ty: FamilyTy::Concrete(u32_ty.clone()),
+                        },
+                    },
+                ],
+                terminator: FamilyTerminator::CoreCall {
+                    op: FamilyCoreCallOp::MemSizeOf(FamilyTy::Param(0)),
+                    args: Vec::new(),
+                    dst: FamilyPlace { local: 0, projection: Vec::new() },
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+            }],
+            hypotheses: HypSpec::default(),
+        };
+
+        let mut via_try = String::new();
+        try_emit_lean_family(&mut via_try, "sample", &body).expect("try_emit_lean_family");
+        let mut via_wrap = String::new();
+        emit_lean_family(&mut via_wrap, "sample", &body);
+        assert_eq!(via_try, via_wrap);
+        assert!(via_try.contains("Trusted.MirAst.BinOp.add"));
+        assert!(via_try.contains("Trusted.MirAst.UnOp.not"));
+        assert!(via_try.contains("Trusted.MirAst.CastKind.intToInt"));
+
+        let gen_args = FamilyGenArgs {
+            tys: vec![
+                u32_ty,
+                Ty::Float { width: FloatWidth::F64 },
+                Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Bool) },
+            ],
+            consts: Vec::new(),
+            layouts: Vec::new(),
+            callees: Vec::new(),
+            inst_name: "rust-path-v1::sample::<u32>".to_owned(),
+        };
+        let mut ga_try = String::new();
+        try_emit_lean_gen_args(&mut ga_try, "sample_u32", &gen_args)
+            .expect("try_emit_lean_gen_args");
+        let mut ga_wrap = String::new();
+        emit_lean_gen_args(&mut ga_wrap, "sample_u32", &gen_args);
+        assert_eq!(ga_try, ga_wrap);
+        assert!(ga_try.contains("Trusted.MirAst.MirTy.float Trusted.MirAst.FloatWidth.f64"));
     }
 }

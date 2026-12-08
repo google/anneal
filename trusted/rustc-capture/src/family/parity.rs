@@ -363,7 +363,176 @@ fn place_ty(local_tys: &[ir::Ty], place: &ir::Place) -> Result<ir::Ty, String> {
             ir::PlaceElem::Downcast { .. } => {
                 return Err("downcast place projection unsupported in parity normalization".into());
             }
+            #[allow(unreachable_patterns)]
+            other => {
+                return Err(format!(
+                    "unsupported place projection `{other:?}` in parity normalization"
+                ));
+            }
         };
     }
     Ok(cur)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u32_ty() -> ir::Ty {
+        ir::Ty::Int(ir::IntTy { width: ir::IntWidth::I32, signed: false })
+    }
+
+    fn mk_body(local_tys: Vec<ir::Ty>, blocks: Vec<ir::Block>) -> ir::Body {
+        ir::Body::try_new(1, false, local_tys, blocks, "rust-path-v1::parity_test".to_owned())
+            .expect("valid test ir::Body")
+    }
+
+    #[test]
+    fn parity_preserves_ratified_normalizations_and_strict_op_checks() {
+        // 1. Retag-free `.useRetag -> .use` and `!needs_drop_v2()`
+        //    `Drop -> Goto` normalizations remain admitted.
+        let fam_norm = mk_body(
+            vec![u32_ty(), u32_ty()],
+            vec![
+                ir::Block {
+                    statements: vec![ir::Statement::Assign {
+                        local: 0,
+                        value: ir::Rvalue::Use {
+                            operand: ir::Operand::Copy { local: 1 },
+                            with_retag: true,
+                        },
+                    }],
+                    terminator: ir::Terminator::Drop {
+                        place: ir::Place { local: 1, projection: Vec::new() },
+                        target: 1,
+                        unwind: ir::UnwindAction::Continue,
+                    },
+                },
+                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret },
+            ],
+        );
+        let con_norm = mk_body(
+            vec![u32_ty(), u32_ty()],
+            vec![
+                ir::Block {
+                    statements: vec![ir::Statement::Assign {
+                        local: 0,
+                        value: ir::Rvalue::Use {
+                            operand: ir::Operand::Copy { local: 1 },
+                            with_retag: false,
+                        },
+                    }],
+                    terminator: ir::Terminator::Goto { block: 1 },
+                },
+                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret },
+            ],
+        );
+        compare_normalized_bodies(&fam_norm, &con_norm)
+            .expect("ratified retag-free and no-drop normalizations must pass parity");
+
+        // 2. Any concrete MIR op mismatch (e.g. `BinOp::Add` vs `BinOp::Sub`)
+        //    must still fail closed.
+        let fam_add = mk_body(
+            vec![u32_ty(), u32_ty()],
+            vec![ir::Block {
+                statements: vec![ir::Statement::Assign {
+                    local: 0,
+                    value: ir::Rvalue::Binary {
+                        op: ir::BinOp::Add,
+                        left: ir::Operand::Copy { local: 1 },
+                        right: ir::Operand::Copy { local: 1 },
+                    },
+                }],
+                terminator: ir::Terminator::Ret,
+            }],
+        );
+        let con_sub = mk_body(
+            vec![u32_ty(), u32_ty()],
+            vec![ir::Block {
+                statements: vec![ir::Statement::Assign {
+                    local: 0,
+                    value: ir::Rvalue::Binary {
+                        op: ir::BinOp::Sub,
+                        left: ir::Operand::Copy { local: 1 },
+                        right: ir::Operand::Copy { local: 1 },
+                    },
+                }],
+                terminator: ir::Terminator::Ret,
+            }],
+        );
+        let op_err = compare_normalized_bodies(&fam_add, &con_sub)
+            .expect_err("mismatched BinOp must fail parity");
+        assert!(op_err.contains("parity statement mismatch"), "unexpected error: {op_err}");
+
+        // 3. Non-retag-free `.useRetag` vs `.use` on `&mut u32` must fail
+        //    closed.
+        let mut_ref_u32 =
+            ir::Ty::Ref { mutability: ir::Mutability::Mut, pointee: Box::new(u32_ty()) };
+        let fam_retag = mk_body(
+            vec![mut_ref_u32.clone(), mut_ref_u32.clone()],
+            vec![ir::Block {
+                statements: vec![ir::Statement::Assign {
+                    local: 0,
+                    value: ir::Rvalue::UseRetag { operand: ir::Operand::Move { local: 1 } },
+                }],
+                terminator: ir::Terminator::Ret,
+            }],
+        );
+        let con_no_retag = mk_body(
+            vec![mut_ref_u32.clone(), mut_ref_u32],
+            vec![ir::Block {
+                statements: vec![ir::Statement::Assign {
+                    local: 0,
+                    value: ir::Rvalue::Use {
+                        operand: ir::Operand::Move { local: 1 },
+                        with_retag: false,
+                    },
+                }],
+                terminator: ir::Terminator::Ret,
+            }],
+        );
+        let retag_err = compare_normalized_bodies(&fam_retag, &con_no_retag)
+            .expect_err("non-retag-free .useRetag mismatch must fail parity");
+        assert!(retag_err.contains("parity statement mismatch"), "unexpected error: {retag_err}");
+
+        // 4. `needs_drop_v2() == true` `Drop` vs `Goto` on `Box<u32>` must
+        //    fail closed.
+        let box_u32 = ir::Ty::Box { pointee: Box::new(u32_ty()) };
+        let fam_drop = mk_body(
+            vec![ir::Ty::Unit, box_u32.clone()],
+            vec![
+                ir::Block {
+                    statements: Vec::new(),
+                    terminator: ir::Terminator::Drop {
+                        place: ir::Place { local: 1, projection: Vec::new() },
+                        target: 1,
+                        unwind: ir::UnwindAction::Continue,
+                    },
+                },
+                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret },
+            ],
+        );
+        let con_goto = mk_body(
+            vec![ir::Ty::Unit, box_u32],
+            vec![
+                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Goto { block: 1 } },
+                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret },
+            ],
+        );
+        let drop_err = compare_normalized_bodies(&fam_drop, &con_goto)
+            .expect_err("needs_drop_v2() Drop vs Goto mismatch must fail parity");
+        assert!(drop_err.contains("parity terminator mismatch"), "unexpected error: {drop_err}");
+
+        // 5. Unsupported place projection (`Downcast`) in `place_ty` must
+        //    fail closed.
+        let downcast_err = place_ty(
+            &[u32_ty()],
+            &ir::Place { local: 0, projection: vec![ir::PlaceElem::Downcast { variant_idx: 0 }] },
+        )
+        .expect_err("Downcast projection must fail closed in parity normalization");
+        assert!(
+            downcast_err.contains("downcast place projection unsupported"),
+            "unexpected error: {downcast_err}"
+        );
+    }
 }

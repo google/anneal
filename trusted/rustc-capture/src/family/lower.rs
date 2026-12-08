@@ -108,7 +108,7 @@ impl<'tcx> LoweringCtx<'tcx> {
         let mut const_index_to_slot = BTreeMap::new();
 
         for param in raw_params {
-            match param.kind {
+            match &param.kind {
                 ty::GenericParamDefKind::Lifetime => {}
                 ty::GenericParamDefKind::Type { .. } => {
                     let slot = tys.len();
@@ -145,6 +145,13 @@ impl<'tcx> LoweringCtx<'tcx> {
                         name: param.name.as_str().to_owned(),
                         kind,
                     });
+                }
+                #[allow(unreachable_patterns)]
+                other => {
+                    return Err(format!(
+                        "unsupported generic parameter `{}` kind `{other:?}` in `{def_path}`",
+                        param.name
+                    ));
                 }
             }
         }
@@ -215,11 +222,11 @@ impl<'tcx> LoweringCtx<'tcx> {
                 Ok(FamilyTy::Param(slot))
             }
             ty::Ref(_, pointee, mutability) => Ok(FamilyTy::Ref {
-                mutability: ir_mutability(mutability),
+                mutability: ir_mutability(mutability)?,
                 pointee: Box::new(self.lower_nested_ty(pointee)?),
             }),
             ty::RawPtr(pointee, mutability) => Ok(FamilyTy::RawPtr {
-                mutability: ir_mutability(mutability),
+                mutability: ir_mutability(mutability)?,
                 pointee: Box::new(self.lower_nested_ty(pointee)?),
             }),
             ty::Slice(elem) => Ok(FamilyTy::Slice(Box::new(self.lower_nested_ty(elem)?))),
@@ -384,6 +391,12 @@ impl<'tcx> LoweringCtx<'tcx> {
                     let (len, kind) = self.lower_const_generic_arg(ct, expected_kind)?;
                     arg_templates.push(FamilyGenericArg::Const(len, kind));
                 }
+                #[allow(unreachable_patterns)]
+                other => {
+                    return Err(format!(
+                        "unsupported generic argument `{other:?}` in `{raw_ty:?}`"
+                    ));
+                }
             }
         }
 
@@ -413,6 +426,12 @@ impl<'tcx> LoweringCtx<'tcx> {
                         }
                     }
                     ty::GenericArgKind::Lifetime(_) => {}
+                    #[allow(unreachable_patterns)]
+                    other => {
+                        return Err(format!(
+                            "unsupported generic argument `{other:?}` in field of `{raw_ty:?}`"
+                        ));
+                    }
                 }
             }
         }
@@ -728,12 +747,12 @@ impl<'tcx> LoweringCtx<'tcx> {
                 return Err("unsupported rvalue `CopyForDeref` in family capture".into());
             }
             mir::Rvalue::BinaryOp(op, values) => FamilyRvalue::Binary {
-                op: translate_bin_op(*op),
+                op: translate_bin_op(*op)?,
                 left: self.lower_operand(local_decls, &values.0)?,
                 right: self.lower_operand(local_decls, &values.1)?,
             },
             mir::Rvalue::UnaryOp(op, opnd) => FamilyRvalue::Unary {
-                op: translate_un_op(*op),
+                op: translate_un_op(*op)?,
                 operand: self.lower_operand(local_decls, opnd)?,
             },
             mir::Rvalue::Cast(kind, opnd, target_ty) => {
@@ -754,15 +773,21 @@ impl<'tcx> LoweringCtx<'tcx> {
                     mir::BorrowKind::Fake(_) => {
                         return Err(format!("unsupported fake borrow: {borrow_kind:?}"));
                     }
+                    #[allow(unreachable_patterns)]
+                    other => {
+                        return Err(format!(
+                            "unsupported borrow kind `{other:?}` in family capture"
+                        ));
+                    }
                 };
                 FamilyRvalue::Ref { mutability, place: self.lower_place(local_decls, p)? }
             }
             mir::Rvalue::RawPtr(raw_kind, p) => match raw_kind {
                 mir::RawPtrKind::Const | mir::RawPtrKind::Mut => {
-                    let mutability = match raw_kind {
-                        mir::RawPtrKind::Const => ir::Mutability::Shared,
-                        mir::RawPtrKind::Mut => ir::Mutability::Mut,
-                        mir::RawPtrKind::FakeForPtrMetadata => unreachable!(),
+                    let mutability = if matches!(raw_kind, mir::RawPtrKind::Mut) {
+                        ir::Mutability::Mut
+                    } else {
+                        ir::Mutability::Shared
                     };
                     let place = self.lower_place(local_decls, p)?;
                     if place
@@ -848,6 +873,12 @@ impl<'tcx> LoweringCtx<'tcx> {
                 }
                 mir::RawPtrKind::FakeForPtrMetadata => {
                     FamilyRvalue::FakeAddressOf { place: self.lower_place(local_decls, p)? }
+                }
+                #[allow(unreachable_patterns)]
+                other => {
+                    return Err(format!(
+                        "unsupported raw pointer kind `{other:?}` in family capture"
+                    ));
                 }
             },
             mir::Rvalue::Repeat(op, count) => {
@@ -1548,9 +1579,10 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
     visit_concrete_tys_in_family_body(&family_body, &mut |inner| {
         inner.collect_struct_ids(&mut used_structs);
         inner.collect_enum_ids(&mut used_enums);
-        collect_synthetic_structs_in_ty(inner, &mut concrete_synthetics);
+        collect_synthetic_structs_in_ty(inner, &mut concrete_synthetics)?;
         inner.collect_keyed_enums(&mut keyed_enums);
-    });
+        Ok(())
+    })?;
     check_nominal_ids_unique(tcx, &local_structs, &local_enums, &used_structs, &used_enums)?;
     let local_struct_id_set: BTreeSet<u32> = local_structs.keys().copied().collect();
     let local_enum_id_set: BTreeSet<u32> = local_enums.keys().copied().collect();
@@ -1559,7 +1591,12 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
         &local_struct_id_set,
         &local_enum_id_set,
     )?;
-    check_keyed_enums(&keyed_enums, &local_struct_id_set, &local_enum_id_set, &concrete_synthetics)?;
+    check_keyed_enums(
+        &keyed_enums,
+        &local_struct_id_set,
+        &local_enum_id_set,
+        &concrete_synthetics,
+    )?;
 
     finalize_session_ctfe_audit(tcx)?;
 
@@ -1668,15 +1705,16 @@ pub fn extract_closed_gen_args<'tcx>(
     for ty_ir in &tys {
         ty_ir.collect_struct_ids(&mut used_structs);
         ty_ir.collect_enum_ids(&mut used_enums);
-        collect_synthetic_structs_in_ty(ty_ir, &mut concrete_synthetics);
+        collect_synthetic_structs_in_ty(ty_ir, &mut concrete_synthetics)?;
         ty_ir.collect_keyed_enums(&mut keyed_enums);
     }
     visit_concrete_tys_in_family_body(family, &mut |inner| {
         inner.collect_struct_ids(&mut used_structs);
         inner.collect_enum_ids(&mut used_enums);
-        collect_synthetic_structs_in_ty(inner, &mut concrete_synthetics);
+        collect_synthetic_structs_in_ty(inner, &mut concrete_synthetics)?;
         inner.collect_keyed_enums(&mut keyed_enums);
-    });
+        Ok(())
+    })?;
     check_nominal_ids_unique(tcx, &local_structs, &local_enums, &used_structs, &used_enums)?;
     ir::check_synthetic_struct_ids(
         concrete_synthetics.iter().copied(),
@@ -2127,18 +2165,12 @@ fn reconstruct_rustc_ty<'tcx>(
         }
         FamilyTy::Ref { mutability, pointee } => {
             let pt = reconstruct_rustc_ty(tcx, schema, inst_consts, parent_args, pointee)?;
-            let mutbl = match mutability {
-                ir::Mutability::Shared => AstMutability::Not,
-                ir::Mutability::Mut => AstMutability::Mut,
-            };
+            let mutbl = mutability_to_ast(*mutability)?;
             Ok(ty::Ty::new_ref(tcx, tcx.lifetimes.re_erased, pt, mutbl))
         }
         FamilyTy::RawPtr { mutability, pointee } => {
             let pt = reconstruct_rustc_ty(tcx, schema, inst_consts, parent_args, pointee)?;
-            let mutbl = match mutability {
-                ir::Mutability::Shared => AstMutability::Not,
-                ir::Mutability::Mut => AstMutability::Mut,
-            };
+            let mutbl = mutability_to_ast(*mutability)?;
             Ok(ty::Ty::new_ptr(tcx, pt, mutbl))
         }
         FamilyTy::Slice(elem) => {
@@ -2292,8 +2324,17 @@ fn ensure_reconstructible_family_ty<'tcx>(tcx: TyCtxt<'tcx>, fty: &FamilyTy) -> 
     }
 }
 
-fn int_ty_to_rustc<'tcx>(tcx: TyCtxt<'tcx>, ity: IntTy) -> ty::Ty<'tcx> {
-    match (ity.width, ity.signed) {
+fn mutability_to_ast(mutability: ir::Mutability) -> Result<AstMutability, String> {
+    match mutability {
+        ir::Mutability::Shared => Ok(AstMutability::Not),
+        ir::Mutability::Mut => Ok(AstMutability::Mut),
+        #[allow(unreachable_patterns)]
+        other => Err(format!("unsupported mutability `{other:?}` in family reconstruction")),
+    }
+}
+
+fn int_ty_to_rustc<'tcx>(tcx: TyCtxt<'tcx>, ity: IntTy) -> Result<ty::Ty<'tcx>, String> {
+    Ok(match (ity.width, ity.signed) {
         (IntWidth::Isize, true) => tcx.types.isize,
         (IntWidth::I8, true) => tcx.types.i8,
         (IntWidth::I16, true) => tcx.types.i16,
@@ -2306,7 +2347,11 @@ fn int_ty_to_rustc<'tcx>(tcx: TyCtxt<'tcx>, ity: IntTy) -> ty::Ty<'tcx> {
         (IntWidth::I32, false) => tcx.types.u32,
         (IntWidth::I64, false) => tcx.types.u64,
         (IntWidth::I128, false) => tcx.types.u128,
-    }
+        #[allow(unreachable_patterns)]
+        (width, _) => {
+            return Err(format!("unsupported integer width `{width:?}` in family reconstruction"));
+        }
+    })
 }
 
 fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'tcx>, String> {
@@ -2323,7 +2368,7 @@ fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'
         ir::Ty::Unit => tcx.types.unit,
         ir::Ty::Never => tcx.types.never,
         ir::Ty::Str => tcx.types.str_,
-        ir::Ty::Int(ity) => int_ty_to_rustc(tcx, *ity),
+        ir::Ty::Int(ity) => int_ty_to_rustc(tcx, *ity)?,
         ir::Ty::NonZero(ity) => {
             let did = tcx
                 .get_diagnostic_item(rustc_span::Symbol::intern("NonZero"))
@@ -2336,15 +2381,21 @@ fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'
                 .ok_or_else(|| {
                     "missing `core::num::NonZero` item during reconstruction".to_owned()
                 })?;
-            let inner = int_ty_to_rustc(tcx, *ity);
+            let inner = int_ty_to_rustc(tcx, *ity)?;
             ty::Ty::new_adt(tcx, tcx.adt_def(did), tcx.mk_args(&[inner.into()]))
         }
         ir::Ty::Float { width } => match width {
             ir::FloatWidth::F32 => tcx.types.f32,
             ir::FloatWidth::F64 => tcx.types.f64,
+            #[allow(unreachable_patterns)]
+            other => {
+                return Err(format!(
+                    "unsupported float width `{other:?}` in family reconstruction"
+                ));
+            }
         },
         ir::Ty::OverflowPair(ity) => {
-            ty::Ty::new_tup(tcx, &[int_ty_to_rustc(tcx, *ity), tcx.types.bool])
+            ty::Ty::new_tup(tcx, &[int_ty_to_rustc(tcx, *ity)?, tcx.types.bool])
         }
         ir::Ty::Option { elem } => {
             let did = tcx
@@ -2390,17 +2441,11 @@ fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'
         }
         ir::Ty::Slice { elem } => ty::Ty::new_slice(tcx, reconstruct_ir_ty(tcx, elem)?),
         ir::Ty::Ref { mutability, pointee } => {
-            let mutbl = match mutability {
-                ir::Mutability::Shared => AstMutability::Not,
-                ir::Mutability::Mut => AstMutability::Mut,
-            };
+            let mutbl = mutability_to_ast(*mutability)?;
             ty::Ty::new_ref(tcx, tcx.lifetimes.re_erased, reconstruct_ir_ty(tcx, pointee)?, mutbl)
         }
         ir::Ty::RawPtr { mutability, pointee } => {
-            let mutbl = match mutability {
-                ir::Mutability::Shared => AstMutability::Not,
-                ir::Mutability::Mut => AstMutability::Mut,
-            };
+            let mutbl = mutability_to_ast(*mutability)?;
             ty::Ty::new_ptr(tcx, reconstruct_ir_ty(tcx, pointee)?, mutbl)
         }
         ir::Ty::Box { pointee } => {
@@ -2763,18 +2808,21 @@ fn check_open_size_of_family_ty(ty: &FamilyTy) -> Result<(), String> {
     }
 }
 
-fn collect_synthetic_structs_in_ty<'a>(ty_ir: &'a ir::Ty, out: &mut Vec<&'a StructTy>) {
+fn collect_synthetic_structs_in_ty<'a>(
+    ty_ir: &'a ir::Ty,
+    out: &mut Vec<&'a StructTy>,
+) -> Result<(), String> {
     match ty_ir {
         ir::Ty::Struct(sty) => {
             if sty.is_synthetic() {
                 out.push(sty);
             }
             for field in sty.fields() {
-                collect_synthetic_structs_in_ty(field, out);
+                collect_synthetic_structs_in_ty(field, out)?;
             }
         }
         ir::Ty::Ref { pointee, .. } | ir::Ty::RawPtr { pointee, .. } | ir::Ty::Box { pointee } => {
-            collect_synthetic_structs_in_ty(pointee, out)
+            collect_synthetic_structs_in_ty(pointee, out)?;
         }
         ir::Ty::Slice { elem }
         | ir::Ty::Array { elem, .. }
@@ -2782,18 +2830,22 @@ fn collect_synthetic_structs_in_ty<'a>(ty_ir: &'a ir::Ty, out: &mut Vec<&'a Stru
         | ir::Ty::RangeTo { elem }
         | ir::Ty::RangeFrom { elem }
         | ir::Ty::Range { elem }
-        | ir::Ty::Option { elem } => collect_synthetic_structs_in_ty(elem, out),
+        | ir::Ty::Option { elem } => {
+            collect_synthetic_structs_in_ty(elem, out)?;
+        }
         ir::Ty::Tuple { fields } => {
             for field in fields {
-                collect_synthetic_structs_in_ty(field, out);
+                collect_synthetic_structs_in_ty(field, out)?;
             }
         }
         ir::Ty::AdtEnum(aety) => {
             for var in aety.variants() {
-                collect_synthetic_structs_in_ty(var, out);
+                collect_synthetic_structs_in_ty(var, out)?;
             }
         }
-        ir::Ty::RecAdt { defn, .. } => collect_synthetic_structs_in_ty(defn, out),
+        ir::Ty::RecAdt { defn, .. } => {
+            collect_synthetic_structs_in_ty(defn, out)?;
+        }
         ir::Ty::Bool
         | ir::Ty::Char
         | ir::Ty::Ordering
@@ -2806,7 +2858,14 @@ fn collect_synthetic_structs_in_ty<'a>(ty_ir: &'a ir::Ty, out: &mut Vec<&'a Stru
         | ir::Ty::Str
         | ir::Ty::RecSelf { .. }
         | ir::Ty::Enum(_) => {}
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(format!(
+                "unsupported concrete ir::Ty `{other:?}` in family synthetic-struct scan"
+            ));
+        }
     }
+    Ok(())
 }
 
 fn family_ty_mentions_param(fty: &FamilyTy, slot: usize) -> bool {
@@ -2954,18 +3013,21 @@ fn family_uses_param_nested(family: &FamilyBody, slot: usize) -> bool {
     })
 }
 
-fn visit_concrete_tys_in_family_body<'a>(body: &'a FamilyBody, f: &mut impl FnMut(&'a ir::Ty)) {
+fn visit_concrete_tys_in_family_body<'a>(
+    body: &'a FamilyBody,
+    f: &mut impl FnMut(&'a ir::Ty) -> Result<(), String>,
+) -> Result<(), String> {
     for fty in &body.local_tys {
-        visit_concrete_tys_in_family_ty(fty, f);
+        visit_concrete_tys_in_family_ty(fty, f)?;
     }
     for layout_slot in &body.schema.layouts {
         for arg in &layout_slot.generic_args {
             if let FamilyGenericArg::Type(fty) = arg {
-                visit_concrete_tys_in_family_ty(fty, f);
+                visit_concrete_tys_in_family_ty(fty, f)?;
             }
         }
         for fty in &layout_slot.fields {
-            visit_concrete_tys_in_family_ty(fty, f);
+            visit_concrete_tys_in_family_ty(fty, f)?;
         }
     }
     for fty in body
@@ -2977,113 +3039,133 @@ fn visit_concrete_tys_in_family_body<'a>(body: &'a FamilyBody, f: &mut impl FnMu
         .chain(&body.schema.mem_replace_tys)
         .chain(&body.schema.address_of_base_tys)
     {
-        visit_concrete_tys_in_family_ty(fty, f);
+        visit_concrete_tys_in_family_ty(fty, f)?;
     }
     for hyp in &body.hypotheses.builtins {
         match hyp {
             BuiltinHyp::CopyOk(fty) | BuiltinHyp::Sized(fty) => {
-                visit_concrete_tys_in_family_ty(fty, f);
+                visit_concrete_tys_in_family_ty(fty, f)?;
             }
         }
     }
     for blk in &body.blocks {
-        visit_concrete_tys_in_family_block(blk, f);
+        visit_concrete_tys_in_family_block(blk, f)?;
     }
+    Ok(())
 }
 
-fn visit_concrete_tys_in_family_ty<'a>(fty: &'a FamilyTy, f: &mut impl FnMut(&'a ir::Ty)) {
+fn visit_concrete_tys_in_family_ty<'a>(
+    fty: &'a FamilyTy,
+    f: &mut impl FnMut(&'a ir::Ty) -> Result<(), String>,
+) -> Result<(), String> {
     match fty {
-        FamilyTy::Concrete(inner) => f(inner),
+        FamilyTy::Concrete(inner) => f(inner)?,
         FamilyTy::Param(_) => {}
         FamilyTy::Ref { pointee, .. }
         | FamilyTy::RawPtr { pointee, .. }
-        | FamilyTy::Box(pointee) => visit_concrete_tys_in_family_ty(pointee, f),
+        | FamilyTy::Box(pointee) => visit_concrete_tys_in_family_ty(pointee, f)?,
         FamilyTy::Slice(elem) | FamilyTy::Array { elem, .. } | FamilyTy::Vec(elem) => {
-            visit_concrete_tys_in_family_ty(elem, f);
+            visit_concrete_tys_in_family_ty(elem, f)?;
         }
         FamilyTy::Tuple(fields) | FamilyTy::Struct { fields, .. } => {
             for field in fields {
-                visit_concrete_tys_in_family_ty(field, f);
+                visit_concrete_tys_in_family_ty(field, f)?;
             }
         }
     }
+    Ok(())
 }
 
-fn visit_concrete_tys_in_family_place<'a>(place: &'a FamilyPlace, f: &mut impl FnMut(&'a ir::Ty)) {
+fn visit_concrete_tys_in_family_place<'a>(
+    place: &'a FamilyPlace,
+    f: &mut impl FnMut(&'a ir::Ty) -> Result<(), String>,
+) -> Result<(), String> {
     for elem in &place.projection {
         if let FamilyPlaceElem::Field { ty, .. } = elem {
-            visit_concrete_tys_in_family_ty(ty, f);
+            visit_concrete_tys_in_family_ty(ty, f)?;
         }
     }
+    Ok(())
 }
 
-fn visit_concrete_tys_in_family_operand<'a>(op: &'a FamilyOperand, f: &mut impl FnMut(&'a ir::Ty)) {
+fn visit_concrete_tys_in_family_operand<'a>(
+    op: &'a FamilyOperand,
+    f: &mut impl FnMut(&'a ir::Ty) -> Result<(), String>,
+) -> Result<(), String> {
     match op {
         FamilyOperand::Copy { .. } | FamilyOperand::Move { .. } => {}
         FamilyOperand::CopyPlace { place } | FamilyOperand::MovePlace { place } => {
-            visit_concrete_tys_in_family_place(place, f);
+            visit_concrete_tys_in_family_place(place, f)?;
         }
-        FamilyOperand::Constant { ty, .. } => visit_concrete_tys_in_family_ty(ty, f),
+        FamilyOperand::Constant { ty, .. } => visit_concrete_tys_in_family_ty(ty, f)?,
     }
+    Ok(())
 }
 
-fn visit_concrete_tys_in_family_rvalue<'a>(rv: &'a FamilyRvalue, f: &mut impl FnMut(&'a ir::Ty)) {
+fn visit_concrete_tys_in_family_rvalue<'a>(
+    rv: &'a FamilyRvalue,
+    f: &mut impl FnMut(&'a ir::Ty) -> Result<(), String>,
+) -> Result<(), String> {
     match rv {
         FamilyRvalue::Use { operand, .. }
         | FamilyRvalue::UseRetag { operand }
         | FamilyRvalue::Unary { operand, .. } => {
-            visit_concrete_tys_in_family_operand(operand, f);
+            visit_concrete_tys_in_family_operand(operand, f)?;
         }
         FamilyRvalue::Binary { left, right, .. } => {
-            visit_concrete_tys_in_family_operand(left, f);
-            visit_concrete_tys_in_family_operand(right, f);
+            visit_concrete_tys_in_family_operand(left, f)?;
+            visit_concrete_tys_in_family_operand(right, f)?;
         }
         FamilyRvalue::Cast { operand, ty, .. } => {
-            visit_concrete_tys_in_family_operand(operand, f);
-            visit_concrete_tys_in_family_ty(ty, f);
+            visit_concrete_tys_in_family_operand(operand, f)?;
+            visit_concrete_tys_in_family_ty(ty, f)?;
         }
         FamilyRvalue::Discriminant { place }
         | FamilyRvalue::Ref { place, .. }
         | FamilyRvalue::AddressOf { place, .. }
         | FamilyRvalue::FakeAddressOf { place } => {
-            visit_concrete_tys_in_family_place(place, f);
+            visit_concrete_tys_in_family_place(place, f)?;
         }
         FamilyRvalue::AggregateTuple { fields } => {
             for field in fields {
-                visit_concrete_tys_in_family_operand(field, f);
+                visit_concrete_tys_in_family_operand(field, f)?;
             }
         }
         FamilyRvalue::AggregateArray { elem_ty, elems } => {
-            visit_concrete_tys_in_family_ty(elem_ty, f);
+            visit_concrete_tys_in_family_ty(elem_ty, f)?;
             for elem in elems {
-                visit_concrete_tys_in_family_operand(elem, f);
+                visit_concrete_tys_in_family_operand(elem, f)?;
             }
         }
         FamilyRvalue::AggregateStruct { ty, fields } => {
-            visit_concrete_tys_in_family_ty(ty, f);
+            visit_concrete_tys_in_family_ty(ty, f)?;
             for field in fields {
-                visit_concrete_tys_in_family_operand(field, f);
+                visit_concrete_tys_in_family_operand(field, f)?;
             }
         }
         FamilyRvalue::Repeat { operand, elem_ty, .. } => {
-            visit_concrete_tys_in_family_operand(operand, f);
-            visit_concrete_tys_in_family_ty(elem_ty, f);
+            visit_concrete_tys_in_family_operand(operand, f)?;
+            visit_concrete_tys_in_family_ty(elem_ty, f)?;
         }
     }
+    Ok(())
 }
 
-fn visit_concrete_tys_in_family_block<'a>(blk: &'a FamilyBlock, f: &mut impl FnMut(&'a ir::Ty)) {
+fn visit_concrete_tys_in_family_block<'a>(
+    blk: &'a FamilyBlock,
+    f: &mut impl FnMut(&'a ir::Ty) -> Result<(), String>,
+) -> Result<(), String> {
     for stmt in &blk.statements {
         match stmt {
             FamilyStatement::Assign { value, .. } => {
-                visit_concrete_tys_in_family_rvalue(value, f);
+                visit_concrete_tys_in_family_rvalue(value, f)?;
             }
             FamilyStatement::AssignPlace { place, value } => {
-                visit_concrete_tys_in_family_place(place, f);
-                visit_concrete_tys_in_family_rvalue(value, f);
+                visit_concrete_tys_in_family_place(place, f)?;
+                visit_concrete_tys_in_family_rvalue(value, f)?;
             }
             FamilyStatement::PlaceMentionPlace { place } => {
-                visit_concrete_tys_in_family_place(place, f);
+                visit_concrete_tys_in_family_place(place, f)?;
             }
             FamilyStatement::StorageLive { .. }
             | FamilyStatement::StorageDead { .. }
@@ -3093,10 +3175,10 @@ fn visit_concrete_tys_in_family_block<'a>(blk: &'a FamilyBlock, f: &mut impl FnM
     }
     match &blk.terminator {
         FamilyTerminator::SwitchInt { operand, .. } => {
-            visit_concrete_tys_in_family_operand(operand, f);
+            visit_concrete_tys_in_family_operand(operand, f)?;
         }
         FamilyTerminator::Assert { cond, .. } => {
-            visit_concrete_tys_in_family_operand(cond, f);
+            visit_concrete_tys_in_family_operand(cond, f)?;
         }
         FamilyTerminator::CoreCall { op, args, dst, .. } => {
             match op {
@@ -3104,28 +3186,29 @@ fn visit_concrete_tys_in_family_block<'a>(blk: &'a FamilyBlock, f: &mut impl FnM
                 | FamilyCoreCallOp::MemReplace(ty)
                 | FamilyCoreCallOp::PtrAdd { pointee: ty, .. }
                 | FamilyCoreCallOp::SliceIsEmpty(ty) => {
-                    visit_concrete_tys_in_family_ty(ty, f);
+                    visit_concrete_tys_in_family_ty(ty, f)?;
                 }
                 FamilyCoreCallOp::PanicAbort | FamilyCoreCallOp::SliceLen => {}
             }
             for a in args {
-                visit_concrete_tys_in_family_operand(a, f);
+                visit_concrete_tys_in_family_operand(a, f)?;
             }
-            visit_concrete_tys_in_family_place(dst, f);
+            visit_concrete_tys_in_family_place(dst, f)?;
         }
         FamilyTerminator::Call { args, .. } => {
             for a in args {
-                visit_concrete_tys_in_family_operand(a, f);
+                visit_concrete_tys_in_family_operand(a, f)?;
             }
         }
         FamilyTerminator::Drop { place, .. } => {
-            visit_concrete_tys_in_family_place(place, f);
+            visit_concrete_tys_in_family_place(place, f)?;
         }
         FamilyTerminator::Goto { .. }
         | FamilyTerminator::Ret
         | FamilyTerminator::Unreachable
         | FamilyTerminator::Unsupported => {}
     }
+    Ok(())
 }
 
 fn find_local_enum_by_id(tcx: TyCtxt<'_>, id: u32) -> Result<Option<LocalDefId>, String> {
@@ -3206,6 +3289,8 @@ fn classify_const_param_ty(ty: ty::Ty<'_>) -> Option<ConstParamKind> {
                 ty::IntTy::I32 => IntWidth::I32,
                 ty::IntTy::I64 => IntWidth::I64,
                 ty::IntTy::I128 => IntWidth::I128,
+                #[allow(unreachable_patterns)]
+                _ => return None,
             },
             signed: true,
         })),
@@ -3217,6 +3302,8 @@ fn classify_const_param_ty(ty: ty::Ty<'_>) -> Option<ConstParamKind> {
                 ty::UintTy::U32 => IntWidth::I32,
                 ty::UintTy::U64 => IntWidth::I64,
                 ty::UintTy::U128 => IntWidth::I128,
+                #[allow(unreachable_patterns)]
+                _ => return None,
             },
             signed: false,
         })),
@@ -3439,10 +3526,12 @@ fn is_sysroot_alloc_path(tcx: TyCtxt<'_>, def: DefId, expected: &str) -> bool {
     core_or_alloc_def_path(tcx, def).as_deref() == Some(expected)
 }
 
-fn ir_mutability(m: AstMutability) -> ir::Mutability {
+fn ir_mutability(m: AstMutability) -> Result<ir::Mutability, String> {
     match m {
-        AstMutability::Not => ir::Mutability::Shared,
-        AstMutability::Mut => ir::Mutability::Mut,
+        AstMutability::Not => Ok(ir::Mutability::Shared),
+        AstMutability::Mut => Ok(ir::Mutability::Mut),
+        #[allow(unreachable_patterns)]
+        other => Err(format!("unsupported mutability `{other:?}` in family capture")),
     }
 }
 
@@ -3454,20 +3543,31 @@ fn translate_unwind(unwind: mir::UnwindAction, what: &str) -> Result<ir::UnwindA
             reason: match reason {
                 mir::UnwindTerminateReason::Abi => ir::UnwindTerminateReason::Abi,
                 mir::UnwindTerminateReason::InCleanup => ir::UnwindTerminateReason::InCleanup,
+                #[allow(unreachable_patterns)]
+                other => {
+                    return Err(format!(
+                        "unsupported unwind terminate reason `{other:?}` on {what} in family \
+                         capture"
+                    ));
+                }
             },
         }),
         mir::UnwindAction::Cleanup(_) => {
             Err(format!("cleanup unwinds on {what} are unsupported in family capture"))
         }
+        #[allow(unreachable_patterns)]
+        other => Err(format!("unsupported unwind action `{other:?}` on {what} in family capture")),
     }
 }
 
-fn translate_un_op(op: mir::UnOp) -> ir::UnOp {
-    match op {
+fn translate_un_op(op: mir::UnOp) -> Result<ir::UnOp, String> {
+    Ok(match op {
         mir::UnOp::Not => ir::UnOp::Not,
         mir::UnOp::Neg => ir::UnOp::Neg,
         mir::UnOp::PtrMetadata => ir::UnOp::PtrMetadata,
-    }
+        #[allow(unreachable_patterns)]
+        other => return Err(format!("unsupported unary op `{other:?}` in family capture")),
+    })
 }
 
 fn translate_cast_kind(kind: mir::CastKind) -> Result<ir::CastKind, String> {
@@ -3483,8 +3583,8 @@ fn translate_cast_kind(kind: mir::CastKind) -> Result<ir::CastKind, String> {
     }
 }
 
-fn translate_bin_op(op: mir::BinOp) -> ir::BinOp {
-    match op {
+fn translate_bin_op(op: mir::BinOp) -> Result<ir::BinOp, String> {
+    Ok(match op {
         mir::BinOp::BitAnd => ir::BinOp::BitAnd,
         mir::BinOp::BitOr => ir::BinOp::BitOr,
         mir::BinOp::BitXor => ir::BinOp::BitXor,
@@ -3511,13 +3611,15 @@ fn translate_bin_op(op: mir::BinOp) -> ir::BinOp {
         mir::BinOp::Ge => ir::BinOp::Ge,
         mir::BinOp::Cmp => ir::BinOp::Cmp,
         mir::BinOp::Offset => ir::BinOp::Offset,
-    }
+        #[allow(unreachable_patterns)]
+        other => return Err(format!("unsupported binary op `{other:?}` in family capture")),
+    })
 }
 
 fn translate_assert_msg(msg: &mir::AssertMessage<'_>) -> Result<ir::AssertKind, String> {
     Ok(match msg {
         mir::AssertKind::Overflow(op, _, _) => {
-            ir::AssertKind::Overflow { op: translate_bin_op(*op) }
+            ir::AssertKind::Overflow { op: translate_bin_op(*op)? }
         }
         mir::AssertKind::OverflowNeg(_) => ir::AssertKind::OverflowNeg,
         mir::AssertKind::DivisionByZero(_) => ir::AssertKind::DivByZero,
@@ -3555,7 +3657,11 @@ fn decode_closed_const_lit<'tcx>(
                 ir::Ty::Char => 32,
                 ir::Ty::Int(ity) | ir::Ty::NonZero(ity) => ity.width.bits(),
                 ir::Ty::Float { width } => width.bits_width().bits(),
-                _ => unreachable!(),
+                other => {
+                    return Err(format!(
+                        "unexpected scalar constant type `{other:?}` in family capture"
+                    ));
+                }
             };
             let bits = decode_scalar_bits(tcx, typing_env, const_val, raw_ty, width)?;
             Ok(ConstLit::Scalar { bits })
@@ -3837,6 +3943,98 @@ pub fn unsize_nn<T>(x: NonNull<[u8; 2]>, _y: *const T) -> NonNull<[u8]> {
                 ),
                 "unexpected error: {err}"
             );
+        });
+    }
+
+    #[test]
+    fn fail_closed_catchalls_for_mir_ops_and_concrete_ir_types() {
+        run_unit_tcx("fail_closed_family_catchalls", "pub fn helper<T>(x: T) -> T { x }", |tcx| {
+            let helper = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == "helper")
+                .expect("find helper");
+            let mut ctx = LoweringCtx::new(tcx, helper).expect("init LoweringCtx");
+            let mir_body = tcx.mir_drops_elaborated_and_const_checked(helper).borrow();
+            let local_decls: IndexVec<mir::Local, mir::LocalDecl<'_>> = IndexVec::new();
+
+            assert_eq!(translate_bin_op(mir::BinOp::Add), Ok(ir::BinOp::Add));
+            assert_eq!(translate_bin_op(mir::BinOp::Offset), Ok(ir::BinOp::Offset));
+            assert_eq!(translate_un_op(mir::UnOp::Not), Ok(ir::UnOp::Not));
+            assert_eq!(translate_un_op(mir::UnOp::PtrMetadata), Ok(ir::UnOp::PtrMetadata));
+            assert_eq!(ir_mutability(AstMutability::Not), Ok(ir::Mutability::Shared));
+            assert_eq!(ir_mutability(AstMutability::Mut), Ok(ir::Mutability::Mut));
+            assert_eq!(mutability_to_ast(ir::Mutability::Shared), Ok(AstMutability::Not));
+            assert_eq!(mutability_to_ast(ir::Mutability::Mut), Ok(AstMutability::Mut));
+            assert_eq!(
+                int_ty_to_rustc(tcx, IntTy { width: IntWidth::I32, signed: true }),
+                Ok(tcx.types.i32)
+            );
+
+            let cleanup_err =
+                translate_unwind(mir::UnwindAction::Cleanup(mir::BasicBlock::from_u32(0)), "call")
+                    .expect_err("cleanup unwind must fail closed");
+            assert!(cleanup_err.contains("cleanup unwinds"), "unexpected error: {cleanup_err}");
+
+            let cast_err = translate_cast_kind(mir::CastKind::IntToFloat)
+                .expect_err("IntToFloat cast must fail closed");
+            assert!(cast_err.contains("unsupported cast kind"), "unexpected error: {cast_err}");
+
+            let rec_err = reconstruct_ir_ty(tcx, &ir::Ty::RecSelf { id: 1 })
+                .expect_err("RecSelf reconstruction must fail closed");
+            assert!(
+                rec_err.contains("cannot reconstruct concrete ir::Ty"),
+                "unexpected error: {rec_err}"
+            );
+
+            let rv = mir::Rvalue::WrapUnsafeBinder(
+                mir::Operand::Copy(mir::Place::from(mir::Local::from_u32(1))),
+                tcx.types.u32,
+            );
+            let rv_err = ctx
+                .lower_rvalue(&local_decls, &rv)
+                .expect_err("WrapUnsafeBinder rvalue must fail closed");
+            assert!(rv_err.contains("unsupported rvalue"), "unexpected error: {rv_err}");
+
+            let stmt = mir::StatementKind::FakeRead(Box::new((
+                mir::FakeReadCause::ForLet(None),
+                mir::Place::from(mir::Local::from_u32(1)),
+            )));
+            let stmt_err = ctx
+                .lower_statement(&local_decls, &stmt)
+                .expect_err("FakeRead statement must fail closed");
+            assert!(stmt_err.contains("unsupported statement"), "unexpected error: {stmt_err}");
+
+            let term = mir::TerminatorKind::FalseEdge {
+                real_target: mir::BasicBlock::from_u32(0),
+                imaginary_target: mir::BasicBlock::from_u32(0),
+            };
+            let term_err = ctx
+                .lower_terminator(&mir_body, &term)
+                .expect_err("FalseEdge terminator must fail closed");
+            assert!(term_err.contains("unsupported terminator"), "unexpected error: {term_err}");
+
+            let synth = StructTy::try_new_synthetic(
+                "test:synthetic".to_owned(),
+                4,
+                2,
+                vec![0],
+                vec![ir::Ty::Int(IntTy { width: IntWidth::I32, signed: false })],
+            )
+            .expect("build synthetic struct");
+            let nested = ir::Ty::Tuple {
+                fields: vec![
+                    ir::Ty::Bool,
+                    ir::Ty::Ref {
+                        mutability: ir::Mutability::Shared,
+                        pointee: Box::new(ir::Ty::Struct(synth.clone())),
+                    },
+                ],
+            };
+            let mut found = Vec::new();
+            collect_synthetic_structs_in_ty(&nested, &mut found)
+                .expect("collect_synthetic_structs_in_ty on supported types");
+            assert_eq!(found, vec![&synth]);
         });
     }
 }

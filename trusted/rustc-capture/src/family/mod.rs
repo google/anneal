@@ -37,7 +37,7 @@ pub use ir::{
 };
 pub use lean_emit::{
     emit_lean_epilogue, emit_lean_family, emit_lean_gen_args, emit_lean_prelude,
-    validate_lean_namespace,
+    try_emit_lean_family, try_emit_lean_gen_args, validate_lean_namespace,
 };
 pub use lower::{extract_closed_gen_args, lower_family};
 pub use parity::{
