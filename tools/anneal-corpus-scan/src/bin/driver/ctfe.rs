@@ -174,7 +174,19 @@ fn is_exempt_diverging_panic(tcx: TyCtxt<'_>, did: DefId, diverging: bool) -> bo
         && tcx.fn_sig(did).instantiate_identity().skip_binder().output().is_never()
 }
 
+fn is_exempt_local_tracked_const_fn(tcx: TyCtxt<'_>, did: DefId) -> bool {
+    did.is_local()
+        && !is_panic_location(tcx, did)
+        && tcx.intrinsic(did).is_none_or(|i| !is_bad_intr(i.name))
+        && matches!(tcx.def_kind(did), DefKind::Fn | DefKind::AssocFn)
+        && has_ctfe_mir(tcx, did)
+}
+
 fn check_def(tcx: TyCtxt<'_>, did: DefId, sum: &mut BodySummary) {
+    check_def_inner(tcx, did, false, sum);
+}
+
+fn check_def_inner(tcx: TyCtxt<'_>, did: DefId, allow_tc: bool, sum: &mut BodySummary) {
     let k = tcx.def_kind(did);
     let tracked = k.has_codegen_attrs()
         && tcx.codegen_fn_attrs(did).flags.contains(CodegenFnAttrFlags::TRACK_CALLER);
@@ -182,7 +194,7 @@ fn check_def(tcx: TyCtxt<'_>, did: DefId, sum: &mut BodySummary) {
         Some(did.krate) == sysroot_core_crate(tcx) && matches!(k, DefKind::Fn | DefKind::AssocFn);
     if is_panic_location(tcx, did)
         || tcx.intrinsic(did).is_some_and(|i| is_bad_intr(i.name))
-        || (tracked && !exempt)
+        || (!allow_tc && tracked && !exempt)
     {
         sum.ambient = true;
     }
@@ -411,6 +423,18 @@ impl<'tcx> MirVisitor<'tcx> for CtfeVisitor<'_, 'tcx> {
                 {
                     self.sum.ambient = true;
                 }
+                if matches!(
+                    func,
+                    mir::Operand::Constant(c)
+                        if matches!(c.const_, mir::Const::Val(ConstValue::ZeroSized, _))
+                ) && is_exempt_local_tracked_const_fn(self.tcx, cdid)
+                {
+                    scan_walk(self.tcx, gargs.iter().flat_map(|a| a.walk()), &mut self.sum);
+                    self.sum.callees.push(bkey(cdid, None));
+                    args.iter().for_each(|a| self.visit_operand(&a.node, loc));
+                    let ctx = PlaceContext::MutatingUse(MutatingUseContext::Call);
+                    return self.visit_place(destination, ctx, loc);
+                }
                 check_def(self.tcx, cdid, &mut self.sum);
                 self.sum.callees.push(bkey(cdid, None));
             } else {
@@ -431,9 +455,10 @@ fn summarize_mir<'tcx>(
     did: DefId,
     body: Body<'_, 'tcx>,
     st: bool,
+    allow_owner_tc: bool,
 ) -> BodySummary {
     let mut sum = BodySummary { is_static_init: st, ..Default::default() };
-    check_def(tcx, did, &mut sum);
+    check_def_inner(tcx, did, allow_owner_tc, &mut sum);
     let mut v = CtfeVisitor { tcx, body, sum };
     v.visit_body(body);
     body.required_consts.as_deref().into_iter().flatten().for_each(|r| v.scan_mir_const(r.const_));
@@ -528,7 +553,8 @@ fn hook_eval_static_extern<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> StRes<'tcx> {
 }
 fn record_loaded<'tcx>(tcx: TyCtxt<'tcx>, did: DefId, b: Body<'tcx, 'tcx>) -> Body<'tcx, 'tcx> {
     let st = tcx.is_static(did);
-    record_mir_summary(bkey(did, None), summarize_mir(tcx, did, b, st), st);
+    let allow_tc = is_exempt_local_tracked_const_fn(tcx, did);
+    record_mir_summary(bkey(did, None), summarize_mir(tcx, did, b, st, allow_tc), st);
     flush_post_audit(tcx);
     b
 }
@@ -541,7 +567,7 @@ fn hook_mir_for_ctfe_extern<'tcx>(tcx: TyCtxt<'tcx>, d: DefId) -> Body<'tcx, 'tc
 fn record_promoted<'tcx>(tcx: TyCtxt<'tcx>, did: DefId, bs: MirIdx<'tcx>) -> MirIdx<'tcx> {
     let st = tcx.is_static(did);
     for (p, b) in bs.iter_enumerated() {
-        record_mir_summary(bkey(did, Some(p.as_u32())), summarize_mir(tcx, did, b, st), st);
+        record_mir_summary(bkey(did, Some(p.as_u32())), summarize_mir(tcx, did, b, st, true), st);
     }
     flush_post_audit(tcx);
     bs
@@ -555,7 +581,7 @@ fn hook_promoted_extern<'tcx>(tcx: TyCtxt<'tcx>, d: DefId) -> MirIdx<'tcx> {
 fn hook_mir_shims<'tcx>(tcx: TyCtxt<'tcx>, inst: ty::InstanceKind<'tcx>) -> mir::Body<'tcx> {
     let b = (orig().mir_shims)(tcx, inst);
     if in_eval(false) {
-        record_hook_summary(summarize_mir(tcx, inst.def_id(), &b, false), in_eval(true));
+        record_hook_summary(summarize_mir(tcx, inst.def_id(), &b, false, false), in_eval(true));
     }
     flush_post_audit(tcx);
     b

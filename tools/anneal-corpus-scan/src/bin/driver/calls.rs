@@ -704,13 +704,8 @@ fn record_local_callee<'tcx>(
     if tcx.generics_of(eff).count() != 0 || (strict_empty_args && !check_args.is_empty()) {
         blk(rec, "term_call_generic_callee");
     }
-    if tcx.def_kind(eff).has_codegen_attrs() {
-        if tcx.codegen_fn_attrs(eff).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
-            blk(rec, "term_call_track_caller");
-        }
-        if has_unmodeled_codegen_attrs(tcx, eff) {
-            blk(rec, "crate_gate_codegen_attrs");
-        }
+    if tcx.def_kind(eff).has_codegen_attrs() && has_unmodeled_codegen_attrs(tcx, eff) {
+        blk(rec, "crate_gate_codegen_attrs");
     }
 }
 

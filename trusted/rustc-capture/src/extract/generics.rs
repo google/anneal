@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 
 use rustc_hir::def::DefKind;
-use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
 use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId};
 
@@ -33,8 +32,9 @@ pub(crate) enum LocalCallTarget<'tcx> {
 /// Resolve a call of the generic crate-local function `callee` with the
 /// generic arguments `args` of an already monomorphic body to the instance it
 /// runs ([`crate::mono::resolve_concrete_instance`]), which capture then
-/// extracts as its own body. The resolved item must satisfy the other
-/// restrictions on an intra-crate callee: no `#[track_caller]`.
+/// extracts as its own body. `#[track_caller]` generic callees are admitted
+/// like non-generic intra-crate callees because the instantiated callee body
+/// is itself captured and cannot observe `caller_location`.
 ///
 /// `rustc`'s monomorphization collector resolves a direct call the same way,
 /// from the callee's `ty::FnDef(def_id, args)`: `ty::Instance::expect_resolve`
@@ -47,16 +47,8 @@ pub(super) fn generic_call_instance<'tcx>(
     args: ty::GenericArgsRef<'tcx>,
     path: &str,
 ) -> Result<ty::Instance<'tcx>> {
-    let instance = crate::mono::resolve_concrete_instance(tcx, callee, args, path)
-        .map_err(|reason| format!("call to generic function `{path}`: {reason}"))?;
-    let resolved = instance.def_id();
-    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
-        return Err(format!(
-            "intra-crate calls to #[track_caller] function `{}` are unsupported",
-            instance_path(tcx, instance)
-        ));
-    }
-    Ok(instance)
+    crate::mono::resolve_concrete_instance(tcx, callee, args, path)
+        .map_err(|reason| format!("call to generic function `{path}`: {reason}"))
 }
 
 /// The slot of `instance` in `instances`, appending it when new.

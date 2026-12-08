@@ -27,10 +27,13 @@ fn unsupported_calls_fail_closed() {
             "unsupported core call",
         ),
         (
-            "track_caller_intra_crate_callee",
-            b"#[track_caller] fn helper(x: u16) -> u16 { x }\n\
+            "track_caller_intra_crate_callee_calling_location",
+            b"#[track_caller] fn helper(x: u16) -> u16 {\n\
+                  let _ = core::panic::Location::caller();\n\
+                  x\n\
+              }\n\
               pub fn selected(x: u16) -> u16 { helper(x) }\n",
-            "#[track_caller]",
+            "Location",
         ),
         (
             "transitive_unsupported_helper",
@@ -432,8 +435,22 @@ fn profile_v2_captures_reference_partial_eq_forwarded_to_local_impls() {
         assert!(lean.contains(needle), "missing {needle}:\n{lean}");
     }
 
+    // A forwarded `#[track_caller]` crate-local `PartialEq::eq` is admitted
+    // when its body does not inspect `Location::caller()`.
+    let tracked_ok = Capture::new(
+        b"pub struct A(pub u8);\n\
+          impl PartialEq for A {\n\
+              #[track_caller]\n\
+              fn eq(&self, o: &Self) -> bool { self.0 == o.0 }\n\
+          }\n\
+          pub fn selected(a: &A, b: &A) -> bool { a == b }\n",
+    );
+    let tracked_out = tracked_ok.selected_command().output().unwrap();
+    assert!(tracked_out.status.success(), "{tracked_out:?}");
+
     // A comparison against a different crate-local type, and a forwarded
-    // `#[track_caller]` method, stay refused.
+    // `#[track_caller]` method that observes `Location::caller()`, stay
+    // refused.
     let refused: &[(&str, &[u8], &str)] = &[
         (
             "cross_type",
@@ -444,14 +461,17 @@ fn profile_v2_captures_reference_partial_eq_forwarded_to_local_impls() {
             "PartialEq::eq on &A against &B is unsupported",
         ),
         (
-            "track_caller",
+            "track_caller_location",
             b"pub struct A(pub u8);\n\
               impl PartialEq for A {\n\
                   #[track_caller]\n\
-                  fn eq(&self, o: &Self) -> bool { self.0 == o.0 }\n\
+                  fn eq(&self, o: &Self) -> bool {\n\
+                      let _ = core::panic::Location::caller();\n\
+                      self.0 == o.0\n\
+                  }\n\
               }\n\
               pub fn selected(a: &A, b: &A) -> bool { a == b }\n",
-            "forwarded call is #[track_caller]",
+            "Location",
         ),
     ];
     for (name, source, expected) in refused {
@@ -565,9 +585,25 @@ fn profile_v2_captures_provided_partial_ord_comparisons() {
         assert!(lean.contains(needle), "missing {needle}:\n{lean}");
     }
 
+    // A crate-local `#[track_caller]` `partial_cmp` is admitted when its body
+    // does not observe `Location::caller()`.
+    let tracked_ord = Capture::new(
+        b"use core::cmp::Ordering;\n\
+          pub struct A(pub u8);\n\
+          impl PartialEq for A { fn eq(&self, o: &A) -> bool { self.0 == o.0 } }\n\
+          impl PartialOrd for A {\n\
+              #[track_caller]\n\
+              fn partial_cmp(&self, o: &A) -> Option<Ordering> { None }\n\
+          }\n\
+          pub fn selected(a: &A, b: &A) -> bool { *a >= *b }\n",
+    );
+    let tracked_ord_out = tracked_ord.selected_command().output().unwrap();
+    assert!(tracked_ord_out.status.success(), "{tracked_ord_out:?}");
+
     // Comparing references goes through `core`'s forwarding
     // `impl PartialOrd<&B> for &A`, which is not modeled; a comparison
-    // against another type and a `#[track_caller]` `partial_cmp` are refused.
+    // against another type and a `#[track_caller]` `partial_cmp` observing
+    // `Location::caller()` are refused.
     let refused: &[(&str, &[u8], &str)] = &[
         (
             "forwarded_refs",
@@ -593,16 +629,19 @@ fn profile_v2_captures_provided_partial_ord_comparisons() {
             "PartialOrd between",
         ),
         (
-            "track_caller",
+            "track_caller_location",
             b"use core::cmp::Ordering;\n\
               pub struct A(pub u8);\n\
               impl PartialEq for A { fn eq(&self, o: &A) -> bool { self.0 == o.0 } }\n\
               impl PartialOrd for A {\n\
                   #[track_caller]\n\
-                  fn partial_cmp(&self, o: &A) -> Option<Ordering> { None }\n\
+                  fn partial_cmp(&self, o: &A) -> Option<Ordering> {\n\
+                      let _ = core::panic::Location::caller();\n\
+                      None\n\
+                  }\n\
               }\n\
               pub fn selected(a: &A, b: &A) -> bool { *a >= *b }\n",
-            "partial_cmp is #[track_caller]",
+            "Location",
         ),
     ];
     for (name, source, expected) in refused {

@@ -712,12 +712,16 @@ pub(crate) fn check_non_null_rvalue<'tcx>(
 /// the MIR locals. Reading it takes a returning call to `caller_location`
 /// (returning `&'static Location<'_>`), which is outside the closed
 /// [`ir::CoreCallOp`] table and the audited `core::num` sysroot table, so no
-/// captured body can observe it. Passing it on to a `#[track_caller]` callee
-/// is refused for intra-crate callees (including the `eq` that the provided
-/// `PartialEq::ne` calls) and skipped on `UbChecks == 0` sysroot
-/// paths. Otherwise the location only reaches panic payloads (of a failed
+/// captured body can observe it. Passing it on to a crate-local
+/// `#[track_caller]` callee is admitted for Rust-ABI intra-crate calls
+/// (including generic instances and forwarded trait methods) because the
+/// callee body is itself captured and therefore also cannot call
+/// `caller_location` or construct a `Location`; `UbChecks == 0` sysroot paths
+/// skip it. Otherwise the location only reaches panic payloads (of a failed
 /// `Assert` or of the `#[track_caller]` `core` functions in the `CoreCallOp`
-/// table), never a captured local.
+/// table), never a captured local. Diverging calls to non-exempt
+/// `#[track_caller]` callees, foreign-ABI `#[track_caller]` exports, and
+/// `#[track_caller]` closures stay refused.
 /// The compiler also sets this flag when a trait method inherits the
 /// attribute from its declaration.
 /// https://github.com/rust-lang/reference/blob/a286e1ecb8ce193d50056e4bb042eea9b23876ef/src/attributes/codegen.md?plain=1#L763-L779

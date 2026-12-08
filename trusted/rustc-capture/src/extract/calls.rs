@@ -471,11 +471,6 @@ pub(super) fn terminator<'tcx>(
                         unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
                     });
                 }
-                if ctfe::def_requires_caller_location(tcx, callee_did) {
-                    return Err(format!(
-                        "intra-crate calls to #[track_caller] function `{path}` are unsupported"
-                    ));
-                }
                 RawTerminator::LocalCall {
                     callee: local_callee,
                     args,
@@ -576,8 +571,9 @@ pub(super) fn terminator<'tcx>(
 /// `Instance::try_resolve` "is used to find the precise code that will run
 /// for a trait method invocation, if known". The resolved item must satisfy
 /// the same restrictions as a direct intra-crate
-/// [`RawTerminator::LocalCall`] callee (a non-generic method without
-/// `#[track_caller]`), so its captured uninstantiated body is exactly the
+/// [`RawTerminator::LocalCall`] callee (a non-generic method; `#[track_caller]`
+/// is admitted because the callee body is itself captured and cannot observe
+/// `caller_location`), so its captured uninstantiated body is exactly the
 /// code the call executes.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L471-L476
 pub(super) fn local_trait_impl_callee<'tcx>(
@@ -608,11 +604,6 @@ pub(super) fn local_trait_impl_callee<'tcx>(
     if !is_uninstantiated_callable(tcx, resolved) {
         let instance = generic_call_instance(tcx, def_id, fn_args, &path)?;
         return Ok(Some(LocalCallTarget::Instance(instance)));
-    }
-    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
-        return Err(format!(
-            "intra-crate calls to #[track_caller] function `{path}` are unsupported"
-        ));
     }
     Ok(Some(LocalCallTarget::Def(local)))
 }

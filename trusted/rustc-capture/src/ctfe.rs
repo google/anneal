@@ -47,7 +47,12 @@
 //! selected-body extraction. Global dynamic CTFE interception still
 //! unconditionally forbids `Location::caller()`, non-exempt `#[track_caller]`
 //! items (exempting trusted `core` non-`Location`, non-forbidden-intrinsic
-//! helpers whose CTFE MIR bodies remain transitively audited), `TypeId`,
+//! helpers and direct `TerminatorKind::Call` invocations of crate-local
+//! `#[track_caller] const fn` items—plus promoted fragments inside runtime
+//! `#[track_caller]` functions—whose CTFE MIR bodies remain transitively
+//! audited, while keeping reified `#[track_caller]` function pointers,
+//! non-call `FnDef` values, and external non-`core` `#[track_caller]` items
+//! refused), `TypeId`,
 //! `type_name`, `vtable_*`, `field_offset`, `const_allocate*`,
 //! `const_eval_select`, `static` reads in any non-`DefKind::Static` body
 //! (exempting `StaticRef` strictly on `DefKind::Static` initializer bodies and
@@ -644,11 +649,36 @@ fn is_exempt_core_tracked_helper(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
         && matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn)
 }
 
+/// Exempt crate-local `#[track_caller] const fn` items invoked directly via a
+/// `TerminatorKind::Call` terminator in CTFE (not reified to function pointers
+/// or passed as `FnDef` values). Their `mir_for_ctfe` bodies are transitively
+/// audited by [`CtfeMirScanner`] and any dynamic `Location::caller()` call is
+/// caught by [`hook_const_caller_location`], so a `#[track_caller]` attribute
+/// used solely for panic diagnostics cannot leak ambient build context.
+fn is_exempt_local_tracked_const_fn(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    def_id.is_local()
+        && !is_panic_location_item(tcx, def_id)
+        && tcx.intrinsic(def_id).is_none_or(|intr| !is_forbidden_ctfe_intrinsic(intr.name))
+        && matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn)
+        && has_ctfe_mir(tcx, def_id)
+}
+
 fn check_def_identity(
     tcx: TyCtxt<'_>,
     owner_def: DefId,
     owner_path: &str,
     target: DefId,
+    violations: &mut Vec<CtfeViolation>,
+) {
+    check_def_identity_inner(tcx, owner_def, owner_path, target, false, violations);
+}
+
+fn check_def_identity_inner(
+    tcx: TyCtxt<'_>,
+    owner_def: DefId,
+    owner_path: &str,
+    target: DefId,
+    allow_track_caller: bool,
     violations: &mut Vec<CtfeViolation>,
 ) {
     if is_panic_location_item(tcx, target) {
@@ -679,7 +709,10 @@ fn check_def_identity(
             }
         }
     }
-    if !is_exempt_core_tracked_helper(tcx, target) && def_requires_caller_location(tcx, target) {
+    if !allow_track_caller
+        && !is_exempt_core_tracked_helper(tcx, target)
+        && def_requires_caller_location(tcx, target)
+    {
         violations.push(CtfeViolation::ambient(format!(
             "CTFE reference to #[track_caller] item `{}` in `{owner_path}` is unsupported \
              because caller locations depend on build paths and source layout",
@@ -946,6 +979,35 @@ impl<'tcx> MirVisitor<'tcx> for CtfeMirScanner<'_, 'tcx> {
                             self.owner_path,
                         )));
                     }
+                    if matches!(
+                        func,
+                        mir::Operand::Constant(const_op)
+                            if matches!(const_op.const_, mir::Const::Val(ConstValue::ZeroSized, _))
+                    ) && is_exempt_local_tracked_const_fn(self.tcx, callee)
+                    {
+                        // Direct call to a crate-local `#[track_caller]`
+                        // `const fn`: audit its `mir_for_ctfe` body
+                        // transitively rather than refusing the attribute
+                        // alone, while keeping non-call `FnDef` references
+                        // and `ReifyFnPointer` casts refused.
+                        scan_generic_args(
+                            self.tcx,
+                            self.owner_def,
+                            self.owner_path,
+                            callee_args,
+                            &mut self.summary,
+                        );
+                        self.summary.callees.push(BodyKey::new(callee, None));
+                        for arg in args {
+                            self.visit_operand(&arg.node, location);
+                        }
+                        self.visit_place(
+                            destination,
+                            PlaceContext::MutatingUse(MutatingUseContext::Call),
+                            location,
+                        );
+                        return;
+                    }
                     check_def_identity(
                         self.tcx,
                         self.owner_def,
@@ -989,10 +1051,18 @@ fn summarize_mir_body<'tcx>(
     owner_def: DefId,
     body: &mir::Body<'tcx>,
     is_static_initializer: bool,
+    allow_owner_track_caller: bool,
 ) -> CtfeBodySummary {
     let owner_path = tcx.def_path_str(owner_def);
     let mut summary = CtfeBodySummary { is_static_initializer, ..CtfeBodySummary::default() };
-    check_def_identity(tcx, owner_def, &owner_path, owner_def, &mut summary.violations);
+    check_def_identity_inner(
+        tcx,
+        owner_def,
+        &owner_path,
+        owner_def,
+        allow_owner_track_caller,
+        &mut summary.violations,
+    );
     let mut scanner = CtfeMirScanner { tcx, owner_def, owner_path: &owner_path, body, summary };
     scanner.visit_body(body);
     if let Some(required_consts) = body.required_consts.as_deref() {
@@ -1174,14 +1244,15 @@ fn record_mir_body_summary(key: BodyKey, summary: CtfeBodySummary) {
 fn hook_mir_for_ctfe_local<'tcx>(tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> &'tcx mir::Body<'tcx> {
     let body = (orig_providers().mir_for_ctfe_local)(tcx, def_id);
     let did = def_id.to_def_id();
-    let summary = summarize_mir_body(tcx, did, body, tcx.is_static(did));
+    let allow_tc = is_exempt_local_tracked_const_fn(tcx, did);
+    let summary = summarize_mir_body(tcx, did, body, tcx.is_static(did), allow_tc);
     record_mir_body_summary(BodyKey::new(did, None), summary);
     body
 }
 
 fn hook_mir_for_ctfe_extern<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> &'tcx mir::Body<'tcx> {
     let body = (orig_providers().mir_for_ctfe_extern)(tcx, def_id);
-    let summary = summarize_mir_body(tcx, def_id, body, tcx.is_static(def_id));
+    let summary = summarize_mir_body(tcx, def_id, body, tcx.is_static(def_id), false);
     record_mir_body_summary(BodyKey::new(def_id, None), summary);
     body
 }
@@ -1200,7 +1271,10 @@ fn record_promoted_summaries<'tcx>(
     let summaries: Vec<(BodyKey, CtfeBodySummary)> = bodies
         .iter_enumerated()
         .map(|(p, b)| {
-            (BodyKey::new(did, Some(p.as_u32())), summarize_mir_body(tcx, did, b, is_static_init))
+            (
+                BodyKey::new(did, Some(p.as_u32())),
+                summarize_mir_body(tcx, did, b, is_static_init, true),
+            )
         })
         .collect();
     with_state(|s| {
@@ -1241,7 +1315,10 @@ fn hook_promoted_extern<'tcx>(
 fn hook_mir_shims<'tcx>(tcx: TyCtxt<'tcx>, inst: ty::InstanceKind<'tcx>) -> mir::Body<'tcx> {
     let body = (orig_providers().mir_shims)(tcx, inst);
     if in_any_ctfe_eval() {
-        record_hook_summary(summarize_mir_body(tcx, inst.def_id(), &body, false), in_const_eval());
+        record_hook_summary(
+            summarize_mir_body(tcx, inst.def_id(), &body, false, false),
+            in_const_eval(),
+        );
     }
     body
 }

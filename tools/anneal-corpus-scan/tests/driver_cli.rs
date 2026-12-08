@@ -250,7 +250,8 @@ fn ctfe_audit_gates_ambient_location_fn_ptrs_and_static_reads() {
         "fn h() -> u32 { 1 }\npub const F: fn() -> u32 = h;\n",
         "static S: u8 = 1;\npub const P: *const u8 = &S;\n",
         "pub fn f() -> u32 { const { core::panic::Location::caller().line() } }\n",
-        "#[track_caller]\nconst fn f() -> u32 { 1 }\npub const X: u32 = f();\n",
+        "#[track_caller]\nconst fn f() -> u32 { core::panic::Location::caller().line() }\npub const X: u32 = f();\n",
+        "#[track_caller]\nconst fn f() -> u32 { 1 }\npub const F: fn() -> u32 = f;\n",
         "pub const N:usize=core::mem::size_of_val(&1u8 as &dyn core::fmt::Debug);",
         "fn h()->u32{1} pub const N:usize={let f:fn()->u32=h;core::mem::size_of_val(&f)};",
         "fn h()->u32{1} struct W<T>(T);impl<T> W<T>{const K:fn()->u32=h;} pub fn g<T>()->usize{core::mem::size_of_val(&W::<T>::K)}",
@@ -269,6 +270,7 @@ fn ctfe_audit_gates_ambient_location_fn_ptrs_and_static_reads() {
         "use core::fmt::Debug as D; pub const DL: &[Option<&dyn D>] = &[None];",
         "use core::marker::PhantomData as P; struct M<T>(P<fn()->T>); impl<T> M<T>{const fn new()->Self{M(P)}} pub const C:M<u8>=M::new();",
         "#[track_caller] pub const fn u_tc()->u32{core::panic::Location::caller().line()}",
+        "#[track_caller]\nconst fn f() -> u32 { assert!(1 + 1 == 2); 1 }\npub const X: u32 = f();\n#[track_caller]\npub fn rt_tc() -> &'static u32 { &42 }\n",
         "const C:u32={assert!(1+1==2);Some(3u32).unwrap()};const S:usize=match core::str::from_utf8(b\"ab\"){Ok(s)=>s.len(),Err(_)=>panic!()};pub fn ok()->usize{C as usize+S}",
         "trait Tr{type Arr;}const fn sz()->usize{4}impl Tr for (){type Arr=[u8;sz()];}pub const A:usize={if false{let _=core::ptr::null::<()>() as *const <() as Tr>::Arr;}4};",
     ];
@@ -1007,7 +1009,8 @@ pub fn bad_replace_non_owned(r: &mut &'static u8, t: &mut (u8, u8)) { let _ = (r
 pub fn bad_slice_struct_ops(s: &[Pair], z: usize) -> (bool, &[Pair]) { (s.is_empty(), &s[z..]) }
 pub fn bad_get_unchecked_bool_range(s: &[bool], z: usize) -> &[bool] { unsafe { s.get_unchecked(z..1) } }
 pub fn bad_rec_partial_eq_ne(a: &RecNode, b: &RecNode) -> bool { *a != *b }
-pub fn bad_tc_call(x: u8) -> u8 { helper_tc(x) }
+pub fn ok_tc_call(x: u8) -> u8 { helper_tc(x) }
+pub fn bad_ext_tc_call(o: Option<u8>) -> u8 { o.expect("x") }
 pub fn bad_fnptr_call(f: fn(u8) -> u8, x: u8) -> u8 { f(x) }
 pub fn bad_closure_call(x: u8) -> u8 { let c = |y: u8| y + 1; c(x) }
 pub fn bad_dyn_call(d: &dyn DynTr) -> u8 { d.ping() }
@@ -1049,7 +1052,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_tc_call".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let derived_ord = rep
@@ -1125,7 +1128,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     for (b, ns) in [
         ("term_call_intra_unsafe_fn_callee", "bad_unsafe_call"),
         ("term_call_generic_callee", "bad_gen_call bad_lt_early_call bad_local_trait_gen"),
-        ("term_call_track_caller", "bad_tc_call"),
+        ("term_call_track_caller", "bad_ext_tc_call"),
         ("term_call_closure_or_fnptr", "bad_fnptr_call bad_closure_call"),
         ("term_call_dyn_trait", "bad_dyn_call"),
         ("term_call_extern_ffi", "bad_ext_ffi"),

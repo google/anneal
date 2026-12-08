@@ -498,7 +498,8 @@ fn profile_v2_refuses_local_alloc_vec_look_alike_in_crate_named_alloc() {
 /// `TrivialClone` allocates a box, runs `T::clone`, and writes the result into
 /// the box. Capture keeps the call, with its argument, as a `call_via`
 /// (`box_clone`) naming `T::clone`. A `TrivialClone` `T` stays the bitwise
-/// `BoxClone`, and a `#[track_caller]` `clone` is refused.
+/// `BoxClone`; a crate-local `#[track_caller]` `clone` is admitted when its
+/// body does not observe `Location::caller()`, and refused when it does.
 #[test]
 fn profile_v2_captures_box_clone_of_local_types_as_a_clone_call() {
     let src = b"\
@@ -556,15 +557,29 @@ fn profile_v2_captures_box_clone_of_local_types_as_a_clone_call() {
     let lean = std::fs::read_to_string(cap.output.join("Captured.lean")).unwrap();
     assert!(lean.contains("(Trusted.MirAst.CallVia.boxClone "), "{lean}");
 
-    let refused = Capture::new(
+    let tracked_ok = Capture::new(
         b"pub struct W(pub u32);\n\
           impl Clone for W { #[track_caller] fn clone(&self) -> W { W(self.0) } }\n\
+          pub fn selected(b: &Box<W>) -> Box<W> { b.clone() }\n",
+    );
+    let tracked_out = tracked_ok.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(tracked_out.status.success(), "{tracked_out:?}");
+
+    let refused = Capture::new(
+        b"pub struct W(pub u32);\n\
+          impl Clone for W {\n\
+              #[track_caller]\n\
+              fn clone(&self) -> W {\n\
+                  let _ = core::panic::Location::caller();\n\
+                  W(self.0)\n\
+              }\n\
+          }\n\
           pub fn selected(b: &Box<W>) -> Box<W> { b.clone() }\n",
     );
     let output = refused.selected_command().arg("--panic=abort").output().unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let failure = status(&output);
-    assert!(failure.to_string().contains("`W::clone` is #[track_caller]"), "{failure}");
+    assert!(failure.to_string().contains("Location"), "{failure}");
     refused.assert_no_capture_artifacts();
 }
 

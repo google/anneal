@@ -102,8 +102,12 @@ skip dynamic CTFE hooks) and append `-Copt-level=0`, `-Cdebug-assertions=no`,
 `-Coverflow-checks=no`, `-Zmir-preserve-ub`, `-Zmir-opt-level=0`, and
 `-Zthreads=1`. Constants that create or evaluate function pointers or `dyn`
 values (or call `core` APIs whose preconditions invoke `ptr_guaranteed_cmp`) map
-to `ctfe_ambient_location_and_intrinsics`, and runtime `#[track_caller]`
-functions with promoted constants inherit that CTFE gate.
+to `ctfe_ambient_location_and_intrinsics`; direct CTFE calls to crate-local
+`#[track_caller] const fn` items and promoted constants inside runtime
+`#[track_caller]` functions are transitively audited rather than refused on
+the attribute alone, while `Location::caller()`, reified `#[track_caller]`
+function pointers, and external non-`core` `#[track_caller]` items remain
+refused.
 
 - **`ANNEAL_CORPUS_SCAN_OUT`**: output JSON file path or directory (directory
   mode writes `<crate>.<crate_type>[.test]-<hash>.json` keyed by compilation

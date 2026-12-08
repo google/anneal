@@ -11,7 +11,6 @@
 
 use rustc_ast::Mutability;
 use rustc_hir::def::DefKind;
-use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
 use rustc_middle::mir;
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::{DefId, LocalDefId};
@@ -53,7 +52,7 @@ pub(in crate::extract) enum RefForwardedPartialEq {
 /// (`Trusted.MirSemantics.evalCallViaV2`) executes that body: it reads `*a`
 /// and `*b` and calls the crate-local method found here. That method must
 /// resolve like an intra-crate callee ([`local_trait_impl_callee`]: an `eq`
-/// or an overriding `ne` item without generics or `#[track_caller]`) or be
+/// or an overriding `ne` item without generics) or be
 /// the provided `ne` ([`default_partial_eq_ne`]), whose `eq` the model calls
 /// and negates. Any other reference comparison on a crate-local type is
 /// refused.
@@ -149,9 +148,6 @@ pub(in crate::extract) fn ref_forwarded_local_partial_eq<'tcx>(
     {
         return Err(format!("{context}: forwarded call is generic or not a method"));
     }
-    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
-        return Err(format!("{context}: forwarded call is #[track_caller]"));
-    }
     Ok(Some(RefForwardedPartialEq::Call(local)))
 }
 
@@ -165,8 +161,8 @@ pub(in crate::extract) fn ref_forwarded_local_partial_eq<'tcx>(
 /// code that will run for a trait method invocation, if known"; both `ne`
 /// (to its provided body) and `eq` (to a crate-local function item) must
 /// resolve, and `eq` must satisfy the same restrictions as an intra-crate
-/// [`RawTerminator::LocalCall`] callee: no generics and no
-/// `#[track_caller]`. A call that resolves to an overriding crate-local `ne`
+/// [`RawTerminator::LocalCall`] callee: no generics. A call that resolves to an
+/// overriding crate-local `ne`
 /// is captured as an ordinary call by [`local_trait_impl_callee`] instead.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L257-L265
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L471-L476
@@ -224,9 +220,6 @@ pub(in crate::extract) fn default_partial_eq_ne<'tcx>(
     {
         return Err(format!("PartialEq::eq on {self_raw:?} is generic or not a method"));
     }
-    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
-        return Err(format!("PartialEq::eq on {self_raw:?} is #[track_caller]"));
-    }
     Ok(Some(local))
 }
 
@@ -243,7 +236,7 @@ pub(in crate::extract) fn default_partial_eq_ne<'tcx>(
 /// [`default_partial_eq_ne`], both the provided method (to its own body) and
 /// `partial_cmp` (to a crate-local function item) must resolve, and
 /// `partial_cmp` must satisfy the restrictions on an intra-crate
-/// [`RawTerminator::LocalCall`] callee: no generics and no `#[track_caller]`.
+/// [`RawTerminator::LocalCall`] callee: no generics.
 /// A call that resolves to an overriding crate-local method is captured as an
 /// ordinary call by [`local_trait_impl_callee`] instead.
 /// [`verify_provided_partial_ord_mir`] checks the provided body.
@@ -309,9 +302,6 @@ pub(in crate::extract) fn default_partial_ord<'tcx>(
     if !matches!(tcx.def_kind(resolved), DefKind::AssocFn) || tcx.generics_of(resolved).count() != 0
     {
         return Err(format!("{context}: partial_cmp is generic or not a method"));
-    }
-    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
-        return Err(format!("{context}: partial_cmp is #[track_caller]"));
     }
     Ok(Some((local, greater, or_equal)))
 }

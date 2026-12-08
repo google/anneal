@@ -1555,9 +1555,17 @@ fn profile_v2_captures_lifetime_only_callees_by_definition() {
 }
 
 /// Calls of generic functions fail closed past the instantiation bounds and
-/// for a `#[track_caller]` generic callee.
+/// when a `#[track_caller]` generic callee observes `Location::caller()`,
+/// while admitting a pure `#[track_caller]` generic callee.
 #[test]
 fn profile_v2_refuses_unbounded_or_track_caller_generic_instances() {
+    let tracked_ok = Capture::new(
+        b"#[track_caller]\nfn g<T: Copy>(x: T) -> T { x }\n\
+          pub fn selected(a: u32) -> u32 { g(a) }\n",
+    );
+    let tracked_out = tracked_ok.selected_command().output().unwrap();
+    assert!(tracked_out.status.success(), "{tracked_out:?}");
+
     let mut deep = String::new();
     for i in 0..34 {
         let _ = writeln!(deep, "fn a{i}<T: Copy>(x: T) -> T {{ a{}(x) }}", i + 1);
@@ -1574,11 +1582,14 @@ fn profile_v2_refuses_unbounded_or_track_caller_generic_instances() {
         ("depth", deep, "instantiation depth exceeds 32"),
         ("count", many, "more than 512 generic-function instances"),
         (
-            "track-caller",
-            "#[track_caller]\nfn g<T: Copy>(x: T) -> T { x }\n\
+            "track-caller-location",
+            "#[track_caller]\nfn g<T: Copy>(x: T) -> T {\n\
+                 let _ = core::panic::Location::caller();\n\
+                 x\n\
+             }\n\
              pub fn selected(a: u32) -> u32 { g(a) }\n"
                 .to_string(),
-            "#[track_caller] function `g::<u32>`",
+            "Location",
         ),
     ] {
         let fixture = Capture::new(source.as_bytes());

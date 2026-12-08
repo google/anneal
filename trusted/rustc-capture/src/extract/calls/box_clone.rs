@@ -11,7 +11,6 @@
 use std::collections::BTreeMap;
 
 use rustc_hir::def::DefKind;
-use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
 use rustc_middle::mir;
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::{DefId, LocalDefId};
@@ -51,7 +50,7 @@ use super::{
 /// (`Trusted.MirSemantics.evalCallViaV2`) performs those three steps in that
 /// order around a call of the `clone` found here. That `clone` must resolve
 /// like an intra-crate callee ([`local_trait_impl_callee`]: a method without
-/// generics or `#[track_caller]`). A `TrivialClone` `T` stays the bitwise
+/// generics). A `TrivialClone` `T` stays the bitwise
 /// copy `CoreCallOp::BoxClone`.
 pub(in crate::extract) fn local_box_clone<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -112,9 +111,6 @@ pub(in crate::extract) fn local_box_clone<'tcx>(
     if !matches!(tcx.def_kind(resolved), DefKind::AssocFn) || tcx.generics_of(resolved).count() != 0
     {
         return Err(format!("{context}: `{pointee:?}::clone` is generic or not a method"));
-    }
-    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
-        return Err(format!("{context}: `{pointee:?}::clone` is #[track_caller]"));
     }
     Ok(Some((clone_callee, ty(tcx, pointee)?)))
 }

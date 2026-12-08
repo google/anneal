@@ -321,6 +321,91 @@ fn immutable_provenance_free_static_read_captures_as_rodata_ref() {
 }
 
 #[test]
+fn pure_local_track_caller_const_fn_and_promoted_consts_capture() {
+    let crate_scope_source = br#"
+#[track_caller]
+const fn checked_scale(v: u32) -> u32 {
+    assert!(v > 0);
+    v * 7
+}
+
+#[track_caller]
+const fn my_const_panic() -> ! {
+    panic!("unreachable in CTFE")
+}
+
+const SCALED: u32 = checked_scale(3);
+
+#[track_caller]
+fn tracked_add(a: u32, b: u32) -> u32 {
+    assert!(b > 0, "nonzero");
+    a.wrapping_add(b)
+}
+
+#[track_caller]
+pub fn selected(x: u32) -> u32 {
+    #[allow(dead_code)]
+    trait Helper {
+        const OK: u32;
+    }
+    impl Helper for () {
+        const OK: u32 = if true { checked_scale(2) } else { my_const_panic() };
+    }
+    let promoted: &'static u32 = &42;
+    tracked_add(x.wrapping_add(*promoted), SCALED)
+}
+"#;
+    for extra in
+        [&["--select=selected", "--panic=abort"][..], &["--scope=crate", "--panic=abort"][..]]
+    {
+        let fixture = Capture::new(crate_scope_source);
+        let output = fixture.command().args(extra).output().unwrap();
+        assert!(
+            output.status.success(),
+            "expected pure local #[track_caller] const fn, promoted const, and intra-crate call to capture ({extra:?}):\n{}\n{}",
+            stdout(&output),
+            stderr(&output)
+        );
+    }
+
+    // Under `--select=selected`, CTFE auditing also visits unmonomorphized
+    // nested generic impl associated constants without hitting whole-crate
+    // generic `AssocConst` obligation refusal.
+    let generic_assoc_const_source = br#"
+#[track_caller]
+const fn checked_scale(v: u32) -> u32 {
+    assert!(v > 0);
+    v * 7
+}
+
+#[track_caller]
+const fn my_const_panic() -> ! {
+    panic!("unreachable in CTFE")
+}
+
+#[track_caller]
+pub fn selected(x: u32) -> u32 {
+    #[allow(dead_code)]
+    trait Helper {
+        const OK: u32;
+    }
+    impl<T> Helper for T {
+        const OK: u32 = if true { checked_scale(2) } else { my_const_panic() };
+    }
+    x
+}
+"#;
+    let fixture = Capture::new(generic_assoc_const_source);
+    let output = fixture.command().args(["--select=selected", "--panic=abort"]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "expected nested generic impl assoc const calling pure local #[track_caller] const fn to capture:\n{}\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+}
+
+#[test]
 fn ctfe_caller_location_track_caller_and_ambient_intrinsics_fail_closed_in_all_scopes() {
     // 1. Direct `Location::caller()` inside a `const` item (`--scope=crate` and
     //    `--select=selected`, including when referenced only in a `match`
@@ -349,20 +434,12 @@ pub fn selected(x: u64) -> u64 {
     //    function-pointer and non-capturing closure calls in CTFE.
     let helper_cases: &[(&str, &[u8], &str)] = &[
         (
-            "tracked_const_fn_helper",
+            "tracked_const_fn_helper_location",
             b"#[track_caller]\n\
               const fn tracked_line() -> u32 { core::panic::Location::caller().line() }\n\
               const LINE_OK: bool = tracked_line() > 0;\n\
               pub fn selected(x: u64) -> u64 { if LINE_OK { x } else { 0 } }\n",
-            "track_caller",
-        ),
-        (
-            "tracked_pure_const_fn_helper",
-            b"#[track_caller]\n\
-              const fn tracked_id(v: u64) -> u64 { v }\n\
-              const VAL: u64 = tracked_id(7);\n\
-              pub fn selected(x: u64) -> u64 { x.wrapping_add(VAL) }\n",
-            "track_caller",
+            "Location",
         ),
         (
             "untracked_const_fn_calling_location_caller",
@@ -1443,9 +1520,9 @@ pub fn helper<T: ?Sized + KnownMeta>() -> usize {
             &["caller locations depend on build paths"],
         ),
         (
-            "nested generic impl assoc const calling local #[track_caller] const fn",
+            "nested generic impl assoc const calling local #[track_caller] const fn with Location",
             br#"#[track_caller]
-const fn tracked() -> usize { 1 }
+const fn tracked() -> usize { core::panic::Location::caller().line() as usize }
 pub fn selected(x: u32) -> u32 {
     #[allow(dead_code)]
     trait Tr { const BAD: usize; }
@@ -1555,9 +1632,9 @@ pub fn selected(x: u32) -> u32 {
             &["built-in `file!()` macro is unsupported"],
         ),
         (
-            "nested generic impl assoc const calling polymorphic wrapper -> tracked()",
+            "nested generic impl assoc const calling polymorphic wrapper -> tracked Location",
             br#"#[track_caller]
-const fn tracked() -> usize { 1 }
+const fn tracked() -> usize { core::panic::Location::caller().line() as usize }
 const fn wrapper<U>() -> usize { tracked() }
 pub fn selected(x: u32) -> u32 {
     #[allow(dead_code)]
@@ -1568,12 +1645,12 @@ pub fn selected(x: u32) -> u32 {
     x
 }
 "#,
-            &["#[track_caller]", "caller locations depend on build paths"],
+            &["Location", "caller locations depend on build paths"],
         ),
         (
-            "nested generic impl assoc const calling 0-param const fn wrapper -> tracked()",
+            "nested generic impl assoc const calling 0-param const fn wrapper -> tracked Location",
             br#"#[track_caller]
-const fn tracked() -> usize { 1 }
+const fn tracked() -> usize { core::panic::Location::caller().line() as usize }
 const fn wrapper() -> usize { tracked() }
 pub fn selected(x: u32) -> u32 {
     #[allow(dead_code)]
@@ -1584,12 +1661,13 @@ pub fn selected(x: u32) -> u32 {
     x
 }
 "#,
-            &["#[track_caller]", "caller locations depend on build paths"],
+            &["Location", "caller locations depend on build paths"],
         ),
         (
-            "nested generic impl assoc const calling user #[track_caller] diverging const fn",
+            "nested generic impl assoc const calling user #[track_caller] diverging const fn with Location",
             br#"#[track_caller]
 const fn my_panic() -> ! {
+    let _ = core::panic::Location::caller();
     panic!("boom")
 }
 pub fn selected(x: u32) -> u32 {
@@ -1601,7 +1679,7 @@ pub fn selected(x: u32) -> u32 {
     x
 }
 "#,
-            &["#[track_caller]", "caller locations depend on build paths"],
+            &["Location", "caller locations depend on build paths"],
         ),
     ];
     for &(label, src, needles) in bad_cases {

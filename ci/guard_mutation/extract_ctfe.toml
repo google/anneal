@@ -43,16 +43,60 @@ expected_baseline_diagnostic = "type_id"
 guard_id = "ctfe_reject_non_core_track_caller"
 target_file = "trusted/rustc-capture/src/ctfe.rs"
 mode = "capture"
-description = "check_def_identity rejects non-core #[track_caller] functions reached in CTFE"
-anchor = "    if !is_exempt_core_tracked_helper(tcx, target) && def_requires_caller_location(tcx, target) {"
-replacement = "    if false && !is_exempt_core_tracked_helper(tcx, target) && def_requires_caller_location(tcx, target) {"
+description = "check_def_identity_inner rejects non-call / reified non-core #[track_caller] references in CTFE"
+anchor = """
+    if !allow_track_caller
+        && !is_exempt_core_tracked_helper(tcx, target)
+        && def_requires_caller_location(tcx, target)
+    {"""
+replacement = """
+    if false
+        && !allow_track_caller
+        && !is_exempt_core_tracked_helper(tcx, target)
+        && def_requires_caller_location(tcx, target)
+    {"""
 negative_source = """
 #[track_caller]
 const fn tracked(v: usize) -> usize { v }
-const N: usize = tracked(7);
-pub fn selected(x: usize) -> usize { x.wrapping_add(N) }
+const HAS_PTR: bool = {
+    let _f: fn(usize) -> usize = tracked;
+    true
+};
+pub fn selected(x: usize) -> usize { if HAS_PTR { x } else { 0 } }
 """
 expected_baseline_diagnostic = "#[track_caller]"
+
+[[guards]]
+guard_id = "ctfe_local_tracked_const_fn_transitive_audit"
+target_file = "trusted/rustc-capture/src/ctfe.rs"
+mode = "capture"
+description = "visit_terminator pushes crate-local #[track_caller] const fn callees onto summary.callees so unmonomorphized Location::caller() calls still fail closed"
+anchor = """
+                        scan_generic_args(
+                            self.tcx,
+                            self.owner_def,
+                            self.owner_path,
+                            callee_args,
+                            &mut self.summary,
+                        );
+                        self.summary.callees.push(BodyKey::new(callee, None));"""
+replacement = """
+                        scan_generic_args(
+                            self.tcx,
+                            self.owner_def,
+                            self.owner_path,
+                            callee_args,
+                            &mut self.summary,
+                        );
+                        let _ = callee;"""
+negative_source = """
+#[track_caller]
+const fn tracked_loc() -> usize { core::panic::Location::caller().file().len() }
+#[allow(dead_code)]
+fn generic_only<T>() { const { let _ = tracked_loc(); } }
+pub fn selected(x: u32) -> u32 { x }
+"""
+expected_baseline_diagnostic = "core::panic::Location"
 
 [[guards]]
 guard_id = "ctfe_reject_panic_location_type"
@@ -196,13 +240,13 @@ expected_baseline_diagnostic = "type_id"
 guard_id = "ctfe_static_root_ambient_audit"
 target_file = "trusted/rustc-capture/src/ctfe.rs"
 mode = "capture"
-description = "check_current_violations audits static_roots for ambient CTFE channels such as #[track_caller]"
+description = "check_current_violations audits static_roots for ambient CTFE channels such as reified #[track_caller] fn pointers"
 anchor = "            collect_bfs_violations(s, s.static_roots.iter().copied(), true, false, &mut found);"
 replacement = "            let _ = &s.static_roots;"
 negative_source = """
 #[track_caller]
 const fn tracked() -> usize { 1 }
-static S: usize = tracked();
+static S: fn() -> usize = tracked;
 pub fn selected(x: u32) -> u32 { x }
 """
 expected_baseline_diagnostic = "#[track_caller]"
