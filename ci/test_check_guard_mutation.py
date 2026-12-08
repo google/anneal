@@ -904,7 +904,7 @@ class GuardMutationUnitTests(unittest.TestCase):
         self.assertEqual(gm_chk.get("image"), "anneal-lean-lite")
         self.assertEqual(gm_chk.get("sandbox"), "nested_bwrap")
         self.assertNotIn("workdir", gm_chk)
-        self.assertNotIn("events", gm_chk)
+        self.assertEqual(gm_chk.get("events"), ["merge_group", "push"])
         self.assertEqual(
             gm_chk.get("command"),
             ["./ci/run_anneal_check.sh", "guard-mutation"],

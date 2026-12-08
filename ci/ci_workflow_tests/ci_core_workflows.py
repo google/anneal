@@ -136,26 +136,65 @@ class CiCoreWorkflowCases:
             ["./ci/scripts/check_shell_and_hooks.sh", "--require-shellcheck"],
         )
 
-        expected_anneal = (
+        expected_pr_and_trusted_anneal = (
             "anneal-structure-lint",
-            "anneal-flake-eval",
             "anneal-ci-tests",
             "anneal-clippy",
-            "anneal-sandbox-aarch64",
             "anneal-cargo-boundary",
+            "anneal-ws-meta",
+        )
+        expected_trusted_only_anneal = (
+            "anneal-flake-eval",
+            "anneal-sandbox-aarch64",
             "anneal-audit",
             "anneal-guard-mutation",
-            "anneal-ws-meta",
             "anneal-ws-test",
             "anneal-installed-smoke",
             "anneal-dogfood-full",
         )
-        for cid in expected_anneal:
+        expected_fast_pr_checks = (
+            "fmt-tools",
+            "fmt-exocrate",
+            "exocrate-test",
+            "tools-anneal-corpus-scan",
+            "tools-anneal-mir-eval",
+            "tools-anneal-statement",
+            "tools-anneal-ndjson-merge",
+            "tools-anneal-spec",
+            "tools-anneal-scaffold",
+            "tools-anneal-cpp",
+            "meta-actions",
+            "meta-githooks",
+            *expected_pr_and_trusted_anneal,
+        )
+        trusted_only_set = set(expected_trusted_only_anneal)
+        for cid in (*expected_fast_pr_checks, *expected_trusted_only_anneal):
             self.assertIn(cid, checks_by_id)
-            self.assertNotIn(
-                "events",
-                checks_by_id[cid],
-                f"{cid} must run across PR, merge_group, and push",
+        for cid, chk in checks_by_id.items():
+            if cid in trusted_only_set:
+                self.assertEqual(
+                    chk.get("events"),
+                    ["merge_group", "push"],
+                    f"{cid} must be restricted to merge_group and push",
+                )
+            else:
+                self.assertNotIn(
+                    "events",
+                    chk,
+                    f"{cid} must run across pull_request, merge_group, and push",
+                )
+            effective_events = chk.get(
+                "events", ["pull_request", "merge_group", "push"]
+            )
+            self.assertIn(
+                "merge_group",
+                effective_events,
+                f"{cid} must remain enforced on merge_group",
+            )
+            self.assertIn(
+                "push",
+                effective_events,
+                f"{cid} must remain enforced on push",
             )
 
         expected_bwrap_images = {
