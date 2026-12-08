@@ -2162,6 +2162,21 @@ impl Body {
                             ) if **inner1 == Ty::Int(*int_ty) && **inner2 == Ty::Int(*int_ty)
                         ) && dst_ty == Ty::Bool => {}
                         (
+                            CoreCallOp::RefIntOrdCmp { int_ty },
+                            [
+                                Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: pt1,
+                                },
+                                Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: pt2,
+                                },
+                            ],
+                        ) if **pt1 == Ty::Int(*int_ty)
+                            && **pt2 == Ty::Int(*int_ty)
+                            && dst_ty == Ty::Ordering => {}
+                        (
                             CoreCallOp::UnitPartialEq { .. },
                             [
                                 Ty::Ref { pointee: pt1, .. },
@@ -3088,6 +3103,7 @@ impl Body {
                         | CoreCallOp::BoxClone
                         | CoreCallOp::PanicAbort
                         | CoreCallOp::RefIntPartialEq { .. }
+                        | CoreCallOp::RefIntOrdCmp { .. }
                         | CoreCallOp::UnitPartialEq { .. } => {}
                     }
                     for a in args {

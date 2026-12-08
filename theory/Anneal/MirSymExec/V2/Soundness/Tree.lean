@@ -76,7 +76,7 @@ private theorem execCoreCallOpWithMemOutcome_of_pure {m : MemoryState}
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
   | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _
   | tryBranchResult _ _ | tryBranchOption _ | fromResidualResult _ _
-  | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _
+  | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
   | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
@@ -109,7 +109,7 @@ private theorem coreCallOperandsAdmittedV2_of_symSupported
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
   | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _
   | tryBranchResult _ _ | tryBranchOption _ | fromResidualResult _ _
-  | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _
+  | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
   | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref

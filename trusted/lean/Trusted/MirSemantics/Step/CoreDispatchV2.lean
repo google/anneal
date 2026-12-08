@@ -736,7 +736,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .optionIsSome _
   | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
-  | .defaultVal _ | .refIntPartialEq _ _ _ | .unitPartialEq _
+  | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
+  | .unitPartialEq _
   | .scalarClone _ | .vecNew _
   | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve

@@ -1199,6 +1199,12 @@ reason = "tier1_candidate"
 note = "Pure PartialEq helper; candidate for Tier-1 0-TCB MIR lowering."
 
 [[excluded]]
+lean_ctor = "refIntOrdCmp"
+rust_variant = "RefIntOrdCmp"
+reason = "tier1_candidate"
+note = "Pure primitive integer Ord::cmp helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
 lean_ctor = "unitPartialEq"
 rust_variant = "UnitPartialEq"
 reason = "tier1_candidate"

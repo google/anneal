@@ -426,6 +426,23 @@ fn sysroot_special_call<'tcx>(
                 _ => false,
             };
     }
+    if is_it(sym::ord_cmp_method) && inst.args.is_empty() {
+        let sig = tcx.fn_sig(imp).instantiate_identity().skip_binder();
+        return matches!(
+            sig.inputs(),
+            [a, b]
+                if matches!(
+                    (a.kind(), b.kind()),
+                    (
+                        ty::Ref(_, ta, Mutability::Not),
+                        ty::Ref(_, tb, Mutability::Not),
+                    ) if *ta == *tb && matches!(ta.kind(), ty::Int(_) | ty::Uint(_))
+                )
+        ) && matches!(
+            *sig.output().kind(),
+            ty::Adt(adt, args) if is_ordering_enum(tcx, adt, args)
+        );
+    }
     is_it(sym::default_fn)
         && inst.args.is_empty()
         && matches!(

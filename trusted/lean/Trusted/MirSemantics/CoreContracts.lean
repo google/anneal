@@ -566,6 +566,26 @@ noncomputable def loadRefIntV2 (m : MemoryState) (w : IntWidth) (s : Bool)
           | .ok _ => .error .undefined
       | .ok _ => .error .undefined
 
+/-- Validate and dereference a `&int(w, s)` argument of
+`CoreCallOp.refIntOrdCmp` (`library/core/src/cmp.rs:2008-2012,2080`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "impl const Ord for $t {
+>     #[inline]
+>     fn cmp(&self, other: &Self) -> Ordering {
+>         crate::intrinsics::three_way_compare(*self, *other)
+>     }
+> }" -/
+noncomputable def loadIntRefV2 (m : MemoryState) (w : IntWidth) (s : Bool)
+    (p : PtrVal) : Except FaultKind Val :=
+  match p.allocId with
+  | none => .error .undefined
+  | some aid =>
+    match loadIndirectV2 m (.int w s) ⟨aid, p.offsetBytes.toNat⟩ with
+    | .error k => .error k
+    | .ok (some (.scalar sv)) => .ok (.scalar sv)
+    | .ok _ => .error .undefined
+
 /-- Validate a by-value payload crossing a `Try::branch` or
 `FromResidual::from_residual` call boundary: embedded references and heap
 handles must satisfy `refsValidInMem`, and active mutable/owned byte spans
@@ -1103,6 +1123,20 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       | _, .error k => .error k
       | .ok v1, .ok v2 =>
         match evalBinOp (if isNe then .ne else .eq) v1 v2 with
+        | .error k => .error k
+        | .ok res => .ok (res, m)
+  | .refIntOrdCmp w s,
+      [(.ref .shared (.int lw ls), .ptr p1),
+       (.ref .shared (.int rw rs), .ptr p2)] =>
+    if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) ||
+        !(s == rs) || !MirTy.beq dstTy .ordering then
+      .error .unsupported
+    else
+      match loadIntRefV2 m w s p1, loadIntRefV2 m w s p2 with
+      | .error k, _ => .error k
+      | _, .error k => .error k
+      | .ok v1, .ok v2 =>
+        match evalBinOp .cmp v1 v2 with
         | .error k => .error k
         | .ok res => .ok (res, m)
   | .unitPartialEq isNe,

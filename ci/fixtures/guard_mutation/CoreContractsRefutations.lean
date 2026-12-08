@@ -199,6 +199,58 @@ theorem refute_core_contracts_ref_int_partial_eq_second_arg :
      | _ => False) :=
   ⟨trivial, trivial⟩
 
+/-- Guard `core_contracts_ref_int_ord_cmp_second_arg`:
+`CoreCallOp.refIntOrdCmp` validates and reads the second `&int` argument,
+faulting `.undefined` when the second argument's `&i32` is dead while
+returning `.ordering .equal` on two valid equal `&i32` references. -/
+theorem refute_core_contracts_ref_int_ord_cmp_second_arg :
+    let rI32 := MirTy.ref .shared (.int .i32 true)
+    let m : MemoryState :=
+      { allocations := [
+          { allocId := 1, alignLog2 := 2, mutability := .shared,
+            bytes := [.init 5 none, .init 0 none, .init 0 none, .init 0 none],
+            live := true },
+          { allocId := 2, alignLog2 := 2, mutability := .shared,
+            bytes := [.init 5 none, .init 0 none, .init 0 none, .init 0 none],
+            live := false }
+        ], nextAllocId := 3 }
+    (match execCoreContractOp m (.refIntOrdCmp .i32 true)
+        [(rI32, .ptr ⟨some 1, 0, .isize⟩), (rI32, .ptr ⟨some 2, 0, .isize⟩)]
+        .ordering with
+     | .error .undefined => True
+     | _ => False) ∧
+    (match execCoreContractOp m (.refIntOrdCmp .i32 true)
+        [(rI32, .ptr ⟨some 1, 0, .isize⟩), (rI32, .ptr ⟨some 1, 0, .isize⟩)]
+        .ordering with
+     | .ok (.ordering .equal, _) => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-- Guard `core_contracts_ref_int_ord_cmp_ty_match`:
+`CoreCallOp.refIntOrdCmp` fails closed with `.error .unsupported` when
+the argument integer width, signedness, or destination type disagrees with
+the operation's parameters. -/
+theorem refute_core_contracts_ref_int_ord_cmp_ty_match :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1, alignLog2 := 2, mutability := .shared,
+          bytes := [.init 5 none, .init 0 none, .init 0 none, .init 0 none],
+          live := true }],
+        nextAllocId := 2 }
+    execCoreContractOp m (.refIntOrdCmp .i32 true)
+      [(.ref .shared (.int .i32 true), .ptr ⟨some 1, 0, .isize⟩),
+       (.ref .shared (.int .i32 true), .ptr ⟨some 1, 0, .isize⟩)]
+      .bool = .error .unsupported ∧
+    execCoreContractOp m (.refIntOrdCmp .i32 true)
+      [(.ref .shared (.int .i32 false), .ptr ⟨some 1, 0, .isize⟩),
+       (.ref .shared (.int .i32 true), .ptr ⟨some 1, 0, .isize⟩)]
+      .ordering = .error .unsupported ∧
+    execCoreContractOp m (.refIntOrdCmp .i32 true)
+      [(.ref .shared (.int .i16 true), .ptr ⟨some 1, 0, .isize⟩),
+       (.ref .shared (.int .i32 true), .ptr ⟨some 1, 0, .isize⟩)]
+      .ordering = .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
 
 
 /-- Guard `core_contracts_next_power_of_two_overflow_trap`: `next_power_of_two`

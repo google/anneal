@@ -6,8 +6,8 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Verification of sysroot `Default` and `PartialEq` impl calls whose MIR is
-//! checked against the captured sysroot body.
+//! Verification of sysroot `Default`, `PartialEq`, and `Ord` impl calls
+//! whose MIR is checked against the captured sysroot body.
 
 use std::collections::BTreeMap;
 
@@ -233,6 +233,225 @@ pub(in crate::extract) fn verify_sysroot_int_partial_eq_mir<'tcx>(
         return Err(format!("{context}: expected Return terminator, got {:?}", term.kind));
     }
     Ok(())
+}
+
+/// Verify that sysroot `core`'s `<int as Ord>::cmp` `instance_mir`
+/// (`library/core/src/cmp.rs:2008-2012,2080`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) computes
+/// `three_way_compare(*self, *other)` (`mir::BinOp::Cmp`) in a single
+/// non-cleanup block.
+pub(in crate::extract) fn verify_sysroot_int_ord_cmp_mir<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    method_did: DefId,
+    ity: IntTy,
+    context: &str,
+) -> Result<()> {
+    let body = tcx.instance_mir(ty::InstanceKind::Item(method_did));
+    if body.arg_count != 2
+        || body.tainted_by_errors.is_some()
+        || body.coroutine.is_some()
+        || body.spread_arg.is_some()
+        || body.basic_blocks.len() != 1
+        || body.local_decls.len() < 3
+    {
+        return Err(format!("{context}: unexpected primitive Ord::cmp MIR shape"));
+    }
+    let expected_arg = ir::Ty::Ref {
+        mutability: ir::Mutability::Shared,
+        pointee: Box::new(ir::Ty::Int(ity)),
+    };
+    if ty(tcx, body.local_decls[mir::RETURN_PLACE].ty)? != ir::Ty::Ordering
+        || ty(tcx, body.local_decls[mir::Local::from_usize(1)].ty)? != expected_arg
+        || ty(tcx, body.local_decls[mir::Local::from_usize(2)].ty)? != expected_arg
+    {
+        return Err(format!("{context}: primitive Ord::cmp local types disagree"));
+    }
+    let entry_bb = &body.basic_blocks[mir::START_BLOCK];
+    if entry_bb.is_cleanup {
+        return Err(format!("{context}: primitive Ord::cmp entry block is cleanup"));
+    }
+    let mut temps: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut saw_cmp = false;
+    for stmt in &entry_bb.statements {
+        match &stmt.kind {
+            mir::StatementKind::Nop => {}
+            mir::StatementKind::StorageLive(l) if l.as_u32() > 2 => {
+                temps.remove(&l.as_u32());
+            }
+            mir::StatementKind::StorageDead(l) if l.as_u32() > 2 => {
+                temps.remove(&l.as_u32());
+            }
+            mir::StatementKind::Assign(assign) => {
+                let (dst, rv) = &**assign;
+                if !dst.projection.is_empty() {
+                    return Err(format!("{context}: unexpected projected assignment {dst:?}"));
+                }
+                let dst_id = dst.local.as_u32();
+                if dst_id == 0 {
+                    if saw_cmp {
+                        return Err(format!("{context}: multiple assignments to _0"));
+                    }
+                    let mir::Rvalue::BinaryOp(op, ops) = rv else {
+                        return Err(format!(
+                            "{context}: expected binary comparison into _0, got {rv:?}"
+                        ));
+                    };
+                    if *op != mir::BinOp::Cmp
+                        || deref_arg_source(&ops.0, &temps) != Some(1)
+                        || deref_arg_source(&ops.1, &temps) != Some(2)
+                    {
+                        return Err(format!(
+                            "{context}: unexpected comparison operands in primitive Ord::cmp MIR"
+                        ));
+                    }
+                    saw_cmp = true;
+                } else if dst_id > 2 {
+                    let mir::Rvalue::Use(opnd, _) = rv else {
+                        return Err(format!("{context}: unexpected temp rvalue {rv:?}"));
+                    };
+                    let Some(src_arg) = deref_arg_source(opnd, &temps) else {
+                        return Err(format!("{context}: unexpected temp source {opnd:?}"));
+                    };
+                    temps.insert(dst_id, src_arg);
+                } else {
+                    return Err(format!("{context}: unexpected assignment to argument _{dst_id}"));
+                }
+            }
+            other => {
+                return Err(format!("{context}: unexpected statement {other:?}"));
+            }
+        }
+    }
+    if !saw_cmp {
+        return Err(format!("{context}: missing comparison assignment to _0"));
+    }
+    let Some(term) = entry_bb.terminator.as_ref() else {
+        return Err(format!("{context}: missing terminator"));
+    };
+    if !matches!(term.kind, mir::TerminatorKind::Return) {
+        return Err(format!("{context}: expected Return terminator, got {:?}", term.kind));
+    }
+    Ok(())
+}
+
+/// Recognize and verify `<int as core::cmp::Ord>::cmp` for primitive integers
+/// (`i8..=i128`, `isize`, `u8..=u128`, `usize`) strictly by diagnostic item
+/// `DefId` (`sym::Ord` / `sym::ord_cmp_method`), sysroot `core` provenance,
+/// resolved impl, and `tcx.instance_mir`. Non-integer types (including `bool`,
+/// `char`, `()`, `&T`) and non-`core` impls fail closed.
+///
+/// `library/core/src/cmp.rs:980-1000,2008-2012,2080`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
+///
+/// > #[rustc_diagnostic_item = "Ord"]
+/// > pub const trait Ord:
+/// >     [const] Eq + [const] PartialOrd<Self> + PointeeSized
+/// > {
+/// >     #[rustc_diagnostic_item = "ord_cmp_method"]
+/// >     fn cmp(&self, other: &Self) -> Ordering;
+/// > }
+/// > impl const Ord for $t {
+/// >     fn cmp(&self, other: &Self) -> Ordering {
+/// >         crate::intrinsics::three_way_compare(*self, *other)
+/// >     }
+/// > }
+pub(in crate::extract) fn try_verify_sysroot_ord_cmp_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    let Some(core_crate) = sysroot_core_crate(tcx) else {
+        return Ok(None);
+    };
+    let Some(ord_trait) = tcx.get_diagnostic_item(rustc_span::sym::Ord) else {
+        return Ok(None);
+    };
+    let Some(ord_cmp) = tcx.get_diagnostic_item(rustc_span::sym::ord_cmp_method) else {
+        return Ok(None);
+    };
+    if ord_trait.is_local()
+        || ord_trait.krate != core_crate
+        || ord_cmp.is_local()
+        || ord_cmp.krate != core_crate
+    {
+        return Ok(None);
+    }
+    let is_ord_cmp = def_id == ord_cmp
+        || tcx
+            .opt_associated_item(def_id)
+            .and_then(|item| item.trait_item_def_id())
+            == Some(ord_cmp);
+    if !is_ord_cmp {
+        return Ok(None);
+    }
+    let context = "core::cmp::Ord::cmp";
+    let inst = ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args)
+        .map_err(|err| format!("{context}: failed to resolve Ord::cmp impl: {err:?}"))?
+        .ok_or_else(|| format!("{context}: unresolvable Ord::cmp impl"))?;
+    let ty::InstanceKind::Item(impl_method_did) = inst.def else {
+        return Err(format!("{context}: unexpected non-item Ord::cmp instance {:?}", inst.def));
+    };
+    if impl_method_did.is_local() || impl_method_did.krate != core_crate {
+        return Err(format!(
+            "external call to non-core/non-alloc def `{}` is unsupported",
+            tcx.def_path_str(impl_method_did)
+        ));
+    }
+    let impl_did = tcx
+        .impl_of_assoc(impl_method_did)
+        .ok_or_else(|| format!("{context}: resolved Ord::cmp method lacks parent impl"))?;
+    if tcx.associated_item(impl_method_did).trait_item_def_id() != Some(ord_cmp)
+        || tcx.impl_trait_header(impl_did).trait_ref.skip_binder().def_id != ord_trait
+    {
+        return Err(format!("{context}: resolved method does not implement core::cmp::Ord"));
+    }
+    if tcx.intrinsic(impl_method_did).is_some()
+        || tcx.generics_of(impl_method_did).count() != 0
+        || !tcx.predicates_of(impl_method_did).predicates.is_empty()
+        || !inst.args.is_empty()
+    {
+        return Err(format!(
+            "{context}: generic or intrinsic Ord::cmp impl `{}` is unsupported",
+            tcx.def_path_str(impl_method_did)
+        ));
+    }
+    codegen_attrs_for_def(tcx, impl_method_did, false)?;
+    let bound_sig = tcx.fn_sig(impl_method_did).instantiate_identity();
+    let sig = tcx
+        .try_normalize_erasing_regions(typing_env, bound_sig)
+        .map_err(|_| format!("{context}: failed to normalize Ord::cmp signature"))?
+        .skip_binder();
+    if sig.abi() != ExternAbi::Rust
+        || sig.c_variadic()
+        || sig.inputs().len() != 2
+        || ty(tcx, sig.output())? != ir::Ty::Ordering
+    {
+        return Err(format!("{context}: unexpected Ord::cmp signature {sig:?}"));
+    }
+    let in0 = ty(tcx, sig.inputs()[0])?;
+    let in1 = ty(tcx, sig.inputs()[1])?;
+    let (
+        ir::Ty::Ref {
+            mutability: ir::Mutability::Shared,
+            pointee: pt0,
+        },
+        ir::Ty::Ref {
+            mutability: ir::Mutability::Shared,
+            pointee: pt1,
+        },
+    ) = (&in0, &in1)
+    else {
+        return Err(format!("unsupported Ord::cmp types ({in0:?}, {in1:?})"));
+    };
+    let (ir::Ty::Int(ity0), ir::Ty::Int(ity1)) = (&**pt0, &**pt1) else {
+        return Err(format!("unsupported Ord::cmp types ({pt0:?}, {pt1:?})"));
+    };
+    if ity0 != ity1 {
+        return Err(format!("unsupported Ord::cmp types ({pt0:?}, {pt1:?})"));
+    }
+    verify_sysroot_int_ord_cmp_mir(tcx, impl_method_did, *ity0, context)?;
+    Ok(Some(ir::CoreCallOp::RefIntOrdCmp { int_ty: *ity0 }))
 }
 
 /// Recognize and verify `<T as core::default::Default>::default` for primitive

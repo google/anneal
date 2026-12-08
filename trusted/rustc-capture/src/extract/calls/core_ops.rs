@@ -18,7 +18,7 @@ use crate::ir::{self, IntTy, IntWidth};
 
 use super::{
     core_or_alloc_def_path, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op,
-    parse_core_num_impl_method, try_verify_sysroot_default_call,
+    parse_core_num_impl_method, try_verify_sysroot_default_call, try_verify_sysroot_ord_cmp_call,
     try_verify_sysroot_partial_eq_call,
 };
 
@@ -175,6 +175,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_partial_eq_call(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = try_verify_sysroot_ord_cmp_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
     // `Index`/`IndexMut` on slices, `PartialEq::eq` on arrays, and every

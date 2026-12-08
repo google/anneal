@@ -1616,6 +1616,48 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         )
         .is_ok()
     );
+
+    // `<int as Ord>::cmp(&int, &int) -> Ordering`.
+    let i32_ity = IntTy { width: IntWidth::I32, signed: true };
+    let i32_ty = Ty::Int(i32_ity);
+    let shared_ref = |pointee: Ty| Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(pointee),
+    };
+    let mut_ref = |pointee: Ty| Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(pointee),
+    };
+    assert!(
+        call_body(
+            Ty::Ordering,
+            vec![shared_ref(i32_ty.clone()), shared_ref(i32_ty.clone())],
+            CoreCallOp::RefIntOrdCmp { int_ty: i32_ity },
+        )
+        .is_ok()
+    );
+    for (label, dst_ty, args, op) in [
+        (
+            "ref_int_ord_cmp_mut_ref_arg",
+            Ty::Ordering,
+            vec![mut_ref(i32_ty.clone()), shared_ref(i32_ty.clone())],
+            CoreCallOp::RefIntOrdCmp { int_ty: i32_ity },
+        ),
+        (
+            "ref_int_ord_cmp_pointee_mismatch",
+            Ty::Ordering,
+            vec![shared_ref(i32_ty.clone()), shared_ref(u32_ty())],
+            CoreCallOp::RefIntOrdCmp { int_ty: i32_ity },
+        ),
+        (
+            "ref_int_ord_cmp_wrong_dst",
+            Ty::Bool,
+            vec![shared_ref(i32_ty.clone()), shared_ref(i32_ty)],
+            CoreCallOp::RefIntOrdCmp { int_ty: i32_ity },
+        ),
+    ] {
+        assert_invalid_call(label, dst_ty, args, op);
+    }
 }
 
 #[test]

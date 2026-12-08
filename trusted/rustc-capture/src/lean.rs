@@ -916,6 +916,11 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             int_ty.width.lean_name(),
             int_ty.signed
         ),
+        CoreCallOp::RefIntOrdCmp { int_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.{} {})",
+            int_ty.width.lean_name(),
+            int_ty.signed
+        ),
         CoreCallOp::UnitPartialEq { is_ne } => {
             format!("(Trusted.MirAst.CoreCallOp.unitPartialEq {is_ne})")
         }

@@ -388,7 +388,7 @@ matching `projectValFieldV2`. -/
   | .optionIsSome _ | .optionIsNone _
   | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
-  | .defaultVal _ | .refIntPartialEq _ _ _
+  | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
   | .unitPartialEq _ | .scalarClone _
   | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _

@@ -812,6 +812,7 @@ use core::ptr::{NonNull, null};
 use core::slice::{from_raw_parts, from_raw_parts_mut};
 use core::sync::atomic::AtomicUsize;
 
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)] pub enum DerivedOrder { Big, Little }
 #[derive(Copy, Clone, PartialEq, PartialOrd)] pub struct Pair { pub a: u8, pub b: u8 }
 #[derive(Copy, Clone, PartialEq, PartialOrd)] pub enum Empty {}
 pub enum OnlyEmpty { A(Empty) }
@@ -905,6 +906,8 @@ pub fn bad_ptr_null() -> *const u8 { null() } pub fn bad_atomic() -> AtomicUsize
 pub fn bad_atomic_as_ptr(a: &AtomicUsize) -> *mut usize { a.as_ptr() } pub fn bad_local_trait_gen<T: LocalTr>(x: &T) -> u8 { x.get() }
 pub fn bad_panic_fmt(x: u8) -> ! { panic!("x={x}") } pub fn bad_size_of_opt_ptr() -> usize { size_of::<Option<*const u8>>() }
 pub fn bad_size_of_range() -> usize { size_of::<Range<usize>>() } pub fn bad_non_triv_resize() -> usize { let mut v = Vec::new(); v.resize(1, NonTriv(0)); v.len() }
+pub fn ok_int_ord_cmp(a: &i16, b: &i16) -> core::cmp::Ordering { core::cmp::Ord::cmp(a, b) }
+pub fn bad_char_ord_cmp(a: &char, b: &char) -> core::cmp::Ordering { core::cmp::Ord::cmp(a, b) }
 pub fn bad_empty_ne(a: Empty, b: Empty) -> bool { a != b } pub fn bad_empty_ref_eq(a: &Empty, b: &Empty) -> bool { a == b }
 pub fn bad_empty_ref_ne(a: &Empty, b: &Empty) -> bool { a != b } pub fn bad_empty_lt(a: Empty, b: Empty) -> bool { a < b }
 pub fn bad_empty_opt_is_none(o: &Option<Empty>) -> bool { o.is_none() }
@@ -915,9 +918,18 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
+    let derived_ord = rep
+        .functions
+        .iter()
+        .find(|f| f.def_path.contains("DerivedOrder") && f.def_path.ends_with("::cmp"))
+        .unwrap_or_else(|| {
+            let paths: Vec<_> = rep.functions.iter().map(|f| f.def_path.as_str()).collect();
+            panic!("missing DerivedOrder::cmp in {paths:?}")
+        });
+    assert!(derived_ord.direct_admissible, "{derived_ord:?}");
     assert!(get("ok_rec_ref_partial_eq_ne").transitive_admissible);
     let ord_callees = &get("ok_partial_ord_and_ref_eq").intra_crate_callees;
     assert!(
@@ -987,7 +999,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
         (sb, "bad_from_raw bad_from_raw_mut bad_slice_as_ptr bad_slice_as_mut_ptr"),
         ("core_ptr_ops_unmodeled", "bad_ptr_null bad_nonnull_as_ptr bad_ptr_cast_str"),
         ("std_atomics_and_threads", "bad_atomic bad_atomic_as_ptr"),
-        (eb, "bad_size_of_opt_ptr bad_size_of_range bad_non_triv_resize"),
+        (eb, "bad_size_of_opt_ptr bad_size_of_range bad_non_triv_resize bad_char_ord_cmp"),
         (
             eb,
             "bad_zeroed_vec bad_zeroed_opt_box bad_zeroed_tuple bad_size_of_val_range bad_size_of_val_ptr",

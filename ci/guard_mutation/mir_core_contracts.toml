@@ -887,6 +887,41 @@ sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "core_contracts_ref_int_ord_cmp_second_arg"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "CoreCallOp.refIntOrdCmp validates and reads the second &int arg"
+anchor = '''
+      match loadIntRefV2 m w s p1, loadIntRefV2 m w s p2 with
+      | .error k, _ => .error k
+      | _, .error k => .error k'''
+replacement = '''
+      match loadIntRefV2 m w s p1, loadIntRefV2 m w s p1 with
+      | .error k, _ => .error k
+      | _, .error k => .error k'''
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_ref_int_ord_cmp_second_arg"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_ref_int_ord_cmp_ty_match"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "CoreCallOp.refIntOrdCmp checks integer width, signedness, and Ordering destination"
+anchor = '''
+    if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) ||
+        !(s == rs) || !MirTy.beq dstTy .ordering then
+      .error .unsupported'''
+replacement = '''
+    if false then
+      .error .unsupported'''
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_ref_int_ord_cmp_ty_match"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "core_contracts_unit_partial_eq_validates_refs"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"

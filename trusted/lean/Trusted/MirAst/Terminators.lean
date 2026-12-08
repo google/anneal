@@ -192,7 +192,8 @@ Every other external `Call` remains `.unsupported`.
   `.numOverflowingAdd`, `.numOverflowingSub`, `.numOverflowingMul`,
   `.nonZeroGet`, `.nonZeroNew`, `.nonZeroNewUnchecked`, `.cmpMin`, `.cmpMax`,
   `.memReplace`, `.optionIsSome`, `.optionIsNone`, `.optionTake`,
-  `.optionUnwrap`, `.defaultVal`, `.refIntPartialEq`, and `.unitPartialEq`
+  `.optionUnwrap`, `.defaultVal`, `.refIntPartialEq`, `.refIntOrdCmp`, and
+  `.unitPartialEq`
   model the corresponding `core` slice, scalar, `NonZero`, `cmp`, `default`,
   `mem`, and `Option` operations (`Trusted.MirSemantics.CoreContracts`).
 - `.tryBranchResult ok err` and `.tryBranchOption inner` are
@@ -296,6 +297,7 @@ inductive CoreCallOp where
   | fromResidualOption (inner : MirTy)
   | defaultVal (ty : MirTy)
   | refIntPartialEq (width : IntWidth) (signed : Bool) (isNe : Bool)
+  | refIntOrdCmp (width : IntWidth) (signed : Bool)
   | unitPartialEq (isNe : Bool)
   | ptrAdd (mutability : Mutability) (pointee : MirTy)
   | ptrIsNull (mutability : Mutability) (pointee : MirTy)

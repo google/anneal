@@ -216,6 +216,11 @@ pub enum CoreCallOp {
         int_ty: IntTy,
         is_ne: bool,
     },
+    /// `<int as core::cmp::Ord>::cmp(&self, other: &Self) -> Ordering` for
+    /// primitive integers (`i8..=i128`, `isize`, `u8..=u128`, `usize`).
+    RefIntOrdCmp {
+        int_ty: IntTy,
+    },
     UnitPartialEq {
         is_ne: bool,
     },
@@ -618,6 +623,7 @@ impl Terminator {
                     | CoreCallOp::BoxDerefMut
                     | CoreCallOp::BoxClone
                     | CoreCallOp::RefIntPartialEq { .. }
+                    | CoreCallOp::RefIntOrdCmp { .. }
                     | CoreCallOp::UnitPartialEq { .. } => 1,
                 };
                 1 + op_nodes + args.iter().map(Operand::ast_nodes).sum::<usize>() + dst.ast_nodes()

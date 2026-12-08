@@ -97,6 +97,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .fromResidualOption _ => false
   | .defaultVal _ => false
   | .refIntPartialEq _ _ _ => false
+  | .refIntOrdCmp _ _ => false
   | .unitPartialEq _ => false
   | .scalarClone _ => false
   | .ptrAdd _ _ => true
@@ -593,7 +594,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | optionIsSome _ | optionIsNone _
   | optionTake _ | optionUnwrap _ | tryBranchResult _ _
   | tryBranchOption _ | fromResidualResult _ _ | fromResidualOption _
-  | defaultVal _ | refIntPartialEq _ _ _
+  | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
   | unitPartialEq _ | scalarClone _
   | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _

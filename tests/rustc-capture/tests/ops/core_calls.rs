@@ -925,3 +925,125 @@ fn refuses_unsupported_core_scalar_ops() {
         fixture.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn profile_v2_captures_ref_int_ord_cmp_and_derived_order() {
+    // Mirrors `zerocopy`'s `<byteorder::Order as core::cmp::Ord>::cmp` and
+    // `<byteorder::Order as core::cmp::PartialOrd>::partial_cmp` (where
+    // `#[derive(Ord)]` lowers to `<isize as Ord>::cmp` on discriminants), plus
+    // direct `<int as core::cmp::Ord>::cmp` across all 12 primitive integer
+    // types (`i8..=i128`, `isize`, `u8..=u128`, `usize`).
+    let fixture = Capture::new(
+        b"use core::cmp::Ordering;\n\
+          #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]\n\
+          pub enum Order { BigEndian, LittleEndian }\n\
+          pub fn ord_i8(a: &i8, b: &i8) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_i16(a: &i16, b: &i16) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_i32(a: &i32, b: &i32) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_i64(a: &i64, b: &i64) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_i128(a: &i128, b: &i128) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_isize(a: &isize, b: &isize) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_u8(a: &u8, b: &u8) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_u16(a: &u16, b: &u16) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_u32(a: &u32, b: &u32) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_u64(a: &u64, b: &u64) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_u128(a: &u128, b: &u128) -> Ordering { core::cmp::Ord::cmp(a, b) }\n\
+          pub fn ord_usize(a: &usize, b: &usize) -> Ordering { core::cmp::Ord::cmp(a, b) }\n",
+    );
+    let out = fixture.command().args(["--scope=crate"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "primitive Ord::cmp and derived Order::cmp/partial_cmp should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.i8 true",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.i16 true",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.i32 true",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.i64 true",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.i128 true",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.isize true",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.i8 false",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.i16 false",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.i32 false",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.i64 false",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.i128 false",
+        "Trusted.MirAst.CoreCallOp.refIntOrdCmp Trusted.MirAst.IntWidth.isize false",
+    ] {
+        assert!(lean.contains(needle), "missing {needle:?} in:\n{lean}");
+    }
+    let cap: Value = serde_json::from_slice(
+        &std::fs::read(fixture.output.join("capture.json")).unwrap(),
+    )
+    .unwrap();
+    let bodies = cap["program"]["bodies"].as_array().expect("bodies array");
+    let order_cmp = bodies
+        .iter()
+        .find(|b| {
+            let id = b["identity"].as_str().unwrap_or("");
+            id.contains("Order") && id.ends_with("::cmp")
+        })
+        .expect("missing captured <Order as core::cmp::Ord>::cmp body");
+    assert!(
+        order_cmp["blocks"].as_array().expect("blocks").iter().any(|blk| {
+            blk["terminator"]["kind"] == "core_call"
+                && blk["terminator"]["op"]["kind"] == "ref_int_ord_cmp"
+        }),
+        "<Order as Ord>::cmp must call ref_int_ord_cmp: {order_cmp}"
+    );
+    assert!(
+        bodies.iter().any(|b| {
+            let id = b["identity"].as_str().unwrap_or("");
+            id.contains("Order") && id.ends_with("::partial_cmp")
+        }),
+        "missing captured <Order as core::cmp::PartialOrd>::partial_cmp body"
+    );
+}
+
+#[test]
+fn profile_v2_refuses_non_int_sysroot_ord_cmp() {
+    let refused_cases: &[(&str, &[u8], &str)] = &[
+        (
+            "char_ord_cmp",
+            b"pub fn selected(a: &char, b: &char) -> core::cmp::Ordering {\n\
+                  core::cmp::Ord::cmp(a, b)\n\
+              }\n",
+            "unsupported Ord::cmp types",
+        ),
+        (
+            "bool_ord_cmp",
+            b"pub fn selected(a: &bool, b: &bool) -> core::cmp::Ordering {\n\
+                  core::cmp::Ord::cmp(a, b)\n\
+              }\n",
+            "unsupported Ord::cmp types",
+        ),
+        (
+            "unit_ord_cmp",
+            b"pub fn selected(a: &(), b: &()) -> core::cmp::Ordering {\n\
+                  core::cmp::Ord::cmp(a, b)\n\
+              }\n",
+            "unsupported Ord::cmp types",
+        ),
+        (
+            "ref_ref_i32_ord_cmp",
+            b"pub fn selected(a: &i32, b: &i32) -> core::cmp::Ordering {\n\
+                  core::cmp::Ord::cmp(&a, &b)\n\
+              }\n",
+            "generic or intrinsic Ord::cmp impl",
+        ),
+    ];
+    for (name, source, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
