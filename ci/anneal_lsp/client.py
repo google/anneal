@@ -492,6 +492,8 @@ class LspProcess:
                 cmd, cwd=str(cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, start_new_session=True,
             )
+        self._stdin: Any = self.proc.stdin
+        self._stdout: Any = self.proc.stdout
         if self._raw_stdout_fd() is not None:
             self._wake_r, self._wake_w = os.pipe()
         self._read_thread = threading.Thread(target=self._read_loop, daemon=True)
@@ -501,7 +503,7 @@ class LspProcess:
         return not self._closed and not self._broken_stdin and self.proc.poll() is None
 
     def _raw_stdout_fd(self) -> int | None:
-        out = self.proc.stdout
+        out = self._stdout
         if out is None or os.name != "posix":
             return None
         try:
@@ -619,7 +621,7 @@ class LspProcess:
             if fd is not None and self._wake_r is not None:
                 self._read_loop_fd(fd, self._wake_r)
             else:
-                out = self.proc.stdout
+                out = self._stdout
                 assert out is not None
                 self._read_loop_stream(out)
         except Exception:
@@ -642,9 +644,9 @@ class LspProcess:
 
     def _close_streams(self, *, wait_reader: threading.Thread | None = None) -> None:
         with self._id_lock:
-            stdin, stdout = self.proc.stdin, self.proc.stdout
+            stdin, stdout = self._stdin, self._stdout
             wr, ww = self._wake_r, self._wake_w
-            self.proc.stdin, self.proc.stdout = None, None
+            self._stdin, self._stdout = None, None
             self._wake_r, self._wake_w = None, None
         self._close_one_stream(stdin)
         for pfd in (wr, ww):
@@ -679,7 +681,7 @@ class LspProcess:
         frame = f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii") + raw
         with self._write_lock:
             with self._id_lock:
-                stdin = self.proc.stdin
+                stdin = self._stdin
             if not self.is_alive() or stdin is None:
                 raise RuntimeError("LSP process is not running")
             try:
@@ -745,8 +747,8 @@ class LspProcess:
             self._closed = True
             self._fail_pending()
             with self._id_lock:
-                stdin = self.proc.stdin
-                self.proc.stdin = None
+                stdin = self._stdin
+                self._stdin = None
             self._close_one_stream(stdin)
             self._terminate_child()
             self._wake_reader()

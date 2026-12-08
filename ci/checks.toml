@@ -879,6 +879,33 @@ env = { WS_META_SHARD_SPEC = "${matrix.shard}" }
 matrix = { shard = ["1/2", "2/2"] }
 
 [[checks]]
+id = "anneal-rustc-capture-ops"
+image = "anneal-tc"
+sandbox = "nested_bwrap"
+runner = "ubuntu-24.04"
+inputs = [
+  { kind = "cargo_workspace", manifest_path = "Cargo.toml" },
+  { kind = "glob", include = [
+    "flake.nix",
+    "flake.lock",
+    ".config/nextest.toml",
+    "trusted/root-manifest.sha256",
+    "trusted/lean/Trusted/MirAst.lean",
+    "trusted/lean/Trusted/MirAst/**",
+    "ci/run_anneal_check.sh",
+    "ci/check_bundle_tree.py",
+    "ci/anneal_ci_lib.py",
+    "ci/workflow_yaml.py",
+  ], exclude = [
+    "target/**",
+  ] },
+  { kind = "glob", include = [
+    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
+  ] },
+]
+command = ["./ci/run_anneal_check.sh", "rustc-capture-ops"]
+
+[[checks]]
 id = "anneal-ws-test"
 image = "anneal-tc"
 sandbox = "nested_bwrap"

@@ -1245,6 +1245,20 @@ pub fn diff_receipts(
                 "native-library directive admission changed",
             );
         }
+        if b.experimental_tree_borrows != h.experimental_tree_borrows {
+            push(
+                &mut changes,
+                if h.experimental_tree_borrows { DiffTier::TierA } else { DiffTier::TierB },
+                "configuration.experimental_tree_borrows",
+                b.experimental_tree_borrows.to_string(),
+                h.experimental_tree_borrows.to_string(),
+                if h.experimental_tree_borrows {
+                    "experimental Tree Borrows Profile v3 enabled in head"
+                } else {
+                    "experimental Tree Borrows Profile v3 disabled in head"
+                },
+            );
+        }
         if b.mir_preserve_ub != h.mir_preserve_ub {
             push(
                 &mut changes,

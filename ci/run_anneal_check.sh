@@ -11,7 +11,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 <flake-eval|ci-tests|structure-lint|clippy|sandbox|cargo-boundary|audit|guard-mutation|ws-meta|ws-test|installed-smoke|dogfood-full>" >&2
+  echo "usage: $0 <flake-eval|ci-tests|structure-lint|clippy|sandbox|cargo-boundary|audit|guard-mutation|ws-meta|rustc-capture-ops|ws-test|installed-smoke|dogfood-full>" >&2
   exit 2
 fi
 
@@ -24,7 +24,7 @@ fi
 check_timeout_secs() {
   case "$1" in
     ws-test|audit|installed-smoke|dogfood-full|guard-mutation) echo 2700 ;;
-    clippy|flake-eval|ci-tests|structure-lint|sandbox|cargo-boundary|ws-meta) echo 1800 ;;
+    clippy|flake-eval|ci-tests|structure-lint|sandbox|cargo-boundary|ws-meta|rustc-capture-ops) echo 1800 ;;
     *) echo 1800 ;;
   esac
 }
@@ -982,6 +982,33 @@ case "$MODE" in
         --allow-anneal-unstable=refinement >/dev/null
       rm -rf "$STANDALONE_VERIFY_DIR"
     fi
+    ;;
+
+  rustc-capture-ops)
+    # Run `tests/rustc-capture/tests/typed_capture.rs` (all `tests/ops/*`
+    # capture and negative refusal suites) on Tier-A PR CI so newly admitted
+    # MIR constructs never surprise Tier-B merge-queue runs with stale refusal
+    # tests.
+    verify_bwrap_sandbox
+    INSTALL_CACHE="${SCRATCH_ROOT}/anneal-rustc-capture-ops-toolchain"
+    INSTALL_ROOT="$INSTALL_CACHE/anneal/toolchain/extracted"
+    rm -rf "$INSTALL_CACHE"
+    mkdir -p "$INSTALL_ROOT"
+    LEAN_TC="$(readlink -f /opt/anneal-nix/lean-toolchain)"
+    cp -r "$LEAN_TC" "$INSTALL_ROOT/lean"
+    chmod -R u+w "$INSTALL_ROOT/lean"
+    apply_bundle_env --cache-root "$INSTALL_CACHE" --root "$INSTALL_ROOT" --lean-only
+    RUST_TC="$(readlink -f /opt/anneal-nix/rust-toolchain)"
+    export XDG_CACHE_HOME="$INSTALL_CACHE"
+    export ANNEAL_LEAN="$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean"
+    export ANNEAL_SYSROOT="$RUST_TC"
+    export ANNEAL_TEST_RUST_SYSROOT="$RUST_TC"
+    export LD_LIBRARY_PATH="$RUST_TC/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export RUSTFLAGS="-Lnative=$RUST_TC/lib -Clink-arg=-Wl,-rpath,$RUST_TC/lib"
+    cargo nextest run --locked --offline -p anneal-rustc-capture-tests \
+      "${FULL_OPT_ARGS[@]}" \
+      --no-fail-fast --failure-output immediate \
+      --test typed_capture
     ;;
 
   ws-test)

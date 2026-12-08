@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -765,10 +766,12 @@ params = [
         )
         self.assertEqual(errs, [])
         by_id = {s.id: s for s in specs}
+        planned_ptr = dataclasses.replace(by_id["ptr_offset"], status="planned")
+        planned_alloc = dataclasses.replace(by_id["vec_new"], status="planned")
         with tempfile.TemporaryDirectory() as td:
             core_p = Path(td) / "core_stub.toml"
             core_p.write_text(
-                gen.render_guard_stub(by_id["ptr_offset"]) + "\n",
+                gen.render_guard_stub(planned_ptr) + "\n",
                 encoding="utf-8",
             )
             core_guards = cgm._load_shard_file(core_p, cgm.MirSemanticsGuard)
@@ -780,7 +783,7 @@ params = [
 
             alloc_p = Path(td) / "alloc_stub.toml"
             alloc_p.write_text(
-                gen.render_guard_stub(by_id["vec_new"]) + "\n",
+                gen.render_guard_stub(planned_alloc) + "\n",
                 encoding="utf-8",
             )
             alloc_guards = cgm._load_shard_file(alloc_p, cgm.MirSemanticsGuard)
@@ -791,7 +794,7 @@ params = [
             )
 
         dry_text = gen.format_dry_run_text(
-            gen.generate_boilerplate([by_id["ptr_offset"]])
+            gen.generate_boilerplate([planned_ptr])
         )
         self.assertIn(
             "## ci/guard_mutation/*.toml (planned stubs; see per-stub Target shard)",

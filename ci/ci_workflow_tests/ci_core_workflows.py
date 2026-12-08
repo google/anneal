@@ -142,6 +142,7 @@ class CiCoreWorkflowCases:
             "anneal-clippy",
             "anneal-cargo-boundary",
             "anneal-ws-meta",
+            "anneal-rustc-capture-ops",
         )
         expected_trusted_only_anneal = (
             "anneal-flake-eval",
@@ -203,6 +204,7 @@ class CiCoreWorkflowCases:
             "anneal-audit": "anneal-audit-lite",
             "anneal-guard-mutation": "anneal-lean-lite",
             "anneal-ws-meta": "anneal-tc",
+            "anneal-rustc-capture-ops": "anneal-tc",
             "anneal-ws-test": "anneal-tc",
             "anneal-installed-smoke": "anneal-tc",
             "anneal-dogfood-full": "anneal-tc",
@@ -1014,6 +1016,7 @@ class CiCoreWorkflowCases:
             "sandbox)",
             "audit)",
             "ws-meta)",
+            "rustc-capture-ops)",
             "ws-test)",
             "installed-smoke)",
             "dogfood-full)",

@@ -713,13 +713,12 @@ theorem_name = "refute_qualified"
             for idx, name in enumerate([
                 "gen_stdlib_intrinsics.py",
                 "check_taxonomy_lockstep.py",
-                "generate_semantics_profile_card.py",
                 "audit_rustc_workarounds.py",
                 "check_fast_manifest_hygiene.py",
             ]):
                 body = (
                     "import sys\nsys.exit(1 if "
-                    + ("True" if idx == 2 else "False")
+                    + ("True" if idx == 1 else "False")
                     + " else 0)\n"
                 )
                 _write_file(trusted_ci / name, body)
@@ -732,10 +731,10 @@ theorem_name = "refute_qualified"
                 ci_dir=trusted_ci,
             )
             self.assertEqual(rc, 1, rep)
-            self.assertEqual(len(rep["lockstep"]), 5)
+            self.assertEqual(len(rep["lockstep"]), 4)
             self.assertEqual(
                 [e["code"] for e in rep["errors"]],
-                ["lockstep_generate_semantics_profile_card_failed"],
+                ["lockstep_check_taxonomy_lockstep_failed"],
             )
 
     def test_lockstep_working_tree_and_head_archive_isolation(self) -> None:

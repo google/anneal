@@ -275,3 +275,54 @@ fn capture_manifest_schema_config_and_source_binding_rejections() {
     }
     assert!(!e.0.path().join("lean.ran").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn capture_experimental_tree_borrows_opt_in_forwards_flag_and_authenticates_v3() {
+    let e = Cap::new();
+    let sc = r#"{"kind":"selected_unit","roots":["id"]}"#;
+    let diff = "capture differs from the requested compilation or scope";
+    let ok = (0, r#"{"status":"captured"}"#, "");
+    let tb_flags = &["--select", "id", "--experimental-tree-borrows"];
+
+    // When opted into `--experimental-tree-borrows`, Profile v1/v2 captures
+    // fail closed as unsupported MIR profile versions.
+    for v in [0, 1, 2, 4] {
+        e.chk(
+            Route::Direct,
+            tb_flags,
+            &Cap::json(5, true, v, r#","experimental_tree_borrows":true"#, sc, ""),
+            ok,
+            (2, "tool_failed", &format!("unsupported captured MIR profile version {v}")),
+        );
+    }
+    let forwarded = std::fs::read_to_string(e.0.path().join("args")).unwrap();
+    assert!(
+        forwarded.lines().any(|arg| arg == "--experimental-tree-borrows"),
+        "expected --experimental-tree-borrows in capture argv:\n{forwarded}"
+    );
+
+    // Profile v3 without `configuration.experimental_tree_borrows = true`
+    // (either omitted or false) fails closed.
+    for cfg in ["", r#","experimental_tree_borrows":false"#] {
+        e.chk(
+            Route::Direct,
+            tb_flags,
+            &Cap::json(5, true, 3, cfg, sc, ""),
+            ok,
+            (2, "tool_failed", diff),
+        );
+    }
+
+    // Profile v3 with matching `configuration.experimental_tree_borrows = true`
+    // crosses the capture authentication gate (then fails downstream on missing
+    // `Captured.lean` because the stub capture does not emit Lean files).
+    e.chk(
+        Route::Direct,
+        tb_flags,
+        &Cap::json(5, true, 3, r#","experimental_tree_borrows":true"#, sc, ""),
+        ok,
+        (2, "tool_failed", "No such file or directory"),
+    );
+    assert!(!e.0.path().join("lean.ran").exists());
+}

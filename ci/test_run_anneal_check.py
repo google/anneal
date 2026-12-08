@@ -1617,6 +1617,7 @@ class ModeTimeoutTests(unittest.TestCase):
         "sandbox": 1800,
         "cargo-boundary": 1800,
         "ws-meta": 1800,
+        "rustc-capture-ops": 1800,
         "structure-lint": 1800,
     }
     FUNCTIONS = ("check_timeout_secs", "report_sigterm", "reexec_under_timeout")

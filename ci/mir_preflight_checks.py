@@ -1460,19 +1460,24 @@ def check_lockstep_suite(
                     ),
                 ],
             ),
-            (
-                "generate_semantics_profile_card",
-                "ci/generate_semantics_profile_card.py",
-                [
-                    sys.executable,
-                    "-I",
-                    "-B",
-                    str(trusted_ci / "generate_semantics_profile_card.py"),
-                    "--check",
-                    "--repo-root",
-                    str(scan_dir),
-                ],
-            ),
+            # FIXME: Temporarily disabled during the MIR completeness sprint so
+            # `docs/semantics/PROFILE_CARD.md` stays intentionally frozen
+            # without causing per-PR rebase churn across parallel MIR PRs.
+            # Re-enable and regenerate `docs/semantics/PROFILE_CARD.md` after
+            # the sprint.
+            # (
+            #     "generate_semantics_profile_card",
+            #     "ci/generate_semantics_profile_card.py",
+            #     [
+            #         sys.executable,
+            #         "-I",
+            #         "-B",
+            #         str(trusted_ci / "generate_semantics_profile_card.py"),
+            #         "--check",
+            #         "--repo-root",
+            #         str(scan_dir),
+            #     ],
+            # ),
             (
                 "audit_rustc_workarounds",
                 "ci/audit_rustc_workarounds.py",

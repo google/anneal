@@ -139,6 +139,7 @@ fn build_batch_unit_args(
         proof_dir: None,
         panic: None,
         overflow_checks: false,
+        experimental_tree_borrows: false,
         select: Vec::new(),
         instantiate: Vec::new(),
         exclude_trait: Vec::new(),
@@ -1204,6 +1205,7 @@ pub struct VerifyArgs {
             "proof_dir",
             "panic",
             "overflow_checks",
+            "experimental_tree_borrows",
             "select",
             "instantiate",
             "exclude_trait",
@@ -1227,6 +1229,7 @@ pub struct VerifyArgs {
             "proof_dir",
             "panic",
             "overflow_checks",
+            "experimental_tree_borrows",
             "select",
             "instantiate",
             "exclude_trait",
@@ -1266,6 +1269,10 @@ pub struct VerifyArgs {
     /// capture.
     #[arg(long, requires = "manifest_path", conflicts_with = "request")]
     overflow_checks: bool,
+    /// Opt into experimental MIR Profile v3 Tree Borrows capture
+    /// (`mir_profile_version = 3`).
+    #[arg(long, requires = "manifest_path", conflicts_with = "request")]
+    experimental_tree_borrows: bool,
     /// Select a function by its compiler path; omit to require the whole crate.
     #[arg(long, requires = "manifest_path", conflicts_with = "request")]
     select: Vec<String>,
@@ -1533,6 +1540,10 @@ struct RustcArgs {
     /// capture.
     #[arg(long)]
     overflow_checks: bool,
+    /// Opt into experimental MIR Profile v3 Tree Borrows capture
+    /// (`mir_profile_version = 3`).
+    #[arg(long)]
+    experimental_tree_borrows: bool,
     /// Rust edition (`2015`, `2018`, `2021`, or `2024`).
     #[arg(
         long,
@@ -1627,6 +1638,7 @@ pub struct ShardPlanArgs {
             "manifest_path",
             "panic",
             "overflow_checks",
+            "experimental_tree_borrows",
             "select",
             "instantiate",
             "assume_stub",
@@ -1646,6 +1658,10 @@ pub struct ShardPlanArgs {
     /// Cargo discovery.
     #[arg(long, requires = "manifest_path")]
     overflow_checks: bool,
+    /// Opt into experimental MIR Profile v3 Tree Borrows capture
+    /// (`mir_profile_version = 3`) for Cargo discovery.
+    #[arg(long, requires = "manifest_path")]
+    experimental_tree_borrows: bool,
     /// Select a function path; omit to plan the whole crate.
     #[arg(long, requires = "manifest_path")]
     select: Vec<String>,
@@ -1928,6 +1944,7 @@ impl VerifyArgs {
                 || self.proof_dir.is_some()
                 || self.panic.is_some()
                 || self.overflow_checks
+                || self.experimental_tree_borrows
                 || !self.select.is_empty()
                 || !self.instantiate.is_empty()
                 || !self.exclude_trait.is_empty()
@@ -1939,8 +1956,9 @@ impl VerifyArgs {
                 return Err(cmd.error(
                     ErrorKind::ArgumentConflict,
                     "--request, --batch, --batch-jobs, --manifest-path, --proof-dir, parent \
-                     --panic, parent --overflow-checks, parent --select, parent --instantiate, \
-                     parent --exclude-trait, parent --assume-stub, --features, --all-features, \
+                     --panic, parent --overflow-checks, parent --experimental-tree-borrows, \
+                     parent --select, parent --instantiate, parent --exclude-trait, \
+                     parent --assume-stub, --features, --all-features, \
                      and --no-default-features cannot be used with the `rustc` subcommand",
                 ));
             }
@@ -2159,6 +2177,11 @@ struct Compilation {
     /// their encoding and digest.
     #[serde(default, skip_serializing_if = "is_false")]
     overflow_checks: bool,
+    /// Opt into experimental MIR Profile v3 Tree Borrows capture
+    /// (`mir_profile_version = 3`). Omitted when `false` so requests without
+    /// Tree Borrows keep their encoding and digest.
+    #[serde(default, skip_serializing_if = "is_false")]
+    experimental_tree_borrows: bool,
     #[serde(default = "edition")]
     edition: String,
     #[serde(default = "target")]
@@ -3247,6 +3270,7 @@ fn cargo_compilation(
     manifest_path: &Path,
     panic: Option<PanicStrategy>,
     overflow_checks: bool,
+    experimental_tree_borrows: bool,
     select: &[String],
     instantiate: &[Instantiation],
     exclude_trait: &[ExcludedTrait],
@@ -3425,6 +3449,7 @@ fn cargo_compilation(
             crate_type,
             panic: panic.unwrap_or_default(),
             overflow_checks,
+            experimental_tree_borrows,
             edition: target_meta["edition"].as_str().unwrap_or("2024").to_owned(),
             target: target(),
             cfg,
@@ -3449,6 +3474,7 @@ fn cargo_request(args: &VerifyArgs, manifest: &Path) -> Result<(Request, PathBuf
         manifest,
         args.panic,
         args.overflow_checks,
+        args.experimental_tree_borrows,
         &args.select,
         &args.instantiate,
         &args.exclude_trait,
@@ -3813,6 +3839,7 @@ fn prepare_rustc_request(
             crate_type: rustc.crate_type,
             panic: rustc.panic,
             overflow_checks: rustc.overflow_checks,
+            experimental_tree_borrows: rustc.experimental_tree_borrows,
             edition: rustc.edition.clone(),
             target: rustc.target.clone(),
             cfg: rustc.cfg.iter().cloned().collect(),
@@ -5404,6 +5431,9 @@ fn run_capture_process(
     if compilation.overflow_checks {
         command.arg("--overflow-checks");
     }
+    if compilation.experimental_tree_borrows {
+        command.arg("--experimental-tree-borrows");
+    }
     if let Some(stdlib_crate) = compilation.stdlib_crate {
         command.args(["--stdlib-crate", stdlib_crate.as_str()]);
     } else {
@@ -5451,11 +5481,17 @@ fn run_capture_process(
     let manifest = parse_capture_receipt(&capture_bytes)?;
     // Authenticate configuration and scope before compiling any authored
     // Lean. A valid theorem about another target or a narrower selection
-    // cannot satisfy this request. Default `cargo-anneal verify` requests do
-    // not pass `--experimental-tree-borrows`, so captured Profile v3 manifests
-    // and `configuration.experimental_tree_borrows` fail closed until a CLI
-    // opt-in flag is wired.
-    if !matches!(manifest.program.mir_profile_version, 1 | 2) {
+    // cannot satisfy this request. Default requests do not pass
+    // `--experimental-tree-borrows` and accept only Profile v1/v2 with
+    // `configuration.experimental_tree_borrows` omitted; opt-in requests
+    // pass `--experimental-tree-borrows` and require Profile v3 with
+    // `configuration.experimental_tree_borrows = true`.
+    let expected_profile_ok = if compilation.experimental_tree_borrows {
+        manifest.program.mir_profile_version == 3
+    } else {
+        matches!(manifest.program.mir_profile_version, 1 | 2)
+    };
+    if !expected_profile_ok {
         return Err(error(
             "tool_failed",
             "capture",
@@ -5465,6 +5501,7 @@ fn run_capture_process(
             ),
         ));
     }
+    let expected_tree_borrows = compilation.experimental_tree_borrows.then_some(json!(true));
     if !manifest.program.scope.assumed_stubs().is_empty()
         || manifest.program.scope != scope.without_assumed_stubs()
         || manifest.configuration["crate_root"]
@@ -5483,13 +5520,15 @@ fn run_capture_process(
         // a request that did not ask for it (or vice versa).
         || manifest.configuration.get("stdlib_crate").cloned()
             != compilation.stdlib_crate.map(|krate| json!(krate.as_str()))
-        // `cargo anneal verify` never passes `--extern`,
-        // `--allow-pruned-native-libraries`, or `--experimental-tree-borrows`
-        // to capture, so a capture reporting any of them does not answer this
-        // request.
+        // Capture records `experimental_tree_borrows: true` only when opted in
+        // and omits it otherwise, so Profile v3 and default captures cannot
+        // substitute for one another.
+        || manifest.configuration.get("experimental_tree_borrows").cloned() != expected_tree_borrows
+        // `cargo anneal verify` never passes `--extern` or
+        // `--allow-pruned-native-libraries` to capture, so a capture reporting
+        // either does not answer this request.
         || manifest.configuration.get("externs").is_some()
         || manifest.configuration.get("pruned_native_libraries").is_some()
-        || manifest.configuration.get("experimental_tree_borrows").is_some()
     {
         return Err(error(
             "tool_failed",
@@ -9332,6 +9371,7 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
             args.manifest_path.as_ref().unwrap(),
             args.panic,
             args.overflow_checks,
+            args.experimental_tree_borrows,
             &args.select,
             &args.instantiate,
             &[],
@@ -11100,6 +11140,7 @@ mod tests {
             proof_dir: None,
             panic: None,
             overflow_checks: false,
+            experimental_tree_borrows: false,
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
@@ -11163,6 +11204,7 @@ mod tests {
                             proof_dir: None,
                             panic: None,
                             overflow_checks: false,
+                            experimental_tree_borrows: false,
                             select: Vec::new(),
                             instantiate: Vec::new(),
                             exclude_trait: Vec::new(),
@@ -11541,6 +11583,7 @@ mod tests {
             crate_type: CrateType::Lib,
             panic: PanicStrategy::Unwind,
             overflow_checks: false,
+            experimental_tree_borrows: false,
             edition: "2024".to_owned(),
             target: target(),
             cfg: vec!["foo".to_owned()],
@@ -11605,6 +11648,7 @@ mod tests {
                 crate_type: CrateType::Lib,
                 panic: PanicStrategy::Unwind,
                 overflow_checks: false,
+                experimental_tree_borrows: false,
                 edition: "2024".to_owned(),
                 target: target(),
                 cfg: Vec::new(),
@@ -11782,6 +11826,7 @@ mod tests {
             proof_dir: None,
             panic: None,
             overflow_checks: false,
+            experimental_tree_borrows: false,
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
@@ -11846,6 +11891,7 @@ mod tests {
                 proof_dir: None,
                 panic: None,
                 overflow_checks: false,
+                experimental_tree_borrows: false,
                 select: Vec::new(),
                 instantiate: Vec::new(),
                 exclude_trait: Vec::new(),
@@ -11918,6 +11964,7 @@ mod tests {
             crate_type: CrateType::Lib,
             panic: PanicStrategy::Unwind,
             overflow_checks: false,
+            experimental_tree_borrows: false,
             edition: "2024".to_owned(),
             target: "x86_64-unknown-linux-gnu".to_owned(),
             cfg: Vec::new(),
@@ -13345,6 +13392,17 @@ mod tests {
         assert!(checked_json.contains("\"overflow_checks\": true"), "{checked_json}");
         let decoded: Request = serde_json::from_str(&checked_json).unwrap();
         assert!(decoded.compilation.overflow_checks);
+
+        // `experimental_tree_borrows` also defaults to `false` and is omitted
+        // from encoding so existing request digests are unchanged.
+        assert!(!defaulted.compilation.experimental_tree_borrows);
+        assert!(!defaulted_json.contains("experimental_tree_borrows"), "{defaulted_json}");
+        let mut tb = defaulted.clone();
+        tb.compilation.experimental_tree_borrows = true;
+        let tb_json = String::from_utf8(encoded(&tb).unwrap()).unwrap();
+        assert!(tb_json.contains("\"experimental_tree_borrows\": true"), "{tb_json}");
+        let decoded_tb: Request = serde_json::from_str(&tb_json).unwrap();
+        assert!(decoded_tb.compilation.experimental_tree_borrows);
     }
 
     #[test]
@@ -13738,6 +13796,7 @@ mod tests {
             proof_dir: None,
             panic: None,
             overflow_checks: false,
+            experimental_tree_borrows: false,
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),

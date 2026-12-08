@@ -168,7 +168,7 @@ class ScaffoldCoreCallTests(unittest.TestCase):
                 argv = [
                     "core-call", "--id", "ptr_byte_add_demo", "--lean-ctor", "ptrByteAddDemo",
                     "--rust-variant", "PtrByteAddDemo", "--category", "raw_ptr",
-                    "--rust-path", "core::ptr::const_ptr::<impl *const T>::byte_add",
+                    "--rust-path", "core::ptr::const_ptr::<impl *const T>::byte_add_demo",
                     "--rust-style", "struct", "--param", "mutability:mutability",
                     "--param", "pointee:ty", "--requires-unsafe",
                     "--repo-root", str(ro_repo), "--dry-run",

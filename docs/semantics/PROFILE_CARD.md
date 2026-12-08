@@ -15,6 +15,13 @@ those terms. -->
 
 # Anneal Semantics Profile Card
 
+> **Intentionally Stale (Temporarily Frozen):** This generated profile card is
+> intentionally frozen during the MIR completeness sprint to avoid per-PR
+> rebase churn across parallel MIR PRs. Freshness checks are temporarily
+> disabled and will be re-enabled (and this file regenerated) after the sprint.
+> Run `python3 -I -B ci/generate_semantics_profile_card.py --json` locally for
+> a live snapshot.
+
 Every theorem Anneal checks depends on the operational semantics of Rust
 Mid-level Intermediate Representation (MIR) formalized in `Trusted.MirAst`
 and `Trusted.MirSemantics`. This profile card pins and discloses that

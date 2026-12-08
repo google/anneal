@@ -645,6 +645,8 @@ pub struct SuccessReceipt {
     pub externs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pruned_native_libraries: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub experimental_tree_borrows: bool,
     pub selected: Vec<ReceiptSelectedBody>,
     pub census: Vec<ReceiptCensusItem>,
     pub sources: Vec<ReceiptSourceIdentity>,
@@ -1512,6 +1514,20 @@ fn parse_success_receipt(
                 .into(),
         );
     }
+    let experimental_tree_borrows = match cfg.get("experimental_tree_borrows") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(Value::Bool(false)) => {
+            violations.push(
+                "`/configuration/experimental_tree_borrows` must be omitted rather than false"
+                    .into(),
+            );
+            false
+        }
+        Some(_) => {
+            return Err("field `/configuration/experimental_tree_borrows` must be a boolean".into());
+        }
+    };
     cfg.collect_unrecognized(unknown);
 
     let timing_obj = root.req_obj("timing_ms")?;
@@ -1823,6 +1839,12 @@ fn parse_success_receipt(
         violations.push(format!(
             "audit.canonicalRoot `{canonical_root}` disagrees with Profile v3 `assumptions` \
              declaration"
+        ));
+    }
+    if experimental_tree_borrows != is_v3_semantics {
+        violations.push(format!(
+            "`/configuration/experimental_tree_borrows` ({experimental_tree_borrows}) disagrees \
+             with Profile v3 `audit.mirProfileVersion` ({audit_mir_profile_version:?})"
         ));
     }
     let profile_label = if is_v3_semantics { "Profile v3" } else { "Profile v2" };
@@ -2262,6 +2284,7 @@ fn parse_success_receipt(
         assumed_stubs: cfg_assumed_stubs,
         externs,
         pruned_native_libraries,
+        experimental_tree_borrows,
         selected,
         census,
         sources,
@@ -6236,6 +6259,7 @@ pub(crate) mod tests {
         assert!(ok_v1.invariant_violations.is_empty(), "{:?}", ok_v1.invariant_violations);
 
         let mut env_v3 = sample_envelope_v2_json();
+        env_v3["configuration"]["experimental_tree_borrows"] = json!(true);
         env_v3["audit"]["mirProfileVersion"] = json!(3);
         env_v3["assumptions"] = json!([
             "faithful pinned compiler capture",
@@ -6243,6 +6267,43 @@ pub(crate) mod tests {
         ]);
         let ok_v3 = parse_and_validate_receipt(&serde_json::to_vec(&env_v3).unwrap()).unwrap();
         assert!(ok_v3.invariant_violations.is_empty(), "{:?}", ok_v3.invariant_violations);
+        assert!(ok_v3.unrecognized_fields.is_empty(), "{:?}", ok_v3.unrecognized_fields);
+        assert!(matches!(
+            ok_v3.receipt,
+            ParsedReceipt::Success(ref s) if s.experimental_tree_borrows
+        ));
+
+        let mut bad_v3_cfg = env_v3.clone();
+        bad_v3_cfg["configuration"].as_object_mut().unwrap().remove("experimental_tree_borrows");
+        let e_v3_cfg =
+            parse_and_validate_receipt(&serde_json::to_vec(&bad_v3_cfg).unwrap()).unwrap();
+        assert!(
+            e_v3_cfg
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("experimental_tree_borrows"))
+        );
+
+        let mut bad_v2_tb = sample_envelope_v2_json();
+        bad_v2_tb["configuration"]["experimental_tree_borrows"] = json!(true);
+        let e_v2_tb = parse_and_validate_receipt(&serde_json::to_vec(&bad_v2_tb).unwrap()).unwrap();
+        assert!(
+            e_v2_tb
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("experimental_tree_borrows"))
+        );
+
+        let mut bad_tb_false = sample_envelope_v2_json();
+        bad_tb_false["configuration"]["experimental_tree_borrows"] = json!(false);
+        let e_tb_false =
+            parse_and_validate_receipt(&serde_json::to_vec(&bad_tb_false).unwrap()).unwrap();
+        assert!(
+            e_tb_false
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("must be omitted rather than false"))
+        );
 
         let mut bad_v3_assump = sample_envelope_v2_json();
         bad_v3_assump["audit"]["mirProfileVersion"] = json!(3);

@@ -11,6 +11,12 @@ Do not edit by hand. -->
 
 # MIR Coverage Matrix
 
+> **Intentionally Stale (Temporarily Frozen):** This generated coverage matrix
+> is intentionally frozen during the MIR completeness sprint to avoid per-PR
+> rebase churn across parallel MIR PRs. Freshness checks are temporarily
+> disabled and will be re-enabled (and this file regenerated) after the sprint.
+> Run `python3 -I -B ci/generate_mir_coverage.py` locally for a live snapshot.
+
 Programmatic summary of MIR constructs modeled in Lean
 ([`Trusted.MirAst`](../../trusted/lean/Trusted/MirAst/Body.lean)),
 captured by `anneal-rustc-capture`
