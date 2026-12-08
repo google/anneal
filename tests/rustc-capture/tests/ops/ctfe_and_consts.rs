@@ -303,6 +303,24 @@ fn required_consts_post_monomorphization_errors_fail_closed() {
 }
 
 #[test]
+fn immutable_provenance_free_static_read_captures_as_rodata_ref() {
+    let source = br#"static ANSWER: u32 = 42; pub fn selected() -> u32 { ANSWER }"#;
+    let fixture = Capture::new(source);
+    let output = fixture.command().args(["--select=selected"]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "expected an immutable static read to capture: {} {}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let lean_text = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(
+        lean_text.contains("ConstLit.rodataRef"),
+        "expected the static read to lower to a rodataRef constant: {lean_text}"
+    );
+}
+
+#[test]
 fn ctfe_caller_location_track_caller_and_ambient_intrinsics_fail_closed_in_all_scopes() {
     // 1. Direct `Location::caller()` inside a `const` item (`--scope=crate` and
     //    `--select=selected`, including when referenced only in a `match`
@@ -525,6 +543,14 @@ pub fn selected(x: u64) -> u64 {
             "static_ref_location_in_array_len_select",
             b"static S: &[u8] = core::panic::Location::caller().file().as_bytes();\n\
               pub fn selected() -> usize { let arr = [0u8; S.len()]; arr.len() }\n",
+            &["--select=selected"],
+            "references to static",
+        ),
+        // A static whose allocation holds a pointer is not provenance-free
+        // `.rodata`, so a runtime read of it keeps the `StaticRef` refusal.
+        (
+            "static_ref_provenance_bearing_select",
+            br#"static BASE: u8 = 7; static PTR: &u8 = &BASE; pub fn selected() -> u8 { *PTR }"#,
             &["--select=selected"],
             "references to static",
         ),

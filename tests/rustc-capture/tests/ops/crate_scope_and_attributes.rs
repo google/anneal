@@ -582,13 +582,21 @@ pub fn id(x: u64) -> u64 { x }
     assert_eq!(status(&unsup_out)["status"], "unsupported");
     unsup_bin.assert_no_capture_artifacts();
 
-    // 5. `static` items remain refused (`StaticDef` / `GlobalAlloc::Static`).
-    let static_src = b"static S: u64 = 7;\npub fn read_static() -> u64 { S }\n";
-    let static_bad = Capture::new(static_src);
-    let static_out = static_bad.command().args(["--select=read_static"]).output().unwrap();
-    assert_eq!(static_out.status.code(), Some(1), "{static_out:?}");
-    assert_eq!(status(&static_out)["status"], "unsupported");
-    static_bad.assert_no_capture_artifacts();
+    // 5. Mutable and non-`Freeze` `static` items remain refused
+    // (`StaticDef` / `GlobalAlloc::Static`).
+    let static_mut_src = b"static mut S: u64 = 7;\npub fn read_static() -> u64 { unsafe { S } }\n";
+    let static_mut_bad = Capture::new(static_mut_src);
+    let static_mut_out = static_mut_bad.command().args(["--select=read_static"]).output().unwrap();
+    assert_eq!(static_mut_out.status.code(), Some(1), "{static_mut_out:?}");
+    assert_eq!(status(&static_mut_out)["status"], "unsupported");
+    static_mut_bad.assert_no_capture_artifacts();
+
+    let static_non_freeze_src = b"static S: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(7);\npub fn read_static() -> &'static core::sync::atomic::AtomicU64 { &S }\n";
+    let static_nf_bad = Capture::new(static_non_freeze_src);
+    let static_nf_out = static_nf_bad.command().args(["--select=read_static"]).output().unwrap();
+    assert_eq!(static_nf_out.status.code(), Some(1), "{static_nf_out:?}");
+    assert_eq!(status(&static_nf_out)["status"], "unsupported");
+    static_nf_bad.assert_no_capture_artifacts();
 }
 
 /// A struct field shares its path with a same-named method (`Node::id`

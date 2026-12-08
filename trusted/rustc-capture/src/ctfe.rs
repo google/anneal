@@ -206,7 +206,9 @@ enum ViolationKind {
     /// closure, and `mir_shims` bodies) on both normal crates and
     /// `--stdlib-crate=core`; permitted strictly on `DefKind::Static`
     /// initializer bodies and their own promoted fragments (static-to-static
-    /// pointers).
+    /// pointers). The one exemption elsewhere is an operand of an extracted
+    /// runtime body that points directly at an immutable `static` item which
+    /// `is_rodata_static_ref` admits.
     StaticRef,
     /// `ptr_guaranteed_cmp` inside trusted `core`: refused on normal crates,
     /// on selected bodies under `--stdlib-crate=core`, and on every body
@@ -815,6 +817,24 @@ fn scan_const_val<'tcx>(
     scan_alloc_ids(tcx, owner_def, owner_path, stack, allow_static_refs, summary);
 }
 
+/// True when `val` is a thin pointer into an immutable `static` item whose
+/// byte image `mir_shared::read_rodata_static` admits as provenance-free
+/// `.rodata`.
+///
+/// `eval_mir_const_audited` exempts only such a constant from
+/// `ViolationKind::StaticRef`, and only as an operand of an extracted runtime
+/// body: a `const` item, `const fn` body, or promoted fragment that mentions
+/// a static is still refused through its own body summary. The admitted
+/// allocation holds no provenance, so there is nothing further to scan, and
+/// evaluating its initializer runs `hook_eval_static_local`, which keeps the
+/// initializer body under the `static_roots` audit.
+fn is_rodata_static_ref<'tcx>(tcx: TyCtxt<'tcx>, val: ConstValue) -> bool {
+    let ConstValue::Scalar(Scalar::Ptr(ptr, _)) = val else { return false };
+    let alloc_id = ptr.prov_and_relative_offset().0.alloc_id();
+    let GlobalAlloc::Static(did) = tcx.global_alloc(alloc_id) else { return false };
+    crate::mir_shared::read_rodata_static(tcx, did).is_ok()
+}
+
 fn scan_const_allocation<'tcx>(
     tcx: TyCtxt<'tcx>,
     owner_def: DefId,
@@ -1373,7 +1393,9 @@ pub(crate) fn eval_mir_const_audited<'tcx>(
         }
     };
     let mut val_summary = CtfeBodySummary::default();
-    scan_const_val(tcx, owner_def, "MIR constant", val, false, &mut val_summary);
+    if !is_rodata_static_ref(tcx, val) {
+        scan_const_val(tcx, owner_def, "MIR constant", val, false, &mut val_summary);
+    }
     if let Some(v) = val_summary.violations.first() {
         with_state(|s| s.selected_violations.insert(v.message.clone()));
         return Err(v.message.clone());

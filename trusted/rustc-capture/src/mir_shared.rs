@@ -1233,9 +1233,71 @@ pub(crate) fn read_rodata_bytes_from_alloc<Prov: Provenance>(
     Ok((bytes, align_log2))
 }
 
-/// Decode a constant reference or slice (`ConstValue::Slice`, `Scalar::Ptr`,
-/// or a non-null aligned dangling ZST pointer `Scalar::Int`) into
-/// [`ConstLit::RodataRef`].
+/// Read the byte image of an immutable `static` item whose references can
+/// lower to [`ConstLit::RodataRef`], or say why the static stays refused.
+///
+/// The model evaluates a `RodataRef` constant by allocating fresh read-only
+/// memory holding `bytes` on every use. For a static that is faithful only
+/// while two things hold. First, the model must not observe address identity,
+/// since every use of a static names one address: `ConstLit.rodataRef`
+/// documents that Profile v2 has no pointer-to-integer observation, and the
+/// model already gives repeated evaluations of one promoted
+/// `GlobalAlloc::Memory` allocation distinct allocations. Second, the static's
+/// memory must equal its initializer for the whole execution. This function
+/// therefore admits only a static that:
+///
+/// - is an item of the captured crate with an initializer, not a foreign
+///   item, an upstream crate's static, or a compiler-generated nested static;
+/// - is not `static mut` and has a `Freeze` type, so no safe code can write
+///   to it;
+/// - has no codegen flag or symbol attribute (`#[thread_local]`,
+///   `#[no_mangle]`, `#[export_name]`, `#[used]`, `#[linkage]`,
+///   `#[link_section]`), any of which can give the symbol storage or a
+///   definition that the initializer does not describe; and
+/// - has a `Mutability::Not`, provenance-free initializer allocation, as
+///   [`read_rodata_bytes_from_alloc`] checks, so it holds no pointer to
+///   another static, a function, or a vtable.
+///
+/// The initializer is evaluated through the `eval_static_initializer` query,
+/// so the CTFE audit in `ctfe.rs` records and checks its body.
+pub(crate) fn read_rodata_static<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    did: DefId,
+) -> Result<(Vec<ir::RodataByte>, u32)> {
+    let path = tcx.def_path_str(did);
+    if !did.is_local() || !matches!(tcx.def_kind(did), DefKind::Static { nested: false, .. }) {
+        return Err(format!("references to non-local or nested static `{path}` are unsupported"));
+    }
+    if tcx.is_foreign_item(did) || tcx.is_mutable_static(did) {
+        return Err(format!("references to foreign or mutable static `{path}` are unsupported"));
+    }
+    let attrs = tcx.codegen_fn_attrs(did);
+    if !attrs.flags.is_empty()
+        || attrs.symbol_name.is_some()
+        || attrs.linkage.is_some()
+        || attrs.import_linkage.is_some()
+        || attrs.link_section.is_some()
+    {
+        return Err(format!(
+            "references to static `{path}` with codegen or symbol attributes are unsupported"
+        ));
+    }
+    let typing_env = TypingEnv::fully_monomorphized();
+    let static_ty = tcx.type_of(did).instantiate_identity().skip_norm_wip();
+    if !static_ty.is_freeze(tcx, typing_env) {
+        return Err(format!("references to interior-mutable static `{path}` are unsupported"));
+    }
+    let alloc = tcx
+        .eval_static_initializer(did)
+        .map_err(|err| format!("static `{path}` initializer failed CTFE: {err:?}"))?;
+    let inner = alloc.inner();
+    read_rodata_bytes_from_alloc(&tcx, inner, Size::ZERO, inner.len())
+}
+
+/// Decode a constant reference or slice (`ConstValue::Slice`, `Scalar::Ptr`
+/// into a `GlobalAlloc::Memory` allocation or into an immutable `static` item
+/// that [`read_rodata_static`] admits, or a non-null aligned dangling ZST
+/// pointer `Scalar::Int`) into [`ConstLit::RodataRef`].
 pub(crate) fn decode_rodata_ref_lit<'tcx>(
     tcx: TyCtxt<'tcx>,
     value: mir::ConstValue,
@@ -1270,12 +1332,21 @@ pub(crate) fn decode_rodata_ref_lit<'tcx>(
             let alloc_id = prov.alloc_id();
             let offset_bytes = usize::try_from(offset.bytes())
                 .map_err(|_| "rodata pointer offset overflows usize")?;
-            let GlobalAlloc::Memory(const_alloc) = tcx.global_alloc(alloc_id) else {
-                return Err("non-memory global allocations are unsupported in ref constants".into());
+            let (bytes, align_log2) = match tcx.global_alloc(alloc_id) {
+                GlobalAlloc::Memory(const_alloc) => {
+                    let inner = const_alloc.inner();
+                    read_rodata_bytes_from_alloc(&tcx, inner, Size::ZERO, inner.len())?
+                }
+                // `&STATIC` reaches MIR as a pointer constant into the static's
+                // own allocation. `read_rodata_static` admits it only when its
+                // bytes can stand in for a `GlobalAlloc::Memory` allocation.
+                GlobalAlloc::Static(did) => read_rodata_static(tcx, did)?,
+                _ => {
+                    return Err(
+                        "non-memory global allocations are unsupported in ref constants".into()
+                    );
+                }
             };
-            let inner = const_alloc.inner();
-            let (bytes, align_log2) =
-                read_rodata_bytes_from_alloc(&tcx, inner, Size::ZERO, inner.len())?;
             Ok(ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len: None })
         }
         mir::ConstValue::Scalar(mir::interpret::Scalar::Int(si)) => {
