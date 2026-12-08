@@ -483,13 +483,10 @@ open findings, a proposed disposition for each, and a recommendation, then
 follow the maintainer's decision. Gate 2 still requires a complete review of
 the identity that lands, with every finding resolved.
 
-## Live GitHub ruleset state and diagnostic workflow
+## Live GitHub ruleset state and diagnostics
 
-The diagnostic [workflow](../.github/workflows/codex-review.yml) runs only on
-manual dispatch: it checks out the adapter from `main`, uses read-only
-permissions, runs default diagnostic mode, and neither publishes **Codex
-review** statuses nor records summary deletions. PRs, comments, merge groups,
-and pushes do not trigger it automatically.
+The standalone `.github/workflows/codex-review.yml` diagnostic workflow has been
+retired; run `ci/codex_review.py` locally for read-only diagnostics instead.
 
 While [#28](https://github.com/google/anneal/issues/28) remains open:
 
@@ -506,13 +503,6 @@ Codex-review ruleset enforcement disabled never waives the five merge gates
 above.
 
 ## Run read-only diagnostics
-
-When authorized, the workflow can be dispatched manually on `main`:
-
-```sh
-gh workflow run codex-review.yml --repo google/anneal --ref main
-gh run list --repo google/anneal --workflow codex-review.yml
-```
 
 For local read-only diagnosis (without write-effect flags):
 

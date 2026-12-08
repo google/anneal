@@ -196,8 +196,7 @@ class ReviewSurfaceCases:
                      "sub/AGENTS.override.md", "vendor/x.lean",
                      "trusted/lean/lake-manifest.json",
                      ".github/workflows/anneal.yml", "skills/x/SKILL.md",
-                     "docs/trust-model.md", "rust-toolchain.toml",
-                     "docs/rustc-workarounds.md",
+                     "rust-toolchain.toml",
                      "zerocopy/proofs/01_x/Spec.lean",
                      "zerocopy/proofs/01_x/request.json",
                      "zerocopy/proofs/01_x/SpecHelpers.lean",
@@ -208,7 +207,8 @@ class ReviewSurfaceCases:
                      ".gitmodules", ".gitmodules",
                      "theory/bundle-manifest.json"):
             self.assertTrue(cph.is_hrs_path(path), path)
-        for path in ("docs/guide.md", "theory/T.lean",
+        for path in ("docs/guide.md", "docs/trust-model.md",
+                     "docs/rustc-workarounds.md", "theory/T.lean",
                      "zerocopy/src/lib.rs", "zerocopy/proofs/01_x/Proof.lean"):
             self.assertFalse(cph.is_hrs_path(path), path)
         self.assertTrue(cph.is_hrs_path("zerocopy/proofs/01_x/Proof.lean",

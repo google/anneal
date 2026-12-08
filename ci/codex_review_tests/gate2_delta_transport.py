@@ -457,9 +457,7 @@ class Gate2DeltaTransportTests(unittest.TestCase):
             "tools/anneal-spec/tests/foo.spec-kernel.golden",
             "tools/anneal-spec/tests/foo.spec-surface.golden.json",
             "tools/anneal-spec/tests/spec-surface.golden.json",
-            "correspondence/Anneal/MiniRust/Foo.lean",
             "correspondence/Anneal/MiniRustProof.lean",
-            "correspondence/Anneal/MirCorrespondence/ProfileV2.lean",
             "correspondence/Anneal/MirCorrespondenceProof.lean",
             "githooks/pre-push",
             "zerocopy/cargo.sh", "cargo.sh", "zerocopy/win-cargo.bat",
@@ -1116,9 +1114,15 @@ class Gate2DeltaTransportTests(unittest.TestCase):
         )
         self.assertEqual(
             codex_review._min_path_risk_tier(
-                "correspondence/Anneal/MiniRust/Foo.lean",
+                "correspondence/Anneal/MiniRustProof.lean",
             ),
             "tier2",
+        )
+        self.assertEqual(
+            codex_review._min_path_risk_tier(
+                "correspondence/Anneal/MiniRust/Foo.lean",
+            ),
+            "tier1_code",
         )
         for cache_lock in (
             "tools/anneal-spec/Cargo.lock",
@@ -1259,7 +1263,7 @@ class Gate2DeltaTransportTests(unittest.TestCase):
             "trusted/cargo-anneal/src/cli.rs",
             "zerocopy/zerocopy-derive/src/lib.rs",
             "correspondence/Anneal/MirCorrespondenceProof.lean",
-            "correspondence/Anneal/MiniRust/Foo.lean",
+            "correspondence/Anneal/MiniRustProof.lean",
             "ci/run_anneal_check.sh",
             "ci/pack_omnibus_archive.sh",
             "ci/prebuild_bundled_oleans.py",

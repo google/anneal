@@ -175,22 +175,15 @@ class OmnibusPackWiringTests(unittest.TestCase):
             ),
             "ci-tests must invoke check_phase0_tripwires.py --mode tree",
         )
-        self.assertTrue(
-            any(
-                line.strip() == '"$PY_BIN" -I -B ./ci/check_taxonomy_lockstep.py'
-                for line in ci_tests_mode.splitlines()
-            ),
-            "ci-tests must invoke check_taxonomy_lockstep.py",
+        self.assertNotIn(
+            "check_taxonomy_lockstep.py",
+            ci_tests_mode,
+            "ci-tests must not enforce retired taxonomy lockstep",
         )
-        self.assertTrue(
-            any(
-                line.strip() == (
-                    '"$PY_BIN" -I -B ./ci/check_corpus_scan_parity.py '
-                    "--mode lean-semantic"
-                )
-                for line in ci_tests_mode.splitlines()
-            ),
-            "ci-tests must invoke check_corpus_scan_parity.py",
+        self.assertNotIn(
+            "check_corpus_scan_parity.py",
+            ci_tests_mode,
+            "ci-tests must not enforce retired corpus-scan parity lockstep",
         )
         self.assertTrue(
             any(

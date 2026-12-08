@@ -9,11 +9,8 @@
 name: Anneal Performance Tracking
 
 on:
-  push:
-    branches:
-      - main
-  schedule:
-    - cron: '17 04 * * *'
+  # Manual dispatch only during alpha MIR coverage expansion; automatic push
+  # and daily schedule triggers are disabled to free Actions runner capacity.
   workflow_dispatch: {}
 
 permissions: {}

@@ -227,16 +227,16 @@ class PerfWorkflowStaticCases:
 
     def test_triggers_permissions_and_concurrency_are_fork_safe(self):
         on_cfg = self.workflow["on"]
-        self.assertEqual(on_cfg["push"], {"branches": ["main"]})
-        self.assertEqual(on_cfg["schedule"], [{"cron": "17 04 * * *"}])
         self.assertEqual(on_cfg["workflow_dispatch"], {})
-        for unsafe_trigger in (
+        for disabled_or_unsafe_trigger in (
+            "push",
+            "schedule",
             "pull_request",
             "pull_request_target",
             "issue_comment",
             "workflow_run",
         ):
-            self.assertNotIn(unsafe_trigger, on_cfg)
+            self.assertNotIn(disabled_or_unsafe_trigger, on_cfg)
 
         self.assertEqual(self.workflow["permissions"], {})
         self.assertEqual(

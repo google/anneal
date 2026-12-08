@@ -306,7 +306,6 @@ print(f"'{p}.minirust_bi_fault_equiv_holds' does not depend on any axioms")
             if ln.strip() and not ln.lstrip().startswith("#")
         ]
         for path in (
-            "/correspondence/Anneal/MiniRust/",
             "/correspondence/Anneal/MiniRustProof.lean",
             "/vendor/minirust/UPSTREAM_PIN.json",
         ):

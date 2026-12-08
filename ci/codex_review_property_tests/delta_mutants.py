@@ -828,7 +828,7 @@ class DeltaMutationPropertyCases:
             "trusted/lean/Trusted/MirSemantics/Boundary.lean",
             "zerocopy/zerocopy-derive/src/lib.rs",
             "correspondence/Anneal/MirCorrespondenceProof.lean",
-            "correspondence/Anneal/MiniRust/Foo.lean",
+            "correspondence/Anneal/MiniRustProof.lean",
             "ci/run_anneal_check.sh",
             "ci/pack_omnibus_archive.sh",
             "ci/prebuild_bundled_oleans.py",

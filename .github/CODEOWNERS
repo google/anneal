@@ -74,15 +74,10 @@ rust-toolchain.toml @joshlf @jswrenn @mdittmer
 /META_PRINCIPLES.md @joshlf @jswrenn @mdittmer
 /PRINCIPLES.md @joshlf @jswrenn @mdittmer
 /THREAT_MODEL.md @joshlf @jswrenn @mdittmer
-/docs/trust-model.md @joshlf @jswrenn @mdittmer
-/docs/review-policy-design.md @joshlf @jswrenn @mdittmer
-/docs/codex-review.md @joshlf @jswrenn @mdittmer
-/docs/rustc-workarounds.md @joshlf @jswrenn @mdittmer
-/docs/unstable/README.md @joshlf @jswrenn @mdittmer
 
-# `trusted/`: locks, toolchain roots, vetted Lean, the boundary auditor, the
-# receipt verifier and the `core-verified` primitives it depends on, the
-# verifier CLI, and every crate manifest. Candidate Lean
+# `trusted/`: locks, toolchain roots, the boundary auditor, the receipt
+# verifier and `core-verified` primitives it depends on, the Lean host crate,
+# the verifier CLI, and every crate manifest. Candidate Lean
 # (`trusted/lean/Trusted/**`, `trusted/correspondence/**`) and the sources of
 # `rustc-capture` and `mir-ir` are deliberately unowned.
 /trusted/root-manifest.sha256 @joshlf @jswrenn @mdittmer
@@ -91,24 +86,21 @@ rust-toolchain.toml @joshlf @jswrenn @mdittmer
 /trusted/lean/foundation-lock.json @joshlf @jswrenn @mdittmer
 /trusted/lean/lean-toolchain @joshlf @jswrenn @mdittmer
 /trusted/lean/Trusted.lean @joshlf @jswrenn @mdittmer
-/trusted/lean/Trusted/Vetted/** @joshlf @jswrenn @mdittmer
 /trusted/audit/** @joshlf @jswrenn @mdittmer
 /trusted/anneal-tcb-verify/** @joshlf @jswrenn @mdittmer
+/trusted/anneal-lean-host/** @joshlf @jswrenn @mdittmer
 /trusted/core-verified/** @joshlf @jswrenn @mdittmer
 /trusted/cargo-anneal/** @joshlf @jswrenn @mdittmer
 /trusted/*/Cargo.toml @joshlf @jswrenn @mdittmer
 
-# Test, tool, and crate manifests, unlocked claim statements, upstream pins,
+# Test, tool, and crate manifests, unlocked Pass-2 claim roots, upstream pins,
 # and spec goldens.
 /tests/**/Cargo.toml @joshlf @jswrenn @mdittmer
 /tests/cargo-anneal/tests/fixtures/starnix/source.json @joshlf @jswrenn @mdittmer
-/correspondence/Anneal/MiniRust/ @joshlf @jswrenn @mdittmer
 /correspondence/Anneal/MiniRustProof.lean @joshlf @jswrenn @mdittmer
-/correspondence/Anneal/MirCorrespondence/ProfileV2*.lean @joshlf @jswrenn @mdittmer
 /correspondence/Anneal/MirCorrespondenceProof.lean @joshlf @jswrenn @mdittmer
 /vendor/lean-miri/UPSTREAM_PIN.json @joshlf @jswrenn @mdittmer
 /vendor/minirust/UPSTREAM_PIN.json @joshlf @jswrenn @mdittmer
-/experimental/README.md @joshlf @jswrenn @mdittmer
 /tools/**/Cargo.toml @joshlf @jswrenn @mdittmer
 /tools/**/Cargo.lock @joshlf @jswrenn @mdittmer
 /crates/**/Cargo.toml @joshlf @jswrenn @mdittmer

@@ -27,8 +27,15 @@ preserve [`META_PRINCIPLES.md`](META_PRINCIPLES.md),
 
 - **Documentation:**
   <!-- docs-author -->
-  Check docs in every PR. Add or update affected docs, examples, and links in
-  that PR. Follow project instructions for generated docs.
+  **Temporary alpha blanket exception (MIR coverage expansion):** Keep inline
+  comments and doc-comments accurate in files you are already modifying, and
+  regenerate any CI-enforced generated files (such as
+  `docs/semantics/PROFILE_CARD.md`) when a check requires it, but do **not**
+  update standalone hand-written docs (such as `docs/alpha.md` or
+  `docs/trust-model.md`) unless the PR is specifically a docs PR. Outside this
+  temporary exception, check docs in every PR, add or update affected docs,
+  examples, and links in that PR, and follow project instructions for generated
+  docs.
   <!-- /docs-author -->
 - [Credit external work](ACKNOWLEDGMENTS.md) in the same PR if it offered
   substantial, distinctive help. Name the creators, link the work, and say what
