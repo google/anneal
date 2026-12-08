@@ -1,0 +1,36 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_rvalues).
+
+[[guards]]
+guard_id = "extract_reject_statement_intrinsic_assume"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
+mode = "capture"
+description = "statement() default-deny refuses StatementKind::Intrinsic(Assume)"
+anchor = "        other => return Err(format!(\"unsupported statement: {other:?}\")),"
+replacement = """
+        mir::StatementKind::Intrinsic(_) => ir::Statement::Nop,
+        other => return Err(format!("unsupported statement: {other:?}")),"""
+negative_source = """
+#![feature(no_core, lang_items, intrinsics)]
+#![allow(internal_features)]
+#![no_core]
+#[lang = "pointee_sized"] pub trait PointeeSized {}
+#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}
+#[lang = "sized"] pub trait Sized: MetaSized {}
+#[lang = "copy"] pub trait Copy {}
+impl Copy for bool {}
+#[rustc_intrinsic]
+pub unsafe fn assume(b: bool);
+pub unsafe fn selected(b: bool) -> u8 {
+    unsafe { assume(b) };
+    0
+}
+"""
+expected_baseline_diagnostic = "unsupported statement"
+stdlib_crate = "core"

@@ -23,7 +23,8 @@ use anneal_differential_tests::{
 
 use super::isolated_capture_bin;
 
-pub(super) fn stage2_shrinker_live_broken_oracle_reaches_1_minimal() {
+#[test]
+fn stage2_shrinker_live_broken_oracle_reaches_1_minimal() {
     let (_cap_dir, capture_bin) = isolated_capture_bin();
     let poisoned_cache = tempfile::tempdir().expect("create poisoned fuzz cache fixture");
     let forged_miri = poisoned_cache.path().join("miri-sysroot-deadbeef-0000000000000000");

@@ -1,0 +1,241 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_body).
+
+[[guards]]
+guard_id = "extract_reject_cleanup_block"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "body_inner cleanup-block refusal (diagnostic-precedence pin)"
+anchor = '''
+        if let Some((id, _)) = body
+            .basic_blocks
+            .iter_enumerated()
+            .find(|(_, block)| block.is_cleanup)
+        {
+            if !abi.is_rust() {
+                return Err(format!(
+                    "cleanup block {id:?} is unsupported: export has a local with drop glue; \
+                     `Drop::drop` may unwind, so rustc emits cleanup blocks"
+                ));
+            }
+            return Err(format!("cleanup block {id:?} is unsupported"));
+        }'''
+replacement = "        let _ = &body.basic_blocks;"
+negative_source = """
+pub struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {}
+}
+pub fn callee() {}
+pub fn selected() {
+    let _guard = Guard;
+    callee();
+}
+"""
+expected_baseline_diagnostic = "cleanup block bb"
+expected_fallback_diagnostic = "structs with a Drop impl are unsupported: Guard"
+allow_downstream_fallback = true
+
+[[guards]]
+guard_id = "extract_reject_intrinsic_fallback"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "body_inner rejects #[rustc_intrinsic] fallback bodies"
+anchor = """
+    if let Some(intrinsic) = tcx.intrinsic(def) {
+        return Err(format!(
+            "intrinsic `{}` is unsupported: calls need not execute its fallback body",
+            intrinsic.name
+        ));
+    }"""
+replacement = "    let _ = tcx.intrinsic(def);"
+negative_source = """
+#![feature(no_core, lang_items, intrinsics)]
+#![allow(internal_features)]
+#![no_core]
+#[lang = "pointee_sized"] pub trait PointeeSized {}
+#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}
+#[lang = "sized"] pub trait Sized: MetaSized {}
+#[rustc_intrinsic]
+pub unsafe fn unreachable() -> ! {
+    loop {}
+}
+"""
+select_root = "unreachable"
+expected_baseline_diagnostic = "intrinsic `unreachable` is unsupported"
+stdlib_crate = "core"
+
+[[guards]]
+guard_id = "extract_reject_uninstantiated_generic_fn"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "body_inner type-generic refusal (diagnostic-precedence pin ahead of predicates_of PointeeSized check)"
+anchor = """
+                    if !matches!(param.kind, ty::GenericParamDefKind::Lifetime) {
+                        return Err(
+                            "generic functions require quantified instantiation obligations".into(),
+                        );
+                    }"""
+replacement = "                    let _ = &param.kind;"
+negative_source = """
+pub fn selected<T: ?Sized>(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "generic functions require quantified"
+expected_fallback_diagnostic = "functions with generic or lifetime bounds are unsupported"
+allow_downstream_fallback = true
+
+[[guards]]
+guard_id = "extract_reject_non_rust_abi"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "admitted_abi_kind rejects unwinding/unadmitted foreign ABI functions (extern \"C-unwind\")"
+anchor = '''
+    match signature.abi() {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            Ok(ir::AbiKind::System { unwind: false })
+        }
+        other => Err(format!(
+            "ABI {other:?} is unsupported: only non-variadic Rust and \
+             non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) \
+             functions are admitted"
+        )),
+    }'''
+replacement = '''
+    match signature.abi() {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            Ok(ir::AbiKind::System { unwind: false })
+        }
+        _ => Ok(ir::AbiKind::Rust),
+    }'''
+negative_source = """
+pub extern "C-unwind" fn selected(x: u64) -> u64 { x }
+"""
+allow_foreign_exports = true
+expected_baseline_diagnostic = "is unsupported: only non-variadic Rust and non-unwinding"
+
+[[guards]]
+guard_id = "extract_reject_foreign_abi_without_opt_in"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "admitted_abi_kind refuses extern \"C\" exports when --allow-foreign-exports is omitted"
+anchor = '''
+    if !allow_foreign {
+        if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
+            return Err("only non-variadic Rust ABI functions are admitted".into());
+        }
+    }'''
+replacement = '''
+    if false {
+        if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
+            return Err("only non-variadic Rust ABI functions are admitted".into());
+        }
+    }'''
+negative_source = """
+pub extern "C" fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "only non-variadic Rust ABI functions are admitted"
+
+[[guards]]
+guard_id = "extract_eval_required_consts"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "body_inner evaluates required_consts (diagnostic-precedence pin)"
+anchor = "    eval_required_consts(tcx, typing_env, body)?;"
+replacement = "    let _ = (tcx, typing_env, body);"
+negative_source = """
+pub fn pme<T>() -> usize {
+    if false {
+        let _ = const { assert!(core::mem::size_of::<T>() > 0); None::<fn()> };
+    }
+    2
+}
+"""
+capture_scope = "instantiate"
+instantiate_json = "{\"path\":\"pme\",\"args\":[\"()\"]}"
+expected_baseline_status = "compiler_failed"
+expected_baseline_diagnostic = "E0080"
+expected_fallback_diagnostic = "unsupported type:"
+allow_downstream_fallback = true
+
+[[guards]]
+guard_id = "extract_stub_reject_c_unwind_abi"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "extract_stub_body rejects unwinding foreign ABI stubs (extern \"C-unwind\") via admitted_abi_kind"
+anchor = "    let abi = admitted_abi_kind(tcx, signature, true)?;"
+replacement = "    let abi = ir::AbiKind::Rust;"
+negative_source = """
+#![feature(register_tool)]
+#![register_tool(anneal)]
+unsafe extern "C-unwind" {
+    #[anneal::assume_stub(reason = "unwinding C fn")]
+    pub fn c_unwind_helper(x: u32) -> u32;
+}
+pub fn portable(x: u32) -> u32 { x }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "only non-variadic Rust and non-unwinding"
+allow_unstable_features = ["register_tool"]
+
+[[guards]]
+guard_id = "extract_cleanup_elision_requires_panic_abort"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "body_inner dead cleanup-block elision requires -Cpanic=abort (fails closed under -Cpanic=unwind)"
+anchor = """
+    let elide_dead_cleanup_blocks =
+        abi.is_rust() && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;"""
+replacement = """
+    let elide_dead_cleanup_blocks = abi.is_rust();"""
+negative_source = """
+extern crate alloc;
+unsafe extern "C-unwind" { fn foreign_may_unwind() -> !; }
+pub fn selected(flag: bool, x: u32) -> u32 {
+    let _v = alloc::vec::Vec::<u8>::new();
+    if flag {
+        unsafe { foreign_may_unwind() }
+    }
+    x
+}
+"""
+expected_baseline_diagnostic = "cleanup block bb"
+
+[[guards]]
+guard_id = "extract_cleanup_elision_requires_rust_abi"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "body_inner dead cleanup-block elision requires Rust ABI (fails closed for extern \"C\" even under -Cpanic=abort)"
+anchor = """
+    let elide_dead_cleanup_blocks =
+        abi.is_rust() && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;"""
+replacement = """
+    let elide_dead_cleanup_blocks =
+        tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;"""
+negative_source = """
+extern crate alloc;
+unsafe extern "C-unwind" { fn foreign_may_unwind() -> !; }
+pub extern "C" fn selected(flag: bool, x: u32) -> u32 {
+    let _v = alloc::vec::Vec::<u8>::new();
+    if flag {
+        unsafe { foreign_may_unwind() }
+    }
+    x
+}
+"""
+expected_baseline_diagnostic = "cleanup block bb"
+panic_strategy = "abort"
+allow_foreign_exports = true

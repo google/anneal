@@ -130,7 +130,8 @@ fn alloc_mut_u32(id: u64, value: u32) -> LeanAllocation {
     }
 }
 
-pub(super) fn static_closure_differential_probes_pass_live() {
+#[test]
+fn static_closure_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-closures-")

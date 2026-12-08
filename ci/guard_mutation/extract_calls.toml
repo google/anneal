@@ -1,0 +1,222 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_calls).
+
+[[guards]]
+guard_id = "extract_reject_call_source_use"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
+mode = "unit"
+description = "check_call_source rejects CallSource::Use terminators"
+anchor = """
+        mir::CallSource::Use => Err(
+            "CallSource::Use call terminators are unsupported: post-capture \\
+             optimize_use_clone may rewrite Clone::clone to a bitwise copy \\
+             for Copy types, diverging from captured MIR"
+                .into(),
+        ),"""
+replacement = "        mir::CallSource::Use => Ok(()),"
+unit_test_name = "extract::tests::call_source_use_fails_closed_while_other_call_sources_pass_guard"
+
+[[guards]]
+guard_id = "extract_reject_returning_call"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
+mode = "capture"
+description = "terminator() validates returning Call terminators instead of short-circuiting them to Unsupported"
+anchor = """
+            let Some(target_bb) = target else {
+                if admit_core_panicking_abort(tcx)"""
+replacement = """
+            let Some(target_bb) = target.as_ref().filter(|_| false) else {
+                if admit_core_panicking_abort(tcx)"""
+negative_source = """
+pub fn selected(x: u16) -> u16 { x.swap_bytes() }
+"""
+expected_baseline_diagnostic = "unsupported core call"
+
+[[guards]]
+guard_id = "extract_reject_terminator_inline_asm"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
+mode = "capture"
+description = "terminator() default-deny refuses TerminatorKind::InlineAsm"
+anchor = "        other => return Err(format!(\"unsupported terminator: {other:?}\")),"
+replacement = """
+        mir::TerminatorKind::InlineAsm { targets, .. } => RawTerminator::Resolved(ir::Terminator::Goto {
+            block: targets[0].as_u32(),
+        }),
+        other => return Err(format!("unsupported terminator: {other:?}")),"""
+negative_source = """
+pub unsafe fn selected() {
+    unsafe { core::arch::asm!("nop", options(nomem, nostack)) };
+}
+"""
+expected_baseline_diagnostic = "unsupported terminator"
+
+[[guards]]
+guard_id = "capture_ref_forwarded_eq_track_caller"
+target_file = "trusted/rustc-capture/src/extract/calls/partial_eq_ord.rs"
+mode = "capture"
+description = "a reference comparison forwards only to a crate-local method without #[track_caller], like an intra-crate call"
+anchor = """
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+        return Err(format!("{context}: forwarded call is #[track_caller]"));"""
+replacement = """
+    if false {
+        return Err(format!("{context}: forwarded call is #[track_caller]"));"""
+negative_source = """
+pub struct A(pub u8);
+impl PartialEq for A {
+    #[track_caller]
+    fn eq(&self, o: &Self) -> bool { self.0 == o.0 }
+}
+pub fn selected(a: &A, b: &A) -> bool { a == b }
+"""
+expected_baseline_diagnostic = "forwarded call is #[track_caller]"
+
+[[guards]]
+guard_id = "capture_local_box_clone_track_caller"
+target_file = "trusted/rustc-capture/src/extract/calls/box_clone.rs"
+mode = "capture"
+description = "Box<T>::clone calls T::clone only when it is a crate-local method without #[track_caller], like an intra-crate call"
+anchor = """
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+        return Err(format!("{context}: `{pointee:?}::clone` is #[track_caller]"));"""
+replacement = """
+    if false {
+        return Err(format!("{context}: `{pointee:?}::clone` is #[track_caller]"));"""
+negative_source = """
+pub struct W(pub u32);
+impl Clone for W {
+    #[track_caller]
+    fn clone(&self) -> W { W(self.0) }
+}
+pub fn selected(b: &Box<W>) -> Box<W> { b.clone() }
+"""
+expected_baseline_diagnostic = "`W::clone` is #[track_caller]"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "capture_instance_track_caller"
+target_file = "trusted/rustc-capture/src/extract/generics.rs"
+mode = "capture"
+description = "generic_call_instance refuses a #[track_caller] generic callee, like an intra-crate call"
+anchor = """
+    let resolved = instance.def_id();
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {"""
+replacement = """
+    let resolved = instance.def_id();
+    if false {"""
+negative_source = """
+#[track_caller]
+fn g<T: Copy>(x: T) -> T { x }
+pub fn selected(a: u32) -> u32 { g(a) }
+"""
+expected_baseline_diagnostic = "#[track_caller] function `g::<u32>`"
+
+[[guards]]
+guard_id = "capture_partial_ord_track_caller"
+target_file = "trusted/rustc-capture/src/extract/calls/partial_eq_ord.rs"
+mode = "capture"
+description = "a provided PartialOrd comparison refuses a #[track_caller] partial_cmp, which the model would call without its caller location"
+anchor = """
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+        return Err(format!("{context}: partial_cmp is #[track_caller]"));"""
+replacement = """
+    if false {
+        return Err(format!("{context}: partial_cmp is #[track_caller]"));"""
+negative_source = """
+use core::cmp::Ordering;
+pub struct A(pub u8);
+impl PartialEq for A { fn eq(&self, o: &A) -> bool { self.0 == o.0 } }
+impl PartialOrd for A {
+    #[track_caller]
+    fn partial_cmp(&self, o: &A) -> Option<Ordering> { None }
+}
+pub fn selected(a: &A, b: &A) -> bool { *a >= *b }
+"""
+expected_baseline_diagnostic = "partial_cmp is #[track_caller]"
+
+[[guards]]
+guard_id = "extract_drop_elision_requires_rustc_needs_drop_false"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
+mode = "capture"
+description = "Drop lowering checks rustc needs_drop before check_drop_glue_tree and cross-checks resolve_drop_glue"
+anchor = """
+            let needs_drop = dropped_ty.needs_drop(tcx, typing_env);"""
+replacement = """
+            let needs_drop = false;"""
+negative_source = """
+pub enum E { A }
+impl Drop for E {
+    fn drop(&mut self) {}
+}
+pub fn selected(_e: E) {}
+"""
+expected_baseline_diagnostic = "Drop of a type with a Drop impl"
+expected_fallback_diagnostic = "`needs_drop` is false but drop glue is not empty"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_cleanup_elision_refuses_foreign_call_cleanup"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
+mode = "capture"
+description = "returning foreign calls with live UnwindAction::Cleanup edges (such as extern \"C-unwind\") stay refused under -Cpanic=abort"
+anchor = """
+            let call_erased_cleanup =
+                erased_cleanup_blocks.filter(|_| !tcx.is_foreign_item(callee_did));"""
+replacement = """
+            let call_erased_cleanup = erased_cleanup_blocks;"""
+negative_source = """
+#![feature(register_tool)]
+#![register_tool(anneal)]
+extern crate alloc;
+unsafe extern "C-unwind" {
+    #[anneal::assume_stub(reason = "external unwinding C helper")]
+    fn foreign_c_unwind_stub(x: u32) -> u32;
+}
+pub fn selected(b: alloc::boxed::Box<u32>) -> u32 {
+    unsafe { foreign_c_unwind_stub(*b) }
+}
+"""
+expected_baseline_diagnostic = "cleanup unwinds on call are unsupported"
+expected_fallback_diagnostic = "ABI C { unwind: true } is unsupported"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+allow_unstable_features = ["register_tool"]
+
+[[guards]]
+guard_id = "extract_non_null_pointee_nested_refused"
+target_file = "trusted/rustc-capture/src/extract/calls/non_null.rs"
+mode = "capture"
+description = "a top-level NonNull<T> lowers its pointee as a raw-pointer pointee (ty_in unless atomic), so NonNull<NonNull<U>> stays refused"
+anchor = "        pointee: Box::new(raw_ptr_pointee_ty(tcx, pointee, &mut Vec::new())?),"
+replacement = "        pointee: Box::new(crate::extract::types::ty(tcx, pointee)?),"
+negative_source = """
+pub fn selected(
+    p: core::ptr::NonNull<core::ptr::NonNull<u8>>,
+) -> core::ptr::NonNull<core::ptr::NonNull<u8>> {
+    p
+}
+"""
+expected_baseline_diagnostic = "ptr::NonNull<u8>"
+expected_fallback_diagnostic = "outside the Profile v2 type fragment"
+allow_downstream_fallback = true
+
+[[guards]]
+guard_id = "extract_non_null_mem_zeroed_refused"
+target_file = "trusted/rustc-capture/src/extract/calls/core_ops.rs"
+mode = "capture"
+description = "core_call_op refuses mem::zeroed::<NonNull<T>>(), whose null result the *mut T model would accept"
+anchor = "            if is_zeroed && is_nonnull_ptr_ty(tcx, arg_ty) {"
+replacement = "            if false {"
+negative_source = """
+pub unsafe fn selected() -> core::ptr::NonNull<u8> {
+    unsafe { core::mem::zeroed::<core::ptr::NonNull<u8>>() }
+}
+"""
+expected_baseline_diagnostic = "null NonNull"

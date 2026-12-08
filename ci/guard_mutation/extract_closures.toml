@@ -1,0 +1,249 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_closures).
+
+[[guards]]
+guard_id = "extract_closure_refuse_generic_parent"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "check_static_closure_def refuses closures inside generic functions (the closure type and body would depend on the parent's parameters)"
+anchor = """
+                if !is_uninstantiated_callable(tcx, parent.to_def_id()) {"""
+replacement = """
+                if false && !is_uninstantiated_callable(tcx, parent.to_def_id()) {"""
+negative_source = """
+fn helper<T: Copy>(_t: T) -> u32 {
+    let f = || 1u32;
+    f()
+}
+pub fn selected() -> u32 {
+    helper(0u8)
+}
+"""
+expected_baseline_diagnostic = "closures in generic functions"
+expected_fallback_diagnostic = "has unexpected type"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_track_caller"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "check_static_closure_def refuses #[track_caller] closures, whose lowered direct call would not pass the implicit caller location"
+anchor = """
+    if tcx.codegen_fn_attrs(def).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {"""
+replacement = """
+    if false && tcx.codegen_fn_attrs(def).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {"""
+negative_source = """
+#![feature(closure_track_caller, stmt_expr_attributes)]
+pub fn selected(y: u32) -> u32 {
+    let f = #[track_caller] move |x: u32| x.wrapping_add(y);
+    f(3)
+}
+"""
+expected_baseline_diagnostic = "#[track_caller] closure"
+allow_unstable_features = ["closure_track_caller", "stmt_expr_attributes"]
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_drop_glue"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "closure_ty refuses closure types with drop glue (such as a captured Vec)"
+anchor = """
+    if t.needs_drop(tcx, typing_env) {"""
+replacement = """
+    if false && t.needs_drop(tcx, typing_env) {"""
+negative_source = """
+extern crate alloc;
+pub fn selected() -> usize {
+    let v = alloc::vec::Vec::<u8>::new();
+    let f = move || {
+        let w = v;
+        w.len()
+    };
+    f()
+}
+"""
+expected_baseline_diagnostic = "closures with drop glue are unsupported"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_nested_capture"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "closure_ty refuses closures whose upvars mention a closure type (a closure captured by another closure)"
+anchor = """
+        if mentions_closure(upvar) {"""
+replacement = """
+        if false && mentions_closure(upvar) {"""
+negative_source = """
+pub fn selected(y: u32) -> u32 {
+    let g = move || y;
+    let h = move || g();
+    h()
+}
+"""
+expected_baseline_diagnostic = "closures capturing closures are unsupported"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_by_ref_upvar"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "closure_ty refuses non-owned-data upvars (by-reference captures) ahead of the synthetic struct field check"
+anchor = """
+        if !field_ty.is_owned_data() {"""
+replacement = """
+        if false && !field_ty.is_owned_data() {"""
+negative_source = """
+pub fn selected(y: u32) -> u32 {
+    let f = |x: u32| x.wrapping_add(y);
+    f(3)
+}
+"""
+expected_baseline_diagnostic = "by-reference captures are unsupported"
+expected_fallback_diagnostic = "outside the Profile v2 owned data fragment"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_kind_mismatch"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "closure_call refuses a Fn* call whose trait kind differs from the closure's own kind (a Fn closure called through FnMut)"
+anchor = """
+    if closure_kind != trait_kind {"""
+replacement = """
+    if false && closure_kind != trait_kind {"""
+negative_source = """
+#![feature(fn_traits, unboxed_closures)]
+pub fn selected(y: u32) -> u32 {
+    let mut f = move |x: u32| x.wrapping_add(y);
+    core::ops::FnMut::call_mut(&mut f, (3,))
+}
+"""
+expected_baseline_diagnostic = "through FnMut is unsupported"
+expected_fallback_diagnostic = "environment operand has type"
+allow_downstream_fallback = true
+allow_unstable_features = ["fn_traits", "unboxed_closures"]
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_nested_local"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "check_closure_escapes refuses locals that hold a closure inside another type (a tuple, array, Option, or pointer)"
+anchor = """
+            _ => {
+                return Err(format!(
+                    "local {local:?} of type {:?} holds a closure inside another type",
+                    decl.ty
+                ));
+            }"""
+replacement = """
+            _ => continue,"""
+negative_source = """
+pub fn selected(y: u32) -> u32 {
+    let p = (move || y, 1u8);
+    (p.0)()
+}
+"""
+expected_baseline_diagnostic = "holds a closure inside another type"
+expected_fallback_diagnostic = "closure value escapes through"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_return"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "check_closure_escapes refuses a return local of closure type (a returned closure)"
+anchor = """
+        if index == 0 {"""
+replacement = """
+        if false && index == 0 {"""
+negative_source = """
+pub fn selected(y: u32) -> impl Fn(u32) -> u32 {
+    move |x| x.wrapping_add(y)
+}
+"""
+expected_baseline_diagnostic = "returning a closure"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_rvalue_escape"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "check_closure_escapes refuses rvalues other than Use, Ref, and the closure's own aggregate that read a closure value (here a ClosureFnPointer cast) ahead of cast lowering"
+anchor = """
+            if escapes {"""
+replacement = """
+            if false && escapes {"""
+negative_source = """
+pub fn selected() -> u32 {
+    let f: fn(u32) -> u32 = |x| x.wrapping_add(1);
+    f(3)
+}
+"""
+expected_baseline_diagnostic = "closure value escapes through"
+expected_fallback_diagnostic = "unsupported type"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_call_escape"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "check_closure_escapes refuses passing a closure to any call other than a Fn* call on that closure (here a generic crate-local function)"
+anchor = """
+        if mentions_closure(func_ty) || args.iter().any(|arg| operand_mentions(&arg.node)) {"""
+replacement = """
+        if false && (mentions_closure(func_ty) || args.iter().any(|arg| operand_mentions(&arg.node))) {"""
+negative_source = """
+fn apply<F: Fn() -> u32>(f: F) -> u32 {
+    f()
+}
+pub fn selected(y: u32) -> u32 {
+    apply(move || y)
+}
+"""
+expected_baseline_diagnostic = "closure value escapes into a call"
+expected_fallback_diagnostic = "passing a closure"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_non_fresh_tuple"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "check_fresh_tuple_temp refuses a closure argument tuple that is not built by a tuple aggregate in the call's block (here a tuple local moved into the call's temporary)"
+anchor = """
+                && (is_unit
+                    || matches!(&assign.1, mir::Rvalue::Aggregate(kind, _)
+                        if matches!(**kind, mir::AggregateKind::Tuple))))"""
+replacement = """
+                && (is_unit || !matches!(&assign.1, mir::Rvalue::Ref(..))))"""
+negative_source = """
+#![feature(fn_traits, unboxed_closures)]
+pub struct S(pub u32);
+pub fn selected() -> u32 {
+    let k = S(2);
+    let f = move |x: S| {
+        let k = k;
+        x.0.wrapping_add(k.0)
+    };
+    let mut t = (S(1),);
+    let p = &raw mut t.0;
+    let _ = p;
+    core::ops::FnOnce::call_once(f, t)
+}
+"""
+expected_baseline_diagnostic = "is not built in the call's block"
+allow_unstable_features = ["fn_traits", "unboxed_closures"]
+panic_strategy = "abort"

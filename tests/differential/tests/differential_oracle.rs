@@ -479,119 +479,33 @@ fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
     }
 }
 
+// Submodule probe suites declare `#[test]` directly; keep these declarations
+// sorted alphabetically so concurrent probe PRs touch disjoint lines while
+// staying in the `differential_oracle` binary matched by
+// `.config/nextest.toml`.
 #[path = "differential_oracle/drop_cleanup_abort_probes.rs"]
 mod drop_cleanup_abort_probes;
+#[path = "differential_oracle/float_scalar_probes.rs"]
+mod float_scalar_probes;
 #[path = "differential_oracle/non_null_probes.rs"]
 mod non_null_probes;
+#[path = "differential_oracle/num_rotate_probes.rs"]
+mod num_rotate_probes;
 #[path = "differential_oracle/panic_fmt_abort_probes.rs"]
 mod panic_fmt_abort_probes;
 #[path = "differential_oracle/prov_scalar_and_ptr_splice_probes.rs"]
 mod prov_scalar_and_ptr_splice_probes;
 #[path = "differential_oracle/ptr_read_unaligned_ctfe_litmus.rs"]
 mod ptr_read_unaligned_ctfe_litmus;
-#[path = "differential_oracle/rvalues_v2_widening_litmus.rs"]
-mod rvalues_v2_widening_litmus;
-#[path = "differential_oracle/stage2_auth_probe.rs"]
-mod stage2_auth_probe;
-#[path = "differential_oracle/static_closure_probes.rs"]
-mod static_closure_probes;
-#[path = "differential_oracle/stage2_shrinker.rs"]
-mod stage2_shrinker;
-#[path = "differential_oracle/float_scalar_probes.rs"]
-mod float_scalar_probes;
 #[path = "differential_oracle/raw_str_ptr_probes.rs"]
 mod raw_str_ptr_probes;
 #[path = "differential_oracle/ref_int_ord_cmp_probes.rs"]
 mod ref_int_ord_cmp_probes;
-#[path = "differential_oracle/num_rotate_probes.rs"]
-mod num_rotate_probes;
-
-#[test]
-fn stage2_shrinker_live_broken_oracle_reaches_1_minimal() {
-    stage2_shrinker::stage2_shrinker_live_broken_oracle_reaches_1_minimal();
-}
-
-#[test]
-fn stage2_miri_fuzz_keeps_auth_token_secret_from_cfg_miri_fixtures() {
-    stage2_auth_probe::stage2_miri_fuzz_keeps_auth_token_secret_from_cfg_miri_fixtures();
-}
-
-#[test]
-fn three_way_classifier_rejects_unsound_splice_accept_and_validates_wrapper() {
-    prov_scalar_and_ptr_splice_probes::three_way_classifier_rejects_unsound_splice_accept_and_validates_wrapper();
-}
-
-#[test]
-fn provenance_tagged_scalar_and_slice_differential_probes_pass_live() {
-    prov_scalar_and_ptr_splice_probes::provenance_tagged_scalar_and_slice_differential_probes_pass_live();
-}
-
-#[test]
-fn captured_ptr_handle_and_raw_ptr_splice_differential_probes_pass_live() {
-    prov_scalar_and_ptr_splice_probes::captured_ptr_handle_and_raw_ptr_splice_differential_probes_pass_live();
-}
-
-#[test]
-fn lean_bytes_codec_raw_ptr_splice_and_copy_litmus_kernel_checked() {
-    prov_scalar_and_ptr_splice_probes::lean_bytes_codec_raw_ptr_splice_and_copy_litmus_kernel_checked();
-}
-
-#[test]
-fn miri_copy_nonoverlapping_and_partial_ptr_splice_litmus_and_capture_fail_closed() {
-    prov_scalar_and_ptr_splice_probes::miri_copy_nonoverlapping_and_partial_ptr_splice_litmus_and_capture_fail_closed();
-}
-
-#[test]
-fn ptr_read_write_copy_ctfe_positive_and_ub_differential_probes_pass_live() {
-    ptr_read_unaligned_ctfe_litmus::ptr_read_write_copy_ctfe_positive_and_ub_differential_probes_pass_live();
-}
-
-#[test]
-fn raw_address_of_ptr_and_ref_struct_ctfe_fail_closed_probes_pass_live() {
-    ptr_read_unaligned_ctfe_litmus::raw_address_of_ptr_and_ref_struct_ctfe_fail_closed_probes_pass_live();
-}
-
-#[test]
-fn drop_and_cleanup_abort_differential_probes_pass_live() {
-    drop_cleanup_abort_probes::drop_and_cleanup_abort_differential_probes_pass_live();
-}
-
-#[test]
-fn non_null_differential_probes_pass_live() {
-    non_null_probes::non_null_differential_probes_pass_live();
-}
-
-#[test]
-fn panic_fmt_abort_differential_probes_pass_live() {
-    panic_fmt_abort_probes::panic_fmt_abort_differential_probes_pass_live();
-}
-
-#[test]
-fn rvalues_v2_widening_differential_probes_pass_live() {
-    rvalues_v2_widening_litmus::rvalues_v2_widening_differential_probes_pass_live();
-}
-
-#[test]
-fn static_closure_differential_probes_pass_live() {
-    static_closure_probes::static_closure_differential_probes_pass_live();
-}
-
-#[test]
-fn float_scalar_differential_probes_pass_live() {
-    float_scalar_probes::float_scalar_differential_probes_pass_live();
-}
-
-#[test]
-fn raw_str_ptr_differential_probes_pass_live() {
-    raw_str_ptr_probes::raw_str_ptr_differential_probes_pass_live();
-}
-
-#[test]
-fn ref_int_ord_cmp_differential_probes_pass_live() {
-    ref_int_ord_cmp_probes::ref_int_ord_cmp_differential_probes_pass_live();
-}
-
-#[test]
-fn num_rotate_differential_probes_pass_live() {
-    num_rotate_probes::num_rotate_differential_probes_pass_live();
-}
+#[path = "differential_oracle/rvalues_v2_widening_litmus.rs"]
+mod rvalues_v2_widening_litmus;
+#[path = "differential_oracle/stage2_auth_probe.rs"]
+mod stage2_auth_probe;
+#[path = "differential_oracle/stage2_shrinker.rs"]
+mod stage2_shrinker;
+#[path = "differential_oracle/static_closure_probes.rs"]
+mod static_closure_probes;

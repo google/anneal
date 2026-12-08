@@ -99,7 +99,8 @@ enum ProbeKind {
     NullUb,
 }
 
-pub(super) fn non_null_differential_probes_pass_live() {
+#[test]
+fn non_null_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-non-null-")

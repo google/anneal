@@ -1,0 +1,45 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_family).
+
+[[guards]]
+guard_id = "extract_family_nested_non_null_refused"
+target_file = "trusted/rustc-capture/src/family/lower.rs"
+mode = "unit"
+description = "LoweringCtx::lower_nested_ty routes closed nested types through extract::types::ty_nested so (NonNull<u8>, *const T) stays refused in family capture"
+anchor = """
+            let closed = if allow_top_level_non_null {
+                extract_closed_ty(self.tcx, t)?
+            } else {
+                extract_closed_nested_ty(self.tcx, t)?
+            };"""
+replacement = """
+            let _ = allow_top_level_non_null;
+            let closed = extract_closed_ty(self.tcx, t)?;"""
+unit_test_name = "family::lower::tests::nested_non_null_in_family_ty_fails_closed"
+
+[[guards]]
+guard_id = "extract_family_cast_to_non_null_refused"
+target_file = "trusted/rustc-capture/src/family/lower.rs"
+mode = "unit"
+description = "LoweringCtx::lower_rvalue calls check_non_null_rvalue so unsizing casts targeting NonNull fail closed in family capture"
+anchor = """
+    fn lower_rvalue(
+        &mut self,
+        local_decls: &mir::LocalDecls<'tcx>,
+        value: &mir::Rvalue<'tcx>,
+    ) -> Result<FamilyRvalue, String> {
+        check_non_null_rvalue(self.tcx, value)?;"""
+replacement = """
+    fn lower_rvalue(
+        &mut self,
+        local_decls: &mir::LocalDecls<'tcx>,
+        value: &mir::Rvalue<'tcx>,
+    ) -> Result<FamilyRvalue, String> {
+        let _ = check_non_null_rvalue;"""
+unit_test_name = "family::lower::tests::cast_to_non_null_in_family_rvalue_fails_closed"

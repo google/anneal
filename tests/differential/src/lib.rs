@@ -151,7 +151,24 @@ pub struct PreparedSuiteToolchain {
     pub tools: ToolchainEnv,
     pub capture_bin_source: String,
     pub capture_bin_sha256: String,
+    pub(crate) staged_capture_path: Option<PathBuf>,
     pub(crate) _capture_staging: Option<Arc<crate::rustc_runner::ImmutableStagingDir>>,
+}
+
+impl PreparedSuiteToolchain {
+    /// Return the pre-staged, fd-pinned capture binary path and its staging
+    /// guard when `self.tools.capture` has not been overridden since
+    /// [`resolve_toolchain_for_suite`], avoiding a redundant copy into `/tmp`.
+    pub(crate) fn pre_staged_capture(
+        &self,
+    ) -> Option<(PathBuf, Option<Arc<crate::rustc_runner::ImmutableStagingDir>>)> {
+        let pinned = self.staged_capture_path.as_ref()?;
+        let cur = self.tools.capture.as_ref()?;
+        if cur != pinned {
+            return None;
+        }
+        Some((pinned.clone(), self._capture_staging.as_ref().map(Arc::clone)))
+    }
 }
 
 fn stage_capture_bin_with_store(
@@ -267,15 +284,15 @@ pub(crate) fn resolve_toolchain_for_suite_with_store(
                 }
             },
         )?;
-        tools.capture = Some(
-            capture_staging
-                .as_ref()
-                .map_or_else(|| staged_cap.clone(), |s| s.pin_path(&staged_cap)),
-        );
+        let pinned_cap = capture_staging
+            .as_ref()
+            .map_or_else(|| staged_cap.clone(), |s| s.pin_path(&staged_cap));
+        tools.capture = Some(pinned_cap.clone());
         return Ok(PreparedSuiteToolchain {
             tools,
             capture_bin_source: "explicit".to_owned(),
             capture_bin_sha256: sha256,
+            staged_capture_path: Some(pinned_cap),
             _capture_staging: capture_staging,
         });
     }
@@ -381,15 +398,92 @@ pub(crate) fn resolve_toolchain_for_suite_with_store(
         )?;
         (staged, sha, staging)
     };
-    tools.capture = Some(
-        capture_staging.as_ref().map_or_else(|| staged_cap.clone(), |s| s.pin_path(&staged_cap)),
-    );
+    let pinned_cap =
+        capture_staging.as_ref().map_or_else(|| staged_cap.clone(), |s| s.pin_path(&staged_cap));
+    tools.capture = Some(pinned_cap.clone());
     Ok(PreparedSuiteToolchain {
         tools,
         capture_bin_source: capture_bin_source.to_owned(),
         capture_bin_sha256: sha256,
+        staged_capture_path: Some(pinned_cap),
         _capture_staging: capture_staging,
     })
+}
+
+/// Prepare a `LeanSession` reusing the already-staged capture binary in
+/// `prepared_tools` so `/tmp` tmpfs does not receive a duplicate copy.
+pub fn prepare_lean_session(
+    anneal_root: &Path,
+    prepared_tools: &PreparedSuiteToolchain,
+    cache_root: &Path,
+) -> Result<LeanSession, String> {
+    LeanSession::prepare_with_capture(
+        anneal_root,
+        &prepared_tools.tools,
+        cache_root,
+        prepared_tools.pre_staged_capture(),
+    )
+}
+
+/// Prepare `MiriSession` and `LeanSession` together, sharing one staged Rust
+/// sysroot when `miri_sysroot == prepared_tools.tools.sysroot` and reusing the
+/// pre-staged capture binary from `prepared_tools` to avoid duplicate
+/// multi-GiB copies in `/tmp` tmpfs under concurrent test runners.
+pub fn prepare_miri_and_lean_sessions(
+    anneal_root: &Path,
+    prepared_tools: &PreparedSuiteToolchain,
+    miri_sysroot: &Path,
+    cache_root: &Path,
+) -> Result<(MiriSession, LeanSession), String> {
+    let tools = &prepared_tools.tools;
+    let pre_staged_capture = prepared_tools.pre_staged_capture();
+    if miri_sysroot == tools.sysroot {
+        let caller_cwd =
+            env::current_dir().map_err(|e| format!("resolve current working directory: {e}"))?;
+        let ambient_tmpdir = env::var_os("TMPDIR");
+        let validated_tmpdir = crate::mir_eval_runner::validate_optional_existing_dir_env(
+            ambient_tmpdir.as_deref(),
+            &caller_cwd,
+            "TMPDIR",
+        )?;
+        let prepared_sys = crate::rustc_runner::prepare_sysroot_binary_in(
+            &tools.sysroot,
+            &format!("bin/rustc{}", env::consts::EXE_SUFFIX),
+            Path::new(crate::rustc_runner::STORE_PREFIX),
+            validated_tmpdir.as_deref(),
+            "Suite rustc sysroot",
+        )?;
+        let miri_sys = prepared_sys.clone();
+        let (miri_res, lean_res) = thread::scope(|scope| {
+            let m = scope.spawn(|| MiriSession::prepare_from_sysroot(miri_sys, cache_root));
+            let l = scope.spawn(|| {
+                LeanSession::prepare_from_sysroot(
+                    anneal_root,
+                    tools,
+                    cache_root,
+                    prepared_sys,
+                    pre_staged_capture,
+                )
+            });
+            (
+                m.join().unwrap_or_else(|_| Err("Miri prepare panicked".to_owned())),
+                l.join().unwrap_or_else(|_| Err("Lean prepare panicked".to_owned())),
+            )
+        });
+        return Ok((miri_res?, lean_res?));
+    }
+
+    let (miri_res, lean_res) = thread::scope(|scope| {
+        let m = scope.spawn(|| MiriSession::prepare(miri_sysroot, cache_root));
+        let l = scope.spawn(|| {
+            LeanSession::prepare_with_capture(anneal_root, tools, cache_root, pre_staged_capture)
+        });
+        (
+            m.join().unwrap_or_else(|_| Err("Miri prepare panicked".to_owned())),
+            l.join().unwrap_or_else(|_| Err("Lean prepare panicked".to_owned())),
+        )
+    });
+    Ok((miri_res?, lean_res?))
 }
 
 /// Execute all active legs against the manifest corpus and return the summary
@@ -425,11 +519,18 @@ pub fn run_differential_suite(opts: &RunOptions) -> Result<DifferentialReport, S
         "Suite rustc sysroot",
     )?;
 
+    let pre_staged_capture = prepared_tools.pre_staged_capture();
     let miri_sys = prepared_sys.clone();
     let (miri_res, lean_res) = thread::scope(|scope| {
         let m = scope.spawn(|| MiriSession::prepare_from_sysroot(miri_sys, &cache_root));
         let l = scope.spawn(|| {
-            LeanSession::prepare_from_sysroot(&anneal_root, tools, &cache_root, prepared_sys)
+            LeanSession::prepare_from_sysroot(
+                &anneal_root,
+                tools,
+                &cache_root,
+                prepared_sys,
+                pre_staged_capture,
+            )
         });
         (
             m.join().unwrap_or_else(|_| Err("Miri prepare panicked".to_owned())),

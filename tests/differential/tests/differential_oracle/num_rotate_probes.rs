@@ -178,7 +178,8 @@ struct RotateProbe {
     expected_bits: u128,
 }
 
-pub(super) fn num_rotate_differential_probes_pass_live() {
+#[test]
+fn num_rotate_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-num-rotate-")

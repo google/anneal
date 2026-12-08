@@ -60,7 +60,8 @@ pub fn raw_str_to_thin_read(b0: u8, b1: u8) -> u8 {
 }
 "#;
 
-pub(super) fn raw_str_ptr_differential_probes_pass_live() {
+#[test]
+fn raw_str_ptr_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-raw-str-ptr-")

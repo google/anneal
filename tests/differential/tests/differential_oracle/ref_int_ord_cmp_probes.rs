@@ -165,7 +165,8 @@ fn alloc_uninit_i32(id: u64) -> LeanAllocation {
     }
 }
 
-pub(super) fn ref_int_ord_cmp_differential_probes_pass_live() {
+#[test]
+fn ref_int_ord_cmp_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-ref-int-ord-cmp-")

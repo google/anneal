@@ -698,7 +698,8 @@ enum ExpKind {
     Ub,
 }
 
-pub(super) fn rvalues_v2_widening_differential_probes_pass_live() {
+#[test]
+fn rvalues_v2_widening_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-rvalues-v2-widening-")

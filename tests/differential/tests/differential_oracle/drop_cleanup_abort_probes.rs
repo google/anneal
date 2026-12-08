@@ -226,7 +226,8 @@ fn alloc_mut_u32s(id: u64, values: &[u32]) -> LeanAllocation {
     }
 }
 
-pub(super) fn drop_and_cleanup_abort_differential_probes_pass_live() {
+#[test]
+fn drop_and_cleanup_abort_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-drop-cleanup-")

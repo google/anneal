@@ -1551,6 +1551,20 @@ impl LeanSession {
         caller_cwd: &Path,
         tmpdir_env: Option<&OsStr>,
     ) -> Result<Self, String> {
+        Self::prepare_at_with_capture(anneal_root, tools, cache_root, caller_cwd, tmpdir_env, None)
+    }
+
+    fn prepare_at_with_capture(
+        anneal_root: &Path,
+        tools: &ToolchainEnv,
+        cache_root: &Path,
+        caller_cwd: &Path,
+        tmpdir_env: Option<&OsStr>,
+        pre_staged_capture: Option<(
+            PathBuf,
+            Option<Arc<crate::rustc_runner::ImmutableStagingDir>>,
+        )>,
+    ) -> Result<Self, String> {
         let validated_tmpdir = crate::mir_eval_runner::validate_optional_existing_dir_env(
             tmpdir_env, caller_cwd, "TMPDIR",
         )?;
@@ -1569,6 +1583,29 @@ impl LeanSession {
             prepared_sys,
             caller_cwd,
             validated_tmpdir,
+            pre_staged_capture,
+        )
+    }
+
+    pub(crate) fn prepare_with_capture(
+        anneal_root: &Path,
+        tools: &ToolchainEnv,
+        cache_root: &Path,
+        pre_staged_capture: Option<(
+            PathBuf,
+            Option<Arc<crate::rustc_runner::ImmutableStagingDir>>,
+        )>,
+    ) -> Result<Self, String> {
+        let caller_cwd =
+            env::current_dir().map_err(|e| format!("resolve current working directory: {e}"))?;
+        let ambient_tmpdir = env::var_os("TMPDIR");
+        Self::prepare_at_with_capture(
+            anneal_root,
+            tools,
+            cache_root,
+            &caller_cwd,
+            ambient_tmpdir.as_deref(),
+            pre_staged_capture,
         )
     }
 
@@ -1577,6 +1614,10 @@ impl LeanSession {
         tools: &ToolchainEnv,
         cache_root: &Path,
         prepared_sys: crate::rustc_runner::PreparedSysroot,
+        pre_staged_capture: Option<(
+            PathBuf,
+            Option<Arc<crate::rustc_runner::ImmutableStagingDir>>,
+        )>,
     ) -> Result<Self, String> {
         let caller_cwd =
             env::current_dir().map_err(|e| format!("resolve current working directory: {e}"))?;
@@ -1593,6 +1634,7 @@ impl LeanSession {
             prepared_sys,
             &caller_cwd,
             validated_tmpdir,
+            pre_staged_capture,
         )
     }
 
@@ -1601,6 +1643,10 @@ impl LeanSession {
         tools: &ToolchainEnv,
         cache_root: &crate::rustc_runner::PinnedPrivateDir,
         prepared_sys: crate::rustc_runner::PreparedSysroot,
+        pre_staged_capture: Option<(
+            PathBuf,
+            Option<Arc<crate::rustc_runner::ImmutableStagingDir>>,
+        )>,
     ) -> Result<Self, String> {
         let caller_cwd =
             env::current_dir().map_err(|e| format!("resolve current working directory: {e}"))?;
@@ -1617,6 +1663,7 @@ impl LeanSession {
             prepared_sys,
             &caller_cwd,
             validated_tmpdir,
+            pre_staged_capture,
         )
     }
 
@@ -1627,6 +1674,10 @@ impl LeanSession {
         prepared_sys: crate::rustc_runner::PreparedSysroot,
         caller_cwd: &Path,
         validated_tmpdir: Option<PathBuf>,
+        pre_staged_capture: Option<(
+            PathBuf,
+            Option<Arc<crate::rustc_runner::ImmutableStagingDir>>,
+        )>,
     ) -> Result<Self, String> {
         let store_prefix = Path::new(crate::rustc_runner::STORE_PREFIX);
         let trusted_child_dirs: Vec<&Path> =
@@ -1669,15 +1720,25 @@ impl LeanSession {
             ambient_path.as_deref(),
             caller_cwd,
         )?;
-        let raw_capture_bin = resolve_explicit_capture_bin(tools)?;
-        let (raw_capture_bin, capture_staging) =
-            crate::rustc_runner::stage_immutable_named_executable(
+        let (capture_bin, capture_staging) = if let Some((pinned_cap, staging)) = pre_staged_capture
+        {
+            (pinned_cap, staging)
+        } else {
+            let raw_capture_bin = resolve_explicit_capture_bin(tools)?;
+            let (raw_capture_bin, capture_staging) =
+                crate::rustc_runner::stage_immutable_named_executable(
+                    &raw_capture_bin,
+                    store_prefix,
+                    caller_cwd,
+                    validated_tmpdir.as_deref(),
+                    "capture binary",
+                )?;
+            let capture_bin = crate::rustc_runner::ImmutableStagingDir::pin_path_with_guards(
+                &[capture_staging.as_ref()],
                 &raw_capture_bin,
-                store_prefix,
-                caller_cwd,
-                validated_tmpdir.as_deref(),
-                "capture binary",
-            )?;
+            );
+            (capture_bin, capture_staging)
+        };
 
         let lean_guards = [prepared_lean_libs._staging.as_ref()];
         let lean_bin = crate::rustc_runner::ImmutableStagingDir::pin_path_with_guards(
@@ -1756,10 +1817,6 @@ impl LeanSession {
             &sysroot_guards,
             &raw_child_path,
         )?;
-        let capture_bin = crate::rustc_runner::ImmutableStagingDir::pin_path_with_guards(
-            &[capture_staging.as_ref()],
-            &raw_capture_bin,
-        );
         let olean_guards = [
             lean_dag_staging.as_ref(),
             lean_stdlib_staging.as_ref(),

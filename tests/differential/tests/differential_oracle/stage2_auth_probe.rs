@@ -15,7 +15,8 @@ use anneal_differential_tests::{
 
 use super::isolated_capture_bin;
 
-pub(super) fn stage2_miri_fuzz_keeps_auth_token_secret_from_cfg_miri_fixtures() {
+#[test]
+fn stage2_miri_fuzz_keeps_auth_token_secret_from_cfg_miri_fixtures() {
     use anneal_differential_tests::{
         find_anneal_root, miri_runner::MiriSession, resolve_cache_root,
         resolve_toolchain_for_suite, rustc_runner::FuzzExecCase,

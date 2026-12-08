@@ -1,0 +1,100 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_types).
+
+[[guards]]
+guard_id = "capture_rec_mutual_refused"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "handle_pointee_ty refuses a Box/Vec back edge to a struct other than the innermost one being translated (mutual recursion)"
+anchor = "        if pos + 1 != visiting.len() {"
+replacement = "        if false && pos + 1 != visiting.len() {"
+negative_source = """
+pub struct A { pub b: Option<Box<B>>, pub v: u8 }
+pub struct B { pub a: Option<Box<A>>, pub v: u8 }
+pub fn selected(a: &A) -> u8 { a.v }
+"""
+expected_baseline_diagnostic = "mutually recursive struct types are unsupported"
+
+[[guards]]
+guard_id = "extract_rec_struct_no_ptr_or_ref"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "ty_in refuses recursive structs carrying borrowed references or raw pointers on back-edge closure"
+anchor = """
+                if !sty.is_owned_data() {
+                    return Err(format!(
+                        "recursive struct types cannot carry borrowed references or raw pointers: {t:?}"
+                    ));
+                }"""
+replacement = "                let _ = &sty;"
+negative_source = """
+extern crate alloc;
+use alloc::boxed::Box;
+pub struct RecPtr { pub p: *const u8, pub next: Option<Box<RecPtr>> }
+pub fn selected(n: RecPtr) -> bool { n.p.is_null() }
+"""
+expected_baseline_diagnostic = "recursive struct types cannot carry borrowed references or raw pointers"
+expected_fallback_diagnostic = "outside the Profile v2 type fragment"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_empty_enum_reject_drop"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "empty_enum_ty refuses zero-variant enums implementing Drop"
+anchor = """
+fn empty_enum_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+) -> Result<ir::Ty> {
+    if adt.has_dtor(tcx) {
+        return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
+    }"""
+replacement = """
+fn empty_enum_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+) -> Result<ir::Ty> {
+    if false && adt.has_dtor(tcx) {
+        return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
+    }"""
+negative_source = """
+pub enum DropEmpty {}
+impl Drop for DropEmpty {
+    fn drop(&mut self) {}
+}
+pub fn selected(x: DropEmpty) -> usize {
+    match x {}
+}
+"""
+expected_baseline_diagnostic = "enums with a Drop impl are unsupported"
+
+[[guards]]
+guard_id = "extract_tuple_reject_uninhabited"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "tuple_ty refuses uninhabited owned-data primitive tuples rather than lowering them to a layout struct"
+anchor = """
+    if layout.is_uninhabited() {
+        return Err(format!("uninhabited tuples are unsupported: {t:?}"));
+    }"""
+replacement = """
+    if false && layout.is_uninhabited() {
+        return Err(format!("uninhabited tuples are unsupported: {t:?}"));
+    }"""
+negative_source = """
+pub enum Empty {}
+pub fn selected(x: (u8, Empty)) -> u8 {
+    x.0
+}
+"""
+expected_baseline_diagnostic = "uninhabited tuples are unsupported"

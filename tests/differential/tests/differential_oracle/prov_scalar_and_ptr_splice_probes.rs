@@ -41,7 +41,8 @@ use anneal_differential_tests::{
         stage_mir_eval_bin_no_links,
     },
     miri_runner::MiriSession,
-    resolve_cache_root, resolve_toolchain_for_suite,
+    prepare_lean_session, prepare_miri_and_lean_sessions, resolve_cache_root,
+    resolve_toolchain_for_suite,
     verdict::{Expectation, IntKind, MirValue, ObservedOutcome},
 };
 use serde_json::{Value, json};
@@ -105,16 +106,19 @@ private noncomputable def isUb : Option (StepResult State TerminalOut) → Bool
   | _ => false
 ";
 
-fn resolve_base_toolchain() -> (PathBuf, PathBuf, Option<TempDir>, TempDir, PreparedSuiteToolchain)
-{
+fn resolve_base_toolchain() -> (PathBuf, PathBuf, Option<TempDir>, PreparedSuiteToolchain) {
     let manifest = default_manifest_path().expect("resolve default differential manifest");
     let anneal_root = find_anneal_root(&manifest).expect("resolve anneal root");
     let (cap_dir, capture_bin) = super::isolated_capture_bin();
     let prepared_tools = resolve_toolchain_for_suite(Some(&capture_bin), |k| env::var_os(k))
         .expect("resolve differential suite toolchain");
+    // `resolve_toolchain_for_suite` already stages its own immutable copy of
+    // `anneal-rustc-capture`; drop the intermediate isolated copy immediately
+    // to keep `/tmp` tmpfs pressure low under concurrent `nextest` runs.
+    drop(cap_dir);
     let (cache_root, cache_guard) =
         resolve_cache_root(&anneal_root, None).expect("resolve differential cache root");
-    (anneal_root, cache_root, cache_guard, cap_dir, prepared_tools)
+    (anneal_root, cache_root, cache_guard, prepared_tools)
 }
 
 fn resolve_miri_sysroot(default_sysroot: &Path) -> PathBuf {
@@ -126,11 +130,22 @@ fn resolve_miri_sysroot(default_sysroot: &Path) -> PathBuf {
 
 fn prepare_lean_serialized(
     anneal_root: &Path,
-    tools: &anneal_testkit::ToolchainEnv,
+    prepared_tools: &PreparedSuiteToolchain,
     cache_root: &Path,
 ) -> LeanSession {
     let _guard = LEAN_PREP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    LeanSession::prepare(anneal_root, tools, cache_root).expect("prepare Lean session")
+    prepare_lean_session(anneal_root, prepared_tools, cache_root).expect("prepare Lean session")
+}
+
+fn prepare_miri_and_lean_serialized(
+    anneal_root: &Path,
+    prepared_tools: &PreparedSuiteToolchain,
+    miri_sysroot: &Path,
+    cache_root: &Path,
+) -> (MiriSession, LeanSession) {
+    let _guard = LEAN_PREP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    prepare_miri_and_lean_sessions(anneal_root, prepared_tools, miri_sysroot, cache_root)
+        .expect("prepare Miri and Lean sessions")
 }
 
 /// Resolve the optional third-leg `anneal-mir-eval` binary strictly on explicit
@@ -239,9 +254,7 @@ fn run_capture_with(
 }
 
 pub(super) struct LiveV2Env {
-    _cap_dir: TempDir,
     _cache_guard: Option<TempDir>,
-    _prepared_tools: PreparedSuiteToolchain,
     pub(super) lean_session: LeanSession,
     pub(super) miri_session: MiriSession,
     pub(super) mir_eval: Option<PreparedMirEval>,
@@ -255,33 +268,30 @@ pub(super) struct CompiledV2Capture {
 
 impl LiveV2Env {
     pub(super) fn prepare() -> Self {
-        let (anneal_root, cache_root, cache_guard, cap_dir, prepared_tools) =
-            resolve_base_toolchain();
+        let (anneal_root, cache_root, cache_guard, prepared_tools) = resolve_base_toolchain();
         let miri_sysroot = resolve_miri_sysroot(&prepared_tools.tools.sysroot);
-        let tools = &prepared_tools.tools;
 
-        // Prepare Miri, Lean, and opt-in `anneal-mir-eval` concurrently.
-        let (miri_session, lean_session, mir_eval) = thread::scope(|scope| {
-            let m = scope.spawn(|| {
-                MiriSession::prepare(&miri_sysroot, &cache_root).expect("prepare Miri session")
+        // Prepare Miri and Lean (sharing one staged Rust sysroot and the
+        // pre-staged capture binary) concurrently with opt-in
+        // `anneal-mir-eval`.
+        let ((miri_session, lean_session), mir_eval) = thread::scope(|scope| {
+            let ml = scope.spawn(|| {
+                prepare_miri_and_lean_serialized(
+                    &anneal_root,
+                    &prepared_tools,
+                    &miri_sysroot,
+                    &cache_root,
+                )
             });
-            let l = scope.spawn(|| prepare_lean_serialized(&anneal_root, tools, &cache_root));
             let e = scope.spawn(resolve_opt_in_mir_eval);
             (
-                m.join().expect("Miri prepare thread panicked"),
-                l.join().expect("Lean prepare thread panicked"),
+                ml.join().expect("Miri/Lean prepare thread panicked"),
                 e.join().expect("mir-eval prepare thread panicked"),
             )
         });
+        drop(prepared_tools);
 
-        Self {
-            _cap_dir: cap_dir,
-            _cache_guard: cache_guard,
-            _prepared_tools: prepared_tools,
-            lean_session,
-            miri_session,
-            mir_eval,
-        }
+        Self { _cache_guard: cache_guard, lean_session, miri_session, mir_eval }
     }
 
     pub(super) fn compile_lean_to_olean(
@@ -663,7 +673,8 @@ pub(super) fn mk_miri_case(
     }
 }
 
-pub(super) fn three_way_classifier_rejects_unsound_splice_accept_and_validates_wrapper() {
+#[test]
+fn three_way_classifier_rejects_unsound_splice_accept_and_validates_wrapper() {
     let miri_ub = LegOutcome::Ub("pointer without provenance".to_owned());
     let fake_ok = LegOutcome::Ok("U32:305419896".to_owned());
     let unsup = LegOutcome::Unsupported("unmodeled".to_owned());
@@ -704,7 +715,8 @@ pub(super) fn three_way_classifier_rejects_unsound_splice_accept_and_validates_w
     assert!(rendered.contains("decide +kernel"), "{rendered}");
 }
 
-pub(super) fn provenance_tagged_scalar_and_slice_differential_probes_pass_live() {
+#[test]
+fn provenance_tagged_scalar_and_slice_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-prov-scalar-")
@@ -1639,7 +1651,8 @@ pub fn miri_uninit_tail_str_read_ub() -> u8 {
     }
 }
 
-pub(super) fn captured_ptr_handle_and_raw_ptr_splice_differential_probes_pass_live() {
+#[test]
+fn captured_ptr_handle_and_raw_ptr_splice_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-ptr-handle-")
@@ -1853,12 +1866,13 @@ pub fn miri_deref_raw_u32_no_prov_ub() -> u32 {
     }
 }
 
-pub(super) fn lean_bytes_codec_raw_ptr_splice_and_copy_litmus_kernel_checked() {
+#[test]
+fn lean_bytes_codec_raw_ptr_splice_and_copy_litmus_kernel_checked() {
     // Lean-only byte-codec kernel suite: skips Miri and `anneal-mir-eval`
     // setup entirely so each `cargo nextest` test stays well under budget.
-    let (anneal_root, cache_root, _cache_guard, _cap_dir, prepared_tools) =
-        resolve_base_toolchain();
-    let lean_session = prepare_lean_serialized(&anneal_root, &prepared_tools.tools, &cache_root);
+    let (anneal_root, cache_root, _cache_guard, prepared_tools) = resolve_base_toolchain();
+    let lean_session = prepare_lean_serialized(&anneal_root, &prepared_tools, &cache_root);
+    drop(prepared_tools);
     let lean_path = lean_session.lean_path_with(None).expect("resolve LEAN_PATH");
 
     let work = tempfile::Builder::new()
@@ -2083,10 +2097,10 @@ theorem wide_ptr_prov_tagged_len_byte_still_decodes :
     );
 }
 
-pub(super) fn miri_copy_nonoverlapping_and_partial_ptr_splice_litmus_and_capture_fail_closed() {
+#[test]
+fn miri_copy_nonoverlapping_and_partial_ptr_splice_litmus_and_capture_fail_closed() {
     // Miri + capture-only suite: skips Lean `.olean` preparation completely.
-    let (_anneal_root, cache_root, _cache_guard, _cap_dir, prepared_tools) =
-        resolve_base_toolchain();
+    let (_anneal_root, cache_root, _cache_guard, prepared_tools) = resolve_base_toolchain();
     let miri_sysroot = resolve_miri_sysroot(&prepared_tools.tools.sysroot);
     let miri_session =
         MiriSession::prepare(&miri_sysroot, &cache_root).expect("prepare Miri session");

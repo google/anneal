@@ -603,6 +603,7 @@ impl FuzzSession {
             None
         };
 
+        let pre_staged_capture = prepared_tools.pre_staged_capture();
         let miri_sys = prepared_sys.clone();
         let (miri_res, lean_res) = thread::scope(|scope| {
             let m = scope
@@ -613,6 +614,7 @@ impl FuzzSession {
                     tools,
                     &lean_cache_guard,
                     prepared_sys,
+                    pre_staged_capture,
                 )
             });
             (

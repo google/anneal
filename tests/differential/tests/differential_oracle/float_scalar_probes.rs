@@ -107,7 +107,8 @@ impl Width {
     }
 }
 
-pub(super) fn float_scalar_differential_probes_pass_live() {
+#[test]
+fn float_scalar_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-float-scalar-")

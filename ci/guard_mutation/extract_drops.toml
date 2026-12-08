@@ -1,0 +1,85 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_drops).
+
+[[guards]]
+guard_id = "extract_unwind_action_cleanup_requires_erased_target"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "unit"
+description = "unwind_action refuses UnwindAction::Cleanup unless the target is a validated erased cleanup block"
+anchor = """
+        mir::UnwindAction::Cleanup(target) => {
+            if erased_cleanup_blocks.is_some_and(|blocks| {
+                blocks.get(target.as_usize()).copied().unwrap_or(false)
+            }) {
+                Ok(ir::UnwindAction::Unreachable)
+            } else {
+                Err(format!("cleanup unwinds on {what} are unsupported"))
+            }
+        }"""
+replacement = """
+        mir::UnwindAction::Cleanup(_) => {
+            let _ = (what, erased_cleanup_blocks);
+            Ok(ir::UnwindAction::Unreachable)
+        }"""
+unit_test_name = "extract::tests::operator_and_cast_extractors_admit_modeled_variants_and_refuse_others"
+
+[[guards]]
+guard_id = "extract_validate_dead_cleanup_rejects_entry_bb0"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "unit"
+description = "validate_dead_cleanup_blocks refuses a cleanup entry block bb0"
+anchor = """
+    if cleanup_blocks.first().copied().unwrap_or(false) {
+        return Err("cleanup entry block bb0 is unsupported".into());
+    }"""
+replacement = """
+    if false && cleanup_blocks.first().copied().unwrap_or(false) {
+        return Err("cleanup entry block bb0 is unsupported".into());
+    }"""
+unit_test_name = "extract::tests::validate_dead_cleanup_blocks_enforces_unreachable_normal_edges"
+
+[[guards]]
+guard_id = "extract_validate_dead_cleanup_rejects_normal_edge"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "unit"
+description = "validate_dead_cleanup_blocks refuses normal control-flow edges into cleanup blocks"
+anchor = """
+    let check_normal_target = |src: mir::BasicBlock, target: mir::BasicBlock| -> Result<()> {
+        if cleanup_blocks.get(target.as_usize()).copied().unwrap_or(false) {
+            return Err(format!(
+                "normal control-flow edge from {src:?} to cleanup block {target:?} is unsupported"
+            ));
+        }
+        Ok(())
+    };"""
+replacement = """
+    let check_normal_target = |_src: mir::BasicBlock, _target: mir::BasicBlock| -> Result<()> {
+        Ok(())
+    };"""
+unit_test_name = "extract::tests::validate_dead_cleanup_blocks_enforces_unreachable_normal_edges"
+
+[[guards]]
+guard_id = "extract_drop_goto_elision_requires_not_needs_drop"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "unit"
+description = "lower_validated_drop_terminator elides Drop -> Goto only when !needs_drop (never drops real drop glue)"
+anchor = """
+    if !needs_drop {
+        ir::Terminator::Goto {
+            block: target.as_u32(),
+        }
+    } else {"""
+replacement = """
+    if true {
+        let _ = (needs_drop, place_ir, unwind_ir);
+        ir::Terminator::Goto {
+            block: target.as_u32(),
+        }
+    } else {"""
+unit_test_name = "extract::tests::lower_validated_drop_terminator_preserves_needs_drop_and_elides_noop"

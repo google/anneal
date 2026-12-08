@@ -409,7 +409,8 @@ fn assert_capture_refused_with_reasons(
     }
 }
 
-pub(super) fn ptr_read_write_copy_ctfe_positive_and_ub_differential_probes_pass_live() {
+#[test]
+fn ptr_read_write_copy_ctfe_positive_and_ub_differential_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-ptr-read-unaligned-")
@@ -701,7 +702,8 @@ pub(super) fn ptr_read_write_copy_ctfe_positive_and_ub_differential_probes_pass_
     }
 }
 
-pub(super) fn raw_address_of_ptr_and_ref_struct_ctfe_fail_closed_probes_pass_live() {
+#[test]
+fn raw_address_of_ptr_and_ref_struct_ctfe_fail_closed_probes_pass_live() {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix("anneal-diff-addressof-ctfe-")
