@@ -1653,7 +1653,7 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         (
             "ref_int_ord_cmp_wrong_dst",
             Ty::Bool,
-            vec![shared_ref(i32_ty.clone()), shared_ref(i32_ty)],
+            vec![shared_ref(i32_ty.clone()), shared_ref(i32_ty.clone())],
             CoreCallOp::RefIntOrdCmp { int_ty: i32_ity },
         ),
     ] {
@@ -2008,6 +2008,87 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
             raw_const_u32.clone(),
             vec![raw_const_u32, isize_ty],
             CoreCallOp::PtrWrappingByteSub { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+    ] {
+        assert_invalid_call(label, dst_ty, args, op);
+    }
+
+    // `<int as Ord>::clamp(int, int, int) -> int`.
+    assert!(
+        call_body(
+            i32_ty.clone(),
+            vec![i32_ty.clone(), i32_ty.clone(), i32_ty.clone()],
+            CoreCallOp::CmpClamp(i32_ity),
+        )
+        .is_ok()
+    );
+    for (label, dst_ty, args, op) in [
+        (
+            "cmp_clamp_too_few_args",
+            i32_ty.clone(),
+            vec![i32_ty.clone(), i32_ty.clone()],
+            CoreCallOp::CmpClamp(i32_ity),
+        ),
+        (
+            "cmp_clamp_arg_mismatch",
+            i32_ty.clone(),
+            vec![i32_ty.clone(), i32_ty.clone(), u32_ty()],
+            CoreCallOp::CmpClamp(i32_ity),
+        ),
+        (
+            "cmp_clamp_wrong_dst",
+            Ty::Bool,
+            vec![i32_ty.clone(), i32_ty.clone(), i32_ty.clone()],
+            CoreCallOp::CmpClamp(i32_ity),
+        ),
+    ] {
+        assert_invalid_call(label, dst_ty, args, op);
+    }
+
+    // `core::mem::swap::<T>(&mut T, &mut T) -> ()` for sized-no-ref /
+    // owned-data `T`.
+    let box_u8 = Ty::Box { pointee: Box::new(u8_ty()) };
+    assert!(
+        call_body(
+            Ty::Unit,
+            vec![mut_ref(i32_ty.clone()), mut_ref(i32_ty.clone())],
+            CoreCallOp::MemSwap { ty: i32_ty.clone() },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            Ty::Unit,
+            vec![mut_ref(box_u8.clone()), mut_ref(box_u8.clone())],
+            CoreCallOp::MemSwap { ty: box_u8 },
+        )
+        .is_ok()
+    );
+    let ref_u8 = shared_ref(u8_ty());
+    for (label, dst_ty, args, op) in [
+        (
+            "mem_swap_shared_ref_arg",
+            Ty::Unit,
+            vec![shared_ref(i32_ty.clone()), mut_ref(i32_ty.clone())],
+            CoreCallOp::MemSwap { ty: i32_ty.clone() },
+        ),
+        (
+            "mem_swap_pointee_mismatch",
+            Ty::Unit,
+            vec![mut_ref(i32_ty.clone()), mut_ref(u32_ty())],
+            CoreCallOp::MemSwap { ty: i32_ty.clone() },
+        ),
+        (
+            "mem_swap_wrong_dst",
+            i32_ty.clone(),
+            vec![mut_ref(i32_ty.clone()), mut_ref(i32_ty.clone())],
+            CoreCallOp::MemSwap { ty: i32_ty },
+        ),
+        (
+            "mem_swap_ref_ty_unsupported",
+            Ty::Unit,
+            vec![mut_ref(ref_u8.clone()), mut_ref(ref_u8.clone())],
+            CoreCallOp::MemSwap { ty: ref_u8 },
         ),
     ] {
         assert_invalid_call(label, dst_ty, args, op);

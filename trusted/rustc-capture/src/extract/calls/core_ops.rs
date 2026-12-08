@@ -18,8 +18,8 @@ use crate::ir::{self, IntTy, IntWidth};
 
 use super::{
     core_or_alloc_def_path, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op,
-    parse_core_num_impl_method, try_verify_sysroot_default_call, try_verify_sysroot_ord_cmp_call,
-    try_verify_sysroot_partial_eq_call,
+    parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, try_verify_sysroot_default_call,
+    try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call,
 };
 
 /// Verify that `rustc`'s computed layout for `raw_ty` is sized and agrees in
@@ -129,7 +129,8 @@ fn verify_pointee_v2_layout<'tcx>(
 ///   `count_ones`, `trailing_zeros`, `count_zeros`, `swap_bytes`,
 ///   `reverse_bits`, `{to, from}_{le, be}`, `overflowing_{add, sub, mul}`,
 ///   `{to, from}_{le, be, ne}_bytes`;
-/// - `core::cmp::{min, max}` on integers, `core::mem::replace`,
+/// - `core::cmp::{min, max}` and `core::cmp::Ord::{min, max, clamp}` on
+///   primitive integers, `core::mem::{replace, swap}`,
 ///   `core::mem::size_of` (sized Profile v2 layout types),
 ///   `core::mem::zeroed` (sized non-heap-handle Profile v2 types; fails closed
 ///   with `.unsupported` on invalid all-zero values),
@@ -274,6 +275,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             _ => Err(format!("unsupported core call `{path}`")),
         };
     }
+    if let Some(ity) = parse_core_cmp_ord_int_clamp(path.as_str()) {
+        return Ok(ir::CoreCallOp::CmpClamp(ity));
+    }
     if let Some(op) = non_null_core_call_op(tcx, &path, fn_args) {
         return op;
     }
@@ -366,17 +370,30 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 )),
             }
         }
-        "core::cmp::min" | "core::cmp::max" => {
+        "core::cmp::min"
+        | "core::cmp::max"
+        | "core::cmp::Ord::min"
+        | "core::cmp::Ord::max" => {
             let arg_ty = fn_args
                 .first()
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing type argument in {path}"))?;
             match ty(tcx, arg_ty)? {
-                ir::Ty::Int(ity) => Ok(if path == "core::cmp::min" {
+                ir::Ty::Int(ity) => Ok(if path.ends_with("::min") {
                     ir::CoreCallOp::CmpMin(ity)
                 } else {
                     ir::CoreCallOp::CmpMax(ity)
                 }),
+                other => Err(format!("unsupported {path} integer type {other:?}")),
+            }
+        }
+        "core::cmp::Ord::clamp" => {
+            let arg_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing type argument in {path}"))?;
+            match ty(tcx, arg_ty)? {
+                ir::Ty::Int(ity) => Ok(ir::CoreCallOp::CmpClamp(ity)),
                 other => Err(format!("unsupported {path} integer type {other:?}")),
             }
         }
@@ -386,6 +403,15 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing type argument in {path}"))?;
             Ok(ir::CoreCallOp::MemReplace {
+                ty: ty(tcx, arg_ty)?,
+            })
+        }
+        "core::mem::swap" => {
+            let arg_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing type argument in {path}"))?;
+            Ok(ir::CoreCallOp::MemSwap {
                 ty: ty(tcx, arg_ty)?,
             })
         }

@@ -494,6 +494,8 @@ mod const_generic_adt_probes;
 mod drop_cleanup_abort_probes;
 #[path = "differential_oracle/float_scalar_probes.rs"]
 mod float_scalar_probes;
+#[path = "differential_oracle/mem_swap_cmp_probes.rs"]
+mod mem_swap_cmp_probes;
 #[path = "differential_oracle/non_null_probes.rs"]
 mod non_null_probes;
 #[path = "differential_oracle/num_rotate_probes.rs"]

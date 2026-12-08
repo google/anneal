@@ -2372,7 +2372,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
-              | .sliceIsEmpty _ | .sliceSplitAt _ _ | .memReplace _
+              | .sliceIsEmpty _ | .sliceSplitAt _ _ | .memReplace _ | .memSwap _
               | .optionTake _ | .ptrAdd _ _ | .ptrOffset _ _ | .ptrSub _ _
               | .ptrWrappingOffset _ _ | .ptrWrappingAdd _ _ | .ptrWrappingSub _ _
               | .ptrByteOffset _ _ | .ptrByteAdd _ _ | .ptrByteSub _ _
@@ -2401,7 +2401,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .numNextPowerOfTwo _ _ | .numIsPowerOfTwo _ | .numOverflowingAdd _ _
               | .numOverflowingSub _ _ | .numOverflowingMul _ _
               | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
-              | .cmpMin _ _ | .cmpMax _ _ | .memSizeOf _ | .memZeroed _
+              | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .memZeroed _
               | .optionIsSome _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _

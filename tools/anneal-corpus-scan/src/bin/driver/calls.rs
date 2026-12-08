@@ -269,9 +269,25 @@ fn core_call_supported<'tcx>(
             };
             (self_ok && is_range_usize(tcx, ta(1)?, false)).then_some((SL, false))
         }
-        "core::cmp::min" | "core::cmp::max" => {
+        "core::cmp::min"
+        | "core::cmp::max"
+        | "core::cmp::Ord::min"
+        | "core::cmp::Ord::max"
+        | "core::cmp::Ord::clamp" => {
             matches!(ta(0)?.kind(), ty::Int(_) | ty::Uint(_)).then_some((SC, false))
         }
+        "core::cmp::impls::<impl core::cmp::Ord for i8>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for i16>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for i32>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for i64>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for i128>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for isize>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for u8>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for u16>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for u32>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for u64>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for u128>::clamp"
+        | "core::cmp::impls::<impl core::cmp::Ord for usize>::clamp" => Some((SC, false)),
         "core::mem::size_of" => size_of_arg_ok(tcx, tenv, ta(0)?).then_some((SC, false)),
         "core::mem::zeroed" => {
             let t = ta(0)?;
@@ -280,7 +296,7 @@ fn core_call_supported<'tcx>(
         }
         "core::mem::size_of_val" => size_of_val_arg_ok(tcx, tenv, ta(0)?).then_some((SC, false)),
         "core::str::<impl str>::as_bytes" => gargs.is_empty().then_some((SC, false)),
-        "core::mem::replace" => {
+        "core::mem::replace" | "core::mem::swap" => {
             let ty = ta(0)?;
             (is_sized_no_ref(tcx, ty, 0)
                 || walker::owned_data_info(tcx, tenv, ty, &mut Vec::new(), 0).0)

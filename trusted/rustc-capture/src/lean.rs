@@ -1032,8 +1032,16 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             ity.width.lean_name(),
             ity.signed
         ),
+        CoreCallOp::CmpClamp(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
         CoreCallOp::MemReplace { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.memReplace {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MemSwap { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.memSwap {})", ty_at(tys, ty, indent))
         }
         CoreCallOp::MemSizeOf { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.memSizeOf {})", ty_at(tys, ty, indent))

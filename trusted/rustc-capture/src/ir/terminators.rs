@@ -173,7 +173,11 @@ pub enum CoreCallOp {
     NumOverflowingMul(IntTy),
     CmpMin(IntTy),
     CmpMax(IntTy),
+    CmpClamp(IntTy),
     MemReplace {
+        ty: Ty,
+    },
+    MemSwap {
         ty: Ty,
     },
     MemSizeOf {
@@ -677,6 +681,7 @@ impl Terminator {
                     | CoreCallOp::VecNew { elem }
                     | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
                     CoreCallOp::MemReplace { ty }
+                    | CoreCallOp::MemSwap { ty }
                     | CoreCallOp::MemSizeOf { ty }
                     | CoreCallOp::MemZeroed { ty }
                     | CoreCallOp::PtrReadUnaligned { ty, .. }
@@ -733,6 +738,7 @@ impl Terminator {
                     | CoreCallOp::NumOverflowingMul(_)
                     | CoreCallOp::CmpMin(_)
                     | CoreCallOp::CmpMax(_)
+                    | CoreCallOp::CmpClamp(_)
                     | CoreCallOp::UsizeUncheckedSub
                     | CoreCallOp::IntToLeBytes { .. }
                     | CoreCallOp::IntFromLeBytes { .. }

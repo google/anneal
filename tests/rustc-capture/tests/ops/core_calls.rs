@@ -1274,3 +1274,135 @@ fn profile_v2_captures_ptr_arithmetic_ops() {
         );
     }
 }
+
+#[test]
+fn profile_v2_captures_mem_swap_and_ord_min_max_clamp() {
+    let fixture = Capture::new(
+        b"extern crate alloc;\n\
+          use alloc::boxed::Box;\n\
+          use alloc::vec::Vec;\n\
+          #[derive(Copy, Clone)]\n\
+          pub struct Pair { pub a: u8, pub b: u16 }\n\
+          pub fn swap_i32(x: &mut i32, y: &mut i32) { core::mem::swap(x, y); }\n\
+          pub fn swap_unit(x: &mut (), y: &mut ()) { core::mem::swap(x, y); }\n\
+          pub fn swap_arr(x: &mut [u8; 4], y: &mut [u8; 4]) { core::mem::swap(x, y); }\n\
+          pub fn swap_pair(x: &mut Pair, y: &mut Pair) { core::mem::swap(x, y); }\n\
+          pub fn swap_opt(x: &mut Option<u32>, y: &mut Option<u32>) { core::mem::swap(x, y); }\n\
+          pub fn swap_vec(x: &mut Vec<u8>, y: &mut Vec<u8>) { core::mem::swap(x, y); }\n\
+          pub fn swap_box(x: &mut Box<u8>, y: &mut Box<u8>) { core::mem::swap(x, y); }\n\
+          pub fn ord_i8(a: i8, b: i8, lo: i8, hi: i8) -> (i8, i8, i8) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_i16(a: i16, b: i16, lo: i16, hi: i16) -> (i16, i16, i16) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_i32(a: i32, b: i32, lo: i32, hi: i32) -> (i32, i32, i32) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_i64(a: i64, b: i64, lo: i64, hi: i64) -> (i64, i64, i64) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_i128(a: i128, b: i128, lo: i128, hi: i128) -> (i128, i128, i128) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_isize(a: isize, b: isize, lo: isize, hi: isize) -> (isize, isize, isize) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_u8(a: u8, b: u8, lo: u8, hi: u8) -> (u8, u8, u8) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_u16(a: u16, b: u16, lo: u16, hi: u16) -> (u16, u16, u16) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_u32(a: u32, b: u32, lo: u32, hi: u32) -> (u32, u32, u32) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_u64(a: u64, b: u64, lo: u64, hi: u64) -> (u64, u64, u64) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_u128(a: u128, b: u128, lo: u128, hi: u128) -> (u128, u128, u128) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n\
+          pub fn ord_usize(a: usize, b: usize, lo: usize, hi: usize) -> (usize, usize, usize) { (a.min(b), a.max(b), a.clamp(lo, hi)) }\n",
+    );
+    let out = fixture.command().args(["--scope=crate"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "mem::swap and primitive Ord::{{min,max,clamp}} should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.memSwap",
+        "Trusted.MirAst.CoreCallOp.cmpMin Trusted.MirAst.IntWidth.i8 true",
+        "Trusted.MirAst.CoreCallOp.cmpMax Trusted.MirAst.IntWidth.i128 true",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.i8 true",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.i16 true",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.i32 true",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.i64 true",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.i128 true",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.isize true",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.i8 false",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.i16 false",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.i32 false",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.i64 false",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.i128 false",
+        "Trusted.MirAst.CoreCallOp.cmpClamp Trusted.MirAst.IntWidth.isize false",
+    ] {
+        assert!(lean.contains(needle), "missing {needle:?} in:\n{lean}");
+    }
+    let cap: Value = serde_json::from_slice(
+        &std::fs::read(fixture.output.join("capture.json")).unwrap(),
+    )
+    .unwrap();
+    let bodies = cap["program"]["bodies"].as_array().expect("bodies array");
+    for name in ["swap_i32", "swap_unit", "swap_arr", "swap_pair", "swap_opt", "swap_vec", "swap_box"] {
+        let body = bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap_or("").ends_with(&format!("::{name}")))
+            .unwrap_or_else(|| panic!("missing body {name}"));
+        assert!(
+            body["blocks"].as_array().expect("blocks").iter().any(|blk| {
+                blk["terminator"]["kind"] == "core_call"
+                    && blk["terminator"]["op"]["kind"] == "mem_swap"
+            }),
+            "{name} must lower to mem_swap: {body}"
+        );
+    }
+}
+
+#[test]
+fn profile_v2_refuses_unsupported_mem_swap_and_ord_min_max_clamp() {
+    let refused_cases: &[(&str, &[u8], &str)] = &[
+        (
+            "mem_swap_ref",
+            b"pub fn selected<'a>(x: &mut &'a u8, y: &mut &'a u8) {\n\
+                  core::mem::swap(x, y);\n\
+              }\n",
+            "invalid CoreCall MemSwap",
+        ),
+        (
+            "mem_swap_raw_ptr",
+            b"pub fn selected(x: &mut *const u8, y: &mut *const u8) {\n\
+                  core::mem::swap(x, y);\n\
+              }\n",
+            "invalid CoreCall MemSwap",
+        ),
+        (
+            "char_ord_min",
+            b"pub fn selected(a: char, b: char) -> char { a.min(b) }\n",
+            "unsupported core::cmp::Ord::min integer type",
+        ),
+        (
+            "bool_ord_max",
+            b"pub fn selected(a: bool, b: bool) -> bool { a.max(b) }\n",
+            "unsupported core/alloc call",
+        ),
+        (
+            "char_ord_clamp",
+            b"pub fn selected(a: char, lo: char, hi: char) -> char { a.clamp(lo, hi) }\n",
+            "unsupported core/alloc call",
+        ),
+        (
+            "bool_ord_clamp",
+            b"pub fn selected(a: bool, lo: bool, hi: bool) -> bool { a.clamp(lo, hi) }\n",
+            "unsupported core/alloc call",
+        ),
+        (
+            "unit_ord_clamp",
+            b"pub fn selected(a: (), lo: (), hi: ()) { a.clamp(lo, hi) }\n",
+            "unsupported core::cmp::Ord::clamp integer type",
+        ),
+    ];
+    for (name, source, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}

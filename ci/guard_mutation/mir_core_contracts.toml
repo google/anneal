@@ -1464,3 +1464,89 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_contracts_num_endian_bits"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_mem_swap_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`mem::swap` admits only plain sized data or owned data, refusing references"
+anchor = """
+noncomputable def execMemSwap (m : MemoryState) (ty : MirTy)
+    (p1 p2 : PtrVal) : Except FaultKind (Val × MemoryState) :=
+  if !(isSizedNoRefV2Ty ty || isOwnedDataTyV2 ty) then
+    .error .unsupported"""
+replacement = """
+noncomputable def execMemSwap (m : MemoryState) (ty : MirTy)
+    (p1 p2 : PtrVal) : Except FaultKind (Val × MemoryState) :=
+  if false then
+    .error .unsupported"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_mem_swap_ty"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_mem_swap_spans_disjoint"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`mem::swap` faults `.undefined` on same-location/overlapping `&mut T` or shared owned heap buffers"
+anchor = """
+          if !spansPairwiseDisjoint
+              (valueAccessSpansList m [.ref .mut ty, .ref .mut ty]
+                [.ptr p1, .ptr p2]) then
+            .error .undefined"""
+replacement = """
+          if false then
+            .error .undefined"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_mem_swap_spans_disjoint"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_cmp_clamp_inverted_bounds_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "CoreCallOp.cmpClamp returns .panicked when min > max"
+anchor = """
+    else if decide (decodeScalar hiSv < decodeScalar loSv) then
+      .panicked"""
+replacement = """
+    else if false then
+      .panicked"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_cmp_clamp"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_cmp_clamp_low_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "CoreCallOp.cmpClamp clamps values below min up to min"
+anchor = """
+    else if decide (decodeScalar vSv < decodeScalar loSv) then
+      .ok (.scalar loSv) m"""
+replacement = """
+    else if false then
+      .ok (.scalar loSv) m"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_cmp_clamp"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_cmp_clamp_high_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "CoreCallOp.cmpClamp clamps values above max down to max"
+anchor = """
+    else if decide (decodeScalar hiSv < decodeScalar vSv) then
+      .ok (.scalar hiSv) m"""
+replacement = """
+    else if false then
+      .ok (.scalar hiSv) m"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_cmp_clamp"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

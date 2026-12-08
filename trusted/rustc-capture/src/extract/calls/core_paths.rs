@@ -40,10 +40,8 @@ pub(in crate::extract) fn is_core_option(tcx: TyCtxt<'_>, def: DefId) -> bool {
         && tcx.is_lang_item(def, rustc_hir::LangItem::Option)
 }
 
-pub(in crate::extract) fn parse_core_num_impl_method(path: &str) -> Option<(IntTy, &str)> {
-    let rest = path.strip_prefix("core::num::<impl ")?;
-    let (ty_name, method) = rest.split_once(">::")?;
-    let ity = match ty_name {
+fn parse_prim_int_name(ty_name: &str) -> Option<IntTy> {
+    Some(match ty_name {
         "u8" => IntTy {
             width: IntWidth::I8,
             signed: false,
@@ -93,8 +91,20 @@ pub(in crate::extract) fn parse_core_num_impl_method(path: &str) -> Option<(IntT
             signed: true,
         },
         _ => return None,
-    };
-    Some((ity, method))
+    })
+}
+
+pub(in crate::extract) fn parse_core_num_impl_method(path: &str) -> Option<(IntTy, &str)> {
+    let rest = path.strip_prefix("core::num::<impl ")?;
+    let (ty_name, method) = rest.split_once(">::")?;
+    Some((parse_prim_int_name(ty_name)?, method))
+}
+
+pub(in crate::extract) fn parse_core_cmp_ord_int_clamp(path: &str) -> Option<IntTy> {
+    let ty_name = path
+        .strip_prefix("core::cmp::impls::<impl core::cmp::Ord for ")?
+        .strip_suffix(">::clamp")?;
+    parse_prim_int_name(ty_name)
 }
 
 /// Extract a direct zero-sized sysroot `core` `FnDef` callee and its generic

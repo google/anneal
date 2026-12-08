@@ -2360,6 +2360,11 @@ impl Body {
                         ) if *l_ty == Ty::Int(*ity)
                             && *r_ty == Ty::Int(*ity)
                             && dst_ty == Ty::Int(*ity) => {}
+                        (CoreCallOp::CmpClamp(ity), [v_ty, lo_ty, hi_ty])
+                            if *v_ty == Ty::Int(*ity)
+                                && *lo_ty == Ty::Int(*ity)
+                                && *hi_ty == Ty::Int(*ity)
+                                && dst_ty == Ty::Int(*ity) => {}
                         // `mem::replace` of plain sized data or of owned
                         // data, such as a payload enum or an `Option` that
                         // owns `Vec`/`Box` buffers
@@ -2375,6 +2380,25 @@ impl Body {
                             && **pointee == *ty
                             && *src_ty == *ty
                             && dst_ty == *ty => {}
+                        // `mem::swap` of plain sized data or of owned data
+                        // (`Trusted.MirSemantics.execMemSwap`); its operands
+                        // are checked below.
+                        (
+                            CoreCallOp::MemSwap { ty },
+                            [
+                                Ty::Ref {
+                                    mutability: Mutability::Mut,
+                                    pointee: pt1,
+                                },
+                                Ty::Ref {
+                                    mutability: Mutability::Mut,
+                                    pointee: pt2,
+                                },
+                            ],
+                        ) if (ty.is_sized_no_ref() || ty.is_owned_data())
+                            && **pt1 == *ty
+                            && **pt2 == *ty
+                            && dst_ty == Ty::Unit => {}
                         (CoreCallOp::MemSizeOf { ty }, [])
                             if ty.is_sized()
                                 && ty.is_supported_v2_local()
@@ -2749,7 +2773,9 @@ impl Body {
                                 ));
                             }
                         }
-                        CoreCallOp::OptionTake { .. } => check_move_disjoint(args, dst.local)?,
+                        CoreCallOp::MemSwap { .. } | CoreCallOp::OptionTake { .. } => {
+                            check_move_disjoint(args, dst.local)?
+                        }
                         CoreCallOp::PtrIsNull { .. }
                         | CoreCallOp::PtrNull { .. }
                         | CoreCallOp::PtrSliceFromRawParts { .. }
@@ -3488,6 +3514,7 @@ impl Body {
                         | CoreCallOp::PtrCopyFromNonoverlapping { elem: ty }
                         | CoreCallOp::NonNullNewUnchecked { pointee: ty }
                         | CoreCallOp::MemReplace { ty }
+                        | CoreCallOp::MemSwap { ty }
                         | CoreCallOp::DefaultVal { ty }
                         | CoreCallOp::MemSizeOf { ty }
                         | CoreCallOp::MemZeroed { ty }
@@ -3553,6 +3580,7 @@ impl Body {
                         | CoreCallOp::NumOverflowingMul(_)
                         | CoreCallOp::CmpMin(_)
                         | CoreCallOp::CmpMax(_)
+                        | CoreCallOp::CmpClamp(_)
                         | CoreCallOp::UsizeUncheckedSub
                         | CoreCallOp::IntToLeBytes { .. }
                         | CoreCallOp::IntFromLeBytes { .. }

@@ -32,7 +32,7 @@
 schema_version = 1
 
 # ---------------------------------------------------------------------------
-# Implemented Tier-2 Baseline (37 golden round-trip intrinsics)
+# Implemented Tier-2 Baseline (golden round-trip intrinsics)
 # ---------------------------------------------------------------------------
 
 [[intrinsics]]
@@ -515,6 +515,24 @@ can_panic = false
 diverges = false
 requires_unsafe = false
 tier1_ineligible_reason = "Uses intrinsics::read_via_copy and write_via_move."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "mem_swap"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "memSwap"
+rust_variant = "MemSwap"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::swap"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Calls intrinsics::typed_swap_nonoverlapping with disjointness UB."
 params = [
   { name = "ty", kind = "ty" },
 ]
@@ -1247,7 +1265,7 @@ params = [
 ]
 
 # ---------------------------------------------------------------------------
-# Explicit Exclusion Ledger (43 remaining live CoreCallOps: 36 + 43 = 79/79)
+# Explicit Exclusion Ledger (46 remaining live CoreCallOps: 41 + 46 = 87/87)
 # ---------------------------------------------------------------------------
 
 [[excluded]]
@@ -1441,6 +1459,12 @@ lean_ctor = "cmpMax"
 rust_variant = "CmpMax"
 reason = "tier1_candidate"
 note = "Partially modeled (unsigned scalars, by-value) in Anneal.Stdlib.Ord; not yet bridged to captured core MIR."
+
+[[excluded]]
+lean_ctor = "cmpClamp"
+rust_variant = "CmpClamp"
+reason = "tier1_candidate"
+note = "Partially modeled in Anneal.Stdlib.Cmp; not yet bridged to captured core MIR."
 
 [[excluded]]
 lean_ctor = "optionIsSome"

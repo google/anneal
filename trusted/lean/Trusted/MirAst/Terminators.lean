@@ -211,9 +211,9 @@ Every other external `Call` remains `.unsupported`.
   `.numNextPowerOfTwo`, `.numIsPowerOfTwo`,
   `.numOverflowingAdd`, `.numOverflowingSub`, `.numOverflowingMul`,
   `.nonZeroGet`, `.nonZeroNew`, `.nonZeroNewUnchecked`, `.cmpMin`, `.cmpMax`,
-  `.memReplace`, `.optionIsSome`, `.optionIsNone`, `.optionTake`,
-  `.optionUnwrap`, `.defaultVal`, `.refIntPartialEq`, `.refIntOrdCmp`, and
-  `.unitPartialEq`
+  `.cmpClamp`, `.memReplace`, `.memSwap`, `.optionIsSome`, `.optionIsNone`,
+  `.optionTake`, `.optionUnwrap`, `.defaultVal`, `.refIntPartialEq`,
+  `.refIntOrdCmp`, and `.unitPartialEq`
   model the corresponding `core` slice, scalar, `NonZero`, `cmp`, `default`,
   `mem`, and `Option` operations (`Trusted.MirSemantics.CoreContracts`).
 - `.tryBranchResult ok err` and `.tryBranchOption inner` are
@@ -324,7 +324,9 @@ inductive CoreCallOp where
   | nonZeroNewUnchecked (width : IntWidth) (signed : Bool)
   | cmpMin (width : IntWidth) (signed : Bool)
   | cmpMax (width : IntWidth) (signed : Bool)
+  | cmpClamp (width : IntWidth) (signed : Bool)
   | memReplace (ty : MirTy)
+  | memSwap (ty : MirTy)
   | memSizeOf (ty : MirTy)
   | memZeroed (ty : MirTy)
   | memSizeOfVal (pointee : MirTy)

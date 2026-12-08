@@ -92,7 +92,9 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .nonZeroNewUnchecked _ _ => false
   | .cmpMin _ _ => false
   | .cmpMax _ _ => false
+  | .cmpClamp _ _ => false
   | .memReplace _ => false
+  | .memSwap _ => false
   | .memSizeOf _ => true
   | .memZeroed _ => false
   | .memSizeOfVal _ => false
@@ -619,7 +621,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
   | numFromBe _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
-  | memReplace _ | memZeroed _ | memSizeOfVal _ | memAlignOfVal _
+  | cmpClamp _ _ | memReplace _ | memSwap _ | memZeroed _ | memSizeOfVal _
+  | memAlignOfVal _
   | strAsBytes | ptrCast _
   | optionIsSome _ | optionIsNone _
   | optionTake _ | optionUnwrap _ | tryBranchResult _ _
