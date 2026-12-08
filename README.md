@@ -190,8 +190,9 @@ expanding the trusted computing base.
 Run `cargo anneal skill` to print the bundled `cargo-anneal` `SKILL.md`
 without setting up the Anneal toolchain, or `cargo anneal skill list` to list
 all bundled skills (including `spec-authoring`, `proof-scaling`, and
-`boundary-audit`). To install the skill into a project repository with
-[GitHub CLI][gh-skill], set `ANNEAL_REV` to your release tag or source commit:
+`boundary-audit`). Alternatively, with GitHub CLI's experimental
+[`gh skill`][gh-skill] preview feature, install the skill into a project
+repository by setting `ANNEAL_REV` to an explicit release tag or source commit:
 
 ```sh
 gh skill install google/anneal \
