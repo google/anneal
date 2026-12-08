@@ -216,24 +216,66 @@ class RenderPerfDashboardTests(unittest.TestCase):
 
             # Explicit per-record `commit.repo_url` propagates through
             # validation and takes precedence over `--legacy-repo-url` and
-            # top-level `repo_url`.
+            # top-level `repo_url` even when `--legacy-repo-url` and
+            # `--repo-root` are both supplied.
             explicit_zc = _record(3, 120)
+            explicit_zc["commit"]["sha"] = head_sha
+            explicit_zc["commit"]["short_sha"] = head_sha[:12]
             explicit_zc["commit"]["repo_url"] = "https://github.com/google/zerocopy"
             perf_tracking.validate_record(explicit_zc)
+            explicit_an = _record(4, 125)
+            explicit_an["commit"]["sha"] = "0" * 39 + "2"
+            explicit_an["commit"]["short_sha"] = explicit_an["commit"]["sha"][:12]
+            explicit_an["commit"]["repo_url"] = "https://github.com/google/anneal"
+            perf_tracking.validate_record(explicit_an)
             mixed_bundle = render_perf_dashboard.build_dashboard_bundle(
-                [explicit_zc, post_split_rec],
+                [explicit_zc, explicit_an, post_split_rec],
                 repo_url="https://github.com/google/anneal",
+                legacy_repo_url="https://github.com/google/zerocopy",
+                repo_root=repo_root,
             )
             self.assertEqual(
                 mixed_bundle["commits"][0].get("repo_url"),
                 "https://github.com/google/zerocopy",
             )
-            self.assertNotIn("repo_url", mixed_bundle["commits"][1])
+            self.assertEqual(
+                mixed_bundle["commits"][1].get("repo_url"),
+                "https://github.com/google/anneal",
+            )
+            self.assertNotIn("repo_url", mixed_bundle["commits"][2])
 
-            bad_commit_rec = _record(4, 130)
-            bad_commit_rec["commit"]["repo_url"] = "javascript:alert(1)"
+            for bad_commit_url in (
+                "javascript:alert(1)",
+                "https://github.com/google/..\n",
+                "https://github.com/google/anneal\n",
+            ):
+                bad_commit_rec = _record(5, 130)
+                bad_commit_rec["commit"]["repo_url"] = bad_commit_url
+                with self.assertRaises(perf_tracking.ValidationError):
+                    perf_tracking.validate_record(bad_commit_rec)
+
+            # Reject shallow repository checkouts so missing older commits are
+            # never silently misclassified as legacy repo commits.
+            shallow_root = Path(tmp) / "shallow_repo"
+            subprocess.run(
+                [
+                    "git",
+                    "clone",
+                    "--quiet",
+                    "--depth=1",
+                    f"file://{repo_root}",
+                    str(shallow_root),
+                ],
+                check=True,
+                env=git_env,
+            )
             with self.assertRaises(perf_tracking.ValidationError):
-                perf_tracking.validate_record(bad_commit_rec)
+                render_perf_dashboard.build_dashboard_bundle(
+                    [pre_split_rec, post_split_rec],
+                    repo_url="https://github.com/google/anneal",
+                    legacy_repo_url="https://github.com/google/zerocopy",
+                    repo_root=shallow_root,
+                )
 
             with self.assertRaises(perf_tracking.ValidationError):
                 render_perf_dashboard.build_dashboard_bundle(
@@ -253,6 +295,8 @@ class RenderPerfDashboardTests(unittest.TestCase):
             "http://github.com/google/zerocopy",
             "https://evil.example/google/zerocopy",
             "https://github.com/google/zerocopy/blob/main",
+            "https://github.com/google/..\n",
+            "https://github.com/google/anneal\n",
             "https://github.com/google",
             "https://github.com/./zerocopy",
             "https://github.com/google/.",

@@ -64,12 +64,11 @@ Maintain parity using two rules:
    `TrustedBoundary.lean` and `docs/trust-model.md` whenever the allowlists
    change.
 
-Root `AGENTS.md` owns the documentation rule. Anneal's `AGENTS.md` mirrors
-the author clause for hosts that load the local instructions. Both Gemini
-guides, Anneal's embedded review rules, and `change-review` mirror the
-reviewer clause. The checks below compare each marked clause across line
-wrapping. Each clause must be an ordinary Markdown paragraph after its
-designated heading or list label.
+`AGENTS.md` owns the documentation rule, and `.gemini/styleguide.md`,
+`AGENTS.md`'s embedded review rules, and `change-review` mirror the reviewer
+clause. The checks below compare each marked clause across line wrapping. Each
+clause must be an ordinary Markdown paragraph after its designated heading or
+list label.
 
 ## Drift checks
 

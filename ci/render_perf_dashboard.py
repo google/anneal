@@ -30,9 +30,9 @@ import perf_tracking
 DASHBOARD_SCHEMA = "anneal-perf-dashboard/v1"
 DEFAULT_REPO_URL = "https://github.com/google/anneal"
 REPO_URL_RE = re.compile(
-    r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    r"\Ahttps://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z"
 )
-SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA40_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 
 
 def _commits_present_in_repo(repo_root: Path, shas: Sequence[str]) -> set[str]:
@@ -54,6 +54,28 @@ def _commits_present_in_repo(repo_root: Path, shas: Sequence[str]) -> set[str]:
         )
     }
     env["GIT_TERMINAL_PROMPT"] = "0"
+    shallow_proc = subprocess.run(
+        [
+            "git",
+            "--no-optional-locks",
+            "-C",
+            str(repo_root),
+            "rev-parse",
+            "--is-shallow-repository",
+        ],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    if shallow_proc.returncode != 0:
+        raise perf_tracking.ValidationError(
+            f"failed to inspect git repository {repo_root}: {shallow_proc.stderr.strip()}"
+        )
+    if shallow_proc.stdout.strip() == "true":
+        raise perf_tracking.ValidationError(
+            f"refusing to classify legacy commit history against shallow repository {repo_root}"
+        )
     payload = "".join(f"{sha}^{{commit}}\n" for sha in unique)
     proc = subprocess.run(
         [

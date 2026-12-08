@@ -49,7 +49,7 @@ REQUIRED_COMMIT_KEYS = frozenset(
 OPTIONAL_COMMIT_KEYS = frozenset({"repo_url"})
 ALLOWED_COMMIT_KEYS = REQUIRED_COMMIT_KEYS | OPTIONAL_COMMIT_KEYS
 GITHUB_REPO_URL_RE = re.compile(
-    r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    r"\Ahttps://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z"
 )
 REQUIRED_ENV_KEYS = frozenset(
     {
@@ -66,7 +66,7 @@ REQUIRED_ENV_KEYS = frozenset(
 REQUIRED_SAMPLING_KEYS = frozenset({"verify_repeats", "aggregation"})
 ALLOWED_SAMPLING_KEYS = REQUIRED_SAMPLING_KEYS | frozenset({"rss_method"})
 
-SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA40_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 METRIC_ID_RE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_-]+){2,}$")
 TARGET_CRATE_NAME_RE = re.compile(r"^[a-z0-9_]+$")
 TIME_RSS_RE = re.compile(r"__ANNEAL_TIME_MAXRSS_KIB__=(\d+)")

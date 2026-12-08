@@ -431,6 +431,13 @@ class PerfWorkflowPublishExecutionCases:
         rec_path.write_text(json.dumps(record), encoding="utf-8")
         runner_temp = tmp_root / "runner_temp"
         runner_temp.mkdir(exist_ok=True)
+        history_repo = tmp_root / "history_repo"
+        if not (history_repo / ".git").exists():
+            subprocess.run(
+                ["git", "init", "--quiet", str(history_repo)],
+                check=True,
+                capture_output=True,
+            )
         gh_out = tmp_root / "github_output.txt"
         gh_out.write_text("", encoding="utf-8")
         env = os.environ.copy()
@@ -438,6 +445,7 @@ class PerfWorkflowPublishExecutionCases:
         env.pop("GIT_CONFIG_VALUE_0", None)
         env.update(
             {
+                "ANNEAL_PERF_REPO_ROOT": str(history_repo),
                 "REPO_REMOTE_URL": bare_repo.as_uri(),
                 "RECORD_PATH": str(rec_path),
                 "HISTORY_PATH": str(runner_temp / "anneal-perf-records.jsonl"),

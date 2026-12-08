@@ -283,6 +283,7 @@ jobs:
 
           anneal_ci_dir="$PWD/ci"
           repo_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-google/anneal}"
+          repo_root="${ANNEAL_PERF_REPO_ROOT:-$PWD}"
           mkdir -p "$work_dir/repo/anneal"
           rm -rf "$work_dir/repo/dashboard"
           mkdir -p "$work_dir/repo/dashboard"
@@ -296,7 +297,7 @@ jobs:
             --profile "$PROFILE_NAME" \
             --repo-url "$repo_url" \
             --legacy-repo-url "https://github.com/google/zerocopy" \
-            --repo-root "$PWD" \
+            --repo-root "$repo_root" \
             --output-dir "$work_dir/repo/dashboard"
 
           git -C "$work_dir/repo" add -A -- anneal/records.jsonl dashboard
