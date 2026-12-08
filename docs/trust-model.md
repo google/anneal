@@ -236,7 +236,7 @@ source):
   every bundled `theory/` module), `trusted/audit/SpecPreflight.lean`,
   `trusted/audit/TrustedBoundary.lean`, `trusted/audit/TrustedBoundary/**`,
   `trusted/audit/library-lock.json`,
-  `trusted/cargo-anneal/src/trusted_bundle.rs`, `ci/anneal_ci_lib.py`,
+  `trusted/anneal-lean-host/src/trusted_bundle.rs`, `ci/anneal_ci_lib.py`,
   `ci/pack_omnibus_archive.sh`, `ci/prebuild_bundled_oleans.py`,
   `ci/run_anneal_check.sh`, and `ci/workflow_yaml.py`.
 - `anneal-bundled-oleans-base-v1` at `/ci-cache/bundled-oleans-base`, a partial
@@ -1137,13 +1137,13 @@ the boundary controls detailed below across Pass 1 (core repository
 
 The repository auditor and the target verifier share toolchain admission,
 staging, and `ExecSeal` OS-sandboxing code
-(`trusted/cargo-anneal/src/sandbox.rs`) in
-[`trusted/cargo-anneal/`](../trusted/cargo-anneal) together with `ClaimAudit`
-in [`TrustedBoundary.lean`](../trusted/audit/TrustedBoundary.lean). In pinned
-mode, tool admission authenticates the `Init`/`Std`/`Lean` sysroot `.olean`,
-`.olean.server`, `.olean.private`, `.ir`, and `.ir.sig` companion manifest
-(`LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256`) and, on each of the four pinned
-triples, the Lean runtime shared libraries under `lib/` and `lib/lean/`
+(`trusted/anneal-lean-host/src/sandbox.rs`) in
+[`trusted/anneal-lean-host/`](../trusted/anneal-lean-host) together with
+`ClaimAudit` in [`TrustedBoundary.lean`](../trusted/audit/TrustedBoundary.lean).
+In pinned mode, tool admission authenticates the `Init`/`Std`/`Lean` sysroot
+`.olean`, `.olean.server`, `.olean.private`, `.ir`, and `.ir.sig` companion
+manifest (`LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256`) and, on each of the four
+pinned triples, the Lean runtime shared libraries under `lib/` and `lib/lean/`
 (`LOCKED_LEAN_RUNTIMES`), and the target checker
 additionally verifies the 4-tree recursive `Init`/`Std` source and binary
 digests in `library-lock.json` before resolving `Init.*`/`Std.*` imports (or
@@ -1185,8 +1185,8 @@ targets are permitted) are listed in `workspace.exclude` rather than
 `workspace.members` so they never build in the root workspace, that no
 workspace crate declares `package.build`, `[patch]`, `[replace]`, or
 non-`crates.io` dependencies, that no workspace crate other than
-`cargo-anneal` includes a `build.rs` script (only
-`trusted/cargo-anneal/build.rs`, which deterministically emits
+`anneal-lean-host` includes a `build.rs` script (only
+`trusted/anneal-lean-host/build.rs`, which deterministically emits
 `$OUT_DIR/bundled_resources.rs` and `$OUT_DIR/bundled_theory.json` from
 canonical sources, is allowed and required), and that every `path` dependency
 targets a registered workspace member satisfying `zone(dst) <= zone(src)`. This
@@ -1638,10 +1638,10 @@ To include these files in `trusted/`'s effective TCB without relocating them,
   executable and all `Init.*` prelude source and `.olean` companion files,
   verified by both the Nix toolchain build (`flake.nix`) and `anneal-audit`.
 - **`LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256`**
-  (`trusted/cargo-anneal/src/trusted_bundle.rs`, re-exported by
+  (`trusted/anneal-lean-host/src/trusted_bundle.rs`, re-exported by
   `toolchain.rs`) **and `LOCKED_LEAN_RUNTIMES`**
-  (`trusted/cargo-anneal/src/toolchain.rs`): Pins one SHA-256 digest over the
-  sorted `"{rel_path}:{sha256}"` lines of every `{Init,Std,Lean}*` `.olean`,
+  (`trusted/anneal-lean-host/src/toolchain.rs`): Pins one SHA-256 digest over
+  the sorted `"{rel_path}:{sha256}"` lines of every `{Init,Std,Lean}*` `.olean`,
   `.olean.server`, `.olean.private`, `.ir.sig`, and `.ir` file in the pinned
   toolchain's `lib/lean/`, and, per pinned triple, every runtime shared
   library and linker script under `lib/` and `lib/lean/` (35 on each Linux
