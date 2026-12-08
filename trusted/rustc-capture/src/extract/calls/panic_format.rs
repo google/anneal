@@ -107,7 +107,7 @@ fn is_erased_panic_format_operand<'tcx>(
         mir::Operand::Constant(_) => {
             ctfe::check_diverging_call_no_location(tcx, typing_env, body, op, &[]).is_ok()
         }
-        mir::Operand::RuntimeChecks(_) => false,
+        mir::Operand::RuntimeChecks(_) => true,
     }
 }
 
@@ -121,7 +121,12 @@ fn is_erased_panic_format_stmt<'tcx>(
         mir::StatementKind::StorageLive(_)
         | mir::StatementKind::StorageDead(_)
         | mir::StatementKind::PlaceMention(_)
-        | mir::StatementKind::Nop => true,
+        | mir::StatementKind::Nop
+        | mir::StatementKind::FakeRead(_)
+        | mir::StatementKind::AscribeUserType(..)
+        | mir::StatementKind::Coverage(_)
+        | mir::StatementKind::ConstEvalCounter
+        | mir::StatementKind::BackwardIncompatibleDropHint { .. } => true,
         mir::StatementKind::Assign(assign) => {
             let (dst, rv) = &**assign;
             if !dst.projection.is_empty() || dst.local.as_usize() <= body.arg_count {
@@ -248,7 +253,15 @@ pub(in crate::extract) fn compute_panic_format_erasure<'tcx>(
                 continue;
             };
             let reaches_erased = match &term.kind {
-                mir::TerminatorKind::Goto { target } => erased_blocks[target.as_usize()],
+                mir::TerminatorKind::Goto { target }
+                | mir::TerminatorKind::FalseEdge {
+                    real_target: target,
+                    ..
+                }
+                | mir::TerminatorKind::FalseUnwind {
+                    real_target: target,
+                    ..
+                } => erased_blocks[target.as_usize()],
                 mir::TerminatorKind::Call {
                     func,
                     args,
@@ -513,10 +526,25 @@ fn compute_panic_abort_lowering<'tcx>(
                 mir::StatementKind::StorageLive(_)
                     | mir::StatementKind::StorageDead(_)
                     | mir::StatementKind::Nop
+                    | mir::StatementKind::FakeRead(_)
+                    | mir::StatementKind::AscribeUserType(..)
+                    | mir::StatementKind::Coverage(_)
+                    | mir::StatementKind::ConstEvalCounter
+                    | mir::StatementKind::BackwardIncompatibleDropHint { .. }
             )
         });
         let term_ok = match data.terminator.as_ref().map(|t| &t.kind) {
-            Some(mir::TerminatorKind::Goto { target }) => {
+            Some(
+                mir::TerminatorKind::Goto { target }
+                | mir::TerminatorKind::FalseEdge {
+                    real_target: target,
+                    ..
+                }
+                | mir::TerminatorKind::FalseUnwind {
+                    real_target: target,
+                    ..
+                },
+            ) => {
                 succ[bb.as_usize()] = Some(*target);
                 true
             }

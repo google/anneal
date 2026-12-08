@@ -740,3 +740,298 @@ fn lower_validated_drop_terminator_preserves_needs_drop_and_elides_noop() {
         }
     );
 }
+
+#[test]
+fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
+    use std::{path::PathBuf, sync::Mutex};
+
+    use rustc_abi::VariantIdx;
+    use rustc_index::IndexVec;
+    use rustc_middle::ty::{self, TyCtxt, TypingEnv};
+    use rustc_span::DUMMY_SP;
+
+    use super::RawTerminator;
+    use super::closures::ClosureTemps;
+    use super::places::mir_terminator_mentions_local;
+
+    static EXTRACT_TEST_COMPILER_LOCK: Mutex<()> = Mutex::new(());
+
+    fn test_explicit_sysroot() -> PathBuf {
+        if let Some(dir) = std::env::var_os("ANNEAL_RUST_SYSROOT") {
+            return PathBuf::from(dir);
+        }
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let out = std::process::Command::new(rustc)
+            .args(["--print", "sysroot"])
+            .output()
+            .expect("query rustc --print sysroot");
+        assert!(
+            out.status.success(),
+            "rustc --print sysroot failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        PathBuf::from(String::from_utf8(out.stdout).expect("utf-8 sysroot").trim())
+    }
+
+    fn run_unit_tcx(
+        name: &str,
+        configure: impl FnOnce(&mut rustc_session::config::Options),
+        f: impl FnOnce(TyCtxt<'_>) + Send,
+    ) {
+        let _guard = EXTRACT_TEST_COMPILER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        static USING_INTERNAL_FEATURES: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        let sysroot = test_explicit_sysroot();
+        let mut opts = rustc_session::config::Options::default();
+        opts.sysroot.explicit = Some(sysroot.clone());
+        opts.sysroot.default = sysroot;
+        configure(&mut opts);
+        let config = rustc_interface::Config {
+            opts,
+            crate_cfg: Vec::new(),
+            crate_check_cfg: Vec::new(),
+            input: rustc_session::config::Input::Str {
+                name: rustc_span::FileName::Custom(name.into()),
+                input: "pub fn helper(x: u8) -> u8 { x }".to_owned(),
+            },
+            output_dir: None,
+            output_file: None,
+            ice_file: None,
+            file_loader: None,
+            lint_caps: Default::default(),
+            psess_created: None,
+            track_state: None,
+            register_lints: None,
+            override_queries: None,
+            extra_symbols: Vec::new(),
+            make_codegen_backend: None,
+            using_internal_features: &USING_INTERNAL_FEATURES,
+        };
+        rustc_interface::run_compiler(config, |compiler| {
+            let krate = rustc_interface::passes::parse(&compiler.sess);
+            rustc_interface::passes::create_and_enter_global_ctxt(compiler, krate, f);
+        });
+    }
+
+    // 1. All runtime-check flags disabled (`false`).
+    run_unit_tcx(
+        "extract_noop_rt_checks_off",
+        |opts| {
+            opts.debug_assertions = false;
+            opts.cg.overflow_checks = Some(false);
+            opts.unstable_opts.ub_checks = Some(false);
+            opts.unstable_opts.contract_checks = Some(false);
+        },
+        |tcx| {
+            let helper = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == "helper")
+                .expect("find helper");
+            let mir_body = tcx.mir_drops_elaborated_and_const_checked(helper).borrow();
+            let typing_env = TypingEnv::fully_monomorphized();
+            let ret_place = mir::Place::from(mir::RETURN_PLACE);
+
+            // All five runtime-no-op StatementKind variants lower to Nop.
+            let noop_stmts = [
+                mir::StatementKind::FakeRead(Box::new((
+                    mir::FakeReadCause::ForLet(None),
+                    ret_place,
+                ))),
+                mir::StatementKind::AscribeUserType(
+                    Box::new((
+                        ret_place,
+                        mir::UserTypeProjection {
+                            base: ty::UserTypeAnnotationIndex::from_u32(0),
+                            projs: Vec::new(),
+                        },
+                    )),
+                    ty::Variance::Invariant,
+                ),
+                mir::StatementKind::Coverage(mir::coverage::CoverageKind::SpanMarker),
+                mir::StatementKind::ConstEvalCounter,
+                mir::StatementKind::BackwardIncompatibleDropHint {
+                    place: Box::new(ret_place),
+                    reason: mir::BackwardIncompatibleDropReason::Edition2024,
+                },
+            ];
+            for stmt_kind in &noop_stmts {
+                assert_eq!(
+                    statement(tcx, typing_env, &mir_body.local_decls, stmt_kind).unwrap(),
+                    ir::Statement::Nop,
+                    "expected Nop for {stmt_kind:?}"
+                );
+            }
+
+            // SetDiscriminant and Intrinsic statements still fail closed.
+            let set_discr = mir::StatementKind::SetDiscriminant {
+                place: Box::new(ret_place),
+                variant_index: VariantIdx::from_u32(0),
+            };
+            let err = statement(tcx, typing_env, &mir_body.local_decls, &set_discr).unwrap_err();
+            assert!(err.contains("unsupported statement"), "{err}");
+            let assume_stmt = mir::StatementKind::Intrinsic(Box::new(
+                mir::NonDivergingIntrinsic::Assume(mir::Operand::Copy(ret_place)),
+            ));
+            let err = statement(tcx, typing_env, &mir_body.local_decls, &assume_stmt).unwrap_err();
+            assert!(err.contains("unsupported statement"), "{err}");
+
+            // RuntimeChecks operands lower to constant bool `false` (bits = 0).
+            for check in [
+                mir::RuntimeChecks::UbChecks,
+                mir::RuntimeChecks::ContractChecks,
+                mir::RuntimeChecks::OverflowChecks,
+            ] {
+                assert_eq!(
+                    operand(tcx, typing_env, &mir::Operand::RuntimeChecks(check)).unwrap(),
+                    ir::Operand::Constant {
+                        ty: ir::Ty::Bool,
+                        lit: ConstLit::Scalar { bits: 0 },
+                    },
+                    "expected false for {check:?}"
+                );
+            }
+
+            // FalseEdge and FalseUnwind lower unconditionally to
+            // Goto(real_target), while TailCall remains refused fail-closed.
+            let bb1 = mir::BasicBlock::from_u32(1);
+            let bb2 = mir::BasicBlock::from_u32(2);
+            let mut instances = Vec::new();
+            let mut closure_temps = ClosureTemps::new(mir_body.local_decls.len());
+            let false_edge = mir::TerminatorKind::FalseEdge {
+                real_target: bb2,
+                imaginary_target: bb1,
+            };
+            assert!(!mir_terminator_mentions_local(&false_edge, 0));
+            let res = terminator(
+                tcx,
+                typing_env,
+                &mir_body,
+                &false_edge,
+                &mut instances,
+                None,
+                &mut closure_temps,
+            )
+            .unwrap();
+            assert!(
+                matches!(res, RawTerminator::Resolved(ir::Terminator::Goto { block: 2 })),
+                "unexpected FalseEdge lowering: {res:?}"
+            );
+
+            for unwind in [
+                mir::UnwindAction::Continue,
+                mir::UnwindAction::Unreachable,
+                mir::UnwindAction::Cleanup(bb1),
+            ] {
+                let false_unwind = mir::TerminatorKind::FalseUnwind {
+                    real_target: bb2,
+                    unwind,
+                };
+                assert!(!mir_terminator_mentions_local(&false_unwind, 0));
+                let res = terminator(
+                    tcx,
+                    typing_env,
+                    &mir_body,
+                    &false_unwind,
+                    &mut instances,
+                    None,
+                    &mut closure_temps,
+                )
+                .unwrap();
+                assert!(
+                    matches!(res, RawTerminator::Resolved(ir::Terminator::Goto { block: 2 })),
+                    "unexpected FalseUnwind({unwind:?}) lowering: {res:?}"
+                );
+            }
+
+            let tail_call = mir::TerminatorKind::TailCall {
+                func: mir::Operand::Copy(ret_place),
+                args: Vec::new().into_boxed_slice(),
+                fn_span: DUMMY_SP,
+            };
+            let err = terminator(
+                tcx,
+                typing_env,
+                &mir_body,
+                &tail_call,
+                &mut instances,
+                None,
+                &mut closure_temps,
+            )
+            .unwrap_err();
+            assert!(err.contains("unsupported terminator"), "{err}");
+        },
+    );
+
+    // 2. All runtime-check flags enabled (`true`) lower to bool `true`
+    //    (bits = 1).
+    run_unit_tcx(
+        "extract_rt_checks_on",
+        |opts| {
+            opts.debug_assertions = false;
+            opts.cg.overflow_checks = Some(true);
+            opts.unstable_opts.ub_checks = Some(true);
+            opts.unstable_opts.contract_checks = Some(true);
+        },
+        |tcx| {
+            let typing_env = TypingEnv::fully_monomorphized();
+            for check in [
+                mir::RuntimeChecks::UbChecks,
+                mir::RuntimeChecks::ContractChecks,
+                mir::RuntimeChecks::OverflowChecks,
+            ] {
+                assert_eq!(
+                    operand(tcx, typing_env, &mir::Operand::RuntimeChecks(check)).unwrap(),
+                    ir::Operand::Constant {
+                        ty: ir::Ty::Bool,
+                        lit: ConstLit::Scalar { bits: 1 },
+                    },
+                    "expected true for {check:?}"
+                );
+            }
+        },
+    );
+
+    // 3. `validate_dead_cleanup_blocks` accepts FalseEdge/FalseUnwind targeting
+    // non-cleanup blocks and rejects FalseEdge/FalseUnwind entering cleanup.
+    let make_block = |is_cleanup: bool, kind: mir::TerminatorKind<'static>| {
+        mir::BasicBlockData::new(
+            Some(mir::Terminator {
+                source_info: mir::SourceInfo::outermost(DUMMY_SP),
+                kind,
+            }),
+            is_cleanup,
+        )
+    };
+    let bb1 = mir::BasicBlock::from_u32(1);
+    let bb2 = mir::BasicBlock::from_u32(2);
+    let mut ok_blocks = IndexVec::new();
+    ok_blocks.push(make_block(
+        false,
+        mir::TerminatorKind::FalseEdge {
+            real_target: bb1,
+            imaginary_target: bb1,
+        },
+    ));
+    ok_blocks.push(make_block(
+        false,
+        mir::TerminatorKind::FalseUnwind {
+            real_target: bb1,
+            unwind: mir::UnwindAction::Cleanup(bb2),
+        },
+    ));
+    ok_blocks.push(make_block(true, mir::TerminatorKind::UnwindResume));
+    assert_eq!(validate_dead_cleanup_blocks(&ok_blocks).unwrap(), vec![false, false, true]);
+
+    let mut bad_blocks = IndexVec::new();
+    bad_blocks.push(make_block(
+        false,
+        mir::TerminatorKind::FalseUnwind {
+            real_target: bb1,
+            unwind: mir::UnwindAction::Continue,
+        },
+    ));
+    bad_blocks.push(make_block(true, mir::TerminatorKind::UnwindResume));
+    let err = validate_dead_cleanup_blocks(&bad_blocks).unwrap_err();
+    assert!(err.contains("normal control-flow edge from bb0 to cleanup block bb1"), "{err}");
+}

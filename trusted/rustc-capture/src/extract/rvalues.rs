@@ -206,7 +206,23 @@ pub(super) fn operand<'tcx>(
             ir::validate_constant(&t, &lit)?;
             Ok(ir::Operand::Constant { ty: t, lit })
         }
-        other => Err(format!("unsupported operand: {other:?}")),
+        // `RuntimeChecks` evaluates to the crate's session check flag
+        // (`UbChecks => sess.ub_checks()`,
+        // `ContractChecks => sess.contract_checks()`,
+        // `OverflowChecks => sess.overflow_checks()`), matching codegen's
+        // `Scalar::from_bool(checks.value(bx.tcx().sess))`.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1579-L1599
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/operand.rs#L1057-L1065
+        mir::Operand::RuntimeChecks(checks) => {
+            let lit = ConstLit::Scalar {
+                bits: u128::from(checks.value(tcx.sess)),
+            };
+            ir::validate_constant(&ir::Ty::Bool, &lit)?;
+            Ok(ir::Operand::Constant {
+                ty: ir::Ty::Bool,
+                lit,
+            })
+        }
     }
 }
 
@@ -622,9 +638,14 @@ pub(super) fn rvalue<'tcx>(
 /// without doing a load."`) can dereference pointers or project fields, so it
 /// is recorded as [`ir::Statement::PlaceMentionPlace`] and lowered to
 /// `StatementKind.placeMention`, which Profile v2 evaluates as a non-moving
-/// read. `Nop` alone has no effect.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L364-L393
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L442-L443
+/// read. `Nop`, `FakeRead`, `AscribeUserType`, `Coverage`, `ConstEvalCounter`,
+/// and `BackwardIncompatibleDropHint` are runtime no-ops in `rustc`
+/// (`eval_statement` in `rustc_const_eval/src/interpret/step.rs` and
+/// `codegen_statement` in `rustc_codegen_ssa/src/mir/statement.rs`) and lower
+/// to [`ir::Statement::Nop`].
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L364-L456
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/step.rs#L110-L148
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/statement.rs#L97-L103
 pub(super) fn statement<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -661,7 +682,12 @@ pub(super) fn statement<'tcx>(
                 }
             }
         }
-        mir::StatementKind::Nop => ir::Statement::Nop,
+        mir::StatementKind::Nop
+        | mir::StatementKind::FakeRead(_)
+        | mir::StatementKind::AscribeUserType(..)
+        | mir::StatementKind::Coverage(_)
+        | mir::StatementKind::ConstEvalCounter
+        | mir::StatementKind::BackwardIncompatibleDropHint { .. } => ir::Statement::Nop,
         other => return Err(format!("unsupported statement: {other:?}")),
     })
 }

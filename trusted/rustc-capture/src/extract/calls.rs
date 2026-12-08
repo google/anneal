@@ -127,10 +127,16 @@ pub(super) fn admit_core_panicking_abort(tcx: TyCtxt<'_>) -> bool {
 /// only `Vec`, `Box` (`Global` allocator), structs/tuples/arrays, and `Option`
 /// over admitted owned data, with no user `Drop` impls, `ManuallyDrop`, or
 /// self-recursive structs ([`check_drop_glue_tree`]).
-/// Indirect calls, other generic or external callees, unwinds, assembly, and
-/// other terminators stay refused at capture time. `TerminatorKind::Call`
-/// runs [`check_call_source`] first so `CallSource::Use` fails closed even
-/// for diverging calls.
+/// `FalseEdge { real_target, .. }` and `FalseUnwind { real_target, .. }` are
+/// operationally unconditional jumps to `real_target` ("At runtime this is
+/// semantically just a goto"; `CleanupPostBorrowck` lowers both to `Goto`), so
+/// capture lowers them to [`ir::Terminator::Goto`]. Indirect calls, other
+/// generic or external callees, unwinds, tail calls, assembly, and other
+/// terminators stay refused at capture time. `TerminatorKind::Call` runs
+/// [`check_call_source`] first so `CallSource::Use` fails closed even for
+/// diverging calls.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L918-L950
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/cleanup_post_borrowck.rs#L67-L74
 ///
 /// Profile v2-only `Assert`s, `Drop`, the provided `ne`, and all `CoreCall`s
 /// (both returning ops and diverging `PanicAbort`) select Profile v2;
@@ -154,7 +160,15 @@ pub(super) fn terminator<'tcx>(
 ) -> Result<RawTerminator> {
     let local_decls = &body.local_decls;
     Ok(match term {
-        mir::TerminatorKind::Goto { target } => RawTerminator::Resolved(ir::Terminator::Goto {
+        mir::TerminatorKind::Goto { target }
+        | mir::TerminatorKind::FalseEdge {
+            real_target: target,
+            ..
+        }
+        | mir::TerminatorKind::FalseUnwind {
+            real_target: target,
+            ..
+        } => RawTerminator::Resolved(ir::Terminator::Goto {
             block: target.as_u32(),
         }),
         mir::TerminatorKind::SwitchInt { discr, targets } => {

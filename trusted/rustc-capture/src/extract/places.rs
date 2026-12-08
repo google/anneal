@@ -420,6 +420,8 @@ pub(super) fn mir_rvalue_mentions_local(rv: &mir::Rvalue<'_>, lid: usize) -> boo
 pub(super) fn mir_terminator_mentions_local(term: &mir::TerminatorKind<'_>, lid: usize) -> bool {
     match term {
         mir::TerminatorKind::Goto { .. }
+        | mir::TerminatorKind::FalseEdge { .. }
+        | mir::TerminatorKind::FalseUnwind { .. }
         | mir::TerminatorKind::Return
         | mir::TerminatorKind::Unreachable
         | mir::TerminatorKind::UnwindResume
@@ -465,7 +467,6 @@ pub(super) fn mir_terminator_mentions_local(term: &mir::TerminatorKind<'_>, lid:
             | mir::InlineAsmOperand::SymStatic { .. }
             | mir::InlineAsmOperand::Label { .. } => false,
         }),
-        mir::TerminatorKind::FalseEdge { .. } | mir::TerminatorKind::FalseUnwind { .. } => true,
     }
 }
 
@@ -555,8 +556,11 @@ pub(super) fn collect_mir_fake_ptr_metadata_locals(
                     mir::StatementKind::StorageLive(_)
                     | mir::StatementKind::StorageDead(_)
                     | mir::StatementKind::Nop
+                    | mir::StatementKind::FakeRead(_)
+                    | mir::StatementKind::AscribeUserType(..)
                     | mir::StatementKind::ConstEvalCounter
-                    | mir::StatementKind::Coverage(_) => {}
+                    | mir::StatementKind::Coverage(_)
+                    | mir::StatementKind::BackwardIncompatibleDropHint { .. } => {}
                     mir::StatementKind::PlaceMention(p) => {
                         if mir_place_mentions_local(p, lid) {
                             valid = false;

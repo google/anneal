@@ -1647,3 +1647,144 @@ fn no_drop_glue_drop_elides_to_goto_and_refuses_drop_manually_drop_and_wrappers(
         bad.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn runtime_checks_and_noop_control_flow_capture_cleanly() {
+    // 1. `Operand::RuntimeChecks` (`UbChecks` and `OverflowChecks`) emitted by
+    //    `LowerIntrinsics` under `--stdlib-crate=core` lower to constant `bool`
+    //    (`ConstLit.scalar (BitVec.ofNat 128 0)`) matching session flags.
+    let core_src = br#"#![feature(no_core, lang_items, intrinsics)]
+#![allow(internal_features)]
+#![no_core]
+
+#[lang = "pointee_sized"]
+pub trait PointeeSized {}
+#[lang = "meta_sized"]
+pub trait MetaSized: PointeeSized {}
+#[lang = "sized"]
+pub trait Sized: MetaSized {}
+#[lang = "copy"]
+pub trait Copy {}
+
+impl Copy for bool {}
+impl Copy for u8 {}
+
+#[rustc_intrinsic]
+pub const fn ub_checks() -> bool;
+#[rustc_intrinsic]
+pub const fn overflow_checks() -> bool;
+
+pub fn check_ub() -> u8 {
+    if ub_checks() { 1 } else { 0 }
+}
+
+pub fn check_overflow() -> u8 {
+    if overflow_checks() { 1 } else { 0 }
+}
+"#;
+    let core_cap = Capture::new(core_src);
+    let core_out = core_cap
+        .command_with("core", true)
+        .args([
+            "--stdlib-crate=core",
+            "--panic=abort",
+            "--select=check_ub",
+            "--select=check_overflow",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        core_out.status.success(),
+        "stdlib-core RuntimeChecks capture should succeed:\n{}\n{}",
+        stdout(&core_out),
+        stderr(&core_out)
+    );
+    let core_lean = std::fs::read_to_string(core_cap.output.join("Captured.lean")).unwrap();
+    assert!(
+        core_lean.contains("MirTy.bool")
+            && core_lean.contains("ConstLit.scalar (BitVec.ofNat 128 0)"),
+        "expected RuntimeChecks to lower to constant false bool in Captured.lean:\n{core_lean}"
+    );
+    assert!(
+        !core_lean.contains(".unsupported"),
+        "expected no unsupported AST nodes for RuntimeChecks:\n{core_lean}"
+    );
+
+    // 2. Match guards (`FakeRead` / `FalseEdge` pre-cleanup), `const fn` loops
+    //    (`ConstEvalCounter` in CTFE), type annotations (`AscribeUserType`
+    //    pre-cleanup), and drop scopes (`FalseUnwind` pre-cleanup) capture
+    //    cleanly under Profile v2.
+    let v2_src = br#"
+pub const fn sum_loop(n: u32) -> u32 {
+    let mut i: u32 = 0;
+    let mut acc: u32 = 0;
+    while i < n {
+        acc = acc.wrapping_add(i);
+        i = i.wrapping_add(1);
+    }
+    acc
+}
+
+pub fn match_guard_and_loop(x: u8, n: u32) -> u32 {
+    let r: &u8 = &x;
+    let base: u32 = match *r {
+        v if v > 10 => (v - 10) as u32,
+        v => (v as u32).wrapping_add(1),
+    };
+    base.wrapping_add(sum_loop(n))
+}
+"#;
+    let v2_cap = Capture::new(v2_src);
+    let v2_out = v2_cap
+        .command()
+        .args(["--panic=abort", "--select=match_guard_and_loop"])
+        .output()
+        .unwrap();
+    assert!(
+        v2_out.status.success(),
+        "match guard + const fn loop Profile v2 capture should succeed:\n{}\n{}",
+        stdout(&v2_out),
+        stderr(&v2_out)
+    );
+
+    // 3. Non-no-op statements (`StatementKind::Intrinsic(Assume)`) stay refused
+    //    fail-closed.
+    let assume_src = br#"#![feature(no_core, lang_items, intrinsics)]
+#![allow(internal_features)]
+#![no_core]
+
+#[lang = "pointee_sized"]
+pub trait PointeeSized {}
+#[lang = "meta_sized"]
+pub trait MetaSized: PointeeSized {}
+#[lang = "sized"]
+pub trait Sized: MetaSized {}
+#[lang = "copy"]
+pub trait Copy {}
+
+impl Copy for bool {}
+impl Copy for u8 {}
+
+#[rustc_intrinsic]
+pub unsafe fn assume(b: bool);
+
+pub unsafe fn selected(b: bool) -> u8 {
+    unsafe { assume(b) };
+    0
+}
+"#;
+    let assume_cap = Capture::new(assume_src);
+    let assume_out = assume_cap
+        .command_with("core", true)
+        .args(["--stdlib-crate=core", "--select=selected"])
+        .output()
+        .unwrap();
+    assert_eq!(assume_out.status.code(), Some(1), "{assume_out:?}");
+    let assume_fail = status(&assume_out);
+    assert_eq!(assume_fail["status"], "unsupported", "{assume_fail}");
+    assert!(
+        assume_fail.to_string().contains("unsupported statement"),
+        "expected unsupported statement refusal for Intrinsic::Assume: {assume_fail}"
+    );
+    assume_cap.assert_no_capture_artifacts();
+}

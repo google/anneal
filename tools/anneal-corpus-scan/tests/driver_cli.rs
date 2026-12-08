@@ -675,6 +675,8 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         pub unsafe fn off_u(p: *const u8) -> *const u8 { unsafe { core::intrinsics::offset(p, 1usize) } }\n\
         pub unsafe fn shl_u(x: u32) -> u32 { unsafe { core::intrinsics::unchecked_shl(x, 1u32) } }\n\
         pub unsafe fn shr_u(x: u32) -> u32 { unsafe { core::intrinsics::unchecked_shr(x, 1u8) } }\n\
+        pub fn rt_ub() -> bool { core::intrinsics::ub_checks() }\n\
+        pub fn rt_ovf() -> bool { core::intrinsics::overflow_checks() }\n\
         pub fn slice_cast_ok(p: *const [u8]) -> *const [u16] { p as *const [u16] }\n\
         pub fn slice_cast_thin_ok(p: *const [u16]) -> *const u8 { p as *const u8 }\n\
         pub fn slice_cast_mut_bad(p: *const [u8]) -> *mut [u16] { p as *mut [u16] }\n\
@@ -683,7 +685,9 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     let f = |n: &str| ir.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
     assert!(f("off").unsafe_ops.iter().any(|o| o.construct_id == "binop_offset"));
     assert!(f("off_u").unsafe_ops.iter().any(|o| o.construct_id == "binop_offset"));
-    for n in ["off", "off_u", "shl_u", "shr_u", "slice_cast_ok", "slice_cast_thin_ok"] {
+    for n in
+        ["off", "off_u", "shl_u", "shr_u", "rt_ub", "rt_ovf", "slice_cast_ok", "slice_cast_thin_ok"]
+    {
         assert!(f(n).direct_blockers.is_empty(), "{n}: {:?}", f(n).direct_blockers);
     }
     for (n, b) in

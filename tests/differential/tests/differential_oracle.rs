@@ -501,6 +501,8 @@ mod ptr_read_unaligned_ctfe_litmus;
 mod raw_str_ptr_probes;
 #[path = "differential_oracle/ref_int_ord_cmp_probes.rs"]
 mod ref_int_ord_cmp_probes;
+#[path = "differential_oracle/runtime_checks_and_noop_stmts_probes.rs"]
+mod runtime_checks_and_noop_stmts_probes;
 #[path = "differential_oracle/rvalues_v2_widening_litmus.rs"]
 mod rvalues_v2_widening_litmus;
 #[path = "differential_oracle/stage2_auth_probe.rs"]
