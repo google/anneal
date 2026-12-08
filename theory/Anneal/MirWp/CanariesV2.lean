@@ -158,7 +158,10 @@ theorem canary_v2_negative_null_load :
       ReachesResultV2 progV2LoadU8 queryV2LoadNull (.fault .undefined) := by
     unfold ReachesResultV2
     rw [h_init]
-    exact ⟨s₀, ReachesV2.refl s₀, 0, rfl, h_step⟩
+    have hNe : evalStepV2 progV2LoadU8 s₀ ≠ .fault .unsupported := by
+      rw [h_step]; intro h; cases h
+    exact ⟨s₀, ReachesV2.refl s₀, 0, validChoiceV2_zero _ _,
+      by rw [evalStepV2Choice_eq_of_ne_unsupported 0 hNe, h_step]⟩
   have h_nwf : ¬ WellFormedV2 progV2LoadU8 queryV2LoadNull :=
     fun h_wf => h_wf.2 .undefined h_reach
   refine ⟨h_reach, h_nwf, fun _ h_sat => h_nwf h_sat.1, ?_⟩
@@ -182,14 +185,13 @@ theorem reachesV2_of_self_step {p : Program} {s₀ : State}
   intro s₁ s h_r
   induction h_r with
   | refl => intro h; exact h
-  | tail _ h_last ih =>
+  | @tail s₂ s₃ _ h_last ih =>
     intro h
     have h_mid := ih h
     subst h_mid
-    let ⟨_, _, h_eval⟩ := h_last
-    have h_eval' : evalStepV2 p _ = .step _ := h_eval
-    rw [h_step] at h_eval'
-    injection h_eval' with h_eq
+    let ⟨c, _, h_eval⟩ := h_last
+    rw [evalStepV2Choice_eq_of_ne_unsupported c (by rw [h_step]; intro hx; cases hx), h_step] at h_eval
+    injection h_eval with h_eq
     exact h_eq.symm
 
 /-- The initial state of `progV2Spin` steps to itself. -/
@@ -219,18 +221,22 @@ theorem canary_v2_diverges_spin :
     intro res h_res
     unfold ReachesResultV2 at h_res
     rw [h_init] at h_res
-    let ⟨s, h_r, _, _, h_eval⟩ := h_res
+    let ⟨s, h_r, c, _, h_eval⟩ := h_res
     rw [h_only s h_r] at h_eval
-    have h_eval' : evalStepV2 progV2Spin s₀ = res := h_eval
-    rw [h_step] at h_eval'
-    exact h_eval'.symm
+    have hNe : evalStepV2 progV2Spin s₀ ≠ .fault .unsupported := by
+      rw [h_step]; intro h; cases h
+    rw [evalStepV2Choice_eq_of_ne_unsupported c hNe, h_step] at h_eval
+    exact h_eval.symm
   have h_wf : WellFormedV2 progV2Spin queryEmpty := by
-    refine ⟨⟨s₀, h_init, fun _ _ => ⟨0, rfl⟩⟩, ?_⟩
+    refine ⟨⟨s₀, h_init, fun s _ => ⟨0, validChoiceV2_zero _ s⟩⟩, ?_⟩
     intro k h_fault
     cases h_no_end _ h_fault
   refine ⟨h_wf, ⟨h_wf, fun out h_b => ?_⟩, ?_, ?_⟩
   · cases h_no_end _ h_b
-  · exact ⟨s₀, h_init, fun _ => s₀, rfl, fun _ => ⟨0, rfl, h_step⟩⟩
+  · have hNe : evalStepV2 progV2Spin s₀ ≠ .fault .unsupported := by
+      rw [h_step]; intro h; cases h
+    exact ⟨s₀, h_init, fun _ => s₀, rfl, fun _ =>
+      ⟨0, validChoiceV2_zero _ _, by rw [evalStepV2Choice_eq_of_ne_unsupported 0 hNe, h_step]⟩⟩
   · intro fuel post h_exec
     unfold execProgV2 at h_exec
     rw [h_init] at h_exec

@@ -431,8 +431,15 @@ theorem refsValidInMem_array_of_noHeapHandle (m : MemoryState) (elem : MirTy)
       | none => [] :=
   rfl
 
+@[simp] theorem refAccessSpans_ref_fmtFormatter (p : PtrVal) :
+    refAccessSpans (.ref .mut .fmtFormatter) (.ptr p) =
+      match p.allocId with
+      | some aid => [(true, aid, p.offsetBytes.toNat, 1)]
+      | none => [] :=
+  rfl
+
 @[simp] theorem refAccessSpans_ref_ptr (reqMut : Mutability) (pt : MirTy)
-    (p : PtrVal) :
+    (p : PtrVal) (hNotFmt : MirTy.beq pt .fmtFormatter = false := by rfl) :
     refAccessSpans (.ref reqMut pt) (.ptr p) =
       match layoutOfTyV2 pt with
       | some lay =>
@@ -441,9 +448,15 @@ theorem refsValidInMem_array_of_noHeapHandle (m : MemoryState) (elem : MirTy)
           [(Mutability.beq reqMut .mut, aid, p.offsetBytes.toNat, lay.size)]
         | none => []
       | none => [] := by
-  cases pt <;>
-    (dsimp only [refAccessSpans];
-     cases layoutOfTyV2 _ <;> cases p.allocId <;> rfl)
+  cases pt with
+  | fmtFormatter => cases hNotFmt
+  | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
+  | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
+  | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _
+  | dynMetadata _ | unsupported =>
+    dsimp only [refAccessSpans]
+    cases layoutOfTyV2 _ <;> cases p.allocId <;> rfl
 
 @[simp] theorem refAccessSpans_option_none (inner : MirTy) :
     refAccessSpans (.option inner) (.optionVal none) = [] :=

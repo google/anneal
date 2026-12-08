@@ -154,7 +154,8 @@ private theorem refPtrBody_shared_of_mut
 
 /-- Weaken `&mut T` / `&mut [T]` `refValidInMem` to shared `&T` / `&[T]`. -/
 theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
-    (h : refValidInMem m .mut pointee v = .ok ()) :
+    (h : refValidInMem m .mut pointee v = .ok ())
+    (hNotFmt : MirTy.beq pointee .fmtFormatter = false := by rfl) :
     refValidInMem m .shared pointee v = .ok () := by
   cases hPS : isPtrOrSliceVal v with
   | false =>
@@ -180,8 +181,8 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
       | true =>
         rw [refValidInMem_mut_ref_or_str_ptr_err m pointee p hRS] at h; cases h
       | false =>
-        rw [refValidInMem_ptr_eq m .mut pointee p hRS] at h
-        rw [refValidInMem_ptr_eq m .shared pointee p hRS]
+        rw [refValidInMem_ptr_eq m .mut pointee p hRS hNotFmt] at h
+        rw [refValidInMem_ptr_eq m .shared pointee p hRS hNotFmt]
         exact refPtrBody_shared_of_mut h
     | inr hSp =>
       let ⟨p, len, hsp⟩ := hSp
@@ -378,16 +379,29 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
           have hFind : ∃ a, findAllocation aid cm.allocations = some a := by
             cases hRS : isRefOrStrTy pt with
             | false =>
-              rw [refValidInMem_ptr_eq _ reqMut pt ⟨some aid, pOff, pW⟩ hRS] at h
-              unfold refPtrBody entryMemoryWithCaller at h
-              let ⟨_, h0⟩ := ite_err_eq_ok h
-              cases hLay : layoutOfTyV2 pt with
-              | none => rw [hLay] at h0; dsimp only at h0; cases h0
-              | some lay =>
-                rw [hLay] at h0; dsimp only at h0
-                cases hF : findAllocation aid cm.allocations with
-                | none => rw [hF] at h0; dsimp only at h0; cases h0
-                | some a => exact ⟨a, rfl⟩
+              cases hFmt : MirTy.beq pt .fmtFormatter with
+              | true =>
+                have hPt : pt = .fmtFormatter := eq_fmtFormatter_of_beq hFmt
+                subst hPt
+                cases reqMut with
+                | shared => unfold refValidInMem at h; cases h
+                | «mut» =>
+                  unfold refValidInMem entryMemoryWithCaller at h
+                  dsimp only at h
+                  cases hF : findAllocation aid cm.allocations with
+                  | none => rw [hF] at h; dsimp only at h; cases h
+                  | some a => exact ⟨a, rfl⟩
+              | false =>
+                rw [refValidInMem_ptr_eq _ reqMut pt ⟨some aid, pOff, pW⟩ hRS hFmt] at h
+                unfold refPtrBody entryMemoryWithCaller at h
+                let ⟨_, h0⟩ := ite_err_eq_ok h
+                cases hLay : layoutOfTyV2 pt with
+                | none => rw [hLay] at h0; dsimp only at h0; cases h0
+                | some lay =>
+                  rw [hLay] at h0; dsimp only at h0
+                  cases hF : findAllocation aid cm.allocations with
+                  | none => rw [hF] at h0; dsimp only at h0; cases h0
+                  | some a => exact ⟨a, rfl⟩
             | true =>
               cases eq_ref_or_str_of_isRefOrStrTy hRS with
               | inl hStr => subst hStr; unfold refValidInMem at h; cases h
@@ -584,6 +598,29 @@ theorem spansDisjoint_single {reqMut : Mutability} {pt : MirTy} {v : Val} :
     | ptr _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
     | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
       exact Nat.zero_le 1
+  | fmtFormatter =>
+    cases reqMut with
+    | shared =>
+      cases v with
+      | ptr _ => exact Nat.zero_le 1
+      | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
+      | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
+      | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _
+      | dynPtr _ _ | dynMeta _ =>
+        exact Nat.zero_le 1
+    | «mut» =>
+      cases v with
+      | ptr p =>
+        cases p with
+        | mk pAid _ _ =>
+          cases pAid with
+          | none => exact Nat.zero_le 1
+          | some _ => exact Nat.le_refl 1
+      | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
+      | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
+      | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _
+      | dynPtr _ _ | dynMeta _ =>
+        exact Nat.zero_le 1
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _
@@ -818,7 +855,7 @@ theorem isUnsizedTy_eq_false_iff {ty : MirTy} :
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | nonZero _ _ | float _ | dynMetadata _ | unsupported => rfl
+    | adtEnum _ _ | nonZero _ _ | float _ | dynMetadata _ | fmtFormatter | unsupported => rfl
 
 /-- Exact inversion and introduction law for `checkValV2` at integer types. -/
 theorem checkValV2_int_iff {v : Val} {w : IntWidth} {s : Bool} :
@@ -859,6 +896,7 @@ covering thin pointers, fat slice / `&str` pointers, and `&dyn Trait`. -/
 theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
     checkValV2 v (.ref reqMut pt) = true ↔
       (isUnsizedTy pt = false ∧
+        (MirTy.beq pt .fmtFormatter && Mutability.beq reqMut .shared) = false ∧
         ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize) ∨
       (((∃ elem, pt = .slice elem) ∨ (reqMut = .shared ∧ pt = .str)) ∧
         ∃ p : PtrVal, ∃ len : UInt64,
@@ -871,12 +909,17 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
   · intro h
     cases v with
     | ptr p =>
-      change (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true at h
-      cases hU : isUnsizedTy pt with
-      | true => rw [hU] at h; cases h
+      change (!(MirTy.beq pt .fmtFormatter && Mutability.beq reqMut .shared) &&
+        !isUnsizedTy pt && IntWidth.beq p.width .isize) = true at h
+      cases hFmt : (MirTy.beq pt .fmtFormatter && Mutability.beq reqMut .shared) with
+      | true => rw [hFmt] at h; cases h
       | false =>
-        rw [hU] at h
-        exact Or.inl ⟨rfl, p, rfl, IntWidth.beq_iff.mp h⟩
+        rw [hFmt] at h
+        cases hU : isUnsizedTy pt with
+        | true => rw [hU] at h; cases h
+        | false =>
+          rw [hU] at h
+          exact Or.inl ⟨rfl, rfl, p, rfl, IntWidth.beq_iff.mp h⟩
     | slicePtr p len =>
       cases pt with
       | slice elem =>
@@ -889,7 +932,7 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | unsupported => cases h
+      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | unsupported => cases h
     | dynPtr p vtId =>
       cases pt with
       | dynTrait tid =>
@@ -899,7 +942,7 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynMetadata _ | unsupported => cases h
+      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynMetadata _ | fmtFormatter | unsupported => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
     | vec _ _ _ | adtVal _ _ | dynMeta _ => cases h
@@ -908,10 +951,11 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
   · intro h
     cases h with
     | inl h1 =>
-      let ⟨hSized, p, hv, hW⟩ := h1
+      let ⟨hSized, hNotFmt, p, hv, hW⟩ := h1
       subst hv
-      change (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true
-      rw [hSized, IntWidth.beq_iff.mpr hW]
+      change (!(MirTy.beq pt .fmtFormatter && Mutability.beq reqMut .shared) &&
+        !isUnsizedTy pt && IntWidth.beq p.width .isize) = true
+      rw [hNotFmt, hSized, IntWidth.beq_iff.mpr hW]
       rfl
     | inr h2 =>
       cases h2 with
@@ -940,6 +984,7 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
 theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
     checkValV2 v (.rawPtr reqMut pt) = true ↔
       (isUnsizedTy pt = false ∧
+        MirTy.beq pt .fmtFormatter = false ∧
         ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize) ∨
       (((∃ elem, pt = .slice elem) ∨ pt = .str) ∧
         ∃ p : PtrVal, ∃ len : UInt64,
@@ -952,12 +997,17 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
   · intro h
     cases v with
     | ptr p =>
-      change (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true at h
-      cases hU : isUnsizedTy pt with
-      | true => rw [hU] at h; cases h
+      change (!MirTy.beq pt .fmtFormatter && !isUnsizedTy pt &&
+        IntWidth.beq p.width .isize) = true at h
+      cases hFmt : MirTy.beq pt .fmtFormatter with
+      | true => rw [hFmt] at h; cases h
       | false =>
-        rw [hU] at h
-        exact Or.inl ⟨rfl, p, rfl, IntWidth.beq_iff.mp h⟩
+        rw [hFmt] at h
+        cases hU : isUnsizedTy pt with
+        | true => rw [hU] at h; cases h
+        | false =>
+          rw [hU] at h
+          exact Or.inl ⟨rfl, rfl, p, rfl, IntWidth.beq_iff.mp h⟩
     | slicePtr p len =>
       cases pt with
       | slice elem =>
@@ -968,7 +1018,7 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
       | recAdt _ _ | recSelf _ | adtEnum _ _
-      | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | unsupported => cases h
+      | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | unsupported => cases h
     | dynPtr p vtId =>
       cases pt with
       | dynTrait tid =>
@@ -978,7 +1028,7 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | str | bool | int _ _ | unit | never | char | ordering | enum _
       | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynMetadata _ | unsupported => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynMetadata _ | fmtFormatter | unsupported => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
     | vec _ _ _ | adtVal _ _ | dynMeta _ => cases h
@@ -987,10 +1037,11 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
   · intro h
     cases h with
     | inl h1 =>
-      let ⟨hSized, p, hv, hW⟩ := h1
+      let ⟨hSized, hNotFmt, p, hv, hW⟩ := h1
       subst hv
-      change (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true
-      rw [hSized, IntWidth.beq_iff.mpr hW]
+      change (!MirTy.beq pt .fmtFormatter && !isUnsizedTy pt &&
+        IntWidth.beq p.width .isize) = true
+      rw [hNotFmt, hSized, IntWidth.beq_iff.mpr hW]
       rfl
     | inr h2 =>
       cases h2 with
@@ -1015,14 +1066,15 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
 /-- Exact inversion and introduction law for `checkValV2` at sized references
 `&pt` / `&mut pt`, insulating callers from `Val` variants. -/
 theorem checkValV2_ref_sized_iff {v : Val} {reqMut : Mutability} {pt : MirTy}
-    (hSized : isUnsizedTy pt = false := by rfl) :
+    (hSized : isUnsizedTy pt = false := by rfl)
+    (hNotFmt : (MirTy.beq pt .fmtFormatter && Mutability.beq reqMut .shared) = false := by rfl) :
     checkValV2 v (.ref reqMut pt) = true ↔
       ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize := by
   rw [checkValV2_ref_iff]
   constructor
   · intro h
     cases h with
-    | inl h1 => exact h1.2
+    | inl h1 => exact h1.2.2
     | inr h2 =>
       cases h2 with
       | inl hSlice =>
@@ -1037,19 +1089,21 @@ theorem checkValV2_ref_sized_iff {v : Val} {reqMut : Mutability} {pt : MirTy}
         let ⟨⟨_, hT⟩, _⟩ := hDyn
         subst hT; cases hSized
   · intro hp
-    exact Or.inl ⟨hSized, hp⟩
+    exact Or.inl ⟨hSized, hNotFmt, hp⟩
 
 /-- Exact inversion and introduction law for `checkValV2` at sized raw pointers
 `*const pt` / `*mut pt`. -/
 theorem checkValV2_rawPtr_sized_iff {v : Val} {reqMut : Mutability}
-    {pt : MirTy} (hSized : isUnsizedTy pt = false := by rfl) :
+    {pt : MirTy}
+    (hSized : isUnsizedTy pt = false := by rfl)
+    (hNotFmt : MirTy.beq pt .fmtFormatter = false := by rfl) :
     checkValV2 v (.rawPtr reqMut pt) = true ↔
       ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize := by
   rw [checkValV2_rawPtr_iff]
   constructor
   · intro h
     cases h with
-    | inl h1 => exact h1.2
+    | inl h1 => exact h1.2.2
     | inr h2 =>
       cases h2 with
       | inl hWideAll =>
@@ -1063,7 +1117,7 @@ theorem checkValV2_rawPtr_sized_iff {v : Val} {reqMut : Mutability}
         let ⟨⟨_, hT⟩, _⟩ := hDyn
         subst hT; cases hSized
   · intro hp
-    exact Or.inl ⟨hSized, hp⟩
+    exact Or.inl ⟨hSized, hNotFmt, hp⟩
 
 /-- Exact inversion and introduction law for `checkValV2` at slice references
 `&[elem]` / `&mut [elem]`. -/
@@ -1140,7 +1194,7 @@ theorem checkValV2_box_iff {v : Val} {pt : MirTy} :
         | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
         | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
         | recAdt _ _ | recSelf _ | adtEnum _ _
-        | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | unsupported => cases h
+        | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | unsupported => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
     | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h

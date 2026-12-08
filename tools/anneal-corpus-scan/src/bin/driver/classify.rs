@@ -84,6 +84,40 @@ pub(super) fn is_core_range(tcx: TyCtxt<'_>, did: DefId) -> bool {
             || tcx.is_lang_item(did, LangItem::RangeFrom))
 }
 
+pub(super) fn is_core_fmt_formatter(
+    tcx: TyCtxt<'_>,
+    adt: ty::AdtDef<'_>,
+    args: ty::GenericArgsRef<'_>,
+) -> bool {
+    !adt.did().is_local()
+        && Some(adt.did().krate) == ctfe::sysroot_core_crate(tcx)
+        && adt.is_struct()
+        && args.len() == 1
+        && args[0].as_region().is_some()
+        && ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("core::fmt::Formatter")
+}
+
+pub(super) fn is_core_fmt_error<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+) -> bool {
+    !adt.did().is_local()
+        && Some(adt.did().krate) == ctfe::sysroot_core_crate(tcx)
+        && adt.is_struct()
+        && args.is_empty()
+        && !adt.has_dtor(tcx)
+        && ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("core::fmt::Error")
+        && tcx
+            .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+            .is_ok_and(|l| !l.is_unsized() && l.size.bytes() == 0 && l.align.abi.bytes() == 1)
+}
+
+fn is_core_fmt_formatter_ty(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    matches!(*t.kind(), ty::Adt(adt, args) if is_core_fmt_formatter(tcx, adt, args))
+}
+
 fn is_box_deref_transmute<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &mir::Body<'tcx>,
@@ -550,6 +584,11 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                                 ty::Str => im.is_not(),
                                 ty::Slice(_) => true,
                                 ty::Ref(..) | ty::RawPtr(..) => false,
+                                ty::Adt(adt, args)
+                                    if is_core_fmt_formatter(self.tcx, adt, args) =>
+                                {
+                                    false
+                                }
                                 _ => true,
                             };
                         if !ok {
@@ -646,7 +685,10 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                 if !is_h {
                     let ok = match ctx {
                         TyCtx::Local => match *inner.kind() {
-                            ty::Ref(_, ipt, _) => !matches!(ipt.kind(), ty::Ref(..)),
+                            ty::Ref(_, ipt, _) => {
+                                !matches!(ipt.kind(), ty::Ref(..))
+                                    && !is_core_fmt_formatter_ty(self.tcx, ipt)
+                            }
                             ty::RawPtr(..) => true,
                             _ => is_scalar_opt_payload(inner),
                         },
@@ -683,6 +725,41 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             )
         ) {
             blk(self.rec, B_STR);
+            return;
+        }
+        if is_core_fmt_formatter(self.tcx, adt, args) {
+            if ctx != (TyCtx::Ref { shared: false }) {
+                blk(self.rec, B_STRUCT);
+            }
+            return;
+        }
+        if is_core_fmt_error(self.tcx, t, adt, args) {
+            if ctx == (TyCtx::SliceElem { raw: true }) {
+                blk(self.rec, B_STRUCT);
+            }
+            return;
+        }
+        if args.len() == 2
+            && adt.is_enum()
+            && !adt.did().is_local()
+            && Some(adt.did().krate) == ctfe::sysroot_core_crate(self.tcx)
+            && ctfe::core_or_alloc_def_path(self.tcx, adt.did()).as_deref()
+                == Some("core::result::Result")
+        {
+            let mono = TypingEnv::fully_monomorphized();
+            let (Some(ok_ty), Some(err_ty)) = (args[0].as_type(), args[1].as_type()) else {
+                blk(self.rec, B_ENUM);
+                return;
+            };
+            let inhabited =
+                self.tcx.layout_of(mono.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited());
+            if ctx == (TyCtx::SliceElem { raw: true }) || !inhabited {
+                blk(self.rec, B_ENUM);
+            }
+            let fctx =
+                if matches!(ctx, TyCtx::Data | TyCtx::RawPtr) { TyCtx::Data } else { TyCtx::Owned };
+            self.check(ok_ty, fctx, false, next);
+            self.check(err_ty, fctx, false, next);
             return;
         }
         if !adt.did().is_local()

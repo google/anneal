@@ -136,7 +136,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   `Val.dynPtr`/`Val.dynMeta`, and Tree Borrows profile v3 removes 25
 ///   `_sparseCasesOn` splitters net across the bundled theory (verified by
 ///   `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 499;
+/// - `499 -> 500`: adding `MirTy.fmtFormatter` and `CoreCallOp.fmtWriteStr`
+///   adds 1 `_sparseCasesOn` splitter across the bundled theory (verified by
+///   `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 500;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

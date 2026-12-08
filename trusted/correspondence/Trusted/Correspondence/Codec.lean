@@ -244,6 +244,8 @@ mutual
     | .float w => insertTy (.float w) acc
     | .dynTrait tid => insertTy (.dynTrait tid) acc
     | .dynMetadata tid => insertTy (.dynMetadata tid) acc
+    -- `core::fmt::Formatter<'_>` is Profile v2 only, likewise interned alone.
+    | .fmtFormatter => insertTy .fmtFormatter acc
 
   /-- Intern a list of `MirTy` descriptors left-to-right. -/
   noncomputable def collectTyList (acc : List MirTy) : List MirTy → List MirTy

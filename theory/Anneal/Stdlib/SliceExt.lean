@@ -2220,7 +2220,11 @@ theorem sliceGetUncheckedIndex_exec_ok (muta : Mutability) (elem : MirTy)
     (by unfold refsValidInMem; rw [hRef]) rfl
     (spansPairwiseDisjoint_slice_arg2 hElem rfl rfl)
     rfl rfl rfl rfl hCall
-    (by unfold checkValV2; rw [isUnsizedTy_of_sizedNoRef hElem, hPtrW', hPtrW]; rfl)
+    (by
+      have hNotFmt : MirTy.beq elem .fmtFormatter = false := by
+        cases elem <;> first | rfl | cases hElem
+      unfold checkValV2
+      rw [hNotFmt, isUnsizedTy_of_sizedNoRef hElem, hPtrW', hPtrW]; rfl)
     (refsStayInCallerMem_ptr_of_ptrAdd hElem hAdd)
     (by unfold refsValidInMem; rw [hRetRef])
     (spansPairwiseDisjoint_ptr_val hElem)

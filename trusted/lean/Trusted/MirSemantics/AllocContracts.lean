@@ -905,8 +905,8 @@ mutual
     | .slice elem | .option elem | .rangeTo elem | .rangeFrom elem
     | .range elem => tyNeedsDropV2 elem
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
-    | .ordering | .enum _ | .str | .ref _ _ | .rawPtr _ _ | .dynTrait _
-    | .dynMetadata _ => false
+    | .ordering | .enum _ | .str | .fmtFormatter | .ref _ _ | .rawPtr _ _
+    | .dynTrait _ | .dynMetadata _ => false
 
   noncomputable def tyNeedsDropV2List : List MirTy → Bool
     | [] => false

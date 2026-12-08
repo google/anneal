@@ -146,7 +146,8 @@ match (zero `_sparseCasesOn` helpers). -/
   | .float _ => { tag := 24, kind := .opaqueComposite }
   | .dynTrait t => { tag := 25, kind := .natId, n := t }
   | .dynMetadata t => { tag := 26, kind := .natId, n := t }
-  | .unsupported => { tag := 27, kind := .leaf }
+  | .fmtFormatter => { tag := 27, kind := .leaf }
+  | .unsupported => { tag := 28, kind := .leaf }
 
 /-- Kernel-reducible structural equality on `MirTy` via `@Nat.rec` returning
 `none` only if `.tuple`, `.ref`, or `.rawPtr` nesting exceeds `fuel`. -/
@@ -325,6 +326,8 @@ theorem mirTyEqExact_eq :
       | _ => cases h; rfl
     | adtEnum _ _ | nonZero _ _ | float _ =>
       cases b <;> first | (cases h; rfl) | (change none = some r at h; cases h)
+    | fmtFormatter =>
+      cases b <;> (cases h; rfl)
     | recSelf i1 =>
       cases b <;> (cases h; rfl)
     | dynTrait _ =>

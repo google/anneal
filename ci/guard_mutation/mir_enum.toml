@@ -829,3 +829,38 @@ anchor = "    | .slicePtr p _, .rawPtr _ .str => IntWidth.beq p.width .isize"
 replacement = "    | .slicePtr p _, .rawPtr _ .str => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_check_val_raw_str_ptr_width"
+
+[[guards]]
+guard_id = "enum_fmt_formatter_option_rejected"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isOptionPayloadSupportedV2 refuses Option<&mut Formatter> and Option<&Formatter>"
+anchor = """
+  | .ref _ (.ref _ _) => false
+  | .ref _ .fmtFormatter => false"""
+replacement = """
+  | .ref _ (.ref _ _) => false
+  | .ref _ .fmtFormatter => true"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_fmt_formatter_guards"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_fmt_formatter_check_val_shared_raw_rejected"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "checkValV2 refuses raw pointers and shared references to MirTy.fmtFormatter"
+anchor = """
+    | .ptr p, .rawPtr _ pt =>
+      !MirTy.beq pt .fmtFormatter && !isUnsizedTy pt && IntWidth.beq p.width .isize
+    | .ptr p, .ref reqMut pt =>
+      !(MirTy.beq pt .fmtFormatter && Mutability.beq reqMut .shared) &&
+        !isUnsizedTy pt && IntWidth.beq p.width .isize"""
+replacement = """
+    | .ptr p, .rawPtr _ pt =>
+      !isUnsizedTy pt && IntWidth.beq p.width .isize
+    | .ptr p, .ref _ pt =>
+      !isUnsizedTy pt && IntWidth.beq p.width .isize"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_fmt_formatter_guards"
+needs_wf_helper = false

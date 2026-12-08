@@ -2557,19 +2557,22 @@ theorem wellFormedV2_of_runsV2 {p : Program} {q : Query} {s₀ : State}
     {post : TerminalOut → Prop} (hInit : initStateV2 p q = .ok s₀)
     (hRuns : RunsV2 p post s₀) : WellFormedV2 p q := by
   let ⟨_, hExec⟩ := hRuns
-  refine ⟨⟨s₀, hInit, fun _ _ => ⟨0, rfl⟩⟩, fun k hFault => ?_⟩
+  refine ⟨⟨s₀, hInit, fun s _ => ⟨0, validChoiceV2_zero p s⟩⟩, fun k hFault => ?_⟩
   unfold ReachesResultV2 at hFault
   rw [hInit] at hFault
-  let ⟨s, hReach, _, _, hEval⟩ := hFault
-  let ⟨fuel', hE⟩ := execOutcomeStateV2_of_reaches hExec hReach
+  let ⟨s, hReach, hSt⟩ := hFault
+  let ⟨fuel', hE⟩ := execOutcomeStateV2_of_reaches hExec hReach (fun h => h)
   cases fuel' with
   | zero => exact False.elim hE
   | succ f' =>
-    have hEval' : evalStepV2 p s = .fault k := hEval
     change (match evalStepV2 p s with
       | .step st' => execOutcomeStateV2 p post (fun _ => False) f' st'
       | .done out => post out
       | .fault _ => False) at hE
+    have hNe : evalStepV2 p s ≠ .fault .unsupported := by
+      intro hU; rw [hU] at hE; exact hE
+    have hEval' : evalStepV2 p s = .fault k :=
+      (stepV2_eq_of_evalStepV2_ne_unsupported hNe hSt).symm
     rw [hEval'] at hE
     exact hE
 

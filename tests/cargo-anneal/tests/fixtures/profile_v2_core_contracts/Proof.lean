@@ -13,6 +13,7 @@ import Spec
 import Expected
 import Anneal.MirWp
 import Anneal.MirWp.V2Memory
+import Anneal.MirWp.V2StepShield
 
 namespace Proof
 
@@ -180,23 +181,8 @@ private theorem execOutcomeStateV2_done {p : Program}
 private theorem wellFormedV2_of_exec {p : Program} {q : Query} {fuel : Nat}
     {s₀ : State} (hInit : initStateV2 p q = .ok s₀)
     (hExec : execStateV2 p fuel s₀ (fun _ => True)) :
-    WellFormedV2 p q := by
-  refine ⟨⟨s₀, hInit, fun _ _ => ⟨0, rfl⟩⟩, fun k hFault => ?_⟩
-  unfold ReachesResultV2 at hFault
-  rw [hInit] at hFault
-  let ⟨s, hReach, _, _, hEval⟩ := hFault
-  let ⟨fuel', hE⟩ := execOutcomeStateV2_of_reaches hExec hReach
-  cases fuel' with
-  | zero => exact False.elim hE
-  | succ f' =>
-    have hEval' : evalStepV2 p s = .fault k := hEval
-    change (match evalStepV2 p s with
-      | .step st' =>
-        execOutcomeStateV2 p (fun _ => True) (fun _ => False) f' st'
-      | .done _ => True
-      | .fault _ => False) at hE
-    rw [hEval'] at hE
-    exact hE
+    WellFormedV2 p q :=
+  wellFormedV2_of_runsV2 hInit ⟨fuel, hExec⟩
 
 /-! ## Generic Step & Local Helpers -/
 

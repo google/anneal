@@ -441,3 +441,12 @@ replacement = """
             return Err("synthetic struct key must be non-empty".into());
         }"""
 unit_test_name = "ir::tests::types_layout::generic_ptr_or_ref_struct_enforces_no_mix_and_identity"
+
+[[guards]]
+guard_id = "extract_ir_fmt_formatter_mut_only"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "ir::Ty::is_supported_v2_local admits Ty::FmtFormatter strictly behind &mut"
+anchor = "                Self::FmtFormatter if *mutability == Mutability::Mut => true,"
+replacement = "                Self::FmtFormatter => true,"
+unit_test_name = "ir::tests::types_layout::fmt_formatter_ty_predicates_layout_and_fail_closed_matrix"

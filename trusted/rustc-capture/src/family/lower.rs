@@ -2489,6 +2489,9 @@ fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'
         ir::Ty::Unit => tcx.types.unit,
         ir::Ty::Never => tcx.types.never,
         ir::Ty::Str => tcx.types.str_,
+        ir::Ty::FmtFormatter => {
+            return Err("core::fmt::Formatter is unsupported in family reconstruction".to_owned());
+        }
         ir::Ty::Int(ity) => int_ty_to_rustc(tcx, *ity)?,
         ir::Ty::NonZero(ity) => {
             let did = tcx
@@ -2983,6 +2986,7 @@ fn collect_synthetic_structs_in_ty<'a>(
         | ir::Ty::NonZero(_)
         | ir::Ty::Float { .. }
         | ir::Ty::Str
+        | ir::Ty::FmtFormatter
         | ir::Ty::RecSelf { .. }
         | ir::Ty::Enum(_) => {}
         #[allow(unreachable_patterns)]

@@ -311,6 +311,31 @@ fn core_call_supported<'tcx>(
         }
         "core::mem::size_of_val" => size_of_val_arg_ok(tcx, tenv, ta(0)?).then_some((SC, false)),
         "core::str::<impl str>::as_bytes" => gargs.is_empty().then_some((SC, false)),
+        _ if tcx.item_name(def).as_str() == "write_str"
+            && tcx.opt_associated_item(def).is_some_and(|item| {
+                item.trait_item_def_id().is_none()
+                    && matches!(
+                        *tcx.type_of(item.container_id(tcx)).skip_binder().kind(),
+                        ty::Adt(adt, a) if classify::is_core_fmt_formatter(tcx, adt, a)
+                    )
+            }) =>
+        {
+            (gargs.iter().all(|a| a.as_region().is_some())
+                && args.len() == 2
+                && matches!(
+                    args[0].node.ty(&body.local_decls, tcx).kind(),
+                    ty::Ref(_, pt, Mutability::Mut)
+                        if matches!(
+                            *pt.kind(),
+                            ty::Adt(adt, a) if classify::is_core_fmt_formatter(tcx, adt, a)
+                        )
+                )
+                && matches!(
+                    args[1].node.ty(&body.local_decls, tcx).kind(),
+                    ty::Ref(_, pt, Mutability::Not) if pt.is_str()
+                ))
+            .then_some((SC, false))
+        }
         "core::mem::replace" | "core::mem::swap" => {
             let ty = ta(0)?;
             (is_sized_no_ref(tcx, ty, 0)

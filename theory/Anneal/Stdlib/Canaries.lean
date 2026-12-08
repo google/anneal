@@ -451,15 +451,17 @@ private theorem reachesV2_to_head {p : Program} {a b : State}
 
 private theorem stepV2_det {p : Program} {s : State}
     {r1 r2 : StepResult State TerminalOut}
+    (hNoFmt : programHasNoFmtWriteStr p = true)
     (h1 : StepV2 p s r1) (h2 : StepV2 p s r2) : r1 = r2 := by
-  let ⟨c1, hV1, hE1⟩ := h1
-  let ⟨c2, hV2, hE2⟩ := h2
-  have hC : c1 = c2 := by rw [hV1, hV2]
-  subst hC
+  let ⟨c1, _, hE1⟩ := h1
+  let ⟨c2, _, hE2⟩ := h2
+  rw [evalStepV2Choice_eq_of_noFmt hNoFmt c1 s] at hE1
+  rw [evalStepV2Choice_eq_of_noFmt hNoFmt c2 s] at hE2
   rw [← hE1, hE2]
 
 private theorem reachesV2Head_det_done {p : Program} {s0 s1 : State}
     {o1 o2 : TerminalOut}
+    (hNoFmt : programHasNoFmtWriteStr p = true)
     (hR1 : ReachesV2Head p s0 s1) :
     ∀ {s2 : State},
       StepV2 p s1 (.done o1) →
@@ -471,26 +473,27 @@ private theorem reachesV2Head_det_done {p : Program} {s0 s1 : State}
     intro s2 hD1 hR2 hD2
     cases hR2 with
     | refl =>
-      have hEq := stepV2_det hD1 hD2
+      have hEq := stepV2_det hNoFmt hD1 hD2
       injection hEq
     | head hSt _ =>
-      have hEq := stepV2_det hD1 hSt
+      have hEq := stepV2_det hNoFmt hD1 hSt
       cases hEq
   | head hSt1 _ ih =>
     intro s2 hD1 hR2 hD2
     cases hR2 with
     | refl =>
-      have hEq := stepV2_det hSt1 hD2
+      have hEq := stepV2_det hNoFmt hSt1 hD2
       cases hEq
     | head hSt2 hRest2 =>
-      have hEq := stepV2_det hSt1 hSt2
+      have hEq := stepV2_det hNoFmt hSt1 hSt2
       injection hEq with hMid
       subst hMid
       exact ih hD1 hRest2 hD2
 
 private theorem pureStdlibResultV2_ret_unique {b : Body} {q : Query}
     {v1 v2 : Val}
-    (h1 : PureStdlibResultV2 b q v1) (h2 : PureStdlibResultV2 b q v2) :
+    (h1 : PureStdlibResultV2 b q v1) (h2 : PureStdlibResultV2 b q v2)
+    (hNoFmt : programHasNoFmtWriteStr (stdlibProg b) = true := by rfl) :
     v1 = v2 := by
   let ⟨hWf1, hBeh1, _⟩ := h1
   let ⟨_, hBeh2, _⟩ := h2
@@ -501,7 +504,7 @@ private theorem pureStdlibResultV2_ret_unique {b : Body} {q : Query}
   let ⟨s2, hR2, hD2⟩ := hBeh2
   have hOut : TerminalOut.returned ⟨v1, q.callerMem⟩ =
       TerminalOut.returned ⟨v2, q.callerMem⟩ :=
-    reachesV2Head_det_done (reachesV2_to_head hR1) hD1
+    reachesV2Head_det_done hNoFmt (reachesV2_to_head hR1) hD1
       (reachesV2_to_head hR2) hD2
   injection hOut with hRet
   injection hRet
@@ -509,7 +512,9 @@ private theorem pureStdlibResultV2_ret_unique {b : Body} {q : Query}
 private theorem pureStdlibAbortV2_not_returned {b : Body} {q : Query}
     {v : Val}
     (hAbort : PureStdlibAbortV2 b q)
-    (hRet : PureStdlibAbortResultV2 b q v) : False := by
+    (hRet : PureStdlibAbortResultV2 b q v)
+    (hNoFmt : programHasNoFmtWriteStr (stdlibAbortProg b) = true := by rfl) :
+    False := by
   let ⟨hWf1, hBeh1, _⟩ := hAbort
   let ⟨_, hBeh2, _⟩ := hRet
   let ⟨⟨s0, hInit, _⟩, _⟩ := hWf1
@@ -519,7 +524,7 @@ private theorem pureStdlibAbortV2_not_returned {b : Body} {q : Query}
   let ⟨s2, hR2, hD2⟩ := hBeh2
   have hOut : TerminalOut.aborted q.callerMem =
       TerminalOut.returned ⟨v, q.callerMem⟩ :=
-    reachesV2Head_det_done (reachesV2_to_head hR1) hD1
+    reachesV2Head_det_done hNoFmt (reachesV2_to_head hR1) hD1
       (reachesV2_to_head hR2) hD2
   cases hOut
 

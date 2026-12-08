@@ -1975,3 +1975,56 @@ fn generic_ptr_or_ref_struct_enforces_no_mix_and_identity() {
     assert!(validate_local_tys(&[u8_ty.clone(), ref_u8, raw_wrap_ty.clone()]).is_err());
     assert!(validate_local_tys(&[u8_ty, ref_wrap_ty, raw_wrap_ty]).is_err());
 }
+
+#[test]
+fn fmt_formatter_ty_predicates_layout_and_fail_closed_matrix() {
+    let fmt = Ty::FmtFormatter;
+    let mut_fmt = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(fmt.clone()) };
+    let shared_fmt = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(fmt.clone()) };
+    let raw_const_fmt =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(fmt.clone()) };
+    let raw_mut_fmt = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(fmt.clone()) };
+    let nested_fmt = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(mut_fmt.clone()) };
+    let opt_mut_fmt = Ty::Option { elem: Box::new(mut_fmt.clone()) };
+    let slice_fmt = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(fmt.clone()) }),
+    };
+    let arr_fmt = Ty::Array { elem: Box::new(fmt.clone()), len: 1 };
+    let box_fmt = Ty::Box { pointee: Box::new(fmt.clone()) };
+    let vec_fmt = Ty::Vec { elem: Box::new(fmt.clone()) };
+
+    // Only `&mut core::fmt::Formatter<'_>` is an admitted local, carrying an
+    // 8-byte thin pointer layout; bare `Formatter` is layout-opaque.
+    assert!(!fmt.is_sized());
+    assert_eq!(fmt.v2_layout(), None);
+    assert!(!fmt.is_supported_v2_local());
+    assert!(!fmt.is_owned_data());
+    assert!(!fmt.is_supported_v2_data());
+    assert!(!fmt.is_sized_no_ref());
+    assert!(!fmt.is_option_payload_supported_v2());
+    assert!(fmt.is_profile_v2());
+
+    assert!(mut_fmt.is_supported_v2_local());
+    assert_eq!(mut_fmt.v2_layout(), Some((8, 3)));
+    assert!(mut_fmt.has_ref_v2());
+    assert!(!mut_fmt.has_raw_ptr_v2());
+    assert!(!mut_fmt.is_option_payload_supported_v2());
+
+    for refused in [
+        shared_fmt,
+        raw_const_fmt,
+        raw_mut_fmt,
+        nested_fmt,
+        opt_mut_fmt,
+        slice_fmt,
+        arr_fmt,
+        box_fmt,
+        vec_fmt,
+    ] {
+        assert!(!refused.is_supported_v2_local(), "must refuse {refused:?}");
+    }
+
+    assert!(validate_constant(&fmt, &ConstLit::ZeroSized).is_err());
+    assert!(validate_constant(&mut_fmt, &ConstLit::ZeroSized).is_err());
+}

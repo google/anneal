@@ -173,6 +173,7 @@ pub(super) fn operand<'tcx>(
                 | ir::Ty::Tuple { .. }
                 | ir::Ty::Slice { .. }
                 | ir::Ty::Str
+                | ir::Ty::FmtFormatter
                 | ir::Ty::Vec { .. }
                 | ir::Ty::Box { .. }
                 | ir::Ty::RangeTo { .. }

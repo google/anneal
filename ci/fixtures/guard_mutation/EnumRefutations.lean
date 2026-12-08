@@ -776,7 +776,6 @@ theorem refute_enum_v2_check_val_raw_str_ptr_width :
     isSupportedV2LocalTy (.ref .mut .str) = false :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-
 /-- Guard `enum_v2_program_rec_tys_vtables`: `programRecTysAdmittedV2` checks
 recursive-binder coherence across `p.vtables` even when the concrete types do
 not appear in any body's locals. -/
@@ -824,5 +823,18 @@ theorem refute_enum_v2_dyn_concrete_inhabited :
     isDynV2ConcreteTyCore (.box .never) = false ∧
     isDynV2ConcreteTyCore (.int .i32 false) = true :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guards `enum_fmt_formatter_option_rejected` and
+`enum_fmt_formatter_check_val_shared_raw_rejected`: `MirTy.fmtFormatter` is
+admitted strictly as `&mut Formatter` (`isSupportedV2LocalTy`), rejected inside
+`Option`, and rejected by `checkValV2` behind `&` or raw pointers. -/
+theorem refute_enum_fmt_formatter_guards :
+    isOptionPayloadSupportedV2 (.ref .mut .fmtFormatter) = false ∧
+    checkValV2 (.ptr ⟨none, 0, .isize⟩) (.rawPtr .mut .fmtFormatter) = false ∧
+    checkValV2 (.ptr ⟨none, 0, .isize⟩) (.ref .shared .fmtFormatter) = false ∧
+    checkValV2 (.ptr ⟨none, 0, .isize⟩) (.ref .mut .fmtFormatter) = true ∧
+    isSupportedV2LocalTy (.ref .mut .fmtFormatter) = true ∧
+    isSupportedV2LocalTy (.ref .shared .fmtFormatter) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

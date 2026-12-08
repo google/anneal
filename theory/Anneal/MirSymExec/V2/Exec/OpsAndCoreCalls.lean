@@ -404,13 +404,25 @@ matching `projectValFieldV2`. -/
   | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
-  | .unitPartialEq _ | .scalarClone _
-  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
-  | .ptrOffset _ _ | .ptrSub _ _ | .ptrWrappingOffset _ _ | .ptrWrappingAdd _ _
-  | .ptrWrappingSub _ _ | .ptrByteOffset _ _ | .ptrByteAdd _ _
-  | .ptrByteSub _ _ | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
+  | .unitPartialEq _
+  | .scalarClone _
+  | .ptrIsNull _ _
+  | .ptrIsAligned _ _
+  | .ptrReadUnaligned _ _
+  | .ptrNull _ _
+  | .ptrSliceFromRawParts _ _
+  | .ptrOffset _ _
+  | .ptrSub _ _
+  | .ptrWrappingOffset _ _
+  | .ptrWrappingAdd _ _
+  | .ptrWrappingSub _ _
+  | .ptrByteOffset _ _
+  | .ptrByteAdd _ _
+  | .ptrByteSub _ _
+  | .ptrWrappingByteOffset _ _
+  | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _
+  | .fmtWriteStr
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .ptrRead _ _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .nonNullNewUnchecked _
@@ -447,7 +459,7 @@ matching `projectValFieldV2`. -/
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
     | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .unsupported =>
+    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .unsupported =>
       match evalConstLit c.ty .zeroSized with
       | .ok v => some v
       | .error _ => none

@@ -85,24 +85,78 @@ theorem stepV1_deterministic {p : Program} {s : State}
   have he₂ := stepV1_iff_evalStep.mp h₂
   rw [← he₁, he₂]
 
-/-- Profile v2 `StepV2` is deterministic and equivalent to
-`evalStepV2 p s = res`. -/
-theorem stepV2_iff_evalStepV2 {p : Program} {s : State}
-    {res : StepResult State TerminalOut} :
+/-- Any non-`.fault .unsupported` deterministic `evalStepV2` result is a valid
+`StepV2` transition. -/
+theorem stepV2_of_evalStepV2_step {p : Program} {s s' : State}
+    (h : evalStepV2 p s = .step s') : StepV2 p s (.step s') := by
+  have hNe : evalStepV2 p s ≠ .fault .unsupported := by
+    rw [h]; intro hF; cases hF
+  have hSt := stepV2_of_evalStepV2_ne_unsupported hNe
+  rw [h] at hSt
+  exact hSt
+
+/-- Any `.done` result of `evalStepV2` is a valid `StepV2` transition. -/
+theorem stepV2_of_evalStepV2_done {p : Program} {s : State} {out : TerminalOut}
+    (h : evalStepV2 p s = .done out) : StepV2 p s (.done out) := by
+  have hNe : evalStepV2 p s ≠ .fault .unsupported := by
+    rw [h]; intro hF; cases hF
+  have hSt := stepV2_of_evalStepV2_ne_unsupported hNe
+  rw [h] at hSt
+  exact hSt
+
+/-- Any `.fault .undefined` result of `evalStepV2` is a valid `StepV2`
+transition. -/
+theorem stepV2_of_evalStepV2_undefined {p : Program} {s : State}
+    (h : evalStepV2 p s = .fault .undefined) : StepV2 p s (.fault .undefined) := by
+  have hNe : evalStepV2 p s ≠ .fault .unsupported := by
+    rw [h]; intro hF; cases hF
+  have hSt := stepV2_of_evalStepV2_ne_unsupported hNe
+  rw [h] at hSt
+  exact hSt
+
+/-- When `evalStepV2 p s = .step s'`, every `StepV2 p s r` equals `.step s'`. -/
+theorem stepV2_eq_of_evalStepV2_step {p : Program} {s s' : State}
+    {r : StepResult State TerminalOut}
+    (hEval : evalStepV2 p s = .step s') (hStep : StepV2 p s r) :
+    r = .step s' := by
+  have hNe : evalStepV2 p s ≠ .fault .unsupported := by
+    rw [hEval]; intro hF; cases hF
+  rw [stepV2_eq_of_evalStepV2_ne_unsupported hNe hStep, hEval]
+
+/-- When `evalStepV2 p s = .done out`, every `StepV2 p s r` equals
+`.done out`. -/
+theorem stepV2_eq_of_evalStepV2_done {p : Program} {s : State} {out : TerminalOut}
+    {r : StepResult State TerminalOut}
+    (hEval : evalStepV2 p s = .done out) (hStep : StepV2 p s r) :
+    r = .done out := by
+  have hNe : evalStepV2 p s ≠ .fault .unsupported := by
+    rw [hEval]; intro hF; cases hF
+  rw [stepV2_eq_of_evalStepV2_ne_unsupported hNe hStep, hEval]
+
+/-- When `programHasNoFmtWriteStr p = true`, Profile v2 `StepV2` is
+deterministic and equivalent to `evalStepV2 p s = res`. -/
+theorem stepV2_iff_evalStepV2_of_noFmt {p : Program} {s : State}
+    {res : StepResult State TerminalOut}
+    (hNoFmt : programHasNoFmtWriteStr p = true) :
     StepV2 p s res ↔ evalStepV2 p s = res := by
   constructor
   · intro hStep
     let ⟨c, _, hEval⟩ := hStep
+    rw [evalStepV2Choice_eq_of_noFmt hNoFmt c s] at hEval
     exact hEval
   · intro hEval
-    exact ⟨0, rfl, hEval⟩
+    refine ⟨0, validChoiceV2_zero p s, ?_⟩
+    rw [evalStepV2Choice_eq_of_noFmt hNoFmt 0 s]
+    exact hEval
 
-/-- Profile v2 `StepV2` yields a unique `StepResult`. -/
-theorem stepV2_deterministic {p : Program} {s : State}
+/-- When `programHasNoFmtWriteStr p = true`, Profile v2 `StepV2` yields a unique
+`StepResult`. -/
+theorem stepV2_deterministic_of_noFmt {p : Program} {s : State}
     {r₁ r₂ : StepResult State TerminalOut}
+    (hNoFmt : programHasNoFmtWriteStr p = true)
     (h₁ : StepV2 p s r₁) (h₂ : StepV2 p s r₂) : r₁ = r₂ := by
-  have he₁ := stepV2_iff_evalStepV2.mp h₁
-  have he₂ := stepV2_iff_evalStepV2.mp h₂
+  have he₁ := (stepV2_iff_evalStepV2_of_noFmt hNoFmt).mp h₁
+  have he₂ := (stepV2_iff_evalStepV2_of_noFmt hNoFmt).mp h₂
   rw [← he₁, he₂]
 
 /-! ## 2. Profile v1 `ReachesDoneWithin` & `ExecWithinSteps` -/
@@ -314,8 +368,8 @@ so the theory library avoids equation helpers and `._unsafe_rec`. -/
   @Nat.rec (fun _ => State → Prop)
     (fun _ => False)
     (fun _ ih s =>
-      (∃ out : TerminalOut, StepV2 p s (.done out) ∧ post out) ∨
-      (∃ s' : State, StepV2 p s (.step s') ∧ ih s'))
+      (∃ out : TerminalOut, evalStepV2 p s = .done out ∧ post out) ∨
+      (∃ s' : State, evalStepV2 p s = .step s' ∧ ih s'))
 
 /-- Program `p` on Profile v2 query `q` initializes cleanly and reaches
 `.done out` satisfying `post out` within at most `bound` MIR steps. -/
@@ -335,30 +389,34 @@ theorem reachesDoneWithinV2_zero_iff (p : Program) (post : TerminalOut → Prop)
 theorem reachesDoneWithinV2_succ_iff (p : Program) (post : TerminalOut → Prop)
     (b : Nat) (s : State) :
     ReachesDoneWithinV2 p post (b + 1) s ↔
-      (∃ out : TerminalOut, StepV2 p s (.done out) ∧ post out) ∨
-      (∃ s' : State, StepV2 p s (.step s') ∧ ReachesDoneWithinV2 p post b s') :=
+      (∃ out : TerminalOut, evalStepV2 p s = .done out ∧ post out) ∨
+      (∃ s' : State, evalStepV2 p s = .step s' ∧ ReachesDoneWithinV2 p post b s') :=
   Iff.rfl
 
-/-- Direct base introduction from `StepV2 p s (.done out)`. -/
+/-- Direct base introduction from `StepV2 p s (.done out)` on `fmtWriteStr`-free
+programs. -/
 theorem reachesDoneWithinV2_of_done {p : Program} {post : TerminalOut → Prop}
     {s : State} {out : TerminalOut}
+    (hNoFmt : programHasNoFmtWriteStr p = true)
     (hDone : StepV2 p s (.done out)) (hPost : post out) :
     ReachesDoneWithinV2 p post 1 s :=
-  Or.inl ⟨out, hDone, hPost⟩
+  Or.inl ⟨out, (stepV2_iff_evalStepV2_of_noFmt hNoFmt).mp hDone, hPost⟩
 
 /-- Direct base introduction from `evalStepV2 p s = .done out`. -/
 theorem reachesDoneWithinV2_of_eval_done {p : Program}
     {post : TerminalOut → Prop} {s : State} {out : TerminalOut}
     (hDone : evalStepV2 p s = .done out) (hPost : post out) :
     ReachesDoneWithinV2 p post 1 s :=
-  Or.inl ⟨out, stepV2_iff_evalStepV2.mpr hDone, hPost⟩
+  Or.inl ⟨out, hDone, hPost⟩
 
-/-- Direct step introduction from `StepV2 p s (.step s')`. -/
+/-- Direct step introduction from `StepV2 p s (.step s')` on `fmtWriteStr`-free
+programs. -/
 theorem reachesDoneWithinV2_of_step {p : Program} {post : TerminalOut → Prop}
     {b : Nat} {s s' : State}
+    (hNoFmt : programHasNoFmtWriteStr p = true)
     (hStep : StepV2 p s (.step s')) (hRest : ReachesDoneWithinV2 p post b s') :
     ReachesDoneWithinV2 p post (b + 1) s :=
-  Or.inr ⟨s', hStep, hRest⟩
+  Or.inr ⟨s', (stepV2_iff_evalStepV2_of_noFmt hNoFmt).mp hStep, hRest⟩
 
 /-- Direct step introduction from `evalStepV2 p s = .step s'`. -/
 theorem reachesDoneWithinV2_of_eval_step {p : Program}
@@ -366,7 +424,7 @@ theorem reachesDoneWithinV2_of_eval_step {p : Program}
     (hStep : evalStepV2 p s = .step s')
     (hRest : ReachesDoneWithinV2 p post b s') :
     ReachesDoneWithinV2 p post (b + 1) s :=
-  Or.inr ⟨s', stepV2_iff_evalStepV2.mpr hStep, hRest⟩
+  Or.inr ⟨s', hStep, hRest⟩
 
 /-- Monotonicity of `ReachesDoneWithinV2` in the step budget (`b₁ ≤ b₂`). -/
 theorem ReachesDoneWithinV2.mono {p : Program} {post : TerminalOut → Prop} :
@@ -432,10 +490,10 @@ theorem reachesDoneWithinV2_iff_execStateV2 {p : Program}
       cases h with
       | inl hDone =>
         let ⟨out, hStep, hPost⟩ := hDone
-        exact execOutcomeStateV2_done (stepV2_iff_evalStepV2.mp hStep) hPost
+        exact execOutcomeStateV2_done hStep hPost
       | inr hStep =>
         let ⟨s', hStepS, hRest⟩ := hStep
-        exact execOutcomeStateV2_step (stepV2_iff_evalStepV2.mp hStepS)
+        exact execOutcomeStateV2_step hStepS
           ((reachesDoneWithinV2_iff_execStateV2 (b := b) (s := s')).mp hRest)
     · intro h
       change (match evalStepV2 p s with
@@ -445,11 +503,11 @@ theorem reachesDoneWithinV2_iff_execStateV2 {p : Program}
       cases hEval : evalStepV2 p s with
       | step s' =>
         rw [hEval] at h
-        exact Or.inr ⟨s', stepV2_iff_evalStepV2.mpr hEval,
+        exact Or.inr ⟨s', hEval,
           (reachesDoneWithinV2_iff_execStateV2 (b := b) (s := s')).mpr h⟩
       | done out =>
         rw [hEval] at h
-        exact Or.inl ⟨out, stepV2_iff_evalStepV2.mpr hEval, h⟩
+        exact Or.inl ⟨out, hEval, h⟩
       | fault _ =>
         rw [hEval] at h
         exact False.elim h
@@ -523,7 +581,7 @@ theorem not_divergesV2_of_execWithinStepsV2 {p : Program} {q : Query} {b : Nat}
   rw [hInit] at hInit'
   cases hInit'
   rw [← hTr0] at hReach
-  exact not_infinite_trace_of_execOutcomeStateV2 trace
+  exact not_infinite_trace_of_execOutcomeStateV2 (fun h => h) trace
     (reachesDoneWithinV2_iff_execStateV2.mp hReach) hSteps
 
 /-- Full Profile v2 soundness from `ExecWithinStepsV2`: well-formedness,
@@ -554,7 +612,7 @@ theorem v2_adequacy_bounded_post {p : Program} {q : Query} {s₀ : State}
   have hExecS : execStateV2 p bound s₀ post :=
     reachesDoneWithinV2_iff_execStateV2.mp hSteps
   let ⟨sEnd, res, hReach, hStepEnd, hOut⟩ :=
-    exists_terminal_of_execOutcomeStateV2 hExecS
+    exists_terminal_of_execOutcomeStateV2 hExecS (fun h => h)
   cases res with
   | step _ => exact False.elim hOut
   | fault _ => exact False.elim hOut
@@ -701,23 +759,24 @@ theorem BoundedReachV1.bind_done {p : Program} {P : State → Prop}
   exact ReachesDoneWithin.mono (Nat.add_le_add_right hk₁ b₂)
     (reachesDoneWithin_of_stepsTo hSteps₁ (h₂ s₁ hP))
 
-/-- Exact `n`-step Profile v2 `.step` transition sequence `s₁ →^n s₂`. -/
+/-- Exact `n`-step deterministic Profile v2 `.step` transition sequence
+`s₁ →^n s₂`. -/
 inductive StepsToV2 (p : Program) : Nat → State → State → Prop where
   | refl (s : State) : StepsToV2 p 0 s s
   | step {n : Nat} {s s' s'' : State} :
-      StepV2 p s (.step s') →
+      evalStepV2 p s = .step s' →
       StepsToV2 p n s' s'' →
       StepsToV2 p (n + 1) s s''
 
 /-- Single `.step` lifting for `StepsToV2`. -/
 theorem StepsToV2.single {p : Program} {s s' : State}
-    (hStep : StepV2 p s (.step s')) : StepsToV2 p 1 s s' :=
+    (hStep : evalStepV2 p s = .step s') : StepsToV2 p 1 s s' :=
   StepsToV2.step hStep (StepsToV2.refl s')
 
 /-- Single `evalStepV2 p s = .step s'` lifting for `StepsToV2`. -/
 theorem StepsToV2.of_eval_step {p : Program} {s s' : State}
     (hStep : evalStepV2 p s = .step s') : StepsToV2 p 1 s s' :=
-  StepsToV2.single (stepV2_iff_evalStepV2.mpr hStep)
+  StepsToV2.single hStep
 
 /-- Exact `k1 + k2` sequential composition for `StepsToV2`. -/
 theorem StepsToV2.trans {p : Program} {k₁ k₂ : Nat} {s₀ s₁ s₂ : State}
@@ -736,7 +795,7 @@ theorem StepsToV2.to_reachesV2 {p : Program} {k : Nat} {s₀ s₁ : State}
     (h : StepsToV2 p k s₀ s₁) : ReachesV2 p s₀ s₁ := by
   induction h with
   | refl s => exact ReachesV2.refl s
-  | step hs _ ih => exact ReachesV2.head hs ih
+  | step hs _ ih => exact ReachesV2.head (stepV2_of_evalStepV2_step hs) ih
 
 /-- Lift an exact `StepsToV2` chain to `StepStageCut (evalStepV2 p)`. -/
 theorem StepsToV2.to_stepStageCut {p : Program} {k : Nat} {s₀ s₁ : State}
@@ -744,7 +803,7 @@ theorem StepsToV2.to_stepStageCut {p : Program} {k : Nat} {s₀ s₁ : State}
   induction h with
   | refl s => exact StepStageCut.refl (evalStepV2 p) 0 s
   | step hs _ ih =>
-    exact StepStageCut.step (stepV2_iff_evalStepV2.mp hs) ih
+    exact StepStageCut.step hs ih
 
 /-- Prepending a Profile v2 `StepsToV2` trace onto `ReachesDoneWithinV2`. -/
 theorem reachesDoneWithinV2_of_stepsTo {p : Program} {post : TerminalOut → Prop}
@@ -758,7 +817,7 @@ theorem reachesDoneWithinV2_of_stepsTo {p : Program} {post : TerminalOut → Pro
     exact hRest
   | step hs _ ih =>
     rw [Nat.succ_add]
-    exact reachesDoneWithinV2_of_step hs (ih hRest)
+    exact reachesDoneWithinV2_of_eval_step hs (ih hRest)
 
 /-- Prepending a Profile v2 `StepsToV2` trace onto `execStateV2`. -/
 theorem execStateV2_of_stepsTo {p : Program} {post : TerminalOut → Prop}
@@ -791,7 +850,7 @@ theorem BoundedReachV2.of_exact {p : Program} {stopPred : State → Prop}
 /-- Step-prefix introduction into `BoundedReachV2`. -/
 theorem BoundedReachV2.step {p : Program} {stopPred : State → Prop}
     {b : Nat} {s s' : State}
-    (hStep : StepV2 p s (.step s')) (hRest : BoundedReachV2 p stopPred b s') :
+    (hStep : evalStepV2 p s = .step s') (hRest : BoundedReachV2 p stopPred b s') :
     BoundedReachV2 p stopPred (b + 1) s := by
   let ⟨k, s'', hk, hSteps, hP⟩ := hRest
   exact ⟨k + 1, s'', Nat.succ_le_succ hk, StepsToV2.step hStep hSteps, hP⟩
@@ -872,12 +931,12 @@ theorem not_reachesDoneWithinV2_of_infinite_trace {p : Program}
   | b + 1, n, h => by
     cases h with
     | inl hDone =>
-      let ⟨out, hD, _⟩ := hDone
-      have hEq := stepV2_deterministic (hSteps n) hD
+      let ⟨_, hD, _⟩ := hDone
+      have hEq := stepV2_eq_of_evalStepV2_done hD (hSteps n)
       cases hEq
     | inr hStep =>
       let ⟨s', hS, hRest⟩ := hStep
-      have hEq := stepV2_deterministic (hSteps n) hS
+      have hEq := stepV2_eq_of_evalStepV2_step hS (hSteps n)
       cases hEq
       exact not_reachesDoneWithinV2_of_infinite_trace trace hSteps b (n + 1) hRest
 
@@ -905,12 +964,12 @@ theorem not_reachesDoneWithinV2_of_stepsTo_ge {p : Program}
       cases hReach with
       | inl hDone =>
         let ⟨_, hD, _⟩ := hDone
-        have hEq := stepV2_deterministic hStepS hD
-        cases hEq
+        rw [hStepS] at hD
+        cases hD
       | inr hNext =>
         let ⟨s₁, hS₁, hRest⟩ := hNext
-        have hEq := stepV2_deterministic hStepS hS₁
-        cases hEq
+        rw [hStepS] at hS₁
+        cases hS₁
         exact not_reachesDoneWithinV2_of_stepsTo_ge hTail
           (Nat.le_of_succ_le_succ hLe) hRest
 
@@ -931,12 +990,12 @@ theorem not_reachesDoneWithinV2_of_stepsTo_done_fail {p : Program}
       cases hReach with
       | inl hD =>
         let ⟨out', hD', hP⟩ := hD
-        have hEq := stepV2_deterministic hDoneEnd hD'
+        have hEq := stepV2_eq_of_evalStepV2_done hD' hDoneEnd
         cases hEq
         exact hNotPost hP
       | inr hS =>
         let ⟨_, hS', _⟩ := hS
-        have hEq := stepV2_deterministic hDoneEnd hS'
+        have hEq := stepV2_eq_of_evalStepV2_step hS' hDoneEnd
         cases hEq
   | k + 1, b + 1, s, s', out, hSteps, hDoneEnd, hNotPost, hReach => by
     cases hSteps with
@@ -944,12 +1003,12 @@ theorem not_reachesDoneWithinV2_of_stepsTo_done_fail {p : Program}
       cases hReach with
       | inl hD =>
         let ⟨_, hD', _⟩ := hD
-        have hEq := stepV2_deterministic hStepS hD'
-        cases hEq
+        rw [hStepS] at hD'
+        cases hD'
       | inr hNext =>
         let ⟨s₁, hS₁, hRest⟩ := hNext
-        have hEq := stepV2_deterministic hStepS hS₁
-        cases hEq
+        rw [hStepS] at hS₁
+        cases hS₁
         exact not_reachesDoneWithinV2_of_stepsTo_done_fail hTail hDoneEnd
           hNotPost hRest
 
@@ -968,11 +1027,11 @@ theorem not_reachesDoneWithinV2_of_stepsTo_fault {p : Program}
       cases hReach with
       | inl hD =>
         let ⟨_, hD', _⟩ := hD
-        have hEq := stepV2_deterministic hFault hD'
+        have hEq := stepV2_eq_of_evalStepV2_done hD' hFault
         cases hEq
       | inr hS =>
         let ⟨_, hS', _⟩ := hS
-        have hEq := stepV2_deterministic hFault hS'
+        have hEq := stepV2_eq_of_evalStepV2_step hS' hFault
         cases hEq
   | k + 1, b + 1, s, s', f, hSteps, hFault, hReach => by
     cases hSteps with
@@ -980,12 +1039,12 @@ theorem not_reachesDoneWithinV2_of_stepsTo_fault {p : Program}
       cases hReach with
       | inl hD =>
         let ⟨_, hD', _⟩ := hD
-        have hEq := stepV2_deterministic hStepS hD'
-        cases hEq
+        rw [hStepS] at hD'
+        cases hD'
       | inr hNext =>
         let ⟨s₁, hS₁, hRest⟩ := hNext
-        have hEq := stepV2_deterministic hStepS hS₁
-        cases hEq
+        rw [hStepS] at hS₁
+        cases hS₁
         exact not_reachesDoneWithinV2_of_stepsTo_fault hTail hFault hRest
 
 end Anneal.StepBound

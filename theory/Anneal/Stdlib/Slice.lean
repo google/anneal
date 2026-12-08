@@ -826,7 +826,7 @@ private theorem tyHasDynV2_false_of_isSizedNoRefV2Ty
     | true => exact tyHasDynV2_false_of_isSizedNoRefV2Ty inner hI
   | tuple _ | array _ _ | vec _ | box _ | ref _ _ | rawPtr _ _ | slice _
   | unsupported | str | rangeTo _ | rangeFrom _ | range _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ =>
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
     cases h
 
 /-- `<[elem]>::is_empty` executes cleanly in Profile v2 on any valid shared

@@ -1053,6 +1053,13 @@ pub fn bad_char_ord_cmp(a: &char, b: &char) -> core::cmp::Ordering { core::cmp::
 pub fn bad_char_ord_min(a: char, b: char) -> char { a.min(b) }
 pub fn bad_bool_ord_clamp(a: bool, lo: bool, hi: bool) -> bool { a.clamp(lo, hi) }
 pub fn bad_swap_ref(x: &mut &'static u8, y: &mut &'static u8) { core::mem::swap(x, y); }
+#[derive(core::fmt::Debug)] pub enum FmtEmpty {}
+#[derive(core::fmt::Debug)] pub struct FmtUnit;
+#[derive(core::fmt::Debug)] pub enum FmtOrder { A, B }
+pub fn ok_fmt_write_str(f: &mut core::fmt::Formatter<'_>, s: &str) -> core::fmt::Result { f.write_str(s) }
+pub fn bad_fmt_shared(_f: &core::fmt::Formatter<'_>) {}
+pub fn bad_fmt_opt(_f: Option<&mut core::fmt::Formatter<'_>>) {}
+pub fn bad_fmt_pad(f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.pad("x") }
 pub fn bad_empty_ne(a: Empty, b: Empty) -> bool { a != b } pub fn bad_empty_ref_eq(a: &Empty, b: &Empty) -> bool { a == b }
 pub fn bad_empty_ref_ne(a: &Empty, b: &Empty) -> bool { a != b } pub fn bad_empty_lt(a: Empty, b: Empty) -> bool { a < b }
 pub fn bad_empty_opt_is_none(o: &Option<Empty>) -> bool { o.is_none() }
@@ -1063,8 +1070,19 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_tc_call".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
+    }
+    for ty_name in ["FmtEmpty", "FmtUnit", "FmtOrder"] {
+        let dbg_fn = rep
+            .functions
+            .iter()
+            .find(|f| f.def_path.contains(ty_name) && f.def_path.ends_with("::fmt"))
+            .unwrap_or_else(|| panic!("missing {ty_name}::fmt"));
+        assert!(dbg_fn.direct_admissible, "{ty_name}::fmt: {dbg_fn:?}");
+    }
+    for bad_fmt in ["bad_fmt_shared", "bad_fmt_opt", "bad_fmt_pad"] {
+        assert!(!get(bad_fmt).direct_admissible, "{bad_fmt} must be blocked");
     }
     let derived_ord = rep
         .functions

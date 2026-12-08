@@ -200,6 +200,12 @@ Every other external `Call` remains `.unsupported`.
   matches `rustc`), and from `layoutOfTyV2` for sized Profile v2 pointees.
 - `.strAsBytes` is `core::str::<impl str>::as_bytes(&self) -> &[u8]`
   (`library/core/src/str/mod.rs:498-501`, same pin).
+- `.fmtWriteStr` is `core::fmt::Formatter::<'_>::write_str(&mut self,
+  data: &str) -> Result<(), core::fmt::Error>`
+  (`library/core/src/fmt/mod.rs:2098-2100`, same pin), modeled as a 3-way
+  demonic choice via `ValidChoiceV2` (`Ok(())`, `Err(core::fmt::Error)`, or
+  underlying `<dyn core::fmt::Write>::write_str` panic/abort) after validating
+  `&mut Formatter` and `&str`.
 - `.ptrCast mutability` is `core::ptr::const_ptr::<impl *const T>::cast::<U>`
   (`.shared`, `library/core/src/ptr/const_ptr.rs:48-50`, same pin) or
   `core::ptr::mut_ptr::<impl *mut T>::cast::<U>` (`.mut`,
@@ -377,6 +383,7 @@ inductive CoreCallOp where
   | memSizeOfVal (pointee : MirTy)
   | memAlignOfVal (pointee : MirTy)
   | strAsBytes
+  | fmtWriteStr
   | ptrCast (mutability : Mutability)
   | optionIsSome (inner : MirTy)
   | optionIsNone (inner : MirTy)

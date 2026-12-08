@@ -1328,6 +1328,9 @@ pub(super) fn owned_data_info<'tcx>(
             {
                 return (true, false);
             }
+            if classify::is_core_fmt_error(tcx, t, adt, args) {
+                return (true, true);
+            }
             if args.len() == 1 && adt.is_enum() && classify::is_core_opt(tcx, adt.did()) {
                 let Some(inner) = args[0].as_type() else { return (false, false) };
                 if classify::is_box_ty(tcx, inner).is_some()

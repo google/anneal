@@ -222,7 +222,7 @@ mutual
     | _, _, .rangeFrom _, _ | _, _, .range _, _ | _, _, .unsupported, _
     | _, _, .ref _ _, _ | _, _, .recSelf _, _
     | _, _, .dynTrait _, _ | _, _, .dynMetadata _, _
-    | _, _, .str, _ => rfl
+    | _, _, .str, _ | _, _, .fmtFormatter, _ => rfl
 
   private theorem recOwnedWalkListV2_allocations_eq {m1 m2 : MemoryState}
       (hEq : m1.allocations = m2.allocations) (isMut : Bool)
@@ -584,9 +584,16 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
       subst hp
       cases hRS : isRefOrStrTy pt with
       | false =>
-        rw [refValidInMem_ptr_eq m1 reqMut pt p hRS,
-            refValidInMem_ptr_eq m2 reqMut pt p hRS]
-        exact refPtrBody_allocations_eq hEq reqMut pt p
+        cases hFmt : MirTy.beq pt .fmtFormatter with
+        | true =>
+          have hPt : pt = .fmtFormatter := eq_fmtFormatter_of_beq hFmt
+          subst hPt
+          unfold refValidInMem
+          rw [hEq]
+        | false =>
+          rw [refValidInMem_ptr_eq m1 reqMut pt p hRS hFmt,
+              refValidInMem_ptr_eq m2 reqMut pt p hRS hFmt]
+          exact refPtrBody_allocations_eq hEq reqMut pt p
       | true =>
         cases eq_ref_or_str_of_isRefOrStrTy hRS with
         | inl hStr => subst hStr; rfl
@@ -771,7 +778,7 @@ mutual
     | .bool, v | .int _ _, v | .nonZero _ _, v | .float _, v | .unit, v | .never, v | .char, v | .str, v
     | .ordering, v | .enum _, v | .rawPtr _ _, v | .slice _, v
     | .rangeTo _, v | .rangeFrom _, v | .range _, v | .recSelf _, v
-    | .dynTrait _, v | .dynMetadata _, v
+    | .dynTrait _, v | .dynMetadata _, v | .fmtFormatter, v
     | .unsupported, v => by
       unfold refsValidInMem
       cases v <;> rfl
@@ -1033,7 +1040,7 @@ mutual
     | _, _, _, .rangeTo _, _ | _, _, _, .rangeFrom _, _ | _, _, _, .range _, _
     | _, _, _, .unsupported, _ | _, _, _, .recSelf _, _
     | _, _, _, .dynTrait _, _ | _, _, _, .dynMetadata _, _
-    | _, _, _, .str, _ => rfl
+    | _, _, _, .str, _ | _, _, _, .fmtFormatter, _ => rfl
 
   private theorem nestedOwnedWalkSpansListV2_allocations_eq
       {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
@@ -2270,7 +2277,7 @@ mutual
     | .unit, v, _ | .slice _, v, _ | .str, v, _ | .enum _, v, _ | .rangeTo _, v, _
     | .rangeFrom _, v, _ | .unsupported, v, _ | .never, v, _
     | .range _, v, _ | .vec _, v, _ | .box _, v, _ | .recAdt _ _, v, _
-    | .recSelf _, v, _ | .dynTrait _, v, _ | .dynMetadata _, v, _ => by
+    | .recSelf _, v, _ | .dynTrait _, v, _ | .dynMetadata _, v, _ | .fmtFormatter, v, _ => by
       cases v <;> rfl
     | .adtEnum _ vs, v, hNoRaw => by
       cases v with

@@ -2383,4 +2383,28 @@ theorem refute_bytes_v2_owned_roots_dyn_trait :
       [.dynPtr ⟨some 1, 0, .isize⟩ 0] = false :=
   ⟨rfl, rfl⟩
 
+/-- Guards `bytes_ref_valid_fmt_formatter_mut_only` and
+`bytes_ref_valid_fmt_formatter_alloc_live_mut`: `refValidInMem` refuses
+`&Formatter` as `.unsupported`, faults `.undefined` on dead/immutable/OOB
+`&mut Formatter`, and admits a live mutable allocation with at least 1 byte. -/
+theorem refute_bytes_ref_valid_fmt_formatter :
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 3, mutability := .mut,
+              bytes := [.init 0 none], live := true },
+            { allocId := 2, alignLog2 := 3, mutability := .shared,
+              bytes := [.init 0 none], live := true },
+            { allocId := 3, alignLog2 := 3, mutability := .mut,
+              bytes := [.init 0 none], live := false } ],
+        nextAllocId := 4 }
+    refValidInMem mem .shared .fmtFormatter (.ptr ⟨some 1, 0, .isize⟩) =
+      .error .unsupported ∧
+    refValidInMem mem .mut .fmtFormatter (.ptr ⟨some 2, 0, .isize⟩) =
+      .error .undefined ∧
+    refValidInMem mem .mut .fmtFormatter (.ptr ⟨some 3, 0, .isize⟩) =
+      .error .undefined ∧
+    refValidInMem mem .mut .fmtFormatter (.ptr ⟨some 1, 0, .isize⟩) =
+      .ok () :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

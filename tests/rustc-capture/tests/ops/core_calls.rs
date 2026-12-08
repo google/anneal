@@ -1579,3 +1579,113 @@ fn profile_v2_refuses_unsupported_manually_drop_uses() {
         fixture.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn profile_v2_captures_fmt_formatter_write_str_and_zerocopy_debug_display() {
+    // Mirrors the 8 unmodified `zerocopy` impls unblocked by `FmtFormatter` +
+    // `CoreCallOp::FmtWriteStr`: empty-enum `Debug`/`Display` (`BigEndian`,
+    // `LittleEndian`, `BecauseExclusive`, `BecauseImmutable`), unit-struct
+    // `Debug` (`AllocError`), fieldless-enum `Debug` (`Order`), and direct
+    // `Formatter::write_str` calls.
+    let fixture = Capture::new(
+        b"use core::fmt;\n\
+          #[derive(Debug)]\n\
+          pub enum BigEndian {}\n\
+          impl fmt::Display for BigEndian {\n\
+              fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {\n\
+                  match *self {}\n\
+              }\n\
+          }\n\
+          #[derive(Debug)]\n\
+          pub struct AllocError;\n\
+          #[derive(Debug)]\n\
+          pub enum Order { BigEndian, LittleEndian }\n\
+          pub fn direct_write(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {\n\
+              f.write_str(s)\n\
+          }\n",
+    );
+    let out = fixture.command().args(["--scope=crate"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "Formatter::write_str and zerocopy-style Debug/Display impls should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(
+        lean.contains("Trusted.MirAst.MirTy.fmtFormatter"),
+        "missing MirTy.fmtFormatter in:\n{lean}"
+    );
+    assert!(
+        lean.contains("Trusted.MirAst.CoreCallOp.fmtWriteStr"),
+        "missing CoreCallOp.fmtWriteStr in:\n{lean}"
+    );
+    let cap: Value = serde_json::from_slice(
+        &std::fs::read(fixture.output.join("capture.json")).unwrap(),
+    )
+    .unwrap();
+    let bodies = cap["program"]["bodies"].as_array().expect("bodies array");
+    for needle in ["AllocError", "Order", "direct_write"] {
+        let body = bodies
+            .iter()
+            .find(|b| {
+                let id = b["identity"].as_str().unwrap_or("");
+                id.contains(needle) && (id.ends_with("::fmt") || id.ends_with("direct_write"))
+            })
+            .unwrap_or_else(|| panic!("missing captured body for {needle}"));
+        assert!(
+            body["blocks"].as_array().expect("blocks").iter().any(|blk| {
+                blk["terminator"]["kind"] == "core_call"
+                    && blk["terminator"]["op"]["kind"] == "fmt_write_str"
+            }),
+            "{needle} must lower Formatter::write_str to fmt_write_str: {body}"
+        );
+    }
+    for trait_kw in ["Debug", "Display"] {
+        assert!(
+            bodies.iter().any(|b| {
+                let id = b["identity"].as_str().unwrap_or("");
+                id.contains("BigEndian") && id.contains(trait_kw) && id.ends_with("::fmt")
+            }),
+            "missing captured BigEndian {trait_kw}::fmt body"
+        );
+    }
+}
+
+#[test]
+fn profile_v2_refuses_unmodeled_fmt_formatter_uses() {
+    let refused_cases: &[(&str, &[u8])] = &[
+        (
+            "shared_formatter_ref",
+            b"pub fn selected(_f: &core::fmt::Formatter<'_>) {}\n",
+        ),
+        (
+            "raw_mut_formatter_ptr",
+            b"pub fn selected(_f: *mut core::fmt::Formatter<'_>) {}\n",
+        ),
+        (
+            "option_mut_formatter",
+            b"pub fn selected(_f: Option<&mut core::fmt::Formatter<'_>>) {}\n",
+        ),
+        (
+            "formatter_pad_unsupported",
+            b"pub fn selected(f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {\n\
+                  f.pad(\"hi\")\n\
+              }\n",
+        ),
+        (
+            "write_macro_unsupported",
+            b"pub fn selected(f: &mut core::fmt::Formatter<'_>, x: u8) -> core::fmt::Result {\n\
+                  core::write!(f, \"{x}\")\n\
+              }\n",
+        ),
+    ];
+    for (name, source) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        fixture.assert_no_capture_artifacts();
+    }
+}

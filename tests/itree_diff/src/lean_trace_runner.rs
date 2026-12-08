@@ -2389,9 +2389,9 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
               | .partialEqNe _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
-              | .scalarClone _ | .manuallyDropDeref _ _
-              | .unsafeCellGet _ | .unsafeCellRawGet _ | .unsafeCellGetMut _
-              | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _ | .cellGetMut _ =>
+              | .scalarClone _ | .manuallyDropDeref _ _ | .unsafeCellGet _ | .unsafeCellRawGet _
+              | .unsafeCellGetMut _ | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _
+              | .cellGetMut _ | .fmtWriteStr =>
                 "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
               | .numCheckedAdd _ _ | .numCheckedMul _ _

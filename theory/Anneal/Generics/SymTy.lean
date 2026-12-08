@@ -65,7 +65,7 @@ mutual
     | .adtEnum _ vs => copyOkListV2 vs
     | .vec _ | .box _ | .recAdt _ _ | .recSelf _ => false
     | .rangeFrom _ | .range _ => false
-    | .slice _ | .str | .dynTrait _ | .unsupported => false
+    | .slice _ | .str | .dynTrait _ | .fmtFormatter | .unsupported => false
 
   /-- Elementwise `copyOkV2` across a list of field or variant types. -/
   noncomputable def copyOkListV2 : List MirTy → Bool

@@ -1144,7 +1144,10 @@ theorem sysrootNumUbV2_of_step_fault {b : Body} {q : Query} {s₀ sF : State}
   have hRes : ReachesResultV2 (stdlibProg b) q (.fault .undefined) := by
     unfold ReachesResultV2
     rw [hInit]
-    exact ⟨sF, hReach, 0, rfl, hFault⟩
+    have hNe : evalStepV2 (stdlibProg b) sF ≠ .fault .unsupported := by
+      rw [hFault]; intro h; cases h
+    exact ⟨sF, hReach, 0, validChoiceV2_zero _ _,
+      by rw [evalStepV2Choice_eq_of_ne_unsupported 0 hNe, hFault]⟩
   exact ⟨hRes, fun hWf => hWf.2 .undefined hRes⟩
 
 /-- Any UB-faulting query cannot satisfy `PureStdlibResultV2` for any return
@@ -1175,15 +1178,18 @@ private theorem snReachesV2_to_head {p : Program} {a b : State}
 
 private theorem snStepV2_det {p : Program} {s : State}
     {r1 r2 : StepResult State TerminalOut}
+    (hNoFmt : programHasNoFmtWriteStr p = true)
     (h1 : StepV2 p s r1) (h2 : StepV2 p s r2) : r1 = r2 := by
-  let ⟨c1, hV1, hE1⟩ := h1
-  let ⟨c2, hV2, hE2⟩ := h2
-  have hC : c1 = c2 := by rw [hV1, hV2]
-  subst hC
+  let ⟨c1, _, hE1⟩ := h1
+  let ⟨c2, _, hE2⟩ := h2
+  rw [evalStepV2Choice_eq_of_noFmt hNoFmt c1 s] at hE1
+  rw [evalStepV2Choice_eq_of_noFmt hNoFmt c2 s] at hE2
   rw [← hE1, hE2]
 
 private theorem snReachesV2Head_det_done {p : Program} {s0 s1 : State}
-    {o1 o2 : TerminalOut} (hR1 : SnReachesV2Head p s0 s1) :
+    {o1 o2 : TerminalOut}
+    (hNoFmt : programHasNoFmtWriteStr p = true)
+    (hR1 : SnReachesV2Head p s0 s1) :
     ∀ {s2 : State},
       StepV2 p s1 (.done o1) →
       SnReachesV2Head p s0 s2 →
@@ -1194,26 +1200,27 @@ private theorem snReachesV2Head_det_done {p : Program} {s0 s1 : State}
     intro s2 hD1 hR2 hD2
     cases hR2 with
     | refl =>
-      have hEq := snStepV2_det hD1 hD2
+      have hEq := snStepV2_det hNoFmt hD1 hD2
       injection hEq
     | head hSt _ =>
-      have hEq := snStepV2_det hD1 hSt
+      have hEq := snStepV2_det hNoFmt hD1 hSt
       cases hEq
   | head hSt1 _ ih =>
     intro s2 hD1 hR2 hD2
     cases hR2 with
     | refl =>
-      have hEq := snStepV2_det hSt1 hD2
+      have hEq := snStepV2_det hNoFmt hSt1 hD2
       cases hEq
     | head hSt2 hRest2 =>
-      have hEq := snStepV2_det hSt1 hSt2
+      have hEq := snStepV2_det hNoFmt hSt1 hSt2
       injection hEq with hMid
       subst hMid
       exact ih hD1 hRest2 hD2
 
 private theorem pureStdlibResultV2_ret_unique {b : Body} {q : Query}
     {v1 v2 : Val}
-    (h1 : PureStdlibResultV2 b q v1) (h2 : PureStdlibResultV2 b q v2) :
+    (h1 : PureStdlibResultV2 b q v1) (h2 : PureStdlibResultV2 b q v2)
+    (hNoFmt : programHasNoFmtWriteStr (stdlibProg b) = true := by rfl) :
     v1 = v2 := by
   let ⟨hWf1, hBeh1, _⟩ := h1
   let ⟨_, hBeh2, _⟩ := h2
@@ -1224,7 +1231,7 @@ private theorem pureStdlibResultV2_ret_unique {b : Body} {q : Query}
   let ⟨s2, hR2, hD2⟩ := hBeh2
   have hOut : TerminalOut.returned ⟨v1, q.callerMem⟩ =
       TerminalOut.returned ⟨v2, q.callerMem⟩ :=
-    snReachesV2Head_det_done (snReachesV2_to_head hR1) hD1
+    snReachesV2Head_det_done hNoFmt (snReachesV2_to_head hR1) hD1
       (snReachesV2_to_head hR2) hD2
   injection hOut with hRet
   injection hRet
@@ -1233,9 +1240,10 @@ private theorem pureStdlibResultV2_ret_unique {b : Body} {q : Query}
 distinct candidate return value `v2 ≠ v1` is provably refutable via Profile v2
 step determinism. -/
 theorem not_pureStdlibResultV2_of_ne {b : Body} {q : Query} {v1 v2 : Val}
-    (hOk : PureStdlibResultV2 b q v1) (hNe : v1 ≠ v2) :
+    (hOk : PureStdlibResultV2 b q v1) (hNe : v1 ≠ v2)
+    (hNoFmt : programHasNoFmtWriteStr (stdlibProg b) = true := by rfl) :
     ¬ PureStdlibResultV2 b q v2 :=
-  fun hBad => hNe (pureStdlibResultV2_ret_unique hOk hBad)
+  fun hBad => hNe (pureStdlibResultV2_ret_unique hOk hBad hNoFmt)
 
 private theorem sn_evalOperandToSlotV2_copy_int {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState}
@@ -2423,8 +2431,13 @@ theorem uncheckedStrideOffset_add_ub (cm : CallerMemory) (w : IntWidth)
     stdlib_sysrootNum_fault rfl rfl rfl rfl
       (sn_evalArgOperandsV2_two_copy_int rfl rfl rfl rfl)
       hAddErr rfl rfl rfl rfl rfl rfl (uncheckedStrideOffset_callArgs_bb1 w)
+  have hNe0 : evalStepV2 (stdlibProg (uncheckedStrideOffsetBody w)) s0 ≠
+      .fault .unsupported := by
+    rw [hStep0]; intro h; cases h
   exact sysrootNumUbV2_of_step_fault hInit
-    (ReachesV2.tail (ReachesV2.refl s0) ⟨0, rfl, hStep0⟩) hFault1
+    (ReachesV2.tail (ReachesV2.refl s0)
+      ⟨0, validChoiceV2_zero _ _,
+        by rw [evalStepV2Choice_eq_of_ne_unsupported 0 hNe0, hStep0]⟩) hFault1
 
 /-- Unified overflow UB witness for `uncheckedStrideOffsetBody w`: whenever
 `base + count * elem_size ≥ uintMod w`, execution faults `.undefined` (either

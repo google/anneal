@@ -14,6 +14,7 @@ import Spec
 import Expected
 import Anneal.MirWp
 import Anneal.MirWp.V2Memory
+import Anneal.MirWp.V2StepShield
 
 namespace Proof
 
@@ -244,61 +245,24 @@ private inductive ChainStepV2 (p : Program) :
       (h : evalStepV2 p s = .step s')
       (rest : ChainStepV2 p s' r) : ChainStepV2 p s r
 
-private def isStepResult : StepResult State TerminalOut → Bool
-  | .step _ => true
-  | _ => false
-
-private theorem reachesV2_chainStepV2 {p : Program} {s₀ s : State}
-    {r : StepResult State TerminalOut}
-    (hNonStep : isStepResult r = false)
-    (hChain : ChainStepV2 p s₀ r) (hReach : ReachesV2 p s₀ s) :
-    ChainStepV2 p s r := by
-  induction hReach with
-  | refl => exact hChain
-  | tail _ hStep ih =>
-    cases ih with
-    | base hEnd =>
-      let ⟨_, _, hEval⟩ := hStep
-      have hEval' : evalStepV2 p _ = .step _ := hEval
-      rw [hEnd] at hEval'
-      rw [hEval'] at hNonStep
-      cases hNonStep
-    | step hNext rest =>
-      let ⟨_, _, hEval⟩ := hStep
-      have hEval' : evalStepV2 p _ = .step _ := hEval
-      rw [hNext] at hEval'
-      injection hEval' with hEq
-      subst hEq
-      exact rest
-
-private theorem chainStepV2_reachesResultV2 {p : Program} {s : State}
-    {r : StepResult State TerminalOut}
-    (hChain : ChainStepV2 p s r) :
-    ∃ sEnd, ReachesV2 p s sEnd ∧ StepV2 p sEnd r := by
+private theorem chainStepV2_to_runsV2_aux {p : Program} {s : State}
+    {r : StepResult State TerminalOut} (hChain : ChainStepV2 p s r) :
+    ∀ {out : TerminalOut}, r = .done out → RunsV2 p (fun o => o = out) s := by
   induction hChain with
-  | @base sEnd r h => exact ⟨sEnd, .refl sEnd, ⟨0, rfl, h⟩⟩
-  | @step s s' r h _ ih =>
-    let ⟨sEnd, hRest, hEnd⟩ := ih
-    exact ⟨sEnd, ReachesV2.head ⟨0, rfl, h⟩ hRest, hEnd⟩
+  | base h => intro out hEq; subst hEq; exact runsV2_done h rfl
+  | step h _ ih => intro out hEq; exact runsV2_step h (ih hEq)
+
+private theorem chainStepV2_to_runsV2 {p : Program} {s : State}
+    {out : TerminalOut} (hChain : ChainStepV2 p s (.done out)) :
+    RunsV2 p (fun o => o = out) s :=
+  chainStepV2_to_runsV2_aux hChain rfl
 
 private theorem spec_and_behaviorV2_of_chainStep {p : Program} {q : Query}
     {s₀ : State} {out : TerminalOut}
     (hInit : initStateV2 p q = .ok s₀)
     (hChain : ChainStepV2 p s₀ (.done out)) :
-    WellFormedV2 p q ∧ BehaviorV2 p q out := by
-  have hNon : isStepResult (.done out) = false := rfl
-  refine ⟨⟨⟨s₀, hInit, fun _ _ => ⟨0, rfl⟩⟩, ?_⟩, ?_⟩
-  · intro k hFault
-    unfold ReachesResultV2 at hFault
-    rw [hInit] at hFault
-    let ⟨s, hReach, _, _, hEval⟩ := hFault
-    have hEval' : evalStepV2 p s = .fault k := hEval
-    cases reachesV2_chainStepV2 hNon hChain hReach with
-    | base hDone => rw [hDone] at hEval'; cases hEval'
-    | step hStep _ => rw [hStep] at hEval'; cases hEval'
-  · unfold BehaviorV2 ReachesResultV2
-    rw [hInit]
-    exact chainStepV2_reachesResultV2 hChain
+    WellFormedV2 p q ∧ BehaviorV2 p q out :=
+  wellFormed_and_behaviorV2_of_runsV2 hInit (chainStepV2_to_runsV2 hChain)
 
 private inductive ChainTo (p : Program) : State → State → Prop where
   | refl (s : State) : ChainTo p s s

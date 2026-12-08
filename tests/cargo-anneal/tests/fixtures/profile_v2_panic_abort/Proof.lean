@@ -276,8 +276,12 @@ private theorem initLocalsLoop_body0 (va vb : Val) :
 
 private theorem ReachesV2_step {p : Program} {s₁ s₂ s₃ : State}
     (h12 : ReachesV2 p s₁ s₂) (hStep : evalStepV2 p s₂ = .step s₃) :
-    ReachesV2 p s₁ s₃ :=
-  .tail h12 ⟨0, rfl, hStep⟩
+    ReachesV2 p s₁ s₃ := by
+  have hNe : evalStepV2 p s₂ ≠ .fault .unsupported := by
+    rw [hStep]; intro h; cases h
+  have hSt := Anneal.MirWp.stepV2_of_evalStepV2_ne_unsupported hNe
+  rw [hStep] at hSt
+  exact .tail h12 hSt
 
 private theorem reachesV2_trans {p : Program} {s₁ s₂ s₃ : State}
     (h12 : ReachesV2 p s₁ s₂) (h23 : ReachesV2 p s₂ s₃) :
@@ -290,12 +294,14 @@ private theorem execOutcomeStateV2_of_reaches_post {p : Program}
     {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop}
     {s₁ s₂ : State} {fuel : Nat}
     (hReach : ReachesV2 p s₁ s₂)
-    (hExec : execOutcomeStateV2 p onDone onFault fuel s₂) :
+    (hExec : execOutcomeStateV2 p onDone onFault fuel s₂)
+    (hNoFmt : Anneal.MirWp.programHasNoFmtWriteStr p = true := by rfl) :
     ∃ fuel', execOutcomeStateV2 p onDone onFault fuel' s₁ := by
   induction hReach generalizing fuel with
   | refl => exact ⟨fuel, hExec⟩
   | @tail sMid sNext _ hStep ih =>
-    let ⟨_, _, hEval⟩ := hStep
+    let ⟨c, _, hEval⟩ := hStep
+    rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt hNoFmt c sMid] at hEval
     exact ih (execOutcomeStateV2_step hEval hExec)
 
 private theorem evalStepV2_mk {B : Body} (p : Program) (frame : FrameState)

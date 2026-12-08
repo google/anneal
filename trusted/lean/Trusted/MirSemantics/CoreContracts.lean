@@ -1861,6 +1861,77 @@ noncomputable def execCoreContractOpWithVTablesOutcome
       .fault .unsupported
   | _ => execCoreContractOpOutcome m op args dstTy
 
+/-- Whether `ty` is a well-formed `Result<(), E>` payload enum whose `Ok`
+variant carries `()`, whose `Err` variant carries a 1-aligned zero-sized struct
+(`core::fmt::Error`, size 0, alignment 1, zero fields), and whose discriminants
+are `[0, 1]`. -/
+noncomputable def isFmtResultTyV2 : MirTy → Bool
+  | .adtEnum l vs =>
+    match vs with
+    | [.struct_ _ [.unit], .struct_ _ [.struct_ errL []]] =>
+      adtEnumHeadWfV2 l 2 &&
+        adtVariantsWfV2 l 0 vs &&
+        natListBeq l.discriminants [0, 1] &&
+        Nat.beq errL.size 0 &&
+        Nat.beq errL.alignLog2 0 &&
+        errL.fieldOffsets.isEmpty
+    | _ => false
+  | _ => false
+
+/-- Validate the evaluated `(&mut Formatter, &str)` arguments and
+`Result<(), core::fmt::Error>` destination type of `CoreCallOp.fmtWriteStr`
+(`core::fmt::Formatter::write_str`, `library/core/src/fmt/mod.rs:2098-2100`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+
+Invalid `&mut Formatter` or `&str` references (null, provenance-free, dead,
+out-of-bounds, immutable `&mut Formatter`, or uninitialized `&str` bytes) fault
+`.undefined`. Non-UTF-8 `&str` bytes or signature mismatches fail closed with
+`.unsupported` (matching `validatePanicAbortArgs`). -/
+noncomputable def validateFmtWriteStrArgs (m : MemoryState)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Unit :=
+  match args with
+  | [(.ref .mut .fmtFormatter, .ptr fmtP),
+     (.ref .shared .str, .slicePtr strP strLen)] =>
+    if !IntWidth.beq fmtP.width .isize ||
+        !IntWidth.beq strP.width .isize ||
+        !isFmtResultTyV2 dstTy then
+      .error .unsupported
+    else
+      match refValidInMem m .mut .fmtFormatter (.ptr fmtP) with
+      | .error k => .error k
+      | .ok () =>
+        match refValidInMem m .shared .str (.slicePtr strP strLen) with
+        | .error k => .error k
+        | .ok () =>
+          if !strSliceUtf8InMem m strP strLen then
+            .error .unsupported
+          else
+            .ok ()
+  | _ => .error .unsupported
+
+/-- Execute `CoreCallOp.fmtWriteStr` (`core::fmt::Formatter::write_str`) at
+demonic choice `c : Choice` (`ValidChoiceV2`):
+- `c = 0`: `Ok(())` (`.adtVal 0 (.tuple [.unit])`)
+- `c = 1`: `Err(core::fmt::Error)` (`.adtVal 1 (.tuple [.tuple []])`)
+- `c = 2`: `.panicked` (modeling a panic inside the underlying
+  `<dyn core::fmt::Write>::write_str` implementation, dispatched via
+  `evalCorePanicAbort`)
+Any other choice fails closed with `.fault .unsupported`. -/
+noncomputable def execFmtWriteStrOutcome (m : MemoryState)
+    (args : List (MirTy × Val)) (dstTy : MirTy) (c : Choice) :
+    CoreCallOutcome :=
+  match validateFmtWriteStrArgs m args dstTy with
+  | .error k => .fault k
+  | .ok () =>
+    if Nat.beq c 0 then
+      .ok (.adtVal 0 (.tuple [.unit])) m
+    else if Nat.beq c 1 then
+      .ok (.adtVal 1 (.tuple [.tuple []])) m
+    else if Nat.beq c 2 then
+      .panicked
+    else
+      .fault .unsupported
+
 end Trusted.MirSemantics
 
 end

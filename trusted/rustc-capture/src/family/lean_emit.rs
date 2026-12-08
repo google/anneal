@@ -681,6 +681,7 @@ fn render_ir_ty(ty: &Ty) -> Result<String, String> {
         ),
         Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", render_ir_ty(elem)?),
         Ty::Str => "Trusted.MirAst.MirTy.str".to_owned(),
+        Ty::FmtFormatter => "Trusted.MirAst.MirTy.fmtFormatter".to_owned(),
         Ty::Array { elem, len } => {
             format!("(Trusted.MirAst.MirTy.array {} {len})", render_ir_ty(elem)?)
         }

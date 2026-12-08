@@ -935,9 +935,14 @@ private theorem divUsize_abort_of_zero {ps : PanicStrategy} {q : Query}
         .immediate (some (.scalar b)), .immediate (some (.bool true))],
       none, none, none⟩],
     q.callerMem, entryMemoryWithCaller q.callerMem⟩, ?_, ?_⟩
-  · refine ⟨0, rfl, divUsize_step_bb0_eq ps a b q.callerMem true hbEq hOp⟩
-  · refine ⟨0, rfl, ?_⟩
-    unfold evalStepV2Choice evalStepV2 evalTerminatorV2 evalPrimitiveOperandV2
+  · have hSt0 := divUsize_step_bb0_eq ps a b q.callerMem true hbEq hOp
+    exact ⟨0, validChoiceV2_zero _ _, by
+      rw [evalStepV2Choice_eq_of_ne_unsupported 0 (by rw [hSt0]; intro h; cases h), hSt0]⟩
+  · refine ⟨0, validChoiceV2_zero _ _, ?_⟩
+    have hNoFmt : programHasNoFmtWriteStr (divUsizeProgV2 ps) = true := by
+      cases ps <;> rfl
+    rw [evalStepV2Choice_eq_of_noFmt hNoFmt]
+    unfold evalStepV2 evalTerminatorV2 evalPrimitiveOperandV2
       evalOperandToSlotV2 readPlaceV2
     simp [divUsizeProgV2, divUsizeBodyV2, Trusted.MirSemantics.getElem?,
       isSupportedV2LocalTy, isPrimitiveReadableTy, evalAssertFailure,

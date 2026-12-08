@@ -61,7 +61,7 @@ satisfying `onDone` or first faults with a kind satisfying `onFault`. -/
 @[expose] def wpUntilV2 (p : Program) (stop : State → Prop)
     (onDone : TerminalOut → Prop) (onFault : FaultKind → Prop)
     (fuel : Nat) (s : State) : Prop :=
-  wpUntilPred (ValidChoice p) (evalStepV2Choice p) stop (fun _ => onDone)
+  wpUntilPred (ValidChoice p) (fun _ => evalStepV2 p) stop (fun _ => onDone)
     (fun _ => onFault) fuel s
 
 /-- Checkpoint weakest precondition that forbids every fault. -/
@@ -86,9 +86,9 @@ theorem validChoice_iff (p : Program) :
     ∀ (s : State) (c : Choice), ValidChoice p s c ↔ c = 0 :=
   fun _ _ => Iff.rfl
 
-/-- `evalStepV2Choice` ignores the choice. -/
+/-- `evalStepV2` wrapped as a choice-ignoring step function for `wpUntilV2`. -/
 theorem evalStepV2Choice_eq (p : Program) (c : Choice) (s : State) :
-    evalStepV2Choice p c s = evalStepV2 p s :=
+    (fun _ : Choice => evalStepV2 p) c s = evalStepV2 p s :=
   rfl
 
 /-- Unfold `execOutcomeStateV2` at fuel `fuel + 1`. -/
@@ -108,12 +108,11 @@ theorem execOutcomeStateV2_iff_execStepPred {p : Program}
     {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop} :
     ∀ {fuel : Nat} {s : State},
       execOutcomeStateV2 p onDone onFault fuel s ↔
-        execStepPred (evalStepV2Choice p 0) (fun _ => onDone)
+        execStepPred (fun st => evalStepV2 p st) (fun _ => onDone)
           (fun _ => onFault) fuel s
   | 0, _ => Iff.rfl
   | fuel + 1, s => by
-    rw [execOutcomeStateV2_succ_iff, execStepPred_succ_iff,
-      evalStepV2Choice_eq]
+    rw [execOutcomeStateV2_succ_iff, execStepPred_succ_iff]
     cases evalStepV2 p s with
     | step st' => exact execOutcomeStateV2_iff_execStepPred
     | done out => exact Iff.rfl
@@ -152,7 +151,6 @@ theorem wpUntilV2_step {p : Program} {stop : State → Prop}
     wpUntilV2 p stop onDone onFault (fuel + 1) s := by
   refine wpUntilPred_step (validChoice := ValidChoice p) (c₀ := 0)
     (validChoice_iff p) ?_
-  rw [evalStepV2Choice_eq]
   cases hEv : evalStepV2 p s <;> rw [hEv] at h <;> exact h
 
 /-- Extend `wpUntilV2` backwards across one step `evalStepV2 p s = .step s'`.
@@ -881,19 +879,21 @@ theorem wlpLoopV2 {p : Program} {Inv Exit : State → Prop}
   exact fun fuel => hAll fuel fuel (Nat.le_refl fuel) s hInv
 
 private theorem wlpV2_of_reaches {p : Program} {post : TerminalOut → Prop}
-    {s₁ s₂ : State} (hReach : ReachesV2 p s₁ s₂)
+    {s₁ s₂ : State} (hNoFmt : programHasNoFmtWriteStr p = true)
+    (hReach : ReachesV2 p s₁ s₂)
     (h : WlpV2 p (fun _ => False) post s₁) :
     WlpV2 p (fun _ => False) post s₂ := by
   induction hReach with
   | refl => exact h
   | tail _ hStep ih =>
     let ⟨c, _, hEval⟩ := hStep
+    rw [evalStepV2Choice_eq_of_noFmt hNoFmt c] at hEval
     intro fuel
     have h1 := ih (fuel + 1)
     cases h1 with
     | inl hF => exact False.elim hF
     | inr hr =>
-      rw [show evalStepV2 _ _ = _ from hEval] at hr
+      rw [hEval] at hr
       exact hr
 
 /-- Adequacy of `WlpV2` for `BehaviorV2`: if `initStateV2 p q` succeeds with
@@ -903,17 +903,19 @@ satisfying `post`, then every terminal behavior of `(p, q)` satisfies
 theorem behaviorV2_post_of_wlpV2 {p : Program} {q : Query}
     {post : TerminalOut → Prop} {s₀ : State}
     (hInit : initStateV2 p q = .ok s₀)
-    (hWlp : WlpV2 p (fun _ => False) post s₀) :
+    (hWlp : WlpV2 p (fun _ => False) post s₀)
+    (hNoFmt : programHasNoFmtWriteStr p = true := by rfl) :
     ∀ out, BehaviorV2 p q out → post out := by
   intro out hB
   unfold BehaviorV2 ReachesResultV2 at hB
   rw [hInit] at hB
   let ⟨s, hReach, c, _, hEval⟩ := hB
-  have h1 := wlpV2_of_reaches hReach hWlp 1
+  rw [evalStepV2Choice_eq_of_noFmt hNoFmt c] at hEval
+  have h1 := wlpV2_of_reaches hNoFmt hReach hWlp 1
   cases h1 with
   | inl hF => exact False.elim hF
   | inr hr =>
-    rw [show evalStepV2 _ _ = _ from hEval] at hr
+    rw [hEval] at hr
     exact hr
 
 end Anneal.LoopInvV2

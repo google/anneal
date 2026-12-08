@@ -225,7 +225,7 @@ mutual
   compound types have depth `child depth + 1`). `mirTyBeqAt fuel a b` and
   `mirTyEqExact fuel a b` are exact whenever `mirTyDepth a ≤ fuel`. -/
   noncomputable def mirTyDepth : MirTy → Nat
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .unit | .never | .char | .ordering
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .unit | .never | .char | .ordering
     | .enum _ | .str | .recSelf _ | .unsupported => 1
     | .tuple fs => mirTyListDepth fs + 1
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
@@ -335,6 +335,14 @@ theorem mirTyListEqExactWith_complete (elemEq : MirTy → MirTy → Option Bool)
 
 /-! ## 3. Depth-Bounded Computable `MirTy` Equality -/
 
+def isFmtFormatter : MirTy → Bool
+  | .fmtFormatter => true
+  | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
+  | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
+  | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _
+  | .float _ | .dynTrait _ | .dynMetadata _ | .unsupported => false
+
 /-- Single recursive step for `mirTyBeqAt`. -/
 def mirTyBeqStep (ih : MirTy → MirTy → Bool) (a b : MirTy) : Bool :=
   match a, b with
@@ -342,6 +350,7 @@ def mirTyBeqStep (ih : MirTy → MirTy → Bool) (a b : MirTy) : Bool :=
   | .int w₁ s₁, .int w₂ s₂ => intWidthBeq w₁ w₂ && boolBeq s₁ s₂
   | .nonZero w₁ s₁, .nonZero w₂ s₂ => intWidthBeq w₁ w₂ && boolBeq s₁ s₂
   | .float w₁, .float w₂ => floatWidthBeq w₁ w₂
+  | .fmtFormatter, b => isFmtFormatter b
   | .unit, .unit => true
   | .never, .never => true
   | .char, .char => true
@@ -394,6 +403,7 @@ def mirTyEqExactZero (a b : MirTy) : Option Bool :=
   | .int w₁ s₁, .int w₂ s₂ => some (intWidthBeq w₁ w₂ && boolBeq s₁ s₂)
   | .nonZero w₁ s₁, .nonZero w₂ s₂ => some (intWidthBeq w₁ w₂ && boolBeq s₁ s₂)
   | .float w₁, .float w₂ => some (floatWidthBeq w₁ w₂)
+  | .fmtFormatter, b => some (isFmtFormatter b)
   | .unit, .unit => some true
   | .never, .never => some true
   | .char, .char => some true
@@ -428,6 +438,7 @@ def mirTyEqExactStep (ih : MirTy → MirTy → Option Bool) (a b : MirTy) :
   | .int w₁ s₁, .int w₂ s₂ => some (intWidthBeq w₁ w₂ && boolBeq s₁ s₂)
   | .nonZero w₁ s₁, .nonZero w₂ s₂ => some (intWidthBeq w₁ w₂ && boolBeq s₁ s₂)
   | .float w₁, .float w₂ => some (floatWidthBeq w₁ w₂)
+  | .fmtFormatter, b => some (isFmtFormatter b)
   | .unit, .unit => some true
   | .never, .never => some true
   | .char, .char => some true
@@ -704,6 +715,7 @@ def sampleTys : List MirTy :=
     .float .f32,
     .dynTrait 5,
     .dynMetadata 5,
+    .fmtFormatter,
     .unsupported ]
 
 /-- Check pairwise diagonal equality across `tys` under both `mirTyBeqAt` and

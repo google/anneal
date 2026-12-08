@@ -1186,6 +1186,12 @@ pub enum Ty {
     /// accesses, and constants are admitted for it; float arithmetic,
     /// comparisons, and casts stay refused.
     Float { width: FloatWidth },
+    /// `core::fmt::Formatter<'_>` (`Trusted.MirAst.MirTy.fmtFormatter`): an
+    /// opaque layout-less sysroot formatting buffer admitted strictly behind
+    /// `&mut` (`&mut Formatter<'_>`). Owned `Formatter`, `&Formatter`, raw
+    /// pointers to `Formatter`, and fields/arrays/slices/options of
+    /// `Formatter` stay refused.
+    FmtFormatter,
     /// A payload enum (`Trusted.MirAst.MirTy.adtEnum`): a crate-local
     /// non-generic enum with a variant that has fields, `Result<T, E>`, or an
     /// `Option<T>` whose payload has no [`Self::Option`] layout.
@@ -1228,6 +1234,7 @@ impl Ty {
             | Self::Str
             | Self::DynTrait { .. }
             | Self::DynMetadata { .. }
+            | Self::FmtFormatter
             | Self::Vec { .. }
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
@@ -1266,7 +1273,7 @@ impl Ty {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/stack.rs#L610-L631
     pub fn is_sized(&self) -> bool {
         match self {
-            Self::Slice { .. } | Self::Str | Self::DynTrait { .. } => false,
+            Self::Slice { .. } | Self::Str | Self::DynTrait { .. } | Self::FmtFormatter => false,
             Self::Array { elem, .. } => elem.is_sized(),
             Self::Tuple { fields } => fields.iter().all(Self::is_sized),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_sized),
@@ -1343,6 +1350,7 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::FmtFormatter
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
             | Self::Range { .. }
@@ -1450,6 +1458,7 @@ impl Ty {
             | Self::Slice { .. }
             | Self::Str
             | Self::DynTrait { .. }
+            | Self::FmtFormatter
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
             | Self::Range { .. } => None,
@@ -1496,6 +1505,7 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::FmtFormatter
             | Self::Struct(_)
             | Self::RecAdt { .. }
             | Self::RecSelf { .. }
@@ -1542,6 +1552,7 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::FmtFormatter
             | Self::Vec { .. }
             | Self::Box { .. }
             | Self::RangeTo { .. }
@@ -1569,7 +1580,9 @@ impl Ty {
     pub fn is_option_payload_supported_v2(&self) -> bool {
         match self {
             Self::Unit | Self::Bool => true,
-            Self::Ref { pointee, .. } => !matches!(&**pointee, Self::Ref { .. }),
+            Self::Ref { pointee, .. } => {
+                !matches!(&**pointee, Self::Ref { .. } | Self::FmtFormatter)
+            }
             _ => self.is_niche_free_option_payload(),
         }
     }
@@ -1595,6 +1608,7 @@ impl Ty {
                     &**pointee,
                     Self::Slice { .. }
                         | Self::Str
+                        | Self::FmtFormatter
                         | Self::Ref { .. }
                         | Self::RawPtr { .. }
                         | Self::DynTrait { .. }
@@ -1769,6 +1783,7 @@ impl Ty {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str if *mutability == Mutability::Shared => true,
                 Self::DynTrait { .. } => true,
+                Self::FmtFormatter if *mutability == Mutability::Mut => true,
                 Self::Vec { .. } | Self::Box { .. } => {
                     pointee.handle_payload_is_owned_data()
                 }
@@ -1787,7 +1802,10 @@ impl Ty {
                 } if *mutability == Mutability::Shared => {
                     !matches!(
                         &**inner_pt,
-                        Self::Ref { .. } | Self::RawPtr { .. } | Self::DynTrait { .. }
+                        Self::Ref { .. }
+                            | Self::RawPtr { .. }
+                            | Self::DynTrait { .. }
+                            | Self::FmtFormatter
                     ) && pointee.is_supported_v2_local()
                 }
                 other => other.is_supported_v2_pointee() || other.is_owned_data(),
@@ -1818,7 +1836,8 @@ impl Ty {
             Self::Slice { .. }
             | Self::RecSelf { .. }
             | Self::Str
-            | Self::DynTrait { .. } => false,
+            | Self::DynTrait { .. }
+            | Self::FmtFormatter => false,
         }
     }
 
@@ -1883,6 +1902,7 @@ impl Ty {
             Self::Bool
             | Self::Char
             | Self::Str
+            | Self::FmtFormatter
             | Self::Ordering
             | Self::Unit
             | Self::Never
@@ -1934,7 +1954,8 @@ impl Ty {
             | Self::RecSelf { .. }
             | Self::Str
             | Self::DynTrait { .. }
-            | Self::DynMetadata { .. } => false,
+            | Self::DynMetadata { .. }
+            | Self::FmtFormatter => false,
         }
     }
 
@@ -1972,7 +1993,8 @@ impl Ty {
             | Self::RecSelf { .. }
             | Self::Str
             | Self::DynTrait { .. }
-            | Self::DynMetadata { .. } => false,
+            | Self::DynMetadata { .. }
+            | Self::FmtFormatter => false,
         }
     }
 
@@ -2072,7 +2094,8 @@ impl Ty {
             | Self::RecSelf { .. }
             | Self::Str
             | Self::DynTrait { .. }
-            | Self::DynMetadata { .. } => false,
+            | Self::DynMetadata { .. }
+            | Self::FmtFormatter => false,
         }
     }
 
@@ -2108,7 +2131,8 @@ impl Ty {
             | Self::RecSelf { .. }
             | Self::Str
             | Self::DynTrait { .. }
-            | Self::DynMetadata { .. } => false,
+            | Self::DynMetadata { .. }
+            | Self::FmtFormatter => false,
         }
     }
 
@@ -2134,6 +2158,7 @@ impl Ty {
             Self::Bool
             | Self::Char
             | Self::Str
+            | Self::FmtFormatter
             | Self::Ordering
             | Self::Unit
             | Self::Never
@@ -2183,6 +2208,7 @@ impl Ty {
             Self::Bool
             | Self::Char
             | Self::Str
+            | Self::FmtFormatter
             | Self::Ordering
             | Self::Unit
             | Self::Never
@@ -2211,7 +2237,11 @@ impl Ty {
             | Self::Option { .. }
             | Self::RawPtr { .. }
             | Self::Vec { .. } => true,
-            Self::Never | Self::Str | Self::Slice { .. } | Self::DynTrait { .. } => false,
+            Self::Never
+            | Self::Str
+            | Self::FmtFormatter
+            | Self::Slice { .. }
+            | Self::DynTrait { .. } => false,
             Self::Enum(_) => true,
             Self::OverflowPair(_) => true,
             Self::Array { elem, len } => *len == 0 || elem.is_inhabited_v2(),
@@ -2219,8 +2249,9 @@ impl Ty {
             Self::Struct(sty) => sty.fields().iter().all(Self::is_inhabited_v2),
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::is_inhabited_v2),
             Self::RecAdt { defn, .. } => defn.is_inhabited_v2(),
-            Self::Ref { pointee, .. } => match &**pointee {
+            Self::Ref { mutability, pointee } => match &**pointee {
                 Self::Slice { .. } | Self::Str | Self::DynTrait { .. } => true,
+                Self::FmtFormatter => *mutability == Mutability::Mut,
                 other => other.is_inhabited_v2(),
             },
             Self::Box { pointee } => match &**pointee {
@@ -2254,6 +2285,7 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::FmtFormatter
             | Self::Array { .. }
             | Self::Vec { .. }
             | Self::Box { .. }
@@ -2361,6 +2393,7 @@ impl Ty {
             Self::Bool
             | Self::Char
             | Self::Str
+            | Self::FmtFormatter
             | Self::Ordering
             | Self::Unit
             | Self::Never
@@ -2534,6 +2567,7 @@ impl Ty {
             Self::Bool
             | Self::Char
             | Self::Str
+            | Self::FmtFormatter
             | Self::Ordering
             | Self::Unit
             | Self::Never
@@ -2637,6 +2671,7 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Str
+            | Self::FmtFormatter
             | Self::Int(_)
             | Self::NonZero(_)
             | Self::Float { .. }
@@ -2655,6 +2690,7 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Str
+            | Self::FmtFormatter
             | Self::Int(_)
             | Self::NonZero(_)
             | Self::Float { .. } => 1,
@@ -3272,6 +3308,7 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             | Ty::RawPtr { .. }
             | Ty::Slice { .. }
             | Ty::Str
+            | Ty::FmtFormatter
             | Ty::Vec { .. }
             | Ty::Box { .. }
             | Ty::RangeTo { .. }

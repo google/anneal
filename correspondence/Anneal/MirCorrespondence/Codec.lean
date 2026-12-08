@@ -218,6 +218,7 @@ mutual
       cases w <;> rfl
     | dynTrait tid => exact Nat.beq_refl tid
     | dynMetadata tid => exact Nat.beq_refl tid
+    | fmtFormatter => rfl
     | unsupported => rfl
 
   theorem MirTy.beqList_refl
@@ -383,6 +384,7 @@ mutual
         change Nat.beq i₁ i₂ = true at h
         rw [Nat.eq_of_beq_eq_true h]
       | _ => cases h
+    | fmtFormatter => cases b <;> first | rfl | cases h
     | unsupported => cases b <;> first | rfl | cases h
 
   theorem MirTy.eq_of_beqList {xs ys : List MirTy}
@@ -854,6 +856,10 @@ mutual
     | dynMetadata tid =>
       dsimp only [collectTy]
       exact ⟨subTable_insertTy (.dynMetadata tid) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | fmtFormatter =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy .fmtFormatter acc,
         fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
 
   theorem collectTyList_spec (acc : List MirTy) (tys : List MirTy) :
@@ -1502,6 +1508,9 @@ mutual
     | dynMetadata tid =>
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy (.dynMetadata tid) acc h
+    | fmtFormatter =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy .fmtFormatter acc h
 
   theorem collectTyList_canonical (acc : List MirTy) (tys : List MirTy)
       (h : typesAreCanonical acc = true) :

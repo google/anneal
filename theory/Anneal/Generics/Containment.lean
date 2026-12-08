@@ -547,7 +547,12 @@ theorem canary_contained_rejects_unreachable :
             (.fault .undefined) := by
         unfold ReachesResultV2
         rw [hPair.1]
-        exact ⟨s₀, ReachesV2.refl s₀, 0, rfl, hPair.2⟩
+        have hVc : ValidChoiceV2 (entryProgForBody progUnreach 0) s₀ 0 := by
+          unfold ValidChoiceV2
+          cases isFmtWriteStrStepV2 (entryProgForBody progUnreach 0) s₀ with
+          | true => exact Or.inl rfl
+          | false => rfl
+        exact ⟨s₀, ReachesV2.refl s₀, 0, hVc, hPair.2⟩
       exact hWf.2 .undefined hReach
 
 end Anneal.Generics

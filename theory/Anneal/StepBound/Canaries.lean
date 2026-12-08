@@ -462,14 +462,11 @@ private theorem sliceScan_setup_bounded {q : Query} {ptrAid : Option AllocId}
     unfold sliceScanLoopState
     rw [uint64_ofNat_toNat len]
     refine StepsToV2.step
-      (stepV2_iff_evalStepV2.mpr
-        (sliceScan_setup_step0 ⟨ptrAid, ptrOff, .isize⟩ len q.callerMem))
+      (sliceScan_setup_step0 ⟨ptrAid, ptrOff, .isize⟩ len q.callerMem)
       (StepsToV2.step
-        (stepV2_iff_evalStepV2.mpr
-          (sliceScan_setup_step1 ⟨ptrAid, ptrOff, .isize⟩ len q.callerMem))
+        (sliceScan_setup_step1 ⟨ptrAid, ptrOff, .isize⟩ len q.callerMem)
         (StepsToV2.single
-          (stepV2_iff_evalStepV2.mpr
-            (sliceScan_setup_step2 ⟨ptrAid, ptrOff, .isize⟩ len q.callerMem))))
+          (sliceScan_setup_step2 ⟨ptrAid, ptrOff, .isize⟩ len q.callerMem)))
   rw [← uint64_ofNat_toNat len] at hSlice
   refine ⟨3, _, Nat.le_refl 3, hSteps,
     ⟨⟨ptrAid, ptrOff, .isize⟩, none, Nat.le_refl _, hLenLt, hCM, rfl, hSlice, rfl⟩⟩
@@ -962,10 +959,10 @@ private theorem sliceScan_iter_4steps {q : Query} {origLen k : Nat} {s : State}
           ⟨curPtr.allocId, UInt64.ofNat (curPtr.offsetBytes.toNat + 1), .isize⟩
           k (some (usizeVal (k + 1))) q.callerMem) := by
     rw [← hNextEq]
-    exact StepsToV2.step (stepV2_iff_evalStepV2.mpr h0)
-      (StepsToV2.step (stepV2_iff_evalStepV2.mpr h1)
-        (StepsToV2.step (stepV2_iff_evalStepV2.mpr h2)
-          (StepsToV2.single (stepV2_iff_evalStepV2.mpr h3))))
+    exact StepsToV2.step h0
+      (StepsToV2.step h1
+        (StepsToV2.step h2
+          (StepsToV2.single h3)))
   refine ⟨4, _, Nat.le_refl 4, hSteps,
     ⟨⟨curPtr.allocId, UInt64.ofNat (curPtr.offsetBytes.toNat + 1), .isize⟩,
      some (usizeVal (k + 1)),
@@ -1419,9 +1416,9 @@ private theorem lex2_bb2_steps (acc o i : Nat)
       evalStepV2 progV2Lex2Loop
         (lex2LoopState 2 2 (Nat.mod (acc + 1) (Nat.pow 2 64)) o i) =
       .step (lex2LoopState 1 0 (Nat.mod (acc + 1) (Nat.pow 2 64)) o i) := rfl
-  exact StepsToV2.step (stepV2_iff_evalStepV2.mpr hS0)
-    (StepsToV2.step (stepV2_iff_evalStepV2.mpr hS1)
-      (StepsToV2.single (stepV2_iff_evalStepV2.mpr hS2)))
+  exact StepsToV2.step hS0
+    (StepsToV2.step hS1
+      (StepsToV2.single hS2))
 
 private theorem lex2_bb3_zero (acc : Nat) :
     evalStepV2 progV2Lex2Loop (lex2LoopState 3 0 acc 0 0) =
@@ -1536,9 +1533,9 @@ private theorem lex2_bb4_steps (acc o : Nat) (ho : o + 1 < Nat.pow 2 30) :
   have hS2 :
       evalStepV2 progV2Lex2Loop (lex2LoopState 4 2 acc o 2) =
       .step (lex2LoopState 1 0 acc o 2) := rfl
-  exact StepsToV2.step (stepV2_iff_evalStepV2.mpr hS0)
-    (StepsToV2.step (stepV2_iff_evalStepV2.mpr hS1)
-      (StepsToV2.single (stepV2_iff_evalStepV2.mpr hS2)))
+  exact StepsToV2.step hS0
+    (StepsToV2.step hS1
+      (StepsToV2.single hS2))
 
 private theorem lex2_bb5_return (acc : Nat) :
     evalStepV2 progV2Lex2Loop (lex2LoopState 5 0 acc 0 0) =
@@ -1616,8 +1613,8 @@ private theorem lex2_setup_exact (outer inner : Nat)
       evalStepV2 progV2Lex2Loop (lex2LoopState 0 1 0 outer inner) =
       .step (lex2LoopState 1 0 0 outer inner) := rfl
   refine ⟨2, _, Nat.le_refl 2,
-    StepsToV2.step (stepV2_iff_evalStepV2.mpr hStep0)
-      (StepsToV2.single (stepV2_iff_evalStepV2.mpr hStep1)),
+    StepsToV2.step hStep0
+      (StepsToV2.single hStep1),
     ⟨0, hOuter, hInner, Nat.zero_add _, by decide, rfl⟩⟩
 
 private theorem lex2_exit_exact {targetTotal : Nat} {s : State}
@@ -1657,7 +1654,7 @@ private theorem lex2_inner_exact {targetTotal : Nat}
   refine ⟨4, lex2LoopState 1 0 (acc + 1) o i, Nat.le_refl 4, ?_,
     ⟨acc + 1, ho, Nat.lt_of_succ_lt hi, hNextTot, hAccSuccLt, rfl⟩⟩
   have hStep := StepsToV2.step
-    (stepV2_iff_evalStepV2.mpr (lex2_bb1_succ acc o i hi))
+    (lex2_bb1_succ acc o i hi)
     (lex2_bb2_steps acc o i hi hAcc)
   rw [hMod] at hStep
   exact hStep
@@ -1674,9 +1671,9 @@ private theorem lex2_outer_exact {targetTotal o : Nat} {s : State}
   refine ⟨5, lex2LoopState 1 0 acc o 2, Nat.le_refl 5, ?_,
     ⟨acc, Nat.lt_of_succ_lt ho, by decide, hNextTot, hAcc, rfl⟩⟩
   exact StepsToV2.step
-    (stepV2_iff_evalStepV2.mpr (lex2_bb1_zero acc (o + 1)))
+    (lex2_bb1_zero acc (o + 1))
     (StepsToV2.step
-      (stepV2_iff_evalStepV2.mpr (lex2_bb3_succ acc o ho))
+      (lex2_bb3_succ acc o ho)
       (lex2_bb4_steps acc o ho))
 
 /-- Symbolic Profile v2 `CnfOrdBridge.lex2Bound` canary: exercises
@@ -1860,7 +1857,7 @@ theorem canary_worklist_v2_steps :
       refine ⟨4, lex2LoopState 1 0 (acc + 1) 0 m, Nat.le_refl 4, ?_,
         ⟨m, acc + 1, Nat.lt_of_succ_lt hn, hSumNext, hRest, rfl⟩⟩
       have hSt := StepsToV2.step
-        (stepV2_iff_evalStepV2.mpr (lex2_bb1_succ acc 0 m hn))
+        (lex2_bb1_succ acc 0 m hn)
         (lex2_bb2_steps acc 0 m hn hAccLt)
       rw [hMod] at hSt
       exact hSt
@@ -1911,7 +1908,7 @@ theorem canary_worklist_v2_steps :
       have hStep0 : StepsToV2 progV2Lex2Loop 4 (lex2LoopState 1 0 0 0 3)
           (lex2LoopState 1 0 1 0 2) := by
         have hSt := StepsToV2.step
-          (stepV2_iff_evalStepV2.mpr (lex2_bb1_succ 0 0 2 (by decide)))
+          (lex2_bb1_succ 0 0 2 (by decide))
           (lex2_bb2_steps 0 0 2 (by decide) (by decide))
         rw [nat_mod_eq_of_lt (by decide : 1 < Nat.pow 2 64)] at hSt
         exact hSt
@@ -1921,28 +1918,28 @@ theorem canary_worklist_v2_steps :
   have hIter1 : StepsToV2 progV2Lex2Loop 4 (lex2LoopState 1 0 0 0 3)
       (lex2LoopState 1 0 1 0 2) := by
     have hSt := StepsToV2.step
-      (stepV2_iff_evalStepV2.mpr (lex2_bb1_succ 0 0 2 (by decide)))
+      (lex2_bb1_succ 0 0 2 (by decide))
       (lex2_bb2_steps 0 0 2 (by decide) (by decide))
     rw [nat_mod_eq_of_lt (by decide : 1 < Nat.pow 2 64)] at hSt
     exact hSt
   have hIter2 : StepsToV2 progV2Lex2Loop 4 (lex2LoopState 1 0 1 0 2)
       (lex2LoopState 1 0 2 0 1) := by
     have hSt := StepsToV2.step
-      (stepV2_iff_evalStepV2.mpr (lex2_bb1_succ 1 0 1 (by decide)))
+      (lex2_bb1_succ 1 0 1 (by decide))
       (lex2_bb2_steps 1 0 1 (by decide) (by decide))
     rw [nat_mod_eq_of_lt (by decide : 2 < Nat.pow 2 64)] at hSt
     exact hSt
   have hIter3 : StepsToV2 progV2Lex2Loop 4 (lex2LoopState 1 0 2 0 1)
       (lex2LoopState 1 0 3 0 0) := by
     have hSt := StepsToV2.step
-      (stepV2_iff_evalStepV2.mpr (lex2_bb1_succ 2 0 0 (by decide)))
+      (lex2_bb1_succ 2 0 0 (by decide))
       (lex2_bb2_steps 2 0 0 (by decide) (by decide))
     rw [nat_mod_eq_of_lt (by decide : 3 < Nat.pow 2 64)] at hSt
     exact hSt
   have hTail2 : StepsToV2 progV2Lex2Loop 2 (lex2LoopState 1 0 3 0 0)
       (lex2LoopState 5 0 3 0 0) :=
-    StepsToV2.step (stepV2_iff_evalStepV2.mpr (lex2_bb1_zero 3 0))
-      (StepsToV2.single (stepV2_iff_evalStepV2.mpr (lex2_bb3_zero 3)))
+    StepsToV2.step (lex2_bb1_zero 3 0)
+      (StepsToV2.single (lex2_bb3_zero 3))
   have hSteps14 := StepsToV2.trans (StepsToV2.trans hIter1 hIter2)
     (StepsToV2.trans hIter3 hTail2)
   exact ⟨⟨steps, hExactPos, hReach⟩,
@@ -2115,9 +2112,9 @@ theorem canary_reactive_tick_prefix :
         .step (tickState 0 (Nat.mod (acc + 1) (Nat.pow 2 64)) true) := rfl
     refine ⟨3, tickState 0 (Nat.mod (acc + 1) (Nat.pow 2 64)) true,
       by decide, Nat.le_refl 3,
-      StepsToV2.step (stepV2_iff_evalStepV2.mpr hStep0)
-        (StepsToV2.step (stepV2_iff_evalStepV2.mpr hStep1)
-          (StepsToV2.single (stepV2_iff_evalStepV2.mpr hStep2))),
+      StepsToV2.step hStep0
+        (StepsToV2.step hStep1
+          (StepsToV2.single hStep2)),
       ⟨⟨Nat.mod (acc + 1) (Nat.pow 2 64), true, hAccNext, rfl⟩,
        ⟨Nat.mod (acc + 1) (Nat.pow 2 64), hAccNext, rfl⟩⟩⟩
   refine ⟨hContract, hNotInit, fun frames => ?_⟩
@@ -2214,14 +2211,11 @@ theorem canary_v2_slice_scan_1byte_tight_bound :
           callerMemSlice1 (entryMemoryWithCaller callerMemSlice1))
         (sliceScanLoopState 1 0 0 ptr0 1 none callerMemSlice1) :=
     StepsToV2.step
-      (stepV2_iff_evalStepV2.mpr
-        (sliceScan_setup_step0 ptr0 (UInt64.ofNat 1) callerMemSlice1))
+      (sliceScan_setup_step0 ptr0 (UInt64.ofNat 1) callerMemSlice1)
       (StepsToV2.step
-        (stepV2_iff_evalStepV2.mpr
-          (sliceScan_setup_step1 ptr0 (UInt64.ofNat 1) callerMemSlice1))
+        (sliceScan_setup_step1 ptr0 (UInt64.ofNat 1) callerMemSlice1)
         (StepsToV2.single
-          (stepV2_iff_evalStepV2.mpr
-            (sliceScan_setup_step2 ptr0 (UInt64.ofNat 1) callerMemSlice1))))
+          (sliceScan_setup_step2 ptr0 (UInt64.ofNat 1) callerMemSlice1)))
   have hB1a := sliceScan_bb1_sliceLen 0 1 ptr0 none callerMemSlice1
     (by decide) hSlice1
   have hB2a := sliceScan_bb2_succ 0 0 ptr0 callerMemSlice1 (by decide)
@@ -2237,12 +2231,12 @@ theorem canary_v2_slice_scan_1byte_tight_bound :
         (sliceScanLoopState 1 0 0 ptr0 1 none callerMemSlice1)
         (sliceScanLoopState 4 0 1 ptr1 0 (some (usizeVal 0))
           callerMemSlice1) :=
-    StepsToV2.step (stepV2_iff_evalStepV2.mpr hB1a)
-      (StepsToV2.step (stepV2_iff_evalStepV2.mpr hB2a)
-        (StepsToV2.step (stepV2_iff_evalStepV2.mpr hB3s)
-          (StepsToV2.step (stepV2_iff_evalStepV2.mpr hB3t)
-            (StepsToV2.step (stepV2_iff_evalStepV2.mpr hB1b)
-              (StepsToV2.single (stepV2_iff_evalStepV2.mpr hB2b))))))
+    StepsToV2.step hB1a
+      (StepsToV2.step hB2a
+        (StepsToV2.step hB3s
+          (StepsToV2.step hB3t
+            (StepsToV2.step hB1b
+              (StepsToV2.single hB2b)))))
   have hSteps9 := StepsToV2.trans hSetup3 hTail6
   refine ⟨hPos.1, fun ⟨s0, hI, hR⟩ => ?_⟩
   rw [hInit] at hI
@@ -2276,7 +2270,7 @@ theorem canary_v2_spin_diverges_refutes_step_bound :
       entryMemoryWithCaller ⟨[]⟩⟩
   have hInit : initStateV2 progV2SpinLocal { args := [] } = .ok sSpin := rfl
   have hStep : StepV2 progV2SpinLocal sSpin (.step sSpin) :=
-    stepV2_iff_evalStepV2.mpr rfl
+    stepV2_of_evalStepV2_step rfl
   have hDiv : DivergesV2 progV2SpinLocal { args := [] } :=
     ⟨sSpin, hInit, fun _ => sSpin, rfl, fun _ => hStep⟩
   exact ⟨hDiv, fun bound post =>
@@ -2322,7 +2316,7 @@ theorem canary_v2_null_fault_refutes_step_bound :
           [.immediate none, .immediate (some (.ptr ⟨none, 0, .isize⟩))],
           none, none, none⟩], ⟨[]⟩, entryMemoryWithCaller ⟨[]⟩⟩
         (.fault .undefined) :=
-    stepV2_iff_evalStepV2.mpr rfl
+    stepV2_of_evalStepV2_undefined rfl
   exact not_reachesDoneWithinV2_of_stepsTo_fault (StepsToV2.refl _) hFault hReach
 
 /-- Postcondition-mismatch negative canary: `progV2SliceScan` on an empty slice
@@ -2351,15 +2345,15 @@ theorem canary_v2_wrong_post_refutes_step_bound :
   have hB4 := sliceScan_bb4_return 0 curPtr (some (usizeVal 0)) ⟨[]⟩ rfl
   have hToEnd :=
     StepsToV2.trans hSt0
-      (StepsToV2.step (stepV2_iff_evalStepV2.mpr hB1)
-        (StepsToV2.single (stepV2_iff_evalStepV2.mpr hB2)))
+      (StepsToV2.step hB1
+        (StepsToV2.single hB2))
   have hNotPost :
       ¬ (TerminalOut.returned ⟨usizeVal 0, ⟨[]⟩⟩ =
         TerminalOut.returned ⟨usizeVal 1, ⟨[]⟩⟩) := by
     intro hT
     cases hT
   exact not_reachesDoneWithinV2_of_stepsTo_done_fail hToEnd
-    (stepV2_iff_evalStepV2.mpr hB4) hNotPost hReach
+    (stepV2_of_evalStepV2_done hB4) hNotPost hReach
 
 /-- Safe Profile v2 body that always fails a non-optional safe `Assert`,
 aborting in 1 MIR step under `--panic abort`. -/
@@ -2402,12 +2396,12 @@ theorem canary_v2_panic_abort_noAbort_refutes_step_bound :
     ⟨[⟨0, 0, 0, initLocalsLoop bodyV2PanicAbort [] 0 bodyV2PanicAbort.locals,
       none, none, none⟩], ⟨[]⟩, entryMemoryWithCaller ⟨[]⟩⟩
   have hAbStep : StepV2 progV2PanicAbort sAb (.done (.aborted ⟨[]⟩)) :=
-    stepV2_iff_evalStepV2.mpr rfl
+    stepV2_of_evalStepV2_done rfl
   have hInitExp :=
     initStateV2_ok_of_admitted (p := progV2PanicAbort) (q := { args := [] })
       (body := bodyV2PanicAbort) rfl rfl ⟨rfl, rfl, rfl, rfl, rfl⟩
   change initStateV2 progV2PanicAbort { args := [] } = .ok sAb at hInitExp
-  refine ⟨⟨sAb, hInitExp, reachesDoneWithinV2_of_done hAbStep trivial⟩, ?_⟩
+  refine ⟨⟨sAb, hInitExp, reachesDoneWithinV2_of_eval_done rfl trivial⟩, ?_⟩
   intro bound contract hMask ⟨s0, hInit, hReach⟩
   have hS0 : s0 = sAb := by
     have hEq := hInit.symm.trans hInitExp

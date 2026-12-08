@@ -126,7 +126,7 @@ private theorem beh_split (p : Program) (q : Query) (k m : Nat) (sMid : State) (
       | done _ | fault _ => rw [hE] at h1; cases k <;> cases h1
 private theorem ub_of (p : Program) (q : Query) (s0 : State) (hI : initStateV2 p q = .ok s0)
     (hF : execOutcomeStateV2 p (fun _ => False) (fun k => k = .undefined) 32 s0) : ¬ WellFormedV2 p q := by
-  let ⟨sE, r, hR, hT, hK⟩ := exists_terminal_of_execOutcomeStateV2 hF
+  let ⟨sE, r, hR, hT, hK⟩ := exists_terminal_of_execOutcomeStateV2 hF (fun h => by cases h)
   cases r with
   | step _ | done _ => cases hK
   | fault k => cases hK; exact fun h => h.2 .undefined (by unfold ReachesResultV2; rw [hI]; exact ⟨sE, hR, hT⟩)

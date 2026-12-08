@@ -546,8 +546,10 @@ theorem boxAsRefNoDrop_exec_sized (cm : CallerMemory) (pt : MirTy) (p : PtrVal)
     dsimp only
     rw [evalCastKindV2_boxAsRef_sized hUnsized hRef]
   have hChkRet : checkValV2 (.ptr p) (.ref .shared pt) = true := by
-    change !isUnsizedTy pt && IntWidth.beq p.width .isize = true
-    rw [hUnsized, hPtrW]; rfl
+    have hNotFmt : MirTy.beq pt .fmtFormatter = false := by
+      cases pt <;> first | rfl | cases hSuppRef
+    unfold checkValV2
+    rw [hNotFmt, hUnsized, hPtrW]; rfl
   have hHaz : checkAssignCopyHazardV2 (boxAsRefNoDropBody pt).locals
       [.immediate none, .immediate (some (.boxPtr p none))]
       (entryMemoryWithCaller cm) (.local 0) (.ref .shared pt)

@@ -2616,6 +2616,30 @@ impl Body {
                                     }),
                                 } => {}
                         (
+                            CoreCallOp::FmtWriteStr,
+                            [
+                                Ty::Ref {
+                                    mutability: Mutability::Mut,
+                                    pointee: fmt_pt,
+                                },
+                                Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: str_pt,
+                                },
+                            ],
+                        ) if **fmt_pt == Ty::FmtFormatter
+                            && **str_pt == Ty::Str
+                            && dst_ty.adt_result_payloads().is_some_and(|(ok, err)| {
+                                *ok == Ty::Unit
+                                    && matches!(
+                                        err,
+                                        Ty::Struct(sty)
+                                            if sty.fields().is_empty()
+                                                && sty.layout().size() == 0
+                                                && sty.layout().align_log2() == 0
+                                    )
+                            }) => {}
+                        (
                             CoreCallOp::PtrCast { mutability },
                             [Ty::RawPtr {
                                 mutability: arg_mut,
@@ -3965,6 +3989,7 @@ impl Body {
                         | CoreCallOp::IntToNeBytes { .. }
                         | CoreCallOp::IntFromNeBytes { .. }
                         | CoreCallOp::StrAsBytes
+                        | CoreCallOp::FmtWriteStr
                         | CoreCallOp::PtrCast { .. }
                         | CoreCallOp::VecLen
                         | CoreCallOp::VecPush

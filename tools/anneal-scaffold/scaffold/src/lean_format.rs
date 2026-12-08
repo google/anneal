@@ -49,6 +49,7 @@ const NULLARY_TYS: &[(&str, &str)] = &[
     ("unit", "unit"),
     ("never", "never"),
     ("str", "str"),
+    ("fmt_formatter", "fmtFormatter"),
 ];
 
 /// Captured type kinds whose only field is one type, each with that field and

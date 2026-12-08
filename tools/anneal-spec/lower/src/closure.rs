@@ -413,7 +413,7 @@ fn ty_contains_raw_ptr(v: &Value) -> bool {
         Some("rec_adt") => v.get("defn").is_some_and(ty_contains_raw_ptr),
         Some(
             "bool" | "int" | "non_zero" | "float" | "overflow_pair" | "unit" | "never" | "char"
-            | "str" | "ordering" | "enum" | "ref" | "slice" | "rec_self",
+            | "str" | "fmt_formatter" | "ordering" | "enum" | "ref" | "slice" | "rec_self",
         ) => false,
         _ => false,
     }
@@ -746,6 +746,7 @@ fn capture_ty_to_lean(v: &Value) -> Result<String, String> {
         "unit" => Ok(".unit".into()),
         "never" => Ok(".never".into()),
         "str" => Ok(".str".into()),
+        "fmt_formatter" => Ok(".fmtFormatter".into()),
         "int" => {
             let w = parse_int_width(v.get("width").unwrap_or(&Value::Null))?;
             let signed = v

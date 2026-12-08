@@ -1067,7 +1067,8 @@ theorem evalVecLen_spec {m : MemoryState} {elem : MirTy}
     execOutcomeStateV2 p (fun _ => False) (fun k => k = expected) fuel s₀
 
 theorem faultProgV2_of_execFault {p : Program} {fuel : Nat} {q : Query}
-    {expected : FaultKind} (hExec : execFaultProgV2 p fuel q expected) :
+    {expected : FaultKind} (hExec : execFaultProgV2 p fuel q expected)
+    (hNoFmt : programHasNoFmtWriteStr p = true := by rfl) :
     ¬ WellFormedV2 p q := by
   intro hWf
   unfold execFaultProgV2 at hExec
@@ -1080,7 +1081,7 @@ theorem faultProgV2_of_execFault {p : Program} {fuel : Nat} {q : Query}
   | ok s0 =>
     rw [hInit] at hExec
     let ⟨sEnd, res, hReach, hTerm, hRes⟩ :=
-      exists_terminal_of_execOutcomeStateV2 hExec
+      exists_terminal_of_execOutcomeStateV2_of_noFmt hNoFmt hExec
     cases res with
     | step _ => exact hRes
     | done _ => exact hRes
@@ -1221,9 +1222,25 @@ private def isStepResult : StepResult State TerminalOut → Bool
   | .step _ => true
   | _ => false
 
+private theorem validChoiceV2_zero_local (p : Program) (s : State) :
+    ValidChoiceV2 p s 0 := by
+  unfold ValidChoiceV2
+  cases isFmtWriteStrStepV2 p s with
+  | true => exact Or.inl rfl
+  | false => rfl
+
+private theorem evalStepV2Choice_eq_of_evalStepV2 {p : Program} {c : Choice}
+    {s : State} {r : StepResult State TerminalOut}
+    (hEval : evalStepV2 p s = r) (hNotUnsup : r ≠ .fault .unsupported) :
+    evalStepV2Choice p c s = r := by
+  have hEq : evalStepV2Choice p c s = evalStepV2 p s :=
+    evalStepV2Choice_eq_of_ne_unsupported c (by rw [hEval]; exact hNotUnsup)
+  rw [hEq, hEval]
+
 private theorem reachesV2_chainStepV2 {p : Program} {s₀ s : State}
     {r : StepResult State TerminalOut}
     (hNonStep : isStepResult r = false)
+    (hNotUnsup : r ≠ .fault .unsupported)
     (hChain : ChainStepV2 p s₀ r) (hReach : ReachesV2 p s₀ s) :
     ChainStepV2 p s r := by
   induction hReach with
@@ -1232,30 +1249,38 @@ private theorem reachesV2_chainStepV2 {p : Program} {s₀ s : State}
     cases ih with
     | base hEnd =>
       let ⟨_, _, hEval⟩ := hStep
-      have hEval' : evalStepV2 p _ = .step _ := hEval
-      rw [hEnd] at hEval'
-      rw [hEval'] at hNonStep
+      rw [evalStepV2Choice_eq_of_evalStepV2 hEnd hNotUnsup] at hEval
+      rw [hEval] at hNonStep
       cases hNonStep
     | step hNext rest =>
       let ⟨_, _, hEval⟩ := hStep
-      have hEval' : evalStepV2 p _ = .step _ := hEval
-      rw [hNext] at hEval'
-      injection hEval' with hEq
+      rw [evalStepV2Choice_eq_of_evalStepV2 hNext (by intro hc; cases hc)] at hEval
+      injection hEval with hEq
       subst hEq
       exact rest
 
 private theorem chainStepV2_reachesResultV2 {p : Program} {s : State}
     {r : StepResult State TerminalOut}
+    (hNotUnsup : r ≠ .fault .unsupported)
     (hChain : ChainStepV2 p s r) :
     ∃ sEnd, ReachesV2 p s sEnd ∧ StepV2 p sEnd r := by
   induction hChain with
-  | @base sEnd r h => exact ⟨sEnd, .refl sEnd, ⟨0, rfl, h⟩⟩
+  | @base sEnd r h =>
+    exact ⟨sEnd, .refl sEnd,
+      ⟨0, validChoiceV2_zero_local p sEnd,
+        evalStepV2Choice_eq_of_evalStepV2 h hNotUnsup⟩⟩
   | @step s s' r h _ ih =>
-    let ⟨sEnd, hRest, hEnd⟩ := ih
-    exact ⟨sEnd, ReachesV2.head ⟨0, rfl, h⟩ hRest, hEnd⟩
+    let ⟨sEnd, hRest, hEnd⟩ := ih hNotUnsup
+    exact ⟨sEnd,
+      ReachesV2.head
+        ⟨0, validChoiceV2_zero_local p s,
+          evalStepV2Choice_eq_of_evalStepV2 h (by intro hc; cases hc)⟩
+        hRest,
+      hEnd⟩
 
 private theorem chainStepV2_not_diverges {p : Program} {s : State}
     {r : StepResult State TerminalOut} (hNonStep : isStepResult r = false)
+    (hNotUnsup : r ≠ .fault .unsupported)
     (hChain : ChainStepV2 p s r) :
     ∀ trace : Nat → State, trace 0 = s →
       (∀ n : Nat, StepV2 p (trace n) (.step (trace (n + 1)))) → False := by
@@ -1263,17 +1288,15 @@ private theorem chainStepV2_not_diverges {p : Program} {s : State}
   | @base s r h =>
     intro trace h0 hSteps
     let ⟨_, _, hEval⟩ := hSteps 0
-    have hEval' : evalStepV2 p (trace 0) = .step (trace 1) := hEval
-    rw [h0, h] at hEval'
-    rw [hEval'] at hNonStep
+    rw [h0, evalStepV2Choice_eq_of_evalStepV2 h hNotUnsup] at hEval
+    rw [hEval] at hNonStep
     cases hNonStep
   | @step s s' r h _ ih =>
     intro trace h0 hSteps
     let ⟨_, _, hEval⟩ := hSteps 0
-    have hEval' : evalStepV2 p (trace 0) = .step (trace 1) := hEval
-    rw [h0, h] at hEval'
-    injection hEval' with hEq
-    exact ih hNonStep (fun n => trace (n + 1)) hEq.symm
+    rw [h0, evalStepV2Choice_eq_of_evalStepV2 h (by intro hc; cases hc)] at hEval
+    injection hEval with hEq
+    exact ih hNonStep hNotUnsup (fun n => trace (n + 1)) hEq.symm
       (fun n => hSteps (n + 1))
 
 private theorem spec_and_behaviorV2_of_chainStep {p : Program} {q : Query}
@@ -1282,32 +1305,41 @@ private theorem spec_and_behaviorV2_of_chainStep {p : Program} {q : Query}
     (hChain : ChainStepV2 p s₀ (.done out)) :
     WellFormedV2 p q ∧ BehaviorV2 p q out ∧ ¬ DivergesV2 p q := by
   have hNon : isStepResult (.done out) = false := rfl
-  refine ⟨⟨⟨s₀, hInit, fun _ _ => ⟨0, rfl⟩⟩, ?_⟩, ?_, ?_⟩
+  have hNotUnsup :
+      (.done out : StepResult State TerminalOut) ≠ .fault .unsupported := by
+    intro h; cases h
+  refine ⟨⟨⟨s₀, hInit, fun s _ => ⟨0, validChoiceV2_zero_local p s⟩⟩, ?_⟩, ?_, ?_⟩
   · intro k hFault
     unfold ReachesResultV2 at hFault
     rw [hInit] at hFault
     let ⟨s, hReach, _, _, hEval⟩ := hFault
-    have hEval' : evalStepV2 p s = .fault k := hEval
-    cases reachesV2_chainStepV2 hNon hChain hReach with
-    | base hDone => rw [hDone] at hEval'; cases hEval'
-    | step hStep _ => rw [hStep] at hEval'; cases hEval'
+    cases reachesV2_chainStepV2 hNon hNotUnsup hChain hReach with
+    | base hDone =>
+      rw [evalStepV2Choice_eq_of_evalStepV2 hDone hNotUnsup] at hEval
+      cases hEval
+    | step hStep _ =>
+      rw [evalStepV2Choice_eq_of_evalStepV2 hStep (by intro hc; cases hc)] at hEval
+      cases hEval
   · unfold BehaviorV2 ReachesResultV2
     rw [hInit]
-    exact chainStepV2_reachesResultV2 hChain
+    exact chainStepV2_reachesResultV2 hNotUnsup hChain
   · intro hDiv
     let ⟨s0', hInit', trace, hTr0, hSteps⟩ := hDiv
     rw [hInit] at hInit'
     injection hInit' with hEq
     subst hEq
-    exact chainStepV2_not_diverges hNon hChain trace hTr0 hSteps
+    exact chainStepV2_not_diverges hNon hNotUnsup hChain trace hTr0 hSteps
 
 private theorem not_wellFormedV2_of_chainStep_fault {p : Program} {q : Query}
     {s₀ : State} {k : FaultKind}
     (hInit : initStateV2 p q = .ok s₀)
-    (hChain : ChainStepV2 p s₀ (.fault k)) :
+    (hChain : ChainStepV2 p s₀ (.fault k))
+    (hNotUnsup : k ≠ .unsupported := by intro h; cases h) :
     ¬ WellFormedV2 p q := by
   intro hWf
-  let ⟨sEnd, hReach, hStep⟩ := chainStepV2_reachesResultV2 hChain
+  have hR : (.fault k : StepResult State TerminalOut) ≠ .fault .unsupported := by
+    intro h; injection h with hk; exact hNotUnsup hk
+  let ⟨sEnd, hReach, hStep⟩ := chainStepV2_reachesResultV2 hR hChain
   exact hWf.2 k (by
     unfold ReachesResultV2; rw [hInit]; exact ⟨sEnd, hReach, hStep⟩)
 

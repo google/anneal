@@ -1258,4 +1258,46 @@ theorem refute_core_contract_ptr_write_copy_swap_guards :
     execPtrSwap memProv u8Ty p0 p1 = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- `Result<(), core::fmt::Error>` payload enum type for `fmtWriteStr`
+refutations. -/
+noncomputable def fmtResTy : MirTy :=
+  .adtEnum ⟨77, 1, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨78, 1, 0, [0]⟩ [.unit],
+     .struct_ ⟨79, 1, 0, [0]⟩ [.struct_ ⟨80, 0, 0, []⟩ []]]
+
+/-- Guards `core_fmt_write_str_dst_ty`, `core_fmt_write_str_fmt_ref_valid`,
+`core_fmt_write_str_str_utf8`, and `core_fmt_write_str_choice_bounds`:
+`validateFmtWriteStrArgs` and `execFmtWriteStrOutcome` validate the destination
+type, `&mut Formatter` liveness/mutability, UTF-8 `&str` bytes, and demonic
+choice bounds `c ∈ {0, 1, 2}`. -/
+theorem refute_core_fmt_write_str_guards :
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 3, mutability := .mut,
+              bytes := [.init 0 none], live := true },
+            { allocId := 2, alignLog2 := 0, mutability := .shared,
+              bytes := [.init 65 none], live := true },
+            { allocId := 3, alignLog2 := 0, mutability := .shared,
+              bytes := [.init 255 none], live := true } ],
+        nextAllocId := 4 }
+    let okArgs : List (MirTy × Val) :=
+      [ (.ref .mut .fmtFormatter, .ptr ⟨some 1, 0, .isize⟩),
+        (.ref .shared .str, .slicePtr ⟨some 2, 0, .isize⟩ 1) ]
+    let danglingFmtArgs : List (MirTy × Val) :=
+      [ (.ref .mut .fmtFormatter, .ptr ⟨none, 0, .isize⟩),
+        (.ref .shared .str, .slicePtr ⟨some 2, 0, .isize⟩ 1) ]
+    let badUtf8Args : List (MirTy × Val) :=
+      [ (.ref .mut .fmtFormatter, .ptr ⟨some 1, 0, .isize⟩),
+        (.ref .shared .str, .slicePtr ⟨some 3, 0, .isize⟩ 1) ]
+    validateFmtWriteStrArgs mem okArgs .unit = .error .unsupported ∧
+    validateFmtWriteStrArgs mem danglingFmtArgs fmtResTy = .error .undefined ∧
+    validateFmtWriteStrArgs mem badUtf8Args fmtResTy = .error .unsupported ∧
+    execFmtWriteStrOutcome mem okArgs fmtResTy 3 = .fault .unsupported ∧
+    execFmtWriteStrOutcome mem okArgs fmtResTy 0 =
+      .ok (.adtVal 0 (.tuple [.unit])) mem ∧
+    execFmtWriteStrOutcome mem okArgs fmtResTy 1 =
+      .ok (.adtVal 1 (.tuple [.tuple []])) mem ∧
+    execFmtWriteStrOutcome mem okArgs fmtResTy 2 = .panicked :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

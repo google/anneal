@@ -307,10 +307,11 @@ noncomputable def UnitTheorem (c : Crate) : Prop :=
 ## Profile v2 Memory- and Pointer-Aware Verification Judgments
 -/
 
-/-- Profile v2 small-step transition over `evalStepV2`. -/
+/-- Profile v2 small-step transition over `evalStepV2Choice` and
+`ValidChoiceV2`. -/
 noncomputable def StepV2 (p : Program) (s : State)
     (res : StepResult State TerminalOut) : Prop :=
-  ∃ c : Choice, ValidChoice p s c ∧ evalStepV2Choice p c s = res
+  ∃ c : Choice, ValidChoiceV2 p s c ∧ evalStepV2Choice p c s = res
 
 /-- Profile v2 unbounded finite-step reachability from `s₁` to `s₂`. -/
 inductive ReachesV2 (p : Program) : State → State → Prop where
@@ -332,7 +333,7 @@ noncomputable def ReachesResultV2 (p : Program) (q : Query)
 reachable state admits a valid choice, and no reachable step faults). -/
 noncomputable def WellFormedV2 (p : Program) (q : Query) : Prop :=
   (∃ s₀ : State, initStateV2 p q = .ok s₀ ∧
-    ∀ s : State, ReachesV2 p s₀ s → ∃ c : Choice, ValidChoice p s c) ∧
+    ∀ s : State, ReachesV2 p s₀ s → ∃ c : Choice, ValidChoiceV2 p s c) ∧
   (∀ k : FaultKind, ¬ ReachesResultV2 p q (.fault k))
 
 /-- Profile v2 observable terminal behavior of `(p, q)`. -/
@@ -535,7 +536,7 @@ mutual
       tyDynTraitIdsAdmittedV2 vtables p
     | .recAdt _ defn => tyDynTraitIdsAdmittedV2 vtables defn
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str
-    | .ordering | .enum _ | .recSelf _ | .unsupported => true
+    | .fmtFormatter | .ordering | .enum _ | .recSelf _ | .unsupported => true
 
   /-- Elementwise `tyDynTraitIdsAdmittedV2`. -/
   noncomputable def tyListDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
@@ -695,7 +696,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .numFromBe _ _ | .numNextPowerOfTwo _ _ | .numIsPowerOfTwo _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
-  | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .strAsBytes | .ptrCast _
+  | .cmpMin _ _ | .cmpMax _ _ | .strAsBytes | .ptrCast _ | .cmpClamp _ _ | .fmtWriteStr
   | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
   | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _

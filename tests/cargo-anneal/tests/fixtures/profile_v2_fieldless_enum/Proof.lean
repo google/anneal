@@ -24,47 +24,72 @@ private inductive ChainStepV2 (p : Program) :
       (h : evalStepV2 p s = .step s')
       (rest : ChainStepV2 p s' r) : ChainStepV2 p s r
 
-private def isStepResult : StepResult State TerminalOut → Bool
-  | .step _ => true
-  | _ => false
+private theorem local_validChoiceV2_zero (p : Program) (s : State) :
+    ValidChoiceV2 p s 0 := by
+  unfold ValidChoiceV2
+  cases isFmtWriteStrStepV2 p s with
+  | true => exact Or.inl rfl
+  | false => rfl
+
+private theorem local_evalStepV2Choice_eq_of_ne_unsup {p : Program} {s : State}
+    (c : Choice) (hNe : evalStepV2 p s ≠ .fault .unsupported) :
+    evalStepV2Choice p c s = evalStepV2 p s := by
+  unfold evalStepV2Choice
+  cases hEv : evalStepV2 p s with
+  | step _ => rfl
+  | done _ => rfl
+  | fault k =>
+    cases k with
+    | undefined => rfl
+    | unsupported => exact False.elim (hNe hEv)
 
 private theorem reachesV2_chainStepV2 {p : Program} {s₀ s : State}
-    {r : StepResult State TerminalOut}
-    (hNonStep : isStepResult r = false)
-    (hChain : ChainStepV2 p s₀ r) (hReach : ReachesV2 p s₀ s) :
-    ChainStepV2 p s r := by
+    {out : TerminalOut}
+    (hChain : ChainStepV2 p s₀ (.done out)) (hReach : ReachesV2 p s₀ s) :
+    ChainStepV2 p s (.done out) := by
   induction hReach with
   | refl => exact hChain
-  | tail _ hStep ih =>
+  | @tail sMid _ _ hStep ih =>
+    let ⟨c, _, hEval⟩ := hStep
     cases ih with
     | base hEnd =>
-      let ⟨_, _, hEval⟩ := hStep
-      have hEval' : evalStepV2 p _ = .step _ := hEval
-      rw [hEnd] at hEval'
-      rw [hEval'] at hNonStep
-      cases hNonStep
+      have hNe : evalStepV2 p sMid ≠ .fault .unsupported := by rw [hEnd]; intro h; cases h
+      rw [local_evalStepV2Choice_eq_of_ne_unsup c hNe, hEnd] at hEval
+      cases hEval
     | step hNext rest =>
-      let ⟨_, _, hEval⟩ := hStep
-      have hEval' : evalStepV2 p _ = .step _ := hEval
-      rw [hNext] at hEval'
-      injection hEval' with hEq
+      have hNe : evalStepV2 p sMid ≠ .fault .unsupported := by rw [hNext]; intro h; cases h
+      rw [local_evalStepV2Choice_eq_of_ne_unsup c hNe, hNext] at hEval
+      injection hEval with hEq
       subst hEq
       exact rest
 
-private theorem chainStepV2_reaches {p : Program} {s : State}
+private theorem chainStepV2_reaches_aux {p : Program} {s : State}
     {r : StepResult State TerminalOut} (hChain : ChainStepV2 p s r) :
-    ∃ s', ReachesV2 p s s' ∧ StepV2 p s' r := by
+    ∀ {out : TerminalOut}, r = .done out →
+    ∃ s', ReachesV2 p s s' ∧ StepV2 p s' (.done out) := by
   induction hChain with
-  | base h => exact ⟨_, ReachesV2.refl _, ⟨0, rfl, h⟩⟩
-  | step h _ ih =>
-    let ⟨s', hR, hEnd⟩ := ih
+  | @base sEnd _ h =>
+    intro out hEq; subst hEq
+    have hNe : evalStepV2 p sEnd ≠ .fault .unsupported := by rw [h]; intro hx; cases hx
+    exact ⟨sEnd, ReachesV2.refl sEnd, ⟨0, local_validChoiceV2_zero p sEnd, by
+      rw [local_evalStepV2Choice_eq_of_ne_unsup 0 hNe, h]⟩⟩
+  | @step s₁ _ _ h _ ih =>
+    intro out hEq
+    have hNe : evalStepV2 p s₁ ≠ .fault .unsupported := by rw [h]; intro hx; cases hx
+    let ⟨s', hR, hEnd⟩ := ih hEq
     have hTrans : ∀ {a b c : State},
         ReachesV2 p a b → ReachesV2 p b c → ReachesV2 p a c := by
       intro a b c hab hbc
       induction hbc with
       | refl => exact hab
       | tail _ hSt ih2 => exact ReachesV2.tail ih2 hSt
-    exact ⟨s', hTrans (ReachesV2.tail (ReachesV2.refl _) ⟨0, rfl, h⟩) hR, hEnd⟩
+    exact ⟨s', hTrans (ReachesV2.tail (ReachesV2.refl s₁) ⟨0, local_validChoiceV2_zero p s₁, by
+      rw [local_evalStepV2Choice_eq_of_ne_unsup 0 hNe, h]⟩) hR, hEnd⟩
+
+private theorem chainStepV2_reaches {p : Program} {s : State}
+    {out : TerminalOut} (hChain : ChainStepV2 p s (.done out)) :
+    ∃ s', ReachesV2 p s s' ∧ StepV2 p s' (.done out) :=
+  chainStepV2_reaches_aux hChain rfl
 
 private theorem wellFormed_and_behavior_of_chain {p : Program} {q : Query}
     {s₀ : State} {out : TerminalOut}
@@ -76,19 +101,19 @@ private theorem wellFormed_and_behavior_of_chain {p : Program} {q : Query}
     rw [hInit]
     exact chainStepV2_reaches hChain
   have hWf : WellFormedV2 p q := by
-    refine ⟨⟨s₀, hInit, fun _ _ => ⟨0, rfl⟩⟩, fun k hFault => ?_⟩
+    refine ⟨⟨s₀, hInit, fun s _ => ⟨0, local_validChoiceV2_zero p s⟩⟩, fun k hFault => ?_⟩
     unfold ReachesResultV2 at hFault
     rw [hInit] at hFault
-    let ⟨s, hReach, _, _, hEval⟩ := hFault
-    cases reachesV2_chainStepV2 rfl hChain hReach with
+    let ⟨s, hReach, c, _, hEval⟩ := hFault
+    cases reachesV2_chainStepV2 hChain hReach with
     | base hDone =>
-      have hEval' : evalStepV2 p s = .fault k := hEval
-      rw [hDone] at hEval'
-      cases hEval'
+      have hNe : evalStepV2 p s ≠ .fault .unsupported := by rw [hDone]; intro h; cases h
+      rw [local_evalStepV2Choice_eq_of_ne_unsup c hNe, hDone] at hEval
+      cases hEval
     | step hNext _ =>
-      have hEval' : evalStepV2 p s = .fault k := hEval
-      rw [hNext] at hEval'
-      cases hEval'
+      have hNe : evalStepV2 p s ≠ .fault .unsupported := by rw [hNext]; intro h; cases h
+      rw [local_evalStepV2Choice_eq_of_ne_unsup c hNe, hNext] at hEval
+      cases hEval
   exact ⟨hWf, hBeh⟩
 
 private theorem natNotElem_forall_ne {x : AllocId} :

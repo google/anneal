@@ -21,7 +21,7 @@ use crate::extract::types::ty;
 use crate::extract::{Result, codegen_attrs_for_def};
 use crate::ir::{self, IntTy};
 
-use super::{check_call_source, is_sysroot_pure_noop_stmt, sysroot_core_crate};
+use super::{check_call_source, core_def_path, is_sysroot_pure_noop_stmt, sysroot_core_crate};
 
 /// Check that a sysroot `core` method's `instance_mir` is a single non-cleanup
 /// block returning the constant scalar `expected_bits` of `expected_ret_ty`
@@ -452,6 +452,101 @@ pub(in crate::extract) fn try_verify_sysroot_ord_cmp_call<'tcx>(
     }
     verify_sysroot_int_ord_cmp_mir(tcx, impl_method_did, *ity0, context)?;
     Ok(Some(ir::CoreCallOp::RefIntOrdCmp { int_ty: *ity0 }))
+}
+
+/// Recognize and authenticate `core::fmt::Formatter::<'a>::write_str(&mut self,
+/// data: &str) -> Result<(), core::fmt::Error>` strictly by sysroot `core`
+/// provenance, parent inherent impl on `core::fmt::Formatter`, method name
+/// `write_str`, non-generic/predicate-free signature, and Rust ABI.
+///
+/// `library/core/src/fmt/mod.rs:2098-2100`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
+///
+/// > impl<'a> Formatter<'a> {
+/// >     pub fn write_str(&mut self, data: &str) -> Result {
+/// >         self.buf.write_str(data)
+/// >     }
+/// > }
+pub(in crate::extract) fn try_verify_sysroot_fmt_write_str_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    let Some(core_crate) = sysroot_core_crate(tcx) else {
+        return Ok(None);
+    };
+    if def_id.is_local() || def_id.krate != core_crate {
+        return Ok(None);
+    }
+    let Some(assoc) = tcx.opt_associated_item(def_id) else {
+        return Ok(None);
+    };
+    if !assoc.is_fn() || assoc.name().as_str() != "write_str" {
+        return Ok(None);
+    }
+    let Some(impl_did) = tcx.impl_of_assoc(def_id) else {
+        return Ok(None);
+    };
+    // Inherent impl on `core::fmt::Formatter` only (reject trait impls such as
+    // `<Formatter as fmt::Write>::write_str` unless resolved separately).
+    if tcx.impl_opt_trait_ref(impl_did).is_some() {
+        return Ok(None);
+    }
+    let self_ty = tcx.type_of(impl_did).skip_binder();
+    let ty::Adt(self_adt, _) = *self_ty.kind() else {
+        return Ok(None);
+    };
+    if core_def_path(tcx, self_adt.did()).as_deref() != Some("core::fmt::Formatter") {
+        return Ok(None);
+    }
+    let context = "core::fmt::Formatter::write_str";
+    if tcx.intrinsic(def_id).is_some()
+        || !fn_args.iter().all(|a| a.as_region().is_some())
+        || !tcx.predicates_of(def_id).predicates.is_empty()
+        || !tcx.predicates_of(impl_did).predicates.is_empty()
+    {
+        return Err(format!(
+            "{context}: unexpected generics, predicates, or intrinsic on `{}`",
+            tcx.def_path_str(def_id)
+        ));
+    }
+    codegen_attrs_for_def(tcx, def_id, false)?;
+    let bound_sig = tcx.fn_sig(def_id).instantiate(tcx, fn_args);
+    let sig = tcx
+        .try_normalize_erasing_regions(typing_env, bound_sig)
+        .map_err(|_| format!("{context}: failed to normalize Formatter::write_str signature"))?
+        .skip_binder();
+    if sig.abi() != ExternAbi::Rust || sig.c_variadic() || sig.inputs().len() != 2 {
+        return Err(format!("{context}: unexpected Formatter::write_str signature {sig:?}"));
+    }
+    let in0 = ty(tcx, sig.inputs()[0])?;
+    let in1 = ty(tcx, sig.inputs()[1])?;
+    let out = ty(tcx, sig.output())?;
+    let expected_in0 = ir::Ty::Ref {
+        mutability: ir::Mutability::Mut,
+        pointee: Box::new(ir::Ty::FmtFormatter),
+    };
+    let expected_in1 = ir::Ty::Ref {
+        mutability: ir::Mutability::Shared,
+        pointee: Box::new(ir::Ty::Str),
+    };
+    let out_ok = out.adt_result_payloads().is_some_and(|(ok, err)| {
+        *ok == ir::Ty::Unit
+            && matches!(
+                err,
+                ir::Ty::Struct(sty)
+                    if sty.fields().is_empty()
+                        && sty.layout().size() == 0
+                        && sty.layout().align_log2() == 0
+            )
+    });
+    if in0 != expected_in0 || in1 != expected_in1 || !out_ok {
+        return Err(format!(
+            "{context}: unexpected Formatter::write_str types ({in0:?}, {in1:?}) -> {out:?}"
+        ));
+    }
+    Ok(Some(ir::CoreCallOp::FmtWriteStr))
 }
 
 /// Recognize and verify `<T as core::default::Default>::default` for primitive

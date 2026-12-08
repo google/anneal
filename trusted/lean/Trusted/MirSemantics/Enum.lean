@@ -556,6 +556,7 @@ noncomputable def isOptionPayloadSupportedV2 (inner : MirTy) : Bool :=
   match inner with
   | .unit | .bool => true
   | .ref _ (.ref _ _) => false
+  | .ref _ .fmtFormatter => false
   | .ref _ _ => true
   | _ => isNicheFreeOptionPayloadV2 inner
 
@@ -611,7 +612,7 @@ noncomputable def isSizedNoRefV2Ty : MirTy → Bool
   | .enum ety => enumAdmitted ety
   | .option inner => isSizedNoRefV2Ty inner && isOptionPayloadSupportedV2 inner
   | .tuple _ | .array _ _ | .vec _ | .box _ | .ref _ _ | .rawPtr _ _ | .slice _
-  | .unsupported | .str | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
+  | .unsupported | .str | .fmtFormatter | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
   | .recAdt _ _ | .recSelf _ | .adtEnum _ _
   | .dynTrait _ | .dynMetadata _ => false
 
@@ -641,7 +642,7 @@ mutual
   noncomputable def isInhabitedV2Ty : MirTy → Bool
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .char | .ordering | .unit
     | .dynMetadata _ => true
-    | .never | .slice _ | .str | .dynTrait _ | .unsupported => false
+    | .never | .slice _ | .str | .fmtFormatter | .dynTrait _ | .unsupported => false
     | .enum ety => enumAdmitted ety
     | .array elem n => Nat.beq n 0 || isInhabitedV2Ty elem
     | .tuple fs => isInhabitedV2TyList fs
@@ -653,6 +654,8 @@ mutual
     | .recSelf _ => true
     | .option _ => true
     | .ref _ (.slice _) | .ref _ .str | .ref _ (.dynTrait _) => true
+    | .ref .mut .fmtFormatter => true
+    | .ref .shared .fmtFormatter => false
     | .ref _ pt => isInhabitedV2Ty pt
     | .rawPtr _ _ => true
     | .vec _ => true
@@ -833,6 +836,7 @@ mutual
   noncomputable def isPtrOrRefStructFieldTyV2 : MirTy → Bool
     | .ref _ (.slice elemTy) => isSizedNoRefV2Ty elemTy || isOwnedDataTyV2 elemTy
     | .ref .shared .str => true
+    | .ref _ .fmtFormatter => false
     | .ref _ pointee => isNestedRefInnerPointeeV2 pointee
     | .rawPtr _ (.slice elemTy) => isSizedNoRefV2Ty elemTy
     | .rawPtr _ .str => true
@@ -940,6 +944,7 @@ mutual
     | .ref _ (.dynTrait _) => true
     | .rawPtr _ (.dynTrait _) => true
     | .dynMetadata _ => true
+    | .ref .mut .fmtFormatter => true
     | .ref _ (.vec elem) => isOwnedDataTyV2 elem
     | .ref _ (.box (.slice elem)) => isOwnedDataTyV2 elem
     | .ref _ (.box pt) => isOwnedDataTyV2 pt
@@ -1067,7 +1072,7 @@ mutual
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
     | .rangeTo p | .rangeFrom p | .range p | .option p => recTyWfV2 scope p
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
-    | .str | .ordering | .enum _ | .dynTrait _ | .dynMetadata _
+    | .str | .fmtFormatter | .ordering | .enum _ | .dynTrait _ | .dynMetadata _
     | .unsupported => true
 
   noncomputable def recTyWfListV2 (scope : Option Nat) : List MirTy → Bool
@@ -1196,7 +1201,7 @@ mutual
     | .vec p, st | .box p, st | .rangeTo p, st | .rangeFrom p, st
     | .range p, st | .option p, st => recAdmitWalkV2 scope p st
     | .bool, st | .int _ _, st | .nonZero _ _, st | .float _, st | .unit, st
-    | .never, st | .char, st | .str, st | .ordering, st | .enum _, st
+    | .never, st | .char, st | .str, st | .fmtFormatter, st | .ordering, st | .enum _, st
     | .dynTrait _, st | .dynMetadata _, st | .unsupported, st => some st
 
   noncomputable def recAdmitWalkListV2 (scope : Option Nat) :
@@ -1267,8 +1272,11 @@ mutual
     | .ordering ord, .ordering => checkVal (.ordering ord) .ordering
     | .unit, .unit => true
     | .enumVal ety v, .enum ety' => checkVal (.enumVal ety v) (.enum ety')
-    | .ptr p, .rawPtr _ pt => !isUnsizedTy pt && IntWidth.beq p.width .isize
-    | .ptr p, .ref _ pt => !isUnsizedTy pt && IntWidth.beq p.width .isize
+    | .ptr p, .rawPtr _ pt =>
+      !MirTy.beq pt .fmtFormatter && !isUnsizedTy pt && IntWidth.beq p.width .isize
+    | .ptr p, .ref reqMut pt =>
+      !(MirTy.beq pt .fmtFormatter && Mutability.beq reqMut .shared) &&
+        !isUnsizedTy pt && IntWidth.beq p.width .isize
     | .slicePtr p _, .rawPtr _ (.slice _) => IntWidth.beq p.width .isize
     | .slicePtr p _, .rawPtr _ .str => IntWidth.beq p.width .isize
     | .slicePtr p _, .ref _ (.slice _) => IntWidth.beq p.width .isize
@@ -1329,7 +1337,7 @@ mutual
     | .rangeTo p | .rangeFrom p | .range p | .option p => tyHasDynV2 p
     | .recAdt _ defn => tyHasDynV2 defn
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str
-    | .ordering | .enum _ | .recSelf _ | .unsupported => false
+    | .fmtFormatter | .ordering | .enum _ | .recSelf _ | .unsupported => false
 
   /-- Elementwise `tyHasDynV2`. -/
   noncomputable def tyListHasDynV2 : List MirTy → Bool

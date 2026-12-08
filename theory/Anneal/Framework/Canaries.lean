@@ -2254,7 +2254,9 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
                   rw [hDone] at hEndStep
                   cases hEndStep
             | false =>
-              have hStep0 : ∀ w, evalStepV2Choice ep w s0 = .fault .unsupported := fun _ => by
+              have hStep0 : ∀ w, evalStepV2Choice ep w s0 = .fault .unsupported := fun w => by
+                have hNoFmt : Anneal.MirWp.programHasNoFmtWriteStr ep = true := rfl
+                rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt hNoFmt]
                 change evalAssertFailure kind .abort .continue_
                   (extractCallerMemory cm mem0) false false = .fault .unsupported
                 exact hAf (extractCallerMemory cm mem0)

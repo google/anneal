@@ -532,8 +532,9 @@ theorem cloneScalarRef_exec {ty : MirTy} (cm : CallerMemory) (pv : PtrVal)
     change checkValV2 (.ptr pv) (.ref .shared ty) && true = true
     have hCv2 : checkValV2 (.ptr pv) (.ref .shared ty) = true := by
       unfold checkValV2
-      rw [cloneScalarRef_not_unsized hPrim, hPtrW]
-      rfl
+      cases ty with
+      | bool | char | int _ _ => rw [hPtrW]; rfl
+      | _ => cases hPrim
     rw [hCv2]; rfl
   have hRefs : refsValidInMemList (entryMemoryWithCaller cm) [.ref .shared ty]
       [.ptr pv] = true := by

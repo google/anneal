@@ -381,8 +381,8 @@ mutual
     -- A back edge stands for its enclosing binder, whose `defn` is scanned by
     -- the `.recAdt` arm.
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str
-    | .ordering | .enum _ | .ref _ _ | .slice _ | .recSelf _ | .dynTrait _
-    | .dynMetadata _ | .unsupported => false
+    | .fmtFormatter | .ordering | .enum _ | .ref _ _ | .slice _ | .recSelf _
+    | .dynTrait _ | .dynMetadata _ | .unsupported => false
 
   noncomputable def tyListHasRawPtrV2 : List MirTy → Bool
     | [] => false
@@ -406,7 +406,7 @@ mutual
     | .vec elem => tyHasRawPtrTb elem
     | .box pointee => tyHasRawPtrTb pointee
     | .recAdt _ defn => tyHasRawPtrTb defn
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str | .ordering | .enum _
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .fmtFormatter | .unit | .never | .char | .str | .ordering | .enum _
     | .recSelf _ | .dynTrait _ | .dynMetadata _ | .unsupported => false
 
   noncomputable def tyListHasRawPtrTb : List MirTy → Bool
@@ -426,7 +426,7 @@ mutual
     | .rangeTo elem | .rangeFrom elem | .range elem => tyHasHeapHandleTb elem
     | .tuple fs | .struct_ _ fs | .adtEnum _ fs => tyListHasHeapHandleTb fs
     | .recAdt _ defn => tyHasHeapHandleTb defn
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str | .ordering | .enum _
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .fmtFormatter | .unit | .never | .char | .str | .ordering | .enum _
     | .recSelf _ | .dynTrait _ | .dynMetadata _ | .unsupported => false
 
   noncomputable def tyListHasHeapHandleTb : List MirTy → Bool

@@ -1140,10 +1140,19 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _ =>
     execCoreContractOpOutcome m op args dstTy
   | .panicAbort
-  | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _
-  | .unsafeCellGetMut _ | .unsafeCellIntoInner _
-  | .cellNew _ | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _
-  | .cellGetMut _ | .cellIntoInner _ => .fault .unsupported
+  | .unsafeCellNew _
+  | .unsafeCellGet _
+  | .unsafeCellRawGet _
+  | .unsafeCellGetMut _
+  | .unsafeCellIntoInner _
+  | .cellNew _
+  | .cellAsPtr _
+  | .cellGet _
+  | .cellSet _
+  | .cellReplace _
+  | .cellGetMut _
+  | .cellIntoInner _
+  | .fmtWriteStr => .fault .unsupported
 
 /-- Validate the evaluated `&str` argument of `CoreCallOp.panicAbort`
 (`core::panicking::{panic, panic_nounwind}`) against `m`, requiring a single

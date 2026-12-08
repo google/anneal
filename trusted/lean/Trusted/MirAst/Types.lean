@@ -510,6 +510,12 @@ Constructor correspondence:
   (`LangItem::DynMetadata`, `library/core/src/ptr/metadata.rs`, same pin), a
   non-forged symbolic vtable handle carrying reserved provenance `0`
   (Profile v2).
+- `.fmtFormatter` corresponds to `core::fmt::Formatter<'_>`
+  (`library/core/src/fmt/mod.rs:561`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), an opaque layout-less sysroot
+  struct admitted strictly behind `&mut` (`MirTy.ref .mut .fmtFormatter`, an
+  8-byte thin pointer). Owned `Formatter`, `&Formatter`, raw pointers to
+  `Formatter`, and fields/arrays/slices/options of `Formatter` fail closed.
 - `.unsupported` represents all other `TyKind` variants (`f16`, `f128`,
   other `Adt`, `Foreign`, `Pat`, `FnDef`, `FnPtr`, unmodeled `Dynamic`,
   `Closure`, `CoroutineClosure`, `Coroutine`, etc.), causing
@@ -542,6 +548,7 @@ inductive MirTy where
   | float (width : FloatWidth)
   | dynTrait (traitId : Nat)
   | dynMetadata (traitId : Nat)
+  | fmtFormatter
   | unsupported
 
 /-- Return `true` when `ty` is an unsized dynamically-sized MIR type
@@ -647,6 +654,7 @@ mutual
     | .float w₁, .float w₂ => FloatWidth.beq w₁ w₂
     | .dynTrait a, .dynTrait b => Nat.beq a b
     | .dynMetadata a, .dynMetadata b => Nat.beq a b
+    | .fmtFormatter, .fmtFormatter => true
     | .unsupported, .unsupported => true
     | _, _ => false
 

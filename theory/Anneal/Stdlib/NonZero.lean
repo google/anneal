@@ -1463,8 +1463,14 @@ theorem nonZeroNewUncheckedCall_zero_ub (w : IntWidth) (s : Bool)
       { args := [.scalar sv], callerMem := cm } (.fault .undefined) := by
     unfold ReachesResultV2
     rw [hInit]
+    have hNe : evalStepV2 (stdlibProg (nonZeroNewUncheckedCallBody w s))
+        (stdlibState cm 0 0 [.immediate none, .immediate (some (.scalar sv))]) ≠
+        .fault .unsupported := by
+      rw [hStep]; intro h; cases h
     exact ⟨stdlibState cm 0 0 [.immediate none, .immediate (some (.scalar sv))],
-      ReachesV2.refl _, ⟨0, rfl, hStep⟩⟩
+      ReachesV2.refl _,
+      ⟨0, validChoiceV2_zero _ _,
+        by rw [evalStepV2Choice_eq_of_ne_unsupported 0 hNe, hStep]⟩⟩
   exact ⟨hReach, fun hWf => hWf.2 .undefined hReach⟩
 
 /-- `NonZero::<uN/iN>::get` executes cleanly on any valid `NonZero` scalar `sv`,

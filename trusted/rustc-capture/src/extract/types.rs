@@ -777,6 +777,55 @@ pub(super) fn ty_in<'tcx>(
         {
             adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)
         }
+        // `core::fmt::Formatter<'_>`: opaque layout-less sysroot formatting
+        // buffer admitted strictly behind `&mut` (`&mut Formatter<'_>`).
+        // `library/core/src/fmt/mod.rs:561`, `rust-lang/rust`
+        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
+        ty::Adt(adt, args)
+            if adt.is_struct()
+                && args.len() == 1
+                && args[0].as_region().is_some()
+                && core_def_path(tcx, adt.did()).as_deref() == Some("core::fmt::Formatter") =>
+        {
+            Ok(ir::Ty::FmtFormatter)
+        }
+        // `core::fmt::Error`: zero-sized unit struct (`pub struct Error;`)
+        // returned in `core::fmt::Result = Result<(), core::fmt::Error>`,
+        // pinned to the authenticated sysroot `core` crate and lowered to a
+        // layout-verified synthetic ZST struct (`size = 0`, `align = 1`).
+        // `library/core/src/fmt/mod.rs:111`, `rust-lang/rust`
+        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
+        ty::Adt(adt, args)
+            if args.is_empty()
+                && adt.is_struct()
+                && core_def_path(tcx, adt.did()).as_deref() == Some("core::fmt::Error") =>
+        {
+            if !adt.non_enum_variant().fields.is_empty() {
+                return Err(format!(
+                    "core::fmt::Error unexpectedly has fields: {t:?}"
+                ));
+            }
+            let sty = struct_ty_with_args(
+                tcx,
+                t,
+                adt,
+                args,
+                StructIdentity::Synthetic(std_adt_key(t)),
+                visiting,
+            )?;
+            match &sty {
+                ir::Ty::Struct(s)
+                    if s.fields().is_empty()
+                        && s.layout().size() == 0
+                        && s.layout().align_log2() == 0 =>
+                {
+                    Ok(sty)
+                }
+                _ => Err(format!(
+                    "core::fmt::Error layout disagrees with 1-aligned ZST: {t:?}"
+                )),
+            }
+        }
         // `core::convert::Infallible`, the empty enum in `?`'s residuals
         // `Result<Infallible, E>` and `Option<Infallible>`, has no values, as
         // `!` has none.

@@ -256,20 +256,40 @@ private def mkS (defId bb st : Nat) (locs : List LocalSlot)
 
 private inductive DetTerminates (p : Program) : State → Prop where
   | done {s : State} {out : TerminalOut} :
-      evalStepV2Choice p 0 s = .done out → DetTerminates p s
+      evalStepV2 p s = .done out → DetTerminates p s
   | step {s s' : State} :
-      evalStepV2Choice p 0 s = .step s' →
+      evalStepV2 p s = .step s' →
       DetTerminates p s' →
       DetTerminates p s
 
+private theorem local_validChoiceV2_zero (p : Program) (s : State) :
+    ValidChoiceV2 p s 0 := by
+  unfold ValidChoiceV2
+  cases isFmtWriteStrStepV2 p s with
+  | true => exact Or.inl rfl
+  | false => rfl
+
+private theorem local_evalStepV2Choice_eq_of_ne_unsup {p : Program} {s : State}
+    (c : Choice) (hNe : evalStepV2 p s ≠ .fault .unsupported) :
+    evalStepV2Choice p c s = evalStepV2 p s := by
+  unfold evalStepV2Choice
+  cases hEv : evalStepV2 p s with
+  | step _ => rfl
+  | done _ => rfl
+  | fault k =>
+    cases k with
+    | undefined => rfl
+    | unsupported => exact False.elim (hNe hEv)
+
 private theorem det_step_eq {p : Program} {s : State}
     {r₁ r₂ : StepResult State TerminalOut}
-    (h₁ : StepV2 p s r₁) (h₂ : evalStepV2Choice p 0 s = r₂) :
+    (hNe : r₂ ≠ .fault .unsupported)
+    (h₁ : StepV2 p s r₁) (h₂ : evalStepV2 p s = r₂) :
     r₁ = r₂ := by
-  let ⟨c, hc, heq⟩ := h₁
-  have hc0 : c = 0 := hc
-  rw [hc0] at heq
-  rw [← heq, h₂]
+  let ⟨c, _, heq⟩ := h₁
+  have hNe' : evalStepV2 p s ≠ .fault .unsupported := by rw [h₂]; exact hNe
+  rw [local_evalStepV2Choice_eq_of_ne_unsup c hNe', h₂] at heq
+  exact heq.symm
 
 private theorem detTerminates_reaches {p : Program} {s₀ s : State}
     (hR : ReachesV2 p s₀ s) (hT : DetTerminates p s₀) :
@@ -278,21 +298,21 @@ private theorem detTerminates_reaches {p : Program} {s₀ s : State}
   | refl => exact hT
   | tail _ hStep ih =>
     cases ih with
-    | done hD => cases det_step_eq hStep hD
+    | done hD => cases det_step_eq (by intro h; cases h) hStep hD
     | step hS hNext =>
-      cases det_step_eq hStep hS
+      cases det_step_eq (by intro h; cases h) hStep hS
       exact hNext
 
 private theorem wf_of_detTerminates {p : Program} {q : Query}
     {s₀ : State} (hInit : initStateV2 p q = .ok s₀)
     (hT : DetTerminates p s₀) : WellFormedV2 p q := by
-  refine ⟨⟨s₀, hInit, fun _ _ => ⟨0, rfl⟩⟩, fun k hFault => ?_⟩
+  refine ⟨⟨s₀, hInit, fun s _ => ⟨0, local_validChoiceV2_zero p s⟩⟩, fun k hFault => ?_⟩
   unfold ReachesResultV2 at hFault
   rw [hInit] at hFault
   let ⟨s, hR, hSt⟩ := hFault
   cases detTerminates_reaches hR hT with
-  | done hD => cases det_step_eq hSt hD
-  | step hS _ => cases det_step_eq hSt hS
+  | done hD => cases det_step_eq (by intro h; cases h) hSt hD
+  | step hS _ => cases det_step_eq (by intro h; cases h) hSt hS
 
 private theorem body0_steps (cm : CallerMemory) (mem : MemoryState) :
     DetTerminates (entryProgForBody Captured.program 0)
@@ -570,20 +590,40 @@ private def mkS (defId bb st : Nat) (locs : List LocalSlot)
 
 private inductive DetTerminates (p : Program) : State → Prop where
   | done {s : State} {out : TerminalOut} :
-      evalStepV2Choice p 0 s = .done out → DetTerminates p s
+      evalStepV2 p s = .done out → DetTerminates p s
   | step {s s' : State} :
-      evalStepV2Choice p 0 s = .step s' →
+      evalStepV2 p s = .step s' →
       DetTerminates p s' →
       DetTerminates p s
 
+private theorem local_validChoiceV2_zero (p : Program) (s : State) :
+    ValidChoiceV2 p s 0 := by
+  unfold ValidChoiceV2
+  cases isFmtWriteStrStepV2 p s with
+  | true => exact Or.inl rfl
+  | false => rfl
+
+private theorem local_evalStepV2Choice_eq_of_ne_unsup {p : Program} {s : State}
+    (c : Choice) (hNe : evalStepV2 p s ≠ .fault .unsupported) :
+    evalStepV2Choice p c s = evalStepV2 p s := by
+  unfold evalStepV2Choice
+  cases hEv : evalStepV2 p s with
+  | step _ => rfl
+  | done _ => rfl
+  | fault k =>
+    cases k with
+    | undefined => rfl
+    | unsupported => exact False.elim (hNe hEv)
+
 private theorem det_step_eq {p : Program} {s : State}
     {r₁ r₂ : StepResult State TerminalOut}
-    (h₁ : StepV2 p s r₁) (h₂ : evalStepV2Choice p 0 s = r₂) :
+    (hNe : r₂ ≠ .fault .unsupported)
+    (h₁ : StepV2 p s r₁) (h₂ : evalStepV2 p s = r₂) :
     r₁ = r₂ := by
-  let ⟨c, hc, heq⟩ := h₁
-  have hc0 : c = 0 := hc
-  rw [hc0] at heq
-  rw [← heq, h₂]
+  let ⟨c, _, heq⟩ := h₁
+  have hNe' : evalStepV2 p s ≠ .fault .unsupported := by rw [h₂]; exact hNe
+  rw [local_evalStepV2Choice_eq_of_ne_unsup c hNe', h₂] at heq
+  exact heq.symm
 
 private theorem detTerminates_reaches {p : Program} {s₀ s : State}
     (hR : ReachesV2 p s₀ s) (hT : DetTerminates p s₀) :
@@ -592,21 +632,21 @@ private theorem detTerminates_reaches {p : Program} {s₀ s : State}
   | refl => exact hT
   | tail _ hStep ih =>
     cases ih with
-    | done hD => cases det_step_eq hStep hD
+    | done hD => cases det_step_eq (by intro h; cases h) hStep hD
     | step hS hNext =>
-      cases det_step_eq hStep hS
+      cases det_step_eq (by intro h; cases h) hStep hS
       exact hNext
 
 private theorem wf_of_detTerminates {p : Program} {q : Query}
     {s₀ : State} (hInit : initStateV2 p q = .ok s₀)
     (hT : DetTerminates p s₀) : WellFormedV2 p q := by
-  refine ⟨⟨s₀, hInit, fun _ _ => ⟨0, rfl⟩⟩, fun k hFault => ?_⟩
+  refine ⟨⟨s₀, hInit, fun s _ => ⟨0, local_validChoiceV2_zero p s⟩⟩, fun k hFault => ?_⟩
   unfold ReachesResultV2 at hFault
   rw [hInit] at hFault
   let ⟨s, hR, hSt⟩ := hFault
   cases detTerminates_reaches hR hT with
-  | done hD => cases det_step_eq hSt hD
-  | step hS _ => cases det_step_eq hSt hS
+  | done hD => cases det_step_eq (by intro h; cases h) hSt hD
+  | step hS _ => cases det_step_eq (by intro h; cases h) hSt hS
 
 private theorem div_steps (cm : CallerMemory) (mem : MemoryState) :
     DetTerminates (entryProgForBody Captured.program 0)

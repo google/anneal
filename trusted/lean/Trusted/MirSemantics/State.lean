@@ -756,8 +756,8 @@ mutual
     | .vec _ => true
     -- A back edge is under a `Box` or `Vec` of its binder, already counted.
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
-    | .ordering | .enum _ | .rawPtr _ _ | .slice _ | .str | .recSelf _
-    | .dynTrait _ | .dynMetadata _
+    | .ordering | .enum _ | .rawPtr _ _ | .slice _ | .str | .fmtFormatter
+    | .recSelf _ | .dynTrait _ | .dynMetadata _
     | .unsupported => false
 
   noncomputable def tyListHasRefV2 : List MirTy → Bool

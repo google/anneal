@@ -810,13 +810,15 @@ fn exclude_trait_keeps_unsafe_and_asm_items_required() {
         "<S as core::fmt::Display>::fmt",
     );
 
-    // A user-written `unsafe` block keeps the method required.
+    // A user-written `unsafe` block keeps the method required (here it then
+    // fails closed on the unsupported `Formatter::debug_struct` call rather
+    // than being excluded).
     let unsafe_block = Capture::new(
         b"pub enum S { A }\n\
           impl core::fmt::Debug for S {\n\
               fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {\n\
                   let _ = unsafe { core::mem::transmute::<u8, i8>(1) };\n\
-                  f.write_str(\"s\")\n\
+                  f.debug_struct(\"S\").finish()\n\
               }\n\
           }\n\
           pub fn zero() -> u64 { 0 }\n",

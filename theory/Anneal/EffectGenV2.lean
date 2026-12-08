@@ -1824,13 +1824,13 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     | ptrIsAligned _ _ | ptrReadUnaligned _ _
     | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
     | ptrCopyFromNonoverlapping _
-    | nonNullNewUnchecked _
-    | ptrCast _
     | ptrRead _ _
     | ptrWrite _
     | ptrCopy _ _
     | ptrCopyFrom _
     | ptrSwap _
+    | nonNullNewUnchecked _
+    | ptrCast _
     | sliceAsPtr _
     | sliceAsMutPtr _
     | sliceFromRawParts _
@@ -1846,7 +1846,8 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     | cellSet _
     | cellReplace _
     | cellGetMut _
-    | cellIntoInner _ =>
+    | cellIntoInner _
+    | fmtWriteStr =>
       cases dst with
       | mk k projs => cases projs <;> cases tgt <;> (intro hOk; cases hOk)
     | _ =>

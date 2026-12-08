@@ -143,7 +143,7 @@ private theorem checkValV2_ref_ptr_inv {reqMut : Mutability} {pt : MirTy}
         cases hW : IntWidth.beq pw .isize with
         | false =>
           rw [hW] at h
-          cases h
+          cases reqMut <;> cases h
         | true =>
           have hEqW : pw = .isize := by cases pw <;> first | rfl | cases hW
           exact ⟨⟨aid, off, pw⟩, rfl, hEqW⟩

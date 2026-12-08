@@ -1192,8 +1192,14 @@ theorem profileV2_panic_abort_preserves_callerMem :
               (.fault .unsupported) := by
           dsimp only [ReachesResultV2]
           rw [h_i]
-          exact ⟨s1, ReachesV2.tail (ReachesV2.refl s0) ⟨0, rfl, h_s0⟩,
-            0, rfl, h_run⟩
+          have h_noFmt :
+              Anneal.MirWp.programHasNoFmtWriteStr (progV2AbortMut msg oc) = true := rfl
+          exact ⟨s1,
+            ReachesV2.tail (ReachesV2.refl s0)
+              ⟨0, Anneal.MirWp.validChoiceV2_zero _ _,
+                by rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt h_noFmt, h_s0]⟩,
+            0, Anneal.MirWp.validChoiceV2_zero _ _,
+            by rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt h_noFmt, h_run]⟩
         exact ⟨h_reach, fun h_wf => h_wf.2 .unsupported h_reach⟩
   refine ⟨?_, ?_, ?_, ?_⟩
   · have h_m := h_ab .boundsCheck false rfl

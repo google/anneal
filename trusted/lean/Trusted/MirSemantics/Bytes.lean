@@ -993,7 +993,9 @@ mutual
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
   noncomputable def decodeValV2 (endian : TargetEndian) :
       MirTy → List AllocByte → Except FaultKind (Option Val)
-  | .ref .mut .str, _ => .error .unsupported
+    | .ref .mut .str, _ => .error .unsupported
+    | .ref .shared .fmtFormatter, _ | .rawPtr _ .fmtFormatter, _ =>
+      .error .unsupported
     | .rawPtr _ pt, bytes => decodePtrLikeV2 endian pt bytes
     | .ref _ pt, bytes => decodePtrLikeV2 endian pt bytes
     | .rangeTo (.int .isize false), bytes =>
@@ -2059,6 +2061,22 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
           .error .undefined
         else
           .ok ()
+  | .fmtFormatter, .ptr p =>
+    if !Mutability.beq reqMut .mut then
+      .error .unsupported
+    else
+      match p.allocId with
+      | none => .error .undefined
+      | some aid =>
+        match findAllocation aid m.allocations with
+        | none => .error .undefined
+        | some a =>
+          if !a.live || !isInBounds a p.offsetBytes.toNat 1 ||
+              !Mutability.beq a.mutability .mut then
+            .error .undefined
+          else
+            .ok ()
+  | .fmtFormatter, _ => .error .unsupported
   | .ref .shared (.int w s), .ptr p =>
     if !Mutability.beq reqMut .shared then
       .error .unsupported
@@ -2407,6 +2425,10 @@ mutual
       match p.allocId with
       | some aid =>
         [(Mutability.beq reqMut .mut, aid, p.offsetBytes.toNat, len.toNat)]
+      | none => []
+    | .ref .mut .fmtFormatter, .ptr p =>
+      match p.allocId with
+      | some aid => [(true, aid, p.offsetBytes.toNat, 1)]
       | none => []
     | .ref reqMut pt, .ptr p =>
       match layoutOfTyV2 pt, p.allocId with
@@ -2923,6 +2945,10 @@ mutual
       | .ref reqMut .str, .slicePtr p _ =>
         match p.allocId with
         | some aid => some [(Mutability.beq reqMut .mut, some aid, [])]
+        | none => some []
+      | .ref .mut .fmtFormatter, .ptr p =>
+        match p.allocId with
+        | some aid => some [(true, some aid, [])]
         | none => some []
       | .ref reqMut pt, .ptr p =>
         let isMut := Mutability.beq reqMut .mut

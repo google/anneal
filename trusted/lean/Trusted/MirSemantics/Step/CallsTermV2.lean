@@ -1451,11 +1451,102 @@ noncomputable def evalStepV2 (p : Program) (s : State) :
             .fault .unsupported
   | [] => .fault .unsupported
 
-/-- Choice-indexed wrapper for Profile v2 deterministic small-step
-evaluation. -/
-noncomputable def evalStepV2Choice (p : Program) (_c : Choice) (s : State) :
+/-- Extract the payload of a returning `CoreCallOp.fmtWriteStr` terminator. -/
+noncomputable def fmtWriteStrTerm? :
+    TerminatorKind → Option (List Operand × Place × BasicBlockId × UnwindAction)
+  | .coreCall .fmtWriteStr args dst (some target) unwind =>
+    some (args, dst, target, unwind)
+  | _ => none
+
+/-- Whether state `s` is positioned at a returning `CoreCallOp.fmtWriteStr`
+terminator, where Profile v2 branches demonically across `c ∈ {0, 1, 2}`
+(`ValidChoiceV2`). -/
+noncomputable def isFmtWriteStrStepV2 (p : Program) (s : State) : Bool :=
+  match s.frames with
+  | frame :: _ =>
+    match activeFrameBody p frame with
+    | none => false
+    | some body =>
+      match getElem? body.basicBlocks frame.blockIdx with
+      | none => false
+      | some bb =>
+        if Nat.beq frame.stmtIdx bb.statements.length then
+          (fmtWriteStrTerm? bb.terminator).isSome
+        else
+          false
+  | [] => false
+
+/-- Admissible demonic choice predicate for Profile v2 small-step transitions
+(`StepV2` / `WellFormedV2`): deterministic (`c = 0`) at every state except a
+returning `CoreCallOp.fmtWriteStr` terminator, where `c ∈ {0, 1, 2}` models
+`Ok(())`, `Err(core::fmt::Error)`, and an underlying `<dyn fmt::Write>` panic
+respectively. Always inhabited by `c = 0`. -/
+noncomputable def ValidChoiceV2 (p : Program) (s : State) (c : Choice) : Prop :=
+  if isFmtWriteStrStepV2 p s = true then
+    c = 0 ∨ c = 1 ∨ c = 2
+  else
+    c = 0
+
+/-- Execute a returning `CoreCallOp.fmtWriteStr` terminator at demonic choice
+`c : Choice`, validating `&mut Formatter`, `&str` (including UTF-8), and the
+`Result<(), core::fmt::Error>` destination before branching on `c`. -/
+noncomputable def evalFmtWriteStrStepV2 (body : Body) (frame : FrameState)
+    (mem : MemoryState) (callerMem : CallerMemory)
+    (panicStrategy : PanicStrategy) (hasLocalPanicHandler : Bool)
+    (args : List Operand) (dst : Place) (target : BasicBlockId)
+    (unwind : UnwindAction) (c : Choice) : StepResult State TerminalOut :=
+  if !dst.projection.isEmpty ||
+      !coreCallOperandsAdmittedV2 frame.locals .fmtWriteStr args dst then
+    .fault .unsupported
+  else
+    match getElem? body.locals dst.localId with
+    | none => .fault .unsupported
+    | some dstTy =>
+      match evalArgOperandsV2 body.locals frame.locals mem args with
+      | .error k => .fault k
+      | .ok (typedArgs, locals1, mem1) =>
+        match getElem? locals1 dst.localId with
+        | none => .fault .unsupported
+        | some .dead => .fault .undefined
+        | some _ =>
+          match execFmtWriteStrOutcome mem1 typedArgs dstTy c with
+          | .fault k => .fault k
+          | .panicked =>
+            evalCorePanicAbort panicStrategy unwind
+              (extractCallerMemory callerMem mem1) hasLocalPanicHandler
+          | .ok resVal mem2 =>
+            match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
+            | .error k => .fault k
+            | .ok (locals2, mem3) =>
+              jumpToBlock { frame with locals := locals2 } mem3 callerMem target
+
+/-- Choice-indexed Profile v2 small-step evaluator: dispatches returning
+`CoreCallOp.fmtWriteStr` terminators through `evalFmtWriteStrStepV2` at choice
+`c` (when deterministic `evalStepV2` fails closed with `.fault .unsupported`)
+and agrees with deterministic `evalStepV2` on every other state. -/
+noncomputable def evalStepV2Choice (p : Program) (c : Choice) (s : State) :
     StepResult State TerminalOut :=
-  evalStepV2 p s
+  match evalStepV2 p s with
+  | .fault .unsupported =>
+    match s.frames with
+    | frame :: callers =>
+      match activeFrameBody p frame with
+      | some body =>
+        match getElem? body.basicBlocks frame.blockIdx with
+        | some bb =>
+          if Nat.beq frame.stmtIdx bb.statements.length then
+            match fmtWriteStrTerm? bb.terminator with
+            | some (args, dst, target, unwind) =>
+              attachCallers callers
+                (evalFmtWriteStrStepV2 body frame s.mem s.callerMem
+                  p.panicStrategy p.hasLocalPanicHandler args dst target unwind c)
+            | none => .fault .unsupported
+          else
+            .fault .unsupported
+        | none => .fault .unsupported
+      | none => .fault .unsupported
+    | [] => .fault .unsupported
+  | other => other
 
 
 /-! ### Cluster: CallsTermV2 — Tree Borrows Call & Terminator Hooks -/

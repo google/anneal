@@ -278,12 +278,15 @@ theorem decodeValV2_encodeValV2_unit :
 
 private theorem decodeValV2_ptrLike_of_not_unsized
     (isRef : Bool) (mutab : Mutability) {pt : MirTy}
-    (hUnsized : isUnsizedTy pt = false) (bs : List AllocByte) :
+    (hUnsized : isUnsizedTy pt = false)
+    (hNotFmt : MirTy.beq pt .fmtFormatter = false := by rfl)
+    (bs : List AllocByte) :
     decodeValV2 profileV2TargetEndian
       (if isRef then MirTy.ref mutab pt else MirTy.rawPtr mutab pt) bs =
     decodePtrLikeV2 profileV2TargetEndian pt bs := by
   cases pt with
   | str | dynTrait _ => cases hUnsized
+  | fmtFormatter => cases hNotFmt
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
   | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
@@ -295,7 +298,8 @@ and `.ref` with sized pointee). -/
 theorem decodeValV2_encodeValV2_ptr {isRef : Bool} {mutab : Mutability}
     {pt : MirTy} {p : PtrVal}
     (hUnsized : isUnsizedTy pt = false)
-    (hW : p.width = .isize) :
+    (hW : p.width = .isize)
+    (hNotFmt : MirTy.beq pt .fmtFormatter = false := by rfl) :
     let ty := if isRef then MirTy.ref mutab pt else MirTy.rawPtr mutab pt
     ∃ bs : List AllocByte,
       encodeValV2 profileV2TargetEndian ty (.ptr p) = .ok bs ∧
@@ -308,10 +312,17 @@ theorem decodeValV2_encodeValV2_ptr {isRef : Bool} {mutab : Mutability}
   have hBsLen : bs.length = 8 := by
     change (raw.map _).length = 8; rw [list_len_map, hRawLen]
   have hChk : checkValV2 (.ptr p) ty = true := by
-    cases isRef <;>
-      (dsimp only [ty]
-       exact show (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true from by
-         rw [hUnsized, hW]; rfl)
+    cases isRef with
+    | false =>
+      dsimp only [ty]
+      change (!MirTy.beq pt .fmtFormatter && !isUnsizedTy pt &&
+        IntWidth.beq p.width .isize) = true
+      rw [hNotFmt, hUnsized, hW]; rfl
+    | true =>
+      dsimp only [ty]
+      change (!(MirTy.beq pt .fmtFormatter && Mutability.beq mutab .shared) &&
+        !isUnsizedTy pt && IntWidth.beq p.width .isize) = true
+      rw [hNotFmt, hUnsized, hW]; rfl
   have hEnc : encodeValV2 profileV2TargetEndian ty (.ptr p) = .ok bs := by
     cases isRef
     · have hChk' : checkValV2 (.ptr p) (.rawPtr mutab pt) = true := hChk
@@ -353,7 +364,7 @@ theorem decodeValV2_encodeValV2_ptr {isRef : Bool} {mutab : Mutability}
     | mk a o w =>
       dsimp only at hW; subst hW; rfl
   dsimp only [ty]
-  rw [decodeValV2_ptrLike_of_not_unsized isRef mutab hUnsized bs]
+  rw [decodeValV2_ptrLike_of_not_unsized isRef mutab hUnsized hNotFmt bs]
   exact hDecInner
 
 end Anneal.MirSymExec.V2

@@ -1742,6 +1742,11 @@ private theorem numAlign_assign_local_rvalue_fault {body : Body}
   dsimp only
   rw [hVt, hRv]
 
+private theorem numAlign_stepV2_of_eval_step {p : Program} {s s' : State}
+    (h : evalStepV2 p s = .step s') : StepV2 p s (.step s') :=
+  ⟨0, validChoiceV2_zero p s, by
+    rw [evalStepV2Choice_eq_of_ne_unsupported 0 (by rw [h]; intro hc; cases hc), h]⟩
+
 private theorem numAlign_ub_of_reaches {body : Body} {q : Query} {s0 s : State}
     (hInit : initStateV2 (stdlibProg body) q = .ok s0)
     (hReach : ReachesV2 (stdlibProg body) s0 s)
@@ -1751,7 +1756,10 @@ private theorem numAlign_ub_of_reaches {body : Body} {q : Query} {s0 s : State}
   have hRes : ReachesResultV2 (stdlibProg body) q (.fault .undefined) := by
     unfold ReachesResultV2
     rw [hInit]
-    exact ⟨s, hReach, ⟨0, rfl, hFault⟩⟩
+    have hNe : evalStepV2 (stdlibProg body) s ≠ .fault .unsupported := by
+      rw [hFault]; intro h; cases h
+    exact ⟨s, hReach, ⟨0, validChoiceV2_zero _ _,
+      by rw [evalStepV2Choice_eq_of_ne_unsupported 0 hNe, hFault]⟩⟩
   exact ⟨hRes, fun hWf => hWf.2 .undefined hRes⟩
 
 private theorem evalBinOp_addWithOverflow_uint_all {w : IntWidth}
@@ -3021,7 +3029,10 @@ theorem uintNextMultipleOf_overflow_ub (w : IntWidth) (cm : CallerMemory)
         (evalBinOp_addUnchecked_uint_ub hA (checkValV2_mkUint w _) hSumOvf))
   have hReach : ReachesV2 (stdlibProg (uintNextMultipleOfBody w)) s0 s4 :=
     .tail (.tail (.tail (.tail (.refl s0)
-      ⟨0, rfl, hStep0⟩) ⟨0, rfl, hStep1⟩) ⟨0, rfl, hStep2⟩) ⟨0, rfl, hStep3⟩
+      (numAlign_stepV2_of_eval_step hStep0))
+      (numAlign_stepV2_of_eval_step hStep1))
+      (numAlign_stepV2_of_eval_step hStep2))
+      (numAlign_stepV2_of_eval_step hStep3)
   exact numAlign_ub_of_reaches hInit hReach hFault
 
 /-! ## `zerocopy`-Style Alignment & Padding Execution Proofs -/
@@ -3622,8 +3633,11 @@ theorem alignPaddingInfo_overflow_ub (cm : CallerMemory)
           (checkValV2_mkUint .isize _) hSumOvf))
   have hReach : ReachesV2 (stdlibProg alignPaddingInfoBody) s0 s5 :=
     .tail (.tail (.tail (.tail (.tail (.refl s0)
-      ⟨0, rfl, hStep0⟩) ⟨0, rfl, hStep1⟩) ⟨0, rfl, hStep2⟩)
-      ⟨0, rfl, hStep3⟩) ⟨0, rfl, hStep4⟩
+      (numAlign_stepV2_of_eval_step hStep0))
+      (numAlign_stepV2_of_eval_step hStep1))
+      (numAlign_stepV2_of_eval_step hStep2))
+      (numAlign_stepV2_of_eval_step hStep3))
+      (numAlign_stepV2_of_eval_step hStep4)
   exact numAlign_ub_of_reaches hInit hReach hFault
 
 /-! ## Explicit `u32`, `u64`, `usize`, and `u128` Specializations -/

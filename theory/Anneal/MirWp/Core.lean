@@ -481,11 +481,196 @@ theorem ReachesV2.head {p : Program} {s₁ s₂ s₃ : State}
   | refl => exact ReachesV2.tail (ReachesV2.refl s₁) h_first
   | tail _ h_last ih => exact ReachesV2.tail ih h_last
 
+/-- Whether every basic block of every body in `p` contains no returning
+`CoreCallOp.fmtWriteStr` terminator, making `StepV2` everywhere
+deterministic. -/
+@[expose] noncomputable def programHasNoFmtWriteStr (p : Program) : Bool :=
+  p.bodies.all (fun b =>
+    b.basicBlocks.all (fun bb => (fmtWriteStrTerm? bb.terminator).isNone))
+
+/-- Choice `0` is always admissible under `ValidChoiceV2`. -/
+theorem validChoiceV2_zero (p : Program) (s : State) : ValidChoiceV2 p s 0 := by
+  unfold ValidChoiceV2
+  cases isFmtWriteStrStepV2 p s with
+  | true => exact Or.inl rfl
+  | false => rfl
+
+private theorem list_all_getElem {α : Type} {f : α → Bool} :
+    ∀ {xs : List α} {i : Nat} {x : α},
+      xs.all f = true → Trusted.MirSemantics.getElem? xs i = some x → f x = true
+  | [], _, _, _, hGet => by cases hGet
+  | a :: xs, 0, x, hAll, hGet => by
+    cases hGet
+    cases hFa : f a with
+    | true => rfl
+    | false =>
+      change (f a && xs.all f) = true at hAll
+      rw [hFa] at hAll
+      cases hAll
+  | a :: xs, i + 1, x, hAll, hGet => by
+    change (f a && xs.all f) = true at hAll
+    cases hFa : f a with
+    | false => rw [hFa] at hAll; cases hAll
+    | true =>
+      rw [hFa] at hAll
+      exact list_all_getElem hAll hGet
+
+/-- When `programHasNoFmtWriteStr p = true`, `isFmtWriteStrStepV2 p s = false`
+for every state `s`. -/
+theorem isFmtWriteStrStepV2_false_of_noFmt {p : Program}
+    (hNoFmt : programHasNoFmtWriteStr p = true) (s : State) :
+    isFmtWriteStrStepV2 p s = false := by
+  unfold isFmtWriteStrStepV2
+  cases hFrames : s.frames with
+  | nil => rfl
+  | cons frame callers =>
+    dsimp only
+    cases hBody : activeFrameBody p frame with
+    | none => rfl
+    | some body =>
+      dsimp only
+      cases hBb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx with
+      | none => rfl
+      | some bb =>
+        dsimp only
+        cases hIdx : Nat.beq frame.stmtIdx bb.statements.length with
+        | false => rfl
+        | true =>
+          cases hSys : frame.sysrootOp? with
+          | some op =>
+            unfold activeFrameBody at hBody
+            rw [hSys] at hBody
+            cases hBody
+            cases hBbIdx : frame.blockIdx with
+            | zero =>
+              rw [hBbIdx] at hBb
+              unfold sysrootNumBody at hBb
+              cases op <;> cases hBb <;> rfl
+            | succ _ =>
+              rw [hBbIdx] at hBb
+              unfold sysrootNumBody at hBb
+              cases op <;> cases hBb
+          | none =>
+            unfold activeFrameBody at hBody
+            rw [hSys] at hBody
+            have hBAll := list_all_getElem hNoFmt hBody
+            have hBbOk := list_all_getElem hBAll hBb
+            cases hTerm : fmtWriteStrTerm? bb.terminator with
+            | none => rfl
+            | some _ =>
+              rw [hTerm] at hBbOk
+              cases hBbOk
+
+/-- When `programHasNoFmtWriteStr p = true`, `evalStepV2Choice` agrees with
+`evalStepV2` on every state and choice. -/
+theorem evalStepV2Choice_eq_of_noFmt {p : Program}
+    (hNoFmt : programHasNoFmtWriteStr p = true) (c : Choice) (s : State) :
+    evalStepV2Choice p c s = evalStepV2 p s := by
+  have hFalse := isFmtWriteStrStepV2_false_of_noFmt hNoFmt s
+  unfold evalStepV2Choice
+  cases hEv : evalStepV2 p s with
+  | step _ => rfl
+  | done _ => rfl
+  | fault k =>
+    cases k with
+    | undefined => rfl
+    | unsupported =>
+      dsimp only
+      unfold isFmtWriteStrStepV2 at hFalse
+      cases hFrames : s.frames with
+      | nil => rfl
+      | cons frame callers =>
+        rw [hFrames] at hFalse
+        dsimp only at hFalse
+        dsimp only
+        cases hBody : activeFrameBody p frame with
+        | none => rfl
+        | some body =>
+          rw [hBody] at hFalse
+          dsimp only at hFalse
+          dsimp only
+          cases hBb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx with
+          | none => rfl
+          | some bb =>
+            rw [hBb] at hFalse
+            dsimp only at hFalse
+            dsimp only
+            cases hIdx : Nat.beq frame.stmtIdx bb.statements.length with
+            | false => rfl
+            | true =>
+              rw [hIdx] at hFalse
+              cases hTerm : fmtWriteStrTerm? bb.terminator with
+              | none => rfl
+              | some _ =>
+                rw [hTerm] at hFalse
+                cases hFalse
+
+/-- When `evalStepV2 p s ≠ .fault .unsupported`, `evalStepV2Choice p c s` equals
+`evalStepV2 p s` for every choice `c`. -/
+theorem evalStepV2Choice_eq_of_ne_unsupported {p : Program} {s : State}
+    (c : Choice) (hNe : evalStepV2 p s ≠ .fault .unsupported) :
+    evalStepV2Choice p c s = evalStepV2 p s := by
+  unfold evalStepV2Choice
+  cases hEv : evalStepV2 p s with
+  | step _ => rfl
+  | done _ => rfl
+  | fault k =>
+    cases k with
+    | undefined => rfl
+    | unsupported => exact False.elim (hNe hEv)
+
+/-- If `evalStepV2 p s ≠ .fault .unsupported`, then any `StepV2 p s r` equals
+`evalStepV2 p s`. -/
+theorem stepV2_eq_of_evalStepV2_ne_unsupported {p : Program} {s : State}
+    {r : StepResult State TerminalOut}
+    (hNe : evalStepV2 p s ≠ .fault .unsupported) (hStep : StepV2 p s r) :
+    r = evalStepV2 p s := by
+  let ⟨c, _, hEval⟩ := hStep
+  rw [← hEval]
+  exact evalStepV2Choice_eq_of_ne_unsupported c hNe
+
+/-- If `evalStepV2 p s ≠ .fault .unsupported`, `evalStepV2 p s` is a valid
+`StepV2` transition (witnessed by `c = 0`). -/
+theorem stepV2_of_evalStepV2_ne_unsupported {p : Program} {s : State}
+    (hNe : evalStepV2 p s ≠ .fault .unsupported) :
+    StepV2 p s (evalStepV2 p s) :=
+  ⟨0, validChoiceV2_zero p s, evalStepV2Choice_eq_of_ne_unsupported 0 hNe⟩
+
 /-- Any state reachable via `ReachesV2` preserves `execOutcomeStateV2` at some
-positive remaining fuel. -/
+positive remaining fuel whenever `onFault` excludes `.unsupported`. -/
 theorem execOutcomeStateV2_of_reaches
     {p : Program} {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop}
     {s₁ s₂ : State} {fuel : Nat}
+    (h_exec : execOutcomeStateV2 p onDone onFault fuel s₁)
+    (h_reach : ReachesV2 p s₁ s₂)
+    (h_no_unsup : ¬ onFault .unsupported) :
+    ∃ fuel', execOutcomeStateV2 p onDone onFault fuel' s₂ := by
+  induction h_reach with
+  | refl => exact ⟨fuel, h_exec⟩
+  | @tail sMid sNext _ h_step ih =>
+    let ⟨fuel₁, h_e₁⟩ := ih
+    cases fuel₁ with
+    | zero => exact False.elim h_e₁
+    | succ fuel₂ =>
+      change (match evalStepV2 p sMid with
+        | .step st' => execOutcomeStateV2 p onDone onFault fuel₂ st'
+        | .done out => onDone out
+        | .fault k => onFault k) at h_e₁
+      have h_ne : evalStepV2 p sMid ≠ .fault .unsupported := by
+        intro hU
+        rw [hU] at h_e₁
+        exact h_no_unsup h_e₁
+      have h_eval' : evalStepV2 p sMid = .step sNext :=
+        (stepV2_eq_of_evalStepV2_ne_unsupported h_ne h_step).symm
+      rw [h_eval'] at h_e₁
+      exact ⟨fuel₂, h_e₁⟩
+
+/-- `execOutcomeStateV2_of_reaches` for arbitrary `onFault` when
+`programHasNoFmtWriteStr p = true`. -/
+theorem execOutcomeStateV2_of_reaches_of_noFmt
+    {p : Program} {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop}
+    {s₁ s₂ : State} {fuel : Nat}
+    (h_noFmt : programHasNoFmtWriteStr p = true)
     (h_exec : execOutcomeStateV2 p onDone onFault fuel s₁)
     (h_reach : ReachesV2 p s₁ s₂) :
     ∃ fuel', execOutcomeStateV2 p onDone onFault fuel' s₂ := by
@@ -497,20 +682,21 @@ theorem execOutcomeStateV2_of_reaches
     | zero => exact False.elim h_e₁
     | succ fuel₂ =>
       let ⟨c, _, h_eval⟩ := h_step
-      have h_eval' : evalStepV2 p sMid = .step sNext := h_eval
+      rw [evalStepV2Choice_eq_of_noFmt h_noFmt c sMid] at h_eval
       change (match evalStepV2 p sMid with
         | .step st' => execOutcomeStateV2 p onDone onFault fuel₂ st'
         | .done out => onDone out
         | .fault k => onFault k) at h_e₁
-      rw [h_eval'] at h_e₁
+      rw [h_eval] at h_e₁
       exact ⟨fuel₂, h_e₁⟩
 
-/-- Every state satisfying `execOutcomeStateV2` reaches a terminal `.done` or
-`.fault` step within `fuel` steps. -/
+/-- Every state satisfying `execOutcomeStateV2` (with `¬ onFault .unsupported`)
+reaches a terminal `.done` or `.fault` step within `fuel` steps. -/
 theorem exists_terminal_of_execOutcomeStateV2
     {p : Program} {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop}
     {fuel : Nat} {s : State}
-    (h_exec : execOutcomeStateV2 p onDone onFault fuel s) :
+    (h_exec : execOutcomeStateV2 p onDone onFault fuel s)
+    (h_no_unsup : ¬ onFault .unsupported) :
     ∃ s_end res, ReachesV2 p s s_end ∧ StepV2 p s_end res ∧
       match res with
       | .step _ => False
@@ -526,19 +712,90 @@ theorem exists_terminal_of_execOutcomeStateV2
     cases h_eval : evalStepV2 p s with
     | step s' =>
       rw [h_eval] at h_exec
+      have h_ne : evalStepV2 p s ≠ .fault .unsupported := by rw [h_eval]; intro h; cases h
+      have h_st : StepV2 p s (.step s') := by
+        rw [← h_eval]; exact stepV2_of_evalStepV2_ne_unsupported h_ne
       let ⟨s_end, res, h_reach, h_term, h_res⟩ := ih h_exec
-      exact ⟨s_end, res, ReachesV2.head ⟨0, rfl, h_eval⟩ h_reach, h_term, h_res⟩
+      exact ⟨s_end, res, ReachesV2.head h_st h_reach, h_term, h_res⟩
     | done out =>
       rw [h_eval] at h_exec
-      exact ⟨s, .done out, ReachesV2.refl s, ⟨0, rfl, h_eval⟩, h_exec⟩
+      have h_ne : evalStepV2 p s ≠ .fault .unsupported := by rw [h_eval]; intro h; cases h
+      have h_st : StepV2 p s (.done out) := by
+        rw [← h_eval]; exact stepV2_of_evalStepV2_ne_unsupported h_ne
+      exact ⟨s, .done out, ReachesV2.refl s, h_st, h_exec⟩
     | fault k =>
       rw [h_eval] at h_exec
-      exact ⟨s, .fault k, ReachesV2.refl s, ⟨0, rfl, h_eval⟩, h_exec⟩
+      cases k with
+      | unsupported => exact False.elim (h_no_unsup h_exec)
+      | undefined =>
+        have h_ne : evalStepV2 p s ≠ .fault .unsupported := by rw [h_eval]; intro h; cases h
+        have h_st : StepV2 p s (.fault .undefined) := by
+          rw [← h_eval]; exact stepV2_of_evalStepV2_ne_unsupported h_ne
+        exact ⟨s, .fault .undefined, ReachesV2.refl s, h_st, h_exec⟩
 
-/-- No state satisfying `execOutcomeStateV2` admits an infinite `StepV2`
-trace. -/
+/-- `exists_terminal_of_execOutcomeStateV2` for arbitrary `onFault` when
+`programHasNoFmtWriteStr p = true`. -/
+theorem exists_terminal_of_execOutcomeStateV2_of_noFmt
+    {p : Program} {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop}
+    {fuel : Nat} {s : State}
+    (h_noFmt : programHasNoFmtWriteStr p = true)
+    (h_exec : execOutcomeStateV2 p onDone onFault fuel s) :
+    ∃ s_end res, ReachesV2 p s s_end ∧ StepV2 p s_end res ∧
+      match res with
+      | .step _ => False
+      | .done out => onDone out
+      | .fault k => onFault k := by
+  induction fuel generalizing s with
+  | zero => exact False.elim h_exec
+  | succ f ih =>
+    change (match evalStepV2 p s with
+      | .step st' => execOutcomeStateV2 p onDone onFault f st'
+      | .done out => onDone out
+      | .fault k => onFault k) at h_exec
+    have h_step0 : StepV2 p s (evalStepV2 p s) :=
+      ⟨0, validChoiceV2_zero p s, evalStepV2Choice_eq_of_noFmt h_noFmt 0 s⟩
+    cases h_eval : evalStepV2 p s with
+    | step s' =>
+      rw [h_eval] at h_exec h_step0
+      let ⟨s_end, res, h_reach, h_term, h_res⟩ := ih h_exec
+      exact ⟨s_end, res, ReachesV2.head h_step0 h_reach, h_term, h_res⟩
+    | done out =>
+      rw [h_eval] at h_exec h_step0
+      exact ⟨s, .done out, ReachesV2.refl s, h_step0, h_exec⟩
+    | fault k =>
+      rw [h_eval] at h_exec h_step0
+      exact ⟨s, .fault k, ReachesV2.refl s, h_step0, h_exec⟩
+
+/-- No state satisfying `execOutcomeStateV2` (with `¬ onFault .unsupported`)
+admits an infinite `StepV2` trace. -/
 theorem not_infinite_trace_of_execOutcomeStateV2
-    {p : Program} {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop} :
+    {p : Program} {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop}
+    (h_no_unsup : ¬ onFault .unsupported) :
+    ∀ {fuel : Nat} (trace : Nat → State),
+      execOutcomeStateV2 p onDone onFault fuel (trace 0) →
+      (∀ n : Nat, StepV2 p (trace n) (.step (trace (n + 1)))) →
+      False
+  | 0, _, h_exec, _ => h_exec
+  | fuel + 1, trace, h_exec, h_steps => by
+    change (match evalStepV2 p (trace 0) with
+      | .step st' => execOutcomeStateV2 p onDone onFault fuel st'
+      | .done out => onDone out
+      | .fault k => onFault k) at h_exec
+    have h_ne : evalStepV2 p (trace 0) ≠ .fault .unsupported := by
+      intro hU
+      rw [hU] at h_exec
+      exact h_no_unsup h_exec
+    have h_eval' : evalStepV2 p (trace 0) = .step (trace 1) :=
+      (stepV2_eq_of_evalStepV2_ne_unsupported h_ne (h_steps 0)).symm
+    rw [h_eval'] at h_exec
+    exact not_infinite_trace_of_execOutcomeStateV2 h_no_unsup
+      (fun n => trace (n + 1)) h_exec (fun n => h_steps (n + 1))
+
+/-- `not_infinite_trace_of_execOutcomeStateV2` for arbitrary `onFault` when
+`programHasNoFmtWriteStr p = true`. -/
+theorem not_infinite_trace_of_execOutcomeStateV2_of_noFmt
+    {p : Program} {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop}
+    (h_noFmt : programHasNoFmtWriteStr p = true) :
     ∀ {fuel : Nat} (trace : Nat → State),
       execOutcomeStateV2 p onDone onFault fuel (trace 0) →
       (∀ n : Nat, StepV2 p (trace n) (.step (trace (n + 1)))) →
@@ -546,14 +803,14 @@ theorem not_infinite_trace_of_execOutcomeStateV2
   | 0, _, h_exec, _ => h_exec
   | fuel + 1, trace, h_exec, h_steps => by
     let ⟨c, _, h_eval⟩ := h_steps 0
-    have h_eval' : evalStepV2 p (trace 0) = .step (trace 1) := h_eval
+    rw [evalStepV2Choice_eq_of_noFmt h_noFmt c (trace 0)] at h_eval
     change (match evalStepV2 p (trace 0) with
       | .step st' => execOutcomeStateV2 p onDone onFault fuel st'
       | .done out => onDone out
       | .fault k => onFault k) at h_exec
-    rw [h_eval'] at h_exec
-    exact not_infinite_trace_of_execOutcomeStateV2 (fun n => trace (n + 1))
-      h_exec (fun n => h_steps (n + 1))
+    rw [h_eval] at h_exec
+    exact not_infinite_trace_of_execOutcomeStateV2_of_noFmt h_noFmt
+      (fun n => trace (n + 1)) h_exec (fun n => h_steps (n + 1))
 
 /-- Exact-outcome adequacy theorem for Profile v2 `execProgV2`: derives
 `WellFormedV2`, `BehaviorV2`, `¬ DivergesV2`, and `SatisfiesPostV2` directly. -/
@@ -567,32 +824,35 @@ theorem spec_and_behaviorV2_of_exec_eq {p : Program} {q : Query} {fuel : Nat}
     let ⟨s₀, h_init, trace, h_tr0, h_steps⟩ := h_div
     unfold execProgV2 at h_exec
     rw [h_init, ← h_tr0] at h_exec
-    exact not_infinite_trace_of_execOutcomeStateV2 trace h_exec h_steps
+    exact not_infinite_trace_of_execOutcomeStateV2 (fun h => h) trace h_exec h_steps
   unfold execProgV2 at h_exec
   cases h_init : initStateV2 p q with
   | error _ => rw [h_init] at h_exec; exact False.elim h_exec
   | ok s₀ =>
     rw [h_init] at h_exec
     have h_wf : WellFormedV2 p q := by
-      refine ⟨⟨s₀, h_init, fun _ _ => ⟨0, rfl⟩⟩, ?_⟩
+      refine ⟨⟨s₀, h_init, fun s _ => ⟨0, validChoiceV2_zero p s⟩⟩, ?_⟩
       intro k h_fault
       unfold ReachesResultV2 at h_fault
       rw [h_init] at h_fault
-      let ⟨s, h_reach, c, hc, h_eval⟩ := h_fault
-      let ⟨fuel', h_e'⟩ := execOutcomeStateV2_of_reaches h_exec h_reach
+      let ⟨s, h_reach, h_st⟩ := h_fault
+      let ⟨fuel', h_e'⟩ := execOutcomeStateV2_of_reaches h_exec h_reach (fun h => h)
       cases fuel' with
       | zero => exact False.elim h_e'
       | succ f' =>
-        have h_eval' : evalStepV2 p s = .fault k := h_eval
         change (match evalStepV2 p s with
           | .step st' => execOutcomeStateV2 p (fun o => o = out) (fun _ => False) f' st'
           | .done o => o = out
           | .fault _ => False) at h_e'
+        have h_ne : evalStepV2 p s ≠ .fault .unsupported := by
+          intro hU; rw [hU] at h_e'; exact h_e'
+        have h_eval' : evalStepV2 p s = .fault k :=
+          (stepV2_eq_of_evalStepV2_ne_unsupported h_ne h_st).symm
         rw [h_eval'] at h_e'
         exact h_e'
     have h_beh : BehaviorV2 p q out := by
       let ⟨s_end, res, h_reach, h_term, h_res⟩ :=
-        exists_terminal_of_execOutcomeStateV2 h_exec
+        exists_terminal_of_execOutcomeStateV2 h_exec (fun h => h)
       cases res with
       | step _ => exact False.elim h_res
       | fault _ => exact False.elim h_res
@@ -605,16 +865,19 @@ theorem spec_and_behaviorV2_of_exec_eq {p : Program} {q : Query} {fuel : Nat}
     refine ⟨h_wf, h_beh, h_ndiv, fun post h_post => ⟨h_wf, fun out' h_b => ?_⟩⟩
     unfold BehaviorV2 ReachesResultV2 at h_b
     rw [h_init] at h_b
-    let ⟨s, h_reach, c, hc, h_eval⟩ := h_b
-    let ⟨fuel', h_e'⟩ := execOutcomeStateV2_of_reaches h_exec h_reach
+    let ⟨s, h_reach, h_st⟩ := h_b
+    let ⟨fuel', h_e'⟩ := execOutcomeStateV2_of_reaches h_exec h_reach (fun h => h)
     cases fuel' with
     | zero => exact False.elim h_e'
     | succ f' =>
-      have h_eval' : evalStepV2 p s = .done out' := h_eval
       change (match evalStepV2 p s with
         | .step st' => execOutcomeStateV2 p (fun o => o = out) (fun _ => False) f' st'
         | .done o => o = out
         | .fault _ => False) at h_e'
+      have h_ne : evalStepV2 p s ≠ .fault .unsupported := by
+        intro hU; rw [hU] at h_e'; exact h_e'
+      have h_eval' : evalStepV2 p s = .done out' :=
+        (stepV2_eq_of_evalStepV2_ne_unsupported h_ne h_st).symm
       rw [h_eval'] at h_e'
       rw [h_e']
       exact h_post
@@ -628,46 +891,52 @@ theorem wellFormed_and_spec_of_execV2_base : ExecSoundnessClaimV2 execProgV2 := 
     let ⟨s₀, h_init, trace, h_tr0, h_steps⟩ := h_div
     unfold execProgV2 at h_exec
     rw [h_init, ← h_tr0] at h_exec
-    exact not_infinite_trace_of_execOutcomeStateV2 trace h_exec h_steps
+    exact not_infinite_trace_of_execOutcomeStateV2 (fun h => h) trace h_exec h_steps
   unfold execProgV2 at h_exec
   cases h_init : initStateV2 p q with
   | error _ => rw [h_init] at h_exec; exact False.elim h_exec
   | ok s₀ =>
     rw [h_init] at h_exec
     have h_wf : WellFormedV2 p q := by
-      refine ⟨⟨s₀, h_init, fun _ _ => ⟨0, rfl⟩⟩, ?_⟩
+      refine ⟨⟨s₀, h_init, fun s _ => ⟨0, validChoiceV2_zero p s⟩⟩, ?_⟩
       intro k h_fault
       unfold ReachesResultV2 at h_fault
       rw [h_init] at h_fault
-      let ⟨s, h_reach, c, hc, h_eval⟩ := h_fault
-      let ⟨fuel', h_e'⟩ := execOutcomeStateV2_of_reaches h_exec h_reach
+      let ⟨s, h_reach, h_st⟩ := h_fault
+      let ⟨fuel', h_e'⟩ := execOutcomeStateV2_of_reaches h_exec h_reach (fun h => h)
       cases fuel' with
       | zero => exact False.elim h_e'
       | succ f' =>
-        have h_eval' : evalStepV2 p s = .fault k := h_eval
         change (match evalStepV2 p s with
           | .step st' => execOutcomeStateV2 p post (fun _ => False) f' st'
           | .done o => post o
           | .fault _ => False) at h_e'
+        have h_ne : evalStepV2 p s ≠ .fault .unsupported := by
+          intro hU; rw [hU] at h_e'; exact h_e'
+        have h_eval' : evalStepV2 p s = .fault k :=
+          (stepV2_eq_of_evalStepV2_ne_unsupported h_ne h_st).symm
         rw [h_eval'] at h_e'
         exact h_e'
     refine ⟨⟨h_wf, fun out' h_b => ?_⟩, h_ndiv, ?_⟩
     · unfold BehaviorV2 ReachesResultV2 at h_b
       rw [h_init] at h_b
-      let ⟨s, h_reach, c, hc, h_eval⟩ := h_b
-      let ⟨fuel', h_e'⟩ := execOutcomeStateV2_of_reaches h_exec h_reach
+      let ⟨s, h_reach, h_st⟩ := h_b
+      let ⟨fuel', h_e'⟩ := execOutcomeStateV2_of_reaches h_exec h_reach (fun h => h)
       cases fuel' with
       | zero => exact False.elim h_e'
       | succ f' =>
-        have h_eval' : evalStepV2 p s = .done out' := h_eval
         change (match evalStepV2 p s with
           | .step st' => execOutcomeStateV2 p post (fun _ => False) f' st'
           | .done o => post o
           | .fault _ => False) at h_e'
+        have h_ne : evalStepV2 p s ≠ .fault .unsupported := by
+          intro hU; rw [hU] at h_e'; exact h_e'
+        have h_eval' : evalStepV2 p s = .done out' :=
+          (stepV2_eq_of_evalStepV2_ne_unsupported h_ne h_st).symm
         rw [h_eval'] at h_e'
         exact h_e'
     · let ⟨s_end, res, h_reach, h_term, h_res⟩ :=
-        exists_terminal_of_execOutcomeStateV2 h_exec
+        exists_terminal_of_execOutcomeStateV2 h_exec (fun h => h)
       cases res with
       | step _ => exact False.elim h_res
       | fault _ => exact False.elim h_res

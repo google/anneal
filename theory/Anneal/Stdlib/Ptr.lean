@@ -544,7 +544,7 @@ mutual
     | .vec _, h | .box _, h | .ref _ _, h | .rawPtr _ _, h
     | .slice _, h | .unsupported, h | .str, h | .rangeTo _, h | .rangeFrom _, h
     | .range _, h | .option _, h | .recAdt _ _, h | .recSelf _, h
-    | .dynTrait _, h | .dynMetadata _, h => by
+    | .dynTrait _, h | .dynMetadata _, h | .fmtFormatter, h => by
       unfold isSupportedV2DataTy isOverflowPairTy isSupportedScalarOrUnitTy at h
       cases h
 
@@ -773,6 +773,11 @@ private theorem mutability_const_to_mut_false {srcMut dstMut : Mutability}
 
 /-- Thin pointer cast `ptr as *<dstMut> dstPt` succeeds whenever not escalating
 `*const` to `*mut`, preserving `PtrVal` unchanged (`specPtrCast`). -/
+private theorem mirTy_beq_fmtFormatter_false_of_rawPtr_supp {m : Mutability}
+    {pt : MirTy} (hSupp : isSupportedV2LocalTy (.rawPtr m pt) = true) :
+    MirTy.beq pt .fmtFormatter = false := by
+  cases pt <;> first | rfl | cases hSupp
+
 theorem ptrCastThin_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
     (srcPt dstPt : MirTy) (p : PtrVal)
     (hCM : validCallerMemory cm = true)
@@ -809,13 +814,13 @@ theorem ptrCastThin_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
     rw [hSrcSupp]; rfl
   have hWidth : IntWidth.beq p.width .isize = true := by
     unfold checkValV2 at hChk
-    rw [hSrcSized] at hChk
+    rw [mirTy_beq_fmtFormatter_false_of_rawPtr_supp hSrcSupp, hSrcSized] at hChk
     cases hW : IntWidth.beq p.width .isize with
     | true => rfl
     | false => rw [hW] at hChk; cases hChk
   have hChkOut : checkValV2 (.ptr p) (.rawPtr dstMut dstPt) = true := by
     unfold checkValV2
-    rw [hDstSized, hWidth]
+    rw [mirTy_beq_fmtFormatter_false_of_rawPtr_supp hDstSupp, hDstSized, hWidth]
     rfl
   have hRv : evalRvalueV2 b.locals [.immediate none, .immediate (some (.ptr p))]
       (ptrEntryMem cm b [.ptr p]) (.rawPtr dstMut dstPt)
@@ -884,7 +889,10 @@ theorem ptrCastThin_constToMut_no_ret (cm : CallerMemory) (srcPt dstPt : MirTy)
   have hSrcSized : isUnsizedTy srcPt = false := by
     cases hU : isUnsizedTy srcPt with
     | false => rfl
-    | true => unfold checkValV2 at hChk; rw [hU] at hChk; cases hChk
+    | true =>
+      unfold checkValV2 at hChk
+      rw [mirTy_beq_fmtFormatter_false_of_rawPtr_supp hSrcSupp, hU] at hChk
+      cases hChk
   have hInit := ptr_init_ok (body := b)
     (locs := [.immediate none, .immediate (some (.ptr p))])
     hCM rfl rfl rfl rfl rfl rfl hLocs hArgs rfl rfl rfl rfl
@@ -926,7 +934,9 @@ theorem ptrCastThin_constToMut_no_ret (cm : CallerMemory) (srcPt dstPt : MirTy)
       (.fault .unsupported) := by
     unfold ReachesResultV2
     rw [hInit]
-    exact ⟨_, .refl _, ⟨0, rfl, hFault⟩⟩
+    have hNoFmt : programHasNoFmtWriteStr (stdlibProg b) = true := rfl
+    exact ⟨_, .refl _, ⟨0, validChoiceV2_zero _ _,
+      by rw [evalStepV2Choice_eq_of_noFmt hNoFmt, hFault]⟩⟩
   exact hWf.2 .unsupported hReaches
 
 /-- Wide-to-thin slice pointer cast (`<*[elem]>::as_ptr` / `as_mut_ptr`)
@@ -964,7 +974,7 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
     rfl
   have hChkOut : checkValV2 (.ptr p) (.rawPtr dstMut dstPt) = true := by
     unfold checkValV2
-    rw [hDstSized, hWidth]
+    rw [mirTy_beq_fmtFormatter_false_of_rawPtr_supp hDstSupp, hDstSized, hWidth]
     rfl
   have hRv : evalRvalueV2 b.locals [.immediate none, .immediate (some (.slicePtr p len))]
       (ptrEntryMem cm b [.slicePtr p len]) (.rawPtr dstMut dstPt)
@@ -1114,7 +1124,7 @@ theorem ptrWithoutProvenance_exec (cm : CallerMemory) (ptrMut : Mutability)
     rw [mirTy_beq_refl (.rawPtr ptrMut pt)]; rfl
   have hChkOut : checkValV2 (.ptr outPtr) (.rawPtr ptrMut pt) = true := by
     unfold checkValV2 outPtr specPtrWithoutProvenance
-    rw [hPtSized]
+    rw [mirTy_beq_fmtFormatter_false_of_rawPtr_supp hPtSupp, hPtSized]
     rfl
   have hRv : evalRvalueV2 b.locals [.immediate none, .immediate (some (.scalar addrSv))]
       (ptrEntryMem cm b [.scalar addrSv]) (.rawPtr ptrMut pt)
@@ -1187,7 +1197,7 @@ theorem ptrNull_exec (cm : CallerMemory) (ptrMut : Mutability) (pt : MirTy)
     rfl
   have hChkOut : checkValV2 (.ptr outPtr) (.rawPtr ptrMut pt) = true := by
     unfold checkValV2 outPtr specPtrWithoutProvenance
-    rw [hPtSized]
+    rw [mirTy_beq_fmtFormatter_false_of_rawPtr_supp hPtSupp, hPtSized]
     rfl
   have hRv : evalRvalueV2 b.locals [.immediate none] (ptrEntryMem cm b [])
       (.rawPtr ptrMut pt)
@@ -1256,7 +1266,7 @@ theorem ptrOffset_nonneg_exec (cm : CallerMemory) (ptrMut : Mutability)
     rfl
   have hPWidth : IntWidth.beq p.width .isize = true := by
     unfold checkValV2 at hChkPtr
-    rw [hPtSized] at hChkPtr
+    rw [mirTy_beq_fmtFormatter_false_of_rawPtr_supp hPtSupp, hPtSized] at hChkPtr
     cases hW : IntWidth.beq p.width .isize with
     | true => rfl
     | false => rw [hW] at hChkPtr; cases hChkPtr
@@ -1295,7 +1305,7 @@ theorem ptrOffset_nonneg_exec (cm : CallerMemory) (ptrMut : Mutability)
             rw [← hP]; exact hPWidth
   have hChkOut : checkValV2 (.ptr p') (.rawPtr ptrMut pt) = true := by
     unfold checkValV2
-    rw [hPtSized, hP'Width]
+    rw [mirTy_beq_fmtFormatter_false_of_rawPtr_supp hPtSupp, hPtSized, hP'Width]
     rfl
   have hTyRefl : MirTy.beq (.rawPtr ptrMut pt) (.rawPtr ptrMut pt) = true :=
     mirTy_beq_refl _
@@ -1463,7 +1473,12 @@ theorem ptrOffset_nonzero_noProv_no_ret (cm : CallerMemory)
     have hFault' : evalStepV2 (stdlibProg b) (ptrState cm b [.ptr p, .scalar countSv]
         0 0 [.immediate none, .immediate (some (.ptr p)),
           .immediate (some (.scalar countSv))]) = .fault .undefined := hFault
-    exact ⟨_, .refl _, ⟨0, rfl, hFault'⟩⟩
+    have hNe : evalStepV2 (stdlibProg b) (ptrState cm b [.ptr p, .scalar countSv]
+        0 0 [.immediate none, .immediate (some (.ptr p)),
+          .immediate (some (.scalar countSv))]) ≠ .fault .unsupported := by
+      rw [hFault']; intro h; cases h
+    exact ⟨_, .refl _, ⟨0, validChoiceV2_zero _ _,
+      by rw [evalStepV2Choice_eq_of_ne_unsupported 0 hNe, hFault']⟩⟩
   exact hWf.2 .undefined hReaches
 
 end Anneal.Stdlib.Ptr

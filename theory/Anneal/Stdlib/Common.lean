@@ -755,7 +755,7 @@ theorem tyHasDynV2_false_of_isSizedNoRefV2Ty :
   | .rawPtr _ _, h | .slice _, h | .unsupported, h | .str, h
   | .rangeTo _, h | .rangeFrom _, h | .range _, h | .struct_ _ _, h
   | .recAdt _ _, h | .recSelf _, h | .adtEnum _ _, h
-  | .dynTrait _, h | .dynMetadata _, h => by cases h
+  | .dynTrait _, h | .dynMetadata _, h | .fmtFormatter, h => by cases h
 
 end Anneal.Stdlib
 

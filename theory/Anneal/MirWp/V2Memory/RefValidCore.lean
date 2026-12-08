@@ -43,7 +43,7 @@ namespace V2Memory.Internal
   | .bool | .unit | .never | .char | .str | .ordering | .enum _
   | .rawPtr _ _ | .ref _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter
   | .unsupported => false
 
 @[expose] noncomputable def isStrTy : MirTy → Bool
@@ -51,7 +51,7 @@ namespace V2Memory.Internal
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .rawPtr _ _ | .ref _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter
   | .unsupported => false
 
 @[expose] noncomputable def isSharedIntRef : MirTy → Bool
@@ -60,7 +60,7 @@ namespace V2Memory.Internal
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter
   | .unsupported => false
 
 @[expose] noncomputable def isSharedStrRef : MirTy → Bool
@@ -69,7 +69,7 @@ namespace V2Memory.Internal
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter
   | .unsupported => false
 
 @[expose] noncomputable def isRefOrStrTy : MirTy → Bool
@@ -79,14 +79,14 @@ namespace V2Memory.Internal
   | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .array _ _ | .vec _ | .box _ | .struct_ _ _
   | .recAdt _ _ | .recSelf _ | .adtEnum _ _
-  | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .unsupported => false
+  | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .unsupported => false
 
 @[expose] noncomputable def isSliceTy : MirTy → Bool
   | .slice _ => true
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .ref _ _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter
   | .unsupported => false
 
 @[expose] noncomputable def isPtrOrSliceVal : Val → Bool
@@ -110,7 +110,7 @@ namespace V2Memory.Internal
   | .ordering | .enum _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str
   | .array _ _ | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
-  | .adtEnum _ _ | .dynMetadata _ | .unsupported => false
+  | .adtEnum _ _ | .dynMetadata _ | .fmtFormatter | .unsupported => false
 
 theorem bool_false_ne_true : false ≠ true := Bool.noConfusion
 
@@ -152,6 +152,16 @@ theorem eq_ref_or_str_of_isRefOrStrTy {t : MirTy} :
   | str => intro _; exact Or.inl rfl
   | ref rm rpt => intro _; exact Or.inr ⟨rm, rpt, rfl⟩
   | _ => exact Function.comp False.elim bool_false_ne_true
+
+theorem eq_fmtFormatter_of_beq {t : MirTy} :
+    MirTy.beq t .fmtFormatter = true → t = .fmtFormatter := by
+  cases t with
+  | fmtFormatter => intro _; rfl
+  | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
+  | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
+  | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | unsupported =>
+    exact Function.comp False.elim bool_false_ne_true
 
 theorem eq_shared_int_ref_of_isSharedIntRef {rm : Mutability}
     {rpt : MirTy} :
@@ -326,12 +336,14 @@ theorem refValidInMem_dynPtr_nonDyn_err (m : MemoryState)
   | _ => rfl
 
 theorem refValidInMem_ptr_eq (m : MemoryState) (reqMut : Mutability)
-    (pointee : MirTy) (p : PtrVal) (hNotRS : isRefOrStrTy pointee = false) :
+    (pointee : MirTy) (p : PtrVal) (hNotRS : isRefOrStrTy pointee = false)
+    (hNotFmt : MirTy.beq pointee .fmtFormatter = false := by rfl) :
     refValidInMem m reqMut pointee (.ptr p) =
       refPtrBody m reqMut pointee p := by
   cases pointee with
   | ref _ _ => cases hNotRS
   | str => cases hNotRS
+  | fmtFormatter => cases hNotFmt
   | _ => rfl
 
 theorem refValidInMem_nestedRef_eq (m : MemoryState)

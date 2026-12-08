@@ -1647,3 +1647,77 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_contract_ptr_write_copy_swap_guards"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_fmt_write_str_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "validateFmtWriteStrArgs checks isFmtResultTyV2 dstTy"
+anchor = """
+    if !IntWidth.beq fmtP.width .isize ||
+        !IntWidth.beq strP.width .isize ||
+        !isFmtResultTyV2 dstTy then
+      .error .unsupported"""
+replacement = """
+    if !IntWidth.beq fmtP.width .isize ||
+        !IntWidth.beq strP.width .isize ||
+        false then
+      .error .unsupported"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_fmt_write_str_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_fmt_write_str_fmt_ref_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "validateFmtWriteStrArgs validates &mut Formatter via refValidInMem"
+anchor = """
+      match refValidInMem m .mut .fmtFormatter (.ptr fmtP) with
+      | .error k => .error k
+      | .ok () =>"""
+replacement = """
+      match (Except.ok () : Except FaultKind Unit) with
+      | .error k => .error k
+      | .ok () =>"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_fmt_write_str_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_fmt_write_str_str_utf8"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "validateFmtWriteStrArgs checks UTF-8 validity of &str bytes"
+anchor = """
+          if !strSliceUtf8InMem m strP strLen then
+            .error .unsupported"""
+replacement = """
+          if false then
+            .error .unsupported"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_fmt_write_str_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_fmt_write_str_choice_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execFmtWriteStrOutcome fails closed .unsupported on choice >= 3"
+anchor = """
+    else if Nat.beq c 2 then
+      .panicked
+    else
+      .fault .unsupported"""
+replacement = """
+    else if Nat.beq c 2 then
+      .panicked
+    else
+      .panicked"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_fmt_write_str_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

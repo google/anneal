@@ -1513,6 +1513,13 @@ private theorem checkValV2_eq_checkRefValV2_dataView :
           checkValV2_eq_checkRefValV2_dataView hel hx)]
     | _ => rfl
 
+private theorem beq_fmtFormatter_false_of_pointeeView {pt : MirTy}
+    (hpt : CorrespondedPointeeTyV2View pt) :
+    MirTy.beq pt .fmtFormatter = false := by
+  cases hpt with
+  | sliceInt _ _ => rfl
+  | data _ hd => cases hd <;> rfl
+
 mutual
   private theorem checkValV2_eq_checkRefValV2_tyView :
       ∀ {ty : MirTy}, CorrespondedTyV2View ty →
@@ -1534,7 +1541,9 @@ mutual
       cases hv with
       | ptr _ =>
         dsimp only [checkRefValV2, checkValV2]
-        rw [isUnsizedTy_eq_refIsUnsizedTyV2_pointeeView hpt]
+        rw [isUnsizedTy_eq_refIsUnsizedTyV2_pointeeView hpt,
+          beq_fmtFormatter_false_of_pointeeView hpt]
+        rfl
       | slicePtr pv len =>
         cases hpt with
         | sliceInt _ _ => rfl
@@ -1544,7 +1553,9 @@ mutual
       cases hv with
       | ptr _ =>
         dsimp only [checkRefValV2, checkValV2]
-        rw [isUnsizedTy_eq_refIsUnsizedTyV2_pointeeView hpt]
+        rw [isUnsizedTy_eq_refIsUnsizedTyV2_pointeeView hpt,
+          beq_fmtFormatter_false_of_pointeeView hpt]
+        rfl
       | slicePtr pv len =>
         cases hpt with
         | sliceInt _ _ => rfl
@@ -2269,17 +2280,21 @@ theorem encodeValV2_decodeValV2_int_little (w : IntWidth) (s : Bool)
 
 private theorem decodeValV2_rawPtr_ne_str
     (endian : TargetEndian) (m : Trusted.MirAst.Mutability)
-    {pt : MirTy} (h_sized : isUnsizedTy pt = false) (bytes : List AllocByte) :
+    {pt : MirTy} (h_sized : isUnsizedTy pt = false)
+    (h_notFmt : MirTy.beq pt .fmtFormatter = false := by rfl)
+    (bytes : List AllocByte) :
     decodeValV2 endian (.rawPtr m pt) bytes = decodePtrLikeV2 endian pt bytes := by
   cases pt with
   | str => cases h_sized
+  | fmtFormatter => cases h_notFmt
   | _ => rfl
 
 /-- Profile v2 little-endian thin-pointer encode/decode round-trip (preserving
 both 64-bit offset and `allocId` provenance). -/
 theorem encodeValV2_decodeValV2_thinPtr_little (m : Trusted.MirAst.Mutability)
     (pt : MirTy) (pv : PtrVal)
-    (h_sized : isUnsizedTy pt = false) (h_w : pv.width = .isize) :
+    (h_sized : isUnsizedTy pt = false) (h_w : pv.width = .isize)
+    (h_notFmt : MirTy.beq pt .fmtFormatter = false := by rfl) :
     let enc := (leBytesOfNat 8 pv.offsetBytes.toNat).map
       (fun b => AllocByte.init b pv.allocId)
     encodeValV2 profileV2TargetEndian (.rawPtr m pt) (.ptr pv) = .ok enc ∧
@@ -2302,13 +2317,13 @@ theorem encodeValV2_decodeValV2_thinPtr_little (m : Trusted.MirAst.Mutability)
       rw [h_u64]
   have h_ck : checkValV2 (.ptr pv) (.rawPtr m pt) = true := by
     dsimp only [checkValV2]
-    rw [h_sized, h_w]
+    rw [h_notFmt, h_sized, h_w]
     rfl
   refine ⟨?_, ?_⟩
   · dsimp only [encodeValV2]
     rw [h_ck, h_sized]
     rfl
-  · rw [decodeValV2_rawPtr_ne_str profileV2TargetEndian m h_sized]
+  · rw [decodeValV2_rawPtr_ne_str profileV2TargetEndian m h_sized h_notFmt]
     dsimp only [decodePtrLikeV2]
     rw [h_sized]
     have h_len : enc.length = 8 := by
@@ -2859,7 +2874,8 @@ reachability, rules out all other faults, normal termination, divergence, and
 `WellFormedV2`. -/
 theorem fault_and_exclusive_of_execFaultV2 {p : Program} {q : Query}
     {fuel : Nat} {expected : FaultKind}
-    (h_exec : execFaultProgV2 p fuel q expected) :
+    (h_exec : execFaultProgV2 p fuel q expected)
+    (h_noFmt : Anneal.MirWp.programHasNoFmtWriteStr p = true := by rfl) :
     ReachesResultV2 p q (.fault expected) ∧
     (∀ k : FaultKind, k ≠ expected → ¬ ReachesResultV2 p q (.fault k)) ∧
     (∀ out : TerminalOut, ¬ BehaviorV2 p q out) ∧
@@ -2893,7 +2909,7 @@ theorem fault_and_exclusive_of_execFaultV2 {p : Program} {q : Query}
     rw [h_init] at h_exec
     have h_reach_f : ReachesResultV2 p q (.fault expected) := by
       let ⟨s_end, res, h_r, h_st, h_res⟩ :=
-        Anneal.MirWp.exists_terminal_of_execOutcomeStateV2 h_exec
+        Anneal.MirWp.exists_terminal_of_execOutcomeStateV2_of_noFmt h_noFmt h_exec
       cases res with
       | step _ => exact False.elim h_res
       | done _ => exact False.elim h_res
@@ -2908,37 +2924,39 @@ theorem fault_and_exclusive_of_execFaultV2 {p : Program} {q : Query}
       intro k h_ne h_r
       dsimp only [ReachesResultV2] at h_r
       rw [h_init] at h_r
-      let ⟨s, h_reach, _, _, h_ev⟩ := h_r
-      let ⟨fuel', h_e'⟩ := Anneal.MirWp.execOutcomeStateV2_of_reaches h_exec h_reach
+      let ⟨s, h_reach, c, _, h_ev⟩ := h_r
+      let ⟨fuel', h_e'⟩ :=
+        Anneal.MirWp.execOutcomeStateV2_of_reaches_of_noFmt h_noFmt h_exec h_reach
       cases fuel' with
       | zero => exact False.elim h_e'
       | succ f' =>
-        have h_ev' : evalStepV2 p s = .fault k := h_ev
+        rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt h_noFmt c s] at h_ev
         change (match evalStepV2 p s with
           | .step st' =>
             Anneal.MirWp.execOutcomeStateV2 p (fun _ => False)
               (fun k => k = expected) f' st'
           | .done _ => False
           | .fault k => k = expected) at h_e'
-        rw [h_ev'] at h_e'
+        rw [h_ev] at h_e'
         exact h_ne h_e'
     have h_no_beh : ∀ out : TerminalOut, ¬ BehaviorV2 p q out := by
       intro out h_b
       dsimp only [BehaviorV2, ReachesResultV2] at h_b
       rw [h_init] at h_b
-      let ⟨s, h_reach, _, _, h_ev⟩ := h_b
-      let ⟨fuel', h_e'⟩ := Anneal.MirWp.execOutcomeStateV2_of_reaches h_exec h_reach
+      let ⟨s, h_reach, c, _, h_ev⟩ := h_b
+      let ⟨fuel', h_e'⟩ :=
+        Anneal.MirWp.execOutcomeStateV2_of_reaches_of_noFmt h_noFmt h_exec h_reach
       cases fuel' with
       | zero => exact False.elim h_e'
       | succ f' =>
-        have h_ev' : evalStepV2 p s = .done out := h_ev
+        rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt h_noFmt c s] at h_ev
         change (match evalStepV2 p s with
           | .step st' =>
             Anneal.MirWp.execOutcomeStateV2 p (fun _ => False)
               (fun k => k = expected) f' st'
           | .done _ => False
           | .fault k => k = expected) at h_e'
-        rw [h_ev'] at h_e'
+        rw [h_ev] at h_e'
         exact h_e'
     have h_ndiv : ¬ DivergesV2 p q := by
       intro h_div
@@ -2947,7 +2965,8 @@ theorem fault_and_exclusive_of_execFaultV2 {p : Program} {q : Query}
       injection h_ok with h_eq
       subst h_eq
       rw [← h_t0] at h_exec
-      exact Anneal.MirWp.not_infinite_trace_of_execOutcomeStateV2 trace h_exec h_st
+      exact Anneal.MirWp.not_infinite_trace_of_execOutcomeStateV2_of_noFmt h_noFmt
+        trace h_exec h_st
     exact ⟨h_reach_f, h_excl_f, h_no_beh, h_ndiv,
       fun h_wf => h_wf.2 expected h_reach_f⟩
 

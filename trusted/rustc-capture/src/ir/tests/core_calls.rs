@@ -2697,3 +2697,104 @@ fn slice_as_ptr_and_from_raw_parts_ir_validation() {
     .unwrap_err();
     assert!(v2_err.contains("mixes reference and raw-pointer locals"), "{v2_err}");
 }
+
+#[test]
+fn fmt_write_str_ir_validation_matrix() {
+    let mut_fmt = Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::FmtFormatter),
+    };
+    let shared_fmt = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::FmtFormatter),
+    };
+    let shared_str = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Str),
+    };
+    let zst_err = Ty::Struct(
+        StructTy::try_new_synthetic("anneal:adt:v1:core::fmt::Error".into(), 0, 0, vec![], vec![])
+            .unwrap(),
+    );
+    let ok_v = Ty::Struct(StructTy::try_new(981, 1, 0, vec![0], vec![Ty::Unit]).unwrap());
+    let err_v = Ty::Struct(StructTy::try_new(982, 1, 0, vec![0], vec![zst_err]).unwrap());
+    let fmt_result = Ty::AdtEnum(Box::new(
+        AdtEnumTy::try_new(
+            980,
+            false,
+            1,
+            0,
+            IntTy { width: IntWidth::Isize, signed: true },
+            vec![0, 1],
+            0,
+            IntTy { width: IntWidth::I8, signed: false },
+            (0, 1),
+            AdtTagEncoding::Direct,
+            vec![ok_v, err_v],
+        )
+        .unwrap(),
+    ));
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let bad_err_v = Ty::Struct(StructTy::try_new(984, 2, 0, vec![1], vec![u8_ty.clone()]).unwrap());
+    let bad_ok_v = Ty::Struct(StructTy::try_new(983, 2, 0, vec![1], vec![Ty::Unit]).unwrap());
+    let non_zst_err_result = Ty::AdtEnum(Box::new(
+        AdtEnumTy::try_new(
+            985,
+            false,
+            2,
+            0,
+            IntTy { width: IntWidth::Isize, signed: true },
+            vec![0, 1],
+            0,
+            IntTy { width: IntWidth::I8, signed: false },
+            (0, 1),
+            AdtTagEncoding::Direct,
+            vec![bad_ok_v, bad_err_v],
+        )
+        .unwrap(),
+    ));
+
+    let mk = |dst: Ty, args: Vec<Ty>| {
+        let mut locals = vec![dst];
+        let ops: Vec<_> = (1..=args.len() as u32).map(|i| Operand::Move { local: i }).collect();
+        locals.extend(args);
+        Body::try_new(
+            locals.len() - 1,
+            false,
+            locals,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::FmtWriteStr,
+                        args: ops,
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                },
+                Block { statements: vec![], terminator: Terminator::Ret },
+            ],
+            "test::fmt_write_str".into(),
+        )
+    };
+
+    assert!(mk(fmt_result.clone(), vec![mut_fmt.clone(), shared_str.clone()]).is_ok());
+
+    for (label, dst, args) in [
+        ("shared_fmt", fmt_result.clone(), vec![shared_fmt, shared_str.clone()]),
+        ("wrong_arity_one", fmt_result.clone(), vec![mut_fmt.clone()]),
+        (
+            "wrong_second_arg",
+            fmt_result.clone(),
+            vec![
+                mut_fmt.clone(),
+                Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty) },
+            ],
+        ),
+        ("unit_dst", Ty::Unit, vec![mut_fmt.clone(), shared_str.clone()]),
+        ("non_zst_err_dst", non_zst_err_result, vec![mut_fmt, shared_str]),
+    ] {
+        assert!(mk(dst, args).is_err(), "FmtWriteStr must reject {label}");
+    }
+}
