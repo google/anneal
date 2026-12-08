@@ -275,3 +275,6 @@ fn capture_manifest_schema_config_and_source_binding_rejections() {
     }
     assert!(!e.0.path().join("lean.ran").exists());
 }
+
+#[path = "capture_request_binding/capture_manifest_and_binding_edges.rs"]
+mod capture_manifest_and_binding_edges;
