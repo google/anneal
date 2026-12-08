@@ -307,3 +307,5 @@ mod abi_and_bundle_guards;
 mod c_policy_and_globals;
 #[path = "pipeline/cxx.rs"]
 mod cxx;
+#[path = "pipeline/lower_cpp_cli_bundle_and_ssenf_edges.rs"]
+mod lower_cpp_cli_bundle_and_ssenf_edges;
