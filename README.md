@@ -1,20 +1,19 @@
-<img src="https://raw.githubusercontent.com/google/anneal/main/docs/images/logo.svg" alt="Anneal logo" width="100%">
+# Anneal
 
-<p align="center"><em>logo by <a href="https://www.instagram.com/tinyneonspark">tinyneonspark</a></em></p>
+**Anneal** is a formal verifier for Rust. As the Rust aphorism goes, if it compiles,
+it works. Anneal is built to extend this aphorism beyond safe Rust (to unsafe Rust)
+and beyond memory safety (to other safety or correctness properties).
 
-**Anneal** is an experimental formal verifier for Rust. Where `rustc` proves
-that safe Rust is memory safe, Anneal aims to let you prove that `unsafe` Rust
-is free of undefined behavior and obeys explicit contracts.
+Anneal requires three ingredients: your **program**, your **specification** of
+intended program behavior, and your **proof** that your program conforms to you
+specification. Anneal validates these artifacts against each other and produces
+a human-readable **receipt** of what has been *proven* to be correct, what is
+*assumed* to be correct, and what *isn't* correct.
 
 > [!WARNING]
-> **Alpha software:** Anneal is under active development and has not yet
-> undergone an independent security audit. Today's default profile verifies a
-> pointer-free scalar subset of Rust on x86-64 Linux; an experimental second
-> profile adds borrowed slices and raw pointers without a pointer aliasing
-> model. Automated reporting of the complete human review surface is still in
-> progress. Do not rely on alpha runs as a production soundness guarantee, and
-> expect breaking changes. See the [alpha guide][alpha-guide] and
-> [threat model][threat-model].
+> Anneal is alpha quality software in rapid development. While it is not yet a
+> trustworthy oracle for program correctness, it *is* a useful oracle for program
+> bugginess. Proceed with cautious excitement.
 
 ## Why safe Rust is not enough for `unsafe` code
 
@@ -40,7 +39,7 @@ impl usize {
 
 A safe implementation of `strict_div` is forced to handle *all possible values*
 of `self` and `rhs`, including `rhs == 0`. It can choose to return an arbitrary
-`usize` or, as it does in practice, panic—but it cannot exhibit a memory safety
+`usize` or, as it does in practice, panic — but it cannot exhibit a memory safety
 bug, because `rustc` will reject any safe implementation that could.
 
 By contrast, consider the unsafe
@@ -55,11 +54,11 @@ impl usize {
 }
 ```
 
-The Rust type system has no way to express *and enforce* "a pair of `usize`s
-such that `rhs != 0` and `self % rhs == 0`". The type signature of
-`unchecked_div_exact` is therefore *too permissive*. While the type system still
-rules out some invalid inputs (for example, `-1`), other illegal values compile
-cleanly and trigger undefined behavior at runtime:
+The Rust type system has no way to express "a pair of `usize`s such that `rhs != 0`
+and `self % rhs == 0`". The type signature of `unchecked_div_exact` is therefore
+*too permissive*. While the type system still rules out some invalid inputs
+(for example, `-1`), other illegal values compile and trigger undefined behavior at
+runtime:
 
 ```rust
 let res: usize = unsafe { 1usize.unchecked_div_exact(0) };
@@ -69,11 +68,11 @@ In this view, unsafe Rust differs from safe Rust in that **some type-safe values
 are still illegal**, while in safe Rust **all type-safe values are legal**
 (where "illegal" means "will trigger undefined behavior").
 
-Anneal's goal is to extend Rust's compile-time promise to `unsafe` code—and
-beyond memory safety to developer-defined contracts—by making those contracts
+Anneal's goal is to extend Rust's compile-time promise to `unsafe` code — and
+beyond memory safety to developer-defined contracts — by making those contracts
 machine-checked alongside `cargo check` and in CI.
 
-| | Rust (`rustc`) | Anneal (target model; scalar alpha today) |
+| | Rust | Anneal |
 | :--- | :--- | :--- |
 | **Command** | `cargo check` | `cargo anneal verify` |
 | **Contract surface** | Rust types | Rust types + formal specifications[^2] |
@@ -239,10 +238,6 @@ Anneal, see [`ACKNOWLEDGMENTS.md`](ACKNOWLEDGMENTS.md).
 
 If you discover a security vulnerability in Anneal, please follow the reporting
 instructions in [`SECURITY.md`](SECURITY.md).
-
-Google's Open Source Software Vulnerability Rewards Program (OSS VRP) rules and
-eligibility criteria are described at
-[https://bughunters.google.com/about/rules/open-source-software-vulnerability-reward-program-rules](https://bughunters.google.com/about/rules/open-source-software-vulnerability-reward-program-rules).
 
 ## License
 
