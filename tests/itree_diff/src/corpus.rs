@@ -636,10 +636,7 @@ pub fn curated_corpus() -> Vec<TraceTestCase> {
             ExpectedUbSpec::new(
                 UbFaultClass::UnreachableOrNoUnwind,
                 "entering unreachable code",
-                None,
-            )
-            .with_lean_refusal_marker(
-                "unsupported terminator: Trusted.MirSemantics.FaultKind.unsupported",
+                Some("entering unreachable code"),
             )
             .with_mir_eval_marker("executed Unreachable terminator"),
         ),

@@ -95,6 +95,29 @@ pub(super) fn admit_core_panicking_abort(tcx: TyCtxt<'_>) -> bool {
         })
 }
 
+/// Whether a diverging call is `core::hint::unreachable_unchecked()`, which
+/// [`terminator`] lowers to `ir::Terminator::Unreachable`: "Reaching this
+/// function is *Undefined Behavior*."
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/hint.rs
+///
+/// The lowering needs no panic-strategy gate. The callee takes no operands
+/// and never returns, so the lowering drops only the callee's own behavior,
+/// and Lean's `.fault .undefined` permits any behavior there.
+///
+/// The callee must be the sysroot `core` function, with no generic arguments
+/// and no operands, so that no other diverging call is lowered as undefined
+/// behavior.
+pub(super) fn is_unreachable_unchecked_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    func: &mir::Operand<'tcx>,
+    arg_count: usize,
+) -> bool {
+    let Some((_, generic_args, path)) = direct_core_call_callee(tcx, func) else {
+        return false;
+    };
+    path == "core::hint::unreachable_unchecked" && generic_args.is_empty() && arg_count == 0
+}
+
 /// `SwitchInt` evaluates its operand and selects an explicit or otherwise edge.
 /// `Assert` "Evaluates the operand, which must have type `bool`. If it is not
 /// equal to `expected`, initiates a panic." Its condition, expected value,
@@ -108,7 +131,10 @@ pub(super) fn admit_core_panicking_abort(tcx: TyCtxt<'_>) -> bool {
 /// call necessarily diverges."). Under `-Cpanic=abort` without a crate-local
 /// `#[panic_handler]`, calls to `core::panicking::{panic, panic_nounwind}`
 /// carrying a shared `&str` operand lower 1:1 to `ir::Terminator::CoreCall`
-/// (`CoreCallOp::PanicAbort`) with that operand; every other diverging call
+/// (`CoreCallOp::PanicAbort`) with that operand. A diverging
+/// `core::hint::unreachable_unchecked()` call lowers to
+/// `ir::Terminator::Unreachable` under either panic strategy
+/// ([`is_unreachable_unchecked_call`]). Every other diverging call
 /// (after [`check_call_source`], including `core::panicking::panic_fmt`)
 /// lowers to `ir::Terminator::Unsupported`
 /// (`Trusted.MirAst.TerminatorKind.unsupported`), which steps fail-closed to
@@ -254,6 +280,9 @@ pub(super) fn terminator<'tcx>(
                     }));
                 }
                 ctfe::check_diverging_call_no_location(tcx, typing_env, body, func, args)?;
+                if is_unreachable_unchecked_call(tcx, func, args.len()) {
+                    return Ok(RawTerminator::Resolved(ir::Terminator::Unreachable));
+                }
                 return Ok(RawTerminator::Resolved(ir::Terminator::Unsupported));
             };
             let mir::Operand::Constant(const_op) = func else {

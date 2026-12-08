@@ -1,0 +1,29 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture guard for lowering diverging
+# `core::hint::unreachable_unchecked()` calls to `TerminatorKind.unreachable`
+# (extract/calls.rs#is_unreachable_unchecked_call).
+#
+# Any other diverging `core` call must keep its own lowering: treating it as
+# undefined behavior would be unfaithful to the program. Capture still succeeds
+# on `negative_source`, so this guard uses `mutant_lean_needle`: under the
+# default `-Cpanic=unwind`, `assert!(x != 0)` calls `core::panicking::panic`,
+# which the baseline keeps `TerminatorKind.unsupported`, and the mutant is
+# killed when it emits `TerminatorKind.unreachable` instead.
+
+[[guards]]
+guard_id = "unreachable_unchecked_lowering_requires_exact_callee"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
+mode = "capture"
+description = "only a zero-operand core::hint::unreachable_unchecked call lowers a diverging call to TerminatorKind.unreachable"
+anchor = "    path == \"core::hint::unreachable_unchecked\" && generic_args.is_empty() && arg_count == 0"
+replacement = "    !path.is_empty() || generic_args.is_empty() || arg_count == 0"
+negative_source = """
+pub fn selected(x: u8) -> u8 { assert!(x != 0); x }
+"""
+mutant_lean_needle = "TerminatorKind.unreachable"

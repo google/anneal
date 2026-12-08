@@ -986,6 +986,7 @@ pub fn bad_closure_call(x: u8) -> u8 { let c = |y: u8| y + 1; c(x) }
 pub fn bad_dyn_call(d: &dyn DynTr) -> u8 { d.ping() }
 pub fn bad_ext_ffi(x: u32) -> u32 { ext_fn(x) }
 pub unsafe fn bad_ext_div() -> ! { unsafe { ext_div() } }
+pub fn ok_unreachable_unchecked(x: u8) -> u8 { if x > 3 { unsafe { core::hint::unreachable_unchecked() } } x }
 pub unsafe fn bad_transmute(p: *const u8) -> usize { unsafe { transmute(p) } }
 pub unsafe fn bad_from_raw(p: *const u8) -> &'static [u8] { unsafe { from_raw_parts(p, 1) } }
 pub unsafe fn bad_from_raw_mut(p: *mut u8) -> &'static mut [u8] { unsafe { from_raw_parts_mut(p, 1) } }
@@ -1010,7 +1011,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_unreachable_unchecked".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let derived_ord = rep
@@ -1078,6 +1079,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
             && get("ok_size_of_val_refs").unsafe_ops.is_empty()
             && get("ok_ptr_cast").unsafe_ops.is_empty()
     );
+    assert!(uop("ok_unreachable_unchecked", "term_goto_return_unreachable"));
     let (sb, eb) = ("core_slice_as_ptr_from_raw_parts", "term_call_external_crate");
     for (b, ns) in [
         ("term_call_intra_unsafe_fn_callee", "bad_unsafe_call"),

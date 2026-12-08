@@ -183,8 +183,9 @@ pub enum GenCategory {
     /// Admitted program deliberately triggering Profile v1 UB (`unchecked_add`,
     /// `unchecked_sub`, or `unchecked_mul`) to hammer soundness.
     TargetedUbProbe,
-    /// Deliberate scope boundary (`abort`, `hint::unreachable_unchecked`, or
-    /// fuel exhaustion) exercising `ConservativeOverApproxForwardSimOnly`.
+    /// Deliberate scope boundary (`abort` or fuel exhaustion) exercising
+    /// `ConservativeOverApproxForwardSimOnly`, or a reached
+    /// `hint::unreachable_unchecked`, which Miri and Lean both report as UB.
     ScopeControl,
 }
 
@@ -2266,8 +2267,8 @@ fn gen_scope_control_program(
             }
         }
         1 => {
-            // Taken `core::hint::unreachable_unchecked()` -> Miri UB, Lean
-            // Unsupported (Call { target: None }).
+            // Taken `core::hint::unreachable_unchecked()` -> Miri UB, Lean UB
+            // (the diverging call lowers to `TerminatorKind.unreachable`).
             let params =
                 vec![GenParam { ty: GenType::Bool, value: MirValue::Bool { value: true } }];
             let locals = vec![GenLocal {

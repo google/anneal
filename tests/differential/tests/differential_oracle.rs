@@ -33,10 +33,10 @@ fn profile_v1_manifest_loads_without_waivers_or_escapes() {
     assert_eq!(loaded.mir_dialect, "profile_v1");
     assert_eq!(loaded.cases.len(), 39);
     assert_eq!(loaded.cases.iter().filter(|c| c.expected == Expectation::Pass).count(), 29);
-    assert_eq!(loaded.cases.iter().filter(|c| c.expected == Expectation::Ub).count(), 8);
+    assert_eq!(loaded.cases.iter().filter(|c| c.expected == Expectation::Ub).count(), 9);
     assert_eq!(
         loaded.cases.iter().filter(|c| c.expected == Expectation::UnsupportedControl).count(),
-        2
+        1
     );
 }
 
@@ -79,10 +79,10 @@ fn profile_v1_differential_oracle_and_mutants_pass_live() {
 
     assert_eq!(report.metrics.compared_count, 39);
     assert_eq!(report.metrics.pass_agreed_count, 29);
-    assert_eq!(report.metrics.ub_agreed_count, 8);
-    assert_eq!(report.metrics.conservative_unsupported_count, 2);
+    assert_eq!(report.metrics.ub_agreed_count, 9);
+    assert_eq!(report.metrics.conservative_unsupported_count, 1);
     assert_eq!(report.metrics.kernel_checked_pass_count, 10);
-    assert_eq!(report.metrics.kernel_checked_ub_count, 5);
+    assert_eq!(report.metrics.kernel_checked_ub_count, 6);
     assert_eq!(report.metrics.unsound_missed_fault_count, 0);
     assert_eq!(report.metrics.value_mismatch_count, 0);
     assert_eq!(report.metrics.unexpected_conservative_count, 0);
@@ -139,14 +139,14 @@ fn profile_v1_differential_oracle_and_mutants_pass_live() {
     assert!(matches!(unsup_abort.lean, ObservedOutcome::Unsupported { .. }));
     assert!(matches!(unsup_abort.verdict, Verdict::SoundConservativeAbstraction { .. }));
 
-    let unsup_hint = report
+    let ub_hint = report
         .cases
         .iter()
-        .find(|c| c.id == "unsup_hint_unreachable_call")
-        .expect("missing unsup_hint_unreachable_call");
-    assert!(matches!(unsup_hint.miri, ObservedOutcome::UndefinedBehavior { .. }));
-    assert!(matches!(unsup_hint.lean, ObservedOutcome::Unsupported { .. }));
-    assert!(matches!(unsup_hint.verdict, Verdict::SoundConservativeAbstraction { .. }));
+        .find(|c| c.id == "ub_hint_unreachable_call")
+        .expect("missing ub_hint_unreachable_call");
+    assert!(matches!(ub_hint.miri, ObservedOutcome::UndefinedBehavior { .. }));
+    assert!(matches!(ub_hint.lean, ObservedOutcome::UndefinedBehavior { .. }));
+    assert_eq!(ub_hint.verdict, Verdict::AgreeUndefinedBehavior);
 
     let mutants = report.mutant_check.expect("mutant check requested");
     assert_eq!(mutants.total_mutants, 5);
@@ -440,11 +440,16 @@ fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
         report.metrics.move_reinit_exercised_count > 0,
         "expected captured fuzz bodies to exercise real non-Copy Operand::Move + reinit"
     );
+    // Seed `20261125` (`16` cases) generates one `ScopeControl` case
+    // (`idx = 3`, variant 1: reached `core::hint::unreachable_unchecked()`),
+    // which now lowers to `TerminatorKind.unreachable` and agrees on UB rather
+    // than falling back to `ConservativeOverApproxForwardSimOnly`.
     assert!(
         report.cases.iter().any(|c| c.category == GenCategory::ScopeControl
-            && c.evaluation.agreement
-                == OracleAgreementClass::ConservativeOverApproxForwardSimOnly),
-        "expected ScopeControl conservative over-approximation cases"
+            && c.evaluation.agreement == OracleAgreementClass::BiFaultEquivAgreement
+            && matches!(c.miri, ObservedOutcome::UndefinedBehavior { .. })
+            && matches!(c.lean, ObservedOutcome::UndefinedBehavior { .. })),
+        "expected ScopeControl unreachable_unchecked case to agree on UB"
     );
     for c in &report.cases {
         if c.capture_rejected.is_none() {
@@ -519,3 +524,5 @@ mod stage2_shrinker;
 mod static_closure_probes;
 #[path = "differential_oracle/transmute_probes.rs"]
 mod transmute_probes;
+#[path = "differential_oracle/unreachable_unchecked_probes.rs"]
+mod unreachable_unchecked_probes;

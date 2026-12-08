@@ -6,10 +6,12 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Stage-1 Profile v1 explicit conservative `.unsupported` control fixtures.
+//! Stage-1 Profile v1 diverging-call control fixtures.
 //!
-//! Captured with `Terminator::Unsupported` (`Call { target: None }`) so the
-//! Lean verifier fails closed with `.fault .unsupported`.
+//! `abort_control` calls `std::process::abort()` which lowers to
+//! `Terminator::Unsupported` so Lean fails closed with `.fault .unsupported`.
+//! `hint_unreach` calls `core::hint::unreachable_unchecked()` which lowers to
+//! `Terminator::Unreachable` so Lean and Miri both report undefined behavior.
 
 pub fn abort_control(x: u32) -> u32 {
     if x == 0 {

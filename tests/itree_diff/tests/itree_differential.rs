@@ -1732,15 +1732,8 @@ fn live_four_way_curated_corpus_end_to_end() {
         assert!(find("cat6_unreachable_ub").rustc_dual.skipped_for_ub);
         assert!(find("cat6_mir_unreachable_ub").rustc_dual.skipped_for_ub);
         assert!(find("cat6_shift_overflow_ub").rustc_dual.skipped_for_ub);
-        assert!(matches!(
-            find("cat6_unreachable_ub").verdict,
-            TraceVerdict::ConservativeOverApprox {
-                ub_refutation_disallowed: true,
-                undeclared_ub_fault: false,
-                ..
-            }
-        ));
         for id in [
+            "cat6_unreachable_ub",
             "cat6_mir_unreachable_ub",
             "cat6_shift_overflow_ub",
             "cat6_div_by_zero_probe",

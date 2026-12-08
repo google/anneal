@@ -475,11 +475,11 @@ args = [{ kind = "u32", value = "0" }]
 fuel = 200
 
 [[case]]
-id = "unsup_hint_unreachable_call"
+id = "ub_hint_unreachable_call"
 source = "src/unsupported_controls.rs"
 function = "hint_unreach"
-category = "unsupported_control"
-expected = "unsupported_control"
-expected_miri = "ub"
+category = "ub"
+expected = "ub"
+miri_ub_contains = "entering unreachable code"
 args = []
 fuel = 200

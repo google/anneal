@@ -1788,3 +1788,40 @@ pub unsafe fn selected(b: bool) -> u8 {
     );
     assume_cap.assert_no_capture_artifacts();
 }
+
+/// A diverging `core::hint::unreachable_unchecked()` call lowers to
+/// `TerminatorKind.unreachable` under either panic strategy, because reaching
+/// it is immediate undefined behavior, exactly like MIR `Unreachable`. Other
+/// diverging `core` calls keep their own lowering: under `-Cpanic=unwind`,
+/// `assert!(c)` calls `core::panicking::panic`, which is not undefined
+/// behavior and stays `TerminatorKind.unsupported`.
+#[test]
+fn unreachable_unchecked_lowers_to_unreachable_under_either_panic_strategy() {
+    let cases: [(&str, &[&str]); 2] = [("unwind", &[]), ("abort", &["--panic=abort"])];
+    for (label, extra_args) in cases {
+        let fix = Capture::new(
+            b"pub fn selected(x: u8) -> u8 {\n\
+              if x > 3 { unsafe { core::hint::unreachable_unchecked() } }\n\
+              x }\n",
+        );
+        let out = fix.selected_command().args(extra_args).output().unwrap();
+        assert!(out.status.success(), "{label}: {out:?}");
+        let lean = fix.lean_source();
+        assert!(
+            lean.contains("TerminatorKind.unreachable")
+                && !lean.contains("TerminatorKind.unsupported"),
+            "{label}: unreachable_unchecked() must lower to TerminatorKind.unreachable:\n{lean}"
+        );
+        compile_captured_lean_if_trusted_sources_present(&fix.output.join("Captured.lean"));
+    }
+
+    let other = Capture::new(b"pub fn selected(x: u8) -> u8 { assert!(x != 0); x }\n");
+    let out = other.selected_command().output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = other.lean_source();
+    assert!(
+        !lean.contains("TerminatorKind.unreachable"),
+        "other diverging core calls must not lower to TerminatorKind.unreachable:\n{lean}"
+    );
+    assert!(lean.contains("TerminatorKind.unsupported"), "{lean}");
+}

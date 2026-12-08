@@ -659,7 +659,15 @@ pub(super) fn walk_call<'tcx>(
             && dest.projection.is_empty()
             && body.local_decls[dest.local].ty.is_never()
             && matches!(args[0].node.ty(&body.local_decls, tcx).kind(), ty::Ref(_, t, Mutability::Not) if t.is_str());
-        if !panic_ok {
+        // Matches `extract/calls.rs#is_unreachable_unchecked_call`: capture
+        // lowers this call to `Unreachable`, so it is an unsafe operation
+        // whose undefined behavior is modeled, not a blocker.
+        let unreachable_ok = core_p.as_deref() == Some("core::hint::unreachable_unchecked")
+            && gargs.is_empty()
+            && args.is_empty();
+        if unreachable_ok {
+            uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_goto_return_unreachable", sp);
+        } else if !panic_ok {
             blk(rec, "term_call_diverging_other_unsupported");
             if is_ffi(did) {
                 uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_extern_ffi", sp);

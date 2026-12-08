@@ -1136,6 +1136,23 @@ impl<'tcx> LoweringCtx<'tcx> {
                         func,
                         args,
                     )?;
+                    // A diverging `core::hint::unreachable_unchecked()` call
+                    // is immediate undefined behavior, exactly like MIR
+                    // `Unreachable`; this matches
+                    // `extract::calls::is_unreachable_unchecked_call`.
+                    if args.is_empty()
+                        && let mir::Operand::Constant(func_const) = func
+                        && matches!(
+                            func_const.const_,
+                            mir::Const::Val(mir::ConstValue::ZeroSized, _)
+                        )
+                        && let ty::FnDef(callee_did, fn_args) = *func_const.const_.ty().kind()
+                        && fn_args.is_empty()
+                        && core_def_path(self.tcx, callee_did).as_deref()
+                            == Some("core::hint::unreachable_unchecked")
+                    {
+                        return Ok(FamilyTerminator::Unreachable);
+                    }
                     return Ok(FamilyTerminator::Unsupported);
                 }
                 let mir::Operand::Constant(func_const) = func else {

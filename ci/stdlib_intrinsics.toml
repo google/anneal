@@ -1005,7 +1005,7 @@ rust_paths = ["core::hint::unreachable_unchecked"]
 can_panic = false
 diverges = true
 requires_unsafe = true
-tier1_ineligible_reason = "Calls intrinsics::unreachable (immediate UB)."
+tier1_ineligible_reason = "Immediate UB; capture lowers the diverging call to TerminatorKind.unreachable, so no CoreCallOp is emitted."
 params = []
 
 [[intrinsics]]
