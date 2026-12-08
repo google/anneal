@@ -162,7 +162,6 @@ class CiCoreWorkflowCases:
             "tools-anneal-ndjson-merge",
             "tools-anneal-spec",
             "tools-anneal-scaffold",
-            "tools-anneal-cpp",
             "meta-actions",
             "meta-githooks",
             *expected_pr_and_trusted_anneal,

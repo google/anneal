@@ -8,7 +8,7 @@ This file may not be copied, modified, or distributed except according to
 those terms.
 -->
 
-# `refinement`: verification framework, linking, and C/C++ semantics
+# `refinement`: verification framework and cross-language linking
 
 > **Experimental opt-in on `main`.** Candidate-tier Lean definitions. They are
 > not opt-in yet: they run by default, and `-Z refinement` does not yet gate
@@ -17,18 +17,17 @@ those terms.
 
 ## What it covers
 
-Three cartridges in `trusted/locks/cartridges.lock.json` carry
+One cartridge in `trusted/locks/cartridges.lock.json` carries
 `candidate:refinement`:
 
 - `Trusted.Framework` (`trusted/lean/Trusted/Framework.lean` and
   `trusted/lean/Trusted/Framework/Link.lean`): the outer verification claim
   boundary and the language-agnostic linking judgment used for cross-language
-  stub discharge;
-- `Trusted.CppAst` (`trusted/lean/Trusted/CppAst.lean`) and
-  `Trusted.CppSemantics` (5 modules under
-  `trusted/lean/Trusted/CppSemantics.lean` and
-  `trusted/lean/Trusted/CppSemantics/`): a basic-block representation of C11
-  and `-fno-exceptions` C++20 functions and a small-step semantics over it.
+  stub discharge.
+
+(The experimental C11/C++20 AST and operational-semantics prototype formerly
+tracked under `candidate:refinement` now lives in the isolated
+`experimental/anneal-cpp/` incubator.)
 
 A receipt whose proof reaches any of these modules lists `refinement` in
 `candidate_features` and in `observed_anneal_unstable_features[]`
@@ -41,11 +40,8 @@ it.
 
 These are logged assumptions, not audited facts:
 
-- The framework and C++ semantics have not completed full human review, and
-  changes may merge without a human code owner's review.
-- The C/C++ semantics cover only the subset described in
-  [the trust model](../trust-model.md) (for example, no integer-to-pointer
-  casts and no exceptions).
+- The framework has not completed full human review, and changes may merge
+  without a human code owner's review.
 - The capture-side Rust that produces the MIR side of a refinement is also
   candidate-tier and is not reported in any receipt field (see the
   candidate-tier review
@@ -61,8 +57,7 @@ These are logged assumptions, not audited facts:
   `Trusted.Framework`. This over-approximation is deliberate and fails safe:
   `Trusted.Framework` cannot be marked `vetted` before those three cartridges
   are, and deriving features from declaration names reports `mir_ast` and
-  `mir_semantics` for anything that reaches `Trusted.Framework`, including
-  C++-only proofs.
+  `mir_semantics` for anything that reaches `Trusted.Framework`.
 
 ## Graduation checklist
 

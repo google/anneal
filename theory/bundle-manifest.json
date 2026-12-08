@@ -77,9 +77,6 @@
       "path": "theory/Anneal/Core/StageCut.lean"
     },
     {
-      "path": "theory/Anneal/CppEquiv.lean"
-    },
-    {
       "path": "theory/Anneal/EffectGenV2.lean"
     },
     {
@@ -305,9 +302,6 @@
       "path": "theory/Anneal/PureLift/BvLin.lean"
     },
     {
-      "path": "theory/Anneal/PureLift/CppBridge.lean"
-    },
-    {
       "path": "theory/Anneal/PushElemV2.lean"
     },
     {
@@ -330,12 +324,6 @@
     },
     {
       "path": "theory/Anneal/SafeTwin/Equiv.lean"
-    },
-    {
-      "path": "theory/Anneal/SafeTwin/Refines.lean"
-    },
-    {
-      "path": "theory/Anneal/SafeTwin/SymBridge.lean"
     },
     {
       "path": "theory/Anneal/SafeTwin/V2.lean"

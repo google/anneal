@@ -1127,7 +1127,6 @@ class Gate2DeltaTransportTests(unittest.TestCase):
         for cache_lock in (
             "tools/anneal-spec/Cargo.lock",
             "tools/anneal-scaffold/Cargo.lock",
-            "tools/anneal-cpp/Cargo.lock",
             "crates/exocrate/Cargo.lock",
             "tools/anneal-mir-eval/Cargo.lock",
         ):

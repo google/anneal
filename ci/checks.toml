@@ -303,10 +303,6 @@ cargo_locked = { workspace = "tools/anneal-spec/Cargo.toml" }
 mount = "/cargo-home"
 cargo_locked = { workspace = "tools/anneal-scaffold/Cargo.toml" }
 
-[caches.anneal-cpp-cargo-v1]
-mount = "/cargo-home"
-cargo_locked = { workspace = "tools/anneal-cpp/Cargo.toml" }
-
 [caches.anneal-statement-cargo-v1]
 mount = "/cargo-home"
 cargo_locked = { workspace = "tools/anneal-statement/Cargo.toml" }
@@ -469,24 +465,6 @@ inputs = [
 ]
 env = { CARGO_HOME = "/cargo-home" }
 command = ["./ci/scripts/run_anneal_scaffold_check.sh"]
-
-[[checks]]
-id = "tools-anneal-cpp"
-image = "anneal-rust"
-runner = "ubuntu-24.04"
-shard_group = "tools-rust"
-pins = ["rust-toolchains"]
-caches = ["anneal-cpp-cargo-v1"]
-writable_dirs = ["tools/anneal-cpp/target"]
-inputs = [
-  { kind = "cargo_workspace", manifest_path = "tools/anneal-cpp/Cargo.toml" },
-  { kind = "glob", include = [
-    "tools/anneal-cpp/lower-cpp/tests/**",
-    "ci/scripts/run_anneal_cpp_check.sh",
-  ] },
-]
-env = { CARGO_HOME = "/cargo-home" }
-command = ["./ci/scripts/run_anneal_cpp_check.sh"]
 
 [[checks]]
 id = "meta-actions"

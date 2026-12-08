@@ -55,8 +55,6 @@ mod forged_olean_replay;
 mod foundation_and_sysroot;
 #[path = "boundary_audit/olean_companion_hardening.rs"]
 mod olean_companion_hardening;
-#[path = "boundary_audit/pass1_cpp_semantics.rs"]
-mod pass1_cpp_semantics;
 #[path = "boundary_audit/pass1_mir_wp_gates.rs"]
 mod pass1_mir_wp_gates;
 #[path = "boundary_audit/pass1_preflight.rs"]

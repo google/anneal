@@ -216,7 +216,7 @@ fn decode_one(code: &[u8], start: usize) -> Option<(usize, Option<PcRelField>)> 
             add_imm(code, p, imm_z, rip)
         }
 
-        // Group 3 (`test` /0,/1 take immediate; /2../7 take none).
+        // Group 3 (`test` /0,/1 take immediate; /2 through /7 take none).
         0xf6 => {
             let (p, rip, reg) = decode_modrm(code, pos)?;
             let imm = if reg <= 1 { 1 } else { 0 };

@@ -16,7 +16,7 @@ those terms. -->
 
 `anneal-clang-dump` runs Clang's preprocessor and Sema over one C or C++
 translation unit and writes a deterministic `RawCppBundle` (schema v1) JSON
-document for [`anneal-lower-cpp`](../anneal-cpp/lower-cpp/README.md):
+document for the experimental `anneal-lower-cpp` lowerer:
 
 ```text
 anneal-clang-dump [--entry=<fn>]... [--decl-roots] \
@@ -58,8 +58,8 @@ errors.
 ## Trust classification
 
 `anneal-clang-dump` lives in untrusted `tools/` (excluded host tooling)
-alongside `anneal-lower-cpp`, targeting the companion `Trusted.CppAst`
-semantics stack (`trusted/lean/Trusted/CppAst.lean`). Because this pipeline
+alongside the incubated `anneal-lower-cpp` frontend and `Trusted.CppAst`
+semantics prototype. Because this pipeline
 performs compile-time constant/integral-global folding and downstream SSENF
 gating and normalization outside `trusted/`, standalone C/C++ claim admission
 will require either Pass-2 TCB promotion or translation validation rather than

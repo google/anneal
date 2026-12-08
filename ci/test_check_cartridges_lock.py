@@ -456,15 +456,15 @@ class TierAndOwnershipParityTests(unittest.TestCase):
         lock = REPO_ROOT / ccl.LOCK_REL
         self.assertEqual(ccl.check_tree(REPO_ROOT, lock), [])
         data = json.loads(lock.read_text(encoding="utf-8"))
-        self.assertEqual(len(data["cartridges"]), 10)
+        self.assertEqual(len(data["cartridges"]), 8)
         modules = [
             rel
             for root in ccl.TRUSTED_LEAN_ROOTS
             for rel in ccl._walk_lean_files(REPO_ROOT, root)[0]
         ]
-        # `Trusted.lean`, 39 modules under `trusted/lean/Trusted/`, and 6
+        # `Trusted.lean`, 33 modules under `trusted/lean/Trusted/`, and 6
         # under `trusted/correspondence/`, as of this lock's introduction.
-        self.assertGreaterEqual(len(modules), 46)
+        self.assertGreaterEqual(len(modules), 40)
 
     def test_leg_a_rejects_lock_and_header_spoofing(self):
         mir_ast = "trusted/lean/Trusted/MirAst/Types.lean"
@@ -474,7 +474,7 @@ class TierAndOwnershipParityTests(unittest.TestCase):
                 "tier_mismatch",
             ),
             "undefined candidate feature": (
-                lambda r: _retier(r, "Trusted.CppSemantics", "candidate:cpp_semantics"),
+                lambda r: _retier(r, "Trusted.Framework", "candidate:cpp_semantics"),
                 "not accepted by the Lean auditor",
             ),
             "new vetted module": (
@@ -802,7 +802,7 @@ class DependencyParityTests(unittest.TestCase):
         # (declaration names here are illustrative members of each prefix).
         for decl, expected in (
             ("Trusted.MirSemantics.Step.eval", ["mir_ast", "mir_semantics"]),
-            ("Trusted.CppAst.Expr", ["mir_ast", "refinement"]),
+            ("Trusted.Framework.Envelope", ["mir_ast", "mir_semantics", "refinement"]),
             ("Trusted.Correspondence.Codec.x", ["mir_ast", "mir_semantics"]),
             ("Trusted.Framework.Bridge.x", ["mir_ast", "mir_semantics", "refinement"]),
         ):
@@ -831,19 +831,19 @@ class DependencyParityTests(unittest.TestCase):
                 "cartridge `Trusted.Framework`: missing_parent `Trusted.MirModel`",
             ),
             "lock adds an edge no import needs": (
-                lambda r: _edit_parents(r, "Trusted.Correspondence", lambda p: p + ["Trusted.CppAst"]),
-                "unjustified_parent `Trusted.CppAst`",
+                lambda r: _edit_parents(r, "Trusted.Correspondence", lambda p: p + ["Trusted.Framework"]),
+                "unjustified_parent `Trusted.Framework`",
             ),
             "source adds an import": (
-                lambda r: _add_import(r / mir_sem, "Trusted.CppAst"),
-                "cartridge `Trusted.MirSemantics`: missing_parent `Trusted.CppAst`",
+                lambda r: _add_import(r / mir_sem, "Trusted.Framework"),
+                "cartridge `Trusted.MirSemantics`: missing_parent `Trusted.Framework`",
             ),
             "import of an unknown module": (
                 lambda r: _add_import(r / mir_sem, "Trusted.Nowhere"),
                 "imports `Trusted.Nowhere`, which is not a module",
             ),
             "unreadable import header": (
-                lambda r: _add_import(r / mir_sem, "Trusted.CppAst\x0c"),
+                lambda r: _add_import(r / mir_sem, "Trusted.Framework\x0c"),
                 "cannot read Lean imports",
             ),
         }

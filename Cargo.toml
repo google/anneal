@@ -35,7 +35,6 @@ exclude = [
     "crates/exocrate",
     "experimental",
     "tools/anneal-corpus-scan",
-    "tools/anneal-cpp",
     "tools/anneal-mir-eval",
     "tools/anneal-ndjson-merge",
     "tools/anneal-scaffold",

@@ -38,8 +38,6 @@ and governed by
 | `Trusted.Framework` | `Trusted.Framework` | `candidate:refinement` | `1` | yes | `Trusted`, `Trusted.MirAst`, `Trusted.MirModel`, `Trusted.MirSemantics` |
 | `Trusted.Framework.Bridge` | `Trusted.Framework.Bridge` | `candidate:mir_semantics` | `1` | yes | `Trusted.Framework`, `Trusted.Framework.Instances`, `Trusted.MirSemantics` |
 | `Trusted.Framework.Instances` | `Trusted.Framework.Instances` | `candidate:mir_semantics` | `1` | yes | `Trusted.Framework`, `Trusted.MirAst`, `Trusted.MirModel`, `Trusted.MirSemantics` |
-| `Trusted.CppAst` | `Trusted.CppAst` | `candidate:refinement` | `1` | yes | `Trusted`, `Trusted.MirAst` |
-| `Trusted.CppSemantics` | `Trusted.CppSemantics` | `candidate:refinement` | `1` | yes | `Trusted`, `Trusted.CppAst`, `Trusted.Framework` |
 
 ## Summary by Category
 

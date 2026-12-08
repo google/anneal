@@ -49,7 +49,7 @@ tree at `--head`:
   `docs/unstable/<id>.toml` entries and diff-scoped blocking of expired
   unstable features.
 - `experimental-size`, `experimental-expiry`: 80-file / 5,000-line cap (pure
-  deletions exempt) and 45-day `expires_on` bound on
+  deletions and zero-diff relocations exempt) and 45-day `expires_on` bound on
   `experimental/<slug>/EXPERIMENT.toml`. Non-waivable.
 - `pr-body`, `pr-title` (`--pr-body-file`, `--pr-title`): a single-commit PR's
   description and title match its commit message.
@@ -3106,8 +3106,11 @@ def experimental_pr_findings(
         if not path.startswith("experimental/"):
             continue
         cf = files.get(path)
-        if cf is not None and cf.status == "D":
-            # Pure deletions (cleanup or graduation) never trip size caps.
+        if cf is not None and (
+            cf.status == "D" or (cf.status == "R" and changed == 0)
+        ):
+            # Pure deletions and zero-diff relocations (demoting existing
+            # tracked code into `experimental/`) never trip size caps.
             continue
         exp_files += 1
         exp_lines += changed or 0

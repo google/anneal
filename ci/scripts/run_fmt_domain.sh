@@ -26,7 +26,6 @@ case "$FMT_DOMAIN" in
   tools)
     for manifest in \
       tools/anneal-corpus-scan/Cargo.toml \
-      tools/anneal-cpp/Cargo.toml \
       tools/anneal-mir-eval/Cargo.toml \
       tools/anneal-ndjson-merge/Cargo.toml \
       tools/anneal-scaffold/Cargo.toml \

@@ -18,9 +18,9 @@ namespace Trusted.MirAst
 /-!
 # Target Data-Layout Profile (`Trusted.MirAst.TargetProfile`)
 
-Tactic-free Ring-0 target data-layout AST types shared across Rust MIR
-(`Trusted.MirAst.Program` / `Trusted.MirSemantics`) and C/C++
-(`Trusted.CppAst.CppLangPolicy` / `Trusted.CppSemantics`). Mirrors the fields
+Tactic-free Ring-0 target data-layout AST types used by Rust MIR
+(`Trusted.MirAst.Program` / `Trusted.MirSemantics`) and downstream target
+profiles. Mirrors the fields
 of `rustc_abi::TargetDataLayout` (`compiler/rustc_abi/src/lib.rs`,
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, identical at
 `8144389c895da997dbdecaa635e41d6a50be6ffd`) that record pointer width, byte

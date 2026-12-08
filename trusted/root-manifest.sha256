@@ -6,7 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-e73604db41c7f3c14e2c11d1ada54038f1e0dbb821569c159426514ddc93c0be  Cargo.toml
+a728c6c98644f76379c135ed9bc53d02e9a11251957ee47e400465affb1a8887  Cargo.toml
 21797eccca1806144bb43d77e2afdf06a4bf156c6463e6327b12410cd7ae6c01  Cargo.lock
 959b67737e2fe8366a84d11dbc2f82f8caa201ab81d9834323a74aebd5f7f65e  flake.nix
 dc1fa460ac7721757d30e5c4bdd62edab26e5f6fb6c6434a2edf51408807228c  flake.lock

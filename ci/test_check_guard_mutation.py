@@ -5896,7 +5896,7 @@ class GuardMutationDiffConeTests(unittest.TestCase):
                 "theory/Anneal/Stdlib/Slice.lean",
                 "trusted/cargo-anneal/src/cli.rs",
                 "trusted/audit/src/repo_audit.rs",
-                "trusted/lean/Trusted/CppSemantics/Eval.lean",
+                "trusted/lean/Trusted/Framework/Link.lean",
                 "trusted/lean/Trusted/MirSemantics/CanaryFixtures.lean",
             ),
         )

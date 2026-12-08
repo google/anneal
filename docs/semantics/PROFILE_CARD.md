@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       26d519ca1bedc3dc8953ed7073867a4a219db83dace283580421ccf49b8f40ab -->
+       8458bf9f1c2d79d5a82f99562ec5cd29de68f4f67bceaf433c009d6356485449 -->
 
 # Anneal Semantics Profile Card
 
@@ -40,12 +40,12 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `26d519ca1bedc3dc8953ed7073867a4a219db83dace283580421ccf49b8f40ab` |
+| Canonical Content Hash (`SHA-256`) | `8458bf9f1c2d79d5a82f99562ec5cd29de68f4f67bceaf433c009d6356485449` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
 | Profile v2 Identifier | `mir-profile-v2` (`mirProfileVersion = 2`, experimental, domain-relativized correspondence) |
-| Tracked Semantic Sources | `42` `trusted/lean/` files (`29` `Trusted/Mir*`), `6` `trusted/correspondence/` adapters, `52` `correspondence/` proof modules (per-file SHA-256 digests emitted on demand via `--json`) |
+| Tracked Semantic Sources | `36` `trusted/lean/` files (`29` `Trusted/Mir*`), `6` `trusted/correspondence/` adapters, `52` `correspondence/` proof modules (per-file SHA-256 digests emitted on demand via `--json`) |
 
 Recompute the canonical content hash locally:
 

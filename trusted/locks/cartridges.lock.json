@@ -102,31 +102,6 @@
       "stage_l_required": true,
       "required_semantic_epoch": 1,
       "decl_map_sha256": null
-    },
-    {
-      "id": "Trusted.CppAst",
-      "namespace_prefix": "Trusted.CppAst",
-      "stability": "candidate:refinement",
-      "parents": [
-        "Trusted",
-        "Trusted.MirAst"
-      ],
-      "stage_l_required": true,
-      "required_semantic_epoch": 1,
-      "decl_map_sha256": null
-    },
-    {
-      "id": "Trusted.CppSemantics",
-      "namespace_prefix": "Trusted.CppSemantics",
-      "stability": "candidate:refinement",
-      "parents": [
-        "Trusted",
-        "Trusted.CppAst",
-        "Trusted.Framework"
-      ],
-      "stage_l_required": true,
-      "required_semantic_epoch": 1,
-      "decl_map_sha256": null
     }
   ]
 }

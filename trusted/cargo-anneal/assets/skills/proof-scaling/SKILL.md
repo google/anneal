@@ -92,8 +92,7 @@ installed bundle), then apply structural representation shifts:
   `Anneal.Scalar`,
   `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`, `Anneal.MirSymExec`,
   `Anneal.MirSymExec.Bits`, `Anneal.MirSymExecCall`, `Anneal.Framework`,
-  `Anneal.Framework.Link`, `Anneal.Framework.StepWp`, `Anneal.CppEquiv`,
-  `Anneal.PureLift.CppBridge`
+  `Anneal.Framework.Link`, `Anneal.Framework.StepWp`
 - Loop invariants, byte/chunk layouts, forcing, `whnf`/rewrite firewalls, path
   trees, and SCC sharding: `Anneal.LoopInv`, `Anneal.LeBytes`,
   `Anneal.ListChunks`, `Anneal.SpineForce`, `Anneal.Firewall`, `Anneal.PTree`,
@@ -101,8 +100,8 @@ installed bundle), then apply structural representation shifts:
   `Anneal.SccSharding.InterprocCallModel`
 <!-- pass1-bundled-modules:end -->
 
-Note: `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`,
-`Anneal.PureLift.BvLin`, and `Anneal.PureLift.CppBridge` are bundled with
+Note: `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`, and
+`Anneal.PureLift.BvLin` are bundled with
 `cargo anneal` above, while unbundled modules in an Anneal source checkout
 (such as `Anneal.PureLift`, `Anneal.Simd`, `Anneal.Core`, and the rest of
 `MirTotal` and `PureLift`) are available only inside the repository tree

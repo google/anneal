@@ -126,7 +126,11 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `530 -> 531`: adding the `.float` diagonal arm to `mirTyEqExact` in
 ///   `Anneal.MirSymExec` adds 1 `_sparseCasesOn` splitter (verified by
 ///   `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 531;
+/// - `531 -> 524`: relocating the C++-only bundled theory modules
+///   (`Anneal.CppEquiv`, `Anneal.PureLift.CppBridge`,
+///   `Anneal.SafeTwin.Refines`, and `Anneal.SafeTwin.SymBridge`) out of
+///   `theory/` removes 7 `_sparseCasesOn` splitters.
+const MAX_SPARSE_CASES_ON: usize = 524;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

@@ -907,6 +907,22 @@ class ReviewSurfaceCases:
         )
         git(self.repo, "reset", "--hard", "exp_base")
 
+        # 5b. Pure zero-diff relocation (`git mv`) of >80 tracked files into
+        #     `experimental/` passes `experimental-size`.
+        for i in range(85):
+            self.write(f"tools/moved/f{i:03d}.txt", f"{hdr}moved {i}\n")
+        self.commit("seed 85 tracked files")
+        git(self.repo, "branch", "-f", "mv_base", "HEAD")
+        git(self.repo, "mv", "tools/moved", "experimental/moved")
+        self.commit("relocate 85 tracked files into experimental")
+        r_mv, _ = cph.check(cph.Git(self.repo), "mv_base", "HEAD")
+        self.assertEqual(
+            [f for f in r_mv.findings if f.check == "experimental-size"],
+            [],
+            r_mv.findings,
+        )
+        git(self.repo, "reset", "--hard", "exp_base")
+
         # 6. Past `expires_on < today` fails `experimental-expiry` and is
         #    non-waivable via `Skip-pr-hygiene:`.
         past_exp = (today - datetime.timedelta(days=1)).isoformat()

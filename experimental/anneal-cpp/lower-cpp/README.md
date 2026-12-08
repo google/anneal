@@ -16,7 +16,8 @@ those terms. -->
 
 `anneal-lower-cpp` is a pure-Rust lowerer (no C++, LLVM, or FFI dependencies)
 from the `RawCppBundle` JSON written by
-[`anneal-clang-dump`](../../anneal-clang-dump/README.md) to a `CapturedCpp.lean`
+[`anneal-clang-dump`](../../../tools/anneal-clang-dump/README.md) to a
+`CapturedCpp.lean`
 file that defines `CapturedCpp.program : Trusted.CppAst.CppProgram`:
 
 ```text

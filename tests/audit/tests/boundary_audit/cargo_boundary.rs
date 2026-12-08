@@ -1419,7 +1419,7 @@ fn copies_excluded_tool_workspace_members_dynamically() {
     write(
         src.path(),
         "Cargo.toml",
-        "[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/cargo-anneal\",\n    \"tests/audit\",\n]\nexclude = [\n    \"crates/exocrate\",\n    \"tools/anneal-cpp\",\n    \"tools/anneal-mir-eval\",\n]\n",
+        "[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/cargo-anneal\",\n    \"tests/audit\",\n]\nexclude = [\n    \"crates/exocrate\",\n    \"tools/sample-ws\",\n    \"tools/anneal-mir-eval\",\n]\n",
     );
     write(
         src.path(),
@@ -1459,18 +1459,18 @@ fn copies_excluded_tool_workspace_members_dynamically() {
     );
     write(
         src.path(),
-        "tools/anneal-cpp/Cargo.toml",
-        "[workspace]\nresolver = \"2\"\nmembers = [\"lower-common\", \"postlink\", \"isa-oracle\"]\n",
+        "tools/sample-ws/Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"member-a\", \"member-b\", \"member-c\"]\n",
     );
     write(
         src.path(),
-        "tools/anneal-cpp/Cargo.lock",
-        "version = 4\n[[package]]\nname = \"lower-common\"\nversion = \"0.1.0\"\n[[package]]\nname = \"postlink\"\nversion = \"0.1.0\"\n[[package]]\nname = \"isa-oracle\"\nversion = \"0.1.0\"\n",
+        "tools/sample-ws/Cargo.lock",
+        "version = 4\n[[package]]\nname = \"member-a\"\nversion = \"0.1.0\"\n[[package]]\nname = \"member-b\"\nversion = \"0.1.0\"\n[[package]]\nname = \"member-c\"\nversion = \"0.1.0\"\n",
     );
     for (dir, pkg) in [
-        ("tools/anneal-cpp/lower-common", "lower-common"),
-        ("tools/anneal-cpp/postlink", "postlink"),
-        ("tools/anneal-cpp/isa-oracle", "isa-oracle"),
+        ("tools/sample-ws/member-a", "member-a"),
+        ("tools/sample-ws/member-b", "member-b"),
+        ("tools/sample-ws/member-c", "member-c"),
     ] {
         write(
             src.path(),
@@ -1488,11 +1488,11 @@ fn copies_excluded_tool_workspace_members_dynamically() {
         "crates/exocrate/Cargo.lock",
         "tools/anneal-mir-eval/Cargo.toml",
         "tools/anneal-mir-eval/Cargo.lock",
-        "tools/anneal-cpp/Cargo.toml",
-        "tools/anneal-cpp/Cargo.lock",
-        "tools/anneal-cpp/lower-common/Cargo.toml",
-        "tools/anneal-cpp/postlink/Cargo.toml",
-        "tools/anneal-cpp/isa-oracle/Cargo.toml",
+        "tools/sample-ws/Cargo.toml",
+        "tools/sample-ws/Cargo.lock",
+        "tools/sample-ws/member-a/Cargo.toml",
+        "tools/sample-ws/member-b/Cargo.toml",
+        "tools/sample-ws/member-c/Cargo.toml",
     ] {
         assert!(dst.path().join(expected).is_file(), "expected copied manifest: {expected}");
     }
@@ -1509,8 +1509,8 @@ fn copies_excluded_tool_workspace_members_dynamically() {
     // Missing listed member must fail loudly instead of silently skipping.
     write(
         src.path(),
-        "tools/anneal-cpp/Cargo.toml",
-        "[workspace]\nresolver = \"2\"\nmembers = [\"lower-common\", \"missing-member\"]\n",
+        "tools/sample-ws/Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"member-a\", \"missing-member\"]\n",
     );
     let dst_missing = tempfile::tempdir().unwrap();
     let result = std::panic::catch_unwind(|| {

@@ -6,9 +6,8 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-# Standalone workspace for the untrusted C/C++ frontend tools. It is excluded
-# from the root `anneal/` workspace so `anneal-audit`'s Cargo boundary keeps
-# these crates in zone 2 (`tools/`).
+# Standalone workspace for the experimental C/C++ frontend tools. It lives
+# inside the `experimental/` incubator (excluded from the root Cargo workspace).
 [workspace]
 resolver = "2"
 members = ["lower-common", "lower-cpp", "cpp-diff", "ffi-check", "isa-oracle", "postlink"]

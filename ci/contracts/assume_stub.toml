@@ -126,20 +126,12 @@ path_prefix = "trusted/lean/Trusted/MirAst/Body.lean"
 reason = "Documents Body.isExternal relation to #[anneal::assume_stub]; Lean AST module does not parse JSON envelopes"
 
 [[exemptions]]
-path_prefix = "trusted/lean/Trusted/CppSemantics.lean"
-reason = "Defines Lean CppAssumedStub alias over Trusted.Framework.AssumedStub rather than parsing JSON envelopes"
-
-[[exemptions]]
 path_prefix = "trusted/lean/Trusted/Framework.lean"
 reason = "Defines Lean semantic Trusted.Framework.AssumedStub structure rather than parsing JSON envelopes"
 
 [[exemptions]]
 path_prefix = "trusted/lean/Trusted/Framework/"
 reason = "Defines Lean semantic linking and bridge lemmas over Trusted.Framework.AssumedStub rather than parsing JSON envelopes"
-
-[[exemptions]]
-path_prefix = "theory/Anneal/CppEquiv.lean"
-reason = "Proves Lean equivalence lemmas over Trusted.Framework.AssumedStub rather than parsing JSON envelopes"
 
 [[exemptions]]
 path_prefix = "theory/Anneal/Framework.lean"

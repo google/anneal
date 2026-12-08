@@ -5685,13 +5685,10 @@ DIFF_CONE_KNOWN_NON_GUARD_TRUSTED_FILES: frozenset[str] = frozenset(
     {"trusted/audit/Cargo.toml"}
 )
 DIFF_CONE_KNOWN_NON_MIR_LEAN_PREFIXES: tuple[str, ...] = (
-    "Trusted/CppSemantics/",
     "Trusted/Framework/",
 )
 DIFF_CONE_KNOWN_NON_MIR_LEAN_MODULES: frozenset[str] = frozenset(
     {
-        "Trusted/CppAst",
-        "Trusted/CppSemantics",
         "Trusted/Framework",
         "Trusted/MirAst/TargetProfile",
         "Trusted/MirSemantics/CanaryFixtures",

@@ -1841,7 +1841,7 @@ mod tests {
             "trusted/audit",
             "tests/testkit",
             "crates/exocrate",
-            "tools/anneal-cpp",
+            "tools/anneal-mir-eval",
             "experimental",
         ] {
             assert!(is_literal_workspace_member_path(valid), "expected valid: {valid:?}");
