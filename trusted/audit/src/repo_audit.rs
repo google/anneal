@@ -18,7 +18,7 @@ use std::{
     env,
     ffi::OsStr,
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -37,8 +37,8 @@ use crate::{
     cargo_boundary::check_checkout_cargo_hygiene,
     miri_pin::{
         MiriClosureEntry, UpstreamPin, ensure_miri_cache_outside_checkout,
-        prepare_nosymlink_cache_path, remove_cache_file, verify_sysroot_foundation,
-        verify_upstream_pin, write_cache_file,
+        ensure_prebuilt_olean_dir_outside_checkout, prepare_nosymlink_cache_path,
+        remove_cache_file, verify_sysroot_foundation, verify_upstream_pin, write_cache_file,
     },
 };
 
@@ -229,6 +229,46 @@ fn scan_lean_tree_opts(
     Ok(modules)
 }
 
+/// Pinned Pass 1 canary modules compiled and kernel-replayed (alongside their
+/// transitive `theory/` import closures, all `trusted/lean/` modules, and any
+/// directly modified `theory/` modules passed via `--changed-file`) under
+/// [`AuditScope::TrustedAndCanary`].
+///
+/// Covers core WP / V2 execution soundness (`Anneal.MirWp`), the 26 Profile v1
+/// non-vacuity and parameter-boundary canaries (`Anneal.MirWp.Canaries`),
+/// Profile v2 memory/divergence non-vacuity canaries
+/// (`Anneal.MirWp.CanariesV2`), marker-crate canaries
+/// (`Anneal.MirWp.MarkerCrateCanaries`), and proof-ergonomics / step-shield
+/// canaries (`Anneal.MirWp.ProofErgonomicsCanaries`).
+pub const PASS1_CANARY_MODULES: &[&str] = &[
+    "Anneal.MirWp",
+    "Anneal.MirWp.Canaries",
+    "Anneal.MirWp.CanariesV2",
+    "Anneal.MirWp.MarkerCrateCanaries",
+    "Anneal.MirWp.ProofErgonomicsCanaries",
+];
+
+/// CLI value for `--pass1-scope` (`full` or `trusted-and-canary`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pass1Scope {
+    /// Default full repository audit (`--pass1-scope=full`).
+    #[default]
+    Full,
+    /// Fast PR Pass 1 slice (`--pass1-scope=trusted-and-canary`): all
+    /// `trusted/lean/` modules plus [`PASS1_CANARY_MODULES`] and any
+    /// `--changed-file` `theory/` modules (with transitive `theory/` imports).
+    TrustedAndCanary,
+}
+
+/// Strictly parse a `--pass1-scope` value (`"full"` or `"trusted-and-canary"`).
+pub fn parse_pass1_scope(raw: &str) -> Result<Pass1Scope, String> {
+    match raw {
+        "full" => Ok(Pass1Scope::Full),
+        "trusted-and-canary" => Ok(Pass1Scope::TrustedAndCanary),
+        _ => Err(format!("expected `full` or `trusted-and-canary`, got {raw:?}")),
+    }
+}
+
 /// Selects which Pass 1 / Pass 2 repository audit slice [`Checker::run`]
 /// compiles and kernel-replays while keeping full Cargo hygiene, full source
 /// staging, and full syntactic preflight active.
@@ -239,6 +279,13 @@ pub enum AuditScope {
     /// required.
     #[default]
     Full,
+    /// Fast PR Pass 1 slice (`--pass1-scope=trusted-and-canary`): runs full
+    /// Cargo hygiene, full Pass 1 staging/preflight across all `trusted/lean/`
+    /// and `theory/` modules, Pass 1 compile/replay over all `trusted/lean/`
+    /// plus [`PASS1_CANARY_MODULES`] and any directly modified `theory/`
+    /// modules passed via [`Checker::set_changed_files`] (each expanded to its
+    /// transitive `theory/` import closure), and skips Pass 2.
+    TrustedAndCanary,
     /// Pass 1 theory-shard slice `index/total` (`1 <= index <= total`): runs
     /// full Cargo hygiene, full Pass 1 staging/preflight across all
     /// `trusted/lean/` and `theory/` modules, Pass 1 compile/replay over all
@@ -407,6 +454,142 @@ pub fn select_theory_shard_order(
     Ok(augment_with_mir_wp_core(theory_order, imports, initial, force_mir_wp))
 }
 
+/// Normalize `--changed-file` paths against `checkout` and resolve every
+/// `theory/**/*.lean` entry to its dot-separated `Anneal.*` module name.
+///
+/// Non-`theory/` paths (such as `trusted/lean/**`, Rust sources, or docs) are
+/// ignored cleanly because `trusted/lean/` and Cargo hygiene are always
+/// audited in full. Fails closed on empty paths, `..` traversal, absolute
+/// paths outside `checkout`, or `theory/**/*.lean` paths that do not match a
+/// staged module in `theory_modules`.
+pub fn resolve_changed_theory_modules(
+    checkout: &Path,
+    changed_files: &[PathBuf],
+    theory_modules: &BTreeMap<String, PathBuf>,
+) -> Result<Vec<String>, Failure> {
+    if changed_files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let canonical_checkout = fs::canonicalize(checkout).ok();
+    let mut resolved = BTreeSet::new();
+    for raw in changed_files {
+        if raw.as_os_str().is_empty() {
+            return Err(Failure::policy("audit", "empty --changed-file path"));
+        }
+        if raw.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(Failure::policy(
+                "audit",
+                format!("--changed-file path must not contain `..`: {}", raw.display()),
+            ));
+        }
+        let rel_path: PathBuf = if raw.is_absolute() {
+            if let Ok(stripped) = raw.strip_prefix(checkout) {
+                stripped.to_path_buf()
+            } else if let Some(ref canon_root) = canonical_checkout
+                && let Ok(stripped) = raw.strip_prefix(canon_root)
+            {
+                stripped.to_path_buf()
+            } else {
+                return Err(Failure::policy(
+                    "audit",
+                    format!(
+                        "--changed-file path lies outside repository root {}: {}",
+                        checkout.display(),
+                        raw.display()
+                    ),
+                ));
+            }
+        } else {
+            raw.clone()
+        };
+
+        let mut parts: Vec<String> = Vec::new();
+        for comp in rel_path.components() {
+            match comp {
+                Component::CurDir => {}
+                Component::Normal(seg) => {
+                    let Some(s) = seg.to_str() else {
+                        return Err(Failure::policy(
+                            "audit",
+                            format!("non-UTF-8 --changed-file path: {}", raw.display()),
+                        ));
+                    };
+                    parts.push(s.to_string());
+                }
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(Failure::policy(
+                        "audit",
+                        format!("invalid --changed-file path: {}", raw.display()),
+                    ));
+                }
+            }
+        }
+        if parts.is_empty() {
+            return Err(Failure::policy(
+                "audit",
+                format!("--changed-file path names repository root: {}", raw.display()),
+            ));
+        }
+        let rel = parts.join("/");
+        if let Some(rest) = rel.strip_prefix("theory/")
+            && let Some(stem) = rest.strip_suffix(".lean")
+        {
+            let module = stem.replace('/', ".");
+            if !theory_modules.contains_key(&module) {
+                return Err(Failure::policy(
+                    "audit",
+                    format!(
+                        "--changed-file {rel} does not match any staged theory module ({module})"
+                    ),
+                ));
+            }
+            resolved.insert(module);
+        }
+    }
+    Ok(resolved.into_iter().collect())
+}
+
+/// Deterministically select the topological `theory/` compile/audit slice for
+/// [`AuditScope::TrustedAndCanary`]: [`PASS1_CANARY_MODULES`] plus any
+/// `changed_theory_modules`, expanded to their transitive `theory/` import
+/// closure (and `Anneal.MirWp`/`Anneal.MirWp.Canaries` whenever
+/// `TrustedBoundary.lean::verifyMirWpCoreTheorems` will fire).
+///
+/// Fails closed if any pinned canary module in [`PASS1_CANARY_MODULES`] is
+/// absent when `require_mir_wp` is `true`, or if any entry in
+/// `changed_theory_modules` is absent from `theory_order`.
+pub fn select_trusted_and_canary_order(
+    theory_order: &[String],
+    imports: &BTreeMap<String, Vec<ImportEdge>>,
+    changed_theory_modules: &[String],
+    require_mir_wp: bool,
+    force_mir_wp: bool,
+) -> Result<Vec<String>, Failure> {
+    let available: BTreeSet<&str> = theory_order.iter().map(String::as_str).collect();
+    let mut seeds: Vec<String> = Vec::new();
+    for &canary in PASS1_CANARY_MODULES {
+        if available.contains(canary) {
+            seeds.push(canary.to_string());
+        } else if require_mir_wp {
+            return Err(Failure::policy(
+                "audit",
+                format!("missing pinned Pass 1 canary module {canary}"),
+            ));
+        }
+    }
+    for changed in changed_theory_modules {
+        if !available.contains(changed.as_str()) {
+            return Err(Failure::policy(
+                "audit",
+                format!("changed theory module {changed} is not present in staged theory tree"),
+            ));
+        }
+        seeds.push(changed.clone());
+    }
+    let initial = theory_transitive_closure_order(theory_order, imports, seeds);
+    Ok(augment_with_mir_wp_core(theory_order, imports, initial, force_mir_wp))
+}
+
 /// Holds validated repository source headers, topological build orders, and
 /// module-level trust tiers from [`Checker::preflight_and_order_modules`].
 struct OrderedPreflight {
@@ -440,22 +623,38 @@ pub struct Checker {
     last_correspondence_tiers: Option<BTreeMap<String, TrustTier>>,
     require_correspondence: bool,
     miri_cache_dir: Option<PathBuf>,
+    use_olean_cache: bool,
+    prebuilt_olean_dir: Option<PathBuf>,
     require_mir_wp: bool,
     audit_scope: AuditScope,
+    changed_files: Vec<PathBuf>,
 }
 
 impl Checker {
     /// Create a new repository [`Checker`] with `require_mir_wp = true` by
-    /// default and optional `ANNEAL_MIRI_CACHE_DIR` discovery.
+    /// default, verified v2 Merkle `.olean` cache reuse enabled for explicit
+    /// prebuilt bundles and in-process inspector reuse (while keeping ambient
+    /// disk caches disabled during unsandboxed Pass 1 elaboration), and
+    /// optional `ANNEAL_MIRI_CACHE_DIR` / `ANNEAL_AUDIT_PREBUILT_DIR`
+    /// discovery.
     pub fn new(checkout: &Path, lean: Option<&Path>) -> io::Result<Self> {
         let mut inner = cargo_anneal::Checker::new(checkout, lean)?;
-        // Pass 1 (`trusted/lean/` + `theory/`) stays unchanged; Pass 2 switches
-        // strictly to `SandboxMode::RequireBwrap` inside `run_correspondence`.
+        // Pass 1 (`trusted/lean/` + `theory/`) stays unsandboxed (which keeps
+        // ambient `$XDG_CACHE_HOME`/`$HOME` disk caches disabled while
+        // permitting verified v2 Merkle prebuilt `.olean` hits); Pass 2
+        // switches strictly to `SandboxMode::RequireBwrap` inside
+        // `run_correspondence`.
         inner.set_sandbox_mode(SandboxMode::Unsandboxed);
-        inner.set_use_olean_cache(false);
+        inner.set_use_olean_cache(true);
         let miri_cache_dir = env::var_os("ANNEAL_MIRI_CACHE_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
+        let prebuilt_olean_dir = env::var_os("ANNEAL_AUDIT_PREBUILT_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        if let Some(ref dir) = prebuilt_olean_dir {
+            inner.set_prebuilt_olean_dir(Some(dir.clone()));
+        }
         Ok(Self {
             inner,
             modules: BTreeMap::new(),
@@ -469,20 +668,24 @@ impl Checker {
             last_correspondence_tiers: None,
             require_correspondence: false,
             miri_cache_dir,
+            use_olean_cache: true,
+            prebuilt_olean_dir,
             require_mir_wp: true,
             audit_scope: AuditScope::Full,
+            changed_files: Vec::new(),
         })
     }
 
     /// Create a new repository [`Checker`] using a closed environment allowlist
-    /// (`require_mir_wp = true` by default).
+    /// (`require_mir_wp = true` and verified v2 Merkle `.olean` cache reuse
+    /// enabled by default; no ambient prebuilt or Miri cache directories).
     pub fn new_with_env<I>(checkout: &Path, lean: Option<&Path>, ambient_env: I) -> io::Result<Self>
     where
         I: IntoIterator<Item = (String, String)>,
     {
         let mut inner = cargo_anneal::Checker::new_with_env(checkout, lean, ambient_env)?;
         inner.set_sandbox_mode(SandboxMode::Unsandboxed);
-        inner.set_use_olean_cache(false);
+        inner.set_use_olean_cache(true);
         Ok(Self {
             inner,
             modules: BTreeMap::new(),
@@ -496,24 +699,36 @@ impl Checker {
             last_correspondence_tiers: None,
             require_correspondence: false,
             miri_cache_dir: None,
+            use_olean_cache: true,
+            prebuilt_olean_dir: None,
             require_mir_wp: true,
             audit_scope: AuditScope::Full,
+            changed_files: Vec::new(),
         })
     }
 
     /// Explicitly enable or disable `.olean` artifact caching on the underlying
-    /// [`cargo_anneal::Checker`]. Repository-audit callers keep caching
-    /// disabled by default and should only enable it when pointing at a
-    /// validated, isolated cache root.
+    /// [`cargo_anneal::Checker`]. Enabled by default for verified v2 Merkle
+    /// `.olean` reuse (explicit prebuilt bundles and in-process inspector
+    /// artifacts), with ambient disk caches remaining disabled during
+    /// unsandboxed Pass 1 elaboration and `TrustedBoundary.lean` always
+    /// performing full fresh kernel replay.
     pub fn set_use_olean_cache(&mut self, enabled: bool) {
+        self.use_olean_cache = enabled;
         self.inner.set_use_olean_cache(enabled);
     }
 
     /// Explicitly point the underlying [`cargo_anneal::Checker`] at a read-only
-    /// prebuilt `.olean` bundle directory. Repository-audit callers keep this
-    /// unset by default and should only opt in with a validated bundle root.
+    /// prebuilt v2 Merkle `.olean` bundle directory outside the repository
+    /// checkout.
     pub fn set_prebuilt_olean_dir(&mut self, dir: Option<PathBuf>) {
+        self.prebuilt_olean_dir = dir.clone();
         self.inner.set_prebuilt_olean_dir(dir);
+    }
+
+    /// Return the `(hits, misses)` of `.olean` cache lookups on this checker.
+    pub fn olean_cache_stats(&self) -> (usize, usize) {
+        self.inner.olean_cache_stats()
     }
 
     /// Return the path to the private `0o700` staging directory.
@@ -551,6 +766,13 @@ impl Checker {
     /// Configure the Pass 1 / Pass 2 sharding scope for [`Checker::run`].
     pub fn set_audit_scope(&mut self, scope: AuditScope) {
         self.audit_scope = scope;
+    }
+
+    /// Configure directly modified file paths (`--changed-file`) whose
+    /// `theory/**/*.lean` modules (and transitive `theory/` imports) must be
+    /// audited under [`AuditScope::TrustedAndCanary`].
+    pub fn set_changed_files(&mut self, changed_files: Vec<PathBuf>) {
+        self.changed_files = changed_files;
     }
 
     /// Return a shared reference to the [`AdmittedToolchain`], if admitted.
@@ -1033,9 +1255,20 @@ impl Checker {
                 "cannot combine --pass1-theory-shard with --require-correspondence",
             ));
         }
+        if self.audit_scope == AuditScope::TrustedAndCanary && self.require_correspondence {
+            return Err(Failure::policy(
+                "audit",
+                "cannot combine --pass1-scope=trusted-and-canary with --require-correspondence",
+            ));
+        }
         let root = self.inner.root().to_path_buf();
         if let Some(cache_dir) = &self.miri_cache_dir {
             ensure_miri_cache_outside_checkout(&root, cache_dir)?;
+        }
+        if self.use_olean_cache
+            && let Some(prebuilt_dir) = &self.prebuilt_olean_dir
+        {
+            ensure_prebuilt_olean_dir_outside_checkout(&root, prebuilt_dir)?;
         }
         check_checkout_cargo_hygiene(&root, self.require_mir_wp)?;
         self.inner.set_sandbox_mode(SandboxMode::Unsandboxed);
@@ -1093,8 +1326,17 @@ impl Checker {
         let force_mir_wp = self.require_mir_wp
             || self.modules.contains_key("Trusted.MirAst")
             || self.modules.contains_key("Trusted.MirSemantics");
+        let changed_theory_modules =
+            resolve_changed_theory_modules(&root, &self.changed_files, &self.theory_modules)?;
         let compiled_theory_order: Vec<String> = match self.audit_scope {
             AuditScope::Full => preflight.theory_order.clone(),
+            AuditScope::TrustedAndCanary => select_trusted_and_canary_order(
+                &preflight.theory_order,
+                &preflight.imports,
+                &changed_theory_modules,
+                self.require_mir_wp,
+                force_mir_wp,
+            )?,
             AuditScope::Pass1TheoryShard { index, total } => select_theory_shard_order(
                 &preflight.theory_order,
                 &preflight.imports,
@@ -1229,6 +1471,7 @@ impl Checker {
             );
             if let Some(scope_label) = match self.audit_scope {
                 AuditScope::Full => None,
+                AuditScope::TrustedAndCanary => Some("trusted-and-canary".to_string()),
                 AuditScope::Pass1TheoryShard { index, total } => {
                     Some(format!("pass1-theory-shard:{index}/{total}"))
                 }
@@ -1249,7 +1492,7 @@ impl Checker {
         let mut combined_tiers = preflight.module_tiers.clone();
         let corr_report = match self.audit_scope {
             AuditScope::Full => self.run_correspondence(&preflight.module_tiers)?,
-            AuditScope::Pass1TheoryShard { .. } => None,
+            AuditScope::TrustedAndCanary | AuditScope::Pass1TheoryShard { .. } => None,
             AuditScope::CorrespondenceOnly => {
                 let (prepared, vendor_dir, pin, expected_sources) =
                     prepared_corr_only.expect("prepared_corr_only populated for CorrespondenceOnly");
@@ -2942,5 +3185,211 @@ mod tests {
             }
         }
         assert!(saw_lift_shard);
+    }
+
+    #[test]
+    fn parse_pass1_scope_accepts_exact_values_and_rejects_others() {
+        assert_eq!(parse_pass1_scope("full").unwrap(), Pass1Scope::Full);
+        assert_eq!(
+            parse_pass1_scope("trusted-and-canary").unwrap(),
+            Pass1Scope::TrustedAndCanary
+        );
+        for bad in [
+            "",
+            "Full",
+            "FULL",
+            " full",
+            "full ",
+            "trusted",
+            "canary",
+            "trusted_and_canary",
+            "trusted-and-canary ",
+            "shard",
+        ] {
+            assert!(parse_pass1_scope(bad).is_err(), "expected err for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_changed_theory_modules_handles_relative_absolute_ignored_and_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = fs::canonicalize(tmp.path()).unwrap();
+        let theory_modules = BTreeMap::from([
+            ("Anneal.Alpha.Base".to_string(), checkout.join("theory/Anneal/Alpha/Base.lean")),
+            ("Anneal.Alpha.Leaf".to_string(), checkout.join("theory/Anneal/Alpha/Leaf.lean")),
+            ("Anneal.Beta.Mod".to_string(), checkout.join("theory/Anneal/Beta/Mod.lean")),
+        ]);
+
+        let ok = resolve_changed_theory_modules(
+            &checkout,
+            &[
+                PathBuf::from("theory/Anneal/Alpha/Leaf.lean"),
+                PathBuf::from("./theory/Anneal/Alpha/Leaf.lean"),
+                checkout.join("theory/Anneal/Beta/Mod.lean"),
+                PathBuf::from("trusted/lean/Trusted/MirAst.lean"),
+                PathBuf::from("theory/bundle-manifest.json"),
+                PathBuf::from("README.md"),
+            ],
+            &theory_modules,
+        )
+        .unwrap();
+        assert_eq!(
+            ok,
+            vec!["Anneal.Alpha.Leaf".to_string(), "Anneal.Beta.Mod".to_string()]
+        );
+
+        // Empty path fails closed.
+        let err_empty = resolve_changed_theory_modules(
+            &checkout,
+            &[PathBuf::from("")],
+            &theory_modules,
+        )
+        .unwrap_err();
+        assert_eq!(err_empty.code, 1);
+        assert!(err_empty.message.contains("empty --changed-file"));
+
+        // `..` traversal fails closed.
+        let err_parent = resolve_changed_theory_modules(
+            &checkout,
+            &[PathBuf::from("theory/../theory/Anneal/Alpha/Base.lean")],
+            &theory_modules,
+        )
+        .unwrap_err();
+        assert_eq!(err_parent.code, 1);
+        assert!(err_parent.message.contains("must not contain `..`"));
+
+        // Absolute path outside checkout fails closed.
+        let outside = tempfile::tempdir().unwrap();
+        let err_outside = resolve_changed_theory_modules(
+            &checkout,
+            &[outside.path().join("theory/Anneal/Alpha/Base.lean")],
+            &theory_modules,
+        )
+        .unwrap_err();
+        assert_eq!(err_outside.code, 1);
+        assert!(err_outside.message.contains("outside repository root"));
+
+        // Missing theory `.lean` file fails closed.
+        let err_missing = resolve_changed_theory_modules(
+            &checkout,
+            &[PathBuf::from("theory/Anneal/DoesNotExist.lean")],
+            &theory_modules,
+        )
+        .unwrap_err();
+        assert_eq!(err_missing.code, 1);
+        assert!(err_missing.message.contains("does not match any staged theory module"));
+    }
+
+    #[test]
+    fn select_trusted_and_canary_order_pins_canaries_and_expands_changed_closure() {
+        let edge = |m: &str| ImportEdge {
+            module: m.to_string(),
+            is_meta: false,
+            import_all: false,
+            is_exported: true,
+        };
+        let theory_order = vec![
+            "Anneal.NatBitwise".to_string(),
+            "Anneal.MirWp".to_string(),
+            "Anneal.MirWp.Canaries".to_string(),
+            "Anneal.MirWp.CanariesV2".to_string(),
+            "Anneal.MirWp.MarkerCrateCanaries".to_string(),
+            "Anneal.MirWp.ProofErgonomicsCanaries".to_string(),
+            "Anneal.Changed.Dep".to_string(),
+            "Anneal.Changed.Leaf".to_string(),
+            "Anneal.Unrelated.Mod".to_string(),
+        ];
+        let imports = BTreeMap::from([
+            ("Anneal.NatBitwise".to_string(), vec![]),
+            ("Anneal.MirWp".to_string(), vec![edge("Anneal.NatBitwise")]),
+            ("Anneal.MirWp.Canaries".to_string(), vec![edge("Anneal.MirWp")]),
+            ("Anneal.MirWp.CanariesV2".to_string(), vec![edge("Anneal.MirWp")]),
+            ("Anneal.MirWp.MarkerCrateCanaries".to_string(), vec![edge("Anneal.MirWp")]),
+            ("Anneal.MirWp.ProofErgonomicsCanaries".to_string(), vec![edge("Anneal.MirWp")]),
+            ("Anneal.Changed.Dep".to_string(), vec![]),
+            ("Anneal.Changed.Leaf".to_string(), vec![edge("Anneal.Changed.Dep")]),
+            ("Anneal.Unrelated.Mod".to_string(), vec![]),
+        ]);
+
+        // 1. Without changed files: includes pinned canaries + transitive dep,
+        // excludes `Anneal.Changed.*` and `Anneal.Unrelated.Mod`.
+        let base_slice =
+            select_trusted_and_canary_order(&theory_order, &imports, &[], true, true).unwrap();
+        assert_eq!(
+            base_slice,
+            vec![
+                "Anneal.NatBitwise",
+                "Anneal.MirWp",
+                "Anneal.MirWp.Canaries",
+                "Anneal.MirWp.CanariesV2",
+                "Anneal.MirWp.MarkerCrateCanaries",
+                "Anneal.MirWp.ProofErgonomicsCanaries",
+            ]
+        );
+
+        // 2. With a changed leaf module: expands its transitive import
+        // `Anneal.Changed.Dep` in topological order while still skipping
+        // `Anneal.Unrelated.Mod`.
+        let with_changed = select_trusted_and_canary_order(
+            &theory_order,
+            &imports,
+            &["Anneal.Changed.Leaf".to_string()],
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(with_changed.contains(&"Anneal.Changed.Dep".to_string()));
+        assert!(with_changed.contains(&"Anneal.Changed.Leaf".to_string()));
+        assert!(!with_changed.contains(&"Anneal.Unrelated.Mod".to_string()));
+        let dep_pos = with_changed.iter().position(|m| m == "Anneal.Changed.Dep").unwrap();
+        let leaf_pos = with_changed.iter().position(|m| m == "Anneal.Changed.Leaf").unwrap();
+        assert!(dep_pos < leaf_pos);
+
+        // 3. Missing pinned canary fails closed when `require_mir_wp = true`.
+        let missing_canary_order: Vec<String> = theory_order
+            .iter()
+            .filter(|m| m.as_str() != "Anneal.MirWp.CanariesV2")
+            .cloned()
+            .collect();
+        let err_missing = select_trusted_and_canary_order(
+            &missing_canary_order,
+            &imports,
+            &[],
+            true,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(err_missing.code, 1);
+        assert!(err_missing.message.contains("missing pinned Pass 1 canary module"));
+
+        // 4. Unknown changed module fails closed.
+        let err_unknown = select_trusted_and_canary_order(
+            &theory_order,
+            &imports,
+            &["Anneal.Ghost".to_string()],
+            true,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(err_unknown.code, 1);
+        assert!(err_unknown.message.contains("Anneal.Ghost"));
+    }
+
+    #[test]
+    fn ensure_prebuilt_olean_dir_outside_checkout_rejects_overlap_and_enclosing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let checkout = base.join("repo");
+        let sibling = base.join("prebuilt");
+        fs::create_dir_all(checkout.join("sub")).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+
+        ensure_prebuilt_olean_dir_outside_checkout(&checkout, &sibling).unwrap();
+
+        for bad in [checkout.clone(), checkout.join("sub"), base.clone()] {
+            let err = ensure_prebuilt_olean_dir_outside_checkout(&checkout, &bad).unwrap_err();
+            assert_eq!(err.code, 1, "expected policy error for {}: {err}", bad.display());
+            assert_eq!(err.phase, "olean-cache");
+        }
     }
 }

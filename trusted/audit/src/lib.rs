@@ -38,9 +38,12 @@ pub use miri_pin::{
     SourceLockExternalDependencies, SourceLockPins, SourceLockResolutionFile,
     SourceLockRustcPrivateCrate, SourceLockSelectedArchivePaths, SupportingFileRecord, UpstreamPin,
     UpstreamSubPins, VendorFileEntry, VendorTree, ensure_miri_cache_outside_checkout,
-    verify_source_lock_bytes, verify_sysroot_foundation_dir, verify_upstream_pin,
+    ensure_prebuilt_olean_dir_outside_checkout, verify_source_lock_bytes,
+    verify_sysroot_foundation_dir, verify_upstream_pin,
 };
 pub use repo_audit::{
-    AuditScope, CandidateFeature, Checker, InspectorRequest, TrustTier, parse_theory_shard_spec,
-    scan_lean_tree, select_theory_shard_order, theory_transitive_closure_order,
+    AuditScope, CandidateFeature, Checker, InspectorRequest, PASS1_CANARY_MODULES, Pass1Scope,
+    TrustTier, parse_pass1_scope, parse_theory_shard_spec, resolve_changed_theory_modules,
+    scan_lean_tree, select_theory_shard_order, select_trusted_and_canary_order,
+    theory_transitive_closure_order,
 };

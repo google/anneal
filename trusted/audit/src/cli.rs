@@ -12,14 +12,16 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
 use clap::error::ErrorKind;
 
 use crate::cargo_boundary::check_cargo_boundary_only;
-use crate::{AuditScope, Checker, Failure, Json, parse_theory_shard_spec};
+use crate::{
+    AuditScope, Checker, Failure, Json, Pass1Scope, parse_pass1_scope, parse_theory_shard_spec,
+};
 
 #[derive(Parser)]
 #[command(
@@ -55,11 +57,47 @@ struct Cli {
             "lean",
             "require_correspondence",
             "miri_cache_dir",
+            "prebuilt_dir",
+            "no_olean_cache",
+            "pass1_scope",
+            "changed_files",
             "pass1_theory_shard",
             "correspondence_only",
         ]
     )]
     cargo_boundary_only: bool,
+
+    /// Select Pass 1 Lean audit scope: `full` (default, audits all
+    /// `trusted/lean/` and `theory/` modules) or `trusted-and-canary` (audits
+    /// all `trusted/lean/` modules, the pinned `theory/Anneal/` canary cone,
+    /// and any directly modified `theory/**/*.lean` modules passed via
+    /// `--changed-file`, skipping Pass 2). Still runs full Cargo hygiene and
+    /// full Pass 1 syntactic preflight over every `theory/` module.
+    #[arg(
+        long,
+        value_name = "SCOPE",
+        conflicts_with_all = [
+            "cargo_boundary_only",
+            "pass1_theory_shard",
+            "correspondence_only",
+        ]
+    )]
+    pass1_scope: Option<String>,
+
+    /// Repeatable directly modified file path (repo-relative or inside
+    /// `--anneal-root`) whose `theory/**/*.lean` module and transitive
+    /// `theory/` imports must be compiled and kernel-replayed under
+    /// `--pass1-scope=trusted-and-canary`. Non-`theory/` paths are ignored.
+    #[arg(
+        long = "changed-file",
+        value_name = "PATH",
+        conflicts_with_all = [
+            "cargo_boundary_only",
+            "pass1_theory_shard",
+            "correspondence_only",
+        ]
+    )]
+    changed_files: Vec<PathBuf>,
 
     /// Audit all `trusted/lean/` modules plus deterministic Pass 1 `theory/`
     /// family shard `<index>/<total>` (`1 <= index <= total`) and skip Pass 2.
@@ -70,6 +108,8 @@ struct Cli {
         value_name = "INDEX/TOTAL",
         conflicts_with_all = [
             "cargo_boundary_only",
+            "pass1_scope",
+            "changed_files",
             "correspondence_only",
             "require_correspondence",
             "miri_cache_dir",
@@ -84,7 +124,12 @@ struct Cli {
     /// cross-tree module uniqueness checks. Implies `--require-correspondence`.
     #[arg(
         long,
-        conflicts_with_all = ["cargo_boundary_only", "pass1_theory_shard"]
+        conflicts_with_all = [
+            "cargo_boundary_only",
+            "pass1_scope",
+            "changed_files",
+            "pass1_theory_shard",
+        ]
     )]
     correspondence_only: bool,
 
@@ -93,6 +138,18 @@ struct Cli {
     /// `ANNEAL_MIRI_CACHE_DIR`).
     #[arg(long)]
     miri_cache_dir: Option<PathBuf>,
+
+    /// Optional read-only prebuilt v2 Merkle `.olean` bundle directory outside
+    /// `--anneal-root` for Pass 1 reuse (overrides
+    /// `ANNEAL_AUDIT_PREBUILT_DIR`). Verified hits avoid redundant elaboration
+    /// while `TrustedBoundary.lean` still performs full fresh kernel replay.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["cargo_boundary_only", "no_olean_cache"])]
+    prebuilt_dir: Option<PathBuf>,
+
+    /// Disable `.olean` cache reuse (both prebuilt bundles and in-process
+    /// inspector reuse) and compile every module from scratch.
+    #[arg(long, conflicts_with_all = ["cargo_boundary_only", "prebuilt_dir"])]
+    no_olean_cache: bool,
 }
 
 pub fn main() -> ExitCode {
@@ -161,7 +218,28 @@ fn run(raw_args: Vec<OsString>) -> Result<u8, (u8, String)> {
             format!("Trusted check could not initialize staging directory: {e}"),
         )
     })?;
-    if let Some(ref raw_shard) = cli.pass1_theory_shard {
+    if let Some(ref raw_scope) = cli.pass1_scope {
+        let scope = parse_pass1_scope(raw_scope)
+            .map_err(|msg| (2, format!("invalid --pass1-scope: {msg}")))?;
+        match scope {
+            Pass1Scope::Full => {}
+            Pass1Scope::TrustedAndCanary => {
+                if cli.require_correspondence {
+                    return Err((
+                        2,
+                        "the argument '--pass1-scope=trusted-and-canary' cannot be used with '--require-correspondence'".to_string(),
+                    ));
+                }
+                if cli.miri_cache_dir.is_some() {
+                    return Err((
+                        2,
+                        "the argument '--pass1-scope=trusted-and-canary' cannot be used with '--miri-cache-dir <MIRI_CACHE_DIR>'".to_string(),
+                    ));
+                }
+                checker.set_audit_scope(AuditScope::TrustedAndCanary);
+            }
+        }
+    } else if let Some(ref raw_shard) = cli.pass1_theory_shard {
         let (index, total) = parse_theory_shard_spec(raw_shard).map_err(|msg| {
             (2, format!("invalid --pass1-theory-shard: {msg}"))
         })?;
@@ -170,11 +248,30 @@ fn run(raw_args: Vec<OsString>) -> Result<u8, (u8, String)> {
         checker.set_audit_scope(AuditScope::CorrespondenceOnly);
         checker.set_require_correspondence(true);
     }
+    if !cli.changed_files.is_empty() {
+        checker.set_changed_files(cli.changed_files);
+    }
     if cli.require_correspondence {
         checker.set_require_correspondence(true);
     }
     if let Some(cache_dir) = cli.miri_cache_dir {
         checker.set_miri_cache_dir(Some(cache_dir));
+    }
+    if cli.no_olean_cache {
+        checker.set_use_olean_cache(false);
+    } else if let Some(prebuilt_dir) = cli.prebuilt_dir {
+        let normalized = if prebuilt_dir.is_relative()
+            && !prebuilt_dir
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
+            env::current_dir()
+                .map_err(|e| (2, format!("cannot read cwd for --prebuilt-dir: {e}")))?
+                .join(prebuilt_dir)
+        } else {
+            prebuilt_dir
+        };
+        checker.set_prebuilt_olean_dir(Some(normalized));
     }
 
     match checker.run() {

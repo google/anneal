@@ -299,19 +299,18 @@ fn resolve_path_for_containment(
     Ok(resolved)
 }
 
-/// Reject any `--miri-cache-dir` / `ANNEAL_MIRI_CACHE_DIR` path that resides
-/// inside (or equals) the repository checkout `checkout`, checking both
-/// lexical containment and symlink-resolved containment (including
-/// non-existent leaf directories and dangling symlinks).
-///
-/// Keeping the Miri `.olean` cache outside the checkout prevents a PR from
-/// committing pre-built `.olean` files inside the repository to satisfy cache
-/// hits without compiling the pinned sources.
-pub fn ensure_miri_cache_outside_checkout(
+/// Reject any cache directory path that resides inside (or equals) the
+/// repository checkout `checkout`, and optionally any path that encloses
+/// `checkout`, checking both lexical containment and symlink-resolved
+/// containment (including non-existent leaf directories and dangling
+/// symlinks).
+pub(crate) fn ensure_cache_dir_outside_checkout(
     checkout: &Path,
     cache_dir: &Path,
+    phase: &str,
+    label: &str,
+    reject_enclosing: bool,
 ) -> Result<(), Failure> {
-    let phase = "miri-pin";
     let canonical_checkout = fs::canonicalize(checkout).map_err(|e| {
         Failure::operational(
             phase,
@@ -327,19 +326,63 @@ pub fn ensure_miri_cache_outside_checkout(
     };
     let lexical_cache = lexical_normalize(&abs_cache);
     let resolved_cache = resolve_path_for_containment(&abs_cache, &canonical_checkout, phase)?;
-    if lexical_cache.starts_with(&canonical_checkout)
-        || resolved_cache.starts_with(&canonical_checkout)
-    {
+    let inside_checkout = lexical_cache.starts_with(&canonical_checkout)
+        || resolved_cache.starts_with(&canonical_checkout);
+    let encloses_checkout = reject_enclosing
+        && (canonical_checkout.starts_with(&lexical_cache)
+            || canonical_checkout.starts_with(&resolved_cache));
+    if inside_checkout || encloses_checkout {
         return Err(Failure::policy(
             phase,
             format!(
-                "Miri .olean cache directory must reside outside the repository checkout {}: {}",
+                "{label} must reside outside the repository checkout {}: {}",
                 canonical_checkout.display(),
                 cache_dir.display()
             ),
         ));
     }
     Ok(())
+}
+
+/// Reject any `--miri-cache-dir` / `ANNEAL_MIRI_CACHE_DIR` path that resides
+/// inside (or equals) the repository checkout `checkout`, checking both
+/// lexical containment and symlink-resolved containment (including
+/// non-existent leaf directories and dangling symlinks).
+///
+/// Keeping the Miri `.olean` cache outside the checkout prevents a PR from
+/// committing pre-built `.olean` files inside the repository to satisfy cache
+/// hits without compiling the pinned sources.
+pub fn ensure_miri_cache_outside_checkout(
+    checkout: &Path,
+    cache_dir: &Path,
+) -> Result<(), Failure> {
+    ensure_cache_dir_outside_checkout(
+        checkout,
+        cache_dir,
+        "miri-pin",
+        "Miri .olean cache directory",
+        false,
+    )
+}
+
+/// Reject any `--prebuilt-dir` / `ANNEAL_AUDIT_PREBUILT_DIR` path that resides
+/// inside, equals, or encloses the repository checkout `checkout`, checking
+/// both lexical containment and symlink-resolved containment.
+///
+/// Keeping prebuilt `.olean` bundles disjoint from the audited checkout
+/// prevents a PR from committing a forged prebuilt bundle inside the
+/// repository.
+pub fn ensure_prebuilt_olean_dir_outside_checkout(
+    checkout: &Path,
+    prebuilt_dir: &Path,
+) -> Result<(), Failure> {
+    ensure_cache_dir_outside_checkout(
+        checkout,
+        prebuilt_dir,
+        "olean-cache",
+        "Prebuilt .olean directory",
+        true,
+    )
 }
 
 /// Strip trailing path separators (and trailing `.` components) while
