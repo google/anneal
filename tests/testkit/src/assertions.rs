@@ -553,7 +553,7 @@ mod tests {
                     "status": "proof_failed",
                     "phase": "audit",
                     "reason": "{reason}",
-                    "detail": "Lean exited Some(1) ({reason}): ...",
+                    "detail": "Lean exited with status 1 ({reason}): ...",
                     "artifacts": null
                 }}"#
             );

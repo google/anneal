@@ -223,9 +223,11 @@ fn hints_capture_variants_and_unsupported_rules() {
     // this test binary never holds an `O_WRONLY` fd while sibling test threads
     // `fork()` on Linux (which would otherwise race before `execve()` with
     // `ETXTBSY`).
-    let cap_script = "#!/bin/sh\nset -eu\ndir=$(dirname \"$0\")\nout=''\n\
-        while [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = '--out-dir' ]; then shift; out=\"$1\"; fi\n  shift\ndone\n\
-        mkdir -p \"$out\"\nif [ -e \"$dir/cap.out\" ]; then cat \"$dir/cap.out\"; else cp \"$dir/cap.json\" \"$out/capture.json\"; fi\n\
+    let cap_script = "#!/bin/sh\nset -eu\ndir=$(dirname \"$0\")\nout=''\ncrate_root=''\n\
+        while [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = '--out-dir' ]; then shift; out=\"$1\"; \
+        elif [ \"$1\" = '--crate-root' ]; then shift; crate_root=\"$1\"; fi\n  shift\ndone\n\
+        mkdir -p \"$out\"\nif [ -e \"$dir/cap.err\" ]; then printf 'error[E0308]: mismatched types\\n --> %s:1:1\\n' \"$crate_root\" >&2; fi\n\
+        if [ -e \"$dir/cap.out\" ]; then cat \"$dir/cap.out\"; else cp \"$dir/cap.json\" \"$out/capture.json\"; fi\n\
         exit $(cat \"$dir/cap.rc\")\n";
     let stage = Command::new("/bin/sh")
         .arg("-ceu")
@@ -241,6 +243,36 @@ fn hints_capture_variants_and_unsupported_rules() {
     let u = |k, b| fs::write(&co, format!(r#"{{"status":"unsupported","{k}":[{b}]}}"#)).unwrap();
     fs::write(&co, "{\"status\":\"compiler_failed\"}\n").unwrap();
     fs::write(d.join("cap.rc"), "1\n").unwrap();
+    fs::write(d.join("cap.err"), "1\n").unwrap();
+    let cf_out = command(dr, d)
+        .args([
+            "verify",
+            "--format=human",
+            "--capture",
+            d.join("cap").to_str().unwrap(),
+            "--sysroot",
+            d.join("sys").to_str().unwrap(),
+            "--lean",
+            d.join("lean").to_str().unwrap(),
+            "rustc",
+            "lib.rs",
+            "--crate-name",
+            "c",
+            "--spec-file",
+            "Spec=Spec.lean",
+            "--proof-file",
+            "Proof=Proof.lean",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(cf_out.status.code(), Some(2));
+    let cf_stderr = String::from_utf8_lossy(&cf_out.stderr);
+    assert!(cf_stderr.contains("--> lib.rs:1:1"), "expected remapped source path: {cf_stderr}");
+    assert!(
+        !cf_stderr.contains("anneal-verification-"),
+        "temp stage path leaked into compiler diagnostics: {cf_stderr}"
+    );
+    fs::remove_file(d.join("cap.err")).unwrap();
     ck(d, dr, r, (2, "compiler_failed", "capture"), "stderr");
     h_ck(d, dr, r, 2, &["[FAIL]", "Rust compiler rejected crate", "Hint       : "], &[]);
     h_ck(d, dr, &format!("-q {r}"), 2, &["[FAIL]"], &["Hint       :", "Detail     :"]);
@@ -256,9 +288,10 @@ fn hints_capture_variants_and_unsupported_rules() {
         ("outside the Profile v2 type fragment", "nested references"),
         ("structs with a Drop impl are unsupported", "interior mutability"),
         ("cleanup unwinds on", "cleanup (drop) path"),
-        ("unsupported core call", "<*mut T>::add"),
+        ("unsupported core call", "docs/generated/mir_coverage.md"),
         ("CallSource::Use call terminators are unsupported", "bitwise copies"),
-        ("external call to non-core def", "outside the sysroot"),
+        ("external call to non-core/non-alloc def", "docs/generated/mir_coverage.md"),
+        ("external call to non-core def", "non-generic intra-crate calls"),
         ("calls to generic or monomorphized functions", "non-generic"),
         ("unsupported terminator: Call", "PartialEq::ne"),
         ("in drop glue: X", "ManuallyDrop"),
@@ -271,7 +304,7 @@ fn hints_capture_variants_and_unsupported_rules() {
         ck(d, dr, r, (1, "unsupported", "capture"), hpat);
     }
     u("diagnostics", r#""unsupported core call `x`""#.into());
-    ck(d, dr, r, (1, "unsupported", "capture"), "<*mut T>::add");
+    ck(d, dr, r, (1, "unsupported", "capture"), "docs/generated/mir_coverage.md");
     u("diagnostics", r#""custom""#.into());
     ck(d, dr, r, (1, "unsupported", "capture"), "MIR Profile");
 }

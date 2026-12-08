@@ -1163,6 +1163,10 @@ pub struct SandboxRuntime {
     pub pt_interp_lib_dirs: Vec<PathBuf>,
     pub needs_nix_store: bool,
     pub landlock_abi: i32,
+    /// When `PreferBwrapOrLandlock` fell back from Tier 1 (`linux_bwrap`) to
+    /// Tier 2 (`linux_landlock_seccomp`), records why Tier 1 was skipped so
+    /// callers can surface it under `--verbose`.
+    pub tier1_skip_reason: Option<String>,
 }
 
 impl SandboxRuntime {
@@ -1306,6 +1310,7 @@ impl SandboxRuntime {
                 pt_interp_lib_dirs: Vec::new(),
                 needs_nix_store: false,
                 landlock_abi: 0,
+                tier1_skip_reason: None,
             });
         }
 
@@ -1453,6 +1458,25 @@ impl SandboxRuntime {
         toolchain_dir: PathBuf,
         stage_root: &Path,
     ) -> Result<Self, Failure> {
+        Self::probe_linux_with(
+            mode,
+            exec_lean,
+            toolchain_dir,
+            stage_root,
+            find_bwrap_binary,
+            run_functional_lean_probe,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn probe_linux_with(
+        mode: SandboxMode,
+        exec_lean: PathBuf,
+        toolchain_dir: PathBuf,
+        stage_root: &Path,
+        find_bwrap: impl FnOnce() -> Option<PathBuf>,
+        mut run_probe: impl FnMut(&Self, &Path) -> Result<(), Failure>,
+    ) -> Result<Self, Failure> {
         let retained_stage_root =
             fs::canonicalize(stage_root).unwrap_or_else(|_| stage_root.to_path_buf());
         let (toolchain_ro_mounts, extra_toolchain_mounts) =
@@ -1466,7 +1490,7 @@ impl SandboxRuntime {
 
         let bwrap_err = match (
             require_seccomp_arch(std::env::consts::ARCH, "Tier 1"),
-            find_bwrap_binary(),
+            find_bwrap(),
         ) {
             (Err(err), _) => format!("linux_bwrap unavailable: {err}"),
             (Ok(()), Some(bwrap_path)) => {
@@ -1494,8 +1518,9 @@ impl SandboxRuntime {
                         pt_interp_lib_dirs: pt_interp_lib_dirs.clone(),
                         needs_nix_store,
                         landlock_abi: 0,
+                        tier1_skip_reason: None,
                     };
-                    match run_functional_lean_probe(&candidate, stage_root) {
+                    match run_probe(&candidate, stage_root) {
                         Ok(()) => return Ok(candidate),
                         Err(err) => {
                             format!(
@@ -1506,9 +1531,10 @@ impl SandboxRuntime {
                     }
                 }
             }
-            (Ok(()), None) => {
-                "linux_bwrap unavailable: neither /usr/bin/bwrap nor /bin/bwrap exists".to_string()
-            }
+            (Ok(()), None) => format!(
+                "linux_bwrap unavailable: no trusted bwrap binary found at {}",
+                BWRAP_SYSTEM_PATHS.join(", ")
+            ),
         };
 
         if mode == SandboxMode::RequireBwrap {
@@ -1551,8 +1577,9 @@ impl SandboxRuntime {
                     pt_interp_lib_dirs: interp_lib_dirs,
                     needs_nix_store: nix,
                     landlock_abi: abi,
+                    tier1_skip_reason: Some(bwrap_err.clone()),
                 };
-                match run_functional_lean_probe(&candidate, stage_root) {
+                match run_probe(&candidate, stage_root) {
                     Ok(()) => return Ok(candidate),
                     Err(err) => format!("linux_landlock_seccomp probe failed: {}", err.message),
                 }
@@ -1639,20 +1666,69 @@ fn run_functional_lean_probe(runtime: &SandboxRuntime, stage_root: &Path) -> Res
     check_res
 }
 
-/// Locate bubblewrap strictly at canonical system paths (`/usr/bin/bwrap` or
-/// `/bin/bwrap`), never via ambient `PATH`.
+/// Closed allowlist of immutable system paths checked for `bwrap`.
+///
+/// Security rationale (`THREAT_MODEL.md`,
+/// `docs/trust/elaborator-containment-design.md`): `ExecSeal` never resolves
+/// `bwrap` via ambient `PATH`, because a target crate or caller environment
+/// could prepend an attacker-controlled shim binary that silently skips
+/// namespace/seccomp isolation. Only canonical root-managed FHS paths
+/// (`/usr/bin/bwrap`, `/bin/bwrap`) and the immutable NixOS system profile
+/// path (`/run/current-system/sw/bin/bwrap`, resolving into `/nix/store`) are
+/// admitted, and every candidate's canonical target binary and parent
+/// directories must be non-world-writable.
 #[cfg(target_os = "linux")]
-pub fn find_bwrap_binary() -> Option<PathBuf> {
-    for candidate in ["/usr/bin/bwrap", "/bin/bwrap"] {
-        let path = Path::new(candidate);
-        if let Ok(meta) = fs::metadata(path)
-            && meta.is_file()
-            && (meta.permissions().mode() & 0o111) != 0
-        {
-            return Some(path.to_path_buf());
+const BWRAP_SYSTEM_PATHS: &[&str] = &[
+    "/usr/bin/bwrap",
+    "/bin/bwrap",
+    "/run/current-system/sw/bin/bwrap",
+];
+
+#[cfg(target_os = "linux")]
+fn validate_bwrap_candidate(candidate: &Path) -> Option<PathBuf> {
+    if !candidate.is_absolute() {
+        return None;
+    }
+    if let Some(parent) = candidate.parent() {
+        let parent_meta = fs::metadata(parent).ok()?;
+        if !parent_meta.is_dir() || (parent_meta.permissions().mode() & 0o002) != 0 {
+            return None;
+        }
+    }
+    let canon = fs::canonicalize(candidate).ok()?;
+    let meta = fs::metadata(&canon).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mode = meta.permissions().mode();
+    if (mode & 0o111) == 0 || (mode & 0o002) != 0 {
+        return None;
+    }
+    if let Some(canon_parent) = canon.parent() {
+        let cp_meta = fs::metadata(canon_parent).ok()?;
+        if !cp_meta.is_dir() || (cp_meta.permissions().mode() & 0o002) != 0 {
+            return None;
+        }
+    }
+    Some(candidate.to_path_buf())
+}
+
+#[cfg(target_os = "linux")]
+fn find_bwrap_in_candidates<P: AsRef<Path>>(candidates: &[P]) -> Option<PathBuf> {
+    for candidate in candidates {
+        if let Some(valid) = validate_bwrap_candidate(candidate.as_ref()) {
+            return Some(valid);
         }
     }
     None
+}
+
+/// Locate bubblewrap strictly at canonical immutable system paths
+/// (`/usr/bin/bwrap`, `/bin/bwrap`, or NixOS
+/// `/run/current-system/sw/bin/bwrap`), never via ambient `PATH`.
+#[cfg(target_os = "linux")]
+pub fn find_bwrap_binary() -> Option<PathBuf> {
+    find_bwrap_in_candidates(BWRAP_SYSTEM_PATHS)
 }
 
 /// Create a directory (and parents if needed) with an explicit Unix mode.
@@ -3921,6 +3997,7 @@ mod linux {
             pt_interp_lib_dirs,
             needs_nix_store,
             landlock_abi: abi,
+            tier1_skip_reason: None,
         })
     }
 
@@ -3970,6 +4047,7 @@ mod linux {
             pt_interp_lib_dirs,
             needs_nix_store,
             landlock_abi: 0,
+            tier1_skip_reason: None,
         })
     }
 }
@@ -4079,6 +4157,7 @@ mod tests {
                 pt_interp_lib_dirs: Vec::new(),
                 needs_nix_store: false,
                 landlock_abi: 3,
+                tier1_skip_reason: None,
             };
             let mapper = PathMapper::new(&rt, &ro, &rw_out, &rw_tmp);
             let expected_init = if backend == ActiveSandbox::LinuxBwrap {
@@ -4314,6 +4393,7 @@ mod tests {
             pt_interp_lib_dirs: Vec::new(),
             needs_nix_store: false,
             landlock_abi: 0,
+            tier1_skip_reason: None,
         };
         let policy = SandboxPolicy {
             exec_bin: exe,
@@ -4395,6 +4475,7 @@ mod tests {
             pt_interp_lib_dirs: Vec::new(),
             needs_nix_store: false,
             landlock_abi: 0,
+            tier1_skip_reason: None,
         };
         let policy = SandboxPolicy {
             exec_bin: exe,
@@ -4766,6 +4847,7 @@ mod tests {
                 pt_interp_lib_dirs: Vec::new(),
                 needs_nix_store: nix,
                 landlock_abi: 0,
+                tier1_skip_reason: None,
             };
             assert_eq!(rt.child_exec_path(), PathBuf::from(expected_child));
             let bind = rt.extra_exec_bind().expect("expected single-file exec bind");
@@ -5083,6 +5165,7 @@ mod tests {
             pt_interp_lib_dirs: Vec::new(),
             needs_nix_store: false,
             landlock_abi: 0,
+            tier1_skip_reason: None,
         };
         let policy = SandboxPolicy {
             exec_bin: PathBuf::from("/bin/true"),
@@ -5422,5 +5505,241 @@ mod tests {
                 assert!(!out_dir.join("blocked.txt").exists(), "{label}");
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_bwrap_in_candidates_accepts_system_and_nixos_symlink_and_rejects_untrusted_paths() {
+        use std::os::unix::fs::symlink;
+
+        assert!(BWRAP_SYSTEM_PATHS.contains(&"/usr/bin/bwrap"));
+        assert!(BWRAP_SYSTEM_PATHS.contains(&"/bin/bwrap"));
+        assert!(BWRAP_SYSTEM_PATHS.contains(&"/run/current-system/sw/bin/bwrap"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        set_mode(&root, 0o700).unwrap();
+
+        // Model NixOS `/run/current-system/sw/bin/bwrap` symlinking to an
+        // immutable executable store target.
+        let store_bin = root.join("nix-store-bin");
+        let sys_bin = root.join("current-system-sw-bin");
+        fs::create_dir_all(&store_bin).unwrap();
+        fs::create_dir_all(&sys_bin).unwrap();
+        set_mode(&store_bin, 0o755).unwrap();
+        set_mode(&sys_bin, 0o755).unwrap();
+        let store_bwrap = store_bin.join("bwrap");
+        fs::write(&store_bwrap, b"#!/bin/sh\n").unwrap();
+        set_mode(&store_bwrap, 0o555).unwrap();
+        let nix_link = sys_bin.join("bwrap");
+        symlink(&store_bwrap, &nix_link).unwrap();
+
+        // Relative paths must always be rejected (never trust ambient PATH).
+        assert_eq!(find_bwrap_in_candidates(&[Path::new("bwrap")]), None);
+
+        // Non-executable target must be rejected.
+        let non_exec = root.join("non_exec_bwrap");
+        fs::write(&non_exec, b"nope").unwrap();
+        set_mode(&non_exec, 0o644).unwrap();
+        assert_eq!(find_bwrap_in_candidates(&[&non_exec]), None);
+
+        // World-writable binary must be rejected.
+        let ww_bin = root.join("ww_bwrap");
+        fs::write(&ww_bin, b"#!/bin/sh\n").unwrap();
+        set_mode(&ww_bin, 0o777).unwrap();
+        assert_eq!(find_bwrap_in_candidates(&[&ww_bin]), None);
+
+        // Binary inside a world-writable parent directory must be rejected.
+        let ww_dir = root.join("ww_dir");
+        fs::create_dir_all(&ww_dir).unwrap();
+        set_mode(&ww_dir, 0o777).unwrap();
+        let in_ww_dir = ww_dir.join("bwrap");
+        fs::write(&in_ww_dir, b"#!/bin/sh\n").unwrap();
+        set_mode(&in_ww_dir, 0o755).unwrap();
+        assert_eq!(find_bwrap_in_candidates(&[&in_ww_dir]), None);
+
+        // Fallback skips invalid candidates and selects the safe NixOS symlink.
+        let found = find_bwrap_in_candidates(&[
+            Path::new("bwrap"),
+            non_exec.as_path(),
+            ww_bin.as_path(),
+            in_ww_dir.as_path(),
+            nix_link.as_path(),
+        ]);
+        assert_eq!(found, Some(nix_link));
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn prefer_bwrap_or_landlock_fails_over_to_tier2_on_bwrap_eperm_and_unavailable() {
+        const PROBE_ENV: &str = "ANNEAL_FAILOVER_TIER2_PROBE";
+        const OK_MARKER: &str = "ANNEAL_FAILOVER_TIER2_OK";
+
+        if std::env::var_os(PROBE_ENV).is_some() {
+            println!("{OK_MARKER}");
+            return;
+        }
+
+        let exe = std::env::current_exe().unwrap();
+        if let Err(err) = linux::check_tier2_preconditions(&exe) {
+            eprintln!("skipping PreferBwrapOrLandlock failover test: Tier 2 unavailable: {err}");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let stage = base.join("stage");
+        fs::create_dir_all(&stage).unwrap();
+
+        // Build a valid dedicated toolchain layout
+        // (`lib/lean/{Init.olean,Init/}`) so `discover_toolchain_mounts`
+        // accepts it exactly as in production.
+        let tc = base.join("toolchain");
+        let tc_lib_lean = tc.join("lib/lean");
+        fs::create_dir_all(tc_lib_lean.join("Init")).unwrap();
+        fs::write(tc_lib_lean.join("Init.olean"), b"olean\x02").unwrap();
+
+        // Create a stub `bwrap` that advertises `--disable-userns` in `--help`
+        // (passing the capability check) and then fails with AppArmor/userns
+        // `EPERM` (`Permission denied`) during the functional Tier 1 probe.
+        let eperm_bwrap = base.join("fake-bwrap-eperm");
+        let script = "#!/bin/sh\n\
+            if [ \"${1:-}\" = '--help' ]; then\n\
+              printf '%s\\n' '--disable-userns'\n\
+              exit 0\n\
+            fi\n\
+            printf '%s\\n' 'bwrap: setting up uid map: Permission denied (EPERM)' >&2\n\
+            exit 1\n";
+        let stage_sh = Command::new("/bin/sh")
+            .arg("-ceu")
+            .arg("printf '%s' \"$1\" > \"$2\" && chmod 0755 \"$2\"")
+            .arg("sh")
+            .arg(script)
+            .arg(&eperm_bwrap)
+            .output()
+            .unwrap();
+        assert!(stage_sh.status.success(), "{stage_sh:?}");
+
+        let run_real_tier1_or_tier2_probe = |rt: &SandboxRuntime, stage_root: &Path| {
+            match rt.backend {
+                ActiveSandbox::LinuxBwrap => run_functional_lean_probe(rt, stage_root),
+                ActiveSandbox::LinuxLandlockSeccomp => {
+                    let probe_dir = stage_root.join("tier2-failover-exec");
+                    let in_dir = probe_dir.join("in");
+                    let out_dir = probe_dir.join("out");
+                    let tmp_dir = probe_dir.join("tmp");
+                    let _ = fs::remove_dir_all(&probe_dir);
+                    fs::create_dir_all(&in_dir).unwrap();
+                    fs::create_dir_all(&out_dir).unwrap();
+                    fs::create_dir_all(&tmp_dir).unwrap();
+                    let policy = SandboxPolicy {
+                        exec_bin: exe.clone(),
+                        args: vec![
+                            "--exact".to_owned(),
+                            "sandbox::tests::prefer_bwrap_or_landlock_fails_over_to_tier2_on_bwrap_eperm_and_unavailable"
+                                .to_owned(),
+                            "--nocapture".to_owned(),
+                        ],
+                        ro_mounts: vec![MountSpec {
+                            host: in_dir,
+                            child: PathBuf::from("/work/in"),
+                        }],
+                        rw_out: MountSpec { host: out_dir, child: PathBuf::from("/work/out") },
+                        rw_tmp: MountSpec { host: tmp_dir, child: PathBuf::from("/work/tmp") },
+                        child_cwd: None,
+                        extra_env: BTreeMap::from([(PROBE_ENV.to_owned(), "1".to_owned())]),
+                        timeout: Duration::from_secs(10),
+                    };
+                    let out = rt.execute(&policy)?;
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let _ = fs::remove_dir_all(&probe_dir);
+                    if out.status.success() && stdout.contains(OK_MARKER) {
+                        Ok(())
+                    } else {
+                        Err(Failure::operational(
+                            "sandbox-probe",
+                            format!(
+                                "tier2 probe failed: stdout={} stderr={}",
+                                stdout.trim(),
+                                String::from_utf8_lossy(&out.stderr).trim()
+                            ),
+                        ))
+                    }
+                }
+                ActiveSandbox::None => Ok(()),
+            }
+        };
+
+        // 1. Tier 1 `EPERM` automatically fails over to Tier 2 Landlock+seccomp
+        //    and records the Tier 1 skip reason for `--verbose` reporting.
+        let rt_eperm = SandboxRuntime::probe_linux_with(
+            SandboxMode::PreferBwrapOrLandlock,
+            exe.clone(),
+            tc.clone(),
+            &stage,
+            || Some(eperm_bwrap.clone()),
+            run_real_tier1_or_tier2_probe,
+        )
+        .unwrap();
+        assert_eq!(rt_eperm.backend, ActiveSandbox::LinuxLandlockSeccomp);
+        assert!(rt_eperm.landlock_abi >= 3);
+        let skip_reason = rt_eperm
+            .tier1_skip_reason
+            .as_deref()
+            .expect("Tier 1 -> Tier 2 failover must record tier1_skip_reason");
+        assert!(
+            skip_reason.contains("Permission denied (EPERM)"),
+            "expected Tier 1 EPERM reason, got: {skip_reason}"
+        );
+
+        // 2. Missing `bwrap` (`None`) also fails over cleanly to Tier 2.
+        let rt_missing = SandboxRuntime::probe_linux_with(
+            SandboxMode::PreferBwrapOrLandlock,
+            exe.clone(),
+            tc.clone(),
+            &stage,
+            || None,
+            run_real_tier1_or_tier2_probe,
+        )
+        .unwrap();
+        assert_eq!(rt_missing.backend, ActiveSandbox::LinuxLandlockSeccomp);
+        let missing_reason = rt_missing.tier1_skip_reason.as_deref().unwrap();
+        assert!(
+            missing_reason.contains("/run/current-system/sw/bin/bwrap"),
+            "expected NixOS path in missing-bwrap reason, got: {missing_reason}"
+        );
+
+        // 3. `RequireBwrap` fails closed on Tier 1 `EPERM` without Tier 2
+        //    fallback.
+        let req_err = SandboxRuntime::probe_linux_with(
+            SandboxMode::RequireBwrap,
+            exe.clone(),
+            tc.clone(),
+            &stage,
+            || Some(eperm_bwrap.clone()),
+            run_real_tier1_or_tier2_probe,
+        )
+        .unwrap_err();
+        assert_eq!((req_err.code, req_err.phase.as_str()), (2, "sandbox"), "{req_err}");
+        assert!(req_err.message.contains("RequireBwrap containment failed"), "{req_err}");
+
+        // 4. When both Tier 1 and Tier 2 probes fail, report
+        //    `phase == "sandbox"` with both Tier 1 and Tier 2 details.
+        let both_err = SandboxRuntime::probe_linux_with(
+            SandboxMode::PreferBwrapOrLandlock,
+            exe,
+            tc,
+            &stage,
+            || Some(eperm_bwrap),
+            |rt, stage_root| match rt.backend {
+                ActiveSandbox::LinuxBwrap => run_functional_lean_probe(rt, stage_root),
+                _ => Err(Failure::operational("sandbox-probe", "simulated tier2 failure")),
+            },
+        )
+        .unwrap_err();
+        assert_eq!((both_err.code, both_err.phase.as_str()), (2, "sandbox"), "{both_err}");
+        assert!(both_err.message.contains("elaborator containment unavailable"), "{both_err}");
+        assert!(both_err.message.contains("Tier 1:"), "{both_err}");
+        assert!(both_err.message.contains("Tier 2:"), "{both_err}");
     }
 }

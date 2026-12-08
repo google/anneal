@@ -4085,7 +4085,7 @@ exit 4
         // check and reaches the inspector, which the script refuses.
         let failure = toolchain.checker().run_target(&request).unwrap_err();
         assert_eq!((failure.code, failure.phase.as_str()), (2, "headers"), "{failure}");
-        assert!(failure.message.starts_with("Lean exited Some(3)"), "{failure}");
+        assert!(failure.message.starts_with("Lean exited with status 3"), "{failure}");
         assert!(toolchain.base.join("headers-ran.marker").is_file());
         for module in [
             FOUNDATION,
@@ -4460,11 +4460,11 @@ exit 4
         let mut checker = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         checker.set_allow_unpinned_lean(true);
         checker.set_sandbox_mode(crate::SandboxMode::Unsandboxed);
-        // Control: passes staging and reaches inspector (`Lean exited
-        // Some(3)`).
+        // Control: passes staging and reaches inspector
+        // (`Lean exited with status 3`).
         let control = checker.run_target(&req).unwrap_err();
         assert_eq!((control.code, control.phase.as_str()), (2, "headers"), "{control}");
-        assert!(control.message.starts_with("Lean exited Some(3)"), "{control}");
+        assert!(control.message.starts_with("Lean exited with status 3"), "{control}");
         assert!(marker.is_file());
 
         for colliding in ["Init.Shadow", "Std.Shadow", "Lean.Shadow", "Lake", "Lake.Shadow"] {

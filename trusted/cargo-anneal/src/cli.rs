@@ -200,6 +200,12 @@ enum Failure {
     Operation { error: String, color: ColorChoice },
 }
 
+fn subcommand_for_error(name: &str) -> clap::Command {
+    let mut root = Cli::command();
+    root.build();
+    root.find_subcommand(name).cloned().unwrap_or(root)
+}
+
 fn parse(mut args: Vec<OsString>) -> Result<Cli, clap::Error> {
     // Cargo passes its subcommand name as the first argument. Both invocation
     // routes use the same parser after removing that one Cargo-owned argument.
@@ -223,9 +229,15 @@ fn parse(mut args: Vec<OsString>) -> Result<Cli, clap::Error> {
     }
     if !help_requested {
         match cli.command {
-            Some(Command::Verify(ref verify_args)) => verify_args.validate(Cli::command())?,
-            Some(Command::Inspect(ref inspect_args)) => inspect_args.validate(Cli::command())?,
-            Some(Command::ShardPlan(ref shard_args)) => shard_args.validate(Cli::command())?,
+            Some(Command::Verify(ref verify_args)) => {
+                verify_args.validate(subcommand_for_error("verify"))?;
+            }
+            Some(Command::Inspect(ref inspect_args)) => {
+                inspect_args.validate(subcommand_for_error("inspect"))?;
+            }
+            Some(Command::ShardPlan(ref shard_args)) => {
+                shard_args.validate(subcommand_for_error("shard-plan"))?;
+            }
             _ => {}
         }
         for warn in graduated_warnings {
@@ -1597,5 +1609,33 @@ mod tests {
                 "must reject {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn bare_verify_and_subcommand_validation_errors_show_subcommand_usage() {
+        let err = match run_without_install(args(&["cargo-anneal", "anneal", "verify"])) {
+            Err(Failure::Arguments(err)) => err.to_string(),
+            Ok(_) => panic!("bare `cargo anneal verify` must fail"),
+            Err(other) => panic!("expected argument error, got {other:?}"),
+        };
+        assert!(
+            err.contains("Usage: cargo anneal verify"),
+            "bare `verify` must print `Usage: cargo anneal verify ...`, got:\n{err}"
+        );
+        assert!(
+            !err.contains("Usage: cargo anneal [OPTIONS] [COMMAND]"),
+            "bare `verify` must not print root usage:\n{err}"
+        );
+
+        let shard_err =
+            match run_without_install(args(&["cargo-anneal", "anneal", "shard-plan"])) {
+                Err(Failure::Arguments(err)) => err.to_string(),
+                Ok(_) => panic!("bare `cargo anneal shard-plan` must fail"),
+                Err(other) => panic!("expected argument error, got {other:?}"),
+            };
+        assert!(
+            shard_err.contains("Usage: cargo anneal shard-plan"),
+            "bare `shard-plan` must print `Usage: cargo anneal shard-plan ...`, got:\n{shard_err}"
+        );
     }
 }

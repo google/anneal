@@ -3557,7 +3557,7 @@ fn stage_rustc_rust_inputs(
     rustc: &RustcArgs,
     rust_stage: &Path,
     originals: &mut Vec<(PathBuf, String)>,
-) -> Result<(PathBuf, Vec<PathBuf>, Vec<SourceIdentity>)> {
+) -> Result<(PathBuf, Vec<PathBuf>, Vec<SourceIdentity>, PathBuf)> {
     let (root_abs, root_comps) = normalize_lexical(&rustc.crate_root)?;
     let mut entries = vec![(rustc.crate_root.clone(), root_comps.clone())];
     let mut seen = BTreeSet::from([root_comps.clone()]);
@@ -3586,6 +3586,11 @@ fn stage_rustc_rust_inputs(
             "inputs",
             "absolute Rust source paths must share a non-root common directory prefix",
         ));
+    }
+
+    let mut display_source_root = if root_abs { PathBuf::from("/") } else { PathBuf::new() };
+    for comp in &common_dir {
+        display_source_root.push(comp);
     }
 
     let prefix_len = common_dir.len();
@@ -3617,7 +3622,7 @@ fn stage_rustc_rust_inputs(
     staged.sort_by(|a, b| a.0.cmp(&b.0));
     let source_files = staged.iter().map(|(rel, _)| rel.clone()).collect();
     let sources = staged.into_iter().map(|(_, id)| id).collect();
-    Ok((crate_root_rel.expect("crate_root included"), source_files, sources))
+    Ok((crate_root_rel.expect("crate_root included"), source_files, sources, display_source_root))
 }
 
 struct StagedAuthored {
@@ -3630,6 +3635,7 @@ struct StagedAuthored {
 struct PreparedRustcRequest {
     request: Request,
     sources: Vec<SourceIdentity>,
+    display_source_root: PathBuf,
     authored: Vec<StagedAuthored>,
     spec_file_originals: BTreeMap<String, PathBuf>,
     loaded_spec_closure: Option<LoadedSpecClosure>,
@@ -3642,7 +3648,7 @@ fn prepare_rustc_request(
 ) -> Result<PreparedRustcRequest> {
     let rust_stage = work.join("rust");
     fs::create_dir_all(&rust_stage).map_err(|e| io("staging", e))?;
-    let (crate_root, source_files, sources) =
+    let (crate_root, source_files, sources, display_source_root) =
         stage_rustc_rust_inputs(rustc, &rust_stage, originals)?;
 
     let mut seen_modules = BTreeSet::new();
@@ -3834,6 +3840,7 @@ fn prepare_rustc_request(
     Ok(PreparedRustcRequest {
         request,
         sources,
+        display_source_root,
         authored,
         spec_file_originals,
         loaded_spec_closure,
@@ -5265,7 +5272,7 @@ fn stage_request_rust_inputs(
     rust_stage: &Path,
     symlink_policy: SymlinkPolicy,
     originals: &mut Vec<(PathBuf, String)>,
-) -> Result<Vec<SourceIdentity>> {
+) -> Result<(PathBuf, Vec<SourceIdentity>)> {
     let source_root = root(base, &compilation.source_root)?;
     fs::create_dir_all(rust_stage).map_err(|e| io("staging", e))?;
     let mut sources = Vec::new();
@@ -5287,7 +5294,53 @@ fn stage_request_rust_inputs(
     if !paths.contains(&compilation.crate_root) {
         return Err(error("unsupported", "inputs", "crate_root is not a declared source"));
     }
-    Ok(sources)
+    Ok((source_root, sources))
+}
+
+/// Remap ephemeral staged source paths
+/// (`<TMPDIR>/anneal-verification-*/rust/...`) in `rustc` diagnostics back to
+/// the caller's original source root (or clean crate-relative paths when
+/// `display_source_root` is empty/`.`).
+fn remap_staged_rust_paths(
+    raw_stderr: &[u8],
+    rust_stage: &Path,
+    display_source_root: &Path,
+) -> Vec<u8> {
+    if raw_stderr.is_empty() {
+        return Vec::new();
+    }
+    let stage_str = rust_stage.to_string_lossy();
+    let stage_trimmed = stage_str.trim_end_matches('/');
+    if stage_trimmed.is_empty() {
+        return raw_stderr.to_vec();
+    }
+    let lossy = String::from_utf8_lossy(raw_stderr);
+    if !lossy.contains(stage_trimmed) {
+        return raw_stderr.to_vec();
+    }
+    let is_root = display_source_root == Path::new("/");
+    let display_str = display_source_root.to_string_lossy();
+    let display_trimmed = display_str.trim_end_matches('/');
+    let use_relative = !is_root && (display_trimmed.is_empty() || display_trimmed == ".");
+    let stage_with_sep = format!("{stage_trimmed}/");
+    let replacement_with_sep = if is_root {
+        "/".to_owned()
+    } else if use_relative {
+        String::new()
+    } else {
+        format!("{display_trimmed}/")
+    };
+    let replacement_bare = if is_root {
+        "/"
+    } else if use_relative {
+        "."
+    } else {
+        display_trimmed
+    };
+    lossy
+        .replace(&stage_with_sep, &replacement_with_sep)
+        .replace(stage_trimmed, replacement_bare)
+        .into_bytes()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5297,6 +5350,7 @@ fn run_capture_process(
     scope: &Scope,
     sources: &[SourceIdentity],
     rust_stage: &Path,
+    display_source_root: &Path,
     capture_dir: &Path,
     work: &Path,
     shard_config: ShardConfig,
@@ -5427,8 +5481,9 @@ fn run_capture_process(
     }
     let capture_start = Instant::now();
     let output = command.output().map_err(|e| io("capture", e))?;
+    let remapped_stderr = remap_staged_rust_paths(&output.stderr, rust_stage, display_source_root);
     write(&work.join("capture.stdout"), &output.stdout)?;
-    write(&work.join("capture.stderr"), &output.stderr)?;
+    write(&work.join("capture.stderr"), &remapped_stderr)?;
     if !output.status.success() {
         let envelope: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
         let status = match envelope["status"].as_str() {
@@ -5437,12 +5492,12 @@ fn run_capture_process(
             _ => "tool_failed",
         };
         let detail = if envelope.is_object() {
-            if !output.stderr.is_empty() {
-                write_compiler_stderr(&output.stderr);
+            if !remapped_stderr.is_empty() {
+                write_compiler_stderr(&remapped_stderr);
             }
             envelope.to_string()
         } else {
-            String::from_utf8_lossy(&output.stderr).into_owned()
+            String::from_utf8_lossy(&remapped_stderr).into_owned()
         };
         return Err(error(status, "capture", detail));
     }
@@ -6429,7 +6484,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         (
             prepared.request,
             work.to_path_buf(),
-            Some(prepared.sources),
+            Some((prepared.display_source_root, prepared.sources)),
             Some(prepared.authored),
             SymlinkPolicy::DereferenceRegular,
             prepared.spec_file_originals,
@@ -6608,8 +6663,8 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // back into the caller's live checkout. Record the original bytes too:
     // the final identity check must still bind the receipt to those inputs.
     let rust_stage = work.join("rust");
-    let sources = if let Some(sources) = pre_staged_rust {
-        sources
+    let (display_source_root, sources) = if let Some((display_root, sources)) = pre_staged_rust {
+        (display_root, sources)
     } else {
         stage_request_rust_inputs(
             &request.compilation,
@@ -6694,6 +6749,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         &request.scope,
         &sources,
         &rust_stage,
+        &display_source_root,
         &capture_dir,
         work,
         shard_config,
@@ -7093,6 +7149,12 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     let target_dispatch = if args.fast_check {
         let res = checker.run_target_fast_check_with_progress(&audit_request, &mut map_progress);
         let sandbox_label = checker.active_sandbox().map(ActiveSandbox::as_str);
+        if let Some(skip_reason) = checker.sandbox_tier1_skip_reason() {
+            session.write_verbose_note(&format!(
+                "sandbox: fell back from Tier 1 (linux_bwrap) to Tier 2 \
+                 (linux_landlock_seccomp): {skip_reason}"
+            ));
+        }
         let module_count = res.map_err(|e| {
             handle_failed_target_audit(&checker, work, args.export_lean_lib, sandbox_label, e)
         })?;
@@ -7116,6 +7178,12 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         timing_state.proof_and_audit_ms = proof_start.elapsed().as_millis();
         timing_state.checker_telemetry = checker.telemetry_snapshot();
         let sandbox_label = checker.active_sandbox().map(ActiveSandbox::as_str);
+        if let Some(skip_reason) = checker.sandbox_tier1_skip_reason() {
+            session.write_verbose_note(&format!(
+                "sandbox: fell back from Tier 1 (linux_bwrap) to Tier 2 \
+                 (linux_landlock_seccomp): {skip_reason}"
+            ));
+        }
         let audit = res.map_err(|e| {
             classify_target_audit_error(
                 &checker,
@@ -8196,7 +8264,12 @@ fn handle_failed_target_audit(
             .with_sandbox(sandbox_label);
     }
     let reason = if err.code == 1 { err.reason.clone() } else { None };
-    error(if err.code == 1 { "proof_failed" } else { "tool_failed" }, "audit", err.to_string())
+    let (phase, detail) = if err.code != 1 && err.phase == "sandbox" {
+        ("sandbox", err.message)
+    } else {
+        ("audit", err.to_string())
+    };
+    error(if err.code == 1 { "proof_failed" } else { "tool_failed" }, phase, detail)
         .with_sandbox(sandbox_label)
         .with_reason(reason)
 }
@@ -9373,7 +9446,7 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
     }
     let mut originals = Vec::new();
     let rust_stage = work.join("rust");
-    let sources = stage_request_rust_inputs(
+    let (display_source_root, sources) = stage_request_rust_inputs(
         &compilation,
         &base,
         &rust_stage,
@@ -9390,6 +9463,7 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
         &scope,
         &sources,
         &rust_stage,
+        &display_source_root,
         &capture_dir,
         work,
         shard_config,
@@ -11037,7 +11111,7 @@ mod tests {
             status: "proof_failed",
             phase: "audit",
             reason: Some("heartbeat_limit_exceeded"),
-            detail: "Lean exited Some(1) (heartbeat_limit_exceeded): ...",
+            detail: "Lean exited with status 1 (heartbeat_limit_exceeded): ...",
             hint: None,
             artifacts: Some(None),
         })
@@ -14572,7 +14646,7 @@ mod tests {
     fn recheck_skip_kernel_tc_failure_matches_skipped_replay_and_compile_rejections() {
         let replay_err = crate::Failure::operational(
             "target-audit",
-            "Lean exited Some(2): kernel replay rejected target dependency: (kernel) application type mismatch",
+            "Lean exited with status 2: kernel replay rejected target dependency: (kernel) application type mismatch",
         );
         assert!(should_recheck_skip_kernel_tc_failure(false, true, &replay_err));
         assert!(!should_recheck_skip_kernel_tc_failure(true, true, &replay_err));
@@ -14580,29 +14654,31 @@ mod tests {
 
         let unreached_err = crate::Failure::operational(
             "target-audit",
-            "Lean exited Some(2): kernel replay rejected unreached authored proof declaration",
+            "Lean exited with status 2: kernel replay rejected unreached authored proof declaration",
         );
         assert!(should_recheck_skip_kernel_tc_failure(false, true, &unreached_err));
 
-        let compile_err = crate::Failure::policy("compile-Proof", "Lean exited Some(1): no goals");
+        let compile_err =
+            crate::Failure::policy("compile-Proof", "Lean exited with status 1: no goals");
         assert!(should_recheck_skip_kernel_tc_failure(false, true, &compile_err));
         assert!(!should_recheck_skip_kernel_tc_failure(true, true, &compile_err));
         assert!(!should_recheck_skip_kernel_tc_failure(false, false, &compile_err));
 
         let compile_op_err =
-            crate::Failure::operational("compile-Proof", "Lean exited Some(137): killed");
+            crate::Failure::operational("compile-Proof", "Lean exited with status 137: killed");
         assert!(!should_recheck_skip_kernel_tc_failure(false, true, &compile_op_err));
 
         let policy_err =
             crate::Failure::policy("target-audit", "kernel replay rejected target dependency");
         assert!(!should_recheck_skip_kernel_tc_failure(false, true, &policy_err));
 
-        let oom_err = crate::Failure::operational("target-audit", "Lean exited Some(137): killed");
+        let oom_err =
+            crate::Failure::operational("target-audit", "Lean exited with status 137: killed");
         assert!(!should_recheck_skip_kernel_tc_failure(false, true, &oom_err));
 
         let wrong_phase = crate::Failure::operational(
             "target-export",
-            "Lean exited Some(2): kernel replay rejected target dependency",
+            "Lean exited with status 2: kernel replay rejected target dependency",
         );
         assert!(!should_recheck_skip_kernel_tc_failure(false, true, &wrong_phase));
     }
@@ -16055,5 +16131,56 @@ mod tests {
         );
         assert!(timing_sidecar.is_none());
         assert!(!ro_path.exists(), "stale receipt_out must have been cleared");
+    }
+
+    #[test]
+    fn remap_staged_rust_paths_hides_temp_stage_in_compiler_diagnostics() {
+        let stage = Path::new("/tmp/anneal-verification-abc123/rust");
+        let raw = concat!(
+            "error[E0308]: mismatched types\n",
+            " --> /tmp/anneal-verification-abc123/rust/src/lib.rs:3:5\n",
+            "  |\n",
+            "3 |     1u32\n",
+            "  |     ^^^^ expected `u64`, found `u32`\n",
+            "note: staged under /tmp/anneal-verification-abc123/rust\n",
+        );
+
+        let mapped_abs = String::from_utf8(remap_staged_rust_paths(
+            raw.as_bytes(),
+            stage,
+            Path::new("/home/alice/my-crate"),
+        ))
+        .unwrap();
+        assert!(mapped_abs.contains("--> /home/alice/my-crate/src/lib.rs:3:5"), "{mapped_abs}");
+        assert!(mapped_abs.contains("staged under /home/alice/my-crate\n"), "{mapped_abs}");
+        assert!(!mapped_abs.contains("anneal-verification-"), "{mapped_abs}");
+
+        let mapped_rel =
+            String::from_utf8(remap_staged_rust_paths(raw.as_bytes(), stage, Path::new("")))
+                .unwrap();
+        assert!(mapped_rel.contains("--> src/lib.rs:3:5"), "{mapped_rel}");
+        assert!(mapped_rel.contains("staged under .\n"), "{mapped_rel}");
+        assert!(!mapped_rel.contains("anneal-verification-"), "{mapped_rel}");
+    }
+
+    #[test]
+    fn handle_failed_target_audit_preserves_sandbox_phase() {
+        let work = tempfile::tempdir().unwrap();
+        let checker = Checker::new(work.path(), Some(Path::new("/nonexistent/lean"))).unwrap();
+        let sandbox_err = crate::Failure::operational(
+            "sandbox",
+            "elaborator containment unavailable; pass --allow-unsandboxed-elaboration to opt out \
+             (tainted). Tier 1: linux_bwrap probe failed; Tier 2: Landlock ABI 2 < 3",
+        );
+        let mapped = handle_failed_target_audit(&checker, work.path(), false, None, sandbox_err);
+        assert_eq!(mapped.status, "tool_failed");
+        assert_eq!(mapped.phase, "sandbox");
+        assert!(mapped.detail.starts_with("elaborator containment unavailable"), "{}", mapped.detail);
+        let hint =
+            crate::diagnostics::hint_for_failure(mapped.status, mapped.phase, &mapped.detail)
+                .expect("sandbox containment failure should emit an actionable hint");
+        assert!(hint.contains("AppArmor"), "{hint}");
+        assert!(hint.contains("Landlock"), "{hint}");
+        assert!(hint.contains("--allow-unsandboxed-elaboration"), "{hint}");
     }
 }

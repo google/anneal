@@ -202,6 +202,6 @@ fn simulated_nix_store_cross_package_symlink_join_verifies_and_escape_fails_clos
     assert_outcome_exit(&esc_out, 2).unwrap();
     let esc_receipt = VerifyReceipt::from_json_slice(&esc_out.stdout)
         .unwrap_or_else(|e| panic!("parse escape receipt: {e}\n{}", esc_out.describe()));
-    assert_rejected(&esc_receipt, "tool_failed", Some("audit"), "refusing escaping symlink")
+    assert_rejected(&esc_receipt, "tool_failed", Some("sandbox"), "refusing escaping symlink")
         .unwrap();
 }

@@ -32,7 +32,7 @@ private theorem nat_max_zero (n : Nat) : Nat.max n 0 = n := by
   | succ k =>
     have hGt : ¬ (k + 1 ≤ 0) := fun h => nomatch h
     change (if k + 1 ≤ 0 then 0 else k + 1) = k + 1
-    exact if_neg hGt
+    exact ite_eq_right hGt
 
 private theorem loadU32_ok (cm : CallerMemory) (pv : PtrVal) (aid : AllocId)
     (a : Allocation)

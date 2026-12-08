@@ -94,8 +94,9 @@ fn classifies_proof_resource_limits_as_proof_failure() {
         assert_eq!(failure.code, 1, "{failure}");
         assert_eq!(failure.phase, "compile-Proof", "{failure}");
         assert_eq!(failure.reason.as_deref(), Some(expected_reason), "{failure:?}");
+        assert!(failure.message.contains("Lean exited with status 1"), "{failure}");
         assert!(failure.message.contains("stdout:"), "{failure}");
-        assert!(failure.message.contains("stderr:"), "{failure}");
+        assert!(!failure.message.contains("stderr:"), "{failure}");
         assert!(failure.message.contains(expected_kind), "{failure}");
         assert!(failure.message.contains(expected_reason), "{failure}");
         if body.starts_with("def wrong") {
@@ -121,7 +122,7 @@ fn classifies_native_failures_and_non_proof_resource_limits_as_operational() {
             .unwrap_err();
         assert_eq!(failure.code, 2, "{failure}");
         assert_eq!(failure.phase, "compile-Proof", "{failure}");
-        assert!(failure.message.contains("stdout:"), "{failure}");
+        assert!(failure.message.contains("Lean exited with status 1"), "{failure}");
         assert!(failure.message.contains("stderr:"), "{failure}");
         assert!(
             failure.message.contains("INTERNAL PANIC: out of memory"),

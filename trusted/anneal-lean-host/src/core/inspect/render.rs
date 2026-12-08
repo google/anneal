@@ -748,11 +748,18 @@ fn render_human(
                 format!("1 kernel ({replayed_declarations} decls)")
             }
             ReplayAxis::MultiKernel { replayed_declarations, kernels_passed, kernels_skipped } => {
-                format!(
-                    "multi-kernel ({replayed_declarations} decls, passed={}, skipped={})",
-                    sanitize_inline_string(&kernels_passed.join(",")),
-                    sanitize_inline_string(&kernels_skipped.join(","))
-                )
+                if kernels_skipped.is_empty() {
+                    format!(
+                        "multi-kernel ({replayed_declarations} decls, passed={})",
+                        sanitize_inline_string(&kernels_passed.join(",")),
+                    )
+                } else {
+                    format!(
+                        "multi-kernel ({replayed_declarations} decls, passed={}, skipped={})",
+                        sanitize_inline_string(&kernels_passed.join(",")),
+                        sanitize_inline_string(&kernels_skipped.join(","))
+                    )
+                }
             }
             ReplayAxis::NotReached => "not reached".to_owned(),
         };
@@ -1956,7 +1963,7 @@ mod tests {
             "status": "proof_failed",
             "phase": "audit",
             "reason": "heartbeat_limit_exceeded",
-            "detail": "Lean exited Some(1) (heartbeat_limit_exceeded): ...",
+            "detail": "Lean exited with status 1 (heartbeat_limit_exceeded): ...",
             "artifacts": null
         });
         let env = parse_and_validate_receipt(&serde_json::to_vec(&rec).unwrap()).unwrap();
@@ -2255,5 +2262,39 @@ mod tests {
         assert!(md.contains("`safety_pre` required"), "{md}");
         assert!(md.contains("> **FOREIGN-ENTRY WARNINGS:**"), "{md}");
         assert!(md.contains("`extra_validity_parameter` `export_flag` (`flag`):"), "{md}");
+    }
+
+    #[test]
+    fn multi_kernel_replay_omits_empty_skipped_field_and_renders_non_empty() {
+        let mut no_skip = crate::core::inspect::schema::tests::sample_success_json();
+        no_skip["audit"]["auditMode"] = json!("strict");
+        no_skip["audit"]["kernelsPassed"] = json!(["con-ron"]);
+        no_skip["audit"]["kernelsSkipped"] = json!([]);
+        let env_no_skip =
+            parse_and_validate_receipt(&serde_json::to_vec(&no_skip).unwrap()).unwrap();
+        let rendered_no_skip =
+            render_inspection(&env_no_skip, None, &[], &RenderOptions::default());
+        assert!(
+            rendered_no_skip.contains("multi-kernel (42 decls, passed=con-ron)\n"),
+            "expected omitted skipped= when empty:\n{rendered_no_skip}"
+        );
+        assert!(
+            !rendered_no_skip.contains("skipped="),
+            "must not render trailing empty skipped=:\n{rendered_no_skip}"
+        );
+
+        let mut with_skip = crate::core::inspect::schema::tests::sample_success_json();
+        with_skip["audit"]["auditMode"] = json!("strict");
+        with_skip["audit"]["kernelsPassed"] = json!(["con-ron"]);
+        with_skip["audit"]["kernelsSkipped"] = json!(["nanoda_bin"]);
+        let env_with_skip =
+            parse_and_validate_receipt(&serde_json::to_vec(&with_skip).unwrap()).unwrap();
+        let rendered_with_skip =
+            render_inspection(&env_with_skip, None, &[], &RenderOptions::default());
+        assert!(
+            rendered_with_skip
+                .contains("multi-kernel (42 decls, passed=con-ron, skipped=nanoda_bin)\n"),
+            "expected skipped= when non-empty:\n{rendered_with_skip}"
+        );
     }
 }

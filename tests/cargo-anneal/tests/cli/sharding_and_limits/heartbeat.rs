@@ -261,7 +261,7 @@ fn lean_failure_classification_matrix_and_receipt_out_parity() {
         assert_eq!(sr.get("reason").and_then(Value::as_str), rsn, "{sr}");
         let detail = sr["detail"].as_str().unwrap_or("");
         assert!(
-            detail.contains(&format!("Lean exited Some({lrc})"))
+            detail.contains(&format!("Lean exited with status {lrc}"))
                 && detail.contains(kind)
                 && detail.contains(data)
                 && (err.is_empty() || detail.contains(err)),

@@ -380,20 +380,58 @@ fn detect_lean_stderr_panic(stderr: &str) -> Option<&'static str> {
         .find_map(|line| LEAN_STDERR_PANIC_MARKERS.iter().copied().find(|m| line.contains(m)))
 }
 
+fn format_lean_exit_status(status: std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("Lean exited with status {code}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(sig) = status.signal() {
+            return format!("Lean terminated by signal {sig}");
+        }
+    }
+    "Lean exited abnormally".to_owned()
+}
+
+fn format_lean_streams(stdout: &[u8], stderr: &[u8]) -> String {
+    let stdout = String::from_utf8_lossy(stdout);
+    let stdout = stdout.trim();
+    let stderr = String::from_utf8_lossy(stderr);
+    let stderr = stderr.trim();
+    match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) => format!("stdout:\n{stdout}\nstderr:\n{stderr}"),
+        (false, true) => format!("stdout:\n{stdout}"),
+        (true, false) => format!("stderr:\n{stderr}"),
+        (true, true) => String::new(),
+    }
+}
+
+fn format_lean_exit_message(
+    status: std::process::ExitStatus,
+    reason: Option<&str>,
+    detail: &str,
+) -> String {
+    let prefix = format_lean_exit_status(status);
+    match (reason, detail.is_empty()) {
+        (Some(reason), false) => format!("{prefix} ({reason}): {detail}"),
+        (Some(reason), true) => format!("{prefix} ({reason})"),
+        (None, false) => format!("{prefix}: {detail}"),
+        (None, true) => prefix,
+    }
+}
+
 fn check_lean_stderr_panic(label: &str, output: &Output) -> Result<(), Failure> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     if let Some(marker) = detect_lean_stderr_panic(&stderr) {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        return Err(Failure::new(
-            2,
-            label,
-            format!(
-                "Lean runtime panic marker `{marker}` on stderr (exit {:?}): stdout:\n{}\nstderr:\n{}",
-                output.status.code(),
-                stdout.trim(),
-                stderr.trim()
-            ),
-        ));
+        let streams = format_lean_streams(&output.stdout, &output.stderr);
+        let status = format_lean_exit_status(output.status);
+        let msg = if streams.is_empty() {
+            format!("Lean runtime panic marker `{marker}` on stderr ({status})")
+        } else {
+            format!("Lean runtime panic marker `{marker}` on stderr ({status}): {streams}")
+        };
+        return Err(Failure::new(2, label, msg));
     }
     Ok(())
 }
@@ -414,26 +452,20 @@ fn check_lean_output_with_policy(
 ) -> Result<String, Failure> {
     check_lean_stderr_panic(label, &output)?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        // Keep both streams: a frontend error can precede a runtime failure,
-        // and dropping either stream hides that distinction.
-        let detail = format!("stdout:\n{}\nstderr:\n{}", stdout.trim(), stderr.trim());
+        // Keep non-empty streams: a frontend error can precede a runtime
+        // failure, and dropping either non-empty stream hides that distinction.
+        let detail = format_lean_streams(&output.stdout, &output.stderr);
         let rejection = if ordinary_rejection {
             classify_frontend_rejection(&output, allow_proof_resource_limit)
         } else {
             None
         };
         let (code, reason, message) = match rejection {
-            Some(kind) => match kind.sub_reason() {
-                Some(reason) => (
-                    1,
-                    Some(reason),
-                    format!("Lean exited {:?} ({reason}): {detail}", output.status.code()),
-                ),
-                None => (1, None, format!("Lean exited {:?}: {detail}", output.status.code())),
-            },
-            None => (2, None, format!("Lean exited {:?}: {detail}", output.status.code())),
+            Some(kind) => {
+                let reason = kind.sub_reason();
+                (1, reason, format_lean_exit_message(output.status, reason, &detail))
+            }
+            None => (2, None, format_lean_exit_message(output.status, None, &detail)),
         };
         let mut failure = Failure::new(code, label, message);
         if let Some(reason) = reason {
@@ -1540,6 +1572,13 @@ impl Checker {
                 .map(|r| r.backend)
                 .or(self.probed_backend)
         }
+    }
+
+    /// Return the Tier 1 (`linux_bwrap`) skip reason when
+    /// [`SandboxMode::PreferBwrapOrLandlock`] fell back to Tier 2
+    /// (`linux_landlock_seccomp`).
+    pub fn sandbox_tier1_skip_reason(&self) -> Option<&str> {
+        self.sandbox_runtime.as_ref().and_then(|r| r.tier1_skip_reason.as_deref())
     }
 
     /// Configure the per-invocation wall-clock child timeout.
@@ -3967,17 +4006,11 @@ impl Checker {
         let label = format!("compile-{module}");
         check_lean_stderr_panic(&label, &output)?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
+            let detail = format_lean_streams(&output.stdout, &output.stderr);
             return Err(Failure::new(
                 2,
                 label,
-                format!(
-                    "Lean exited {:?}: stdout:\n{}\nstderr:\n{}",
-                    output.status.code(),
-                    stdout.trim(),
-                    stderr.trim()
-                ),
+                format_lean_exit_message(output.status, None, &detail),
             ));
         }
 
@@ -4179,7 +4212,7 @@ impl Checker {
                 return Err(Failure::new(
                     2,
                     compile_phase,
-                    format!("Lean exited {:?}: {}", output.status.code(), stderr.trim()),
+                    format_lean_exit_message(output.status, None, stderr.trim()),
                 ));
             }
             let promoted = promote_inspector_olean(
@@ -4267,7 +4300,7 @@ impl Checker {
                 return Err(Failure::new(
                     2,
                     compile_phase,
-                    format!("Lean exited {:?}: {}", output.status.code(), stderr.trim()),
+                    format_lean_exit_message(output.status, None, stderr.trim()),
                 ));
             }
             promote_inspector_olean(
@@ -5078,7 +5111,7 @@ impl Checker {
             return Err(Failure::new(
                 2,
                 mode,
-                format!("Lean exited {:?}: {}", output.status.code(), stderr.trim()),
+                format_lean_exit_message(output.status, None, stderr.trim()),
             ));
         }
 
@@ -5153,7 +5186,7 @@ impl Checker {
             return Err(Failure::new(
                 2,
                 mode,
-                format!("Lean exited {:?}: {}", output.status.code(), stderr.trim()),
+                format_lean_exit_message(output.status, None, stderr.trim()),
             ));
         }
 
@@ -10206,5 +10239,31 @@ printf 'olean\0024.35.0\000%s' "$(basename "$out")" > "$out"
         assert_eq!(adm.inspector_submodule_oleans[1].0, "TrustedBoundary.Preflight");
         assert!(adm.inspector_olean.is_some());
         c_valid.verify_artifact_ledger(&[]).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn format_lean_exit_status_and_streams_omit_debug_option_and_empty_sections() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let status1 = std::process::ExitStatus::from_raw(1 << 8);
+        assert_eq!(format_lean_exit_status(status1), "Lean exited with status 1");
+        let sig9 = std::process::ExitStatus::from_raw(9);
+        assert_eq!(format_lean_exit_status(sig9), "Lean terminated by signal 9");
+
+        assert_eq!(format_lean_streams(b"{\"severity\":\"error\"}\n", b""), "stdout:\n{\"severity\":\"error\"}");
+        assert_eq!(format_lean_streams(b"  \n", b"boom\n"), "stderr:\nboom");
+        assert_eq!(format_lean_streams(b"out\n", b"err\n"), "stdout:\nout\nstderr:\nerr");
+        assert_eq!(format_lean_streams(b" \n", b"\t\n"), "");
+
+        let out_only = Output {
+            status: status1,
+            stdout: br#"{"severity":"error","data":"type mismatch"}"#.to_vec(),
+            stderr: Vec::new(),
+        };
+        let err = check_lean_output("compile-Proof", out_only, true).unwrap_err();
+        assert!(err.message.starts_with("Lean exited with status 1: stdout:\n"), "{err}");
+        assert!(!err.message.contains("Some("), "{err}");
+        assert!(!err.message.contains("stderr:"), "{err}");
     }
 }

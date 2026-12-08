@@ -111,10 +111,9 @@ const UNSUPPORTED_CAPTURE_RULES: &[DetailRule] = &[
     },
     DetailRule {
         needle: "unsupported core call",
-        hint: "Profile v2 captures returning calls only to `<[T]>::len`, `<[T]>::get_unchecked` \
-               with `..n` or `n..`, `<*const T>::add`, `<*mut T>::add`, and \
-               `usize::unchecked_sub` from the sysroot `core`. Inline other helpers or verify a \
-               leaf function via `--select <fn>`.",
+        hint: "Capture admits only the modeled subset of sysroot `core`/`alloc` calls \
+               (see `docs/generated/mir_coverage.md` and `docs/semantics/PROFILE_CARD.md`). \
+               Inline the helper logic or narrow scope with `--select <fn>`.",
     },
     DetailRule {
         needle: "CallSource::Use call terminators are unsupported",
@@ -123,10 +122,11 @@ const UNSUPPORTED_CAPTURE_RULES: &[DetailRule] = &[
                scope with `--select <fn>`.",
     },
     DetailRule {
-        needle: "external call to non-core def",
-        hint: "Profile v2 does not yet capture calls to functions outside the sysroot `core` \
-               call table (including other functions in this crate). Inline helper arithmetic or \
-               verify a leaf function via `--select <fn>`.",
+        needle: "external call to non-core",
+        hint: "Capture admits non-generic intra-crate calls and the modeled sysroot \
+               `core`/`alloc` call subset (see `docs/generated/mir_coverage.md` and \
+               `docs/semantics/PROFILE_CARD.md`), not calls to other external crates. \
+               Inline the helper or narrow scope with `--select <fn>`.",
     },
     DetailRule {
         needle: "calls to generic or monomorphized functions",
@@ -203,6 +203,7 @@ pub fn hint_for_failure(status: &str, phase: &str, detail: &str) -> Option<Strin
         "cargo" => match_rule(CARGO_RULES, detail).map(str::to_owned),
         "proof" => hint_for_proof_phase(detail),
         "capture" => hint_for_capture(status, detail),
+        "sandbox" => hint_for_sandbox(detail),
         "audit" => hint_for_audit(detail),
         "retention" if detail.contains("already exists") || detail.contains("File exists") => Some(
             "Pass a new non-existent directory path to `--artifacts <dir>`, or add \
@@ -340,7 +341,27 @@ fn is_spec_module(target: &str) -> bool {
     target == "Spec" || target.starts_with("Spec.")
 }
 
+fn hint_for_sandbox(detail: &str) -> Option<String> {
+    if detail.contains("elaborator containment unavailable")
+        || detail.contains("RequireBwrap containment failed")
+        || detail.contains("OS elaborator containment requires Linux")
+    {
+        return Some(
+            "OS elaborator containment requires either unprivileged user namespaces for \
+             bubblewrap (`bwrap`; on Ubuntu 24.04+, allow unprivileged userns or add an AppArmor \
+             profile for `bwrap`) or Linux Landlock ABI >= 3 with seccomp-BPF (kernel >= 5.19). \
+             For local alpha testing only, pass `--allow-unsandboxed-elaboration` (taints the \
+             verification receipt)."
+                .into(),
+        );
+    }
+    None
+}
+
 fn hint_for_audit(detail: &str) -> Option<String> {
+    if let Some(hint) = hint_for_sandbox(detail) {
+        return Some(hint);
+    }
     if let Some(hint) = match_rule(AUDIT_POLICY_RULES, detail) {
         return Some(hint.to_owned());
     }
@@ -397,7 +418,7 @@ fn hint_for_audit(detail: &str) -> Option<String> {
                 .into(),
         );
     }
-    if detail.contains("Lean exited ") {
+    if detail.contains("Lean exited ") || detail.contains("Lean terminated by signal ") {
         return summarize_lean_errors(detail);
     }
     if (detail.contains("exceeds size cap")
@@ -558,8 +579,27 @@ mod tests {
         })
         .to_string();
         let hint = hint_for_failure("unsupported", "capture", &call_detail).unwrap();
-        assert!(hint.contains("`<[T]>::len`"), "{hint}");
-        assert!(hint.contains("`usize::unchecked_sub`"), "{hint}");
+        assert!(hint.contains("docs/generated/mir_coverage.md"), "{hint}");
+        assert!(hint.contains("docs/semantics/PROFILE_CARD.md"), "{hint}");
+        assert!(hint.contains("--select <fn>"), "{hint}");
+        assert!(!hint.contains("`usize::unchecked_sub`"), "{hint}");
+
+        for ext_reason in [
+            "bb0: external call to non-core/non-alloc def `other_crate::foo` is unsupported",
+            "bb0: external call to non-core def `other_crate::foo` is unsupported",
+        ] {
+            let ext_detail = serde_json::json!({
+                "status": "unsupported",
+                "diagnostics": ["1 required obligations are unsupported"],
+                "unsupported": [{"def_id": 8, "path": "caller", "reason": ext_reason}],
+            })
+            .to_string();
+            let hint = hint_for_failure("unsupported", "capture", &ext_detail).unwrap();
+            assert!(hint.contains("non-generic intra-crate calls"), "{hint}");
+            assert!(hint.contains("docs/generated/mir_coverage.md"), "{hint}");
+            assert!(hint.contains("docs/semantics/PROFILE_CARD.md"), "{hint}");
+            assert!(!hint.contains("other functions in this crate"), "{hint}");
+        }
 
         let cleanup_detail = serde_json::json!({
             "status": "unsupported",
@@ -665,13 +705,14 @@ mod tests {
 
     #[test]
     fn summarizes_lean_json_errors() {
-        let detail = "Lean exited Some(1): stdout:\n\
+        let detail = "Lean exited with status 1: stdout:\n\
             {\"severity\":\"error\",\"fileName\":\"/work/in/Proof.lean\",\"pos\":{\"line\":9,\"column\":8},\
-            \"data\":\"Not a definitional equality: LHS != RHS\"}\nstderr:\n";
+            \"data\":\"Not a definitional equality: LHS != RHS\"}";
         let hint = hint_for_failure("proof_failed", "audit", detail).unwrap();
         assert!(hint.contains("Proof.lean:9:8"), "{hint}");
         assert!(hint.contains("Not a definitional equality"), "{hint}");
         assert!(hint.contains("Captured.program"), "{hint}");
+        assert!(!hint.contains("Some("), "{hint}");
     }
 
     #[test]
@@ -784,7 +825,7 @@ mod tests {
              (stdout+stderr, middle-elided):\n\
              policy:unapproved axiom sorryAx\n\
              unsupported import Foo in Spec;\n\
-             Lean exited Some(1): Spec.lean:1:0: error: boom\n\
+             Lean exited with status 1: Spec.lean:1:0: error: boom\n\
              sandbox output /work/out/result.json exceeds size cap (200 > 100 bytes)",
             crate::verify::MAX_CHILD_TIMEOUT_SECS
         );
@@ -859,5 +900,25 @@ mod tests {
                 "should suppress hint at ceiling: {at_max}"
             );
         }
+    }
+
+    #[test]
+    fn maps_sandbox_containment_failures_to_actionable_hint() {
+        let both_failed = "elaborator containment unavailable; pass --allow-unsandboxed-elaboration \
+            to opt out (tainted). Tier 1: linux_bwrap probe failed (disable_userns=true): \
+            Permission denied; Tier 2: linux_landlock_seccomp unavailable: ABI 2 < 3";
+        for phase in ["sandbox", "audit"] {
+            let hint = hint_for_failure("tool_failed", phase, both_failed).unwrap();
+            assert!(hint.contains("Ubuntu 24.04+"), "{hint}");
+            assert!(hint.contains("AppArmor"), "{hint}");
+            assert!(hint.contains("Landlock ABI >= 3"), "{hint}");
+            assert!(hint.contains("--allow-unsandboxed-elaboration"), "{hint}");
+        }
+        // Unrelated sandbox validation errors should not emit the containment
+        // hint.
+        assert_eq!(
+            hint_for_failure("tool_failed", "sandbox", "refusing symlinked toolchain dir"),
+            None
+        );
     }
 }

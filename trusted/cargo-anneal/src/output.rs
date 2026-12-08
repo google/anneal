@@ -736,6 +736,17 @@ impl<Out: Write, Err: Write> OutputSession<Out, Err> {
         let _ = write_all_safe(&mut self.stderr, line.as_bytes());
     }
 
+    /// Emit a sanitized one-line diagnostic note on `stderr` when `--verbose`
+    /// is active (suppressed otherwise and under `--quiet`).
+    pub fn write_verbose_note(&mut self, note: &str) {
+        if !self.verbose || self.quiet {
+            return;
+        }
+        self.clear_transient_stderr();
+        let line = format!("note: {}\n", SanitizedInline::new(note));
+        let _ = write_all_safe(&mut self.stderr, line.as_bytes());
+    }
+
     /// Emit sanitized `rustc` diagnostics on `stderr` when capture fails.
     pub fn write_compiler_stderr(&mut self, raw_stderr: &[u8]) {
         if raw_stderr.is_empty() {
@@ -1838,7 +1849,12 @@ pub fn render_failure_card(input: &FailureCardInput<'_>, opts: CardRenderOptions
         if !extracted.diags.is_empty() {
             let render_non_json = |out: &mut String| {
                 if !extracted.non_json_lines.is_empty() {
-                    let joined = extracted.non_json_lines.join("\n");
+                    let joined = extracted
+                        .non_json_lines
+                        .iter()
+                        .map(|line| line.strip_suffix(": stdout:").unwrap_or(line.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     let cleaned = if !opts.verbose {
                         joined.strip_prefix("audit: ").unwrap_or(&joined)
                     } else {
@@ -2863,5 +2879,80 @@ mod tests {
                 "malformed/inconsistent exclusion receipt must fail closed: {malformed}"
             );
         }
+    }
+
+    #[test]
+    fn proof_failure_card_omits_option_debug_and_blank_stderr() {
+        let detail = "compile-Proof: Lean exited with status 1: stdout:\n\
+            {\"severity\":\"error\",\"fileName\":\"/work/in/Proof.lean\",\"pos\":{\"line\":18,\"column\":8},\
+            \"data\":\"Not a definitional equality\"}";
+        let hint = crate::diagnostics::hint_for_failure("proof_failed", "audit", detail);
+        let card = render_failure_card(
+            &FailureCardInput {
+                taint_reasons: &[],
+                elaboration_sandbox: Some("linux_bwrap"),
+                status: "proof_failed",
+                phase: "audit",
+                detail,
+                hint: hint.as_deref(),
+                artifacts: None,
+                exit_code: 1,
+            },
+            CardRenderOptions {
+                ansi_color: false,
+                quiet: false,
+                verbose: false,
+                receipt_out_path: None,
+            },
+        );
+        assert!(card.contains("Proof.lean:18:8: error:"), "{card}");
+        assert!(card.contains("Lean exited with status 1"), "{card}");
+        assert!(!card.contains("Some("), "{card}");
+        assert!(!card.contains("stderr:"), "{card}");
+        assert!(!card.contains("stdout:"), "{card}");
+    }
+
+    #[test]
+    fn write_verbose_note_respects_verbose_and_quiet_flags() {
+        let style = StreamStyle { is_tty: false, ansi_color: false, width: 80 };
+        let mut default_session = OutputSession::with_writers(
+            Vec::new(),
+            Vec::new(),
+            style,
+            style,
+            false,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        default_session.write_verbose_note("sandbox fallback detail");
+        assert!(default_session.stderr.is_empty());
+
+        let mut quiet_session = OutputSession::with_writers(
+            Vec::new(),
+            Vec::new(),
+            style,
+            style,
+            true,
+            true,
+            ProgressMode::Silent,
+            false,
+        );
+        quiet_session.write_verbose_note("sandbox fallback detail");
+        assert!(quiet_session.stderr.is_empty());
+
+        let mut verbose_session = OutputSession::with_writers(
+            Vec::new(),
+            Vec::new(),
+            style,
+            style,
+            false,
+            true,
+            ProgressMode::Silent,
+            false,
+        );
+        verbose_session.write_verbose_note("sandbox fallback detail");
+        let stderr = String::from_utf8(verbose_session.stderr).unwrap();
+        assert_eq!(stderr, "note: sandbox fallback detail\n");
     }
 }
