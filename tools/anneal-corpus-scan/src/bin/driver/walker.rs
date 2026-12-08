@@ -650,6 +650,8 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             mir::Operand::Move(p) => return self.place(p, sp, Role::Move),
             mir::Operand::RuntimeChecks(_) => return self.blk("operand_runtime_checks"),
             mir::Operand::Constant(c) => c,
+            #[allow(unreachable_patterns)]
+            _ => return self.blk("operand_runtime_checks"),
         };
         if c.const_.has_non_region_param() || c.const_.has_aliases() {
             return self.blk("ty_param_const_generic");
@@ -667,6 +669,8 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 ty::ConstKind::Value(v) => self.tcx.valtree_to_const_val(v),
                 _ => return self.blk(PROV_B),
             },
+            #[allow(unreachable_patterns)]
+            _ => return self.blk(PROV_B),
         };
         match cv {
             mir::ConstValue::Scalar(Scalar::Ptr(p, _)) => {
@@ -677,6 +681,8 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 self.record_static_mut_alloc(alloc_id, sp);
             }
             mir::ConstValue::ZeroSized | mir::ConstValue::Scalar(Scalar::Int(_)) => {}
+            #[allow(unreachable_patterns)]
+            _ => return self.blk(PROV_B),
         }
         if matches!(raw_ty.kind(), ty::Float(f) if !matches!(f.bit_width(), 32 | 64)) {
             self.blk("ty_floats");
@@ -771,6 +777,8 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 _,
             ) => self.fail(UnsafeTransmute, "cast_fnptr_and_coercions", sp),
             K::PointerCoercion(..) | K::Subtype => self.blk("cast_fnptr_and_coercions"),
+            #[allow(unreachable_patterns)]
+            _ => self.blk("cast_fnptr_and_coercions"),
         }
     }
 
@@ -901,6 +909,8 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             | SK::BackwardIncompatibleDropHint { .. } => {
                 self.blk("stmt_fake_read_ascribe_coverage_counter_drop_hint");
             }
+            #[allow(unreachable_patterns)]
+            _ => self.blk("stmt_fake_read_ascribe_coverage_counter_drop_hint"),
         }
     }
 
@@ -954,6 +964,8 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             TK::UnwindResume | TK::UnwindTerminate(_) => self.blk("term_unwind_and_cleanup_blocks"),
             TK::Yield { .. } | TK::CoroutineDrop => self.blk("term_yield_coroutine_drop"),
             TK::InlineAsm { .. } => self.fail(UnsafeCls::InlineAsm, "term_inline_asm", sp),
+            #[allow(unreachable_patterns)]
+            _ => self.blk("term_tail_call_false_edge_false_unwind"),
         }
     }
 }

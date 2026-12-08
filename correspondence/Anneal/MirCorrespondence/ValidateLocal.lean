@@ -31,9 +31,6 @@ open Miri.ABI Miri.Memory Miri.Interpreter
 theorem refLayoutDataForTy_isSized (ty : MirTy) :
     (refLayoutDataForTy ty).isSized = true := by
   cases ty with
-  | unit | never | bool | int _ _ | char | ordering | ref _ _ | rawPtr _ _
-  | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ => rfl
   | tuple fs =>
     cases refLayoutDataForTy_tuple fs with
     | inl h => rw [h]; rfl
@@ -43,6 +40,7 @@ theorem refLayoutDataForTy_isSized (ty : MirTy) :
   | enum ety =>
     dsimp only [refLayoutDataForTy, refAsEnumTy?, refEnumLayoutData]
     cases ety.tagRepr <;> rfl
+  | _ => rfl
 
 theorem wrappingRange_full_contains_truncateBits (w : IntWidth)
     (x : BitVec 128) :
@@ -1949,8 +1947,6 @@ theorem validatePlace_local_uninit_ub (types : List MirTy) (c : Choice)
       h_res h_curr h_fidx h_dr h_get
     exact ⟨msg, st,
       validatePlace_shallow_local_ub_step types c _ _ st st msg h_toOp h_vis⟩
-  | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
-  | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ => cases h_supp
+  | _ => cases h_supp
 
 end Anneal.MirCorrespondence

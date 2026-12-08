@@ -194,22 +194,7 @@ private theorem borFalseElimC {a b : Bool} (h : (a || b) = false) :
       | .i128 => false
       | .isize => false
     widthOk && (!sv.signed) && Nat.beq sv.bits.toNat expected
-  | .ptr _ => false
-  | .bool _ => false
-  | .char _ => false
-  | .ordering _ => false
-  | .unit => false
-  | .enumVal _ _ => false
-  | .tuple _ => false
-  | .bytes _ | .adtVal _ _ => false
-  | .slicePtr _ _ => false
-  | .rangeTo _ => false
-  | .rangeFrom _ => false
-  | .array _ => false
-  | .range _ _ => false
-  | .optionVal _ => false
-  | .vec _ _ _ => false
-  | .boxPtr _ _ => false
+  | _ => false
 
 /-- Canary fixture helper `argsIsOneU32`. -/
 @[expose] def argsIsOneU32 (expected : Nat) (args : List Val) : Bool :=

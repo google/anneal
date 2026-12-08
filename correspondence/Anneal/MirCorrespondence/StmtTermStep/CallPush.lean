@@ -560,7 +560,7 @@ private theorem alwaysLive_stmts_loop (types : List MirTy) (n : Nat) :
             cases s with
             | storageLive id => cases h_m; exact Nat.blt_eq.mp h_all.1
             | storageDead id => cases h_m; exact Nat.blt_eq.mp h_all.1
-            | assign _ _ | nop | placeMention _ | unsupported => cases h_m
+            | _ => cases h_m
           have h_nge : ¬ (mkId ≥ n) := Nat.not_le_of_lt h_lt
           let ⟨acc', h_loop, h_cont⟩ :=
             alwaysLive_stmts_loop types n rrest srest (acc.push mkId) h_r h_all.2
@@ -582,7 +582,7 @@ private theorem alwaysLive_stmts_loop (types : List MirTy) (n : Nat) :
                 dsimp only [astStmtStorageMarker?] at h_m; injection h_m with h_id; subst h_id
                 dsimp only [MirSemantics.stmtHasStorageMarker]
                 exact Bool.eq_iff_iff.mpr (by simp [Nat.beq_eq, beq_iff_eq])
-              | assign _ _ | nop | placeMention _ | unsupported => cases h_m
+              | _ => cases h_m
             have h_push_c : (acc.push mkId).contains id = (acc.contains id || (mkId == id)) := by
               have h_iff : ((acc.push mkId).contains id = true) ↔
                   ((acc.contains id || (mkId == id)) = true) := by

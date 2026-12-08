@@ -87,18 +87,7 @@ structure CallCont4 where
     :=
   match term with
   | .call _ _ _ onRet onUnwind => some ⟨onRet, onUnwind⟩
-  | .goto _ => none
-  | .switchInt _ _ => none
-  | .return_ => none
-  | .unreachable => none
-  | .unwindResume => none
-  | .assert _ _ _ _ _ => none
-  | .coreCall _ _ _ _ _ => none
-  | .sysrootCall _ _ _ _ _ => none
-  | .callNe _ _ _ _ _ => none
-  | .callVia _ _ _ _ _ _ => none
-  | .drop _ _ _ => none
-  | .unsupported => none
+  | _ => none
 
 /-- Callee exit payload carrying either a normal return `(retVal, mutSlice)` or
 an unwind carrying the pre-panic partial `&mut` referent slice

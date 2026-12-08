@@ -71,10 +71,6 @@ theorem slotToMiriLocalValue_liveUninit (ty : MirTy) :
     slotToMiriLocalValue ty (liveUninitSlot ty) = .live (.immediate .uninit) := by
   cases ty with
   | unit => rfl
-  | bool | int _ _ | never | char | ordering | tuple _ | ref _ _ | rawPtr _ _
-  | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ | float _ => rfl
   | enum ety =>
     dsimp only [liveUninitSlot]
     cases h_zst : isZstEnumTy ety with
@@ -95,15 +91,12 @@ theorem slotToMiriLocalValue_liveUninit (ty : MirTy) :
                 (Scalar.fromScalarInt (miriScalar tagW (BitVec.ofNat 128 disc)))
             | none => Immediate.uninit)) = _
         rw [h_tr]
+  | _ => rfl
 
 theorem refLayoutDataForTy_isUnsized (ty : MirTy) :
     (refLayoutDataForTy ty).backendRepr.isUnsized = false := by
   cases ty with
   | int w s => cases w <;> cases s <;> rfl
-  | bool | unit | never | char | ordering | ref _ _ | rawPtr _ _
-  | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ | float _ => rfl
   | enum ety =>
     dsimp only [refLayoutDataForTy, refAsEnumTy?, refEnumLayoutData]
     cases ety.tagRepr <;> rfl
@@ -117,6 +110,7 @@ theorem refLayoutDataForTy_isUnsized (ty : MirTy) :
         cases rest₂ with
         | nil => cases f <;> cases g <;> rfl
         | cons _ _ => cases f <;> cases g <;> rfl
+  | _ => rfl
 
 theorem refLayoutDataForTy_isZst_move_deinit (ty : MirTy)
     (optVal : Option Val) (h_sm : SlotMatchesTy ty (.immediate optVal)) :
@@ -407,11 +401,7 @@ theorem rvalueCacheTouch_length (dstId : LocalId) (rv : Rvalue)
   | discriminant src =>
     dsimp only [rvalueCacheTouch]
     rw [cacheTouch_length, cacheTouch_length]
-  | ref _ _ | addressOf _ _ | fakeAddressOf _ | aggregateTuple _ | unsupported
-  | useRetag _
-  | aggregateRangeTo _ _ | aggregateRangeFrom _ _ | aggregateArray _ _
-  | repeat_ _ _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
-  | aggregateStruct _ _ | aggregateAdtEnum _ _ _ | aggregateOrdering _ =>
+  | _ =>
     exact cacheTouch_length _ _
 
 theorem getElem?_cacheTouch_self {cache : List Bool} {id : Nat} {b : Bool}

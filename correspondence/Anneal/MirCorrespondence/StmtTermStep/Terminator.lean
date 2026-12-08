@@ -1417,10 +1417,10 @@ private theorem assertPanic_ref_eq (rp : RefProg) (c : Choice)
       rfl
     rw [h_eq, safePanicCall_unsupported]
     exact ⟨_, st₁, rfl, rfl⟩
-  | nullPtrDeref | unsupported | overflowNeg | divByZero | remByZero =>
-    exact ⟨_, st₁, rfl, rfl⟩
   | overflow op =>
     cases op <;> exact ⟨_, st₁, rfl, rfl⟩
+  | _ =>
+    exact ⟨_, st₁, rfl, rfl⟩
 
 namespace StmtTermStepInternal
 theorem evalTerminator_ref_eq (rp : RefProg) (c : Choice)

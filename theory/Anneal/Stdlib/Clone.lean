@@ -266,10 +266,7 @@ theorem coreCall_scalarClone_nonPrim_unsupported {m : MemoryState}
   unfold execCoreContractOpInfallible
   cases ty with
   | bool | char | int _ _ => cases hNotPrim
-  | unit | never | ordering | enum _ | array _ _ | tuple _ | ref _ _ | rawPtr _ _
-  | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ | float _ | unsupported => rfl
+  | _ => rfl
 
 /-- `CoreCallOp.scalarClone` fails closed `.unsupported` on `&mut` receivers.
 -/
@@ -303,10 +300,7 @@ theorem coreCall_scalarClone_mismatch_unsupported {m : MemoryState}
       dsimp only
       rw [show (!MirTy.beq (.int w s) pt) = true from by rw [hPt]; rfl]
       rfl
-    | unit | never | ordering | enum _ | array _ _ | tuple _ | ref _ _
-    | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
-    | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | nonZero _ _ | float _ | unsupported => rfl
+    | _ => rfl
   | inr hDst =>
     cases ty with
     | bool =>
@@ -321,10 +315,7 @@ theorem coreCall_scalarClone_mismatch_unsupported {m : MemoryState}
       dsimp only
       rw [show (!MirTy.beq dstTy (.int w s)) = true from by rw [hDst]; rfl]
       cases MirTy.beq (.int w s) pt <;> rfl
-    | unit | never | ordering | enum _ | array _ _ | tuple _ | ref _ _
-    | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
-    | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | nonZero _ _ | float _ | unsupported => rfl
+    | _ => rfl
 
 /-! ## Pure-MIR `Clone::clone` Models (Zero `CoreCallOp`) -/
 

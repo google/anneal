@@ -297,10 +297,7 @@ theorem coreCall_ptrCast_thin (m : MemoryState)
   rw [ite_bool_false rfl]
   cases argPt with
   | slice _ | str => cases hSizedArg
-  | bool | char | ordering | unit | never | int _ _ | nonZero _ _ | float _ | enum _
-  | array _ _ | tuple _ | ref _ _ | rawPtr _ _ | vec _ | box _
-  | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+  | _ =>
     rw [hSizedArg, ite_bool_false rfl]
 
 /-- `CoreCallOp.ptrCast` on slice raw pointers (`*const [T]` / `*mut [T]`)
@@ -404,10 +401,7 @@ theorem coreCall_ptrIsNull_noProv (m : MemoryState)
   rw [ite_bool_false rfl]
   cases pointee with
   | slice _ | str => cases hSized
-  | bool | char | ordering | unit | never | int _ _ | nonZero _ _ | float _ | enum _
-  | array _ _ | tuple _ | ref _ _ | rawPtr _ _ | vec _ | box _
-  | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+  | _ =>
     rw [hSized]
     dsimp only
     rw [hWidth]
@@ -436,10 +430,7 @@ theorem coreCall_ptrIsNull_inBounds (m : MemoryState)
   rw [ite_bool_false rfl]
   cases pointee with
   | slice _ | str => cases hSized
-  | bool | char | ordering | unit | never | int _ _ | nonZero _ _ | float _ | enum _
-  | array _ _ | tuple _ | ref _ _ | rawPtr _ _ | vec _ | box _
-  | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+  | _ =>
     rw [hSized]
     dsimp only
     rw [hWidth]
@@ -472,10 +463,7 @@ theorem coreCall_ptrIsNull_oob_err (m : MemoryState)
   rw [ite_bool_false rfl]
   cases pointee with
   | slice _ | str => cases hSized
-  | bool | char | ordering | unit | never | int _ _ | nonZero _ _ | float _ | enum _
-  | array _ _ | tuple _ | ref _ _ | rawPtr _ _ | vec _ | box _
-  | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+  | _ =>
     rw [hSized]
     dsimp only
     rw [hWidth]
@@ -930,10 +918,7 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
       rw [mutability_const_to_mut_false hNoEsc, ite_bool_false rfl]
       cases dstPt with
       | slice _ | str => cases hDstSized
-      | bool | int _ _ | nonZero _ _ | float _ | char | ordering | unit | never | enum _
-      | array _ _ | tuple _ | ref _ _ | rawPtr _ _ | vec _ | box _
-      | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
+      | _ =>
         exact rfl
     unfold evalRvalueV2
     dsimp only

@@ -736,34 +736,10 @@ structure LoweredMirCore where
 theorem intWidthEq_eq {a b : IntWidth} (h : intWidthEq a b = true) : a = b := by
   cases a <;> cases b <;> first | rfl | nomatch h
 
-/-- Computable unsigned-integer-type check (`ty = .int w false`, zero
-wildcards). -/
+/-- Computable unsigned-integer-type check (`ty = .int w false`). -/
 @[expose] def isUnsignedIntTy (w : IntWidth) : MirTy → Bool
-  | .bool => false
   | .int w' s => intWidthEq w w' && (!s)
-  | .unit => false
-  | .never => false
-  | .char => false
-  | .ordering => false
-  | .enum _ => false
-  | .tuple _ => false
-  | .ref _ _ => false
-  | .rawPtr _ _ => false
-  | .slice _ => false
-  | .str => false
-  | .array _ _ => false
-  | .vec _ => false
-  | .box _ => false
-  | .rangeTo _ => false
-  | .rangeFrom _ => false
-  | .range _ => false
-  | .option _ => false
-  | .struct_ _ _ => false
-  | .recAdt _ _ => false
-  | .recSelf _ => false
-  | .adtEnum _ _ => false
-  | .nonZero _ _ | .float _ => false
-  | .unsupported => false
+  | _ => false
 
 theorem eq_int_unsigned_of_isUnsignedIntTy {w : IntWidth} {ty : MirTy}
     (h : isUnsignedIntTy w ty = true) : ty = .int w false := by
@@ -775,49 +751,20 @@ theorem eq_int_unsigned_of_isUnsignedIntTy {w : IntWidth} {ty : MirTy}
     cases s with
     | false => rw [hw]
     | true => nomatch hs
-  | bool => nomatch h
-  | unit => nomatch h
-  | never => nomatch h
-  | char => nomatch h
-  | ordering => nomatch h
-  | enum _ => nomatch h
-  | tuple _ => nomatch h
-  | ref _ _ => nomatch h
-  | rawPtr _ _ => nomatch h
-  | slice _ => nomatch h
-  | str => nomatch h
-  | array _ _ => nomatch h
-  | vec _ => nomatch h
-  | box _ => nomatch h
-  | rangeTo _ => nomatch h
-  | rangeFrom _ => nomatch h
-  | range _ => nomatch h
-  | option _ => nomatch h
-  | struct_ _ _ => nomatch h
-  | recAdt _ _ => nomatch h
-  | recSelf _ => nomatch h
-  | adtEnum _ _ => nomatch h
-  | nonZero _ _ | float _ => nomatch h
-  | unsupported => nomatch h
+  | _ => nomatch h
 
-/-- Computable `stmtHasStorageMarker` mirror (zero wildcards). -/
+/-- Computable `stmtHasStorageMarker` mirror. -/
 @[expose] def mirStmtHasStorageMarker (localId : Nat) : StatementKind → Bool
-  | .assign _ _ => false
   | .storageLive id => Nat.beq id localId
   | .storageDead id => Nat.beq id localId
-  | .nop => false
-  | .placeMention _ => false
-  | .unsupported => false
+  | _ => false
 
 theorem mirStmtHasStorageMarker_eq (localId : Nat) (s : StatementKind) :
     mirStmtHasStorageMarker localId s = stmtHasStorageMarker localId s := by
   cases s with
-  | assign _ _ => rfl
   | storageLive _ => rfl
   | storageDead _ => rfl
-  | nop => rfl
-  | placeMention _ => rfl
-  | unsupported => rfl
+  | _ => rfl
 
 /-- Computable check for whether `stmts` contains a storage marker for `id`. -/
 @[expose] def stmtsHaveStorageMarker (localId : Nat)
@@ -890,12 +837,9 @@ the source slot), and `.constant` (allocating `CoreOp.lit`). -/
         match Nat.blt bits.toNat (pow2W (widthBits w)) with
         | false => none
         | true => allocLowerNode st { op := CoreOp.lit (widthBits w) bits.toNat, args := [] }
-      | .zeroSized => none
-      | .rodataBytes _ => none
-      | .rodataRef _ _ _ _ => none
+      | _ => none
 
-/-- Lower one `Rvalue` in `st` (`.use`, `.binaryOp`, `.unaryOp`; zero
-wildcards). -/
+/-- Lower one `Rvalue` in `st` (`.use`, `.binaryOp`, `.unaryOp`). -/
 @[expose] def lowerMirRvalue (w : IntWidth) (numLocals : Nat)
     (st : MirLowerState) (rv : Rvalue) : Option (Nat × MirLowerState) :=
   match rv with
@@ -919,25 +863,9 @@ wildcards). -/
       | none => none
       | some (xNid, st1) =>
         allocLowerNode st1 { op := cop, args := [xNid] }
-  | .cast _ _ _ => none
-  | .discriminant _ => none
-  | .useRetag _ => none
-  | .ref _ _ => none
-  | .addressOf _ _ => none
-  | .fakeAddressOf _ => none
-  | .aggregateTuple _ => none
-  | .aggregateArray _ _ => none
-  | .repeat_ _ _ _ => none
-  | .aggregateRangeTo _ _ => none
-  | .aggregateRangeFrom _ _ => none
-  | .aggregateRange _ _ _ => none
-  | .aggregateOption _ _ _ => none
-  | .aggregateStruct _ _ => none
-  | .aggregateAdtEnum _ _ _ => none
-  | .aggregateOrdering _ => none
-  | .unsupported => none
+  | _ => none
 
-/-- Lower one `StatementKind` in `st` (zero wildcards). -/
+/-- Lower one `StatementKind` in `st`. -/
 @[expose] def lowerMirStmt (w : IntWidth) (numLocals : Nat)
     (st : MirLowerState) (stmt : StatementKind) : Option MirLowerState :=
   match stmt with
@@ -972,8 +900,7 @@ wildcards). -/
               some { st1 with slotMap := idxTrieSet st1.slotMap dst.localId (.init resNid) }
             | .init _ =>
               some { st1 with slotMap := idxTrieSet st1.slotMap dst.localId (.init resNid) }
-  | .placeMention _ => none
-  | .unsupported => none
+  | _ => none
 
 /-- Lower a statement list left-to-right via `List.foldl` (`0` `._unsafe_rec`).
 -/
@@ -1081,18 +1008,7 @@ uninitialized reads, and `>= 65535` nodes/locals. -/
                            , arena := stEnd.arena
                            , nextId := stEnd.nextId
                            , retNode := retNid }
-          | .goto _ => none
-          | .unreachable => none
-          | .switchInt _ _ => none
-          | .assert _ _ _ _ _ => none
-          | .unwindResume => none
-          | .call _ _ _ _ _ => none
-          | .coreCall _ _ _ _ _ => none
-          | .sysrootCall _ _ _ _ _ => none
-          | .callNe _ _ _ _ _ => none
-          | .callVia _ _ _ _ _ _ => none
-          | .drop _ _ _ => none
-          | .unsupported => none
+          | _ => none
 
 /-- Extend a lowered MIR arena with optimizer-emitted target nodes starting at
 `l.nextId`. -/
@@ -1406,9 +1322,6 @@ private theorem lowerMirOperand_simulates (w : IntWidth) (body : Body)
       rw [hTy] at hLower
       have hcTy : c.ty = .int w false := eq_int_unsigned_of_isUnsignedIntTy hTy
       cases hLit : c.lit with
-      | zeroSized => rw [hLit] at hLower; nomatch hLower
-      | rodataBytes _ => rw [hLit] at hLower; nomatch hLower
-      | rodataRef _ _ _ _ => rw [hLit] at hLower; nomatch hLower
       | scalar bits =>
         rw [hLit] at hLower
         dsimp only at hLower
@@ -1469,6 +1382,7 @@ private theorem lowerMirOperand_simulates (w : IntWidth) (body : Body)
               exact (nat_mod_eq_of_lt bits.isLt).symm
             rw [← hBvEq]
             rfl
+      | _ => rw [hLit] at hLower; nomatch hLower
 
 private theorem lowerMirOperand_arena_monotone (w : IntWidth) (numLocals : Nat)
     (s0 s1 : MirLowerState) (opnd : Operand) (n : Nat)
@@ -1522,9 +1436,6 @@ private theorem lowerMirOperand_arena_monotone (w : IntWidth) (numLocals : Nat)
     | true =>
       rw [hTy] at hO
       cases hLit : c.lit with
-      | zeroSized => rw [hLit] at hO; nomatch hO
-      | rodataBytes _ => rw [hLit] at hO; nomatch hO
-      | rodataRef _ _ _ _ => rw [hLit] at hO; nomatch hO
       | scalar bits =>
         rw [hLit] at hO
         dsimp only at hO
@@ -1538,6 +1449,7 @@ private theorem lowerMirOperand_arena_monotone (w : IntWidth) (numLocals : Nat)
           | true =>
             rw [hN] at hO; injection hO with hP; have hEq := congrArg Prod.snd hP; subst hEq
             exact ⟨Nat.le_succ _, arenaExtends_set_at s0.arena _ ((nat_blt_iff _ _).1 hN)⟩
+      | _ => rw [hLit] at hO; nomatch hO
 
 private theorem lowerMirRvalue_simulates (w : IntWidth) (body : Body)
     (env envFrz : Nat → Nat) (fullArena : IdxTrie CoreNode)
@@ -1806,23 +1718,7 @@ private theorem lowerMirRvalue_simulates (w : IntWidth) (body : Body)
           rw [hPrimX]
           dsimp only
           rw [hMirUn]
-  | cast _ _ _ => nomatch hLower
-  | discriminant _ => nomatch hLower
-  | useRetag _ => nomatch hLower
-  | ref _ _ => nomatch hLower
-  | addressOf _ _ => nomatch hLower
-  | fakeAddressOf _ => nomatch hLower
-  | aggregateTuple _ => nomatch hLower
-  | aggregateArray _ _ => nomatch hLower
-  | repeat_ _ _ _ => nomatch hLower
-  | aggregateRangeTo _ _ => nomatch hLower
-  | aggregateRangeFrom _ _ => nomatch hLower
-  | aggregateRange _ _ _ => nomatch hLower
-  | aggregateOption _ _ _ => nomatch hLower
-  | aggregateStruct _ _ => nomatch hLower
-  | aggregateAdtEnum _ _ _ => nomatch hLower
-  | aggregateOrdering _ => nomatch hLower
-  | unsupported => nomatch hLower
+  | _ => nomatch hLower
 
 private theorem lowerMirStmt_arena_monotone (w : IntWidth) (numLocals : Nat)
     (st st' : MirLowerState) (stmt : StatementKind)
@@ -1910,23 +1806,7 @@ private theorem lowerMirStmt_arena_monotone (w : IntWidth) (numLocals : Nat)
                     exact ⟨Nat.le_trans m1.1 (Nat.le_succ _),
                       arenaExtends_trans m1.1 m1.2
                         (arenaExtends_set_at sO.arena _ ((nat_blt_iff _ _).1 hN))⟩
-            | cast _ _ _ => nomatch hRv
-            | discriminant _ => nomatch hRv
-            | useRetag _ => nomatch hRv
-            | ref _ _ => nomatch hRv
-            | addressOf _ _ => nomatch hRv
-            | fakeAddressOf _ => nomatch hRv
-            | aggregateTuple _ => nomatch hRv
-            | aggregateArray _ _ => nomatch hRv
-            | repeat_ _ _ _ => nomatch hRv
-            | aggregateRangeTo _ _ => nomatch hRv
-            | aggregateRangeFrom _ _ => nomatch hRv
-            | aggregateRange _ _ _ => nomatch hRv
-            | aggregateOption _ _ _ => nomatch hRv
-            | aggregateStruct _ _ => nomatch hRv
-            | aggregateAdtEnum _ _ _ => nomatch hRv
-            | aggregateOrdering _ => nomatch hRv
-            | unsupported => nomatch hRv
+            | _ => nomatch hRv
           cases hG : idxTrieGet st1.slotMap dst.localId with
           | none => rw [hG] at hLower; nomatch hLower
           | some sl =>
@@ -1935,8 +1815,7 @@ private theorem lowerMirStmt_arena_monotone (w : IntWidth) (numLocals : Nat)
             | dead => nomatch hLower
             | uninit => injection hLower with hEq; subst hEq; exact hRvMono
             | init _ => injection hLower with hEq; subst hEq; exact hRvMono
-  | placeMention _ => nomatch hLower
-  | unsupported => nomatch hLower
+  | _ => nomatch hLower
 
 private theorem lowerMirStmts_arena_monotone (w : IntWidth) (numLocals : Nat) :
     ∀ (stmts : List StatementKind) (st st' : MirLowerState),
@@ -2208,8 +2087,7 @@ private theorem lowerMirStmt_simulates (w : IntWidth) (body : Body)
             dsimp only
             rw [hSet2]
             rfl
-  | placeMention _ => nomatch hLower
-  | unsupported => nomatch hLower
+  | _ => nomatch hLower
 
 private theorem lowerMirStmts_reach (w : IntWidth) (body : Body) (bb0 : BasicBlock)
     (env envFrz : Nat → Nat) (fullArena : IdxTrie CoreNode)
@@ -2688,18 +2566,6 @@ theorem lowerMirBodyToCore_returns (w : IntWidth) (body : Body)
         | false =>
           rw [hCln] at hLower
           cases hTerm : bb0.terminator with
-          | goto _ => rw [hTerm] at hLower; nomatch hLower
-          | unreachable => rw [hTerm] at hLower; nomatch hLower
-          | switchInt _ _ => rw [hTerm] at hLower; nomatch hLower
-          | assert _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
-          | unwindResume => rw [hTerm] at hLower; nomatch hLower
-          | call _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
-          | coreCall _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
-          | sysrootCall _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
-          | callNe _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
-          | callVia _ _ _ _ _ _ => rw [hTerm] at hLower; nomatch hLower
-          | drop _ _ _ => rw [hTerm] at hLower; nomatch hLower
-          | unsupported => rw [hTerm] at hLower; nomatch hLower
           | return_ =>
             rw [hTerm] at hLower
             cases hChk : (Nat.blt body.argumentCount body.locals.length &&
@@ -2770,6 +2636,7 @@ theorem lowerMirBodyToCore_returns (w : IntWidth) (body : Body)
                         dsimp only [evalTerminator]
                         rw [hTerm, ite_bool_false hCln]
                         rw [hLoc0]
+          | _ => rw [hTerm] at hLower; nomatch hLower
 
 /-! ## 5. Direct Lowering + `PureLiftBridge` + Two-Polarity Gate Composition -/
 

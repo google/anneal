@@ -828,19 +828,12 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
         rw [hPt, hLen] at hCall
         cases pt with
         | slice elem => exact False.elim (hNotSlice elem rfl)
-        | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
-        | ref _ _ | rawPtr _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
-        | unsupported | array _ _ | option _ | range _ | str | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
-          cases hCall
+        | _ => cases hCall
       | none =>
         rw [hPt, hLen] at hCall
         cases pt with
         | slice elem => exact False.elim (hNotSlice elem rfl)
-        | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
-        | ref _ _ | rawPtr _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
-        | array _ _ | option _ | range _ | str | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | unsupported =>
+        | _ =>
           dsimp only at hCall
           cases hUn : isUnsizedTy _ with
           | true => rw [hUn] at hCall; cases hCall
@@ -860,40 +853,9 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
     have hPtCases :
         (∃ elem, b.pointee = .slice elem) ∨
           (∃ pt, (∀ elem, pt ≠ .slice elem) ∧ b.pointee = pt) := by
-      cases b.pointee with
+      cases hP : b.pointee with
       | slice elem => exact .inl ⟨elem, rfl⟩
-      | bool => exact .inr ⟨.bool, (fun _ h => by cases h), rfl⟩
-      | str => exact .inr ⟨.str, (fun _ h => by cases h), rfl⟩
-      | array e n => exact .inr ⟨.array e n, (fun _ h => by cases h), rfl⟩
-      | option e => exact .inr ⟨.option e, (fun _ h => by cases h), rfl⟩
-      | range e => exact .inr ⟨.range e, (fun _ h => by cases h), rfl⟩
-      | int w s => exact .inr ⟨.int w s, (fun _ h => by cases h), rfl⟩
-      | unit => exact .inr ⟨.unit, (fun _ h => by cases h), rfl⟩
-      | never => exact .inr ⟨.never, (fun _ h => by cases h), rfl⟩
-      | char => exact .inr ⟨.char, (fun _ h => by cases h), rfl⟩
-      | ordering => exact .inr ⟨.ordering, (fun _ h => by cases h), rfl⟩
-      | enum ty => exact .inr ⟨.enum ty, (fun _ h => by cases h), rfl⟩
-      | tuple fs => exact .inr ⟨.tuple fs, (fun _ h => by cases h), rfl⟩
-      | ref mu pt => exact .inr ⟨.ref mu pt, (fun _ h => by cases h), rfl⟩
-      | recAdt i d => exact .inr ⟨.recAdt i d, (fun _ h => by cases h), rfl⟩
-      | recSelf i => exact .inr ⟨.recSelf i, (fun _ h => by cases h), rfl⟩
-      | rawPtr mu pt =>
-        exact .inr ⟨.rawPtr mu pt, (fun _ h => by cases h), rfl⟩
-      | vec elem => exact .inr ⟨.vec elem, (fun _ h => by cases h), rfl⟩
-      | box pt => exact .inr ⟨.box pt, (fun _ h => by cases h), rfl⟩
-      | rangeTo e => exact .inr ⟨.rangeTo e, (fun _ h => by cases h), rfl⟩
-      | rangeFrom e =>
-        exact .inr ⟨.rangeFrom e, (fun _ h => by cases h), rfl⟩
-      | unsupported =>
-        exact .inr ⟨.unsupported, (fun _ h => by cases h), rfl⟩
-      | struct_ l fs =>
-        exact .inr ⟨.struct_ l fs, (fun _ h => by cases h), rfl⟩
-      | adtEnum l vs =>
-        exact .inr ⟨.adtEnum l vs, (fun _ h => by cases h), rfl⟩
-      | nonZero w s =>
-        exact .inr ⟨.nonZero w s, (fun _ h => by cases h), rfl⟩
-      | float w =>
-        exact .inr ⟨.float w, (fun _ h => by cases h), rfl⟩
+      | _ => exact .inr ⟨_, (fun _ h => by cases h), rfl⟩
     cases hPtCases with
     | inl hS =>
       cases hS with

@@ -166,20 +166,22 @@ private theorem nat_two_mul_mod_eq_zero {a : Nat} :
 theorem layoutOfTy_aligned :
     ∀ {ty : MirTy} {lay : LayoutData},
       layoutOfTy ty = some lay →
-      Nat.mod lay.size (specAlignOf lay) = 0
-  | .bool, lay, h => by
+      Nat.mod lay.size (specAlignOf lay) = 0 := by
+  intro ty lay h
+  cases ty with
+  | bool =>
     injection h with hEq; subst hEq; rfl
-  | .int w _, lay, h => by
+  | int w _ =>
     injection h with hEq; subst hEq; exact specAlignOf_dvd_sizeOf_int w
-  | .char, lay, h => by
+  | char =>
     injection h with hEq; subst hEq; rfl
-  | .ordering, lay, h => by
+  | ordering =>
     injection h with hEq; subst hEq; rfl
-  | .unit, lay, h => by
+  | unit =>
     injection h with hEq; subst hEq; rfl
-  | .never, lay, h => by
+  | never =>
     injection h with hEq; subst hEq; rfl
-  | .enum ety, lay, h => by
+  | enum ety =>
     unfold layoutOfTy at h
     dsimp only at h
     cases hAdm : enumAdmitted ety with
@@ -195,7 +197,7 @@ theorem layoutOfTy_aligned :
       | scalar tagW _ =>
         rw [hTag] at h; injection h with hEq; subst hEq
         exact specAlignOf_dvd_sizeOf_int tagW
-  | .tuple ts, lay, h => by
+  | tuple ts =>
     cases ts with
     | nil => unfold layoutOfTy at h; cases h
     | cons t0 rest =>
@@ -219,11 +221,7 @@ theorem layoutOfTy_aligned :
             | cons _ _ => unfold layoutOfTy at h; cases h
           | _ => unfold layoutOfTy at h; cases h
       | _ => unfold layoutOfTy at h; cases h
-  | .nonZero _ _, _, h | .float _, _, h | .str, _, h | .array _ _, _, h | .slice _, _, h
-  | .rawPtr _ _, _, h | .ref _ _, _, h | .box _, _, h | .vec _, _, h
-  | .option _, _, h | .rangeTo _, _, h | .rangeFrom _, _, h | .range _, _, h
-  | .struct_ _ _, _, h | .adtEnum _ _, _, h | .recAdt _ _, _, h
-  | .recSelf _, _, h | .unsupported, _, h => by
+  | _ =>
     unfold layoutOfTy at h; cases h
 
 private theorem layoutOfPtrOrRangeV2_aligned {ty : MirTy} {lay : LayoutData}
@@ -262,8 +260,10 @@ private theorem layoutOfPtrOrRangeV2_aligned {ty : MirTy} {lay : LayoutData}
 theorem layoutOfArrayV2_aligned :
     ∀ {ty : MirTy} {lay : LayoutData},
       layoutOfArrayV2 ty = some lay →
-      Nat.mod lay.size (specAlignOf lay) = 0
-  | .array elem len, lay, h => by
+      Nat.mod lay.size (specAlignOf lay) = 0 := by
+  intro ty lay h
+  cases ty with
+  | array elem len =>
     unfold layoutOfArrayV2 at h
     cases hSub : layoutOfArrayV2 elem with
     | none => rw [hSub] at h; cases h
@@ -271,7 +271,7 @@ theorem layoutOfArrayV2_aligned :
       rw [hSub] at h
       injection h with hEq; subst hEq
       exact specArrayStride_aligned (layoutOfArrayV2_aligned hSub) len
-  | .struct_ l fields, lay, h => by
+  | struct_ l fields =>
     unfold layoutOfArrayV2 at h
     cases hSp : structFieldSpansV2 l.size l.alignLog2 l.fieldOffsets fields with
     | none => rw [hSp] at h; cases h
@@ -290,13 +290,13 @@ theorem layoutOfArrayV2_aligned :
         dsimp only
         exact (nat_beq_iff _ 0).mp
           (bool_and_right (bool_and_left hCond))
-  | .box pt, lay, h => by
+  | box pt =>
     unfold layoutOfArrayV2 at h
     cases hU : isUnsizedTy pt <;>
       (rw [hU] at h; injection h with hEq; subst hEq; unfold specAlignOf; rfl)
-  | .vec _, lay, h => by
+  | vec _ =>
     injection h with hEq; subst hEq; unfold specAlignOf; rfl
-  | .option inner, lay, h => by
+  | option inner =>
     cases inner with
     | box pt =>
       unfold layoutOfArrayV2 at h
@@ -320,12 +320,12 @@ theorem layoutOfArrayV2_aligned :
         dsimp only
         rw [nat_add_mod_self_left, hDiv]
     | _ => unfold layoutOfArrayV2 at h; cases h
-  | .recAdt _ defn, lay, h => by
+  | recAdt _ defn =>
     unfold layoutOfArrayV2 at h
     exact layoutOfArrayV2_aligned h
-  | .recSelf _, _, h => by
+  | recSelf _ =>
     unfold layoutOfArrayV2 at h; cases h
-  | .adtEnum l vs, lay, h => by
+  | adtEnum l vs =>
     unfold layoutOfArrayV2 at h
     cases hCond : (adtEnumHeadWfV2 l vs.length && adtVariantsWfV2 l 0 vs) with
     | false => rw [hCond] at h; cases h
@@ -339,11 +339,7 @@ theorem layoutOfArrayV2_aligned :
       dsimp only
       exact (nat_beq_iff _ 0).mp
         (bool_and_right (bool_and_left hHead))
-  | .bool, lay, h | .int _ _, lay, h | .nonZero _ _, lay, h | .float _, lay, h | .unit, lay, h | .never, lay, h
-  | .char, lay, h | .str, lay, h | .ordering, lay, h | .enum _, lay, h
-  | .slice _, lay, h | .rawPtr _ _, lay, h | .ref _ _, lay, h
-  | .rangeTo _, lay, h | .rangeFrom _, lay, h | .range _, lay, h
-  | .tuple _, lay, h | .unsupported, lay, h => by
+  | _ =>
     unfold layoutOfArrayV2 at h
     cases hBase : layoutOfTy _ with
     | some baseLay =>
@@ -408,9 +404,7 @@ theorem layoutOfTyV2_aligned {ty : MirTy} {lay : LayoutData}
     | struct_ _ _ | recAdt _ _ | adtEnum _ _ =>
       dsimp only at h; exact layoutOfArrayV2_aligned h
     | recSelf _ => dsimp only at h; cases h
-    | bool | int _ _ | nonZero _ _ | float _ | unit | never | char | str | ordering | enum _
-    | slice _ | rawPtr _ _ | ref _ _ | rangeTo _ | rangeFrom _ | range _
-    | tuple _ | unsupported =>
+    | _ =>
       dsimp only at h; exact layoutOfPtrOrRangeV2_aligned h
 
 /-! ## `MaybeUninit<T>` State Machine & Initialized-Prefix Lemmas -/

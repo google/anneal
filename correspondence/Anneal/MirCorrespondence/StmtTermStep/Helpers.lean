@@ -373,7 +373,7 @@ theorem evalStatement_step_inv {body : Body} {bb : BasicBlock}
             refine ⟨{ f with
                 stmtIdx := f.stmtIdx + 1, locals := localsAfterWrite },
               h_eq.symm, rfl, h_inv₂, h_pc' localsAfterWrite⟩
-  | placeMention _ | unsupported => cases h_step
+  | _ => cases h_step
 
 theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
     {f : FrameState} {amem : MemoryState} {callerMem : CallerMemory}
@@ -556,9 +556,7 @@ theorem evalStep_step_inv {p : Program} {c : Choice} {s s' : State}
                   (SlotsMatchTys.length_eq h_inv) h0
                 exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h0)
           · rw [h_bt, h_cl] at h_step; cases h_step
-        | goto _ | unreachable | unwindResume | switchInt _ _
-        | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-        | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | _ =>
           rw [h_bt] at h_step
           dsimp only at h_step
           cases h_ev : evalTerminator body bb f s.mem s.callerMem
@@ -777,7 +775,7 @@ theorem updateCacheLoop_rvalueCacheTouch (dstId : LocalId) (rv : Rvalue)
       dsimp only [rvalueCacheTouch]
       rw [h_f]
       exact updateCacheLoop_operandCacheTouch (cacheTouch cache dstId) op
-    | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef | transmute =>
+    | _ =>
       change updateCacheLoop (fun _ => false) 0 (cacheTouch cache dstId) =
         cacheTouch cache dstId
       exact updateCacheLoop_false _ 0 _ (fun _ _ => rfl)
@@ -786,23 +784,7 @@ theorem updateCacheLoop_rvalueCacheTouch (dstId : LocalId) (rv : Rvalue)
     dsimp only [rvalueCacheTouch]
     rw [h_f]
     exact updateCacheLoop_cacheTouch (cacheTouch cache dstId) p.localId
-  | ref _ _ =>
-    change updateCacheLoop (fun _ => false) 0 (cacheTouch cache dstId) =
-      cacheTouch cache dstId
-    exact updateCacheLoop_false _ 0 _ (fun _ _ => rfl)
-  | addressOf _ _ | fakeAddressOf _ =>
-    change updateCacheLoop (fun _ => false) 0 (cacheTouch cache dstId) =
-      cacheTouch cache dstId
-    exact updateCacheLoop_false _ 0 _ (fun _ _ => rfl)
-  | aggregateTuple _ | useRetag _ | aggregateRangeTo _ _
-  | aggregateRangeFrom _ _ | aggregateArray _ _ | repeat_ _ _ _
-  | aggregateOrdering _
-  | aggregateAdtEnum _ _ _
-  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateStruct _ _ =>
-    change updateCacheLoop (fun _ => false) 0 (cacheTouch cache dstId) =
-      cacheTouch cache dstId
-    exact updateCacheLoop_false _ 0 _ (fun _ _ => rfl)
-  | unsupported =>
+  | _ =>
     change updateCacheLoop (fun _ => false) 0 (cacheTouch cache dstId) =
       cacheTouch cache dstId
     exact updateCacheLoop_false _ 0 _ (fun _ _ => rfl)

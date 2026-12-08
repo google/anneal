@@ -258,6 +258,8 @@ impl<'tcx> CtfeVisitor<'_, 'tcx> {
                 self.sum.callees.push(bkey(uv.def, uv.promoted.map(|p| p.as_u32())));
             }
             mir::Const::Ty(_, ct) => scan_walk(self.tcx, ct.walk(), &mut self.sum),
+            #[allow(unreachable_patterns)]
+            _ => self.sum.ambient = true,
         }
     }
 }

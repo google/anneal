@@ -1129,22 +1129,7 @@ checked on normal-return paths (`canNormal = true`); unwind-only calls
                     | .exitTerminate memC => onDone (.abortTerminate memC)
                     | .stepNormal _ _ _ => False
                     | .fault _ => False
-                | .scalar _ => False
-                | .ptr _ => False
-                | .char _ => False
-                | .ordering _ => False
-                | .unit => False
-                | .enumVal _ _ => False
-                | .tuple _ => False
-                | .bytes _ | .adtVal _ _ => False
-                | .slicePtr _ _ => False
-                | .rangeTo _ => False
-                | .rangeFrom _ => False
-                | .array _ => False
-                | .range _ _ => False
-                | .optionVal _ => False
-                | .vec _ _ _ => False
-                | .boxPtr _ _ => False
+                | _ => False
             | .unwindResume =>
               checkCleanupBlock body frame.blockIdx = true ∧
               onDone (.unwound st.mem)
@@ -1176,11 +1161,7 @@ checked on normal-return paths (`canNormal = true`); unwind-only calls
               | .done (.unwound _) => False
               | .done (.aborted _) => False
               | .fault _ => False
-            | .sysrootCall _ _ _ _ _ => False
-            | .unsupported => False
-            | .coreCall _ _ _ _ _ => False
-            | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ => False
-            | .drop _ _ _ => False
+            | _ => False
           else
             match evalStep (Anneal.MirWp.bodyProg body) 0 st with
             | .step st' => ih st'
@@ -3439,22 +3420,7 @@ private theorem wpAssert_implies_stackExecutes
             | .exitTerminate memC => onDone (.abortTerminate memC)
             | .stepNormal _ _ _ => False
             | .fault _ => False
-        | .scalar _ => False
-        | .ptr _ => False
-        | .char _ => False
-        | .ordering _ => False
-        | .unit => False
-        | .enumVal _ _ => False
-        | .tuple _ => False
-        | .bytes _ | .adtVal _ _ => False
-        | .slicePtr _ _ => False
-        | .rangeTo _ => False
-        | .rangeFrom _ => False
-        | .array _ => False
-        | .range _ _ => False
-        | .optionVal _ => False
-        | .vec _ _ _ => False
-        | .boxPtr _ _ => False) :
+        | _ => False) :
     ∃ out,
       StackReaches implOf
         (.running ⟨callerLens, callees, body, frame⟩ [] mem cm)
@@ -3597,11 +3563,6 @@ theorem wpFrameOutcome_implies_stackExecutes
             have hIdxEq := natEq_of_beq frame.stmtIdx bb.statements.length hIdx
             revert hWp
             cases hTerm : bb.terminator with
-            | unsupported => intro hWp; exact False.elim hWp
-            | coreCall _ _ _ _ _ => intro hWp; exact False.elim hWp
-            | sysrootCall _ _ _ _ _ => intro hWp; exact False.elim hWp
-            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ => intro hWp; exact False.elim hWp
-            | drop _ _ _ => intro hWp; exact False.elim hWp
             | call callee args dst onRet onUnwind =>
               intro hWp
               dsimp only at hWp
@@ -3636,6 +3597,7 @@ theorem wpFrameOutcome_implies_stackExecutes
             | unreachable =>
               intro hWp
               exact wpEvalStep_implies_stackExecutes ihFuel hWp
+            | _ => intro hWp; exact False.elim hWp
   | succ d ihNode =>
     intro callees hTree callerLens body fuel
     induction fuel with
@@ -3669,11 +3631,6 @@ theorem wpFrameOutcome_implies_stackExecutes
             rw [if_prop_true hIdx] at hWp
             have hIdxEq := natEq_of_beq frame.stmtIdx bb.statements.length hIdx
             cases hTerm : bb.terminator with
-            | unsupported => rw [hTerm] at hWp; exact False.elim hWp
-            | coreCall _ _ _ _ _ => rw [hTerm] at hWp; exact False.elim hWp
-            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ => rw [hTerm] at hWp; exact False.elim hWp
-            | drop _ _ _ => rw [hTerm] at hWp; exact False.elim hWp
-            | sysrootCall _ _ _ _ _ => rw [hTerm] at hWp; exact False.elim hWp
             | unwindResume =>
               rw [hTerm] at hWp
               exact ⟨.unwound mem,
@@ -3697,203 +3654,204 @@ theorem wpFrameOutcome_implies_stackExecutes
               rw [hTerm] at hWp
               exact wpEvalStep_implies_stackExecutes ihFuel hWp
             | call callee args dst onRet onUnwind =>
-            rw [hTerm] at hWp
-            dsimp only at hWp
-            cases hProj : dst.projection with
-            | cons _ _ =>
-              have hPTrue : (!dst.projection.isEmpty) = true := by
-                rw [hProj]; rfl
-              rw [if_prop_true hPTrue] at hWp
-              exact False.elim hWp
-            | nil =>
-              have hPFalse : (!dst.projection.isEmpty) = false := by
-                rw [hProj]; rfl
-              rw [if_prop_false hPFalse] at hWp
-              revert hWp
-              cases hTy :
-                  Trusted.MirSemantics.getElem? body.locals dst.localId with
-              | none => intro hWp; exact False.elim hWp
-              | some dstTy =>
-                intro hWp
-                dsimp only at hWp
+              rw [hTerm] at hWp
+              dsimp only at hWp
+              cases hProj : dst.projection with
+              | cons _ _ =>
+                have hPTrue : (!dst.projection.isEmpty) = true := by
+                  rw [hProj]; rfl
+                rw [if_prop_true hPTrue] at hWp
+                exact False.elim hWp
+              | nil =>
+                have hPFalse : (!dst.projection.isEmpty) = false := by
+                  rw [hProj]; rfl
+                rw [if_prop_false hPFalse] at hWp
                 revert hWp
-                cases hLook : calleeLookup callees callee with
+                cases hTy :
+                    Trusted.MirSemantics.getElem? body.locals dst.localId with
                 | none => intro hWp; exact False.elim hWp
-                | some cSpec =>
+                | some dstTy =>
                   intro hWp
                   dsimp only at hWp
-                  have hLens := hWp.1
-                  cases hWp.2 with
-                  | intro argVals h1 =>
-                    cases h1 with
-                    | intro localsArgs h2 =>
-                      cases h2 with
-                      | intro memArgs h3 =>
-                        have hArgs := h3.1
-                        cases h3.2 with
-                        | intro preBytes h4 =>
-                          have hGetPre := h4.1
-                          have hPre := h4.2.1
-                          have hNorm := h4.2.2.1
-                          have hUnw := h4.2.2.2
-                          have hNodeSpec := hTree callee cSpec hLook
-                          cases hNodeSpec with
-                          | intro _ hNodeEx =>
-                            cases hNodeEx with
-                            | intro cImpl hCImplEx =>
-                              cases hCImplEx with
-                              | intro subCallees hSub =>
-                                have hImplEq := hSub.1
-                                have hCut := hSub.2.1
-                                have hSubTree := hSub.2.2
-                                have hDenote :=
-                                  open_callSpecCut subCallees cImpl cSpec hCut
-                                    memArgs cm argVals
-                                rw [hGetPre] at hDenote
-                                dsimp only at hDenote
-                                have hCalleeWp := hDenote hPre
-                                have ihCallee := ihNode subCallees hSubTree
-                                  cSpec.mutLens cImpl.body cImpl.fuel
-                                  ⟨0, 0, 0,
-                                    cImpl.mkLocals cSpec.mutLens argVals,
-                                    none, none, none⟩
-                                  memArgs cm _ hCalleeWp
-                                cases ihCallee with
-                                | intro outCallee hCalleeOut =>
-                                  have hPush : StackStep implOf
-                                      (.running ⟨callerLens, callees, body,
-                                        frame⟩ [] mem cm)
-                                      (.running ⟨cSpec.mutLens, subCallees,
-                                        cImpl.body,
-                                        ⟨0, 0, 0,
-                                          cImpl.mkLocals cSpec.mutLens
-                                            argVals, none, none, none⟩⟩
-                                        [⟨callerLens, callees, body,
-                                          frame.defId, localsArgs, dst.localId,
-                                          dstTy, onRet, onUnwind⟩]
-                                        memArgs cm) :=
-                                    .call_push hBb hIdxEq hTerm hProj hTy hLook
-                                      hLens hArgs hImplEq
-                                  have hReachC := hCalleeOut.1
-                                  have hPostC := hCalleeOut.2
-                                  cases outCallee with
-                                  | abortTerminate _ => exact False.elim hPostC
-                                  | returned rv memAfter =>
-                                    have hBranch := hNorm hPostC.1 rv memAfter
-                                      hPostC.2.1 hPostC.2.2
-                                    revert hBranch
-                                    cases hCont :
-                                        evalCallExitStep body ⟨onRet, onUnwind⟩
-                                          (.normal rv memAfter) with
-                                    | stepCleanup _ _ =>
-                                      intro hBranch
-                                      exact False.elim hBranch
-                                    | exitUnwind _ =>
-                                      intro hBranch
-                                      exact False.elim hBranch
-                                    | exitTerminate _ =>
-                                      intro hBranch
-                                      exact False.elim hBranch
-                                    | fault _ =>
-                                      intro hBranch
-                                      exact False.elim hBranch
-                                    | stepNormal retBb rvC memC =>
-                                      intro hBranch
-                                      dsimp only at hBranch
+                  revert hWp
+                  cases hLook : calleeLookup callees callee with
+                  | none => intro hWp; exact False.elim hWp
+                  | some cSpec =>
+                    intro hWp
+                    dsimp only at hWp
+                    have hLens := hWp.1
+                    cases hWp.2 with
+                    | intro argVals h1 =>
+                      cases h1 with
+                      | intro localsArgs h2 =>
+                        cases h2 with
+                        | intro memArgs h3 =>
+                          have hArgs := h3.1
+                          cases h3.2 with
+                          | intro preBytes h4 =>
+                            have hGetPre := h4.1
+                            have hPre := h4.2.1
+                            have hNorm := h4.2.2.1
+                            have hUnw := h4.2.2.2
+                            have hNodeSpec := hTree callee cSpec hLook
+                            cases hNodeSpec with
+                            | intro _ hNodeEx =>
+                              cases hNodeEx with
+                              | intro cImpl hCImplEx =>
+                                cases hCImplEx with
+                                | intro subCallees hSub =>
+                                  have hImplEq := hSub.1
+                                  have hCut := hSub.2.1
+                                  have hSubTree := hSub.2.2
+                                  have hDenote :=
+                                    open_callSpecCut subCallees cImpl cSpec hCut
+                                      memArgs cm argVals
+                                  rw [hGetPre] at hDenote
+                                  dsimp only at hDenote
+                                  have hCalleeWp := hDenote hPre
+                                  have ihCallee := ihNode subCallees hSubTree
+                                    cSpec.mutLens cImpl.body cImpl.fuel
+                                    ⟨0, 0, 0,
+                                      cImpl.mkLocals cSpec.mutLens argVals,
+                                      none, none, none⟩
+                                    memArgs cm _ hCalleeWp
+                                  cases ihCallee with
+                                  | intro outCallee hCalleeOut =>
+                                    have hPush : StackStep implOf
+                                        (.running ⟨callerLens, callees, body,
+                                          frame⟩ [] mem cm)
+                                        (.running ⟨cSpec.mutLens, subCallees,
+                                          cImpl.body,
+                                          ⟨0, 0, 0,
+                                            cImpl.mkLocals cSpec.mutLens
+                                              argVals, none, none, none⟩⟩
+                                          [⟨callerLens, callees, body,
+                                            frame.defId, localsArgs, dst.localId,
+                                            dstTy, onRet, onUnwind⟩]
+                                          memArgs cm) :=
+                                      .call_push hBb hIdxEq hTerm hProj hTy hLook
+                                        hLens hArgs hImplEq
+                                    have hReachC := hCalleeOut.1
+                                    have hPostC := hCalleeOut.2
+                                    cases outCallee with
+                                    | abortTerminate _ => exact False.elim hPostC
+                                    | returned rv memAfter =>
+                                      have hBranch := hNorm hPostC.1 rv memAfter
+                                        hPostC.2.1 hPostC.2.2
                                       revert hBranch
-                                      cases hWr :
-                                          writePlace localsArgs memC dst.localId
-                                            dstTy rvC with
-                                      | error _ =>
+                                      cases hCont :
+                                          evalCallExitStep body ⟨onRet, onUnwind⟩
+                                            (.normal rv memAfter) with
+                                      | stepCleanup _ _ =>
                                         intro hBranch
                                         exact False.elim hBranch
-                                      | ok wrRes =>
+                                      | exitUnwind _ =>
+                                        intro hBranch
+                                        exact False.elim hBranch
+                                      | exitTerminate _ =>
+                                        intro hBranch
+                                        exact False.elim hBranch
+                                      | fault _ =>
+                                        intro hBranch
+                                        exact False.elim hBranch
+                                      | stepNormal retBb rvC memC =>
                                         intro hBranch
                                         dsimp only at hBranch
-                                        have hWrEq :
-                                            writePlace localsArgs memC
-                                              dst.localId dstTy rvC =
-                                              .ok (wrRes.1, wrRes.2) := hWr
-                                        have hLiftRet :=
-                                          stackReaches_in_outer_of_terminated
-                                            (outer := [⟨callerLens, callees,
-                                              body, frame.defId, localsArgs,
-                                              dst.localId, dstTy, onRet,
-                                              onUnwind⟩])
-                                            hReachC
-                                            ⟨callerLens, callees, body,
-                                              frame.defId, localsArgs,
-                                              dst.localId, dstTy, onRet,
-                                              onUnwind⟩
-                                            [] retBb rvC memC wrRes.1 wrRes.2
-                                            rfl hCont hWrEq
+                                        revert hBranch
+                                        cases hWr :
+                                            writePlace localsArgs memC dst.localId
+                                              dstTy rvC with
+                                        | error _ =>
+                                          intro hBranch
+                                          exact False.elim hBranch
+                                        | ok wrRes =>
+                                          intro hBranch
+                                          dsimp only at hBranch
+                                          have hWrEq :
+                                              writePlace localsArgs memC
+                                                dst.localId dstTy rvC =
+                                                .ok (wrRes.1, wrRes.2) := hWr
+                                          have hLiftRet :=
+                                            stackReaches_in_outer_of_terminated
+                                              (outer := [⟨callerLens, callees,
+                                                body, frame.defId, localsArgs,
+                                                dst.localId, dstTy, onRet,
+                                                onUnwind⟩])
+                                              hReachC
+                                              ⟨callerLens, callees, body,
+                                                frame.defId, localsArgs,
+                                                dst.localId, dstTy, onRet,
+                                                onUnwind⟩
+                                              [] retBb rvC memC wrRes.1 wrRes.2
+                                              rfl hCont hWrEq
+                                          have hInner := ihFuel
+                                            ⟨frame.defId, retBb, 0, wrRes.1,
+                                              none, none, none⟩
+                                            wrRes.2 cm onDone hBranch
+                                          cases hInner with
+                                          | intro outOuter hOuter =>
+                                            refine ⟨outOuter, ?_, hOuter.2⟩
+                                            have hMid := stackReaches_trans
+                                              (.tail .refl hPush) hLiftRet
+                                            exact stackReaches_trans hMid hOuter.1
+                                    | unwound memAfter =>
+                                      have hBranch := hUnw hPostC.1 memAfter
+                                        hPostC.2.1 hPostC.2.2
+                                      have hLiftUnw :=
+                                        stackReaches_in_outer_of_terminated
+                                          (outer := [⟨callerLens, callees, body,
+                                            frame.defId, localsArgs, dst.localId,
+                                            dstTy, onRet, onUnwind⟩])
+                                          hReachC
+                                      revert hBranch
+                                      cases hCont :
+                                          evalCallExitStep body ⟨onRet, onUnwind⟩
+                                            (.unwind memAfter) with
+                                      | stepNormal _ _ _ =>
+                                        intro hBranch
+                                        exact False.elim hBranch
+                                      | fault _ =>
+                                        intro hBranch
+                                        exact False.elim hBranch
+                                      | exitUnwind memC =>
+                                        intro hBranch
+                                        refine ⟨.unwound memC, ?_, hBranch⟩
+                                        exact .tail
+                                          (.tail
+                                            (stackReaches_trans
+                                              (.tail .refl hPush) hLiftUnw)
+                                            (.unwind_pop_continue hCont))
+                                          .unwind_root
+                                      | exitTerminate memC =>
+                                        intro hBranch
+                                        refine ⟨.abortTerminate memC, ?_, hBranch⟩
+                                        exact .tail
+                                          (stackReaches_trans
+                                            (.tail .refl hPush) hLiftUnw)
+                                          (.unwind_pop_terminate hCont)
+                                      | stepCleanup cleanupBb memC =>
+                                        intro hBranch
+                                        dsimp only at hBranch
                                         have hInner := ihFuel
-                                          ⟨frame.defId, retBb, 0, wrRes.1,
+                                          ⟨frame.defId, cleanupBb, 0, localsArgs,
                                             none, none, none⟩
-                                          wrRes.2 cm onDone hBranch
+                                          memC cm onDone hBranch
                                         cases hInner with
                                         | intro outOuter hOuter =>
                                           refine ⟨outOuter, ?_, hOuter.2⟩
-                                          have hMid := stackReaches_trans
-                                            (.tail .refl hPush) hLiftRet
+                                          have hMid : StackReaches implOf
+                                              (.running ⟨callerLens, callees,
+                                                body, frame⟩ [] mem cm)
+                                              (.running ⟨callerLens, callees,
+                                                body, ⟨frame.defId, cleanupBb, 0,
+                                                  localsArgs, none, none, none⟩⟩
+                                                [] memC cm) :=
+                                            .tail
+                                              (stackReaches_trans
+                                                (.tail .refl hPush) hLiftUnw)
+                                              (.unwind_pop_cleanup hCont)
                                           exact stackReaches_trans hMid hOuter.1
-                                  | unwound memAfter =>
-                                    have hBranch := hUnw hPostC.1 memAfter
-                                      hPostC.2.1 hPostC.2.2
-                                    have hLiftUnw :=
-                                      stackReaches_in_outer_of_terminated
-                                        (outer := [⟨callerLens, callees, body,
-                                          frame.defId, localsArgs, dst.localId,
-                                          dstTy, onRet, onUnwind⟩])
-                                        hReachC
-                                    revert hBranch
-                                    cases hCont :
-                                        evalCallExitStep body ⟨onRet, onUnwind⟩
-                                          (.unwind memAfter) with
-                                    | stepNormal _ _ _ =>
-                                      intro hBranch
-                                      exact False.elim hBranch
-                                    | fault _ =>
-                                      intro hBranch
-                                      exact False.elim hBranch
-                                    | exitUnwind memC =>
-                                      intro hBranch
-                                      refine ⟨.unwound memC, ?_, hBranch⟩
-                                      exact .tail
-                                        (.tail
-                                          (stackReaches_trans
-                                            (.tail .refl hPush) hLiftUnw)
-                                          (.unwind_pop_continue hCont))
-                                        .unwind_root
-                                    | exitTerminate memC =>
-                                      intro hBranch
-                                      refine ⟨.abortTerminate memC, ?_, hBranch⟩
-                                      exact .tail
-                                        (stackReaches_trans
-                                          (.tail .refl hPush) hLiftUnw)
-                                        (.unwind_pop_terminate hCont)
-                                    | stepCleanup cleanupBb memC =>
-                                      intro hBranch
-                                      dsimp only at hBranch
-                                      have hInner := ihFuel
-                                        ⟨frame.defId, cleanupBb, 0, localsArgs,
-                                          none, none, none⟩
-                                        memC cm onDone hBranch
-                                      cases hInner with
-                                      | intro outOuter hOuter =>
-                                        refine ⟨outOuter, ?_, hOuter.2⟩
-                                        have hMid : StackReaches implOf
-                                            (.running ⟨callerLens, callees,
-                                              body, frame⟩ [] mem cm)
-                                            (.running ⟨callerLens, callees,
-                                              body, ⟨frame.defId, cleanupBb, 0,
-                                                localsArgs, none, none, none⟩⟩
-                                              [] memC cm) :=
-                                          .tail
-                                            (stackReaches_trans
-                                              (.tail .refl hPush) hLiftUnw)
-                                            (.unwind_pop_cleanup hCont)
-                                        exact stackReaches_trans hMid hOuter.1
+            | _ => rw [hTerm] at hWp; exact False.elim hWp
 
 /-! ## 6. Stepping Combinators for `wpFrameOutcome` -/
 

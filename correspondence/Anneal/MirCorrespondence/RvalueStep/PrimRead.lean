@@ -180,11 +180,6 @@ theorem isPrimitiveReadableTy_cases {ty : MirTy}
   | bool => exact Or.inl rfl
   | int w s => exact Or.inr (Or.inl ⟨w, s, rfl⟩)
   | char => exact Or.inr (Or.inr (Or.inl rfl))
-  | unit | never | ordering | enum _ | ref _ _ | rawPtr _ _
-  | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ | float _ =>
-    cases h
   | tuple fs =>
     cases fs with
     | nil => cases h
@@ -201,6 +196,8 @@ theorem isPrimitiveReadableTy_cases {ty : MirTy}
             | bool => exact Or.inr (Or.inr (Or.inr ⟨w, s, rfl⟩))
             | _ => cases h
           | _ => cases h
+  | _ =>
+    cases h
 
 private theorem readImmediate_imm_nonprim_err (ty : MirTy)
     (imm : Miri.Interpreter.Immediate Miri.Memory.Provenance)
@@ -214,11 +211,6 @@ private theorem readImmediate_imm_nonprim_err (ty : MirTy)
       stepErrorFaultKind err = some .unsupported := by
   cases ty with
   | bool | int _ _ | char => cases h_np
-  | unit | never | ordering | ref _ _ | rawPtr _ _
-  | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ | float _ =>
-    exact ⟨_, _, rfl, rfl⟩
   | tuple fs =>
     cases fs with
     | nil => exact ⟨_, _, rfl, rfl⟩
@@ -262,6 +254,8 @@ private theorem readImmediate_imm_nonprim_err (ty : MirTy)
         rw [h_tr]
         cases tagW <;> rfl
       exact ⟨_, _, h_eq, rfl⟩
+  | _ =>
+    exact ⟨_, _, rfl, rfl⟩
 
 /-- The type of every successfully evaluated operand is interned in
 `rp.types` (locals by `h_loc_res`, constants by `decodeOperand`), so its

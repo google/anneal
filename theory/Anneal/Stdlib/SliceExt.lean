@@ -1539,26 +1539,22 @@ theorem ptrAddInMem_preserves_meta {m : MemoryState} {elemSize count : Nat}
 
 private theorem tyHasHeapHandleV2_of_sizedNoRef :
     ∀ {elem : MirTy}, isSizedNoRefV2Ty elem = true →
-      tyHasHeapHandleV2 elem = false
-  | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .char, _ | .ordering, _
-  | .unit, _ | .never, _ | .enum _, _ => rfl
-  | .option _, h => by
+      tyHasHeapHandleV2 elem = false := by
+  intro elem h
+  cases elem with
+  | bool | int _ _ | nonZero _ _ | float _ | char | ordering
+  | unit | never | enum _ => rfl
+  | option _ =>
     unfold isSizedNoRefV2Ty at h
     unfold tyHasHeapHandleV2
     exact tyHasHeapHandleV2_of_sizedNoRef (bool_and_left h)
-  | .tuple _, h | .array _ _, h | .vec _, h | .box _, h | .ref _ _, h
-  | .rawPtr _ _, h | .slice _, h | .unsupported, h | .str, h
-  | .rangeTo _, h | .rangeFrom _, h | .range _, h | .struct_ _ _, h
-  | .recAdt _ _, h | .recSelf _, h | .adtEnum _ _, h => by cases h
+  | _ => cases h
 
 private theorem isUnsizedTy_of_sizedNoRef {elem : MirTy}
     (hElem : isSizedNoRefV2Ty elem = true) : isUnsizedTy elem = false := by
   cases elem with
   | slice _ | str => cases hElem
-  | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
-  | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
-  | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-  | adtEnum _ _ | nonZero _ _ | float _ | unsupported => rfl
+  | _ => rfl
 
 private theorem isSupportedV2LocalTy_ref_of_sizedNoRef {muta : Mutability}
     {elem : MirTy} (hElem : isSizedNoRefV2Ty elem = true) :
@@ -1577,9 +1573,7 @@ private theorem isSupportedV2LocalTy_ref_of_sizedNoRef {muta : Mutability}
         isSupportedV2DataTy (.option inner)) ||
         isOwnedDataTyV2 (.option inner)) = true
       rw [hElem]; rfl)
-  | tuple _ | array _ _ | vec _ | box _ | ref _ _ | rawPtr _ _ | slice _
-  | unsupported | str | rangeTo _ | rangeFrom _ | range _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ => cases hElem
+  | _ => cases hElem
 
 private theorem tyHasNestedHeapHandleV2_ref_of_sizedNoRef {muta : Mutability}
     {elem : MirTy} (hElem : isSizedNoRefV2Ty elem = true) :
@@ -1590,9 +1584,7 @@ private theorem tyHasNestedHeapHandleV2_ref_of_sizedNoRef {muta : Mutability}
   | option inner =>
     change tyHasHeapHandleV2 (.option inner) = false
     exact tyHasHeapHandleV2_of_sizedNoRef hElem
-  | tuple _ | array _ _ | vec _ | box _ | ref _ _ | rawPtr _ _ | slice _
-  | unsupported | str | rangeTo _ | rangeFrom _ | range _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ => cases hElem
+  | _ => cases hElem
 
 private theorem refAllocIds_ref_ptr_of_sizedNoRef {muta : Mutability}
     {elem : MirTy} {p : PtrVal} (hElem : isSizedNoRefV2Ty elem = true) :
@@ -1601,9 +1593,7 @@ private theorem refAllocIds_ref_ptr_of_sizedNoRef {muta : Mutability}
   cases elem with
   | bool | int _ _ | nonZero _ _ | float _ | char | ordering | unit | never
   | enum _ | option _ => rfl
-  | tuple _ | array _ _ | vec _ | box _ | ref _ _ | rawPtr _ _ | slice _
-  | unsupported | str | rangeTo _ | rangeFrom _ | range _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ => cases hElem
+  | _ => cases hElem
 
 private theorem refsStayInCallerMem_slice_of_ptrAdd {cm : CallerMemory}
     {muta : Mutability} {elem : MirTy} {elemSize count : Nat}
@@ -1663,9 +1653,7 @@ private theorem refAccessSpans_ref_ptr_of_sizedNoRef {muta : Mutability}
   cases elem with
   | bool | int _ _ | nonZero _ _ | float _ | char | ordering | unit | never
   | enum _ | option _ => rfl
-  | tuple _ | array _ _ | vec _ | box _ | ref _ _ | rawPtr _ _ | slice _
-  | unsupported | str | rangeTo _ | rangeFrom _ | range _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ => cases hElem
+  | _ => cases hElem
 
 private theorem spansPairwiseDisjoint_ptr_val {m : MemoryState}
     {muta : Mutability} {elem : MirTy} {p : PtrVal}
