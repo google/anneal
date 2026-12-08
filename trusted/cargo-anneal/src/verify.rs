@@ -37,12 +37,18 @@ use serde_json::{Value, json};
 #[cfg(feature = "setup")]
 use crate::setup::{ToolOverrides, installed_bundle, resolve_tools};
 use crate::{
-    ActiveSandbox, Checker, SandboxMode, TOOLCHAIN, TargetAuditRequest, TargetBindings,
-    TargetModule, TargetProgress, TargetRole, TrustTier, cargo_config,
-    core::inspect::schema::{
-        SpecClosureGolden, SpecEnvelopeSummary, SpecModuleGolden, SpecUserDecl,
-        canonical_root_is_envelope, is_fatal_envelope_spec_warning,
-        validate_spec_envelope_metadata,
+    ActiveSandbox, CandidateFeature, Checker, SandboxMode, TOOLCHAIN, TargetAuditRequest,
+    TargetBindings, TargetModule, TargetProgress, TargetRole, TrustTier,
+    bundle::CARTRIDGES_LOCK_PATH,
+    cargo_config,
+    core::{
+        cartridges::CartridgesLock,
+        inspect::schema::{
+            SpecClosureGolden, SpecEnvelopeSummary, SpecModuleGolden, SpecUserDecl,
+            canonical_root_is_envelope, is_fatal_envelope_spec_warning,
+            validate_spec_envelope_metadata,
+        },
+        unstable::observed_receipt_unstable_features,
     },
     diagnostics,
     output::{
@@ -6741,6 +6747,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             });
         }
     }
+    let cartridges_lock = load_and_verify_bundled_cartridges_lock(BUNDLE, &model_tiers)?;
     let bundled_theory = crate::bundle::embedded_theory_bundle().map_err(|e| {
         error("tool_failed", "bundle", format!("corrupt embedded theory bundle: {e}"))
     })?;
@@ -7168,11 +7175,15 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         }
         TargetAuditDispatch::Full(audit) => audit,
     };
-    let candidate_features =
-        validate_and_extract_candidate_features(&audit, &model_tiers, &model_modules)
-            .map_err(|e| e.with_sandbox(Some(active_sandbox.as_str())))?;
+    let candidate_features = validate_and_extract_candidate_features(
+        &audit,
+        &model_tiers,
+        &model_modules,
+        &cartridges_lock,
+    )
+    .map_err(|e| e.with_sandbox(Some(active_sandbox.as_str())))?;
     let experimental = !candidate_features.is_empty();
-    let observed_anneal_unstable_features = observed_candidate_features(&candidate_features);
+    let observed_anneal_unstable_features = observed_receipt_unstable_features(&candidate_features);
     let taints = active_taints(args);
     let taint_reasons = taint_reason_strings(&taints);
     let status = request.scope.verified_status(!taints.is_empty());
@@ -7686,9 +7697,64 @@ fn bundled_model_tier(relative: &str, text: &str) -> Result<Option<(String, Trus
     Ok(Some((module, tier)))
 }
 
+fn trust_tier_candidate_id(tier: TrustTier) -> Option<&'static str> {
+    match tier {
+        TrustTier::Vetted => None,
+        TrustTier::Candidate(feat) => Some(feat.as_str()),
+    }
+}
+
+/// Load and strictly validate the embedded Ring-0 `cartridges.lock.json`
+/// entry in `bundle`, and cross-check every bundled `Trusted.*` module's
+/// declared `-- anneal-trust-tier:` directive against the lock.
+fn load_and_verify_bundled_cartridges_lock(
+    bundle: &[(&str, &str)],
+    model_tiers: &BTreeMap<String, TrustTier>,
+) -> Result<CartridgesLock> {
+    let mut lock_text: Option<&str> = None;
+    for &(relative, text) in bundle {
+        if relative == CARTRIDGES_LOCK_PATH {
+            if lock_text.is_some() {
+                return Err(error(
+                    "tool_failed",
+                    "bundle",
+                    format!("duplicate embedded {CARTRIDGES_LOCK_PATH} entry in bundle"),
+                ));
+            }
+            lock_text = Some(text);
+        }
+    }
+    let Some(raw) = lock_text else {
+        return Err(error(
+            "tool_failed",
+            "bundle",
+            format!("missing embedded {CARTRIDGES_LOCK_PATH} in trusted bundle"),
+        ));
+    };
+    let lock = CartridgesLock::parse_str(raw).map_err(|e| error("tool_failed", "bundle", e))?;
+    verify_model_tiers_against_cartridges_lock(&lock, model_tiers)?;
+    Ok(lock)
+}
+
+/// Cross-check every loaded `Trusted.*` module's declared
+/// `-- anneal-trust-tier:` against `cartridges_lock`, failing closed if any
+/// module is unmapped or disagrees with its locked cartridge stability.
+fn verify_model_tiers_against_cartridges_lock(
+    cartridges_lock: &CartridgesLock,
+    model_tiers: &BTreeMap<String, TrustTier>,
+) -> Result<()> {
+    for (module, &tier) in model_tiers {
+        cartridges_lock
+            .verify_module_tier(module, trust_tier_candidate_id(tier))
+            .map_err(|e| error("tool_failed", "bundle", e))?;
+    }
+    Ok(())
+}
+
 /// Apply `verify`'s audit-metadata acceptance checks to a
 /// `Checker::run_target` report over the bundled model, as `run` does after
-/// the proof phase: `audit.graph` trust tiers (`vetted -/-> candidate:*`),
+/// the proof phase: embedded `cartridges.lock.json` tier/edge/compatibility
+/// cross-checking, `audit.graph` trust tiers (`vetted -/-> candidate:*`),
 /// `candidate:*` extraction from `audit.modelClosure`, and the
 /// `replay`/`exactType`, axiom, `sorryDeclarations`, and closure checks
 /// without `--allow-sorry-in-proof`. Returns the reached `candidate:*`
@@ -7702,44 +7768,32 @@ pub fn check_bundled_model_audit(audit: &Value) -> std::result::Result<Vec<&'sta
             model_tiers.insert(module, tier);
         }
     }
+    let cartridges_lock =
+        load_and_verify_bundled_cartridges_lock(BUNDLE, &model_tiers).map_err(describe)?;
     let model_modules: BTreeSet<String> = model_tiers.keys().cloned().collect();
-    let features = validate_and_extract_candidate_features(audit, &model_tiers, &model_modules)
-        .map_err(describe)?;
+    let features = validate_and_extract_candidate_features(
+        audit,
+        &model_tiers,
+        &model_modules,
+        &cartridges_lock,
+    )
+    .map_err(describe)?;
     validate_sorry_declarations(audit, false).map_err(describe)?;
     Ok(features)
 }
 
-/// Project the candidate features a proof reached into Receipt v3's
-/// `observed_anneal_unstable_features[]`, one `source: "cartridge"` entry per
-/// feature, sorted by `(id, source)`.
-///
-/// This puts candidate-tier dependencies in the list that receipt consumers
-/// read for unstable features. `cargo anneal inspect --check` also folds
-/// `candidate_features` back in, so it rejects a receipt that depends on
-/// candidate-tier semantics unless the auditor passes
-/// `--allow-anneal-unstable=<id>`, even if this list is missing.
-fn observed_candidate_features(
-    candidate_features: &[&str],
-) -> Vec<crate::core::unstable::ObservedUnstableFeature> {
-    use crate::core::unstable::{ObservedUnstableFeature, ObservedUnstableSource};
-    let observed: BTreeSet<ObservedUnstableFeature> = candidate_features
-        .iter()
-        .map(|id| ObservedUnstableFeature {
-            id: (*id).to_owned(),
-            source: ObservedUnstableSource::Cartridge,
-        })
-        .collect();
-    observed.into_iter().collect()
-}
-
-/// Validate that bundled `Model` modules respect `vetted -/-> candidate:*`
-/// in `audit.graph` and extract the sorted set of `candidate:<feature>` flags
-/// reached by declarations in `audit.modelClosure`.
+/// Validate that bundled `Model` modules match Ring-0 `cartridges.lock.json`,
+/// respect `vetted -/-> candidate:*` and declared cartridge parent edges in
+/// `audit.graph`, contain no untracked `Trusted.*` modules or mutually
+/// incompatible cartridges in `audit.modelClosure`, and extract the sorted set
+/// of `candidate:<feature>` flags reached (closed over cartridge ancestors).
 fn validate_and_extract_candidate_features(
     audit: &Value,
     model_tiers: &BTreeMap<String, TrustTier>,
     model_modules: &BTreeSet<String>,
+    cartridges_lock: &CartridgesLock,
 ) -> Result<Vec<&'static str>> {
+    verify_model_tiers_against_cartridges_lock(cartridges_lock, model_tiers)?;
     let graph = audit.get("graph").and_then(Value::as_object).ok_or_else(|| {
         error("tool_failed", "audit", "missing or malformed audit.graph metadata")
     })?;
@@ -7751,23 +7805,27 @@ fn validate_and_extract_candidate_features(
                 format!("missing trust tier for bundled model module {mod_name}"),
             ));
         };
-        if tier == TrustTier::Vetted {
-            let Some(edges) = graph.get(mod_name).and_then(Value::as_array) else {
+        let edges = match graph.get(mod_name).and_then(Value::as_array) {
+            Some(edges) => edges,
+            None if tier == TrustTier::Vetted => {
                 return Err(error(
                     "tool_failed",
                     "audit",
                     format!("missing audit.graph edges for model module {mod_name}"),
                 ));
+            }
+            None => continue,
+        };
+        for edge in edges {
+            let Some(dep) = edge.get("module").and_then(Value::as_str) else {
+                return Err(error(
+                    "tool_failed",
+                    "audit",
+                    format!("malformed audit.graph edge for {mod_name}"),
+                ));
             };
-            for edge in edges {
-                let Some(dep) = edge.get("module").and_then(Value::as_str) else {
-                    return Err(error(
-                        "tool_failed",
-                        "audit",
-                        format!("malformed audit.graph edge for {mod_name}"),
-                    ));
-                };
-                if model_modules.contains(dep) {
+            if model_modules.contains(dep) {
+                if tier == TrustTier::Vetted {
                     match model_tiers.get(dep) {
                         Some(TrustTier::Vetted) => {}
                         Some(TrustTier::Candidate(feat)) => {
@@ -7789,6 +7847,9 @@ fn validate_and_extract_candidate_features(
                         }
                     }
                 }
+                cartridges_lock
+                    .verify_import_edge(mod_name, dep)
+                    .map_err(|e| error("tool_failed", "audit", e))?;
             }
         }
     }
@@ -7796,11 +7857,20 @@ fn validate_and_extract_candidate_features(
         .get("modelClosure")
         .and_then(Value::as_array)
         .ok_or_else(|| error("tool_failed", "audit", "missing audit.modelClosure metadata"))?;
+    let mut reached_modules: BTreeSet<&str> = BTreeSet::new();
     let mut reached: BTreeSet<&'static str> = BTreeSet::new();
     for entry in closure {
         let Some(module) = entry.get("module").and_then(Value::as_str) else {
             return Err(error("tool_failed", "audit", "malformed entry in audit.modelClosure"));
         };
+        let is_trusted_namespace = module == "Trusted" || module.starts_with("Trusted.");
+        if is_trusted_namespace && !model_modules.contains(module) {
+            return Err(error(
+                "tool_failed",
+                "audit",
+                format!("untracked Trusted model module `{module}` reached in audit.modelClosure"),
+            ));
+        }
         if model_modules.contains(module) {
             let Some(&tier) = model_tiers.get(module) else {
                 return Err(error(
@@ -7809,10 +7879,24 @@ fn validate_and_extract_candidate_features(
                     format!("missing trust tier for reached model module {module}"),
                 ));
             };
+            reached_modules.insert(module);
             if let TrustTier::Candidate(feat) = tier {
                 reached.insert(feat.as_str());
             }
         }
+    }
+    let locked_features = cartridges_lock
+        .verify_reached_modules_and_features(reached_modules)
+        .map_err(|e| error("tool_failed", "audit", e))?;
+    for feat_id in locked_features {
+        let Some(feat) = CandidateFeature::parse(&feat_id) else {
+            return Err(error(
+                "tool_failed",
+                "audit",
+                format!("cartridges.lock.json declares unrecognized candidate feature `{feat_id}`"),
+            ));
+        };
+        reached.insert(feat.as_str());
     }
     Ok(reached.into_iter().collect())
 }
@@ -13360,33 +13444,104 @@ mod tests {
     }
 
     #[test]
-    fn observed_candidate_features_mirror_candidate_features() {
+    fn observed_receipt_unstable_features_unconditionally_stamps_capture_alpha() {
         use crate::core::unstable::{StabilityChannel, evaluate_unstable_channel};
 
-        assert!(observed_candidate_features(&[]).is_empty());
-        let observed = observed_candidate_features(&["mir_semantics", "mir_ast", "mir_semantics"]);
+        // Even with zero candidate Lean cartridges (vetted-only model), Ring-0
+        // unconditionally stamps `capture_alpha` (`source: "capture"`) so
+        // receipts never claim `stable` while capture remains Ring 1.
+        let vetted_only = observed_receipt_unstable_features(&[]);
+        assert_eq!(
+            serde_json::to_value(&vetted_only).unwrap(),
+            json!([
+                { "id": "capture_alpha", "source": "capture" },
+            ])
+        );
+        let vetted_audit = evaluate_unstable_channel(&vetted_only, &BTreeSet::new());
+        assert_eq!(vetted_audit.stability_channel, StabilityChannel::Unstable);
+        assert_eq!(vetted_audit.blocking_taints, ["unallowed_unstable_feature:capture_alpha"]);
+
+        let observed =
+            observed_receipt_unstable_features(&["mir_semantics", "mir_ast", "mir_semantics"]);
         assert_eq!(
             serde_json::to_value(&observed).unwrap(),
             json!([
+                { "id": "capture_alpha", "source": "capture" },
                 { "id": "mir_ast", "source": "cartridge" },
                 { "id": "mir_semantics", "source": "cartridge" },
             ])
         );
-        // The default (empty) auditor allowlist rejects every projected
-        // feature, and an explicit allowlist admits them.
+        // The default (empty) auditor allowlist rejects capture_alpha and every
+        // projected cartridge feature; omitting capture_alpha still fails.
         let default_audit = evaluate_unstable_channel(&observed, &BTreeSet::new());
         assert_eq!(default_audit.stability_channel, StabilityChannel::Unstable);
         assert_eq!(
             default_audit.blocking_taints,
-            ["unallowed_unstable_feature:mir_ast", "unallowed_unstable_feature:mir_semantics"]
+            [
+                "unallowed_unstable_feature:capture_alpha",
+                "unallowed_unstable_feature:mir_ast",
+                "unallowed_unstable_feature:mir_semantics",
+            ]
         );
-        let allowed = BTreeSet::from(["mir_ast".to_owned(), "mir_semantics".to_owned()]);
+        let cartridges_only = BTreeSet::from(["mir_ast".to_owned(), "mir_semantics".to_owned()]);
+        assert_eq!(
+            evaluate_unstable_channel(&observed, &cartridges_only).blocking_taints,
+            ["unallowed_unstable_feature:capture_alpha"]
+        );
+        let allowed = BTreeSet::from([
+            "capture_alpha".to_owned(),
+            "mir_ast".to_owned(),
+            "mir_semantics".to_owned(),
+        ]);
         assert!(evaluate_unstable_channel(&observed, &allowed).blocking_taints.is_empty());
+    }
+
+    #[test]
+    fn embedded_cartridges_lock_matches_all_bundled_trusted_lean_modules() {
+        let mut model_tiers = BTreeMap::new();
+        for &(relative, text) in BUNDLE {
+            if let Some((module, tier)) = bundled_model_tier(relative, text).unwrap() {
+                model_tiers.insert(module, tier);
+            }
+        }
+        assert!(!model_tiers.is_empty());
+        let lock = load_and_verify_bundled_cartridges_lock(BUNDLE, &model_tiers)
+            .expect("embedded cartridges.lock.json must match every bundled Trusted.* module");
+
+        // Flipping a candidate module to `vetted` must fail closed at runtime.
+        let mut forged_vetted = model_tiers.clone();
+        forged_vetted.insert("Trusted.MirSemantics".to_owned(), TrustTier::Vetted);
+        let err = verify_model_tiers_against_cartridges_lock(&lock, &forged_vetted).unwrap_err();
+        assert_eq!(err.status, "tool_failed");
+        assert!(err.detail.contains("cartridge tier mismatch"), "{}", err.detail);
+
+        // An unmapped `Trusted.*` module claiming `vetted` must fail closed.
+        let mut unmapped = model_tiers;
+        unmapped.insert("Trusted.UnregisteredModule".to_owned(), TrustTier::Vetted);
+        let err = verify_model_tiers_against_cartridges_lock(&lock, &unmapped).unwrap_err();
+        assert_eq!(err.status, "tool_failed");
+        assert!(err.detail.contains("unmapped_trusted_namespace"), "{}", err.detail);
     }
 
     #[test]
     fn validate_and_extract_candidate_features_enforces_tier_policy_and_closure() {
         use crate::CandidateFeature;
+
+        let synthetic_lock = CartridgesLock::parse_str(
+            r#"{
+                "schema_version": 1,
+                "reference_lean_id": "v4.35.0",
+                "cartridges": [
+                    {"id": "Trusted", "namespace_prefix": "Trusted", "stability": "vetted", "parents": [], "stage_l_required": false},
+                    {"id": "Trusted.MirAst", "namespace_prefix": "Trusted.MirAst", "stability": "candidate:mir_ast", "parents": ["Trusted"], "stage_l_required": false},
+                    {"id": "Trusted.MirSemantics", "namespace_prefix": "Trusted.MirSemantics", "stability": "candidate:mir_semantics", "parents": ["Trusted", "Trusted.MirAst"], "stage_l_required": false},
+                    {"id": "Trusted.Memory", "namespace_prefix": "Trusted.Memory", "stability": "candidate:memory", "parents": ["Trusted"], "stage_l_required": false},
+                    {"id": "Trusted.Refinement", "namespace_prefix": "Trusted.Refinement", "stability": "candidate:refinement", "parents": ["Trusted"], "stage_l_required": false},
+                    {"id": "Trusted.Unused", "namespace_prefix": "Trusted.Unused", "stability": "candidate:step_result", "parents": ["Trusted"], "stage_l_required": false}
+                ]
+            }"#,
+        )
+        .unwrap();
 
         let model_modules = BTreeSet::from([
             "Trusted".to_owned(),
@@ -13432,8 +13587,13 @@ mod tests {
             ]
         });
         assert_eq!(
-            validate_and_extract_candidate_features(&valid_audit, &model_tiers, &model_modules)
-                .unwrap(),
+            validate_and_extract_candidate_features(
+                &valid_audit,
+                &model_tiers,
+                &model_modules,
+                &synthetic_lock,
+            )
+            .unwrap(),
             vec!["memory", "mir_ast", "mir_semantics", "refinement"]
         );
 
@@ -13448,9 +13608,14 @@ mod tests {
             "modelClosure": [{"name": "Trusted.ok", "module": "Trusted"}]
         });
         assert!(
-            validate_and_extract_candidate_features(&vetted_only, &model_tiers, &model_modules)
-                .unwrap()
-                .is_empty()
+            validate_and_extract_candidate_features(
+                &vetted_only,
+                &model_tiers,
+                &model_modules,
+                &synthetic_lock,
+            )
+            .unwrap()
+            .is_empty()
         );
 
         // Vetted importing a candidate module must fail closed.
@@ -13467,10 +13632,47 @@ mod tests {
             &vetted_imports_candidate,
             &model_tiers,
             &model_modules,
+            &synthetic_lock,
         )
         .unwrap_err();
         assert_eq!(err.status, "tool_failed");
         assert!(err.detail.contains("cannot import candidate:mir_ast"), "{}", err.detail);
+
+        // Undeclared cross-cartridge import edge must fail closed.
+        let undeclared_edge = json!({
+            "graph": {
+                "Trusted": [],
+                "Trusted.MirAst": [
+                    {"module": "Trusted.MirSemantics", "isMeta": false, "isExported": true}
+                ]
+            },
+            "modelClosure": [{"name": "Trusted.ok", "module": "Trusted"}]
+        });
+        let err = validate_and_extract_candidate_features(
+            &undeclared_edge,
+            &model_tiers,
+            &model_modules,
+            &synthetic_lock,
+        )
+        .unwrap_err();
+        assert_eq!(err.status, "tool_failed");
+        assert!(err.detail.contains("undeclared cross-cartridge import"), "{}", err.detail);
+
+        // Untracked `Trusted.*` module in `audit.modelClosure` must fail
+        // closed.
+        let untracked_closure = json!({
+            "graph": { "Trusted": [] },
+            "modelClosure": [{"name": "Trusted.Forged.axiom", "module": "Trusted.Forged"}]
+        });
+        let err = validate_and_extract_candidate_features(
+            &untracked_closure,
+            &model_tiers,
+            &model_modules,
+            &synthetic_lock,
+        )
+        .unwrap_err();
+        assert_eq!(err.status, "tool_failed");
+        assert!(err.detail.contains("untracked Trusted model module"), "{}", err.detail);
     }
 
     #[cfg(unix)]

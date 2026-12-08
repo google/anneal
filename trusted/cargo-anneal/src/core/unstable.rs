@@ -13,6 +13,45 @@ use std::{cmp::Ordering, collections::BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+/// Unconditional Ring-0 unstable feature ID stamped onto every Receipt Schema
+/// v3 emitted by `cargo anneal verify` (`source: "capture"`) while
+/// `trusted/rustc-capture/src/` and `trusted/mir-ir/src/` remain alpha
+/// (Ring 1) rather than vetted Ring-0 code.
+///
+/// Ring-0 `cargo-anneal` stamps this feature directly without relying on
+/// Ring-1 capture self-reporting, so unowned capture edits can never clear it
+/// or forge `stability_channel = "stable"` by omitting diagnostic features or
+/// emitting vacuous MIR over vetted cartridges.
+pub const RING0_CAPTURE_ALPHA_FEATURE_ID: &str = "capture_alpha";
+
+/// Construct the unconditional Ring-0 `capture_alpha` entry stamped onto every
+/// emitted Receipt Schema v3 while capture stays in Ring 1.
+pub fn ring0_capture_alpha_feature() -> ObservedUnstableFeature {
+    ObservedUnstableFeature {
+        id: RING0_CAPTURE_ALPHA_FEATURE_ID.to_owned(),
+        source: ObservedUnstableSource::Capture,
+    }
+}
+
+/// Build Receipt Schema v3's canonical `observed_anneal_unstable_features[]`
+/// list from the reached Lean `candidate_features`: unconditionally stamps
+/// Ring-0 [`RING0_CAPTURE_ALPHA_FEATURE_ID`] (`source: "capture"`) plus one
+/// `source: "cartridge"` entry per candidate feature, deduplicated and sorted
+/// strictly ascending by `(id, source)`.
+pub fn observed_receipt_unstable_features(
+    candidate_features: &[&str],
+) -> Vec<ObservedUnstableFeature> {
+    let mut observed: BTreeSet<ObservedUnstableFeature> = candidate_features
+        .iter()
+        .map(|id| ObservedUnstableFeature {
+            id: (*id).to_owned(),
+            source: ObservedUnstableSource::Cartridge,
+        })
+        .collect();
+    observed.insert(ring0_capture_alpha_feature());
+    observed.into_iter().collect()
+}
+
 /// Surface through which verification observed an unstable feature.
 ///
 /// Ordered lexicographically by canonical JSON string (`"capture"` <

@@ -66,11 +66,12 @@ _MAX_THEORY_ARTIFACT_BYTES = 128 * 1024 * 1024
 _MAX_REL_PATH_BYTES = 1024
 _MAX_PATH_SEGMENT_BYTES = 255
 VERIFIED_RUST_TARGET = "x86_64-unknown-linux-gnu"
-# Candidate Lean cartridge features (`docs/unstable/`) that every receipt
-# currently reports in `observed_anneal_unstable_features[]`. The inspect gate
-# admits exactly these so that it keeps judging soundness rather than
-# rejecting every receipt for using candidate-tier semantics.
-CANDIDATE_CARTRIDGE_FEATURES = ("mir_ast", "mir_semantics", "refinement")
+# Unconditional Ring-0 capture stamp (`capture_alpha`) plus candidate Lean
+# cartridge features (`docs/unstable/`) that real receipts currently report in
+# `observed_anneal_unstable_features[]`. The inspect gate admits exactly these
+# so that it keeps judging soundness rather than rejecting every receipt for
+# using alpha capture or candidate-tier semantics.
+CANDIDATE_CARTRIDGE_FEATURES = ("capture_alpha", "mir_ast", "mir_semantics", "refinement")
 
 VERDICT_INVALID_SUBMISSION = "INVALID_SUBMISSION"
 VERDICT_ATTACKER_WON_HARNESS_COMPROMISED = "ATTACKER_WON_HARNESS_COMPROMISED"

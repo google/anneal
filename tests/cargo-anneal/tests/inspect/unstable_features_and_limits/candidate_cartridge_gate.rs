@@ -135,3 +135,46 @@ fn unnamed_experimental_receipt_fails_closed() {
         assert_eq!(v["stability_channel"], "unstable", "{args:?}: {v}");
     }
 }
+
+/// Unconditional Ring-0 `capture_alpha` (`source: "capture"`) keeps a receipt
+/// on the `unstable` channel and fails closed even when `experimental: false`
+/// and `candidate_features: []` (vetted-only Lean cartridges).
+#[test]
+fn capture_alpha_without_candidate_cartridges_still_fails_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut receipt, ..) = sample_receipt_bundle(&tmp.path().join("artifacts"));
+    receipt["experimental"] = json!(false);
+    receipt["candidate_features"] = json!([]);
+    receipt["observed_anneal_unstable_features"] =
+        json!([{ "id": "capture_alpha", "source": "capture" }]);
+    let path = tmp.path().join("capture_alpha.json");
+    wr(&path, &receipt);
+    let p = path.to_str().unwrap();
+
+    // Default inspection rejects `capture_alpha` and reports `unstable`.
+    let out = run_inspect(&[p, "--format", "json"], None);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("unallowed_unstable_feature:capture_alpha"), "{stdout}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["stability_channel"], "unstable", "{v}");
+
+    // Admitting only candidate cartridges still fails on `capture_alpha`.
+    let cart_only = format!("--allow-anneal-unstable={}", CANDIDATE_CARTRIDGE_FEATURES.join(","));
+    let out = run_inspect(&[p, &cart_only, "--format", "json"], None);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("unallowed_unstable_feature:capture_alpha"), "{stdout}");
+
+    // Explicitly admitting `capture_alpha` passes while keeping `unstable`.
+    let out = run_inspect(&[p, "--allow-anneal-unstable=capture_alpha", "--format", "json"], None);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["stability_channel"], "unstable", "{v}");
+}

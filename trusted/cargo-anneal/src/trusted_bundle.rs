@@ -47,6 +47,11 @@ pub const TRUSTED_BOUNDARY_SUBMODULES: &[&str] = &[
     "trusted/audit/TrustedBoundary/TargetAudit.lean",
 ];
 
+/// Names the canonical repository-relative path of the Ring-0 cartridge
+/// registry embedded into `cargo-anneal` and verified at runtime against
+/// loaded `Trusted.*` Lean modules.
+pub const CARTRIDGES_LOCK_PATH: &str = "trusted/locks/cartridges.lock.json";
+
 /// Lists the canonical repository-relative trusted source files embedded into
 /// `cargo-anneal` at build time into `$OUT_DIR/bundled_resources.rs`.
 ///
@@ -68,6 +73,7 @@ pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[
     "trusted/audit/library-lock.json",
     "trusted/lean/foundation-lock.json",
     "trusted/lean/lean-toolchain",
+    "trusted/locks/cartridges.lock.json",
     "trusted/lean/Trusted.lean",
     "trusted/lean/Trusted/CppAst.lean",
     "trusted/lean/Trusted/CppSemantics.lean",

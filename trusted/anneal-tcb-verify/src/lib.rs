@@ -1496,6 +1496,35 @@ mod tests {
             audit_receipt_unstable_channel(&clean_rec, &[unnamed_exp], &allow_ref),
             Err(ReceiptAuditError::Policy(_))
         ));
+
+        // Ring-0 unconditional `capture_alpha` (`source: "capture"`) keeps a
+        // receipt on the `unstable` channel and fails closed even when
+        // `experimental: false` and `candidate_features: []` (vetted Lean
+        // cartridges only).
+        let cap_alpha_rec = parse_json(
+            r#"{"schema_version":3,"status":"crate_verified","taint_reasons":[],"elaboration_sandbox":"linux_bwrap","experimental":false,"candidate_features":[],"observed_anneal_unstable_features":[{"id":"capture_alpha","source":"capture"}]}"#,
+        )
+        .unwrap();
+        let cap_rej =
+            audit_receipt_unstable_channel(&cap_alpha_rec, &[], &BTreeSet::new()).unwrap();
+        assert_eq!(cap_rej.stability_channel, "unstable");
+        assert_eq!(cap_rej.blocking_taints, ["unallowed_unstable_feature:capture_alpha"]);
+
+        let allow_cap: BTreeSet<String> = ["capture_alpha".to_owned()].into_iter().collect();
+        let cap_ok = audit_receipt_unstable_channel(&cap_alpha_rec, &[], &allow_cap).unwrap();
+        assert_eq!(cap_ok.stability_channel, "unstable");
+        assert!(cap_ok.blocking_taints.is_empty());
+
+        // Dependency carrying `capture_alpha` must be folded with
+        // `source: "dependency"`.
+        assert!(matches!(
+            audit_receipt_unstable_channel(
+                &cap_alpha_rec,
+                std::slice::from_ref(&cap_alpha_rec),
+                &allow_cap
+            ),
+            Err(ReceiptAuditError::Policy(_))
+        ));
     }
 
     #[test]

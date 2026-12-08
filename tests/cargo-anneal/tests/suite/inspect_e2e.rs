@@ -47,6 +47,10 @@ fn real_verify_receipt_and_artifacts_pass_strict_inspect() {
         String::from_utf8_lossy(&bare.stderr)
     );
     assert!(
+        bare_stdout.contains("unallowed_unstable_feature:capture_alpha"),
+        "bare inspect must name capture_alpha: {bare_stdout}"
+    );
+    assert!(
         bare_stdout.contains("unallowed_unstable_feature:mir_semantics"),
         "bare inspect must name mir_semantics: {bare_stdout}"
     );

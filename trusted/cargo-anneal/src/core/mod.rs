@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cartridges;
 pub mod digest;
 pub mod elf;
 pub mod error;

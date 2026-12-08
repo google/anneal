@@ -23,12 +23,13 @@ use serde_json::{Value, json};
 
 use super::workspace_and_verify::{SCALAR_PROOF, SCALAR_SOURCE, SCALAR_SPEC};
 
-/// `cargo anneal inspect` flag admitting every candidate Lean cartridge
-/// feature (`docs/unstable/`) that a real `cargo anneal verify` receipt can
-/// report in `observed_anneal_unstable_features[]`. Without it, checking
-/// inspections reject such receipts with `unallowed_unstable_feature:<id>`.
+/// `cargo anneal inspect` flag admitting Ring-0 `capture_alpha` plus every
+/// candidate Lean cartridge feature (`docs/unstable/`) that a real
+/// `cargo anneal verify` receipt can report in
+/// `observed_anneal_unstable_features[]`. Without it, checking inspections
+/// reject such receipts with `unallowed_unstable_feature:<id>`.
 pub const ALLOW_CANDIDATE_CARTRIDGES: &str =
-    "--allow-anneal-unstable=mir_ast,mir_semantics,refinement";
+    "--allow-anneal-unstable=capture_alpha,mir_ast,mir_semantics,refinement";
 
 /// Asserts a verified receipt exit code, schema version, and `audit.replay`.
 pub fn expect_verified<'a>(

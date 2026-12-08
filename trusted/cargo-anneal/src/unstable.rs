@@ -15,8 +15,9 @@
 
 use crate::core::identifiers::is_feature_name;
 pub use crate::core::unstable::{
-    ObservedUnstableFeature, ObservedUnstableSource, StabilityChannel, UnstableChannelAudit,
-    evaluate_unstable_channel, fold_observed_features,
+    ObservedUnstableFeature, ObservedUnstableSource, RING0_CAPTURE_ALPHA_FEATURE_ID,
+    StabilityChannel, UnstableChannelAudit, evaluate_unstable_channel, fold_observed_features,
+    observed_receipt_unstable_features, ring0_capture_alpha_feature,
 };
 
 /// One active opt-in unstable feature recognized by `-Z <id>`.
