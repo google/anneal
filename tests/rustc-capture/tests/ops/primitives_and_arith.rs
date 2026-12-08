@@ -315,8 +315,8 @@ fn unmodeled_projections_tuples_casts_and_operators_fail_closed() {
         ),
         (
             "transmute_cast_kind",
-            b"pub unsafe fn selected(x: u32) -> i32 {\n\
-                  unsafe { core::mem::transmute::<u32, i32>(x) }\n\
+            b"pub unsafe fn selected(p: *const u8) -> usize {\n\
+                  unsafe { core::mem::transmute::<*const u8, usize>(p) }\n\
               }\n",
             "unsupported cast Transmute",
         ),
@@ -907,6 +907,9 @@ pub fn selected(x: f32, p: Pair, out: *mut f64) -> (f32, Pair) {
     let _keep = p.a;
     let bits: u32 = unsafe { core::mem::transmute(x) };
     let back: f32 = unsafe { core::mem::transmute(bits) };
+    let from_bytes: f32 = unsafe { core::mem::transmute([0u8, 0, 0x80, 0x3f]) };
+    let _from_usize: f64 = unsafe { core::mem::transmute(0usize) };
+    let _ = from_bytes;
     (back, q)
 }
 ";
@@ -935,18 +938,135 @@ pub fn selected(x: f32, p: Pair, out: *mut f64) -> (f32, Pair) {
         ("float_to_float", "pub fn selected(x: f32) -> f64 { x as f64 }\n", "FloatToFloat"),
         ("to_bits", "pub fn selected(x: f32) -> u32 { x.to_bits() }\n", "to_bits"),
         (
-            "transmute_usize_to_f64",
-            "pub fn selected(x: usize) -> f64 { unsafe { core::mem::transmute(x) } }\n",
+            "transmute_ptr_to_f64",
+            "pub fn selected(p: *const u8) -> f64 { unsafe { core::mem::transmute(p) } }\n",
             "unsupported cast Transmute",
         ),
         (
-            "transmute_bytes_to_f32",
-            "pub fn selected(x: [u8; 4]) -> f32 { unsafe { core::mem::transmute(x) } }\n",
+            "transmute_mut_ref_f32",
+            "pub fn selected(r: &mut f32) -> &mut u32 { unsafe { core::mem::transmute(r) } }\n",
             "unsupported cast Transmute",
         ),
     ] {
         let bad = Capture::new(bad_src.as_bytes());
         let bad_out = bad.selected_command().output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(fail.to_string().contains(needle), "{name}: expected {needle:?} in {fail}");
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+/// Profile v2 captures `CastKind::Transmute` across equal-size plain data
+/// types, same-width raw pointers (excluding `*const` to `*mut`), and
+/// same-extent shared references, while refusing pointer-integer,
+/// mutability-upgrading, mutable-reference, mismatched-extent, and heap-handle
+/// transmutes fail-closed.
+#[test]
+fn profile_v2_captures_transmute_edge_cases_and_refuses_unsound_pairs() {
+    let data_src = b"
+use core::cmp::Ordering;
+use core::mem::transmute;
+use core::num::NonZeroU32;
+
+#[repr(C)]
+pub struct Pair { pub lo: u16, pub hi: u16 }
+
+#[repr(u8)]
+#[derive(Copy, Clone)]
+pub enum Tag { A = 1, B = 2 }
+
+pub fn selected(x: u32, b: u8, o: Option<bool>, r: &u32, s: &[u8]) -> u32 {
+    let signed: i32 = unsafe { transmute(x) };
+    let bytes: [u8; 4] = unsafe { transmute(x) };
+    let pair: Pair = unsafe { transmute(bytes) };
+    let _c: char = unsafe { transmute(0x41u32) };
+    let _nz: NonZeroU32 = unsafe { transmute(1u32) };
+    let _ord: Ordering = unsafe { transmute(0i8) };
+    let _tag: Tag = unsafe { transmute(1u8) };
+    let flag: bool = unsafe { transmute(b) };
+    let ob: u8 = unsafe { transmute(o) };
+    let rb: &[u8; 4] = unsafe { transmute(r) };
+    let arr: [u8; 4] = *rb;
+    let back_u32: u32 = unsafe { transmute(arr) };
+    let rs: &str = unsafe { transmute(s) };
+    let back: &[u8] = unsafe { transmute(rs) };
+    (signed as u32)
+        .wrapping_add(flag as u32)
+        .wrapping_add(ob as u32)
+        .wrapping_add(back_u32)
+        .wrapping_add(pair.lo as u32)
+        .wrapping_add(back.len() as u32)
+}
+";
+    let data_fix = Capture::new(data_src);
+    let data_out = data_fix.selected_command().output().unwrap();
+    assert_eq!(data_out.status.code(), Some(0), "{data_out:?}");
+    assert_eq!(status(&data_out)["status"], "captured");
+    assert_eq!(data_fix.manifest()["program"]["mir_profile_version"], 2);
+    assert!(data_fix.lean_source().contains("Trusted.MirAst.CastKind.transmute"));
+
+    let raw_src = b"
+use core::mem::transmute;
+
+pub unsafe fn selected(p: *mut [u8], q: *const u32) -> u32 {
+    let s: *const str = unsafe { transmute(p) };
+    let back: *const [u8] = unsafe { transmute(s) };
+    let qi: *const i32 = unsafe { transmute(q) };
+    (unsafe { (*back)[0] } as u32).wrapping_add(unsafe { *qi } as u32)
+}
+";
+    let raw_fix = Capture::new(raw_src);
+    let raw_out = raw_fix.selected_command().arg("--panic=abort").output().unwrap();
+    assert_eq!(raw_out.status.code(), Some(0), "{raw_out:?}");
+    assert_eq!(status(&raw_out)["status"], "captured");
+    assert!(raw_fix.lean_source().contains("Trusted.MirAst.CastKind.transmute"));
+
+    for (name, bad_src, needle) in [
+        (
+            "ptr_to_usize",
+            "pub unsafe fn selected(p: *const u8) -> usize { unsafe { core::mem::transmute(p) } }\n",
+            "unsupported cast Transmute",
+        ),
+        (
+            "usize_to_ptr",
+            "pub unsafe fn selected(x: usize) -> *const u8 { unsafe { core::mem::transmute(x) } }\n",
+            "unsupported cast Transmute",
+        ),
+        (
+            "const_ptr_to_mut_ptr",
+            "pub unsafe fn selected(p: *const u8) -> *mut u8 { unsafe { core::mem::transmute(p) } }\n",
+            "refuses `*const T` to `*mut T`",
+        ),
+        (
+            "box_to_usize",
+            "pub unsafe fn selected(b: Box<u8>) -> usize { unsafe { core::mem::transmute(b) } }\n",
+            "unsupported cast Transmute",
+        ),
+        (
+            "mut_ref_to_mut_ref",
+            "pub unsafe fn selected(r: &mut u32) -> &mut [u8; 4] { unsafe { core::mem::transmute(r) } }\n",
+            "unsupported cast Transmute",
+        ),
+        (
+            "shared_ref_size_mismatch",
+            "pub unsafe fn selected(r: &u8) -> &u16 { unsafe { core::mem::transmute(r) } }\n",
+            "unsupported cast Transmute",
+        ),
+        (
+            "shared_slice_elem_size_mismatch",
+            "pub unsafe fn selected(s: &[u8]) -> &[u16] { unsafe { core::mem::transmute(s) } }\n",
+            "unsupported cast Transmute",
+        ),
+        (
+            "ref_box_to_ref_usize",
+            "pub unsafe fn selected(b: &Box<u8>) -> &usize { unsafe { core::mem::transmute(b) } }\n",
+            "unsupported cast Transmute",
+        ),
+    ] {
+        let bad = Capture::new(bad_src.as_bytes());
+        let bad_out = bad.selected_command().arg("--panic=abort").output().unwrap();
         assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
         let fail = status(&bad_out);
         assert_eq!(fail["status"], "unsupported", "{name}: {fail}");

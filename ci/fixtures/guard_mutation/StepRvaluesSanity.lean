@@ -218,4 +218,42 @@ theorem positive_bytes_raw_str_roundtrip :
     ptrOrRefAllocIds (.rawPtr .mut .str) (.slicePtr ⟨some 7, 16, .isize⟩ 5) = [7] :=
   ⟨rfl, rfl⟩
 
+/-- Anti-overreach canaries for `evalBitsTransmuteV2`: equal-size plain-data
+transmutes preserve exact little-endian bytes (`u32 -> i32`, `[u8; 4] -> u32`),
+while invalid target bit patterns (`u8(2) -> bool`, `u32(0) -> NonZeroU32`,
+`u32(0xd800) -> char`, `() -> !`) fault `.undefined`. -/
+theorem positive_step_v2_transmute_data_and_ub :
+    evalBitsTransmuteV2 rvU32Ty
+        (.scalar ⟨.i32, false, BitVec.ofNat 128 0xffffffff⟩) (.int .i32 true) =
+      .ok (.scalar ⟨.i32, true, BitVec.ofNat 128 0xffffffff⟩) ∧
+    evalBitsTransmuteV2 (.array rvU8Ty 4)
+        (.array [.scalar ⟨.i8, false, BitVec.ofNat 128 0x78⟩,
+          .scalar ⟨.i8, false, BitVec.ofNat 128 0x56⟩,
+          .scalar ⟨.i8, false, BitVec.ofNat 128 0x34⟩,
+          .scalar ⟨.i8, false, BitVec.ofNat 128 0x12⟩]) rvU32Ty =
+      .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩) ∧
+    evalBitsTransmuteV2 rvU8Ty
+        (.scalar ⟨.i8, false, BitVec.ofNat 128 2⟩) .bool = .error .undefined ∧
+    evalBitsTransmuteV2 rvU32Ty
+        (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩) (.nonZero .i32 false) =
+      .error .undefined ∧
+    evalBitsTransmuteV2 rvU32Ty
+        (.scalar ⟨.i32, false, BitVec.ofNat 128 0xd800⟩) .char = .error .undefined ∧
+    evalBitsTransmuteV2 .unit .unit .never = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Anti-overreach canaries for raw-pointer and shared-reference transmutes:
+`*mut [u8] -> *const str` preserves `(ptr, len)`, `&u8(1) -> &bool` validates
+in memory, and `&[u8] -> &str` validates initialized slice bytes. -/
+theorem positive_step_v2_transmute_raw_ptr_and_shared_ref :
+    evalBitsTransmuteV2 (.rawPtr .mut (.slice rvU8Ty))
+        (.slicePtr rvBufPtr 3) (.rawPtr .shared .str) =
+      .ok (.slicePtr rvBufPtr 3) ∧
+    evalTransmuteV2 (rvMem [rvBuf [rvB 1]]) (.ref .shared rvU8Ty)
+        (.ptr rvBufPtr) (.ref .shared .bool) = .ok (.ptr rvBufPtr) ∧
+    evalTransmuteV2 (rvMem [rvBuf [rvB 65, rvB 66]])
+        (.ref .shared (.slice rvU8Ty)) (.slicePtr rvBufPtr 2)
+        (.ref .shared .str) = .ok (.slicePtr rvBufPtr 2) :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

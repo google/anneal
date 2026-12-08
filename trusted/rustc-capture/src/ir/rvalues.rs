@@ -135,9 +135,11 @@ pub enum CastKind {
     BoxAsRawPtr,
     BoxAsRef,
     /// `CastKind::Transmute` ("Reinterpret the bits of the input as a
-    /// different type."). [`check_cast_types`] admits it only between an
-    /// integer and a float of the same size, matching
-    /// `Trusted.MirSemantics.isBitsTransmutePairV2`.
+    /// different type."). [`check_cast_types`] admits equal-size plain data
+    /// types (`Ty::is_transmute_data_v2`), same-width raw pointers (excluding
+    /// `*const` to `*mut`), and same-extent shared references, matching
+    /// `Trusted.MirSemantics.isBitsTransmutePairV2` and
+    /// `Trusted.MirSemantics.isSharedRefTransmutePairV2`.
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1515-L1519
     Transmute,
 }
@@ -663,13 +665,95 @@ pub(super) fn check_cast_types_for_mode(
                 pointee: dst_pt,
             },
         ) if src_pt == dst_pt => Ok(()),
-        // Every bit pattern is a valid integer and a valid float, so a
-        // same-size transmute between them never fails validity.
-        (CastKind::Transmute, Ty::Int(ity), Ty::Float { width })
-        | (CastKind::Transmute, Ty::Float { width }, Ty::Int(ity))
-            if ity.width == width.bits_width() =>
-        {
-            Ok(())
+        // Plain data-to-data transmutes of equal layout size execute via
+        // `encodeValV2` / `decodeValV2`, which preserves padding as uninit and
+        // faults `.undefined` on invalid target bit patterns (matching
+        // `Trusted.MirSemantics.evalBitsTransmuteV2`).
+        (CastKind::Transmute, s, d) if s.is_transmute_data_v2() && d.is_transmute_data_v2() => {
+            match (s.v2_layout(), d.v2_layout()) {
+                (Some((src_size, _)), Some((dst_size, _))) if src_size == dst_size => Ok(()),
+                _ => Err(format!(
+                    "unsupported cast Transmute from {src_ty:?} to {cast_ty:?}: \
+                     transmute source and target sizes disagree or lack layout"
+                )),
+            }
+        }
+        (
+            CastKind::Transmute,
+            Ty::RawPtr {
+                mutability: Mutability::Shared,
+                ..
+            },
+            Ty::RawPtr {
+                mutability: Mutability::Mut,
+                ..
+            },
+        ) => Err(format!(
+            "unsupported cast Transmute from {src_ty:?} to {cast_ty:?}: \
+             Profile v2 models no aliasing rules, so it refuses `*const T` to \
+             `*mut T` transmutes, which could write to an immutable binding"
+        )),
+        (
+            CastKind::Transmute,
+            Ty::RawPtr { pointee: src_pt, .. },
+            Ty::RawPtr { pointee: dst_pt, .. },
+        ) => match (&**src_pt, &**dst_pt) {
+            (pt @ Ty::OverflowPair(_), _) | (_, pt @ Ty::OverflowPair(_)) => {
+                refuse_overflow_pair_pointee(pt, "Transmute cast")
+            }
+            (Ty::Slice { elem }, _) | (_, Ty::Slice { elem })
+                if matches!(elem.as_ref(), Ty::OverflowPair(_)) =>
+            {
+                refuse_overflow_pair_pointee(elem, "Transmute cast slice element")
+            }
+            (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) if e1.is_sized() && e2.is_sized() => {
+                Ok(())
+            }
+            (Ty::Slice { elem }, Ty::Str) | (Ty::Str, Ty::Slice { elem }) if elem.is_sized() => {
+                Ok(())
+            }
+            (Ty::Str, Ty::Str) => Ok(()),
+            (s, d) if s.is_sized() && d.is_sized() => Ok(()),
+            _ => Err(format!(
+                "unsupported cast Transmute from {src_ty:?} to {cast_ty:?}"
+            )),
+        },
+        (
+            CastKind::Transmute,
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: src_pt,
+            },
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: dst_pt,
+            },
+        ) => {
+            let wide_elem_size = |pt: &Ty| -> Option<usize> {
+                match pt {
+                    Ty::Str => Some(1),
+                    Ty::Slice { elem } if elem.is_transmute_data_v2() => {
+                        elem.v2_layout().map(|(sz, _)| sz)
+                    }
+                    _ => None,
+                }
+            };
+            match (wide_elem_size(src_pt), wide_elem_size(dst_pt)) {
+                (Some(s_sz), Some(d_sz)) if s_sz == d_sz => Ok(()),
+                (None, None)
+                    if src_pt.is_transmute_data_v2() && dst_pt.is_transmute_data_v2() =>
+                {
+                    match (src_pt.v2_layout(), dst_pt.v2_layout()) {
+                        (Some((s_sz, _)), Some((d_sz, _))) if s_sz == d_sz => Ok(()),
+                        _ => Err(format!(
+                            "unsupported cast Transmute from {src_ty:?} to {cast_ty:?}"
+                        )),
+                    }
+                }
+                _ => Err(format!(
+                    "unsupported cast Transmute from {src_ty:?} to {cast_ty:?}"
+                )),
+            }
         }
         _ => Err(format!(
             "unsupported cast {kind:?} from {src_ty:?} to {cast_ty:?}"

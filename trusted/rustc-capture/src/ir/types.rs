@@ -1350,6 +1350,46 @@ impl Ty {
         self.is_sized_no_ref() || self.is_supported_v2_data()
     }
 
+    /// Whether `self` is a layout-verified, provenance-free, heap-handle-free
+    /// Profile v2 data type admitted for byte-level `CastKind::Transmute`
+    /// (matching `Trusted.MirSemantics.isTransmuteDataTyV2`): primitives,
+    /// `NonZero`, `f32`/`f64`, `char`, `Ordering`, `()`, `!`, fieldless enums,
+    /// addressable `Option` of `bool`/`()`/integers, fixed arrays, structs
+    /// (including owned-data tuples lowered to synthetic structs), and payload
+    /// enums of plain data. Excludes `OverflowPair`, unlowered `Tuple`,
+    /// `Range*`, heap handles (`Box`/`Vec`/`RecAdt`/`RecSelf`), references,
+    /// and raw pointers.
+    pub fn is_transmute_data_v2(&self) -> bool {
+        match self {
+            Self::Bool
+            | Self::Char
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
+            | Self::Enum(_) => true,
+            Self::Option { elem } => elem.is_sized_no_ref() && elem.is_option_payload_supported_v2(),
+            Self::Array { elem, .. } => elem.is_transmute_data_v2(),
+            Self::Struct(sty) => sty.fields().iter().all(Self::is_transmute_data_v2),
+            Self::AdtEnum(aty) => aty.variants().iter().all(Self::is_transmute_data_v2),
+            Self::OverflowPair(_)
+            | Self::Tuple { .. }
+            | Self::Ref { .. }
+            | Self::RawPtr { .. }
+            | Self::Slice { .. }
+            | Self::Str
+            | Self::Vec { .. }
+            | Self::Box { .. }
+            | Self::RangeTo { .. }
+            | Self::RangeFrom { .. }
+            | Self::Range { .. }
+            | Self::RecAdt { .. }
+            | Self::RecSelf { .. } => false,
+        }
+    }
+
     /// Whether `self` uses `rustc` `TagEncoding::Direct` with fixed layout
     /// inside `Option<self>` (scalars and raw pointers; matching
     /// `Trusted.MirSemantics.isNicheFreeOptionPayloadV2`). Tuples,

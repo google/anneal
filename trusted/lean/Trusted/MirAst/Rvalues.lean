@@ -159,9 +159,11 @@ end BinOp
   > MIR is well-formed if the input and output types have different sizes,
   > but running a transmute between differently-sized types is UB."
 
-  Profile v2 executes it only between an integer and a float of the same
-  size (see `evalBitsTransmuteV2`); every other transmute fails closed with
-  `FaultKind.unsupported`.
+  Profile v2 executes it across equal-size layout-verified plain data types
+  (`isTransmuteDataTyV2`), same-width raw pointers (excluding `*const` to
+  `*mut`), and same-extent shared references (re-validating the target
+  reference with `refValidInMem`; see `evalTransmuteV2`); every other transmute
+  fails closed with `FaultKind.unsupported`.
 - `.unsupported` represents every other `CastKind` variant, causing
   $M_{\text{anneal}}$ to fail closed with `FaultKind.unsupported`. -/
 inductive CastKind where

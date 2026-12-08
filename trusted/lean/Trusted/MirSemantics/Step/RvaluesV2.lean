@@ -774,21 +774,120 @@ noncomputable def evalFakeAddressOfRvalueV2 (bodyLocals : List MirTy)
     | _, _ => .error .unsupported
   | _ => .error .unsupported
 
+mutual
+  /-- Return `true` when `ty` is a layout-verified, provenance-free,
+  heap-handle-free Profile v2 data type whose bytes `encodeValV2` and
+  `decodeValV2` round-trip with full validity checking: primitives, `NonZero`,
+  `f32`/`f64`, `char`, `Ordering`, `()`, `!`, admitted fieldless enums,
+  addressable `Option` of `bool`/`()`/integers, fixed arrays, structs
+  (including owned-data tuples lowered to synthetic structs), and payload
+  enums of plain data. Excludes `OverflowPair` (unchecked layout), unlowered
+  `Tuple`, `Range*`, heap handles (`Box`/`Vec`/`RecAdt`/`RecSelf`), and all
+  references and raw pointers. -/
+  noncomputable def isTransmuteDataTyV2 : MirTy → Bool
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .char | .ordering | .unit
+    | .never => true
+    | .enum ety => enumAdmitted ety
+    | .option inner => isSizedNoRefV2Ty (.option inner)
+    | .array elem _ => isTransmuteDataTyV2 elem
+    | .struct_ _ fs => isTransmuteDataTyListV2 fs
+    | .adtEnum _ vs => isTransmuteDataTyListV2 vs
+    | _ => false
+
+  /-- Elementwise `isTransmuteDataTyV2`. -/
+  noncomputable def isTransmuteDataTyListV2 : List MirTy → Bool
+    | [] => true
+    | t :: ts => isTransmuteDataTyV2 t && isTransmuteDataTyListV2 ts
+end
+
 /-- Return `true` when `CastKind::Transmute` from `srcTy` to `castTy` is a
-bit reinterpretation that Profile v2 executes: from an integer to a float of
-the same size or back (`u32`/`i32` and `f32`, `u64`/`i64` and `f64`). Every
-bit pattern is a valid value of both types. -/
-noncomputable def isBitsTransmutePairV2 : MirTy → MirTy → Bool
-  | .int w _, .float fw | .float fw, .int w _ => IntWidth.beq w fw.bitsWidth
+same-width raw-pointer reinterpretation (thin-to-thin 8 bytes or wide-to-wide
+16 bytes across `[T]`/`str` with sized non-overflow-pair pointees/elements)
+that does not upgrade `*const` to `*mut`. -/
+noncomputable def isRawPtrTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
+  match srcTy, castTy with
+  | .rawPtr srcMut srcPt, .rawPtr dstMut dstPt =>
+    if Mutability.beq srcMut .shared && Mutability.beq dstMut .mut then
+      false
+    else
+      match srcPt, dstPt with
+      | .slice sElem, .slice dElem =>
+        !isUnsizedTy sElem && !isUnsizedTy dElem &&
+          !isOverflowPairTy sElem && !isOverflowPairTy dElem
+      | .slice sElem, .str => !isUnsizedTy sElem && !isOverflowPairTy sElem
+      | .str, .slice dElem => !isUnsizedTy dElem && !isOverflowPairTy dElem
+      | .str, .str => true
+      | _, _ =>
+        !isUnsizedTy srcPt && !isUnsizedTy dstPt &&
+          !isOverflowPairTy srcPt && !isOverflowPairTy dstPt
   | _, _ => false
 
-/-- Evaluate `CastKind::Transmute` of `srcVal : srcTy` to `castTy`, which
-"Reinterpret[s] the bits of the input as a different type"
+/-- Element byte size of a wide shared-reference pointee admitted for
+same-extent reference transmutation (`.str` has 1-byte `u8` elements;
+`.slice elem` has `elem`'s layout size when `elem` is plain transmute data),
+or `none` otherwise. -/
+noncomputable def sharedWideRefElemSizeV2 : MirTy → Option Nat
+  | .str => some 1
+  | .slice elem =>
+    if isTransmuteDataTyV2 elem then
+      match layoutOfTyV2 elem with
+      | some lay => some lay.size
+      | none => none
+    else
+      none
+  | _ => none
+
+/-- Return `true` when `CastKind::Transmute` from `srcTy` to `castTy` is a
+shared-reference-to-shared-reference reinterpretation over an identical byte
+extent: thin `&T` to `&U` where `T` and `U` are `isTransmuteDataTyV2` with
+equal byte size, or wide `&[T]`/`&str` to `&[U]`/`&str` with equal element
+byte size. Keeping both references `.shared`, excluding heap handles and
+nested references, and requiring equal byte extent preserves the borrow-tag
+range and prevents mutating caller memory to an invalid value of `srcTy`;
+`evalTransmuteV2` checks `refValidInMem` on the result for alignment, bounds,
+and target-type validity. -/
+noncomputable def isSharedRefTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
+  match srcTy, castTy with
+  | .ref .shared srcPt, .ref .shared dstPt =>
+    match sharedWideRefElemSizeV2 srcPt, sharedWideRefElemSizeV2 dstPt with
+    | some sSz, some dSz => Nat.beq sSz dSz
+    | none, none =>
+      if isTransmuteDataTyV2 srcPt && isTransmuteDataTyV2 dstPt then
+        match layoutOfTyV2 srcPt, layoutOfTyV2 dstPt with
+        | some sLay, some dLay => Nat.beq sLay.size dLay.size
+        | _, _ => false
+      else
+        false
+    | _, _ => false
+  | _, _ => false
+
+/-- Return `true` when `CastKind::Transmute` from `srcTy` to `castTy` is a
+memory-independent byte reinterpretation that Profile v2 executes directly via
+`encodeValV2` / `decodeValV2`: equal-size `isTransmuteDataTyV2` plain data
+types (including integers, floats, `bool`, `char`, `NonZero`, `Ordering`,
+`()`, `!`, fieldless and payload enums, addressable `Option`, arrays, and
+structs) or same-width raw pointers (`isRawPtrTransmutePairV2`, excluding
+`*const` to `*mut`). Pointer-to-integer, integer-to-pointer, and heap-handle
+transmutes remain refused (`OFFSET_IS_ADDR = false`, unspecified `Vec`
+layout). -/
+noncomputable def isBitsTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
+  if isTransmuteDataTyV2 srcTy && isTransmuteDataTyV2 castTy then
+    match layoutOfTyV2 srcTy, layoutOfTyV2 castTy with
+    | some sLay, some dLay => Nat.beq sLay.size dLay.size
+    | _, _ => false
+  else
+    isRawPtrTransmutePairV2 srcTy castTy
+
+/-- Evaluate a memory-independent `CastKind::Transmute` of `srcVal : srcTy`
+to `castTy`, which "Reinterpret[s] the bits of the input as a different type"
 (`compiler/rustc_middle/src/mir/syntax.rs:1515`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): the result is the value of
 `castTy` whose bytes are the bytes of `srcVal`, as `encodeValV2` and
-`decodeValV2` lay them out. Only `isBitsTransmutePairV2` pairs are executed;
-every other transmute fails closed with `.unsupported`. -/
+`decodeValV2` lay them out (faulting `.undefined` on uninitialized padding or
+invalid target bit patterns such as `bool` outside `0..=1`, surrogate `char`,
+zero `NonZero`, invalid enum/Ordering/`Option` tags, or `!`). Only
+`isBitsTransmutePairV2` pairs are executed here; every other transmute fails
+closed with `.unsupported`. -/
 noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
     (castTy : MirTy) : Except FaultKind Val :=
   if !isBitsTransmutePairV2 srcTy castTy then
@@ -801,6 +900,30 @@ noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
       | .error k => .error k
       | .ok none => .error .undefined
       | .ok (some v) => .ok v
+
+/-- Evaluate `CastKind::Transmute` in Profile v2 against memory `mem`:
+same-extent shared-reference transmutes (`isSharedRefTransmutePairV2`)
+round-trip the pointer/metadata bytes and re-validate the target reference
+with `refValidInMem mem .shared dstPt`; all other admitted pairs delegate to
+`evalBitsTransmuteV2`. -/
+noncomputable def evalTransmuteV2 (mem : MemoryState) (srcTy : MirTy)
+    (srcVal : Val) (castTy : MirTy) : Except FaultKind Val :=
+  if isSharedRefTransmutePairV2 srcTy castTy then
+    match castTy with
+    | .ref .shared dstPt =>
+      match encodeValV2 profileV2TargetEndian srcTy srcVal with
+      | .error k => .error k
+      | .ok bytes =>
+        match decodeValV2 profileV2TargetEndian castTy bytes with
+        | .error k => .error k
+        | .ok none => .error .undefined
+        | .ok (some v) =>
+          match refValidInMem mem .shared dstPt v with
+          | .error k => .error k
+          | .ok () => .ok v
+    | _ => .error .unsupported
+  else
+    evalBitsTransmuteV2 srcTy srcVal castTy
 
 /-- Evaluate `CastKind.boxAsRef`: the shared dereference `&*b` of a
 `Box<pt>` value, checking `refValidInMem mem .shared pt` of the result. -/
@@ -892,8 +1015,10 @@ The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
 - `.cast .ptrToPtr` is `CastKind::PtrToPtr` (see `evalPtrToPtrCastV2`).
 - `.cast .boxAsRef` is the shared dereference `&*b` of a `Box` (see
   `evalCastKindV2`).
-- `.cast .transmute` is `CastKind::Transmute` between an integer and a float
-  of the same size (see `evalBitsTransmuteV2`).
+- `.cast .transmute` is `CastKind::Transmute` across equal-size plain data
+  types, same-width raw pointers (excluding `*const` to `*mut`), or
+  same-extent shared references (see `evalBitsTransmuteV2` and
+  `evalTransmuteV2`).
 - `.cast .intToPtr` is `CastKind::PointerWithExposedProvenance` from `usize`.
   The result has no provenance, exactly as in the CTFE machine
   (`compiler/rustc_const_eval/src/interpret/machine.rs:743-746`):
@@ -1128,7 +1253,7 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
       | .error k => .error k
       | .ok (_, none, _, _) => .error .undefined
       | .ok (srcTy, some v, locals1, mem1) =>
-        match evalBitsTransmuteV2 srcTy v castTy with
+        match evalTransmuteV2 mem1 srcTy v castTy with
         | .error k => .error k
         | .ok res => .ok (res, locals1, mem1)
   | .cast .boxAsRef opnd castTy =>
@@ -1939,9 +2064,10 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
       | _, _, _ => .error .unsupported
   | .cast .transmute opnd castTy =>
     if !MirTy.beq dstTy castTy then .error .unsupported
-    else andThen (evalSomeOp opnd) fun (srcTy, val, _, ls1, ts1, st1) =>
+    else andThen (evalSomeOp opnd) fun (srcTy, val, tval, ls1, ts1, st1) =>
       andThen (evalBitsTransmuteV2 srcTy val castTy) fun res =>
-        .ok (res, .none, ls1, ts1, st1)
+        let resTag := if isRawPtrTransmutePairV2 srcTy castTy then tval else .none
+        .ok (res, resTag, ls1, ts1, st1)
   | .cast .boxAsRef opnd castTy =>
     andThen (evalSomeOp opnd) fun (srcTy, val, tval, ls1, ts1, st1) =>
       andThen (evalCastKindV2 st1.mem dstTy srcTy val castTy) fun res =>

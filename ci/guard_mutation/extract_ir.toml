@@ -261,8 +261,16 @@ guard_id = "extract_ir_ptr_to_ptr_slice_unsized_elem"
 target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
 mode = "unit"
 description = "check_cast_types requires both slice element types to be sized on wide-to-wide PtrToPtr casts"
-anchor = "            (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) if e1.is_sized() && e2.is_sized() => {"
-replacement = "            (Ty::Slice { elem: _ }, Ty::Slice { elem: _ }) => {"
+anchor = """
+            (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) if e1.is_sized() && e2.is_sized() => {
+                Ok(())
+            }
+            // `str` is a wide pointee whose metadata is a byte length, so a"""
+replacement = """
+            (Ty::Slice { elem: _ }, Ty::Slice { elem: _ }) => {
+                Ok(())
+            }
+            // `str` is a wide pointee whose metadata is a byte length, so a"""
 unit_test_name = "ir::tests::body_places::ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut"
 
 [[guards]]
@@ -270,8 +278,12 @@ guard_id = "extract_ir_ptr_to_ptr_slice_str_unsized_elem"
 target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
 mode = "unit"
 description = "check_cast_types requires the slice element type to be sized on raw slice <-> str PtrToPtr casts"
-anchor = "            (Ty::Slice { elem }, Ty::Str) | (Ty::Str, Ty::Slice { elem }) if elem.is_sized() => {"
-replacement = "            (Ty::Slice { elem: _ }, Ty::Str) | (Ty::Str, Ty::Slice { elem: _ }) => {"
+anchor = """
+            // (`Trusted.MirSemantics.evalPtrToPtrCastV2`).
+            (Ty::Slice { elem }, Ty::Str) | (Ty::Str, Ty::Slice { elem }) if elem.is_sized() => {"""
+replacement = """
+            // (`Trusted.MirSemantics.evalPtrToPtrCastV2`).
+            (Ty::Slice { elem: _ }, Ty::Str) | (Ty::Str, Ty::Slice { elem: _ }) => {"""
 unit_test_name = "ir::tests::core_calls::core_panic_ops_validate_diverging_signatures"
 
 [[guards]]
@@ -318,19 +330,69 @@ unit_test_name = "ir::tests::core_calls::raw_ptr_core_calls_enforce_move_definit
 guard_id = "extract_reject_transmute_cast"
 target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
 mode = "capture"
-description = "check_cast_types admits CastKind::Transmute only between an integer and a float of the same size"
-anchor = """
-        (CastKind::Transmute, Ty::Int(ity), Ty::Float { width })
-        | (CastKind::Transmute, Ty::Float { width }, Ty::Int(ity))
-            if ity.width == width.bits_width() =>
-        {
-            Ok(())
-        }"""
+description = "check_cast_types refuses pointer-to-integer CastKind::Transmute outside the plain-data/raw-ptr/shared-ref fragment"
+anchor = "        (CastKind::Transmute, s, d) if s.is_transmute_data_v2() && d.is_transmute_data_v2() => {"
 replacement = """
-        (CastKind::Transmute, _, _) => Ok(()),"""
+        (CastKind::Transmute, s, d)
+            if (s.is_transmute_data_v2() && d.is_transmute_data_v2())
+                || (matches!(s, Ty::RawPtr { .. }) && matches!(d, Ty::Int(_))) => {"""
 negative_source = """
-pub fn selected(x: u32) -> i32 {
-    unsafe { core::mem::transmute(x) }
+pub unsafe fn selected(p: *const u8) -> usize {
+    unsafe { core::mem::transmute(p) }
+}
+"""
+expected_baseline_diagnostic = "unsupported cast Transmute"
+
+[[guards]]
+guard_id = "extract_reject_transmute_const_to_mut_ptr"
+target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
+mode = "capture"
+description = "check_cast_types refuses *const T to *mut T CastKind::Transmute mutability upgrades"
+anchor = """
+        (
+            CastKind::Transmute,
+            Ty::RawPtr {
+                mutability: Mutability::Shared,
+                ..
+            },
+            Ty::RawPtr {
+                mutability: Mutability::Mut,
+                ..
+            },
+        ) => Err(format!(
+            "unsupported cast Transmute from {src_ty:?} to {cast_ty:?}: \\
+             Profile v2 models no aliasing rules, so it refuses `*const T` to \\
+             `*mut T` transmutes, which could write to an immutable binding"
+        )),"""
+replacement = """
+        (
+            CastKind::Transmute,
+            Ty::RawPtr { mutability: Mutability::Shared, .. },
+            Ty::RawPtr { mutability: Mutability::Mut, .. },
+        ) => Ok(()),"""
+negative_source = """
+pub unsafe fn selected(p: *const u8) -> *mut u8 {
+    unsafe { core::mem::transmute(p) }
+}
+"""
+expected_baseline_diagnostic = "refuses `*const T` to `*mut T`"
+
+[[guards]]
+guard_id = "extract_reject_transmute_shared_ref_size_mismatch"
+target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
+mode = "capture"
+description = "check_cast_types refuses shared-reference CastKind::Transmute across pointees of different byte sizes"
+anchor = """
+                    match (src_pt.v2_layout(), dst_pt.v2_layout()) {
+                        (Some((s_sz, _)), Some((d_sz, _))) if s_sz == d_sz => Ok(()),
+                        _ => Err(format!(
+                            "unsupported cast Transmute from {src_ty:?} to {cast_ty:?}"
+                        )),
+                    }"""
+replacement = "                    Ok(())"
+negative_source = """
+pub unsafe fn selected(r: &u8) -> &u16 {
+    unsafe { core::mem::transmute(r) }
 }
 """
 expected_baseline_diagnostic = "unsupported cast Transmute"

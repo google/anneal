@@ -249,6 +249,77 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
         self.tcx.layout_of(self.tenv.as_query_input(t)).ok()
     }
 
+    fn shared_wide_ref_elem_size(&self, pt: Ty<'tcx>) -> Option<Size> {
+        match *pt.kind() {
+            ty::Str => Some(Size::from_bytes(1)),
+            ty::Slice(elem)
+                if transmute_data_ty_ok(self.tcx, self.tenv, elem, &mut Vec::new(), 0) =>
+            {
+                self.layout(elem).map(|l| l.size)
+            }
+            _ => None,
+        }
+    }
+
+    fn transmute_ok(&self, src: Ty<'tcx>, dst: Ty<'tcx>) -> bool {
+        if peel_non_null_pointee(self.tcx, dst).is_some() {
+            return false;
+        }
+        if transmute_data_ty_ok(self.tcx, self.tenv, src, &mut Vec::new(), 0)
+            && transmute_data_ty_ok(self.tcx, self.tenv, dst, &mut Vec::new(), 0)
+        {
+            return matches!(
+                (self.layout(src), self.layout(dst)),
+                (Some(sl), Some(dl)) if sl.size == dl.size
+            );
+        }
+        let src_raw = match *src.kind() {
+            ty::RawPtr(pt, m) => Some((pt, m)),
+            _ => peel_non_null_pointee(self.tcx, src).map(|pt| (pt, Mutability::Mut)),
+        };
+        if let (Some((s, sm)), ty::RawPtr(d, dm)) = (src_raw, *dst.kind()) {
+            if matches!((sm, dm), (Mutability::Not, Mutability::Mut)) {
+                return false;
+            }
+            return match (*s.kind(), *d.kind()) {
+                (ty::Slice(e1), ty::Slice(e2)) => {
+                    self.sized(e1)
+                        && self.sized(e2)
+                        && !is_overflow_pair_ty(e1)
+                        && !is_overflow_pair_ty(e2)
+                }
+                (ty::Slice(e), ty::Str) | (ty::Str, ty::Slice(e)) => {
+                    self.sized(e) && !is_overflow_pair_ty(e)
+                }
+                (ty::Str, ty::Str) => true,
+                _ => {
+                    self.sized(s)
+                        && self.sized(d)
+                        && !is_overflow_pair_ty(s)
+                        && !is_overflow_pair_ty(d)
+                }
+            };
+        }
+        if let (ty::Ref(_, s, Mutability::Not), ty::Ref(_, d, Mutability::Not)) =
+            (*src.kind(), *dst.kind())
+        {
+            return match (self.shared_wide_ref_elem_size(s), self.shared_wide_ref_elem_size(d)) {
+                (Some(ss), Some(ds)) => ss == ds,
+                (None, None)
+                    if transmute_data_ty_ok(self.tcx, self.tenv, s, &mut Vec::new(), 0)
+                        && transmute_data_ty_ok(self.tcx, self.tenv, d, &mut Vec::new(), 0) =>
+                {
+                    matches!(
+                        (self.layout(s), self.layout(d)),
+                        (Some(sl), Some(dl)) if sl.size == dl.size
+                    )
+                }
+                _ => false,
+            };
+        }
+        false
+    }
+
     fn ptr_to_ptr_ok(&self, src: Ty<'tcx>, dst: Ty<'tcx>) -> bool {
         match (*src.kind(), *dst.kind()) {
             (ty::RawPtr(_, Mutability::Not), ty::RawPtr(_, Mutability::Mut)) => false,
@@ -748,18 +819,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 self.fail(UnsafeTransmute, "cast_pointer_expose_provenance", sp)
             }
             K::Transmute => {
-                let same_width_int_float = match (src_ty.kind(), to_ty.kind()) {
-                    (ty::Int(i), ty::Float(f)) | (ty::Float(f), ty::Int(i)) => {
-                        i.bit_width().is_some_and(|w| w == f.bit_width())
-                            && matches!(f.bit_width(), 32 | 64)
-                    }
-                    (ty::Uint(u), ty::Float(f)) | (ty::Float(f), ty::Uint(u)) => {
-                        u.bit_width().is_some_and(|w| w == f.bit_width())
-                            && matches!(f.bit_width(), 32 | 64)
-                    }
-                    _ => false,
-                };
-                if same_width_int_float {
+                if self.transmute_ok(src_ty, to_ty) {
                     self.uop(UnsafeTransmute, "cast_transmute_int_float_bits_v2", sp);
                 } else {
                     self.fail(UnsafeTransmute, "cast_transmute_and_box_as_raw_ptr", sp);
@@ -975,6 +1035,156 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
 
 fn is_overflow_pair(ts: &[Ty<'_>]) -> bool {
     ts.len() == 2 && matches!(ts[0].kind(), ty::Int(_) | ty::Uint(_)) && ts[1].is_bool()
+}
+
+fn is_overflow_pair_ty(t: Ty<'_>) -> bool {
+    matches!(*t.kind(), ty::Tuple(ts) if is_overflow_pair(ts))
+}
+
+fn peel_non_null_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(adt, args) = *t.kind() else { return None };
+    if !adt.did().is_local()
+        && args.len() == 1
+        && matches!(
+            ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref(),
+            Some("core::ptr::NonNull" | "core::ptr::non_null::NonNull")
+        )
+    {
+        args[0].as_type()
+    } else {
+        None
+    }
+}
+
+/// Mirrors `ir::Ty::is_transmute_data_v2` and
+/// `Trusted.MirSemantics.isTransmuteDataTyV2`.
+fn transmute_data_ty_ok<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    t: Ty<'tcx>,
+    visiting: &mut Vec<DefId>,
+    depth: u32,
+) -> bool {
+    if depth > MAX_WALK_DEPTH || t.has_non_region_param() || t.has_aliases() || t.references_error()
+    {
+        return false;
+    }
+    let next = depth + 1;
+    let mono = TypingEnv::fully_monomorphized();
+    match *t.kind() {
+        ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => true,
+        ty::Float(f) if matches!(f.bit_width(), 32 | 64) => true,
+        ty::Tuple(ts) if ts.is_empty() => true,
+        ty::Tuple(ts) if is_overflow_pair(ts) => false,
+        ty::Tuple(ts) => {
+            ts.iter().all(|e| transmute_data_ty_ok(tcx, tenv, e, visiting, next))
+                && t.is_sized(tcx, tenv)
+                && tcx.layout_of(tenv.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited())
+        }
+        ty::Array(elem, len) => {
+            len.try_to_target_usize(tcx).and_then(|n| usize::try_from(n).ok()).is_some()
+                && elem.is_sized(tcx, tenv)
+                && transmute_data_ty_ok(tcx, tenv, elem, visiting, next)
+        }
+        ty::Adt(adt, args) => {
+            if classify::is_box_ty(tcx, t).is_some()
+                || classify::is_vec_ty(tcx, t).is_some()
+                || peel_non_null_pointee(tcx, t).is_some()
+            {
+                return false;
+            }
+            if is_ordering_enum(tcx, adt, args) {
+                return true;
+            }
+            let cpath = (!adt.did().is_local())
+                .then(|| ctfe::core_or_alloc_def_path(tcx, adt.did()))
+                .flatten();
+            if args.len() == 1
+                && adt.is_struct()
+                && matches!(
+                    cpath.as_deref(),
+                    Some("core::num::nonzero::NonZero" | "core::num::NonZero")
+                )
+            {
+                return args[0]
+                    .as_type()
+                    .is_some_and(|inner| matches!(inner.kind(), ty::Int(_) | ty::Uint(_)));
+            }
+            if args.is_empty()
+                && adt.is_enum()
+                && adt.variants().is_empty()
+                && cpath.as_deref() == Some("core::convert::Infallible")
+            {
+                return true;
+            }
+            if args.len() == 1 && adt.is_enum() && classify::is_core_opt(tcx, adt.did()) {
+                let Some(inner) = args[0].as_type() else { return false };
+                return transmute_data_ty_ok(tcx, tenv, inner, visiting, next);
+            }
+            if args.len() == 2
+                && adt.is_enum()
+                && matches!(
+                    cpath.as_deref(),
+                    Some("core::result::Result" | "core::ops::control_flow::ControlFlow")
+                )
+            {
+                let (Some(a), Some(b)) = (args[0].as_type(), args[1].as_type()) else {
+                    return false;
+                };
+                return transmute_data_ty_ok(tcx, tenv, a, visiting, next)
+                    && transmute_data_ty_ok(tcx, tenv, b, visiting, next)
+                    && tcx.layout_of(mono.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited());
+            }
+            if !adt.did().is_local()
+                || !args.is_empty()
+                || adt.is_union()
+                || adt.has_dtor(tcx)
+                || visiting.contains(&adt.did())
+            {
+                return false;
+            }
+            if adt.is_enum() {
+                if adt.variants().is_empty() {
+                    return classify::enum_layout_ok(tcx, t, 0);
+                }
+                if adt.variants().iter().all(|v| v.fields.is_empty()) {
+                    return classify::enum_layout_ok(tcx, t, adt.variants().len());
+                }
+                visiting.push(adt.did());
+                let ok = adt.all_fields().all(|f| {
+                    let Ok(ft) = tcx.try_normalize_erasing_regions(mono, f.ty(tcx, args)) else {
+                        return false;
+                    };
+                    transmute_data_ty_ok(tcx, tenv, ft, visiting, next)
+                }) && tcx
+                    .layout_of(mono.as_query_input(t))
+                    .is_ok_and(|l| !l.is_uninhabited());
+                visiting.pop();
+                return ok;
+            }
+            let r = adt.repr();
+            if !adt.is_struct()
+                || r.packed()
+                || r.simd()
+                || r.scalable()
+                || t.has_unsafe_fields()
+                || !t.is_freeze(tcx, mono)
+                || !tcx.layout_of(mono.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited())
+            {
+                return false;
+            }
+            visiting.push(adt.did());
+            let ok = adt.all_fields().all(|f| {
+                let Ok(ft) = tcx.try_normalize_erasing_regions(mono, f.ty(tcx, args)) else {
+                    return false;
+                };
+                transmute_data_ty_ok(tcx, tenv, ft, visiting, next)
+            });
+            visiting.pop();
+            ok
+        }
+        _ => false,
+    }
 }
 
 // Mirrors `ir::Ty::is_owned_data` and `extract::types::tuple_ty`'s

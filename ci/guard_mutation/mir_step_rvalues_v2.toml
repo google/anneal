@@ -1019,11 +1019,77 @@ needs_wf_helper = false
 guard_id = "step_v2_bits_transmute_same_width"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "isBitsTransmutePairV2 admits Transmute only between an integer and a float of the same width"
-anchor = "  | .int w _, .float fw | .float fw, .int w _ => IntWidth.beq w fw.bitsWidth"
-replacement = "  | .int _ _, .float _ | .float _, .int _ _ => true"
+description = "isBitsTransmutePairV2 requires equal layout byte size for plain-data Transmute pairs"
+anchor = '''
+noncomputable def isBitsTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
+  if isTransmuteDataTyV2 srcTy && isTransmuteDataTyV2 castTy then
+    match layoutOfTyV2 srcTy, layoutOfTyV2 castTy with
+    | some sLay, some dLay => Nat.beq sLay.size dLay.size
+    | _, _ => false
+  else
+    isRawPtrTransmutePairV2 srcTy castTy'''
+replacement = '''
+noncomputable def isBitsTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
+  if isTransmuteDataTyV2 srcTy && isTransmuteDataTyV2 castTy then
+    true
+  else
+    isRawPtrTransmutePairV2 srcTy castTy'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_bits_transmute_same_width"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_transmute_raw_ptr_const_to_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "isRawPtrTransmutePairV2 refuses *const to *mut raw-pointer Transmute upgrades"
+anchor = '''
+  | .rawPtr srcMut srcPt, .rawPtr dstMut dstPt =>
+    if Mutability.beq srcMut .shared && Mutability.beq dstMut .mut then
+      false'''
+replacement = '''
+  | .rawPtr _ srcPt, .rawPtr _ dstPt =>
+    if false then
+      false'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_transmute_raw_ptr_const_to_mut"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_transmute_shared_ref_same_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "isSharedRefTransmutePairV2 requires equal pointee byte size for thin shared-reference Transmute"
+anchor = '''
+      if isTransmuteDataTyV2 srcPt && isTransmuteDataTyV2 dstPt then
+        match layoutOfTyV2 srcPt, layoutOfTyV2 dstPt with
+        | some sLay, some dLay => Nat.beq sLay.size dLay.size
+        | _, _ => false'''
+replacement = '''
+      if isTransmuteDataTyV2 srcPt && isTransmuteDataTyV2 dstPt then
+        true'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_transmute_shared_ref_same_size"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_transmute_shared_ref_valid_in_mem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalTransmuteV2 validates the target shared reference with refValidInMem"
+anchor = '''
+          match refValidInMem mem .shared dstPt v with
+          | .error k => .error k
+          | .ok () => .ok v'''
+replacement = '''
+          match refValidInMem mem .shared dstPt v with
+          | .error _ => .ok v
+          | .ok () => .ok v'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_transmute_shared_ref_valid_in_mem"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
 

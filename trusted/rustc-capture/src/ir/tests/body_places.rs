@@ -70,6 +70,97 @@ fn body_try_new_checks_box_as_ref_cast_mutability() {
 }
 
 #[test]
+fn transmute_casts_admit_plain_data_raw_ptrs_and_same_extent_shared_refs_and_refuse_others() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let u16_ty = Ty::Int(IntTy { width: IntWidth::I16, signed: false });
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let i32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: true });
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let f32_ty = Ty::Float { width: FloatWidth::F32 };
+    let f64_ty = Ty::Float { width: FloatWidth::F64 };
+    let nz_u32 = Ty::NonZero(IntTy { width: IntWidth::I32, signed: false });
+    let arr4_u8 = Ty::Array { elem: Box::new(u8_ty.clone()), len: 4 };
+    let arr24_u8 = Ty::Array { elem: Box::new(u8_ty.clone()), len: 24 };
+    let opt_bool = Ty::Option { elem: Box::new(Ty::Bool) };
+    let vec_u8 = Ty::Vec { elem: Box::new(u8_ty.clone()) };
+    let box_u8 = Ty::Box { pointee: Box::new(u8_ty.clone()) };
+    let raw = |mutability, pointee: &Ty| Ty::RawPtr {
+        mutability,
+        pointee: Box::new(pointee.clone()),
+    };
+    let sref = |mutability, pointee: &Ty| Ty::Ref {
+        mutability,
+        pointee: Box::new(pointee.clone()),
+    };
+    let u8_slice = Ty::Slice { elem: Box::new(u8_ty.clone()) };
+    let u16_slice = Ty::Slice { elem: Box::new(u16_ty.clone()) };
+
+    // Admitted plain-data transmutes of equal byte size.
+    for (src, dst) in [
+        (&u32_ty, &i32_ty),
+        (&u32_ty, &f32_ty),
+        (&usize_ty, &f64_ty),
+        (&arr4_u8, &f32_ty),
+        (&arr4_u8, &u32_ty),
+        (&u8_ty, &Ty::Bool),
+        (&u32_ty, &Ty::Char),
+        (&u32_ty, &nz_u32),
+        (&u8_ty, &Ty::Ordering),
+        (&u8_ty, &opt_bool),
+        (&Ty::Unit, &Ty::Never),
+    ] {
+        check_cast_types(CastKind::Transmute, src, dst, dst)
+            .unwrap_or_else(|e| panic!("expected {src:?} -> {dst:?} admitted: {e}"));
+    }
+
+    // Admitted same-width raw pointer transmutes (no `*const -> *mut`).
+    for (src, dst) in [
+        (raw(Mutability::Shared, &u8_ty), raw(Mutability::Shared, &u32_ty)),
+        (raw(Mutability::Mut, &u8_ty), raw(Mutability::Shared, &u32_ty)),
+        (raw(Mutability::Mut, &u8_slice), raw(Mutability::Shared, &Ty::Str)),
+        (raw(Mutability::Shared, &Ty::Str), raw(Mutability::Shared, &u16_slice)),
+    ] {
+        check_cast_types(CastKind::Transmute, &src, &dst, &dst)
+            .unwrap_or_else(|e| panic!("expected {src:?} -> {dst:?} admitted: {e}"));
+    }
+
+    // Admitted same-extent shared reference transmutes.
+    for (src, dst) in [
+        (sref(Mutability::Shared, &u32_ty), sref(Mutability::Shared, &arr4_u8)),
+        (sref(Mutability::Shared, &u8_slice), sref(Mutability::Shared, &Ty::Str)),
+        (sref(Mutability::Shared, &Ty::Str), sref(Mutability::Shared, &u8_slice)),
+    ] {
+        check_cast_types(CastKind::Transmute, &src, &dst, &dst)
+            .unwrap_or_else(|e| panic!("expected {src:?} -> {dst:?} admitted: {e}"));
+    }
+
+    // Refused transmutes: size mismatch, ptr<->int, `*const -> *mut`,
+    // wide<->thin, `&mut`, mismatched ref extent, heap handles, and
+    // `OverflowPair`.
+    let ov_u8 = Ty::OverflowPair(IntTy { width: IntWidth::I8, signed: false });
+    for (src, dst) in [
+        (u8_ty.clone(), u16_ty.clone()),
+        (raw(Mutability::Shared, &u8_ty), usize_ty.clone()),
+        (usize_ty.clone(), raw(Mutability::Shared, &u8_ty)),
+        (raw(Mutability::Shared, &u8_ty), raw(Mutability::Mut, &u8_ty)),
+        (raw(Mutability::Shared, &u8_slice), raw(Mutability::Shared, &u8_ty)),
+        (sref(Mutability::Shared, &u8_ty), sref(Mutability::Mut, &u8_ty)),
+        (sref(Mutability::Mut, &u32_ty), sref(Mutability::Mut, &arr4_u8)),
+        (sref(Mutability::Shared, &u8_ty), sref(Mutability::Shared, &u16_ty)),
+        (sref(Mutability::Shared, &u8_slice), sref(Mutability::Shared, &u16_slice)),
+        (sref(Mutability::Shared, &box_u8), sref(Mutability::Shared, &usize_ty)),
+        (vec_u8, arr24_u8),
+        (box_u8, usize_ty),
+        (ov_u8, u16_ty),
+    ] {
+        assert!(
+            check_cast_types(CastKind::Transmute, &src, &dst, &dst).is_err(),
+            "expected transmute {src:?} -> {dst:?} to fail closed"
+        );
+    }
+}
+
+#[test]
 fn ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut() {
     let u8_ty = Ty::Int(IntTy {
         width: IntWidth::I8,

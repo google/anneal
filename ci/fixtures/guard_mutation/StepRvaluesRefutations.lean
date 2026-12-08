@@ -1056,17 +1056,47 @@ theorem refute_step_v2_offset_rhs_int_ty :
      | _ => False) :=
   trivial
 
-/-- Guard `step_v2_bits_transmute_same_width`: `CastKind::Transmute` executes
-only between an integer and a float of the same width (here `usize` and `f64`,
-which have the same size but are not admitted, are refused), while `u32` to
-`f32` reinterprets a signaling NaN bit pattern exactly. -/
+/-- Guard `step_v2_bits_transmute_same_width`: `CastKind::Transmute` refuses
+size-mismatched plain-data pairs (`u64` to `f32`) and pointer-to-integer
+pairs (`*const u8` to `usize`), while `u32` to `f32` reinterprets a signaling
+NaN bit pattern exactly. -/
 theorem refute_step_v2_bits_transmute_same_width :
-    isBitsTransmutePairV2 (.int .isize false) (.float .f64) = false ∧
     isBitsTransmutePairV2 (.int .i64 false) (.float .f32) = false ∧
+    isBitsTransmutePairV2 (.rawPtr .shared (.int .i8 false)) (.int .isize false) = false ∧
     evalBitsTransmuteV2 (.int .i32 false)
         (.scalar ⟨.i32, false, BitVec.ofNat 128 0x7f800001⟩) (.float .f32) =
       .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 0x7f800001⟩) :=
   ⟨rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_transmute_raw_ptr_const_to_mut`: `CastKind::Transmute`
+refuses `*const u8` to `*mut u8` mutability upgrades. -/
+theorem refute_step_v2_transmute_raw_ptr_const_to_mut :
+    isRawPtrTransmutePairV2 (.rawPtr .shared (.int .i8 false))
+        (.rawPtr .mut (.int .i8 false)) = false ∧
+    (match evalBitsTransmuteV2 (.rawPtr .shared (.int .i8 false))
+        (.ptr ⟨some 1, 0, .isize⟩) (.rawPtr .mut (.int .i8 false)) with
+     | .error .unsupported => True
+     | _ => False) :=
+  ⟨rfl, trivial⟩
+
+/-- Guard `step_v2_transmute_shared_ref_same_size`: `isSharedRefTransmutePairV2`
+refuses thin shared-reference transmutes across different pointee sizes and
+refuses mutable-reference transmutes. -/
+theorem refute_step_v2_transmute_shared_ref_same_size :
+    isSharedRefTransmutePairV2 (.ref .shared (.int .i8 false))
+        (.ref .shared (.int .i16 false)) = false ∧
+    isSharedRefTransmutePairV2 (.ref .mut (.int .i32 false))
+        (.ref .mut (.array (.int .i8 false) 4)) = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_transmute_shared_ref_valid_in_mem`: `evalTransmuteV2`
+re-validates the target shared reference with `refValidInMem`, faulting
+`.undefined` when `&u8` pointing at `2` is transmuted to `&bool`. -/
+theorem refute_step_v2_transmute_shared_ref_valid_in_mem :
+    let mem : MemoryState := rvMem [rvBuf [rvB 2]]
+    evalTransmuteV2 mem (.ref .shared rvU8Ty) (.ptr rvBufPtr)
+        (.ref .shared .bool) = .error .undefined :=
+  rfl
 
 /-- Guard `step_v2_ptr_metadata_raw_str_dst_ty`: `evalRvalueV2`
 `.unaryOp .ptrMetadata` on a raw `*const str` requires a `usize` destination

@@ -1460,8 +1460,9 @@ pub(crate) fn un_op(op: mir::UnOp) -> Result<ir::UnOp> {
 /// `PointerCoercion::Unsize` (rendered as `ir::CastKind::Unsize`;
 /// `ir::Body::try_new` admits only array-to-slice pointer/reference unsizing).
 /// `Transmute` is rendered as `ir::CastKind::Transmute`, which
-/// `ir::Body::try_new` admits only between an integer and a float of the same
-/// size. Pointer-expose, numeric float, and subtype casts stay refused
+/// `ir::Body::try_new` admits across equal-size plain data types, same-width
+/// raw pointers (excluding `*const` to `*mut`), and same-extent shared
+/// references. Pointer-expose, numeric float, and subtype casts stay refused
 /// exhaustively.
 ///
 /// Every other `PointerCoercion` is refused outright rather than normalized.

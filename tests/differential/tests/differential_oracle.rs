@@ -509,3 +509,5 @@ mod stage2_auth_probe;
 mod stage2_shrinker;
 #[path = "differential_oracle/static_closure_probes.rs"]
 mod static_closure_probes;
+#[path = "differential_oracle/transmute_probes.rs"]
+mod transmute_probes;

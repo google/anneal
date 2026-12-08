@@ -691,6 +691,56 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     {
         assert!(has(&f(n).direct_blockers, b), "{n}: {:?}", f(n).direct_blockers);
     }
+    let tm_src = r#"
+use core::mem::transmute;
+#[repr(C)] pub struct Words { pub lo: u16, pub hi: u16 }
+#[repr(u8)] #[derive(Copy, Clone)] pub enum Mode { A = 1, B = 2 }
+pub fn ok_tm_int(x: u32) -> i32 { unsafe { transmute(x) } }
+pub fn ok_tm_bytes_f32(b: [u8; 4]) -> f32 { unsafe { transmute(b) } }
+pub fn ok_tm_usize_f64(x: usize) -> f64 { unsafe { transmute(x) } }
+pub fn ok_tm_u8_bool(b: u8) -> bool { unsafe { transmute(b) } }
+pub fn ok_tm_u32_char(c: u32) -> char { unsafe { transmute(c) } }
+pub fn ok_tm_words_u32(w: Words) -> u32 { unsafe { transmute(w) } }
+pub fn ok_tm_enum_u8(m: Mode) -> u8 { unsafe { transmute(m) } }
+pub fn ok_tm_raw_ptr(p: *mut [u8]) -> *const str { unsafe { transmute(p) } }
+pub fn ok_tm_ref_bytes(r: &u32) -> &[u8; 4] { unsafe { transmute(r) } }
+pub fn ok_tm_ref_str(s: &[u8]) -> &str { unsafe { transmute(s) } }
+pub fn bad_tm_const_to_mut(p: *const u8) -> *mut u8 { unsafe { transmute(p) } }
+pub fn bad_tm_ref_mut(r: &mut u32) -> &mut [u8; 4] { unsafe { transmute(r) } }
+pub fn bad_tm_ref_size(r: &u8) -> &u16 { unsafe { transmute(r) } }
+pub fn bad_tm_vec(v: Vec<u8>) -> [u8; 24] { unsafe { transmute(v) } }
+"#;
+    let tm_rep = x.lib(tm_src, &["-Cpanic=abort"]);
+    let tm_get = |n: &str| tm_rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
+    for n in [
+        "ok_tm_int",
+        "ok_tm_bytes_f32",
+        "ok_tm_usize_f64",
+        "ok_tm_u8_bool",
+        "ok_tm_u32_char",
+        "ok_tm_words_u32",
+        "ok_tm_enum_u8",
+        "ok_tm_raw_ptr",
+        "ok_tm_ref_bytes",
+        "ok_tm_ref_str",
+    ] {
+        assert!(tm_get(n).direct_blockers.is_empty(), "{n}: {:?}", tm_get(n).direct_blockers);
+        assert!(
+            tm_get(n)
+                .unsafe_ops
+                .iter()
+                .any(|o| o.construct_id == "cast_transmute_int_float_bits_v2"),
+            "{n}: {:?}",
+            tm_get(n).unsafe_ops
+        );
+    }
+    for n in ["bad_tm_const_to_mut", "bad_tm_ref_mut", "bad_tm_ref_size", "bad_tm_vec"] {
+        assert!(
+            has(&tm_get(n).direct_blockers, "cast_transmute_and_box_as_raw_ptr"),
+            "{n}: {:?}",
+            tm_get(n).direct_blockers
+        );
+    }
 }
 
 #[test]

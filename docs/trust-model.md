@@ -807,18 +807,23 @@ checks that `tcx.layout_of` gives each float type the size and alignment of
 that integer. The model executes only the operations that never interpret the
 bits, and each one preserves them exactly: moves, copies, reads and writes
 through admitted pointers, fields of admitted aggregates, constants (whose
-literal is the compiler's exact bit pattern), and `CastKind::Transmute`
-between a float and an integer of the same size (`u32`/`i32` and `f32`,
-`u64`/`i64` and `f64`), which `evalBitsTransmuteV2` defines as encoding the
-operand's bytes and decoding them at the target type.
+literal is the compiler's exact bit pattern), and `CastKind::Transmute` across
+equal-size layout-verified plain data types (primitives, floats, `NonZero`,
+`char`, `Ordering`, fieldless and payload enums, addressable `Option`, arrays,
+and structs), same-width raw pointers (excluding `*const` to `*mut`), and
+same-extent shared references (re-validating the target reference with
+`refValidInMem`), which `evalBitsTransmuteV2` and `evalTransmuteV2` define as
+encoding the operand's bytes and decoding them at the target type (faulting
+`.undefined` on uninitialized padding or invalid target bit patterns).
 
-Every operation that does interpret the bits stays refused, both in capture
+Every operation that does interpret float bits stays refused, both in capture
 and in Lean (`isPrimitiveReadableTy` and `isIntLikeTy` reject `MirTy.float`):
 float arithmetic and negation, comparisons, `as` casts to or from integers and
-between float types, every other transmute, float intrinsics, and calls such
-as `f32::to_bits`. Rounding modes, NaN payload propagation, and the
-nondeterministic NaN results that Rust allows for arithmetic are therefore
-never modeled, so no proof can depend on them. `f16` and `f128` stay refused.
+between float types, pointer-integer/heap-handle/mutable-reference transmutes,
+float intrinsics, and calls such as `f32::to_bits`. Rounding modes, NaN
+payload propagation, and the nondeterministic NaN results that Rust allows for
+arithmetic are therefore never modeled, so no proof can depend on them. `f16`
+and `f128` stay refused.
 
 ### Sysroot calls that run a captured callee (`callVia`)
 
