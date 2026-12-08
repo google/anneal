@@ -36,9 +36,10 @@ Operational semantics for modeled `core` operations (`CoreCallOp` additions)
 aligned with pinned `rustc` (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 - `core::ops::Index` / `IndexMut` for `Range<usize>` and `RangeFrom<usize>`
 - `core::num` scalar methods (`is_multiple_of`, `next_multiple_of`, `div_ceil`,
-  `checked_{add,mul,sub,shl}`, `saturating_add`, `wrapping_{shl,shr}`,
-  `leading_zeros`, `count_ones`, `trailing_zeros`, `next_power_of_two`,
-  `is_power_of_two`, `overflowing_{add,sub,mul}`) and
+  `checked_{add,mul,sub,shl}`, `saturating_{add,sub,mul}`, `wrapping_{shl,shr}`,
+  `rotate_{left,right}`, `leading_zeros`, `count_ones`, `trailing_zeros`,
+  `count_zeros`, `swap_bytes`, `reverse_bits`, `{to,from}_{le,be}`,
+  `next_power_of_two`, `is_power_of_two`, `overflowing_{add,sub,mul}`) and
   `core::num::NonZero::{get, new, new_unchecked}`
 - `core::cmp::{min, max}` and `PartialEq::{eq, ne}` on `()` and `&int`
 - `core::default::Default::default` on primitive integers and `bool`
@@ -124,6 +125,42 @@ noncomputable def trailingZerosFrom (bits : Nat) : Nat → Nat
   | n + 1 =>
     if Nat.beq (Nat.land bits 1) 1 then 0
     else 1 + trailingZerosFrom (Nat.shiftRight bits 1) n
+
+/-- Reverse the lowest `n` bits of `bits`, accumulating into `acc`. Mirrors
+`reverse_bits` in `library/core/src/num/uint_macros.rs` and
+`library/core/src/num/int_macros.rs` (`rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "pub const fn reverse_bits(self) -> Self {
+>     intrinsics::bitreverse(self)
+> }" -/
+noncomputable def reverseBitsFrom (bits acc : Nat) : Nat → Nat
+  | 0 => acc
+  | n + 1 =>
+    reverseBitsFrom (Nat.shiftRight bits 1)
+      (Nat.lor (Nat.shiftLeft acc 1) (Nat.land bits 1)) n
+
+/-- Reverse the byte order of the `w.byteSize` two's-complement bytes of
+`bits`. Mirrors `swap_bytes` in `library/core/src/num/uint_macros.rs` and
+`library/core/src/num/int_macros.rs` (`rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "pub const fn swap_bytes(self) -> Self {
+>     intrinsics::bswap(self)
+> }" -/
+noncomputable def swapBytesBits (w : IntWidth) (bits : Nat) : Nat :=
+  decodeUInt .big (encodeUInt .little w.byteSize bits)
+
+/-- Convert the `w.byteSize` two's-complement bytes of `bits` between
+`targetEndian` and `requestedEndian` (identity when they match, byte-swapped
+when they differ). Mirrors `{to,from}_{le,be}` in
+`library/core/src/num/uint_macros.rs` and `library/core/src/num/int_macros.rs`
+(`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
+noncomputable def convertEndianBits (targetEndian requestedEndian : TargetEndian)
+    (w : IntWidth) (bits : Nat) : Nat :=
+  match targetEndian, requestedEndian with
+  | .little, .little | .big, .big => bits
+  | .little, .big | .big, .little => swapBytesBits w bits
 
 /-- Compute `self.next_power_of_two()` on unsigned `w`-bit `bits`, failing
 closed via `corePanicTrap` when `bits > 2^(w.bitWidth - 1)` (where `core`
@@ -861,6 +898,24 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match saturateScalar w s (decodeScalar lSv + decodeScalar rSv) with
       | .error k => .error k
       | .ok sv => .ok (.scalar sv, m)
+  | .numSaturatingSub w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) || !(s == rs) ||
+        !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      match saturateScalar w s (decodeScalar lSv - decodeScalar rSv) with
+      | .error k => .error k
+      | .ok sv => .ok (.scalar sv, m)
+  | .numSaturatingMul w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) || !(s == rs) ||
+        !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      match saturateScalar w s (decodeScalar lSv * decodeScalar rSv) with
+      | .error k => .error k
+      | .ok sv => .ok (.scalar sv, m)
   | .numWrappingShl w s,
       [(.int lw ls, .scalar lSv), (.int .i32 false, .scalar rSv)] =>
     if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
@@ -927,6 +982,56 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       let bits := (truncateBits w lSv.bits).toNat
       let count := trailingZerosFrom bits w.bitWidth
       .ok (.scalar ⟨.i32, false, truncateBits .i32 (BitVec.ofNat 128 count)⟩, m)
+  | .numCountZeros w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) ||
+        !MirTy.beq dstTy (.int .i32 false) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let count := w.bitWidth - countOnesFrom bits w.bitWidth
+      .ok (.scalar ⟨.i32, false, truncateBits .i32 (BitVec.ofNat 128 count)⟩, m)
+  | .numSwapBytes w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let swapped := swapBytesBits w bits
+      .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 swapped)⟩, m)
+  | .numReverseBits w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let rev := reverseBitsFrom bits 0 w.bitWidth
+      .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 rev)⟩, m)
+  | .numToLe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .little w bits
+      .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 conv)⟩, m)
+  | .numFromLe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .little w bits
+      .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 conv)⟩, m)
+  | .numToBe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .big w bits
+      .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 conv)⟩, m)
+  | .numFromBe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .big w bits
+      .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 conv)⟩, m)
   | .numNextPowerOfTwo w s, [(.int lw ls, .scalar lSv)] =>
     if s || ls || !IntWidth.beq w lw || !MirTy.beq dstTy (.int w false) then
       .error .unsupported

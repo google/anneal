@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       f45d01438960c1c80624605fb8169ccb84427d377c8440026329bd0ad9f544d9 -->
+       e37ae710548b959d690c5bd0913ea9f62ca6711c0500458b533f672b719e30ac -->
 
 # Anneal Semantics Profile Card
 
@@ -40,7 +40,7 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `f45d01438960c1c80624605fb8169ccb84427d377c8440026329bd0ad9f544d9` |
+| Canonical Content Hash (`SHA-256`) | `e37ae710548b959d690c5bd0913ea9f62ca6711c0500458b533f672b719e30ac` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
@@ -76,7 +76,7 @@ construct-by-construct support tables.
 | **Target ABI** | 64-bit little-endian scalar model (`pointerWidthBits = 64`) | 64-bit little-endian natural-alignment ABI (`1, 2, 4, 8, 16` for `i8`..`i128`, `8` for `isize`/ptrs; `rustc` struct layouts) |
 | **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds single-level `&T`/`&mut T`/`*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `core::num::NonZero<Int>` (primitive integer payloads only, excluding `NonZero<char>`), `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, bounded intra-body `&&T`/`& &mut T` |
 | **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (refuses bodies mixing refs and non-`FakeForPtrMetadata` raw pointers) |
-| **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds `CoreCallOp` (`87` closed `core`/`alloc` contracts), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `Drop` glue, `--panic abort` safe aborts |
+| **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds `CoreCallOp` (`96` closed `core`/`alloc` contracts), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `Drop` glue, `--panic abort` safe aborts |
 | **Correspondence status** | **Locked in Pass 2:** `25` locked `lean-miri` claims; **kernel-replayed (unlocked statements):** `39` MiniRust theorems (`58` spec anchors) | **Unlocked / domain-relativized:** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); no universal locked claim yet |
 
 ### Extracted `Trusted.MirAst` & `Trusted.MirModel` Surface
@@ -97,7 +97,7 @@ and `trusted/lean/Trusted/MirModel.lean`:
 | `StatementKind` | 6 | `assign`, `storageLive`, `storageDead`, `nop`, `placeMention`, `unsupported` |
 | `AssertKind` | 8 | `overflow`, `overflowNeg`, `divByZero`, `remByZero`, `boundsCheck`, `misalignedPtrDeref`, `nullPtrDeref`, `unsupported` |
 | `TerminatorKind` | 13 | `goto`, `switchInt`, `return_`, `unreachable`, `unwindResume`, `assert`, `call`, `coreCall`, `sysrootCall`, `callNe`, `callVia`, `drop`, `unsupported` |
-| `CoreCallOp` | 87 | `sliceLen`, `sliceGetUncheckedRangeTo`, `sliceGetUncheckedRangeFrom`, `sliceGetUncheckedRange`, `sliceGetUncheckedIndex`, `sliceIndexRange`, `sliceIndexRangeFrom`, `sliceIsEmpty`, `sliceSplitAt`, `numIsMultipleOf`, `numNextMultipleOf`, `numDivCeil`, `numCheckedAdd`, `numCheckedMul`, `numCheckedSub`, `numCheckedShl`, `numSaturatingAdd`, `numWrappingShl`, `numWrappingShr`, `numRotateLeft`, `numRotateRight`, `numLeadingZeros`, `numCountOnes`, `numTrailingZeros`, `numNextPowerOfTwo`, `numIsPowerOfTwo`, `numOverflowingAdd`, `numOverflowingSub`, `numOverflowingMul`, `nonZeroGet`, `nonZeroNew`, `nonZeroNewUnchecked`, `cmpMin`, `cmpMax`, `memReplace`, `memSizeOf`, `memZeroed`, `memSizeOfVal`, `strAsBytes`, `ptrCast`, `optionIsSome`, `optionIsNone`, `optionTake`, `optionUnwrap`, `tryBranchResult`, `tryBranchOption`, `fromResidualResult`, `fromResidualOption`, `defaultVal`, `refIntPartialEq`, `refIntOrdCmp`, `unitPartialEq`, `ptrAdd`, `ptrIsNull`, `ptrIsAligned`, `ptrReadUnaligned`, `ptrWriteUnaligned`, `ptrCopyNonoverlapping`, `ptrCopyFromNonoverlapping`, `nonNullNewUnchecked`, `usizeUncheckedSub`, `intToLeBytes`, `intFromLeBytes`, `intToBeBytes`, `intFromBeBytes`, `intToNeBytes`, `intFromNeBytes`, `arrayEq`, `panicAbort`, `vecNew`, `vecWithCapacity`, `vecLen`, `vecPush`, `vecResize`, `vecExtendFromSlice`, `vecIndex`, `vecIndexMut`, `vecDeref`, `vecDerefMut`, `vecReserve`, `boxFromVec`, `boxDeref`, `boxDerefMut`, `boxClone`, `boxNew`, `partialEqNe`, `scalarClone` |
+| `CoreCallOp` | 96 | `sliceLen`, `sliceGetUncheckedRangeTo`, `sliceGetUncheckedRangeFrom`, `sliceGetUncheckedRange`, `sliceGetUncheckedIndex`, `sliceIndexRange`, `sliceIndexRangeFrom`, `sliceIsEmpty`, `sliceSplitAt`, `numIsMultipleOf`, `numNextMultipleOf`, `numDivCeil`, `numCheckedAdd`, `numCheckedMul`, `numCheckedSub`, `numCheckedShl`, `numSaturatingAdd`, `numSaturatingSub`, `numSaturatingMul`, `numWrappingShl`, `numWrappingShr`, `numRotateLeft`, `numRotateRight`, `numLeadingZeros`, `numCountOnes`, `numTrailingZeros`, `numCountZeros`, `numSwapBytes`, `numReverseBits`, `numToLe`, `numFromLe`, `numToBe`, `numFromBe`, `numNextPowerOfTwo`, `numIsPowerOfTwo`, `numOverflowingAdd`, `numOverflowingSub`, `numOverflowingMul`, `nonZeroGet`, `nonZeroNew`, `nonZeroNewUnchecked`, `cmpMin`, `cmpMax`, `memReplace`, `memSizeOf`, `memZeroed`, `memSizeOfVal`, `strAsBytes`, `ptrCast`, `optionIsSome`, `optionIsNone`, `optionTake`, `optionUnwrap`, `tryBranchResult`, `tryBranchOption`, `fromResidualResult`, `fromResidualOption`, `defaultVal`, `refIntPartialEq`, `refIntOrdCmp`, `unitPartialEq`, `ptrAdd`, `ptrIsNull`, `ptrIsAligned`, `ptrReadUnaligned`, `ptrWriteUnaligned`, `ptrCopyNonoverlapping`, `ptrCopyFromNonoverlapping`, `nonNullNewUnchecked`, `usizeUncheckedSub`, `intToLeBytes`, `intFromLeBytes`, `intToBeBytes`, `intFromBeBytes`, `intToNeBytes`, `intFromNeBytes`, `arrayEq`, `panicAbort`, `vecNew`, `vecWithCapacity`, `vecLen`, `vecPush`, `vecResize`, `vecExtendFromSlice`, `vecIndex`, `vecIndexMut`, `vecDeref`, `vecDerefMut`, `vecReserve`, `boxFromVec`, `boxDeref`, `boxDerefMut`, `boxClone`, `boxNew`, `partialEqNe`, `scalarClone` |
 
 ## 3. Memory Model, Provenance, and Aliasing Status
 

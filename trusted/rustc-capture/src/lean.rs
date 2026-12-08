@@ -785,6 +785,16 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             ity.width.lean_name(),
             ity.signed
         ),
+        CoreCallOp::NumSaturatingSub(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numSaturatingSub Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumSaturatingMul(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numSaturatingMul Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
         CoreCallOp::NumWrappingShl(ity) => format!(
             "(Trusted.MirAst.CoreCallOp.numWrappingShl Trusted.MirAst.IntWidth.{} {})",
             ity.width.lean_name(),
@@ -817,6 +827,41 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         ),
         CoreCallOp::NumTrailingZeros(ity) => format!(
             "(Trusted.MirAst.CoreCallOp.numTrailingZeros Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumCountZeros(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numCountZeros Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumSwapBytes(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numSwapBytes Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumReverseBits(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numReverseBits Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumToLe(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numToLe Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumFromLe(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numFromLe Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumToBe(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numToBe Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumFromBe(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numFromBe Trusted.MirAst.IntWidth.{} {})",
             ity.width.lean_name(),
             ity.signed
         ),

@@ -1085,6 +1085,18 @@ reason = "tier1_candidate"
 note = "Partially modeled (unsigned u32/u64/usize, by-value) in Anneal.Stdlib.Num; not yet bridged to captured core MIR."
 
 [[excluded]]
+lean_ctor = "numSaturatingSub"
+rust_variant = "NumSaturatingSub"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numSaturatingMul"
+rust_variant = "NumSaturatingMul"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
 lean_ctor = "numWrappingShl"
 rust_variant = "NumWrappingShl"
 reason = "tier1_candidate"
@@ -1105,6 +1117,48 @@ note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
 [[excluded]]
 lean_ctor = "numRotateRight"
 rust_variant = "NumRotateRight"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numCountZeros"
+rust_variant = "NumCountZeros"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numSwapBytes"
+rust_variant = "NumSwapBytes"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numReverseBits"
+rust_variant = "NumReverseBits"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numToLe"
+rust_variant = "NumToLe"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numFromLe"
+rust_variant = "NumFromLe"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numToBe"
+rust_variant = "NumToBe"
+reason = "tier1_candidate"
+note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "numFromBe"
+rust_variant = "NumFromBe"
 reason = "tier1_candidate"
 note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
 

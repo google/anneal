@@ -187,8 +187,10 @@ Every other external `Call` remains `.unsupported`.
 - `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIsEmpty`, `.sliceSplitAt`,
   `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
-  `.numWrappingShl`, `.numWrappingShr`, `.numRotateLeft`, `.numRotateRight`,
-  `.numLeadingZeros`, `.numCountOnes`, `.numTrailingZeros`,
+  `.numSaturatingSub`, `.numSaturatingMul`, `.numWrappingShl`,
+  `.numWrappingShr`, `.numRotateLeft`, `.numRotateRight`, `.numLeadingZeros`,
+  `.numCountOnes`, `.numTrailingZeros`, `.numCountZeros`, `.numSwapBytes`,
+  `.numReverseBits`, `.numToLe`, `.numFromLe`, `.numToBe`, `.numFromBe`,
   `.numNextPowerOfTwo`, `.numIsPowerOfTwo`,
   `.numOverflowingAdd`, `.numOverflowingSub`, `.numOverflowingMul`,
   `.nonZeroGet`, `.nonZeroNew`, `.nonZeroNewUnchecked`, `.cmpMin`, `.cmpMax`,
@@ -267,6 +269,8 @@ inductive CoreCallOp where
   | numCheckedSub (width : IntWidth) (signed : Bool)
   | numCheckedShl (width : IntWidth) (signed : Bool)
   | numSaturatingAdd (width : IntWidth) (signed : Bool)
+  | numSaturatingSub (width : IntWidth) (signed : Bool)
+  | numSaturatingMul (width : IntWidth) (signed : Bool)
   | numWrappingShl (width : IntWidth) (signed : Bool)
   | numWrappingShr (width : IntWidth) (signed : Bool)
   | numRotateLeft (width : IntWidth) (signed : Bool)
@@ -274,6 +278,13 @@ inductive CoreCallOp where
   | numLeadingZeros (width : IntWidth) (signed : Bool)
   | numCountOnes (width : IntWidth) (signed : Bool)
   | numTrailingZeros (width : IntWidth) (signed : Bool)
+  | numCountZeros (width : IntWidth) (signed : Bool)
+  | numSwapBytes (width : IntWidth) (signed : Bool)
+  | numReverseBits (width : IntWidth) (signed : Bool)
+  | numToLe (width : IntWidth) (signed : Bool)
+  | numFromLe (width : IntWidth) (signed : Bool)
+  | numToBe (width : IntWidth) (signed : Bool)
+  | numFromBe (width : IntWidth) (signed : Bool)
   | numNextPowerOfTwo (width : IntWidth) (signed : Bool)
   | numIsPowerOfTwo (width : IntWidth)
   | numOverflowingAdd (width : IntWidth) (signed : Bool)

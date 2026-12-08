@@ -1710,9 +1710,89 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         (
             "num_rotate_left_wrong_arity",
             u128_ty.clone(),
-            vec![u128_ty],
+            vec![u128_ty.clone()],
             CoreCallOp::NumRotateLeft(u128_ity),
         ),
+    ] {
+        assert_invalid_call(label, dst_ty, args, op);
+    }
+
+    // `<int>::{saturating_sub, saturating_mul}(self: int, rhs: int) -> int`,
+    // `<int>::count_zeros(self: int) -> u32`, and
+    // `<int>::{swap_bytes, reverse_bits, to_le, from_le, to_be, from_be}(self: int) -> int`.
+    for (ty, ity) in [
+        (u8_ty(), IntTy { width: IntWidth::I8, signed: false }),
+        (u32_ty(), u32_ity),
+        (u128_ty.clone(), u128_ity),
+        (i16_ty.clone(), i16_ity),
+        (usize_ty(), IntTy { width: IntWidth::Isize, signed: false }),
+        (Ty::Int(isize_ity), isize_ity),
+    ] {
+        for op in [CoreCallOp::NumSaturatingSub(ity), CoreCallOp::NumSaturatingMul(ity)] {
+            assert!(call_body(ty.clone(), vec![ty.clone(), ty.clone()], op).is_ok());
+        }
+        assert!(call_body(u32_ty(), vec![ty.clone()], CoreCallOp::NumCountZeros(ity)).is_ok());
+        for op in [
+            CoreCallOp::NumSwapBytes(ity),
+            CoreCallOp::NumReverseBits(ity),
+            CoreCallOp::NumToLe(ity),
+            CoreCallOp::NumFromLe(ity),
+            CoreCallOp::NumToBe(ity),
+            CoreCallOp::NumFromBe(ity),
+        ] {
+            assert!(call_body(ty.clone(), vec![ty.clone()], op).is_ok());
+        }
+    }
+    for (label, dst_ty, args, op) in [
+        (
+            "num_saturating_sub_rhs_mismatch",
+            i16_ty.clone(),
+            vec![i16_ty.clone(), u32_ty()],
+            CoreCallOp::NumSaturatingSub(i16_ity),
+        ),
+        (
+            "num_saturating_mul_wrong_dst",
+            u32_ty(),
+            vec![i16_ty.clone(), i16_ty.clone()],
+            CoreCallOp::NumSaturatingMul(i16_ity),
+        ),
+        (
+            "num_saturating_mul_wrong_arity",
+            u128_ty.clone(),
+            vec![u128_ty.clone()],
+            CoreCallOp::NumSaturatingMul(u128_ity),
+        ),
+        (
+            "num_count_zeros_wrong_dst",
+            i16_ty.clone(),
+            vec![i16_ty.clone()],
+            CoreCallOp::NumCountZeros(i16_ity),
+        ),
+        (
+            "num_count_zeros_signed_dst",
+            Ty::Int(i32_ity),
+            vec![i16_ty.clone()],
+            CoreCallOp::NumCountZeros(i16_ity),
+        ),
+        (
+            "num_swap_bytes_wrong_dst",
+            u32_ty(),
+            vec![i16_ty.clone()],
+            CoreCallOp::NumSwapBytes(i16_ity),
+        ),
+        (
+            "num_reverse_bits_wrong_arg",
+            i16_ty.clone(),
+            vec![u32_ty()],
+            CoreCallOp::NumReverseBits(i16_ity),
+        ),
+        (
+            "num_to_le_wrong_arity",
+            u128_ty.clone(),
+            vec![u128_ty.clone(), u128_ty.clone()],
+            CoreCallOp::NumToLe(u128_ity),
+        ),
+        ("num_from_be_wrong_dst", u32_ty(), vec![u128_ty], CoreCallOp::NumFromBe(u128_ity)),
     ] {
         assert_invalid_call(label, dst_ty, args, op);
     }

@@ -2387,9 +2387,12 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
               | .numCheckedAdd _ _ | .numCheckedMul _ _
               | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
+              | .numSaturatingSub _ _ | .numSaturatingMul _ _
               | .numWrappingShl _ _ | .numWrappingShr _ _
               | .numRotateLeft _ _ | .numRotateRight _ _ | .numLeadingZeros _ _
-              | .numCountOnes _ _ | .numTrailingZeros _ _
+              | .numCountOnes _ _ | .numTrailingZeros _ _ | .numCountZeros _ _
+              | .numSwapBytes _ _ | .numReverseBits _ _ | .numToLe _ _
+              | .numFromLe _ _ | .numToBe _ _ | .numFromBe _ _
               | .numNextPowerOfTwo _ _ | .numIsPowerOfTwo _ | .numOverflowingAdd _ _
               | .numOverflowingSub _ _ | .numOverflowingMul _ _
               | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _

@@ -574,7 +574,7 @@ pub fn id(x: u64) -> u64 { x }
         call_bin.command().args(["--crate-type=bin", "--select=caller"]).output().unwrap();
     assert!(call_out.status.success(), "{call_out:?}");
 
-    let unsupported_call = b"pub fn caller(x: u64) -> u64 { x.swap_bytes() }\nfn main() {}\n";
+    let unsupported_call = b"pub fn caller(x: u64) -> u32 { x.leading_ones() }\nfn main() {}\n";
     let unsup_bin = Capture::new(unsupported_call);
     let unsup_out =
         unsup_bin.command().args(["--crate-type=bin", "--select=caller"]).output().unwrap();

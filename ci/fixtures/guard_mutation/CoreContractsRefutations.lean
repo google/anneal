@@ -1035,4 +1035,76 @@ theorem refute_core_contracts_num_rotate :
       .ok (.scalar ⟨.i16, true, BitVec.ofNat 128 0xc000⟩, MemoryState.empty) :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guards `core_contracts_num_saturating_sub_clamps` and
+`core_contracts_num_saturating_mul_clamps`: saturating subtraction and
+multiplication clamp to `[min, max]` across signed/unsigned widths including
+`i128::MIN * -1`. -/
+theorem refute_core_contracts_num_saturating_sub_mul :
+    let u8Ty : MirTy := .int .i8 false
+    let i8Ty : MirTy := .int .i8 true
+    let i128Ty : MirTy := .int .i128 true
+    let i128Min : ScalarVal :=
+      ⟨.i128, true, BitVec.ofNat 128 170141183460469231731687303715884105728⟩
+    let i128Max : ScalarVal :=
+      ⟨.i128, true, BitVec.ofNat 128 170141183460469231731687303715884105727⟩
+    let i128NegOne : ScalarVal :=
+      ⟨.i128, true, BitVec.ofNat 128 340282366920938463463374607431768211455⟩
+    execCoreContractOp MemoryState.empty (.numSaturatingSub .i8 false)
+      [(u8Ty, .scalar ⟨.i8, false, BitVec.ofNat 128 0⟩),
+       (u8Ty, .scalar ⟨.i8, false, BitVec.ofNat 128 1⟩)] u8Ty =
+      .ok (.scalar ⟨.i8, false, BitVec.ofNat 128 0⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numSaturatingSub .i8 true)
+      [(i8Ty, .scalar ⟨.i8, true, BitVec.ofNat 128 0x80⟩),
+       (i8Ty, .scalar ⟨.i8, true, BitVec.ofNat 128 1⟩)] i8Ty =
+      .ok (.scalar ⟨.i8, true, BitVec.ofNat 128 0x80⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numSaturatingMul .i8 true)
+      [(i8Ty, .scalar ⟨.i8, true, BitVec.ofNat 128 0x80⟩),
+       (i8Ty, .scalar ⟨.i8, true, BitVec.ofNat 128 0xff⟩)] i8Ty =
+      .ok (.scalar ⟨.i8, true, BitVec.ofNat 128 0x7f⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numSaturatingMul .i128 true)
+      [(i128Ty, .scalar i128Min), (i128Ty, .scalar i128NegOne)] i128Ty =
+      .ok (.scalar i128Max, MemoryState.empty) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_contracts_num_count_zeros_complement`,
+`core_contracts_num_swap_bytes_reverses`,
+`core_contracts_num_reverse_bits_reverses`, and endian conversion guards:
+`count_zeros` counts zero bits (`w.bitWidth - countOnesFrom`), `swap_bytes`
+reverses bytes, `reverse_bits` reverses bits, `{to,from}_le` is identity on
+little-endian, and `{to,from}_be` byte-swaps on little-endian. -/
+theorem refute_core_contracts_num_endian_bits :
+    let u8Ty : MirTy := .int .i8 false
+    let i8Ty : MirTy := .int .i8 true
+    let u16Ty : MirTy := .int .i16 false
+    let i16Ty : MirTy := .int .i16 true
+    let u32Ty : MirTy := .int .i32 false
+    execCoreContractOp MemoryState.empty (.numCountZeros .i8 false)
+      [(u8Ty, .scalar ⟨.i8, false, BitVec.ofNat 128 0⟩)] u32Ty =
+      .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 8⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numSwapBytes .i16 false)
+      [(u16Ty, .scalar ⟨.i16, false, BitVec.ofNat 128 0x1234⟩)] u16Ty =
+      .ok (.scalar ⟨.i16, false, BitVec.ofNat 128 0x3412⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numSwapBytes .i16 true)
+      [(i16Ty, .scalar ⟨.i16, true, BitVec.ofNat 128 0xfffe⟩)] i16Ty =
+      .ok (.scalar ⟨.i16, true, BitVec.ofNat 128 0xfeff⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numReverseBits .i8 false)
+      [(u8Ty, .scalar ⟨.i8, false, BitVec.ofNat 128 0xb1⟩)] u8Ty =
+      .ok (.scalar ⟨.i8, false, BitVec.ofNat 128 0x8d⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numReverseBits .i8 true)
+      [(i8Ty, .scalar ⟨.i8, true, BitVec.ofNat 128 0x01⟩)] i8Ty =
+      .ok (.scalar ⟨.i8, true, BitVec.ofNat 128 0x80⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numToLe .i16 false)
+      [(u16Ty, .scalar ⟨.i16, false, BitVec.ofNat 128 0x1234⟩)] u16Ty =
+      .ok (.scalar ⟨.i16, false, BitVec.ofNat 128 0x1234⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numFromLe .i16 false)
+      [(u16Ty, .scalar ⟨.i16, false, BitVec.ofNat 128 0x1234⟩)] u16Ty =
+      .ok (.scalar ⟨.i16, false, BitVec.ofNat 128 0x1234⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numToBe .i16 false)
+      [(u16Ty, .scalar ⟨.i16, false, BitVec.ofNat 128 0x1234⟩)] u16Ty =
+      .ok (.scalar ⟨.i16, false, BitVec.ofNat 128 0x3412⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numFromBe .i16 false)
+      [(u16Ty, .scalar ⟨.i16, false, BitVec.ofNat 128 0x3412⟩)] u16Ty =
+      .ok (.scalar ⟨.i16, false, BitVec.ofNat 128 0x1234⟩, MemoryState.empty) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

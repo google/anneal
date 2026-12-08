@@ -66,10 +66,13 @@ private theorem execCoreCallOpWithMemOutcome_of_pure {m : MemoryState}
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
-  | numCheckedShl _ _ | numSaturatingAdd _ _ | numWrappingShl _ _
+  | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _
+  | numSaturatingMul _ _ | numWrappingShl _ _
   | numWrappingShr _ _ | numRotateLeft _ _ | numRotateRight _ _
   | numLeadingZeros _ _ | numCountOnes _ _
-  | numTrailingZeros _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
+  | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
+  | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
+  | numFromBe _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _ | memZeroed _ | memSizeOfVal _ | strAsBytes | ptrCast _
   | optionIsSome _ | optionIsNone _ | optionTake _ | optionUnwrap _
@@ -100,10 +103,13 @@ private theorem coreCallOperandsAdmittedV2_of_symSupported
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
-  | numCheckedShl _ _ | numSaturatingAdd _ _ | numWrappingShl _ _
+  | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _
+  | numSaturatingMul _ _ | numWrappingShl _ _
   | numWrappingShr _ _ | numRotateLeft _ _ | numRotateRight _ _
   | numLeadingZeros _ _ | numCountOnes _ _
-  | numTrailingZeros _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
+  | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
+  | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
+  | numFromBe _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _ | memZeroed _ | memSizeOfVal _ | strAsBytes | ptrCast _
   | optionIsSome _ | optionIsNone _ | optionTake _ | optionUnwrap _

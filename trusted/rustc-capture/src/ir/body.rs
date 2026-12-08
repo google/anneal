@@ -2047,8 +2047,12 @@ impl Body {
                                     == Ty::Option {
                                         elem: Box::new(Ty::Int(*ity)),
                                     } => {}
-                        (CoreCallOp::NumSaturatingAdd(ity), [l_ty, r_ty])
-                            if *l_ty == Ty::Int(*ity)
+                        (
+                            CoreCallOp::NumSaturatingAdd(ity)
+                            | CoreCallOp::NumSaturatingSub(ity)
+                            | CoreCallOp::NumSaturatingMul(ity),
+                            [l_ty, r_ty],
+                        ) if *l_ty == Ty::Int(*ity)
                             && *r_ty == Ty::Int(*ity)
                             && dst_ty == Ty::Int(*ity) => {}
                         (
@@ -2067,7 +2071,8 @@ impl Body {
                         (
                             CoreCallOp::NumLeadingZeros(ity)
                             | CoreCallOp::NumCountOnes(ity)
-                            | CoreCallOp::NumTrailingZeros(ity),
+                            | CoreCallOp::NumTrailingZeros(ity)
+                            | CoreCallOp::NumCountZeros(ity),
                             [l_ty],
                         ) if *l_ty == Ty::Int(*ity)
                             && dst_ty
@@ -2075,6 +2080,15 @@ impl Body {
                                     width: IntWidth::I32,
                                     signed: false,
                                 }) => {}
+                        (
+                            CoreCallOp::NumSwapBytes(ity)
+                            | CoreCallOp::NumReverseBits(ity)
+                            | CoreCallOp::NumToLe(ity)
+                            | CoreCallOp::NumFromLe(ity)
+                            | CoreCallOp::NumToBe(ity)
+                            | CoreCallOp::NumFromBe(ity),
+                            [l_ty],
+                        ) if *l_ty == Ty::Int(*ity) && dst_ty == Ty::Int(*ity) => {}
                         (CoreCallOp::NumNextPowerOfTwo(ity), [l_ty])
                             if !ity.signed
                                 && *l_ty == Ty::Int(*ity)
@@ -3181,6 +3195,8 @@ impl Body {
                         | CoreCallOp::NumCheckedSub(_)
                         | CoreCallOp::NumCheckedShl(_)
                         | CoreCallOp::NumSaturatingAdd(_)
+                        | CoreCallOp::NumSaturatingSub(_)
+                        | CoreCallOp::NumSaturatingMul(_)
                         | CoreCallOp::NumWrappingShl(_)
                         | CoreCallOp::NumWrappingShr(_)
                         | CoreCallOp::NumRotateLeft(_)
@@ -3188,6 +3204,13 @@ impl Body {
                         | CoreCallOp::NumLeadingZeros(_)
                         | CoreCallOp::NumCountOnes(_)
                         | CoreCallOp::NumTrailingZeros(_)
+                        | CoreCallOp::NumCountZeros(_)
+                        | CoreCallOp::NumSwapBytes(_)
+                        | CoreCallOp::NumReverseBits(_)
+                        | CoreCallOp::NumToLe(_)
+                        | CoreCallOp::NumFromLe(_)
+                        | CoreCallOp::NumToBe(_)
+                        | CoreCallOp::NumFromBe(_)
                         | CoreCallOp::NumNextPowerOfTwo(_)
                         | CoreCallOp::NumIsPowerOfTwo(_)
                         | CoreCallOp::NonZeroGet(_)

@@ -1228,3 +1228,233 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_contracts_num_rotate"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_saturating_sub_clamps"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numSaturatingSub clamps signed and unsigned underflow/overflow to [min, max]"
+anchor = """
+  | .numSaturatingSub w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) || !(s == rs) ||
+        !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      match saturateScalar w s (decodeScalar lSv - decodeScalar rSv) with
+      | .error k => .error k
+      | .ok sv => .ok (.scalar sv, m)"""
+replacement = """
+  | .numSaturatingSub w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) || !(s == rs) ||
+        !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      match truncateScalar w s (decodeScalar lSv - decodeScalar rSv) with
+      | .error k => .error k
+      | .ok (sv, _) => .ok (.scalar sv, m)"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_saturating_sub_mul"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_saturating_mul_clamps"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numSaturatingMul clamps signed and unsigned products (including iN::MIN * -1) to [min, max]"
+anchor = """
+  | .numSaturatingMul w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) || !(s == rs) ||
+        !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      match saturateScalar w s (decodeScalar lSv * decodeScalar rSv) with
+      | .error k => .error k
+      | .ok sv => .ok (.scalar sv, m)"""
+replacement = """
+  | .numSaturatingMul w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) || !(s == rs) ||
+        !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      match truncateScalar w s (decodeScalar lSv * decodeScalar rSv) with
+      | .error k => .error k
+      | .ok (sv, _) => .ok (.scalar sv, m)"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_saturating_sub_mul"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_count_zeros_complement"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numCountZeros returns w.bitWidth - countOnesFrom rather than countOnesFrom"
+anchor = """
+  | .numCountZeros w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) ||
+        !MirTy.beq dstTy (.int .i32 false) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let count := w.bitWidth - countOnesFrom bits w.bitWidth"""
+replacement = """
+  | .numCountZeros w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) ||
+        !MirTy.beq dstTy (.int .i32 false) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let count := countOnesFrom bits w.bitWidth"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_endian_bits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_swap_bytes_reverses"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numSwapBytes reverses byte order rather than acting as identity"
+anchor = """
+  | .numSwapBytes w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let swapped := swapBytesBits w bits"""
+replacement = """
+  | .numSwapBytes w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let swapped := bits"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_endian_bits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_reverse_bits_reverses"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numReverseBits reverses bit order across w.bitWidth bits rather than acting as identity"
+anchor = """
+  | .numReverseBits w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let rev := reverseBitsFrom bits 0 w.bitWidth"""
+replacement = """
+  | .numReverseBits w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let rev := bits"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_endian_bits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_to_le_matches_target_endian"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numToLe uses little-endian conversion against profileV2TargetEndian"
+anchor = """
+  | .numToLe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .little w bits"""
+replacement = """
+  | .numToLe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .big w bits"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_endian_bits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_from_le_matches_target_endian"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numFromLe uses little-endian conversion against profileV2TargetEndian"
+anchor = """
+  | .numFromLe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .little w bits"""
+replacement = """
+  | .numFromLe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .big w bits"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_endian_bits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_to_be_matches_target_endian"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numToBe uses big-endian conversion against profileV2TargetEndian"
+anchor = """
+  | .numToBe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .big w bits"""
+replacement = """
+  | .numToBe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .little w bits"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_endian_bits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_from_be_matches_target_endian"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numFromBe uses big-endian conversion against profileV2TargetEndian"
+anchor = """
+  | .numFromBe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .big w bits"""
+replacement = """
+  | .numFromBe w s, [(.int lw ls, .scalar lSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let conv := convertEndianBits profileV2TargetEndian .little w bits"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_endian_bits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

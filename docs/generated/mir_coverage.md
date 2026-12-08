@@ -60,10 +60,10 @@ and governed by
 | Assert Kinds | [`AssertKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`AssertKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 8 | 7 | 7 | 1 | 0 |
 | Unwind Actions | [`UnwindAction`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`UnwindAction`](../../trusted/rustc-capture/src/ir/terminators.rs) | 4 | 3 | 3 | 1 | 0 |
 | ABI Kinds | [`AbiKind`](../../trusted/lean/Trusted/MirAst/Body.lean) | [`AbiKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 3 | 3 | 3 | 0 | 0 |
-| Core Call Operations | [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs) | 87 | 87 | 87 | 0 | 0 |
+| Core Call Operations | [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs) | 96 | 96 | 96 | 0 | 0 |
 | Sysroot Numeric Call Kinds | [`SysrootNumKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`SysrootNumKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 6 | 6 | 6 | 0 | 0 |
 | Call Dispatch Modes | [`CallVia`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CallVia`](../../trusted/rustc-capture/src/ir/terminators.rs) | 3 | 3 | 3 | 0 | 0 |
-| **Total** | | | **238** | **236** | **230** | **8** | **6** |
+| **Total** | | | **247** | **245** | **239** | **8** | **6** |
 
 ## Types and Layouts
 
@@ -395,9 +395,9 @@ and governed by
 
 ### Core Call Operations
 
-- Lean (87):
+- Lean (96):
   [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean)
-- Rust capture IR (87):
+- Rust capture IR (96):
   [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -419,6 +419,8 @@ and governed by
 | `numCheckedSub` | `NumCheckedSub` | Captured & Modeled |
 | `numCheckedShl` | `NumCheckedShl` | Captured & Modeled |
 | `numSaturatingAdd` | `NumSaturatingAdd` | Captured & Modeled |
+| `numSaturatingSub` | `NumSaturatingSub` | Captured & Modeled |
+| `numSaturatingMul` | `NumSaturatingMul` | Captured & Modeled |
 | `numWrappingShl` | `NumWrappingShl` | Captured & Modeled |
 | `numWrappingShr` | `NumWrappingShr` | Captured & Modeled |
 | `numRotateLeft` | `NumRotateLeft` | Captured & Modeled |
@@ -426,6 +428,13 @@ and governed by
 | `numLeadingZeros` | `NumLeadingZeros` | Captured & Modeled |
 | `numCountOnes` | `NumCountOnes` | Captured & Modeled |
 | `numTrailingZeros` | `NumTrailingZeros` | Captured & Modeled |
+| `numCountZeros` | `NumCountZeros` | Captured & Modeled |
+| `numSwapBytes` | `NumSwapBytes` | Captured & Modeled |
+| `numReverseBits` | `NumReverseBits` | Captured & Modeled |
+| `numToLe` | `NumToLe` | Captured & Modeled |
+| `numFromLe` | `NumFromLe` | Captured & Modeled |
+| `numToBe` | `NumToBe` | Captured & Modeled |
+| `numFromBe` | `NumFromBe` | Captured & Modeled |
 | `numNextPowerOfTwo` | `NumNextPowerOfTwo` | Captured & Modeled |
 | `numIsPowerOfTwo` | `NumIsPowerOfTwo` | Captured & Modeled |
 | `numOverflowingAdd` | `NumOverflowingAdd` | Captured & Modeled |

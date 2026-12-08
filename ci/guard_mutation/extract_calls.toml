@@ -34,7 +34,7 @@ replacement = """
             let Some(target_bb) = target.as_ref().filter(|_| false) else {
                 if admit_core_panicking_abort(tcx)"""
 negative_source = """
-pub fn selected(x: u16) -> u16 { x.swap_bytes() }
+pub fn selected(x: u16) -> u32 { x.leading_ones() }
 """
 expected_baseline_diagnostic = "unsupported core call"
 

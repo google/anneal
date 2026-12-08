@@ -66,6 +66,8 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .numCheckedSub _ _ => false
   | .numCheckedShl _ _ => false
   | .numSaturatingAdd _ _ => false
+  | .numSaturatingSub _ _ => false
+  | .numSaturatingMul _ _ => false
   | .numWrappingShl _ _ => false
   | .numWrappingShr _ _ => false
   | .numRotateLeft _ _ => false
@@ -73,6 +75,13 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .numLeadingZeros _ _ => false
   | .numCountOnes _ _ => false
   | .numTrailingZeros _ _ => false
+  | .numCountZeros _ _ => false
+  | .numSwapBytes _ _ => false
+  | .numReverseBits _ _ => false
+  | .numToLe _ _ => false
+  | .numFromLe _ _ => false
+  | .numToBe _ _ => false
+  | .numFromBe _ _ => false
   | .numNextPowerOfTwo _ _ => false
   | .numIsPowerOfTwo _ => false
   | .numOverflowingAdd _ _ => false
@@ -588,10 +597,13 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
-  | numCheckedShl _ _ | numSaturatingAdd _ _ | numWrappingShl _ _
+  | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _
+  | numSaturatingMul _ _ | numWrappingShl _ _
   | numWrappingShr _ _ | numRotateLeft _ _ | numRotateRight _ _
   | numLeadingZeros _ _ | numCountOnes _ _
-  | numTrailingZeros _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
+  | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
+  | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
+  | numFromBe _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _ | memZeroed _ | memSizeOfVal _ | strAsBytes | ptrCast _
   | optionIsSome _ | optionIsNone _

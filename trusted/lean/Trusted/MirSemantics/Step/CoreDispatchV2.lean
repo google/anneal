@@ -727,9 +727,12 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .sliceSplitAt _ _ | .numIsMultipleOf _ _ | .numNextMultipleOf _ _
   | .numDivCeil _ _ | .numCheckedAdd _ _ | .numCheckedMul _ _
   | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
+  | .numSaturatingSub _ _ | .numSaturatingMul _ _
   | .numWrappingShl _ _ | .numWrappingShr _ _
   | .numRotateLeft _ _ | .numRotateRight _ _ | .numLeadingZeros _ _
-  | .numCountOnes _ _ | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _
+  | .numCountOnes _ _ | .numTrailingZeros _ _ | .numCountZeros _ _
+  | .numSwapBytes _ _ | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _
+  | .numToBe _ _ | .numFromBe _ _ | .numNextPowerOfTwo _ _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
@@ -883,9 +886,12 @@ allocations under `MirProfileV3Tb`. -/
 noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
-  | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numWrappingShl _ _
+  | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
+  | .numSaturatingMul _ _ | .numWrappingShl _ _
   | .numWrappingShr _ _ | .numLeadingZeros _ _ | .numCountOnes _ _
-  | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _
+  | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
+  | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
+  | .numFromBe _ _ | .numNextPowerOfTwo _ _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .memSizeOf _ | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .optionUnwrap _

@@ -491,6 +491,8 @@ mod float_scalar_probes;
 mod non_null_probes;
 #[path = "differential_oracle/num_rotate_probes.rs"]
 mod num_rotate_probes;
+#[path = "differential_oracle/num_saturating_endian_bits_probes.rs"]
+mod num_saturating_endian_bits_probes;
 #[path = "differential_oracle/panic_fmt_abort_probes.rs"]
 mod panic_fmt_abort_probes;
 #[path = "differential_oracle/prov_scalar_and_ptr_splice_probes.rs"]

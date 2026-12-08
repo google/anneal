@@ -147,6 +147,8 @@ pub enum CoreCallOp {
     NumCheckedSub(IntTy),
     NumCheckedShl(IntTy),
     NumSaturatingAdd(IntTy),
+    NumSaturatingSub(IntTy),
+    NumSaturatingMul(IntTy),
     NumWrappingShl(IntTy),
     NumWrappingShr(IntTy),
     NumRotateLeft(IntTy),
@@ -154,6 +156,13 @@ pub enum CoreCallOp {
     NumLeadingZeros(IntTy),
     NumCountOnes(IntTy),
     NumTrailingZeros(IntTy),
+    NumCountZeros(IntTy),
+    NumSwapBytes(IntTy),
+    NumReverseBits(IntTy),
+    NumToLe(IntTy),
+    NumFromLe(IntTy),
+    NumToBe(IntTy),
+    NumFromBe(IntTy),
     NumNextPowerOfTwo(IntTy),
     NumIsPowerOfTwo(IntTy),
     NonZeroGet(IntTy),
@@ -586,6 +595,8 @@ impl Terminator {
                     | CoreCallOp::NumCheckedSub(_)
                     | CoreCallOp::NumCheckedShl(_)
                     | CoreCallOp::NumSaturatingAdd(_)
+                    | CoreCallOp::NumSaturatingSub(_)
+                    | CoreCallOp::NumSaturatingMul(_)
                     | CoreCallOp::NumWrappingShl(_)
                     | CoreCallOp::NumWrappingShr(_)
                     | CoreCallOp::NumRotateLeft(_)
@@ -593,6 +604,13 @@ impl Terminator {
                     | CoreCallOp::NumLeadingZeros(_)
                     | CoreCallOp::NumCountOnes(_)
                     | CoreCallOp::NumTrailingZeros(_)
+                    | CoreCallOp::NumCountZeros(_)
+                    | CoreCallOp::NumSwapBytes(_)
+                    | CoreCallOp::NumReverseBits(_)
+                    | CoreCallOp::NumToLe(_)
+                    | CoreCallOp::NumFromLe(_)
+                    | CoreCallOp::NumToBe(_)
+                    | CoreCallOp::NumFromBe(_)
                     | CoreCallOp::NumNextPowerOfTwo(_)
                     | CoreCallOp::NumIsPowerOfTwo(_)
                     | CoreCallOp::NonZeroGet(_)

@@ -23,7 +23,7 @@ fn unsupported_calls_fail_closed() {
         ),
         (
             "external_non_whitelisted_core_call",
-            b"pub fn selected(x: u16) -> u16 { x.swap_bytes() }\n",
+            b"pub fn selected(x: u16) -> u32 { x.leading_ones() }\n",
             "unsupported core call",
         ),
         (
@@ -1122,4 +1122,53 @@ fn profile_v2_captures_num_rotate_left_and_right_all_widths_and_hash_name() {
         }),
         "hash_name must call num_rotate_left: {hash_name}"
     );
+}
+
+#[test]
+fn profile_v2_captures_num_saturating_endian_and_bit_ops_all_widths() {
+    // Covers `<int>::saturating_{add, sub, mul}`, `swap_bytes`,
+    // `reverse_bits`, `count_zeros`, and `{to, from}_{le, be}` across all 12
+    // primitive integer types (`u8..=u128`, `usize`, `i8..=i128`, `isize`).
+    let mut src = String::new();
+    for ty in
+        ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"]
+    {
+        src.push_str(&format!(
+            "pub fn ops_{ty}(a: {ty}, b: {ty}) -> ({ty}, u32) {{\n\
+             \x20   let x = a.saturating_add(b).saturating_sub(b).saturating_mul(b);\n\
+             \x20   let y = {ty}::from_be({ty}::from_le(x.swap_bytes().reverse_bits().to_le()).to_be());\n\
+             \x20   (y, y.count_zeros())\n\
+             }}\n"
+        ));
+    }
+    let fixture = Capture::new(src.as_bytes());
+    let out = fixture.command().args(["--scope=crate"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "primitive saturating/endian/bit ops should capture across all 12 widths:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for op in [
+        "numSaturatingAdd",
+        "numSaturatingSub",
+        "numSaturatingMul",
+        "numSwapBytes",
+        "numReverseBits",
+        "numCountZeros",
+        "numToLe",
+        "numFromLe",
+        "numToBe",
+        "numFromBe",
+    ] {
+        for width in ["i8", "i16", "i32", "i64", "i128", "isize"] {
+            for signed in ["false", "true"] {
+                let needle = format!(
+                    "Trusted.MirAst.CoreCallOp.{op} Trusted.MirAst.IntWidth.{width} {signed}"
+                );
+                assert!(lean.contains(&needle), "missing {needle:?} in:\n{lean}");
+            }
+        }
+    }
 }
