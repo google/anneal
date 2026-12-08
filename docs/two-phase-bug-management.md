@@ -47,7 +47,7 @@ tripwire prefixes matching
 ## Authoritative issue tracking & private disclosure
 
 Every public `PHASE0_TRIPWIRE!` entry must track a public GitHub issue in
-`google/zerocopy` titled `[anneal][<subsystem>] <BUG_ID>: <concise summary>`
+`google/anneal` titled `[anneal][<subsystem>] <BUG_ID>: <concise summary>`
 with label `anneal` and a reference to its owning `[anneal][*]` subsystem
 umbrella (`[anneal][mir]`, `[anneal][capture]`, `[anneal][audit]`,
 `[anneal][theory]`, `[anneal][ffi-isa]`, `[anneal][specs]`, or `[anneal][ux]`):
@@ -56,7 +56,7 @@ umbrella (`[anneal][mir]`, `[anneal][capture]`, `[anneal][audit]`,
   [AGENTS.md][agents-md] and [rustc workarounds][rustc-wa], an unvetted upstream
   compiler soundness or security defect—and any embargoed security
   report—must stay under private disclosure until a public issue exists in
-  `google/zerocopy` or `rust-lang/rust`. Do **not** register embargoed defects
+  `google/anneal` or `rust-lang/rust`. Do **not** register embargoed defects
   in `PHASE0_TRIPWIRE!`, assign public soundness bug IDs, emit
   `[PHASE0_TRIPWIRE:<bug_id>]`, add `RUSTC-WORKAROUND` anchors, or reference a
   private report in code or tests. Instead, place any needed fail-closed
@@ -71,7 +71,7 @@ umbrella (`[anneal][mir]`, `[anneal][capture]`, `[anneal][audit]`,
   confirm incorrectness first; validated candidate semantics patches seed Phase
   1 directly.
 - **Opening & Deduplication (`open` -> `triaged`):** Once public disclosure
-  applies, file the issue on `google/zerocopy` before merging Phase 0
+  applies, file the issue on `google/anneal` before merging Phase 0
   containment, capturing a minimal reproducible witness and collapsing
   syntactic variants onto the same root-cause issue. If a public Phase-0
   tripwire guards an evaluated upstream compiler or toolchain limitation, also
@@ -79,7 +79,7 @@ umbrella (`[anneal][mir]`, `[anneal][capture]`, `[anneal][audit]`,
   and link the owning `[anneal][*]` umbrella.
 - **Phase 0 PR (`mitigated_phase0`, issue stays OPEN):** Link Phase-0 PRs using
   **`Mitigates #<N>`** (never `Fixes #<N>`), and record the exact public issue
-  URL `https://github.com/google/zerocopy/issues/<N>` in the tripwire's
+  URL `https://github.com/google/anneal/issues/<N>` in the tripwire's
   `issue:` field alongside a live Cargo negative regression test executed by CI
   asserting `[PHASE0_TRIPWIRE:<bug_id>]` refusal.
 - **Phase 1 PR (`fixed`, closes `#<N>`):** Only after deleting the tripwire,
@@ -111,18 +111,18 @@ production change; `SYNTHETIC_DEMO_TRIPWIRE` (`ITREE-DEMO-000000000001`) and
 
 **Phase 0 Setup checklist:**
 
-1. Open public issue `#<N>` in `google/zerocopy` (`[anneal][<subsys>] <BUG_ID>`)
+1. Open public issue `#<N>` in `google/anneal` (`[anneal][<subsys>] <BUG_ID>`)
    and allocate `<BUG_ID>` (for embargoed upstream defects without a public
    issue, use a neutral invariant guard outside `PHASE0_TRIPWIRE!` per
    [rustc workarounds][rustc-wa]).
 2. Edit only between `// === PHASE 0 MUTABLE REGISTRY START ===` and `END` in
    [`tripwires.rs`][tripwires-rs] to add a `PHASE0_TRIPWIRE!` entry with
-   `issue: "https://github.com/google/zerocopy/issues/<N>"` and
+   `issue: "https://github.com/google/anneal/issues/<N>"` and
    `activation: TripwireActivation::Always`. Keep the macro definition,
    synthetic selftest hooks, `check_crate`, `check_mir_body`, and `#[cfg(test)]`
    unit tests unchanged.
 3. Add a dedicated negative Cargo integration test under
-   `anneal/tests/{rustc-capture,itree_diff}/tests/*.rs` matching `*phase0*` or
+   `tests/{rustc-capture,itree_diff}/tests/*.rs` matching `*phase0*` or
    `*tripwire*` (`#[test]`, never `#[ignore]`) asserting both
    `[PHASE0_TRIPWIRE:<BUG_ID>]` and refusal (`unsupported` / error exit).
 4. Verify targeted `anneal-rustc-capture` tests pass locally, then open a PR
@@ -137,7 +137,7 @@ production change; `SYNTHETIC_DEMO_TRIPWIRE` (`ITREE-DEMO-000000000001`) and
    flipping it from `[PHASE0_TRIPWIRE:<BUG_ID>]` refusal to positive
    verification or `FaultUb` parity, and replay all retained duplicate
    witnesses cleanly.
-4. Confirm zero residual `<BUG_ID>` references remain under `anneal/trusted/`,
+4. Confirm zero residual `<BUG_ID>` references remain under `trusted/`,
    then merge with `Fixes #<N>`.
 
 ### Runbook B: Dynamic `Trusted.MirSemantics` fallback (`.fault .unsupported`)
@@ -165,7 +165,7 @@ Fallback mechanism used **only** when a static MIR-shape predicate in
 
 1. Replace the `.fault .unsupported` guard with the real operational rule and
    delete the `-- PHASE0_TRIPWIRE(...)` comment and any bug-ID mentions across
-   all of `anneal/trusted/`.
+   all of `trusted/`.
 2. Update [`MirCorrespondenceProof`][lmiri-proof] and
    [`MiniRustProof`][minirust-proof] proofs, add a negative refutation theorem
    and guard entry to [`check_guard_mutation.py`][guard-mut], and refresh
@@ -176,16 +176,16 @@ Fallback mechanism used **only** when a static MIR-shape predicate in
 ## CI enforcement & local Git-history tools
 
 [`check_phase0_tripwires.py`][tripwire-ci] (backed by modular helpers under
-`anneal/ci/tripwire_checker/` and
+`ci/tripwire_checker/` and
 [`test_check_phase0_tripwires.py`][tripwire-ci-tests]) provides three
 structural hygiene modes (`--repo-root`, `--head`, `--json` apply across modes):
 
 - **`--mode tree` (runs automatically in CI):** Wired into `anneal-ci-tests`
   via [`run_anneal_check.sh`][run-check]. Validates `PHASE0_TRIPWIRE!` rules in
   [`tripwires.rs`][tripwires-rs] and trusted comment markers across
-  `anneal/trusted/**/*.{rs,lean}`, canonical IDs, public `google/zerocopy`
+  `trusted/**/*.{rs,lean}`, canonical IDs, public `google/anneal`
   `issue` URLs, valid dates, CI-wired Rust/Python regression tests
-  (`anneal/Cargo.toml`, crate `Cargo.toml`, and
+  (`Cargo.toml`, crate `Cargo.toml`, and
   `ci/checks.toml`/`run_anneal_check.sh` when present) citing `<bug_id>` refusal
   without skips or disabling `#[cfg(...)]`, and zero raw struct literals, type
   aliases, disabled stubs, or unreferenced top-level helpers in
@@ -201,7 +201,7 @@ structural hygiene modes (`--repo-root`, `--head`, `--json` apply across modes):
 - **`--mode phase1-cleanup` (local Git-history check):** Compares against
   `--base`, `--resolved-bug`, `--test-ref`, and/or `--known-bugs` to confirm
   resolved bug IDs leave zero residual `PHASE0_TRIPWIRE` or `<bug_id>`
-  references in `anneal/trusted/**/*.{rs,lean}` while retaining flipped active
+  references in `trusted/**/*.{rs,lean}` while retaining flipped active
   tests (allowing permanent CLI exit-code assertions for `trusted_comment`
   entries).
 

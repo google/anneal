@@ -25,7 +25,7 @@ class Gate2CarryForwardTransportTests(unittest.TestCase):
     OLD_HEAD, OLD_BASE, OLD_TREE = "6" * 40, "7" * 40, "0" * 40
     NEW_HEAD, NEW_BASE = "8" * 40, "9" * 40
     PARENT_TREE = "5" * 40
-    MANIFEST = "anneal/trusted/root-manifest.sha256"
+    MANIFEST = "trusted/root-manifest.sha256"
     BLOB = "4" * 40
 
     def _commit(self, sha, parent, files, message="msg", tree=None):
@@ -156,12 +156,12 @@ class Gate2CarryForwardTransportTests(unittest.TestCase):
 
     def test_base_changes_to_review_rules_need_a_new_review(self):
         f = [self._f("anneal/a.rs", "@@ -1 +1 @@\n-a\n+b")]
-        for path in ("anneal/AGENTS.md", "anneal/.gemini/styleguide.md",
-                     "anneal/skills/trust-review/SKILL.md", "skills/x/SKILL.md",
-                     "anneal/docs/codex-review.md", "anneal/ci/codex_review.py",
-                     ".github/workflows/ci.yml", "AGENTS.md",
-                     "anneal/THREAT_MODEL.md", "anneal/x/AGENTS.override.md",
-                     "zerocopy/src/CLAUDE.md", "GEMINI.md"):
+        for path in ("AGENTS.md", ".gemini/styleguide.md",
+                     "skills/trust-review/SKILL.md", "skills/x/SKILL.md",
+                     "docs/codex-review.md", "ci/codex_review.py",
+                     ".github/workflows/ci.yml",
+                     "THREAT_MODEL.md", "x/AGENTS.override.md",
+                     "src/CLAUDE.md", "GEMINI.md"):
             with self.subTest(path):
                 self.assertIsNone(self._verify(self._gh(f, f, [{"filename": path}])))
         self.assertIsNone(self._verify(self._gh(

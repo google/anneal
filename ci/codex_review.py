@@ -608,30 +608,28 @@ def _matches_gate2_identity(payload, head, base_sha, tree_sha,
 # it forward and it remains excluded.)
 CARRY_FORWARD_OVERLAP_PATHS = frozenset({
     "trusted/root-manifest.sha256",
-    "anneal/trusted/root-manifest.sha256",
     "theory/bundle-manifest.json",
-    "anneal/theory/bundle-manifest.json",
 })
 # Base changes to the rules that govern reviews (or to this evaluator)
 # always need a new review: CI cannot tell whether they got stricter.
 CARRY_FORWARD_POLICY_PATHS = frozenset({
-    ".gemini/styleguide.md", "anneal/.gemini/styleguide.md",
-    "docs/codex-review.md", "docs/review-policy-design.md",
-    "docs/rustc-workarounds.md", "docs/trust-model.md",
-    "anneal/docs/codex-review.md", "anneal/docs/review-policy-design.md",
-    "anneal/docs/rustc-workarounds.md", "anneal/docs/trust-model.md",
-    "experimental/README.md", "anneal/experimental/README.md",
-    "ci/codex_review.py", "anneal/ci/codex_review.py",
-    "META_PRINCIPLES.md", "PRINCIPLES.md", "THREAT_MODEL.md",
-    "anneal/META_PRINCIPLES.md", "anneal/PRINCIPLES.md",
-    "anneal/THREAT_MODEL.md",
+    ".gemini/styleguide.md",
+    "docs/codex-review.md",
+    "docs/review-policy-design.md",
+    "docs/rustc-workarounds.md",
+    "docs/trust-model.md",
+    "experimental/README.md",
+    "ci/codex_review.py",
+    "META_PRINCIPLES.md",
+    "PRINCIPLES.md",
+    "THREAT_MODEL.md",
 })
 # Agent instruction files anywhere in the tree.
 CARRY_FORWARD_POLICY_BASENAMES = frozenset({
     "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md",
 })
 CARRY_FORWARD_POLICY_PREFIXES = (
-    ".github/", "anneal/.github/", "skills/", "anneal/skills/",
+    ".github/", "skills/",
 )
 # Review-governing config basenames blocked on delta base advances alongside
 # any dot-prefixed file or directory.

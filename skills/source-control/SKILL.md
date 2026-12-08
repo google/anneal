@@ -252,10 +252,10 @@ while i < len(toks):
     raw_segs = path.split("/")
     if not path or path.startswith("/") or any(s in ("", ".", "..") for s in raw_segs):
         sys.exit(f"invalid path segment: {path!r}")
-    rel = path.removeprefix("anneal/")
+    rel = path
     if not in_scope(path):
         sys.exit(f"out of allowed scope: {path!r}")
-    path_l = path.lower().removeprefix("anneal/")
+    path_l = path.lower()
     segs_l = path_l.split("/")
     base_l = segs_l[-1]
     if (base_l == "agents.override.md"

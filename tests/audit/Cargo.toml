@@ -15,6 +15,7 @@
 name = "anneal-audit-tests"
 version = "0.1.0"
 edition = "2024"
+license = "BSD-2-Clause OR Apache-2.0 OR MIT"
 publish = false
 
 [dependencies]

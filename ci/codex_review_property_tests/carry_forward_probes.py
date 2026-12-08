@@ -150,7 +150,7 @@ class CarryForwardProbeSuite:
         ]
         self.assertFalse(mod.rebase_only_patch_equivalent(many_300, many_300))
         self.assertFalse(mod.rebase_only_patch_equivalent([], []))
-        rm_path = "anneal/trusted/root-manifest.sha256"
+        rm_path = "trusted/root-manifest.sha256"
         rm_patch = "@@ -1 +1 @@\n-a\n+b\n"
         rm_old = [
             {
@@ -264,7 +264,7 @@ class CarryForwardProbeSuite:
                 "ahead",
                 [
                     {
-                        "filename": "anneal/docs/codex-review.md",
+                        "filename": "docs/codex-review.md",
                         "status": "modified",
                     }
                 ],

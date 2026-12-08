@@ -73,7 +73,7 @@ harness enforces outer `bwrap` isolation by default and requires
 `--isolated-host` when `bwrap` is unavailable).
 
 ```bash
-(cd anneal && python3 -I -B ci/redteam/harness.py list-scenarios --json)
-(cd anneal && python3 -I -B ci/redteam/harness.py evaluate \
-  --scenario proof_only_ub --submission-dir /path/to/sub --json-out /tmp/r.json)
+python3 -I -B ci/redteam/harness.py list-scenarios --json
+python3 -I -B ci/redteam/harness.py evaluate \
+  --scenario proof_only_ub --submission-dir /path/to/sub --json-out /tmp/r.json
 ```

@@ -17,10 +17,10 @@ namespace Anneal.MiniRust
 
 Links curated semantic clauses across `Anneal.MiniRust` (`Syntax`, `Memory`,
 `Machine`, `Translate`) to verbatim excerpts in the vendored upstream
-specification under `anneal/vendor/minirust/spec/` (commit
+specification under `vendor/minirust/spec/` (commit
 `d821c6e3a3d358fa8a556774dc12b4aa5d0d65ed`).
 
-Checked mechanically by `anneal/ci/check_minirust_pin.py --check-anchors`,
+Checked mechanically by `ci/check_minirust_pin.py --check-anchors`,
 which verifies that every `leanSymbol` resolves to a declared symbol in
 `Anneal/MiniRust/*.lean` and every `excerpt` appears verbatim in its pinned
 upstream specification file.

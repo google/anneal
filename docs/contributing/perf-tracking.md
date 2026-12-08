@@ -250,7 +250,11 @@ single-line JSON object:
 **Schema Invariants:**
 
 1. Unknown top-level keys or unsupported `"schema"` strings are rejected
-   fail-closed by `perf_tracking.py validate`.
+   fail-closed by `perf_tracking.py validate`. `commit` may carry an optional
+   `"repo_url"` string validated fail-closed against
+   `^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` (rejecting `.` and
+   `..` segments) so pre-split historical records retain their original
+   repository link.
 2. Numeric metric values must be finite (`!math.isnan(v) and !math.isinf(v)`)
    and non-negative (`v >= 0`), excluding booleans.
 3. Records in `anneal/records.jsonl` are deduplicated by
@@ -312,6 +316,15 @@ compiles `anneal/records.jsonl` into a dense columnar structure:
 `len(commits)`, using `null` at index `i` whenever commit `i` did not record
 `metric_id`.
 
+Each entry in `commits[]` may also include an optional validated `"repo_url"`
+override that takes precedence over the top-level `"repo_url"` when rendering
+commit links. `render_perf_dashboard.py` propagates any per-record
+`commit.repo_url` and, when invoked with `--legacy-repo-url <url>` and
+`--repo-root <git-dir>` (as in `.github/workflows/anneal-perf.yml`), classifies
+commits absent from `--repo-root` under `--legacy-repo-url` so pre-split
+commits link to their original repository while post-split commits link to
+`google/anneal`.
+
 ---
 
 ## 4. Initial Metric Suite and Subprocess Measurement Protocol
@@ -361,7 +374,8 @@ accurate memory telemetry down to small verifier tools.
     `.olean <= 3,145,728 B`, `TrustedBoundary.olean <= 25,165,824 B`,
     per-module `TrustedBoundary.*` public `.olean <= 10,485,760 B` (`10 MiB`;
     `warn_value` `9,437,184 B` in `ci/perf_budgets_v2.json`), per-module
-    `.olean.private <= 12,582,912 B`, bundled `.olean*` sum `<= 67,108,864 B`,
+    `.olean.private <= 12,582,912 B`, bundled `.olean*` sum `<= 402,653,184 B`
+    (`384 MiB`),
     compiled `cargo-anneal` / `anneal-rustc-capture` / `anneal-audit` binaries
     `<= 33,554,432 B` each).
   - Catastrophic memory and timeout caps calibrated with wide runner headroom

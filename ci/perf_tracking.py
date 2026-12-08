@@ -46,6 +46,11 @@ ALLOWED_TOP_LEVEL_KEYS = frozenset(
 REQUIRED_COMMIT_KEYS = frozenset(
     {"sha", "short_sha", "timestamp", "unix_ts", "subject", "branch"}
 )
+OPTIONAL_COMMIT_KEYS = frozenset({"repo_url"})
+ALLOWED_COMMIT_KEYS = REQUIRED_COMMIT_KEYS | OPTIONAL_COMMIT_KEYS
+GITHUB_REPO_URL_RE = re.compile(
+    r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+)
 REQUIRED_ENV_KEYS = frozenset(
     {
         "profile",
@@ -245,6 +250,23 @@ def _is_finite_nonneg_number(value: Any) -> bool:
     return math.isfinite(value) and value >= 0
 
 
+def validate_github_repo_url(repo_url: Any) -> str:
+    """Validate an optional GitHub repository URL (`https://github.com/org/repo`)."""
+    if not isinstance(repo_url, str):
+        raise ValidationError(f"invalid GitHub repo_url {repo_url!r}; must be string")
+    cleaned = repo_url.rstrip("/")
+    if not GITHUB_REPO_URL_RE.match(cleaned):
+        raise ValidationError(
+            f"invalid GitHub repo_url {repo_url!r}; expected {GITHUB_REPO_URL_RE.pattern}"
+        )
+    owner, repo = cleaned[len("https://github.com/") :].split("/", 1)
+    if owner in (".", "..") or repo in (".", ".."):
+        raise ValidationError(
+            f"invalid GitHub owner/repo path segment in {repo_url!r}"
+        )
+    return cleaned
+
+
 def validate_record(record: Any) -> dict[str, Any]:
     """Validate one `anneal-perf-record/v1` object fail-closed."""
     if not isinstance(record, dict):
@@ -267,10 +289,12 @@ def validate_record(record: Any) -> dict[str, Any]:
     if not isinstance(commit, dict):
         raise ValidationError("commit must be an object")
     c_keys = set(commit.keys())
-    if c_keys != REQUIRED_COMMIT_KEYS:
+    if not REQUIRED_COMMIT_KEYS.issubset(c_keys) or (c_keys - ALLOWED_COMMIT_KEYS):
         raise ValidationError(
             f"commit keys mismatch: {sorted(c_keys)} vs {sorted(REQUIRED_COMMIT_KEYS)}"
         )
+    if "repo_url" in commit:
+        validate_github_repo_url(commit["repo_url"])
     if not isinstance(commit["sha"], str) or not SHA40_RE.match(commit["sha"]):
         raise ValidationError(f"invalid 40-hex commit.sha: {commit['sha']!r}")
     for str_k in ("short_sha", "timestamp", "subject", "branch"):
@@ -2714,17 +2738,18 @@ def analyze_history(
     for idx, rec in enumerate(filtered):
         cpu_model = rec["environment"]["cpu_model"]
         prev_cpu = filtered[idx - 1]["environment"]["cpu_model"] if idx > 0 else cpu_model
-        commits_meta.append(
-            {
-                "sha": rec["commit"]["sha"],
-                "short": rec["commit"]["short_sha"],
-                "ts": rec["commit"]["unix_ts"],
-                "timestamp": rec["commit"]["timestamp"],
-                "subject": rec["commit"]["subject"],
-                "cpu_model": cpu_model,
-                "hw_changed": idx > 0 and cpu_model != prev_cpu,
-            }
-        )
+        entry: dict[str, Any] = {
+            "sha": rec["commit"]["sha"],
+            "short": rec["commit"]["short_sha"],
+            "ts": rec["commit"]["unix_ts"],
+            "timestamp": rec["commit"]["timestamp"],
+            "subject": rec["commit"]["subject"],
+            "cpu_model": cpu_model,
+            "hw_changed": idx > 0 and cpu_model != prev_cpu,
+        }
+        if "repo_url" in rec["commit"]:
+            entry["repo_url"] = validate_github_repo_url(rec["commit"]["repo_url"])
+        commits_meta.append(entry)
 
     all_metric_ids = sorted(
         {m for rec in filtered for m in rec["metrics"].keys()}

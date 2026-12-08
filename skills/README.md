@@ -74,8 +74,8 @@ stated specifications if its trusted code is correct and the logged
 assumptions are jointly valid. See the [trust model](../docs/trust-model.md).
 
 Keep first-party verifier code that requires trust in `trusted/`. Audit the
-pinned build inputs, `ci/`, and Zerocopy's root workflows as part of boundary
-enforcement.
+pinned build inputs, `ci/`, and the repository's `.github/workflows/` as part
+of boundary enforcement.
 
 - Limit `trusted/` to primitive definitions that state or gate
   `Trusted.CrateTheorem` and `VerificationResult`, the CI correspondence
@@ -128,4 +128,5 @@ compilation.
   undocumented behavior absent from the catalog, or for findings costly to
   recover. Present the questions or findings and ask the user to choose
   planning only or execution and publication. Get explicit approval before
-  running the skill or pushing to `google/zerocopy`.
+  running the skill or pushing to `google/anneal` (or `google/zerocopy`'s
+  `reference` branch).

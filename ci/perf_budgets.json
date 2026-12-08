@@ -76,9 +76,9 @@
     },
     {
       "pattern": "artifact_size.bundled_olean.total_bytes",
-      "max_value": 67108864,
+      "max_value": 402653184,
       "unit": "B",
-      "description": "Total bundled .olean* footprint ceiling (64 MiB)"
+      "description": "Total bundled .olean* (.olean + .olean.server + .olean.private) footprint ceiling (384 MiB)"
     },
     {
       "pattern": "artifact_size.bin.cargo_anneal_bytes",

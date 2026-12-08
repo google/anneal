@@ -10,6 +10,7 @@
 name = "anneal-rustc-capture"
 version = "0.1.0"
 edition = "2024"
+license = "BSD-2-Clause OR Apache-2.0 OR MIT"
 publish = false
 
 # `src/lib.rs` is a `#[doc(hidden)]` CLI shim for `anneal-rustc-capture-tests`

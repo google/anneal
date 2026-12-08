@@ -105,6 +105,14 @@ governs feature lifecycle:
   `docs/unstable/<id>.md`). Updating owners, documentation, or a 90-day review
   date never changes downstream verdict-lock pins.
 
+## Registered unstable features
+
+| Feature ID | Registry | Documentation | Tracking issue |
+| :--- | :--- | :--- | :--- |
+| `mir_ast` | [`mir_ast.toml`](mir_ast.toml) | [`mir_ast.md`](mir_ast.md) | [#31](https://github.com/google/anneal/issues/31) |
+| `mir_semantics` | [`mir_semantics.toml`](mir_semantics.toml) | [`mir_semantics.md`](mir_semantics.md) | [#31](https://github.com/google/anneal/issues/31) |
+| `refinement` | [`refinement.toml`](refinement.toml) | [`refinement.md`](refinement.md) | [#31](https://github.com/google/anneal/issues/31) |
+
 ## Adding an unstable feature
 
 Every unstable feature ID is lowercase `snake_case` and uses the same spelling

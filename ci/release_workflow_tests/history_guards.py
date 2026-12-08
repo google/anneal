@@ -182,8 +182,8 @@ class HistoryGuardCases:
                 "GIT_COMMITTER_NAME": "T",
                 "GIT_COMMITTER_EMAIL": "t@e",
             }
-            (repo / "anneal/src").mkdir(parents=True)
-            (repo / "anneal/src/lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
+            (repo / "src").mkdir(parents=True)
+            (repo / "src/lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
             subprocess.run(
                 ["git", "commit", "-qm", "base"], cwd=repo, env=env, check=True
@@ -194,14 +194,12 @@ class HistoryGuardCases:
 
             (repo / "experimental/demo").mkdir(parents=True)
             (repo / "experimental/demo/x.rs").write_text("fn x() {}\n", encoding="utf-8")
-            (repo / "anneal/experimental/demo").mkdir(parents=True)
-            (repo / "anneal/experimental/demo/y.rs").write_text("fn y() {}\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
             subprocess.run(
                 ["git", "commit", "-qm", "exp only"], cwd=repo, env=env, check=True
             )
 
-            (repo / "anneal/src/lib.rs").write_text("pub fn b() {}\n", encoding="utf-8")
+            (repo / "src/lib.rs").write_text("pub fn b() {}\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
             subprocess.run(
                 ["git", "commit", "-qm", "real change"], cwd=repo, env=env, check=True
@@ -212,18 +210,6 @@ class HistoryGuardCases:
 
             default_commits = rn.list_scoped_commits(repo, tip_sha, base_sha, (".",))
             self.assertEqual([c.subject for c in default_commits], ["real change"])
-
-            # Trailing slash on `anneal/` or leading `./anneal` still excludes
-            # `anneal/experimental/`.
-            for path_arg in ("anneal/", "./anneal", "./anneal/"):
-                anneal_commits = rn.list_scoped_commits(
-                    repo, tip_sha, base_sha, (path_arg,)
-                )
-                self.assertEqual(
-                    [c.subject for c in anneal_commits],
-                    ["real change"],
-                    path_arg,
-                )
 
             # Explicit `--path experimental/demo` includes experimental commits.
             exp_commits = rn.list_scoped_commits(

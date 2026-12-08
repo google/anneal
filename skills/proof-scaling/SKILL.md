@@ -122,7 +122,9 @@ and `--goal "..."` (or fetch the script from `https://github.com/google/anneal`)
 to emit a balanced certificate bounded within Lean's default `maxRecDepth=512`
 and `--max-nodes` search budget.
 
-**Kernel-recursion & `whnf` guardrails (avoid `#4292` / `#4295` traps):**
+**Kernel-recursion & `whnf` guardrails (avoid
+[`#4292`](https://github.com/google/zerocopy/issues/4292) /
+[`#4295`](https://github.com/google/zerocopy/issues/4295) traps):**
 - **Use `Anneal.AiPcc.MirPcc` (`AutoProve`) first for acyclic scalar/signed
   safety:** `AutoProve.bodyVerified_of_autoVerifyAcyclic rfl rfl rfl` discharges
   `BodyVerified` for unsigned/signed integer, `bool`, and `unit` bodies with

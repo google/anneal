@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
-from typing import Any
+from typing import Any, Sequence
 
 _CI_DIR = Path(__file__).resolve().parent
 if str(_CI_DIR) not in sys.path:
@@ -30,6 +32,59 @@ DEFAULT_REPO_URL = "https://github.com/google/anneal"
 REPO_URL_RE = re.compile(
     r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
 )
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _commits_present_in_repo(repo_root: Path, shas: Sequence[str]) -> set[str]:
+    """Return the subset of 40-hex commit SHAs present as commits in `repo_root`."""
+    unique = sorted({s.lower() for s in shas if isinstance(s, str) and SHA40_RE.match(s.lower())})
+    if not unique:
+        return set()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in (
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        )
+    }
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    payload = "".join(f"{sha}^{{commit}}\n" for sha in unique)
+    proc = subprocess.run(
+        [
+            "git",
+            "--no-optional-locks",
+            "-C",
+            str(repo_root),
+            "cat-file",
+            "--batch-check=%(objectname) %(objecttype)",
+        ],
+        input=payload,
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise perf_tracking.ValidationError(
+            f"failed to resolve commit history in {repo_root}: {proc.stderr.strip()}"
+        )
+    present: set[str] = set()
+    lines = proc.stdout.splitlines()
+    if len(lines) != len(unique):
+        raise perf_tracking.ValidationError(
+            f"unexpected git cat-file --batch-check line count ({len(lines)} != {len(unique)})"
+        )
+    for sha, line in zip(unique, lines):
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == "commit" and parts[0].lower() == sha:
+            present.add(sha)
+    return present
 
 
 def validate_repo_url(repo_url: str) -> str:
@@ -69,11 +124,20 @@ def build_dashboard_bundle(
     *,
     profile: str | None = None,
     repo_url: str = DEFAULT_REPO_URL,
+    legacy_repo_url: str | None = None,
+    repo_root: Path | None = None,
     max_commits: int = 1000,
     generated_at: str | None = None,
 ) -> dict[str, Any]:
     """Compile `anneal-perf-record/v1` history into `anneal-perf-dashboard/v1`."""
     safe_repo_url = validate_repo_url(repo_url)
+    safe_legacy_repo_url = (
+        validate_repo_url(legacy_repo_url) if legacy_repo_url is not None else None
+    )
+    if safe_legacy_repo_url is not None and repo_root is None:
+        raise perf_tracking.ValidationError(
+            "legacy_repo_url requires repo_root to identify pre-split commits"
+        )
     if max_commits < 1:
         raise perf_tracking.ValidationError("max_commits must be >= 1")
 
@@ -106,6 +170,16 @@ def build_dashboard_bundle(
         filtered, budgets_cfg, profile=target_profile
     )
     commits = analysis["commits"]
+    if safe_legacy_repo_url is not None and repo_root is not None:
+        present_shas = _commits_present_in_repo(
+            repo_root, [str(c.get("sha", "")) for c in commits]
+        )
+        for commit in commits:
+            if "repo_url" in commit:
+                continue
+            sha = str(commit.get("sha", "")).lower()
+            if sha and sha not in present_shas:
+                commit["repo_url"] = safe_legacy_repo_url
 
     all_metric_ids = sorted(
         {metric_id for rec in filtered for metric_id in rec["metrics"].keys()}
@@ -500,9 +574,13 @@ td.num, th.num { text-align: right; font-family: var(--mono); }
     return el;
   }
 
-  function safeCommitHref(sha) {
-    if (!safeRepoUrl || !SHA_RE.test(sha || "")) return "";
-    return safeRepoUrl + "/commit/" + sha;
+  function safeCommitHref(commit) {
+    var sha = typeof commit === "string" ? commit : (commit && commit.sha);
+    var base = (commit && typeof commit === "object" && isValidRepoUrl(commit.repo_url))
+      ? commit.repo_url
+      : safeRepoUrl;
+    if (!base || !SHA_RE.test(sha || "")) return "";
+    return base + "/commit/" + sha;
   }
 
   function formatValue(val, unit) {
@@ -621,7 +699,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); }
       return;
     }
     var latest = commits[commits.length - 1];
-    var href = safeCommitHref(latest.sha);
+    var href = safeCommitHref(latest);
     if (href) {
       var link = mk("a", "pill", latest.short);
       link.href = href;
@@ -1003,7 +1081,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); }
       var r = canvas.getBoundingClientRect();
       var rel = Math.max(0, Math.min(1, (ev.clientX - r.left - pad.left) / Math.max(1, plotW)));
       var gIdx = start + Math.round(rel * (end - start - 1));
-      var href = safeCommitHref(commits[gIdx] && commits[gIdx].sha);
+      var href = safeCommitHref(commits[gIdx]);
       if (href) window.open(href, "_blank", "noopener,noreferrer");
     };
   }
@@ -1115,6 +1193,8 @@ def write_dashboard(
     budgets_path: Path | None,
     profile: str | None = None,
     repo_url: str = DEFAULT_REPO_URL,
+    legacy_repo_url: str | None = None,
+    repo_root: Path | None = None,
     max_commits: int = 1000,
     generated_at: str | None = None,
 ) -> dict[str, Any]:
@@ -1133,6 +1213,8 @@ def write_dashboard(
         budgets_cfg,
         profile=profile,
         repo_url=repo_url,
+        legacy_repo_url=legacy_repo_url,
+        repo_root=repo_root,
         max_commits=max_commits,
         generated_at=generated_at,
     )
@@ -1174,6 +1256,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--profile")
     parser.add_argument("--repo-url", default=DEFAULT_REPO_URL)
+    parser.add_argument(
+        "--legacy-repo-url",
+        default=None,
+        help="Optional fallback GitHub repo URL for historical commits absent from --repo-root",
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=None,
+        help="Git checkout used with --legacy-repo-url to classify pre-split commits",
+    )
     parser.add_argument("--max-commits", type=int, default=1000)
     parser.add_argument("--generated-at")
 
@@ -1191,6 +1284,8 @@ def main(argv: list[str] | None = None) -> int:
         budgets_path=budgets_path,
         profile=args.profile,
         repo_url=args.repo_url,
+        legacy_repo_url=args.legacy_repo_url,
+        repo_root=args.repo_root,
         max_commits=args.max_commits,
         generated_at=args.generated_at,
     )

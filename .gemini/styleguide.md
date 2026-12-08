@@ -25,7 +25,7 @@ never proves defect absence or substitutes for CI or merge gates.
   base worktree or neutral directory. If a reviewer is already running inside a
   candidate-head checkout (including hosted bots), still judge edits to
   governing docs, review rules, agent instructions, or security checks against
-  the base rules (e.g. `git show <target_base>:anneal/AGENTS.md` when history
+  the base rules (e.g. `git show <target_base>:AGENTS.md` when history
   is available) and note that workspace condition. Any undisclosed or unsound
   weakening blocks merge. The **Human review surface** covers: stated specs and
   every definition their meaning transitively depends on (helpers, predicates,
@@ -234,7 +234,7 @@ never proves defect absence or substitutes for CI or merge gates.
     internals that open `RUSTC-WORKAROUND` anchors rely on (the Gate 5 approver
     confirms embargoed guards privately), and deletion of workarounds whose
     upstream fix the new pin contains.
-  - *`ci/` and `.github/`:* Verify that Zerocopy's `ci/checks.toml`, run by
+  - *`ci/` and `.github/`:* Verify that `ci/checks.toml`, run by
     `.github/workflows/ci-core-{pr,trusted}.yml`, runs
     `sha256sum --check --strict trusted/root-manifest.sha256`, rejects root
     `.cargo` and `rust-toolchain*` with fail-closed checks, runs
@@ -246,7 +246,7 @@ never proves defect absence or substitutes for CI or merge gates.
     `merge_group`, `issue_comment`), forbid checking out PR heads with secrets
     available, require `persist-credentials: false`, and reserve write/OIDC
     scopes for release jobs in `.github/workflows/release.yml`. Only these
-    Zerocopy workflows may add job scopes beyond that: `ci-core-pr.yml`,
+    workflows may add job scopes beyond that: `ci-core-pr.yml`,
     `actions`/`packages`/`pull-requests` read; `ci-core-trusted.yml`, on
     `merge_group` and push to `main`, `packages`/`id-token` write (used only
     by its reusable `publish` job) and `actions`/`pull-requests` read;

@@ -258,13 +258,10 @@ gate whenever the identity changes:
        if either file is missing, unreadable, or unparseable, and rejects
        delta reviews whenever either file appears in the PR's changed paths or
        differs from the evaluator's checkout in the anchor or delta Git tree.
-       In addition, every path under `anneal/trusted/`, `anneal/ci/`, `ci/`,
-       `zerocopy/ci/`, `anneal/.github/`, `.github/`, `anneal/skills/`,
-       `skills/`, `anneal/vendor/`, `vendor/`, `zerocopy/vendor/`,
-       `zerocopy/zerocopy-derive/`, `zerocopy-derive/`, `githooks/`, `tools/`,
-       or `anneal/tools/`, any dot-prefixed file or directory (such as
-       `.cargo/`, `.vscode/`, `.agents/`, `.dockerignore`, `.envrc`, or
-       `.gitattributes`), any review rule listed under **Rebase-only
+       In addition, every path under `trusted/`, `ci/`, `.github/`, `skills/`,
+       `vendor/`, `githooks/`, or `tools/`, any dot-prefixed file or directory
+       (such as `.cargo/`, `.vscode/`, `.agents/`, `.dockerignore`, `.envrc`,
+       or `.gitattributes`), any review rule listed under **Rebase-only
        carry-forward** below, any build/manifest/lock/pin/skill/config file
        (`Cargo.toml*`, `Cargo.lock*`, `flake.*`, `lakefile*`,
        `lean-toolchain*`, `rust-toolchain*`, `build.rs`, `Makefile`,
@@ -272,14 +269,13 @@ gate whenever the identity changes:
        `root-manifest.sha256`, `foundation-lock.json`, `lake-manifest.json`,
        `library-lock.json`, `bundle-manifest.json`, `miri_oracle_pin.json`,
        `UPSTREAM_PIN.json`, `SKILL.md`, `rustfmt.toml`, `clippy.toml`,
-       `cargo.sh`, `zerocopy/cargo.sh`,
-       `anneal/tests/cargo-anneal/tests/fixtures/starnix/source.json`),
+       `cargo.sh`,
+       `tests/cargo-anneal/tests/fixtures/starnix/source.json`),
        and any `.sh`, `.py`, `.bat`, `.cmd`, `.ps1`, `.nix`, `.yml`, or
        `.yaml` file classifies as Tier 2 and requires a full Gate 2 panel;
-       remaining code/proof/config paths (`anneal/theory/`,
-       `anneal/correspondence/`, `anneal/tests/`, `exocrate/`,
-       `verification/`, `zerocopy/`, `src/`, `tests/`, or `.rs`, `.lean`,
-       `.toml` outside `.stderr`/`.expected`) classify as `tier1_code`, and
+       remaining code/proof/config paths (`theory/`, `correspondence/`,
+       `crates/`, `tests/`, `src/`, or `.rs`, `.lean`, `.toml` outside
+       `.stderr`/`.expected`) classify as `tier1_code`, and
        other paths classify as `tier0_docs`. Any edited file whose base or
        head blob anywhere contains a trust-tier directive
        (`anneal-trust-tier:`), an `anneal::trusted` waiver token (`::`
@@ -346,10 +342,9 @@ gate whenever the identity changes:
        `rustc-workarounds.md`, `trust-model.md`, the principles and threat
        model docs, or `ci/codex_review.py`) or any file the PR touches except
        the machine-generated, CI-verified manifests
-       (`trusted/root-manifest.sha256` and `theory/bundle-manifest.json`, plus
-       their legacy subtree-prefixed equivalents): if the base changed one of
-       those allowlisted manifests, only its blob may differ while the PR's
-       added and removed lines remain verbatim identical.
+       (`trusted/root-manifest.sha256` and `theory/bundle-manifest.json`): if
+       the base changed one of those allowlisted manifests, only its blob may
+       differ while the PR's added and removed lines remain verbatim identical.
 
      Anything else, including GitHub's 300-file truncation or an API error,
      needs a new review. No reviewer posts anything for a carry-forward; the
@@ -502,31 +497,28 @@ While [#28](https://github.com/google/anneal/issues/28) remains open:
   [`.github/codex-review-ruleset.json`](../.github/codex-review-ruleset.json)
   at `"enforcement": "disabled"` (retaining its original status context and
   GitHub Actions App binding for future work).
-- Keep GitHub ruleset **Main — Codex review** (ID `26810364`) set to
-  `disabled`.
-- Leave the CI and human-review rulesets enabled: `26220845` (`main`),
-  `26220870` (maintenance branches), and `26220859` (tags). Change them only
-  as the `ci-core` cutover in [`ci/README.md`](https://github.com/google/zerocopy/blob/main/ci/README.md) describes,
-  which replaces `26220845` with a required-checks ruleset and a
-  human-review ruleset.
+- Leave the active `google/anneal` branch rulesets enabled: `28448234`
+  (**Main — human review**) and `28448236`
+  (**Main — required checks & merge queue**).
 
-Changing Git files does not change GitHub's live rulesets. Disabling ruleset
-`26810364` never waives the five merge gates above.
+Changing Git files does not change GitHub's live rulesets. Keeping automated
+Codex-review ruleset enforcement disabled never waives the five merge gates
+above.
 
 ## Run read-only diagnostics
 
 When authorized, the workflow can be dispatched manually on `main`:
 
 ```sh
-gh workflow run codex-review.yml --repo google/zerocopy --ref main
-gh run list --repo google/zerocopy --workflow codex-review.yml
+gh workflow run codex-review.yml --repo google/anneal --ref main
+gh run list --repo google/anneal --workflow codex-review.yml
 ```
 
 For local read-only diagnosis (without write-effect flags):
 
 ```sh
 GH_TOKEN="$(gh auth token)" python3 -I -B ci/codex_review.py \
-  --repository google/zerocopy
+  --repository google/anneal
 ```
 
 The evaluator reads live PRs, PR reviews, summaries, commit metadata (`tree`,
@@ -615,7 +607,7 @@ Passing these tests does **not** by itself validate live GitHub ruleset
 enforcement or a reviewer's model-family honesty without an authenticated bot
 identity.
 
-Before re-enabling ruleset `26810364` and automated status publication:
+Before enabling a dedicated Gate 2 ruleset and automated status publication:
 
 1. Address [#28](https://github.com/google/anneal/issues/28) (including
    authenticating a dedicated Gate 2 bot identity via `--reviewer-login` or

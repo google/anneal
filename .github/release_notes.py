@@ -530,10 +530,7 @@ def list_scoped_commits(
     # caller explicitly requests an experimental subtree via `--path`.
     norm_paths = [re.sub(r"^(?:\./)+", "", p).rstrip("/") or "." for p in paths]
     explicit_experimental = any(
-        p == "experimental"
-        or p.startswith("experimental/")
-        or p == "anneal/experimental"
-        or p.startswith("anneal/experimental/")
+        p == "experimental" or p.startswith("experimental/")
         for p in norm_paths
     )
     if "." in norm_paths:
@@ -544,16 +541,10 @@ def list_scoped_commits(
                 "--",
                 ".",
                 ":(exclude,glob)experimental/**",
-                ":(exclude,glob)anneal/experimental/**",
             ]
         )
     else:
-        excludes: list[str] = []
-        if not explicit_experimental:
-            for p in norm_paths:
-                if p == "anneal":
-                    excludes.append(":(exclude,glob)anneal/experimental/**")
-        pathspecs = ["--", *(f":(literal){p}" for p in paths), *excludes]
+        pathspecs = ["--", *(f":(literal){p}" for p in paths)]
     out = _run_git(
         repo_root,
         [

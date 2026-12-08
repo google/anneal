@@ -12025,7 +12025,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Allow fallback git metadata when running outside a git checkout.",
     )
-    parser.add_argument("--repo", default="google/zerocopy")
+    parser.add_argument("--repo", default="google/anneal")
     parser.add_argument("--branch")
     parser.add_argument(
         "--commit-sha",

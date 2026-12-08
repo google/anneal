@@ -295,6 +295,8 @@ jobs:
             --budgets "$anneal_ci_dir/perf_budgets.json" \
             --profile "$PROFILE_NAME" \
             --repo-url "$repo_url" \
+            --legacy-repo-url "https://github.com/google/zerocopy" \
+            --repo-root "$PWD" \
             --output-dir "$work_dir/repo/dashboard"
 
           git -C "$work_dir/repo" add -A -- anneal/records.jsonl dashboard

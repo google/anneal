@@ -32,8 +32,7 @@ the single repository-wide ownership map:
 
 | File | Sole canonical ownership |
 |---|---|
-| [Root `AGENTS.md`](https://github.com/google/zerocopy/blob/main/AGENTS.md#documentation) | Repository-wide PR documentation requirement |
-| [`anneal/AGENTS.md`](../AGENTS.md) | Anneal standing rules, deterministic preflight checklist, privacy rule, trivial-edit path, and shared [Code Review Rules](../AGENTS.md#code-review-rules) |
+| [`AGENTS.md`](../AGENTS.md) | Repository standing rules, PR documentation requirement, deterministic preflight checklist, privacy rule, trivial-edit path, and shared [Code Review Rules](../AGENTS.md#code-review-rules) |
 | [`.gemini/styleguide.md`](../.gemini/styleguide.md) | Role-pure single-turn reviewer mirror of the shared Code Review Rules (zero links, zero author workflow) |
 | [`skills/change-review/SKILL.md`](../skills/change-review/SKILL.md) | Reviewer coverage, isolated probes, and host-constrained reporting (Part I); evidence reuse, risk/structure sizing, delegation, holdouts, pipelining, adjudication, and receipts (Part II) |
 | [`skills/trust-review/SKILL.md`](../skills/trust-review/SKILL.md) | Path-to-surface map, repo-wide filesystem/Unicode hygiene, Pass 1 untrusted/seam/spec audit, Pass 2 TCB/CI checklists, and pre-existing hazard reporting |
@@ -75,7 +74,7 @@ designated heading or list label.
 ## Drift checks
 
 Run these fail-closed checks when editing an ownership-table file or a
-documentation mirror. Run from `anneal/` with Python 3.11 or newer and
+documentation mirror. Run from the repository root with Python 3.11 or newer and
 `markdown-it-py==4.3.0` installed, for example in an activated virtual
 environment (`python3 -m pip install markdown-it-py==4.3.0`). The parser is
 only needed for this maintainer check. Also run
@@ -145,7 +144,7 @@ repo_root="$(git rev-parse --show-toplevel)"
 agents_bytes="$(
   cd "$repo_root"
   git ls-files -z -- AGENTS.md AGENTS.override.md \
-    ':(glob)anneal/**/AGENTS.md' ':(glob)anneal/**/AGENTS.override.md' | \
+    ':(glob)**/AGENTS.md' ':(glob)**/AGENTS.override.md' | \
     xargs -0 wc -c | tail -n 1 | awk '{print $1}'
 )"
 python3 -I -B - "$repo_root" "$agents_bytes" "$global_reserve" <<'PY'
@@ -210,16 +209,14 @@ def clause(path, role, anchor, label_tag):
         sys.exit(error)
     return " ".join(inline.content.split())
 
-author = clause("AGENTS.md", "author", "Authors", "h3")
-if author != clause("anneal/AGENTS.md", "author", "**Documentation:**", "p"):
-    sys.exit("documentation rule for author differs in anneal/AGENTS.md")
+author = clause("AGENTS.md", "author", "**Documentation:**", "p")
+if not author:
+    sys.exit("documentation rule for author missing in AGENTS.md")
 
-reviewer = clause("AGENTS.md", "reviewer", "Reviewers", "h3")
+reviewer = clause("AGENTS.md", "reviewer", "**Documentation review:**", "p")
 mirrors = {
-    ".gemini/styleguide.md": ("Documentation review", "h2"),
-    "anneal/AGENTS.md": ("**Documentation review:**", "p"),
-    "anneal/.gemini/styleguide.md": ("**Documentation review:**", "p"),
-    "anneal/skills/change-review/SKILL.md": ("**Documentation review:**", "p"),
+    ".gemini/styleguide.md": ("**Documentation review:**", "p"),
+    "skills/change-review/SKILL.md": ("**Documentation review:**", "p"),
 }
 for path, (anchor, label_tag) in mirrors.items():
     if reviewer != clause(path, "reviewer", anchor, label_tag):

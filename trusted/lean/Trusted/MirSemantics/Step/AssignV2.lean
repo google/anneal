@@ -513,7 +513,7 @@ In `rustc_const_eval`'s `copy_op_no_validate`
 > is also only used when the type does not have Scalar/ScalarPair layout."
 > "self.mem_copy(src.ptr(), dest.ptr(), dest_size, /*nonoverlapping*/ true)?;"
 
-Vendored `lean-miri` (`anneal/vendor/lean-miri/Miri/Interpreter/Place.lean`,
+Vendored `lean-miri` (`vendor/lean-miri/Miri/Interpreter/Place.lean`,
 lines 339-381, commit `c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a`,
 `copyRuntimePlaceNoValidate`) mirrors this directly:
 
@@ -932,7 +932,7 @@ noncomputable def operandIndexClobberedByV2 (bodyLocals : List MirTy)
 > "}"
 
 and vendored `lean-miri`'s `Miri.Interpreter.writeAggregate`
-(`anneal/vendor/lean-miri/Miri/Interpreter/Aggregate.lean:42-74`, commit
+(`vendor/lean-miri/Miri/Interpreter/Aggregate.lean:42-74`, commit
 `c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a`), which loops over
 `[:operands.size]` and executes `h.copyOpNoValidate choice operand field false`.
 If an earlier field write `writtenSpans` overlaps a later operand's source
@@ -1021,7 +1021,7 @@ For `Rvalue.repeat_`, this matches `rustc`'s `write_repeat`
 > ")?;"
 
 and vendored `lean-miri`'s `Miri.Interpreter.writeRepeat`
-(`anneal/vendor/lean-miri/Miri/Interpreter/Aggregate.lean:76-95`, commit
+(`vendor/lean-miri/Miri/Interpreter/Aggregate.lean:76-95`, commit
 `c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a`):
 
 > "Positive lengths copy once and replicate the resulting bytes; the source can

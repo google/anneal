@@ -23,7 +23,7 @@ changes outside this repository: every upstream filing or comment it calls
 for needs maintainer sign-off first.
 
 Live state stays on GitHub rather than in this repository. The
-[umbrella issue][umbrella] (#4358) has one native sub-issue per workaround,
+[umbrella issue][umbrella] (#72) has one native sub-issue per workaround,
 and code carries only a stable anchor to that sub-issue.
 
 ## What to track
@@ -166,7 +166,7 @@ to the umbrella, and start from:
 
 ```markdown
 Status: evaluated | Disposition: (a)|(b)|(c)|(d) | Upstream: none|<url>
-Umbrella: #4358 | Code anchor(s): `path/to/file.rs`
+Umbrella: #72 | Code anchor(s): `path/to/file.rs`
 
 ## Upstream limitation
 - **Compiler pin observed:** `<COMPILER_COMMIT>` (`<COMPILER_VERSION>`)
@@ -219,4 +219,4 @@ Every PR that changes `COMPILER_COMMIT` (`trusted/rustc-capture/src/ir/mod.rs`),
    (adding rows for open sub-issues without an anchor) and paste it, with the
    fixed embargoed-guard line from step 2, into the bump PR's Review Receipt.
 
-[umbrella]: https://github.com/google/zerocopy/issues/4358
+[umbrella]: https://github.com/google/anneal/issues/72

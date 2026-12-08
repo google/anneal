@@ -126,16 +126,16 @@ class Gate2CarryForwardTests(unittest.TestCase):
         self.assertIsNone(diff_file_modes("diff --git a/q b/q\n--- a/q\n"))
 
     def test_base_drift(self):
-        manifest = "anneal/trusted/root-manifest.sha256"
-        paths = {"anneal/x.rs", manifest, "anneal/Cargo.lock"}
-        other = [{"filename": "zerocopy/src/lib.rs"}]
+        manifest = "trusted/root-manifest.sha256"
+        paths = {"x.rs", manifest, "Cargo.lock"}
+        other = [{"filename": "src/lib.rs"}]
         self.assertEqual(base_drift_allows_carry_forward("ahead", other, paths), frozenset())
         self.assertIsNone(base_drift_allows_carry_forward("identical", [], paths))
         self.assertIsNone(base_drift_allows_carry_forward("identical", other, paths))
         self.assertIsNone(base_drift_allows_carry_forward(
-            "ahead", [{"filename": "anneal/x.rs"}], paths))
+            "ahead", [{"filename": "x.rs"}], paths))
         self.assertIsNone(base_drift_allows_carry_forward(
-            "ahead", [{"filename": "new.rs", "previous_filename": "anneal/x.rs"}], paths))
+            "ahead", [{"filename": "new.rs", "previous_filename": "x.rs"}], paths))
         self.assertEqual(base_drift_allows_carry_forward(
             "ahead", [{"filename": manifest}], paths), frozenset({manifest}))
         # Machine-generated manifests allow disjoint base overlap (checked
@@ -143,7 +143,6 @@ class Gate2CarryForwardTests(unittest.TestCase):
         for overlap in (
             "trusted/root-manifest.sha256",
             "theory/bundle-manifest.json",
-            "anneal/theory/bundle-manifest.json",
         ):
             with self.subTest(overlap=overlap):
                 self.assertEqual(
@@ -184,7 +183,7 @@ class Gate2CarryForwardTests(unittest.TestCase):
             DELTA_PROTECTED_PATHS,
             _delta_base_advance_allows,
         )
-        for tm_doc in ("docs/trust-model.md", "anneal/docs/trust-model.md"):
+        for tm_doc in ("docs/trust-model.md",):
             self.assertIn(tm_doc, CARRY_FORWARD_POLICY_PATHS)
             for pr_path in (
                 "theory/Anneal/Foo.lean",
@@ -216,14 +215,12 @@ class Gate2CarryForwardTests(unittest.TestCase):
         # manifests.
         for protected in (
             "docs/trust-model.md",
-            "anneal/docs/trust-model.md",
             "theory/bundle-manifest.json",
-            "anneal/theory/bundle-manifest.json",
         ):
             self.assertIn(protected, DELTA_PROTECTED_PATHS)
         # Cargo.lock lines depend on their enclosing package, so no overlap.
         self.assertIsNone(base_drift_allows_carry_forward(
-            "ahead", [{"filename": "anneal/Cargo.lock"}], paths))
+            "ahead", [{"filename": "Cargo.lock"}], paths))
         for status in ("diverged", "behind", None):
             self.assertIsNone(base_drift_allows_carry_forward(status, other, paths))
         self.assertIsNone(base_drift_allows_carry_forward("ahead", [], paths))

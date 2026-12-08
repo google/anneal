@@ -296,7 +296,7 @@ or audit them is permitted).
 
 ### 5. CI workflows and scripts (`ci/` and `.github/`)
 
-- **Mandatory CI gates:** Verify that Zerocopy's `ci/checks.toml`, run by
+- **Mandatory CI gates:** Verify that `ci/checks.toml`, run by
   `.github/workflows/ci-core-{pr,trusted}.yml`, runs
   `sha256sum --check --strict trusted/root-manifest.sha256`, rejects forbidden
   root `.cargo` and `rust-toolchain*` paths with fail-closed checks, runs

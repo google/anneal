@@ -77,59 +77,9 @@ REQUIRED_MANIFEST_SKILL_ROOTS = (
 # Each entry pins exact `(kind, token, stripped_line)` 16-hex SHA-256 digests:
 # any new or swapped site fails immediately, and removing a legacy site fails
 # until its resolved fingerprint is removed from the baseline.
-LEGACY_DOCS_STALE_ANNEAL: dict[str, tuple[str, ...]] = {
-    "docs/codex-review.md": (
-        "08b353a47641e395", "08b353a47641e395", "0ce1a5ccd50802bd",
-        "16fb88f8a78bfda0", "3e56adf75ffa92a6", "864b270409ee7327",
-        "864b270409ee7327", "bbb506f02c3f6399", "ddb7f687d70452ff",
-        "ddb7f687d70452ff",
-    ),
-    "docs/contributing/testing-architecture.md": (
-        "08d23c184cfff1d3", "08e86669ec61ad46", "09030d7fced71f71",
-        "147cfb7b7686800f", "15ed64f49d6b3b0a", "22eb0eaac7baa364",
-        "2508d1904679e79b", "2b6a4de62609d005", "2c34a2d5e2951021",
-        "2c34a2d5e2951021", "2c4647aea53fe812", "30df0d28b9e018f3",
-        "330d21123bba521a", "36d399c6a1a4b9d4", "373e4b5649e8889b",
-        "373e4b5649e8889b", "39b7637defc50690", "4c61b6cc3ff6d59e",
-        "52e187c4bfc6c02e", "57aedb07f9e975aa", "61480606c2fb0b84",
-        "61480606c2fb0b84", "69e2b7063e42d743", "6c4ad7ce606c8ec7",
-        "6db84ae462f01e9b",
-        "7462c01baaa943ba", "752603930706adc1", "7604b6452fa4c76a",
-        "78d29978e620e5e8", "78d29978e620e5e8", "78d29978e620e5e8",
-        "7aced930672489ea", "7d127a931f3fbb2b", "8b0d674020ae9a1f",
-        "91968a77817d324c", "91a3f1b92563006a", "91df33b3673608a0",
-        "92bc0293cb3fd335", "9a1e63674c1a23a1", "9a6301056e511784",
-        "9f1b04dfd8e05f22", "a5e80e8ef042a59c", "aaed4bf50ae4cad5",
-        "acff814d3dab4f82", "b6d322f7cbd13cd0", "b7151ebb4dacd07a",
-        "bf108691c0483862", "c2bc5d8b591f3063", "c31ab6e23e5ea276",
-        "ca995fcf3b6280a1", "ca995fcf3b6280a1", "cbd2908b8e2370ec",
-        "ccc20c053879d018", "d11f3640aed71e2b", "d60516ac9ddda616",
-        "d698bb7988b82243", "de158baaffe9e239", "ded557258cda82c1",
-        "e28ffa124e5154dc", "ebe061630b2a6fcd", "ec3a19642830df6e",
-        "f452a423e07308bd", "f6124d4c6cd96df5", "fe79e1c54845e500",
-    ),
-    "docs/review-policy-design.md": (
-        "0585d94b638cd8d6", "0585d94b638cd8d6", "0c6e7fe766210c6b",
-        "20bca06411e1899f", "454a44f9212bc7bd", "9b46b177421d0ed3",
-        "b4b03a00f067d157", "ead5c189840fe626", "ecca841bc24b9513",
-    ),
-    "docs/two-phase-bug-management.md": (
-        "3965c0b55a3da014", "551e71da97c12629", "7e521aa879453bce",
-        "8512eb6deaad63c5", "8ff90d8b6c8c51e0", "eac37a1424f14ceb",
-        "f8fbc2e905ec8b5f",
-    ),
-}
+LEGACY_DOCS_STALE_ANNEAL: dict[str, tuple[str, ...]] = {}
 
-LEGACY_DOCS_ZEROCOPY_REFS: dict[str, tuple[str, ...]] = {
-    "docs/codex-review.md": (
-        "565f2dee18a09494", "8600f9dc2e6583e4", "c00ed18cd9c64a7b",
-    ),
-    "docs/two-phase-bug-management.md": (
-        "375ce1a29072f526", "4551376bc03f4ad3", "8a0bb6b860e5a098",
-        "920a7484a4047189", "aa09338a221314ef", "cfc10187b5e2e6a7",
-        "e92585fd667a495d",
-    ),
-}
+LEGACY_DOCS_ZEROCOPY_REFS: dict[str, tuple[str, ...]] = {}
 
 # Non-monorepo relative tokens that legitimately begin with `anneal/`.
 NON_MONOREPO_ANNEAL_PREFIXES = (

@@ -948,8 +948,8 @@ class DeltaMutationPropertyCases:
         # must both fail closed in `_delta_base_advance_allows`.
         self.assertFalse(mod._delta_base_advance_allows(
             "ahead",
-            [{"filename": "anneal/trusted/root-manifest.sha256"}],
-            {"anneal/trusted/root-manifest.sha256"},
+            [{"filename": "trusted/root-manifest.sha256"}],
+            {"trusted/root-manifest.sha256"},
         ))
         self.assertFalse(_make_gh(mod, {
             f"compare/{OTHER_BASE}...{OTHER_HEAD}": cmp_obj([s_old], OTHER_BASE),

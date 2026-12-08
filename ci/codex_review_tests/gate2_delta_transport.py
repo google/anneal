@@ -198,11 +198,11 @@ class Gate2DeltaTransportTests(unittest.TestCase):
         # Unrebased branch is rejected when main touched the PR's own file, a
         # review-governing policy file, `ci/checks.toml`, or an editor/agent
         # config.
-        for bad in ("zerocopy/src/lib.rs", "anneal/AGENTS.md",
-                    "anneal/ci/codex_review.py", ".github/workflows/ci.yml",
-                    "anneal/skills/x/SKILL.md", "zerocopy/CLAUDE.md",
+        for bad in ("zerocopy/src/lib.rs", "AGENTS.md",
+                    "ci/codex_review.py", ".github/workflows/ci.yml",
+                    "skills/x/SKILL.md", "CLAUDE.md",
                     "ci/checks.toml", ".vscode/settings.json",
-                    "anneal/.agents/skills.json", ".mcp.json", ".cursorrules"):
+                    ".agents/skills.json", ".mcp.json", ".cursorrules"):
             with self.subTest(bad=bad):
                 c2 = copy.deepcopy(cmps)
                 c2[f"compare/{self.A_BASE}...{self.D_BASE}"]["files"] = [

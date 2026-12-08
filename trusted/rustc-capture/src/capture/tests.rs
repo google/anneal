@@ -1052,7 +1052,7 @@ fn stdlib_core_features_populate_tripwire_facts_without_manifest_taint() {
             added_date: "2026-11-27",
             scope: "Refuse adt_const_params across normal and stdlib captures",
             rationale: "Regression check for stdlib CrateFacts unstable features",
-            regression_test: "anneal/tests/rustc-capture/tests/phase0_tripwires.rs::stdlib_core_crate_tripwire_observes_unstable_features_without_manifest_taint",
+            regression_test: "tests/rustc-capture/tests/phase0_tripwires.rs::stdlib_core_crate_tripwire_observes_unstable_features_without_manifest_taint",
             activation: tripwires::TripwireActivation::Always,
             predicate: tripwires::TripwirePredicate::Crate(has_adt_const_params),
         };
@@ -1190,7 +1190,7 @@ fn body_tripwire_predicate_matches_mir_body_def_path_and_returns_refusal() {
                 added_date: "2026-11-28",
                 scope: "Refuse matching body signature",
                 rationale: "Exercise TripwirePredicate::Body dispatch against MIR",
-                regression_test: "anneal/tests/rustc-capture/tests/phase0_tripwires.rs::synthetic_demo_tripwire_refuses_only_when_explicitly_enabled",
+                regression_test: "tests/rustc-capture/tests/phase0_tripwires.rs::synthetic_demo_tripwire_refuses_only_when_explicitly_enabled",
                 activation: tripwires::TripwireActivation::Always,
                 predicate: tripwires::TripwirePredicate::Body(has_two_or_more_args),
             };
