@@ -98,10 +98,10 @@ pub fn try_normalize_repo_slug(raw: &str) -> Result<String, String> {
 
 /// Normalize remote URLs or slugs into strictly `<org>/<repo>` with zero
 /// credential, scheme, hostname, port, query, or local-path leakage, falling
-/// back to `google/zerocopy` when automatic origin discovery sees an unusable
+/// back to `google/anneal` when automatic origin discovery sees an unusable
 /// remote string.
 pub fn normalize_repo_slug(raw: &str) -> String {
-    try_normalize_repo_slug(raw).unwrap_or_else(|_| "google/zerocopy".to_string())
+    try_normalize_repo_slug(raw).unwrap_or_else(|_| "google/anneal".to_string())
 }
 
 fn is_windows_drive_path(s: &str) -> bool {

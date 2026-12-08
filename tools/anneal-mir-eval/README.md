@@ -16,7 +16,7 @@ pre-proof counterexample stepper for captured Anneal MIR JSON manifests
 
 ## Purpose
 
-`anneal-mir-eval` lives outside `anneal/trusted/` and adds zero bytes to
+`anneal-mir-eval` lives outside `trusted/` and adds zero bytes to
 Anneal's soundness trusted computing base (`TCB`). Its role is developer and
 CI ergonomics:
 

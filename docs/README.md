@@ -101,6 +101,7 @@ incrementally.
 | [`extending/`](extending/README.md) | Out-of-tree spec & build integrators | [`extensibility-quickstart.md`](extensibility-quickstart.md), [build systems & Receipt v3](extending/build-systems-and-receipts.md) (Target Architecture), and [Anneal–Aeneas bridge](extending/aeneas-interop-bridge.md) (Planned Interop). |
 | [`architecture/`](architecture/README.md) | Core verifier & semantics designers | [`design.md`](design.md) (Target vision), [`architecture.md`](architecture.md) (Current + planned), and [Specification Core v2](architecture/spec-core-and-golden-closure.md) (Current + Target Architecture). |
 | [`contributing/`](contributing/README.md) | In-tree contributors & review agents | [Scaffolding](contributing/scaffolding.md), [automated red-teaming](red-teaming.md), [`codex-review.md`](codex-review.md), [`review-policy-design.md`](review-policy-design.md), [`rustc-workarounds.md`](rustc-workarounds.md), [two-phase bug management](two-phase-bug-management.md), [performance tracking](contributing/perf-tracking.md), [`anneal-lsp`](contributing/anneal-lsp.md), [`farkas-cert-gen`](contributing/farkas-cert-gen.md), and [testing architecture](contributing/testing-architecture.md) (Target Architecture). |
+| [`unstable/`](unstable/README.md) | Contributors & auditors tracking opt-in capabilities | Opt-in unstable feature governance registry (`-Z <id>`), candidate Lean cartridges, and 90-day review/graduation checklists. |
 
 ## Historical workspaces
 

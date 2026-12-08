@@ -997,7 +997,7 @@ fn telemetry_head_build_provenance_rejects_dirty_relocated_and_stale_binaries() 
     );
     let unattested_detail = SemanticDetailRecord::from_report_and_registry(
         &clean_rep,
-        &BugRegistry::new("google/zerocopy"),
+        &BugRegistry::new(&unattested_ctx.repo),
         &unattested_ctx,
     )
     .unwrap();
@@ -1127,10 +1127,10 @@ fn normalize_repo_slug_strips_credentials_schemes_and_hostnames() {
         ("deploy:topsecret@host.internal:acme/widget", "acme/widget"),
         ("github.com/acme/widget.git", "acme/widget"),
         ("joshlf/anneal", "joshlf/anneal"),
-        ("file:///home/alice/secret/repo.git", "google/zerocopy"),
-        ("/local/path/alice/zerocopy.bundle", "google/zerocopy"),
-        ("https://user:secret@github.com/", "google/zerocopy"),
-        ("", "google/zerocopy"),
+        ("file:///home/alice/secret/repo.git", "google/anneal"),
+        ("/local/path/alice/zerocopy.bundle", "google/anneal"),
+        ("https://user:secret@github.com/", "google/anneal"),
+        ("", "google/anneal"),
     ];
     for (raw, expected) in cases {
         let got = normalize_repo_slug(raw);
@@ -2300,7 +2300,7 @@ fn scb_routing_schedule_unwind_branchmix_and_telemetry_honesty_regressions() {
     );
     let mixed_detail = SemanticDetailRecord::from_report_and_registry(
         &mixed_report,
-        &BugRegistry::new("google/zerocopy"),
+        &BugRegistry::new(&non_git_ctx.repo),
         &non_git_ctx,
     )
     .unwrap();
@@ -3049,7 +3049,7 @@ fn shrink_scalar_recursion_and_scb_multigeneration_split() {
     );
     let val_detail = SemanticDetailRecord::from_report_and_registry(
         &val_report,
-        &BugRegistry::new("google/zerocopy"),
+        &BugRegistry::new("google/anneal"),
         &TelemetryContext::discover(tmp.path()),
     )
     .unwrap();
@@ -3803,8 +3803,8 @@ fn shrink_schedule_winding_asymmetric_branches_and_metamorphic_slugs() {
     // 5. `normalize_repo_slug` / `try_normalize_repo_slug` reject multi-segment
     //    relative local paths while preserving exact two-segment slugs and URL
     //    hosts.
-    assert_eq!(normalize_repo_slug("work/customer/private.git"), "google/zerocopy");
-    assert_eq!(normalize_repo_slug("sub/org/repo"), "google/zerocopy");
+    assert_eq!(normalize_repo_slug("work/customer/private.git"), "google/anneal");
+    assert_eq!(normalize_repo_slug("sub/org/repo"), "google/anneal");
     assert_eq!(normalize_repo_slug("org/repo.git"), "org/repo");
     assert_eq!(normalize_repo_slug("https://github.com/google/zerocopy.git"), "google/zerocopy");
     assert!(try_normalize_repo_slug("work/customer/private.git").is_err());
@@ -4949,7 +4949,7 @@ fn shrink_handle_def_use_metamorphic_and_pair_watch_regression() {
     );
     let miri_frame_detail = SemanticDetailRecord::from_report_and_registry(
         &miri_frame_report,
-        &BugRegistry::new("google/zerocopy"),
+        &BugRegistry::new("google/anneal"),
         &TelemetryContext::discover(tmp.path()),
     )
     .unwrap();
@@ -4992,7 +4992,7 @@ fn shrink_handle_def_use_metamorphic_and_pair_watch_regression() {
     );
     let manual_detail = SemanticDetailRecord::from_report_and_registry(
         &manual_report,
-        &BugRegistry::new("google/zerocopy"),
+        &BugRegistry::new("google/anneal"),
         &TelemetryContext::discover(tmp.path()),
     )
     .unwrap();
@@ -5223,7 +5223,7 @@ fn metamorphic_pinned_relations_honesty_and_symlink_dir_regression() {
     stale_ctx.build_freshness_override = Some(BuildFreshness::Stale);
     let mut stale_rec = SemanticDetailRecord::from_report_and_registry(
         &clean_slice_rep,
-        &BugRegistry::new("google/zerocopy"),
+        &BugRegistry::new(&stale_ctx.repo),
         &stale_ctx,
     )
     .unwrap();
@@ -7904,7 +7904,7 @@ fn r22_validate_pass_blocks_win_drive_padded_provisional_and_input_shrink() {
         "D:Users/bob/repo.git",
         r"C:\Users\alice\repo.git",
     ] {
-        assert_eq!(normalize_repo_slug(win_path), "google/zerocopy", "{win_path}");
+        assert_eq!(normalize_repo_slug(win_path), "google/anneal", "{win_path}");
     }
     assert_eq!(normalize_repo_slug("git@github.com:org/repo.git"), "org/repo");
 
@@ -10272,7 +10272,7 @@ fn r29_bundle_failing_verdict_id_validation_and_embedded_known_bug_status() {
         vec![rep_ub],
         Vec::new(),
     );
-    let mut reg = BugRegistry::new("google/zerocopy");
+    let mut reg = BugRegistry::new("google/anneal");
     let mut ctx = TelemetryContext::discover(std::path::Path::new("/nonexistent_anneal_root"));
     ctx.commit_sha = "1".repeat(40);
     ctx.head_provenance_verified = true;
@@ -10432,7 +10432,7 @@ fn reportless_signature_bundle_members_volatile_miri_and_known_bug_freshness() {
         vec![rep_ub],
         Vec::new(),
     );
-    let mut reg = BugRegistry::new("google/zerocopy");
+    let mut reg = BugRegistry::new("google/anneal");
     let mut ctx = TelemetryContext::discover(std::path::Path::new("/nonexistent_anneal_root"));
     ctx.commit_sha = "1".repeat(40);
     ctx.head_provenance_verified = true;
@@ -10583,7 +10583,7 @@ fn orphan_witness_envelope_scope_and_generic_caller_frame_pin_fail_closed() {
         ok_sr.clone(),
     )
     .with_minimized_report(rep_ub.clone());
-    let mut reg = BugRegistry::new("google/zerocopy");
+    let mut reg = BugRegistry::new("google/anneal");
     record_report_telemetry_witnesses(
         &mut reg,
         std::slice::from_ref(&rep_ub),
@@ -10692,7 +10692,7 @@ fn telemetry_row_provenance_and_safe_witness_case_id_guards() {
     )
     .with_minimized_report(rep_ub.clone());
 
-    let mut reg = BugRegistry::new("google/zerocopy");
+    let mut reg = BugRegistry::new("google/anneal");
     let _ = reg.record_witness(
         &valid_wit,
         &rep_ub,
@@ -11100,7 +11100,7 @@ fn r35_codex_findings_regression() {
     )
     .with_minimized_report(rep_c1.clone())
     .with_report_index(0);
-    let mut reg_dup = BugRegistry::new("google/zerocopy");
+    let mut reg_dup = BugRegistry::new("google/anneal");
     record_report_telemetry_witnesses(
         &mut reg_dup,
         std::slice::from_ref(&rep_c1),
@@ -15066,7 +15066,7 @@ fn codex_parity_file_uri_loop_budget_helper_key_and_witness_dir_guards() {
         "work:customer/private.git",
     ] {
         assert!(try_normalize_repo_slug(bad).is_err(), "expected Err for {bad:?}");
-        assert_eq!(normalize_repo_slug(bad), "google/zerocopy", "{bad:?}");
+        assert_eq!(normalize_repo_slug(bad), "google/anneal", "{bad:?}");
     }
     assert_eq!(
         try_normalize_repo_slug("git@github.com:google/zerocopy.git").unwrap(),

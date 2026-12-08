@@ -57,7 +57,7 @@ errors.
 
 ## Trust classification
 
-`anneal-clang-dump` lives in untrusted `anneal/tools/` (excluded host tooling)
+`anneal-clang-dump` lives in untrusted `tools/` (excluded host tooling)
 alongside `anneal-lower-cpp`, targeting the companion `Trusted.CppAst`
 semantics stack (`trusted/lean/Trusted/CppAst.lean`). Because this pipeline
 performs compile-time constant/integral-global folding and downstream SSENF

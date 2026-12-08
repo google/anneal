@@ -212,7 +212,9 @@ four upstream prerequisites:
 3. **`TerminalOut.aborted`:** Needed in `Trusted.MirModel` (introduced in
    [Specification Core v2](../architecture/spec-core-and-golden-closure.md)) to
    model `-C panic=abort` leaves accurately.
-4. **Shared Lean 4 toolchain alignment (`#4016`):** Lean `.olean` files are
+4. **Shared Lean 4 toolchain alignment
+   ([`#4016`](https://github.com/google/zerocopy/issues/4016)):** Lean `.olean`
+   files are
    minor-version-locked, so `anneal-trusted` and `aeneas` must compile under
    one shared Lean 4 toolchain (`v4.35.0+` / `v4.36.0` matching upstream
    Aeneas, which also enables `lake check --paranoid`).

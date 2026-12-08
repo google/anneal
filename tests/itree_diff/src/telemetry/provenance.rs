@@ -81,7 +81,7 @@ impl TelemetryContext {
     /// `HEAD`.
     pub fn discover(anneal_root: &Path) -> Self {
         let origin = run_git_trimmed(anneal_root, &["remote", "get-url", "origin"])
-            .unwrap_or_else(|| "google/zerocopy".to_string());
+            .unwrap_or_else(|| "google/anneal".to_string());
         let repo = normalize_repo_slug(&origin);
         let branch = run_git_trimmed(anneal_root, &["rev-parse", "--abbrev-ref", "HEAD"])
             .unwrap_or_else(|| "unknown".to_string());

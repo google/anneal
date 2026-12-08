@@ -84,7 +84,7 @@ pub(super) struct CliArgs {
     #[arg(long, value_name = "PATH")]
     pub(super) known_bugs_out: Option<PathBuf>,
 
-    /// Repository override for emitted telemetry (e.g. `google/zerocopy`).
+    /// Repository override for emitted telemetry (e.g. `google/anneal`).
     #[arg(long)]
     pub(super) repo: Option<String>,
 

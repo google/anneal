@@ -10,7 +10,7 @@ those terms. -->
 
 This directory contains original, standalone, zero-dependency undefined-behavior
 (UB) regression fixtures and valid negative-control fixtures executed by
-`anneal/ci/run_miri_ub_oracle.py`.
+`ci/run_miri_ub_oracle.py`.
 
 Every fixture is registered via a per-fixture sidecar under
 `fixtures/<id>.json` (with wave-end floors in `floor.json`), replacing the
@@ -25,7 +25,7 @@ does not by itself establish correspondence between the mirror and Lean.
 
 ## Running the Oracle Locally
 
-> **Prerequisite (Linux only):** `anneal/ci/run_miri_ub_oracle.py` requires an
+> **Prerequisite (Linux only):** `ci/run_miri_ub_oracle.py` requires an
 > unprivileged (non-root) user on a **Linux** host (`x86_64` or `aarch64`) with
 > kernel **Landlock ABI >= 3**, **seccomp-bpf**, and unprivileged
 > user/PID/mount/network namespaces enabled; non-Linux hosts (macOS, Windows)
@@ -35,26 +35,26 @@ does not by itself establish correspondence between the mirror and Lean.
 > `rustup target add --toolchain nightly-2026-05-31 x86_64-unknown-linux-gnu`.
 
 Build `anneal-rustc-capture` (with Anneal's pinned nightly toolchain) and
-`anneal-mir-eval`, then invoke `anneal/ci/run_miri_ub_oracle.py`:
+`anneal-mir-eval`, then invoke `ci/run_miri_ub_oracle.py`:
 
 ```sh
 SYSROOT="$(rustc +nightly-2026-05-31 --print sysroot)"
 RUSTFLAGS="-L ${SYSROOT}/lib -C link-arg=-Wl,-rpath,${SYSROOT}/lib" \
   cargo +nightly-2026-05-31 build --release --locked \
-    --manifest-path anneal/Cargo.toml -p anneal-rustc-capture
+    --manifest-path Cargo.toml -p anneal-rustc-capture
 cargo build --release --locked \
   --manifest-path tools/anneal-mir-eval/Cargo.toml
 
 # Tier B (offline curated in-repo regression corpus):
-python3 -I -B anneal/ci/run_miri_ub_oracle.py --tier-b --no-network \
-  --capture-bin anneal/target/release/anneal-rustc-capture \
+python3 -I -B ci/run_miri_ub_oracle.py --tier-b --no-network \
+  --capture-bin target/release/anneal-rustc-capture \
   --eval-bin tools/anneal-mir-eval/target/release/anneal-mir-eval \
   --sysroot "${SYSROOT}"
 
 # Tier A (SHA-256-pinned upstream rust-lang/miri tests/fail corpus; pass
 # --archive /path/to/miri.tar.gz --no-network for offline runs):
-python3 -I -B anneal/ci/run_miri_ub_oracle.py --tier-a \
-  --capture-bin anneal/target/release/anneal-rustc-capture \
+python3 -I -B ci/run_miri_ub_oracle.py --tier-a \
+  --capture-bin target/release/anneal-rustc-capture \
   --eval-bin tools/anneal-mir-eval/target/release/anneal-mir-eval \
   --sysroot "${SYSROOT}"
 ```

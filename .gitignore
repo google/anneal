@@ -17,3 +17,5 @@ target/
 **/*.ir
 **/*.ir.sig
 experimental/*/.build/
+__pycache__/
+*.pyc

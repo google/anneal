@@ -39,8 +39,8 @@ Rust source so reviewers read the exact Lean proposition, `cargo-anneal`'s
 specification, and `--check` rejects a stale file.
 
 The workspace lives in Anneal's untrusted `tools/` zone
-(`anneal/tools/anneal-spec/`), outside Anneal's `trusted/` TCB and `tests/`
-suites. It does not depend on any `anneal/` crate, and no `trusted/` or
+(`tools/anneal-spec/`), outside Anneal's `trusted/` TCB and `tests/`
+suites. It does not depend on any Anneal workspace crate, and no `trusted/` or
 `tests/` crate may depend on `tools/`. CI runs its unit tests and formatting
 checks, and checks that every generated specification in `zerocopy/proofs` is
 fresh.

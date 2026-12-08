@@ -532,8 +532,9 @@ dependency closure through the Lean kernel.
 
 ### Rollout posture
 
-In Stage 1 (`#4012`), `MirSemantics` Guard-Mutation CI
-(`check_guard_mutation.py`) is targeted as a mandatory repository CI check
-protecting Anneal's own TCB, while `ci/audit_spec.py` (`PreInhabited` and
-Dual-Polar `MutationRefute`) starts as an opt-in reviewer aid for crate
-authors before graduating to recommended CI practice in Stage 2 (`#4096`).
+In Stage 1 ([`#4012`](https://github.com/google/zerocopy/issues/4012)),
+`MirSemantics` Guard-Mutation CI (`check_guard_mutation.py`) is targeted as a
+mandatory repository CI check protecting Anneal's own TCB, while
+`ci/audit_spec.py` (`PreInhabited` and Dual-Polar `MutationRefute`) starts as
+an opt-in reviewer aid for crate authors before graduating to recommended CI
+practice in Stage 2 ([`#4096`](https://github.com/google/zerocopy/issues/4096)).

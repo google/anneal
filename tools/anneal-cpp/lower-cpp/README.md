@@ -36,7 +36,7 @@ every function in the bundle is lowered and the first is the entry.
 ## Trust classification
 
 `anneal-clang-dump` and `anneal-lower-cpp` currently live in untrusted
-`anneal/tools/` (excluded host tooling). Unlike `rustc-capture`, this pipeline
+`tools/` (excluded host tooling). Unlike `rustc-capture`, this pipeline
 performs semantic gating and normalization before emitting `CapturedCpp.lean`:
 SSENF sequencing enforcement, return-slot normalization, read-only
 `static const` local hoisting, compile-time constant/integral-global folding
