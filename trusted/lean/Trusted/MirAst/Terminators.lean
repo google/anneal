@@ -187,8 +187,9 @@ Every other external `Call` remains `.unsupported`.
 - `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIsEmpty`, `.sliceSplitAt`,
   `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
-  `.numWrappingShl`, `.numWrappingShr`, `.numLeadingZeros`, `.numCountOnes`,
-  `.numTrailingZeros`, `.numNextPowerOfTwo`, `.numIsPowerOfTwo`,
+  `.numWrappingShl`, `.numWrappingShr`, `.numRotateLeft`, `.numRotateRight`,
+  `.numLeadingZeros`, `.numCountOnes`, `.numTrailingZeros`,
+  `.numNextPowerOfTwo`, `.numIsPowerOfTwo`,
   `.numOverflowingAdd`, `.numOverflowingSub`, `.numOverflowingMul`,
   `.nonZeroGet`, `.nonZeroNew`, `.nonZeroNewUnchecked`, `.cmpMin`, `.cmpMax`,
   `.memReplace`, `.optionIsSome`, `.optionIsNone`, `.optionTake`,
@@ -268,6 +269,8 @@ inductive CoreCallOp where
   | numSaturatingAdd (width : IntWidth) (signed : Bool)
   | numWrappingShl (width : IntWidth) (signed : Bool)
   | numWrappingShr (width : IntWidth) (signed : Bool)
+  | numRotateLeft (width : IntWidth) (signed : Bool)
+  | numRotateRight (width : IntWidth) (signed : Bool)
   | numLeadingZeros (width : IntWidth) (signed : Bool)
   | numCountOnes (width : IntWidth) (signed : Bool)
   | numTrailingZeros (width : IntWidth) (signed : Bool)

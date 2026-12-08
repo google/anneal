@@ -907,6 +907,7 @@ pub fn bad_atomic_as_ptr(a: &AtomicUsize) -> *mut usize { a.as_ptr() } pub fn ba
 pub fn bad_panic_fmt(x: u8) -> ! { panic!("x={x}") } pub fn bad_size_of_opt_ptr() -> usize { size_of::<Option<*const u8>>() }
 pub fn bad_size_of_range() -> usize { size_of::<Range<usize>>() } pub fn bad_non_triv_resize() -> usize { let mut v = Vec::new(); v.resize(1, NonTriv(0)); v.len() }
 pub fn ok_int_ord_cmp(a: &i16, b: &i16) -> core::cmp::Ordering { core::cmp::Ord::cmp(a, b) }
+pub fn ok_num_rotate(a: u8, b: i16, c: u128, d: usize, e: isize, s: u32) -> (u8, i16, u128, usize, isize) { (a.rotate_left(s), b.rotate_right(s), c.rotate_left(5), d.rotate_right(s), e.rotate_left(s)) }
 pub fn bad_char_ord_cmp(a: &char, b: &char) -> core::cmp::Ordering { core::cmp::Ord::cmp(a, b) }
 pub fn bad_empty_ne(a: Empty, b: Empty) -> bool { a != b } pub fn bad_empty_ref_eq(a: &Empty, b: &Empty) -> bool { a == b }
 pub fn bad_empty_ref_ne(a: &Empty, b: &Empty) -> bool { a != b } pub fn bad_empty_lt(a: Empty, b: Empty) -> bool { a < b }
@@ -918,7 +919,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let derived_ord = rep

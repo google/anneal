@@ -60,10 +60,10 @@ and governed by
 | Assert Kinds | [`AssertKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`AssertKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 8 | 7 | 7 | 1 | 0 |
 | Unwind Actions | [`UnwindAction`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`UnwindAction`](../../trusted/rustc-capture/src/ir/terminators.rs) | 4 | 3 | 3 | 1 | 0 |
 | ABI Kinds | [`AbiKind`](../../trusted/lean/Trusted/MirAst/Body.lean) | [`AbiKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 3 | 3 | 3 | 0 | 0 |
-| Core Call Operations | [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs) | 85 | 85 | 85 | 0 | 0 |
+| Core Call Operations | [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs) | 87 | 87 | 87 | 0 | 0 |
 | Sysroot Numeric Call Kinds | [`SysrootNumKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`SysrootNumKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 6 | 6 | 6 | 0 | 0 |
 | Call Dispatch Modes | [`CallVia`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CallVia`](../../trusted/rustc-capture/src/ir/terminators.rs) | 3 | 3 | 3 | 0 | 0 |
-| **Total** | | | **236** | **234** | **228** | **8** | **6** |
+| **Total** | | | **238** | **236** | **230** | **8** | **6** |
 
 ## Types and Layouts
 
@@ -395,9 +395,9 @@ and governed by
 
 ### Core Call Operations
 
-- Lean (85):
+- Lean (87):
   [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean)
-- Rust capture IR (85):
+- Rust capture IR (87):
   [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -421,6 +421,8 @@ and governed by
 | `numSaturatingAdd` | `NumSaturatingAdd` | Captured & Modeled |
 | `numWrappingShl` | `NumWrappingShl` | Captured & Modeled |
 | `numWrappingShr` | `NumWrappingShr` | Captured & Modeled |
+| `numRotateLeft` | `NumRotateLeft` | Captured & Modeled |
+| `numRotateRight` | `NumRotateRight` | Captured & Modeled |
 | `numLeadingZeros` | `NumLeadingZeros` | Captured & Modeled |
 | `numCountOnes` | `NumCountOnes` | Captured & Modeled |
 | `numTrailingZeros` | `NumTrailingZeros` | Captured & Modeled |

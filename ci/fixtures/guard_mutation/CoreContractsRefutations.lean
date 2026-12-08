@@ -1013,4 +1013,26 @@ theorem refute_core_contract_ptr_copy_nonoverlapping_prov_refused :
       ⟨some 1, 1, .isize⟩ 1 = .error .unsupported :=
   rfl
 
+/-- Guards `core_contracts_num_rotate_left_mod_and_wrap` and
+`core_contracts_num_rotate_right_mod_and_wrap`: `rotate_left` wraps shifted-out
+high bits into the low bits and `rotate_right` wraps shifted-out low bits into
+the high bits, with shift counts reduced modulo `bitWidth`. -/
+theorem refute_core_contracts_num_rotate :
+    let u8Ty : MirTy := .int .i8 false
+    let u32Ty : MirTy := .int .i32 false
+    let i16Ty : MirTy := .int .i16 true
+    execCoreContractOp MemoryState.empty (.numRotateLeft .i8 false)
+      [(u8Ty, .scalar ⟨.i8, false, BitVec.ofNat 128 0x81⟩),
+       (u32Ty, .scalar ⟨.i32, false, BitVec.ofNat 128 9⟩)] u8Ty =
+      .ok (.scalar ⟨.i8, false, BitVec.ofNat 128 0x03⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numRotateRight .i8 false)
+      [(u8Ty, .scalar ⟨.i8, false, BitVec.ofNat 128 0x81⟩),
+       (u32Ty, .scalar ⟨.i32, false, BitVec.ofNat 128 9⟩)] u8Ty =
+      .ok (.scalar ⟨.i8, false, BitVec.ofNat 128 0xc0⟩, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.numRotateRight .i16 true)
+      [(i16Ty, .scalar ⟨.i16, true, BitVec.ofNat 128 0x8001⟩),
+       (u32Ty, .scalar ⟨.i32, false, BitVec.ofNat 128 1⟩)] i16Ty =
+      .ok (.scalar ⟨.i16, true, BitVec.ofNat 128 0xc000⟩, MemoryState.empty) :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

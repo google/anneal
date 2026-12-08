@@ -1658,6 +1658,64 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
     ] {
         assert_invalid_call(label, dst_ty, args, op);
     }
+
+    // `<int>::{rotate_left, rotate_right}(self: int, n: u32) -> int`.
+    let i16_ity = IntTy { width: IntWidth::I16, signed: true };
+    let i16_ty = Ty::Int(i16_ity);
+    let u128_ity = IntTy { width: IntWidth::I128, signed: false };
+    let u128_ty = Ty::Int(u128_ity);
+    let isize_ity = IntTy { width: IntWidth::Isize, signed: true };
+    let isize_ty = Ty::Int(isize_ity);
+    for (ty, ity) in [
+        (u8_ty(), IntTy { width: IntWidth::I8, signed: false }),
+        (u32_ty(), u32_ity),
+        (u128_ty.clone(), u128_ity),
+        (i16_ty.clone(), i16_ity),
+        (usize_ty(), IntTy { width: IntWidth::Isize, signed: false }),
+        (isize_ty, isize_ity),
+    ] {
+        assert!(
+            call_body(ty.clone(), vec![ty.clone(), u32_ty()], CoreCallOp::NumRotateLeft(ity))
+                .is_ok()
+        );
+        assert!(
+            call_body(ty.clone(), vec![ty, u32_ty()], CoreCallOp::NumRotateRight(ity)).is_ok()
+        );
+    }
+    for (label, dst_ty, args, op) in [
+        (
+            "num_rotate_left_wrong_shift_ty",
+            i16_ty.clone(),
+            vec![i16_ty.clone(), i16_ty.clone()],
+            CoreCallOp::NumRotateLeft(i16_ity),
+        ),
+        (
+            "num_rotate_left_signed_shift_ty",
+            u32_ty(),
+            vec![u32_ty(), Ty::Int(i32_ity)],
+            CoreCallOp::NumRotateLeft(u32_ity),
+        ),
+        (
+            "num_rotate_right_receiver_mismatch",
+            i16_ty.clone(),
+            vec![u32_ty(), u32_ty()],
+            CoreCallOp::NumRotateRight(i16_ity),
+        ),
+        (
+            "num_rotate_right_wrong_dst",
+            u32_ty(),
+            vec![i16_ty.clone(), u32_ty()],
+            CoreCallOp::NumRotateRight(i16_ity),
+        ),
+        (
+            "num_rotate_left_wrong_arity",
+            u128_ty.clone(),
+            vec![u128_ty],
+            CoreCallOp::NumRotateLeft(u128_ity),
+        ),
+    ] {
+        assert_invalid_call(label, dst_ty, args, op);
+    }
 }
 
 #[test]

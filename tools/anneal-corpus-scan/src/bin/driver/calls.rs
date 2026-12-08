@@ -190,11 +190,10 @@ fn core_num_op(
             Some(("term_call_core_scalar_cmp_mem_option", false))
         }
         "checked_add" | "checked_mul" | "checked_sub" | "checked_shl" | "saturating_add"
-        | "wrapping_shl" | "wrapping_shr" | "leading_zeros" | "count_ones" | "trailing_zeros"
-        | "overflowing_add" | "overflowing_sub" | "overflowing_mul" | "to_le_bytes"
-        | "from_le_bytes" | "to_be_bytes" | "from_be_bytes" | "to_ne_bytes" | "from_ne_bytes" => {
-            Some(("term_call_core_scalar_cmp_mem_option", false))
-        }
+        | "wrapping_shl" | "wrapping_shr" | "rotate_left" | "rotate_right" | "leading_zeros"
+        | "count_ones" | "trailing_zeros" | "overflowing_add" | "overflowing_sub"
+        | "overflowing_mul" | "to_le_bytes" | "from_le_bytes" | "to_be_bytes" | "from_be_bytes"
+        | "to_ne_bytes" | "from_ne_bytes" => Some(("term_call_core_scalar_cmp_mem_option", false)),
         "unchecked_sub" if usz => Some(("term_call_core_scalar_cmp_mem_option", true)),
         "unchecked_add" | "unchecked_sub" | "unchecked_mul" if no_ub && gargs.is_empty() => {
             Some(("term_call_sysroot_core_num", false))

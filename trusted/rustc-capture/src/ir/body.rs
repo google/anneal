@@ -1939,7 +1939,10 @@ impl Body {
                             && *r_ty == Ty::Int(*ity)
                             && dst_ty == Ty::Int(*ity) => {}
                         (
-                            CoreCallOp::NumWrappingShl(ity) | CoreCallOp::NumWrappingShr(ity),
+                            CoreCallOp::NumWrappingShl(ity)
+                            | CoreCallOp::NumWrappingShr(ity)
+                            | CoreCallOp::NumRotateLeft(ity)
+                            | CoreCallOp::NumRotateRight(ity),
                             [l_ty, r_ty],
                         ) if *l_ty == Ty::Int(*ity)
                             && *r_ty
@@ -3066,6 +3069,8 @@ impl Body {
                         | CoreCallOp::NumSaturatingAdd(_)
                         | CoreCallOp::NumWrappingShl(_)
                         | CoreCallOp::NumWrappingShr(_)
+                        | CoreCallOp::NumRotateLeft(_)
+                        | CoreCallOp::NumRotateRight(_)
                         | CoreCallOp::NumLeadingZeros(_)
                         | CoreCallOp::NumCountOnes(_)
                         | CoreCallOp::NumTrailingZeros(_)

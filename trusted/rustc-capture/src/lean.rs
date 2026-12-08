@@ -795,6 +795,16 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             ity.width.lean_name(),
             ity.signed
         ),
+        CoreCallOp::NumRotateLeft(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numRotateLeft Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumRotateRight(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numRotateRight Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
         CoreCallOp::NumLeadingZeros(ity) => format!(
             "(Trusted.MirAst.CoreCallOp.numLeadingZeros Trusted.MirAst.IntWidth.{} {})",
             ity.width.lean_name(),

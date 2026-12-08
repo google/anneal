@@ -503,6 +503,8 @@ mod float_scalar_probes;
 mod raw_str_ptr_probes;
 #[path = "differential_oracle/ref_int_ord_cmp_probes.rs"]
 mod ref_int_ord_cmp_probes;
+#[path = "differential_oracle/num_rotate_probes.rs"]
+mod num_rotate_probes;
 
 #[test]
 fn stage2_shrinker_live_broken_oracle_reaches_1_minimal() {
@@ -587,4 +589,9 @@ fn raw_str_ptr_differential_probes_pass_live() {
 #[test]
 fn ref_int_ord_cmp_differential_probes_pass_live() {
     ref_int_ord_cmp_probes::ref_int_ord_cmp_differential_probes_pass_live();
+}
+
+#[test]
+fn num_rotate_differential_probes_pass_live() {
+    num_rotate_probes::num_rotate_differential_probes_pass_live();
 }

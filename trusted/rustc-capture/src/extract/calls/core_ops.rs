@@ -114,8 +114,9 @@ fn verify_pointee_v2_layout<'tcx>(
 /// - `core::num` inherent integer methods `unchecked_sub` (`usize` only),
 ///   `is_multiple_of` / `next_multiple_of` / `div_ceil` / `next_power_of_two`
 ///   (unsigned), `checked_{add, mul, sub, shl}`, `saturating_add`,
-///   `wrapping_{shl, shr}`, `leading_zeros`, `count_ones`, `trailing_zeros`,
-///   `overflowing_{add, sub, mul}`, `{to, from}_{le, be, ne}_bytes`;
+///   `wrapping_{shl, shr}`, `rotate_{left, right}`, `leading_zeros`,
+///   `count_ones`, `trailing_zeros`, `overflowing_{add, sub, mul}`,
+///   `{to, from}_{le, be, ne}_bytes`;
 /// - `core::cmp::{min, max}` on integers, `core::mem::replace`,
 ///   `core::mem::size_of` (sized Profile v2 layout types),
 ///   `core::mem::zeroed` (sized non-heap-handle Profile v2 types; fails closed
@@ -232,6 +233,8 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             "saturating_add" => Ok(ir::CoreCallOp::NumSaturatingAdd(ity)),
             "wrapping_shl" => Ok(ir::CoreCallOp::NumWrappingShl(ity)),
             "wrapping_shr" => Ok(ir::CoreCallOp::NumWrappingShr(ity)),
+            "rotate_left" => Ok(ir::CoreCallOp::NumRotateLeft(ity)),
+            "rotate_right" => Ok(ir::CoreCallOp::NumRotateRight(ity)),
             "leading_zeros" => Ok(ir::CoreCallOp::NumLeadingZeros(ity)),
             "count_ones" => Ok(ir::CoreCallOp::NumCountOnes(ity)),
             "trailing_zeros" => Ok(ir::CoreCallOp::NumTrailingZeros(ity)),

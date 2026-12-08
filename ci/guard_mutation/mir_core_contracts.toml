@@ -1162,3 +1162,69 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_contract_ptr_copy_nonoverlapping_prov_refused"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_rotate_left_mod_and_wrap"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numRotateLeft reduces shift modulo bitWidth and wraps high bits into low bits"
+anchor = """
+  | .numRotateLeft w s,
+      [(.int lw ls, .scalar lSv), (.int .i32 false, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let amt := Nat.mod (truncateBits .i32 rSv.bits).toNat w.bitWidth
+      let rot :=
+        if Nat.beq amt 0 then bits
+        else Nat.lor (Nat.shiftLeft bits amt)
+          (Nat.shiftRight bits (w.bitWidth - amt))"""
+replacement = """
+  | .numRotateLeft w s,
+      [(.int lw ls, .scalar lSv), (.int .i32 false, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let amt := Nat.mod (truncateBits .i32 rSv.bits).toNat w.bitWidth
+      let rot :=
+        if Nat.beq amt 0 then bits
+        else Nat.shiftLeft bits amt"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_rotate"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_num_rotate_right_mod_and_wrap"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numRotateRight reduces shift modulo bitWidth and wraps low bits into high bits"
+anchor = """
+  | .numRotateRight w s,
+      [(.int lw ls, .scalar lSv), (.int .i32 false, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let amt := Nat.mod (truncateBits .i32 rSv.bits).toNat w.bitWidth
+      let rot :=
+        if Nat.beq amt 0 then bits
+        else Nat.lor (Nat.shiftRight bits amt)
+          (Nat.shiftLeft bits (w.bitWidth - amt))"""
+replacement = """
+  | .numRotateRight w s,
+      [(.int lw ls, .scalar lSv), (.int .i32 false, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let amt := Nat.mod (truncateBits .i32 rSv.bits).toNat w.bitWidth
+      let rot :=
+        if Nat.beq amt 0 then bits
+        else Nat.shiftRight bits amt"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_num_rotate"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

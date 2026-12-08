@@ -381,7 +381,8 @@ matching `projectValFieldV2`. -/
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numWrappingShl _ _
-  | .numWrappingShr _ _ | .numLeadingZeros _ _ | .numCountOnes _ _
+  | .numWrappingShr _ _ | .numRotateLeft _ _ | .numRotateRight _ _
+  | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
   | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .strAsBytes | .ptrCast _

@@ -735,6 +735,9 @@ Upstream implementations for non-helper arms:
 - `wrapping_{shl,shr}` (`library/core/src/num/uint_macros.rs:2836,2880` and
   `int_macros.rs:2400,2437`): `self.unchecked_shl(rhs & (Self::BITS - 1))`
   (equivalent to `rhs % BITS` for power-of-2 integer widths)
+- `rotate_{left,right}` (`library/core/src/num/uint_macros.rs:472-474,501-503`
+  and `int_macros.rs:382-384,410-412`): bitwise rotation of the `Self::BITS`
+  two's-complement representation by `n % Self::BITS` bits
 - `<uint>::is_power_of_two` (`library/core/src/num/uint_macros.rs:3859-3861`):
   `pub const fn is_power_of_two(self) -> bool { self.count_ones() == 1 }`
 - `NonZero::new` (`library/core/src/num/nonzero.rs:404-408`):
@@ -876,6 +879,30 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match evalShiftOp .shr w s (decodeScalar lSv) (Int.ofNat amt) with
       | .error k => .error k
       | .ok res => .ok (res, m)
+  | .numRotateLeft w s,
+      [(.int lw ls, .scalar lSv), (.int .i32 false, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let amt := Nat.mod (truncateBits .i32 rSv.bits).toNat w.bitWidth
+      let rot :=
+        if Nat.beq amt 0 then bits
+        else Nat.lor (Nat.shiftLeft bits amt)
+          (Nat.shiftRight bits (w.bitWidth - amt))
+      .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 rot)⟩, m)
+  | .numRotateRight w s,
+      [(.int lw ls, .scalar lSv), (.int .i32 false, .scalar rSv)] =>
+    if !IntWidth.beq w lw || !(s == ls) || !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      let bits := (truncateBits w lSv.bits).toNat
+      let amt := Nat.mod (truncateBits .i32 rSv.bits).toNat w.bitWidth
+      let rot :=
+        if Nat.beq amt 0 then bits
+        else Nat.lor (Nat.shiftRight bits amt)
+          (Nat.shiftLeft bits (w.bitWidth - amt))
+      .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 rot)⟩, m)
   | .numLeadingZeros w s, [(.int lw ls, .scalar lSv)] =>
     if !IntWidth.beq w lw || !(s == ls) ||
         !MirTy.beq dstTy (.int .i32 false) then

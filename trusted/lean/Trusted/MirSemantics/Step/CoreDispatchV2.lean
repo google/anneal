@@ -727,7 +727,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .sliceSplitAt _ _ | .numIsMultipleOf _ _ | .numNextMultipleOf _ _
   | .numDivCeil _ _ | .numCheckedAdd _ _ | .numCheckedMul _ _
   | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
-  | .numWrappingShl _ _ | .numWrappingShr _ _ | .numLeadingZeros _ _
+  | .numWrappingShl _ _ | .numWrappingShr _ _
+  | .numRotateLeft _ _ | .numRotateRight _ _ | .numLeadingZeros _ _
   | .numCountOnes _ _ | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _

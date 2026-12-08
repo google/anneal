@@ -149,6 +149,8 @@ pub enum CoreCallOp {
     NumSaturatingAdd(IntTy),
     NumWrappingShl(IntTy),
     NumWrappingShr(IntTy),
+    NumRotateLeft(IntTy),
+    NumRotateRight(IntTy),
     NumLeadingZeros(IntTy),
     NumCountOnes(IntTy),
     NumTrailingZeros(IntTy),
@@ -586,6 +588,8 @@ impl Terminator {
                     | CoreCallOp::NumSaturatingAdd(_)
                     | CoreCallOp::NumWrappingShl(_)
                     | CoreCallOp::NumWrappingShr(_)
+                    | CoreCallOp::NumRotateLeft(_)
+                    | CoreCallOp::NumRotateRight(_)
                     | CoreCallOp::NumLeadingZeros(_)
                     | CoreCallOp::NumCountOnes(_)
                     | CoreCallOp::NumTrailingZeros(_)

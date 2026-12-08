@@ -1047,3 +1047,79 @@ fn profile_v2_refuses_non_int_sysroot_ord_cmp() {
         fixture.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn profile_v2_captures_num_rotate_left_and_right_all_widths_and_hash_name() {
+    // Covers `<int>::{rotate_left, rotate_right}` across all 12 primitive
+    // integer widths (including zero shifts, shifts >= bit_width, and negative
+    // signed values), plus `zerocopy::util::macro_util::hash_name` which uses
+    // `u128::rotate_left(5)`.
+    let fixture = Capture::new(
+        b"pub fn rot_u8(x: u8, s: u32) -> u8 { x.rotate_left(0).rotate_right(9).rotate_left(s) }\n\
+          pub fn rot_u16(x: u16, s: u32) -> u16 { x.rotate_left(s).rotate_right(16) }\n\
+          pub fn rot_u32(x: u32, s: u32) -> u32 { x.rotate_left(33).rotate_right(s) }\n\
+          pub fn rot_u64(x: u64, s: u32) -> u64 { x.rotate_left(s).rotate_right(64) }\n\
+          pub fn rot_u128(x: u128, s: u32) -> u128 { x.rotate_left(5).rotate_right(s) }\n\
+          pub fn rot_usize(x: usize, s: u32) -> usize { x.rotate_left(s).rotate_right(129) }\n\
+          pub fn rot_i8(x: i8, s: u32) -> i8 { (-7i8 ^ x).rotate_left(s).rotate_right(8) }\n\
+          pub fn rot_i16(x: i16, s: u32) -> i16 { (-3i16 ^ x).rotate_left(17).rotate_right(s) }\n\
+          pub fn rot_i32(x: i32, s: u32) -> i32 { x.rotate_left(s).rotate_right(0) }\n\
+          pub fn rot_i64(x: i64, s: u32) -> i64 { (-1i64 ^ x).rotate_left(65).rotate_right(s) }\n\
+          pub fn rot_i128(x: i128, s: u32) -> i128 { x.rotate_left(s).rotate_right(128) }\n\
+          pub fn rot_isize(x: isize, s: u32) -> isize { (-5isize ^ x).rotate_left(s).rotate_right(3) }\n\
+          pub const fn hash_name(name: &str) -> i128 {\n\
+              let name = name.as_bytes();\n\
+              if name.len() <= core::mem::size_of::<u128>() {\n\
+                  let mut bytes = [0u8; 16];\n\
+                  let mut i = 0;\n\
+                  while i < name.len() {\n\
+                      bytes[i] = name[i];\n\
+                      i += 1;\n\
+                  }\n\
+                  return i128::from_ne_bytes(bytes);\n\
+              }\n\
+              let mut hash = 0u128;\n\
+              let mut i = 0;\n\
+              while i < name.len() {\n\
+                  const K: u128 = 0x517cc1b727220a95517cc1b727220a95;\n\
+                  hash = (hash.rotate_left(5) ^ (name[i] as u128)).wrapping_mul(K);\n\
+                  i += 1;\n\
+              }\n\
+              i128::from_ne_bytes(hash.to_ne_bytes())\n\
+          }\n",
+    );
+    let out = fixture.command().args(["--scope=crate"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "primitive rotate_left/rotate_right and hash_name should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for op in ["numRotateLeft", "numRotateRight"] {
+        for width in ["i8", "i16", "i32", "i64", "i128", "isize"] {
+            for signed in ["false", "true"] {
+                let needle = format!(
+                    "Trusted.MirAst.CoreCallOp.{op} Trusted.MirAst.IntWidth.{width} {signed}"
+                );
+                assert!(lean.contains(&needle), "missing {needle:?} in:\n{lean}");
+            }
+        }
+    }
+    let cap: Value = serde_json::from_slice(
+        &std::fs::read(fixture.output.join("capture.json")).unwrap(),
+    )
+    .unwrap();
+    let bodies = cap["program"]["bodies"].as_array().expect("bodies array");
+    let hash_name = bodies
+        .iter()
+        .find(|b| b["identity"].as_str().unwrap_or("").ends_with("::hash_name"))
+        .expect("missing captured hash_name body");
+    assert!(
+        hash_name["blocks"].as_array().expect("blocks").iter().any(|blk| {
+            blk["terminator"]["kind"] == "core_call"
+                && blk["terminator"]["op"]["kind"] == "num_rotate_left"
+        }),
+        "hash_name must call num_rotate_left: {hash_name}"
+    );
+}
