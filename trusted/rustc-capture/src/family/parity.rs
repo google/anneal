@@ -42,8 +42,10 @@ use super::{
 };
 use crate::{
     capture::{finalize_session_ctfe_audit, verify_session_crate_admission},
-    extract::{canonical_def_path, extract_instantiated_body},
-    ir, tripwires,
+    extract::extract_instantiated_body,
+    ir,
+    mir_shared::{canonical_def_path, instance_path},
+    tripwires,
 };
 
 /// Extract the concrete monomorphized [`ir::Body`] for a resolved
@@ -64,7 +66,7 @@ pub fn extract_concrete_body<'tcx>(
     let local_def = def_id.as_local().ok_or_else(|| {
         format!(
             "non-local concrete instance `{}` is unsupported in parity extraction",
-            crate::extract::instance_path(tcx, instance)
+            instance_path(tcx, instance)
         )
     })?;
     let path = canonical_def_path(tcx, def_id);
@@ -79,8 +81,8 @@ pub fn extract_concrete_body<'tcx>(
     if verified_inst != instance {
         return Err(format!(
             "instance `{}` resolved to a different monomorphic instance `{}`",
-            crate::extract::instance_path(tcx, instance),
-            crate::extract::instance_path(tcx, verified_inst)
+            instance_path(tcx, instance),
+            instance_path(tcx, verified_inst)
         ));
     }
     check_args_not_shadowing_external_crate(
@@ -89,7 +91,7 @@ pub fn extract_concrete_body<'tcx>(
         &format!("concrete instance `{path}`"),
     )?;
     let resolved = crate::mono::instantiate_resolved(tcx, verified_inst)?;
-    let inst_path = crate::extract::instance_path(tcx, verified_inst);
+    let inst_path = instance_path(tcx, verified_inst);
     tripwires::check_mir_body(&admission.as_crate_facts(), &inst_path, &resolved.body)?;
     let extracted = extract_instantiated_body(
         tcx,
@@ -100,7 +102,7 @@ pub fn extract_concrete_body<'tcx>(
     if !extracted.instances().is_empty() {
         return Err(format!(
             "concrete instance `{}` unexpectedly requires transitive generic instances",
-            crate::extract::instance_path(tcx, instance)
+            instance_path(tcx, instance)
         ));
     }
     let mut body_indices: BTreeMap<u32, usize> = BTreeMap::new();

@@ -46,12 +46,12 @@
 //!   a body is free of undefined behavior; proofs simply cannot assume such an
 //!   argument is non-null.
 
-use rustc_middle::mir;
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 
 use crate::extract::Result;
 use crate::extract::types::ty_in;
 use crate::ir;
+pub(crate) use crate::mir_shared::check_non_null_rvalue;
 
 use super::is_nonnull_ptr_ty;
 
@@ -108,26 +108,6 @@ fn non_null_as_mut_ptr<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::T
         }
     }
     Ok(model)
-}
-
-/// Refuse a `Cast` whose target type is `NonNull`, which would build a
-/// `NonNull` other than through the calls [`non_null_core_call_op`] admits:
-/// a `transmute` (which `rvalues::cast_kind` refuses anyway) or an unsizing
-/// coercion such as `NonNull<[T; N]>` to `NonNull<[T]>`. Surface Rust cannot
-/// build `NonNull` with an `Aggregate` outside `core` (the `pointer` field is
-/// private), and `rvalue` refuses every non-`core` ADT aggregate other than
-/// the ranges and `Option` it lists.
-pub(crate) fn check_non_null_rvalue<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    value: &mir::Rvalue<'tcx>,
-) -> Result<()> {
-    match value {
-        mir::Rvalue::Cast(kind, _, target) if is_nonnull_ptr_ty(tcx, *target) => Err(format!(
-            "{kind:?} cast to {target:?} is unsupported: only `NonNull::new_unchecked` and \
-             `NonNull::cast` may produce a NonNull"
-        )),
-        _ => Ok(()),
-    }
 }
 
 /// Classify a call to a sysroot `NonNull` method, already resolved from a

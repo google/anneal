@@ -28,7 +28,6 @@ use super::calls::{
 };
 use super::generics::{
     canonical_def_path_with_args, check_shadowed_def_id, find_shadowed_local_def_in_args_visited,
-    item_identity,
 };
 use super::rvalues::operand;
 
@@ -1601,33 +1600,4 @@ pub(super) fn struct_ty_with_args<'tcx>(
     Ok(ir::Ty::Struct(sty))
 }
 
-/// Key a crate-local enum for `Trusted.MirAst.EnumTy.id`.
-///
-/// Lean compares this key when deciding enum type equality, and a reviewed
-/// specification may name it as a literal. A `DefIndex` would silently select
-/// another type once unrelated items are inserted before the enum. The key is
-/// instead the first four bytes, read big-endian, of the SHA-256 digest of
-/// `anneal:enum:v1:` followed by the enum's `item_identity`. The key thus
-/// follows that identity, including its anonymous-owner caveat: renaming or
-/// moving the enum changes the key, while inserting or reordering unrelated
-/// items does not.
-///
-/// Truncation to the `u32` width of `ir::EnumTy`'s key can collide, and
-/// distinct definitions can print the same path (for example, same-named enums
-/// in sibling blocks of one function or repeated anonymous `const _` blocks).
-/// `capture.rs` therefore refuses any admitted or captured enum key that two
-/// local enum definitions in the crate share, while ignoring collisions among
-/// unreferenced enums outside the captured scope.
-pub fn enum_id(tcx: TyCtxt<'_>, def: DefId) -> u32 {
-    let digest = Sha256::digest(format!("anneal:enum:v1:{}", item_identity(tcx, def)));
-    u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
-}
-
-/// Key a crate-local struct for `Trusted.MirAst.StructLayout.id`, exactly as
-/// [`enum_id`] keys enums but with the `anneal:struct:v1:` prefix. The same
-/// caveats apply, and `capture.rs` likewise refuses any admitted or captured
-/// struct key that two local struct definitions share.
-pub fn struct_id(tcx: TyCtxt<'_>, def: DefId) -> u32 {
-    let digest = Sha256::digest(format!("anneal:struct:v1:{}", item_identity(tcx, def)));
-    u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
-}
+pub use crate::mir_shared::{enum_id, struct_id};

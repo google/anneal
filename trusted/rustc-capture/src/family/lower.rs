@@ -36,13 +36,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rustc_abi::{BackendRepr, ExternAbi, FieldsShape, Scalar};
+use rustc_abi::{ExternAbi, FieldsShape};
 use rustc_ast::Mutability as AstMutability;
 use rustc_hir::def::DefKind;
 use rustc_middle::{
     middle::codegen_fn_attrs::CodegenFnAttrFlags,
     mir,
-    mir::interpret::GlobalAlloc,
     ty::{self, TyCtxt, TypeVisitableExt, TypingEnv},
 };
 use rustc_span::def_id::{DefId, LocalDefId};
@@ -60,15 +59,15 @@ use super::{
 use crate::{
     capture::{finalize_session_ctfe_audit, verify_session_crate_admission},
     ctfe,
-    extract::{
+    extract::{ty as extract_closed_ty, ty_nested as extract_closed_nested_ty},
+    ir::{self, ConstLit, IntTy, IntWidth, StructTy},
+    mir_shared::{
         canonical_def_path, check_nested_mut_ref_copies, check_non_null_rvalue, codegen_attrs,
-        core_def_path, core_or_alloc_def_path, decode_rodata_ref_lit, enum_id,
+        core_def_path, core_or_alloc_def_path, decode_rodata_ref_lit, decode_scalar_bits, enum_id,
         find_shadowed_impl_header_component, find_shadowed_local_def_in_args, instance_path,
         is_core_range, is_global_allocator, is_nonnull_ptr_ty, is_uninstantiated_callable,
-        local_def_shadowed_external_crate, read_rodata_scalar_from_alloc, struct_id,
-        ty as extract_closed_ty, ty_nested as extract_closed_nested_ty,
+        local_def_shadowed_external_crate, struct_id,
     },
-    ir::{self, ConstLit, IntTy, IntWidth, StructTy},
     tripwires,
 };
 
@@ -3573,37 +3572,6 @@ fn decode_closed_const_lit<'tcx>(
         }
         _ => Err(format!("closed constant of type `{ty_ir:?}` is unsupported in family capture")),
     }
-}
-
-fn decode_scalar_bits<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typing_env: TypingEnv<'tcx>,
-    value: mir::ConstValue,
-    raw_ty: ty::Ty<'tcx>,
-    width: u32,
-) -> Result<u128, String> {
-    if let Some(scalar) = value.try_to_scalar_int() {
-        if scalar.size().bits() != u64::from(width) {
-            return Err("scalar constant width disagrees with its type".into());
-        }
-        return Ok(scalar.to_bits_unchecked());
-    }
-    let mir::ConstValue::Indirect { alloc_id, offset } = value else {
-        return Err("unsupported scalar constant value in family capture".into());
-    };
-    let layout = tcx.layout_of(typing_env.as_query_input(raw_ty)).map_err(|err| {
-        format!("failed to compute layout for indirect constant `{raw_ty:?}`: {err}")
-    })?;
-    if layout.is_unsized() || layout.size.bits() != u64::from(width) {
-        return Err("indirect scalar constant size disagrees with type".into());
-    }
-    if !matches!(layout.backend_repr, BackendRepr::Scalar(Scalar::Initialized { .. })) {
-        return Err("indirect constant lacks initialized scalar representation".into());
-    }
-    let GlobalAlloc::Memory(const_alloc) = tcx.global_alloc(alloc_id) else {
-        return Err("non-memory global allocation is unsupported".into());
-    };
-    read_rodata_scalar_from_alloc(&tcx, const_alloc.inner(), offset, width)
 }
 
 #[cfg(test)]

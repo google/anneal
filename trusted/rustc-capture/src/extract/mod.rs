@@ -27,34 +27,31 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_abi::ExternAbi;
-use rustc_hir::attrs::{InlineAttr, OptimizeAttr};
-use rustc_middle::middle::codegen_fn_attrs::{
-    CodegenFnAttrFlags, CodegenFnAttrs, SanitizerFnAttrs,
-};
 use rustc_middle::mir::{self, MirPhase, RuntimePhase};
 use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv};
-use rustc_span::def_id::{DefId, LocalDefId};
+use rustc_span::def_id::LocalDefId;
 
 use crate::ir;
 
-pub(crate) use calls::{
-    check_non_null_rvalue, core_def_path, core_or_alloc_def_path, is_core_range,
-    is_global_allocator, is_nonnull_ptr_ty, sysroot_core_crate,
+pub(crate) use crate::mir_shared::{
+    canonical_def_path, canonical_def_path_with_args, check_nested_mut_ref_copies, codegen_attrs,
+    codegen_attrs_for_def, codegen_attrs_for_def_with_options, core_def_path,
+    find_shadowed_impl_header_component, find_shadowed_local_def_in_args, instance_path,
+    is_core_range, is_uninstantiated_callable, item_identity, local_def_shadowed_external_crate,
+    sysroot_core_crate,
 };
+pub use crate::mir_shared::{enum_id, struct_id};
+
 pub(crate) use closures::check_static_closure_def;
 pub(crate) use generics::{
-    alpha_callable_owner_tag, alpha_normalized_def_paths, canonical_def_path,
-    canonical_def_path_with_args, find_shadowed_impl_header_component,
-    find_shadowed_local_def_in_args, instance_path, is_uninstantiated_callable,
-    local_def_shadowed_external_crate, shadowed_external_crate_prefix, untrimmed_visible_def_path,
+    alpha_callable_owner_tag, alpha_normalized_def_paths, shadowed_external_crate_prefix,
+    untrimmed_visible_def_path,
 };
-pub(crate) use places::check_nested_mut_ref_copies;
-pub(crate) use rvalues::{decode_rodata_ref_lit, read_rodata_scalar_from_alloc};
 pub(crate) use types::ty_nested;
-pub use types::{enum_id, struct_id, ty};
+pub use types::ty;
 
 use calls::{collect_block_callees, compute_panic_format_erasure, terminator};
-use generics::{instance_identity, item_identity};
+use generics::instance_identity;
 use places::{collect_mir_fake_ptr_metadata_locals, mentioned_locals, promote_box_as_ref};
 use rvalues::{eval_required_consts, statement};
 
@@ -254,243 +251,6 @@ impl<'tcx> ExtractedBody<'tcx> {
         )?;
         Ok((body, self.ffi_export))
     }
-}
-
-/// The only codegen flags admitted: hints that change neither the captured
-/// body nor its entry contract.
-///
-/// `#[cold]` "suggests that the attributed function is unlikely to be called
-/// which may help the compiler produce better code."
-/// https://github.com/rust-lang/reference/blob/a286e1ecb8ce193d50056e4bb042eea9b23876ef/src/attributes/codegen.md?plain=1#L91-L92
-///
-/// `#[track_caller]` "allows code within `f` to get a hint of the `Location`
-/// of the "topmost" tracked call", which `core` observes through "the
-/// `core::intrinsics::caller_location` intrinsic". `rustc` passes the
-/// location "by appending an implicit parameter to the function ABI", outside
-/// the MIR locals. Reading it takes a returning call to `caller_location`
-/// (returning `&'static Location<'_>`), which is outside the closed
-/// [`ir::CoreCallOp`] table and the audited `core::num` sysroot table, so no
-/// captured body can observe it. Passing it on to a `#[track_caller]` callee
-/// is refused for intra-crate callees (including the `eq` that the provided
-/// `PartialEq::ne` calls) and skipped on `UbChecks == 0` sysroot
-/// paths. Otherwise the location only reaches panic payloads (of a failed
-/// `Assert` or of the `#[track_caller]` `core` functions in the `CoreCallOp`
-/// table), never a captured local.
-/// The compiler also sets this flag when a trait method inherits the
-/// attribute from its declaration.
-/// https://github.com/rust-lang/reference/blob/a286e1ecb8ce193d50056e4bb042eea9b23876ef/src/attributes/codegen.md?plain=1#L763-L779
-/// https://github.com/rust-lang/reference/blob/a286e1ecb8ce193d50056e4bb042eea9b23876ef/src/attributes/codegen.md?plain=1#L855-L856
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/codegen_attrs.rs#L355-L358
-///
-/// Every other flag at the pinned revision is refused; see
-/// [`codegen_attrs_for_def`].
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L156-L214
-const ADMITTED_CODEGEN_FLAGS: CodegenFnAttrFlags = CodegenFnAttrFlags::COLD;
-
-/// Refuse code-generation attributes whose effect the model does not state.
-///
-/// `codegen_fn_attrs` combines an item's codegen attributes with the settings
-/// that the compiler implies for it. Destructuring every field of
-/// `CodegenFnAttrs` makes a compiler upgrade that adds a field fail to compile
-/// here until the field is classified. Only settings that cannot change what
-/// a call executes or what the body may assume are admitted: inlining hints,
-/// `#[optimize]` goals, and [`ADMITTED_CODEGEN_FLAGS`] (plus `TRACK_CALLER`
-/// when `allow_track_caller` holds). Everything else is a refusal, including
-/// attributes that are rare or impossible on an admitted function, so an
-/// unclassified case cannot pass silently.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L60-L112
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/codegen_attrs.rs#L551-L577
-pub(crate) fn codegen_attrs(tcx: TyCtxt<'_>, def: LocalDefId) -> Result<()> {
-    codegen_attrs_for_def(tcx, def.to_def_id(), true)
-}
-
-fn codegen_attrs_for_def(tcx: TyCtxt<'_>, def: DefId, allow_track_caller: bool) -> Result<()> {
-    codegen_attrs_for_def_with_options(tcx, def, allow_track_caller, false, false)
-}
-
-fn codegen_attrs_for_def_with_options(
-    tcx: TyCtxt<'_>,
-    def: DefId,
-    allow_track_caller: bool,
-    is_stub: bool,
-    allow_foreign_export_symbol: bool,
-) -> Result<()> {
-    let CodegenFnAttrs {
-        flags,
-        inline,
-        optimize,
-        symbol_name,
-        foreign_item_symbol_aliases,
-        link_ordinal,
-        target_features,
-        safe_target_features,
-        linkage,
-        import_linkage,
-        link_section,
-        sanitizers,
-        instruction_set,
-        alignment,
-        patchable_function_entry,
-        objc_class,
-        objc_selector,
-    } = tcx.codegen_fn_attrs(def);
-    // Refuse `#[target_feature]` functions unless the caller is explicitly
-    // extracting an external stub (`is_stub = true`).
-    // `target_features` records "The `#[target_feature(enable = "...")]`
-    // attribute and the enabled features", and `safe_target_features` records
-    // "Whether the function was declared safe, but has target features". A safe
-    // function with target features has `HeaderSafety::SafeTargetFeatures`; the
-    // type system "treats this function as an unsafe function", and
-    // `FnHeader::safety` maps it to `Safety::Unsafe`. The signature safety read
-    // in [`body`] would therefore report `Unsafe`, capture would emit
-    // `isUnsafe := true`, and verification would assume `specs.safety` without
-    // modeling the hardware-feature entry obligation.
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L82-L87
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4668-L4673
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4708-L4713
-    if !is_stub && (!target_features.is_empty() || *safe_target_features) {
-        return Err("target-feature entry obligations are unsupported".into());
-    }
-    // `linkage` holds "The `#[linkage = "..."]` attribute on Rust-defined
-    // items", whose values are LLVM linkage types. The LLVM that the pinned
-    // compiler builds against (its `src/llvm-project` submodule) never emits
-    // an `available_externally` definition: "From the linker's perspective,
-    // an `available_externally` global is equivalent to an external
-    // declaration." `linkonce` globals "are merged with other globals of the
-    // same name when linkage occurs", so "the body may be overridden with a
-    // more definitive definition later", and `weak` "has the same merging
-    // semantics". As with the intrinsics refused in [`body`], calls need not
-    // execute the captured body. `import_linkage` is the same attribute on a
-    // foreign item, which has no body to capture; refuse it too.
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L88-L91
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/attrs/data_structures.rs#L282-L298
-    // https://github.com/rust-lang/llvm-project/blob/08c84e69a84d95936296dfcab0e38b34100725d5/llvm/docs/LangRef.rst?plain=1#L237-L264
-    if let Some(linkage) = linkage.or(*import_linkage) {
-        return Err(format!(
-            "linkage attribute {linkage:?} is unsupported: calls need not execute the captured body"
-        ));
-    }
-    // Symbol and section attributes impose link-time obligations that neither
-    // the captured body nor `isUnsafe`, which [`body`] reads from the
-    // signature alone, records. The Reference requires `unsafe` on each:
-    // `export_name` because "a symbol with a custom name may collide with
-    // another symbol with the same name (or with a well-known symbol),
-    // leading to undefined behavior", `no_mangle` (the `NO_MANGLE` flag
-    // below) for the same collision, and `link_section` because "it allows
-    // users to place data and code into sections of memory not expecting
-    // them". `symbol_name` is "The name this function will be
-    // imported/exported under"; weak lang items also receive one.
-    // `foreign_item_symbol_aliases` additionally exports this function under
-    // the symbol of a foreign item that it should "satisfy", binding calls to
-    // that item, whose contract the model does not state, to this body.
-    // https://github.com/rust-lang/reference/blob/a286e1ecb8ce193d50056e4bb042eea9b23876ef/src/abi.md?plain=1#L114-L115
-    // https://github.com/rust-lang/reference/blob/a286e1ecb8ce193d50056e4bb042eea9b23876ef/src/abi.md?plain=1#L145-L146
-    // https://github.com/rust-lang/reference/blob/a286e1ecb8ce193d50056e4bb042eea9b23876ef/src/abi.md?plain=1#L172-L173
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L67-L76
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L92-L94
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/codegen_attrs.rs#L518-L523
-    if let Some(name) = symbol_name {
-        if !(allow_foreign_export_symbol && !is_stub && !tcx.is_foreign_item(def)) {
-            return Err(format!(
-                "exported symbol name `{name}` is unsupported: symbol obligations are unmodeled"
-            ));
-        }
-        crate::ffi_exports::check_foreign_export_symbol_name(name.as_str())?;
-    }
-    if let Some(section) = link_section {
-        return Err(format!(
-            "link section `{section}` is unsupported: section obligations are unmodeled"
-        ));
-    }
-    if !foreign_item_symbol_aliases.is_empty() {
-        return Err("foreign-item symbol aliases are unsupported".into());
-    }
-    // Refuse every flag outside [`ADMITTED_CODEGEN_FLAGS`]. The others carry
-    // obligations or behavior the model lacks: `NO_MANGLE` (admitted only on
-    // non-unwinding foreign-ABI export definitions, where the link symbol is
-    // recorded in `ffi_exports.json` and `symbol_binding` stays an ambient
-    // contract clause), `RUSTC_STD_INTERNAL_SYMBOL` (a "weird symbol" with
-    // "slightly different linkage, visibility, and reachability rules"), and
-    // `EXTERNALLY_IMPLEMENTABLE_ITEM` bind symbols; `NEVER_UNWIND` asserts
-    // that the "function will never unwind"; the allocator flags make claims
-    // such as "the pointer returned from this function is never null";
-    // `NAKED` omits the prologue; `OFFLOAD_KERNEL` adds "an extra ptr arg";
-    // and `NO_BUILTINS` (set for every function of a `#![no_builtins]` crate)
-    // is unreviewed. The rest apply to statics or foreign items.
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L156-L214
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/codegen_attrs.rs#L348-L353
-    let mut allowed_flags = if allow_track_caller {
-        ADMITTED_CODEGEN_FLAGS.union(CodegenFnAttrFlags::TRACK_CALLER)
-    } else {
-        ADMITTED_CODEGEN_FLAGS
-    };
-    // Foreign function declarations (`extern "C" { fn ...; }`) inherently carry
-    // `FOREIGN_ITEM | NO_MANGLE` from rustc. Admit those two flags only for
-    // explicitly stubbed foreign declarations; non-foreign `#[no_mangle]`
-    // definitions are admitted only for foreign-ABI exports.
-    if is_stub && tcx.is_foreign_item(def) {
-        allowed_flags = allowed_flags
-            .union(CodegenFnAttrFlags::FOREIGN_ITEM)
-            .union(CodegenFnAttrFlags::NO_MANGLE);
-    } else if allow_foreign_export_symbol && !is_stub && !tcx.is_foreign_item(def) {
-        if flags.contains(CodegenFnAttrFlags::NO_MANGLE) {
-            let name = tcx.item_name(def);
-            crate::ffi_exports::check_foreign_export_symbol_name(name.as_str())?;
-        }
-        allowed_flags = allowed_flags.union(CodegenFnAttrFlags::NO_MANGLE);
-    }
-    let unmodeled = flags.difference(allowed_flags);
-    if !unmodeled.is_empty() {
-        return Err(format!(
-            "codegen attribute flags {unmodeled:?} are unsupported"
-        ));
-    }
-    // The Reference documents three inlining modes and says: "In every form
-    // the attribute is a hint. The compiler may ignore it." Forced inlining
-    // (`#[rustc_force_inline]`) is an internal attribute outside those modes,
-    // so it stays refused until reviewed. An `#[optimize]` goal (`none`,
-    // `speed` or `size`) selects optimization effort, which must preserve the
-    // captured MIR's meaning just as the optimization level must. Matching
-    // every variant makes a new mode fail to compile here.
-    // https://github.com/rust-lang/reference/blob/a286e1ecb8ce193d50056e4bb042eea9b23876ef/src/attributes/codegen.md?plain=1#L65-L73
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/attrs/data_structures.rs#L108-L150
-    match inline {
-        InlineAttr::None | InlineAttr::Hint | InlineAttr::Always | InlineAttr::Never => {}
-        InlineAttr::Force { .. } => {
-            return Err("forced inlining is unsupported".into());
-        }
-    }
-    match optimize {
-        OptimizeAttr::Default
-        | OptimizeAttr::DoNotOptimize
-        | OptimizeAttr::Speed
-        | OptimizeAttr::Size => {}
-    }
-    // The remaining settings have no counterpart in the model: `#[sanitize]`
-    // overrides, `#[instruction_set]`, function alignment (from
-    // `#[rustc_align]` or `-Zmin-function-alignment`, which capture does not
-    // pass), the "nops ... around the function entry" that
-    // `#[patchable_function_entry]` reserves for patching, the foreign-only
-    // `#[link_ordinal]`, and Objective-C class and selector names.
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L77-L81
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L95-L111
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/codegen_attrs.rs#L305-L317
-    if *sanitizers != SanitizerFnAttrs::default() {
-        return Err(format!("sanitizer settings {sanitizers:?} are unsupported"));
-    }
-    if let Some(set) = instruction_set {
-        return Err(format!("instruction set {set:?} is unsupported"));
-    }
-    if let Some(align) = alignment {
-        return Err(format!("function alignment {align:?} is unsupported"));
-    }
-    if patchable_function_entry.is_some() {
-        return Err("patchable function entries are unsupported".into());
-    }
-    if link_ordinal.is_some() || objc_class.is_some() || objc_selector.is_some() {
-        return Err("link ordinals and Objective-C names are unsupported".into());
-    }
-    Ok(())
 }
 
 fn admitted_abi_kind<'tcx>(

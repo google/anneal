@@ -14,6 +14,7 @@ use rustc_middle::mir;
 use rustc_middle::mir::interpret::{AllocRange, Allocation};
 
 use crate::ir::{self, ConstLit, IntTy, IntWidth};
+use crate::mir_shared::read_rodata_scalar_from_alloc;
 
 use super::calls::*;
 use super::drops::*;

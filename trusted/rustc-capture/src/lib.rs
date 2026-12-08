@@ -39,6 +39,7 @@ mod ffi_exports;
 mod identity;
 mod ir;
 mod lean;
+mod mir_shared;
 mod mono;
 mod publication;
 mod shard;
