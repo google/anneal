@@ -305,11 +305,55 @@ fn core_call_supported<'tcx>(
             let _ = ta(0)?;
             Some((SC, false))
         }
-        "core::ptr::const_ptr::<impl *const T>::add" | "core::ptr::mut_ptr::<impl *mut T>::add" => {
+        "core::ptr::const_ptr::<impl *const T>::add"
+        | "core::ptr::mut_ptr::<impl *mut T>::add"
+        | "core::ptr::const_ptr::<impl *const T>::offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::offset"
+        | "core::ptr::const_ptr::<impl *const T>::sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::sub" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
             let pt = ta(0)?;
             let sized = tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
-            (sized && !classify::has_ty_blockers(tcx, Ty::new_imm_ptr(tcx, pt)))
+            (sized && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
                 .then_some((SC, true))
+        }
+        "core::ptr::const_ptr::<impl *const T>::wrapping_offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_offset"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_add"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_add"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_sub" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let pt = ta(0)?;
+            let sized = tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
+            (sized && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
+                .then_some((SC, false))
+        }
+        "core::ptr::const_ptr::<impl *const T>::byte_offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::byte_offset"
+        | "core::ptr::const_ptr::<impl *const T>::byte_add"
+        | "core::ptr::mut_ptr::<impl *mut T>::byte_add"
+        | "core::ptr::const_ptr::<impl *const T>::byte_sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::byte_sub" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let pt = ta(0)?;
+            let pt_ok = matches!(*pt.kind(), ty::Slice(_) | ty::Str)
+                || tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
+            (pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
+                .then_some((SC, true))
+        }
+        "core::ptr::const_ptr::<impl *const T>::wrapping_byte_offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_offset"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_byte_add"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_add"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_byte_sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_sub" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let pt = ta(0)?;
+            let pt_ok = matches!(*pt.kind(), ty::Slice(_) | ty::Str)
+                || tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
+            (pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
+                .then_some((SC, false))
         }
         "core::ptr::const_ptr::<impl *const T>::cast"
         | "core::ptr::mut_ptr::<impl *mut T>::cast" => {

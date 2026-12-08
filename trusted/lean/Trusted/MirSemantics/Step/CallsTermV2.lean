@@ -106,6 +106,13 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId
+  | .ptrOffset _ _ | .ptrSub _ _ | .ptrWrappingOffset _ _ | .ptrWrappingAdd _ _
+  | .ptrWrappingSub _ _ | .ptrByteOffset _ _ | .ptrByteAdd _ _
+  | .ptrByteSub _ _ | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
+  | .ptrWrappingByteSub _ _ =>
+    moveDefinitelyDisjoint args dst &&
+      !callInPlaceArgsV2 locals args &&
+      !localIsIndirectV2 locals dst.localId
   | _ => true
 
 /-- Allocation ids of the returning frame's in-memory (`.indirect`) locals,

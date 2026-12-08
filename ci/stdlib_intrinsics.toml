@@ -150,6 +150,204 @@ params = [
 ]
 
 [[intrinsics]]
+id = "ptr_wrapping_offset"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrWrappingOffset"
+rust_variant = "PtrWrappingOffset"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::wrapping_offset",
+  "core::ptr::mut_ptr::<impl *mut T>::wrapping_offset",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Calls intrinsics::arith_offset preserving provenance across wrapping arithmetic."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_wrapping_add"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrWrappingAdd"
+rust_variant = "PtrWrappingAdd"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::wrapping_add",
+  "core::ptr::mut_ptr::<impl *mut T>::wrapping_add",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Wrapping element pointer addition preserving provenance via arith_offset."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_wrapping_sub"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrWrappingSub"
+rust_variant = "PtrWrappingSub"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::wrapping_sub",
+  "core::ptr::mut_ptr::<impl *mut T>::wrapping_sub",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Wrapping element pointer subtraction preserving provenance via arith_offset."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_byte_offset"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrByteOffset"
+rust_variant = "PtrByteOffset"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::byte_offset",
+  "core::ptr::mut_ptr::<impl *mut T>::byte_offset",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Signed byte-stride pointer offset preserving wide-pointer metadata with in-bounds UB."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_byte_add"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrByteAdd"
+rust_variant = "PtrByteAdd"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::byte_add",
+  "core::ptr::mut_ptr::<impl *mut T>::byte_add",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Unsigned byte-stride pointer addition preserving wide-pointer metadata with in-bounds UB."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_byte_sub"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrByteSub"
+rust_variant = "PtrByteSub"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::byte_sub",
+  "core::ptr::mut_ptr::<impl *mut T>::byte_sub",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Unsigned byte-stride pointer subtraction preserving wide-pointer metadata with in-bounds UB."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_wrapping_byte_offset"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrWrappingByteOffset"
+rust_variant = "PtrWrappingByteOffset"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::wrapping_byte_offset",
+  "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_offset",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Wrapping signed byte-stride pointer offset preserving provenance and wide metadata."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_wrapping_byte_add"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrWrappingByteAdd"
+rust_variant = "PtrWrappingByteAdd"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::wrapping_byte_add",
+  "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_add",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Wrapping unsigned byte-stride pointer addition preserving provenance and wide metadata."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_wrapping_byte_sub"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrWrappingByteSub"
+rust_variant = "PtrWrappingByteSub"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::wrapping_byte_sub",
+  "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_sub",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Wrapping unsigned byte-stride pointer subtraction preserving provenance and wide metadata."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
 id = "ptr_cast"
 tier = "tier2_intrinsic"
 status = "implemented"
@@ -785,7 +983,7 @@ params = []
 [[intrinsics]]
 id = "ptr_offset"
 tier = "tier2_intrinsic"
-status = "planned"
+status = "implemented"
 category = "raw_ptr"
 lean_ctor = "ptrOffset"
 rust_variant = "PtrOffset"
@@ -807,7 +1005,7 @@ params = [
 [[intrinsics]]
 id = "ptr_sub"
 tier = "tier2_intrinsic"
-status = "planned"
+status = "implemented"
 category = "raw_ptr"
 lean_ctor = "ptrSub"
 rust_variant = "PtrSub"

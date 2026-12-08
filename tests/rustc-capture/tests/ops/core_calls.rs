@@ -1172,3 +1172,105 @@ fn profile_v2_captures_num_saturating_endian_and_bit_ops_all_widths() {
         }
     }
 }
+
+#[test]
+fn profile_v2_captures_ptr_arithmetic_ops() {
+    let fixture = Capture::new(
+        b"pub unsafe fn ptr_offset_const(p: *const u32, n: isize) -> *const u32 {\n\
+              unsafe { p.offset(n) }\n\
+          }\n\
+          pub unsafe fn ptr_offset_mut(p: *mut u32, n: isize) -> *mut u32 {\n\
+              unsafe { p.offset(n) }\n\
+          }\n\
+          pub unsafe fn ptr_sub_const(p: *const u32, n: usize) -> *const u32 {\n\
+              unsafe { p.sub(n) }\n\
+          }\n\
+          pub unsafe fn ptr_sub_mut(p: *mut u32, n: usize) -> *mut u32 {\n\
+              unsafe { p.sub(n) }\n\
+          }\n\
+          pub fn ptr_wrapping_offset_const(p: *const u32, n: isize) -> *const u32 {\n\
+              p.wrapping_offset(n)\n\
+          }\n\
+          pub fn ptr_wrapping_add_mut(p: *mut u32, n: usize) -> *mut u32 {\n\
+              p.wrapping_add(n)\n\
+          }\n\
+          pub fn ptr_wrapping_sub_const(p: *const u32, n: usize) -> *const u32 {\n\
+              p.wrapping_sub(n)\n\
+          }\n\
+          pub unsafe fn ptr_byte_offset_slice(p: *const [u8], n: isize) -> *const [u8] {\n\
+              unsafe { p.byte_offset(n) }\n\
+          }\n\
+          pub unsafe fn ptr_byte_add_str(p: *mut str, n: usize) -> *mut str {\n\
+              unsafe { p.byte_add(n) }\n\
+          }\n\
+          pub unsafe fn ptr_byte_sub_u32(p: *const u32, n: usize) -> *const u32 {\n\
+              unsafe { p.byte_sub(n) }\n\
+          }\n\
+          pub fn ptr_wrapping_byte_offset_str(p: *const str, n: isize) -> *const str {\n\
+              p.wrapping_byte_offset(n)\n\
+          }\n\
+          pub fn ptr_wrapping_byte_add_slice(p: *mut [u16], n: usize) -> *mut [u16] {\n\
+              p.wrapping_byte_add(n)\n\
+          }\n\
+          pub fn ptr_wrapping_byte_sub_u32(p: *mut u32, n: usize) -> *mut u32 {\n\
+              p.wrapping_byte_sub(n)\n\
+          }\n\
+          pub unsafe fn ptr_zst_sub(p: *const (), n: usize) -> *const () {\n\
+              unsafe { p.sub(n) }\n\
+          }\n",
+    );
+    let out = fixture.command().args(["--scope=crate"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "raw-pointer arithmetic ops should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.ptrOffset Trusted.MirAst.Mutability.shared",
+        "Trusted.MirAst.CoreCallOp.ptrOffset Trusted.MirAst.Mutability.mut",
+        "Trusted.MirAst.CoreCallOp.ptrSub Trusted.MirAst.Mutability.shared",
+        "Trusted.MirAst.CoreCallOp.ptrSub Trusted.MirAst.Mutability.mut",
+        "Trusted.MirAst.CoreCallOp.ptrWrappingOffset Trusted.MirAst.Mutability.shared",
+        "Trusted.MirAst.CoreCallOp.ptrWrappingAdd Trusted.MirAst.Mutability.mut",
+        "Trusted.MirAst.CoreCallOp.ptrWrappingSub Trusted.MirAst.Mutability.shared",
+        "Trusted.MirAst.CoreCallOp.ptrByteOffset Trusted.MirAst.Mutability.shared",
+        "Trusted.MirAst.CoreCallOp.ptrByteAdd Trusted.MirAst.Mutability.mut",
+        "Trusted.MirAst.CoreCallOp.ptrByteSub Trusted.MirAst.Mutability.shared",
+        "Trusted.MirAst.CoreCallOp.ptrWrappingByteOffset Trusted.MirAst.Mutability.shared",
+        "Trusted.MirAst.CoreCallOp.ptrWrappingByteAdd Trusted.MirAst.Mutability.mut",
+        "Trusted.MirAst.CoreCallOp.ptrWrappingByteSub Trusted.MirAst.Mutability.mut",
+    ] {
+        assert!(lean.contains(needle), "missing {needle:?} in:\n{lean}");
+    }
+    let cap: Value =
+        serde_json::from_slice(&std::fs::read(fixture.output.join("capture.json")).unwrap())
+            .unwrap();
+    let bodies = cap["program"]["bodies"].as_array().expect("bodies array");
+    for (fn_name, op_kind) in [
+        ("ptr_offset_const", "ptr_offset"),
+        ("ptr_sub_const", "ptr_sub"),
+        ("ptr_wrapping_offset_const", "ptr_wrapping_offset"),
+        ("ptr_wrapping_add_mut", "ptr_wrapping_add"),
+        ("ptr_wrapping_sub_const", "ptr_wrapping_sub"),
+        ("ptr_byte_offset_slice", "ptr_byte_offset"),
+        ("ptr_byte_add_str", "ptr_byte_add"),
+        ("ptr_byte_sub_u32", "ptr_byte_sub"),
+        ("ptr_wrapping_byte_offset_str", "ptr_wrapping_byte_offset"),
+        ("ptr_wrapping_byte_add_slice", "ptr_wrapping_byte_add"),
+        ("ptr_wrapping_byte_sub_u32", "ptr_wrapping_byte_sub"),
+    ] {
+        let body = bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap_or("").ends_with(&format!("::{fn_name}")))
+            .unwrap_or_else(|| panic!("missing captured body {fn_name}"));
+        assert!(
+            body["blocks"].as_array().expect("blocks").iter().any(|blk| {
+                blk["terminator"]["kind"] == "core_call"
+                    && blk["terminator"]["op"]["kind"] == op_kind
+            }),
+            "{fn_name} must lower to CoreCallOp::{op_kind}: {body}"
+        );
+    }
+}

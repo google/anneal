@@ -938,6 +938,16 @@ pub fn ok_core_and_alloc(mut s: &[u8], o: Option<u8>, a: &mut u8, r1: &u8, r2: &
     z += v.len() + u + us + (d as usize) + (core::cmp::min(ov, 2) as usize); z
 }
 pub unsafe fn ok_ptr_add(p: *const u8) -> *const u8 { unsafe { p.add(1) } }
+pub unsafe fn ok_ptr_arith_checked(p: *const u32, q: *mut [u8], s: *const str) -> (*const u32, *mut [u8], *const str) {
+    unsafe { (p.offset(1).sub(1).byte_offset(4).byte_sub(4), q.byte_add(1), s.byte_offset(0)) }
+}
+pub fn ok_ptr_arith_wrapping(p: *const u32, q: *mut [u8], s: *const str) -> (*const u32, *mut [u8], *const str) {
+    (
+        p.wrapping_offset(1).wrapping_add(1).wrapping_sub(2).wrapping_byte_offset(4).wrapping_byte_sub(4),
+        q.wrapping_byte_add(1),
+        s.wrapping_byte_offset(0),
+    )
+}
 pub fn ok_panic_abort(x: u8) -> u8 { assert!(x != 0); x }
 pub unsafe fn bad_unsafe_call(p: *const u8) -> u8 { unsafe { helper_unsafe(p) } }
 pub fn bad_gen_call(x: u8) -> u8 { helper_gen(x) }
@@ -1018,7 +1028,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_unreachable_unchecked".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_unreachable_unchecked".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let derived_ord = rep
@@ -1081,11 +1091,13 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
         uop("ok_core_and_alloc", "term_call_core_slice_ops")
             && uop_modeled("ok_core_and_alloc", "term_call_core_scalar_cmp_mem_option")
             && uop_modeled("ok_ptr_add", "term_call_core_scalar_cmp_mem_option")
+            && uop_modeled("ok_ptr_arith_checked", "term_call_core_scalar_cmp_mem_option")
             && uop_modeled("ok_usize_unchecked_sub_only", "term_call_core_scalar_cmp_mem_option")
             && uop_modeled("ok_zeroed_only", "term_call_core_scalar_cmp_mem_option")
             && get("ok_size_of_val_refs").unsafe_ops.is_empty()
             && get("ok_ptr_cast").unsafe_ops.is_empty()
             && get("ok_ptr_null_and_slice_from_raw_parts").unsafe_ops.is_empty()
+            && get("ok_ptr_arith_wrapping").unsafe_ops.is_empty()
     );
     assert!(uop("ok_unreachable_unchecked", "term_goto_return_unreachable"));
     let (sb, eb) = ("core_slice_as_ptr_from_raw_parts", "term_call_external_crate");

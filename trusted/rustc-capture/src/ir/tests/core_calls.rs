@@ -1899,6 +1899,119 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
     ] {
         assert_invalid_call(label, dst_ty, args, op);
     }
+
+    // Raw-pointer arithmetic (`offset`, `sub`, `wrapping_*`, `byte_*`).
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let isize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: true });
+    let raw_const_u32 =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty()) };
+    let raw_mut_u32 = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u32_ty()) };
+    let slice_u8 = Ty::Slice { elem: Box::new(u8_ty()) };
+    let raw_const_slice =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(slice_u8.clone()) };
+    let raw_mut_str = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Str) };
+    for (dst, args, op) in [
+        (
+            raw_const_u32.clone(),
+            vec![raw_const_u32.clone(), isize_ty.clone()],
+            CoreCallOp::PtrOffset { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+        (
+            raw_mut_u32.clone(),
+            vec![raw_mut_u32.clone(), usize_ty.clone()],
+            CoreCallOp::PtrSub { mutability: Mutability::Mut, pointee: u32_ty() },
+        ),
+        (
+            raw_const_u32.clone(),
+            vec![raw_const_u32.clone(), isize_ty.clone()],
+            CoreCallOp::PtrWrappingOffset { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+        (
+            raw_const_u32.clone(),
+            vec![raw_const_u32.clone(), usize_ty.clone()],
+            CoreCallOp::PtrWrappingAdd { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+        (
+            raw_mut_u32.clone(),
+            vec![raw_mut_u32.clone(), usize_ty.clone()],
+            CoreCallOp::PtrWrappingSub { mutability: Mutability::Mut, pointee: u32_ty() },
+        ),
+        (
+            raw_const_slice.clone(),
+            vec![raw_const_slice.clone(), isize_ty.clone()],
+            CoreCallOp::PtrByteOffset {
+                mutability: Mutability::Shared,
+                pointee: slice_u8.clone(),
+            },
+        ),
+        (
+            raw_mut_str.clone(),
+            vec![raw_mut_str.clone(), usize_ty.clone()],
+            CoreCallOp::PtrByteAdd { mutability: Mutability::Mut, pointee: Ty::Str },
+        ),
+        (
+            raw_const_u32.clone(),
+            vec![raw_const_u32.clone(), usize_ty.clone()],
+            CoreCallOp::PtrByteSub { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+        (
+            raw_mut_str.clone(),
+            vec![raw_mut_str.clone(), isize_ty.clone()],
+            CoreCallOp::PtrWrappingByteOffset { mutability: Mutability::Mut, pointee: Ty::Str },
+        ),
+        (
+            raw_const_slice.clone(),
+            vec![raw_const_slice.clone(), usize_ty.clone()],
+            CoreCallOp::PtrWrappingByteAdd {
+                mutability: Mutability::Shared,
+                pointee: slice_u8.clone(),
+            },
+        ),
+        (
+            raw_const_u32.clone(),
+            vec![raw_const_u32.clone(), usize_ty.clone()],
+            CoreCallOp::PtrWrappingByteSub { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+    ] {
+        assert!(call_body(dst, args, op).is_ok());
+    }
+    for (label, dst_ty, args, op) in [
+        (
+            "ptr_offset_usize_count",
+            raw_const_u32.clone(),
+            vec![raw_const_u32.clone(), usize_ty.clone()],
+            CoreCallOp::PtrOffset { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+        (
+            "ptr_sub_isize_count",
+            raw_const_u32.clone(),
+            vec![raw_const_u32.clone(), isize_ty.clone()],
+            CoreCallOp::PtrSub { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+        (
+            "ptr_wrapping_offset_unsized",
+            raw_const_slice.clone(),
+            vec![raw_const_slice.clone(), isize_ty.clone()],
+            CoreCallOp::PtrWrappingOffset {
+                mutability: Mutability::Shared,
+                pointee: slice_u8.clone(),
+            },
+        ),
+        (
+            "ptr_byte_add_mut_mismatch",
+            raw_mut_u32.clone(),
+            vec![raw_const_u32.clone(), usize_ty],
+            CoreCallOp::PtrByteAdd { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+        (
+            "ptr_wrapping_byte_sub_isize_count",
+            raw_const_u32.clone(),
+            vec![raw_const_u32, isize_ty],
+            CoreCallOp::PtrWrappingByteSub { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+    ] {
+        assert_invalid_call(label, dst_ty, args, op);
+    }
 }
 
 #[test]

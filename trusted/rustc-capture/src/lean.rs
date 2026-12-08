@@ -707,6 +707,94 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
+        CoreCallOp::PtrOffset {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrOffset Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrSub {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrSub Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrWrappingOffset {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrWrappingOffset Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrWrappingAdd {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrWrappingAdd Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrWrappingSub {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrWrappingSub Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrByteOffset {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrByteOffset Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrByteAdd {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrByteAdd Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrByteSub {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrByteSub Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrWrappingByteOffset {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrWrappingByteOffset Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrWrappingByteAdd {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrWrappingByteAdd Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrWrappingByteSub {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrWrappingByteSub Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
         CoreCallOp::PtrIsNull {
             mutability,
             pointee,

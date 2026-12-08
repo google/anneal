@@ -244,6 +244,50 @@ pub enum CoreCallOp {
         mutability: Mutability,
         pointee: Ty,
     },
+    PtrOffset {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrSub {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrWrappingOffset {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrWrappingAdd {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrWrappingSub {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrByteOffset {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrByteAdd {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrByteSub {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrWrappingByteOffset {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrWrappingByteAdd {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrWrappingByteSub {
+        mutability: Mutability,
+        pointee: Ty,
+    },
     PtrIsNull {
         mutability: Mutability,
         pointee: Ty,
@@ -604,6 +648,17 @@ impl Terminator {
             Self::CoreCall { op, args, dst, .. } => {
                 let op_nodes = match op {
                     CoreCallOp::PtrAdd { pointee, .. }
+                    | CoreCallOp::PtrOffset { pointee, .. }
+                    | CoreCallOp::PtrSub { pointee, .. }
+                    | CoreCallOp::PtrWrappingOffset { pointee, .. }
+                    | CoreCallOp::PtrWrappingAdd { pointee, .. }
+                    | CoreCallOp::PtrWrappingSub { pointee, .. }
+                    | CoreCallOp::PtrByteOffset { pointee, .. }
+                    | CoreCallOp::PtrByteAdd { pointee, .. }
+                    | CoreCallOp::PtrByteSub { pointee, .. }
+                    | CoreCallOp::PtrWrappingByteOffset { pointee, .. }
+                    | CoreCallOp::PtrWrappingByteAdd { pointee, .. }
+                    | CoreCallOp::PtrWrappingByteSub { pointee, .. }
                     | CoreCallOp::MemSizeOfVal { pointee }
                     | CoreCallOp::PtrIsNull { pointee, .. }
                     | CoreCallOp::PtrNull { pointee, .. }

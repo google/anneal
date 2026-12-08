@@ -35,6 +35,95 @@ open Trusted.MirAst
 Profile v2 core and alloc contract call dispatch helpers.
 -/
 
+/-- Checked signed Rust `pointer::offset` in `m`: decodes signed `isize` count
+`countSv` via `decodeScalar`, delegating non-negative offsets to `ptrAddInMem`
+and negative offsets `-(k + 1)` to `ptrSubInMem` with magnitude `k + 1`.
+
+Models `<*const T>::offset`, `<*mut T>::offset`, `<*const T>::byte_offset`,
+and `<*mut T>::byte_offset` (`elemSize = 1`;
+`library/core/src/ptr/const_ptr.rs:349-405`, `mut_ptr.rs:352-410`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Because every
+live allocation has length strictly below `isizeMaxBytes` (`2^63`), a negative
+byte delta `>= 2^63` can never remain in bounds of an allocation (and is
+non-zero, so it is also UB without provenance); for ZSTs (`elemSize = 0`),
+`delta = 0 < isizeMaxBytes` succeeds even for `count = isize::MIN`. -/
+noncomputable def ptrOffsetInMem (m : MemoryState) (elemSize : Nat)
+    (p : PtrVal) (countSv : ScalarVal) : Except FaultKind PtrVal :=
+  if !IntWidth.beq countSv.width .isize || !countSv.signed then
+    .error .unsupported
+  else
+    match decodeScalar countSv with
+    | .ofNat n => ptrAddInMem m elemSize p n
+    | .negSucc k => ptrSubInMem m elemSize p (k + 1)
+
+/-- Shared dispatcher for sized element-stride raw-pointer arithmetic
+(`.ptrOffset`, `.ptrSub`, `.ptrWrappingOffset`, `.ptrWrappingAdd`,
+`.ptrWrappingSub`). Checks mutability, pointee/destination type agreement,
+sizedness, `isize`/`usize` signedness, and `layoutOfTyV2 pointee` with
+`lay.size < isizeMaxBytes` before invoking `step lay.size p countSv`. -/
+noncomputable def execPtrElemArith (reqMut : Mutability) (pointee : MirTy)
+    (wantSigned : Bool) (args : List (MirTy × Val)) (dstTy : MirTy)
+    (step : Nat → PtrVal → ScalarVal → Except FaultKind PtrVal) :
+    Except FaultKind Val :=
+  match args with
+  | [(.rawPtr argMut argPt, .ptr p), (.int .isize argSigned, .scalar countSv)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy (.rawPtr reqMut pointee) || isUnsizedTy pointee ||
+        argSigned != wantSigned || !IntWidth.beq p.width .isize ||
+        !IntWidth.beq countSv.width .isize ||
+        countSv.signed != wantSigned then
+      .error .unsupported
+    else
+      match layoutOfTyV2 pointee with
+      | none => .error .unsupported
+      | some ptLay =>
+        if !Nat.blt ptLay.size isizeMaxBytes then
+          .error .unsupported
+        else
+          match step ptLay.size p countSv with
+          | .error k => .error k
+          | .ok p' => .ok (.ptr p')
+  | _ => .error .unsupported
+
+/-- Shared dispatcher for byte-stride raw-pointer arithmetic (`.ptrByteOffset`,
+`.ptrByteAdd`, `.ptrByteSub`, `.ptrWrappingByteOffset`, `.ptrWrappingByteAdd`,
+`.ptrWrappingByteSub`). Admits both sized pointees (`Val.ptr`) and unsized
+`[T]` / `str` wide pointers (`Val.slicePtr`), preserving wide metadata as in
+`self.cast::<u8>().<op>(count).with_metadata_of(self)`
+(`library/core/src/ptr/const_ptr.rs:402-405,485-487,881-884,993-996,1073-1075,1152-1154`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
+noncomputable def execPtrByteArith (reqMut : Mutability) (pointee : MirTy)
+    (wantSigned : Bool) (args : List (MirTy × Val)) (dstTy : MirTy)
+    (step : PtrVal → ScalarVal → Except FaultKind PtrVal) :
+    Except FaultKind Val :=
+  match args with
+  | [(.rawPtr argMut argPt, argV), (.int .isize argSigned, .scalar countSv)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy (.rawPtr reqMut pointee) ||
+        !isSupportedV2LocalTy (.rawPtr reqMut pointee) ||
+        argSigned != wantSigned || !IntWidth.beq countSv.width .isize ||
+        countSv.signed != wantSigned then
+      .error .unsupported
+    else
+      match isUnsizedTy pointee, pointee, argV with
+      | false, _, .ptr p =>
+        if !IntWidth.beq p.width .isize then
+          .error .unsupported
+        else
+          match step p countSv with
+          | .error k => .error k
+          | .ok p' => .ok (.ptr p')
+      | true, .slice _, .slicePtr p len
+      | true, .str, .slicePtr p len =>
+        if !IntWidth.beq p.width .isize then
+          .error .unsupported
+        else
+          match step p countSv with
+          | .error k => .error k
+          | .ok p' => .ok (.slicePtr p' len)
+      | _, _, _ => .error .unsupported
+  | _ => .error .unsupported
+
 /-- Element-wise equality helper over two value lists using a fixed element
 comparator (factored out for structural recursion in `arrayValEqV2`). -/
 noncomputable def valEqListWith
@@ -168,6 +257,15 @@ signature, and any mismatch is `.unsupported`.
   `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), UB when
   `idx >= len`.
 - `.ptrAdd`: see `ptrAddInMem`.
+- `.ptrOffset`, `.ptrSub`: checked signed/unsigned element-stride pointer
+  arithmetic via `ptrOffsetInMem` / `ptrSubInMem` (`execPtrElemArith`).
+- `.ptrWrappingOffset`, `.ptrWrappingAdd`, `.ptrWrappingSub`: modular 64-bit
+  element-stride wrapping pointer arithmetic preserving provenance without UB
+  via `ptrWrappingAdd` / `ptrWrappingSub` (`execPtrElemArith`).
+- `.ptrByteOffset`, `.ptrByteAdd`, `.ptrByteSub`, `.ptrWrappingByteOffset`,
+  `.ptrWrappingByteAdd`, `.ptrWrappingByteSub`: byte-stride (`elemSize = 1`)
+  variants for sized and unsized (`[T]` / `str`) raw pointers via
+  `execPtrByteArith`, preserving wide-pointer metadata.
 - `.ptrIsNull`: returns `true` iff a provenance-free pointer has offset `0`
   (considering only the data pointer for slice raw pointers), returns `false`
   for a pointer in bounds or one-past-the-end of a known allocation, and fails
@@ -431,6 +529,37 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
         match ptrAddInMem m lay.size p countSv.bits.toNat with
         | .error k => .error k
         | .ok p' => .ok (.ptr p')
+  | .ptrOffset reqMut pointee, args =>
+    execPtrElemArith reqMut pointee true args dstTy (ptrOffsetInMem m)
+  | .ptrSub reqMut pointee, args =>
+    execPtrElemArith reqMut pointee false args dstTy
+      (fun sz p sv => ptrSubInMem m sz p (truncateBits .isize sv.bits).toNat)
+  | .ptrWrappingOffset reqMut pointee, args =>
+    execPtrElemArith reqMut pointee true args dstTy
+      (fun sz p sv => .ok (ptrWrappingAdd sz p (truncateBits .isize sv.bits).toNat))
+  | .ptrWrappingAdd reqMut pointee, args =>
+    execPtrElemArith reqMut pointee false args dstTy
+      (fun sz p sv => .ok (ptrWrappingAdd sz p (truncateBits .isize sv.bits).toNat))
+  | .ptrWrappingSub reqMut pointee, args =>
+    execPtrElemArith reqMut pointee false args dstTy
+      (fun sz p sv => .ok (ptrWrappingSub sz p (truncateBits .isize sv.bits).toNat))
+  | .ptrByteOffset reqMut pointee, args =>
+    execPtrByteArith reqMut pointee true args dstTy (ptrOffsetInMem m 1)
+  | .ptrByteAdd reqMut pointee, args =>
+    execPtrByteArith reqMut pointee false args dstTy
+      (fun p sv => ptrAddInMem m 1 p (truncateBits .isize sv.bits).toNat)
+  | .ptrByteSub reqMut pointee, args =>
+    execPtrByteArith reqMut pointee false args dstTy
+      (fun p sv => ptrSubInMem m 1 p (truncateBits .isize sv.bits).toNat)
+  | .ptrWrappingByteOffset reqMut pointee, args =>
+    execPtrByteArith reqMut pointee true args dstTy
+      (fun p sv => .ok (ptrWrappingAdd 1 p (truncateBits .isize sv.bits).toNat))
+  | .ptrWrappingByteAdd reqMut pointee, args =>
+    execPtrByteArith reqMut pointee false args dstTy
+      (fun p sv => .ok (ptrWrappingAdd 1 p (truncateBits .isize sv.bits).toNat))
+  | .ptrWrappingByteSub reqMut pointee, args =>
+    execPtrByteArith reqMut pointee false args dstTy
+      (fun p sv => .ok (ptrWrappingSub 1 p (truncateBits .isize sv.bits).toNat))
   -- A provenance-free pointer is null iff its address offset is 0. A pointer
   -- carrying allocation provenance is guaranteed non-null while in bounds or
   -- one-past-the-end of a known allocation; unknown allocations or
@@ -772,6 +901,10 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   match op with
   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .ptrAdd _ _
+  | .ptrOffset _ _ | .ptrSub _ _ | .ptrWrappingOffset _ _ | .ptrWrappingAdd _ _
+  | .ptrWrappingSub _ _ | .ptrByteOffset _ _ | .ptrByteAdd _ _
+  | .ptrByteSub _ _ | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
+  | .ptrWrappingByteSub _ _
   | .intToBeBytes _ _ | .intFromBeBytes _ _ | .intToNeBytes _ _
   | .intFromNeBytes _ _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
   | .strAsBytes

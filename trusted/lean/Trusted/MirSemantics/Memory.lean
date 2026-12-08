@@ -552,6 +552,84 @@ noncomputable def ptrAddInMem (m : MemoryState) (elemSize : Nat) (p : PtrVal)
         else
           .ok { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat + delta) }
 
+/-- Checked Rust `pointer::sub` in `m`: requires byte delta `count * elemSize`
+strictly below `isize::MAX + 1`, and for provenance-bearing pointers requires a
+live allocation whose bounds cover `[offset - count * elemSize, offset]` (both
+`offset ≤ a.bytes.length` and `count * elemSize ≤ offset`). Without provenance,
+only a zero delta is valid (matching `pointer::sub(0)` and ZST `sub`).
+
+This is the safety contract of `<*const T>::sub` and `<*mut T>::sub`
+(`library/core/src/ptr/const_ptr.rs:897-905,935-976`, `mut_ptr.rs:1033-1074`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "If any of the following conditions are violated, the result is Undefined
+> Behavior:
+>
+> * The offset in bytes, `count * size_of::<T>()`, computed on mathematical
+>   integers (without "wrapping around"), must fit in an `isize`.
+>
+> * If the computed offset is non-zero, then `self` must be [derived
+>   from][crate::ptr#provenance] a pointer to some [allocation], and the
+>   entire memory range between `self` and the result must be in bounds of
+>   that allocation. In particular, this range must not "wrap around" the edge
+>   of the address space."
+
+Conservative divergence (matching `ptrAddInMem`): a zero offset from a
+provenance pointer into a dead or out-of-bounds allocation is `.undefined`. -/
+noncomputable def ptrSubInMem (m : MemoryState) (elemSize : Nat) (p : PtrVal)
+    (count : Nat) : Except FaultKind PtrVal :=
+  let byteDelta := count * elemSize
+  if !Nat.blt byteDelta isizeMaxBytes then
+    .error .undefined
+  else
+    match p.allocId with
+    | none =>
+      if Nat.beq byteDelta 0 then
+        .ok p
+      else
+        .error .undefined
+    | some aid =>
+      match findAllocation aid m.allocations with
+      | none => .error .undefined
+      | some a =>
+        if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+            !Nat.ble byteDelta p.offsetBytes.toNat then
+          .error .undefined
+        else
+          .ok { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat - byteDelta) }
+
+/-- Wrapping modular pointer addition preserving provenance (`p.allocId`) and
+width (`p.width`): computes `(p.offsetBytes + countBits * elemSize) mod 2^64`.
+
+Models `<*const T>::wrapping_offset`, `<*const T>::wrapping_add`,
+`<*mut T>::wrapping_offset`, `<*mut T>::wrapping_add`, and their `byte_*`
+variants (`elemSize = 1`), matching `intrinsics::arith_offset`
+(`library/core/src/ptr/const_ptr.rs:463-487,1053-1075`,
+`mut_ptr.rs:465-489,1148-1170`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Because two's-complement `isize`
+bit patterns are congruent modulo `2^64` to their signed integer values, this
+handles both signed `wrapping_offset` and unsigned `wrapping_add` without UB
+even when out of bounds, null, dangling, or overflowing. -/
+noncomputable def ptrWrappingAdd (elemSize : Nat) (p : PtrVal)
+    (countBits : Nat) : PtrVal :=
+  { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat + countBits * elemSize) }
+
+/-- Wrapping modular pointer subtraction preserving provenance (`p.allocId`)
+and width (`p.width`): computes
+`(p.offsetBytes - countBits * elemSize) mod 2^64`.
+
+Models `<*const T>::wrapping_sub`, `<*mut T>::wrapping_sub`, and their
+`wrapping_byte_sub` variants (`elemSize = 1`), matching
+`self.wrapping_offset((count as isize).wrapping_neg())`
+(`library/core/src/ptr/const_ptr.rs:1132-1154`,
+`mut_ptr.rs:1224-1246`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
+noncomputable def ptrWrappingSub (elemSize : Nat) (p : PtrVal)
+    (countBits : Nat) : PtrVal :=
+  let modulus := Nat.pow 2 64
+  let deltaMod := Nat.mod (countBits * elemSize) modulus
+  { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat + (modulus - deltaMod)) }
+
 /-- Validate the raw pointer, bounds, alignment, `isize::MAX` byte-size limit,
 and mutability invariants for `&[T]` / `&mut [T]` in `m`, without requiring
 every byte in `[offset, offset + len * elemSize)` to be initialized (so

@@ -472,4 +472,44 @@ theorem refute_mem_write_uninit_marks_uninit :
        .ok [.uninit, .uninit, .uninit, .uninit]) :=
   rfl
 
+/-- Guard `mem_v2_ptr_sub_null_nonzero`: subtracting a nonzero byte delta from
+a provenance-free (null) pointer faults with `.undefined`. -/
+theorem refute_mem_v2_ptr_sub_null_nonzero :
+    ptrSubInMem MemoryState.empty 1 ⟨none, 0, .isize⟩ 1 = .error .undefined :=
+  rfl
+
+/-- Guard `mem_v2_ptr_sub_underflow`: subtracting past the start of an
+allocation faults with `.undefined`. -/
+theorem refute_mem_v2_ptr_sub_underflow :
+    ptrSubInMem (singleAllocMem liveMut4Alloc) 1 ⟨some 1, 2, .isize⟩ 3 =
+      .error .undefined :=
+  rfl
+
+/-- Guard `mem_v2_ptr_sub_start_oob`: subtracting from an already out-of-bounds
+pointer (even when `offset - delta` would land back inside `[0, len]`) faults
+with `.undefined` because the full range `[offset - delta, offset]` must stay
+in bounds. -/
+theorem refute_mem_v2_ptr_sub_start_oob :
+    ptrSubInMem (singleAllocMem liveMut4Alloc) 1 ⟨some 1, 10, .isize⟩ 8 =
+      .error .undefined :=
+  rfl
+
+/-- Guard `mem_v2_ptr_sub_dead_alloc`: subtracting from a pointer into a
+deallocated allocation faults with `.undefined`. -/
+theorem refute_mem_v2_ptr_sub_dead_alloc :
+    ptrSubInMem (singleAllocMem deadMut4Alloc) 1 ⟨some 1, 2, .isize⟩ 1 =
+      .error .undefined :=
+  rfl
+
+/-- Guard `mem_v2_ptr_wrapping_sub_modular`: `ptrWrappingSub` wraps modulo
+`2^64` rather than saturating at `0`, preserving provenance so a matching
+`ptrWrappingAdd` round-trips back to the original offset. -/
+theorem refute_mem_v2_ptr_wrapping_sub_modular :
+    let p0 : PtrVal := ⟨some 1, 0, .isize⟩
+    let p1 := ptrWrappingSub 4 p0 1
+    p1.allocId = some 1 ∧
+    p1.offsetBytes = UInt64.ofNat (Nat.pow 2 64 - 4) ∧
+    (ptrWrappingAdd 4 p1 1).offsetBytes = 0 :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

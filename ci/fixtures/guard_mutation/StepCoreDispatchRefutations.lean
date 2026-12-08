@@ -442,4 +442,38 @@ theorem refute_step_v2_ptr_null_and_slice_from_raw_parts_guards :
       (.rawPtr .shared (.slice arrTy)) = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guards `step_v2_ptr_offset_neg_branch`, `step_v2_ptr_elem_arith_stride`,
+`step_v2_ptr_elem_arith_signedness`, and `step_v2_ptr_byte_arith_wide_meta`:
+`ptrOffset` negates negative `isize` counts via `ptrSubInMem`, element-stride
+ops scale by `lay.size` and enforce `isize`/`usize` signedness, and
+byte-stride ops preserve wide-pointer length metadata. -/
+theorem refute_step_v2_ptr_arith_guards :
+    let u32Ty : MirTy := .int .i32 false
+    let u8Ty : MirTy := .int .i8 false
+    let sliceU8Ty : MirTy := .slice u8Ty
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 2, mutability := .mut,
+              bytes := List.replicate 8 (.init 0 none), live := true } ],
+        nextAllocId := 2 }
+    let negOne : ScalarVal :=
+      ⟨.isize, true, BitVec.ofNat 128 (Nat.pow 2 64 - 1)⟩
+    execCoreCallOp mem (.ptrOffset .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr ⟨some 1, 4, .isize⟩),
+       (.int .isize true, .scalar negOne)]
+      (.rawPtr .shared u32Ty) = .ok (.ptr ⟨some 1, 0, .isize⟩) ∧
+    execCoreCallOp mem (.ptrSub .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr ⟨some 1, 4, .isize⟩),
+       (.int .isize false, .scalar ⟨.isize, false, BitVec.ofNat 128 1⟩)]
+      (.rawPtr .shared u32Ty) = .ok (.ptr ⟨some 1, 0, .isize⟩) ∧
+    execCoreCallOp mem (.ptrSub .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr ⟨some 1, 4, .isize⟩),
+       (.int .isize true, .scalar ⟨.isize, true, BitVec.ofNat 128 1⟩)]
+      (.rawPtr .shared u32Ty) = .error .unsupported ∧
+    execCoreCallOp mem (.ptrByteAdd .shared sliceU8Ty)
+      [(.rawPtr .shared sliceU8Ty, .slicePtr ⟨some 1, 0, .isize⟩ 5),
+       (.int .isize false, .scalar ⟨.isize, false, BitVec.ofNat 128 2⟩)]
+      (.rawPtr .shared sliceU8Ty) = .ok (.slicePtr ⟨some 1, 2, .isize⟩ 5) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

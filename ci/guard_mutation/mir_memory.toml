@@ -908,3 +908,111 @@ fixture_module = "MemoryRefutations"
 theorem_name = "refute_mem_v2_slice_missing_alloc"
 sanity_module = "MemorySanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_ptr_sub_null_nonzero"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrSubInMem rejects nonzero subtraction on a provenance-free pointer as UB"
+anchor = """
+noncomputable def ptrSubInMem (m : MemoryState) (elemSize : Nat) (p : PtrVal)
+    (count : Nat) : Except FaultKind PtrVal :=
+  let byteDelta := count * elemSize
+  if !Nat.blt byteDelta isizeMaxBytes then
+    .error .undefined
+  else
+    match p.allocId with
+    | none =>
+      if Nat.beq byteDelta 0 then
+        .ok p
+      else
+        .error .undefined"""
+replacement = """
+noncomputable def ptrSubInMem (m : MemoryState) (elemSize : Nat) (p : PtrVal)
+    (count : Nat) : Except FaultKind PtrVal :=
+  let byteDelta := count * elemSize
+  if !Nat.blt byteDelta isizeMaxBytes then
+    .error .undefined
+  else
+    match p.allocId with
+    | none =>
+      if true then
+        .ok p
+      else
+        .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_ptr_sub_null_nonzero"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_ptr_sub_underflow"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrSubInMem rejects backward offset past allocation start as UB"
+anchor = """
+        if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+            !Nat.ble byteDelta p.offsetBytes.toNat then
+          .error .undefined"""
+replacement = """
+        if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+            false then
+          .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_ptr_sub_underflow"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_ptr_sub_start_oob"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrSubInMem requires starting offset <= allocation length so OOB-to-in-bounds sub is UB"
+anchor = """
+        if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+            !Nat.ble byteDelta p.offsetBytes.toNat then
+          .error .undefined"""
+replacement = """
+        if !a.live || false ||
+            !Nat.ble byteDelta p.offsetBytes.toNat then
+          .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_ptr_sub_start_oob"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_ptr_sub_dead_alloc"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrSubInMem rejects subtraction on a deallocated allocation as UB"
+anchor = """
+        if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+            !Nat.ble byteDelta p.offsetBytes.toNat then
+          .error .undefined"""
+replacement = """
+        if false || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
+            !Nat.ble byteDelta p.offsetBytes.toNat then
+          .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_ptr_sub_dead_alloc"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_ptr_wrapping_sub_modular"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrWrappingSub performs modular 64-bit subtraction instead of saturating Nat subtraction"
+anchor = """
+  let modulus := Nat.pow 2 64
+  let deltaMod := Nat.mod (countBits * elemSize) modulus
+  { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat + (modulus - deltaMod)) }"""
+replacement = """
+  let modulus := Nat.pow 2 64
+  let deltaMod := Nat.mod (countBits * elemSize) modulus
+  { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat - deltaMod) }"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_ptr_wrapping_sub_modular"
+sanity_module = "MemorySanity"
+needs_wf_helper = false

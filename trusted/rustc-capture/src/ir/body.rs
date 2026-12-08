@@ -1796,6 +1796,10 @@ impl Body {
                         width: IntWidth::Isize,
                         signed: false,
                     });
+                    let isize_ty = Ty::Int(IntTy {
+                        width: IntWidth::Isize,
+                        signed: true,
+                    });
                     // `get_unchecked(&self, index: I) -> &I::Output` takes and
                     // returns shared integer slices; a `&mut [Int]` receiver
                     // reaches the call through a shared reborrow.
@@ -1867,6 +1871,108 @@ impl Body {
                         ) if arg_mut == mutability
                             && **arg_pt == *pointee
                             && pointee.is_sized()
+                            && *count_ty == usize_ty
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(pointee.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::PtrOffset {
+                                mutability,
+                                pointee,
+                            }
+                            | CoreCallOp::PtrWrappingOffset {
+                                mutability,
+                                pointee,
+                            },
+                            [Ty::RawPtr {
+                                mutability: arg_mut,
+                                pointee: arg_pt,
+                            }, count_ty],
+                        ) if arg_mut == mutability
+                            && **arg_pt == *pointee
+                            && pointee.is_sized()
+                            && *count_ty == isize_ty
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(pointee.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::PtrSub {
+                                mutability,
+                                pointee,
+                            }
+                            | CoreCallOp::PtrWrappingAdd {
+                                mutability,
+                                pointee,
+                            }
+                            | CoreCallOp::PtrWrappingSub {
+                                mutability,
+                                pointee,
+                            },
+                            [Ty::RawPtr {
+                                mutability: arg_mut,
+                                pointee: arg_pt,
+                            }, count_ty],
+                        ) if arg_mut == mutability
+                            && **arg_pt == *pointee
+                            && pointee.is_sized()
+                            && *count_ty == usize_ty
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(pointee.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::PtrByteOffset {
+                                mutability,
+                                pointee,
+                            }
+                            | CoreCallOp::PtrWrappingByteOffset {
+                                mutability,
+                                pointee,
+                            },
+                            [Ty::RawPtr {
+                                mutability: arg_mut,
+                                pointee: arg_pt,
+                            }, count_ty],
+                        ) if arg_mut == mutability
+                            && **arg_pt == *pointee
+                            && (pointee.is_sized()
+                                || matches!(pointee, Ty::Slice { .. } | Ty::Str))
+                            && *count_ty == isize_ty
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(pointee.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::PtrByteAdd {
+                                mutability,
+                                pointee,
+                            }
+                            | CoreCallOp::PtrByteSub {
+                                mutability,
+                                pointee,
+                            }
+                            | CoreCallOp::PtrWrappingByteAdd {
+                                mutability,
+                                pointee,
+                            }
+                            | CoreCallOp::PtrWrappingByteSub {
+                                mutability,
+                                pointee,
+                            },
+                            [Ty::RawPtr {
+                                mutability: arg_mut,
+                                pointee: arg_pt,
+                            }, count_ty],
+                        ) if arg_mut == mutability
+                            && **arg_pt == *pointee
+                            && (pointee.is_sized()
+                                || matches!(pointee, Ty::Slice { .. } | Ty::Str))
                             && *count_ty == usize_ty
                             && dst_ty
                                 == Ty::RawPtr {
@@ -2656,6 +2762,19 @@ impl Body {
                         | CoreCallOp::PtrCast { .. } => {
                             check_move_definitely_disjoint(args, dst.local)?;
                         }
+                        CoreCallOp::PtrOffset { .. }
+                        | CoreCallOp::PtrSub { .. }
+                        | CoreCallOp::PtrWrappingOffset { .. }
+                        | CoreCallOp::PtrWrappingAdd { .. }
+                        | CoreCallOp::PtrWrappingSub { .. }
+                        | CoreCallOp::PtrByteOffset { .. }
+                        | CoreCallOp::PtrByteAdd { .. }
+                        | CoreCallOp::PtrByteSub { .. }
+                        | CoreCallOp::PtrWrappingByteOffset { .. }
+                        | CoreCallOp::PtrWrappingByteAdd { .. }
+                        | CoreCallOp::PtrWrappingByteSub { .. } => {
+                            check_move_definitely_disjoint(args, dst.local)?;
+                        }
                         _ => {}
                     }
                     let is_diverging_panic = matches!(op, CoreCallOp::PanicAbort);
@@ -3348,6 +3467,17 @@ impl Body {
                 Terminator::CoreCall { op, args, dst, .. } => {
                     match op {
                         CoreCallOp::PtrAdd { pointee: ty, .. }
+                        | CoreCallOp::PtrOffset { pointee: ty, .. }
+                        | CoreCallOp::PtrSub { pointee: ty, .. }
+                        | CoreCallOp::PtrWrappingOffset { pointee: ty, .. }
+                        | CoreCallOp::PtrWrappingAdd { pointee: ty, .. }
+                        | CoreCallOp::PtrWrappingSub { pointee: ty, .. }
+                        | CoreCallOp::PtrByteOffset { pointee: ty, .. }
+                        | CoreCallOp::PtrByteAdd { pointee: ty, .. }
+                        | CoreCallOp::PtrByteSub { pointee: ty, .. }
+                        | CoreCallOp::PtrWrappingByteOffset { pointee: ty, .. }
+                        | CoreCallOp::PtrWrappingByteAdd { pointee: ty, .. }
+                        | CoreCallOp::PtrWrappingByteSub { pointee: ty, .. }
                         | CoreCallOp::PtrIsNull { pointee: ty, .. }
                         | CoreCallOp::PtrNull { pointee: ty, .. }
                         | CoreCallOp::PtrSliceFromRawParts { elem: ty, .. }

@@ -141,6 +141,20 @@ Every other external `Call` remains `.unsupported`.
 - `.ptrAdd mutability pointee` is `core::ptr::const_ptr::<impl *const T>::add`
   (`.shared`) or `core::ptr::mut_ptr::<impl *mut T>::add` (`.mut`) with
   `T = pointee` (`ptrAddInMem`).
+- `.ptrOffset mutability pointee` and `.ptrSub mutability pointee` are
+  `<*const T>::{offset,sub}` (`.shared`) and `<*mut T>::{offset,sub}` (`.mut`)
+  with sized `T = pointee` (`ptrOffsetInMem`, `ptrSubInMem`).
+- `.ptrWrappingOffset`, `.ptrWrappingAdd`, and `.ptrWrappingSub` are
+  `<*const T>::wrapping_{offset,add,sub}` (`.shared`) and
+  `<*mut T>::wrapping_{offset,add,sub}` (`.mut`) with sized `T = pointee`
+  (`ptrWrappingAdd`, `ptrWrappingSub`), performing modular 64-bit arithmetic
+  that preserves provenance and never triggers UB.
+- `.ptrByteOffset`, `.ptrByteAdd`, `.ptrByteSub`, `.ptrWrappingByteOffset`,
+  `.ptrWrappingByteAdd`, and `.ptrWrappingByteSub` are the byte-stride
+  `<*const T>::{byte_*,wrapping_byte_*}` (`.shared`) and
+  `<*mut T>::{byte_*,wrapping_byte_*}` (`.mut`) methods (`elemSize = 1`),
+  admitting both sized pointees and unsized `[T]` / `str` wide pointers while
+  preserving metadata.
 - `.usizeUncheckedSub` is `core::num::<impl usize>::unchecked_sub`.
 - `.intToLeBytes width signed`, `.intFromLeBytes width signed`,
   `.intToBeBytes width signed`, `.intFromBeBytes width signed`,
@@ -330,6 +344,17 @@ inductive CoreCallOp where
   | refIntOrdCmp (width : IntWidth) (signed : Bool)
   | unitPartialEq (isNe : Bool)
   | ptrAdd (mutability : Mutability) (pointee : MirTy)
+  | ptrOffset (mutability : Mutability) (pointee : MirTy)
+  | ptrSub (mutability : Mutability) (pointee : MirTy)
+  | ptrWrappingOffset (mutability : Mutability) (pointee : MirTy)
+  | ptrWrappingAdd (mutability : Mutability) (pointee : MirTy)
+  | ptrWrappingSub (mutability : Mutability) (pointee : MirTy)
+  | ptrByteOffset (mutability : Mutability) (pointee : MirTy)
+  | ptrByteAdd (mutability : Mutability) (pointee : MirTy)
+  | ptrByteSub (mutability : Mutability) (pointee : MirTy)
+  | ptrWrappingByteOffset (mutability : Mutability) (pointee : MirTy)
+  | ptrWrappingByteAdd (mutability : Mutability) (pointee : MirTy)
+  | ptrWrappingByteSub (mutability : Mutability) (pointee : MirTy)
   | ptrIsNull (mutability : Mutability) (pointee : MirTy)
   | ptrNull (mutability : Mutability) (pointee : MirTy)
   | ptrSliceFromRawParts (mutability : Mutability) (elem : MirTy)

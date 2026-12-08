@@ -397,6 +397,10 @@ matching `projectValFieldV2`. -/
   | .unitPartialEq _ | .scalarClone _
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrOffset _ _ | .ptrSub _ _ | .ptrWrappingOffset _ _ | .ptrWrappingAdd _ _
+  | .ptrWrappingSub _ _ | .ptrByteOffset _ _ | .ptrByteAdd _ _
+  | .ptrByteSub _ _ | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
+  | .ptrWrappingByteSub _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _
   | .usizeUncheckedSub | .arrayEq _ _

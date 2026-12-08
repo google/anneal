@@ -695,3 +695,75 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_ptr_null_and_slice_from_raw_parts_guards"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_offset_neg_branch"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "ptrOffsetInMem delegates negative isize counts to ptrSubInMem instead of ptrAddInMem"
+anchor = """
+    match decodeScalar countSv with
+    | .ofNat n => ptrAddInMem m elemSize p n
+    | .negSucc k => ptrSubInMem m elemSize p (k + 1)"""
+replacement = """
+    match decodeScalar countSv with
+    | .ofNat n => ptrAddInMem m elemSize p n
+    | .negSucc k => ptrAddInMem m elemSize p (k + 1)"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_arith_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_elem_arith_stride"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execPtrElemArith scales pointer arithmetic by lay.size rather than 1 byte"
+anchor = """
+          match step ptLay.size p countSv with
+          | .error k => .error k
+          | .ok p' => .ok (.ptr p')"""
+replacement = """
+          match step 1 p countSv with
+          | .error k => .error k
+          | .ok p' => .ok (.ptr p')"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_arith_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_elem_arith_signedness"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execPtrElemArith enforces isize vs usize count signedness"
+anchor = """
+        argSigned != wantSigned || !IntWidth.beq p.width .isize ||
+        !IntWidth.beq countSv.width .isize ||
+        countSv.signed != wantSigned then"""
+replacement = """
+        false || !IntWidth.beq p.width .isize ||
+        !IntWidth.beq countSv.width .isize ||
+        false then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_arith_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_byte_arith_wide_meta"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execPtrByteArith preserves wide-pointer length metadata on slice/str pointers"
+anchor = """
+          match step p countSv with
+          | .error k => .error k
+          | .ok p' => .ok (.slicePtr p' len)"""
+replacement = """
+          match step p countSv with
+          | .error k => .error k
+          | .ok p' => .ok (.slicePtr p' 0)"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_arith_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

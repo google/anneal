@@ -104,17 +104,24 @@ fn verify_pointee_v2_layout<'tcx>(
 ///   slices `[Int]`), or `usize` (over sized ref-free elements,
 ///   `SliceIndex<[T]>` in `library/core/src/slice/index.rs`);
 ///   `get_unchecked_mut` is not captured;
-/// - `<*const T>::{add, cast, is_null, is_aligned, read_unaligned,
-///   copy_to_nonoverlapping}`, `<*mut T>::{add, cast, is_null, is_aligned,
-///   read_unaligned, write_unaligned, copy_to_nonoverlapping,
-///   copy_from_nonoverlapping}`, `core::ptr::{null, null_mut}`,
-///   `core::ptr::{slice_from_raw_parts, slice_from_raw_parts_mut}`, and
-///   `core::ptr::{read_unaligned, write_unaligned, copy_nonoverlapping}` (`add`
-///   and `null`/`null_mut` require `T: Sized`; `slice_from_raw_parts{,_mut}`
-///   constructs `*const [T]` / `*mut [T]` preserving data address, provenance,
-///   and `len` metadata with no dereference or validity checks; `cast::<U>`
-///   preserves address and provenance for thin-to-thin and wide-to-thin slice
-///   casts to a sized pointee `U`);
+/// - `<*const T>::{add, offset, sub, wrapping_offset, wrapping_add,
+///   wrapping_sub, byte_offset, byte_add, byte_sub, wrapping_byte_offset,
+///   wrapping_byte_add, wrapping_byte_sub, cast, is_null, is_aligned,
+///   read_unaligned, copy_to_nonoverlapping}`, `<*mut T>::{add, offset, sub,
+///   wrapping_offset, wrapping_add, wrapping_sub, byte_offset, byte_add,
+///   byte_sub, wrapping_byte_offset, wrapping_byte_add, wrapping_byte_sub,
+///   cast, is_null, is_aligned, read_unaligned, write_unaligned,
+///   copy_to_nonoverlapping, copy_from_nonoverlapping}`, `core::ptr::{null,
+///   null_mut}`, `core::ptr::{slice_from_raw_parts, slice_from_raw_parts_mut}`,
+///   and `core::ptr::{read_unaligned, write_unaligned, copy_nonoverlapping}`
+///   (element-stride arithmetic and `null`/`null_mut` require `T: Sized`, with
+///   matching Profile v2 layout for arithmetic; byte-stride arithmetic admits
+///   sized and unsized `[T]` / `str` pointees while preserving wide metadata;
+///   `slice_from_raw_parts{,_mut}` constructs `*const [T]` / `*mut [T]`
+///   preserving data address, provenance, and `len` metadata with no
+///   dereference or validity checks; `cast::<U>` preserves address and
+///   provenance for thin-to-thin and wide-to-thin slice casts to a sized
+///   pointee `U`);
 /// - `core::num` inherent integer methods `unchecked_sub` (`usize` only),
 ///   `is_multiple_of` / `next_multiple_of` / `div_ceil` / `next_power_of_two`
 ///   (unsigned), `checked_{add, mul, sub, shl}`, `saturating_{add, sub, mul}`,
@@ -598,6 +605,78 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 mutability: ir::Mutability::Mut,
                 pointee: ty(tcx, pt)?,
             })
+        }
+        "core::ptr::const_ptr::<impl *const T>::offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::offset"
+        | "core::ptr::const_ptr::<impl *const T>::sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::sub"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_offset"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_add"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_add"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_sub" => {
+            let mutability = if path.contains("mut_ptr") {
+                ir::Mutability::Mut
+            } else {
+                ir::Mutability::Shared
+            };
+            let pt = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing pointee type in {path}"))?;
+            let pointee = ty(tcx, pt)?;
+            verify_v2_layout_matches(tcx, typing_env, &path, pt, &pointee, "pointee")?;
+            let method = path.rsplit("::").next().unwrap_or("");
+            match method {
+                "offset" => Ok(ir::CoreCallOp::PtrOffset { mutability, pointee }),
+                "sub" => Ok(ir::CoreCallOp::PtrSub { mutability, pointee }),
+                "wrapping_offset" => {
+                    Ok(ir::CoreCallOp::PtrWrappingOffset { mutability, pointee })
+                }
+                "wrapping_add" => Ok(ir::CoreCallOp::PtrWrappingAdd { mutability, pointee }),
+                "wrapping_sub" => Ok(ir::CoreCallOp::PtrWrappingSub { mutability, pointee }),
+                _ => unreachable!("matched exact ptr element-arithmetic paths"),
+            }
+        }
+        "core::ptr::const_ptr::<impl *const T>::byte_offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::byte_offset"
+        | "core::ptr::const_ptr::<impl *const T>::byte_add"
+        | "core::ptr::mut_ptr::<impl *mut T>::byte_add"
+        | "core::ptr::const_ptr::<impl *const T>::byte_sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::byte_sub"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_byte_offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_offset"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_byte_add"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_add"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_byte_sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_sub" => {
+            let mutability = if path.contains("mut_ptr") {
+                ir::Mutability::Mut
+            } else {
+                ir::Mutability::Shared
+            };
+            let pt = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing pointee type in {path}"))?;
+            let pointee = ty(tcx, pt)?;
+            let method = path.rsplit("::").next().unwrap_or("");
+            match method {
+                "byte_offset" => Ok(ir::CoreCallOp::PtrByteOffset { mutability, pointee }),
+                "byte_add" => Ok(ir::CoreCallOp::PtrByteAdd { mutability, pointee }),
+                "byte_sub" => Ok(ir::CoreCallOp::PtrByteSub { mutability, pointee }),
+                "wrapping_byte_offset" => {
+                    Ok(ir::CoreCallOp::PtrWrappingByteOffset { mutability, pointee })
+                }
+                "wrapping_byte_add" => {
+                    Ok(ir::CoreCallOp::PtrWrappingByteAdd { mutability, pointee })
+                }
+                "wrapping_byte_sub" => {
+                    Ok(ir::CoreCallOp::PtrWrappingByteSub { mutability, pointee })
+                }
+                _ => unreachable!("matched exact ptr byte-arithmetic paths"),
+            }
         }
         "core::ptr::const_ptr::<impl *const T>::is_null"
         | "core::ptr::mut_ptr::<impl *mut T>::is_null" => {
