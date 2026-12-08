@@ -43,14 +43,16 @@ guard_id = "bytes_refs_valid_ref_enum_shape"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem refuses a payload enum payload that is not a tuple of the variant's fields"
-anchor = '''
+anchor = """
+          | some (.struct_ _ fs) => refsValidInMemList m fs pvs
           | _ => false
         | _ => false
-      else'''
-replacement = '''
+      else"""
+replacement = """
+          | some (.struct_ _ fs) => refsValidInMemList m fs pvs
           | _ => false
         | _ => true
-      else'''
+      else"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_refs_valid_ref_enum_shape"
 
@@ -320,8 +322,24 @@ guard_id = "bytes_refs_valid_array"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem checks an array of owned data as owned data"
-anchor = "        match ownedValidInMem m true (.array elem n) v with"
-replacement = "        match (Except.ok () : Except FaultKind Unit) with"
+anchor = """
+    | .array elem n, v =>
+      if tyHasHeapHandleV2 elem then
+        match ownedValidInMem m true (.array elem n) v with
+        | .ok () => true
+        | .error _ => false
+      else
+        match v with
+        | .array vs => refsValidInMemArray m elem vs"""
+replacement = """
+    | .array elem n, v =>
+      if tyHasHeapHandleV2 elem then
+        match (Except.ok () : Except FaultKind Unit) with
+        | .ok () => true
+        | .error _ => false
+      else
+        match v with
+        | .array vs => refsValidInMemArray m elem vs"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_refs_valid_array"
 
@@ -1033,14 +1051,20 @@ guard_id = "bytes_adt_refs_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem validates a payload enum as owned data"
-anchor = '''
+anchor = """
       else
         match ownedValidInMem m true (.adtEnum l vs) v with
         | .ok () => true
-        | .error _ => false'''
-replacement = '''
+        | .error _ => false
+    | _, _ => true
+
+  noncomputable def refsValidInMemList (m : MemoryState) :"""
+replacement = """
       else
-        true'''
+        true
+    | _, _ => true
+
+  noncomputable def refsValidInMemList (m : MemoryState) :"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_owned_valid"
 
@@ -1383,12 +1407,14 @@ guard_id = "bytes_v2_rec_refs_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem checks a by-value recursive struct's owned data"
-anchor = '''
+anchor = """
+    | .struct_ _ ts, .tuple vs => refsValidInMemList m ts vs
     | .recAdt id defn, v =>
-      match ownedValidInMem m true (.recAdt id defn) v with'''
-replacement = '''
+      match ownedValidInMem m true (.recAdt id defn) v with"""
+replacement = """
+    | .struct_ _ ts, .tuple vs => refsValidInMemList m ts vs
     | .recAdt _ _, _ =>
-      match (Except.ok () : Except FaultKind Unit) with'''
+      match (Except.ok () : Except FaultKind Unit) with"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_rec_refs_valid"
 
@@ -1819,3 +1845,115 @@ replacement = """
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_eval_const_lit_float_width"
 sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_v2_dyn_ref_valid_trait_id"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMemWithVTables rejects a vtable whose traitId disagrees with the static dynTrait id"
+anchor = """
+        if !Nat.beq vt.traitId traitId || !isDynV2ConcreteTyCore vt.concreteTy then
+          .error .undefined"""
+replacement = """
+        if !isDynV2ConcreteTyCore vt.concreteTy then
+          .error .undefined"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_dyn_ref_valid_trait_id"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_dyn_ref_valid_layout"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMemWithVTables rejects a vtable whose size or alignLog2 disagrees with layoutOfTyV2 concreteTy"
+anchor = """
+            if !Nat.beq lay.size vt.size || !Nat.beq lay.alignLog2 vt.alignLog2 then
+              .error .undefined"""
+replacement = """
+            if false then
+              .error .undefined"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_dyn_ref_valid_layout"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_decode_dyn_ptr_prov_zero"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "decodePtrLikeV2 requires reserved vtable provenance 0 for dynTrait metadata bytes"
+anchor = """
+        match initBytes? pBytes, readPtrProv? pBytes,
+            initBytes? mBytes, readPtrProv? mBytes with
+        | some pRaw, some prov, some mRaw, some (some 0) =>
+          let p : PtrVal := ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩
+          .ok (some (.dynPtr p (decodeUInt endian mRaw)))"""
+replacement = """
+        match initBytes? pBytes, readPtrProv? pBytes,
+            initBytes? mBytes, readPtrProv? mBytes with
+        | some pRaw, some prov, some mRaw, some _ =>
+          let p : PtrVal := ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩
+          .ok (some (.dynPtr p (decodeUInt endian mRaw)))"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_decode_dyn_ptr_prov_zero"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_raw_dyn_and_meta_vtable_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refsValidInMemWithVTables validates vtable existence and traitId for raw dyn pointers and DynMetadata"
+anchor = """
+    | .rawPtr _ (.dynTrait traitId), .dynPtr _ vtId =>
+      match getElem? vtables vtId with
+      | some vt => Nat.beq vt.traitId traitId
+      | none => false
+    | .rawPtr _ (.dynTrait _), _ => false
+    | .dynMetadata traitId, .dynMeta vtId =>
+      match getElem? vtables vtId with
+      | some vt => Nat.beq vt.traitId traitId
+      | none => false
+    | .dynMetadata _, _ => false"""
+replacement = """
+    | .rawPtr _ (.dynTrait _), .dynPtr _ _ => true
+    | .rawPtr _ (.dynTrait _), _ => false
+    | .dynMetadata _, .dynMeta _ => true
+    | .dynMetadata _, _ => false"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_raw_dyn_and_meta_vtable_valid"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_owned_roots_dyn_trait"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "ownedRootsWithVTablesV2 records allocation id and concrete owned heap footprint for &dyn Trait / &mut dyn Trait entry arguments"
+anchor = """
+      | .ref reqMut (.dynTrait traitId), .dynPtr p vtId =>
+        let isMut := Mutability.beq reqMut .mut
+        match getElem? vtables vtId with
+        | none => none
+        | some vt =>
+          if !Nat.beq vt.traitId traitId then
+            none
+          else
+            match p.allocId with
+            | none => some []
+            | some aid =>
+              if !tyHasHeapHandleV2 vt.concreteTy then
+                some [(isMut, some aid, [])]
+              else
+                match layoutOfTyV2 vt.concreteTy, findAllocation aid m.allocations with
+                | some lay, some a =>
+                  let bytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
+                  match decodeValV2 profileV2TargetEndian vt.concreteTy bytes with
+                  | .ok (some pv) =>
+                    match ownedFootprintV2 m isMut [] vt.concreteTy pv with
+                    | some fp => some [(isMut, some aid, fp)]
+                    | none => none
+                  | _ => none
+                | _, _ => none"""
+replacement = """
+      | .ref _ (.dynTrait _), .dynPtr _ _ => some []"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_owned_roots_dyn_trait"
+needs_wf_helper = false

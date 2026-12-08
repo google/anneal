@@ -206,7 +206,7 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
       match binTreeGet? localsT 0 with
       | none => .error (.invalidLocal 0)
       | some retTy =>
-        if !refsTrackedByValidV2 retTy then
+        if !refsTrackedByValidV2 retTy || tyHasDynV2 retTy then
           .error (.invalidLocal 0)
         else
           match binTreeGet? f.locals 0 with
@@ -367,6 +367,8 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
     .error (.unsupportedTerm (.callNe eqC args dst tgt uw))
   | .callVia via c args dst tgt uw =>
     .error (.unsupportedTerm (.callVia via c args dst tgt uw))
+  | .vtableCall tid slot args dst tgt uw =>
+    .error (.unsupportedTerm (.vtableCall tid slot args dst tgt uw))
   | .drop p tgt uw => .error (.unsupportedTerm (.drop p tgt uw))
   | .unsupported => .error (.unsupportedTerm .unsupported)
 

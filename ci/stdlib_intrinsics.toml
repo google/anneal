@@ -32,7 +32,7 @@
 schema_version = 1
 
 # ---------------------------------------------------------------------------
-# Implemented Tier-2 Baseline (36 golden round-trip intrinsics)
+# Implemented Tier-2 Baseline (37 golden round-trip intrinsics)
 # ---------------------------------------------------------------------------
 
 [[intrinsics]]
@@ -371,6 +371,24 @@ can_panic = false
 diverges = false
 requires_unsafe = false
 tier1_ineligible_reason = "Calls compiler intrinsic intrinsics::size_of_val."
+params = [
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "mem_align_of_val"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "memAlignOfVal"
+rust_variant = "MemAlignOfVal"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::align_of_val"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Reads vtable/type alignment via intrinsics::min_align_of_val."
 params = [
   { name = "pointee", kind = "ty" },
 ]

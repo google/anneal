@@ -843,8 +843,14 @@ guard_id = "core_contracts_option_unwrap_none_panics"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "execCoreContractOpOutcome reports Option::unwrap on None as a panic, not a fault"
-anchor = "      | none => .panicked"
-replacement = "      | none => .fault .unsupported"
+anchor = """
+          .ok v m
+      | none => .panicked
+  | .optionUnwrap (.nonZero w s), [(.adtEnum _ vs, .adtVal i p)] =>"""
+replacement = """
+          .ok v m
+      | none => .fault .unsupported
+  | .optionUnwrap (.nonZero w s), [(.adtEnum _ vs, .adtVal i p)] =>"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_contracts_option_unwrap_none_panics"
 sanity_module = "CoreContractsSanity"

@@ -182,7 +182,7 @@ private theorem updateCacheLoop_stepTouchesLocal_term (body : Body) (f : FrameSt
   | assert cond _ _ _ _ => exact updateCacheLoop_operandCacheTouch cache cond
   | goto _ | return_ | unreachable | unwindResume
   | call _ _ _ _ _ | sysrootCall _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ =>
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
     exact updateCacheLoop_false _ 0 cache (fun _ _ => rfl)
 
 private theorem calleeTys_head_eq_of_beq {tys : List MirTy} {retTy dstTy : MirTy}
@@ -291,7 +291,7 @@ private theorem decodeTerminator_ne_call {types : List MirTy}
     cases h_dec
     constructor <;> (intro _ _ _ _ _ h; cases h)
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
     dsimp only [decodeTerminator, optMap2] at h_dec
     cases h_a : mapOption (decodeOperand types) rargs with
     | none => rw [h_a] at h_dec; cases h_dec
@@ -371,7 +371,7 @@ private theorem decodeTerminator_ne_return {types : List MirTy}
     | some _ => rw [h_op] at h_dec; cases h_dec; intro h_eq; cases h_eq
   | call _ rargs rdst _ _ | sysrootCall _ rargs rdst _ _
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
     dsimp only [decodeTerminator, optMap2] at h_dec
     cases h_a : mapOption (decodeOperand types) rargs with
     | none => rw [h_a] at h_dec; cases h_dec
@@ -421,7 +421,7 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
   | return_ => exact False.elim (h_nr h_t)
   | goto _ | unreachable | unwindResume
   | call _ _ _ _ _ | sysrootCall _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ =>
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
     dsimp only [evalTerminator] at h_ev
     rw [h_t] at h_ev
     cases h_ev
@@ -444,7 +444,7 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
       | boxPtr _ _ | vec _ _ _
-      | adtVal _ _ =>
+      | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
         rw [h_v] at h_ev; dsimp only at h_ev; cases h_ev
   | switchInt discr targets =>
     dsimp only [evalTerminator] at h_ev
@@ -465,7 +465,7 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
       | char ch =>
         rw [h_v] at h_ev; dsimp only at h_ev
         cases h_b : evalCharSwitchBranches ch targets.otherwise targets.branches <;> rw [h_b] at h_ev <;> cases h_ev
-      | ptr _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
+      | ptr _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | dynPtr _ _ | dynMeta _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | ordering _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | unit => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | enumVal _ _ | adtVal _ _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
@@ -1150,7 +1150,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             rfl
         | return_ | goto _ | unreachable | unwindResume
         | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
-        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
           have h_noncall :
               (∀ callee args dst tgt uw, rbb.terminator ≠ .call callee args dst tgt uw) ∧
               (∀ op args dst tgt uw, rbb.terminator ≠ .sysrootCall op args dst tgt uw) := by
@@ -1187,7 +1187,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             | switchInt _ _ | assert _ _ _ _ _
             | coreCall _ _ _ _ _
             | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
               exact attachCallers_nil _
           rw [h_rhs_ev]
           cases h_et : evalTerminator body bb f s.mem s.callerMem
@@ -2093,7 +2093,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               rfl
         | goto _ | unreachable | unwindResume
         | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
-        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
           have h_noncall :
               (∀ callee args dst tgt uw, rbb.terminator ≠ .call callee args dst tgt uw) ∧
               (∀ op args dst tgt uw, rbb.terminator ≠ .sysrootCall op args dst tgt uw) := by
@@ -2129,7 +2129,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             | goto _ | unreachable | unwindResume
             | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
             | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
           rw [h_rhs_ev]
           rw [h_rterm] at h_step_term
           cases h_et : evalTerminator body bb f s.mem s.callerMem

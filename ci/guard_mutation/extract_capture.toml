@@ -165,12 +165,12 @@ expected_baseline_diagnostic = "#![feature(rustc_private)]"
 
 [[guards]]
 guard_id = "extract_crate_reject_unsafe_trait"
-target_file = "trusted/rustc-capture/src/capture/scope.rs"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
 mode = "capture"
-description = "admit_safe_trait rejects unsafe trait declarations in crate scope"
+description = "check_trait_def_flags rejects unsafe trait declarations in crate scope"
 anchor = """
     if *safety != hir::Safety::Safe {
-        return Err("whole-crate obligation is unsupported: Trait (unsafe trait)".into());
+        return Err(format!("{context} (unsafe trait)"));
     }"""
 replacement = "    let _ = safety;"
 negative_source = """

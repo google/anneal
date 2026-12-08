@@ -14,7 +14,7 @@ use std::ops::ControlFlow;
 use rustc_hir::def::{DefKind, Namespace, Res};
 use rustc_hir::def_id::{CRATE_DEF_ID, CRATE_DEF_INDEX, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_infer::infer::TyCtxtInferExt;
-use rustc_infer::traits::Obligation;
+use rustc_infer::traits::{Obligation, SelectionError};
 use rustc_metadata::creader::CStore;
 use rustc_middle::metadata::{AmbigModChild, ModChild};
 use rustc_middle::mir;
@@ -24,7 +24,7 @@ use rustc_middle::ty::{
     TypeFoldable, TypeSuperVisitable, TypeVisitable, TypeVisitableExt, TypeVisitor,
 };
 use rustc_span::DUMMY_SP;
-use rustc_trait_selection::traits::{ObligationCtxt, wf};
+use rustc_trait_selection::traits::{FulfillmentErrorCode, ObligationCtxt, wf};
 
 const MAX_AST_DEPTH: usize = 32;
 
@@ -1428,7 +1428,7 @@ pub(crate) fn resolve_concrete_instance<'tcx>(
     tcx: TyCtxt<'tcx>,
     target_def: DefId,
     args: GenericArgsRef<'tcx>,
-    path: &str,
+    _path: &str,
 ) -> Result<Instance<'tcx>, String> {
     let typing_env = ty::TypingEnv::fully_monomorphized();
     if args.has_non_region_param() || args.has_non_region_infer() || args.references_error() {
@@ -1459,9 +1459,171 @@ pub(crate) fn resolve_concrete_instance<'tcx>(
             )
         })?;
 
+    if let InstanceKind::Item(resolved_def) = instance.def
+        && resolved_def != target_def
+    {
+        let resolved_args = replace_erased_regions_with_static(tcx, instance.args);
+        verify_predicates_and_wf(tcx, typing_env, resolved_def, resolved_args, "resolved impl")?;
+    }
+    validate_resolved_instance(tcx, instance)
+}
+
+/// Monomorphize and normalize a concrete `Instance` of a crate-local function
+/// or trait method implementation whose predicates/WF are checked at
+/// `typing_env`.
+pub(crate) fn instantiate_instance<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+) -> Result<ResolvedMonoBody<'tcx>, String> {
+    let typing_env = ty::TypingEnv::fully_monomorphized();
     let InstanceKind::Item(resolved_def) = instance.def else {
         return Err(format!(
-            "unsupported non-item monomorphic instance kind for `{path}`: {:?}",
+            "unsupported non-item monomorphic instance kind: {:?}",
+            instance.def
+        ));
+    };
+    let resolved_args = replace_erased_regions_with_static(tcx, instance.args);
+    verify_predicates_and_wf(tcx, typing_env, resolved_def, resolved_args, "resolved vtable impl")?;
+    let instance = validate_resolved_instance(tcx, instance)?;
+    instantiate_resolved(tcx, instance)
+}
+
+/// Result of checking whether a concrete type satisfies an auto-trait bound
+/// (`Send`, `Sync`, `Unpin`, etc.) for `dyn Trait + AutoTrait` vtable
+/// filtering.
+///
+/// Only `DefinitelyUnimplemented` may exclude a concrete impl from the
+/// closed-world `Program.vtables` table; any ambiguity, overflow, WF error, or
+/// region error must fail closed (`Indeterminate`) rather than silently
+/// under-approximating the reachable vtable set.
+pub(crate) enum AutoTraitCheck {
+    Satisfied,
+    DefinitelyUnimplemented,
+    Indeterminate(String),
+}
+
+/// Check whether `poly_trait_ref` (an auto-trait bound on a concrete dyn
+/// receiver type) holds under `TypingEnv::fully_monomorphized()`,
+/// distinguishing definite non-implementation (`SelectionError::Unimplemented`)
+/// from indeterminate failures (WF errors, ambiguity, overflow, or region
+/// errors).
+pub(crate) fn check_auto_trait_satisfied<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    poly_trait_ref: ty::PolyTraitRef<'tcx>,
+) -> AutoTraitCheck {
+    let typing_env = ty::TypingEnv::fully_monomorphized();
+    let erased = tcx.instantiate_bound_regions_with_erased(poly_trait_ref);
+    let static_ref = replace_erased_regions_with_static(tcx, erased);
+    if let Err(reason) = require_static_regions(tcx, &static_ref, || format!("{erased:?}")) {
+        return AutoTraitCheck::Indeterminate(reason);
+    }
+
+    // Check argument well-formedness in an isolated context so any WF,
+    // ambiguity, overflow, or region error fails closed as `Indeterminate`
+    // rather than being conflated with auto-trait non-implementation.
+    let (wf_infcx, wf_param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
+    let wf_ocx = ObligationCtxt::new(&wf_infcx);
+    for arg in static_ref.args.iter() {
+        let term: Option<ty::Term<'tcx>> = match arg.kind() {
+            ty::GenericArgKind::Type(t) => Some(t.into()),
+            ty::GenericArgKind::Const(c) => Some(c.into()),
+            ty::GenericArgKind::Lifetime(_) => None,
+        };
+        if let Some(term) = term
+            && let Err(reason) =
+                register_wf_obligations(&wf_ocx, wf_param_env, term, || format!("{erased:?}"))
+        {
+            return AutoTraitCheck::Indeterminate(reason);
+        }
+    }
+    if let Err(reason) =
+        check_registered_obligations(wf_ocx, wf_param_env, "auto-trait receiver WF", || {
+            format!("{erased:?}")
+        })
+    {
+        return AutoTraitCheck::Indeterminate(reason);
+    }
+
+    let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
+    let ocx = ObligationCtxt::new_with_diagnostics(&infcx);
+    let obligation = Obligation::new(
+        tcx,
+        ObligationCause::dummy(),
+        param_env,
+        ty::TraitPredicate {
+            trait_ref: static_ref,
+            polarity: ty::PredicatePolarity::Positive,
+        },
+    );
+    ocx.register_obligation(obligation);
+    let pred_errors = ocx.evaluate_obligations_error_on_ambiguity();
+    if pred_errors.is_empty() {
+        let region_errors = ocx.resolve_regions(CRATE_DEF_ID, param_env, []);
+        if region_errors.is_empty() {
+            return AutoTraitCheck::Satisfied;
+        }
+        return AutoTraitCheck::Indeterminate(format!(
+            "auto-trait region or outlives predicates unsatisfied for `{erased:?}`: {:?}",
+            region_errors[0]
+        ));
+    }
+    if pred_errors
+        .iter()
+        .all(|err| matches!(err.code, FulfillmentErrorCode::Select(SelectionError::Unimplemented)))
+    {
+        AutoTraitCheck::DefinitelyUnimplemented
+    } else {
+        AutoTraitCheck::Indeterminate(format!(
+            "auto-trait predicate check was indeterminate for `{erased:?}`: {:?}",
+            pred_errors[0]
+        ))
+    }
+}
+
+/// Verify that `poly_trait_ref` holds and its `Self` type arguments are
+/// well-formed under `TypingEnv::fully_monomorphized()`.
+pub(crate) fn verify_trait_ref_satisfied<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    poly_trait_ref: ty::PolyTraitRef<'tcx>,
+) -> Result<(), String> {
+    let typing_env = ty::TypingEnv::fully_monomorphized();
+    let erased = tcx.instantiate_bound_regions_with_erased(poly_trait_ref);
+    let static_ref = replace_erased_regions_with_static(tcx, erased);
+    require_static_regions(tcx, &static_ref, || format!("{erased:?}"))?;
+    let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
+    let ocx = ObligationCtxt::new(&infcx);
+    for arg in static_ref.args.iter() {
+        let term: Option<ty::Term<'tcx>> = match arg.kind() {
+            ty::GenericArgKind::Type(t) => Some(t.into()),
+            ty::GenericArgKind::Const(c) => Some(c.into()),
+            ty::GenericArgKind::Lifetime(_) => None,
+        };
+        if let Some(term) = term {
+            register_wf_obligations(&ocx, param_env, term, || format!("{erased:?}"))?;
+        }
+    }
+    let obligation = Obligation::new(
+        tcx,
+        ObligationCause::dummy(),
+        param_env,
+        ty::TraitPredicate {
+            trait_ref: static_ref,
+            polarity: ty::PredicatePolarity::Positive,
+        },
+    );
+    ocx.register_obligation(obligation);
+    check_registered_obligations(ocx, param_env, "trait object concrete impl", || {
+        format!("{erased:?}")
+    })
+}
+
+fn validate_resolved_instance<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+) -> Result<Instance<'tcx>, String> {
+    let InstanceKind::Item(resolved_def) = instance.def else {
+        return Err(format!(
+            "unsupported non-item monomorphic instance kind: {:?}",
             instance.def
         ));
     };
@@ -1476,14 +1638,6 @@ pub(crate) fn resolve_concrete_instance<'tcx>(
             "concrete instance `{}` is not a callable function definition",
             crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
-    }
-    // When `try_resolve` dispatches a trait method to a concrete impl item,
-    // verify the resolved impl's own predicates/WF too. `try_resolve` erases
-    // regions in `instance.args`, so lift `ReErased` back to `'static` before
-    // entering `InferCtxt` (leaving any higher-ranked `ReBound` intact).
-    if resolved_def != target_def {
-        let resolved_args = replace_erased_regions_with_static(tcx, instance.args);
-        verify_predicates_and_wf(tcx, typing_env, resolved_def, resolved_args, "resolved impl")?;
     }
     if tcx.intrinsic(resolved_def).is_some() {
         return Err(format!(

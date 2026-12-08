@@ -1071,6 +1071,10 @@ pub enum Ty {
     /// non-generic enum with a variant that has fields, `Result<T, E>`, or an
     /// `Option<T>` whose payload has no [`Self::Option`] layout.
     AdtEnum(Box<AdtEnumTy>),
+    /// An existential trait object type (`Trusted.MirAst.MirTy.dynTrait`).
+    DynTrait { trait_id: u32 },
+    /// Symbolic vtable metadata pointer (`Trusted.MirAst.MirTy.dynMetadata`).
+    DynMetadata { trait_id: u32 },
 }
 
 impl Ty {
@@ -1103,6 +1107,8 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. }
             | Self::Vec { .. }
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
@@ -1141,7 +1147,7 @@ impl Ty {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/stack.rs#L610-L631
     pub fn is_sized(&self) -> bool {
         match self {
-            Self::Slice { .. } | Self::Str => false,
+            Self::Slice { .. } | Self::Str | Self::DynTrait { .. } => false,
             Self::Array { elem, .. } => elem.is_sized(),
             Self::Tuple { fields } => fields.iter().all(Self::is_sized),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_sized),
@@ -1158,6 +1164,7 @@ impl Ty {
             | Self::OverflowPair(_)
             | Self::Ref { .. }
             | Self::RawPtr { .. }
+            | Self::DynMetadata { .. }
             | Self::Vec { .. }
             | Self::Box { .. }
             | Self::RangeTo { .. }
@@ -1225,7 +1232,9 @@ impl Ty {
             | Self::Box { .. }
             | Self::RecAdt { .. }
             | Self::RecSelf { .. }
-            | Self::AdtEnum(_) => false,
+            | Self::AdtEnum(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1269,14 +1278,19 @@ impl Ty {
             // An inline recursive occurrence would have infinite layout.
             Self::RecSelf { .. } => None,
             Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
-                Some(if matches!(&**pointee, Self::Slice { .. } | Self::Str) {
+                Some(if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. }) {
                     (16, 3)
                 } else {
                     (8, 3)
                 })
             }
+            Self::DynMetadata { .. } => Some((8, 3)),
             Self::Box { pointee } => Some(
-                if matches!(&**pointee, Self::Slice { .. } | Self::Str) { (16, 3) } else { (8, 3) },
+                if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. }) {
+                    (16, 3)
+                } else {
+                    (8, 3)
+                },
             ),
             Self::Vec { .. } => Some((VEC_SIZE, VEC_ALIGN_LOG2)),
             Self::RangeTo { elem } | Self::RangeFrom { elem }
@@ -1294,13 +1308,14 @@ impl Ty {
                 // `Option<Box<T>>` and `Option<Vec<T>>` are niche-encoded
                 // owned handles; other payloads must be sized, reference-free,
                 // and option-payload-supported.
-                Self::Box { pointee } => {
-                    Some(if matches!(&**pointee, Self::Slice { .. } | Self::Str) {
+                Self::Box { pointee } => Some(
+                    if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. })
+                    {
                         (16, 3)
                     } else {
                         (8, 3)
-                    })
-                }
+                    },
+                ),
                 Self::Vec { .. } => Some((24, 3)),
                 Self::Bool | Self::Unit => Some((1, 0)),
                 inner => {
@@ -1315,6 +1330,7 @@ impl Ty {
             Self::Tuple { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::DynTrait { .. }
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
             | Self::Range { .. } => None,
@@ -1364,7 +1380,9 @@ impl Ty {
             | Self::Struct(_)
             | Self::RecAdt { .. }
             | Self::RecSelf { .. }
-            | Self::AdtEnum(_) => false,
+            | Self::AdtEnum(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1411,7 +1429,9 @@ impl Ty {
             | Self::RangeFrom { .. }
             | Self::Range { .. }
             | Self::RecAdt { .. }
-            | Self::RecSelf { .. } => false,
+            | Self::RecSelf { .. }
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1454,7 +1474,11 @@ impl Ty {
             Self::Ref { mutability: Mutability::Shared, pointee } => {
                 !matches!(
                     &**pointee,
-                    Self::Slice { .. } | Self::Str | Self::Ref { .. } | Self::RawPtr { .. }
+                    Self::Slice { .. }
+                        | Self::Str
+                        | Self::Ref { .. }
+                        | Self::RawPtr { .. }
+                        | Self::DynTrait { .. }
                 ) && self.is_supported_v2_local()
             }
             _ => self.is_owned_data() && !self.has_heap_handle_v2(),
@@ -1491,7 +1515,7 @@ impl Ty {
             Self::Ref { mutability, pointee } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str => *mutability == Mutability::Shared,
-                Self::RawPtr { .. } | Self::Ref { .. } => false,
+                Self::RawPtr { .. } | Self::Ref { .. } | Self::DynTrait { .. } => false,
                 other => Self::Ref {
                     mutability: Mutability::Shared,
                     pointee: Box::new(other.clone()),
@@ -1603,7 +1627,8 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Enum(_)
-            | Self::OverflowPair(_) => true,
+            | Self::OverflowPair(_)
+            | Self::DynMetadata { .. } => true,
             Self::Array { elem, .. } => {
                 elem.is_supported_v2_data()
                     || elem.is_owned_data()
@@ -1624,6 +1649,7 @@ impl Ty {
             Self::Ref { mutability, pointee } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str if *mutability == Mutability::Shared => true,
+                Self::DynTrait { .. } => true,
                 Self::Vec { .. } | Self::Box { .. } => {
                     pointee.handle_payload_is_owned_data()
                 }
@@ -1640,8 +1666,10 @@ impl Ty {
                     mutability: Mutability::Shared | Mutability::Mut,
                     pointee: inner_pt,
                 } if *mutability == Mutability::Shared => {
-                    !matches!(&**inner_pt, Self::Ref { .. } | Self::RawPtr { .. })
-                        && pointee.is_supported_v2_local()
+                    !matches!(
+                        &**inner_pt,
+                        Self::Ref { .. } | Self::RawPtr { .. } | Self::DynTrait { .. }
+                    ) && pointee.is_supported_v2_local()
                 }
                 other => other.is_supported_v2_pointee() || other.is_owned_data(),
             },
@@ -1653,6 +1681,7 @@ impl Ty {
                 // (`Trusted.MirSemantics.isSupportedV2LocalTy`); `&mut str`
                 // stays refused above.
                 Self::Str => true,
+                Self::DynTrait { .. } => true,
                 other => other.is_supported_v2_pointee(),
             },
             Self::RangeTo { elem } | Self::RangeFrom { elem } | Self::Range { elem } => {
@@ -1667,7 +1696,10 @@ impl Ty {
             // never is.
             Self::RecAdt { .. } => self.is_owned_data(),
             Self::AdtEnum(_) => self.is_owned_data() || self.is_ref_enum_v2(),
-            Self::Slice { .. } | Self::RecSelf { .. } | Self::Str => false,
+            Self::Slice { .. }
+            | Self::RecSelf { .. }
+            | Self::Str
+            | Self::DynTrait { .. } => false,
         }
     }
 
@@ -1741,7 +1773,9 @@ impl Ty {
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
-            | Self::RawPtr { .. } => false,
+            | Self::RawPtr { .. }
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1779,7 +1813,9 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::RecSelf { .. }
-            | Self::Str => false,
+            | Self::Str
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1815,7 +1851,9 @@ impl Ty {
             | Self::Ref { .. }
             | Self::Slice { .. }
             | Self::RecSelf { .. }
-            | Self::Str => false,
+            | Self::Str
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1913,7 +1951,9 @@ impl Ty {
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RecSelf { .. }
-            | Self::Str => false,
+            | Self::Str
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 
@@ -1947,8 +1987,144 @@ impl Ty {
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RecSelf { .. }
-            | Self::Str => false,
+            | Self::Str
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
+    }
+
+    /// Whether this type contains any `DynTrait` or `DynMetadata`, mirroring
+    /// `Trusted.MirSemantics.tyHasDynV2`.
+    pub fn has_dyn_v2(&self) -> bool {
+        match self {
+            Self::DynTrait { .. } | Self::DynMetadata { .. } => true,
+            Self::Tuple { fields } => fields.iter().any(Self::has_dyn_v2),
+            Self::Struct(sty) => sty.fields().iter().any(Self::has_dyn_v2),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_dyn_v2),
+            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
+                pointee.has_dyn_v2()
+            }
+            Self::Slice { elem }
+            | Self::Array { elem, .. }
+            | Self::Vec { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem }
+            | Self::Option { elem } => elem.has_dyn_v2(),
+            Self::RecAdt { defn, .. } => defn.has_dyn_v2(),
+            Self::Bool
+            | Self::Char
+            | Self::Str
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
+            | Self::Enum(_)
+            | Self::OverflowPair(_)
+            | Self::RecSelf { .. } => false,
+        }
+    }
+
+    /// Record every `trait_id` referenced by any `DynTrait` or `DynMetadata`
+    /// occurring inside this type, mirroring
+    /// `Trusted.MirSemantics.tyDynTraitIdsAdmittedV2`.
+    pub fn collect_dyn_trait_ids(&self, out: &mut BTreeSet<u32>) {
+        match self {
+            Self::DynTrait { trait_id } | Self::DynMetadata { trait_id } => {
+                out.insert(*trait_id);
+            }
+            Self::Tuple { fields } => {
+                for field in fields {
+                    field.collect_dyn_trait_ids(out);
+                }
+            }
+            Self::Struct(sty) => {
+                for field in sty.fields() {
+                    field.collect_dyn_trait_ids(out);
+                }
+            }
+            Self::AdtEnum(aty) => {
+                for variant in aty.variants() {
+                    variant.collect_dyn_trait_ids(out);
+                }
+            }
+            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
+                pointee.collect_dyn_trait_ids(out);
+            }
+            Self::Slice { elem }
+            | Self::Array { elem, .. }
+            | Self::Vec { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem }
+            | Self::Option { elem } => elem.collect_dyn_trait_ids(out),
+            Self::RecAdt { defn, .. } => defn.collect_dyn_trait_ids(out),
+            Self::Bool
+            | Self::Char
+            | Self::Str
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
+            | Self::Enum(_)
+            | Self::OverflowPair(_)
+            | Self::RecSelf { .. } => {}
+        }
+    }
+
+    /// Whether this type is structurally inhabited in Profile v2, mirroring
+    /// `Trusted.MirSemantics.isInhabitedV2Ty`.
+    pub fn is_inhabited_v2(&self) -> bool {
+        match self {
+            Self::Bool
+            | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
+            | Self::Char
+            | Self::Ordering
+            | Self::Unit
+            | Self::DynMetadata { .. }
+            | Self::RecSelf { .. }
+            | Self::Option { .. }
+            | Self::RawPtr { .. }
+            | Self::Vec { .. } => true,
+            Self::Never | Self::Str | Self::Slice { .. } | Self::DynTrait { .. } => false,
+            Self::Enum(_) => true,
+            Self::OverflowPair(_) => true,
+            Self::Array { elem, len } => *len == 0 || elem.is_inhabited_v2(),
+            Self::Tuple { fields } => fields.iter().all(Self::is_inhabited_v2),
+            Self::Struct(sty) => sty.fields().iter().all(Self::is_inhabited_v2),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::is_inhabited_v2),
+            Self::RecAdt { defn, .. } => defn.is_inhabited_v2(),
+            Self::Ref { pointee, .. } => match &**pointee {
+                Self::Slice { .. } | Self::Str | Self::DynTrait { .. } => true,
+                other => other.is_inhabited_v2(),
+            },
+            Self::Box { pointee } => match &**pointee {
+                Self::Slice { .. } => true,
+                other => other.is_inhabited_v2(),
+            },
+            Self::RangeTo { elem } | Self::RangeFrom { elem } | Self::Range { elem } => {
+                matches!(
+                    &**elem,
+                    Self::Int(IntTy { width: IntWidth::Isize, signed: false })
+                )
+            }
+        }
+    }
+
+    /// Whether this type is an admissible concrete receiver behind a
+    /// `VTableDesc`, mirroring `Trusted.MirSemantics.isDynV2ConcreteTyCore`.
+    pub fn is_dyn_v2_concrete_ty(&self) -> bool {
+        (self.is_supported_v2_pointee() || self.is_owned_data())
+            && !self.has_dyn_v2()
+            && self.is_sized()
+            && self.is_inhabited_v2()
+            && self.rec_ty_wf(None)
     }
 
     /// Whether this type uses Profile v2 extensions.
@@ -1971,7 +2147,9 @@ impl Ty {
             | Self::RecSelf { .. }
             | Self::NonZero(_)
             | Self::Float { .. }
-            | Self::AdtEnum(_) => true,
+            | Self::AdtEnum(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => true,
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -2063,7 +2241,9 @@ impl Ty {
             | Self::NonZero(_)
             | Self::Float { .. }
             | Self::Enum(_)
-            | Self::OverflowPair(_) => true,
+            | Self::OverflowPair(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => true,
         }
     }
 
@@ -2234,7 +2414,9 @@ impl Ty {
             | Self::NonZero(_)
             | Self::Float { .. }
             | Self::Enum(_)
-            | Self::OverflowPair(_) => Ok(()),
+            | Self::OverflowPair(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => Ok(()),
         }
     }
 
@@ -2332,7 +2514,9 @@ impl Ty {
             | Self::NonZero(_)
             | Self::Float { .. }
             | Self::Enum(_)
-            | Self::OverflowPair(_) => {}
+            | Self::OverflowPair(_)
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => {}
         }
     }
 
@@ -2365,6 +2549,7 @@ impl Ty {
             }
             Self::RecAdt { defn, .. } => 2 + defn.ast_nodes(),
             Self::RecSelf { .. } => 2,
+            Self::DynTrait { .. } | Self::DynMetadata { .. } => 2,
             Self::AdtEnum(aty) => {
                 1 + aty.layout().discriminants().len()
                     + aty.variants().iter().map(Self::ast_nodes).sum::<usize>()
@@ -2965,7 +3150,9 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             | Ty::RangeTo { .. }
             | Ty::RangeFrom { .. }
             | Ty::Range { .. }
-            | Ty::Option { .. },
+            | Ty::Option { .. }
+            | Ty::DynTrait { .. }
+            | Ty::DynMetadata { .. },
             _,
         ) => Err(format!("constants of compound/pointer type {ty:?} are unsupported")),
         (Ty::Enum(ety), lit) => match (ety.tag_repr, lit) {

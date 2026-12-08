@@ -180,7 +180,9 @@ pub(super) fn operand<'tcx>(
                 | ir::Ty::Range { .. }
                 | ir::Ty::Option { .. }
                 | ir::Ty::RecAdt { .. }
-                | ir::Ty::RecSelf { .. } => {
+                | ir::Ty::RecSelf { .. }
+                | ir::Ty::DynTrait { .. }
+                | ir::Ty::DynMetadata { .. } => {
                     return Err(format!("constants of compound/pointer type {t:?} are unsupported"));
                 }
                 ir::Ty::Int(ity) | ir::Ty::NonZero(ity) => ity.width.bits(),

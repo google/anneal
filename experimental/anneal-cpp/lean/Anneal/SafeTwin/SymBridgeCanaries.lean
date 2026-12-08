@@ -980,6 +980,9 @@ private theorem checkValV2_bool_inv :
   | .tuple _, h => by cases h
   | .array _, h => by cases h
   | .bytes _, h => by cases h
+  | .adtVal _ _, h => by cases h
+  | .dynPtr _ _, h => by cases h
+  | .dynMeta _, h => by cases h
 
 /-- Canary 2 (`Anneal.MirSymExec.V2` + `BodySatisfiesSafeContractV2` +
 `EquivPartitionContract` with `ChangeSlice`, `DeltaWitnessRealized`,

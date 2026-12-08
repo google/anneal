@@ -223,15 +223,13 @@ target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "BodyStaticAdmittedV2 rejects incoherent recursive struct types"
 anchor = """
-    bodyFakeAddressOfValidV2 body &&
-    !bodyHasNestedRefSignatureV2 body &&
-    body.locals.all isSupportedV2LocalTy &&
-    programRecTysAdmittedV2 p"""
+noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
+    Bool :=
+  programRecTysAdmittedV2 p && programVTablesAdmittedV2 p body"""
 replacement = """
-    bodyFakeAddressOfValidV2 body &&
-    !bodyHasNestedRefSignatureV2 body &&
-    body.locals.all isSupportedV2LocalTy &&
-    true"""
+noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
+    Bool :=
+  true && programVTablesAdmittedV2 p body"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_rec_tys_admitted"
 needs_wf_helper = false
@@ -418,8 +416,12 @@ guard_id = "boundary_v2_entry_owned_tree"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "ValidEntryArgsV2 requires the owned buffers of the arguments to form a forest"
-anchor = "  ownedTreeOkV2 entryMem paramTys q.args = true"
-replacement = "  True"
+anchor = """
+    ownedTreeOkV2 entryMem paramTys q.args = true
+  else"""
+replacement = """
+    True
+  else"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_entry_owned_tree"
 sanity_module = "PositiveSanity"
@@ -524,4 +526,67 @@ anchor = "  ownedTreeOkV2 tbEntryMem paramTys q.args = true"
 replacement = "  True"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_tb_entry_owned_tree"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_vtable_desc_layout"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "vtableDescAdmittedV2 requires VTableDesc size and alignLog2 to match layoutOfTyV2 concreteTy"
+anchor = """
+    (match layoutOfTyV2 vt.concreteTy with
+     | none => false
+     | some lay => Nat.beq lay.size vt.size && Nat.beq lay.alignLog2 vt.alignLog2) &&"""
+replacement = """
+    (match layoutOfTyV2 vt.concreteTy with
+     | none => false
+     | some _ => true) &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_vtable_desc_layout"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_program_vtables_body_coherence"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "programVTablesAdmittedV2 requires body.vtables to agree with p.vtables"
+anchor = """
+noncomputable def programVTablesAdmittedV2 (p : Program) (body : Body) : Bool :=
+  ((p.vtables.isEmpty && body.vtables.isEmpty) ||
+      vtableDescListBeq body.vtables p.vtables) &&"""
+replacement = """
+noncomputable def programVTablesAdmittedV2 (p : Program) (body : Body) : Bool :=
+  true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_program_vtables_body_coherence"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_vtable_keys_distinct"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "programVTablesAdmittedV2 requires pairwise-distinct (traitId, concreteTy) keys across p.vtables"
+anchor = """
+    Nat.blt p.vtables.length (Nat.pow 2 64) &&
+    vtableKeysDistinct [] p.vtables &&"""
+replacement = """
+    Nat.blt p.vtables.length (Nat.pow 2 64) &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_vtable_keys_distinct"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_body_dyn_trait_ids_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "programVTablesAdmittedV2 requires every dynTrait/dynMetadata/vtableCall traitId referenced by body to have a matching VTableDesc in p.vtables"
+anchor = """
+    p.vtables.all (vtableDescAdmittedV2 p) &&
+    bodyDynTraitIdsAdmittedV2 p.vtables body"""
+replacement = """
+    p.vtables.all (vtableDescAdmittedV2 p) &&
+    true"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_body_dyn_trait_ids_admitted"
 needs_wf_helper = false

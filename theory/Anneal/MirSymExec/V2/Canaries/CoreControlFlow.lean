@@ -264,7 +264,8 @@ theorem canary_bool_branch_verified (q : Query)
   | boxPtr _ o => rw [hV] at hCheck; cases o <;> cases hCheck
   | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
-  | range _ _ | vec _ _ _ | adtVal _ _ | bytes _ =>
+  | range _ _ | vec _ _ _ | adtVal _ _ | bytes _
+  | dynPtr _ _ | dynMeta _ =>
     rw [hV] at hCheck; cases hCheck
 
 /-! ## Canary 4: Modular Block Cutpoint Composition (`cutBlocks := [1]`) -/

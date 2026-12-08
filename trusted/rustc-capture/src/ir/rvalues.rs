@@ -444,6 +444,11 @@ pub(super) fn check_unary_types(op: UnOp, op_ty: &Ty, dst_ty: &Ty) -> Result<(),
                 {
                     Ok(())
                 }
+                (Ty::DynTrait { trait_id }, _)
+                    if *dst_ty == Ty::DynMetadata { trait_id: *trait_id } =>
+                {
+                    Ok(())
+                }
                 (pt, _) if pt.is_sized() && *dst_ty == Ty::Unit => Ok(()),
                 _ => Err(format!(
                     "invalid PtrMetadata destination {dst_ty:?} for {op_ty:?}"
@@ -459,6 +464,11 @@ pub(super) fn check_unary_types(op: UnOp, op_ty: &Ty, dst_ty: &Ty) -> Result<(),
                             width: IntWidth::Isize,
                             signed: false,
                         }) =>
+                {
+                    Ok(())
+                }
+                Ty::DynTrait { trait_id }
+                    if *dst_ty == Ty::DynMetadata { trait_id: *trait_id } =>
                 {
                     Ok(())
                 }
@@ -641,6 +651,18 @@ pub(super) fn check_cast_types_for_mode(
                 (Ty::Array { elem: e1, .. }, Ty::Slice { elem: e2 })
                     if e1 == e2
                         && e1.is_sized()
+                        && !(*src_mut == Mutability::Shared && *dst_mut == Mutability::Mut) =>
+                {
+                    Ok(())
+                }
+                (Ty::DynTrait { trait_id: t1 }, Ty::DynTrait { trait_id: t2 })
+                    if t1 == t2
+                        && !(*src_mut == Mutability::Shared && *dst_mut == Mutability::Mut) =>
+                {
+                    Ok(())
+                }
+                (src, Ty::DynTrait { .. })
+                    if src.is_dyn_v2_concrete_ty()
                         && !(*src_mut == Mutability::Shared && *dst_mut == Mutability::Mut) =>
                 {
                     Ok(())

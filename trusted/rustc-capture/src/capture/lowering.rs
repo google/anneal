@@ -11,11 +11,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use rustc_abi::ExternAbi;
+use rustc_hir as hir;
 use rustc_hir::{LangItem, def::DefKind};
-use rustc_middle::ty::{self, TyCtxt, TypingEnv};
+use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
+use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv, VtblEntry};
 use rustc_span::{
     FileName,
-    def_id::{CrateNum, LOCAL_CRATE, LocalDefId},
+    def_id::{CrateNum, DefId, LOCAL_CRATE, LocalDefId},
 };
 use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 
@@ -358,7 +361,7 @@ pub(crate) fn finalize_session_ctfe_audit(tcx: TyCtxt<'_>) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArtifacts, Failure> {
+pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<CaptureArtifacts, Failure> {
     let Callbacks {
         args, declared_env, declared_externs, verified_sysroot, verified_compiler, ..
     } = *ctx;
@@ -760,17 +763,88 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
         body_indices: BTreeMap<u32, usize>,
         /// The body index of each captured instance of a generic function.
         instance_indices: HashMap<ty::Instance<'tcx>, usize>,
+        instance_body_indices: HashMap<ty::Instance<'tcx>, usize>,
         seen_instances: HashSet<ty::Instance<'tcx>>,
+        seen_instance_paths: BTreeSet<String>,
         visited_called_instances: HashSet<ty::Instance<'tcx>>,
         callee_queue: VecDeque<LocalDefId>,
         /// Instances of generic functions called by captured bodies, with
         /// their instantiation depth, still to capture.
         instance_queue: VecDeque<(ty::Instance<'tcx>, u32)>,
+        dyn_traits: BTreeMap<u32, (String, ty::PolyExistentialTraitRef<'tcx>, Vec<DefId>)>,
+        unsize_pairs: Vec<(u32, ty::Ty<'tcx>)>,
+        unsize_seen: HashSet<(u32, ty::Ty<'tcx>)>,
         selected: Vec<ir::SelectedBody>,
         unsupported: Vec<ir::Unsupported>,
     }
 
     impl<'tcx> LocalCaptureState<'_, 'tcx> {
+        /// Merge newly extracted `dyn Trait` descriptors and unsized-coercion
+        /// pairs into crate capture state, failing closed on any `trait_id`
+        /// hash or structural `(canonical_key, normalized principal,
+        /// auto_traits)` identity collision so distinct `dyn Trait` types
+        /// (including sibling block-local definitions with identical display
+        /// strings) can never share one vtable namespace.
+        fn record_dyn_info(
+            &mut self,
+            tcx: TyCtxt<'tcx>,
+            info: extract::BodyDynInfo<'tcx>,
+        ) -> Result<(), Failure> {
+            let typing_env = TypingEnv::fully_monomorphized();
+            let normalize_principal =
+                |poly: ty::PolyExistentialTraitRef<'tcx>| -> Result<ty::ExistentialTraitRef<'tcx>, Failure> {
+                    let instantiated = tcx.instantiate_bound_regions_with_erased(poly);
+                    let normalized = tcx
+                        .try_normalize_erasing_regions(
+                            typing_env,
+                            ty::EarlyBinder::bind(instantiated).instantiate_identity(),
+                        )
+                        .map_err(|_| {
+                            Failure::unsupported(format!(
+                                "failed to normalize dyn trait principal `{instantiated:?}`"
+                            ))
+                        })?;
+                    Ok(tcx.erase_and_anonymize_regions(normalized))
+                };
+            for dt in info.dyn_traits {
+                let incoming_principal = normalize_principal(dt.poly_principal)?;
+                if let Some((existing_key, existing_poly, existing_auto)) =
+                    self.dyn_traits.get(&dt.trait_id)
+                {
+                    let existing_principal = normalize_principal(*existing_poly)?;
+                    if *existing_key != dt.canonical_key
+                        || existing_principal != incoming_principal
+                        || *existing_auto != dt.auto_traits
+                    {
+                        return Err(Failure::unsupported(format!(
+                            "dyn trait hash/identity collision for {:#010x}: \
+                             `{existing_key}` ({existing_principal:?}, {existing_auto:?}) vs \
+                             `{}` ({incoming_principal:?}, {:?})",
+                            dt.trait_id, dt.canonical_key, dt.auto_traits
+                        )));
+                    }
+                } else {
+                    self.dyn_traits.insert(
+                        dt.trait_id,
+                        (dt.canonical_key, dt.poly_principal, dt.auto_traits),
+                    );
+                }
+            }
+            for (trait_id, raw_ty) in info.unsize_pairs {
+                let norm_ty = tcx
+                    .try_normalize_erasing_regions(
+                        typing_env,
+                        ty::EarlyBinder::bind(raw_ty).instantiate_identity(),
+                    )
+                    .unwrap_or(raw_ty);
+                let canon_ty = tcx.erase_and_anonymize_regions(norm_ty);
+                if self.unsize_seen.insert((trait_id, canon_ty)) {
+                    self.unsize_pairs.push((trait_id, canon_ty));
+                }
+            }
+            Ok(())
+        }
+
         // Only operator-requested roots enter `selected`; transitive
         // callees appear solely in `program.bodies`.
         fn record_local_body(
@@ -815,15 +889,18 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
                 }
             };
             match result {
-                Ok(extracted) => {
+                Ok((extracted, dyn_info)) => {
+                    self.record_dyn_info(tcx, dyn_info)?;
+                    let body_index = self.raw_bodies.len();
+                    self.body_indices.insert(key, body_index);
                     // A closure is never an instance callee; its identity
                     // `Instance` carries synthetic parameters, so
                     // `Instance::mono` does not apply.
                     if tcx.def_kind(target) != DefKind::Closure {
-                        self.seen_instances.insert(ty::Instance::mono(tcx, target.to_def_id()));
+                        let inst = ty::Instance::mono(tcx, target.to_def_id());
+                        self.seen_instances.insert(inst);
+                        self.instance_body_indices.insert(inst, body_index);
                     }
-                    let body_index = self.raw_bodies.len();
-                    self.body_indices.insert(key, body_index);
                     if is_root {
                         self.selected.push(ir::SelectedBody {
                             def_id: key,
@@ -846,18 +923,182 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
             tcx: TyCtxt<'tcx>,
             target: LocalDefId,
             path: String,
-        ) {
+        ) -> Result<(), Failure> {
             let key = target.local_def_index.as_u32();
             let result = check_stub_hir_attrs(tcx, target)
                 .and_then(|()| extract::extract_stub_body_with_aliasing(tcx, target, self.features, self.aliasing_mode));
             match result {
-                Ok(extracted) => {
+                Ok((extracted, dyn_info)) => {
+                    self.record_dyn_info(tcx, dyn_info)?;
                     let body_index = self.raw_bodies.len();
                     self.body_indices.insert(key, body_index);
                     self.push_raw_body(target, path, extracted, 0, None);
                 }
                 Err(reason) => self.unsupported.push(ir::Unsupported { def_id: key, path, reason }),
             }
+            Ok(())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn record_instantiated_body(
+            &mut self,
+            tcx: TyCtxt<'tcx>,
+            resolved: mono::ResolvedMonoBody<'tcx>,
+            collisions: &mut CallableCollisionIndex,
+            stub_index: &StubIndex,
+            visited_callees: &mut BTreeSet<u32>,
+            is_root: bool,
+            forbid_stub_msg: &str,
+        ) -> Result<(), Failure> {
+            if !self.seen_instances.insert(resolved.instance) {
+                return Ok(());
+            }
+            let inst_path = extract::instance_path(tcx, resolved.instance);
+            let key = resolved.resolved_local.local_def_index.as_u32();
+            collisions.record_and_mark_instance(tcx, resolved.resolved_local, &inst_path);
+            collisions.check()?;
+            collisions.check_shadowed_external_crates(tcx)?;
+            if !self.seen_instance_paths.insert(inst_path.clone()) {
+                return Err(Failure::unsupported(format!(
+                    "canonical path collision: distinct monomorphic instances share \
+                     canonical path `{inst_path}`"
+                )));
+            }
+            if let Some((ext, shadowed)) =
+                extract::find_shadowed_local_def_in_args(tcx, resolved.instance.args)
+            {
+                return Err(Failure::unsupported(format!(
+                    "external crate shadowing: instantiation `{inst_path}` references \
+                     crate-local `{shadowed}` shadowing external crate `{ext}`"
+                )));
+            }
+            if stub_index.is_stubbed(resolved.resolved_local) {
+                self.unsupported.push(ir::Unsupported {
+                    def_id: key,
+                    path: inst_path,
+                    reason: forbid_stub_msg.into(),
+                });
+                return Ok(());
+            }
+            let observed = OBSERVED_HOOK
+                .lock()
+                .map_err(|_| Failure::tool("capture hook mutex poisoned"))?
+                .contains(&key);
+            let extracted = if !observed {
+                Err("compiler did not provide Runtime(PostCleanup) MIR".into())
+            } else if let Err(reason) =
+                tripwires::check_mir_body(self.crate_facts, &inst_path, &resolved.body)
+            {
+                Err(reason)
+            } else if let Err(reason) = self.exclusion_index.check_body_disjoint(
+                tcx,
+                resolved.typing_env,
+                &resolved.body,
+            ) {
+                Err(reason)
+            } else {
+                extract::extract_instantiated_body_with_aliasing(
+                    tcx,
+                    &resolved,
+                    self.features,
+                    self.allow_foreign_exports,
+                    self.aliasing_mode,
+                )
+            };
+            match extracted {
+                Ok((extracted, dyn_info)) => {
+                    self.record_dyn_info(tcx, dyn_info)?;
+                    let body_index = self.raw_bodies.len();
+                    if extract::is_uninstantiated_callable(
+                        tcx,
+                        resolved.resolved_local.to_def_id(),
+                    ) {
+                        visited_callees.insert(key);
+                        self.body_indices.insert(key, body_index);
+                    } else {
+                        self.instance_indices.insert(resolved.instance, body_index);
+                    }
+                    self.instance_body_indices.insert(resolved.instance, body_index);
+                    if is_root {
+                        self.selected.push(ir::SelectedBody {
+                            def_id: key,
+                            path: inst_path.clone(),
+                            body_index,
+                        });
+                    }
+                    for &next_callee in extracted.local_callees() {
+                        self.callee_queue.push_back(next_callee);
+                    }
+                    self.push_raw_body(
+                        resolved.resolved_local,
+                        inst_path,
+                        extracted,
+                        0,
+                        Some(resolved.instance),
+                    );
+                }
+                Err(reason) => self.unsupported.push(ir::Unsupported {
+                    def_id: key,
+                    path: inst_path,
+                    reason,
+                }),
+            }
+            Ok(())
+        }
+
+        fn drain_callee_queue(
+            &mut self,
+            tcx: TyCtxt<'tcx>,
+            collisions: &mut CallableCollisionIndex,
+            stub_index: &StubIndex,
+            body_owners: &BTreeSet<u32>,
+            visited_callees: &mut BTreeSet<u32>,
+        ) -> Result<(), Failure> {
+            loop {
+                while let Some(callee) = self.callee_queue.pop_front() {
+                    let key = callee.local_def_index.as_u32();
+                    if !visited_callees.insert(key) {
+                        continue;
+                    }
+                    let kind = tcx.def_kind(callee);
+                    let path = extract::canonical_def_path(tcx, callee);
+                    collisions.record_and_mark_callee(tcx, callee);
+                    if let Some(tr) = self.exclusion_index.excluded_for_local(callee) {
+                        self.unsupported.push(ir::Unsupported {
+                            def_id: key,
+                            path,
+                            reason: format!(
+                                "callee-queue hit on excluded item (excluded by `{}`)",
+                                tr.as_str()
+                            ),
+                        });
+                        continue;
+                    }
+                    if stub_index.is_stubbed(callee) {
+                        self.record_stub_body(tcx, callee, path)?;
+                        continue;
+                    }
+                    // Static closures enter the queue only as the callees of
+                    // lowered closure calls; `extract_body` admits their
+                    // bodies.
+                    if !(callable(kind) || kind == DefKind::Closure) || !body_owners.contains(&key) {
+                        self.unsupported.push(ir::Unsupported {
+                            def_id: key,
+                            path,
+                            reason: format!(
+                                "called local item of kind {kind:?} lacks an extractable callable MIR body"
+                            ),
+                        });
+                        continue;
+                    }
+                    self.record_local_body(tcx, callee, path, false)?;
+                }
+                let Some((instance, depth)) = self.instance_queue.pop_front() else {
+                    break;
+                };
+                self.capture_called_instance(tcx, instance, depth, collisions)?;
+            }
+            Ok(())
         }
 
         /// Capture `instance`, a monomorphic instance of a generic crate-local
@@ -879,7 +1120,6 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
             instance: ty::Instance<'tcx>,
             depth: u32,
             collisions: &mut CallableCollisionIndex,
-            seen_instance_paths: &mut BTreeSet<String>,
         ) -> Result<(), Failure> {
             if self.instance_indices.contains_key(&instance)
                 || !self.visited_called_instances.insert(instance)
@@ -912,7 +1152,9 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
             collisions.record_and_mark_instance(tcx, resolved_local, &path);
             collisions.check()?;
             collisions.check_shadowed_external_crates(tcx)?;
-            if self.seen_instances.insert(instance) && !seen_instance_paths.insert(path.clone()) {
+            if self.seen_instances.insert(instance)
+                && !self.seen_instance_paths.insert(path.clone())
+            {
                 return Err(Failure::unsupported(format!(
                     "canonical path collision: distinct monomorphic instances share \
                      canonical path `{path}`"
@@ -962,8 +1204,11 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
                 )
             });
             match extracted {
-                Ok(extracted) => {
-                    self.instance_indices.insert(instance, self.raw_bodies.len());
+                Ok((extracted, dyn_info)) => {
+                    self.record_dyn_info(tcx, dyn_info)?;
+                    let body_index = self.raw_bodies.len();
+                    self.instance_indices.insert(instance, body_index);
+                    self.instance_body_indices.insert(instance, body_index);
                     for &next_callee in extracted.local_callees() {
                         self.callee_queue.push_back(next_callee);
                     }
@@ -1008,10 +1253,15 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
         raw_instances: Vec::new(),
         body_indices: BTreeMap::new(),
         instance_indices: HashMap::new(),
+        instance_body_indices: HashMap::new(),
         seen_instances: HashSet::new(),
+        seen_instance_paths: BTreeSet::new(),
         visited_called_instances: HashSet::new(),
         callee_queue: VecDeque::new(),
         instance_queue: VecDeque::new(),
+        dyn_traits: BTreeMap::new(),
+        unsize_pairs: Vec::new(),
+        unsize_seen: HashSet::new(),
         selected: Vec::new(),
         unsupported,
     };
@@ -1019,7 +1269,7 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
     for (def, path) in selected_defs {
         visited_callees.insert(def.local_def_index.as_u32());
         if stub_index.is_stubbed(def) {
-            state.record_stub_body(tcx, def, path);
+            state.record_stub_body(tcx, def, path)?;
         } else {
             state.record_local_body(tcx, def, path, true)?;
         }
@@ -1030,103 +1280,18 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
             state.record_local_body(tcx, def, path, false)?;
         }
     }
-    let mut seen_instance_paths: BTreeSet<String> = BTreeSet::new();
     if let ir::Scope::SelectedUnit { instantiations, .. } = scope {
         for inst in instantiations {
             match mono::instantiate_body(tcx, &inst.path, &inst.args) {
-                Ok(resolved) => {
-                    if !state.seen_instances.insert(resolved.instance) {
-                        continue;
-                    }
-                    let inst_path = extract::instance_path(tcx, resolved.instance);
-                    let key = resolved.resolved_local.local_def_index.as_u32();
-                    collisions.record_and_mark_instance(tcx, resolved.resolved_local, &inst_path);
-                    collisions.check()?;
-                    collisions.check_shadowed_external_crates(tcx)?;
-                    if !seen_instance_paths.insert(inst_path.clone()) {
-                        return Err(Failure::unsupported(format!(
-                            "canonical path collision: distinct monomorphic instances share \
-                             canonical path `{inst_path}`"
-                        )));
-                    }
-                    if let Some((ext, shadowed)) =
-                        extract::find_shadowed_local_def_in_args(tcx, resolved.instance.args)
-                    {
-                        return Err(Failure::unsupported(format!(
-                            "external crate shadowing: instantiation `{inst_path}` references \
-                             crate-local `{shadowed}` shadowing external crate `{ext}`"
-                        )));
-                    }
-                    if stub_index.is_stubbed(resolved.resolved_local) {
-                        state.unsupported.push(ir::Unsupported {
-                            def_id: key,
-                            path: inst_path,
-                            reason: "stubbed items cannot be instantiated as verified roots".into(),
-                        });
-                        continue;
-                    }
-                    let observed = OBSERVED_HOOK
-                        .lock()
-                        .map_err(|_| Failure::tool("capture hook mutex poisoned"))?
-                        .contains(&key);
-                    let extracted = if !observed {
-                        Err("compiler did not provide Runtime(PostCleanup) MIR".into())
-                    } else if let Err(reason) =
-                        tripwires::check_mir_body(&crate_facts, &inst_path, &resolved.body)
-                    {
-                        Err(reason)
-                    } else {
-                        extract::extract_instantiated_body_with_aliasing(
-                            tcx,
-                            &resolved,
-                            feature_policy,
-                            args.allow_foreign_exports,
-                            aliasing_mode,
-                        )
-                    };
-                    match extracted {
-                        Ok(extracted) => {
-                            let body_index = state.raw_bodies.len();
-                            // `LocalCall` admits only callees without
-                            // non-lifetime generics or bounds
-                            // (`is_uninstantiated_callable`) and `resolve`
-                            // keys them by definition, so such an
-                            // instantiation is the same body a queued call
-                            // would reach. Register it so a call (or
-                            // self-recursion) reuses this index instead of
-                            // extracting a duplicate identity.
-                            if extract::is_uninstantiated_callable(
-                                tcx,
-                                resolved.resolved_local.to_def_id(),
-                            ) {
-                                visited_callees.insert(key);
-                                state.body_indices.insert(key, body_index);
-                            } else {
-                                state.instance_indices.insert(resolved.instance, body_index);
-                            }
-                            state.selected.push(ir::SelectedBody {
-                                def_id: key,
-                                path: inst_path.clone(),
-                                body_index,
-                            });
-                            for &next_callee in extracted.local_callees() {
-                                state.callee_queue.push_back(next_callee);
-                            }
-                            state.push_raw_body(
-                                resolved.resolved_local,
-                                inst_path,
-                                extracted,
-                                0,
-                                Some(resolved.instance),
-                            );
-                        }
-                        Err(reason) => state.unsupported.push(ir::Unsupported {
-                            def_id: key,
-                            path: inst_path,
-                            reason,
-                        }),
-                    }
-                }
+                Ok(resolved) => state.record_instantiated_body(
+                    tcx,
+                    resolved,
+                    &mut collisions,
+                    &stub_index,
+                    &mut visited_callees,
+                    true,
+                    "stubbed items cannot be instantiated as verified roots",
+                )?,
                 Err(reason) => state.unsupported.push(ir::Unsupported {
                     def_id: 0,
                     path: format!("{}<{}>", inst.path, inst.args.join(", ")),
@@ -1135,56 +1300,515 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
             }
         }
     }
-    loop {
-        while let Some(callee) = state.callee_queue.pop_front() {
-            let key = callee.local_def_index.as_u32();
-            if !visited_callees.insert(key) {
-                continue;
+    state.drain_callee_queue(tcx, &mut collisions, &stub_index, &body_owners, &mut visited_callees)?;
+
+    #[allow(clippy::type_complexity)]
+    /// Enumerate all admissible crate-local implementations for every captured
+    /// `dyn Trait` and every observed unsized coercion pair, building raw
+    /// `VTableDesc` entries whose method slots use the exact `slot_idx` index
+    /// from `tcx.vtable_entries(trait_ref).iter().enumerate()`.
+    ///
+    /// Upstream `tcx.vtable_entries` places `TyCtxt::COMMON_VTABLE_ENTRIES`
+    /// (`MetadataDropInPlace`, `MetadataSize`, and `MetadataAlign` at slots
+    /// `0`, `1`, and `2`), followed by `VtblEntry::Method(Instance)` entries
+    /// at the exact indices emitted in
+    /// `InstanceKind::Virtual(trait_item_id, idx)` and looked up by
+    /// `rustc_const_eval` via `vtable_entries.get(idx)`.
+    ///
+    /// Refuses non-local, excluded, unsafe/negative/const, generic
+    /// (non-lifetime), predicated, unnormalizable, layout-mismatched,
+    /// shim-backed, external, stubbed, `#[track_caller]`, or non-Rust-ABI
+    /// impls/methods, and filters candidates against declared
+    /// `Send`/`Sync`/`Unpin` auto-trait bounds (failing closed if any
+    /// auto-trait check is indeterminate).
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/vtable.rs#L13-L51
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/call.rs#L744-L751
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_vtable_descs<'tcx, F>(
+        tcx: TyCtxt<'tcx>,
+        exclusion_index: &ExclusionIndex,
+        stub_index: &StubIndex,
+        dyn_traits: &BTreeMap<u32, (String, ty::PolyExistentialTraitRef<'tcx>, Vec<DefId>)>,
+        unsize_pairs: &[(u32, ty::Ty<'tcx>)],
+        seen_impls: &mut HashSet<(u32, DefId)>,
+        seen_candidates: &mut HashSet<(u32, ty::Ty<'tcx>)>,
+        unsupported: &mut Vec<ir::Unsupported>,
+        mut enqueue_method: F,
+    ) -> Result<Vec<(u32, ir::Ty, usize, u32, Vec<(usize, bool, ty::Instance<'tcx>)>)>, Failure>
+    where
+        F: FnMut(ty::Instance<'tcx>) -> Result<(), Failure>,
+    {
+        let typing_env = TypingEnv::fully_monomorphized();
+        let mut candidates: Vec<(u32, ty::Ty<'tcx>)> = Vec::new();
+        for &(trait_id, concrete_ty) in unsize_pairs {
+            if seen_candidates.insert((trait_id, concrete_ty)) {
+                candidates.push((trait_id, concrete_ty));
             }
-            let kind = tcx.def_kind(callee);
-            let path = extract::canonical_def_path(tcx, callee);
-            collisions.record_and_mark_callee(tcx, callee);
-            if let Some(tr) = exclusion_index.excluded_for_local(callee) {
-                state.unsupported.push(ir::Unsupported {
-                    def_id: key,
-                    path,
-                    reason: format!(
-                        "callee-queue hit on excluded item (excluded by `{}`)",
-                        tr.as_str()
-                    ),
-                });
-                continue;
-            }
-            if stub_index.is_stubbed(callee) {
-                state.record_stub_body(tcx, callee, path);
-                continue;
-            }
-            // Static closures enter the queue only as the callees of lowered
-            // closure calls, and `extract_body` admits their bodies.
-            if !(callable(kind) || kind == DefKind::Closure) || !body_owners.contains(&key) {
-                state.unsupported.push(ir::Unsupported {
-                    def_id: key,
-                    path,
-                    reason: format!(
-                        "called local item of kind {kind:?} lacks an extractable callable MIR body"
-                    ),
-                });
-                continue;
-            }
-            state.record_local_body(tcx, callee, path, false)?;
         }
-        // Capture the next instance of a generic function that a captured body
-        // calls (transitive instantiation), then drain the callees it adds.
-        let Some((instance, depth)) = state.instance_queue.pop_front() else {
-            break;
-        };
-        state.capture_called_instance(
+        let trait_entries: Vec<(u32, ty::PolyExistentialTraitRef<'tcx>, Vec<DefId>)> = dyn_traits
+            .iter()
+            .map(|(&tid, (_, p, autos))| (tid, *p, autos.clone()))
+            .collect();
+        for (trait_id, poly_principal, auto_traits) in trait_entries {
+            let principal_erased = tcx.instantiate_bound_regions_with_erased(poly_principal);
+            let norm_principal = tcx
+                .try_normalize_erasing_regions(
+                    typing_env,
+                    ty::EarlyBinder::bind(principal_erased).instantiate_identity(),
+                )
+                .unwrap_or_else(|_| tcx.erase_and_anonymize_regions(principal_erased));
+            let mut impl_dids: Vec<DefId> = tcx.all_impls(principal_erased.def_id).collect();
+            impl_dids.sort_by_key(|did| extract::canonical_def_path(tcx, *did));
+            for impl_did in impl_dids {
+                if !seen_impls.insert((trait_id, impl_did)) {
+                    continue;
+                }
+                let impl_path = extract::canonical_def_path(tcx, impl_did);
+                let Some(local_impl) = impl_did.as_local() else {
+                    unsupported.push(ir::Unsupported {
+                        def_id: 0,
+                        path: impl_path,
+                        reason: "non-local impl of captured dyn trait is unsupported".into(),
+                    });
+                    continue;
+                };
+                let key = local_impl.local_def_index.as_u32();
+                if let Some(tr) = exclusion_index.excluded_for_local(local_impl) {
+                    unsupported.push(ir::Unsupported {
+                        def_id: key,
+                        path: impl_path,
+                        reason: format!(
+                            "excluded impl of captured dyn trait (excluded by `{}`) is unsupported",
+                            tr.as_str()
+                        ),
+                    });
+                    continue;
+                }
+                let header = tcx.impl_trait_header(impl_did);
+                if header.polarity != ty::ImplPolarity::Positive
+                    || header.safety != hir::Safety::Safe
+                    || header.constness != hir::Constness::NotConst
+                {
+                    unsupported.push(ir::Unsupported {
+                        def_id: key,
+                        path: impl_path,
+                        reason: "unsafe, negative, or const impl of dyn trait is unsupported"
+                            .into(),
+                    });
+                    continue;
+                }
+                let gens = tcx.generics_of(impl_did);
+                if gens
+                    .own_params
+                    .iter()
+                    .any(|p| !matches!(p.kind, ty::GenericParamDefKind::Lifetime))
+                {
+                    unsupported.push(ir::Unsupported {
+                        def_id: key,
+                        path: impl_path,
+                        reason: "generic impl of captured dyn trait is unsupported".into(),
+                    });
+                    continue;
+                }
+                if !tcx.predicates_of(impl_did).predicates.is_empty() {
+                    unsupported.push(ir::Unsupported {
+                        def_id: key,
+                        path: impl_path,
+                        reason: "predicated impl of captured dyn trait is unsupported".into(),
+                    });
+                    continue;
+                }
+                let Ok(impl_ref) = tcx.try_normalize_erasing_regions(
+                    typing_env,
+                    tcx.impl_trait_ref(impl_did).instantiate_identity(),
+                ) else {
+                    unsupported.push(ir::Unsupported {
+                        def_id: key,
+                        path: impl_path,
+                        reason: "failed to normalize impl trait ref for captured dyn trait".into(),
+                    });
+                    continue;
+                };
+                if impl_ref.args.len() != 1 + norm_principal.args.len() {
+                    unsupported.push(ir::Unsupported {
+                        def_id: key,
+                        path: impl_path,
+                        reason: "impl trait argument arity mismatch for captured dyn trait".into(),
+                    });
+                    continue;
+                }
+                let same_args = impl_ref.args[1..]
+                    .iter()
+                    .zip(norm_principal.args.iter())
+                    .all(|(&a, b)| {
+                        tcx.erase_and_anonymize_regions(a) == tcx.erase_and_anonymize_regions(b)
+                    });
+                if !same_args {
+                    continue;
+                }
+                let concrete_ty = tcx.erase_and_anonymize_regions(impl_ref.self_ty());
+                let mut auto_satisfied = true;
+                let mut auto_indeterminate: Option<String> = None;
+                for auto_did in auto_traits.iter().copied() {
+                    let auto_ref =
+                        ty::Binder::dummy(ty::TraitRef::new(tcx, auto_did, [concrete_ty]));
+                    match mono::check_auto_trait_satisfied(tcx, auto_ref) {
+                        mono::AutoTraitCheck::Satisfied => {}
+                        mono::AutoTraitCheck::DefinitelyUnimplemented => {
+                            auto_satisfied = false;
+                        }
+                        mono::AutoTraitCheck::Indeterminate(reason) => {
+                            auto_indeterminate = Some(reason);
+                            break;
+                        }
+                    }
+                }
+                if let Some(reason) = auto_indeterminate {
+                    unsupported.push(ir::Unsupported {
+                        def_id: key,
+                        path: impl_path,
+                        reason: format!(
+                            "auto-trait check for captured dyn trait was indeterminate: {reason}"
+                        ),
+                    });
+                    continue;
+                }
+                if !auto_satisfied {
+                    continue;
+                }
+                if seen_candidates.insert((trait_id, concrete_ty)) {
+                    candidates.push((trait_id, concrete_ty));
+                }
+            }
+        }
+        let mut resolved_out = Vec::new();
+        for (trait_id, concrete_ty) in candidates {
+            let Some((_, poly_principal, auto_traits)) = dyn_traits.get(&trait_id) else {
+                continue;
+            };
+            let concrete_desc = rustc_middle::ty::print::with_no_trimmed_paths!(
+                rustc_middle::ty::print::with_no_visible_paths!(format!("{concrete_ty:?}"))
+            );
+            if concrete_ty.has_non_region_param()
+                || concrete_ty.has_non_region_infer()
+                || concrete_ty.references_error()
+            {
+                unsupported.push(ir::Unsupported {
+                    def_id: 0,
+                    path: concrete_desc,
+                    reason: "non-concrete dyn receiver type is unsupported".into(),
+                });
+                continue;
+            }
+            let concrete_ir = match extract::ty(tcx, concrete_ty) {
+                Ok(t) => t,
+                Err(reason) => {
+                    unsupported.push(ir::Unsupported {
+                        def_id: 0,
+                        path: concrete_desc,
+                        reason,
+                    });
+                    continue;
+                }
+            };
+            if !concrete_ir.is_dyn_v2_concrete_ty() {
+                unsupported.push(ir::Unsupported {
+                    def_id: 0,
+                    path: concrete_desc,
+                    reason: format!(
+                        "concrete dyn receiver `{concrete_ir:?}` is outside Profile v2 concrete dyn types"
+                    ),
+                });
+                continue;
+            }
+            let Some((size, align_log2)) = concrete_ir.v2_layout() else {
+                unsupported.push(ir::Unsupported {
+                    def_id: 0,
+                    path: concrete_desc,
+                    reason: "concrete dyn receiver lacks Profile v2 layout".into(),
+                });
+                continue;
+            };
+            let layout = match tcx.layout_of(typing_env.as_query_input(concrete_ty)) {
+                Ok(l) => l,
+                Err(err) => {
+                    unsupported.push(ir::Unsupported {
+                        def_id: 0,
+                        path: concrete_desc,
+                        reason: format!("failed to compute layout for dyn receiver: {err}"),
+                    });
+                    continue;
+                }
+            };
+            if layout.is_unsized()
+                || layout.size.bytes() as usize != size
+                || layout.align.abi.bytes().trailing_zeros() != align_log2
+            {
+                unsupported.push(ir::Unsupported {
+                    def_id: 0,
+                    path: concrete_desc,
+                    reason: "dyn concrete receiver rustc layout disagrees with Profile v2 layout"
+                        .into(),
+                });
+                continue;
+            }
+            let poly_trait_ref = poly_principal.with_self_ty(tcx, concrete_ty);
+            if let Err(reason) = mono::verify_trait_ref_satisfied(tcx, poly_trait_ref) {
+                unsupported.push(ir::Unsupported {
+                    def_id: 0,
+                    path: concrete_desc,
+                    reason,
+                });
+                continue;
+            }
+            let mut auto_ok = true;
+            for &auto_did in auto_traits {
+                let auto_ref = ty::Binder::dummy(ty::TraitRef::new(tcx, auto_did, [concrete_ty]));
+                if let Err(reason) = mono::verify_trait_ref_satisfied(tcx, auto_ref) {
+                    unsupported.push(ir::Unsupported {
+                        def_id: 0,
+                        path: concrete_desc.clone(),
+                        reason,
+                    });
+                    auto_ok = false;
+                    break;
+                }
+            }
+            if !auto_ok {
+                continue;
+            }
+            let trait_ref = tcx.instantiate_bound_regions_with_erased(poly_trait_ref);
+            let mut methods = Vec::new();
+            let mut candidate_ok = true;
+            for (slot_idx, entry) in tcx.vtable_entries(trait_ref).iter().enumerate() {
+                let VtblEntry::Method(method_inst) = *entry else {
+                    continue;
+                };
+                let ty::InstanceKind::Item(method_did) = method_inst.def else {
+                    unsupported.push(ir::Unsupported {
+                        def_id: method_inst
+                            .def_id()
+                            .as_local()
+                            .map_or(0, |l| l.local_def_index.as_u32()),
+                        path: extract::instance_path(tcx, method_inst),
+                        reason: format!(
+                            "vtable method shim `{:?}` is unsupported (expected direct Item)",
+                            method_inst.def
+                        ),
+                    });
+                    candidate_ok = false;
+                    break;
+                };
+                let method_path = extract::instance_path(tcx, method_inst);
+                let method_key = method_did.as_local().map_or(0, |l| l.local_def_index.as_u32());
+                if let Err(reason) =
+                    exclusion_index.check_def_id(tcx, method_did, "vtable method")
+                {
+                    unsupported.push(ir::Unsupported {
+                        def_id: method_key,
+                        path: method_path,
+                        reason,
+                    });
+                    candidate_ok = false;
+                    break;
+                }
+                let Some(local_method) = method_did.as_local() else {
+                    unsupported.push(ir::Unsupported {
+                        def_id: 0,
+                        path: method_path,
+                        reason: "external vtable method implementation is unsupported".into(),
+                    });
+                    candidate_ok = false;
+                    break;
+                };
+                if stub_index.is_stubbed(local_method) {
+                    unsupported.push(ir::Unsupported {
+                        def_id: local_method.local_def_index.as_u32(),
+                        path: method_path,
+                        reason: "stubbed items cannot serve as vtable method targets".into(),
+                    });
+                    candidate_ok = false;
+                    break;
+                }
+                let trait_item_track_caller = tcx
+                    .opt_associated_item(method_did)
+                    .and_then(|item| item.trait_item_def_id())
+                    .is_some_and(|trait_item| {
+                        ctfe::def_requires_caller_location(tcx, trait_item)
+                            || tcx
+                                .codegen_fn_attrs(trait_item)
+                                .flags
+                                .contains(CodegenFnAttrFlags::TRACK_CALLER)
+                    });
+                if ctfe::def_requires_caller_location(tcx, method_did)
+                    || tcx
+                        .codegen_fn_attrs(method_did)
+                        .flags
+                        .contains(CodegenFnAttrFlags::TRACK_CALLER)
+                    || trait_item_track_caller
+                {
+                    unsupported.push(ir::Unsupported {
+                        def_id: method_key,
+                        path: method_path,
+                        reason: "vtable method #[track_caller] is unsupported".into(),
+                    });
+                    candidate_ok = false;
+                    break;
+                }
+                let bound_sig = tcx.fn_sig(method_did).instantiate(tcx, method_inst.args);
+                let Ok(norm_sig) = tcx.try_normalize_erasing_regions(typing_env, bound_sig) else {
+                    unsupported.push(ir::Unsupported {
+                        def_id: method_key,
+                        path: method_path,
+                        reason: "failed to normalize vtable method signature".into(),
+                    });
+                    candidate_ok = false;
+                    break;
+                };
+                let sig = tcx.instantiate_bound_regions_with_erased(norm_sig);
+                if sig.abi() != ExternAbi::Rust
+                    || sig.c_variadic()
+                    || sig.safety().is_unsafe()
+                {
+                    unsupported.push(ir::Unsupported {
+                        def_id: method_key,
+                        path: method_path,
+                        reason: "unsafe, variadic, or non-Rust ABI vtable method is unsupported"
+                            .into(),
+                    });
+                    candidate_ok = false;
+                    break;
+                }
+                let requires_mut = match sig.inputs().first().map(|t| *t.kind()) {
+                    Some(ty::Ref(_, recv_pt, mutability)) => {
+                        match extract::ty(tcx, recv_pt) {
+                            Ok(ir_pt) if ir_pt == concrete_ir => {
+                                mutability == hir::Mutability::Mut
+                            }
+                            _ => {
+                                unsupported.push(ir::Unsupported {
+                                    def_id: method_key,
+                                    path: method_path,
+                                    reason: format!(
+                                        "vtable method self receiver {recv_pt:?} disagrees with \
+                                         concrete type {concrete_ir:?}"
+                                    ),
+                                });
+                                candidate_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    other => {
+                        unsupported.push(ir::Unsupported {
+                            def_id: method_key,
+                            path: method_path,
+                            reason: format!(
+                                "unsupported vtable method self receiver {other:?} (expected &self or &mut self)"
+                            ),
+                        });
+                        candidate_ok = false;
+                        break;
+                    }
+                };
+                methods.push((slot_idx, requires_mut, method_inst));
+            }
+            if candidate_ok {
+                for &(_, _, method_inst) in &methods {
+                    enqueue_method(method_inst)?;
+                }
+                resolved_out.push((trait_id, concrete_ir, size, align_log2, methods));
+            }
+        }
+        Ok(resolved_out)
+    }
+
+    let mut seen_vtable_impls: HashSet<(u32, DefId)> = HashSet::new();
+    let mut seen_vtable_candidates: HashSet<(u32, ty::Ty<'tcx>)> = HashSet::new();
+    let mut pending_vtable_specs = Vec::new();
+    loop {
+        let dyn_snapshot = state.dyn_traits.clone();
+        let unsize_snapshot = state.unsize_pairs.clone();
+        let mut newly_enqueued_insts = Vec::new();
+        let batch = resolve_vtable_descs(
             tcx,
-            instance,
-            depth,
-            &mut collisions,
-            &mut seen_instance_paths,
+            &exclusion_index,
+            &stub_index,
+            &dyn_snapshot,
+            &unsize_snapshot,
+            &mut seen_vtable_impls,
+            &mut seen_vtable_candidates,
+            &mut state.unsupported,
+            |method_inst| {
+                newly_enqueued_insts.push(method_inst);
+                Ok(())
+            },
         )?;
+        let made_progress = !batch.is_empty();
+        pending_vtable_specs.extend(batch);
+        for method_inst in newly_enqueued_insts {
+            if extract::is_uninstantiated_callable(tcx, method_inst.def_id())
+                && let Some(local_method) = method_inst.def_id().as_local()
+            {
+                let key = local_method.local_def_index.as_u32();
+                if !state.body_indices.contains_key(&key) && !visited_callees.contains(&key) {
+                    state.callee_queue.push_back(local_method);
+                }
+            } else {
+                if state.seen_instances.contains(&method_inst) {
+                    continue;
+                }
+                match mono::instantiate_instance(tcx, method_inst) {
+                    Ok(resolved) => state.record_instantiated_body(
+                        tcx,
+                        resolved,
+                        &mut collisions,
+                        &stub_index,
+                        &mut visited_callees,
+                        false,
+                        "stubbed items cannot serve as vtable method targets",
+                    )?,
+                    Err(reason) => state.unsupported.push(ir::Unsupported {
+                        def_id: method_inst
+                            .def_id()
+                            .as_local()
+                            .map_or(0, |l| l.local_def_index.as_u32()),
+                        path: extract::instance_path(tcx, method_inst),
+                        reason,
+                    }),
+                }
+            }
+        }
+        state.drain_callee_queue(
+            tcx,
+            &mut collisions,
+            &stub_index,
+            &body_owners,
+            &mut visited_callees,
+        )?;
+        if !made_progress {
+            break;
+        }
+    }
+    for (&trait_id, (trait_desc, poly_principal, _)) in &state.dyn_traits {
+        if !pending_vtable_specs
+            .iter()
+            .any(|(tid, _, _, _, _)| *tid == trait_id)
+        {
+            let principal_erased = tcx.instantiate_bound_regions_with_erased(*poly_principal);
+            let def_id = principal_erased
+                .def_id
+                .as_local()
+                .map_or(0, |l| l.local_def_index.as_u32());
+            state.unsupported.push(ir::Unsupported {
+                def_id,
+                path: trait_desc.clone(),
+                reason: format!(
+                    "captured dyn trait `{trait_desc}` has zero admissible local vtable \
+                     implementations (would produce an uninhabited entry domain)"
+                ),
+            });
+        }
     }
     if !exclusion_index.is_empty() {
         for ((def, path, extracted), instance) in
@@ -1215,8 +1839,48 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
     }
     ctfe::audit_after_analysis(tcx, stdlib_crate);
     let body_indices = state.body_indices;
+    let instance_body_indices = state.instance_body_indices;
     let selected = state.selected;
     let unsupported = state.unsupported;
+    let mut vtables: Vec<ir::VTableDesc> = Vec::with_capacity(pending_vtable_specs.len());
+    for (trait_id, concrete_ty, size, align_log2, methods_raw) in pending_vtable_specs {
+        let mut methods = Vec::with_capacity(methods_raw.len());
+        for (slot_idx, requires_mut, method_inst) in methods_raw {
+            let callee = if extract::is_uninstantiated_callable(tcx, method_inst.def_id())
+                && let Some(local_method) = method_inst.def_id().as_local()
+            {
+                body_indices
+                    .get(&local_method.local_def_index.as_u32())
+                    .copied()
+                    .or_else(|| instance_body_indices.get(&method_inst).copied())
+            } else {
+                instance_body_indices.get(&method_inst).copied()
+            };
+            let Some(callee) = callee else {
+                return Err(Failure::unsupported(format!(
+                    "missing captured body index for vtable method `{}`",
+                    extract::instance_path(tcx, method_inst)
+                )));
+            };
+            methods.push(ir::VTableMethodEntry {
+                slot_idx,
+                callee,
+                requires_mut,
+            });
+        }
+        vtables.push(ir::VTableDesc {
+            trait_id,
+            concrete_ty,
+            size,
+            align_log2,
+            methods,
+        });
+    }
+    vtables.sort_by(|a, b| {
+        a.trait_id
+            .cmp(&b.trait_id)
+            .then_with(|| format!("{:?}", a.concrete_ty).cmp(&format!("{:?}", b.concrete_ty)))
+    });
     let mut bodies = Vec::with_capacity(state.raw_bodies.len());
     let mut extracted_ffi_exports = Vec::new();
     for (def, path, extracted) in state.raw_bodies {
@@ -1233,7 +1897,9 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
             })
             .collect::<Result<Vec<_>, String>>();
         let (body, ffi_export) = instance_indices
-            .and_then(|indices| extracted.resolve(&body_indices, &indices))
+            .and_then(|indices| {
+                extracted.resolve_with_vtables(&body_indices, &indices, vtables.clone())
+            })
             .map_err(|reason| {
                 Failure::unsupported_items(vec![ir::Unsupported {
                     def_id: def.local_def_index.as_u32(),
@@ -1381,13 +2047,14 @@ pub(super) fn collect(tcx: TyCtxt<'_>, ctx: &Callbacks<'_>) -> Result<CaptureArt
         .collect::<Result<_, _>>()?;
     declared_source_files.sort();
     let source_files = manifest_source_files(&reads, source_root)?;
-    let program = ir::Program::try_new_with_aliasing_mode(
+    let program = ir::Program::try_new_with_options_mode_and_vtables(
         scope.clone(),
         profile.overflow_checks,
         requested_panic,
         has_local_panic_handler,
         aliasing_mode,
         bodies,
+        vtables,
     )
     .map_err(Failure::unsupported)?;
     // Profile v2 admits `Assert` and `CoreCall` terminators, and Profile v1

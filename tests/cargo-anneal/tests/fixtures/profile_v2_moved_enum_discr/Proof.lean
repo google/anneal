@@ -13,6 +13,7 @@ import Init.Data.List.Lemmas
 import Spec
 import Expected
 import Anneal.MirWp
+import Anneal.MirWp.V2Memory
 
 namespace Proof
 
@@ -418,7 +419,7 @@ private theorem evalStepV2_term {p : Program} {s : State} {frame : FrameState}
     (hEnd : frame.stmtIdx = bb.statements.length)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _
-      | .callVia _ _ _ _ _ _ => false
+      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 p s =
       evalTerminatorV2 body bb frame s.mem s.callerMem p.panicStrategy
@@ -461,7 +462,7 @@ private theorem step_assign {p : Program} {frame : FrameState}
     (hSt : Trusted.MirSemantics.getElem? bb.statements frame.stmtIdx =
       some (.assign ⟨dst, []⟩ rv))
     (hTy : Trusted.MirSemantics.getElem? body.locals dst = some dstTy)
-    (hRv : evalRvalueV2 body.locals frame.locals mem dstTy rv =
+    (hRv : evalRvalueV2 body.locals frame.locals mem dstTy rv body.vtables =
       .ok (v, locals1, mem1))
     (hChk : checkValV2 v dstTy = true)
     (hGet : Trusted.MirSemantics.getElem? locals1 dst = some (.immediate oldOpt))
@@ -532,7 +533,9 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
     (hWp : writePlaceV2 body.locals locals1 mem2 dst dstTy resVal =
       .ok (locals2, mem3))
     (hAdm : coreCallOperandsAdmittedV2 frame.locals op args dst = true :=
-      by rfl) :
+      by rfl)
+    (hNoDynOp : execCoreCallOpWithVTablesOutcome body.vtables mem op typedArgs dstTy =
+      execCoreCallOpWithMemOutcome mem op typedArgs dstTy := by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .step ⟨[
         { frame with
@@ -546,10 +549,25 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
   rw [hTy]; dsimp only; rw [hArgs]; dsimp only
   let ⟨slot, hSlot, hNeDead⟩ := writePlaceV2_local_live hNoProj hWp
   rw [hSlot]
+  have hBody : ∀ (out : CoreCallOutcome),
+      out = .ok resVal mem2 →
+      (match out with
+       | .fault k => StepResult.fault k
+       | .panicked =>
+         evalCorePanicAbort p.panicStrategy uw
+           (extractCallerMemory cm mem) p.hasLocalPanicHandler
+       | .ok resVal mem2 =>
+         match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
+         | .error k => .fault k
+         | .ok (locals2, mem3) =>
+           jumpToBlock { frame with locals := locals2 } mem3 cm target) =
+      .step ⟨[{ frame with blockIdx := target, stmtIdx := 0, locals := locals2 }], cm, mem3⟩ := by
+    intro out hOut; rw [hOut]; dsimp only; rw [hWp]; rfl
   cases slot with
   | dead => exact False.elim (hNeDead rfl)
   | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
-    dsimp only; rw [hCall]; dsimp only; rw [hWp]; rfl
+    dsimp only; apply hBody
+    cases op <;> first | exact hCall | exact hNoDynOp.trans hCall
 
 private theorem evalStepV2_drop_imm {p : Program} {frame : FrameState}
     {mem mem1 : MemoryState} {cm : CallerMemory} {body : Body}
@@ -593,7 +611,8 @@ private theorem evalStepV2_return_imm {p : Program} {frame : FrameState}
     (hStay : refsStayInCallerMem cm retTy retVal = true)
     (hRefs : refsValidInMem mem retTy retVal = true)
     (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
-    (hNoRodata : hasEscapingRodataPtr cm mem retTy retVal = false := by rfl) :
+    (hNoRodata : hasEscapingRodataPtr cm mem retTy retVal = false := by rfl)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .done (.returned
         ⟨retVal, extractReturnMemoryV2 cm mem frame.locals⟩) := by
@@ -602,10 +621,12 @@ private theorem evalStepV2_return_imm {p : Program} {frame : FrameState}
   rw [ite_bool_false bb.cleanup hNoClean]
   rw [hRetTy, hRetSlot]; dsimp only
   rw [ite_bool_false _ hNoRodata]
-  rw [ite_bool_false (!refsStayInCallerMem cm retTy retVal ||
-      !refsValidInMem mem retTy retVal ||
-      !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal))
-    (by rw [hStay, hRefs, hDisj]; rfl)]
+  rw [ite_bool_false _ (by
+    rw [hNoDyn]
+    change (!refsStayInCallerMem cm retTy retVal ||
+        !refsValidInMem mem retTy retVal ||
+        !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal)) = false
+    rw [hStay, hRefs, hDisj]; rfl)]
 
 private theorem initStateV2_ok_of {p : Program} {body : Body} {q : Query}
     (hEntry : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body)
@@ -621,38 +642,9 @@ private theorem initStateV2_ok_of {p : Program} {body : Body} {q : Query}
       ((body.locals.drop 1).take body.argumentCount) q.args =
       entryMemoryWithCaller q.callerMem := by
     unfold entryMemoryForArgsV2; rw [hNoRaw]; rfl
-  have hStatic' := hStatic
-  unfold BodyStaticAdmittedV2 at hStatic'
-  simp only [Bool.and_eq_true, Bool.not_eq_true'] at hStatic'
-  rcases hStatic' with
-    ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPW, hMV⟩, _⟩, hEmpty⟩, hArgLt⟩, hStB⟩, hDisc⟩, hCast⟩,
-      hAssert⟩, _⟩, _⟩, _⟩, hLocs⟩, _⟩
-  rcases hValid with ⟨hCM, hArgs, hRefs, hSpans, _⟩
-  unfold initStateV2
-  rw [ite_bool_false (!Nat.beq p.pointerWidthBits 64 ||
-      !Nat.beq p.mirProfileVersion 2) (by rw [hPW, hMV]; rfl)]
-  rw [ite_bool_false (!validCallerMemory q.callerMem) (by rw [hCM]; rfl)]
-  rw [hEntry]; dsimp only
-  rw [ite_bool_false (body.isExternal || body.basicBlocks.isEmpty) hEmpty]
-  rw [ite_bool_false (!Nat.blt body.argumentCount body.locals.length)
-    (by rw [hArgLt]; rfl)]
-  rw [ite_bool_false (!storageAnnotationsInBounds body) (by rw [hStB]; rfl)]
-  rw [ite_bool_false (!discriminantTypesValidV2 body) (by rw [hDisc]; rfl)]
-  rw [ite_bool_false (!castTypesValid body) (by rw [hCast]; rfl)]
-  rw [ite_bool_false (!assertConditionTypesValid body) (by rw [hAssert]; rfl)]
-  rw [ite_bool_false (!body.locals.all isSupportedV2LocalTy)
-    (by rw [hLocs]; rfl)]
-  rw [ite_bool_false (!checkArgsMatchV2 q.args
-      ((body.locals.drop 1).take body.argumentCount))
-    (by rw [hArgs]; rfl)]
-  rw [hMem]
-  rw [ite_bool_false (!refsValidInMemList (entryMemoryWithCaller q.callerMem)
-      ((body.locals.drop 1).take body.argumentCount) q.args ||
-      !spansPairwiseDisjoint (valueAccessSpansList
-        (entryMemoryWithCaller q.callerMem)
-        ((body.locals.drop 1).take body.argumentCount) q.args))
-    (by rw [hRefs, hSpans]; rfl)]
-
+  have h0 := Anneal.MirWp.initStateV2_ok_of_admitted hEntry hStatic hValid
+  rw [hMem] at h0
+  exact h0
 private theorem readBytes_ok {m : MemoryState} {place : MemPlace}
     {size alignLog2 : Nat} {a : Allocation}
     (hSz : Nat.beq size 0 = false)
@@ -716,16 +708,17 @@ local macro "step_rfl" : tactic =>
 local macro "step_by " h:term : tactic =>
   `(tactic| (refine ChainStepV2.step $h ?_; try dsimp only [argValues]))
 
-private theorem rv_useRetag {bl : List MirTy} {locals l1 : List LocalSlot}
+private theorem rv_useRetag {bl : List MirTy} {vtables : List VTableDesc} {locals l1 : List LocalSlot}
     {mem m1 : MemoryState} {dstTy : MirTy} {opnd : Operand} {v : Val}
     (hOp : evalOperandToSlotV2 bl locals mem opnd = .ok (dstTy, some v, l1, m1))
     (hEq : MirTy.beq dstTy dstTy = true)
-    (hRefs : refsValidInMem m1 dstTy v = true) :
-    evalRvalueV2 bl locals mem dstTy (.useRetag opnd) = .ok (v, l1, m1) := by
+    (hRefs : refsValidInMem m1 dstTy v = true)
+    (hNoDyn : tyHasDynV2 dstTy = false := by rfl) :
+    evalRvalueV2 bl locals mem dstTy (.useRetag opnd) vtables = .ok (v, l1, m1) := by
   unfold evalRvalueV2; dsimp only
   rw [hOp]; dsimp only
   rw [ite_bool_false (!MirTy.beq dstTy dstTy) (by rw [hEq]; rfl)]
-  rw [ite_bool_false (!refsValidInMem m1 dstTy v) (by rw [hRefs]; rfl)]
+  rw [ite_bool_false _ (by rw [hNoDyn]; change (!refsValidInMem m1 dstTy v) = false; rw [hRefs]; rfl)]
 
 private theorem rv_boxAsRef {bl : List MirTy} {locals l1 : List LocalSlot}
     {mem m1 : MemoryState} {dstTy srcTy castTy : MirTy} {opnd : Operand}

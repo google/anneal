@@ -47,85 +47,6 @@ namespace Anneal.MirSymExec.V2
 open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp
 open Anneal.LoopInvV2 Anneal.SccSharding
 
-private theorem execCoreCallOpWithMemOutcome_of_pure {m : MemoryState}
-    {op : CoreCallOp} {typedArgs : List (MirTy × Val)} {dstTy : MirTy}
-    {resVal : Val}
-    (hOpKind : isSymSupportedCoreCallV2 op = true)
-    (hExec : execCoreCallOp m op typedArgs dstTy = .ok resVal) :
-    execCoreCallOpWithMemOutcome m op typedArgs dstTy = .ok resVal m := by
-  cases op with
-  | intToLeBytes _ _ | intFromLeBytes _ _
-  | intToBeBytes _ _ | intFromBeBytes _ _
-  | intToNeBytes _ _ | intFromNeBytes _ _
-  | sliceLen | ptrAdd _ _ | memSizeOf _ =>
-    dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-      execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
-    rw [hExec]
-  | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
-  | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
-  | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
-  | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
-  | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
-  | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _
-  | numSaturatingMul _ _ | numWrappingShl _ _
-  | numWrappingShr _ _ | numRotateLeft _ _ | numRotateRight _ _
-  | numLeadingZeros _ _ | numCountOnes _ _
-  | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
-  | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
-  | numFromBe _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
-  | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
-  | memReplace _ | memZeroed _ | memSizeOfVal _ | strAsBytes | ptrCast _
-  | optionIsSome _ | optionIsNone _ | optionTake _ | optionUnwrap _
-  | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
-  | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
-  | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _
-  | tryBranchResult _ _ | tryBranchOption _ | fromResidualResult _ _
-  | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
-  | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _
-  | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
-  | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
-  | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _ | partialEqNe _
-  | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
-  | nonZeroNewUnchecked _ _ => cases hOpKind
-
-private theorem coreCallOperandsAdmittedV2_of_symSupported
-    {locals : List LocalSlot} {op : CoreCallOp} {args : List Operand}
-    {dst : Place} (hOpKind : isSymSupportedCoreCallV2 op = true) :
-    coreCallOperandsAdmittedV2 locals op args dst = true := by
-  cases op with
-  | intToLeBytes _ _ | intFromLeBytes _ _
-  | intToBeBytes _ _ | intFromBeBytes _ _
-  | intToNeBytes _ _ | intFromNeBytes _ _
-  | sliceLen | ptrAdd _ _ | memSizeOf _ => rfl
-  | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
-  | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
-  | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
-  | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
-  | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
-  | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _
-  | numSaturatingMul _ _ | numWrappingShl _ _
-  | numWrappingShr _ _ | numRotateLeft _ _ | numRotateRight _ _
-  | numLeadingZeros _ _ | numCountOnes _ _
-  | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
-  | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
-  | numFromBe _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
-  | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
-  | memReplace _ | memZeroed _ | memSizeOfVal _ | strAsBytes | ptrCast _
-  | optionIsSome _ | optionIsNone _ | optionTake _ | optionUnwrap _
-  | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
-  | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
-  | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _
-  | tryBranchResult _ _ | tryBranchOption _ | fromResidualResult _ _
-  | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
-  | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _
-  | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
-  | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
-  | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _ | partialEqNe _
-  | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
-  | nonZeroNewUnchecked _ _ => cases hOpKind
-
 /-- One `.coreCall` step for `.int{To,From}{Le,Be,Ne}Bytes`, `.sliceLen`,
 `.ptrAdd`, or `.memSizeOf` on a single-frame state. -/
 private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : BasicBlock}
@@ -151,8 +72,8 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
       some l2) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
       .step (stateV2 (frameV2 defId target 0 l2) cm m) := by
-  have hAdm : coreCallOperandsAdmittedV2 l op args ⟨dstLid, []⟩ = true :=
-    coreCallOperandsAdmittedV2_of_symSupported hOpKind
+  have hAdm : coreCallOperandsAdmittedV2 l op args ⟨dstLid, []⟩ = true := by
+    cases op <;> first | rfl | exact Bool.noConfusion hOpKind
   rw [evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
   unfold evalTerminatorV2
   rw [hTerm]
@@ -163,16 +84,43 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
   rw [hArgs]
   dsimp only
   rw [hDstSlot]
-  have hOut := execCoreCallOpWithMemOutcome_of_pure hOpKind hExec
+  have hOut : execCoreCallOpWithMemOutcome m op typedArgs dstTy = .ok resVal m := by
+    cases op <;> first
+      | exact Bool.noConfusion hOpKind
+      | (dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+           execAllocCoreCallInfallible, execCoreCallWithMemOutcome]; rw [hExec])
   have hWrite := writePlaceV2_immOrPartial_ok (bodyLocals := body.locals)
     (mem := m) hCheck hDstSlot hKind hSet
+  have hStep : ∀ (out : CoreCallOutcome),
+      out = .ok resVal m →
+      (match out with
+       | .fault k => StepResult.fault k
+       | .panicked =>
+         evalCorePanicAbort p.panicStrategy unwind
+           (extractCallerMemory cm m) p.hasLocalPanicHandler
+       | .ok resVal mem2 =>
+         match writePlaceV2 body.locals l1 mem2 ⟨dstLid, []⟩ dstTy resVal with
+         | .error k => .fault k
+         | .ok (locals2, mem3) =>
+           jumpToBlock { frameV2 defId b i l with locals := locals2 } mem3 cm
+             target) =
+      .step (stateV2 (frameV2 defId target 0 l2) cm m) := by
+    intro out hEqOut
+    rw [hEqOut]
+    dsimp only
+    rw [hWrite]
+    rfl
   cases hKind with
   | inl hI =>
     let ⟨_, hEq⟩ := hI; subst hEq
-    rw [hOut]; dsimp only; rw [hWrite]; rfl
+    dsimp only
+    apply hStep
+    cases op <;> first | exact Bool.noConfusion hOpKind | exact hOut
   | inr hP =>
     let ⟨_, hEq⟩ := hP; subst hEq
-    rw [hOut]; dsimp only; rw [hWrite]; rfl
+    dsimp only
+    apply hStep
+    cases op <;> first | exact Bool.noConfusion hOpKind | exact hOut
 
 private theorem symExecSwitchBranchesV2_select {p : Program} {q : Query}
     {base : MemoryState}
@@ -283,17 +231,23 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
                   rw [hR0] at hEx; dsimp only at hEx
                   cases hTr0 : refsTrackedByValidV2 retTy0 with
                   | false =>
-                    rw [hTr0, Bool.not_false, ite_bool_true rfl] at hEx
+                    rw [hTr0, Bool.not_false, Bool.true_or, ite_bool_true rfl] at hEx
                     cases hEx
                   | true =>
-                    rw [hTr0, Bool.not_true, ite_bool_false rfl] at hEx
-                    cases hL0 : binTreeGet? fx.locals 0 with
-                    | none => rw [hL0] at hEx; cases hEx
-                    | some sl0 =>
-                      rw [hL0] at hEx
-                      cases sl0 with
-                      | val _ => cases hEx; exact hHo.1
-                      | dead | uninit _ | partialTuple _ => cases hEx
+                    cases hND0 : tyHasDynV2 retTy0 with
+                    | true =>
+                      rw [hTr0, hND0, Bool.or_true, ite_bool_true rfl] at hEx
+                      cases hEx
+                    | false =>
+                      rw [hTr0, hND0, Bool.not_true, Bool.false_or,
+                        ite_bool_false rfl] at hEx
+                      cases hL0 : binTreeGet? fx.locals 0 with
+                      | none => rw [hL0] at hEx; cases hEx
+                      | some sl0 =>
+                        rw [hL0] at hEx
+                        cases sl0 with
+                        | val _ => cases hEx; exact hHo.1
+                        | dead | uninit _ | partialTuple _ => cases hEx
             | switchInt discr0 tgts0 =>
               rw [hT0] at hEx; dsimp only at hEx
               cases hOp0 : symEvalOperandWithTreesV2 (binTreeOfList body.locals)
@@ -504,9 +458,301 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
                                           exact (symObligationsHoldV2_appendObs.mp
                                             (symExecTreeV2WithTrees_extractObs
                                               hEx hHo)).1
-            | unreachable | unwindResume | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
-              rw [hT0] at hEx; cases hEx
+            | unreachable => rw [hT0] at hEx; cases hEx
+            | unwindResume => rw [hT0] at hEx; cases hEx
+            | callNe _ _ _ _ _ => rw [hT0] at hEx; cases hEx
+            | callVia _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
+            | vtableCall _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
+            | drop _ _ _ => rw [hT0] at hEx; cases hEx
+            | unsupported => rw [hT0] at hEx; cases hEx
+
+private theorem symExecTreeV2WithTrees_ret_noDyn {body : Body}
+    {cuts : SymCutConfigV2} :
+    ∀ {bypass : Bool} {fl : Nat} {fx : SymFrameV2}
+      {ox : List SymObligationV2} {retTy : MirTy} {retSv : SymValV2}
+      {obs : List SymObligationV2} {mem : SymMemV2},
+      symExecTreeV2WithTrees body (binTreeOfList body.locals)
+          (binTreeOfList body.basicBlocks) cuts bypass fl fx ox =
+        .ok (.ret retTy retSv obs mem) →
+      tyHasDynV2 retTy = false
+  | _, 0, _, _, _, _, _, _, h => by cases h
+  | bypass, fl' + 1, fx, ox, retTy, retSv, obs, mem, hEx => by
+    dsimp only [symExecTreeV2WithTrees] at hEx
+    cases hC : (!bypass && isCutSiteV2 cuts fx.blockIdx fx.stmtIdx) with
+    | true => rw [hC, ite_bool_true rfl] at hEx; cases hEx
+    | false =>
+      rw [hC, ite_bool_false rfl] at hEx
+      cases hB0 : binTreeGet? (binTreeOfList body.basicBlocks) fx.blockIdx with
+      | none => rw [hB0] at hEx; cases hEx
+      | some bb0 =>
+        rw [hB0] at hEx; dsimp only at hEx
+        cases hS0 : symGetElem? bb0.statements fx.stmtIdx with
+        | some st0 =>
+          rw [hS0] at hEx; dsimp only at hEx
+          cases hSt0 : symStepStmtWithTreesV2 (binTreeOfList body.locals) fx st0 with
+          | error _ => rw [hSt0] at hEx; cases hEx
+          | ok r0 =>
+            rw [hSt0] at hEx; dsimp only at hEx
+            exact symExecTreeV2WithTrees_ret_noDyn hEx
+        | none =>
+          rw [hS0] at hEx; dsimp only at hEx
+          cases hLen0 : Nat.beq fx.stmtIdx bb0.statements.length with
+          | false => rw [hLen0, Bool.not_false, ite_bool_true rfl] at hEx; cases hEx
+          | true =>
+            rw [hLen0, Bool.not_true, ite_bool_false rfl] at hEx
+            dsimp only [symStepTermWithTreesV2] at hEx
+            cases hT0 : bb0.terminator with
+            | goto tgt0 =>
+              rw [hT0] at hEx; exact symExecTreeV2WithTrees_ret_noDyn hEx
+            | return_ =>
+              rw [hT0] at hEx; dsimp only at hEx
+              cases hCl0 : bb0.cleanup with
+              | true => rw [hCl0, ite_bool_true rfl] at hEx; cases hEx
+              | false =>
+                rw [hCl0, ite_bool_false rfl] at hEx
+                cases hR0 : binTreeGet? (binTreeOfList body.locals) 0 with
+                | none => rw [hR0] at hEx; cases hEx
+                | some retTy0 =>
+                  rw [hR0] at hEx; dsimp only at hEx
+                  cases hTr0 : refsTrackedByValidV2 retTy0 with
+                  | false =>
+                    rw [hTr0, Bool.not_false, Bool.true_or, ite_bool_true rfl] at hEx
+                    cases hEx
+                  | true =>
+                    cases hND0 : tyHasDynV2 retTy0 with
+                    | true =>
+                      rw [hTr0, hND0, Bool.or_true, ite_bool_true rfl] at hEx
+                      cases hEx
+                    | false =>
+                      rw [hTr0, hND0, Bool.not_true, Bool.false_or,
+                        ite_bool_false rfl] at hEx
+                      cases hL0 : binTreeGet? fx.locals 0 with
+                      | none => rw [hL0] at hEx; cases hEx
+                      | some sl0 =>
+                        rw [hL0] at hEx
+                        cases sl0 with
+                        | val _ => cases hEx; exact hND0
+                        | dead => cases hEx
+                        | uninit _ => cases hEx
+                        | partialTuple _ => cases hEx
+            | switchInt discr0 tgts0 =>
+              rw [hT0] at hEx; dsimp only at hEx
+              cases hOp0 : symEvalOperandWithTreesV2 (binTreeOfList body.locals)
+                  fx.locals fx.mem discr0 with
+              | none => rw [hOp0] at hEx; cases hEx
+              | some ro =>
+                let (ty0, _, s10, _) := ro
+                rw [hOp0] at hEx; dsimp only at hEx
+                cases hBool0 : isBoolTy ty0 with
+                | true =>
+                  rw [hBool0, ite_bool_true rfl] at hEx
+                  cases hBF : evalBoolSwitchBranches false tgts0.otherwise
+                      tgts0.branches with
+                  | error _ => rw [hBF] at hEx; cases hEx
+                  | ok tF0 =>
+                    rw [hBF] at hEx
+                    cases hBT : evalBoolSwitchBranches true tgts0.otherwise
+                        tgts0.branches with
+                    | error _ => rw [hBT] at hEx; cases hEx
+                    | ok tT0 =>
+                      rw [hBT] at hEx; dsimp only at hEx
+                      cases hEF : symExecTreeV2WithTrees body
+                          (binTreeOfList body.locals)
+                          (binTreeOfList body.basicBlocks) cuts false fl' _ [] with
+                      | error _ => rw [hEF] at hEx; cases hEx
+                      | ok trF =>
+                        rw [hEF] at hEx
+                        cases hET : symExecTreeV2WithTrees body
+                            (binTreeOfList body.locals)
+                            (binTreeOfList body.basicBlocks) cuts false fl' _ [] with
+                        | error _ => rw [hET] at hEx; cases hEx
+                        | ok trT => rw [hET] at hEx; cases hEx
+                | false =>
+                  rw [hBool0, ite_bool_false rfl] at hEx
+                  cases hInt0 : asIntTy? ty0 with
+                  | none => rw [hInt0] at hEx; cases hEx
+                  | some wi0 =>
+                    rw [hInt0] at hEx; dsimp only at hEx
+                    cases hValid0 : switchCaseBitsValid wi0.1 tgts0.branches with
+                    | false =>
+                      rw [hValid0, Bool.not_false, ite_bool_true rfl] at hEx
+                      cases hEx
+                    | true =>
+                      rw [hValid0, Bool.not_true, ite_bool_false rfl] at hEx
+                      cases hBr0 : symExecSwitchBranchesV2 _ fx s10
+                          tgts0.otherwise tgts0.branches with
+                      | error _ => rw [hBr0] at hEx; cases hEx
+                      | ok brTree0 => rw [hBr0] at hEx; cases hEx
+            | assert cond0 _ _ tgt0 _ =>
+              rw [hT0] at hEx; dsimp only at hEx
+              cases hOp0 : symEvalOperandWithTreesV2 (binTreeOfList body.locals)
+                  fx.locals fx.mem cond0 with
+              | none => rw [hOp0] at hEx; cases hEx
+              | some ro =>
+                let (ty0, _, s10, _) := ro
+                rw [hOp0] at hEx; dsimp only at hEx
+                cases hBool0 : isBoolTy ty0 with
+                | false => rw [hBool0, ite_bool_false rfl] at hEx; cases hEx
+                | true =>
+                  rw [hBool0, ite_bool_true rfl] at hEx
+                  cases hEN : symExecTreeV2WithTrees body
+                      (binTreeOfList body.locals)
+                      (binTreeOfList body.basicBlocks) cuts false fl'
+                      ⟨fx.defId, tgt0, 0, s10, fx.mem⟩ [] with
+                  | error _ => rw [hEN] at hEx; cases hEx
+                  | ok trN => rw [hEN] at hEx; cases hEx
+            | call cal0 args0 dst0 optT0 _ =>
+              rw [hT0] at hEx
+              cases dst0 with
+              | mk dl0 dp0 =>
+                cases dp0 with
+                | cons _ _ => cases hEx
+                | nil =>
+                  cases optT0 with
+                  | none => cases hEx
+                  | some _ =>
+                    dsimp only at hEx
+                    cases hCC : natElem cal0 cuts.cutCalls with
+                    | false => rw [hCC, ite_bool_false rfl] at hEx; cases hEx
+                    | true =>
+                      rw [hCC, ite_bool_true rfl] at hEx
+                      cases hAs : symEvalOperandsWithTreesV2
+                          (binTreeOfList body.locals) fx.mem fx.locals args0 with
+                      | none => rw [hAs] at hEx; cases hEx
+                      | some _ => rw [hAs] at hEx; cases hEx
+            | coreCall op0 args0 dst0 optT0 uw0 =>
+              rw [hT0] at hEx
+              cases dst0 with
+              | mk dl0 dp0 =>
+                cases dp0 with
+                | cons _ _ => cases hEx
+                | nil =>
+                  cases optT0 with
+                  | none => cases hEx
+                  | some tgt0 =>
+                    dsimp only at hEx
+                    cases hDT : binTreeGet? (binTreeOfList body.locals) dl0 with
+                    | none => rw [hDT] at hEx; cases hEx
+                    | some dstTy0 =>
+                      rw [hDT] at hEx
+                      cases hAs : symEvalOperandsWithTreesV2
+                          (binTreeOfList body.locals) fx.mem fx.locals args0 with
+                      | none => rw [hAs] at hEx; cases hEx
+                      | some ra =>
+                        let (typedArgs0, slots10, _) := ra
+                        rw [hAs] at hEx; dsimp only at hEx
+                        cases hDS : binTreeGet? slots10 dl0 with
+                        | none => rw [hDS] at hEx; cases hEx
+                        | some dsl0 =>
+                          rw [hDS] at hEx; dsimp only at hEx
+                          cases hImm0 : isImmediateSlot dsl0 with
+                          | false =>
+                            rw [hImm0, Bool.not_false, ite_bool_true rfl] at hEx
+                            cases hEx
+                          | true =>
+                            rw [hImm0, Bool.not_true, ite_bool_false rfl] at hEx
+                            cases hCore0 : symEvalCoreCallV2 fx.mem op0 typedArgs0
+                                dstTy0 with
+                            | none => rw [hCore0] at hEx; cases hEx
+                            | some rc0 =>
+                              let (resSv0, _) := rc0
+                              rw [hCore0] at hEx; dsimp only at hEx
+                              cases hSet0 : binTreeSet? slots10 dl0
+                                  (.val resSv0) with
+                              | none => rw [hSet0] at hEx; cases hEx
+                              | some slots20 =>
+                                rw [hSet0] at hEx; dsimp only at hEx
+                                exact symExecTreeV2WithTrees_ret_noDyn hEx
+            | sysrootCall op0 args0 dst0 optT0 uw0 =>
+              rw [hT0] at hEx
+              cases dst0 with
+              | mk dl0 dp0 =>
+                cases dp0 with
+                | cons _ _ => cases hEx
+                | nil =>
+                  cases optT0 with
+                  | none => cases hEx
+                  | some tgt0 =>
+                    dsimp only at hEx
+                    cases hAdm0 : callTargetAdmitted body bb0 (sysrootNumBody op0)
+                        args0 ⟨dl0, []⟩ (some tgt0) uw0 with
+                    | false =>
+                      rw [hAdm0, Bool.not_false, ite_bool_true rfl] at hEx
+                      cases hEx
+                    | true =>
+                      rw [hAdm0, Bool.not_true, ite_bool_false rfl] at hEx
+                      cases hDT : binTreeGet? (binTreeOfList body.locals) dl0 with
+                      | none => rw [hDT] at hEx; cases hEx
+                      | some dstTy0 =>
+                        rw [hDT] at hEx; dsimp only at hEx
+                        cases hEq0 : symMirTyEq dstTy0
+                            (.int op0.width op0.signed) with
+                        | false =>
+                          rw [hEq0, Bool.not_false, ite_bool_true rfl] at hEx
+                          cases hEx
+                        | true =>
+                          rw [hEq0, Bool.not_true, ite_bool_false rfl] at hEx
+                          cases hAs : symEvalOperandsWithTreesV2
+                              (binTreeOfList body.locals) fx.mem fx.locals args0 with
+                          | none => rw [hAs] at hEx; cases hEx
+                          | some ra =>
+                            let (typedArgs0, slots10, _) := ra
+                            rw [hAs] at hEx
+                            cases typedArgs0 with
+                            | nil => cases hEx
+                            | cons p1 r1 =>
+                              cases r1 with
+                              | nil => cases hEx
+                              | cons p2 r2 =>
+                                cases r2 with
+                                | cons _ _ => cases hEx
+                                | nil =>
+                                  dsimp only at hEx
+                                  cases hArgEq : (!symMirTyEq p1.1
+                                      (.int op0.width op0.signed) ||
+                                      !symMirTyEq p2.1
+                                      (.int op0.width op0.signed)) with
+                                  | true =>
+                                    rw [hArgEq, ite_bool_true rfl] at hEx
+                                    cases hEx
+                                  | false =>
+                                    rw [hArgEq, ite_bool_false rfl] at hEx
+                                    cases hDS : binTreeGet? slots10 dl0 with
+                                    | none => rw [hDS] at hEx; cases hEx
+                                    | some dsl0 =>
+                                      rw [hDS] at hEx; dsimp only at hEx
+                                      cases hImm0 : isImmediateSlot dsl0 with
+                                      | false =>
+                                        rw [hImm0, Bool.not_false, ite_bool_true rfl]
+                                          at hEx
+                                        cases hEx
+                                      | true =>
+                                        rw [hImm0, Bool.not_true, ite_bool_false rfl]
+                                          at hEx
+                                        cases hSet0 : binTreeSet? slots10 dl0 _ with
+                                        | none => rw [hSet0] at hEx; cases hEx
+                                        | some _ =>
+                                          rw [hSet0] at hEx; dsimp only at hEx
+                                          exact symExecTreeV2WithTrees_ret_noDyn hEx
+            | unreachable => rw [hT0] at hEx; cases hEx
+            | unwindResume => rw [hT0] at hEx; cases hEx
+            | callNe _ _ _ _ _ => rw [hT0] at hEx; cases hEx
+            | callVia _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
+            | vtableCall _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
+            | drop _ _ _ => rw [hT0] at hEx; cases hEx
+            | unsupported => rw [hT0] at hEx; cases hEx
+
+/-- A successful `.ret retTy ...` leaf emitted by `symExecTreeV2` witnesses
+`tyHasDynV2 retTy = false`, because `symStepTermWithTreesV2` rejects `dyn`
+return types before producing `.ret`. -/
+theorem symExecTreeV2_ret_noDyn {body : Body} {cuts : SymCutConfigV2}
+    {fuel : Nat} {f : SymFrameV2} {accObs : List SymObligationV2}
+    {retTy : MirTy} {retSv : SymValV2} {obs : List SymObligationV2}
+    {mem : SymMemV2}
+    (hExec : symExecTreeV2 body cuts fuel f accObs =
+      .ok (.ret retTy retSv obs mem)) :
+    tyHasDynV2 retTy = false :=
+  symExecTreeV2WithTrees_ret_noDyn hExec
 
 /-- Core fuel-parametric `wpUntilOkV2` soundness of `symExecTreeV2WithTrees`
 with arbitrary checkpoint predicate `stop` and `(frame, mem)` cut handlers. -/
@@ -608,31 +854,37 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                   rw [hRetTy] at hExec; dsimp only at hExec
                   cases hTr : refsTrackedByValidV2 retTy with
                   | false =>
-                    rw [hTr, Bool.not_false, ite_bool_true rfl] at hExec
+                    rw [hTr, Bool.not_false, Bool.true_or, ite_bool_true rfl] at hExec
                     cases hExec
                   | true =>
-                    rw [hTr, Bool.not_true, ite_bool_false rfl] at hExec
-                    cases hRetSl : binTreeGet? f.locals 0 with
-                    | none => rw [hRetSl] at hExec; cases hExec
-                    | some retSl =>
-                      rw [hRetSl] at hExec
-                      cases retSl with
-                      | dead | uninit _ | partialTuple _ => cases hExec
-                      | val retSv =>
-                        cases hExec
-                        let ⟨_, memEnd, retVal, hMEnd, hEvRet, hRefV, hDisjV,
-                            hPostV⟩ := hHolds
-                        rw [hMem] at hMEnd; cases hMEnd
-                        let ⟨c0, hC0, hLs0⟩ :=
-                          binTreeToListMapOpt_get? hWf hConc hRetSl
-                        dsimp only [SymSlotV2.concretizeFrom] at hC0
-                        rw [hEvRet] at hC0; cases hC0
-                        rw [binTreeGet?_ofList] at hRetTy
-                        have hScope := symMemEvalFrom_callerScope q.args q.callerMem hBaseScope hMem
-                        exact ⟨1, wpUntilV2_done_eq
-                          (evalStepV2_return_callerScope hScope hBody hBB' hStmt'
-                            hEnd hTerm hCl hRetTy hLs0 hRefV hDisjV hTr)
-                          hPostV⟩
+                    cases hND : tyHasDynV2 retTy with
+                    | true =>
+                      rw [hTr, hND, Bool.or_true, ite_bool_true rfl] at hExec
+                      cases hExec
+                    | false =>
+                      rw [hTr, hND, Bool.not_true, Bool.false_or,
+                        ite_bool_false rfl] at hExec
+                      cases hRetSl : binTreeGet? f.locals 0 with
+                      | none => rw [hRetSl] at hExec; cases hExec
+                      | some retSl =>
+                        rw [hRetSl] at hExec
+                        cases retSl with
+                        | dead | uninit _ | partialTuple _ => cases hExec
+                        | val retSv =>
+                          cases hExec
+                          let ⟨_, memEnd, retVal, hMEnd, hEvRet, hRefV, hDisjV,
+                              hPostV⟩ := hHolds
+                          rw [hMem] at hMEnd; cases hMEnd
+                          let ⟨c0, hC0, hLs0⟩ :=
+                            binTreeToListMapOpt_get? hWf hConc hRetSl
+                          dsimp only [SymSlotV2.concretizeFrom] at hC0
+                          rw [hEvRet] at hC0; cases hC0
+                          rw [binTreeGet?_ofList] at hRetTy
+                          have hScope := symMemEvalFrom_callerScope q.args q.callerMem hBaseScope hMem
+                          exact ⟨1, wpUntilV2_done_eq
+                            (evalStepV2_return_callerScope hScope hBody hBB' hStmt'
+                              hEnd hTerm hCl hRetTy hLs0 hRefV hDisjV hTr hND)
+                            hPostV⟩
             | switchInt discr targets =>
               rw [hTerm] at hExec; dsimp only at hExec
               cases hOp : symEvalOperandWithTreesV2 (binTreeOfList body.locals)
@@ -745,7 +997,7 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                   | bool | unit | never | char | ordering | enum _ | tuple _
                   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
                   | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-                  | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | adtEnum _ _
+                  | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _
                   | unsupported => cases hExec
             | assert cond expected msg target unwind =>
               rw [hTerm] at hExec; dsimp only at hExec
@@ -1066,7 +1318,8 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                                                             wpUntilV2_step_eq hStepOk
                                                               hTail⟩
             | unreachable | unwindResume | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+            | unsupported =>
               rw [hTerm] at hExec; cases hExec
 
 /-- Top-level `RunsV2` soundness of `symExecTreeV2` starting from an arbitrary

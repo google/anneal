@@ -776,7 +776,7 @@ theorem constAdmitted_of_exact (c : ConstOperand)
     | bool | int _ _ | unit | never | ordering | enum _ | ref _ _
     | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
     | option _ | tuple _ | vec _ | box _ | unsupported | struct_ _ _
-    | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+    | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
       cases lit <;> exact h
 
 /-- Every exact-admitted operand is forward-admitted. -/
@@ -941,6 +941,7 @@ theorem blockAdmitted_of_exact (argCount : Nat) (bodyLocals : List MirTy)
       | sysrootCall _ _ _ _ _ => rw [ht] at h; cases h
       | callNe _ _ _ _ _ => rw [ht] at h; cases h
       | callVia _ _ _ _ _ _ => rw [ht] at h; cases h
+      | vtableCall _ _ _ _ _ _ => rw [ht] at h; cases h
       | drop _ _ _ => rw [ht] at h; cases h
       | unsupported => rw [ht] at h; cases h
 
@@ -1477,7 +1478,7 @@ theorem translateConst_variantWF (c : ConstOperand)
                   exact mrType_beq_emptySizedTy_self tagW.byteSize tagW.byteSize
     | never | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _
     | rangeFrom _ | option _ | tuple _ | vec _ | box _ | unsupported
-    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
       cases lit <;> cases hadm
 
 theorem translateOperand_variantWF (bodyLocals : List MirTy) (opnd : Operand)
@@ -1519,7 +1520,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
           | option _ | tuple _ | vec _ | box _ | unsupported
           | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-          | nonZero _ _ | float _ => exact hw
+          | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ => exact hw
       | neg =>
         cases operandTy? bodyLocals opnd with
         | none => exact hw
@@ -1530,7 +1531,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
           | option _ | tuple _ | vec _ | box _ | unsupported
           | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-          | nonZero _ _ | float _ => exact hw
+          | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ => exact hw
   | binaryOp op lhs rhs =>
     dsimp only [rvalueAdmitted] at hadm
     cases hl : operandAdmitted false bodyLocals lhs with
@@ -1555,7 +1556,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | unit | never | ordering | enum _ | ref _ _ | rawPtr _ _
           | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _ | option _
           | tuple _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
-          | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+          | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
             exact hlw
   | cast kind opnd castTy =>
     cases kind with
@@ -1835,7 +1836,8 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
                               rw [list_length_map_tr, Nat.add_comm]
                             cases htm : bb.terminator with
                             | return_ => rfl
-                            | unreachable | callNe _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ => rfl
+                            | unreachable | callNe _ _ _ | callVia _ _ _ _ _ _
+                            | vtableCall _ _ _ _ _ _ | drop _ _ _ => rfl
                             | goto target =>
                               rw [htm] at hbb
                               dsimp only [translateTerm, mrTermWellFormed]
@@ -1933,7 +1935,7 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
                                     | range _ | rangeTo _ | rangeFrom _
                                     | option _ | tuple _ | vec _ | box _
                                     | unsupported | struct_ _ _ | recAdt _ _
-                                    | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+                                    | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
                                       cases hbb
                             | unwindResume => rw [htm] at hbb; cases hbb
                             | assert _ _ _ _ _ => rw [htm] at hbb; cases hbb

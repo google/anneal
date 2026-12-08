@@ -43,7 +43,7 @@ namespace V2Memory.Internal
   | .bool | .unit | .never | .char | .str | .ordering | .enum _
   | .rawPtr _ _ | .ref _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
   | .unsupported => false
 
 @[expose] noncomputable def isStrTy : MirTy → Bool
@@ -51,7 +51,7 @@ namespace V2Memory.Internal
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .rawPtr _ _ | .ref _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
   | .unsupported => false
 
 @[expose] noncomputable def isSharedIntRef : MirTy → Bool
@@ -60,7 +60,7 @@ namespace V2Memory.Internal
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
   | .unsupported => false
 
 @[expose] noncomputable def isSharedStrRef : MirTy → Bool
@@ -69,7 +69,7 @@ namespace V2Memory.Internal
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
   | .unsupported => false
 
 @[expose] noncomputable def isRefOrStrTy : MirTy → Bool
@@ -79,14 +79,14 @@ namespace V2Memory.Internal
   | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .array _ _ | .vec _ | .box _ | .struct_ _ _
   | .recAdt _ _ | .recSelf _ | .adtEnum _ _
-  | .nonZero _ _ | .float _ | .unsupported => false
+  | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .unsupported => false
 
 @[expose] noncomputable def isSliceTy : MirTy → Bool
   | .slice _ => true
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .ref _ _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
   | .unsupported => false
 
 @[expose] noncomputable def isPtrOrSliceVal : Val → Bool
@@ -94,9 +94,37 @@ namespace V2Memory.Internal
   | .slicePtr _ _ => true
   | .scalar _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _
   | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .tuple _
-  | .array _ | .vec _ _ _ | .boxPtr _ _ | .bytes _ | .adtVal _ _ => false
+  | .array _ | .vec _ _ _ | .boxPtr _ _ | .bytes _ | .adtVal _ _
+  | .dynPtr _ _ | .dynMeta _ => false
+
+@[expose] noncomputable def isDynPtrVal : Val → Bool
+  | .dynPtr _ _ => true
+  | .ptr _ | .slicePtr _ _ | .scalar _ | .bool _ | .char _ | .ordering _
+  | .unit | .enumVal _ _ | .rangeTo _ | .rangeFrom _ | .range _ _
+  | .optionVal _ | .tuple _ | .array _ | .vec _ _ _ | .boxPtr _ _ | .bytes _
+  | .adtVal _ _ | .dynMeta _ => false
+
+@[expose] noncomputable def isDynTraitTy : MirTy → Bool
+  | .dynTrait _ => true
+  | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
+  | .ordering | .enum _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str
+  | .array _ _ | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
+  | .option _ | .tuple _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
+  | .adtEnum _ _ | .dynMetadata _ | .unsupported => false
 
 theorem bool_false_ne_true : false ≠ true := Bool.noConfusion
+
+theorem eq_dynPtr_of_isDynPtrVal {v : Val} :
+    isDynPtrVal v = true → ∃ p vt, v = .dynPtr p vt := by
+  cases v with
+  | dynPtr p vt => intro _; exact ⟨p, vt, rfl⟩
+  | _ => exact Function.comp False.elim bool_false_ne_true
+
+theorem eq_dynTrait_of_isDynTraitTy {t : MirTy} :
+    isDynTraitTy t = true → ∃ tid, t = .dynTrait tid := by
+  cases t with
+  | dynTrait tid => intro _; exact ⟨tid, rfl⟩
+  | _ => exact Function.comp False.elim bool_false_ne_true
 
 theorem eq_ptr_or_slicePtr_of_isPtrOrSliceVal {v : Val} :
     isPtrOrSliceVal v = true →
@@ -241,7 +269,8 @@ theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
           | .ok (some (.optionVal _)) | .ok (some (.tuple _))
           | .ok (some (.array _)) | .ok (some (.vec _ _ _))
           | .ok (some (.boxPtr _ _)) | .ok (some (.bytes _))
-          | .ok (some (.adtVal _ _)) => .error .unsupported
+          | .ok (some (.adtVal _ _)) | .ok (some (.dynPtr _ _))
+          | .ok (some (.dynMeta _)) => .error .unsupported
           | .ok none => .error .undefined
           | .error k => .error k
 
@@ -275,15 +304,26 @@ theorem refValidInMem_slice_nonint_eq (m : MemoryState)
 
 theorem refValidInMem_other_val_err (m : MemoryState)
     (reqMut : Mutability) (pointee : MirTy) (v : Val)
-    (hNot : isPtrOrSliceVal v = false) :
+    (hNot : isPtrOrSliceVal v = false)
+    (hNotDyn : isDynPtrVal v = false) :
     refValidInMem m reqMut pointee v = .error .unsupported := by
   cases v with
   | ptr _ => cases hNot
   | slicePtr _ _ => cases hNot
+  | dynPtr _ _ => cases hNotDyn
   | _ =>
     cases pointee with
     | ref rm rpt => cases rm <;> (cases rpt <;> rfl)
     | _ => rfl
+
+theorem refValidInMem_dynPtr_nonDyn_err (m : MemoryState)
+    (reqMut : Mutability) (pointee : MirTy) (p : PtrVal) (vt : Nat)
+    (hNotDyn : isDynTraitTy pointee = false) :
+    refValidInMem m reqMut pointee (.dynPtr p vt) = .error .unsupported := by
+  cases pointee with
+  | dynTrait _ => cases hNotDyn
+  | ref rm rpt => cases rm <;> (cases rpt <;> rfl)
+  | _ => rfl
 
 theorem refValidInMem_ptr_eq (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) (hNotRS : isRefOrStrTy pointee = false) :

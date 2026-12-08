@@ -214,36 +214,41 @@ theorem rvOkW_ok {w : LocalId} {rv : Rvalue} (h : RvOkW w rv = true) :
 
 theorem rvKeep {bl : List MirTy} {l : List LocalSlot} {m : MemoryState}
     {ty : MirTy} {w : LocalId} {rv : Rvalue} {v : Val} {l1 : List LocalSlot}
-    {m1 : MemoryState} (hOk : RvOkW w rv = true)
-    (h : evalRvalueV2 bl l m ty rv = .ok (v, l1, m1)) :
+    {m1 : MemoryState} {vtables : List VTableDesc}
+    (hOk : RvOkW w rv = true)
+    (h : evalRvalueV2 bl l m ty rv vtables = .ok (v, l1, m1)) :
     Trusted.MirSemantics.getElem? l1 w = Trusted.MirSemantics.getElem? l w :=
     by
   cases rv with
   | use o =>
-    let ⟨_, hO⟩ := Anneal.WlpInvV2.evalRvalueV2_use_inv h
+    let ⟨_, hO⟩ := Anneal.WlpInvV2.evalRvalueV2_use_inv
+      (h : evalRvalueV2 bl l m ty (.use o) [] = .ok (v, l1, m1))
     exact opKeep hOk hO
   | binaryOp op a b =>
+    rw [evalRvalueV2_binaryOp_vtables] at h
     cases op with
     | offset => cases hOk
     | _ =>
-      let ⟨_, _, _, _, hA, hB, _⟩ :=
-        Anneal.WlpInvV2.evalRvalueV2_binaryOp_inv (fun hc => by cases hc) h
+      let ⟨_, _, _, _, hA, hB, _⟩ := Anneal.WlpInvV2.evalRvalueV2_binaryOp_inv (fun hc => by cases hc) h
       rw [primKeep (Anneal.InitLemmas.bool_and_right hOk) hB,
         primKeep (Anneal.InitLemmas.bool_and_left hOk) hA]
   | unaryOp op o =>
     cases op with
     | ptrMetadata => cases hOk
     | _ =>
+      rw [evalRvalueV2_unaryOp_vtables _ _ _ _ _ _ _ (fun hc => by cases hc)] at h
       let ⟨_, hA⟩ := evalRvalueV2_unaryOp_inv (fun hc => by cases hc) h
       exact primKeep hOk hA
   | cast ck o cty =>
     cases ck with
     | intToInt =>
-      let ⟨_, _, hE⟩ := evalRvalueV2_cast_inv (Or.inl rfl) h
+      let ⟨_, _, hE⟩ := evalRvalueV2_cast_inv (Or.inl rfl)
+        (h : evalRvalueV2 bl l m ty (.cast .intToInt o cty) [] = .ok (v, l1, m1))
       exact opKeep hOk hE
     | _ => cases hOk
   | aggregateStruct sty fs =>
-    let ⟨_, hE⟩ := evalRvalueV2_aggregateStruct_inv h
+    let ⟨_, hE⟩ := evalRvalueV2_aggregateStruct_inv
+      (h : evalRvalueV2 bl l m ty (.aggregateStruct sty fs) [] = .ok (v, l1, m1))
     exact argsKeep hOk hE
   | _ => cases hOk
 
@@ -463,7 +468,7 @@ theorem derefStmt_set {body : Body} {f : FrameState} {m : MemoryState}
       subst hdest
       dsimp only
       cases hR : evalRvalueV2 body.locals f.locals m ty
-          (.use (.move ⟨j, []⟩)) with
+          (.use (.move ⟨j, []⟩)) body.vtables with
       | error e => exact True.intro
       | ok r =>
         cases r with
@@ -566,7 +571,7 @@ theorem stmt_set {body : Body} {f : FrameState} {m : MemoryState}
           rw [show resolvePlaceDestV2 body.locals f.locals m ⟨k, []⟩ ty =
             .ok (.local k) from rfl]
           dsimp only
-          cases hR : evalRvalueV2 body.locals f.locals m ty rv with
+          cases hR : evalRvalueV2 body.locals f.locals m ty rv body.vtables with
           | error e => exact True.intro
           | ok r =>
             cases r with

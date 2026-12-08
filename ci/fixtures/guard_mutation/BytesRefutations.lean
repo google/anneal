@@ -2266,4 +2266,121 @@ theorem refute_bytes_v2_eval_const_lit_float_width :
       .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 0x7fc00001⟩) :=
   ⟨rfl, rfl⟩
 
+noncomputable def vtBytesAlloc : Allocation := {
+  allocId := 1
+  alignLog2 := 2
+  mutability := .mut
+  bytes := [.init 1, .init 0, .init 0, .init 0]
+  live := true
+}
+
+noncomputable def vtBytesMem : MemoryState := {
+  allocations := [vtBytesAlloc]
+  nextAllocId := 2
+}
+
+/-- Guard `bytes_v2_dyn_ref_valid_trait_id`: `refValidInMemWithVTables` rejects
+a vtable whose `traitId` (`1`) differs from the static `.dynTrait 0` type. -/
+theorem refute_bytes_v2_dyn_ref_valid_trait_id :
+    let vtWrongTrait : VTableDesc := {
+      traitId := 1
+      concreteTy := .int .i32 false
+      size := 4
+      alignLog2 := 2
+      methods := []
+    }
+    refValidInMemWithVTables [vtWrongTrait] vtBytesMem .shared (.dynTrait 0)
+      (.dynPtr ⟨some 1, 0, .isize⟩ 0) = .error .undefined :=
+  rfl
+
+/-- Guard `bytes_v2_dyn_ref_valid_layout`: `refValidInMemWithVTables` rejects a
+vtable whose declared `size` (`8`) disagrees with
+`layoutOfTyV2 (.int .i32 false)`. -/
+theorem refute_bytes_v2_dyn_ref_valid_layout :
+    let vtBadSize : VTableDesc := {
+      traitId := 0
+      concreteTy := .int .i32 false
+      size := 8
+      alignLog2 := 2
+      methods := []
+    }
+    refValidInMemWithVTables [vtBadSize] vtBytesMem .shared (.dynTrait 0)
+      (.dynPtr ⟨some 1, 0, .isize⟩ 0) = .error .undefined :=
+  rfl
+
+/-- Guard `bytes_v2_decode_dyn_ptr_prov_zero`: `decodePtrLikeV2` rejects wide
+`dynTrait` pointer bytes whose metadata word lacks reserved provenance `0`. -/
+theorem refute_bytes_v2_decode_dyn_ptr_prov_zero :
+    let ptrBytes : List AllocByte := [
+      .init 0 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1),
+      .init 0 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1)
+    ]
+    let forgedMetaBytes : List AllocByte := [
+      .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+      .init 0 none, .init 0 none, .init 0 none, .init 0 none
+    ]
+    decodePtrLikeV2 profileV2TargetEndian (.dynTrait 0)
+      (ptrBytes ++ forgedMetaBytes) = .ok none :=
+  rfl
+
+/-- Guard `bytes_v2_raw_dyn_and_meta_vtable_valid`: `refsValidInMemWithVTables`
+rejects out-of-bounds or trait-mismatched vtable IDs on `*const dyn Trait` and
+`DynMetadata<dyn Trait>`. -/
+theorem refute_bytes_v2_raw_dyn_and_meta_vtable_valid :
+    let vt0 : VTableDesc := {
+      traitId := 0
+      concreteTy := .int .i32 false
+      size := 4
+      alignLog2 := 2
+      methods := []
+    }
+    refsValidInMemWithVTables [vt0] vtBytesMem
+      (.rawPtr .shared (.dynTrait 0)) (.dynPtr ⟨some 1, 0, .isize⟩ 1) = false ∧
+    refsValidInMemWithVTables [vt0] vtBytesMem
+      (.dynMetadata 0) (.dynMeta 1) = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `bytes_v2_owned_roots_dyn_trait`: `ownedTreeOkWithVTablesV2` rejects
+both (1) a ZST `&dyn Trait` pointing into an allocation owned by a `Box<u32>`
+entry argument, and (2) a `&dyn Trait` whose concrete `Box<u32>` pointee owns
+the allocation it lives in (`ownedRootSelfOkV2`). -/
+theorem refute_bytes_v2_owned_roots_dyn_trait :
+    let vtZst : VTableDesc := {
+      traitId := 0
+      concreteTy := .unit
+      size := 0
+      alignLog2 := 0
+      methods := []
+    }
+    let vtBox : VTableDesc := {
+      traitId := 0
+      concreteTy := .box (.int .i32 false)
+      size := 8
+      alignLog2 := 3
+      methods := []
+    }
+    let selfBoxAlloc : Allocation := {
+      allocId := 1
+      alignLog2 := 3
+      mutability := .mut
+      bytes := [
+        .init 8 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1),
+        .init 0 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1),
+        .init 42 none, .init 0 none, .init 0 none, .init 0 none,
+        .init 0 none, .init 0 none, .init 0 none, .init 0 none
+      ]
+      live := true
+    }
+    let selfBoxMem : MemoryState := {
+      allocations := [selfBoxAlloc]
+      nextAllocId := 2
+    }
+    ownedTreeOkWithVTablesV2 [vtZst] vtBytesMem
+      [.ref .shared (.dynTrait 0), .box (.int .i32 false)]
+      [.dynPtr ⟨some 1, 0, .isize⟩ 0, .boxPtr ⟨some 1, 0, .isize⟩ none] = false ∧
+    ownedTreeOkWithVTablesV2 [vtBox] selfBoxMem
+      [.ref .shared (.dynTrait 0)]
+      [.dynPtr ⟨some 1, 0, .isize⟩ 0] = false :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

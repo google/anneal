@@ -87,8 +87,12 @@ private theorem decodeBody_locals_eq {ts : List MirTy} {rbody : RefBody}
     | none => rw [h_l, h_b] at h; cases h
     | some _ =>
       rw [h_l, h_b] at h
-      injection h with h_eq
-      rw [← h_eq]
+      cases h_vts : mapOption (decodeVTableDesc ts) rbody.vtables with
+      | none => rw [h_vts] at h; cases h
+      | some _ =>
+        rw [h_vts] at h
+        injection h with h_eq
+        rw [← h_eq]
 
 /-- Complete per-assignment step simulation of
 `Miri.Interpreter.evalRvalueIntoPlace (ExecutionMachine.rvalueHooks (refExecCfg
@@ -1034,7 +1038,7 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
                   | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
                   | rangeFrom _ | range _ | option _ | unsupported
                   | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-                  | nonZero _ _ | float _ =>
+                  | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
                     rw [eStateM_bind_err (h_dl_non_enum _ rfl h_src_res)]
                     exact ⟨_, _, rfl, rfl⟩
                   | ordering =>

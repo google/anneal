@@ -1728,7 +1728,8 @@ private theorem numAlign_assign_local_rvalue_fault {body : Body}
       some (.assign ⟨lid, []⟩ rv))
     (hTy : placeStaticTyV2 body.locals ⟨lid, []⟩ = some ty)
     (hRv : evalRvalueV2 body.locals l (entryMemoryWithCaller cm) ty rv =
-      .error k) :
+      .error k)
+    (hVt : body.vtables = [] := by rfl) :
     evalStepV2 (stdlibProg body) (stdlibState cm b i l) = .fault k := by
   unfold stdlibState
   rw [evalStepV2_stmt (p := stdlibProg body) (body := body) rfl hBB hStmt]
@@ -1739,7 +1740,7 @@ private theorem numAlign_assign_local_rvalue_fault {body : Body}
   rw [show resolvePlaceDestV2 body.locals l (entryMemoryWithCaller cm)
       ⟨lid, []⟩ ty = .ok (.local lid) from rfl]
   dsimp only
-  rw [hRv]
+  rw [hVt, hRv]
 
 private theorem numAlign_ub_of_reaches {body : Body} {q : Query} {s0 s : State}
     (hInit : initStateV2 (stdlibProg body) q = .ok s0)

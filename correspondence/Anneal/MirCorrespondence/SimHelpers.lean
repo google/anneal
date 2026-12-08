@@ -389,9 +389,13 @@ theorem decodeBody_local_mem_types {ts : List MirTy} {rbody : RefBody}
     | none => rw [h_bbs] at h_dec; cases h_dec
     | some bbs =>
       rw [h_bbs] at h_dec
-      injection h_dec with h_b
-      subst h_b
-      exact decodeLocalTys_mirGetElem? h_locs h_get
+      cases h_vts : mapOption (decodeVTableDesc ts) rbody.vtables with
+      | none => rw [h_vts] at h_dec; cases h_dec
+      | some vts =>
+        rw [h_vts] at h_dec
+        injection h_dec with h_b
+        subst h_b
+        exact decodeLocalTys_mirGetElem? h_locs h_get
 
 theorem refLayoutOfTyId_tyIdFor_of_resolve {ts : List MirTy} {ty : MirTy}
     (h : resolveTy ts (tyIdFor ts ty) = some ty) :
@@ -785,7 +789,7 @@ theorem evalConstLit_checkVal {ty : MirTy} {lit : ConstLit} {v : Val}
     | scalar _ | rodataBytes _ | rodataRef _ _ _ _ => cases h
   | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
   | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
     cases lit <;> cases h
   | int w s =>
     cases lit with

@@ -272,6 +272,15 @@ theorem defaultOption_exec (cm : CallerMemory) (inner : MirTy)
   have hNoRawOpt : tyHasRawPtrV2 (.option inner) = false := by
     unfold tyHasRawPtrV2
     exact hNoRaw
+  have hNestedNil : nestedOwnedAccessSpans (entryMemoryWithCaller cm)
+      (.option inner) (.optionVal none) = [] := by
+    unfold nestedOwnedAccessSpans
+    cases hN : tyHasNestedHeapHandleV2 (.option inner) with
+    | false =>
+      rw [ite_true_of (c := ((!false) = true)) rfl]
+    | true =>
+      rw [ite_false_of (c := ((!true) = true)) (fun h => Bool.noConfusion h)]
+      dsimp only [nestedOwnedSpansAtV2, nestedOwnedWalkSpansV2]
   have hSpans : spansPairwiseDisjoint (valueAccessSpans (entryMemoryWithCaller cm)
       (.option inner) (.optionVal none)) = true := by
     unfold valueAccessSpans
@@ -281,10 +290,7 @@ theorem defaultOption_exec (cm : CallerMemory) (inner : MirTy)
       rfl
     | true =>
       rw [ite_false_of (c := ((!true) = true)) (fun h => Bool.noConfusion h)]
-      unfold nestedOwnedAccessSpans
-      rw [hN]
-      rw [ite_false_of (c := ((!true) = true)) (fun h => Bool.noConfusion h)]
-      dsimp only [nestedOwnedSpansAtV2, nestedOwnedWalkSpansV2]
+      rw [hNestedNil]
       rfl
   apply pureStdlibResultV2_of_runs hInit
   apply runsV2_step
@@ -292,8 +298,82 @@ theorem defaultOption_exec (cm : CallerMemory) (inner : MirTy)
   · exact stdlib_assign_local_ok rfl rfl rfl hRv
       (stdlib_writePlaceDestV2_local_imm rfl rfl rfl) rfl
   apply runsV2_done (out := .returned ⟨.optionVal none, cm⟩)
-  · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl hSpans
-      hNoRawOpt
+  · cases hDyn : tyHasDynV2 (.option inner) with
+    | false =>
+      exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl hSpans
+        hNoRawOpt hDyn
+    | true =>
+      have hTermStep :
+          evalStepV2 (stdlibProg (defaultOptionBody inner))
+              (stdlibState cm 0 1 [.immediate (some (.optionVal none))]) =
+            evalTerminatorV2 (defaultOptionBody inner)
+              { statements := [.assign ⟨0, []⟩ (.aggregateOption 0 inner none)],
+                terminator := .return_ }
+              (frameV2 0 0 1 [.immediate (some (.optionVal none))])
+              (entryMemoryWithCaller cm) cm .unwind true false :=
+        evalStepV2_term (p := stdlibProg (defaultOptionBody inner))
+          (body := defaultOptionBody inner) rfl rfl rfl rfl rfl
+      have hNoRo :
+          hasEscapingRodataPtr cm (entryMemoryWithCaller cm)
+            (.option inner) (.optionVal none) = false :=
+        hasEscapingRodataPtr_false_of_allocations_eq rfl _ _
+      have hSpansVT :
+          valueAccessSpansWithVTables (defaultOptionBody inner).vtables
+            (entryMemoryWithCaller cm) (.option inner) (.optionVal none) = [] := by
+        unfold valueAccessSpansWithVTables
+        rw [hDyn, ite_false_of (c := ((!true) = true)) (fun h => Bool.noConfusion h),
+          hNestedNil]
+        rfl
+      have hRetCheck :
+          (!refsStayInCallerMem cm (.option inner) (.optionVal none) ||
+            !(if !tyHasDynV2 (.option inner) then
+                refsValidInMem (entryMemoryWithCaller cm) (.option inner)
+                  (.optionVal none)
+              else
+                refsValidInMemWithVTables (defaultOptionBody inner).vtables
+                  (entryMemoryWithCaller cm) (.option inner)
+                  (.optionVal none)) ||
+            !spansPairwiseDisjoint
+              (if !tyHasDynV2 (.option inner) then
+                 valueAccessSpans (entryMemoryWithCaller cm) (.option inner)
+                   (.optionVal none)
+               else
+                 valueAccessSpansWithVTables (defaultOptionBody inner).vtables
+                   (entryMemoryWithCaller cm) (.option inner)
+                   (.optionVal none))) = false := by
+        rw [hDyn, ite_bool_false (rfl : (!true) = false),
+          ite_bool_false (rfl : (!true) = false), hSpansVT]
+        rfl
+      rw [hTermStep]
+      unfold evalTerminatorV2
+      dsimp only [frameV2]
+      change (if hasEscapingRodataPtr cm (entryMemoryWithCaller cm)
+            (.option inner) (.optionVal none) = true then
+          StepResult.fault .unsupported
+        else if (!refsStayInCallerMem cm (.option inner) (.optionVal none) ||
+            !(if !tyHasDynV2 (.option inner) then
+                refsValidInMem (entryMemoryWithCaller cm) (.option inner)
+                  (.optionVal none)
+              else
+                refsValidInMemWithVTables (defaultOptionBody inner).vtables
+                  (entryMemoryWithCaller cm) (.option inner)
+                  (.optionVal none)) ||
+            !spansPairwiseDisjoint
+              (if !tyHasDynV2 (.option inner) then
+                 valueAccessSpans (entryMemoryWithCaller cm) (.option inner)
+                   (.optionVal none)
+               else
+                 valueAccessSpansWithVTables (defaultOptionBody inner).vtables
+                   (entryMemoryWithCaller cm) (.option inner)
+                   (.optionVal none))) = true then
+          StepResult.fault .undefined
+        else
+          StepResult.done (TerminalOut.returned ⟨.optionVal none,
+            extractReturnMemoryV2 cm (entryMemoryWithCaller cm)
+              [.immediate (some (.optionVal none))]⟩)) =
+        .done (TerminalOut.returned ⟨.optionVal none, cm⟩)
+      rw [ite_bool_false hNoRo, ite_bool_false hRetCheck,
+        extractReturnMemoryV2_entryMemory, extractCallerMemory_entry cm hCM]
   · rfl
 
 /-- Profile v2 operational MIR model for `<(bool, u32) as Default>::default`

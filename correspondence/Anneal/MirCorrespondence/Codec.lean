@@ -216,6 +216,8 @@ mutual
     | float w =>
       change FloatWidth.beq w w = true
       cases w <;> rfl
+    | dynTrait tid => exact Nat.beq_refl tid
+    | dynMetadata tid => exact Nat.beq_refl tid
     | unsupported => rfl
 
   theorem MirTy.beqList_refl
@@ -368,6 +370,18 @@ mutual
       | float w₂ =>
         change FloatWidth.beq w₁ w₂ = true at h
         cases w₁ <;> cases w₂ <;> first | rfl | cases h
+      | _ => cases h
+    | dynTrait i₁ =>
+      cases b with
+      | dynTrait i₂ =>
+        change Nat.beq i₁ i₂ = true at h
+        rw [Nat.eq_of_beq_eq_true h]
+      | _ => cases h
+    | dynMetadata i₁ =>
+      cases b with
+      | dynMetadata i₂ =>
+        change Nat.beq i₁ i₂ = true at h
+        rw [Nat.eq_of_beq_eq_true h]
       | _ => cases h
     | unsupported => cases b <;> first | rfl | cases h
 
@@ -833,6 +847,14 @@ mutual
       dsimp only [collectTy]
       exact ⟨subTable_insertTy (.float w) acc,
         fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | dynTrait tid =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.dynTrait tid) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | dynMetadata tid =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.dynMetadata tid) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
 
   theorem collectTyList_spec (acc : List MirTy) (tys : List MirTy) :
       SubTable acc (collectTyList acc tys) ∧
@@ -1280,6 +1302,15 @@ theorem collectTerminator_spec (acc : List MirTy) (term : TerminatorKind) :
     dsimp only [encodeTerminator, decodeTerminator]
     rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
     rfl
+  | vtableCall tid slot args dst t u =>
+    let ⟨h_sub₁, h_dec₁⟩ := foldl_collect_mapOption_spec collectOperand
+      encodeOperand decodeOperand collectOperand_spec acc args
+    let ⟨h_sub₂, h_dec₂⟩ :=
+      collectPlace_spec (args.foldl collectOperand acc) dst
+    refine ⟨SubTable.trans h_sub₁ h_sub₂, fun ts h_s => ?_⟩
+    dsimp only [encodeTerminator, decodeTerminator]
+    rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
+    rfl
   | drop place t u =>
     let ⟨h_sub, h_dec⟩ := collectPlace_spec acc place
     refine ⟨h_sub, fun ts h_s => ?_⟩
@@ -1302,20 +1333,53 @@ theorem collectBasicBlock_spec (acc : List MirTy) (bb : BasicBlock) :
     rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
     rfl
 
+theorem collectVTableDesc_spec (acc : List MirTy) (vt : VTableDesc) :
+    SubTable acc (collectTy acc vt.concreteTy) ∧
+    (∀ ts, SubTable (collectTy acc vt.concreteTy) ts →
+      decodeVTableDesc ts (encodeVTableDesc ts vt) = some vt) := by
+  cases vt with
+  | mk traitId concreteTy size alignLog2 methods =>
+    let ⟨h_sub, h_dec⟩ := collectTy_spec acc concreteTy
+    refine ⟨h_sub, fun ts h_s => ?_⟩
+    dsimp only [encodeVTableDesc, decodeVTableDesc]
+    rw [h_dec ts h_s]
+    rfl
+
+theorem collectVTables_spec (acc : List MirTy) (vts : List VTableDesc) :
+    SubTable acc (collectVTables acc vts) ∧
+    (∀ ts, SubTable (collectVTables acc vts) ts →
+      mapOption (decodeVTableDesc ts) (vts.map (encodeVTableDesc ts)) = some vts) := by
+  revert acc
+  induction vts with
+  | nil =>
+    intro acc
+    exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
+  | cons vt rest ih =>
+    intro acc
+    let ⟨h_sub₁, h_dec₁⟩ := collectVTableDesc_spec acc vt
+    let ⟨h_sub₂, h_dec₂⟩ := ih (collectTy acc vt.concreteTy)
+    refine ⟨SubTable.trans h_sub₁ h_sub₂, fun ts h_s => ?_⟩
+    dsimp only [List.map, mapOption]
+    rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
+    rfl
+
 theorem collectBody_spec (acc : List MirTy) (b : Body) :
     SubTable acc (collectBody acc b) ∧
     (∀ ts, SubTable (collectBody acc b) ts →
       decodeBody ts (encodeBody ts b) = some b) := by
   cases b with
-  | mk argCount locals bbs isUnsafe identity isExternal abi =>
+  | mk argCount locals bbs isUnsafe identity isExternal abi vtables =>
     let ⟨h_sub₁, h_dec₁⟩ := collectTyList_spec acc locals
     let ⟨h_sub₂, h_dec₂⟩ := foldl_collect_mapOption_spec collectBasicBlock
       encodeBasicBlock decodeBasicBlock collectBasicBlock_spec
       (collectTyList acc locals) bbs
-    refine ⟨SubTable.trans h_sub₁ h_sub₂, fun ts h_s => ?_⟩
+    let ⟨h_sub₃, h_dec₃⟩ := collectVTables_spec
+      (bbs.foldl collectBasicBlock (collectTyList acc locals)) vtables
+    refine ⟨SubTable.trans (SubTable.trans h_sub₁ h_sub₂) h_sub₃, fun ts h_s => ?_⟩
     dsimp only [encodeBody, decodeBody]
-    rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
-    rfl
+    rw [h_dec₁ ts (SubTable.trans h_sub₂ (SubTable.trans h_sub₃ h_s)),
+      h_dec₂ ts (SubTable.trans h_sub₃ h_s),
+      h_dec₃ ts h_s]
 
 /-- Unconditional global anti-laundering theorem: every `p : Program` with
 inline `MirTy` round-trips through `encodeProg` and `decodeProg` with zero
@@ -1325,11 +1389,16 @@ theorem decodeProg_encodeProg_base : DecodeProgEncodeProgClaim := by
   intro p
   cases p with
   | mk bodies entryDefId pointerWidthBits mirProfileVersion scope
-      overflowChecks panicStrategy hasLocalPanicHandler =>
+      overflowChecks panicStrategy hasLocalPanicHandler vtables =>
     dsimp only [encodeProg, decodeProg, collectProgTypes]
-    let ⟨_, h_dec⟩ := foldl_collect_mapOption_spec collectBody
+    let ⟨_, h_dec₁⟩ := foldl_collect_mapOption_spec collectBody
       encodeBody decodeBody collectBody_spec [] bodies
-    rw [h_dec (bodies.foldl collectBody []) (SubTable.refl _)]
+    let ⟨_, h_dec₂⟩ :=
+      collectVTables_spec (bodies.foldl collectBody []) vtables
+    rw [h_dec₁ (collectVTables (bodies.foldl collectBody []) vtables)
+        (collectVTables_spec (bodies.foldl collectBody []) vtables).1,
+      h_dec₂ (collectVTables (bodies.foldl collectBody []) vtables)
+        (SubTable.refl _)]
     rfl
 
 mutual
@@ -1427,6 +1496,12 @@ mutual
     | float w =>
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy (.float w) acc h
+    | dynTrait tid =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.dynTrait tid) acc h
+    | dynMetadata tid =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.dynMetadata tid) acc h
 
   theorem collectTyList_canonical (acc : List MirTy) (tys : List MirTy)
       (h : typesAreCanonical acc = true) :
@@ -1524,7 +1599,7 @@ theorem collectTerminator_canonical (acc : List MirTy) (term : TerminatorKind)
   | switchInt d _ | assert d _ _ _ _ => exact collectOperand_canonical acc d h
   | drop place _ _ => exact collectPlace_canonical acc place h
   | call _ args dst _ _ | coreCall _ args dst _ _ | callNe _ args dst _ _
-  | callVia _ _ args dst _ _ =>
+  | callVia _ _ args dst _ _ | vtableCall _ _ args dst _ _ =>
     exact collectPlace_canonical (args.foldl collectOperand acc) dst
       (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
         collectOperand_canonical args h)
@@ -1543,12 +1618,25 @@ theorem collectBasicBlock_canonical (acc : List MirTy) (bb : BasicBlock)
     (foldl_preserve (fun ts => typesAreCanonical ts = true) collectStmt
       collectStmt_canonical bb.statements h)
 
+theorem collectVTables_canonical (acc : List MirTy) (vts : List VTableDesc)
+    (h : typesAreCanonical acc = true) :
+    typesAreCanonical (collectVTables acc vts) = true := by
+  revert acc h
+  induction vts with
+  | nil => intro acc h; exact h
+  | cons vt rest ih =>
+    intro acc h
+    exact ih (collectTy acc vt.concreteTy) (collectTy_canonical acc vt.concreteTy h)
+
 theorem collectBody_canonical (acc : List MirTy) (b : Body)
     (h : typesAreCanonical acc = true) :
     typesAreCanonical (collectBody acc b) = true :=
-  foldl_preserve (fun ts => typesAreCanonical ts = true) collectBasicBlock
-    collectBasicBlock_canonical b.basicBlocks
-    (collectTyList_canonical acc b.locals h)
+  collectVTables_canonical
+    (b.basicBlocks.foldl collectBasicBlock (collectTyList acc b.locals))
+    b.vtables
+    (foldl_preserve (fun ts => typesAreCanonical ts = true) collectBasicBlock
+      collectBasicBlock_canonical b.basicBlocks
+      (collectTyList_canonical acc b.locals h))
 
 /-- Canonical type deduplication theorem: for every `p : Program`,
 `(encodeProg p).types` contains no duplicate `MirTy` entries, guaranteeing
@@ -1556,7 +1644,8 @@ that nominal `TyId` equality in `lean-miri` (`assertSameType`,
 `assertRvalueLayout`) agrees with structural `MirTy` equality. -/
 theorem encodeProg_types_canonical_base : EncodeProgTypesCanonicalClaim :=
   fun p =>
-    foldl_preserve (fun ts => typesAreCanonical ts = true) collectBody
-      collectBody_canonical p.bodies rfl
+    collectVTables_canonical (p.bodies.foldl collectBody []) p.vtables
+      (foldl_preserve (fun ts => typesAreCanonical ts = true) collectBody
+        collectBody_canonical p.bodies rfl)
 
 end Anneal.MirCorrespondence

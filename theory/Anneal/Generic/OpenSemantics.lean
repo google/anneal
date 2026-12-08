@@ -652,7 +652,7 @@ noncomputable def checkValAgainstSpec (v : Val) (spec : TypeLayoutSpec) :
         | _, _, _, _ => false
     | .tuple _ | .slicePtr _ _ | .rangeTo _ | .rangeFrom _
     | .array _ | .optionVal _ | .range _ _ | .vec _ _ _ | .boxPtr _ _
-    | .adtVal _ _ =>
+    | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ =>
         false
 
 /-- Check a `Val` against an optional `TypeLayoutSpec`. -/

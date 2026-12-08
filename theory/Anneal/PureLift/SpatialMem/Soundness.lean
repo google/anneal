@@ -2431,7 +2431,7 @@ theorem unitCanonicalZstCodec_lawful :
     | scalar _ | ptr _ | bool _ | char _ | ordering _ | enumVal _ _
     | tuple _ | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
     | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | bytes _ | adtVal _ _ =>
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
       nomatch hDec
   · intro bs _ hLen _ _ _
     cases bs with

@@ -33,11 +33,13 @@ not elaborate against any other body. -/
 theorem checkValV2_ref_ptr_inv {reqMut : Mutability} {pt : MirTy}
     {hNonSlice : ∀ elem, pt ≠ .slice elem} {v : Val}
     (h : checkValV2 v (.ref reqMut pt) = true)
-    (hNonStr : pt ≠ .str := by intro h; cases h) :
+    (hNonStr : pt ≠ .str := by intro h; cases h)
+    (hNonDyn : ∀ tid, pt ≠ .dynTrait tid := by intro _ h; cases h) :
     ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize := by
   cases pt with
   | slice elem => exact absurd rfl (hNonSlice elem)
   | str => exact absurd rfl hNonStr
+  | dynTrait tid => exact absurd rfl (hNonDyn tid)
   | _ =>
     cases v with
     | ptr p =>
@@ -91,7 +93,7 @@ theorem tag_val_args_inv {body : Body} {q : Query}
     (hValid : ValidEntryArgsV2 body q) :
     ∃ x y : Nat, q.args = [.enumVal tagE x, .enumVal tagE y] ∧
       (x = 0 ∨ x = 1) ∧ (y = 0 ∨ y = 1) := by
-  let ⟨_, hArgs, _, _, _⟩ := hValid
+  let ⟨_, hArgs, _⟩ := hValid
   change checkArgsMatchV2 q.args ((body.locals.drop 1).take body.argumentCount) = true at hArgs
   rw [hParams] at hArgs
   let ⟨v0, v1, hList, hV0, hV1⟩ := checkArgsMatchV2_pair_inv hArgs
@@ -586,7 +588,7 @@ theorem eq_correct (q : Query) (hValid : ValidEntryArgsV2 Captured.body_1 q) :
     WellFormedV2 (entryProgForBody Captured.program 1) q := by
   rcases tag_ref_args_inv (body := Captured.body_1) rfl hValid with
     ⟨pa, pb, hList, hV0, hV1, hRA, hRB⟩
-  let ⟨hCM, _, _, _, _⟩ := hValid
+  let ⟨hCM, _, _⟩ := hValid
   rcases tag_load_of_refValid hRA with ⟨ida, va, hPaId, hLoadA, hva⟩
   rcases tag_load_of_refValid hRB with ⟨idb, vb, hPbId, hLoadB, hvb⟩
   have hIdx : ∀ {v : Val}, (v = .enumVal tagE 0 ∨ v = .enumVal tagE 1) →
@@ -619,7 +621,7 @@ theorem fake_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Captured.body_0 q
     WellFormedV2 (entryProgForBody Captured.program 0) q := by
   rcases tag_ref_args_inv (body := Captured.body_0) rfl hValid with
     ⟨pa, pb, hList, _, _, _, _⟩
-  let ⟨hCM, _, _, _, _⟩ := hValid
+  let ⟨hCM, _, _⟩ := hValid
   have hB0 : Trusted.MirSemantics.getElem? (entryProgForBody Captured.program 0).bodies 0 =
       some Captured.body_0 := rfl
   have hInit : initStateV2 (entryProgForBody Captured.program 0) q =
@@ -711,7 +713,7 @@ theorem fake_caller_correct (k : Nat) (id : String)
       rw [hBk]
       dsimp only [fcBody, Captured.body_2, Captured.Shard_000.body_2, attachCallers,
         Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
-        resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2]
+        resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2, refValidInMemWithVTables]
       rw [ite_bool_false]; rotate_left; rfl
       rw [ite_bool_false]; rotate_left; decide
       rw [hRA]
@@ -729,7 +731,7 @@ theorem fake_caller_correct (k : Nat) (id : String)
       rw [hBk]
       dsimp only [fcBody, Captured.body_2, Captured.Shard_000.body_2, attachCallers,
         Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
-        resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2]
+        resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2, refValidInMemWithVTables]
       rw [ite_bool_false]; rotate_left; rfl
       rw [ite_bool_false]; rotate_left; decide
       rw [hRB]
@@ -879,7 +881,7 @@ theorem tag_ne_correct (q : Query) (hValid : ValidEntryArgsV2 Captured.body_20 q
         (TerminalOut.returned ⟨.bool (!(Nat.beq x y)), q.callerMem⟩)
     | _ => False := by
   rcases tag_val_args_inv (body := Captured.body_20) rfl hValid with ⟨x, y, hList, hx, hy⟩
-  let ⟨hCM, _, _, _, _⟩ := hValid
+  let ⟨hCM, _, _⟩ := hValid
   have hInit : initStateV2 (entryProgForBody Captured.program 20) q =
       .ok (stateV2 (frameV2 20 0 0 (initLocalsLoop Captured.body_20 q.args 0 Captured.body_20.locals))
         q.callerMem (entryMemoryWithCaller q.callerMem)) :=
@@ -917,7 +919,7 @@ theorem tag_ne_correct (q : Query) (hValid : ValidEntryArgsV2 Captured.body_20 q
     refine runsV2_step (ne_stmt rfl rfl (by
       dsimp only [evalStatementV2, resolvePlaceDestV2, resolveIndexProjsV2,
         consResolvedProjV2, placeStaticTyV2, stepProjectedTyV2, placeProjectedTyV2,
-        evalRvalueV2, evalRefRvalueV2, neBody, Captured.Shard_001.body_0,
+        evalRvalueV2, evalRefRvalueV2, refValidInMemWithVTables, neBody, Captured.Shard_001.body_0,
         Trusted.MirSemantics.getElem?]
       rw [promote_tag (by rfl) (by rfl) (by rfl) hLt0 hx]
       repeat (first | (rw [ite_bool_false]; rotate_left; first | rfl | decide) | dsimp only)
@@ -930,7 +932,7 @@ theorem tag_ne_correct (q : Query) (hValid : ValidEntryArgsV2 Captured.body_20 q
     refine runsV2_step (ne_stmt rfl rfl (by
       dsimp only [evalStatementV2, resolvePlaceDestV2, resolveIndexProjsV2,
         consResolvedProjV2, placeStaticTyV2, stepProjectedTyV2, placeProjectedTyV2,
-        evalRvalueV2, evalRefRvalueV2, neBody, Captured.Shard_001.body_0,
+        evalRvalueV2, evalRefRvalueV2, refValidInMemWithVTables, neBody, Captured.Shard_001.body_0,
         Trusted.MirSemantics.getElem?]
       rw [promote_tag (mem := ⟨(entryMemoryWithCaller q.callerMem).nextAllocId + 1,
         (entryMemoryWithCaller q.callerMem).allocations ++

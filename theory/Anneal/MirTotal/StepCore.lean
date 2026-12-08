@@ -62,7 +62,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .int w1 s1 =>
         match b with
         | .int w2 s2 => intWidthBeqComp w1 w2 && boolBeqComp s1 s2
@@ -70,7 +70,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .unit =>
         match b with
         | .unit => true
@@ -78,7 +78,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .never =>
         match b with
         | .never => true
@@ -86,7 +86,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .char =>
         match b with
         | .char => true
@@ -94,7 +94,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .ordering =>
         match b with
         | .ordering => true
@@ -102,7 +102,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .enum e1 =>
         match b with
         | .enum e2 => enumTyBeqComp e1 e2
@@ -110,7 +110,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .tuple fs1 =>
         match b with
         | .tuple fs2 =>
@@ -125,7 +125,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .ref m1 p1 =>
         match b with
         | .ref m2 p2 => mutabilityBeqComp m1 m2 && ih p1 p2
@@ -133,7 +133,7 @@ exceeds `fuel`. -/
         | .tuple _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .rawPtr m1 p1 =>
         match b with
         | .rawPtr m2 p2 => mutabilityBeqComp m1 m2 && ih p1 p2
@@ -141,7 +141,7 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .slice p1 =>
         match b with
         | .slice p2 => ih p1 p2
@@ -150,7 +150,7 @@ exceeds `fuel`. -/
         | .rangeTo _
         | .rangeFrom _ | .unsupported | .option _ | .range _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .str =>
         match b with
         | .str => true
@@ -159,7 +159,7 @@ exceeds `fuel`. -/
         | .vec _ | .box _
         | .rangeFrom _ | .unsupported | .option _ | .range _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .vec p1 =>
         match b with
         | .vec p2 => ih p1 p2
@@ -167,7 +167,7 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .box _
         | .rangeTo _ | .rangeFrom _ | .unsupported | .array _ _ | .option _ | .range _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .box p1 =>
         match b with
         | .box p2 => ih p1 p2
@@ -175,7 +175,7 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _
         | .rangeTo _ | .rangeFrom _ | .unsupported | .option _ | .range _ | .array _ _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .array p1 n1 =>
         match b with
         | .array p2 n2 => Nat.beq n1 n2 && ih p1 p2
@@ -183,7 +183,7 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .rangeTo _
         | .rangeFrom _ | .range _ | .option _ | .unsupported | .box _ | .vec _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .rangeTo p1 =>
         match b with
         | .rangeTo p2 => ih p1 p2
@@ -191,14 +191,14 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _
         | .box _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .rangeFrom p1 =>
         match b with
         | .rangeFrom p2 => ih p1 p2
         | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .rangeTo _
         | .range _ | .option _ | .unsupported | .box _ | .vec _ | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .range p1 =>
         match b with
         | .range p2 => ih p1 p2
@@ -206,14 +206,14 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _
         | .rangeTo _
         | .rangeFrom _ | .option _ | .unsupported | .array _ _ | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .option p1 =>
         match b with
         | .option p2 => ih p1 p2
         | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .rangeTo _
         | .rangeFrom _ | .range _ | .unsupported | .array _ _ | .box _ | .vec _ | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .struct_ l1 fs1 =>
         match b with
         | .struct_ l2 fs2 =>
@@ -229,10 +229,10 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
         | .rangeTo _ | .rangeFrom _
         | .range _ | .option _ | .box _ | .vec _ | .unsupported
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       -- Self-recursive structs are Profile v2 only; this mirror conservatively
       -- treats them as unequal.
-      | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false
+      | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false
       | .unsupported =>
         match b with
         | .unsupported => true
@@ -240,7 +240,7 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _
         | .array _ _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ => false)
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ => false)
     fuel
 
 /-! ## `tyEq`-Parameterized Value Encoding and Indirect Stores -/
@@ -312,18 +312,24 @@ theorem encodeValBy_eq (tyEq : MirTy → MirTy → Bool)
     | int w _ =>
       cases v with
       | scalar _ => dsimp only; rw [byteSizeComp_eq, encodeUIntComp_eq]
-      | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-      | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | vec _ _ _ | boxPtr _ _
+      | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
+      | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _
+      | bytes _ | adtVal _ _ => rfl
     | char =>
       cases v with
       | char _ => dsimp only; rw [encodeUIntComp_eq]
-      | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | bool _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
+      | scalar _ | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | vec _ _ _
+      | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
+      | optionVal _ | bool _ | ordering _ | unit | enumVal _ _ | tuple _
+      | array _ | bytes _ | adtVal _ _ => rfl
     | ordering =>
       cases v with
       | ordering ord => dsimp only; rw [encodeUIntComp_eq]; cases ord <;> rfl
-      | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | bool _ | char _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
+      | scalar _ | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | vec _ _ _
+      | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
+      | optionVal _ | bool _ | char _ | unit | enumVal _ _ | tuple _ | array _
+      | bytes _ | adtVal _ _ => rfl
     | enum ety =>
       cases v with
       | enumVal _ variant =>
@@ -336,8 +342,10 @@ theorem encodeValBy_eq (tyEq : MirTy → MirTy → Bool)
           cases Trusted.MirSemantics.getElem? ety.discriminants variant with
           | none => rfl
           | some disc => dsimp only; rw [encodeUIntComp_eq]
-      | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | bool _ | char _ | ordering _ | unit | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
+      | scalar _ | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | vec _ _ _
+      | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
+      | optionVal _ | bool _ | char _ | ordering _ | unit | tuple _ | array _
+      | bytes _ | adtVal _ _ => rfl
     | tuple fs =>
       cases fs with
       | nil => rfl
@@ -367,27 +375,30 @@ theorem encodeValBy_eq (tyEq : MirTy → MirTy → Bool)
                           cases vr2 with
                           | nil => dsimp only; rw [byteSizeComp_eq, encodeUIntComp_eq]
                           | cons _ _ => rfl
-                        | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _
+                        | scalar _ | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _
+                        | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _
                         | range _ _ | optionVal _ | char _ | ordering _ | unit
                         | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
-                    | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
+                    | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | vec _ _ _
+                    | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
                     | optionVal _ | bool _ | char _ | ordering _ | unit | enumVal _ _
                     | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
-                | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
+                | scalar _ | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | vec _ _ _
+                | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
                 | optionVal _ | bool _ | char _ | ordering _ | unit | enumVal _ _
                 | array _ | bytes _ | adtVal _ _ => rfl
             | int _ _ | char | ordering | unit | never | enum _ | tuple _
             | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
             | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
             | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-            | nonZero _ _ | float _ => rfl
+            | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ => rfl
         | bool | char | ordering | unit | never | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _ | rangeFrom _
         | range _ | option _ | unsupported | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ => rfl
+        | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ => rfl
     | bool | unit | never | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _
     | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-    | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ => cases v <;> rfl
+    | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ => cases v <;> rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.storeIndirect` parameterized by
 `tyEq`. -/
@@ -602,7 +613,7 @@ theorem evalDiscriminantOfValComp_eq (ety : EnumTy) (optVal : Option Val)
         cases Trusted.MirSemantics.getElem? ety.discriminants 0 <;>
           first | rfl | (dsimp only; rw [truncateBitsComp_eq])
       | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | bool _ | char _ | ordering _ | unit | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
+      | optionVal _ | bool _ | char _ | ordering _ | unit | tuple _ | array _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
   | scalar _ _ =>
     cases optVal with
     | none => rfl
@@ -614,7 +625,7 @@ theorem evalDiscriminantOfValComp_eq (ety : EnumTy) (optVal : Option Val)
         cases Trusted.MirSemantics.getElem? ety.discriminants var <;>
           first | rfl | (dsimp only; rw [truncateBitsComp_eq])
       | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | bool _ | char _ | ordering _ | unit | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
+      | optionVal _ | bool _ | char _ | ordering _ | unit | tuple _ | array _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
 
 /-- Computable mirror of
 `Trusted.MirSemantics.evalOrderingDiscriminantOfVal`. -/
@@ -835,7 +846,7 @@ theorem evalRvalueBy_eq (tyEq : MirTy → MirTy → Bool)
             | bool | int _ _ | char | unit | never | tuple _ | ref _ _ | rawPtr _ _
             | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
             | range _ | option _ | unsupported | struct_ _ _
-            | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ => rfl
+            | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ => rfl
   | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _ | aggregateTuple _
   | aggregateArray _ _ | repeat_ _ _ _ | aggregateRangeTo _
   | aggregateRangeFrom _ | aggregateRange _ _ _ | aggregateOption _ _ _
@@ -1217,7 +1228,8 @@ theorem evalAssertFailureComp_eq (msg : AssertKind)
       | _ => .fault .unsupported
   | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
   | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _
-  | .callVia _ _ _ _ _ _ | .drop _ _ _ | .unsupported =>
+  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .drop _ _ _
+  | .unsupported =>
     .fault .unsupported
 
 /-- Agreement between `evalTerminatorComp` and `evalTerminator`. -/
@@ -1233,7 +1245,7 @@ theorem evalTerminatorComp_eq (body : Body) (bb : BasicBlock)
   cases bb.terminator with
   | goto _ | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | drop _ _ _ => rfl
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ => rfl
   | assert cond expected _ _ _ =>
     dsimp only
     rw [evalPrimitiveOperandComp_eq]
@@ -1250,7 +1262,8 @@ theorem evalTerminatorComp_eq (body : Body) (bb : BasicBlock)
             cases b == expected with
             | true => rfl
             | false => rfl
-          | scalar _ | char _ | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _
+          | scalar _ | char _ | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _
+          | rangeTo _ | rangeFrom _
           | ordering _ | unit | enumVal _ _ | tuple _ | bytes _ | array _
           | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _
           | adtVal _ _ => rfl
@@ -1301,7 +1314,7 @@ theorem evalTerminatorComp_eq (body : Body) (bb : BasicBlock)
             rw [evalCharSwitchBranchesComp_eq]
             cases evalCharSwitchBranches c targets.otherwise targets.branches <;> rfl
           | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-          | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ =>
+          | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
             dsimp only
             cases targets.branches <;> rfl
 
@@ -1549,7 +1562,7 @@ theorem callsAdmittedBy_eq (tyEq : MirTy → MirTy → Bool)
   cases bb.terminator with
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
   | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | drop _ _ _
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
   | unsupported => rfl
   | call callee args dst target unwind =>
     dsimp only
@@ -1939,7 +1952,7 @@ theorem discriminantTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
           | bool | int _ _ | char | unit | never | tuple _ | ref _ _ | rawPtr _ _
           | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
           | range _ | option _ | unsupported | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ => rfl
+          | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.castTypesValid` parameterized by
 `tyEq`. -/
@@ -2186,7 +2199,7 @@ theorem assertConditionTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | constant c => exact hTyEq c.ty .bool
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
   | call _ _ _ _ _ | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.checkArgsMatch` parameterized by
 `tyEq`. -/
@@ -2647,7 +2660,7 @@ theorem evalMirStepBy_eq (tyEq : MirTy → MirTy → Bool)
                   rest s.mem s.callerMem
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
             | drop _ _ _ | unsupported =>
               dsimp only
               rw [attachCallersComp_eq,

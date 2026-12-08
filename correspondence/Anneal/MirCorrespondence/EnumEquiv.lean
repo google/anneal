@@ -669,7 +669,7 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
   cases ty with
   | unit | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _
   | array _ _ | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
     cases lit <;> rfl
   | char =>
     cases lit with
@@ -859,7 +859,7 @@ theorem checkRefVal_eq (v : Val) (ty : MirTy) :
     checkRefVal v ty = checkVal v ty := by
   cases v with
   | unit | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-  | bytes _ | adtVal _ _
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _
   | array _ | ordering _ =>
     cases ty <;> rfl
   | bool b => cases ty <;> cases b <;> rfl
@@ -888,7 +888,7 @@ theorem checkRefVal_eq (v : Val) (ty : MirTy) :
       | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
       | adtEnum _ _ | nonZero _ _ | float _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-      | unsupported =>
+      | dynTrait _ | dynMetadata _ | unsupported =>
         dsimp only [checkRefVal, checkVal, Val.ty?]
         cases (ScalarVal.wf ⟨vw, vs, vbits⟩) <;> rfl
       | int w s =>
@@ -1320,7 +1320,7 @@ theorem checkVal_eq_true_inv {v : Val} {ty : MirTy}
       ⟨w, s, bits, b, h_ty, rfl, h_tr⟩)))))
   | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | array _
   | range _ _ | optionVal _
-  | bytes _ | adtVal _ _ => cases h
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h
 
 theorem checkVal_int_inv {v : Val} {w : IntWidth} {s : Bool}
     (h : checkVal v (.int w s) = true) :
@@ -1816,6 +1816,10 @@ private theorem refBody_stmts_all_eq {ts : List MirTy} {rbody : RefBody}
     | none => rw [h_bbs] at h_dec; cases h_dec
     | some bbs =>
       rw [h_bbs] at h_dec
+      cases h_vts : mapOption (decodeVTableDesc ts) rbody.vtables with
+      | none => rw [h_vts] at h_dec; cases h_dec
+      | some vts =>
+      rw [h_vts] at h_dec
       injection h_dec with h_b
       subst h_b
       have h_all_st : ∀ (rsts : List RefStatementKind)
@@ -2719,7 +2723,7 @@ private theorem refAssertBbOk_eq {ts localTys : List MirTy}
       dsimp only [refAssertBbOk, assertBbOk]; rw [h_rt, ← h]
   | call _ rargs rdst _ _ | sysrootCall _ rargs rdst _ _
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
     rw [h_rt] at h_term_dec
     dsimp only [decodeTerminator, optMap2] at h_term_dec
     cases h_a : mapOption (decodeOperand ts) rargs with
@@ -2785,8 +2789,12 @@ theorem refAssertConditionTypesValid_eq {ts : List MirTy} {rbody : RefBody}
       | none => rw [h_rb] at h_dec; cases h_dec
       | some _ =>
         rw [h_rb] at h_dec
-        injection h_dec with h_b_eq
-        rw [← h_b_eq]
+        cases h_vts : mapOption (decodeVTableDesc ts) rbody.vtables with
+        | none => rw [h_vts] at h_dec; cases h_dec
+        | some _ =>
+          rw [h_vts] at h_dec
+          injection h_dec with h_b_eq
+          rw [← h_b_eq]
   change rbody.basicBlocks.all (refAssertBbOk ts body.locals) =
     body.basicBlocks.all (assertBbOk body.locals)
   have h_all : ∀ (rbbs : List RefBasicBlock) (bbs : List BasicBlock),

@@ -151,7 +151,7 @@ theorem WlpNextV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
             | none => exact True.intro
             | some calleeBody =>
               dsimp only
-              cases bodyCallAdmittedV2 calleeBody with
+              cases bodyCallAdmittedWithProgramV2 p calleeBody with
               | false => exact True.intro
               | true =>
                 cases Trusted.MirSemantics.getElem? calleeBody.locals 0 with
@@ -179,10 +179,19 @@ theorem WlpNextV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
                                 (paramTysV2 calleeBody)) with
                           | true => exact True.intro
                           | false =>
-                            cases (!refsValidInMemList r.2.2 (paramTysV2 calleeBody)
-                                (argValues r.1) ||
-                              !spansPairwiseDisjoint (valueAccessSpansList r.2.2
-                                (paramTysV2 calleeBody) (argValues r.1))) with
+                            cases (!(if !tyListHasDynV2 (paramTysV2 calleeBody) then
+                                  refsValidInMemList r.2.2 (paramTysV2 calleeBody)
+                                    (argValues r.1)
+                                else
+                                  refsValidInMemListWithVTables p.vtables r.2.2
+                                    (paramTysV2 calleeBody) (argValues r.1)) ||
+                              !spansPairwiseDisjoint
+                                (if !tyListHasDynV2 (paramTysV2 calleeBody) then
+                                  valueAccessSpansList r.2.2 (paramTysV2 calleeBody)
+                                    (argValues r.1)
+                                else
+                                  valueAccessSpansListWithVTables p.vtables r.2.2
+                                    (paramTysV2 calleeBody) (argValues r.1))) with
                             | true => exact True.intro
                             | false => exact hK'
 
@@ -739,22 +748,24 @@ theorem rvEff {tg : LocalId → TagV2} {W : PtrVal → Prop} {n0 : Nat}
     {bases : Nat → PtrVal} {bl : List MirTy} {l : List LocalSlot}
     {m : MemoryState}
     {ty : MirTy} {rv : Rvalue} {v : Val} {l1 : List LocalSlot}
-    {m1 : MemoryState} (hL : LInv tg W n0 bases l) (hF : FreshV2 m)
+    {m1 : MemoryState} {vtables : List VTableDesc}
+    (hL : LInv tg W n0 bases l) (hF : FreshV2 m)
     (hn : n0 ≤ m.nextAllocId) (hOk : RvOkE tg rv = true)
-    (h : evalRvalueV2 bl l m ty rv = .ok (v, l1, m1)) :
+    (h : evalRvalueV2 bl l m ty rv vtables = .ok (v, l1, m1)) :
     FreshStepV2 n0 m m1 ∧ LInv tg W n0 bases l1 ∧
       (∀ q, v = .ptr q → TagPred W n0 bases (rvTag tg rv) q) := by
   cases rv with
   | use o =>
-    let ⟨_, hO⟩ := Anneal.WlpInvV2.evalRvalueV2_use_inv h
+    let ⟨_, hO⟩ := Anneal.WlpInvV2.evalRvalueV2_use_inv
+      (h : evalRvalueV2 bl l m ty (.use o) [] = .ok (v, l1, m1))
     let ⟨hS, hL1, hT⟩ := opEff hL hF hOk hO
     exact ⟨hS, hL1, fun q hq => hT q (by rw [hq])⟩
   | binaryOp op a b =>
+    rw [evalRvalueV2_binaryOp_vtables] at h
     cases op with
     | offset => cases hOk
     | _ =>
-      let ⟨_, _, _, _, hA, hB, _⟩ :=
-        Anneal.WlpInvV2.evalRvalueV2_binaryOp_inv (fun hc => by cases hc) h
+      let ⟨_, _, _, _, hA, hB, _⟩ := Anneal.WlpInvV2.evalRvalueV2_binaryOp_inv (fun hc => by cases hc) h
       let ⟨_, hA'⟩ := Anneal.WlpInvV2.evalPrimitiveOperandV2_inv hA
       let ⟨_, hB'⟩ := Anneal.WlpInvV2.evalPrimitiveOperandV2_inv hB
       let ⟨hS1, hL1, _⟩ :=
@@ -769,6 +780,7 @@ theorem rvEff {tg : LocalId → TagV2} {W : PtrVal → Prop} {n0 : Nat}
       let ⟨hS, hL1, _⟩ := opEff hL hF hOk hE
       exact ⟨hS, hL1, fun _ _ => True.intro⟩
     | _ =>
+      rw [evalRvalueV2_unaryOp_vtables _ _ _ _ _ _ _ (fun hc => by cases hc)] at h
       let ⟨_, hA⟩ := evalRvalueV2_unaryOp_inv (fun hc => by cases hc) h
       let ⟨_, hA'⟩ := evalPrimitiveOperandV2_inv hA
       let ⟨hS, hL1, _⟩ := opEff hL hF hOk hA'
@@ -776,12 +788,14 @@ theorem rvEff {tg : LocalId → TagV2} {W : PtrVal → Prop} {n0 : Nat}
   | cast ck o cty =>
     cases ck with
     | intToInt =>
-      let ⟨_, _, hE⟩ := evalRvalueV2_cast_inv (Or.inl rfl) h
+      let ⟨_, _, hE⟩ := evalRvalueV2_cast_inv (Or.inl rfl)
+        (h : evalRvalueV2 bl l m ty (.cast .intToInt o cty) [] = .ok (v, l1, m1))
       let ⟨hS, hL1, _⟩ := opEff hL hF hOk hE
       exact ⟨hS, hL1, fun _ _ => True.intro⟩
     | _ => cases hOk
   | discriminant pl =>
-    let ⟨hl, hm⟩ := evalRvalueV2_discriminant_frame h
+    let ⟨hl, hm⟩ := evalRvalueV2_discriminant_frame
+      (h : evalRvalueV2 bl l m ty (.discriminant pl) [] = .ok (v, l1, m1))
     subst hl
     subst hm
     exact ⟨FreshStepV2.refl hF, hL, fun _ _ => True.intro⟩
@@ -790,7 +804,8 @@ theorem rvEff {tg : LocalId → TagV2} {W : PtrVal → Prop} {n0 : Nat}
     | mk j ps =>
       cases ps with
       | nil =>
-        let ⟨_, mp, hP, hv⟩ := Anneal.WlpInvV2.evalRvalueV2_ref_local h
+        let ⟨_, mp, hP, hv⟩ := Anneal.WlpInvV2.evalRvalueV2_ref_local
+          (h : evalRvalueV2 bl l m ty (.ref rm ⟨j, []⟩) [] = .ok (v, l1, m1))
         let ⟨hS, hL1, hA⟩ := promote_eff hL hF hn hOk hP
         refine ⟨hS, hL1, ?_⟩
         intro q hq
@@ -829,10 +844,12 @@ theorem rvEff {tg : LocalId → TagV2} {W : PtrVal → Prop} {n0 : Nat}
               | _ => intro hN; cases hN
         | _ => cases hOk
   | aggregateAdtEnum ety vi fs =>
-    let ⟨hS, hL1⟩ := adtEnum_eff hL hF hOk h
+    let ⟨hS, hL1⟩ := adtEnum_eff hL hF hOk
+      (h : evalRvalueV2 bl l m ty (.aggregateAdtEnum ety vi fs) [] = .ok (v, l1, m1))
     exact ⟨hS, hL1, fun _ _ => True.intro⟩
   | aggregateTuple fs =>
-    cases evalRvalueV2_aggregateTuple_inv h with
+    cases evalRvalueV2_aggregateTuple_inv
+      (h : evalRvalueV2 bl l m ty (.aggregateTuple fs) [] = .ok (v, l1, m1)) with
     | inl e =>
       let ⟨hl, hm⟩ := e
       subst hl
@@ -958,7 +975,7 @@ theorem derefStmtE {tg : LocalId → TagV2} {W : PtrVal → Prop}
       have hT := (hL k _ hz).1 pv rfl
       dsimp only
       cases hR : evalRvalueV2 body.locals f.locals m ty
-          (.use (.move ⟨j, []⟩)) with
+          (.use (.move ⟨j, []⟩)) body.vtables with
       | error e => exact True.intro
       | ok r =>
         cases r with
@@ -1059,7 +1076,7 @@ theorem stmtE {tg : LocalId → TagV2} {W : PtrVal → Prop}
           rw [show resolvePlaceDestV2 body.locals f.locals m ⟨k, []⟩ ty =
             .ok (.local k) from rfl]
           dsimp only
-          cases hR : evalRvalueV2 body.locals f.locals m ty rv with
+          cases hR : evalRvalueV2 body.locals f.locals m ty rv body.vtables with
           | error e => exact True.intro
           | ok r =>
             cases r with
@@ -1797,7 +1814,8 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
                 | some t =>
                   intro hOk
                   exact vecPush_core hE hL hM hOk
-    | memReplace _ | optionTake _
+    | memReplace _ | memSizeOfVal _ | memAlignOfVal _
+    | optionTake _ | optionUnwrap _ | tryBranchOption _
     | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
     | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
     | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _ | ptrCast _ =>

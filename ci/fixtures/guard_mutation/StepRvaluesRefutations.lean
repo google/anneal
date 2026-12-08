@@ -1176,4 +1176,53 @@ theorem refute_tb_address_of_ref_valid :
       .error .undefined :=
   rfl
 
+noncomputable def vtRvaluesDesc (tid : Nat) (reqMut : Bool) : VTableDesc := {
+  traitId := tid
+  concreteTy := .int .i32 false
+  size := 4
+  alignLog2 := 2
+  methods := [{ slotIdx := 0, callee := 0, requiresMut := reqMut }]
+}
+
+/-- Guard `step_v2_unsize_dyn_to_dyn_src_mut`: `.cast .unsize` from
+`&mut dyn Trait` to `&dyn Trait` rejects an invalid `&mut dyn Trait` pointing
+at an immutable `.shared` allocation. -/
+theorem refute_step_v2_unsize_dyn_to_dyn_src_mut :
+    let roAlloc : Allocation := {
+      allocId := 1
+      alignLog2 := 2
+      mutability := .shared
+      bytes := [.init 1, .init 0, .init 0, .init 0]
+      live := true
+    }
+    let roMem : MemoryState := { allocations := [roAlloc], nextAllocId := 2 }
+    evalRvalueV2
+      [.ref .shared (.dynTrait 0), .ref .mut (.dynTrait 0)]
+      [.immediate none, .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0))]
+      roMem
+      (.ref .shared (.dynTrait 0))
+      (.cast .unsize (.copy ⟨1, []⟩) (.ref .shared (.dynTrait 0)))
+      [vtRvaluesDesc 0 false] = .error .undefined :=
+  rfl
+
+/-- Guard `step_v2_unsize_raw_dyn_to_dyn_vtable`: `.cast .unsize` from
+`*mut dyn Trait` to `*const dyn Trait` rejects an out-of-bounds or
+trait-mismatched vtable id as `.undefined`. -/
+theorem refute_step_v2_unsize_raw_dyn_to_dyn_vtable :
+    evalRvalueV2
+      [.rawPtr .shared (.dynTrait 0), .rawPtr .mut (.dynTrait 0)]
+      [.immediate none, .immediate (some (.dynPtr ⟨none, 4, .isize⟩ 1))]
+      MemoryState.empty
+      (.rawPtr .shared (.dynTrait 0))
+      (.cast .unsize (.copy ⟨1, []⟩) (.rawPtr .shared (.dynTrait 0)))
+      [vtRvaluesDesc 0 false] = .error .undefined ∧
+    evalRvalueV2
+      [.rawPtr .shared (.dynTrait 0), .rawPtr .mut (.dynTrait 0)]
+      [.immediate none, .immediate (some (.dynPtr ⟨none, 4, .isize⟩ 0))]
+      MemoryState.empty
+      (.rawPtr .shared (.dynTrait 0))
+      (.cast .unsize (.copy ⟨1, []⟩) (.rawPtr .shared (.dynTrait 0)))
+      [vtRvaluesDesc 1 false] = .error .undefined :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

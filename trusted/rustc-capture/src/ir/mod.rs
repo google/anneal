@@ -33,7 +33,7 @@ pub use serialize::{
 };
 pub use terminators::{
     AbiKind, AssertKind, CallVia, CoreCallOp, SysrootNumKind, SysrootNumOp, Terminator,
-    UnwindAction, UnwindTerminateReason,
+    UnwindAction, UnwindTerminateReason, VTableDesc, VTableMethodEntry,
 };
 pub use types::{
     AdtEnumTy, AdtTagEncoding, ConstLit, EnumTagRepr, EnumTy, FloatWidth, IntTy, IntWidth,

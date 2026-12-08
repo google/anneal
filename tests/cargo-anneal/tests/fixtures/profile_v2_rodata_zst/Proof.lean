@@ -102,7 +102,7 @@ private theorem checkArgsMatchV2_unit_ref_inv {args : List Val}
         | isize => exact ⟨ptr, rfl, hW⟩
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _
-      | range _ _ | vec _ _ _ | adtVal _ _ => cases h
+      | range _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h
       | boxPtr _ o => cases o <;> cases h
       | optionVal o => cases o <;> cases h
 
@@ -193,14 +193,14 @@ private theorem body0_exec (q : Query)
         dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
           List.nil_append, entryProgForBody, Captured.program, Captured.body_0,
           evalStatementV2, resolvePlaceDestV2, placeStaticTyV2, evalRvalueV2,
-          evalRefRvalueV2, writePlaceDestV2, checkValV2,
+          evalRefRvalueV2, refValidInMemWithVTables, writePlaceDestV2, checkValV2,
           Trusted.MirSemantics.getElem?, Trusted.MirSemantics.setElem?]
         rw [hRefSh]
         rfl)
       apply execOutcomeStateV2_step (by
         dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
           List.nil_append, entryProgForBody, Captured.program, Captured.body_0,
-          evalTerminatorV2, evalArgOperandsV2, evalOperandToSlotV2,
+          evalTerminatorV2, execCoreCallOpWithVTablesOutcome, evalArgOperandsV2, evalOperandToSlotV2,
           Trusted.MirSemantics.getElem?]
         rw [readPlaceV2_move_local rfl rfl rfl rfl]
         dsimp only

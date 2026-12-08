@@ -43,7 +43,7 @@ and governed by
 
 | Category | Lean `Trusted.MirAst` Type | Rust Capture IR Enum | Lean Constructors | Rust Variants | Matched | Lean-Only | Capture-Only |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| MIR Types | [`MirTy`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`Ty`](../../trusted/rustc-capture/src/ir/types.rs) | 26 | 26 | 25 | 1 | 1 |
+| MIR Types | [`MirTy`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`Ty`](../../trusted/rustc-capture/src/ir/types.rs) | 28 | 28 | 27 | 1 | 1 |
 | Integer Widths | [`IntWidth`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`IntWidth`](../../trusted/rustc-capture/src/ir/types.rs) | 6 | 6 | 6 | 0 | 0 |
 | Float Widths | [`FloatWidth`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`FloatWidth`](../../trusted/rustc-capture/src/ir/types.rs) | 2 | 2 | 2 | 0 | 0 |
 | Enum Tag Representations | [`EnumTagRepr`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`EnumTagRepr`](../../trusted/rustc-capture/src/ir/types.rs) | 2 | 2 | 2 | 0 | 0 |
@@ -56,22 +56,22 @@ and governed by
 | Unary Operators | [`UnOp`](../../trusted/lean/Trusted/MirAst/Rvalues.lean) | [`UnOp`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 3 | 3 | 3 | 0 | 0 |
 | Cast Kinds | [`CastKind`](../../trusted/lean/Trusted/MirAst/Rvalues.lean) | [`CastKind`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 7 | 7 | 6 | 1 | 1 |
 | Statements | [`StatementKind`](../../trusted/lean/Trusted/MirAst/Statements.lean) | [`Statement`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 6 | 7 | 5 | 1 | 2 |
-| Terminators | [`TerminatorKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`Terminator`](../../trusted/rustc-capture/src/ir/terminators.rs) | 13 | 12 | 12 | 1 | 0 |
+| Terminators | [`TerminatorKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`Terminator`](../../trusted/rustc-capture/src/ir/terminators.rs) | 14 | 13 | 13 | 1 | 0 |
 | Assert Kinds | [`AssertKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`AssertKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 8 | 7 | 7 | 1 | 0 |
 | Unwind Actions | [`UnwindAction`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`UnwindAction`](../../trusted/rustc-capture/src/ir/terminators.rs) | 4 | 3 | 3 | 1 | 0 |
 | ABI Kinds | [`AbiKind`](../../trusted/lean/Trusted/MirAst/Body.lean) | [`AbiKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 3 | 3 | 3 | 0 | 0 |
-| Core Call Operations | [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs) | 96 | 96 | 96 | 0 | 0 |
+| Core Call Operations | [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs) | 97 | 97 | 97 | 0 | 0 |
 | Sysroot Numeric Call Kinds | [`SysrootNumKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`SysrootNumKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 6 | 6 | 6 | 0 | 0 |
 | Call Dispatch Modes | [`CallVia`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CallVia`](../../trusted/rustc-capture/src/ir/terminators.rs) | 3 | 3 | 3 | 0 | 0 |
-| **Total** | | | **247** | **245** | **239** | **8** | **6** |
+| **Total** | | | **251** | **249** | **243** | **8** | **6** |
 
 ## Types and Layouts
 
 ### MIR Types
 
-- Lean (26):
+- Lean (28):
   [`MirTy`](../../trusted/lean/Trusted/MirAst/Types.lean)
-- Rust capture IR (26):
+- Rust capture IR (28):
   [`Ty`](../../trusted/rustc-capture/src/ir/types.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -101,6 +101,8 @@ and governed by
 | `adtEnum` | `AdtEnum` | Captured & Modeled |
 | `nonZero` | `NonZero` | Captured & Modeled |
 | `float` | `Float` | Captured & Modeled |
+| `dynTrait` | `DynTrait` | Captured & Modeled |
+| `dynMetadata` | `DynMetadata` | Captured & Modeled |
 | `unsupported` | — | Fail-Closed Sentinel |
 | — | `OverflowPair` | Capture-Only / Lowered |
 
@@ -325,9 +327,9 @@ and governed by
 
 ### Terminators
 
-- Lean (13):
+- Lean (14):
   [`TerminatorKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean)
-- Rust capture IR (12):
+- Rust capture IR (13):
   [`Terminator`](../../trusted/rustc-capture/src/ir/terminators.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -343,6 +345,7 @@ and governed by
 | `sysrootCall` | `SysrootCall` | Captured & Modeled |
 | `callNe` | `CallNe` | Captured & Modeled |
 | `callVia` | `CallVia` | Captured & Modeled |
+| `vtableCall` | `VtableCall` | Captured & Modeled |
 | `drop` | `Drop` | Captured & Modeled |
 | `unsupported` | `Unsupported` | Captured & Modeled |
 
@@ -395,9 +398,9 @@ and governed by
 
 ### Core Call Operations
 
-- Lean (96):
+- Lean (97):
   [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean)
-- Rust capture IR (96):
+- Rust capture IR (97):
   [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -449,6 +452,7 @@ and governed by
 | `memSizeOf` | `MemSizeOf` | Captured & Modeled |
 | `memZeroed` | `MemZeroed` | Captured & Modeled |
 | `memSizeOfVal` | `MemSizeOfVal` | Captured & Modeled |
+| `memAlignOfVal` | `MemAlignOfVal` | Captured & Modeled |
 | `strAsBytes` | `StrAsBytes` | Captured & Modeled |
 | `ptrCast` | `PtrCast` | Captured & Modeled |
 | `optionIsSome` | `OptionIsSome` | Captured & Modeled |

@@ -80,7 +80,8 @@ theorem evalStepV2_return_callerScope {p : Program} {body : Body}
       some (.immediate (some retVal)))
     (hValid : refsValidInMem m retTy retVal = true)
     (hDisj : spansPairwiseDisjoint (valueAccessSpans m retTy retVal) = true)
-    (hTracked : refsTrackedByValidV2 retTy = true := by rfl) :
+    (hTracked : refsTrackedByValidV2 retTy = true := by rfl)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
       .done (.returned ⟨retVal, extractCallerMemory cm m⟩) := by
   have hStay := refsStayInCallerMem_of_callerScope_refsValid cm m hScope retTy
@@ -88,7 +89,7 @@ theorem evalStepV2_return_callerScope {p : Program} {body : Body}
   have hNoRo := hasEscapingRodataPtr_of_callerScope hScope retTy retVal
   rw [evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
   exact evalTerminatorV2_return_ok_of_retMem hTerm hCleanup hRetTy hRetSlot
-    hNoRo hStay hValid hDisj (extractReturnMemoryV2_of_callerScope l hScope)
+    hNoRo hStay hValid hDisj (extractReturnMemoryV2_of_callerScope l hScope) hNoDyn
 
 /-- Single-step Profile v2 `.return_` from `entryMemoryWithCaller cm`, returning
 `cm` directly when `validCallerMemory cm = true`. -/
@@ -108,11 +109,12 @@ theorem evalStepV2_return_entry_any {p : Program} {body : Body}
     (hValid : refsValidInMem (entryMemoryWithCaller cm) retTy retVal = true)
     (hDisj : spansPairwiseDisjoint
       (valueAccessSpans (entryMemoryWithCaller cm) retTy retVal) = true)
-    (hTracked : refsTrackedByValidV2 retTy = true := by rfl) :
+    (hTracked : refsTrackedByValidV2 retTy = true := by rfl)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm (entryMemoryWithCaller cm)) =
       .done (.returned ⟨retVal, cm⟩) := by
   rw [evalStepV2_return_callerScope (memInCallerScope_entry cm) hBody hBB hStmt
-      hEnd hTerm hCleanup hRetTy hRetSlot hValid hDisj hTracked,
+      hEnd hTerm hCleanup hRetTy hRetSlot hValid hDisj hTracked hNoDyn,
     extractCallerMemory_entry cm hCM]
 
 /-- One boolean `.switchInt` step for a single-frame state. -/

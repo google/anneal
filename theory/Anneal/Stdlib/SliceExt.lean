@@ -1553,7 +1553,7 @@ private theorem tyHasHeapHandleV2_of_sizedNoRef :
 private theorem isUnsizedTy_of_sizedNoRef {elem : MirTy}
     (hElem : isSizedNoRefV2Ty elem = true) : isUnsizedTy elem = false := by
   cases elem with
-  | slice _ | str => cases hElem
+  | slice _ | str | dynTrait _ => cases hElem
   | _ => rfl
 
 private theorem isSupportedV2LocalTy_ref_of_sizedNoRef {muta : Mutability}
@@ -1780,7 +1780,14 @@ private theorem sliceExt_twoArg_coreCall_ok
     (hStayRet : refsStayInCallerMem cm retTy retVal = true)
     (hValidRet : refsValidInMem (entryMemoryWithCaller cm) retTy retVal = true)
     (hDisjRet : spansPairwiseDisjoint
-      (valueAccessSpans (entryMemoryWithCaller cm) retTy retVal) = true) :
+      (valueAccessSpans (entryMemoryWithCaller cm) retTy retVal) = true)
+    (hNoDyn1 : tyHasDynV2 arg1Ty = false := by rfl)
+    (hNoDyn2 : tyHasDynV2 arg2Ty = false := by rfl)
+    (hNoDyn0 : tyHasDynV2 retTy = false := by rfl)
+    (hVTab : execCoreCallOpWithVTablesOutcome [] (entryMemoryWithCaller cm) op
+      [(arg1Ty, v1), (arg2Ty, v2)] retTy =
+      execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm) op
+        [(arg1Ty, v1), (arg2Ty, v2)] retTy := by rfl) :
     StdlibResultWithV2
       { identity := id
         argumentCount := 2
@@ -1831,12 +1838,16 @@ private theorem sliceExt_twoArg_coreCall_ok
     change [liveUninitSlot retTy, .immediate (some v1), .immediate (some v2)] =
       [.immediate none, .immediate (some v1), .immediate (some v2)]
     rw [hRetLive]
+  have hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by
+    change (tyHasDynV2 arg1Ty || (tyHasDynV2 arg2Ty || false)) = false
+    rw [hNoDyn1, hNoDyn2]; rfl
   have hInit : initStateV2 (stdlibProgWith body ps hlph)
       { args := [v1, v2], callerMem := cm } =
       .ok (stdlibState cm 0 0
         [.immediate none, .immediate (some v1), .immediate (some v2)]) :=
     stdlib_init_ok hCM rfl rfl rfl rfl rfl rfl hLocs hArgs hRefs hDisjIn
-      hNoRaw rfl hInitLocs
+      hNoRaw rfl hInitLocs hNoDyn
   apply stdlibResultWithV2_of_runs hInit
   have hEvalArgs := evalArgOperandsV2_copy12 (bodyLocals := body.locals)
     (locals := [.immediate none, .immediate (some v1), .immediate (some v2)])
@@ -1851,10 +1862,10 @@ private theorem sliceExt_twoArg_coreCall_ok
     [.immediate (some retVal), .immediate (some v1), .immediate (some v2)])
   · exact evalStepV2_coreCall_ok
       (p := stdlibProgWith body ps hlph) (body := body) (callers := [])
-      rfl rfl rfl rfl rfl rfl rfl hEvalArgs hCall hWr hAdm
+      rfl rfl rfl rfl rfl rfl rfl hEvalArgs hCall hWr hAdm hVTab
   apply runsV2_done (out := .returned ⟨retVal, cm⟩)
   · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl
-      hStayRet hValidRet hDisjRet hNoRaw0
+      hStayRet hValidRet hDisjRet hNoRaw0 hNoDyn0
   · rfl
 
 private theorem sliceExt_twoArg_coreCall_panics
@@ -1877,7 +1888,13 @@ private theorem sliceExt_twoArg_coreCall_panics
       [.immediate none, .immediate (some v1), .immediate (some v2)]
       op [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ = true)
     (hPan : execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm) op
-      [(arg1Ty, v1), (arg2Ty, v2)] retTy = .panicked) :
+      [(arg1Ty, v1), (arg2Ty, v2)] retTy = .panicked)
+    (hNoDyn1 : tyHasDynV2 arg1Ty = false := by rfl)
+    (hNoDyn2 : tyHasDynV2 arg2Ty = false := by rfl)
+    (hVTab : execCoreCallOpWithVTablesOutcome [] (entryMemoryWithCaller cm) op
+      [(arg1Ty, v1), (arg2Ty, v2)] retTy =
+      execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm) op
+        [(arg1Ty, v1), (arg2Ty, v2)] retTy := by rfl) :
     PureStdlibAbortV2
       { identity := id
         argumentCount := 2
@@ -1928,12 +1945,16 @@ private theorem sliceExt_twoArg_coreCall_panics
     change [liveUninitSlot retTy, .immediate (some v1), .immediate (some v2)] =
       [.immediate none, .immediate (some v1), .immediate (some v2)]
     rw [hRetLive]
+  have hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by
+    change (tyHasDynV2 arg1Ty || (tyHasDynV2 arg2Ty || false)) = false
+    rw [hNoDyn1, hNoDyn2]; rfl
   have hInit : initStateV2 (stdlibAbortProg body)
       { args := [v1, v2], callerMem := cm } =
       .ok (stdlibState cm 0 0
         [.immediate none, .immediate (some v1), .immediate (some v2)]) :=
     stdlib_init_ok hCM rfl rfl rfl rfl rfl rfl hLocs hArgs hRefs hDisjIn
-      hNoRaw rfl hInitLocs
+      hNoRaw rfl hInitLocs hNoDyn
   apply pureStdlibAbortV2_of_runs hInit
   have hEvalArgs := evalArgOperandsV2_copy12 (bodyLocals := body.locals)
     (locals := [.immediate none, .immediate (some v1), .immediate (some v2)])
@@ -1946,7 +1967,7 @@ private theorem sliceExt_twoArg_coreCall_panics
       (p := stdlibAbortProg body) (body := body) (callers := [])
       (slot := .immediate none)
       rfl rfl rfl rfl rfl rfl rfl hEvalArgs rfl (fun h => by cases h)
-      hPan rfl rfl rfl hAdm
+      hPan rfl rfl rfl hAdm hVTab
   rw [extractCallerMemory_entry cm hCM] at hStep
   exact runsV2_done hStep rfl
 
@@ -2203,6 +2224,8 @@ theorem sliceGetUncheckedIndex_exec_ok (muta : Mutability) (elem : MirTy)
     (refsStayInCallerMem_ptr_of_ptrAdd hElem hAdd)
     (by unfold refsValidInMem; rw [hRetRef])
     (spansPairwiseDisjoint_ptr_val hElem)
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem) rfl
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem)
 
 /-- `sliceIndexRangeBody` executes cleanly under any panic configuration
 `(ps, hlph)` when `startOff ≤ endOff ≤ len`. -/
@@ -2256,6 +2279,8 @@ theorem sliceIndexRange_exec_with_ok (muta : Mutability) (elem : MirTy)
     (refsStayInCallerMem_slice_of_ptrAdd hAdd)
     (by unfold refsValidInMem; rw [hRetRef])
     (spansPairwiseDisjoint_slice_val hElem)
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem) rfl
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem)
 
 /-- Self-contained `[u8]` specialization of `sliceIndexRange_exec_with_ok`
 discharging `ptrAddInMem` and returned-slice `refValidInMem` automatically. -/
@@ -2359,6 +2384,7 @@ theorem sliceIndexRange_aborts_of_oob (muta : Mutability) (elem : MirTy)
     (by unfold refsValidInMem; rw [hRef]) rfl
     (spansPairwiseDisjoint_slice_arg2 hElem rfl rfl)
     rfl rfl rfl hPan
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem) rfl
 
 /-- `arrayIndexRangeBody` executes cleanly under any panic configuration
 `(ps, hlph)` when `n < 2^64` and `startOff ≤ endOff ≤ n`. -/
@@ -2417,6 +2443,8 @@ theorem arrayIndexRange_exec_with_ok (muta : Mutability) (elem : MirTy)
     (refsStayInCallerMem_slice_of_ptrAdd hAdd)
     (by unfold refsValidInMem; rw [hRetRef])
     (spansPairwiseDisjoint_slice_val hElem)
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem) rfl
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem)
 
 /-- `arrayIndexRangeBody` executes cleanly under `stdlibProg`
 (`PureStdlibResultV2`). -/
@@ -2515,6 +2543,7 @@ theorem arrayIndexRange_aborts_of_oob (muta : Mutability) (elem : MirTy)
     (by unfold refsValidInMem; rw [hArrRef]) rfl
     (spansPairwiseDisjoint_array_arg2 hElem rfl rfl)
     rfl rfl rfl hPan
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem) rfl
 
 /-- `sliceIndexRangeFromBody` executes cleanly under any panic configuration
 `(ps, hlph)` when `startOff ≤ len`. -/
@@ -2569,6 +2598,8 @@ theorem sliceIndexRangeFrom_exec_with_ok (muta : Mutability) (elem : MirTy)
     (refsStayInCallerMem_slice_of_ptrAdd hAdd)
     (by unfold refsValidInMem; rw [hRetRef])
     (spansPairwiseDisjoint_slice_val hElem)
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem) rfl
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem)
 
 /-- Self-contained `[u8]` specialization of `sliceIndexRangeFrom_exec_with_ok`
 discharging `ptrAddInMem` and returned-slice `refValidInMem` automatically. -/
@@ -2669,6 +2700,7 @@ theorem sliceIndexRangeFrom_aborts_of_gt (muta : Mutability) (elem : MirTy)
     (by unfold refsValidInMem; rw [hRef]) rfl
     (spansPairwiseDisjoint_slice_arg2 hElem rfl rfl)
     rfl rfl rfl hPan
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem) rfl
 
 /-- `arrayIndexRangeFromBody` executes cleanly under any panic configuration
 `(ps, hlph)` when `n < 2^64` and `startOff ≤ n`. -/
@@ -2726,6 +2758,8 @@ theorem arrayIndexRangeFrom_exec_with_ok (muta : Mutability) (elem : MirTy)
     (refsStayInCallerMem_slice_of_ptrAdd hAdd)
     (by unfold refsValidInMem; rw [hRetRef])
     (spansPairwiseDisjoint_slice_val hElem)
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem) rfl
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem)
 
 /-- `arrayIndexRangeFromBody` executes cleanly under `stdlibProg`
 (`PureStdlibResultV2`). -/
@@ -2821,6 +2855,7 @@ theorem arrayIndexRangeFrom_aborts_of_gt (muta : Mutability) (elem : MirTy)
     (by unfold refsValidInMem; rw [hArrRef]) rfl
     (spansPairwiseDisjoint_array_arg2 hElem rfl rfl)
     rfl rfl rfl hPan
+    (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem) rfl
 
 end Anneal.Stdlib.SliceExt
 

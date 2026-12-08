@@ -163,11 +163,14 @@ Every other external `Call` remains `.unsupported`.
   closed with `.unsupported` whenever all-zero bytes are invalid for `ty`
   (covering both `rustc`'s `assert_zero_valid` `panic_nounwind` aborts and
   lax-check UB cases).
-- `.memSizeOfVal pointee` is `core::mem::size_of_val<T: ?Sized>(val: &T)`
-  (`library/core/src/mem/mod.rs:401-404`, same pin), admitted for sized
-  Profile v2 pointees (returning `lay.size`), unsized `str` (byte length), and
-  unsized `[T]` (`len * size_of::<T>()` for sized-no-ref or owned-data
-  elements whose layout matches `rustc`).
+- `.memSizeOfVal pointee` and `.memAlignOfVal pointee` are
+  `core::mem::size_of_val<T: ?Sized>(val: &T)`
+  (`library/core/src/mem/mod.rs:401-404`, same pin) and
+  `core::mem::align_of_val<T: ?Sized>(val: &T)`
+  (`library/core/src/mem/mod.rs:548-551`, same pin), returning dynamic size
+  and alignment from `VTableDesc` for `&dyn Trait`, from slice length for
+  `&str` and `&[T]` (over sized-no-ref or owned-data elements whose layout
+  matches `rustc`), and from `layoutOfTyV2` for sized Profile v2 pointees.
 - `.strAsBytes` is `core::str::<impl str>::as_bytes(&self) -> &[u8]`
   (`library/core/src/str/mod.rs:498-501`, same pin).
 - `.ptrCast mutability` is `core::ptr::const_ptr::<impl *const T>::cast::<U>`
@@ -299,6 +302,7 @@ inductive CoreCallOp where
   | memSizeOf (ty : MirTy)
   | memZeroed (ty : MirTy)
   | memSizeOfVal (pointee : MirTy)
+  | memAlignOfVal (pointee : MirTy)
   | strAsBytes
   | ptrCast (mutability : Mutability)
   | optionIsSome (inner : MirTy)
@@ -513,9 +517,14 @@ Constructor correspondence:
   The place is an unprojected local, or `*r` with `r : &mut Vec<T>` or
   `r : &mut Box<P>`; `Trusted.MirSemantics.dropGlueV2` models the drop
   glue.
+- `.vtableCall traitId slotIdx args dst target unwind` is a virtual method call
+  on a `&dyn Trait` or `&mut dyn Trait` receiver (`args[0]`), corresponding to
+  `TerminatorKind::Call` resolved to `rustc_middle::ty::InstanceKind::Virtual`
+  at vtable slot `slotIdx` from `TyCtxt::vtable_entries`
+  (`Trusted.MirSemantics.evalVtableCallV2`).
 - `.unsupported` represents all other `TerminatorKind` variants
-  (`UnwindTerminate`, other `Drop`s, indirect or unverified external `Call`,
-  `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`, `FalseUnwind`, and
+  (`UnwindTerminate`, other `Drop`s, non-vtable indirect or unverified external
+  `Call`, `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`, `FalseUnwind`, and
   `InlineAsm`). -/
 inductive TerminatorKind where
   | goto (target : BasicBlockId)
@@ -534,6 +543,8 @@ inductive TerminatorKind where
   | callNe (eqCallee : DefId) (args : List Operand) (dst : Place)
       (target : Option BasicBlockId) (unwind : UnwindAction)
   | callVia (via : CallVia) (callee : DefId) (args : List Operand)
+      (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
+  | vtableCall (traitId : Nat) (slotIdx : Nat) (args : List Operand)
       (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : Place) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported

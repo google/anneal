@@ -405,14 +405,14 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 ir::CoreCallOp::MemSizeOf { ty: ty_ir }
             })
         }
-        "core::mem::size_of_val" => {
+        "core::mem::size_of_val" | "core::mem::align_of_val" => {
             let arg_ty = fn_args
                 .first()
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing type argument in {path}"))?;
             let pt_ir = ty(tcx, arg_ty)?;
             match (arg_ty.kind(), &pt_ir) {
-                (ty::Str, ir::Ty::Str) => {}
+                (ty::Dynamic(..), ir::Ty::DynTrait { .. }) | (ty::Str, ir::Ty::Str) => {}
                 (ty::Slice(elem_raw), ir::Ty::Slice { elem }) => {
                     if !elem.is_sized_no_ref() && !elem.is_owned_data() {
                         return Err(format!(
@@ -437,7 +437,11 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                     verify_v2_layout_matches(tcx, typing_env, &path, arg_ty, &pt_ir, "pointee")?;
                 }
             }
-            Ok(ir::CoreCallOp::MemSizeOfVal { pointee: pt_ir })
+            if path == "core::mem::size_of_val" {
+                Ok(ir::CoreCallOp::MemSizeOfVal { pointee: pt_ir })
+            } else {
+                Ok(ir::CoreCallOp::MemAlignOfVal { pointee: pt_ir })
+            }
         }
         "core::str::<impl str>::as_bytes" => Ok(ir::CoreCallOp::StrAsBytes),
         "core::ptr::const_ptr::<impl *const T>::cast" => Ok(ir::CoreCallOp::PtrCast {

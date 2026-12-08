@@ -89,75 +89,123 @@ private theorem mirTyListEqExact_eq
       | true =>
         exact mirTyListEqExact_eq elemEq hElem xs ys r h
 
+/-- Tag class for flat non-sparse structural equality on `MirTy`. -/
+inductive MirTyEqKind where
+  | leaf
+  | int
+  | enum_
+  | natId
+  | sub1
+  | mutSub1
+  | natSub1
+  | tuple_
+  | struct_
+  | opaqueComposite
+
+/-- Linear head projection of `MirTy` avoiding quadratic `_sparseCasesOn`
+match splitters in `mirTyEqExact`. -/
+structure MirTyHead where
+  tag : Nat
+  kind : MirTyEqKind
+  w : IntWidth := .i8
+  b : Bool := false
+  n : Nat := 0
+  m : Mutability := .shared
+  e : Option EnumTy := none
+  sl : Option StructLayout := none
+  sub1 : Option MirTy := none
+  subs : List MirTy := []
+
+/-- Project a `MirTy` to its flat head representation in a single exhaustive
+match (zero `_sparseCasesOn` helpers). -/
+@[expose] def mirTyToHead : MirTy → MirTyHead
+  | .bool => { tag := 0, kind := .leaf }
+  | .int w s => { tag := 1, kind := .int, w := w, b := s }
+  | .unit => { tag := 2, kind := .leaf }
+  | .never => { tag := 3, kind := .leaf }
+  | .char => { tag := 4, kind := .leaf }
+  | .ordering => { tag := 5, kind := .leaf }
+  | .enum e => { tag := 6, kind := .enum_, e := some e }
+  | .tuple fs => { tag := 7, kind := .tuple_, subs := fs }
+  | .ref m p => { tag := 8, kind := .mutSub1, m := m, sub1 := some p }
+  | .rawPtr m p => { tag := 9, kind := .mutSub1, m := m, sub1 := some p }
+  | .slice e => { tag := 10, kind := .sub1, sub1 := some e }
+  | .str => { tag := 11, kind := .leaf }
+  | .array _ _ => { tag := 12, kind := .opaqueComposite }
+  | .rangeTo e => { tag := 13, kind := .sub1, sub1 := some e }
+  | .rangeFrom e => { tag := 14, kind := .sub1, sub1 := some e }
+  | .range e => { tag := 15, kind := .sub1, sub1 := some e }
+  | .option e => { tag := 16, kind := .sub1, sub1 := some e }
+  | .vec e => { tag := 17, kind := .sub1, sub1 := some e }
+  | .box e => { tag := 18, kind := .sub1, sub1 := some e }
+  | .struct_ l fs => { tag := 19, kind := .struct_, sl := some l, subs := fs }
+  | .recAdt i d => { tag := 20, kind := .natSub1, n := i, sub1 := some d }
+  | .recSelf i => { tag := 21, kind := .natId, n := i }
+  | .adtEnum _ _ => { tag := 22, kind := .opaqueComposite }
+  | .nonZero _ _ => { tag := 23, kind := .opaqueComposite }
+  | .float _ => { tag := 24, kind := .opaqueComposite }
+  | .dynTrait t => { tag := 25, kind := .natId, n := t }
+  | .dynMetadata t => { tag := 26, kind := .natId, n := t }
+  | .unsupported => { tag := 27, kind := .leaf }
+
 /-- Kernel-reducible structural equality on `MirTy` via `@Nat.rec` returning
 `none` only if `.tuple`, `.ref`, or `.rawPtr` nesting exceeds `fuel`. -/
 @[expose] noncomputable def mirTyEqExact (fuel : Nat) (a b : MirTy) : Option Bool :=
   @Nat.rec (fun _ => MirTy → MirTy → Option Bool)
     (fun x y =>
-      match x, y with
-      | .bool, .bool => some true
-      | .int w1 s1, .int w2 s2 =>
-        some (intWidthBeqComp w1 w2 && boolBeqComp s1 s2)
-      | .unit, .unit => some true
-      | .never, .never => some true
-      | .char, .char => some true
-      | .ordering, .ordering => some true
-      | .enum e1, .enum e2 => some (enumTyBeqComp e1 e2)
-      | .unsupported, .unsupported => some true
-      | .tuple _, .tuple _ => none
-      | .ref _ _, .ref _ _ => none
-      | .rawPtr _ _, .rawPtr _ _ => none
-      | .slice _, .slice _ => none
-      | .str, .str => some true
-      | .array _ _, .array _ _ => none
-      | .rangeTo _, .rangeTo _ => none
-      | .rangeFrom _, .rangeFrom _ => none
-      | .range _, .range _ => none
-      | .option _, .option _ => none
-      | .vec _, .vec _ => none
-      | .box _, .box _ => none
-      | .struct_ _ _, .struct_ _ _ => none
-      | .recAdt _ _, .recAdt _ _ => none
-      | .adtEnum _ _, .adtEnum _ _ => none
-      | .nonZero _ _, .nonZero _ _ => none
-      | .float _, .float _ => none
-      | .recSelf i1, .recSelf i2 => some (Nat.beq i1 i2)
-      | _, _ => some false)
+      let hx := mirTyToHead x
+      let hy := mirTyToHead y
+      match Nat.beq hx.tag hy.tag with
+      | false => some false
+      | true =>
+        match hx.kind with
+        | .leaf => some true
+        | .int => some (intWidthBeqComp hx.w hy.w && boolBeqComp hx.b hy.b)
+        | .enum_ =>
+          match hx.e, hy.e with
+          | some e1, some e2 => some (enumTyBeqComp e1 e2)
+          | _, _ => some false
+        | .natId => some (Nat.beq hx.n hy.n)
+        | .sub1 | .mutSub1 | .natSub1 | .tuple_ | .struct_ | .opaqueComposite =>
+          none)
     (fun _ ih x y =>
-      match x, y with
-      | .bool, .bool => some true
-      | .int w1 s1, .int w2 s2 =>
-        some (intWidthBeqComp w1 w2 && boolBeqComp s1 s2)
-      | .unit, .unit => some true
-      | .never, .never => some true
-      | .char, .char => some true
-      | .ordering, .ordering => some true
-      | .enum e1, .enum e2 => some (enumTyBeqComp e1 e2)
-      | .tuple fs1, .tuple fs2 => mirTyListEqExact ih fs1 fs2
-      | .ref m1 p1, .ref m2 p2 =>
-        if mutabilityBeqComp m1 m2 then ih p1 p2 else some false
-      | .rawPtr m1 p1, .rawPtr m2 p2 =>
-        if mutabilityBeqComp m1 m2 then ih p1 p2 else some false
-      | .slice e1, .slice e2 => ih e1 e2
-      | .str, .str => some true
-      | .array _ _, .array _ _ => none
-      | .rangeTo e1, .rangeTo e2 => ih e1 e2
-      | .rangeFrom e1, .rangeFrom e2 => ih e1 e2
-      | .range e1, .range e2 => ih e1 e2
-      | .option e1, .option e2 => ih e1 e2
-      | .vec e1, .vec e2 => ih e1 e2
-      | .box e1, .box e2 => ih e1 e2
-      | .struct_ l1 fs1, .struct_ l2 fs2 =>
-        if structLayoutBeqComp l1 l2 then mirTyListEqExact ih fs1 fs2
-        else some false
-      | .recAdt i1 d1, .recAdt i2 d2 =>
-        if Nat.beq i1 i2 then ih d1 d2 else some false
-      | .adtEnum _ _, .adtEnum _ _ => none
-      | .nonZero _ _, .nonZero _ _ => none
-      | .float _, .float _ => none
-      | .recSelf i1, .recSelf i2 => some (Nat.beq i1 i2)
-      | .unsupported, .unsupported => some true
-      | _, _ => some false)
+      let hx := mirTyToHead x
+      let hy := mirTyToHead y
+      match Nat.beq hx.tag hy.tag with
+      | false => some false
+      | true =>
+        match hx.kind with
+        | .leaf => some true
+        | .int => some (intWidthBeqComp hx.w hy.w && boolBeqComp hx.b hy.b)
+        | .enum_ =>
+          match hx.e, hy.e with
+          | some e1, some e2 => some (enumTyBeqComp e1 e2)
+          | _, _ => some false
+        | .natId => some (Nat.beq hx.n hy.n)
+        | .sub1 =>
+          match hx.sub1, hy.sub1 with
+          | some p1, some p2 => ih p1 p2
+          | _, _ => some false
+        | .mutSub1 =>
+          if mutabilityBeqComp hx.m hy.m then
+            match hx.sub1, hy.sub1 with
+            | some p1, some p2 => ih p1 p2
+            | _, _ => some false
+          else some false
+        | .natSub1 =>
+          if Nat.beq hx.n hy.n then
+            match hx.sub1, hy.sub1 with
+            | some d1, some d2 => ih d1 d2
+            | _, _ => some false
+          else some false
+        | .tuple_ => mirTyListEqExact ih hx.subs hy.subs
+        | .struct_ =>
+          match hx.sl, hy.sl with
+          | some l1, some l2 =>
+            if structLayoutBeqComp l1 l2 then mirTyListEqExact ih hx.subs hy.subs
+            else some false
+          | _, _ => some false
+        | .opaqueComposite => none)
     fuel a b
 
 /-- Unconditional soundness of `mirTyEqExact` against `MirTy.beq`. -/
@@ -168,7 +216,7 @@ theorem mirTyEqExact_eq :
     cases a <;> cases b <;>
       first
         | (cases h; rfl)
-        | (change some _ = some r at h; cases h;
+        | (dsimp only [mirTyEqExact, mirTyToHead] at h; cases h;
            dsimp only [MirTy.beq];
            first
              | (rw [intWidthBeqComp_eq, boolBeqComp_eq])
@@ -278,6 +326,10 @@ theorem mirTyEqExact_eq :
     | adtEnum _ _ | nonZero _ _ | float _ =>
       cases b <;> first | (cases h; rfl) | (change none = some r at h; cases h)
     | recSelf i1 =>
+      cases b <;> (cases h; rfl)
+    | dynTrait _ =>
+      cases b <;> (cases h; rfl)
+    | dynMetadata _ =>
       cases b <;> (cases h; rfl)
     | unsupported =>
       cases b <;> (cases h; rfl)

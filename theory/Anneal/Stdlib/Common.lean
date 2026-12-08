@@ -248,7 +248,7 @@ theorem checkValV2_int_is_scalar {v : Val} {w : IntWidth}
   | ptr _ | slicePtr _ _ | vec _ _ _
   | rangeTo _ | rangeFrom _ | range _ _
   | bool _ | char _ | ordering _ | unit | enumVal _ _
-  | adtVal _ _ | tuple _ | array _ | bytes _ =>
+  | adtVal _ _ | tuple _ | array _ | bytes _ | dynPtr _ _ | dynMeta _ =>
     unfold checkValV2 at h
     cases h
 
@@ -382,14 +382,20 @@ theorem stdlib_init_ok {body : Body} {ps : PanicStrategy} {hlph : Bool}
     (hNoRaw : tyListHasRawPtrV2
       ((body.locals.drop 1).take body.argumentCount) = false)
     (hNotExt : body.isExternal = false)
-    (hInitLocs : initLocalsLoop body args 0 body.locals = locs) :
+    (hInitLocs : initLocalsLoop body args 0 body.locals = locs)
+    (hNoDyn : tyListHasDynV2 ((body.locals.drop 1).take body.argumentCount) =
+      false := by rfl)
+    (hVt : ((stdlibProgWith body ps hlph).vtables.isEmpty &&
+      body.vtables.isEmpty) ||
+      vtableDescListBeq body.vtables (stdlibProgWith body ps hlph).vtables =
+      true := by rfl) :
     initStateV2 (stdlibProgWith body ps hlph)
         { args := args, callerMem := cm } =
       .ok (stdlibState cm 0 0 locs) := by
   have h := initStateV2_ok_of (p := stdlibProgWith body ps hlph)
     (q := { args := args, callerMem := cm }) (body := body)
     rfl rfl hCM rfl hNonEmpty hArgLt hSto hDiscr hCast hAct hLocs
-    hArgs hRefs hDisj hNotExt
+    hArgs hRefs hDisj hNotExt hNoDyn hVt
   unfold entryMemoryForArgsV2 at h
   rw [hNoRaw, hInitLocs] at h
   exact h
@@ -412,12 +418,13 @@ theorem stdlib_return_ok {body : Body} {ps : PanicStrategy} {hlph : Bool}
     (hValid : refsValidInMem (entryMemoryWithCaller cm) retTy retVal = true)
     (hDisj : spansPairwiseDisjoint
       (valueAccessSpans (entryMemoryWithCaller cm) retTy retVal) = true)
-    (hNoRaw : tyHasRawPtrV2 retTy = false) :
+    (hNoRaw : tyHasRawPtrV2 retTy = false)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 (stdlibProgWith body ps hlph) (stdlibState cm b i l) =
       .done (.returned ⟨retVal, cm⟩) :=
   evalStepV2_return_entry_ok hCM (p := stdlibProgWith body ps hlph)
     (body := body) rfl hBB hStmt hEnd hTerm hCleanup hRetTy hRetSlot
-    hStay hValid hDisj hNoRaw
+    hStay hValid hDisj hNoRaw hNoDyn
 
 /-- Shielded local assignment transition for `stdlibProgWith body ps hlph` on
 unchanged caller memory `cm`. -/
@@ -433,11 +440,12 @@ theorem stdlib_assign_local_ok {body : Body} {ps : PanicStrategy} {hlph : Bool}
     (hW : writePlaceDestV2 l1 (entryMemoryWithCaller cm) (.local lid) ty v =
       .ok (l2, entryMemoryWithCaller cm))
     (hHaz : checkAssignCopyHazardV2 body.locals l (entryMemoryWithCaller cm)
-      (.local lid) ty rv = .ok ()) :
+      (.local lid) ty rv = .ok ())
+    (hVt : body.vtables = [] := by rfl) :
     evalStepV2 (stdlibProgWith body ps hlph) (stdlibState cm b i l) =
       .step (stdlibState cm b (i + 1) l2) :=
   evalStepV2_assign_local (p := stdlibProgWith body ps hlph) (body := body) rfl
-    hBB hStmt hTy hRv hW hHaz
+    hBB hStmt hTy (hVt ▸ hRv) hW hHaz
 
 /-- Shielded boolean `.switchInt` transition for `stdlibProgWith body ps hlph`
 on unchanged caller memory `cm`. -/
@@ -731,6 +739,23 @@ theorem stdlib_evalRvalueV2_binaryOp_ok {bodyLocals : List MirTy}
     | exact False.elim (hNotOffset rfl)
     | (unfold evalRvalueV2; dsimp only; rw [hL]; dsimp only; rw [hR];
        dsimp only; rw [hOp]))
+
+theorem tyHasDynV2_false_of_isSizedNoRefV2Ty :
+    ∀ (ty : MirTy), isSizedNoRefV2Ty ty = true → tyHasDynV2 ty = false
+  | .option inner, h => by
+    unfold isSizedNoRefV2Ty at h
+    have hIn : isSizedNoRefV2Ty inner = true := by
+      cases h1 : isSizedNoRefV2Ty inner with
+      | true => rfl
+      | false => rw [h1] at h; cases h
+    exact tyHasDynV2_false_of_isSizedNoRefV2Ty inner hIn
+  | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .char, _
+  | .ordering, _ | .unit, _ | .never, _ | .enum _, _ => rfl
+  | .tuple _, h | .array _ _, h | .vec _, h | .box _, h | .ref _ _, h
+  | .rawPtr _ _, h | .slice _, h | .unsupported, h | .str, h
+  | .rangeTo _, h | .rangeFrom _, h | .range _, h | .struct_ _ _, h
+  | .recAdt _ _, h | .recSelf _, h | .adtEnum _ _, h
+  | .dynTrait _, h | .dynMetadata _, h => by cases h
 
 end Anneal.Stdlib
 

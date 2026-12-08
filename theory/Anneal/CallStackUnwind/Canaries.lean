@@ -316,7 +316,7 @@ private theorem eq_of_valIsU32_true (expected : Nat) (v : Val)
   | unit => cases h
   | enumVal _ _ => cases h
   | tuple _ => cases h
-  | bytes _ | adtVal _ _ => cases h
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h
   | slicePtr _ _ => cases h
   | rangeTo _ => cases h
   | rangeFrom _ => cases h

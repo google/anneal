@@ -528,6 +528,60 @@ private theorem ptrEntryMem_allocations_eq (cm : CallerMemory) (body : Body)
   entryMemoryForArgsV2_allocations_eq cm
     ((body.locals.drop 1).take body.argumentCount) args
 
+mutual
+  private theorem tyHasDynV2_false_of_isSupportedV2DataTy :
+      ∀ (ty : MirTy), isSupportedV2DataTy ty = true → tyHasDynV2 ty = false
+    | .array elem _, h => tyHasDynV2_false_of_isSupportedV2DataTy elem h
+    | .struct_ _ fs, h => tyListHasDynV2_false_of_isSupportedV2DataTyList fs h
+    | .adtEnum _ vs, h => tyListHasDynV2_false_of_isSupportedV2DataTyList vs h
+    | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .char, _
+    | .ordering, _ | .unit, _ | .never, _ | .enum _, _ => rfl
+    | .tuple fs, h => by
+      change (!isOverflowPairTy (.tuple fs) && isOverflowPairTy (.tuple fs)) = true at h
+      cases hOv : isOverflowPairTy (.tuple fs) with
+      | true => rw [hOv] at h; cases h
+      | false => rw [hOv] at h; cases h
+    | .vec _, h | .box _, h | .ref _ _, h | .rawPtr _ _, h
+    | .slice _, h | .unsupported, h | .str, h | .rangeTo _, h | .rangeFrom _, h
+    | .range _, h | .option _, h | .recAdt _ _, h | .recSelf _, h
+    | .dynTrait _, h | .dynMetadata _, h => by
+      unfold isSupportedV2DataTy isOverflowPairTy isSupportedScalarOrUnitTy at h
+      cases h
+
+  private theorem tyListHasDynV2_false_of_isSupportedV2DataTyList :
+      ∀ (ts : List MirTy), isSupportedV2DataTyList ts = true →
+        tyListHasDynV2 ts = false
+    | [], _ => rfl
+    | t :: ts, h => by
+      unfold isSupportedV2DataTyList at h
+      have ht : isSupportedV2DataTy t = true := by
+        cases h1 : isSupportedV2DataTy t with
+        | true => rfl
+        | false => rw [h1] at h; cases h
+      have hts : isSupportedV2DataTyList ts = true := by
+        rw [ht] at h; exact h
+      unfold tyListHasDynV2
+      rw [tyHasDynV2_false_of_isSupportedV2DataTy t ht,
+          tyListHasDynV2_false_of_isSupportedV2DataTyList ts hts]
+      rfl
+end
+
+private theorem tyHasDynV2_false_of_rawPtr_sized {m : Mutability} {pt : MirTy}
+    (hSupp : isSupportedV2LocalTy (.rawPtr m pt) = true)
+    (hSized : isUnsizedTy pt = false) :
+    tyHasDynV2 (.rawPtr m pt) = false := by
+  have hPt : isSupportedV2PointeeTy pt = true := by
+    cases pt with
+    | slice _ | str | dynTrait _ => cases hSized
+    | _ => exact hSupp
+  unfold isSupportedV2PointeeTy at hPt
+  unfold tyHasDynV2
+  cases h1 : isSizedNoRefV2Ty pt with
+  | true => exact tyHasDynV2_false_of_isSizedNoRefV2Ty pt h1
+  | false =>
+    rw [h1] at hPt
+    exact tyHasDynV2_false_of_isSupportedV2DataTy pt hPt
+
 private theorem ptr_init_ok {body : Body} {args : List Val}
     {cm : CallerMemory} {locs : List LocalSlot}
     (hCM : validCallerMemory cm = true)
@@ -546,13 +600,17 @@ private theorem ptr_init_ok {body : Body} {args : List Val}
       (entryMemoryWithCaller cm)
       ((body.locals.drop 1).take body.argumentCount) args) = true)
     (hNotExt : body.isExternal = false)
-    (hInitLocs : initLocalsLoop body args 0 body.locals = locs) :
+    (hInitLocs : initLocalsLoop body args 0 body.locals = locs)
+    (hNoDyn : tyListHasDynV2 ((body.locals.drop 1).take body.argumentCount) =
+      false := by rfl)
+    (hVt : ((stdlibProg body).vtables.isEmpty && body.vtables.isEmpty) ||
+      vtableDescListBeq body.vtables (stdlibProg body).vtables = true := by rfl) :
     initStateV2 (stdlibProg body) { args := args, callerMem := cm } =
       .ok (ptrState cm body args 0 0 locs) := by
   have h := initStateV2_ok_of (p := stdlibProg body)
     (q := { args := args, callerMem := cm }) (body := body)
     rfl rfl hCM rfl hNonEmpty hArgLt hSto hDiscr hCast hAct hLocs
-    hArgs hRefs hDisj hNotExt
+    hArgs hRefs hDisj hNotExt hNoDyn hVt
   rw [hInitLocs] at h
   exact h
 
@@ -571,7 +629,8 @@ private theorem ptr_return_ok {body : Body} {bb : BasicBlock}
     (hStay : refsStayInCallerMem cm retTy retVal = true)
     (hValid : refsValidInMem (ptrEntryMem cm body args) retTy retVal = true)
     (hDisj : spansPairwiseDisjoint
-      (valueAccessSpans (ptrEntryMem cm body args) retTy retVal) = true) :
+      (valueAccessSpans (ptrEntryMem cm body args) retTy retVal) = true)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 (stdlibProg body) (ptrState cm body args b i l) =
       .done (.returned ⟨retVal, cm⟩) := by
   have hAllocs := ptrEntryMem_allocations_eq cm body args
@@ -579,7 +638,7 @@ private theorem ptr_return_ok {body : Body} {bb : BasicBlock}
   have hRet := evalStepV2_return_ok_of_noRodata (p := stdlibProg body)
     (body := body) (defId := 0) (b := b) (i := i)
     (m := ptrEntryMem cm body args) rfl hBB hStmt hEnd hTerm
-    hCleanup hRetTy hRetSlot hNoRodata hStay hValid hDisj
+    hCleanup hRetTy hRetSlot hNoRodata hStay hValid hDisj hNoDyn
   rw [extractReturnMemoryV2_of_allocations_eq hCM hAllocs l] at hRet
   exact hRet
 
@@ -738,6 +797,8 @@ theorem ptrCastThin_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
     rfl
   have hInit := ptr_init_ok (body := b) hCM rfl rfl rfl rfl rfl rfl hLocs hArgs
     rfl rfl rfl rfl
+    (by change (tyHasDynV2 (.rawPtr srcMut srcPt) || false) = false
+        rw [tyHasDynV2_false_of_rawPtr_sized hSrcSupp hSrcSized]; rfl)
   have hSrcTyRefl : MirTy.beq (.rawPtr srcMut srcPt) (.rawPtr srcMut srcPt) = true :=
     mirTy_beq_refl _
   have hDstTyRefl : MirTy.beq (.rawPtr dstMut dstPt) (.rawPtr dstMut dstPt) = true :=
@@ -794,6 +855,7 @@ theorem ptrCastThin_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
     (l := [.immediate (some (.ptr p)), .immediate (some (.ptr p))])
     (args := [.ptr p]) (retTy := .rawPtr dstMut dstPt) (retVal := .ptr p)
     hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (tyHasDynV2_false_of_rawPtr_sized hDstSupp hDstSized)
   exact pureStdlibResultV2_of_runs hInit (runsV2_step hStep0 (runsV2_done hStep1 rfl))
 
 /-- Negative soundness: `ptrCastThinBody .shared .mut` (`*const T as *mut U`)
@@ -819,9 +881,15 @@ theorem ptrCastThin_constToMut_no_ret (cm : CallerMemory) (srcPt dstPt : MirTy)
     change checkValV2 (.ptr p) (.rawPtr .shared srcPt) && true = true
     rw [hChk]
     rfl
+  have hSrcSized : isUnsizedTy srcPt = false := by
+    cases hU : isUnsizedTy srcPt with
+    | false => rfl
+    | true => unfold checkValV2 at hChk; rw [hU] at hChk; cases hChk
   have hInit := ptr_init_ok (body := b)
     (locs := [.immediate none, .immediate (some (.ptr p))])
     hCM rfl rfl rfl rfl rfl rfl hLocs hArgs rfl rfl rfl rfl
+    (by change (tyHasDynV2 (.rawPtr .shared srcPt) || false) = false
+        rw [tyHasDynV2_false_of_rawPtr_sized hSrcSupp hSrcSized]; rfl)
   have hDstNot : (!MirTy.beq (.rawPtr .mut dstPt) (.rawPtr .mut dstPt)) = false := by
     rw [mirTy_beq_refl (.rawPtr .mut dstPt)]; rfl
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr .shared srcPt)) = false := by
@@ -886,6 +954,8 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
     rfl
   have hInit := ptr_init_ok (body := b) hCM rfl rfl rfl rfl rfl rfl hLocs hArgs
     rfl rfl rfl rfl
+    (by change (tyHasDynV2 elem || false) = false
+        rw [tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem]; rfl)
   have hDstNot : (!MirTy.beq (.rawPtr dstMut dstPt) (.rawPtr dstMut dstPt)) = false := by
     rw [mirTy_beq_refl (.rawPtr dstMut dstPt)]; rfl
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr srcMut (.slice elem))) = false := by
@@ -917,7 +987,7 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
       dsimp only
       rw [mutability_const_to_mut_false hNoEsc, ite_bool_false rfl]
       cases dstPt with
-      | slice _ | str => cases hDstSized
+      | slice _ | str | dynTrait _ => cases hDstSized
       | _ =>
         exact rfl
     unfold evalRvalueV2
@@ -937,6 +1007,7 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
     (l := [.immediate (some (.ptr p)), .immediate (some (.slicePtr p len))])
     (args := [.slicePtr p len]) (retTy := .rawPtr dstMut dstPt) (retVal := .ptr p)
     hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (tyHasDynV2_false_of_rawPtr_sized hDstSupp hDstSized)
   exact pureStdlibResultV2_of_runs hInit (runsV2_step hStep0 (runsV2_done hStep1 rfl))
 
 /-- `<*[E]>::len` executes `UnOp.ptrMetadata` without dereferencing and
@@ -961,6 +1032,8 @@ theorem ptrSliceLen_exec (cm : CallerMemory) (ptrMut : Mutability)
     rfl
   have hInit := ptr_init_ok (body := b) hCM rfl rfl rfl rfl rfl rfl hLocs hArgs
     rfl rfl rfl rfl
+    (by change (tyHasDynV2 elem || false) = false
+        rw [tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem]; rfl)
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr ptrMut (.slice elem))) = false := by
     change (!isSizedNoRefV2Ty elem) = false
     rw [hElem]
@@ -1076,6 +1149,7 @@ theorem ptrWithoutProvenance_exec (cm : CallerMemory) (ptrMut : Mutability)
     (l := [.immediate (some (.ptr outPtr)), .immediate (some (.scalar addrSv))])
     (args := [.scalar addrSv]) (retTy := .rawPtr ptrMut pt) (retVal := .ptr outPtr)
     hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (tyHasDynV2_false_of_rawPtr_sized hPtSupp hPtSized)
   exact pureStdlibResultV2_of_runs hInit (runsV2_step hStep0 (runsV2_done hStep1 rfl))
 
 /-- `core::ptr::null` / `core::ptr::null_mut` produces
@@ -1135,6 +1209,7 @@ theorem ptrNull_exec (cm : CallerMemory) (ptrMut : Mutability) (pt : MirTy)
     (l := [.immediate (some (.ptr outPtr))]) (args := [])
     (retTy := .rawPtr ptrMut pt) (retVal := .ptr outPtr)
     hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (tyHasDynV2_false_of_rawPtr_sized hPtSupp hPtSized)
   exact pureStdlibResultV2_of_runs hInit (runsV2_step hStep0 (runsV2_done hStep1 rfl))
 
 /-- Non-negative `<*<ptrMut> pt>::offset` (`count : isize` with
@@ -1169,6 +1244,8 @@ theorem ptrOffset_nonneg_exec (cm : CallerMemory) (ptrMut : Mutability)
     (locs := [.immediate none, .immediate (some (.ptr p)),
       .immediate (some (.scalar countSv))])
     hCM rfl rfl rfl rfl rfl rfl hLocs hArgs rfl rfl rfl rfl
+    (by change (tyHasDynV2 (.rawPtr ptrMut pt) || false) = false
+        rw [tyHasDynV2_false_of_rawPtr_sized hPtSupp hPtSized]; rfl)
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr ptrMut pt)) = false := by
     rw [hPtSupp]; rfl
   have hCntW : IntWidth.beq countSv.width .isize = true := by
@@ -1278,6 +1355,7 @@ theorem ptrOffset_nonneg_exec (cm : CallerMemory) (ptrMut : Mutability)
       .immediate (some (.scalar countSv))])
     (args := [.ptr p, .scalar countSv]) (retTy := .rawPtr ptrMut pt) (retVal := .ptr p')
     hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (tyHasDynV2_false_of_rawPtr_sized hPtSupp hPtSized)
   exact pureStdlibResultV2_of_runs hInit (runsV2_step hStep0 (runsV2_done hStep1 rfl))
 
 /-- Negative soundness: positive-count `.offset` on a provenance-free pointer
@@ -1316,6 +1394,8 @@ theorem ptrOffset_nonzero_noProv_no_ret (cm : CallerMemory)
     (locs := [.immediate none, .immediate (some (.ptr p)),
       .immediate (some (.scalar countSv))])
     hCM rfl rfl rfl rfl rfl rfl hLocs hArgs rfl rfl rfl rfl
+    (by change (tyHasDynV2 (.rawPtr ptrMut pt) || false) = false
+        rw [tyHasDynV2_false_of_rawPtr_sized hPtSupp hPtSized]; rfl)
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr ptrMut pt)) = false := by
     rw [hPtSupp]; rfl
   have hCntW : IntWidth.beq countSv.width .isize = true := by

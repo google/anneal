@@ -167,7 +167,7 @@ private theorem checkStateU8_sound {expected : Bool} :
           | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
           | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
           | char _ | ordering _ | unit | enumVal _ _
-          | adtVal _ _ | tuple _ | array _ | bytes _ => cases h
+          | adtVal _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _ | bytes _ => cases h
 
 private noncomputable def checkU8 (n : Nat) : Bool :=
   match initState (entryProgForBody Captured.program 0)

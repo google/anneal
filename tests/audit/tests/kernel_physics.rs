@@ -130,7 +130,13 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   (`Anneal.CppEquiv`, `Anneal.PureLift.CppBridge`,
 ///   `Anneal.SafeTwin.Refines`, and `Anneal.SafeTwin.SymBridge`) out of
 ///   `theory/` removes 7 `_sparseCasesOn` splitters.
-const MAX_SPARSE_CASES_ON: usize = 524;
+/// - `524 -> 499`: replacing the diagonal sparse match in
+///   `Anneal.MirSymExec.TyEq.mirTyEqExact` with canonical head-key dispatch
+///   (`MirTyHead`) while adding `MirTy.dynTrait`/`MirTy.dynMetadata`,
+///   `Val.dynPtr`/`Val.dynMeta`, and Tree Borrows profile v3 removes 25
+///   `_sparseCasesOn` splitters net across the bundled theory (verified by
+///   `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 499;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

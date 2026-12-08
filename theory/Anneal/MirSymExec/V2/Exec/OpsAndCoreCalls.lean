@@ -388,7 +388,8 @@ matching `projectValFieldV2`. -/
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
   | .numFromBe _ _ | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
-  | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .strAsBytes | .ptrCast _
+  | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
+  | .strAsBytes | .ptrCast _
   | .optionIsSome _ | .optionIsNone _
   | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
@@ -426,7 +427,7 @@ matching `projectValFieldV2`. -/
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
     | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .unsupported =>
+    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .unsupported =>
       match evalConstLit c.ty .zeroSized with
       | .ok v => some v
       | .error _ => none

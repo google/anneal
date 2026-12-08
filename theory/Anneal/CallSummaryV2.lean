@@ -100,7 +100,10 @@ theorem evalStepV2_call_ok {p : Program} {caller : FrameState}
     (hRefs : refsValidInMemList mem1 (paramTysV2 calleeBody)
       (argValues typedArgs) = true)
     (hSpans : spansPairwiseDisjoint (valueAccessSpansList mem1
-      (paramTysV2 calleeBody) (argValues typedArgs)) = true) :
+      (paramTysV2 calleeBody) (argValues typedArgs)) = true)
+    (hNoDyn : tyListHasDynV2 (paramTysV2 calleeBody) = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalStepV2 p (mkStateV2 (caller :: rest) cm mem) =
       .step (mkStateV2 (calleeFrameV2 callee
           (initLocalsLoop calleeBody (argValues typedArgs) 0 calleeBody.locals)
@@ -128,8 +131,8 @@ theorem evalStepV2_call_ok {p : Program} {caller : FrameState}
         hDstImm,
       hDstTy, hCallee]
     dsimp only
-    rw [ite_bool_false (b := !bodyCallAdmittedV2 calleeBody)
-      (by rw [hAdm]; rfl), hRetTy]
+    rw [ite_bool_false (b := !bodyCallAdmittedWithProgramV2 p calleeBody)
+      (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRetTy]
     dsimp only
     rw [ite_bool_false (b := !MirTy.beq retTy dstTy) (by rw [hRetEq]; rfl),
       hArgs]
@@ -145,11 +148,21 @@ theorem evalStepV2_call_ok {p : Program} {caller : FrameState}
           (paramTysV2 calleeBody) ||
           !checkArgsMatchV2 (argValues typedArgs) (paramTysV2 calleeBody)))
           (by rw [hTyped, hChk]; rfl),
-        ite_bool_false (b := (!refsValidInMemList mem1 (paramTysV2 calleeBody)
-          (argValues typedArgs) ||
-          !spansPairwiseDisjoint (valueAccessSpansList mem1
-            (paramTysV2 calleeBody) (argValues typedArgs))))
-          (by rw [hRefs, hSpans]; rfl)]
+        ite_bool_false
+          (b := (!(if !tyListHasDynV2 (paramTysV2 calleeBody) then
+              refsValidInMemList mem1 (paramTysV2 calleeBody) (argValues typedArgs)
+            else
+              refsValidInMemListWithVTables p.vtables mem1 (paramTysV2 calleeBody)
+                (argValues typedArgs)) ||
+            !spansPairwiseDisjoint
+              (if !tyListHasDynV2 (paramTysV2 calleeBody) then
+                valueAccessSpansList mem1 (paramTysV2 calleeBody) (argValues typedArgs)
+              else
+                valueAccessSpansListWithVTables p.vtables mem1 (paramTysV2 calleeBody)
+                  (argValues typedArgs))))
+          (by
+            rw [hNoDyn, ite_bool_true (rfl : (!false) = true),
+              ite_bool_true (rfl : (!false) = true), hRefs, hSpans]; rfl)]
       rfl
 
 /-- A callee frame `frame` at a `return` terminator returns `r` to the caller
@@ -176,8 +189,11 @@ theorem evalStepV2_returnToCaller {p : Program}
     (hRetSlot : Trusted.MirSemantics.getElem? frame.locals 0 =
       some (.immediate (some r)))
     (hDealloc : deallocateFrameLocalsV2 mem frame.locals = .ok mem1)
-    (hRefs : refsValidInMem mem1 retTy r = true)
-    (hSpans : spansPairwiseDisjoint (valueAccessSpans mem1 retTy r) = true)
+    (hRefs : (if !tyHasDynV2 retTy then refsValidInMem mem1 retTy r
+      else refsValidInMemWithVTables body.vtables mem1 retTy r) = true)
+    (hSpans : spansPairwiseDisjoint
+      (if !tyHasDynV2 retTy then valueAccessSpans mem1 retTy r
+       else valueAccessSpansWithVTables body.vtables mem1 retTy r) = true)
     (hRetDst : frame.retDst? = some dst)
     (hRetTarget : frame.retTarget? = some t)
     (hCallerBody : activeFrameBody p caller = some callerBody)
@@ -211,8 +227,12 @@ theorem evalStepV2_returnToCaller {p : Program}
   dsimp only
   rw [hDealloc]
   dsimp only
-  rw [ite_bool_false (b := (!refsValidInMem mem1 retTy r ||
-      !spansPairwiseDisjoint (valueAccessSpans mem1 retTy r)))
+  rw [ite_bool_false
+      (b := (!(if !tyHasDynV2 retTy then refsValidInMem mem1 retTy r
+          else refsValidInMemWithVTables body.vtables mem1 retTy r) ||
+        !spansPairwiseDisjoint
+          (if !tyHasDynV2 retTy then valueAccessSpans mem1 retTy r
+           else valueAccessSpansWithVTables body.vtables mem1 retTy r)))
       (by rw [hRefs, hSpans]; rfl), hRetDst, hRetTarget]
   dsimp only
   rw [hCallerBody]
@@ -252,8 +272,11 @@ theorem evalStepV2_returnToCaller_ok {p : Program}
     (hRetSlot : Trusted.MirSemantics.getElem? frame.locals 0 =
       some (.immediate (some r)))
     (hDealloc : deallocateFrameLocalsV2 mem frame.locals = .ok mem1)
-    (hRefs : refsValidInMem mem1 retTy r = true)
-    (hSpans : spansPairwiseDisjoint (valueAccessSpans mem1 retTy r) = true)
+    (hRefs : (if !tyHasDynV2 retTy then refsValidInMem mem1 retTy r
+      else refsValidInMemWithVTables body.vtables mem1 retTy r) = true)
+    (hSpans : spansPairwiseDisjoint
+      (if !tyHasDynV2 retTy then valueAccessSpans mem1 retTy r
+       else valueAccessSpansWithVTables body.vtables mem1 retTy r) = true)
     (hRetDst : frame.retDst? = some dst)
     (hRetTarget : frame.retTarget? = some t)
     (hCallerBody : activeFrameBody p caller = some callerBody)
@@ -286,8 +309,12 @@ theorem evalStepV2_returnToCaller_ok {p : Program}
   dsimp only
   rw [hDealloc]
   dsimp only
-  rw [ite_bool_false (b := (!refsValidInMem mem1 retTy r ||
-      !spansPairwiseDisjoint (valueAccessSpans mem1 retTy r)))
+  rw [ite_bool_false
+      (b := (!(if !tyHasDynV2 retTy then refsValidInMem mem1 retTy r
+          else refsValidInMemWithVTables body.vtables mem1 retTy r) ||
+        !spansPairwiseDisjoint
+          (if !tyHasDynV2 retTy then valueAccessSpans mem1 retTy r
+           else valueAccessSpansWithVTables body.vtables mem1 retTy r)))
       (by rw [hRefs, hSpans]; rfl), hRetDst, hRetTarget]
   dsimp only
   rw [hCallerBody]
@@ -327,8 +354,11 @@ locals succeeds with memory `memD` in which `r` passes the return checks, and
     Trusted.MirSemantics.getElem? frame.locals 0 =
       some (.immediate (some r)) ∧
     deallocateFrameLocalsV2 s.mem frame.locals = .ok memD ∧
-    refsValidInMem memD retTy r = true ∧
-    spansPairwiseDisjoint (valueAccessSpans memD retTy r) = true ∧
+    (if !tyHasDynV2 retTy then refsValidInMem memD retTy r
+     else refsValidInMemWithVTables body.vtables memD retTy r) = true ∧
+    spansPairwiseDisjoint
+      (if !tyHasDynV2 retTy then valueAccessSpans memD retTy r
+       else valueAccessSpansWithVTables body.vtables memD retTy r) = true ∧
     R r memD
 
 /-- Summary of callee `callee` under precondition `P` and result relation

@@ -566,7 +566,8 @@ at its `placeAddrV2` address (after `resolveIndexProjsV2`), with the same
 mutability, type, and validity checks. -/
 noncomputable def evalRefRvalueV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
-    (reqMut : Mutability) (place : Place) :
+    (reqMut : Mutability) (place : Place)
+    (vtables : List VTableDesc := []) :
     Except FaultKind (Val × List LocalSlot × MemoryState) :=
   match place.projection with
   | [] =>
@@ -600,7 +601,7 @@ noncomputable def evalRefRvalueV2 (bodyLocals : List MirTy)
           | .error k => .error k
           | .ok none => .error .undefined
           | .ok (some v) =>
-            match refValidInMem mem reqMut pt v with
+            match refValidInMemWithVTables vtables mem reqMut pt v with
             | .error k => .error k
             | .ok () => .ok (v, locals, mem)
       | _ => .error .unsupported
@@ -738,7 +739,7 @@ and `PointerPlaceMachine.lean`):
    dereference) and yields `v` at destination type `.rawPtr .shared pt`. -/
 noncomputable def evalFakeAddressOfRvalueV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
-    (place : Place) :
+    (place : Place) (vtables : List VTableDesc := []) :
     Except FaultKind (Val × List LocalSlot × MemoryState) :=
   match place.projection with
   | [.deref] =>
@@ -759,7 +760,7 @@ noncomputable def evalFakeAddressOfRvalueV2 (bodyLocals : List MirTy)
           | .error k => .error k
           | .ok none => .error .undefined
           | .ok (some v) =>
-            match refValidInMem mem srcMut pt v with
+            match refValidInMemWithVTables vtables mem srcMut pt v with
             | .error k => .error k
             | .ok () => .ok (v, locals, mem)
       | .rawPtr _ pt =>
@@ -970,6 +971,23 @@ noncomputable def evalFieldlessEnumAggregateV2 (locals : List LocalSlot)
       .ok (.enumVal ety vi, locals, mem)
   | _ => .error .unsupported
 
+/-- Find the first `VTableDesc` index matching `(traitId, concreteTy)` in
+`vtables`. -/
+noncomputable def findVTableIdLoopV2 (traitId : Nat) (concreteTy : MirTy)
+    (idx : Nat) : List VTableDesc → Option Nat
+  | [] => none
+  | vt :: rest =>
+    if Nat.beq vt.traitId traitId && MirTy.beq vt.concreteTy concreteTy then
+      some idx
+    else
+      findVTableIdLoopV2 traitId concreteTy (idx + 1) rest
+
+/-- Resolve the canonical `vtableId` index in `vtables` for
+`&concreteTy as &dyn Trait(traitId)` unsizing coercions. -/
+noncomputable def findVTableIdV2 (vtables : List VTableDesc)
+    (traitId : Nat) (concreteTy : MirTy) : Option Nat :=
+  findVTableIdLoopV2 traitId concreteTy 0 vtables
+
 /-- Evaluate an `Rvalue` in Profile v2.
 
 The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
@@ -1049,8 +1067,10 @@ The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`); any other bit pattern fails
   closed with `.unsupported`. -/
 noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlot)
-    (mem : MemoryState) (dstTy : MirTy) :
-    Rvalue → Except FaultKind (Val × List LocalSlot × MemoryState)
+    (mem : MemoryState) (dstTy : MirTy) (rv : Rvalue)
+    (vtables : List VTableDesc := []) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match rv with
   | .use opnd =>
     match evalOperandToSlotV2 bodyLocals locals mem opnd with
     | .error k => .error k
@@ -1071,7 +1091,10 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
         match optVal with
         | none => .error .undefined
         | some v =>
-          if !refsValidInMem mem1 srcTy v then
+          if !(if !tyHasDynV2 srcTy then
+                refsValidInMem mem1 srcTy v
+               else
+                refsValidInMemWithVTables vtables mem1 srcTy v) then
             .error .undefined
           else
             .ok (v, locals1, mem1)
@@ -1152,6 +1175,25 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
           .ok (.scalar ⟨.isize, false,
             truncateBits .isize (BitVec.ofNat 128 strLen.toNat)⟩,
             locals1, mem1)
+      | .ref srcMut (.dynTrait traitId), .dynPtr p vtId =>
+        if !MirTy.beq dstTy (.dynMetadata traitId) then
+          .error .unsupported
+        else
+          match refValidInMemWithVTables vtables mem1 srcMut
+              (.dynTrait traitId) (.dynPtr p vtId) with
+          | .error k => .error k
+          | .ok () => .ok (.dynMeta vtId, locals1, mem1)
+      | .rawPtr _ (.dynTrait traitId), .dynPtr _ vtId =>
+        if !MirTy.beq dstTy (.dynMetadata traitId) then
+          .error .unsupported
+        else
+          match getElem? vtables vtId with
+          | none => .error .undefined
+          | some vt =>
+            if !Nat.beq vt.traitId traitId then
+              .error .undefined
+            else
+              .ok (.dynMeta vtId, locals1, mem1)
       | .ref srcMut pt, .ptr p =>
         if isUnsizedTy pt || !MirTy.beq dstTy .unit then
           .error .unsupported
@@ -1244,6 +1286,72 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             .error .undefined
           else
             .ok (.slicePtr p (UInt64.ofNat len), locals1, mem1)
+        | .ref srcMut (.dynTrait srcTid),
+          .ref dstMut (.dynTrait dstTid), .dynPtr p vtId =>
+          if !Nat.beq srcTid dstTid then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            match refValidInMemWithVTables vtables mem1 srcMut
+                (.dynTrait srcTid) (.dynPtr p vtId) with
+            | .error k => .error k
+            | .ok () =>
+              match refValidInMemWithVTables vtables mem1 dstMut
+                  (.dynTrait dstTid) (.dynPtr p vtId) with
+              | .error k => .error k
+              | .ok () => .ok (.dynPtr p vtId, locals1, mem1)
+        | .rawPtr srcMut (.dynTrait srcTid),
+          .rawPtr dstMut (.dynTrait dstTid), .dynPtr p vtId =>
+          if !Nat.beq srcTid dstTid then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            match getElem? vtables vtId with
+            | none => .error .undefined
+            | some vt =>
+              if !Nat.beq vt.traitId srcTid then
+                .error .undefined
+              else
+                .ok (.dynPtr p vtId, locals1, mem1)
+        | .ref srcMut srcPt, .ref dstMut (.dynTrait traitId), .ptr p =>
+          if isUnsizedTy srcPt then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            match refValidInMem mem1 srcMut srcPt (.ptr p) with
+            | .error k => .error k
+            | .ok () =>
+              match findVTableIdV2 vtables traitId srcPt with
+              | none => .error .unsupported
+              | some vtId =>
+                let dv : Val := .dynPtr p vtId
+                match refValidInMemWithVTables vtables mem1 dstMut
+                    (.dynTrait traitId) dv with
+                | .error k => .error k
+                | .ok () => .ok (dv, locals1, mem1)
+        | .rawPtr srcMut srcPt, .rawPtr dstMut (.dynTrait traitId), .ptr p =>
+          if isUnsizedTy srcPt then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            match findVTableIdV2 vtables traitId srcPt with
+            | none => .error .unsupported
+            | some vtId =>
+              match getElem? vtables vtId with
+              | none => .error .unsupported
+              | some vt =>
+                if !isDynV2ConcreteTyCore vt.concreteTy then
+                  .error .unsupported
+                else
+                  .ok (.dynPtr p vtId, locals1, mem1)
         | _, _, _ => .error .unsupported
   | .cast .transmute opnd castTy =>
     if !MirTy.beq dstTy castTy then
@@ -1394,10 +1502,10 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             .error .unsupported
         | _ => .error .unsupported
       | _, _ => .error .unsupported
-  | .ref reqMut place => evalRefRvalueV2 bodyLocals locals mem dstTy reqMut place
+  | .ref reqMut place => evalRefRvalueV2 bodyLocals locals mem dstTy reqMut place vtables
   | .addressOf reqMut place => evalAddressOfRvalueV2 bodyLocals locals mem dstTy reqMut place
   | .fakeAddressOf place =>
-    evalFakeAddressOfRvalueV2 bodyLocals locals mem dstTy place
+    evalFakeAddressOfRvalueV2 bodyLocals locals mem dstTy place vtables
   | .aggregateTuple fields =>
     match dstTy with
     | .unit =>

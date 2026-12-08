@@ -15,13 +15,27 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalTerminatorV2 .return_ rejects returning a reference to a callee stack local as UB"
 anchor = '''
           else if !refsStayInCallerMem callerMem retTy retVal ||
-              !refsValidInMem mem retTy retVal ||
-              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+              !(if !tyHasDynV2 retTy then
+                  refsValidInMem mem retTy retVal
+                else
+                  refsValidInMemWithVTables body.vtables mem retTy retVal) ||
+              !spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then
+                  valueAccessSpans mem retTy retVal
+                 else
+                  valueAccessSpansWithVTables body.vtables mem retTy retVal) then
             .fault .undefined'''
 replacement = '''
           else if false ||
-              !refsValidInMem mem retTy retVal ||
-              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+              !(if !tyHasDynV2 retTy then
+                  refsValidInMem mem retTy retVal
+                else
+                  refsValidInMemWithVTables body.vtables mem retTy retVal) ||
+              !spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then
+                  valueAccessSpans mem retTy retVal
+                 else
+                  valueAccessSpansWithVTables body.vtables mem retTy retVal) then
             .fault .undefined'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_return_dangling_stack_ref"
@@ -155,12 +169,23 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalReturnToCallerV2 rejects returning a reference into the popped callee frame as UB"
 anchor = '''
-          if !refsValidInMem mem1 retTy retVal ||
-              !spansPairwiseDisjoint (valueAccessSpans mem1 retTy retVal) then
+          if !(if !tyHasDynV2 retTy then
+                refsValidInMem mem1 retTy retVal
+               else
+                refsValidInMemWithVTables body.vtables mem1 retTy retVal) ||
+              !spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then
+                  valueAccessSpans mem1 retTy retVal
+                 else
+                  valueAccessSpansWithVTables body.vtables mem1 retTy retVal) then
             .fault .undefined'''
 replacement = '''
           if false ||
-              !spansPairwiseDisjoint (valueAccessSpans mem1 retTy retVal) then
+              !spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then
+                  valueAccessSpans mem1 retTy retVal
+                 else
+                  valueAccessSpansWithVTables body.vtables mem1 retTy retVal) then
             .fault .undefined'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_return_to_caller_dangling"
@@ -172,14 +197,23 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalCallV2 rejects invalid reference arguments as UB"
 anchor = '''
-                  else if !refsValidInMemList mem1 paramTys argVals ||
+                  else if !(if !tyListHasDynV2 paramTys then
+                              refsValidInMemList mem1 paramTys argVals
+                            else
+                              refsValidInMemListWithVTables p.vtables mem1 paramTys argVals) ||
                       !spansPairwiseDisjoint
-                        (valueAccessSpansList mem1 paramTys argVals) then
+                        (if !tyListHasDynV2 paramTys then
+                          valueAccessSpansList mem1 paramTys argVals
+                         else
+                          valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
                     .fault .undefined'''
 replacement = '''
                   else if false ||
                       !spansPairwiseDisjoint
-                        (valueAccessSpansList mem1 paramTys argVals) then
+                        (if !tyListHasDynV2 paramTys then
+                          valueAccessSpansList mem1 paramTys argVals
+                         else
+                          valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
                     .fault .undefined'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_arg_invalid_ref"
@@ -223,8 +257,24 @@ guard_id = "step_v2_call_moves_disjoint"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalCallV2 refuses calls whose move arguments and destination are not definitely disjoint"
-anchor = "    if !moveDefinitelyDisjoint args dst then"
-replacement = "    if false then"
+anchor = '''
+    if !moveDefinitelyDisjoint args dst then
+      .fault .unsupported
+    else if callInPlaceArgsV2 frame.locals args then
+      .fault .unsupported
+    else if localIsIndirectV2 frame.locals dst.localId then
+      .fault .unsupported
+    else
+      match getElem? body.locals dst.localId, getElem? p.bodies callee with'''
+replacement = '''
+    if false then
+      .fault .unsupported
+    else if callInPlaceArgsV2 frame.locals args then
+      .fault .unsupported
+    else if localIsIndirectV2 frame.locals dst.localId then
+      .fault .unsupported
+    else
+      match getElem? body.locals dst.localId, getElem? p.bodies callee with'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_moves_disjoint"
 needs_wf_helper = false
@@ -270,14 +320,18 @@ anchor = '''
     else if callInPlaceArgsV2 frame.locals args then
       .fault .unsupported
     else if localIsIndirectV2 frame.locals dst.localId then
-'''
+      .fault .unsupported
+    else
+      match getElem? body.locals dst.localId, getElem? p.bodies callee with'''
 replacement = '''
     if !moveDefinitelyDisjoint args dst then
       .fault .unsupported
     else if callInPlaceArgsV2 frame.locals args then
       .fault .unsupported
     else if false then
-'''
+      .fault .unsupported
+    else
+      match getElem? body.locals dst.localId, getElem? p.bodies callee with'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_dst_indirect"
 needs_wf_helper = false
@@ -289,12 +343,22 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalTerminatorV2 .return_ rejects returning overlapping mutable reference spans as UB"
 anchor = '''
           else if !refsStayInCallerMem callerMem retTy retVal ||
-              !refsValidInMem mem retTy retVal ||
-              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+              !(if !tyHasDynV2 retTy then
+                  refsValidInMem mem retTy retVal
+                else
+                  refsValidInMemWithVTables body.vtables mem retTy retVal) ||
+              !spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then
+                  valueAccessSpans mem retTy retVal
+                 else
+                  valueAccessSpansWithVTables body.vtables mem retTy retVal) then
             .fault .undefined'''
 replacement = '''
           else if !refsStayInCallerMem callerMem retTy retVal ||
-              !refsValidInMem mem retTy retVal ||
+              !(if !tyHasDynV2 retTy then
+                  refsValidInMem mem retTy retVal
+                else
+                  refsValidInMemWithVTables body.vtables mem retTy retVal) ||
               false then
             .fault .undefined'''
 fixture_module = "StepCallsTermRefutations"
@@ -307,13 +371,24 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalTerminatorV2 .return_ rejects returning a reference to an invalid pointee in caller memory as UB"
 anchor = '''
           else if !refsStayInCallerMem callerMem retTy retVal ||
-              !refsValidInMem mem retTy retVal ||
-              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+              !(if !tyHasDynV2 retTy then
+                  refsValidInMem mem retTy retVal
+                else
+                  refsValidInMemWithVTables body.vtables mem retTy retVal) ||
+              !spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then
+                  valueAccessSpans mem retTy retVal
+                 else
+                  valueAccessSpansWithVTables body.vtables mem retTy retVal) then
             .fault .undefined'''
 replacement = '''
           else if !refsStayInCallerMem callerMem retTy retVal ||
               false ||
-              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
+              !spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then
+                  valueAccessSpans mem retTy retVal
+                 else
+                  valueAccessSpansWithVTables body.vtables mem retTy retVal) then
             .fault .undefined'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_return_invalid_ref"
@@ -327,11 +402,13 @@ anchor = '''
           match getElem? locals1 dst.localId with
           | none => .fault .unsupported
           | some .dead => .fault .undefined
-          | some _ =>'''
+          | some _ =>
+            match (match op with'''
 replacement = '''
           match getElem? locals1 dst.localId with
           | none => .fault .unsupported
-          | some _ =>'''
+          | some _ =>
+            match (match op with'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_core_call_dead_destination"
 needs_wf_helper = false
@@ -1288,6 +1365,56 @@ replacement = """
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_raw_ptr_core_call_operand_guards"
 sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "step_v2_vtable_call_trait_id"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalVtableCallV2 rejects a receiver whose static traitId differs from the vtableCall traitId"
+anchor = """
+            | (.ref recvMut (.dynTrait argTid), recvVal) :: restTypedArgs =>
+              if !Nat.beq argTid traitId then
+                .fault .unsupported"""
+replacement = """
+            | (.ref recvMut (.dynTrait argTid), recvVal) :: restTypedArgs =>
+              if false then
+                .fault .unsupported"""
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_vtable_call_trait_id"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_vtable_call_requires_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalVtableCallV2 rejects invoking a &mut self vtable slot through a shared &dyn receiver"
+anchor = """
+                          if entry.requiresMut && !Mutability.beq recvMut .mut then
+                            .fault .undefined"""
+replacement = """
+                          if false then
+                            .fault .undefined"""
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_vtable_call_requires_mut"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_callee_vtable_coherence"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "bodyCallAdmittedWithProgramV2 requires calleeBody.vtables to agree with p.vtables for both direct and vtable calls"
+anchor = """
+noncomputable def bodyCallAdmittedWithProgramV2 (p : Program)
+    (calleeBody : Body) : Bool :=
+  bodyCallAdmittedV2 calleeBody &&
+    ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables)"""
+replacement = """
+noncomputable def bodyCallAdmittedWithProgramV2 (p : Program)
+    (calleeBody : Body) : Bool :=
+  bodyCallAdmittedV2 calleeBody"""
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_callee_vtable_coherence"
 needs_wf_helper = false
 
 [[guards]]

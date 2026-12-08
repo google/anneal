@@ -704,15 +704,24 @@ noncomputable def initStateV2 (p : Program) (q : Query) :
         .error .unsupported
       else if !body.locals.all isSupportedV2LocalTy then
         .error .unsupported
+      else if !((p.vtables.isEmpty && body.vtables.isEmpty) ||
+          vtableDescListBeq body.vtables p.vtables) then
+        .error .unsupported
       else
         let paramTys := (body.locals.drop 1).take body.argumentCount
         if !checkArgsMatchV2 q.args paramTys then
           .error .unsupported
         else
           let entryMem := entryMemoryForArgsV2 q.callerMem paramTys q.args
-          if !refsValidInMemList entryMem paramTys q.args ||
+          if !(if !tyListHasDynV2 paramTys then
+                refsValidInMemList entryMem paramTys q.args
+               else
+                refsValidInMemListWithVTables body.vtables entryMem paramTys q.args) ||
               !spansPairwiseDisjoint
-                (valueAccessSpansList entryMem paramTys q.args) then
+                (if !tyListHasDynV2 paramTys then
+                  valueAccessSpansList entryMem paramTys q.args
+                 else
+                  valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) then
             .error .undefined
           else
             let locals := initLocalsLoop body q.args 0 body.locals
@@ -748,6 +757,7 @@ mutual
     -- A back edge is under a `Box` or `Vec` of its binder, already counted.
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
     | .ordering | .enum _ | .rawPtr _ _ | .slice _ | .str | .recSelf _
+    | .dynTrait _ | .dynMetadata _
     | .unsupported => false
 
   noncomputable def tyListHasRefV2 : List MirTy → Bool
@@ -807,7 +817,7 @@ noncomputable def terminatorMentionsLocalV2 (lid : LocalId) :
   | .assert cond _ _ _ _ => operandMentionsLocalV2 lid cond
   | .call _ args dst _ _ | .coreCall _ args dst _ _
   | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _
-  | .callVia _ _ args dst _ _ =>
+  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _ =>
     operandListMentionsLocalV2 lid args || placeMentionsLocalV2 lid dst
   | .drop place _ _ => placeMentionsLocalV2 lid place
 

@@ -395,6 +395,9 @@ inductive ValAlphaRel (m₁ m₂ : CallerMemory) (bij : AllocAlpha) :
       ValAlphaRel m₁ m₂ bij (.ptr p₁) (.ptr p₂)
   | slicePtr {p₁ p₂ len} : PtrValAlphaRel m₁ m₂ bij p₁ p₂ →
       ValAlphaRel m₁ m₂ bij (.slicePtr p₁ len) (.slicePtr p₂ len)
+  | dynPtr {p₁ p₂ vtable} : PtrValAlphaRel m₁ m₂ bij p₁ p₂ →
+      ValAlphaRel m₁ m₂ bij (.dynPtr p₁ vtable) (.dynPtr p₂ vtable)
+  | dynMeta (vtable) : ValAlphaRel m₁ m₂ bij (.dynMeta vtable) (.dynMeta vtable)
   | vec {p₁ p₂ cap len} : PtrValAlphaRel m₁ m₂ bij p₁ p₂ →
       ValAlphaRel m₁ m₂ bij (.vec p₁ cap len) (.vec p₂ cap len)
   | boxPtr {p₁ p₂ len} : PtrValAlphaRel m₁ m₂ bij p₁ p₂ →
@@ -433,6 +436,8 @@ theorem valAlphaRel_refl (m : CallerMemory) :
   | .scalar v => .scalar v
   | .ptr p => .ptr (ptrValAlphaRel_refl m p)
   | .slicePtr p _ => .slicePtr (ptrValAlphaRel_refl m p)
+  | .dynPtr p _ => .dynPtr (ptrValAlphaRel_refl m p)
+  | .dynMeta v => .dynMeta v
   | .vec p _ _ => .vec (ptrValAlphaRel_refl m p)
   | .boxPtr p _ => .boxPtr (ptrValAlphaRel_refl m p)
   | .rangeTo e => .rangeTo e
@@ -463,6 +468,8 @@ theorem valAlphaRel_symm {m₁ m₂ : CallerMemory} {bij : AllocAlpha}
   | .scalar v => .scalar v
   | .ptr hp => .ptr (ptrValAlphaRel_symm hp)
   | .slicePtr hp => .slicePtr (ptrValAlphaRel_symm hp)
+  | .dynPtr hp => .dynPtr (ptrValAlphaRel_symm hp)
+  | .dynMeta v => .dynMeta v
   | .vec hp => .vec (ptrValAlphaRel_symm hp)
   | .boxPtr hp => .boxPtr (ptrValAlphaRel_symm hp)
   | .rangeTo e => .rangeTo e
@@ -498,6 +505,8 @@ theorem valAlphaRel_trans {m₁ m₂ m₃ : CallerMemory} {b₁ b₂ : AllocAlph
   | .scalar _, .scalar _ => .scalar _
   | .ptr hp₁, .ptr hp₂ => .ptr (ptrValAlphaRel_trans hp₁ hp₂)
   | .slicePtr hp₁, .slicePtr hp₂ => .slicePtr (ptrValAlphaRel_trans hp₁ hp₂)
+  | .dynPtr hp₁, .dynPtr hp₂ => .dynPtr (ptrValAlphaRel_trans hp₁ hp₂)
+  | .dynMeta _, .dynMeta _ => .dynMeta _
   | .vec hp₁, .vec hp₂ => .vec (ptrValAlphaRel_trans hp₁ hp₂)
   | .boxPtr hp₁, .boxPtr hp₂ => .boxPtr (ptrValAlphaRel_trans hp₁ hp₂)
   | .rangeTo _, .rangeTo _ => .rangeTo _

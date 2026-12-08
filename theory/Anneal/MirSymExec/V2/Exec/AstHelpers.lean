@@ -142,6 +142,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .recSelf _ => none
   | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
+  | .dynTrait _ => none
+  | .dynMetadata _ => none
   | .unsupported => none
 
 @[expose] def isCharTy : MirTy → Bool
@@ -169,6 +171,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .recSelf _ => false
   | .nonZero _ _ | .float _ => false
   | .adtEnum _ _ => false
+  | .dynTrait _ => false
+  | .dynMetadata _ => false
   | .unsupported => false
 
 @[expose] def isIntCastTargetTy : MirTy → Bool
@@ -196,6 +200,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .recSelf _ => false
   | .nonZero _ _ | .float _ => false
   | .adtEnum _ _ => false
+  | .dynTrait _ => false
+  | .dynMetadata _ => false
   | .unsupported => false
 
 @[expose] def asTupleFields? : MirTy → Option (List MirTy)
@@ -223,6 +229,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .recSelf _ => none
   | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
+  | .dynTrait _ => none
+  | .dynMetadata _ => none
   | .unsupported => none
 
 @[expose] noncomputable def asStructFields? : MirTy → Option (List MirTy)
@@ -233,11 +241,11 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
     | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
     | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
+    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported => none
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
   | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-  | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
+  | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported => none
 
 @[expose] noncomputable def asTupleOrStructFields? : MirTy → Option (List MirTy)
   | .tuple fs => some fs
@@ -248,7 +256,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
     | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
     | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
+    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported => none
   | .bool => none
   | .int _ _ => none
   | .unit => none
@@ -270,6 +278,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .recSelf _ => none
   | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
+  | .dynTrait _ => none
+  | .dynMetadata _ => none
   | .unsupported => none
 
 /-- Append obligation lists while keeping `appendObs acc [] = acc`
@@ -305,6 +315,8 @@ definitionally. -/
   | .recSelf _ => none
   | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
+  | .dynTrait _ => none
+  | .dynMetadata _ => none
   | .unsupported => none
 
 @[expose] def asPtrOrRefTy? : MirTy → Option (Bool × Mutability × MirTy)
@@ -332,6 +344,8 @@ definitionally. -/
   | .recSelf _ => none
   | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
+  | .dynTrait _ => none
+  | .dynMetadata _ => none
   | .unsupported => none
 
 @[expose] def asRawPtrTy? : MirTy → Option (Mutability × MirTy)
@@ -359,6 +373,8 @@ definitionally. -/
   | .recSelf _ => none
   | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
+  | .dynTrait _ => none
+  | .dynMetadata _ => none
   | .unsupported => none
 
 @[expose] def asSliceTy? : MirTy → Option MirTy
@@ -366,7 +382,7 @@ definitionally. -/
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .str | .array _ _ | .vec _ | .box _
   | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
+  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported => none
 
 @[expose] def isBoolTy : MirTy → Bool
   | .bool => true
@@ -393,6 +409,8 @@ definitionally. -/
   | .recSelf _ => false
   | .nonZero _ _ | .float _ => false
   | .adtEnum _ _ => false
+  | .dynTrait _ => false
+  | .dynMetadata _ => false
   | .unsupported => false
 
 @[expose] def asTupleOrUnitTy? : MirTy → Option (Option (List MirTy))
@@ -420,6 +438,8 @@ definitionally. -/
   | .recSelf _ => none
   | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
+  | .dynTrait _ => none
+  | .dynMetadata _ => none
   | .unsupported => none
 
 @[expose] def asArrayTy? : MirTy → Option (MirTy × Nat)
@@ -447,6 +467,8 @@ definitionally. -/
   | .recSelf _ => none
   | .nonZero _ _ | .float _ => none
   | .adtEnum _ _ => none
+  | .dynTrait _ => none
+  | .dynMetadata _ => none
   | .unsupported => none
 
 @[expose] noncomputable def enumZeroSizedDiscrConst? : MirTy → Option Val
@@ -461,7 +483,7 @@ definitionally. -/
   | .bool | .int _ _ | .unit | .never | .char | .ordering
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _
   | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
+  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported => none
 
 @[expose] def isZstCopyReprV2 : CopyReprV2 → Bool
   | .zst _ => true
@@ -480,11 +502,11 @@ definitionally. -/
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
     | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .unsupported => none
+    | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .unsupported => none
   | .bool | .int _ _ | .unit | .never | .char | .str
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _ | .vec _
   | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
-  | .recSelf _ | .nonZero _ _ | .float _ | .unsupported => none
+  | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .unsupported => none
 
 /-- Build the post-move optional symbolic field value matching
 `liveUninitSlot elemTy` (`0` `_sparseCasesOn`). -/

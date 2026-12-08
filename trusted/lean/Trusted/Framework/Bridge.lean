@@ -105,20 +105,26 @@ structure OracleCertificate {Prog Body Sig Query Ret Mem : Type}
 @[reducible] def UnitEnvelopeTheorem (c : Crate) : Prop :=
   c.program.scope = .unit ∧ EnvelopeTheorem (legacyUnitEnvelope c)
 
-/-- Program-level semantic, thread-isolation, and raw-pointer aliasing gap
-disclosures for Profile v2 (`unbridgedSemantics` and
-`callerMemoryThreadIsolation` unconditionally, plus `callerRawPtrAliasing`
-whenever any body contains a non-fake raw-pointer local, checked via
-`bodyHasRawPtrLocalV2`). -/
+/-- Program-level semantic, thread-isolation, raw-pointer aliasing, and
+closed-world `dyn Trait` vtable gap disclosures for Profile v2
+(`unbridgedSemantics` and `callerMemoryThreadIsolation` unconditionally,
+`callerRawPtrAliasing` whenever any body contains a non-fake raw-pointer local,
+and `unverifiedDownstream "closed_world_dyn_vtables"` whenever any body carries
+vtable descriptors or `dynTrait` locals). -/
 @[reducible] noncomputable def profileV2ProgramGaps (p : Program) :
     List DisclosedGap :=
-  if p.bodies.any bodyHasRawPtrLocalV2 then
-    [.unbridgedSemantics "mir_profile_v2",
-     .callerMemoryThreadIsolation "mir_profile_v2",
-     .callerRawPtrAliasing "mir_profile_v2"]
+  let base : List DisclosedGap :=
+    if p.bodies.any bodyHasRawPtrLocalV2 then
+      [.unbridgedSemantics "mir_profile_v2",
+       .callerMemoryThreadIsolation "mir_profile_v2",
+       .callerRawPtrAliasing "mir_profile_v2"]
+    else
+      [.unbridgedSemantics "mir_profile_v2",
+       .callerMemoryThreadIsolation "mir_profile_v2"]
+  if p.bodies.any bodyHasDynV2 then
+    .unverifiedDownstream "closed_world_dyn_vtables" :: base
   else
-    [.unbridgedSemantics "mir_profile_v2",
-     .callerMemoryThreadIsolation "mir_profile_v2"]
+    base
 
 /-- Default disclosed gaps for a legacy Profile v2 whole-crate `CrateV2`
 verification. -/

@@ -612,7 +612,8 @@ noncomputable def isSizedNoRefV2Ty : MirTy → Bool
   | .option inner => isSizedNoRefV2Ty inner && isOptionPayloadSupportedV2 inner
   | .tuple _ | .array _ _ | .vec _ | .box _ | .ref _ _ | .rawPtr _ _ | .slice _
   | .unsupported | .str | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => false
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _
+  | .dynTrait _ | .dynMetadata _ => false
 
 mutual
   /-- Return `true` when `ty` is structurally inhabited in Rust (has at least
@@ -630,17 +631,17 @@ mutual
   - `.adtEnum _ vs`: inhabited iff some variant's payload struct is, as
     `rustc` treats an enum;
   - `.option _`: always inhabited by `None` (`Val.optionVal none`);
-  - `.ref _ (.slice _)` and `.ref _ .str`: always inhabited by `&[]` and `""`
-    (`len = 0`), whereas a thin reference `.ref _ pt` requires
+  - `.ref _ (.slice _)`, `.ref _ .str`, and `.ref _ (.dynTrait _)`: treated as
+    inhabited wide references, whereas a thin reference `.ref _ pt` requires
     `isInhabitedV2Ty pt`;
   - `.vec _`: always inhabited by an empty `Vec`; `.box (.slice _)` by an
     empty boxed slice, whereas `.box pt` requires `isInhabitedV2Ty pt`;
   - primitives (`.bool`, `.int`, `.char`, `.ordering`, `.unit`), `.rawPtr`, and
     `Range`/`RangeTo`/`RangeFrom` over `usize` are inhabited. -/
   noncomputable def isInhabitedV2Ty : MirTy → Bool
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .char | .ordering | .unit =>
-      true
-    | .never | .slice _ | .str | .unsupported => false
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .char | .ordering | .unit
+    | .dynMetadata _ => true
+    | .never | .slice _ | .str | .dynTrait _ | .unsupported => false
     | .enum ety => enumAdmitted ety
     | .array elem n => Nat.beq n 0 || isInhabitedV2Ty elem
     | .tuple fs => isInhabitedV2TyList fs
@@ -651,7 +652,7 @@ mutual
     -- `rustc` treats as inhabited whatever the pointee.
     | .recSelf _ => true
     | .option _ => true
-    | .ref _ (.slice _) | .ref _ .str => true
+    | .ref _ (.slice _) | .ref _ .str | .ref _ (.dynTrait _) => true
     | .ref _ pt => isInhabitedV2Ty pt
     | .rawPtr _ _ => true
     | .vec _ => true
@@ -936,6 +937,9 @@ mutual
     | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
     | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem
     | .ref .shared .str => true
+    | .ref _ (.dynTrait _) => true
+    | .rawPtr _ (.dynTrait _) => true
+    | .dynMetadata _ => true
     | .ref _ (.vec elem) => isOwnedDataTyV2 elem
     | .ref _ (.box (.slice elem)) => isOwnedDataTyV2 elem
     | .ref _ (.box pt) => isOwnedDataTyV2 pt
@@ -1063,7 +1067,8 @@ mutual
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
     | .rangeTo p | .rangeFrom p | .range p | .option p => recTyWfV2 scope p
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
-    | .str | .ordering | .enum _ | .unsupported => true
+    | .str | .ordering | .enum _ | .dynTrait _ | .dynMetadata _
+    | .unsupported => true
 
   noncomputable def recTyWfListV2 (scope : Option Nat) : List MirTy → Bool
     | [] => true
@@ -1192,7 +1197,7 @@ mutual
     | .range p, st | .option p, st => recAdmitWalkV2 scope p st
     | .bool, st | .int _ _, st | .nonZero _ _, st | .float _, st | .unit, st
     | .never, st | .char, st | .str, st | .ordering, st | .enum _, st
-    | .unsupported, st => some st
+    | .dynTrait _, st | .dynMetadata _, st | .unsupported, st => some st
 
   noncomputable def recAdmitWalkListV2 (scope : Option Nat) :
       List MirTy → NatTrieV2 MirTy × NatTrieV2 Unit →
@@ -1224,11 +1229,19 @@ noncomputable def bodiesLocalTysV2 : List Body → List MirTy
   | [] => []
   | b :: bs => b.locals ++ bodiesLocalTysV2 bs
 
+/-- Concrete types recorded in vtable descriptors, in order. -/
+noncomputable def vtableConcreteTysV2 : List VTableDesc → List MirTy
+  | [] => []
+  | vt :: vts => vt.concreteTy :: vtableConcreteTysV2 vts
+
 /-- Static admission of the self-recursive types of program `p`: the local
-types of all bodies are well formed and their binders are coherent
-(`recTysAdmittedV2`). -/
+types of all bodies and concrete types of all vtable descriptors are well
+formed and their binders are coherent (`recTysAdmittedV2`). -/
 noncomputable def programRecTysAdmittedV2 (p : Program) : Bool :=
-  recTysAdmittedV2 (bodiesLocalTysV2 p.bodies)
+  if p.vtables.isEmpty then
+    recTysAdmittedV2 (bodiesLocalTysV2 p.bodies)
+  else
+    recTysAdmittedV2 (bodiesLocalTysV2 p.bodies ++ vtableConcreteTysV2 p.vtables)
 
 /-- Validate uniform element types across a list of values (used for `[T; N]`
 array element checking without requiring `mutual` recursion). -/
@@ -1267,6 +1280,11 @@ mutual
     -- `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
     | .vec p cap _, .vec _ =>
       IntWidth.beq p.width .isize && Nat.blt cap.toNat (Nat.pow 2 63)
+    | .dynPtr p vtId, .rawPtr _ (.dynTrait _) =>
+      IntWidth.beq p.width .isize && Nat.blt vtId (Nat.pow 2 64)
+    | .dynPtr p vtId, .ref _ (.dynTrait _) =>
+      IntWidth.beq p.width .isize && Nat.blt vtId (Nat.pow 2 64)
+    | .dynMeta vtId, .dynMetadata _ => Nat.blt vtId (Nat.pow 2 64)
     | .boxPtr p none, .box pt => !isUnsizedTy pt && IntWidth.beq p.width .isize
     | .boxPtr p (some _), .box (.slice _) => IntWidth.beq p.width .isize
     | .rangeTo _, .rangeTo (.int .isize false) => true
@@ -1301,6 +1319,33 @@ noncomputable def checkArgsMatchV2 : List Val → List MirTy → Bool
   | [], [] => true
   | v :: vs, ty :: tys => checkValV2 v ty && checkArgsMatchV2 vs tys
   | _, _ => false
+
+mutual
+  /-- Whether `ty` contains any `MirTy.dynTrait` or `MirTy.dynMetadata`. -/
+  noncomputable def tyHasDynV2 : MirTy → Bool
+    | .dynTrait _ | .dynMetadata _ => true
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => tyListHasDynV2 fs
+    | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
+    | .rangeTo p | .rangeFrom p | .range p | .option p => tyHasDynV2 p
+    | .recAdt _ defn => tyHasDynV2 defn
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str
+    | .ordering | .enum _ | .recSelf _ | .unsupported => false
+
+  /-- Elementwise `tyHasDynV2`. -/
+  noncomputable def tyListHasDynV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasDynV2 t || tyListHasDynV2 ts
+end
+
+/-- Whether `ty` is an admissible concrete receiver type behind a `VTableDesc`
+(sized, inhabited, nested-`dyn`-free, and well-formed as a Profile v2 pointee
+or owned data type). Requiring `isInhabitedV2Ty ty` prevents uninhabited
+vtable entries (e.g., `core::convert::Infallible`, `[Infallible; 1]`, or
+`Box<Infallible>`) from satisfying `hasVTableForTraitId` while making
+`ValidEntryArgsV2` vacuously `False`. -/
+noncomputable def isDynV2ConcreteTyCore (ty : MirTy) : Bool :=
+  (isSupportedV2PointeeTy ty || isOwnedDataTyV2 ty) &&
+    !tyHasDynV2 ty && !isUnsizedTy ty && isInhabitedV2Ty ty && recTyWfV2 none ty
 
 end Trusted.MirSemantics
 

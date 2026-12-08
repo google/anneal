@@ -883,7 +883,7 @@ private theorem decodeValV2_ptrBytes_refWrap (p : PtrVal)
 private theorem evalRvalueV2_ref_local_of_store
     {bodyLocals : List MirTy} {locals locals1 : List LocalSlot}
     {m m1 : MemoryState} {localId : LocalId} {localTy : MirTy}
-    {lay : LayoutData} {v : Val}
+    {lay : LayoutData} {v : Val} {vtables : List VTableDesc}
     (hTy : Trusted.MirSemantics.getElem? bodyLocals localId = some localTy)
     (hSlot : Trusted.MirSemantics.getElem? locals localId =
       some (.immediate (some v)))
@@ -896,7 +896,7 @@ private theorem evalRvalueV2_ref_local_of_store
     (hRef : refValidInMem m1 .shared localTy
       (.ptr ⟨some m.nextAllocId, UInt64.ofNat 0, .isize⟩) = .ok ()) :
     evalRvalueV2 bodyLocals locals m (.ref .shared localTy)
-      (.ref .shared ⟨localId, []⟩) =
+      (.ref .shared ⟨localId, []⟩) vtables =
       .ok (.ptr ⟨some m.nextAllocId, UInt64.ofNat 0, .isize⟩, locals1, m1) := by
   have hProm : promoteLocalToMemory bodyLocals locals m localId =
       .ok (localTy, ⟨m.nextAllocId, 0⟩, locals1, m1) := by

@@ -217,8 +217,9 @@ against the `deinitMovedPlace := true` `lean-miri` configuration
 
 /-- Check that a returned Profile v2 `(ret, mem)` satisfies `checkValV2` on
 `body.locals[0]`, `validCallerMemory`, caller-memory reference confinement
-(`refsStayInCallerMem`), pointee validity (`refsValidInMem`), and mutable
-borrow disjointness (`spansPairwiseDisjoint`). -/
+(`refsStayInCallerMem`), pointee validity (`refsValidInMem` or vtable-aware
+`refsValidInMemWithVTables body.vtables`), and mutable borrow disjointness
+(`spansPairwiseDisjoint`). -/
 def ValidMirReturnValV2 (body : Body) (ret : Val)
     (mem : CallerMemory) : Prop :=
   match MirSemantics.getElem? body.locals 0 with
@@ -226,10 +227,25 @@ def ValidMirReturnValV2 (body : Body) (ret : Val)
     checkValV2 ret retTy = true ∧
     validCallerMemory mem = true ∧
     refsStayInCallerMem mem retTy ret = true ∧
-    refsValidInMem (entryMemoryWithCaller mem) retTy ret = true ∧
+    (if !tyHasDynV2 retTy then
+      refsValidInMem (entryMemoryWithCaller mem) retTy ret
+     else
+      refsValidInMemWithVTables body.vtables (entryMemoryWithCaller mem)
+        retTy ret) = true ∧
     spansPairwiseDisjoint
-      (valueAccessSpans (entryMemoryWithCaller mem) retTy ret) = true
+      (if !tyHasDynV2 retTy then
+        valueAccessSpans (entryMemoryWithCaller mem) retTy ret
+       else
+        valueAccessSpansWithVTables body.vtables (entryMemoryWithCaller mem)
+          retTy ret) = true
   | none => False
+
+/-- Return `true` when `body` carries vtable descriptors or mentions any
+`MirTy.dynTrait` / `MirTy.dynMetadata` local, requiring the closed-world local
+vtable disclosure
+`DisclosedGap.unverifiedDownstream "closed_world_dyn_vtables"`. -/
+noncomputable def bodyHasDynV2 (body : Body) : Bool :=
+  !body.vtables.isEmpty || tyListHasDynV2 body.locals
 
 /-- Per-body semantic gaps required by Profile v2 (`mir_profile_v2`): every
 Profile v2 verification assumes every memory location the body touches,
@@ -246,22 +262,30 @@ intra-body aliasing checks
 erased by `eraseDischargedStubGap`), recording that stub implementations may
 introduce unmodeled effects without any call edge from verified code (such as
 load-time `.init_array` constructors or linker-level `.globl` symbol
-definitions). -/
+definitions). Bodies with trait-object types or vtable tables (`bodyHasDynV2`)
+quantify `&dyn Trait` / `&mut dyn Trait` only over the closed finite local
+`body.vtables` table, so they additionally require
+`DisclosedGap.unverifiedDownstream "closed_world_dyn_vtables"`. -/
 noncomputable def mirProfileV2RequiredGaps (body : Body) :
     List DisclosedGap :=
-  if bodyHasRawPtrLocalV2 body then
-    if body.isExternal then
+  let base : List DisclosedGap :=
+    if bodyHasRawPtrLocalV2 body then
+      if body.isExternal then
+        [.unverifiedDownstream "uninspected_stub_body",
+         .callerMemoryThreadIsolation "mir_profile_v2",
+         .callerRawPtrAliasing "mir_profile_v2"]
+      else
+        [.callerMemoryThreadIsolation "mir_profile_v2",
+         .callerRawPtrAliasing "mir_profile_v2"]
+    else if body.isExternal then
       [.unverifiedDownstream "uninspected_stub_body",
-       .callerMemoryThreadIsolation "mir_profile_v2",
-       .callerRawPtrAliasing "mir_profile_v2"]
+       .callerMemoryThreadIsolation "mir_profile_v2"]
     else
-      [.callerMemoryThreadIsolation "mir_profile_v2",
-       .callerRawPtrAliasing "mir_profile_v2"]
-  else if body.isExternal then
-    [.unverifiedDownstream "uninspected_stub_body",
-     .callerMemoryThreadIsolation "mir_profile_v2"]
+      [.callerMemoryThreadIsolation "mir_profile_v2"]
+  if bodyHasDynV2 body then
+    .unverifiedDownstream "closed_world_dyn_vtables" :: base
   else
-    [.callerMemoryThreadIsolation "mir_profile_v2"]
+    base
 
 /-- Model-wide gaps required by Profile v2 (`mir_profile_v2`): records both
 the unmodeled panic-hook / abort-runtime abstraction

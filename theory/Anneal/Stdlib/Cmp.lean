@@ -973,7 +973,8 @@ private theorem intBinCmp_exec (cm : CallerMemory) (id : String)
     (hInitLocs : initLocalsLoop (intBinCmpBody id retTy op w s)
       [Val.scalar a, Val.scalar b] 0 (intBinCmpBody id retTy op w s).locals =
       [LocalSlot.immediate none, LocalSlot.immediate (some (Val.scalar a)),
-       LocalSlot.immediate (some (Val.scalar b))]) :
+       LocalSlot.immediate (some (Val.scalar b))])
+    (hRetNoDyn : tyHasDynV2 retTy = false := by rfl) :
     PureStdlibResultV2 (intBinCmpBody id retTy op w s)
       { args := [.scalar a, .scalar b], callerMem := cm } res := by
   have hSupp : [retTy, .int w s, .int w s].all isSupportedV2LocalTy = true := by
@@ -1024,7 +1025,7 @@ private theorem intBinCmp_exec (cm : CallerMemory) (id : String)
       (stdlib_writePlaceDestV2_local_imm hResTy rfl rfl) rfl
   apply runsV2_done (out := .returned ⟨res, cm⟩)
   · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl hRetStay hRetValid
-      hRetDisj hRetNoRaw
+      hRetDisj hRetNoRaw hRetNoDyn
   · rfl
 
 /-- Universal operational contract for `PartialEq::eq` on integer `(w, s)`. -/

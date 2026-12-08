@@ -108,6 +108,8 @@ inductive RefTerminatorKind where
       (target : Option BasicBlockId) (unwind : UnwindAction)
   | callVia (via : CallVia) (callee : DefId) (args : List RefOperand)
       (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
+  | vtableCall (traitId : Nat) (slotIdx : Nat) (args : List RefOperand)
+      (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : RefPlace) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported
 
@@ -116,6 +118,14 @@ structure RefBasicBlock where
   statements : List RefStatementKind
   terminator : RefTerminatorKind
   cleanup : Bool := false
+
+/-- Reference vtable descriptor carrying `TyId`-interned concrete type. -/
+structure RefVTableDesc where
+  traitId : Nat
+  concreteTy : TyId
+  size : Nat
+  alignLog2 : Nat
+  methods : List VTableMethodEntry
 
 /-- Reference MIR function body (`Miri.MIR.Body`) whose local declarations
 store `TyId` indices into `RefProg.types`.
@@ -134,6 +144,7 @@ structure RefBody where
   identity : String := ""
   isExternal : Bool := false
   abi : AbiKind := .rust
+  vtables : List RefVTableDesc := []
 
 /-- Reference program with a single-source deduplicated `types : List MirTy`
 table indexed by `TyId`.
@@ -164,6 +175,7 @@ structure RefProg where
   overflowChecks : Bool := false
   panicStrategy : PanicStrategy := .unwind
   hasLocalPanicHandler : Bool := true
+  vtables : List RefVTableDesc := []
 
 /-! ## Canonical Type Interning and Codec (`encodeProg` / `decodeProg`) -/
 
@@ -230,6 +242,8 @@ mutual
     | .nonZero w s => insertTy (.nonZero w s) acc
     -- `f32`/`f64` are Profile v2 only, likewise interned alone.
     | .float w => insertTy (.float w) acc
+    | .dynTrait tid => insertTy (.dynTrait tid) acc
+    | .dynMetadata tid => insertTy (.dynMetadata tid) acc
 
   /-- Intern a list of `MirTy` descriptors left-to-right. -/
   noncomputable def collectTyList (acc : List MirTy) : List MirTy → List MirTy
@@ -314,7 +328,7 @@ noncomputable def collectTerminator (acc : List MirTy) :
   | .switchInt d _ => collectOperand acc d
   | .assert c _ _ _ _ => collectOperand acc c
   | .call _ args dst _ _ | .coreCall _ args dst _ _ | .callNe _ args dst _ _
-  | .callVia _ _ args dst _ _ =>
+  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _ =>
     collectPlace (args.foldl collectOperand acc) dst
   | .sysrootCall op args dst _ _ =>
     collectPlace
@@ -328,14 +342,22 @@ noncomputable def collectBasicBlock (acc : List MirTy)
     (bb : BasicBlock) : List MirTy :=
   collectTerminator (bb.statements.foldl collectStmt acc) bb.terminator
 
+/-- Intern all `MirTy` descriptors carried in a `List VTableDesc`. -/
+noncomputable def collectVTables (acc : List MirTy) :
+    List VTableDesc → List MirTy
+  | [] => acc
+  | vt :: vts => collectVTables (collectTy acc vt.concreteTy) vts
+
 /-- Intern all `MirTy` descriptors in a function `Body`. -/
 noncomputable def collectBody (acc : List MirTy) (b : Body) : List MirTy :=
-  b.basicBlocks.foldl collectBasicBlock (collectTyList acc b.locals)
+  collectVTables
+    (b.basicBlocks.foldl collectBasicBlock (collectTyList acc b.locals))
+    b.vtables
 
 /-- Collect the canonical deduplicated type table for `p : Program`, starting
 from `[]` and interning every `MirTy` bottom-up. -/
 noncomputable def collectProgTypes (p : Program) : List MirTy :=
-  p.bodies.foldl collectBody []
+  collectVTables (p.bodies.foldl collectBody []) p.vtables
 
 /-- Encode a `ProjectionElem` against type table `ts`. -/
 noncomputable def encodeProjElem (ts : List MirTy) :
@@ -419,8 +441,15 @@ noncomputable def encodeTerminator (ts : List MirTy) :
     .callNe callee (args.map (encodeOperand ts)) (encodePlace ts dst) t u
   | .callVia via callee args dst t u =>
     .callVia via callee (args.map (encodeOperand ts)) (encodePlace ts dst) t u
+  | .vtableCall tid slot args dst t u =>
+    .vtableCall tid slot (args.map (encodeOperand ts)) (encodePlace ts dst) t u
   | .drop place t u => .drop (encodePlace ts place) t u
   | .unsupported => .unsupported
+
+/-- Encode a `VTableDesc` against type table `ts`. -/
+noncomputable def encodeVTableDesc (ts : List MirTy)
+    (vt : VTableDesc) : RefVTableDesc :=
+  ⟨vt.traitId, lookupTyId ts vt.concreteTy, vt.size, vt.alignLog2, vt.methods⟩
 
 /-- Encode a `BasicBlock` against type table `ts`. -/
 noncomputable def encodeBasicBlock (ts : List MirTy)
@@ -437,14 +466,15 @@ noncomputable def encodeBody (ts : List MirTy) (b : Body) : RefBody :=
    b.isUnsafe,
    b.identity,
    b.isExternal,
-   b.abi⟩
+   b.abi,
+   b.vtables.map (encodeVTableDesc ts)⟩
 
 /-- Total encoder from `Program` to `RefProg`. -/
 noncomputable def encodeProg (p : Program) : RefProg :=
   let ts := collectProgTypes p
   ⟨p.bodies.map (encodeBody ts), p.entryDefId, ts, p.pointerWidthBits,
    p.mirProfileVersion, p.scope, p.overflowChecks, p.panicStrategy,
-   p.hasLocalPanicHandler⟩
+   p.hasLocalPanicHandler, p.vtables.map (encodeVTableDesc ts)⟩
 
 /-- Decode a `RefProjectionElem` against type table `ts`. -/
 noncomputable def decodeProjElem (ts : List MirTy) :
@@ -555,6 +585,9 @@ noncomputable def decodeTerminator (ts : List MirTy) :
   | .callVia via callee args dst t u =>
     optMap2 (fun args' dst' => .callVia via callee args' dst' t u)
       (mapOption (decodeOperand ts) args) (decodePlace ts dst)
+  | .vtableCall tid slot args dst t u =>
+    optMap2 (fun args' dst' => .vtableCall tid slot args' dst' t u)
+      (mapOption (decodeOperand ts) args) (decodePlace ts dst)
   | .drop place t u =>
     optMap (fun place' => .drop place' t u) (decodePlace ts place)
   | .unsupported => some .unsupported
@@ -571,19 +604,29 @@ noncomputable def decodeLocalTys (ts : List MirTy) :
     List TyId → Option (List MirTy) :=
   mapOption (MirSemantics.getElem? ts)
 
+/-- Decode a `RefVTableDesc` against type table `ts`. -/
+noncomputable def decodeVTableDesc (ts : List MirTy)
+    (rvt : RefVTableDesc) : Option VTableDesc :=
+  optMap (fun ty => ⟨rvt.traitId, ty, rvt.size, rvt.alignLog2, rvt.methods⟩)
+    (MirSemantics.getElem? ts rvt.concreteTy)
+
 /-- Decode a `RefBody` against type table `ts`. -/
 noncomputable def decodeBody (ts : List MirTy) (b : RefBody) : Option Body :=
-  optMap2 (fun locals bbs => ⟨b.argumentCount, locals, bbs, b.isUnsafe,
-      b.identity, b.isExternal, b.abi⟩)
-    (decodeLocalTys ts b.locals)
-    (mapOption (decodeBasicBlock ts) b.basicBlocks)
+  match decodeLocalTys ts b.locals,
+      mapOption (decodeBasicBlock ts) b.basicBlocks,
+      mapOption (decodeVTableDesc ts) b.vtables with
+  | some locals, some bbs, some vts =>
+    some ⟨b.argumentCount, locals, bbs, b.isUnsafe, b.identity,
+      b.isExternal, b.abi, vts⟩
+  | _, _, _ => none
 
 /-- Total decoder inverting `encodeProg` (`∀ p, decodeProg (encodeProg p) =
 some p`). -/
 noncomputable def decodeProg (rp : RefProg) : Option Program :=
-  optMap (fun bodies => ⟨bodies, rp.entryDefId, rp.pointerWidthBits,
+  optMap2 (fun bodies vts => ⟨bodies, rp.entryDefId, rp.pointerWidthBits,
       rp.mirProfileVersion, rp.scope, rp.overflowChecks, rp.panicStrategy,
-      rp.hasLocalPanicHandler⟩)
+      rp.hasLocalPanicHandler, vts⟩)
     (mapOption (decodeBody rp.types) rp.bodies)
+    (mapOption (decodeVTableDesc rp.types) rp.vtables)
 
 end Trusted.Correspondence

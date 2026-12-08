@@ -47,7 +47,7 @@ Instantiates `SpatialCodec Val` (`u32TaggedByteCodec`) over computable
   | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ | .tuple _
   | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _
   | .range _ _ | .optionVal _
-  | .bytes _ | .adtVal _ _ =>
+  | .bytes _ | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ =>
     false
 
 /-- Encodes canonical `u32` values into four `.rawByte` cells and wraps all
@@ -66,7 +66,7 @@ other `Val` inputs with a 2-cell `[.rawByte 1, .init v]` tag. -/
   | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ | .tuple _
   | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _
   | .range _ _ | .optionVal _
-  | .bytes _ | .adtVal _ _ =>
+  | .bytes _ | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ =>
     [.rawByte 1, .init v]
 
 /-- Decodes four `.rawByte` cells back into a `u32` scalar or unwraps a
@@ -116,7 +116,7 @@ theorem u32TaggedDecode_u32TaggedEncode (v : Val) :
   cases v with
   | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
   | array _
-  | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | bytes _ | adtVal _ _ =>
+  | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
     rfl
   | scalar sv =>
     cases sv with

@@ -185,6 +185,7 @@ and `layoutOfTyV2` via `abbrev` so `layoutOfTyV2` stays non-recursive and
 noncomputable abbrev layoutOfPtrOrRangeV2 : MirTy → Option LayoutData
   | .rawPtr _ pt | .ref _ pt =>
     if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
+  | .dynMetadata _ => some ⟨8, 3⟩
   | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => some ⟨8, 3⟩
   | .nonZero w _ => some (intLayout w)
   -- `f32` and `f64` have the size and natural alignment of `u32` and `u64`;

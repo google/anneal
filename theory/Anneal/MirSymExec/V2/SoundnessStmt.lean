@@ -186,10 +186,10 @@ theorem checkAssignCopyHazardV2_of_safe {bodyLocals : List MirTy}
         | none => rw [hOp] at hRv; cases hRv
         | some r =>
           rw [hOp] at hRv; dsimp only at hRv
-          cases hEq : symMirTyEq r.1 dstTy with
-          | false => rw [hEq, ite_bool_false rfl] at hRv; cases hRv
+          cases hCond : (symMirTyEq r.1 dstTy && !tyHasDynV2 r.1) with
+          | false => rw [hCond, ite_bool_false rfl] at hRv; cases hRv
           | true =>
-            rw [hEq, ite_bool_true rfl] at hRv; cases hRv
+            rw [hCond, ite_bool_true rfl] at hRv; cases hRv
             have hOpObs := (symObligationsHoldV2_appendObs.mp hObs).1
             let ⟨_, _, hSpan⟩ := operandSafeForLocal_props hMem hWf hConc
               (fun _ _ h => h) hOp hOpObs hSafe
@@ -223,10 +223,10 @@ theorem checkAssignCopyHazardV2_of_safe {bodyLocals : List MirTy}
         | none => rw [hOp] at hRv; cases hRv
         | some r =>
           rw [hOp] at hRv; dsimp only at hRv
-          cases hEq : symMirTyEq r.1 dstTy with
-          | false => rw [hEq, ite_bool_false rfl] at hRv; cases hRv
+          cases hCond : (symMirTyEq r.1 dstTy && !tyHasDynV2 r.1) with
+          | false => rw [hCond, ite_bool_false rfl] at hRv; cases hRv
           | true =>
-            rw [hEq, ite_bool_true rfl] at hRv; cases hRv
+            rw [hCond, ite_bool_true rfl] at hRv; cases hRv
             have hOpObs := (symObligationsHoldV2_appendObs.mp hObs).1
             let ⟨_, _, hSpan⟩ := operandSafeForLocal_props hMem hWf hConc
               (fun _ _ h => h) hOp hOpObs hSafe
@@ -285,7 +285,7 @@ theorem checkAssignCopyHazardV2_of_safe {bodyLocals : List MirTy}
       | bool | int _ _ | char | ordering | never | enum _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported => cases hRv
+      | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported => cases hRv
   | aggregateStruct structTy fields =>
     dsimp only [checkAssignCopyHazardV2]
     cases hRepr : copyReprOfTyV2 dstTy with
@@ -339,12 +339,12 @@ theorem checkAssignCopyHazardV2_of_safe {bodyLocals : List MirTy}
                 | bool | int _ _ | unit | never | char | ordering | enum _
                 | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
                 | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-                | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported =>
+                | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported =>
                   rw [hUnf] at hFs; cases hFs
               | bool | int _ _ | unit | never | char | ordering | enum _
               | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
               | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-              | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported => cases hFs
+              | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported => cases hFs
   | aggregateArray elemTy elems =>
     dsimp only [checkAssignCopyHazardV2]
     cases hRepr : copyReprOfTyV2 dstTy with
@@ -387,7 +387,7 @@ theorem checkAssignCopyHazardV2_of_safe {bodyLocals : List MirTy}
       | bool | int _ _ | char | ordering | unit | never | tuple _ | enum _
       | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
       | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported => cases hRv
+      | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported => cases hRv
   | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _
   | aggregateOrdering _ | unsupported => cases hSafe
@@ -500,10 +500,10 @@ private theorem useCopyOrMove_rv_eval_src {bodyLocals : List MirTy}
     | none => rw [hOp] at hR; cases hR
     | some r =>
       rw [hOp] at hR; dsimp only at hR
-      cases hEq : symMirTyEq r.1 dstTy with
-      | false => rw [hEq, ite_bool_false rfl] at hR; cases hR
+      cases hCond : (symMirTyEq r.1 dstTy && !tyHasDynV2 r.1) with
+      | false => rw [hCond, ite_bool_false rfl] at hR; cases hR
       | true =>
-        rw [hEq, ite_bool_true rfl] at hR; cases hR
+        rw [hCond, ite_bool_true rfl] at hR; cases hR
         exact ⟨_, _, _, _, rfl, fun _ _ h => (symObligationsHoldV2_appendObs.mp h).1⟩
 
 theorem checkAssignCopyHazardV2_of_derefSafe {bodyLocals : List MirTy}
@@ -739,7 +739,7 @@ theorem checkAssignCopyHazardV2_of_derefSafe {bodyLocals : List MirTy}
         | bool | int _ _ | char | ordering | never | enum _ | ref _ _
         | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
         | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported => cases hRv
+        | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported => cases hRv
   | aggregateStruct structTy fields =>
     dsimp only [symDerefAssignHazardObs] at hHaz
     cases hCond : ((isZstCopyReprV2 (copyReprOfTyV2 dstTy) ||
@@ -799,12 +799,12 @@ theorem checkAssignCopyHazardV2_of_derefSafe {bodyLocals : List MirTy}
                   | bool | int _ _ | unit | never | char | ordering | enum _
                   | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
                   | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-                  | option _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | adtEnum _ _
+                  | option _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _
                   | unsupported => rw [hUnf] at hFs; cases hFs
                 | bool | int _ _ | unit | never | char | ordering | enum _
                 | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
                 | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-                | option _ | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported => cases hFs
+                | option _ | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported => cases hFs
   | aggregateArray elemTy elems =>
     dsimp only [symDerefAssignHazardObs] at hHaz
     cases hCond : ((isZstCopyReprV2 (copyReprOfTyV2 dstTy) ||
@@ -955,7 +955,8 @@ private theorem symStepStmt_derefCore_aux {p : Program} {body : Body}
   let ⟨msW, pvW, vW, memNext, hMW, hEvPtrW, hEvSvW, hChkW, hW⟩ := hWriteObs.1
   rw [hMem] at hMW; cases hMW
   let ⟨ls1, hWf1, hConc1, hEvalRv⟩ :=
-    symEvalRvalueWithTreesV2_sound hMem hWf hConc hRv hRvObs hEvSvW
+    symEvalRvalueWithTreesV2_sound (vtables := body.vtables)
+      hMem hWf hConc hRv hRvObs hEvSvW
   have hMemNext :
       (SymMemV2.store f.mem ptrSv dstPtTy sv).evalFrom args base = some memNext := by
     rw [SymMemV2.evalFrom_store, hMem, hEvPtrW, hEvSvW]
@@ -1187,8 +1188,8 @@ theorem symStepStmtWithTreesV2_sound {p : Program} {body : Body}
                       let ⟨hRvObs, hChkObs⟩ := symObligationsHoldV2_appendObs.mp hObs
                       let ⟨v, hEv, hChk0⟩ := hChkObs.1
                       let ⟨ls1, hWf1, hConc1, hEvalRv⟩ :=
-                        symEvalRvalueWithTreesV2_sound hMem hWf hConc hRv hRvObs
-                          hEv
+                        symEvalRvalueWithTreesV2_sound (vtables := body.vtables)
+                          hMem hWf hConc hRv hRvObs hEv
                       let ⟨oldC, hOldC, hLs1Get⟩ :=
                         binTreeToListMapOpt_get? hWf1 hConc1 hSlot
                       have hOldKind := immediateOrPartial_of_concretize hImm hOldC
@@ -1300,7 +1301,7 @@ theorem symStepStmtWithTreesV2_sound {p : Program} {body : Body}
                                     | slice _ | array _ _ | vec _ | box _
                                     | rangeTo _ | rangeFrom _ | range _
                                     | option _ | struct_ _ _ | recAdt _ _
-                                    | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported => cases hRes
+                                    | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported => cases hRes
                                 | deref | field _ _ | downcast _ | unsupported => cases hRes
                         | true =>
                           dsimp only [symResolveDerefPlaceV2] at hRes
@@ -1353,7 +1354,7 @@ theorem symStepStmtWithTreesV2_sound {p : Program} {body : Body}
                                         | slice _ | array _ _ | vec _ | box _
                                         | rangeTo _ | rangeFrom _ | range _
                                         | option _ | struct_ _ _ | recAdt _ _
-                                        | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported => cases hRes
+                                        | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported => cases hRes
                                     | deref | field _ _ | downcast _ | unsupported => cases hRes
                                   subst hPtEq
                                   refine ⟨isRefB, ?_⟩
@@ -1361,7 +1362,7 @@ theorem symStepStmtWithTreesV2_sound {p : Program} {body : Body}
                               | bool | int _ _ | unit | never | char | str | ordering
                               | enum _ | tuple _ | ref _ _ | rawPtr _ _ | array _ _
                               | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-                              | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _
+                              | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _
                               | adtEnum _ _ | unsupported =>
                                 rw [hPtSl] at hRes; cases hRes
                       cases isSliceElem with
@@ -1450,7 +1451,7 @@ theorem symStepStmtWithTreesV2_sound {p : Program} {body : Body}
                                       | slice _ | array _ _ | vec _ | box _
                                       | rangeTo _ | rangeFrom _ | range _
                                       | option _ | struct_ _ _ | recAdt _ _
-                                      | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported => cases hRes
+                                      | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported => cases hRes
                                   | deref | field _ _ | downcast _ | unsupported => cases hRes
                         cases hLay : layoutOfTyV2 dstPtTy with
                         | none => rw [hLay] at hLayOpt; cases hLayOpt

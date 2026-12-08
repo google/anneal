@@ -2313,13 +2313,14 @@ with unchanged memory `m`. -/
 theorem coreCall_tryBranchOption_eq_spec {m : MemoryState} {inner dstTy : MirTy}
     {optV : Option Val}
     (hDst : adtControlFlowV2 inner adtOptionResidualV2 dstTy = true)
-    (hValid : ∀ v, optV = some v → tryPayloadValidV2 m inner v = true) :
+    (hValid : ∀ v, optV = some v → tryPayloadValidV2 m inner v = true)
+    (hNoDyn : tyHasDynV2 inner = false := by rfl) :
     execCoreContractOpInfallible m (.tryBranchOption inner)
       [(.option inner, .optionVal optV)] dstTy =
       .ok (controlFlowOptionVal (specTryBranchOption optV), m) := by
   unfold execCoreContractOpInfallible
   dsimp only
-  rw [mirTy_beq_refl inner, hDst]
+  rw [mirTy_beq_refl inner, hDst, hNoDyn]
   cases optV with
   | none => rfl
   | some v =>

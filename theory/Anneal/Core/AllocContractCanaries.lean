@@ -583,7 +583,7 @@ private theorem readBoxFromRef_pointee {m : MemoryState} {reqMut : Bool}
               rfl
           | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | rangeTo _
           | rangeFrom _ | bool _ | char _ | ordering _ | unit
-          | adtVal _ _
+          | adtVal _ _ | dynPtr _ _ | dynMeta _
           | enumVal _ _ | tuple _ | bytes _ | array _ | optionVal _ | range _ _ => cases hRead
 
 theorem evalBoxDeref_slice_equiv {m : MemoryState} {reqMut : Mutability}

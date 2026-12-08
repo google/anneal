@@ -35,10 +35,12 @@ ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("Body", "identity"): '""',
     ("Body", "isExternal"): "false",
     ("Body", "abi"): ".rust",
+    ("Body", "vtables"): "[]",
     ("Program", "entryDefId"): "0",
     ("Program", "overflowChecks"): "false",
     ("Program", "panicStrategy"): ".unwind",
     ("Program", "hasLocalPanicHandler"): "true",
+    ("Program", "vtables"): "[]",
     ("Place", "projection"): "[]",
 }
 

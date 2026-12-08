@@ -207,7 +207,7 @@ private theorem is_empty_mut_slice_exec (q : Query)
       dsimp only [evalStepV2, activeFrameBody, attachCallers, entryProgForBody, Captured.program, Captured.body_0,
         evalStatementV2, resolvePlaceDestV2, placeStaticTyV2,
         checkAssignCopyHazardV2, evalRvalueV2,
-        evalFakeAddressOfRvalueV2, writePlaceDestV2, checkValV2,
+        evalFakeAddressOfRvalueV2, refValidInMemWithVTables, writePlaceDestV2, checkValV2,
         Trusted.MirSemantics.getElem?, Trusted.MirSemantics.setElem?]
       rw [hRefValid0]
       rfl)

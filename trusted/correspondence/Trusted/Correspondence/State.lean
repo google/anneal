@@ -1045,7 +1045,8 @@ noncomputable def toMiriTerminator (types : List MirTy) :
       kind := .Assert (toMiriOperand types cond) expected
         (toMiriAssertKind types msg) target (toMiriUnwindAction unwind) }
   | .unwindResume | .coreCall _ _ _ _ _ | .callNe _ _ _ _ _
-  | .callVia _ _ _ _ _ _ | .drop _ _ _ | .unsupported =>
+  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .drop _ _ _
+  | .unsupported =>
     { sourceInfo := ⟨⟨0⟩, 0⟩, kind := .CoroutineDrop }
 
 /-- Lower a `RefBasicBlock` to a `Miri.MIR.BasicBlock`. -/

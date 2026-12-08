@@ -253,6 +253,9 @@ private theorem layoutOfPtrOrRangeV2_aligned {ty : MirTy} {lay : LayoutData}
     unfold layoutOfPtrOrRangeV2 at h
     injection h with hEq; subst hEq
     cases w <;> (unfold FloatWidth.bitsWidth intLayout specAlignOf; rfl)
+  | dynMetadata _ =>
+    unfold layoutOfPtrOrRangeV2 at h
+    injection h with hEq; subst hEq; unfold specAlignOf; rfl
   | _ => unfold layoutOfPtrOrRangeV2 at h; cases h
 
 /-- Every Profile v2 array/struct/ADT/handle layout

@@ -17,7 +17,6 @@ use rustc_hir as hir;
 use rustc_hir::LangItem;
 use rustc_hir::attrs::{AttributeKind, InlineAttr};
 use rustc_hir::def::{CtorKind, CtorOf, DefKind};
-use rustc_middle::ty::trait_def::{ImplRestrictionKind, TraitSpecializationKind};
 use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::def_id::LocalDefId;
 use rustc_span::sym;
@@ -231,48 +230,11 @@ pub(super) fn check_non_callable_attrs(
 /// specialization, or `#[rustc_*]`-attributed traits).
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/trait_def.rs#L19-L84
 pub(super) fn admit_safe_trait(tcx: TyCtxt<'_>, def: LocalDefId) -> extract::Result<()> {
-    let ty::TraitDef {
-        def_id: _,
-        impl_restriction,
-        safety,
-        constness,
-        paren_sugar,
-        has_auto_impl,
-        is_marker,
-        is_coinductive,
-        is_fundamental,
-        skip_array_during_method_dispatch,
-        skip_boxed_slice_during_method_dispatch,
-        specialization_kind,
-        must_implement_one_of,
-        force_dyn_incompatible,
-        deny_explicit_impl,
-    } = tcx.trait_def(def);
-    if *safety != hir::Safety::Safe {
-        return Err("whole-crate obligation is unsupported: Trait (unsafe trait)".into());
-    }
-    if *constness != hir::Constness::NotConst {
-        return Err("whole-crate obligation is unsupported: Trait (const trait)".into());
-    }
-    if *has_auto_impl {
-        return Err("whole-crate obligation is unsupported: Trait (auto trait)".into());
-    }
-    if *is_marker
-        || *is_coinductive
-        || *is_fundamental
-        || *paren_sugar
-        || *skip_array_during_method_dispatch
-        || *skip_boxed_slice_during_method_dispatch
-        || *deny_explicit_impl
-        || must_implement_one_of.is_some()
-        || force_dyn_incompatible.is_some()
-        || !matches!(impl_restriction, ImplRestrictionKind::Unrestricted)
-        || !matches!(specialization_kind, TraitSpecializationKind::None)
-    {
-        return Err(
-            "whole-crate obligation is unsupported: Trait (unmodeled trait modifier)".into()
-        );
-    }
+    extract::check_trait_def_flags(
+        tcx,
+        def.to_def_id(),
+        "whole-crate obligation is unsupported: Trait",
+    )?;
     check_non_callable_attrs(
         tcx,
         def,

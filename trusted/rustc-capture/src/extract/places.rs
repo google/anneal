@@ -345,7 +345,8 @@ pub(super) fn promote_box_as_ref(
                     ir::Terminator::Call { args, dst, .. }
                     | ir::Terminator::CallNe { args, dst, .. }
                     | ir::Terminator::CallVia { args, dst, .. }
-                    | ir::Terminator::SysrootCall { args, dst, .. } => {
+                    | ir::Terminator::SysrootCall { args, dst, .. }
+                    | ir::Terminator::VtableCall { args, dst, .. } => {
                         *dst != lid && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
                     }
                     ir::Terminator::Drop { place, .. } => place.local != lid,

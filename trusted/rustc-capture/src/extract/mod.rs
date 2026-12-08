@@ -41,6 +41,7 @@ pub(crate) use crate::mir_shared::{
     is_core_range, is_uninstantiated_callable, item_identity, local_def_shadowed_external_crate,
     sysroot_core_crate,
 };
+pub(crate) use types::{BodyDynInfo, check_trait_def_flags};
 pub use crate::mir_shared::{enum_id, struct_id};
 
 pub(crate) use atomic::mentions_core_atomic;
@@ -140,17 +141,27 @@ impl<'tcx> ExtractedBody<'tcx> {
         body_indices: &BTreeMap<u32, usize>,
         instance_indices: &[usize],
     ) -> Result<(ir::Body, Option<crate::ffi_exports::ExtractedFfiExport>)> {
+        self.resolve_with_vtables(body_indices, instance_indices, Vec::new())
+    }
+
+    pub(crate) fn resolve_with_vtables(
+        self,
+        body_indices: &BTreeMap<u32, usize>,
+        instance_indices: &[usize],
+        vtables: Vec<ir::VTableDesc>,
+    ) -> Result<(ir::Body, Option<crate::ffi_exports::ExtractedFfiExport>)> {
         if self.is_external {
             if !self.blocks.is_empty() {
                 return Err("external stub body must not contain basic blocks".into());
             }
-            return ir::Body::try_new_external_stub_with_abi_and_mode(
+            return ir::Body::try_new_external_stub_with_abi_mode_and_vtables(
                 self.arg_count,
                 self.is_unsafe,
                 self.local_tys,
                 self.identity,
                 self.abi,
                 self.aliasing_mode,
+                vtables,
             )
             .map(|body| (body, None));
         }
@@ -244,7 +255,7 @@ impl<'tcx> ExtractedBody<'tcx> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let body = ir::Body::try_new_with_mode(
+        let body = ir::Body::try_new_with_callees_abi_mode_and_vtables(
             self.arg_count,
             self.is_unsafe,
             self.local_tys,
@@ -253,6 +264,7 @@ impl<'tcx> ExtractedBody<'tcx> {
             self.callees,
             self.abi,
             self.aliasing_mode,
+            vtables,
         )?;
         Ok((body, self.ffi_export))
     }
@@ -292,7 +304,7 @@ pub(crate) fn extract_stub_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
     features: crate::capture::FeaturePolicy<'_>,
-) -> Result<ExtractedBody<'tcx>> {
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     extract_stub_body_with_aliasing(tcx, def, features, ir::AliasingMode::NoAliasingV2)
 }
 
@@ -311,7 +323,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
     def: LocalDefId,
     features: crate::capture::FeaturePolicy<'_>,
     aliasing_mode: ir::AliasingMode,
-) -> Result<ExtractedBody<'tcx>> {
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     if let Some(intrinsic) = tcx.intrinsic(def) {
         return Err(format!(
             "intrinsic `{}` is unsupported: intrinsics cannot be stubbed",
@@ -386,7 +398,12 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         aliasing_mode,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
-    Ok(extracted)
+    let mut dyn_info = BodyDynInfo::default();
+    types::collect_dyn_in_ty(tcx, signature.output(), &mut dyn_info.dyn_traits);
+    for &input in signature.inputs() {
+        types::collect_dyn_in_ty(tcx, input, &mut dyn_info.dyn_traits);
+    }
+    Ok((extracted, dyn_info))
 }
 
 /// Translate the provider's exact body under `aliasing_mode`, evaluating all
@@ -399,7 +416,7 @@ pub(crate) fn extract_body_with_aliasing<'tcx>(
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
     aliasing_mode: ir::AliasingMode,
-) -> Result<ExtractedBody<'tcx>> {
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     body_inner(
         tcx,
         def,
@@ -414,12 +431,13 @@ pub(crate) fn extract_body_with_aliasing<'tcx>(
 
 /// Translate an explicitly monomorphized body validated by [`crate::mono`]
 /// under default Profile v2 aliasing.
+#[allow(dead_code)]
 pub(crate) fn extract_instantiated_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     resolved: &crate::mono::ResolvedMonoBody<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
-) -> Result<ExtractedBody<'tcx>> {
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     extract_instantiated_body_with_aliasing(
         tcx,
         resolved,
@@ -437,7 +455,7 @@ pub(crate) fn extract_instantiated_body_with_aliasing<'tcx>(
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
     aliasing_mode: ir::AliasingMode,
-) -> Result<ExtractedBody<'tcx>> {
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     body_inner(
         tcx,
         resolved.resolved_local,
@@ -459,7 +477,7 @@ fn body_inner<'tcx>(
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
     aliasing_mode: ir::AliasingMode,
-) -> Result<ExtractedBody<'tcx>> {
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     // Refuse intrinsics before reading the body: calls to an intrinsic need
     // not execute its fallback body. Once `#![feature(intrinsics)]` is
     // enabled, `intrinsic_raw` "Determines whether an item is an intrinsic"
@@ -882,5 +900,12 @@ fn body_inner<'tcx>(
     }
     let dummy_instance_indices = vec![0; extracted.instances.len()];
     let _ = extracted.clone().resolve(&dummy_indices, &dummy_instance_indices)?;
-    Ok(extracted)
+    let dyn_info = types::collect_dyn_uses_from_body(
+        tcx,
+        typing_env,
+        body,
+        &mentioned,
+        &panic_erasure.erased_blocks,
+    );
+    Ok((extracted, dyn_info))
 }

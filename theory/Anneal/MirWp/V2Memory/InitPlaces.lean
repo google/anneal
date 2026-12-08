@@ -221,6 +221,7 @@ mutual
     | _, _, .rawPtr _ _, _ | _, _, .slice _, _ | _, _, .rangeTo _, _
     | _, _, .rangeFrom _, _ | _, _, .range _, _ | _, _, .unsupported, _
     | _, _, .ref _ _, _ | _, _, .recSelf _, _
+    | _, _, .dynTrait _, _ | _, _, .dynMetadata _, _
     | _, _, .str, _ => rfl
 
   private theorem recOwnedWalkListV2_allocations_eq {m1 m2 : MemoryState}
@@ -557,8 +558,25 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
     refValidInMem m1 reqMut pt v = refValidInMem m2 reqMut pt v := by
   cases hPS : isPtrOrSliceVal v with
   | false =>
-    rw [refValidInMem_other_val_err m1 reqMut pt v hPS,
-        refValidInMem_other_val_err m2 reqMut pt v hPS]
+    cases hDP : isDynPtrVal v with
+    | false =>
+      rw [refValidInMem_other_val_err m1 reqMut pt v hPS hDP,
+          refValidInMem_other_val_err m2 reqMut pt v hPS hDP]
+    | true =>
+      let ⟨p, vt, hV⟩ := eq_dynPtr_of_isDynPtrVal hDP
+      subst hV
+      cases hDT : isDynTraitTy pt with
+      | false =>
+        rw [refValidInMem_dynPtr_nonDyn_err m1 reqMut pt p vt hDT,
+            refValidInMem_dynPtr_nonDyn_err m2 reqMut pt p vt hDT]
+      | true =>
+        let ⟨tid, hPt⟩ := eq_dynTrait_of_isDynTraitTy hDT
+        subst hPt
+        unfold refValidInMem
+        dsimp only
+        cases p.allocId with
+        | none => rfl
+        | some aid => dsimp only; rw [hEq]
   | true =>
     cases eq_ptr_or_slicePtr_of_isPtrOrSliceVal hPS with
     | inl hPtr =>
@@ -692,7 +710,8 @@ mutual
       exact refsValidInMemList_allocations_eq hEq fs vs
     | .tuple _, .scalar _ | .tuple _, .bool _ | .tuple _, .char _
     | .tuple _, .ordering _ | .tuple _, .unit | .tuple _, .enumVal _ _
-    | .tuple _, .ptr _ | .tuple _, .slicePtr _ _ | .tuple _, .rangeTo _
+    | .tuple _, .ptr _ | .tuple _, .slicePtr _ _
+    | .tuple _, .dynPtr _ _ | .tuple _, .dynMeta _ | .tuple _, .rangeTo _
     | .tuple _, .rangeFrom _ | .tuple _, .range _ _ | .tuple _, .optionVal _
     | .tuple _, .array _ | .tuple _, .vec _ _ _ | .tuple _, .boxPtr _ _
     | .tuple _, .bytes _ | .tuple _, .adtVal _ _ => rfl
@@ -703,7 +722,8 @@ mutual
         refsValidInMemArray_allocations_eq hEq elem vs]
     | .array _ _, .scalar _ | .array _ _, .bool _ | .array _ _, .char _
     | .array _ _, .ordering _ | .array _ _, .unit | .array _ _, .enumVal _ _
-    | .array _ _, .ptr _ | .array _ _, .slicePtr _ _ | .array _ _, .rangeTo _
+    | .array _ _, .ptr _ | .array _ _, .slicePtr _ _
+    | .array _ _, .dynPtr _ _ | .array _ _, .dynMeta _ | .array _ _, .rangeTo _
     | .array _ _, .rangeFrom _ | .array _ _, .range _ _
     | .array _ _, .optionVal _ | .array _ _, .tuple _
     | .array _ _, .vec _ _ _ | .array _ _, .boxPtr _ _
@@ -717,7 +737,8 @@ mutual
     | .option _, .optionVal none => rfl
     | .option _, .scalar _ | .option _, .bool _ | .option _, .char _
     | .option _, .ordering _ | .option _, .unit | .option _, .enumVal _ _
-    | .option _, .ptr _ | .option _, .slicePtr _ _ | .option _, .rangeTo _
+    | .option _, .ptr _ | .option _, .slicePtr _ _
+    | .option _, .dynPtr _ _ | .option _, .dynMeta _ | .option _, .rangeTo _
     | .option _, .rangeFrom _ | .option _, .range _ _ | .option _, .tuple _
     | .option _, .array _ | .option _, .vec _ _ _ | .option _, .boxPtr _ _
     | .option _, .bytes _ | .option _, .adtVal _ _ => rfl
@@ -725,7 +746,8 @@ mutual
       unfold refsValidInMem
       exact refsValidInMemList_allocations_eq hEq fs vs
     | .struct_ _ _, .scalar _ | .struct_ _ _, .ptr _
-    | .struct_ _ _, .slicePtr _ _ | .struct_ _ _, .vec _ _ _
+    | .struct_ _ _, .slicePtr _ _ | .struct_ _ _, .dynPtr _ _
+    | .struct_ _ _, .dynMeta _ | .struct_ _ _, .vec _ _ _
     | .struct_ _ _, .boxPtr _ _ | .struct_ _ _, .rangeTo _
     | .struct_ _ _, .rangeFrom _ | .struct_ _ _, .range _ _
     | .struct_ _ _, .optionVal _ | .struct_ _ _, .bool _
@@ -749,6 +771,7 @@ mutual
     | .bool, v | .int _ _, v | .nonZero _ _, v | .float _, v | .unit, v | .never, v | .char, v | .str, v
     | .ordering, v | .enum _, v | .rawPtr _ _, v | .slice _, v
     | .rangeTo _, v | .rangeFrom _, v | .range _, v | .recSelf _, v
+    | .dynTrait _, v | .dynMetadata _, v
     | .unsupported, v => by
       unfold refsValidInMem
       cases v <;> rfl
@@ -768,6 +791,8 @@ mutual
         | _ => rfl
     | .adtEnum _ _, .adtVal _ (.scalar _) | .adtEnum _ _, .adtVal _ (.ptr _)
     | .adtEnum _ _, .adtVal _ (.slicePtr _ _)
+    | .adtEnum _ _, .adtVal _ (.dynPtr _ _)
+    | .adtEnum _ _, .adtVal _ (.dynMeta _)
     | .adtEnum _ _, .adtVal _ (.vec _ _ _)
     | .adtEnum _ _, .adtVal _ (.boxPtr _ _)
     | .adtEnum _ _, .adtVal _ (.rangeTo _)
@@ -780,7 +805,8 @@ mutual
     | .adtEnum _ _, .adtVal _ (.adtVal _ _)
     | .adtEnum _ _, .adtVal _ (.array _) | .adtEnum _ _, .adtVal _ (.bytes _)
     | .adtEnum _ _, .scalar _ | .adtEnum _ _, .ptr _
-    | .adtEnum _ _, .slicePtr _ _ | .adtEnum _ _, .vec _ _ _
+    | .adtEnum _ _, .slicePtr _ _ | .adtEnum _ _, .dynPtr _ _
+    | .adtEnum _ _, .dynMeta _ | .adtEnum _ _, .vec _ _ _
     | .adtEnum _ _, .boxPtr _ _ | .adtEnum _ _, .rangeTo _
     | .adtEnum _ _, .rangeFrom _ | .adtEnum _ _, .range _ _
     | .adtEnum _ _, .optionVal _ | .adtEnum _ _, .bool _
@@ -1005,7 +1031,9 @@ mutual
     | _, _, _, .never, _ | _, _, _, .char, _ | _, _, _, .ordering, _
     | _, _, _, .enum _, _ | _, _, _, .rawPtr _ _, _ | _, _, _, .slice _, _
     | _, _, _, .rangeTo _, _ | _, _, _, .rangeFrom _, _ | _, _, _, .range _, _
-    | _, _, _, .unsupported, _ | _, _, _, .recSelf _, _ | _, _, _, .str, _ => rfl
+    | _, _, _, .unsupported, _ | _, _, _, .recSelf _, _
+    | _, _, _, .dynTrait _, _ | _, _, _, .dynMetadata _, _
+    | _, _, _, .str, _ => rfl
 
   private theorem nestedOwnedWalkSpansListV2_allocations_eq
       {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
@@ -1084,6 +1112,603 @@ theorem valueAccessSpansList_allocations_eq {m1 m2 : MemoryState}
   unfold valueAccessSpansList
   rw [nestedOwnedAccessSpansList_allocations_eq hEq]
 
+private theorem refValidInMemWithVTables_dyn_allocations_eq
+    {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
+    (vtables : List VTableDesc) (reqMut : Mutability) (traitId : Nat)
+    (p : PtrVal) (vtId : Nat) :
+    refValidInMemWithVTables vtables m1 reqMut (.dynTrait traitId)
+        (.dynPtr p vtId) =
+      refValidInMemWithVTables vtables m2 reqMut (.dynTrait traitId)
+        (.dynPtr p vtId) := by
+  dsimp only [refValidInMemWithVTables]
+  cases Trusted.MirSemantics.getElem? vtables vtId with
+  | none => rfl
+  | some vt =>
+    dsimp only
+    cases (!Nat.beq vt.traitId traitId ||
+        !isDynV2ConcreteTyCore vt.concreteTy) with
+    | true => rw [ite_bool_true rfl, ite_bool_true rfl]
+    | false =>
+      rw [ite_bool_false rfl, ite_bool_false rfl]
+      cases layoutOfTyV2 vt.concreteTy with
+      | none => rfl
+      | some lay =>
+        dsimp only
+        cases (!Nat.beq lay.size vt.size ||
+            !Nat.beq lay.alignLog2 vt.alignLog2) with
+        | true => rw [ite_bool_true rfl, ite_bool_true rfl]
+        | false =>
+          rw [ite_bool_false rfl, ite_bool_false rfl]
+          exact refValidInMem_allocations_eq hEq reqMut vt.concreteTy (.ptr p)
+
+/-- `refValidInMemWithVTables` depends only on `m.allocations`. -/
+theorem refValidInMemWithVTables_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc)
+    (reqMut : Mutability) (pt : MirTy) (v : Val) :
+    refValidInMemWithVTables vtables m1 reqMut pt v =
+      refValidInMemWithVTables vtables m2 reqMut pt v := by
+  cases pt <;> first
+    | exact refValidInMem_allocations_eq hEq reqMut _ v
+    | (cases v <;> first
+        | rfl
+        | exact refValidInMemWithVTables_dyn_allocations_eq hEq vtables reqMut
+            _ _ _)
+
+private theorem refsValidInMemWithVTables_array_nonRec {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc)
+    (elem : MirTy) (n : Nat) (v : Val)
+    (hNotArr : ∀ vs, v = .array vs → False) :
+    refsValidInMemWithVTables vtables m1 (.array elem n) v =
+      refsValidInMemWithVTables vtables m2 (.array elem n) v := by
+  cases v <;> first
+    | exact False.elim (hNotArr _ rfl)
+    | (dsimp only [refsValidInMemWithVTables]
+       cases tyHasHeapHandleV2 elem with
+       | true =>
+         rw [ite_bool_true rfl, ite_bool_true rfl, ownedValidInMem_allocations_eq hEq]
+       | false =>
+         rw [ite_bool_false rfl, ite_bool_false rfl])
+
+private theorem refsValidInMemWithVTables_adtVal_nonTuple
+    {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
+    (vtables : List VTableDesc) (l : AdtEnumLayout)
+    (vs : List MirTy) (i : Nat) (pv : Val)
+    (hNotTuple : ∀ pvs, pv = .tuple pvs → False) :
+    refsValidInMemWithVTables vtables m1 (.adtEnum l vs) (.adtVal i pv) =
+      refsValidInMemWithVTables vtables m2 (.adtEnum l vs) (.adtVal i pv) := by
+  cases pv <;> first
+    | exact False.elim (hNotTuple _ rfl)
+    | (dsimp only [refsValidInMemWithVTables]
+       cases isRefEnumTyV2 (.adtEnum l vs) with
+       | true => rw [ite_bool_true rfl, ite_bool_true rfl]
+       | false =>
+         rw [ite_bool_false rfl, ite_bool_false rfl,
+           ownedValidInMem_allocations_eq hEq])
+
+private theorem refsValidInMemWithVTables_adtEnum_nonRec {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc)
+    (l : AdtEnumLayout) (vs : List MirTy) (v : Val)
+    (hNotAdt : ∀ i pvs, v = .adtVal i (.tuple pvs) → False) :
+    refsValidInMemWithVTables vtables m1 (.adtEnum l vs) v =
+      refsValidInMemWithVTables vtables m2 (.adtEnum l vs) v := by
+  cases v <;> first
+    | exact refsValidInMemWithVTables_adtVal_nonTuple hEq vtables l vs _ _
+        (fun pvs hP => hNotAdt _ pvs (by rw [hP]))
+    | (dsimp only [refsValidInMemWithVTables]
+       cases isRefEnumTyV2 (.adtEnum l vs) with
+       | true => rw [ite_bool_true rfl, ite_bool_true rfl]
+       | false =>
+         rw [ite_bool_false rfl, ite_bool_false rfl,
+           ownedValidInMem_allocations_eq hEq])
+
+private theorem refsValidInMemWithVTables_optVal_nonRec
+    (vtables : List VTableDesc) (m1 m2 : MemoryState) (inner : MirTy)
+    (o : Option Val)
+    (hNotOpt : ∀ innerV, Val.optionVal o = .optionVal (some innerV) → False) :
+    refsValidInMemWithVTables vtables m1 (.option inner) (.optionVal o) =
+      refsValidInMemWithVTables vtables m2 (.option inner) (.optionVal o) := by
+  cases o with
+  | none => rfl
+  | some innerV => exact False.elim (hNotOpt innerV rfl)
+
+private theorem refsValidInMemWithVTables_opt_nonRec (vtables : List VTableDesc)
+    (m1 m2 : MemoryState) (inner : MirTy) (v : Val)
+    (hNotOpt : ∀ innerV, v = .optionVal (some innerV) → False) :
+    refsValidInMemWithVTables vtables m1 (.option inner) v =
+      refsValidInMemWithVTables vtables m2 (.option inner) v := by
+  cases v <;> first
+    | rfl
+    | exact refsValidInMemWithVTables_optVal_nonRec vtables m1 m2 inner _ hNotOpt
+
+private theorem refsValidInMemWithVTables_rawPtr_eq (vtables : List VTableDesc)
+    (m1 m2 : MemoryState) (rm : Mutability) (pt : MirTy) (v : Val) :
+    refsValidInMemWithVTables vtables m1 (.rawPtr rm pt) v =
+      refsValidInMemWithVTables vtables m2 (.rawPtr rm pt) v := by
+  cases pt <;> cases v <;> rfl
+
+private theorem refsValidInMemWithVTables_tuple_nonRec
+    (vtables : List VTableDesc) (m1 m2 : MemoryState) (ts : List MirTy)
+    (v : Val) (hNotTuple : ∀ vs, v = .tuple vs → False) :
+    refsValidInMemWithVTables vtables m1 (.tuple ts) v =
+      refsValidInMemWithVTables vtables m2 (.tuple ts) v := by
+  cases v <;> first | rfl | exact False.elim (hNotTuple _ rfl)
+
+private theorem refsValidInMemWithVTables_struct_nonRec
+    (vtables : List VTableDesc) (m1 m2 : MemoryState) (l : StructLayout)
+    (ts : List MirTy) (v : Val) (hNotTuple : ∀ vs, v = .tuple vs → False) :
+    refsValidInMemWithVTables vtables m1 (.struct_ l ts) v =
+      refsValidInMemWithVTables vtables m2 (.struct_ l ts) v := by
+  cases v <;> first | rfl | exact False.elim (hNotTuple _ rfl)
+
+private theorem refsValidInMemWithVTables_nonRec_allocations_eq
+    {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
+    (vtables : List VTableDesc) (ty : MirTy) (v : Val)
+    (hNotTuple : ∀ ts vs, ty = .tuple ts → v = .tuple vs → False)
+    (hNotStruct : ∀ l ts vs, ty = .struct_ l ts → v = .tuple vs → False)
+    (hNotOpt : ∀ inner innerV, ty = .option inner → v = .optionVal (some innerV) → False)
+    (hNotArr : ∀ elem n vs, ty = .array elem n → v = .array vs → False)
+    (hNotAdt : ∀ l ts i pvs, ty = .adtEnum l ts → v = .adtVal i (.tuple pvs) → False) :
+    refsValidInMemWithVTables vtables m1 ty v =
+      refsValidInMemWithVTables vtables m2 ty v := by
+  cases ty <;> first
+    | exact refsValidInMemWithVTables_array_nonRec hEq vtables _ _ v
+        (fun vs hV => hNotArr _ _ vs rfl hV)
+    | exact refsValidInMemWithVTables_adtEnum_nonRec hEq vtables _ _ v
+        (fun i pvs hV => hNotAdt _ _ i pvs rfl hV)
+    | exact refsValidInMemWithVTables_opt_nonRec vtables m1 m2 _ v
+        (fun innerV hV => hNotOpt _ innerV rfl hV)
+    | exact refsValidInMemWithVTables_tuple_nonRec vtables m1 m2 _ v
+        (fun vs hV => hNotTuple _ vs rfl hV)
+    | exact refsValidInMemWithVTables_struct_nonRec vtables m1 m2 _ _ v
+        (fun vs hV => hNotStruct _ _ vs rfl hV)
+    | exact refsValidInMemWithVTables_rawPtr_eq vtables m1 m2 _ _ v
+    | (cases v <;> first
+        | rfl
+        | (dsimp only [refsValidInMemWithVTables]; rw [refValidInMemWithVTables_allocations_eq hEq])
+        | (dsimp only [refsValidInMemWithVTables]; rw [ownedValidInMem_allocations_eq hEq]))
+
+private theorem refsValidInMemWithVTables_array_step {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc)
+    (elem : MirTy) (n : Nat) (vs : List Val)
+    (hRec : refsValidInMemArrayWithVTables vtables m1 elem vs =
+      refsValidInMemArrayWithVTables vtables m2 elem vs) :
+    refsValidInMemWithVTables vtables m1 (.array elem n) (.array vs) =
+      refsValidInMemWithVTables vtables m2 (.array elem n) (.array vs) := by
+  dsimp only [refsValidInMemWithVTables]
+  cases tyHasHeapHandleV2 elem with
+  | true =>
+    rw [ite_bool_true rfl, ite_bool_true rfl, ownedValidInMem_allocations_eq hEq]
+  | false =>
+    rw [ite_bool_false rfl, ite_bool_false rfl]
+    exact hRec
+
+private theorem refsValidInMemWithVTables_adtEnum_tuple_step
+    {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
+    (vtables : List VTableDesc) (l : AdtEnumLayout) (vs : List MirTy)
+    (i : Nat) (pvs : List Val)
+    (hRec : ∀ fs,
+      refsValidInMemListWithVTables vtables m1 fs pvs =
+        refsValidInMemListWithVTables vtables m2 fs pvs) :
+    refsValidInMemWithVTables vtables m1 (.adtEnum l vs)
+        (.adtVal i (.tuple pvs)) =
+      refsValidInMemWithVTables vtables m2 (.adtEnum l vs)
+        (.adtVal i (.tuple pvs)) := by
+  dsimp only [refsValidInMemWithVTables]
+  cases isRefEnumTyV2 (.adtEnum l vs) with
+  | false =>
+    rw [ite_bool_false rfl, ite_bool_false rfl, ownedValidInMem_allocations_eq hEq]
+  | true =>
+    rw [ite_bool_true rfl, ite_bool_true rfl]
+    cases Trusted.MirSemantics.getElem? vs i with
+    | none => rfl
+    | some t =>
+      cases t <;> first
+        | rfl
+        | (dsimp only; exact hRec _)
+
+private theorem val_tuple_id {P : Val → Prop} {pvs : List Val}
+    (h : P (.tuple pvs)) : P (.tuple pvs) := h
+
+mutual
+  /-- `refsValidInMemWithVTables` depends only on `m.allocations`. -/
+  theorem refsValidInMemWithVTables_allocations_eq {m1 m2 : MemoryState}
+      (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc) :
+      ∀ (ty : MirTy) (v : Val),
+        refsValidInMemWithVTables vtables m1 ty v =
+          refsValidInMemWithVTables vtables m2 ty v
+    | ty, .tuple vs => by
+      cases ty <;> first
+        | exact refsValidInMemListWithVTables_allocations_eq hEq vtables _ vs
+        | exact refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables _ (.tuple vs)
+            (by intro _ _ h1 _; cases h1) (by intro _ _ _ h1 _; cases h1)
+            (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+            (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .array vs => by
+      cases ty <;> first
+        | (apply refsValidInMemWithVTables_array_step hEq vtables _ _ vs
+           exact refsValidInMemArrayWithVTables_allocations_eq hEq vtables _ vs)
+        | exact refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables _ (.array vs)
+            (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+            (by intro _ _ _ h2; cases h2) (by intro _ _ _ h1 _; cases h1)
+            (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .optionVal none =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.optionVal none)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .optionVal (some innerV) => by
+      cases ty <;> first
+        | exact refsValidInMemWithVTables_allocations_eq hEq vtables _ innerV
+        | exact refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables _
+            (.optionVal (some innerV))
+            (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+            (by intro _ _ h1 _; cases h1) (by intro _ _ _ _ h2; cases h2)
+            (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .adtVal i p => by
+      cases p <;> first
+        | (apply val_tuple_id (P := fun v =>
+             refsValidInMemWithVTables vtables m1 ty (.adtVal i v) =
+               refsValidInMemWithVTables vtables m2 ty (.adtVal i v))
+           cases ty <;> first
+             | (apply refsValidInMemWithVTables_adtEnum_tuple_step hEq vtables _ _ i _
+                intro fs
+                exact refsValidInMemListWithVTables_allocations_eq hEq vtables fs _)
+             | exact refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables _
+                 (.adtVal i (.tuple _))
+                 (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+                 (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+                 (by intro _ _ _ _ h1 _; cases h1))
+        | exact refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.adtVal i _)
+            (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+            (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+            (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .scalar v =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.scalar v)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .bool v =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.bool v)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .char v =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.char v)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .ordering v =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.ordering v)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .unit =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty .unit
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .enumVal v1 v2 =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.enumVal v1 v2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .ptr v =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.ptr v)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .slicePtr v1 v2 =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.slicePtr v1 v2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .dynPtr v1 v2 =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.dynPtr v1 v2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .dynMeta v =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.dynMeta v)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .rangeTo v =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.rangeTo v)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .rangeFrom v =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.rangeFrom v)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .range v1 v2 =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.range v1 v2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .vec v1 v2 v3 =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.vec v1 v2 v3)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .boxPtr v1 v2 =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.boxPtr v1 v2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+    | ty, .bytes v =>
+      refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.bytes v)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+        (by intro _ _ _ _ _ h2; cases h2)
+
+  /-- `refsValidInMemListWithVTables` depends only on `m.allocations`. -/
+  theorem refsValidInMemListWithVTables_allocations_eq {m1 m2 : MemoryState}
+      (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc) :
+      ∀ (tys : List MirTy) (vs : List Val),
+        refsValidInMemListWithVTables vtables m1 tys vs =
+          refsValidInMemListWithVTables vtables m2 tys vs
+    | [], [] => rfl
+    | t :: ts, v :: vs => by
+      dsimp only [refsValidInMemListWithVTables]
+      rw [refsValidInMemWithVTables_allocations_eq hEq vtables t v,
+        refsValidInMemListWithVTables_allocations_eq hEq vtables ts vs]
+    | [], _ :: _ | _ :: _, [] => rfl
+
+  /-- `refsValidInMemArrayWithVTables` depends only on `m.allocations`. -/
+  theorem refsValidInMemArrayWithVTables_allocations_eq {m1 m2 : MemoryState}
+      (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc)
+      (elem : MirTy) :
+      ∀ (vs : List Val),
+        refsValidInMemArrayWithVTables vtables m1 elem vs =
+          refsValidInMemArrayWithVTables vtables m2 elem vs
+    | [] => rfl
+    | v :: vs => by
+      dsimp only [refsValidInMemArrayWithVTables]
+      rw [refsValidInMemWithVTables_allocations_eq hEq vtables elem v,
+        refsValidInMemArrayWithVTables_allocations_eq hEq vtables elem vs]
+end
+
+private theorem nestedOwnedRefDynSpansV2_dyn_step {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc)
+    (reqMut : Mutability) (traitId : Nat) (p : PtrVal) (vtId : Nat) :
+    nestedOwnedRefDynSpansV2 vtables m1 (.ref reqMut (.dynTrait traitId))
+        (.dynPtr p vtId) =
+      nestedOwnedRefDynSpansV2 vtables m2 (.ref reqMut (.dynTrait traitId))
+        (.dynPtr p vtId) := by
+  dsimp only [nestedOwnedRefDynSpansV2]
+  cases Trusted.MirSemantics.getElem? vtables vtId with
+  | none => rfl
+  | some vt =>
+    cases p.allocId with
+    | none => rfl
+    | some aid =>
+      dsimp only
+      cases (Nat.beq vt.traitId traitId &&
+          tyHasHeapHandleV2 vt.concreteTy) with
+      | false => rw [ite_bool_false rfl, ite_bool_false rfl]
+      | true =>
+        rw [ite_bool_true rfl, ite_bool_true rfl, hEq]
+        cases findAllocation aid m2.allocations with
+        | none => rfl
+        | some a =>
+          dsimp only
+          cases decodeValV2 profileV2TargetEndian vt.concreteTy
+              ((a.bytes.drop p.offsetBytes.toNat).take vt.size) with
+          | error _ => rfl
+          | ok optV =>
+            cases optV with
+            | none => rfl
+            | some decVal =>
+              dsimp only
+              exact nestedOwnedSpansAtV2_allocations_eq hEq _ _ _ _ _
+
+private theorem nestedOwnedRefDynSpansV2_ref_dynPtr {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc)
+    (reqMut : Mutability) (pt : MirTy) (p : PtrVal) (vtId : Nat) :
+    nestedOwnedRefDynSpansV2 vtables m1 (.ref reqMut pt) (.dynPtr p vtId) =
+      nestedOwnedRefDynSpansV2 vtables m2 (.ref reqMut pt) (.dynPtr p vtId) := by
+  cases pt <;> first
+    | rfl
+    | exact nestedOwnedRefDynSpansV2_dyn_step hEq vtables reqMut _ p vtId
+
+private theorem nestedOwnedRefDynSpansV2_ref_nonDynPtr
+    (vtables : List VTableDesc) (m1 m2 : MemoryState) (reqMut : Mutability)
+    (pt : MirTy) (v : Val) (hNotDyn : ∀ p vtId, v = .dynPtr p vtId → False) :
+    nestedOwnedRefDynSpansV2 vtables m1 (.ref reqMut pt) v =
+      nestedOwnedRefDynSpansV2 vtables m2 (.ref reqMut pt) v := by
+  cases pt <;> cases v <;> first | rfl | exact False.elim (hNotDyn _ _ rfl)
+
+private theorem nestedOwnedRefDynSpansV2_adtEnum_step
+    (vtables : List VTableDesc) (m1 m2 : MemoryState) (l : AdtEnumLayout)
+    (vs : List MirTy) (i : Nat) (p : Val)
+    (hRec : ∀ t,
+      nestedOwnedRefDynSpansV2 vtables m1 t p =
+        nestedOwnedRefDynSpansV2 vtables m2 t p) :
+    nestedOwnedRefDynSpansV2 vtables m1 (.adtEnum l vs) (.adtVal i p) =
+      nestedOwnedRefDynSpansV2 vtables m2 (.adtEnum l vs) (.adtVal i p) := by
+  change (match Trusted.MirSemantics.getElem? vs i with
+    | some t => nestedOwnedRefDynSpansV2 vtables m1 t p
+    | none => []) =
+    (match Trusted.MirSemantics.getElem? vs i with
+    | some t => nestedOwnedRefDynSpansV2 vtables m2 t p
+    | none => [])
+  cases Trusted.MirSemantics.getElem? vs i with
+  | none => rfl
+  | some t => exact hRec t
+
+mutual
+  /-- `nestedOwnedRefDynSpansV2` depends only on `m.allocations`. -/
+  private theorem nestedOwnedRefDynSpansV2_allocations_eq {m1 m2 : MemoryState}
+      (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc) :
+      ∀ (ty : MirTy) (v : Val),
+        nestedOwnedRefDynSpansV2 vtables m1 ty v =
+          nestedOwnedRefDynSpansV2 vtables m2 ty v
+    | ty, .dynPtr p vtId => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_dynPtr hEq vtables _ _ p vtId
+    | ty, .optionVal none => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .optionVal (some innerV) => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_allocations_eq hEq vtables _ innerV
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .tuple vs => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansListV2_allocations_eq hEq vtables _ vs
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .array vs => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansArrayV2_allocations_eq hEq vtables _ vs
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .adtVal i p => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_adtEnum_step vtables m1 m2 _ _ i p
+            (fun t => nestedOwnedRefDynSpansV2_allocations_eq hEq vtables t p)
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .scalar _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .bool _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .char _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .ordering _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .unit => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .enumVal _ _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .ptr _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .slicePtr _ _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .dynMeta _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .rangeTo _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .rangeFrom _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .range _ _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .vec _ _ _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .boxPtr _ _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+    | ty, .bytes _ => by
+      cases ty <;> first
+        | rfl
+        | exact nestedOwnedRefDynSpansV2_ref_nonDynPtr vtables m1 m2 _ _ _
+            (by intro _ _ h; cases h)
+
+  private theorem nestedOwnedRefDynSpansListV2_allocations_eq
+      {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
+      (vtables : List VTableDesc) :
+      ∀ (tys : List MirTy) (vs : List Val),
+        nestedOwnedRefDynSpansListV2 vtables m1 tys vs =
+          nestedOwnedRefDynSpansListV2 vtables m2 tys vs
+    | [], [] => rfl
+    | t :: ts, v :: vs => by
+      change nestedOwnedRefDynSpansV2 vtables m1 t v ++
+          nestedOwnedRefDynSpansListV2 vtables m1 ts vs =
+        nestedOwnedRefDynSpansV2 vtables m2 t v ++
+          nestedOwnedRefDynSpansListV2 vtables m2 ts vs
+      rw [nestedOwnedRefDynSpansV2_allocations_eq hEq vtables t v,
+        nestedOwnedRefDynSpansListV2_allocations_eq hEq vtables ts vs]
+    | [], _ :: _ | _ :: _, [] => rfl
+
+  private theorem nestedOwnedRefDynSpansArrayV2_allocations_eq
+      {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
+      (vtables : List VTableDesc) (elem : MirTy) :
+      ∀ (vs : List Val),
+        nestedOwnedRefDynSpansArrayV2 vtables m1 elem vs =
+          nestedOwnedRefDynSpansArrayV2 vtables m2 elem vs
+    | [] => rfl
+    | v :: vs => by
+      change nestedOwnedRefDynSpansV2 vtables m1 elem v ++
+          nestedOwnedRefDynSpansArrayV2 vtables m1 elem vs =
+        nestedOwnedRefDynSpansV2 vtables m2 elem v ++
+          nestedOwnedRefDynSpansArrayV2 vtables m2 elem vs
+      rw [nestedOwnedRefDynSpansV2_allocations_eq hEq vtables elem v,
+        nestedOwnedRefDynSpansArrayV2_allocations_eq hEq vtables elem vs]
+end
+
+/-- `valueAccessSpansWithVTables` depends only on `m.allocations`. -/
+theorem valueAccessSpansWithVTables_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc)
+    (ty : MirTy) (v : Val) :
+    valueAccessSpansWithVTables vtables m1 ty v =
+      valueAccessSpansWithVTables vtables m2 ty v := by
+  unfold valueAccessSpansWithVTables
+  rw [valueAccessSpans_allocations_eq hEq,
+    nestedOwnedAccessSpans_allocations_eq hEq,
+    nestedOwnedRefDynSpansV2_allocations_eq hEq]
+
+/-- `valueAccessSpansListWithVTables` depends only on `m.allocations`. -/
+theorem valueAccessSpansListWithVTables_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc)
+    (tys : List MirTy) (vs : List Val) :
+    valueAccessSpansListWithVTables vtables m1 tys vs =
+      valueAccessSpansListWithVTables vtables m2 tys vs := by
+  unfold valueAccessSpansListWithVTables
+  rw [valueAccessSpansList_allocations_eq hEq,
+    nestedOwnedAccessSpansList_allocations_eq hEq,
+    nestedOwnedRefDynSpansListV2_allocations_eq hEq]
+
 /-- Reduce `initStateV2 p q` directly to `.ok` from its component checks. -/
 theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
     (hPW : Nat.beq p.pointerWidthBits 64 = true)
@@ -1104,7 +1729,10 @@ theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
     (hDisj : spansPairwiseDisjoint (valueAccessSpansList
       (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args) = true)
-    (hNotExt : body.isExternal = false := by rfl) :
+    (hNotExt : body.isExternal = false := by rfl)
+    (hNoDyn : tyListHasDynV2 ((body.locals.drop 1).take body.argumentCount) = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && body.vtables.isEmpty) ||
+      vtableDescListBeq body.vtables p.vtables) = true := by rfl) :
     initStateV2 p q = .ok ⟨[⟨p.entryDefId, 0, 0,
       initLocalsLoop body q.args 0 body.locals, none, none, none⟩],
       q.callerMem,
@@ -1128,11 +1756,22 @@ theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
         ((body.locals.drop 1).take body.argumentCount) q.args :=
     valueAccessSpansList_allocations_eq hAllocEq _ _
   unfold initStateV2
-  rw [hPW, hPV, hCM, hEntry]
+  rw [ite_bool_false (by rw [hPW, hPV]; rfl)]
+  rw [ite_bool_false (by rw [hCM]; rfl)]
+  rw [hEntry]
   dsimp only
-  rw [hNotExt, hNonEmpty, hArgLt, hSto, hDiscr, hCast, hAct, hLocs]
-  rw [hArgs, hRefsForArgs, hSpansForArgs, hDisj]
-  rfl
+  rw [ite_bool_false (by rw [hNotExt, hNonEmpty]; rfl)]
+  rw [ite_bool_false (by rw [hArgLt]; rfl)]
+  rw [ite_bool_false (by rw [hSto]; rfl)]
+  rw [ite_bool_false (by rw [hDiscr]; rfl)]
+  rw [ite_bool_false (by rw [hCast]; rfl)]
+  rw [ite_bool_false (by rw [hAct]; rfl)]
+  rw [ite_bool_false (by rw [hLocs]; rfl)]
+  rw [ite_bool_false (by rw [hVt]; rfl)]
+  rw [ite_bool_false (by rw [hArgs]; rfl)]
+  rw [hNoDyn, ite_bool_true (rfl : (!false) = true),
+    ite_bool_true (rfl : (!false) = true)]
+  rw [ite_bool_false (by rw [hRefsForArgs, hSpansForArgs, hDisj]; rfl)]
 
 /-- Program-parameterized entry initialization from `BodyStaticAdmittedV2` and
 `ValidEntryArgsV2` alone (shielding proofs from individual `Program` header
@@ -1147,8 +1786,13 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
       entryMemoryForArgsV2 q.callerMem
         ((body.locals.drop 1).take body.argumentCount) q.args⟩ := by
   unfold BodyStaticAdmittedV2 at hAdm
-  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, hRest⟩ := hValid
   -- `&&` is left-associative in `BodyStaticAdmittedV2`.
+  have hRecVt := bool_and_right hAdm
+  unfold programRecTysAndVTablesAdmittedV2 at hRecVt
+  have hProgVt := bool_and_right hRecVt
+  unfold programVTablesAdmittedV2 at hProgVt
+  have hVt := bool_and_left (bool_and_left (bool_and_left (bool_and_left hProgVt)))
   have r11 := bool_and_left hAdm
   have hLocs := bool_and_right r11
   have r10 := bool_and_left r11
@@ -1176,8 +1820,57 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
   have r1 := bool_and_left r2
   have hPV := bool_and_right r1
   have hPW := bool_and_left r1
-  exact initStateV2_ok_of hPW hPV hCM hEntry hEmpty hArgLt hSto
-    hDiscr hCast hAct hLocs hArgs hRefs hDisj hNotExt
+  cases hDyn : tyListHasDynV2 ((body.locals.drop 1).take body.argumentCount) with
+  | false =>
+    exact initStateV2_ok_of hPW hPV hCM hEntry hEmpty hArgLt hSto
+      hDiscr hCast hAct hLocs hArgs hRefs hDisj hNotExt hDyn hVt
+  | true =>
+    rw [hDyn] at hRest
+    change refsValidInMemListWithVTables body.vtables
+        (entryMemoryWithCaller q.callerMem)
+        ((body.locals.drop 1).take body.argumentCount) q.args = true ∧
+      spansPairwiseDisjoint (valueAccessSpansListWithVTables body.vtables
+        (entryMemoryWithCaller q.callerMem)
+        ((body.locals.drop 1).take body.argumentCount) q.args) = true ∧
+      ownedTreeOkWithVTablesV2 body.vtables
+        (entryMemoryWithCaller q.callerMem)
+        ((body.locals.drop 1).take body.argumentCount) q.args = true at hRest
+    let ⟨hRefsVt, hDisjVt, _⟩ := hRest
+    have hAllocEq := entryMemoryForArgsV2_allocations_eq q.callerMem
+      ((body.locals.drop 1).take body.argumentCount) q.args
+    have hRefsForArgs :
+        refsValidInMemListWithVTables body.vtables
+          (entryMemoryForArgsV2 q.callerMem
+            ((body.locals.drop 1).take body.argumentCount) q.args)
+          ((body.locals.drop 1).take body.argumentCount) q.args = true := by
+      rw [refsValidInMemListWithVTables_allocations_eq hAllocEq]
+      exact hRefsVt
+    have hSpansForArgs :
+        valueAccessSpansListWithVTables body.vtables
+          (entryMemoryForArgsV2 q.callerMem
+            ((body.locals.drop 1).take body.argumentCount) q.args)
+          ((body.locals.drop 1).take body.argumentCount) q.args =
+        valueAccessSpansListWithVTables body.vtables
+          (entryMemoryWithCaller q.callerMem)
+          ((body.locals.drop 1).take body.argumentCount) q.args :=
+      valueAccessSpansListWithVTables_allocations_eq hAllocEq _ _ _
+    unfold initStateV2
+    rw [ite_bool_false (by rw [hPW, hPV]; rfl)]
+    rw [ite_bool_false (by rw [hCM]; rfl)]
+    rw [hEntry]
+    dsimp only
+    rw [ite_bool_false (by rw [hNotExt, hEmpty]; rfl)]
+    rw [ite_bool_false (by rw [hArgLt]; rfl)]
+    rw [ite_bool_false (by rw [hSto]; rfl)]
+    rw [ite_bool_false (by rw [hDiscr]; rfl)]
+    rw [ite_bool_false (by rw [hCast]; rfl)]
+    rw [ite_bool_false (by rw [hAct]; rfl)]
+    rw [ite_bool_false (by rw [hLocs]; rfl)]
+    rw [ite_bool_false (by rw [hVt]; rfl)]
+    rw [ite_bool_false (by rw [hArgs]; rfl)]
+    rw [hDyn, ite_bool_false (rfl : (!true) = false),
+      ite_bool_false (rfl : (!true) = false)]
+    rw [ite_bool_false (by rw [hRefsForArgs, hSpansForArgs, hDisjVt]; rfl)]
 
 /-- Entry initialization equation specialized to `ctx.entryProg`. -/
 theorem BodyCtx.initStateV2_ok_of (ctx : BodyCtx) (h_body : ctx.HasBody)
@@ -1257,12 +1950,12 @@ theorem readPlaceV2_move_local {bodyLocals : List MirTy}
 /-- Evaluate `Rvalue.use (.copy ⟨lid, []⟩)` on an immediate local. -/
 theorem evalRvalueV2_use_copy_ok {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState} {dstTy : MirTy}
-    {lid : LocalId} {v : Val}
+    {lid : LocalId} {v : Val} {vtables : List VTableDesc}
     (hTy : Trusted.MirSemantics.getElem? bodyLocals lid = some dstTy)
     (hSlot : Trusted.MirSemantics.getElem? locals lid =
       some (.immediate (some v)))
     (hSup : isSupportedV2LocalTy dstTy = true) :
-    evalRvalueV2 bodyLocals locals mem dstTy (.use (.copy ⟨lid, []⟩)) =
+    evalRvalueV2 bodyLocals locals mem dstTy (.use (.copy ⟨lid, []⟩)) vtables =
       .ok (v, locals, mem) := by
   unfold evalRvalueV2 evalOperandToSlotV2
   dsimp only
@@ -1274,20 +1967,22 @@ theorem evalRvalueV2_use_copy_ok {bodyLocals : List MirTy}
 /-- Evaluate `Rvalue.useRetag (.copy ⟨lid, []⟩)` on a reference-valid local. -/
 theorem evalRvalueV2_useRetag_copy_ok {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState} {ty : MirTy}
-    {lid : LocalId} {v : Val}
+    {lid : LocalId} {v : Val} {vtables : List VTableDesc}
     (hTy : Trusted.MirSemantics.getElem? bodyLocals lid = some ty)
     (hSlot : Trusted.MirSemantics.getElem? locals lid =
       some (.immediate (some v)))
     (hSup : isSupportedV2LocalTy ty = true)
-    (hRV : refsValidInMem mem ty v = true) :
-    evalRvalueV2 bodyLocals locals mem ty (.useRetag (.copy ⟨lid, []⟩)) =
+    (hRV : refsValidInMem mem ty v = true)
+    (hNoDyn : tyHasDynV2 ty = false := by rfl) :
+    evalRvalueV2 bodyLocals locals mem ty (.useRetag (.copy ⟨lid, []⟩)) vtables =
       .ok (v, locals, mem) := by
   unfold evalRvalueV2 evalOperandToSlotV2
   dsimp only
   rw [readPlaceV2_copy_local hTy hSlot hSup]
   dsimp only
-  rw [mirTy_beq_refl ty, hRV]
-  rfl
+  rw [ite_bool_false (by rw [mirTy_beq_refl ty]; rfl)]
+  rw [hNoDyn, ite_bool_true (rfl : (!false) = true)]
+  rw [ite_bool_false (by rw [hRV]; rfl)]
 
 /-- Resolve an unprojected local destination `⟨lid, []⟩` in Profile v2. -/
 theorem resolvePlaceDestV2_local_ok {bodyLocals : List MirTy}
@@ -1462,20 +2157,26 @@ theorem execCoreCallOp_sliceGetUncheckedRangeFrom_shared_ok {m : MemoryState}
 theorem evalRefRvalueV2_deref_ok {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState} {lid : LocalId}
     {srcMut reqMut : Mutability} {pt : MirTy} {v : Val}
+    {vtables : List VTableDesc}
     (hTy : Trusted.MirSemantics.getElem? bodyLocals lid = some (.ref srcMut pt))
     (hSlot : Trusted.MirSemantics.getElem? locals lid =
       some (.immediate (some v)))
     (hMut : (Mutability.beq srcMut .shared &&
       Mutability.beq reqMut .mut) = false)
-    (hRef : refValidInMem mem reqMut pt v = .ok ()) :
+    (hRef : refValidInMem mem reqMut pt v = .ok ())
+    (hNoDyn : tyHasDynV2 pt = false := by rfl) :
     evalRefRvalueV2 bodyLocals locals mem (.ref reqMut pt) reqMut
-      ⟨lid, [.deref]⟩ = .ok (v, locals, mem) := by
+      ⟨lid, [.deref]⟩ vtables = .ok (v, locals, mem) := by
+  have hRefVT : refValidInMemWithVTables vtables mem reqMut pt v = .ok () := by
+    cases pt with
+    | dynTrait _ => cases hNoDyn
+    | _ => exact hRef
   unfold evalRefRvalueV2
   rw [hTy, hSlot]
   dsimp only
   rw [ite_bool_false hMut]
   rw [ite_bool_false (by rw [mirTy_beq_refl (.ref reqMut pt)]; rfl)]
-  rw [hRef]
+  rw [hRefVT]
 
 /-- If every allocation id in `ids` belongs to `cm`, none is a callee
 `.rodata` allocation. -/
@@ -1532,7 +2233,8 @@ mutual
       cases v with
       | tuple vs => exact ptrOrRefAllocIdsList_eq_refAllocIdsList ts vs hNoRaw
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
-      | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | bytes _
+      | slicePtr _ _ | dynPtr _ _ | dynMeta _ | rangeTo _ | rangeFrom _
+      | array _ | bytes _
       | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => rfl
       | optionVal optV => cases optV <;> rfl
     | .array elem _, v, hNoRaw => by
@@ -1540,7 +2242,8 @@ mutual
       | array vs =>
         exact ptrOrRefAllocIdsArray_eq_refAllocIdsArray elem vs hNoRaw
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
-      | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | bytes _
+      | slicePtr _ _ | dynPtr _ _ | dynMeta _ | rangeTo _ | rangeFrom _
+      | tuple _ | bytes _
       | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => rfl
       | optionVal optV => cases optV <;> rfl
     | .option inner, v, hNoRaw => by
@@ -1551,13 +2254,15 @@ mutual
         | some iv =>
           exact ptrOrRefAllocIds_eq_refAllocIds_of_noRawPtr inner iv hNoRaw
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
-      | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _
+      | slicePtr _ _ | dynPtr _ _ | dynMeta _ | rangeTo _ | rangeFrom _
+      | tuple _ | array _ | bytes _
       | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => rfl
     | .struct_ _ ts, v, hNoRaw => by
       cases v with
       | tuple vs => exact ptrOrRefAllocIdsList_eq_refAllocIdsList ts vs hNoRaw
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
-      | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | bytes _
+      | slicePtr _ _ | dynPtr _ _ | dynMeta _ | rangeTo _ | rangeFrom _
+      | array _ | bytes _
       | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => rfl
       | optionVal optV => cases optV <;> rfl
     | .ref _ pt, v, _ => by cases pt <;> cases v <;> rfl
@@ -1565,7 +2270,7 @@ mutual
     | .unit, v, _ | .slice _, v, _ | .str, v, _ | .enum _, v, _ | .rangeTo _, v, _
     | .rangeFrom _, v, _ | .unsupported, v, _ | .never, v, _
     | .range _, v, _ | .vec _, v, _ | .box _, v, _ | .recAdt _ _, v, _
-    | .recSelf _, v, _ => by
+    | .recSelf _, v, _ | .dynTrait _, v, _ | .dynMetadata _, v, _ => by
       cases v <;> rfl
     | .adtEnum _ vs, v, hNoRaw => by
       cases v with
@@ -1661,16 +2366,17 @@ theorem evalTerminatorV2_return_ok_of_noRodata {body : Body} {bb : BasicBlock}
     (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true) :
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
       .done (.returned
         ⟨retVal, extractReturnMemoryV2 callerMem mem frame.locals⟩) := by
   unfold evalTerminatorV2
-  rw [hTerm]
+  rw [hTerm, hCleanup, ite_bool_false rfl, hRetTy, hRetSlot]
   dsimp only
-  rw [ite_bool_false hCleanup, hRetTy, hRetSlot]
-  dsimp only
-  rw [ite_bool_false hNoRodata,
+  rw [hNoRodata, ite_bool_false rfl, hNoDyn,
+    ite_bool_true (rfl : (!false) = true),
+    ite_bool_true (rfl : (!false) = true),
     ite_bool_false (by rw [hStay, hValid, hDisj]; rfl)]
 
 /-- Evaluate `TerminatorKind.return_` on an initialized immediate `_0` whose
@@ -1688,12 +2394,13 @@ theorem evalTerminatorV2_return_ok {body : Body} {bb : BasicBlock}
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
     (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
-    (hNoRaw : tyHasRawPtrV2 retTy = false := by rfl) :
+    (hNoRaw : tyHasRawPtrV2 retTy = false := by rfl)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
       .done (.returned
         ⟨retVal, extractReturnMemoryV2 callerMem mem frame.locals⟩) :=
   evalTerminatorV2_return_ok_of_noRodata hTerm hCleanup hRetTy hRetSlot
-    (hasEscapingRodataPtr_false_of_refsStay hStay hNoRaw) hStay hValid hDisj
+    (hasEscapingRodataPtr_false_of_refsStay hStay hNoRaw) hStay hValid hDisj hNoDyn
 
 end Anneal.MirWp
 

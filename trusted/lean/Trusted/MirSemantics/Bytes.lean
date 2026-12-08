@@ -759,6 +759,21 @@ mutual
         else
           .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
             (fun b => AllocByte.init b p.allocId))
+      | .rawPtr _ (.dynTrait _), .dynPtr p vtId
+      | .ref _ (.dynTrait _), .dynPtr p vtId =>
+        if !Nat.blt vtId (Nat.pow 2 64) then
+          .error .unsupported
+        else
+          .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
+              (fun b => AllocByte.init b p.allocId) ++
+            (encodeUInt endian 8 vtId).map
+              (fun b => AllocByte.init b (some 0)))
+      | .dynMetadata _, .dynMeta vtId =>
+        if !Nat.blt vtId (Nat.pow 2 64) then
+          .error .unsupported
+        else
+          .ok ((encodeUInt endian 8 vtId).map
+            (fun b => AllocByte.init b (some 0)))
       | .rawPtr _ (.slice _), .slicePtr p len
       | .rawPtr _ .str, .slicePtr p len
       | .ref _ (.slice _), .slicePtr p len
@@ -919,6 +934,18 @@ noncomputable def decodePtrLikeV2 (endian : TargetEndian) (pt : MirTy)
           let len := UInt64.ofNat (decodeUInt endian lRaw)
           .ok (some (.slicePtr p len))
         | _, _, _ => .ok none
+    | .dynTrait _ =>
+      if !Nat.beq bytes.length 16 then
+        .error .unsupported
+      else
+        let pBytes := bytes.take 8
+        let mBytes := bytes.drop 8
+        match initBytes? pBytes, readPtrProv? pBytes,
+            initBytes? mBytes, readPtrProv? mBytes with
+        | some pRaw, some prov, some mRaw, some (some 0) =>
+          let p : PtrVal := ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩
+          .ok (some (.dynPtr p (decodeUInt endian mRaw)))
+        | _, _, _, _ => .ok none
     | _ => .error .unsupported
   else
     if !Nat.beq bytes.length 8 then
@@ -1163,6 +1190,14 @@ mutual
             | .error k => .error k
             | .ok none => .ok none
             | .ok (some p) => .ok (some (.adtVal i p))
+    | .dynMetadata _, bytes =>
+      if !Nat.beq bytes.length 8 then
+        .error .unsupported
+      else
+        match initBytes? bytes, readPtrProv? bytes with
+        | some mRaw, some (some 0) =>
+          .ok (some (.dynMeta (decodeUInt endian mRaw)))
+        | _, _ => .ok none
     | ty, bytes => decodeVal endian ty bytes
 
   /-- Decode struct fields of types `tys` at offsets `offs` from the struct
@@ -2007,6 +2042,23 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
                         | .ok _ => .ok ()
                         | .error k => .error k
   | .str, _ => .error .unsupported
+  -- Baseline vtable-independent validity for `&dyn Trait` / `&mut dyn Trait`:
+  -- requires non-null (for `allocId = none`) or a live in-bounds allocation
+  -- (for `allocId = some aid`). Full vtable, trait-id, size/alignment,
+  -- mutability, and concrete pointee decoding checks are enforced by
+  -- `refValidInMemWithVTables`.
+  | .dynTrait _, .dynPtr p _ =>
+    match p.allocId with
+    | none =>
+      if Nat.beq p.offsetBytes.toNat 0 then .error .undefined else .ok ()
+    | some aid =>
+      match findAllocation aid m.allocations with
+      | none => .error .undefined
+      | some a =>
+        if !a.live || !isInBounds a p.offsetBytes.toNat 0 then
+          .error .undefined
+        else
+          .ok ()
   | .ref .shared (.int w s), .ptr p =>
     if !Mutability.beq reqMut .shared then
       .error .unsupported
@@ -2147,6 +2199,108 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
               | .ok none => .error .undefined
               | .error k => .error k
   | _, _ => .error .unsupported
+
+/-- Validate `v` as a Profile v2 reference of mutability `reqMut` and pointee
+type `pointee` against memory `m` and program vtable descriptors `vtables`.
+For non-`.dynTrait` pointees this delegates directly to `refValidInMem`; for
+`.dynTrait traitId`, it requires `v = .dynPtr p vtId` naming a coherent
+`vtables[vtId]` matching `traitId` and validates `p` at `vt.concreteTy`. -/
+noncomputable def refValidInMemWithVTables (vtables : List VTableDesc)
+    (m : MemoryState) (reqMut : Mutability) (pointee : MirTy) (v : Val) :
+    Except FaultKind Unit :=
+  match pointee with
+  | .dynTrait traitId =>
+    match v with
+    | .dynPtr p vtId =>
+      match getElem? vtables vtId with
+      | none => .error .undefined
+      | some vt =>
+        if !Nat.beq vt.traitId traitId || !isDynV2ConcreteTyCore vt.concreteTy then
+          .error .undefined
+        else
+          match layoutOfTyV2 vt.concreteTy with
+          | none => .error .undefined
+          | some lay =>
+            if !Nat.beq lay.size vt.size || !Nat.beq lay.alignLog2 vt.alignLog2 then
+              .error .undefined
+            else
+              refValidInMem m reqMut vt.concreteTy (.ptr p)
+    | _ => .error .unsupported
+  | _ => refValidInMem m reqMut pointee v
+
+mutual
+  /-- Vtable-aware reference validation (`refsValidInMemWithVTables`). -/
+  noncomputable def refsValidInMemWithVTables (vtables : List VTableDesc)
+      (m : MemoryState) : MirTy → Val → Bool
+    | .ref reqMut pt, v =>
+      match refValidInMemWithVTables vtables m reqMut pt v with
+      | .ok () => true
+      | .error _ => false
+    | .rawPtr _ (.dynTrait traitId), .dynPtr _ vtId =>
+      match getElem? vtables vtId with
+      | some vt => Nat.beq vt.traitId traitId
+      | none => false
+    | .rawPtr _ (.dynTrait _), _ => false
+    | .dynMetadata traitId, .dynMeta vtId =>
+      match getElem? vtables vtId with
+      | some vt => Nat.beq vt.traitId traitId
+      | none => false
+    | .dynMetadata _, _ => false
+    | .option inner, .optionVal (some innerV) =>
+      refsValidInMemWithVTables vtables m inner innerV
+    | .option _, .optionVal none => true
+    | .vec elem, .vec bufPtr cap len =>
+      match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len) with
+      | .ok () => true
+      | .error _ => false
+    | .box pt, .boxPtr boxP optLen =>
+      match ownedValidInMem m true (.box pt) (.boxPtr boxP optLen) with
+      | .ok () => true
+      | .error _ => false
+    | .tuple ts, .tuple vs => refsValidInMemListWithVTables vtables m ts vs
+    | .array elem n, v =>
+      if tyHasHeapHandleV2 elem then
+        match ownedValidInMem m true (.array elem n) v with
+        | .ok () => true
+        | .error _ => false
+      else
+        match v with
+        | .array vs => refsValidInMemArrayWithVTables vtables m elem vs
+        | _ => true
+    | .struct_ _ ts, .tuple vs => refsValidInMemListWithVTables vtables m ts vs
+    | .recAdt id defn, v =>
+      match ownedValidInMem m true (.recAdt id defn) v with
+      | .ok () => true
+      | .error _ => false
+    | .adtEnum l vs, v =>
+      if isRefEnumTyV2 (.adtEnum l vs) then
+        match v with
+        | .adtVal i (.tuple pvs) =>
+          match getElem? vs i with
+          | some (.struct_ _ fs) => refsValidInMemListWithVTables vtables m fs pvs
+          | _ => false
+        | _ => false
+      else
+        match ownedValidInMem m true (.adtEnum l vs) v with
+        | .ok () => true
+        | .error _ => false
+    | _, _ => true
+
+  noncomputable def refsValidInMemListWithVTables (vtables : List VTableDesc)
+      (m : MemoryState) : List MirTy → List Val → Bool
+    | [], [] => true
+    | t :: ts, v :: vs =>
+      refsValidInMemWithVTables vtables m t v &&
+        refsValidInMemListWithVTables vtables m ts vs
+    | _, _ => false
+
+  noncomputable def refsValidInMemArrayWithVTables (vtables : List VTableDesc)
+      (m : MemoryState) (elem : MirTy) : List Val → Bool
+    | [] => true
+    | v :: vs =>
+      refsValidInMemWithVTables vtables m elem v &&
+        refsValidInMemArrayWithVTables vtables m elem vs
+end
 
 mutual
   /-- Validate all references and owned heap handles inside `v` (including
@@ -2457,10 +2611,137 @@ noncomputable def valueAccessSpansList (m : MemoryState) (tys : List MirTy)
     nestedOwnedAccessSpansList m tys vs ++ refAccessSpansList tys vs
 
 mutual
+  /-- Vtable-aware reference access spans, classifying `&dyn`/`&mut dyn` via
+  `retagPermOfRefV2`: `.unique` emits exclusive spans
+  `(true, aid, off, vt.size)` and `.sharedReadWrite`/`.frozen` emit shared
+  spans `(false, aid, off, vt.size)` under Profile v2's span-disjointness
+  model (permitting shared-shared aliasing while rejecting overlap with
+  exclusive `&mut` spans). -/
+  noncomputable def refAccessSpansWithVTables (vtables : List VTableDesc) :
+      MirTy → Val → List (Bool × AllocId × Nat × Nat)
+    | .ref reqMut (.dynTrait traitId), .dynPtr p vtId =>
+      match getElem? vtables vtId, p.allocId with
+      | some vt, some aid =>
+        if Nat.beq vt.traitId traitId then
+          match retagPermOfRefV2 reqMut (.dynTrait traitId) with
+          | .unique => [(true, aid, p.offsetBytes.toNat, vt.size)]
+          | .sharedReadWrite | .frozen =>
+            [(false, aid, p.offsetBytes.toNat, vt.size)]
+        else
+          []
+      | _, _ => []
+    | .option inner, .optionVal (some innerV) =>
+      refAccessSpansWithVTables vtables inner innerV
+    | .option _, .optionVal none => []
+    | .tuple ts, .tuple vs => refAccessSpansListWithVTables vtables ts vs
+    | .array elem _, .array vs => refAccessSpansArrayWithVTables vtables elem vs
+    | .struct_ _ ts, .tuple vs => refAccessSpansListWithVTables vtables ts vs
+    | .adtEnum _ vs, .adtVal i p =>
+      match getElem? vs i with
+      | some t => refAccessSpansWithVTables vtables t p
+      | none => []
+    | ty, v => refAccessSpans ty v
+
+  noncomputable def refAccessSpansListWithVTables (vtables : List VTableDesc) :
+      List MirTy → List Val → List (Bool × AllocId × Nat × Nat)
+    | [], [] => []
+    | t :: ts, v :: vs =>
+      refAccessSpansWithVTables vtables t v ++
+        refAccessSpansListWithVTables vtables ts vs
+    | _, _ => []
+
+  noncomputable def refAccessSpansArrayWithVTables (vtables : List VTableDesc)
+      (elem : MirTy) : List Val → List (Bool × AllocId × Nat × Nat)
+    | [] => []
+    | v :: vs =>
+      refAccessSpansWithVTables vtables elem v ++
+        refAccessSpansArrayWithVTables vtables elem vs
+end
+
+mutual
+  /-- Collect owned heap-buffer spans reachable through `.dynTrait` pointees
+  whose concrete underlying type owns `Vec`/`Box` handles. -/
+  noncomputable def nestedOwnedRefDynSpansV2 (vtables : List VTableDesc)
+      (m : MemoryState) : MirTy → Val → List (Bool × AllocId × Nat × Nat)
+    | .ref reqMut (.dynTrait traitId), .dynPtr p vtId =>
+      match getElem? vtables vtId, p.allocId with
+      | some vt, some aid =>
+        if Nat.beq vt.traitId traitId && tyHasHeapHandleV2 vt.concreteTy then
+          match findAllocation aid m.allocations with
+          | none => []
+          | some a =>
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take vt.size
+            match decodeValV2 profileV2TargetEndian vt.concreteTy sliceBytes with
+            | .ok (some decVal) =>
+              let isExcl : Bool :=
+                match retagPermOfRefV2 reqMut (.dynTrait traitId) with
+                | .unique => true
+                | .sharedReadWrite | .frozen => false
+              nestedOwnedSpansAtV2 m (m.allocations.length + 2) true
+                isExcl vt.concreteTy decVal
+            | _ => []
+        else
+          []
+      | _, _ => []
+    | .option inner, .optionVal (some innerV) =>
+      nestedOwnedRefDynSpansV2 vtables m inner innerV
+    | .tuple ts, .tuple vs | .struct_ _ ts, .tuple vs =>
+      nestedOwnedRefDynSpansListV2 vtables m ts vs
+    | .array elem _, .array vs =>
+      nestedOwnedRefDynSpansArrayV2 vtables m elem vs
+    | .adtEnum _ vs, .adtVal i p =>
+      match getElem? vs i with
+      | some t => nestedOwnedRefDynSpansV2 vtables m t p
+      | none => []
+    | _, _ => []
+
+  noncomputable def nestedOwnedRefDynSpansListV2 (vtables : List VTableDesc)
+      (m : MemoryState) : List MirTy → List Val → List (Bool × AllocId × Nat × Nat)
+    | [], [] => []
+    | t :: ts, v :: vs =>
+      nestedOwnedRefDynSpansV2 vtables m t v ++
+        nestedOwnedRefDynSpansListV2 vtables m ts vs
+    | _, _ => []
+
+  noncomputable def nestedOwnedRefDynSpansArrayV2 (vtables : List VTableDesc)
+      (m : MemoryState) (elem : MirTy) :
+      List Val → List (Bool × AllocId × Nat × Nat)
+    | [] => []
+    | v :: vs =>
+      nestedOwnedRefDynSpansV2 vtables m elem v ++
+        nestedOwnedRefDynSpansArrayV2 vtables m elem vs
+end
+
+/-- Vtable-aware `valueAccessSpans` reducing definitionally to
+`valueAccessSpans` when `tyHasDynV2 ty = false`. -/
+noncomputable def valueAccessSpansWithVTables (vtables : List VTableDesc)
+    (m : MemoryState) (ty : MirTy) (v : Val) :
+    List (Bool × AllocId × Nat × Nat) :=
+  if !tyHasDynV2 ty then
+    valueAccessSpans m ty v
+  else
+    nestedOwnedAccessSpans m ty v ++
+      nestedOwnedRefDynSpansV2 vtables m ty v ++
+      refAccessSpansWithVTables vtables ty v
+
+/-- List form of `valueAccessSpansWithVTables`, reducing definitionally to
+`valueAccessSpansList` when `tyListHasDynV2 tys = false`. -/
+noncomputable def valueAccessSpansListWithVTables (vtables : List VTableDesc)
+    (m : MemoryState) (tys : List MirTy) (vs : List Val) :
+    List (Bool × AllocId × Nat × Nat) :=
+  if !tyListHasDynV2 tys then
+    valueAccessSpansList m tys vs
+  else
+    nestedOwnedAccessSpansList m tys vs ++
+      nestedOwnedRefDynSpansListV2 vtables m tys vs ++
+      refAccessSpansListWithVTables vtables tys vs
+
+mutual
   /-- Extract all allocation ids referenced by any `.ref` inside `(ty, v)`. -/
   noncomputable def refAllocIds : MirTy → Val → List AllocId
     | .ref _ (.slice _), .slicePtr p _
-    | .ref _ .str, .slicePtr p _ =>
+    | .ref _ .str, .slicePtr p _
+    | .ref _ (.dynTrait _), .dynPtr p _ =>
       match p.allocId with
       | some aid => [aid]
       | none => []
@@ -2497,7 +2778,9 @@ mutual
     | .ref _ (.slice _), .slicePtr p _
     | .rawPtr _ (.slice _), .slicePtr p _
     | .rawPtr _ .str, .slicePtr p _
-    | .ref _ .str, .slicePtr p _ =>
+    | .ref _ .str, .slicePtr p _
+    | .ref _ (.dynTrait _), .dynPtr p _
+    | .rawPtr _ (.dynTrait _), .dynPtr p _ =>
       match p.allocId with
       | some aid => [aid]
       | none => []
@@ -2719,6 +3002,82 @@ as safe Rust's unique ownership guarantees (`ownedRootsV2`,
 noncomputable def ownedTreeOkV2 (m : MemoryState) (tys : List MirTy)
     (vs : List Val) : Bool :=
   match ownedRootsListV2 m tys vs with
+  | none => false
+  | some roots => roots.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 roots
+
+mutual
+  /-- Vtable-aware ownership roots of `v : ty` in `m`, extending
+  `ownedRootsV2` so `&dyn Trait` and `&mut dyn Trait` entry arguments record
+  their allocation id and any owned heap footprint reachable through their
+  concrete receiver type (`VTableDesc.concreteTy`). -/
+  noncomputable def ownedRootsWithVTablesV2 (vtables : List VTableDesc)
+      (m : MemoryState) (ty : MirTy) (v : Val) : Option (List OwnedRootV2) :=
+    if !tyHasDynV2 ty then
+      ownedRootsV2 m ty v
+    else
+      match ty, v with
+      | .ref reqMut (.dynTrait traitId), .dynPtr p vtId =>
+        let isMut := Mutability.beq reqMut .mut
+        match getElem? vtables vtId with
+        | none => none
+        | some vt =>
+          if !Nat.beq vt.traitId traitId then
+            none
+          else
+            match p.allocId with
+            | none => some []
+            | some aid =>
+              if !tyHasHeapHandleV2 vt.concreteTy then
+                some [(isMut, some aid, [])]
+              else
+                match layoutOfTyV2 vt.concreteTy, findAllocation aid m.allocations with
+                | some lay, some a =>
+                  let bytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
+                  match decodeValV2 profileV2TargetEndian vt.concreteTy bytes with
+                  | .ok (some pv) =>
+                    match ownedFootprintV2 m isMut [] vt.concreteTy pv with
+                    | some fp => some [(isMut, some aid, fp)]
+                    | none => none
+                  | _ => none
+                | _, _ => none
+      | .option inner, .optionVal (some innerV) =>
+        ownedRootsWithVTablesV2 vtables m inner innerV
+      | .tuple ts, .tuple vs => ownedRootsListWithVTablesV2 vtables m ts vs
+      | .array elem _, .array vs =>
+        ownedRootsArrayWithVTablesV2 vtables m elem vs
+      | .struct_ _ ts, .tuple vs => ownedRootsListWithVTablesV2 vtables m ts vs
+      | .adtEnum _ vs, .adtVal i p =>
+        match getElem? vs i with
+        | some t => ownedRootsWithVTablesV2 vtables m t p
+        | none => some []
+      | _, _ => some []
+
+  noncomputable def ownedRootsListWithVTablesV2 (vtables : List VTableDesc)
+      (m : MemoryState) : List MirTy → List Val → Option (List OwnedRootV2)
+    | [], [] => some []
+    | t :: ts, v :: vs =>
+      match ownedRootsWithVTablesV2 vtables m t v,
+          ownedRootsListWithVTablesV2 vtables m ts vs with
+      | some rs, some rest => some (rs ++ rest)
+      | _, _ => none
+    | _, _ => some []
+
+  noncomputable def ownedRootsArrayWithVTablesV2 (vtables : List VTableDesc)
+      (m : MemoryState) (elem : MirTy) :
+      List Val → Option (List OwnedRootV2)
+    | [] => some []
+    | v :: vs =>
+      match ownedRootsWithVTablesV2 vtables m elem v,
+          ownedRootsArrayWithVTablesV2 vtables m elem vs with
+      | some rs, some rest => some (rs ++ rest)
+      | _, _ => none
+end
+
+/-- Vtable-aware counterpart of `ownedTreeOkV2` for entry signatures containing
+`dyn Trait` references. -/
+noncomputable def ownedTreeOkWithVTablesV2 (vtables : List VTableDesc)
+    (m : MemoryState) (tys : List MirTy) (vs : List Val) : Bool :=
+  match ownedRootsListWithVTablesV2 vtables m tys vs with
   | none => false
   | some roots => roots.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 roots
 

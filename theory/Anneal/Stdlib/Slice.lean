@@ -814,6 +814,21 @@ private theorem evalRvalueV2_read_u8_slice_resolved {bodyLocals : List MirTy}
   rw [hLoad]
   rfl
 
+private theorem tyHasDynV2_false_of_isSizedNoRefV2Ty
+    (ty : MirTy) (h : isSizedNoRefV2Ty ty = true) :
+    tyHasDynV2 ty = false := by
+  cases ty with
+  | bool | int _ _ | char | ordering | unit | never | enum _ | nonZero _ _ | float _ => rfl
+  | option inner =>
+    unfold isSizedNoRefV2Ty at h
+    cases hI : isSizedNoRefV2Ty inner with
+    | false => rw [hI] at h; cases h
+    | true => exact tyHasDynV2_false_of_isSizedNoRefV2Ty inner hI
+  | tuple _ | array _ _ | vec _ | box _ | ref _ _ | rawPtr _ _ | slice _
+  | unsupported | str | rangeTo _ | rangeFrom _ | range _ | struct_ _ _
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | dynTrait _ | dynMetadata _ =>
+    cases h
+
 /-- `<[elem]>::is_empty` executes cleanly in Profile v2 on any valid shared
 slice of a sized ref-free element type, preserving caller memory and returning
 `Nat.beq len.toNat 0`. -/
@@ -846,13 +861,17 @@ theorem sliceIsEmpty_exec (elem : MirTy) (cm : CallerMemory) (p : PtrVal)
     unfold sliceIsEmptyBody; dsimp only [List.all]
     rw [hSuppSlice]; rfl
   have hNoRawList : tyListHasRawPtrV2 [.ref .shared (.slice elem)] = false := rfl
+  have hNoDynList : tyListHasDynV2 [.ref .shared (.slice elem)] = false := by
+    change (tyHasDynV2 elem || false) = false
+    rw [tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem]
+    rfl
   have hInit : initStateV2 (stdlibProg (sliceIsEmptyBody elem))
       { args := [.slicePtr p len], callerMem := cm } =
       .ok (stdlibState cm 0 0
         [.immediate none, .immediate (some (.slicePtr p len)),
          .immediate none]) :=
     stdlib_init_ok hCM rfl rfl rfl rfl rfl rfl hLocs hChkArgs hRefs hDisj
-      hNoRawList rfl rfl
+      hNoRawList rfl rfl hNoDynList rfl
   apply pureStdlibResultV2_of_runs hInit
   apply runsV2_step (s' := stdlibState cm 0 1
     [.immediate none, .immediate (some (.slicePtr p len)),

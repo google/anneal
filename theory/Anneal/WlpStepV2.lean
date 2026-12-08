@@ -121,7 +121,7 @@ theorem WlpV2.assign {p : Program} {body : Body} {bb : BasicBlock}
     (hTy : placeStaticTyV2 body.locals dst = some ty)
     (hDest : resolvePlaceDestV2 body.locals frame.locals m dst ty = .ok dest)
     (hK : ∀ v l1 m1 l2 m2,
-      evalRvalueV2 body.locals frame.locals m ty rv = .ok (v, l1, m1) →
+      evalRvalueV2 body.locals frame.locals m ty rv body.vtables = .ok (v, l1, m1) →
       writePlaceDestV2 l1 m1 dest ty v = .ok (l2, m2) →
       WlpV2 p stop post (mkStateV2 (nextStmtV2 frame l2 :: callers) cm m2)) :
     WlpV2 p stop post (mkStateV2 (frame :: callers) cm m) := by
@@ -133,7 +133,7 @@ theorem WlpV2.assign {p : Program} {body : Body} {bb : BasicBlock}
   dsimp only
   rw [hDest]
   dsimp only
-  cases hR : evalRvalueV2 body.locals frame.locals m ty rv with
+  cases hR : evalRvalueV2 body.locals frame.locals m ty rv body.vtables with
   | error k =>
     dsimp only
     rw [attachCallers_fault]
@@ -169,7 +169,7 @@ theorem WlpV2.assign_local {p : Program} {body : Body} {bb : BasicBlock}
       some (.assign ⟨lid, []⟩ rv))
     (hTy : placeStaticTyV2 body.locals ⟨lid, []⟩ = some ty)
     (hK : ∀ v l1 m1 l2 m2,
-      evalRvalueV2 body.locals frame.locals m ty rv = .ok (v, l1, m1) →
+      evalRvalueV2 body.locals frame.locals m ty rv body.vtables = .ok (v, l1, m1) →
       writePlaceDestV2 l1 m1 (.local lid) ty v = .ok (l2, m2) →
       WlpV2 p stop post (mkStateV2 (nextStmtV2 frame l2 :: callers) cm m2)) :
     WlpV2 p stop post (mkStateV2 (frame :: callers) cm m) :=
@@ -211,7 +211,7 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
     (hK : ∀ typedArgs l1 m1 res m2 l2 m3,
       evalArgOperandsV2 body.locals frame.locals m args =
         .ok (typedArgs, l1, m1) →
-      execCoreCallOpWithMemOutcome m1 op typedArgs dstTy = .ok res m2 →
+      execCoreCallOpWithVTablesOutcome body.vtables m1 op typedArgs dstTy = .ok res m2 →
       writePlaceV2 body.locals l1 m2 dst dstTy res = .ok (l2, m3) →
       WlpV2 p stop post
         (mkStateV2 (frameAtHeadV2 frame t l2 :: callers) cm m3)) :
@@ -257,43 +257,57 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
         | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
           cases hDead
       | false =>
-        refine Eq.mpr (congrArg (fun x =>
-            match attachCallers callers x with
+        have hCont : ∀ (out : CoreCallOutcome),
+            out = execCoreCallOpWithVTablesOutcome body.vtables r1.2.2 op r1.1 dstTy →
+            match attachCallers callers
+              (match out with
+               | .fault k => StepResult.fault k
+               | .panicked =>
+                 evalCorePanicAbort p.panicStrategy unwind
+                   (extractCallerMemory cm r1.2.2) p.hasLocalPanicHandler
+               | .ok resVal mem2 =>
+                 match writePlaceV2 body.locals r1.2.1 mem2 dst dstTy resVal with
+                 | .error k => .fault k
+                 | .ok (locals2, mem3) =>
+                   jumpToBlock { frame with locals := locals2 } mem3 cm t) with
             | .step s' => WlpV2 p stop post s'
             | .done out => post out
-            | .fault _ => True)
-          (by
-            cases slot with
-            | dead => cases hDead
-            | immediate _ | indirect _ | partialTuple _
-            | movedEnumDiscr _ => rfl)) ?_
-        cases hC : execCoreCallOpWithMemOutcome r1.2.2 op r1.1 dstTy with
-        | fault k =>
-          dsimp only
-          rw [attachCallers_fault]
-          exact True.intro
-        | panicked =>
-          dsimp only
-          cases evalCorePanicAbort_cases p.panicStrategy unwind
-              (extractCallerMemory cm r1.2.2) p.hasLocalPanicHandler with
-          | inl hP =>
-            rw [hP, attachCallers_done]
-            exact hAbort _
-          | inr hF =>
-            let ⟨k, hF⟩ := hF
-            rw [hF, attachCallers_fault]
-            exact True.intro
-        | ok res m2 =>
-          dsimp only
-          cases hW : writePlaceV2 body.locals r1.2.1 m2 dst dstTy res with
-          | error k =>
+            | .fault _ => True := by
+          intro out hOut
+          rw [hOut]
+          cases hC : execCoreCallOpWithVTablesOutcome body.vtables r1.2.2 op r1.1 dstTy with
+          | fault k =>
             dsimp only
             rw [attachCallers_fault]
             exact True.intro
-          | ok r3 =>
+          | panicked =>
             dsimp only
-            rw [attachCallers_jump]
-            exact hK r1.1 r1.2.1 r1.2.2 res m2 r3.1 r3.2 hA hC hW
+            cases evalCorePanicAbort_cases p.panicStrategy unwind
+                (extractCallerMemory cm r1.2.2) p.hasLocalPanicHandler with
+            | inl hP =>
+              rw [hP, attachCallers_done]
+              exact hAbort _
+            | inr hF =>
+              let ⟨k, hF⟩ := hF
+              rw [hF, attachCallers_fault]
+              exact True.intro
+          | ok res m2 =>
+            dsimp only
+            cases hW : writePlaceV2 body.locals r1.2.1 m2 dst dstTy res with
+            | error k =>
+              dsimp only
+              rw [attachCallers_fault]
+              exact True.intro
+            | ok r3 =>
+              dsimp only
+              rw [attachCallers_jump]
+              exact hK r1.1 r1.2.1 r1.2.2 res m2 r3.1 r3.2 hA hC hW
+        cases slot with
+        | dead => cases hDead
+        | immediate _ => dsimp only; apply hCont; cases op <;> rfl
+        | indirect _ => dsimp only; apply hCont; cases op <;> rfl
+        | partialTuple _ => dsimp only; apply hCont; cases op <;> rfl
+        | movedEnumDiscr _ => dsimp only; apply hCont; cases op <;> rfl
 
 /-- `t` is the branch target that `evalTerminatorV2` selects for a
 `switchInt` on the value `v`. -/
@@ -568,8 +582,12 @@ theorem WlpV2.return_top {p : Program} {body : Body} {bb : BasicBlock}
       cases hasEscapingRodataPtr cm m retTy v with
       | true => exact True.intro
       | false =>
-        cases (!refsStayInCallerMem cm retTy v || !refsValidInMem m retTy v ||
-          !spansPairwiseDisjoint (valueAccessSpans m retTy v)) with
+        cases (!refsStayInCallerMem cm retTy v ||
+          !(if !tyHasDynV2 retTy then refsValidInMem m retTy v
+            else refsValidInMemWithVTables body.vtables m retTy v) ||
+          !spansPairwiseDisjoint
+            (if !tyHasDynV2 retTy then valueAccessSpans m retTy v
+             else valueAccessSpansWithVTables body.vtables m retTy v)) with
         | true => exact True.intro
         | false => exact hPost _
 
@@ -647,7 +665,7 @@ theorem WlpV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
             | none => exact True.intro
             | some calleeBody =>
               dsimp only
-              cases bodyCallAdmittedV2 calleeBody with
+              cases bodyCallAdmittedWithProgramV2 p calleeBody with
               | false => exact True.intro
               | true =>
                 cases Trusted.MirSemantics.getElem? calleeBody.locals 0 with
@@ -677,11 +695,19 @@ theorem WlpV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
                               (paramTysV2 calleeBody)) with
                           | true => exact True.intro
                           | false =>
-                            cases (!refsValidInMemList r.2.2
-                                (paramTysV2 calleeBody) (argValues r.1) ||
-                              !spansPairwiseDisjoint (valueAccessSpansList
-                                r.2.2 (paramTysV2 calleeBody)
-                                (argValues r.1))) with
+                            cases (!(if !tyListHasDynV2 (paramTysV2 calleeBody) then
+                                  refsValidInMemList r.2.2 (paramTysV2 calleeBody)
+                                    (argValues r.1)
+                                else
+                                  refsValidInMemListWithVTables p.vtables r.2.2
+                                    (paramTysV2 calleeBody) (argValues r.1)) ||
+                              !spansPairwiseDisjoint
+                                (if !tyListHasDynV2 (paramTysV2 calleeBody) then
+                                  valueAccessSpansList r.2.2 (paramTysV2 calleeBody)
+                                    (argValues r.1)
+                                else
+                                  valueAccessSpansListWithVTables p.vtables r.2.2
+                                    (paramTysV2 calleeBody) (argValues r.1))) with
                             | true => exact True.intro
                             | false => exact hK'
 
@@ -761,8 +787,11 @@ fails, the return step faults. -/
     Trusted.MirSemantics.getElem? frame.locals 0 =
       some (.immediate (some r)) ∧
     ∀ memD, deallocateFrameLocalsV2 s.mem frame.locals = .ok memD →
-      refsValidInMem memD retTy r = true →
-      spansPairwiseDisjoint (valueAccessSpans memD retTy r) = true →
+      (if !tyHasDynV2 retTy then refsValidInMem memD retTy r
+       else refsValidInMemWithVTables body.vtables memD retTy r) = true →
+      spansPairwiseDisjoint
+        (if !tyHasDynV2 retTy then valueAccessSpans memD retTy r
+         else valueAccessSpansWithVTables body.vtables memD retTy r) = true →
       R r memD
 
 /-- Partial-correctness callee summary with the checkpoint
@@ -847,8 +876,11 @@ theorem evalStepV2_returnToCaller_checkErr {p : Program}
     (hRetSlot : Trusted.MirSemantics.getElem? frame.locals 0 =
       some (.immediate (some r)))
     (hDealloc : deallocateFrameLocalsV2 mem frame.locals = .ok mem1)
-    (hBad : (!refsValidInMem mem1 retTy r ||
-      !spansPairwiseDisjoint (valueAccessSpans mem1 retTy r)) = true) :
+    (hBad : (!(if !tyHasDynV2 retTy then refsValidInMem mem1 retTy r
+      else refsValidInMemWithVTables body.vtables mem1 retTy r) ||
+      !spansPairwiseDisjoint
+        (if !tyHasDynV2 retTy then valueAccessSpans mem1 retTy r
+         else valueAccessSpansWithVTables body.vtables mem1 retTy r)) = true) :
     evalStepV2 p (mkStateV2 (frame :: caller :: rest) cm mem) =
       .fault .undefined := by
   unfold evalStepV2
@@ -925,8 +957,11 @@ theorem WlpV2.returnToAt {p : Program} {caller1 : FrameState}
       (caller := caller1) (rest := rest) (cm := cm) hBody hBB hStmt hEnd
       hTerm hCleanup hRetTy hRetSlot hD)
   | ok memD =>
-    cases hC : (!refsValidInMem memD retTy r ||
-        !spansPairwiseDisjoint (valueAccessSpans memD retTy r)) with
+    cases hC : (!(if !tyHasDynV2 retTy then refsValidInMem memD retTy r
+        else refsValidInMemWithVTables body.vtables memD retTy r) ||
+        !spansPairwiseDisjoint
+          (if !tyHasDynV2 retTy then valueAccessSpans memD retTy r
+           else valueAccessSpansWithVTables body.vtables memD retTy r)) with
     | true =>
       exact WlpV2.fault_eq (evalStepV2_returnToCaller_checkErr
         (caller := caller1) (rest := rest) (cm := cm) hBody hBB hStmt hEnd

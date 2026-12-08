@@ -402,7 +402,7 @@ theorem valDepthOk_mono :
     | char _ => rfl
     | ordering _ => rfl
     | enumVal _ _ => rfl
-    | bytes _ | adtVal _ _ => rfl
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
   | k + 1, v, h => by
     cases v with
     | tuple fields =>
@@ -423,7 +423,7 @@ theorem valDepthOk_mono :
     | char _ => rfl
     | ordering _ => rfl
     | enumVal _ _ => rfl
-    | bytes _ | adtVal _ _ => rfl
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
 
 /-- Read field `f` of a `Val.tuple` aggregate admitting child values up to
 tuple nesting depth `d` (aggregate depth `d + 1` at the enclosing tuple). -/
@@ -488,7 +488,7 @@ theorem mir_getField_setField {d : Nat} (f : FieldIdx) (s a : Val)
   | char _ => nomatch hGet
   | ordering _ => nomatch hGet
   | enumVal _ _ => nomatch hGet
-  | bytes _ | adtVal _ _ => nomatch hGet
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => nomatch hGet
 
 /-- Lens law `put_get` for `getMirFieldAt d` and `setMirFieldAt d`. -/
 theorem mir_setField_getField {d : Nat} (f : FieldIdx) (s a s' : Val)
@@ -532,7 +532,7 @@ theorem mir_setField_getField {d : Nat} (f : FieldIdx) (s a s' : Val)
   | char _ => nomatch hPut
   | ordering _ => nomatch hPut
   | enumVal _ _ => nomatch hPut
-  | bytes _ | adtVal _ _ => nomatch hPut
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => nomatch hPut
 
 /-- Lens law `put_put` for `setMirFieldAt d`. -/
 theorem mir_setField_setField {d : Nat} (f : FieldIdx) (s a1 a2 s1 : Val)
@@ -577,7 +577,7 @@ theorem mir_setField_setField {d : Nat} (f : FieldIdx) (s a1 a2 s1 : Val)
   | char _ => nomatch hPut1
   | ordering _ => nomatch hPut1
   | enumVal _ _ => nomatch hPut1
-  | bytes _ | adtVal _ _ => nomatch hPut1
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => nomatch hPut1
 
 /-- Separation law `getField_setField_other` for `getMirFieldAt d` and
 `setMirFieldAt d`. -/
@@ -619,7 +619,7 @@ theorem mir_getField_setField_other {d : Nat} (f g : FieldIdx) (s a s' : Val)
   | char _ => nomatch hPut
   | ordering _ => nomatch hPut
   | enumVal _ _ => nomatch hPut
-  | bytes _ | adtVal _ _ => nomatch hPut
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => nomatch hPut
 
 /-- Commutation law `setField_setField_comm` for `setMirFieldAt d`. -/
 theorem mir_setField_setField_comm {d : Nat} (f g : FieldIdx)
@@ -691,7 +691,7 @@ theorem mir_setField_setField_comm {d : Nat} (f g : FieldIdx)
   | char _ => nomatch h1
   | ordering _ => nomatch h1
   | enumVal _ _ => nomatch h1
-  | bytes _ | adtVal _ _ => nomatch h1
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => nomatch h1
 
 /-- Bit width (`8`, `16`, `32`, `64`, or `128`) of `IntWidth` on 64-bit
 targets. -/
@@ -822,7 +822,7 @@ theorem mir_decodeRef_getField {d : Nat} (f : FieldIdx) (v : Val)
     (hDec : mirDecodeRef v = some r) :
     getMirFieldAt d f v = none := by
   cases v with
-  | bytes _ | adtVal _ _ => rfl
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
   | scalar _ => nomatch hDec
   | ptr _ => nomatch hDec
   | slicePtr _ _ => nomatch hDec
@@ -929,7 +929,7 @@ theorem valDepthOk_remapMirValAt (oldLid newLid : LoanId) :
     | char _ => rfl
     | ordering _ => rfl
     | enumVal _ _ => rfl
-    | bytes _ | adtVal _ _ => rfl
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
 
 theorem remapMirValAt_eq_succ (oldLid newLid : LoanId) :
     ∀ (k : Nat) (v : Val),
@@ -953,7 +953,7 @@ theorem remapMirValAt_eq_succ (oldLid newLid : LoanId) :
     | char _ => rfl
     | ordering _ => rfl
     | enumVal _ _ => rfl
-    | bytes _ | adtVal _ _ => rfl
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
   | k + 1, v, hOk => by
     cases v with
     | tuple fields =>
@@ -995,7 +995,7 @@ theorem remapMirValAt_eq_succ (oldLid newLid : LoanId) :
     | char _ => rfl
     | ordering _ => rfl
     | enumVal _ _ => rfl
-    | bytes _ | adtVal _ _ => rfl
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
 
 theorem mir_decodeRef_remapRefInVal {d : Nat} (oldLid newLid : LoanId)
     (v : Val) :
@@ -1017,7 +1017,7 @@ theorem mir_decodeRef_remapRefInVal {d : Nat} (oldLid newLid : LoanId)
   | unit => rfl
   | char _ => rfl
   | ordering _ => rfl
-  | enumVal _ _ | adtVal _ _ => rfl
+  | enumVal _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
   | tuple _ => rfl
   | bytes data =>
     cases data with
@@ -1089,7 +1089,7 @@ theorem mir_getField_remapRefInVal {d : Nat} (oldLid newLid : LoanId)
   | char _ => rfl
   | ordering _ => rfl
   | enumVal _ _ => rfl
-  | bytes _ | adtVal _ _ => rfl
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
   | tuple fields =>
     change getMirFieldAt d f
       (.tuple (fields.foldr (fun c acc => remapChildAt d oldLid newLid c :: acc)
@@ -1154,7 +1154,7 @@ theorem mir_remapRefInVal_leaf {d : Nat} (oldLid newLid : LoanId) (v : Val)
   | unit => rfl
   | char _ => rfl
   | ordering _ => rfl
-  | enumVal _ _ | adtVal _ _ => rfl
+  | enumVal _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
   | tuple fields =>
     change Val.tuple _ = Val.tuple fields
     exact congrArg Val.tuple
@@ -1223,7 +1223,7 @@ theorem valSizeBoundAt_eq_succ :
     | char _ => rfl
     | ordering _ => rfl
     | enumVal _ _ => rfl
-    | bytes _ | adtVal _ _ => rfl
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
   | k + 1, v, hOk => by
     cases v with
     | tuple fields =>
@@ -1260,7 +1260,7 @@ theorem valSizeBoundAt_eq_succ :
     | char _ => rfl
     | ordering _ => rfl
     | enumVal _ _ => rfl
-    | bytes _ | adtVal _ _ => rfl
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => rfl
 
 theorem mirListGet?_lt_foldr_size (sz : Val → Nat) :
     ∀ (fields : List Val) (f : FieldIdx) (c : Val),
@@ -1329,7 +1329,7 @@ theorem mir_getField_lt_sizeBound {d : Nat} (f : FieldIdx) (v c : Val)
   | char _ => nomatch hGet
   | ordering _ => nomatch hGet
   | enumVal _ _ => nomatch hGet
-  | bytes _ | adtVal _ _ => nomatch hGet
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => nomatch hGet
 
 /-- Depth-parametric instantiation of `PureLift.ValAlgebra` for
 `Trusted.MirSemantics.Val` at arbitrary child tuple depth `d : Nat` (enclosing
@@ -1921,6 +1921,8 @@ theorem mir_pure_lift_correspondence_transfer
       | .ordering, .ordering => true
       | .enum ety₁, .enum ety₂ => mirEnumTyBeq ety₁ ety₂
       | .str, .str => true
+      | .dynTrait tid₁, .dynTrait tid₂ => Nat.beq tid₁ tid₂
+      | .dynMetadata tid₁, .dynMetadata tid₂ => Nat.beq tid₁ tid₂
       | .unsupported, .unsupported => true
       | _, _ => false)
     (fun _ ih x y =>
@@ -1951,6 +1953,8 @@ theorem mir_pure_lift_correspondence_transfer
       | .range p₁, .range p₂ => ih p₁ p₂
       | .option p₁, .option p₂ => ih p₁ p₂
       | .str, .str => true
+      | .dynTrait tid₁, .dynTrait tid₂ => Nat.beq tid₁ tid₂
+      | .dynMetadata tid₁, .dynMetadata tid₂ => Nat.beq tid₁ tid₂
       | .unsupported, .unsupported => true
       | _, _ => false)
     d a b

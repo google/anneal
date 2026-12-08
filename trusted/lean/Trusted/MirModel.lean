@@ -118,14 +118,23 @@ $M_{\text{anneal}}$. `.char c` is a value of type `char` (Lean's `Char` holds
 exactly the Unicode scalar values that Rust's `char` admits), and
 `.ordering ord` is a value of `core::cmp::Ordering`.
 
-Profile v2 adds three constructors:
+Profile v2 adds wide-pointer, heap, range, option, and ADT constructors:
 - `.slicePtr p len` is a wide pointer or reference to `[T]` or `str`: the data
   pointer `p` plus the slice-length metadata `len`, matching rustc's
   `(ptr, meta)` scalar-pair layout for wide pointers (`layoutOfTyV2`).
-- `.rangeTo endOffset` and `.rangeFrom startOffset` are values of
-  `core::ops::RangeTo<usize>` and `core::ops::RangeFrom<usize>` (the
-  single-field structs `RangeTo { end }` and `RangeFrom { start }`). Profile v2
-  uses them only as `<[T]>::get_unchecked` indices.
+- `.dynPtr p vtable` is a wide pointer or reference to `dyn Trait`: the data
+  pointer `p` paired with its symbolic `VTableId` index `vtable` into
+  `Program.vtables` (`checkValV2` bounds `vtable < 2^64`).
+- `.dynMeta vtable` is a non-forged `core::ptr::DynMetadata<dyn Trait>` value
+  identifying vtable descriptor `vtable` (`vtable < 2^64`), encoded in memory
+  with reserved provenance `0` (`decodeValV2`'s `.dynMetadata` arm; wide-pointer
+  metadata words are checked in `decodePtrLikeV2`).
+- `.vec ptr cap len` and `.boxPtr ptr len` are owned heap handles (`Vec<T>`,
+  `Box<T>`, and `Box<[T]>`).
+- `.rangeTo endOffset`, `.rangeFrom startOffset`, and
+  `.range startOffset endOffset` are values of `core::ops::RangeTo<usize>`,
+  `RangeFrom<usize>`, and `Range<usize>`.
+- `.optionVal val` is a value of a modeled `core::option::Option<T>`.
 - `.adtVal variant payload` is a value of a payload enum (`MirTy.adtEnum`):
   the declaration index of its variant and the `.tuple` of the variant's
   field values. -/
@@ -133,6 +142,8 @@ inductive Val where
   | scalar (v : ScalarVal)
   | ptr (p : PtrVal)
   | slicePtr (p : PtrVal) (len : UInt64)
+  | dynPtr (p : PtrVal) (vtable : Nat)
+  | dynMeta (vtable : Nat)
   | vec (ptr : PtrVal) (cap len : UInt64)
   | boxPtr (ptr : PtrVal) (len : Option UInt64)
   | rangeTo (endOffset : UInt64)
@@ -305,6 +316,32 @@ noncomputable def setElem? {α : Type} : List α → Nat → α → Option (List
     match setElem? xs n v with
     | some xs' => some (x :: xs')
     | none => none
+
+/-- Reference retag permission classification for Profile v2 references.
+Profile v2 statically refuses `UnsafeCell` on concrete types, so admitted
+concrete shared pointees are `UnsafeCell`-free and classify as `.frozen`.
+Shared references to opaque `MirTy.dynTrait` trait objects erase their
+concrete type and classify as `.sharedReadWrite` so downstream per-byte
+aliasing (Tree Borrows) never assumes `Frozen` across a trait-object boundary.
+Under Profile v2's current span-disjointness aliasing model
+(`refAccessSpansWithVTables` and `nestedOwnedRefDynSpansV2`), `.unique` emits
+exclusive (`isMut = true`) spans while both `.frozen` and `.sharedReadWrite`
+emit shared (`isMut = false`) spans. -/
+inductive RetagPermV2 where
+  | unique
+  | frozen
+  | sharedReadWrite
+
+/-- Reference retag permission classification for admitted Profile v2 types:
+`.mut` yields `.unique`, `.shared` on `.dynTrait _` yields `.sharedReadWrite`,
+and `.shared` on any other admitted (hence `UnsafeCell`-free) pointee yields
+`.frozen`. -/
+noncomputable def retagPermOfRefV2 (reqMut : Mutability) (pointee : MirTy) :
+    RetagPermV2 :=
+  match reqMut, pointee with
+  | .mut, _ => .unique
+  | .shared, .dynTrait _ => .sharedReadWrite
+  | .shared, _ => .frozen
 
 end Trusted.MirSemantics
 

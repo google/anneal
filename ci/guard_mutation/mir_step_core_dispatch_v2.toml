@@ -434,6 +434,22 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_core_mem_align_of_val_pointee_eq"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .memAlignOfVal requires argument pointee type to match pointee"
+anchor = '''
+  | .memAlignOfVal pointee, [(.ref .shared argPt, argVal)] =>
+    if !MirTy.beq dstTy (.int .isize false) || !MirTy.beq pointee argPt then'''
+replacement = '''
+  | .memAlignOfVal pointee, [(.ref .shared argPt, argVal)] =>
+    if !MirTy.beq dstTy (.int .isize false) || false then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_mem_align_of_val"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_core_str_as_bytes_dst_ty"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

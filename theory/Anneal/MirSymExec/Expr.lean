@@ -361,7 +361,7 @@ theorem symScalar_eval_meta (env : SymEnv) :
     | scalar sv => exact ⟨rfl, rfl, scalarWf_of_truncateBitsComp w sg sv.bits⟩
     | ptr _ | slicePtr _ _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
       exact ⟨rfl, rfl, by cases w <;> rfl⟩
   | .unOp op arg, hWf => by
     cases op with
@@ -984,7 +984,7 @@ theorem symScalar_toBvLin?_sound (w : IntWidth) (env : SymEnv) :
           bv_ofNat_mod]
       | ptr _ | slicePtr _ _ | bool _ | char _ | ordering _ | unit | enumVal _ _
       | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-      | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+      | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
         cases w <;> rfl
   | .unOp .neg a, e, hWf, h => by
     have h1 := (Bool.and_eq_true _ _).mp hWf
@@ -1730,7 +1730,7 @@ private theorem symBoolOfBinOpResult_eval (env : SymEnv) (op : BinOp)
       rfl
     | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
     | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
       rfl
 
 private theorem symBool_simplify_bin_eval (env : SymEnv) (op : BinOp)
@@ -2092,7 +2092,7 @@ theorem symVal_asScalar?_sound {v : SymVal} {s : SymScalar}
     cases c with
     | ptr _ | slicePtr _ _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
       cases h
     | scalar sv =>
       dsimp only [SymVal.asScalar?] at h
@@ -2125,7 +2125,7 @@ theorem symVal_asBool?_sound {v : SymVal} {b : SymBool}
     cases c with
     | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
     | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
       cases h
     | bool b0 =>
       dsimp only [SymVal.asBool?] at h

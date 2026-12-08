@@ -1228,7 +1228,8 @@ private theorem toNeBytes_extract_step {body : Body} {bb : BasicBlock}
         (Nat.mod (Nat.div (uintVal a) (Nat.pow 2 k)) 256))))) = some locs2)
     (hA : checkVal (.scalar a) (.int w false) = true)
     (hkW : k < w.bitWidth) (hk32 : k < uintMod .i32)
-    (hRest : RunsV2 (stdlibProg body) post (stdlibState cm 0 (i + 2) locs2)) :
+    (hRest : RunsV2 (stdlibProg body) post (stdlibState cm 0 (i + 2) locs2))
+    (hVt : body.vtables = [] := by rfl) :
     RunsV2 (stdlibProg body) post (stdlibState cm 0 i locs) := by
   let ⟨haW, _, _⟩ := checkVal_uint_elim hA
   let q := Nat.div (uintVal a) (Nat.pow 2 k)
@@ -1252,7 +1253,7 @@ private theorem toNeBytes_extract_step {body : Body} {bb : BasicBlock}
           (by cases w <;> rfl) (by cases w <;> rfl))
         (stdlib_evalPrimitiveOperandV2_const_uint hk32)
         (evalBinOp_shr_uint_const hA hkW hk32))
-      (stdlib_writePlaceDestV2_local_imm hQChk hL2 hSet1) rfl
+      (stdlib_writePlaceDestV2_local_imm hQChk hL2 hSet1) rfl hVt
   apply runsV2_step (s' := stdlibState cm 0 (i + 2) locs2)
   · exact stdlib_assign_local_ok hBB hS1
       (by unfold placeStaticTyV2; rw [hTyDst])
@@ -1261,7 +1262,7 @@ private theorem toNeBytes_extract_step {body : Body} {bb : BasicBlock}
           (by cases w <;> rfl))
         (by cases w <;> rfl) rfl hCast)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_byteVal _) hL1_dst hSet2)
-      rfl
+      rfl hVt
   exact hRest
 
 private theorem stdlib_evalRvalueV2_aggregateArray_u8_ok
@@ -1649,7 +1650,8 @@ private theorem horner_step_runs {body : Body} {bb : BasicBlock}
          .immediate (some (.array vs)),
          .immediate (some (.scalar (mkUint w acc))),
          .immediate (some (.scalar (mkUint w (256 * acc)))),
-         .immediate (some (.scalar (mkUint w b.toNat)))]))) :
+         .immediate (some (.scalar (mkUint w b.toNat)))])))
+    (hVt : body.vtables = [] := by rfl) :
     RunsV2 (stdlibProg body) post (stdlibState cm 0 stIdx
       [.immediate o0, .immediate (some (.array vs)),
        .immediate (some (.scalar (mkUint w acc))),
@@ -1671,7 +1673,7 @@ private theorem horner_step_runs {body : Body} {bb : BasicBlock}
           (by rw [hLocs]; rfl) rfl (by cases w <;> rfl) (by cases w <;> rfl))
         (stdlib_evalPrimitiveOperandV2_const_uint h8Lt32)
         (evalBinOp_shl8_uint hW8 hAcc hProdLt))
-      (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint w _) rfl rfl) rfl
+      (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint w _) rfl rfl) rfl hVt
   apply runsV2_step (s' := stdlibState cm 0 (stIdx + 2)
     [.immediate o0, .immediate (some (.array vs)),
      .immediate (some (.scalar (mkUint w acc))),
@@ -1683,7 +1685,7 @@ private theorem horner_step_runs {body : Body} {bb : BasicBlock}
         (stdlib_evalOperandToSlotV2_copy_constIdx
           (by rw [hLocs]; rfl) rfl hLen hIdx hGet)
         rfl (mirTy_int_beq_refl w false) (evalCast_u8_to_uint hW256 b))
-      (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint w _) rfl rfl) rfl
+      (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint w _) rfl rfl) rfl hVt
   cases hDst with
   | inl h2 =>
     let ⟨hEq, hRest⟩ := h2
@@ -1701,7 +1703,7 @@ private theorem horner_step_runs {body : Body} {bb : BasicBlock}
           (stdlib_evalPrimitiveOperandV2_copy_local
             (by rw [hLocs]; rfl) rfl (by cases w <;> rfl) (by cases w <;> rfl))
           (evalBinOp_add_uint_no_ovf hProdLt hBLt hSumLt))
-        (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint w _) rfl rfl) rfl
+        (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint w _) rfl rfl) rfl hVt
     exact hRest
   | inr h0 =>
     let ⟨hEq, hRest⟩ := h0
@@ -1720,7 +1722,7 @@ private theorem horner_step_runs {body : Body} {bb : BasicBlock}
           (stdlib_evalPrimitiveOperandV2_copy_local
             (by rw [hLocs]; rfl) rfl (by cases w <;> rfl) (by cases w <;> rfl))
           (evalBinOp_add_uint_no_ovf hProdLt hBLt hSumLt))
-        (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint w _) rfl rfl) rfl
+        (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint w _) rfl rfl) rfl hVt
     exact hRest
 
 private theorem natOfLeBytes_tail_lt (bs : List UInt8) (w : IntWidth)

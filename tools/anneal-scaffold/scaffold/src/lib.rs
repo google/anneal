@@ -360,6 +360,7 @@ const TERMINATOR_EDGES: &[(&str, &[(&str, Edge)])] = &[
     ("sysroot_call", &[("target", Edge::OptionalBlock)]),
     ("call_ne", &[("target", Edge::OptionalBlock)]),
     ("call_via", &[("target", Edge::OptionalBlock)]),
+    ("vtable_call", &[("target", Edge::OptionalBlock)]),
     ("drop", &[("target", Edge::Block)]),
     ("ret", &[]),
     ("unreachable", &[]),
@@ -884,6 +885,7 @@ mod tests {
             let ty = serde_json::json!({
                 "kind": kind, "width": "i8", "signed": true, "mutability": "shared",
                 "pointee": unit, "elem": unit, "defn": unit, "len": 1, "fields": [unit], "id": 0,
+                "trait_id": 0,
                 "variants": [unit],
                 "discr_width": "i8", "discr_signed": true,
                 "tag_repr": { "kind": "zero_sized" }, "discriminants": ["0"],

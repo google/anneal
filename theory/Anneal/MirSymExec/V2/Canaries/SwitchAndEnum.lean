@@ -274,7 +274,7 @@ theorem canary_slice_len_verified (q : Query)
   | boxPtr _ o => cases o <;> cases hCheck
   | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | tuple _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-  | vec _ _ _ | adtVal _ _ | bytes _ => cases hCheck
+  | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hCheck
 
 @[expose] def twoVariantEnumTy : EnumTy :=
   ⟨1, .i8, false, .scalar .i8 false, [0, 1]⟩

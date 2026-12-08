@@ -46,12 +46,16 @@ private theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
     (hAct : assertConditionTypesValid body = true := by decide)
     (hNoRaw : tyListHasRawPtrV2
       ((body.locals.drop 1).take body.argumentCount) = false := by rfl)
-    (hNotExt : body.isExternal = false := by rfl) :
+    (hNotExt : body.isExternal = false := by rfl)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && body.vtables.isEmpty) ||
+      vtableDescListBeq body.vtables p.vtables) = true := by rfl) :
     initStateV2 p q = .ok (stateV2 (frameV2 p.entryDefId 0 0
       (initLocalsLoop body q.args 0 body.locals))
       q.callerMem (entryMemoryWithCaller q.callerMem)) := by
   have h := Anneal.MirWp.initStateV2_ok_of hPW hPV hCM hEntry hNonEmpty hArgLt
-    hSto hDiscr hCast hAct hLocs hArgs hRefs hDisj hNotExt
+    hSto hDiscr hCast hAct hLocs hArgs hRefs hDisj hNotExt hNoDyn hVt
   unfold entryMemoryForArgsV2 at h
   rw [hNoRaw] at h
   exact h
@@ -98,7 +102,7 @@ private theorem checkValV2_scalar_inv {v : Val} {w : IntWidth} {s : Bool}
     | scalar sv => unfold checkValV2 at h; exact h
     | bool _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
     | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-    | bytes _ | adtVal _ _ | vec _ _ _ => cases h
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | vec _ _ _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
   exact let ⟨bits, hv, hTrunc⟩ := checkVal_int_iff.mp h1; ⟨bits, hv, beq_iff_eq.mpr hTrunc⟩
@@ -122,11 +126,13 @@ private theorem scalarVal_wf_i8 {bits : BitVec 128}
 private theorem checkValV2_ref_ptr_inv {reqMut : Mutability} {pt : MirTy}
     {hNonSlice : ∀ elem, pt ≠ .slice elem} {v : Val}
     (h : checkValV2 v (.ref reqMut pt) = true)
-    (hNonStr : pt ≠ .str := by intro hC; cases hC) :
+    (hNonStr : pt ≠ .str := by intro hC; cases hC)
+    (hNonDyn : ∀ tid, pt ≠ .dynTrait tid := by intro _ hC; cases hC) :
     ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize := by
   cases pt with
   | slice elem => exact absurd rfl (hNonSlice elem)
   | str => exact absurd rfl hNonStr
+  | dynTrait tid => exact absurd rfl (hNonDyn tid)
   | _ =>
     cases v with
     | ptr p =>
@@ -143,7 +149,7 @@ private theorem checkValV2_ref_ptr_inv {reqMut : Mutability} {pt : MirTy}
           exact ⟨⟨aid, off, pw⟩, rfl, hEqW⟩
     | bool _ | scalar _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
     | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-    | bytes _ | adtVal _ _ | vec _ _ _ => cases h
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | vec _ _ _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
 
@@ -312,7 +318,7 @@ private theorem pack_le_rev_correct (q : Query)
             dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
             rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
             dsimp only [evalArgOperandsV2, argValues,
-              execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+              execCoreCallOpWithVTablesOutcome, execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
               execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
               execCoreCallOp, execIntToBytes, encodeUInt, leBytesOfNat]
             rw [ite_bool_false]; rotate_left; (dsimp only [IntWidth.byteSize]; rw [hWf]; decide)
@@ -600,7 +606,7 @@ private theorem repeat_unsize_len_correct (q : Query)
                 List.nil_append, entryProgForBody, Captured.program, Captured.body_1,
               List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
               resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2,
-              stepProjectedTyV2, placeProjectedTyV2, evalRvalueV2, evalRefRvalueV2,
+              stepProjectedTyV2, placeProjectedTyV2, evalRvalueV2, evalRefRvalueV2, refValidInMemWithVTables,
               promoteLocalToMemory, layoutOfTyV2_u8x4, layoutOfTyV2_u8x3, layoutOfTyV2_u8x2, layoutOfTyV2_u8, layoutOfTyV2_u16,
               layoutOfArrayV2, layoutOfTy, intLayout, allocateStack,
               MemoryState.reserveAllocId, storeIndirectV2]
@@ -719,7 +725,7 @@ private theorem repeat_unsize_len_correct (q : Query)
                 List.nil_append, entryProgForBody, Captured.program, Captured.body_1,
               List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
               resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2,
-              stepProjectedTyV2, placeProjectedTyV2, evalRvalueV2, evalRefRvalueV2]
+              stepProjectedTyV2, placeProjectedTyV2, evalRvalueV2, evalRefRvalueV2, refValidInMemWithVTables]
             rw [ite_bool_false]; rotate_left; decide
             rw [ite_bool_false]; rotate_left; decide
             rw [hRefStackPtr]
@@ -758,7 +764,7 @@ private theorem repeat_unsize_len_correct (q : Query)
                 List.nil_append, entryProgForBody, Captured.program, Captured.body_1,
               List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
               resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2,
-              stepProjectedTyV2, placeProjectedTyV2, evalRvalueV2, evalRefRvalueV2]
+              stepProjectedTyV2, placeProjectedTyV2, evalRvalueV2, evalRefRvalueV2, refValidInMemWithVTables]
             rw [ite_bool_false]; rotate_left; decide
             rw [ite_bool_false]; rotate_left; decide
             rw [hRefStackSlice]
@@ -779,7 +785,7 @@ private theorem repeat_unsize_len_correct (q : Query)
             dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
             rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
             dsimp only [evalArgOperandsV2, argValues,
-              execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+              execCoreCallOpWithVTablesOutcome, execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
               execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
               execCoreCallOp]
             rw [ite_bool_false]; rotate_left; decide
@@ -1907,7 +1913,7 @@ private theorem matches_pattern_correct (q : Query)
                   List.nil_append, entryProgForBody, Captured.program, Captured.body_3,
                 List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
                 resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2,
-                stepProjectedTyV2, placeProjectedTyV2, evalRvalueV2, evalRefRvalueV2]
+                stepProjectedTyV2, placeProjectedTyV2, evalRvalueV2, evalRefRvalueV2, refValidInMemWithVTables]
               rw [hRA]
               try dsimp only
               rw [ite_bool_false]; rotate_left; decide
@@ -1966,7 +1972,7 @@ private theorem matches_pattern_correct (q : Query)
                   List.nil_append, entryProgForBody, Captured.program, Captured.body_3,
                 List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
                 resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2,
-                stepProjectedTyV2, placeProjectedTyV2, evalRvalueV2, evalRefRvalueV2]
+                stepProjectedTyV2, placeProjectedTyV2, evalRvalueV2, evalRefRvalueV2, refValidInMemWithVTables]
               have hFindRo : findAllocation roAid (roAlloc :: q.callerMem.allocations) = some roAlloc := by
                 change (if Nat.beq roAid roAid then some roAlloc else _) = some roAlloc
                 rw [Nat.beq_refl]; rfl
@@ -1999,7 +2005,7 @@ private theorem matches_pattern_correct (q : Query)
               rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
               dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
               rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
-              dsimp only [argValues, execCoreCallOpWithMemOutcome,
+              dsimp only [argValues, execCoreCallOpWithVTablesOutcome, execCoreCallOpWithMemOutcome,
                 execAllocCoreCallOutcome, execAllocCoreCallInfallible,
                 execCoreCallWithMemOutcome, execCoreCallOp]
               rw [ite_bool_false]; rotate_left; decide

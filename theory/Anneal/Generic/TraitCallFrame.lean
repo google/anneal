@@ -199,6 +199,7 @@ mutual
       Val → Val
     | .ptr p => .ptr (remapTraitPtrVal tbl p)
     | .slicePtr p len => .slicePtr (remapTraitPtrVal tbl p) len
+    | .dynPtr p vt => .dynPtr (remapTraitPtrVal tbl p) vt
     | .vec p cap len => .vec (remapTraitPtrVal tbl p) cap len
     | .boxPtr p optLen => .boxPtr (remapTraitPtrVal tbl p) optLen
     | .optionVal (some iv) => .optionVal (some (remapTraitValCore tbl iv))

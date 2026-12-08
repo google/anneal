@@ -673,7 +673,8 @@ theorem v2_unit_1arg_envelope_ok (idStr : String) (paramTy : MirTy)
         basicBlocks := [{ statements := [], terminator := .return_ }]
         isUnsafe := false
         identity := idStr
-      } q0) :
+      } q0)
+    (hNoDyn : tyListHasDynV2 [paramTy] = false := by rfl) :
     EnvelopeTheorem (mkEnvelope
       MirProfileV2
       { scope := .crate
@@ -718,13 +719,19 @@ theorem v2_unit_1arg_envelope_ok (idStr : String) (paramTy : MirTy)
     intro v callerMem hDom
     have hValCm : validCallerMemory callerMem = true := hDom.1
     have hChk : checkArgsMatchV2 [v] [paramTy] = true := hDom.2.1
+    have hIteProp : ∀ (a b : Prop), (if (!false) = true then a else b) = a :=
+      fun _ _ => rfl
+    have hIte : ∀ {α : Type} (a b : α), (if (!false) = true then a else b) = a :=
+      fun _ _ => rfl
+    have hBranch := hDom.2.2
+    simp only [body, List.drop, List.take, hNoDyn, hIteProp] at hBranch
     have hRefs :
         refsValidInMemList (entryMemoryWithCaller callerMem)
-          [paramTy] [v] = true := hDom.2.2.1
+          [paramTy] [v] = true := hBranch.1
     have hDisj :
         spansPairwiseDisjoint
           (valueAccessSpansList (entryMemoryWithCaller callerMem)
-            [paramTy] [v]) = true := hDom.2.2.2.1
+            [paramTy] [v]) = true := hBranch.2.1
     have hInit :
         initStateV2 (entryProgForBody progV2 0)
           { args := [v], callerMem := callerMem } =
@@ -754,7 +761,8 @@ theorem v2_unit_1arg_envelope_ok (idStr : String) (paramTy : MirTy)
         Anneal.MirWp.valueAccessSpansList_allocations_eq hAllocEq [paramTy] [v]
       simp only [initStateV2, entryProgForBody, Trusted.MirSemantics.getElem?,
         progV2, body, List.drop, List.take,
-        hValCm, hLocsSup, hChk, hRefsForArgs, hSpansForArgs, hDisj]
+        hValCm, hLocsSup, hChk, hNoDyn, hIte,
+        hRefsForArgs, hSpansForArgs, hDisj]
       rfl
     have hRet :
         evalStepV2 (entryProgForBody progV2 0) {
@@ -2115,18 +2123,21 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
                         Val.ty?, canaryPtrAssertBody] at hDom
                       exact Bool.noConfusion hDom.1
                   | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
+                  | dynPtr _ _ | dynMeta _
                   | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _
                   | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                     dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal,
                       Val.ty?, canaryPtrAssertBody] at hDom
                     exact Bool.noConfusion hDom.1
               | bool _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
+              | dynPtr _ _ | dynMeta _
               | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _
               | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                 dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal, Val.ty?,
                   canaryPtrAssertBody] at hDom
                 exact Bool.noConfusion hDom.1
           | char _ | unit | ptr _ | slicePtr _ _
+          | dynPtr _ _ | dynMeta _
           | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _
           | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
             dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal,
@@ -2269,6 +2280,7 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
               dsimp [canaryPtrAssertBody, List.drop, List.take, checkArgsMatchV2, checkValV2] at hChk
               exact Bool.noConfusion hChk)
           | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
+          | dynPtr _ _ | dynMeta _
           | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _
           | range _ _ | vec _ _ _ | adtVal _ _ =>
             dsimp [canaryPtrAssertBody, List.drop, List.take, checkArgsMatchV2, checkValV2] at hChk

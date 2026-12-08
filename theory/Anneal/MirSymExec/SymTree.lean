@@ -137,7 +137,7 @@ theorem symVal_norm_ty? (v : SymVal) : (SymVal.norm v).ty? = v.ty? := by
         rw [symTree_ite_true hWf]
         rfl
     | ptr _ | slicePtr _ _ | char _ | ordering _ | unit | enumVal _ _
-    | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
+    | adtVal _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
     | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ => rfl
 
 theorem symVal_norm_checkTy {v : SymVal} {ty : MirTy}
@@ -263,7 +263,7 @@ private theorem liveUninitSlot_not_indirect (ty : MirTy) (mp : MemPlace) :
   | bool | int _ _ | char | ordering | unit | never | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | unsupported =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | unsupported =>
     intro h; cases h
 
 private theorem localsHaveIndirect_initLocalsLoop (body : Body)
@@ -590,7 +590,7 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
                         | none => intro h; cases h
                         | some _ => intro h; cases h; exact ⟨hNoInd, rfl⟩
                     | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _
-                    | ordering _ | unit | adtVal _ _ | tuple _ | array _
+                    | ordering _ | unit | adtVal _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _
                     | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
                     | range _ _ | boxPtr _ _ | vec _ _ _ => intro h; cases h
                 | scalar _ _ =>
@@ -610,7 +610,7 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
                         | none => intro h; cases h
                         | some _ => intro h; cases h; exact ⟨hNoInd, rfl⟩
                     | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _
-                    | ordering _ | unit | adtVal _ _ | tuple _ | array _
+                    | ordering _ | unit | adtVal _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _
                     | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
                     | range _ _ | boxPtr _ _ | vec _ _ _ => intro h; cases h
             | ordering =>
@@ -621,13 +621,13 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
                 cases v0 with
                 | ordering _ => intro h; cases h; exact ⟨hNoInd, rfl⟩
                 | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _ | unit
-                | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _
+                | enumVal _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _ | bytes _
                 | rangeTo _ | rangeFrom _ | optionVal _ | range _ _
                 | boxPtr _ _ | vec _ _ _ => intro h; cases h
             | bool | int _ _ | char | unit | never | tuple _ | ref _ _
             | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
             | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-            | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | unsupported =>
+            | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | unsupported =>
               intro h; cases h
 
 private theorem evalStatement_step_shape {body : Body} {f : FrameState}
@@ -852,11 +852,11 @@ private theorem evalTerminator_meta_same (m : FrameMeta) (body : Body)
               dsimp only [if_false_eq]
               rfl
           | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit
-          | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _
+          | enumVal _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _ | bytes _ | rangeTo _
           | rangeFrom _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             rfl
   | goto _ | switchInt _ _ | unreachable | unwindResume | call _ _ _ _ _
-  | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _
+  | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
   | unsupported =>
     exact evalTerminator_meta m body bb f mem cm ps hl ps hl
       (fun c e msg t u hA => by rw [hT] at hA; cases hA) hNotRet
@@ -911,7 +911,7 @@ private theorem evalTerminator_step_shape {body : Body} {bb : BasicBlock}
             | ok _ =>
               intro hTerm; cases hTerm; exact ⟨_, rfl, rfl, rfl, hNo1⟩
           | ptr _ | slicePtr _ _ | ordering _ | unit | enumVal _ _
-          | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
+          | adtVal _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
           | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             dsimp only
             cases targets.branches with
@@ -942,11 +942,11 @@ private theorem evalTerminator_step_shape {body : Body} {bb : BasicBlock}
               rw [if_false_eq]
               intro hTerm; cases hTerm
           | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit
-          | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _
+          | enumVal _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _ | bytes _ | rangeTo _
           | rangeFrom _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             intro hTerm; cases hTerm
   | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
-  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
     intro hTerm; cases hTerm
 
 private theorem evalCallTerminator_step_shape {callerBody : Body}
@@ -1275,7 +1275,7 @@ theorem evalStep_stackOnto_step {p : Program} {callee : DefId} {c : Choice}
                       exact False.elim (getElem?_not_indirect hNoF h0 mp rfl)
                     | immediate ov => cases ov <;> cases hEv
               | goto _ | switchInt _ _ | unreachable | unwindResume
-              | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _
+              | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
               | drop _ _ _ | unsupported =>
                 have hNotRet : bb.terminator ≠ .return_ := by
                   rw [hT]; intro h; cases h
@@ -1437,7 +1437,7 @@ theorem evalStep_stackOnto_step {p : Program} {callee : DefId} {c : Choice}
                     dsimp only
                     rw [retagBottom_cons_cons, List.cons_append]
               | goto _ | switchInt _ _ | unreachable | unwindResume
-              | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _
+              | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
               | drop _ _ _ | unsupported =>
                 have hNotRet : bb.terminator ≠ .return_ := by
                   rw [hT]; intro h; cases h
@@ -1559,7 +1559,7 @@ private theorem evalTerminator_ne_returned {body : Body} {bb : BasicBlock}
             cases evalCharSwitchBranches c targets.otherwise
                 targets.branches <;> (intro hC; cases hC)
           | ptr _ | slicePtr _ _ | ordering _ | unit | enumVal _ _
-          | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
+          | adtVal _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
           | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             dsimp only
             cases targets.branches <;> (intro hC; cases hC)
@@ -1582,11 +1582,11 @@ private theorem evalTerminator_ne_returned {body : Body} {bb : BasicBlock}
               rw [if_false_eq]
               intro hC; cases hC
           | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _
-          | unit | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _
+          | unit | enumVal _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _ | bytes _
           | rangeTo _ | rangeFrom _ | optionVal _ | range _ _
           | boxPtr _ _ | vec _ _ _ => intro hC; cases hC
   | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
-  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _
+  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
   | unsupported => intro hC; cases hC
 
 private theorem evalCallTerminator_ne_done {cB : Body} {bb : BasicBlock}
@@ -1777,7 +1777,7 @@ theorem evalStep_stackOnto_returned {p : Program} {callee : DefId} {c : Choice}
               rw [hT] at hEv
               exact False.elim (evalCallTerminator_ne_done hEv)
             | goto _ | switchInt _ _ | unreachable | unwindResume
-            | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _
+            | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
             | drop _ _ _ | unsupported =>
               have hNR : bb.terminator ≠ .return_ := by
                 rw [hT]; intro h; cases h
@@ -2017,7 +2017,8 @@ destination `dst`, writes `retVal` into `dst`, and jumps to `target`. -/
               | none => none
             | .goto _ | .return_ | .switchInt _ _ | .unreachable
             | .unwindResume | .assert _ _ _ _ _ | .coreCall _ _ _ _ _
-            | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ | .drop _ _ _
+            | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
+            | .vtableCall _ _ _ _ _ _ | .drop _ _ _
             | .unsupported => none
           else none
 
@@ -2315,7 +2316,7 @@ theorem symProgStepSummary_exec {p : Program} {retVal : SymVal}
             cases hT : bb.terminator with
             | goto _ | return_ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _
-            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
               rw [hT] at hSum; cases hSum
             | call cId args dst target unwind =>
               rw [hT] at hSum; dsimp only at hSum
@@ -2570,7 +2571,8 @@ theorem symProgStepSummary_exec {p : Program} {retVal : SymVal}
                       some (.assertGuard b expected nextTree)
                     | none => none
             | .unreachable | .unwindResume | .coreCall _ _ _ _ _
-            | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ | .drop _ _ _ | .unsupported => none
+            | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
+            | .vtableCall _ _ _ _ _ _ | .drop _ _ _ | .unsupported => none
           else none
 
 /-- Fuel-bounded multi-frame symbolic path-tree constructor (`@Nat.rec`, `0`
@@ -3395,7 +3397,7 @@ private theorem symProgExecTree_sound_aux {p : Program}
                           rw [attachCallers_single]
                           exact hExecSub
               | unreachable | unwindResume | coreCall _ _ _ _ _
-              | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+              | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
                 rw [hT] at h; cases h
 
 /-- Master soundness theorem for `symProgExecTree`. -/

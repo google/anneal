@@ -543,7 +543,7 @@ theorem coreCall_arrayEq_eq_valEqListWith {m : MemoryState}
                 | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
                 | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
                 | rangeFrom _ | range _ _ | optionVal _ | tuple _
-                | adtVal _ _ | bytes _ => cases hLoad2
+                | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hLoad2
           | some aid2 =>
             dsimp only
             rw [hAid2] at hLoad2
@@ -566,11 +566,11 @@ theorem coreCall_arrayEq_eq_valEqListWith {m : MemoryState}
                 | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
                 | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
                 | rangeFrom _ | range _ _ | optionVal _ | tuple _
-                | adtVal _ _ | bytes _ => cases hLoad2
+                | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hLoad2
         | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
         | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
         | rangeFrom _ | range _ _ | optionVal _ | tuple _
-        | adtVal _ _ | bytes _ => cases hLoad1
+        | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hLoad1
   | some aid1 =>
     dsimp only
     rw [hAid1] at hLoad1
@@ -611,7 +611,7 @@ theorem coreCall_arrayEq_eq_valEqListWith {m : MemoryState}
                 | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
                 | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
                 | rangeFrom _ | range _ _ | optionVal _ | tuple _
-                | adtVal _ _ | bytes _ => cases hLoad2
+                | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hLoad2
           | some aid2 =>
             dsimp only
             rw [hAid2] at hLoad2
@@ -634,11 +634,11 @@ theorem coreCall_arrayEq_eq_valEqListWith {m : MemoryState}
                 | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
                 | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
                 | rangeFrom _ | range _ _ | optionVal _ | tuple _
-                | adtVal _ _ | bytes _ => cases hLoad2
+                | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hLoad2
         | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
         | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
         | rangeFrom _ | range _ _ | optionVal _ | tuple _
-        | adtVal _ _ | bytes _ => cases hLoad1
+        | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hLoad1
 
 /-- Bridge connecting trusted `CoreCallOp.arrayEq` on `[u8; len]` pointers
 loaded as `bs1, bs2 : List UInt8` directly to `specArrayEq`. -/

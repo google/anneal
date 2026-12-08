@@ -247,6 +247,11 @@ theorem symExecV2_identity_verified {p : Program} {defId : DefId} {body : Body}
         BehaviorV2 (entryProgForBody p defId) q (.returned ⟨v, q.callerMem⟩) ∧
         SatisfiesPostV2 (entryProgForBody p defId) q
           (fun o => o = .returned ⟨v, q.callerMem⟩)) := by
+  have hNoDynT : tyHasDynV2 t = false := symExecTreeV2_ret_noDyn hExec
+  have hNoDyn : tyListHasDynV2 [t] = false := by
+    unfold tyListHasDynV2
+    rw [hNoDynT]
+    rfl
   have hCore : ∀ q : Query, ValidEntryArgsV2 body q →
       ∃ v : Val, q.args = [v] ∧
         WellFormedV2 (entryProgForBody p defId) q ∧

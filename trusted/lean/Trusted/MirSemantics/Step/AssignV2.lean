@@ -556,7 +556,8 @@ mutual
         match ety.tagRepr with
         | .zeroSized => .zst 0
         | .scalar tagW _ => .scalar (intLayout tagW).alignLog2
-    | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => .scalar 3
+    | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false)
+    | .dynMetadata _ => .scalar 3
     | .range (.int .isize false) => .scalarPair 3
     -- A `Box<T>` handle is a pointer (`Unique<T>`), so `rustc` gives it the
     -- reference's `Scalar`/`ScalarPair` representation.
@@ -601,7 +602,8 @@ mutual
         if Nat.beq lay.size 0 then .zst lay.alignLog2 else .memoryCopy
       | none => .memoryCopy
     | .option _ | .vec _ | .recAdt _ _ | .recSelf _ | .slice _
-    | .str | .rangeTo _ | .rangeFrom _ | .range _ | .unsupported => .memoryCopy
+    | .str | .dynTrait _ | .rangeTo _ | .rangeFrom _ | .range _
+    | .unsupported => .memoryCopy
 
   noncomputable def copyReprOfTupleFieldsV2 :
       List MirTy → Nat × TupleCopyPayloadV2
@@ -1279,7 +1281,7 @@ noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
       match resolvePlaceDestV2 body.locals frame.locals mem dst dstTy with
       | .error k => .fault k
       | .ok dest =>
-        match evalRvalueV2 body.locals frame.locals mem dstTy rvalue with
+        match evalRvalueV2 body.locals frame.locals mem dstTy rvalue body.vtables with
         | .error k => .fault k
         | .ok (val, locals1, mem1) =>
           match writePlaceDestV2 locals1 mem1 dest dstTy val with

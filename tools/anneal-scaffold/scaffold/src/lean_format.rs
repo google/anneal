@@ -248,6 +248,16 @@ pub(super) fn lean_ty(ty: &Value) -> Result<String, String> {
                 lean_list(&variants),
             )
         }
+        "dyn_trait" => {
+            let trait_id =
+                ty.get("trait_id").and_then(Value::as_u64).ok_or("dyn_trait has no trait_id")?;
+            format!("(MirTy.dynTrait {trait_id})")
+        }
+        "dyn_metadata" => {
+            let trait_id =
+                ty.get("trait_id").and_then(Value::as_u64).ok_or("dyn_metadata has no trait_id")?;
+            format!("(MirTy.dynMetadata {trait_id})")
+        }
         other => return Err(format!("unknown type kind `{other}`")),
     })
 }

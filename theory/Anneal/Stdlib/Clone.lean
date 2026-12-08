@@ -558,12 +558,22 @@ theorem cloneScalarRef_exec {ty : MirTy} (cm : CallerMemory) (pv : PtrVal)
     | int w s => rfl
     | _ => cases hPrim
   have hNoRawRet : tyHasRawPtrV2 ty = false := cloneScalarRef_noRaw hPrim
+  have hNoDyn : tyHasDynV2 ty = false := by
+    cases ty with
+    | bool => rfl
+    | char => rfl
+    | int w s => rfl
+    | _ => cases hPrim
+  have hNoDynArgs : tyListHasDynV2 [.ref .shared ty] = false := by
+    change (tyHasDynV2 ty || false) = false
+    rw [hNoDyn]; rfl
   have hInit : initStateV2 (stdlibProg (cloneScalarRefBody ty))
       { args := [.ptr pv], callerMem := cm } =
       .ok (stdlibState cm 0 0
         [.immediate none, .immediate (some (.ptr pv))]) :=
     stdlib_init_ok hCM rfl rfl rfl rfl rfl rfl hAllLocs hChkPtr hRefs hDisj
       hNoRawArgs rfl (by cases ty with | bool => rfl | char => rfl | int w s => rfl | _ => cases hPrim)
+      hNoDynArgs
   have hExec : PureStdlibResultV2 (cloneScalarRefBody ty)
       { args := [.ptr pv], callerMem := cm } v := by
     apply pureStdlibResultV2_of_runs hInit
@@ -576,7 +586,7 @@ theorem cloneScalarRef_exec {ty : MirTy} (cm : CallerMemory) (pv : PtrVal)
     apply runsV2_done (out := .returned ⟨v, cm⟩)
     · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl
         (cloneScalarRef_refsStay hPrim) (cloneScalarRef_refsValid hPrim)
-        (cloneScalarRef_spansDisj hPrim) hNoRawRet
+        (cloneScalarRef_spansDisj hPrim) hNoRawRet hNoDyn
     · rfl
   exact ⟨hExec, coreCall_scalarClone_eq hPrim hAid hLoad⟩
 

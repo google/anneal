@@ -511,7 +511,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
 description = "evalRvalueV2 .useRetag rejects invalid reference operands as UB"
 anchor = '''
-          if !refsValidInMem mem1 srcTy v then
+          if !(if !tyHasDynV2 srcTy then
+                refsValidInMem mem1 srcTy v
+               else
+                refsValidInMemWithVTables vtables mem1 srcTy v) then
             .error .undefined'''
 replacement = '''
           if false then
@@ -525,13 +528,13 @@ needs_wf_helper = false
 guard_id = "step_v2_fake_address_of_ref_validity"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "evalFakeAddressOfRvalueV2 enforces refValidInMem on reference base locals"
+description = "evalFakeAddressOfRvalueV2 enforces refValidInMemWithVTables on reference base locals"
 anchor = '''
           match readSlot with
           | .error k => .error k
           | .ok none => .error .undefined
           | .ok (some v) =>
-            match refValidInMem mem srcMut pt v with
+            match refValidInMemWithVTables vtables mem srcMut pt v with
             | .error k => .error k
             | .ok () => .ok (v, locals, mem)'''
 replacement = '''
@@ -949,6 +952,29 @@ sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_unsize_dyn_to_dyn_src_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .cast .unsize (&mut dyn -> &dyn) validates the source reference at srcMut before dstMut"
+anchor = """
+            match refValidInMemWithVTables vtables mem1 srcMut
+                (.dynTrait srcTid) (.dynPtr p vtId) with
+            | .error k => .error k
+            | .ok () =>
+              match refValidInMemWithVTables vtables mem1 dstMut
+                  (.dynTrait dstTid) (.dynPtr p vtId) with"""
+replacement = """
+            match Except.ok () with
+            | .error k => .error k
+            | .ok () =>
+              match refValidInMemWithVTables vtables mem1 dstMut
+                  (.dynTrait dstTid) (.dynPtr p vtId) with"""
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_unsize_dyn_to_dyn_src_mut"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_place_addr_raw_deref_no_ptr_or_heap_pointee"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
@@ -1144,5 +1170,41 @@ replacement = '''
             .error .unsupported'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_ptr_cast_str_to_slice_unsized_elem"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_unsize_raw_dyn_to_dyn_vtable"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .cast .unsize (*mut/*const dyn -> *const/*mut dyn) checks that vtId resolves to a vtable matching srcTid"
+anchor = """
+        | .rawPtr srcMut (.dynTrait srcTid),
+          .rawPtr dstMut (.dynTrait dstTid), .dynPtr p vtId =>
+          if !Nat.beq srcTid dstTid then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            match getElem? vtables vtId with
+            | none => .error .undefined
+            | some vt =>
+              if !Nat.beq vt.traitId srcTid then
+                .error .undefined
+              else
+                .ok (.dynPtr p vtId, locals1, mem1)"""
+replacement = """
+        | .rawPtr srcMut (.dynTrait srcTid),
+          .rawPtr dstMut (.dynTrait dstTid), .dynPtr p vtId =>
+          if !Nat.beq srcTid dstTid then
+            .error .unsupported
+          else if Mutability.beq srcMut .shared &&
+              Mutability.beq dstMut .mut then
+            .error .undefined
+          else
+            .ok (.dynPtr p vtId, locals1, mem1)"""
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_unsize_raw_dyn_to_dyn_vtable"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false

@@ -42,6 +42,8 @@ mod crate_scope_and_attributes;
 mod ctfe_and_consts;
 #[path = "ops/ctfe_audit_regressions.rs"]
 mod ctfe_audit_regressions;
+#[path = "ops/dyn_trait.rs"]
+mod dyn_trait;
 #[path = "ops/enums.rs"]
 mod enums;
 #[path = "ops/generics_and_mono.rs"]

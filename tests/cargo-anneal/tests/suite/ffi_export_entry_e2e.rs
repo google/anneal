@@ -596,7 +596,7 @@ private theorem copy_u32_wellFormed (q : Query)
                 | scalar sv => rfl
                 | bool _ | unit | char _ | ordering _ | tuple _ | enumVal _ _ | ptr _
                 | slicePtr _ _ | array _ | range _ _ | rangeTo _ | rangeFrom _ | bytes _
-                | vec _ _ _ | adtVal _ _ => cases hChk3
+                | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases hChk3
                 | optionVal o => cases o <;> cases hChk3
                 | boxPtr _ o => cases o <;> cases hChk3
               have hRuns :

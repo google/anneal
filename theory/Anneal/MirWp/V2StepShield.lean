@@ -135,7 +135,8 @@ theorem evalStepV2_stmt {p : Program} {body : Body} {bb : BasicBlock}
 which `evalStepV2` executes by pushing a callee frame (`evalCallV2` or
 `evalCallViaV2`) rather than through `evalTerminatorV2`. -/
 @[expose] def isCallTerminatorV2 : TerminatorKind → Bool
-  | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ => true
+  | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
+  | .vtableCall _ _ _ _ _ _ => true
   | _ => false
 
 /-- A single-frame state positioned just past the last statement of a block
@@ -165,6 +166,7 @@ theorem evalStepV2_term {p : Program} {body : Body} {bb : BasicBlock}
   | call _ _ _ _ _ => intro hNotCall; cases hNotCall
   | callNe _ _ _ _ _ => intro hNotCall; cases hNotCall
   | callVia _ _ _ _ _ _ => intro hNotCall; cases hNotCall
+  | vtableCall _ _ _ _ _ _ => intro hNotCall; cases hNotCall
   | _ => intro _; rfl
 
 /-- An `assign` to an unprojected local in an arbitrary frame `f`, split into
@@ -173,7 +175,7 @@ theorem evalStatementV2_assign_local_frame {body : Body} {f : FrameState}
     {l1 l2 : List LocalSlot} {cm : CallerMemory} {m m1 m2 : MemoryState}
     {lid : LocalId} {rv : Rvalue} {ty : MirTy} {v : Val}
     (hTy : placeStaticTyV2 body.locals ⟨lid, []⟩ = some ty)
-    (hRv : evalRvalueV2 body.locals f.locals m ty rv = .ok (v, l1, m1))
+    (hRv : evalRvalueV2 body.locals f.locals m ty rv body.vtables = .ok (v, l1, m1))
     (hW : writePlaceDestV2 l1 m1 (.local lid) ty v = .ok (l2, m2))
     (hHaz : checkAssignCopyHazardV2 body.locals f.locals m (.local lid) ty rv =
       .ok () := by rfl) :
@@ -198,7 +200,7 @@ theorem evalStatementV2_assign_local {body : Body} {defId : DefId} {b i : Nat}
     {l l1 l2 : List LocalSlot} {cm : CallerMemory} {m m1 m2 : MemoryState}
     {lid : LocalId} {rv : Rvalue} {ty : MirTy} {v : Val}
     (hTy : placeStaticTyV2 body.locals ⟨lid, []⟩ = some ty)
-    (hRv : evalRvalueV2 body.locals l m ty rv = .ok (v, l1, m1))
+    (hRv : evalRvalueV2 body.locals l m ty rv body.vtables = .ok (v, l1, m1))
     (hW : writePlaceDestV2 l1 m1 (.local lid) ty v = .ok (l2, m2))
     (hHaz : checkAssignCopyHazardV2 body.locals l m (.local lid) ty rv =
       .ok () := by rfl) :
@@ -211,15 +213,17 @@ immediate local evaluates to that reference. -/
 theorem evalRvalueV2_ref_deref_ok {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState} {lid : LocalId}
     {srcMut reqMut : Mutability} {pt : MirTy} {v : Val}
+    {vtables : List VTableDesc}
     (hTy : Trusted.MirSemantics.getElem? bodyLocals lid = some (.ref srcMut pt))
     (hSlot : Trusted.MirSemantics.getElem? locals lid =
       some (.immediate (some v)))
     (hMut : (Mutability.beq srcMut .shared &&
       Mutability.beq reqMut .mut) = false)
-    (hRef : refValidInMem mem reqMut pt v = .ok ()) :
+    (hRef : refValidInMem mem reqMut pt v = .ok ())
+    (hNoDyn : tyHasDynV2 pt = false := by rfl) :
     evalRvalueV2 bodyLocals locals mem (.ref reqMut pt)
-      (.ref reqMut ⟨lid, [.deref]⟩) = .ok (v, locals, mem) :=
-  evalRefRvalueV2_deref_ok hTy hSlot hMut hRef
+      (.ref reqMut ⟨lid, [.deref]⟩) vtables = .ok (v, locals, mem) :=
+  evalRefRvalueV2_deref_ok hTy hSlot hMut hRef hNoDyn
 
 /-- One `assign` step to an unprojected local. -/
 theorem evalStepV2_assign_local {p : Program} {body : Body} {bb : BasicBlock}
@@ -231,7 +235,7 @@ theorem evalStepV2_assign_local {p : Program} {body : Body} {bb : BasicBlock}
     (hStmt : Trusted.MirSemantics.getElem? bb.statements i =
       some (.assign ⟨lid, []⟩ rv))
     (hTy : placeStaticTyV2 body.locals ⟨lid, []⟩ = some ty)
-    (hRv : evalRvalueV2 body.locals l m ty rv = .ok (v, l1, m1))
+    (hRv : evalRvalueV2 body.locals l m ty rv body.vtables = .ok (v, l1, m1))
     (hW : writePlaceDestV2 l1 m1 (.local lid) ty v = .ok (l2, m2))
     (hHaz : checkAssignCopyHazardV2 body.locals l m (.local lid) ty rv =
       .ok () := by rfl) :
@@ -504,12 +508,13 @@ theorem evalStepV2_return_ok {p : Program} {body : Body} {bb : BasicBlock}
     (hStay : refsStayInCallerMem cm retTy retVal = true)
     (hValid : refsValidInMem m retTy retVal = true)
     (hDisj : spansPairwiseDisjoint (valueAccessSpans m retTy retVal) = true)
-    (hNoRaw : tyHasRawPtrV2 retTy = false := by rfl) :
+    (hNoRaw : tyHasRawPtrV2 retTy = false := by rfl)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
       .done (.returned ⟨retVal, extractReturnMemoryV2 cm m l⟩) :=
   (evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)).trans
     (evalTerminatorV2_return_ok hTerm hCleanup hRetTy hRetSlot hStay hValid
-      hDisj hNoRaw)
+      hDisj hNoRaw hNoDyn)
 
 /-- A single-frame `return` from `entryMemoryWithCaller cm` returns `cm`
 unchanged for any valid caller memory. -/
@@ -530,12 +535,13 @@ theorem evalStepV2_return_entry_ok {p : Program} {body : Body} {bb : BasicBlock}
     (hValid : refsValidInMem (entryMemoryWithCaller cm) retTy retVal = true)
     (hDisj : spansPairwiseDisjoint
       (valueAccessSpans (entryMemoryWithCaller cm) retTy retVal) = true)
-    (hNoRaw : tyHasRawPtrV2 retTy = false := by rfl) :
+    (hNoRaw : tyHasRawPtrV2 retTy = false := by rfl)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p
         (stateV2 (frameV2 defId b i l) cm (entryMemoryWithCaller cm)) =
       .done (.returned ⟨retVal, cm⟩) := by
   rw [evalStepV2_return_ok hBody hBB hStmt hEnd hTerm hCleanup hRetTy hRetSlot
-    hStay hValid hDisj hNoRaw,
+    hStay hValid hDisj hNoRaw hNoDyn,
     extractReturnMemoryV2_entryMemory, extractCallerMemory_entry cm hCM]
 
 /-- A `return` step whose return value passes an explicit non-escaping
@@ -556,12 +562,13 @@ theorem evalStepV2_return_ok_of_noRodata {p : Program} {body : Body}
     (hNoRodata : hasEscapingRodataPtr cm m retTy retVal = false)
     (hStay : refsStayInCallerMem cm retTy retVal = true)
     (hValid : refsValidInMem m retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (valueAccessSpans m retTy retVal) = true) :
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans m retTy retVal) = true)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
       .done (.returned ⟨retVal, extractReturnMemoryV2 cm m l⟩) :=
   (evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)).trans
     (evalTerminatorV2_return_ok_of_noRodata hTerm hCleanup hRetTy hRetSlot
-      hNoRodata hStay hValid hDisj)
+      hNoRodata hStay hValid hDisj hNoDyn)
 
 /-- Evaluate `TerminatorKind.return_` with an explicit return-memory equality
 `hRet : extractReturnMemoryV2 callerMem mem frame.locals = cm'`. -/
@@ -577,11 +584,12 @@ theorem evalTerminatorV2_return_ok_of_retMem {body : Body} {bb : BasicBlock}
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
     (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
-    (hRet : extractReturnMemoryV2 callerMem mem frame.locals = cm') :
+    (hRet : extractReturnMemoryV2 callerMem mem frame.locals = cm')
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
       .done (.returned ⟨retVal, cm'⟩) := by
   rw [evalTerminatorV2_return_ok_of_noRodata hTerm hCleanup hRetTy hRetSlot
-    hNoRodata hStay hValid hDisj, hRet]
+    hNoRodata hStay hValid hDisj hNoDyn, hRet]
 
 /-- Evaluate `TerminatorKind.return_` when every allocation id in `mem` already
 belongs to `callerMem.allocations`. -/
@@ -598,11 +606,12 @@ theorem evalTerminatorV2_return_ok_of_sub {body : Body} {bb : BasicBlock}
     (hValid : refsValidInMem mem retTy retVal = true)
     (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
     (hIds : ∀ a, a ∈ mem.allocations →
-      a.allocId ∈ allocIdsOf callerMem.allocations) :
+      a.allocId ∈ allocIdsOf callerMem.allocations)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
       .done (.returned ⟨retVal, extractCallerMemory callerMem mem⟩) :=
   evalTerminatorV2_return_ok_of_retMem hTerm hCleanup hRetTy hRetSlot hNoRodata
-    hStay hValid hDisj (extractReturnMemoryV2_of_sub _ hIds)
+    hStay hValid hDisj (extractReturnMemoryV2_of_sub _ hIds) hNoDyn
 
 /-- `getElem? xs xs.length = none` for any list `xs`. -/
 theorem getElem?_length_none {α : Type} :
@@ -643,6 +652,7 @@ theorem evalStepV2_term_single {p : Program} {s : State} {frame : FrameState}
   | call _ _ _ _ _ => intro h; cases h
   | callNe _ _ _ _ _ => intro h; cases h
   | callVia _ _ _ _ _ _ => intro h; cases h
+  | vtableCall _ _ _ _ _ _ => intro h; cases h
   | _ => intro _; rfl
 
 /-! ## Multi-Frame Steps, Calls, and Returns -/
@@ -676,7 +686,7 @@ theorem evalStepV2_assign_local_callers {p : Program} {body : Body}
     (hStmt : Trusted.MirSemantics.getElem? bb.statements f.stmtIdx =
       some (.assign ⟨lid, []⟩ rv))
     (hTy : placeStaticTyV2 body.locals ⟨lid, []⟩ = some ty)
-    (hRv : evalRvalueV2 body.locals f.locals m ty rv = .ok (v, l1, m1))
+    (hRv : evalRvalueV2 body.locals f.locals m ty rv body.vtables = .ok (v, l1, m1))
     (hW : writePlaceDestV2 l1 m1 (.local lid) ty v = .ok (l2, m2))
     (hHaz : checkAssignCopyHazardV2 body.locals f.locals m (.local lid) ty rv =
       .ok () := by rfl) :
@@ -813,7 +823,12 @@ theorem evalCallV2_ok_imm {p : Program} {body calleeBody : Body}
     (hInPlace : callInPlaceArgsV2 frame.locals args = false)
     (hDstMem : localIsIndirectV2 frame.locals dst.localId = false)
     (hLive : Trusted.MirSemantics.getElem? locals1 dst.localId =
-      some (.immediate v)) :
+      some (.immediate v))
+    (hNoDyn : tyListHasDynV2
+      ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = false :=
+        by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalCallV2 p body frame callers mem cm callee args dst (some t) u =
       .step {
         frames := { defId := callee, blockIdx := 0, stmtIdx := 0,
@@ -831,14 +846,17 @@ theorem evalCallV2_ok_imm {p : Program} {body calleeBody : Body}
       ite_bool_false hDstMem]
     rw [hDst, hCallee]
     dsimp only
-    rw [ite_bool_false (by rw [hAdm]; rfl), hRet]
+    rw [ite_bool_false (by
+      unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]
     dsimp only
     rw [ite_bool_false (by rw [hBeq]; rfl), hEval]
     dsimp only
     rw [hLive]
     dsimp only
     rw [hVals, ite_bool_false (by rw [hTyped, hChk]; rfl),
-      ite_bool_false (by rw [hRefs, hDisj]; rfl), hLocs]
+      ite_bool_false (by
+        rw [hNoDyn, ite_bool_true (rfl : (!false) = true),
+          ite_bool_true (rfl : (!false) = true), hRefs, hDisj]; rfl), hLocs]
 
 private theorem evalCorePanicAbort_ok {ps : PanicStrategy} {uw : UnwindAction}
     {cm : CallerMemory} {hLocal : Bool}
@@ -874,7 +892,9 @@ theorem evalTerminatorV2_coreCall_ok {body : Body} {bb : BasicBlock}
     (hWr : writePlaceV2 body.locals locals1 m2 dst dstTy resVal =
       .ok (locals2, m3))
     (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
-      by rfl) :
+      by rfl)
+    (hVTab : execCoreCallOpWithVTablesOutcome body.vtables m1 op typedArgs dstTy =
+      execCoreCallOpWithMemOutcome m1 op typedArgs dstTy := by rfl) :
     evalTerminatorV2 body bb f m cm ps hLocal oc =
       .step (stateV2 { f with
         blockIdx := target
@@ -890,14 +910,40 @@ theorem evalTerminatorV2_coreCall_ok {body : Body} {bb : BasicBlock}
   dsimp only
   let ⟨slot, hSlot, hNeDead⟩ := writePlaceV2_local_live hEmp hWr
   rw [hSlot]
-  cases slot with
-  | dead => exact False.elim (hNeDead rfl)
-  | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
-    dsimp only
-    rw [hCall]
+  have hBody : ∀ (out : CoreCallOutcome),
+      out = .ok resVal m2 →
+      (match out with
+       | .fault k => StepResult.fault k
+       | .panicked =>
+         evalCorePanicAbort ps uw (extractCallerMemory cm m1) hLocal
+       | .ok resVal mem2 =>
+         match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
+         | .error k => .fault k
+         | .ok (locals2, mem3) =>
+           jumpToBlock { f with locals := locals2 } mem3 cm target) =
+      .step (stateV2 { f with
+        blockIdx := target
+        stmtIdx := 0
+        locals := locals2 } cm m3) := by
+    intro out hOut
+    rw [hOut]
     dsimp only
     rw [hWr]
     rfl
+  cases slot with
+  | dead => exact False.elim (hNeDead rfl)
+  | immediate _ =>
+    dsimp only; apply hBody
+    cases op <;> first | exact hCall | exact hVTab.trans hCall
+  | indirect _ =>
+    dsimp only; apply hBody
+    cases op <;> first | exact hCall | exact hVTab.trans hCall
+  | partialTuple _ =>
+    dsimp only; apply hBody
+    cases op <;> first | exact hCall | exact hVTab.trans hCall
+  | movedEnumDiscr _ =>
+    dsimp only; apply hBody
+    cases op <;> first | exact hCall | exact hVTab.trans hCall
 
 /-- One `.coreCall` step in the active frame above arbitrary callers. -/
 theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
@@ -922,7 +968,9 @@ theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
     (hWr : writePlaceV2 body.locals locals1 m2 dst dstTy resVal =
       .ok (locals2, m3))
     (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
-      by rfl) :
+      by rfl)
+    (hVTab : execCoreCallOpWithVTablesOutcome body.vtables m1 op typedArgs dstTy =
+      execCoreCallOpWithMemOutcome m1 op typedArgs dstTy := by rfl) :
     evalStepV2 p (stackStateV2 (f :: callers) cm m) =
       .step (stackStateV2 ({ f with
         blockIdx := target
@@ -933,7 +981,7 @@ theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
   rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
   rw [ite_bool_true hLen, hTerm]
   dsimp only
-  rw [evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm]
+  rw [evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm hVTab]
   cases callers with
   | nil => rfl
   | cons _ _ => rfl
@@ -965,15 +1013,17 @@ theorem evalStepV2_coreCall_contract_ok {p : Program} {body : Body} {bb : BasicB
     (hAllocNone : execAllocCoreCallOutcome m1 op typedArgs dstTy = none :=
       by rfl)
     (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
-      by rfl) :
+      by rfl)
+    (hVTab : execCoreCallOpWithVTablesOutcome body.vtables m1 op typedArgs dstTy =
+      execCoreCallOpWithMemOutcome m1 op typedArgs dstTy := by rfl) :
     evalStepV2 p (stackStateV2 (f :: callers) cm m) =
       .step (stackStateV2 ({ f with
         blockIdx := target
         stmtIdx := 0
         locals := locals2 } :: callers) cm m3) :=
   evalStepV2_coreCall_ok hBody hBB hStmt hLen hTerm hEmp hDstTy hArgs
-    (by unfold execCoreCallOpWithMemOutcome; rw [hAllocNone]; exact hCall) hWr
-    hAdm
+    (by unfold execCoreCallOpWithMemOutcome; rw [hAllocNone]; exact hCall)
+    hWr hAdm hVTab
 
 /-- A `.coreCall` step whose outcome is `.panicked` aborts cleanly with
 caller memory when `panicStrategy = .abort` and no local panic handler exists.
@@ -1004,7 +1054,9 @@ theorem evalStepV2_coreCall_panicked {p : Program} {body : Body} {bb : BasicBloc
       | .cleanup _ => false
       | .continue_ | .unreachable | .terminate => true) uw = true)
     (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
-      by rfl) :
+      by rfl)
+    (hVTab : execCoreCallOpWithVTablesOutcome body.vtables m1 op typedArgs dstTy =
+      execCoreCallOpWithMemOutcome m1 op typedArgs dstTy := by rfl) :
     evalStepV2 p (stackStateV2 (f :: callers) cm m) =
       .done (.aborted (extractCallerMemory cm m1)) := by
   unfold evalStepV2
@@ -1018,16 +1070,45 @@ theorem evalStepV2_coreCall_panicked {p : Program} {body : Body} {bb : BasicBloc
   rw [hArgs]
   dsimp only
   rw [hLive]
+  have hBody : ∀ (out : CoreCallOutcome),
+      out = .panicked →
+      (match out with
+       | .fault k => StepResult.fault k
+       | .panicked =>
+         evalCorePanicAbort p.panicStrategy uw
+           (extractCallerMemory cm m1) p.hasLocalPanicHandler
+       | .ok resVal mem2 =>
+         match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
+         | .error k => .fault k
+         | .ok (locals2, mem3) =>
+           jumpToBlock { f with locals := locals2 } mem3 cm target) =
+      .done (.aborted (extractCallerMemory cm m1)) := by
+    intro out hOut
+    rw [hOut]
+    dsimp only
+    exact evalCorePanicAbort_ok hLocal hPs hUw
   cases slot with
   | dead => exact False.elim (hNeDead rfl)
-  | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
+  | immediate _ =>
     dsimp only
-    rw [hPan]
+    refine Eq.trans (congrArg (attachCallers callers) (hBody _ ?_)) ?_
+    · cases op <;> first | exact hPan | exact hVTab.trans hPan
+    · cases callers with | nil => rfl | cons _ _ => rfl
+  | indirect _ =>
     dsimp only
-    rw [evalCorePanicAbort_ok hLocal hPs hUw]
-    cases callers with
-    | nil => rfl
-    | cons _ _ => rfl
+    refine Eq.trans (congrArg (attachCallers callers) (hBody _ ?_)) ?_
+    · cases op <;> first | exact hPan | exact hVTab.trans hPan
+    · cases callers with | nil => rfl | cons _ _ => rfl
+  | partialTuple _ =>
+    dsimp only
+    refine Eq.trans (congrArg (attachCallers callers) (hBody _ ?_)) ?_
+    · cases op <;> first | exact hPan | exact hVTab.trans hPan
+    · cases callers with | nil => rfl | cons _ _ => rfl
+  | movedEnumDiscr _ =>
+    dsimp only
+    refine Eq.trans (congrArg (attachCallers callers) (hBody _ ?_)) ?_
+    · cases op <;> first | exact hPan | exact hVTab.trans hPan
+    · cases callers with | nil => rfl | cons _ _ => rfl
 
 /-- A diverging `.coreCall .panicAbort` step with valid `&str` message aborts
 cleanly under `--panic abort`. -/
@@ -1322,7 +1403,12 @@ theorem evalStepV2_call_ok_imm {p : Program} {body calleeBody : Body}
     (hLive : Trusted.MirSemantics.getElem? locals1 dst.localId =
       some (.immediate v))
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
-    (hDstMem : localIsIndirectV2 frame.locals dst.localId = false := by rfl) :
+    (hDstMem : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
+    (hNoDyn : tyListHasDynV2
+      ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = false :=
+        by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalStepV2 p (stackStateV2 (frame :: callers) cm mem) =
       .step (stackStateV2 ({
         defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -1331,7 +1417,7 @@ theorem evalStepV2_call_ok_imm {p : Program} {body calleeBody : Body}
   evalStepV2_call_callers hBody hBB hStmt hLen (.inl hT)
     (evalCallV2_ok_imm hDst hCallee hAdm hRet hBeq hEval hVals hTyped hChk
       hRefs hDisj hLocs (by cases u with | cleanup _ => cases hU | _ => rfl)
-      hMv hInPlace hDstMem hLive)
+      hMv hInPlace hDstMem hLive hNoDyn hVt)
 
 /-- Execute a single-step `.callNe` into an immediate destination local above
 arbitrary callers. -/
@@ -1372,7 +1458,12 @@ theorem evalStepV2_callNe_ok_imm {p : Program} {body calleeBody : Body}
     (hLive : Trusted.MirSemantics.getElem? locals1 dst.localId =
       some (.immediate v))
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
-    (hDstMem : localIsIndirectV2 frame.locals dst.localId = false := by rfl) :
+    (hDstMem : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
+    (hNoDyn : tyListHasDynV2
+      ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = false :=
+        by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalStepV2 p (stackStateV2 (frame :: callers) cm mem) =
       .step (stackStateV2 ({
         defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -1381,7 +1472,7 @@ theorem evalStepV2_callNe_ok_imm {p : Program} {body calleeBody : Body}
   evalStepV2_callNe_callers hBody hBB hStmt hLen hT
     (evalCallV2_ok_imm hDst hCallee hAdm hRet hBeq hEval hVals hTyped hChk
       hRefs hDisj hLocs (by cases u with | cleanup _ => cases hU | _ => rfl)
-      hMv hInPlace hDstMem hLive)
+      hMv hInPlace hDstMem hLive hNoDyn hVt)
 
 /-- A `.callVia` terminator in the active frame delegates to `evalCallViaV2`. -/
 theorem evalStepV2_callVia_callers {p : Program} {f : FrameState}
@@ -1440,7 +1531,9 @@ theorem evalCallViaV2_refPartialEq_ok {p : Program} {body calleeBody : Body}
       | .continue_ | .unreachable | .terminate => true) u = true)
     (hMv : moveDefinitelyDisjoint args dst = true)
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
-    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl) :
+    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.refPartialEq neg) callee args dst
         (some t) u =
       .step (stackStateV2 ({
@@ -1456,7 +1549,8 @@ theorem evalCallViaV2_refPartialEq_ok {p : Program} {body calleeBody : Body}
       ite_bool_false hIndDst]
     rw [hDst, hCallee]
     dsimp only
-    rw [ite_bool_false (by rw [hAdm]; rfl), hRet]
+    rw [ite_bool_false (by
+      unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]
     dsimp only
     rw [ite_bool_false (by rw [hArity]; rfl), hEval]
     dsimp only
@@ -1515,7 +1609,9 @@ theorem evalStepV2_callVia_refPartialEq_ok {p : Program} {body calleeBody : Body
       | .continue_ | .unreachable | .terminate => true) u = true)
     (hMv : moveDefinitelyDisjoint args dst = true)
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
-    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl) :
+    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalStepV2 p (stackStateV2 (frame :: callers) cm mem) =
       .step (stackStateV2 ({
         defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -1523,7 +1619,8 @@ theorem evalStepV2_callVia_refPartialEq_ok {p : Program} {body calleeBody : Body
       } :: { frame with locals := locals1 } :: callers) cm mem1) :=
   evalStepV2_callVia_callers hBody hBB hStmt hLen hT
     (evalCallViaV2_refPartialEq_ok hDst hCallee hAdm hRet hArity hEval hLive
-      hORefs hODisj hDeref hTyped hChk hRefs hDisj hLocs hU hMv hInPlace hIndDst)
+      hORefs hODisj hDeref hTyped hChk hRefs hDisj hLocs hU hMv hInPlace hIndDst
+      hVt)
 
 private theorem evalCallViaV2_boxClone_core {p : Program}
     {body calleeBody : Body} {frame : FrameState} {callers : List FrameState}
@@ -1571,7 +1668,9 @@ private theorem evalCallViaV2_boxClone_core {p : Program}
     (hLocs : initLocalsLoop calleeBody [.ptr b.ptr] 0 calleeBody.locals =
       calleeLocals)
     (hInPlace : callInPlaceArgsV2 frame.locals args = false)
-    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false) :
+    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.boxClone pointee) callee args
         dst (some t) u =
       .step (stackStateV2 ({
@@ -1587,7 +1686,8 @@ private theorem evalCallViaV2_boxClone_core {p : Program}
       ite_bool_false hIndDst]
     rw [hDst, hCallee]
     dsimp only
-    rw [ite_bool_false (by rw [hAdm]; rfl), hRet]
+    rw [ite_bool_false (by
+      unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]
     dsimp only
     rw [ite_bool_false hTys, hLay, hEval]
     dsimp only
@@ -1674,7 +1774,9 @@ theorem evalCallViaV2_boxClone_ok {p : Program} {body calleeBody : Body}
     (hLocs : initLocalsLoop calleeBody [.ptr b.ptr] 0 calleeBody.locals =
       calleeLocals)
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
-    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl) :
+    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.boxClone pointee) callee args
         dst (some t) u =
       .step (stackStateV2 ({
@@ -1683,7 +1785,7 @@ theorem evalCallViaV2_boxClone_ok {p : Program} {body calleeBody : Body}
       } :: { frame with locals := locals2 } :: callers) cm mem3) :=
   evalCallViaV2_boxClone_core hU hMv hDst hCallee hAdm hRet hTys hLay hEval hLive
     hNeDead hRefs hDisj hBeqP hRead hLen (by rw [ite_bool_false hSz]; exact hAlloc)
-    hWp hTyped hChk hRefs2 hDisj2 hLocs hInPlace hIndDst
+    hWp hTyped hChk hRefs2 hDisj2 hLocs hInPlace hIndDst hVt
 
 /-- Execute `evalCallViaV2` for a zero-sized `.boxClone pointee` call. -/
 theorem evalCallViaV2_boxClone_zst_ok {p : Program} {body calleeBody : Body}
@@ -1731,7 +1833,9 @@ theorem evalCallViaV2_boxClone_zst_ok {p : Program} {body calleeBody : Body}
     (hLocs : initLocalsLoop calleeBody [.ptr b.ptr] 0 calleeBody.locals =
       calleeLocals)
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
-    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl) :
+    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.boxClone pointee) callee args
         dst (some t) u =
       .step (stackStateV2 ({
@@ -1740,7 +1844,7 @@ theorem evalCallViaV2_boxClone_zst_ok {p : Program} {body calleeBody : Body}
       } :: { frame with locals := locals2 } :: callers) cm mem3) :=
   evalCallViaV2_boxClone_core hU hMv hDst hCallee hAdm hRet hTys hLay hEval hLive
     hNeDead hRefs hDisj hBeqP hRead hLen (by rw [ite_bool_true hSz]) hWp hTyped
-    hChk hRefs2 hDisj2 hLocs hInPlace hIndDst
+    hChk hRefs2 hDisj2 hLocs hInPlace hIndDst hVt
 
 /-- One sized non-ZST `.callVia (.boxClone pointee)` step in the active frame
 above arbitrary callers. -/
@@ -1796,7 +1900,9 @@ theorem evalStepV2_callVia_boxClone_ok {p : Program} {body calleeBody : Body}
     (hLocs : initLocalsLoop calleeBody [.ptr b.ptr] 0 calleeBody.locals =
       calleeLocals)
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
-    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl) :
+    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalStepV2 p (stackStateV2 (frame :: callers) cm mem) =
       .step (stackStateV2 ({
         defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -1805,7 +1911,7 @@ theorem evalStepV2_callVia_boxClone_ok {p : Program} {body calleeBody : Body}
   evalStepV2_callVia_callers hBody hBB hStmt hLenStmt hT
     (evalCallViaV2_boxClone_ok hU hMv hDst hCallee hAdm hRet hTys hLay hEval
       hLive hNeDead hRefs hDisj hBeqP hRead hLen hSz hAlloc hWp hTyped hChk
-      hRefs2 hDisj2 hLocs hInPlace hIndDst)
+      hRefs2 hDisj2 hLocs hInPlace hIndDst hVt)
 
 /-- One zero-sized `.callVia (.boxClone pointee)` step in the active frame
 above arbitrary callers. -/
@@ -1860,7 +1966,9 @@ theorem evalStepV2_callVia_boxClone_zst_ok {p : Program}
     (hLocs : initLocalsLoop calleeBody [.ptr b.ptr] 0 calleeBody.locals =
       calleeLocals)
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
-    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl) :
+    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalStepV2 p (stackStateV2 (frame :: callers) cm mem) =
       .step (stackStateV2 ({
         defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -1869,7 +1977,7 @@ theorem evalStepV2_callVia_boxClone_zst_ok {p : Program}
   evalStepV2_callVia_callers hBody hBB hStmt hLenStmt hT
     (evalCallViaV2_boxClone_zst_ok hU hMv hDst hCallee hAdm hRet hTys hLay hEval
       hLive hNeDead hRefs hDisj hBeqP hRead hLen hSz hWp hTyped hChk hRefs2 hDisj2
-      hLocs hInPlace hIndDst)
+      hLocs hInPlace hIndDst hVt)
 
 private theorem evalReturnToCallerV2_write_base {p : Program}
     {body callerBody : Body} {bb callerBb : BasicBlock}
@@ -1902,7 +2010,8 @@ private theorem evalReturnToCallerV2_write_base {p : Program}
     (hCallerLen : Nat.beq caller.stmtIdx callerBb.statements.length = true)
     (hDstEmp : dst.projection.isEmpty = true)
     (hWr : writePlaceV2 callerBody.locals caller.locals m1 dst dstTy resVal =
-      .ok (locals2, m2)) :
+      .ok (locals2, m2))
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalReturnToCallerV2 p body bb f caller rest m cm =
       .step (stackStateV2 ({
         caller with blockIdx := t, stmtIdx := 0, locals := locals2
@@ -1914,7 +2023,9 @@ private theorem evalReturnToCallerV2_write_base {p : Program}
   dsimp only
   rw [hDealloc]
   dsimp only
-  rw [ite_bool_false (by rw [hRefs, hDisj]; rfl), hRetDst, hRetTgt]
+  rw [ite_bool_false (by
+    rw [hNoDyn, ite_bool_true (rfl : (!false) = true),
+      ite_bool_true (rfl : (!false) = true), hRefs, hDisj]; rfl), hRetDst, hRetTgt]
   dsimp only
   rw [hCB]
   dsimp only
@@ -1958,7 +2069,8 @@ private theorem evalReturnToCallerV2_boxClone_step {p : Program}
     (hCB : activeFrameBody p caller = some callerBody)
     (hCBB : Trusted.MirSemantics.getElem? callerBody.basicBlocks
       caller.blockIdx = some callerBb)
-    (hTerm : callerBb.terminator = .callVia (.boxClone pointee) c as d tt uu) :
+    (hTerm : callerBb.terminator = .callVia (.boxClone pointee) c as d tt uu)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalReturnToCallerV2 p body bb f caller rest m cm =
       storeBoxCloneResultV2 callerBb caller rest m1 cm dst t pointee retVal := by
   unfold evalReturnToCallerV2
@@ -1968,7 +2080,9 @@ private theorem evalReturnToCallerV2_boxClone_step {p : Program}
   dsimp only
   rw [hDealloc]
   dsimp only
-  rw [ite_bool_false (by rw [hRefs, hDisj]; rfl), hRetDst, hRetTgt]
+  rw [ite_bool_false (by
+    rw [hNoDyn, ite_bool_true (rfl : (!false) = true),
+      ite_bool_true (rfl : (!false) = true), hRefs, hDisj]; rfl), hRetDst, hRetTgt]
   dsimp only
   rw [hCB]
   dsimp only
@@ -2001,14 +2115,15 @@ theorem evalReturnToCallerV2_call_ok {p : Program} {body callerBody : Body}
     (hCallerLen : Nat.beq caller.stmtIdx callerBb.statements.length = true)
     (hDstEmp : dst.projection.isEmpty = true)
     (hWr : writePlaceV2 callerBody.locals caller.locals m1 dst dstTy retVal =
-      .ok (locals2, m2)) :
+      .ok (locals2, m2))
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalReturnToCallerV2 p body bb f caller rest m cm =
       .step (stackStateV2 ({
         caller with blockIdx := t, stmtIdx := 0, locals := locals2
       } :: rest) cm m2) :=
   evalReturnToCallerV2_write_base hClean hRetTy hRetSlot hDealloc hRefs hDisj
     hRetDst hRetTgt hCB hCBB (.inl ⟨c, as, d, tt, uu, hTerm, rfl⟩)
-    hDstTy hCallerLen hDstEmp hWr
+    hDstTy hCallerLen hDstEmp hWr hNoDyn
 
 /-- Single small step returning from a direct `.call` callee frame into its
 caller. -/
@@ -2041,14 +2156,15 @@ theorem evalStepV2_return_call_ok {p : Program} {body callerBody : Body}
     (hCallerLen : Nat.beq caller.stmtIdx callerBb.statements.length = true)
     (hDstEmp : dst.projection.isEmpty = true)
     (hWr : writePlaceV2 callerBody.locals caller.locals m1 dst dstTy retVal =
-      .ok (locals2, m2)) :
+      .ok (locals2, m2))
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stackStateV2 (f :: caller :: rest) cm m) =
       .step (stackStateV2 ({
         caller with blockIdx := t, stmtIdx := 0, locals := locals2
       } :: rest) cm m2) :=
   evalStepV2_return_caller hBody hBB hStmt hEnd hT
     (evalReturnToCallerV2_call_ok hClean hRetTy hRetSlot hDealloc hRefs hDisj
-      hRetDst hRetTgt hCB hCBB hTerm hDstTy hCallerLen hDstEmp hWr)
+      hRetDst hRetTgt hCB hCBB hTerm hDstTy hCallerLen hDstEmp hWr hNoDyn)
 
 /-- Return from a `.callNe` callee frame into its caller, negating the boolean
 return value `!b`. -/
@@ -2076,14 +2192,15 @@ theorem evalReturnToCallerV2_callNe_ok {p : Program} {body callerBody : Body}
     (hCallerLen : Nat.beq caller.stmtIdx callerBb.statements.length = true)
     (hDstEmp : dst.projection.isEmpty = true)
     (hWr : writePlaceV2 callerBody.locals caller.locals m1 dst dstTy (.bool !b) =
-      .ok (locals2, m2)) :
+      .ok (locals2, m2))
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalReturnToCallerV2 p body bb f caller rest m cm =
       .step (stackStateV2 ({
         caller with blockIdx := t, stmtIdx := 0, locals := locals2
       } :: rest) cm m2) :=
   evalReturnToCallerV2_write_base hClean hRetTy hRetSlot hDealloc hRefs hDisj
     hRetDst hRetTgt hCB hCBB (.inr (.inl ⟨c, as, d, tt, uu, b, hTerm, rfl, rfl⟩))
-    hDstTy hCallerLen hDstEmp hWr
+    hDstTy hCallerLen hDstEmp hWr hNoDyn
 
 /-- Single small step returning from a `.callNe` callee frame into its caller,
 negating the boolean return value `!b`. -/
@@ -2116,14 +2233,15 @@ theorem evalStepV2_return_callNe_ok {p : Program} {body callerBody : Body}
     (hCallerLen : Nat.beq caller.stmtIdx callerBb.statements.length = true)
     (hDstEmp : dst.projection.isEmpty = true)
     (hWr : writePlaceV2 callerBody.locals caller.locals m1 dst dstTy (.bool !b) =
-      .ok (locals2, m2)) :
+      .ok (locals2, m2))
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stackStateV2 (f :: caller :: rest) cm m) =
       .step (stackStateV2 ({
         caller with blockIdx := t, stmtIdx := 0, locals := locals2
       } :: rest) cm m2) :=
   evalStepV2_return_caller hBody hBB hStmt hEnd hT
     (evalReturnToCallerV2_callNe_ok hClean hRetTy hRetSlot hDealloc hRefs hDisj
-      hRetDst hRetTgt hCB hCBB hTerm hDstTy hCallerLen hDstEmp hWr)
+      hRetDst hRetTgt hCB hCBB hTerm hDstTy hCallerLen hDstEmp hWr hNoDyn)
 
 /-- Return from a `.callVia (.refPartialEq neg)` callee frame into its caller.
 -/
@@ -2152,7 +2270,8 @@ theorem evalReturnToCallerV2_callVia_refPartialEq_ok {p : Program}
     (hCallerLen : Nat.beq caller.stmtIdx callerBb.statements.length = true)
     (hDstEmp : dst.projection.isEmpty = true)
     (hWr : writePlaceV2 callerBody.locals caller.locals m1 dst dstTy
-      (.bool (if neg then !b else b)) = .ok (locals2, m2)) :
+      (.bool (if neg then !b else b)) = .ok (locals2, m2))
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalReturnToCallerV2 p body bb f caller rest m cm =
       .step (stackStateV2 ({
         caller with blockIdx := t, stmtIdx := 0, locals := locals2
@@ -2160,7 +2279,7 @@ theorem evalReturnToCallerV2_callVia_refPartialEq_ok {p : Program}
   evalReturnToCallerV2_write_base hClean hRetTy hRetSlot hDealloc hRefs hDisj
     hRetDst hRetTgt hCB hCBB
     (.inr (.inr ⟨neg, c, as, d, tt, uu, b, hTerm, rfl, rfl⟩))
-    hDstTy hCallerLen hDstEmp hWr
+    hDstTy hCallerLen hDstEmp hWr hNoDyn
 
 /-- Single small step returning from a `.callVia (.refPartialEq neg)` callee
 frame into its caller. -/
@@ -2194,14 +2313,15 @@ theorem evalStepV2_return_callVia_refPartialEq_ok {p : Program}
     (hCallerLen : Nat.beq caller.stmtIdx callerBb.statements.length = true)
     (hDstEmp : dst.projection.isEmpty = true)
     (hWr : writePlaceV2 callerBody.locals caller.locals m1 dst dstTy
-      (.bool (if neg then !b else b)) = .ok (locals2, m2)) :
+      (.bool (if neg then !b else b)) = .ok (locals2, m2))
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stackStateV2 (f :: caller :: rest) cm m) =
       .step (stackStateV2 ({
         caller with blockIdx := t, stmtIdx := 0, locals := locals2
       } :: rest) cm m2) :=
   evalStepV2_return_caller hBody hBB hStmt hEnd hT
     (evalReturnToCallerV2_callVia_refPartialEq_ok hClean hRetTy hRetSlot hDealloc
-      hRefs hDisj hRetDst hRetTgt hCB hCBB hTerm hDstTy hCallerLen hDstEmp hWr)
+      hRefs hDisj hRetDst hRetTgt hCB hCBB hTerm hDstTy hCallerLen hDstEmp hWr hNoDyn)
 
 /-- Return from a non-ZST `.callVia (.boxClone pointee)` callee frame into its
 caller, encoding and storing `retVal` into the box allocated in `dst`. -/
@@ -2235,12 +2355,13 @@ theorem evalReturnToCallerV2_callVia_boxClone_ok {p : Program}
     (hAid : pB.allocId = some aid)
     (hEnc : encodeValV2 profileV2TargetEndian pointee retVal = .ok bytes)
     (hWr : writeBytes m1 ⟨aid, pB.offsetBytes.toNat⟩ lay.alignLog2 bytes =
-      .ok m2) :
+      .ok m2)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalReturnToCallerV2 p body bb f caller rest m cm =
       .step (stackStateV2 ({ caller with blockIdx := t, stmtIdx := 0 } :: rest)
         cm m2) := by
   rw [evalReturnToCallerV2_boxClone_step hClean hRetTy hRetSlot hDealloc hRefs
-    hDisj hRetDst hRetTgt hCB hCBB hTerm]
+    hDisj hRetDst hRetTgt hCB hCBB hTerm hNoDyn]
   unfold storeBoxCloneResultV2
   rw [ite_bool_false hIdx]
   dsimp only
@@ -2279,12 +2400,13 @@ theorem evalReturnToCallerV2_callVia_boxClone_zst_ok {p : Program}
     (hSlot : Trusted.MirSemantics.getElem? caller.locals dst.localId =
       some (.immediate (some (.boxPtr pB none))))
     (hLay : layoutOfTyV2 pointee = some lay)
-    (hSz : Nat.beq lay.size 0 = true) :
+    (hSz : Nat.beq lay.size 0 = true)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalReturnToCallerV2 p body bb f caller rest m cm =
       .step (stackStateV2 ({ caller with blockIdx := t, stmtIdx := 0 } :: rest)
         cm m1) := by
   rw [evalReturnToCallerV2_boxClone_step hClean hRetTy hRetSlot hDealloc hRefs
-    hDisj hRetDst hRetTgt hCB hCBB hTerm]
+    hDisj hRetDst hRetTgt hCB hCBB hTerm hNoDyn]
   unfold storeBoxCloneResultV2
   rw [ite_bool_false hIdx]
   dsimp only
@@ -2331,14 +2453,15 @@ theorem evalStepV2_return_callVia_boxClone_ok {p : Program}
     (hAid : pB.allocId = some aid)
     (hEnc : encodeValV2 profileV2TargetEndian pointee retVal = .ok bytes)
     (hWr : writeBytes m1 ⟨aid, pB.offsetBytes.toNat⟩ lay.alignLog2 bytes =
-      .ok m2) :
+      .ok m2)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stackStateV2 (f :: caller :: rest) cm m) =
       .step (stackStateV2 ({ caller with blockIdx := t, stmtIdx := 0 } :: rest)
         cm m2) :=
   evalStepV2_return_caller hBody hBB hStmt hEnd hT
     (evalReturnToCallerV2_callVia_boxClone_ok hClean hRetTy hRetSlot hDealloc
       hRefs hDisj hRetDst hRetTgt hCB hCBB hTerm hIdx hSlot hLay hSz hAid hEnc
-      hWr)
+      hWr hNoDyn)
 
 /-- Single small step returning from a ZST `.callVia (.boxClone pointee)`
 callee frame into its caller. -/
@@ -2372,13 +2495,14 @@ theorem evalStepV2_return_callVia_boxClone_zst_ok {p : Program}
     (hSlot : Trusted.MirSemantics.getElem? caller.locals dst.localId =
       some (.immediate (some (.boxPtr pB none))))
     (hLay : layoutOfTyV2 pointee = some lay)
-    (hSz : Nat.beq lay.size 0 = true) :
+    (hSz : Nat.beq lay.size 0 = true)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p (stackStateV2 (f :: caller :: rest) cm m) =
       .step (stackStateV2 ({ caller with blockIdx := t, stmtIdx := 0 } :: rest)
         cm m1) :=
   evalStepV2_return_caller hBody hBB hStmt hEnd hT
     (evalReturnToCallerV2_callVia_boxClone_zst_ok hClean hRetTy hRetSlot hDealloc
-      hRefs hDisj hRetDst hRetTgt hCB hCBB hTerm hIdx hSlot hLay hSz)
+      hRefs hDisj hRetDst hRetTgt hCB hCBB hTerm hIdx hSlot hLay hSz hNoDyn)
 
 /-! ## Runs -/
 

@@ -251,7 +251,7 @@ theorem split_at_shared_correct (q : Query)
         dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
             List.nil_append, entryProgForBody, Captured.program, Captured.body_0,
           evalStatementV2, resolvePlaceDestV2, placeStaticTyV2, evalRvalueV2,
-          evalRefRvalueV2, writePlaceDestV2, checkValV2,
+          evalRefRvalueV2, refValidInMemWithVTables, writePlaceDestV2, checkValV2,
           Trusted.MirSemantics.getElem?, Trusted.MirSemantics.setElem?]
         rw [hRefValid0]
         rfl)
@@ -283,7 +283,7 @@ theorem split_at_shared_correct (q : Query)
       apply execOutcomeStateV2_step (by
         dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
             List.nil_append, entryProgForBody, Captured.program, Captured.body_0,
-          evalTerminatorV2, evalArgOperandsV2, evalOperandToSlotV2,
+          evalTerminatorV2, execCoreCallOpWithVTablesOutcome, evalArgOperandsV2, evalOperandToSlotV2,
           Trusted.MirSemantics.getElem?]
         rw [readPlaceV2_move_local (by rfl) (by rfl) (by rfl) (by rfl)]
         dsimp only
@@ -300,7 +300,7 @@ theorem split_at_shared_correct (q : Query)
         dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
             List.nil_append, entryProgForBody, Captured.program, Captured.body_0,
           evalStatementV2, resolvePlaceDestV2, placeStaticTyV2, evalRvalueV2,
-          evalRefRvalueV2, writePlaceDestV2, checkValV2,
+          evalRefRvalueV2, refValidInMemWithVTables, writePlaceDestV2, checkValV2,
           Trusted.MirSemantics.getElem?, Trusted.MirSemantics.setElem?]
         rw [hRefValidL]
         rfl)
@@ -315,7 +315,7 @@ theorem split_at_shared_correct (q : Query)
         dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
             List.nil_append, entryProgForBody, Captured.program, Captured.body_0,
           evalStatementV2, resolvePlaceDestV2, placeStaticTyV2, evalRvalueV2,
-          evalRefRvalueV2, writePlaceDestV2, checkValV2,
+          evalRefRvalueV2, refValidInMemWithVTables, writePlaceDestV2, checkValV2,
           Trusted.MirSemantics.getElem?, Trusted.MirSemantics.setElem?]
         rw [hRefValid0]
         rfl)
@@ -347,7 +347,7 @@ theorem split_at_shared_correct (q : Query)
       apply execOutcomeStateV2_step (by
         dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
             List.nil_append, entryProgForBody, Captured.program, Captured.body_0,
-          evalTerminatorV2, evalArgOperandsV2, evalOperandToSlotV2,
+          evalTerminatorV2, execCoreCallOpWithVTablesOutcome, evalArgOperandsV2, evalOperandToSlotV2,
           Trusted.MirSemantics.getElem?]
         rw [readPlaceV2_move_local (by rfl) (by rfl) (by rfl) (by rfl)]
         dsimp only

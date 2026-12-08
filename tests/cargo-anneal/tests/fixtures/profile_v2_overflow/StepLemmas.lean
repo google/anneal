@@ -42,14 +42,18 @@ theorem initStateV2_ok {p : Program} {body : Body} {args : List Val}
     (hLocs : body.locals.all isSupportedV2LocalTy = true)
     (hValid : ValidEntryArgsV2 body ⟨args, cm⟩)
     (hAct : assertConditionTypesValid body = true := by decide)
-    (hNotExt : body.isExternal = false := by rfl) :
+    (hNotExt : body.isExternal = false := by rfl)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && body.vtables.isEmpty) ||
+      vtableDescListBeq body.vtables p.vtables) = true := by rfl) :
     initStateV2 p ⟨args, cm⟩ = .ok (stateV2 (frameV2 p.entryDefId 0 0
       (initLocalsLoop body args 0 body.locals)) cm
       (entryMemoryForArgsV2 cm ((body.locals.drop 1).take body.argumentCount)
         args)) := by
   let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   exact Anneal.MirWp.initStateV2_ok_of hPW hPV hCM hEntry hNonEmpty hArgLt
-    hSto hDiscr hCast hAct hLocs hArgs hRefs hDisj hNotExt
+    hSto hDiscr hCast hAct hLocs hArgs hRefs hDisj hNotExt hNoDyn hVt
 
 /-! ## `u8` values -/
 

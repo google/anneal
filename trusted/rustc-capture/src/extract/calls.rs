@@ -16,6 +16,7 @@ mod partial_eq_ord;
 mod sysroot_num;
 mod sysroot_traits;
 
+use rustc_abi::ExternAbi;
 use rustc_hir::def::DefKind;
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
 use rustc_middle::mir;
@@ -374,6 +375,17 @@ pub(super) fn terminator<'tcx>(
                     target: Some(target_bb.as_u32()),
                     unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
                 }
+            } else if let Some((trait_id, slot_idx)) =
+                virtual_trait_call(tcx, typing_env, callee_did, generic_args)?
+            {
+                RawTerminator::Resolved(ir::Terminator::VtableCall {
+                    trait_id,
+                    slot_idx,
+                    args,
+                    dst: local(destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                })
             } else if let Some(path) = core_or_alloc_def_path(tcx, callee_did) {
                 // `core_or_alloc_def_path` pins the callee to the authenticated
                 // sysroot `core` or `alloc`, so neither a crate-local
@@ -574,4 +586,91 @@ pub(super) fn local_trait_impl_callee<'tcx>(
         ));
     }
     Ok(Some(LocalCallTarget::Def(local)))
+}
+
+/// Resolve a trait method call that dispatches dynamically through a
+/// `&dyn Trait` / `&mut dyn Trait` vtable, returning
+/// `Some((trait_id, slot_idx))` when `Instance::try_resolve` yields
+/// `InstanceKind::Virtual(trait_item_id, slot_idx)`.
+///
+/// Upstream `InstanceKind::Virtual(DefId, usize)` models "Dynamic dispatch to
+/// `<dyn Trait as Trait>::fn`" ("Calls to `Virtual` instances must be
+/// codegen'd as virtual calls through the vtable"), where `slot_idx` equals
+/// `tcx.first_method_vtable_slot(trait_ref) + offset` and indexes directly
+/// into the full `tcx.vtable_entries(trait_ref)` slice, including the leading
+/// `COMMON_VTABLE_ENTRIES` (`MetadataDropInPlace`, `MetadataSize`,
+/// `MetadataAlign` at slots `0`, `1`, `2`), as interpreted in
+/// `rustc_const_eval` (`vtable_entries.get(idx)` yielding
+/// `ty::VtblEntry::Method(fn_inst)`).
+///
+/// Refuses non-local, non-method, generic (non-lifetime), `#[track_caller]`,
+/// unnormalizable, `unsafe`, variadic, or non-Rust-ABI virtual calls before
+/// emitting `slot_idx`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L109-L117
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/vtable.rs#L45-L51
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ty_utils/src/instance.rs#L251-L260
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/call.rs#L695-L750
+fn virtual_trait_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<(u32, usize)>> {
+    let resolved = match ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args) {
+        Ok(Some(ty::Instance {
+            def: ty::InstanceKind::Virtual(trait_item_id, slot_idx),
+            args: rcvr_args,
+        })) => (trait_item_id, slot_idx, rcvr_args),
+        _ => return Ok(None),
+    };
+    let (trait_item_id, slot_idx, rcvr_args) = resolved;
+    let path = canonical_def_path(tcx, trait_item_id);
+    if !trait_item_id.is_local() {
+        return Err(format!("non-local virtual trait call `{path}` is unsupported"));
+    }
+    if !matches!(tcx.def_kind(trait_item_id), DefKind::AssocFn) {
+        return Err(format!("virtual call to non-method `{path}` is unsupported"));
+    }
+    let gens = tcx.generics_of(trait_item_id);
+    if gens
+        .own_params
+        .iter()
+        .any(|p| !matches!(p.kind, ty::GenericParamDefKind::Lifetime))
+    {
+        return Err(format!(
+            "virtual call to generic trait method `{path}` is unsupported"
+        ));
+    }
+    if ctfe::def_requires_caller_location(tcx, def_id)
+        || ctfe::def_requires_caller_location(tcx, trait_item_id)
+        || tcx
+            .codegen_fn_attrs(trait_item_id)
+            .flags
+            .contains(CodegenFnAttrFlags::TRACK_CALLER)
+    {
+        return Err(format!(
+            "virtual call to #[track_caller] trait method `{path}` is unsupported"
+        ));
+    }
+    let bound_sig = tcx.fn_sig(trait_item_id).instantiate(tcx, rcvr_args);
+    let Ok(norm_sig) = tcx.try_normalize_erasing_regions(typing_env, bound_sig) else {
+        return Err(format!(
+            "failed to normalize virtual trait method signature `{path}`"
+        ));
+    };
+    let sig = tcx.instantiate_bound_regions_with_erased(norm_sig);
+    if sig.abi() != ExternAbi::Rust || sig.c_variadic() || sig.safety().is_unsafe() {
+        return Err(format!(
+            "unsafe, variadic, or non-Rust ABI virtual trait method `{path}` is unsupported"
+        ));
+    }
+    let Some(self_ty) = rcvr_args.first().and_then(|a| a.as_type()) else {
+        return Err(format!("missing virtual receiver type for `{path}`"));
+    };
+    let ir::Ty::DynTrait { trait_id } = ty(tcx, self_ty)? else {
+        return Err(format!(
+            "virtual receiver {self_ty:?} is not dyn Trait in `{path}`"
+        ));
+    };
+    Ok(Some((trait_id, slot_idx)))
 }

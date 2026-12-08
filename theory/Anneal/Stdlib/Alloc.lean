@@ -482,7 +482,8 @@ theorem boxAsRefNoDrop_exec_sized (cm : CallerMemory) (pt : MirTy) (p : PtrVal)
       (.ptr p) = true)
     (hRetDisj : spansPairwiseDisjoint
       (valueAccessSpans (entryMemoryWithCaller cm) (.ref .shared pt)
-        (.ptr p)) = true) :
+        (.ptr p)) = true)
+    (hNoDyn : tyHasDynV2 pt = false := by rfl) :
     PureStdlibResultV2 (boxAsRefNoDropBody pt)
       { args := [.boxPtr p none], callerMem := cm } (.ptr p) := by
   have hSuppBox : isSupportedV2LocalTy (.box pt) = true :=
@@ -512,6 +513,7 @@ theorem boxAsRefNoDrop_exec_sized (cm : CallerMemory) (pt : MirTy) (p : PtrVal)
     stdlib_init_ok hCM
       rfl rfl rfl rfl (box_castTypesValid pt) rfl
       hLocs hChkArgs hRefsList hBoxDisj hNoRawList rfl rfl
+      (by change (tyHasDynV2 pt || false) = false; rw [hNoDyn]; rfl)
   apply pureStdlibResultV2_of_runs hInit
   have hRv : evalRvalueV2 (boxAsRefNoDropBody pt).locals
       [.immediate none, .immediate (some (.boxPtr p none))]
@@ -556,7 +558,7 @@ theorem boxAsRefNoDrop_exec_sized (cm : CallerMemory) (pt : MirTy) (p : PtrVal)
       (stdlib_writePlaceDestV2_local_imm hChkRet rfl rfl) hHaz
   apply runsV2_done (out := .returned ⟨.ptr p, cm⟩)
   · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl
-      hStay hRetRef hRetDisj rfl
+      hStay hRetRef hRetDisj rfl hNoDyn
   · rfl
 
 /-- `boxAsRefNoDropBody (.slice elem)` on `Box<[elem]>` (`hElem` required by
@@ -582,7 +584,8 @@ theorem boxAsRefNoDrop_exec_slice (cm : CallerMemory) (elem : MirTy) (p : PtrVal
       (.ref .shared (.slice elem)) (.slicePtr p len) = true)
     (hRetDisj : spansPairwiseDisjoint
       (valueAccessSpans (entryMemoryWithCaller cm) (.ref .shared (.slice elem))
-        (.slicePtr p len)) = true) :
+        (.slicePtr p len)) = true)
+    (hNoDyn : tyHasDynV2 elem = false := by rfl) :
     PureStdlibResultV2 (boxAsRefNoDropBody (.slice elem))
       { args := [.boxPtr p (some len)], callerMem := cm }
       (.slicePtr p len) := by
@@ -620,6 +623,7 @@ theorem boxAsRefNoDrop_exec_slice (cm : CallerMemory) (elem : MirTy) (p : PtrVal
     stdlib_init_ok hCM
       rfl rfl rfl rfl (box_castTypesValid (.slice elem)) rfl
       hLocs hChkArgs hRefsList hBoxDisj hNoRawList rfl rfl
+      (by change (tyHasDynV2 elem || false) = false; rw [hNoDyn]; rfl)
   apply pureStdlibResultV2_of_runs hInit
   have hRv : evalRvalueV2 (boxAsRefNoDropBody (.slice elem)).locals
       [.immediate none, .immediate (some (.boxPtr p (some len)))]
@@ -669,7 +673,7 @@ theorem boxAsRefNoDrop_exec_slice (cm : CallerMemory) (elem : MirTy) (p : PtrVal
       (stdlib_writePlaceDestV2_local_imm hChkRet rfl rfl) hHaz
   apply runsV2_done (out := .returned ⟨.slicePtr p len, cm⟩)
   · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl
-      hStay hRetRef hRetDisj rfl
+      hStay hRetRef hRetDisj rfl hNoDyn
   · rfl
 
 private theorem evalRvalueV2_deref_ref_u8 {bodyLocals : List MirTy}
@@ -1063,7 +1067,7 @@ private theorem readVecFromRef_elem {m : MemoryState} {reqMut : Bool}
             | scalar _ | ptr _ | slicePtr _ _ | boxPtr _ _ | rangeTo _
             | rangeFrom _ | range _ _ | optionVal _ | bool _ | char _
             | ordering _ | unit | enumVal _ _ | adtVal _ _ | tuple _
-            | array _ | bytes _ => cases hRead
+            | array _ | bytes _ | dynPtr _ _ | dynMeta _ => cases hRead
 
 /-- In-capacity fast-path law for `CoreCallOp.vecPush`: when
 `v.len.toNat + 1 ≤ v.cap.toNat` and `0 < lay.size`, `evalVecPushOutcome` does
@@ -1638,7 +1642,8 @@ theorem vecNewCall_exec (cm : CallerMemory) (elem : MirTy) (lay : LayoutData)
     (hClosed : recTyWfV2 none elem = true)
     (hNoHeap : tyHasHeapHandleV2 elem = false)
     (hLay : layoutOfTyV2 elem = some lay)
-    (hAlBound : lay.alignLog2 ≤ 29) :
+    (hAlBound : lay.alignLog2 ≤ 29)
+    (hNoDyn : tyHasDynV2 elem = false := by rfl) :
     PureStdlibResultV2 (vecNewCallBody elem)
       { args := [], callerMem := cm }
       (.vec (danglingAligned lay.alignLog2) 0 0) := by
@@ -1744,7 +1749,7 @@ theorem vecNewCall_exec (cm : CallerMemory) (elem : MirTy) (lay : LayoutData)
   apply runsV2_done
       (out := .returned ⟨.vec (danglingAligned lay.alignLog2) 0 0, cm⟩)
   · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl
-      hValidRet hDisjRet (by unfold tyHasRawPtrV2; exact hNoRaw)
+      hValidRet hDisjRet (by unfold tyHasRawPtrV2; exact hNoRaw) hNoDyn
   · rfl
 
 end Anneal.Stdlib.Alloc

@@ -370,9 +370,10 @@ noncomputable def SatisfiesPostV2 (p : Program) (q : Query)
    disjointness across mutable borrows and owned heap buffers — both by-value
    (including nested buffers) and reachable behind reference arguments with
    mutability narrowed by reference mutability (`valueAccessSpansList` and
-   `spansPairwiseDisjoint`), while raw pointers remain unconstrained (so
-   unsafe functions must explicitly discharge raw pointer safety in
-   `SpecsV2.safety`);
+   `spansPairwiseDisjoint`), while thin and slice raw pointers remain
+   unconstrained (and wide raw `dyn Trait` pointers enforce valid vtable
+   metadata while leaving their data pointers unconstrained, so unsafe
+   functions must explicitly discharge raw pointer safety in `SpecsV2.safety`);
 4. the heap buffers owned by the arguments, by value or through references,
    form a forest disjoint from every uniquely held argument's storage
    (`ownedTreeOkV2`).
@@ -450,16 +451,291 @@ noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
   checkArgsMatchV2 q.args paramTys = true ∧
   refsValidInMemList entryMem paramTys q.args = true ∧
   spansPairwiseDisjoint (valueAccessSpansList entryMem paramTys q.args) = true ∧
-  ownedTreeOkV2 entryMem paramTys q.args = true
+  if !tyListHasDynV2 paramTys then
+    ownedTreeOkV2 entryMem paramTys q.args = true
+  else
+    refsValidInMemListWithVTables body.vtables entryMem paramTys q.args = true ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) = true ∧
+    ownedTreeOkWithVTablesV2 body.vtables entryMem paramTys q.args = true
+
+/-- Check that all vtable method slot indices are pairwise distinct. -/
+noncomputable def vtableMethodSlotsDistinct :
+    List Nat → List VTableMethodEntry → Bool
+  | _, [] => true
+  | seen, e :: rest =>
+    !natListContains e.slotIdx seen &&
+      vtableMethodSlotsDistinct (e.slotIdx :: seen) rest
+
+/-- Static well-formedness of one `VTableMethodEntry` against `(p, concreteTy)`:
+callee body exists in `p.bodies`, is non-external and safe, takes at least
+`self`, and `self` (`locals[1]`) matches `.ref (shared|mut) concreteTy`. -/
+noncomputable def vtableMethodEntryAdmittedV2 (p : Program)
+    (concreteTy : MirTy) (e : VTableMethodEntry) : Bool :=
+  match getElem? p.bodies e.callee with
+  | none => false
+  | some calleeBody =>
+    !calleeBody.isExternal &&
+      !calleeBody.isUnsafe &&
+      Nat.blt 0 calleeBody.argumentCount &&
+      Nat.blt calleeBody.argumentCount calleeBody.locals.length &&
+      match getElem? calleeBody.locals 1 with
+      | none => false
+      | some recvTy =>
+        MirTy.beq recvTy
+          (.ref (if e.requiresMut then .mut else .shared) concreteTy)
+
+/-- Static well-formedness of one `VTableDesc` against `p`. -/
+noncomputable def vtableDescAdmittedV2 (p : Program) (vt : VTableDesc) : Bool :=
+  isDynV2ConcreteTyCore vt.concreteTy &&
+    (match layoutOfTyV2 vt.concreteTy with
+     | none => false
+     | some lay => Nat.beq lay.size vt.size && Nat.beq lay.alignLog2 vt.alignLog2) &&
+    vtableMethodSlotsDistinct [] vt.methods &&
+    vt.methods.all (vtableMethodEntryAdmittedV2 p vt.concreteTy)
+
+/-- Check whether `(traitId, concreteTy)` appears in `seen`. -/
+noncomputable def vtableKeyContains (traitId : Nat) (concreteTy : MirTy) :
+    List (Nat × MirTy) → Bool
+  | [] => false
+  | (tid, cty) :: rest =>
+    (Nat.beq tid traitId && MirTy.beq cty concreteTy) ||
+      vtableKeyContains traitId concreteTy rest
+
+/-- Check that `(vt.traitId, vt.concreteTy)` keys are pairwise distinct across
+`vtables`, preventing duplicate entries from silently shadowing later entries
+in `findVTableIdV2`. -/
+noncomputable def vtableKeysDistinct :
+    List (Nat × MirTy) → List VTableDesc → Bool
+  | _, [] => true
+  | seen, vt :: rest =>
+    !vtableKeyContains vt.traitId vt.concreteTy seen &&
+      vtableKeysDistinct ((vt.traitId, vt.concreteTy) :: seen) rest
+
+/-- Return `true` when `vtables` contains at least one inhabited `VTableDesc`
+matching `traitId`. -/
+noncomputable def hasVTableForTraitId (traitId : Nat) : List VTableDesc → Bool
+  | [] => false
+  | vt :: rest =>
+    (Nat.beq vt.traitId traitId && isInhabitedV2Ty vt.concreteTy) ||
+      hasVTableForTraitId traitId rest
+
+mutual
+  /-- Return `true` when every `MirTy.dynTrait tid` and `MirTy.dynMetadata tid`
+  appearing in `ty` has at least one matching `VTableDesc` entry in `vtables`.
+  Prevents vacuously uninhabited `ValidEntryArgsV2` domains when a body
+  references a trait object or metadata type with zero vtable descriptors. -/
+  noncomputable def tyDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+      MirTy → Bool
+    | .dynTrait tid | .dynMetadata tid => hasVTableForTraitId tid vtables
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs =>
+      tyListDynTraitIdsAdmittedV2 vtables fs
+    | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
+    | .rangeTo p | .rangeFrom p | .range p | .option p =>
+      tyDynTraitIdsAdmittedV2 vtables p
+    | .recAdt _ defn => tyDynTraitIdsAdmittedV2 vtables defn
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str
+    | .ordering | .enum _ | .recSelf _ | .unsupported => true
+
+  /-- Elementwise `tyDynTraitIdsAdmittedV2`. -/
+  noncomputable def tyListDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+      List MirTy → Bool
+    | [] => true
+    | t :: ts =>
+      tyDynTraitIdsAdmittedV2 vtables t &&
+        tyListDynTraitIdsAdmittedV2 vtables ts
+end
+
+/-- Check `tyDynTraitIdsAdmittedV2` on any `MirTy` carried by a projection. -/
+noncomputable def projElemDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+    ProjectionElem → Bool
+  | .field _ ty => tyDynTraitIdsAdmittedV2 vtables ty
+  | .deref | .constantIndex _ _ _ | .downcast _ | .index _ | .unsupported =>
+    true
+
+/-- Check `tyDynTraitIdsAdmittedV2` across all projections in `place`. -/
+noncomputable def placeDynTraitIdsAdmittedV2 (vtables : List VTableDesc)
+    (place : Place) : Bool :=
+  place.projection.all (projElemDynTraitIdsAdmittedV2 vtables)
+
+/-- Check `tyDynTraitIdsAdmittedV2` on `operand` (constant type or place
+projections). -/
+noncomputable def operandDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+    Operand → Bool
+  | .copy p | .move p => placeDynTraitIdsAdmittedV2 vtables p
+  | .constant c => tyDynTraitIdsAdmittedV2 vtables c.ty
+
+/-- Elementwise `operandDynTraitIdsAdmittedV2`. -/
+noncomputable def operandListDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+    List Operand → Bool
+  | [] => true
+  | op :: ops =>
+    operandDynTraitIdsAdmittedV2 vtables op &&
+      operandListDynTraitIdsAdmittedV2 vtables ops
+
+/-- Check `tyDynTraitIdsAdmittedV2` on every type, place, and operand in `rv`.
+-/
+noncomputable def rvalueDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+    Rvalue → Bool
+  | .use op | .useRetag op | .unaryOp _ op =>
+    operandDynTraitIdsAdmittedV2 vtables op
+  | .binaryOp _ lhs rhs =>
+    operandDynTraitIdsAdmittedV2 vtables lhs &&
+      operandDynTraitIdsAdmittedV2 vtables rhs
+  | .cast _ op ty =>
+    operandDynTraitIdsAdmittedV2 vtables op &&
+      tyDynTraitIdsAdmittedV2 vtables ty
+  | .discriminant p | .ref _ p | .addressOf _ p | .fakeAddressOf p =>
+    placeDynTraitIdsAdmittedV2 vtables p
+  | .aggregateTuple fields =>
+    operandListDynTraitIdsAdmittedV2 vtables fields
+  | .aggregateArray elemTy elems =>
+    tyDynTraitIdsAdmittedV2 vtables elemTy &&
+      operandListDynTraitIdsAdmittedV2 vtables elems
+  | .repeat_ op elemTy _ =>
+    operandDynTraitIdsAdmittedV2 vtables op &&
+      tyDynTraitIdsAdmittedV2 vtables elemTy
+  | .aggregateRangeTo elemTy op | .aggregateRangeFrom elemTy op =>
+    tyDynTraitIdsAdmittedV2 vtables elemTy &&
+      operandDynTraitIdsAdmittedV2 vtables op
+  | .aggregateRange elemTy startOp endOp =>
+    tyDynTraitIdsAdmittedV2 vtables elemTy &&
+      operandDynTraitIdsAdmittedV2 vtables startOp &&
+      operandDynTraitIdsAdmittedV2 vtables endOp
+  | .aggregateOption _ innerTy none =>
+    tyDynTraitIdsAdmittedV2 vtables innerTy
+  | .aggregateOption _ innerTy (some op) =>
+    tyDynTraitIdsAdmittedV2 vtables innerTy &&
+      operandDynTraitIdsAdmittedV2 vtables op
+  | .aggregateStruct structTy fields | .aggregateAdtEnum structTy _ fields =>
+    tyDynTraitIdsAdmittedV2 vtables structTy &&
+      operandListDynTraitIdsAdmittedV2 vtables fields
+  | .aggregateOrdering _ | .unsupported => true
+
+/-- Check `tyDynTraitIdsAdmittedV2` on `stmt`. -/
+noncomputable def stmtDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+    StatementKind → Bool
+  | .assign dst rv =>
+    placeDynTraitIdsAdmittedV2 vtables dst &&
+      rvalueDynTraitIdsAdmittedV2 vtables rv
+  | .placeMention p => placeDynTraitIdsAdmittedV2 vtables p
+  | .storageLive _ | .storageDead _ | .nop | .unsupported => true
+
+/-- Check `tyDynTraitIdsAdmittedV2` on every `MirTy` carried by a
+`CoreCallOp`. -/
+noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+    CoreCallOp → Bool
+  | .sliceIndexRange _ ty | .sliceIndexRangeFrom _ ty | .sliceIsEmpty ty
+  | .sliceSplitAt _ ty | .memReplace ty | .memSizeOf ty | .memZeroed ty
+  | .memSizeOfVal ty | .memAlignOfVal ty | .optionIsSome ty | .optionIsNone ty
+  | .optionTake ty | .optionUnwrap ty | .tryBranchOption ty
+  | .fromResidualOption ty | .defaultVal ty | .ptrAdd _ ty | .ptrIsNull _ ty
+  | .ptrIsAligned _ ty | .ptrReadUnaligned _ ty | .ptrWriteUnaligned ty
+  | .ptrCopyNonoverlapping _ ty | .ptrCopyFromNonoverlapping ty
+  | .nonNullNewUnchecked ty
+  | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .boxNew ty
+  | .partialEqNe ty | .scalarClone ty =>
+    tyDynTraitIdsAdmittedV2 vtables ty
+  | .tryBranchResult ok err | .fromResidualResult ok err =>
+    tyDynTraitIdsAdmittedV2 vtables ok && tyDynTraitIdsAdmittedV2 vtables err
+  | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
+  | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
+  | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
+  | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
+  | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
+  | .numSaturatingMul _ _ | .numWrappingShl _ _
+  | .numWrappingShr _ _ | .numRotateLeft _ _ | .numRotateRight _ _
+  | .numLeadingZeros _ _ | .numCountOnes _ _
+  | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
+  | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
+  | .numFromBe _ _ | .numNextPowerOfTwo _ _ | .numIsPowerOfTwo _
+  | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
+  | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
+  | .cmpMin _ _ | .cmpMax _ _ | .strAsBytes | .ptrCast _
+  | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
+  | .usizeUncheckedSub
+  | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _
+  | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _
+  | .panicAbort | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
+  | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
+  | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone => true
+
+/-- Check `tyDynTraitIdsAdmittedV2` on any `MirTy` carried by `CallVia`. -/
+noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+    CallVia → Bool
+  | .boxClone pointee => tyDynTraitIdsAdmittedV2 vtables pointee
+  | .refPartialEq _ | .partialOrd _ _ => true
+
+/-- Check that every `traitId` referenced in `term` (directly via
+`.vtableCall`, or via types in operands, destination place, `CoreCallOp`, or
+`CallVia`) has at least one matching `VTableDesc` in `vtables`. -/
+noncomputable def terminatorDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+    TerminatorKind → Bool
+  | .goto _ | .return_ | .unreachable | .unwindResume | .unsupported => true
+  | .switchInt discr _ => operandDynTraitIdsAdmittedV2 vtables discr
+  | .assert cond _ _ _ _ => operandDynTraitIdsAdmittedV2 vtables cond
+  | .call _ args dst _ _ | .sysrootCall _ args dst _ _
+  | .callNe _ args dst _ _ =>
+    operandListDynTraitIdsAdmittedV2 vtables args &&
+      placeDynTraitIdsAdmittedV2 vtables dst
+  | .coreCall op args dst _ _ =>
+    coreCallOpDynTraitIdsAdmittedV2 vtables op &&
+      operandListDynTraitIdsAdmittedV2 vtables args &&
+      placeDynTraitIdsAdmittedV2 vtables dst
+  | .callVia via _ args dst _ _ =>
+    callViaDynTraitIdsAdmittedV2 vtables via &&
+      operandListDynTraitIdsAdmittedV2 vtables args &&
+      placeDynTraitIdsAdmittedV2 vtables dst
+  | .vtableCall traitId _ args dst _ _ =>
+    hasVTableForTraitId traitId vtables &&
+      operandListDynTraitIdsAdmittedV2 vtables args &&
+      placeDynTraitIdsAdmittedV2 vtables dst
+  | .drop place _ _ => placeDynTraitIdsAdmittedV2 vtables place
+
+/-- Check `stmtDynTraitIdsAdmittedV2` and `terminatorDynTraitIdsAdmittedV2` on
+one basic block. -/
+noncomputable def bbDynTraitIdsAdmittedV2 (vtables : List VTableDesc)
+    (bb : BasicBlock) : Bool :=
+  bb.statements.all (stmtDynTraitIdsAdmittedV2 vtables) &&
+    terminatorDynTraitIdsAdmittedV2 vtables bb.terminator
+
+/-- Return `true` when every `traitId` referenced by any `.dynTrait`,
+`.dynMetadata`, or `.vtableCall` in `body` (locals, statements, rvalues, and
+terminators) has at least one matching `VTableDesc` entry in `vtables`.
+Ensures `Body.vtables := []` / `Program.vtables := []` defaults fail closed on
+every body mentioning trait objects and prevents vacuously uninhabited
+`ValidEntryArgsV2` domains. -/
+noncomputable def bodyDynTraitIdsAdmittedV2 (vtables : List VTableDesc)
+    (body : Body) : Bool :=
+  tyListDynTraitIdsAdmittedV2 vtables body.locals &&
+    body.basicBlocks.all (bbDynTraitIdsAdmittedV2 vtables)
+
+/-- Static admission and body-to-program consistency of `p.vtables` and
+`body.vtables` (reduces to `true` by `rfl` when both are empty and `body`
+references no `dynTrait`/`dynMetadata`/`vtableCall`). -/
+noncomputable def programVTablesAdmittedV2 (p : Program) (body : Body) : Bool :=
+  ((p.vtables.isEmpty && body.vtables.isEmpty) ||
+      vtableDescListBeq body.vtables p.vtables) &&
+    Nat.blt p.vtables.length (Nat.pow 2 64) &&
+    vtableKeysDistinct [] p.vtables &&
+    p.vtables.all (vtableDescAdmittedV2 p) &&
+    bodyDynTraitIdsAdmittedV2 p.vtables body
+
+/-- Combined self-recursive-type and vtable-descriptor static admission (keeps
+`BodyStaticAdmittedV2`'s 14-conjunct boolean shape unchanged). -/
+noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
+    Bool :=
+  programRecTysAdmittedV2 p && programVTablesAdmittedV2 p body
 
 /-- Unconditional static admission predicate for executable (non-external)
 Profile v2 bodies (`p.mirProfileVersion = 2`, `body.isExternal = false`) and
 `(p, body)`, which also rejects bodies that mix reference and non-fake
 raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`), misuse
 `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), expose two-level `&&int`
-references in function signatures (`bodyHasNestedRefSignatureV2`), or belong to
+references in function signatures (`bodyHasNestedRefSignatureV2`), belong to
 a program whose self-recursive struct types are ill-formed or incoherent
-(`programRecTysAdmittedV2`). -/
+(`programRecTysAdmittedV2`), or carry incoherent vtable descriptors
+(`programVTablesAdmittedV2`). -/
 noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 2 &&
@@ -474,15 +750,15 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     bodyFakeAddressOfValidV2 body &&
     !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedV2LocalTy &&
-    programRecTysAdmittedV2 p
+    programRecTysAndVTablesAdmittedV2 p body
 
 /-- Static admission predicate for an external stub body
 (`body.isExternal = true`) under Profile v2: requires 64-bit target layout,
 Profile v2, non-empty `identity`, empty `basicBlocks` (no executable body),
 exact signature-only `locals` (`locals.length = argumentCount + 1`), no
 reference/raw-pointer mixing or nested `&&int` signature types, all signature
-types in `isSupportedV2LocalTy`, and coherent self-recursive struct types in
-`p`. -/
+types in `isSupportedV2LocalTy`, and coherent self-recursive struct types and
+vtable descriptors in `p`. -/
 noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 2 &&
@@ -493,7 +769,7 @@ noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     !bodyMixesRefsAndRawPtrsV2 body &&
     !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedV2LocalTy &&
-    programRecTysAdmittedV2 p
+    programRecTysAndVTablesAdmittedV2 p body
 
 /-- Profile v2 static admission predicate used by `MirProfileV2`: admits
 non-external bodies via `BodyStaticAdmittedV2` and external stub declarations

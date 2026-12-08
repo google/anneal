@@ -84,7 +84,7 @@ private noncomputable def isIntMirTy : MirTy → Bool
   | .bool | .unit | .never | .char | .str | .ordering | .enum _
   | .rawPtr _ _ | .ref _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _
   | .unsupported => false
 
 private noncomputable def isStrTy : MirTy → Bool
@@ -92,7 +92,7 @@ private noncomputable def isStrTy : MirTy → Bool
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .rawPtr _ _ | .ref _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _
   | .unsupported => false
 
 private noncomputable def isSharedIntRef : MirTy → Bool
@@ -101,7 +101,7 @@ private noncomputable def isSharedIntRef : MirTy → Bool
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _
   | .unsupported => false
 
 private noncomputable def isSharedStrRef : MirTy → Bool
@@ -110,7 +110,7 @@ private noncomputable def isSharedStrRef : MirTy → Bool
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _
   | .unsupported => false
 
 private noncomputable def isRefOrStrTy : MirTy → Bool
@@ -119,14 +119,14 @@ private noncomputable def isRefOrStrTy : MirTy → Bool
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .array _ _ | .vec _ | .box _ | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => false
+  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported => false
 
 private noncomputable def isSliceTy : MirTy → Bool
   | .slice _ => true
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .ref _ _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _
   | .unsupported => false
 
 private noncomputable def isPtrOrSliceVal : Val → Bool
@@ -134,9 +134,37 @@ private noncomputable def isPtrOrSliceVal : Val → Bool
   | .slicePtr _ _ => true
   | .scalar _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _
   | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .tuple _
-  | .array _ | .vec _ _ _ | .boxPtr _ _ | .bytes _ | .adtVal _ _ => false
+  | .array _ | .vec _ _ _ | .boxPtr _ _ | .bytes _ | .adtVal _ _
+  | .dynPtr _ _ | .dynMeta _ => false
+
+private noncomputable def isDynPtrVal : Val → Bool
+  | .dynPtr _ _ => true
+  | .ptr _ | .slicePtr _ _ | .scalar _ | .bool _ | .char _ | .ordering _
+  | .unit | .enumVal _ _ | .rangeTo _ | .rangeFrom _ | .range _ _
+  | .optionVal _ | .tuple _ | .array _ | .vec _ _ _ | .boxPtr _ _ | .bytes _
+  | .adtVal _ _ | .dynMeta _ => false
+
+private noncomputable def isDynTraitTy : MirTy → Bool
+  | .dynTrait _ => true
+  | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
+  | .ordering | .enum _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str
+  | .array _ _ | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
+  | .option _ | .tuple _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
+  | .adtEnum _ _ | .dynMetadata _ | .unsupported => false
 
 private theorem bool_false_ne_true : false ≠ true := Bool.noConfusion
+
+private theorem eq_dynPtr_of_isDynPtrVal {v : Val} :
+    isDynPtrVal v = true → ∃ p vt, v = .dynPtr p vt := by
+  cases v with
+  | dynPtr p vt => intro _; exact ⟨p, vt, rfl⟩
+  | _ => exact Function.comp False.elim bool_false_ne_true
+
+private theorem eq_dynTrait_of_isDynTraitTy {t : MirTy} :
+    isDynTraitTy t = true → ∃ tid, t = .dynTrait tid := by
+  cases t with
+  | dynTrait tid => intro _; exact ⟨tid, rfl⟩
+  | _ => exact Function.comp False.elim bool_false_ne_true
 
 private theorem eq_ptr_or_slicePtr_of_isPtrOrSliceVal {v : Val} :
     isPtrOrSliceVal v = true →
@@ -281,7 +309,8 @@ private noncomputable def refNestedRefBody (m : MemoryState)
           | .ok (some (.optionVal _)) | .ok (some (.tuple _))
           | .ok (some (.array _)) | .ok (some (.vec _ _ _))
           | .ok (some (.boxPtr _ _)) | .ok (some (.bytes _))
-          | .ok (some (.adtVal _ _)) => .error .unsupported
+          | .ok (some (.adtVal _ _)) | .ok (some (.dynPtr _ _))
+          | .ok (some (.dynMeta _)) => .error .unsupported
           | .ok none => .error .undefined
           | .error k => .error k
 
@@ -315,15 +344,26 @@ private theorem refValidInMem_slice_nonint_eq (m : MemoryState)
 
 private theorem refValidInMem_other_val_err (m : MemoryState)
     (reqMut : Mutability) (pointee : MirTy) (v : Val)
-    (hNot : isPtrOrSliceVal v = false) :
+    (hNot : isPtrOrSliceVal v = false)
+    (hNotDyn : isDynPtrVal v = false) :
     refValidInMem m reqMut pointee v = .error .unsupported := by
   cases v with
   | ptr _ => cases hNot
   | slicePtr _ _ => cases hNot
+  | dynPtr _ _ => cases hNotDyn
   | _ =>
     cases pointee with
     | ref rm rpt => cases rm <;> (cases rpt <;> rfl)
     | _ => rfl
+
+private theorem refValidInMem_dynPtr_nonDyn_err (m : MemoryState)
+    (reqMut : Mutability) (pointee : MirTy) (p : PtrVal) (vt : Nat)
+    (hNotDyn : isDynTraitTy pointee = false) :
+    refValidInMem m reqMut pointee (.dynPtr p vt) = .error .unsupported := by
+  cases pointee with
+  | dynTrait _ => cases hNotDyn
+  | ref rm rpt => cases rm <;> (cases rpt <;> rfl)
+  | _ => rfl
 
 private theorem refValidInMem_ptr_eq (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) (hNotRS : isRefOrStrTy pointee = false) :
@@ -495,8 +535,34 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
   unfold refsStayInCallerMem
   cases hPS : isPtrOrSliceVal v with
   | false =>
-    rw [refValidInMem_other_val_err mem reqMut pt v hPS] at hOk
-    cases hOk
+    cases hDP : isDynPtrVal v with
+    | false =>
+      rw [refValidInMem_other_val_err mem reqMut pt v hPS hDP] at hOk
+      cases hOk
+    | true =>
+      let ⟨p, vt, hV⟩ := eq_dynPtr_of_isDynPtrVal hDP
+      subst hV
+      cases hDT : isDynTraitTy pt with
+      | false =>
+        rw [refValidInMem_dynPtr_nonDyn_err mem reqMut pt p vt hDT] at hOk
+        cases hOk
+      | true =>
+        let ⟨tid, hPt⟩ := eq_dynTrait_of_isDynTraitTy hDT
+        subst hPt
+        cases p with
+        | mk pAid pOff pW =>
+          cases pAid with
+          | none => rfl
+          | some aid =>
+            unfold refValidInMem at hOk
+            dsimp only at hOk
+            cases hF : findAllocation aid mem.allocations with
+            | none => rw [hF] at hOk; cases hOk
+            | some _ =>
+              have hFound := findAllocation_caller_isSome_of_callerScope hScope hF
+              change (findAllocation aid cm.allocations).isSome && true = true
+              rw [hFound]
+              rfl
   | true =>
     cases eq_ptr_or_slicePtr_of_isPtrOrSliceVal hPS with
     | inl hPtr =>
@@ -706,6 +772,8 @@ tuple, struct, `Option`, array, or `adtEnum` variant traversed by
     | .recSelf _ => true
     | .nonZero _ _ | .float _ => true
     | .adtEnum _ ts => mirTyListAll (tyHasNoRefV2Go fuel) ts
+    | .dynTrait _ => true
+    | .dynMetadata _ => true
     | .unsupported => true
 
 private theorem refAllocIds_nil_of_noRefGo :
@@ -745,20 +813,22 @@ private theorem refAllocIds_nil_of_noRefGo :
     cases ty with
     | bool | int _ _ | unit | never | char | ordering | enum _
     | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
-    | range _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | unsupported => cases v <;> rfl
+    | range _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | unsupported => cases v <;> rfl
     | ref _ _ => cases hN
     | tuple ts =>
       cases v with
       | tuple vs => exact ihList ts vs hN
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-      | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | array _ | rangeTo _
+      | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ | bytes _ => rfl
     | struct_ _ ts =>
       cases v with
       | tuple vs => exact ihList ts vs hN
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-      | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | array _ | rangeTo _
+      | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ | bytes _ => rfl
     | array elem _ =>
       cases v with
       | array vs =>
@@ -771,8 +841,9 @@ private theorem refAllocIds_nil_of_noRefGo :
             rw [refAllocIds_nil_of_noRefGo fuel elem x hN, ihX]; rfl
         exact hArr vs
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-      | ptr _ | slicePtr _ _ | tuple _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | rangeTo _
+      | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ | bytes _ => rfl
     | option inner =>
       cases v with
       | optionVal o =>
@@ -780,8 +851,9 @@ private theorem refAllocIds_nil_of_noRefGo :
         | none => rfl
         | some w => exact refAllocIds_nil_of_noRefGo fuel inner w hN
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-      | ptr _ | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
-      | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _
+      | rangeTo _ | rangeFrom _ | range _ _ | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ | bytes _ => rfl
     | adtEnum _ ts =>
       cases v with
       | adtVal i p =>
@@ -792,8 +864,9 @@ private theorem refAllocIds_nil_of_noRefGo :
         | none => rfl
         | some t => exact ihNth ts i t p hN hG
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-      | ptr _ | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
-      | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _ | bytes _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _
+      | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _
+      | vec _ _ _ | bytes _ => rfl
 
 /-- Fuelled structural check (`Nat` recursion, zero `MirTy.brecOn` /
 `_sparseCasesOn`) returning `true` when every `.ref` traversed by `refAllocIds`
@@ -830,6 +903,8 @@ inside `ty` is validated by `refsValidInMem`. -/
     | .adtEnum l ts =>
       if isRefEnumTyV2 (.adtEnum l ts) then mirTyListAll (refsTrackedByValidV2Go fuel) ts
       else mirTyListAll (tyHasNoRefV2Go fuel) ts
+    | .dynTrait _ => true
+    | .dynMetadata _ => true
     | .unsupported => true
 
 /-- Bounded depth-64 entrypoint for `refsTrackedByValidV2Go` (true for every
@@ -889,21 +964,23 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
     cases ty with
     | bool | int _ _ | unit | never | char | ordering | enum _
     | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
-    | range _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | unsupported => cases v <;> rfl
+    | range _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | unsupported => cases v <;> rfl
     | ref reqMut pt =>
       exact refsStay_of_refValid_callerScope hScope reqMut pt v hV
     | tuple ts =>
       cases v with
       | tuple vs => exact ihList ts vs hTr hV
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-      | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | array _ | rangeTo _
+      | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ | bytes _ => rfl
     | struct_ _ ts =>
       cases v with
       | tuple vs => exact ihList ts vs hTr hV
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-      | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | array _ | rangeTo _
+      | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ | bytes _ => rfl
     | array elem n =>
       cases v with
       | array vs =>
@@ -940,8 +1017,9 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
               rfl
           exact hArr vs hV
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-      | ptr _ | slicePtr _ _ | tuple _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | rangeTo _
+      | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ | bytes _ => rfl
     | option inner =>
       cases v with
       | optionVal o =>
@@ -951,8 +1029,9 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
           exact refsStayInCallerMem_of_callerScope_refsValidGo cm mem hScope
             fuel inner w hTr hV
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-      | ptr _ | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
-      | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _
+      | rangeTo _ | rangeFrom _ | range _ _ | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ | bytes _ => rfl
     | adtEnum l ts =>
       cases v with
       | adtVal i p =>
@@ -988,15 +1067,16 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
               | bool | int _ _ | unit | never | char | ordering | enum _
               | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
               | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-              | option _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | adtEnum _ _
+              | option _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | adtEnum _ _
               | unsupported => cases hV
           | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-          | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _
-          | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _
-          | adtVal _ _ | bytes _ => cases hV
+          | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | array _
+          | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _
+          | vec _ _ _ | adtVal _ _ | bytes _ => cases hV
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
-      | ptr _ | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
-      | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _ | bytes _ => rfl
+      | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _
+      | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _
+      | vec _ _ _ | bytes _ => rfl
 
 /-- In any memory satisfying `memInCallerScope cm mem`, reference validity
 for `ty` (`refsTrackedByValidV2 ty = true`) implies
@@ -1083,6 +1163,8 @@ end
   | .tuple _ => none
   | .array _ => none
   | .adtVal _ _ => none
+  | .dynPtr _ _ => none
+  | .dynMeta _ => none
   | .bytes _ => none
 
 /-- Total unary-operator evaluator on `Val` delegating to `evalUnOp`. -/
@@ -1126,6 +1208,8 @@ end
   | .enumVal _ _ => none
   | .array _ => none
   | .adtVal _ _ => none
+  | .dynPtr _ _ => none
+  | .dynMeta _ => none
   | .bytes _ => none
 
 /-- Total fixed-size array element projection on `Val` with explicit arms (`0`
@@ -1149,6 +1233,8 @@ end
   | .enumVal _ _ => none
   | .tuple _ => none
   | .adtVal _ _ => none
+  | .dynPtr _ _ => none
+  | .dynMeta _ => none
   | .bytes _ => none
 
 /-- Total `CoreCallOp.intTo{Le,Be,Ne}Bytes` evaluator on `Val` parameterized by
@@ -1177,6 +1263,8 @@ end
   | .tuple _ => none
   | .array _ => none
   | .adtVal _ _ => none
+  | .dynPtr _ _ => none
+  | .dynMeta _ => none
   | .bytes _ => none
 
 /-- Total `CoreCallOp.intFrom{Le,Be,Ne}Bytes` evaluator on `Val` parameterized
@@ -1206,6 +1294,8 @@ by `endian` (`0` `_sparseCasesOn`). -/
   | .enumVal _ _ => none
   | .tuple _ => none
   | .adtVal _ _ => none
+  | .dynPtr _ _ => none
+  | .dynMeta _ => none
   | .bytes _ => none
 
 /-- Total `CastKind.ptrToPtr` evaluator delegating to `evalPtrToPtrCastV2`. -/
@@ -1236,6 +1326,8 @@ by `endian` (`0` `_sparseCasesOn`). -/
   | .tuple _ => none
   | .array _ => none
   | .adtVal _ _ => none
+  | .dynPtr _ _ => none
+  | .dynMeta _ => none
   | .bytes _ => none
 
 /-- Total typed `CoreCallOp.ptrAdd` evaluator in `mem`. -/
@@ -1254,11 +1346,11 @@ by `endian` (`0` `_sparseCasesOn`). -/
     | .bool _ | .ptr _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _
     | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .char _
     | .ordering _ | .unit | .enumVal _ _ | .tuple _ | .array _ | .adtVal _ _
-    | .bytes _ => none
+    | .dynPtr _ _ | .dynMeta _ | .bytes _ => none
   | .bool _ | .scalar _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _
   | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .char _
   | .ordering _ | .unit | .enumVal _ _ | .tuple _ | .array _ | .adtVal _ _
-  | .bytes _ => none
+  | .dynPtr _ _ | .dynMeta _ | .bytes _ => none
 
 /-- Total `[.deref]` memory load evaluator in `mem`. -/
 @[expose] noncomputable def valLoadMem? (mem : MemoryState) (pt : MirTy)
@@ -1271,7 +1363,7 @@ by `endian` (`0` `_sparseCasesOn`). -/
   | .bool _ | .scalar _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _
   | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .char _
   | .ordering _ | .unit | .enumVal _ _ | .tuple _ | .array _ | .adtVal _ _
-  | .bytes _ => none
+  | .dynPtr _ _ | .dynMeta _ | .bytes _ => none
 
 /-- Total `[.deref]` memory store evaluator in `mem`. -/
 @[expose] noncomputable def valStoreMem? (mem : MemoryState) (pt : MirTy)
@@ -1284,7 +1376,7 @@ by `endian` (`0` `_sparseCasesOn`). -/
   | .bool _ | .scalar _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _
   | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .char _
   | .ordering _ | .unit | .enumVal _ _ | .tuple _ | .array _ | .adtVal _ _
-  | .bytes _ => none
+  | .dynPtr _ _ | .dynMeta _ | .bytes _ => none
 
 /-- Total `[.deref, .constantIndex ...]` slice element pointer resolver in
 `mem`. Returns `.ptr ⟨some aid, UInt64.ofNat offOut, .isize⟩` only when
@@ -1305,7 +1397,7 @@ by `endian` (`0` `_sparseCasesOn`). -/
   | .bool _ | .scalar _ | .ptr _ | .vec _ _ _ | .boxPtr _ _
   | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .char _
   | .ordering _ | .unit | .enumVal _ _ | .tuple _ | .array _ | .adtVal _ _
-  | .bytes _ => none
+  | .dynPtr _ _ | .dynMeta _ | .bytes _ => none
 
 /-- Total `[.deref, .index idx]` slice element pointer resolver in `mem`. -/
 @[expose] noncomputable def valSliceDynElemPtr? (mem : MemoryState)
@@ -1320,7 +1412,7 @@ by `endian` (`0` `_sparseCasesOn`). -/
   | .bool _ | .ptr _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _
   | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .char _
   | .ordering _ | .unit | .enumVal _ _ | .tuple _ | .array _ | .adtVal _ _
-  | .bytes _ => none
+  | .dynPtr _ _ | .dynMeta _ | .bytes _ => none
 
 /-- Total discriminant evaluator matching `evalRvalueV2 (.discriminant _)` for
 initialized values (`0` `_sparseCasesOn`). -/
@@ -1351,12 +1443,12 @@ initialized values (`0` `_sparseCasesOn`). -/
       | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
       | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _
       | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-      | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .unsupported =>
+      | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .unsupported =>
         .error .unsupported
     | .bool | .int _ _ | .unit | .never | .char | .str
     | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _ | .vec _
     | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
-    | .recSelf _ | .nonZero _ _ | .float _ | .unsupported => .error .unsupported
+    | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .unsupported => .error .unsupported
   match res with
   | .ok (dVal, _, _) => some dVal
   | .error _ => none
@@ -2074,7 +2166,7 @@ theorem symMemEvalFrom_callerScope (args : List Val) (cm : CallerMemory)
               | bool _ | scalar _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
               | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
               | ordering _ | unit | enumVal _ _ | tuple _ | array _
-              | adtVal _ _ | bytes _ => cases hEq)
+              | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEq)
       (fun _ => trivial) (fun _ => trivial) (fun _ _ => trivial)
       (fun _ _ _ => trivial) (fun _ _ _ _ _ => trivial) (fun _ _ _ => trivial)
       (fun _ _ _ => trivial) (fun _ _ _ _ => trivial)

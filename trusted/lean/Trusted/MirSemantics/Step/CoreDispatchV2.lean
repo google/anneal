@@ -659,6 +659,32 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
           else
             .ok (.scalar ⟨.isize, false,
               truncateBits .isize (BitVec.ofNat 128 sz)⟩)
+  | .memAlignOfVal pointee, [(.ref .shared argPt, argVal)] =>
+    if !MirTy.beq dstTy (.int .isize false) || !MirTy.beq pointee argPt then
+      .error .unsupported
+    else
+      match refValidInMem m .shared pointee argVal with
+      | .error k => .error k
+      | .ok () =>
+        let alignBytes? : Option Nat :=
+          match pointee, argVal with
+          | .str, .slicePtr _ _ => some 1
+          | .slice elem, .slicePtr _ _ =>
+            match layoutOfTyV2 elem with
+            | some elemLay => some (Nat.pow 2 elemLay.alignLog2)
+            | none => none
+          | _, .ptr _ =>
+            if isUnsizedTy pointee then none
+            else (layoutOfTyV2 pointee).map (fun lay => Nat.pow 2 lay.alignLog2)
+          | _, _ => none
+        match alignBytes? with
+        | none => .error .unsupported
+        | some al =>
+          if !Nat.blt al isizeMaxBytes then
+            .error .unsupported
+          else
+            .ok (.scalar ⟨.isize, false,
+              truncateBits .isize (BitVec.ofNat 128 al)⟩)
   | .strAsBytes, [(.ref .shared .str, .slicePtr p len)] =>
     if !MirTy.beq dstTy (.ref .shared (.slice (.int .i8 false))) then
       .error .unsupported
@@ -713,7 +739,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .ptrAdd _ _
   | .intToBeBytes _ _ | .intFromBeBytes _ _ | .intToNeBytes _ _
-  | .intFromNeBytes _ _ | .memZeroed _ | .memSizeOfVal _ | .strAsBytes
+  | .intFromNeBytes _ _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
+  | .strAsBytes
   | .ptrCast _
   | .nonNullNewUnchecked _
   | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
@@ -818,7 +845,6 @@ noncomputable def execCoreCallOpWithMemOutcome (m : MemoryState)
   match execAllocCoreCallOutcome m op args dstTy with
   | some res => res
   | none => execCoreCallWithMemOutcome m op args dstTy
-
 
 /-! ### Cluster: CoreDispatchV2 — Tree Borrows Core-Call Hooks -/
 
@@ -1000,6 +1026,36 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     if isPureValueCoreCallOpTb op && !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then
       execPure .none
     else (.fault .unsupported, .none, st)
+
+/-- Execute a Profile v2 `CoreCallOp` with access to `vtables` for
+`.memSizeOfVal`, `.memAlignOfVal`, `.optionUnwrap`, and `.tryBranchOption`
+(when `tyHasDynV2`), reducing definitionally to `execCoreCallOpWithMemOutcome`
+on every other `CoreCallOp`. -/
+noncomputable def execCoreCallOpWithVTablesOutcome (vtables : List VTableDesc)
+    (m : MemoryState) (op : CoreCallOp) (args : List (MirTy × Val))
+    (dstTy : MirTy) : CoreCallOutcome :=
+  match op with
+  | .memSizeOfVal pointee =>
+    if tyHasDynV2 pointee then
+      execCoreContractOpWithVTablesOutcome vtables m op args dstTy
+    else
+      execCoreCallOpWithMemOutcome m op args dstTy
+  | .memAlignOfVal pointee =>
+    if tyHasDynV2 pointee then
+      execCoreContractOpWithVTablesOutcome vtables m op args dstTy
+    else
+      execCoreCallOpWithMemOutcome m op args dstTy
+  | .optionUnwrap inner =>
+    if !tyHasDynV2 inner then
+      execCoreCallOpWithMemOutcome m (.optionUnwrap inner) args dstTy
+    else
+      execCoreContractOpWithVTablesOutcome vtables m (.optionUnwrap inner) args dstTy
+  | .tryBranchOption inner =>
+    if !tyHasDynV2 inner then
+      execCoreCallOpWithMemOutcome m (.tryBranchOption inner) args dstTy
+    else
+      execCoreContractOpWithVTablesOutcome vtables m (.tryBranchOption inner) args dstTy
+  | _ => execCoreCallOpWithMemOutcome m op args dstTy
 
 end Trusted.MirSemantics
 

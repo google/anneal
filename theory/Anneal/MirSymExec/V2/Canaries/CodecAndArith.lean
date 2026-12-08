@@ -425,7 +425,8 @@ theorem canary_decode_pack_verified (q : Query)
   | boxPtr _ o => cases o <;> cases hCheck
   | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-  | vec _ _ _ | adtVal _ _ | bytes _ => cases hCheck
+  | vec _ _ _ | adtVal _ _ | bytes _
+  | dynPtr _ _ | dynMeta _ => cases hCheck
 
 /-! ## Canary 8: Checked Add (`addWithOverflow` + Partial-Tuple Moves) -/
 

@@ -262,37 +262,10 @@ private theorem initStateV2_body0_ok (q : Query)
         callerMem := q.callerMem
         mem := entryMemoryWithCaller q.callerMem
       } := by
-  let ⟨hMem, hArgs, hRefs, hDisj, _⟩ := hValid
-  unfold initStateV2 entryProgForBody Captured.program Trusted.MirSemantics.getElem?
-  dsimp only
-  have hHdr1 : (!Nat.beq 64 64 || !Nat.beq 2 2) = false := rfl
-  have hHdr2 : (!(true : Bool)) = false := rfl
-  have hB1 : (Captured.body_0.isExternal || Captured.body_0.basicBlocks.isEmpty) = false := rfl
-  have hB2 : (!Nat.blt Captured.body_0.argumentCount Captured.body_0.locals.length) = false := rfl
-  have hB3 : (!storageAnnotationsInBounds Captured.body_0) = false := by decide
-  have hB4 : (!discriminantTypesValidV2 Captured.body_0) = false := by decide
-  have hB5 : (!castTypesValid Captured.body_0) = false := by decide
-  have hB6 : (!assertConditionTypesValid Captured.body_0) = false := by decide
-  have hB7 : (!Captured.body_0.locals.all isSupportedV2LocalTy) = false := by decide
-  rw [ite_bool_false hHdr1, hMem, ite_bool_false hHdr2]
-  rw [ite_bool_false hB1, ite_bool_false hB2, ite_bool_false hB3,
-    ite_bool_false hB4, ite_bool_false hB5, ite_bool_false hB6,
-    ite_bool_false hB7]
-  rw [hArgs, ite_bool_false hHdr2]
-  rw [show entryMemoryForArgsV2 q.callerMem
-      (List.take Captured.body_0.argumentCount (List.drop 1 Captured.body_0.locals))
-      q.args = entryMemoryWithCaller q.callerMem from rfl]
-  have hF1 : ((!true || !true) = false) := rfl
-  have hR1 : (!refsValidInMemList (entryMemoryWithCaller q.callerMem)
-      (List.take Captured.body_0.argumentCount (List.drop 1 Captured.body_0.locals)) q.args ||
-      !spansPairwiseDisjoint
-        (valueAccessSpansList (entryMemoryWithCaller q.callerMem)
-          (List.take Captured.body_0.argumentCount (List.drop 1 Captured.body_0.locals))
-          q.args)) = false := by
-    rw [hRefs, hDisj]
-    exact hF1
-  rw [hR1]
-  rfl
+  have h0 := Anneal.MirWp.initStateV2_ok_of_admitted
+    (p := entryProgForBody Captured.program 0) (body := Captured.body_0)
+    rfl (by decide) hValid
+  exact h0
 
 private theorem initLocalsLoop_body0 (va vb : Val) :
     initLocalsLoop Captured.body_0 [va, vb] 0 Captured.body_0.locals =
@@ -342,7 +315,7 @@ private theorem evalStepV2_term {B : Body} (p : Program) (frame : FrameState)
     (hLen : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _
-      | .callVia _ _ _ _ _ _ => false
+      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 p (stateV2 frame cm mem) =
       evalTerminatorV2 B bb frame mem cm p.panicStrategy
@@ -491,14 +464,16 @@ private theorem evalStepV2_binop_move_const_body0 (cm : CallerMemory) (mem : Mem
       evalRvalueV2 Captured.body_0.locals locals mem dstTy
         (.binaryOp op
           (if isMove then .move ⟨src, []⟩ else .copy ⟨src, []⟩)
-          (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩)) =
+          (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩))
+        Captured.body_0.vtables =
       .ok (res, locals1, mem) := by
     have stepOp : ∀ {op' : BinOp} {im : Bool},
         (match op' with | .offset => False | _ => True) →
         evalRvalueV2 Captured.body_0.locals locals mem dstTy
           (.binaryOp op'
             (if im then .move ⟨src, []⟩ else .copy ⟨src, []⟩)
-            (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩)) =
+            (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩))
+          Captured.body_0.vtables =
         (match evalPrimitiveOperandV2 Captured.body_0.locals locals mem
             (if im then .move ⟨src, []⟩ else .copy ⟨src, []⟩) with
          | .error k => .error k
@@ -516,7 +491,8 @@ private theorem evalStepV2_binop_move_const_body0 (cm : CallerMemory) (mem : Mem
         evalRvalueV2 Captured.body_0.locals locals mem dstTy
           (.binaryOp op
             (if isMove then .move ⟨src, []⟩ else .copy ⟨src, []⟩)
-            (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩)) =
+            (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩))
+          Captured.body_0.vtables =
         (match evalPrimitiveOperandV2 Captured.body_0.locals locals mem
             (if isMove then .move ⟨src, []⟩ else .copy ⟨src, []⟩) with
          | .error k => .error k
@@ -619,7 +595,8 @@ private theorem evalStepV2_binop_move_move_body0 (cm : CallerMemory) (mem : Memo
   have stepOp : ∀ {op' : BinOp},
       (match op' with | .offset => False | _ => True) →
       evalRvalueV2 Captured.body_0.locals locals mem (.int .isize false)
-        (.binaryOp op' (.move ⟨lId, []⟩) (.move ⟨rId, []⟩)) =
+        (.binaryOp op' (.move ⟨lId, []⟩) (.move ⟨rId, []⟩))
+        Captured.body_0.vtables =
       (match evalPrimitiveOperandV2 Captured.body_0.locals locals mem (.move ⟨lId, []⟩) with
        | .error k => .error k
        | .ok (lVal, l1, m1) =>
@@ -633,7 +610,8 @@ private theorem evalStepV2_binop_move_move_body0 (cm : CallerMemory) (mem : Memo
     cases op' <;> first | exact False.elim hNO | rfl
   have hEq' :
       evalRvalueV2 Captured.body_0.locals locals mem (.int .isize false)
-        (.binaryOp op (.move ⟨lId, []⟩) (.move ⟨rId, []⟩)) =
+        (.binaryOp op (.move ⟨lId, []⟩) (.move ⟨rId, []⟩))
+        Captured.body_0.vtables =
       (match evalPrimitiveOperandV2 Captured.body_0.locals locals mem (.move ⟨lId, []⟩) with
        | .error k => .error k
        | .ok (lVal, l1, m1) =>
@@ -807,7 +785,16 @@ private theorem evalStepV2_return_isize_body0 (cm : CallerMemory)
         (.int .isize false)
         (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩))) = false := by
     rw [h1, h2, h3]; rfl
-  rw [ite_bool_false h0, ite_bool_false hGuard, extractReturnMemoryV2_entry,
+  rw [ite_bool_false h0]
+  rw [ite_bool_false (by
+    change (!refsStayInCallerMem cm (.int .isize false)
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩) ||
+      !refsValidInMem (entryMemoryWithCaller cm) (.int .isize false)
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩) ||
+      !spansPairwiseDisjoint (valueAccessSpans (entryMemoryWithCaller cm)
+        (.int .isize false)
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩))) = false
+    exact hGuard), extractReturnMemoryV2_entry,
     extractCallerMemory_entry cm hValidCm]
 
 private theorem checkValV2_isize_fields {s : ScalarVal}
@@ -841,7 +828,7 @@ private theorem checkValV2_isize_scalar {v : Val}
   | slicePtr _ _ => cases h
   | rangeTo _ => cases h
   | rangeFrom _ => cases h
-  | bytes _ | adtVal _ _ => cases h
+  | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h
   | array _ => cases h
   | tuple _ => cases h
   | range _ _ => cases h
@@ -1659,7 +1646,7 @@ private theorem evalStepV2_term_body1 (frame : FrameState) (cm : CallerMemory)
     (hSys : frame.sysrootOp? = none)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _
-      | .callVia _ _ _ _ _ _ => false
+      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 (entryProgForBody Captured.program 1) ⟨[frame], cm, mem⟩ =
       evalTerminatorV2 Captured.body_1 bb frame mem cm
@@ -1675,7 +1662,7 @@ private theorem checkValV2_ptr_mut_isize {v : Val}
   | optionVal o => cases o <;> cases h
   | scalar _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | range _ _
   | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | bytes _
-  | array _ | vec _ _ _ | adtVal _ _ => cases h
+  | array _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h
   | boxPtr _ o => cases o <;> cases h
 
 private theorem checkArgsMatchV2_body1 {args : List Val}
@@ -1838,38 +1825,10 @@ private theorem initStateV2_body1_ok (q : Query)
           defId := 1, blockIdx := 0, stmtIdx := 0,
           locals := initLocalsLoop Captured.body_1 q.args 0 Captured.body_1.locals
         }], q.callerMem, entryMemoryWithCaller q.callerMem⟩ := by
-  let ⟨hMem, hArgs, hRefs, hDisj, _⟩ := hValid
-  unfold initStateV2 entryProgForBody Captured.program Trusted.MirSemantics.getElem?
-  dsimp only
-  have hHdr1 : (!Nat.beq 64 64 || !Nat.beq 2 2) = false := rfl
-  have hHdr2 : (!(true : Bool)) = false := rfl
-  have hB1 : (Captured.body_1.isExternal || Captured.body_1.basicBlocks.isEmpty) = false := rfl
-  have hB2 : (!Nat.blt Captured.body_1.argumentCount Captured.body_1.locals.length) = false := rfl
-  have hB3 : (!storageAnnotationsInBounds Captured.body_1) = false := by decide
-  have hB4 : (!discriminantTypesValidV2 Captured.body_1) = false := by decide
-  have hB5 : (!castTypesValid Captured.body_1) = false := by decide
-  have hB6 : (!assertConditionTypesValid Captured.body_1) = false := by decide
-  have hB7 : (!Captured.body_1.locals.all isSupportedV2LocalTy) = false := by decide
-  rw [ite_bool_false hHdr1, hMem, ite_bool_false hHdr2]
-  dsimp only [Trusted.MirSemantics.getElem?]
-  rw [ite_bool_false hB1, ite_bool_false hB2, ite_bool_false hB3,
-    ite_bool_false hB4, ite_bool_false hB5, ite_bool_false hB6,
-    ite_bool_false hB7]
-  rw [hArgs, ite_bool_false hHdr2]
-  rw [show entryMemoryForArgsV2 q.callerMem
-      (List.take Captured.body_1.argumentCount (List.drop 1 Captured.body_1.locals))
-      q.args = entryMemoryWithCaller q.callerMem from rfl]
-  have hF1 : ((!true || !true) = false) := rfl
-  have hR1 : (!refsValidInMemList (entryMemoryWithCaller q.callerMem)
-      (List.take Captured.body_1.argumentCount (List.drop 1 Captured.body_1.locals)) q.args ||
-      !spansPairwiseDisjoint
-        (valueAccessSpansList (entryMemoryWithCaller q.callerMem)
-          (List.take Captured.body_1.argumentCount (List.drop 1 Captured.body_1.locals))
-          q.args)) = false := by
-    rw [hRefs, hDisj]
-    exact hF1
-  rw [hR1]
-  rfl
+  have h0 := Anneal.MirWp.initStateV2_ok_of_admitted
+    (p := entryProgForBody Captured.program 1) (body := Captured.body_1)
+    rfl (by decide) hValid
+  exact h0
 
 private theorem body1_satisfies (q : Query)
     (hValid : ValidEntryArgsV2 Captured.body_1 q)
@@ -2159,7 +2118,13 @@ private theorem body1_satisfies (q : Query)
           !spansPairwiseDisjoint
             (valueAccessSpans mem' (.int .isize false) retVal)) = false := by
         rw [h1, h2, h3]; rfl
-      rw [ite_bool_false h0, ite_bool_false hGuard]
+      rw [ite_bool_false h0]
+      rw [ite_bool_false (by
+        change (!refsStayInCallerMem cm (.int .isize false) retVal ||
+          !refsValidInMem mem' (.int .isize false) retVal ||
+          !spansPairwiseDisjoint
+            (valueAccessSpans mem' (.int .isize false) retVal)) = false
+        exact hGuard)]
       rw [extractReturnMemoryV2_of_sub _
         (storeIndirectV2_allocIds hStore (fun _ hb => mem_allocIdsOf hb))]
       rfl

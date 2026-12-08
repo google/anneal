@@ -502,7 +502,8 @@ immediate local holding the result or a local in memory. -/
 theorem evalRvalueV2_ref_deref1 {bl : List MirTy} {l : List LocalSlot}
     {m : MemoryState} {ty : MirTy} {rm : Mutability} {k : LocalId}
     {v : Val} {l1 : List LocalSlot} {m1 : MemoryState}
-    (h : evalRvalueV2 bl l m ty (.ref rm ⟨k, [.deref]⟩) = .ok (v, l1, m1)) :
+    {vtables : List VTableDesc}
+    (h : evalRvalueV2 bl l m ty (.ref rm ⟨k, [.deref]⟩) vtables = .ok (v, l1, m1)) :
     l1 = l ∧ m1 = m ∧
       ((∃ x, Trusted.MirSemantics.getElem? l k = some (.immediate (some x)) ∧
         v = x) ∨
@@ -557,8 +558,8 @@ theorem evalRvalueV2_ref_deref1 {bl : List MirTy} {l : List LocalSlot}
 theorem evalRvalueV2_ref_deref_keep {bl : List MirTy} {l : List LocalSlot}
     {m : MemoryState} {ty : MirTy} {rm : Mutability} {k : LocalId}
     {rest : List ProjectionElem} {v : Val} {l1 : List LocalSlot}
-    {m1 : MemoryState}
-    (h : evalRvalueV2 bl l m ty (.ref rm ⟨k, .deref :: rest⟩) =
+    {m1 : MemoryState} {vtables : List VTableDesc}
+    (h : evalRvalueV2 bl l m ty (.ref rm ⟨k, .deref :: rest⟩) vtables =
       .ok (v, l1, m1)) :
     l1 = l ∧ m1 = m := by
   cases rest with
@@ -752,8 +753,8 @@ private theorem ok_val_frame {v1 v2 : Val} {l l1 : List LocalSlot}
 `o` does. -/
 theorem ptrMeta_keep {bl : List MirTy} {l : List LocalSlot}
     {m : MemoryState} {ty : MirTy} {o : Operand} {v : Val}
-    {l1 : List LocalSlot} {m1 : MemoryState}
-    (h : evalRvalueV2 bl l m ty (.unaryOp .ptrMetadata o) =
+    {l1 : List LocalSlot} {m1 : MemoryState} {vtables : List VTableDesc}
+    (h : evalRvalueV2 bl l m ty (.unaryOp .ptrMetadata o) vtables =
       .ok (v, l1, m1)) :
     ∃ t ov, evalOperandToSlotV2 bl l m o = .ok (t, ov, l1, m1) := by
   revert h
@@ -798,6 +799,13 @@ theorem ptrMeta_keep {bl : List MirTy} {l : List LocalSlot}
                     cases w with
                     | ptr _ => intro h; exact False.elim (eq_error_not_ok (ite_err_ok h))
                     | _ => exact Function.comp False.elim eq_error_not_ok
+                | dynTrait _ =>
+                  cases w with
+                  | dynPtr _ _ =>
+                    dsimp only; intro h
+                    let ⟨_, a, b⟩ := refOk_inv (ite_err_ok h); exact ⟨a, b⟩
+                  | ptr _ => intro h; exact False.elim (eq_error_not_ok (ite_err_ok h))
+                  | _ => exact Function.comp False.elim eq_error_not_ok
                 | _ =>
                   cases w with
                   | ptr p =>
@@ -813,6 +821,17 @@ theorem ptrMeta_keep {bl : List MirTy} {l : List LocalSlot}
                 | slice _ | str =>
                   cases w with
                   | slicePtr _ _ => dsimp only; intro h; exact ok_val_frame (ite_err_ok h)
+                  | ptr _ => dsimp only; intro h; exact ok_val_frame (ite_err_ok h)
+                  | _ => exact Function.comp False.elim eq_error_not_ok
+                | dynTrait _ =>
+                  cases w with
+                  | dynPtr _ vtId =>
+                    dsimp only; intro h
+                    have h := ite_err_ok h
+                    revert h
+                    cases Trusted.MirSemantics.getElem? vtables vtId with
+                    | none => exact Function.comp False.elim eq_error_not_ok
+                    | some _ => dsimp only; intro h; exact ok_val_frame (ite_err_ok h)
                   | ptr _ => dsimp only; intro h; exact ok_val_frame (ite_err_ok h)
                   | _ => exact Function.comp False.elim eq_error_not_ok
                 | _ =>
@@ -901,22 +920,38 @@ theorem rv_option_pure {bl : List MirTy} {l : List LocalSlot}
         | succ n => intro h; cases h
         | zero => intro h; exact optSome_tail hN hOk h
 
+theorem evalRvalueV2_binaryOp_vtables (bl : List MirTy) (l : List LocalSlot)
+    (m : MemoryState) (ty : MirTy) (op : BinOp) (a b : Operand) (vtables : List VTableDesc) :
+    evalRvalueV2 bl l m ty (.binaryOp op a b) vtables =
+      evalRvalueV2 bl l m ty (.binaryOp op a b) [] := by
+  cases op <;> rfl
+
+theorem evalRvalueV2_unaryOp_vtables (bl : List MirTy) (l : List LocalSlot)
+    (m : MemoryState) (ty : MirTy) (op : UnOp) (o : Operand) (vtables : List VTableDesc)
+    (hNe : op ≠ .ptrMetadata) :
+    evalRvalueV2 bl l m ty (.unaryOp op o) vtables =
+      evalRvalueV2 bl l m ty (.unaryOp op o) [] := by
+  cases op with
+  | ptrMetadata => exact False.elim (hNe rfl)
+  | _ => rfl
+
 theorem evalRvalueV2_pure {bl : List MirTy} {l : List LocalSlot}
     {m : MemoryState} {ty : MirTy} {rv : Rvalue} {v : Val}
-    {l1 : List LocalSlot} {m1 : MemoryState} (hN : NoIndV2 l)
+    {l1 : List LocalSlot} {m1 : MemoryState} {vtables : List VTableDesc}
+    (hN : NoIndV2 l)
     (hOk : RvOkV2 rv = true)
-    (h : evalRvalueV2 bl l m ty rv = .ok (v, l1, m1)) :
+    (h : evalRvalueV2 bl l m ty rv vtables = .ok (v, l1, m1)) :
     m1 = m ∧ NoIndV2 l1 := by
   cases rv with
   | use o =>
-    let ⟨_, hO⟩ := evalRvalueV2_use_inv h
+    let ⟨_, hO⟩ := evalRvalueV2_use_inv (h : evalRvalueV2 bl l m ty (.use o) [] = .ok (v, l1, m1))
     exact evalOperandToSlotV2_pure hN hOk hO
   | binaryOp op a b =>
+    rw [evalRvalueV2_binaryOp_vtables] at h
     cases op with
     | offset => cases hOk
     | _ =>
-      let ⟨_, _, _, _, hA, hB, _⟩ :=
-        evalRvalueV2_binaryOp_inv (fun hc => by cases hc) h
+      let ⟨_, _, _, _, hA, hB, _⟩ := evalRvalueV2_binaryOp_inv (fun hc => by cases hc) h
       have hPA := evalPrimitiveOperandV2_pure hN
         (Anneal.InitLemmas.bool_and_left hOk) hA
       have hPB := evalPrimitiveOperandV2_pure hPA.2
@@ -929,19 +964,23 @@ theorem evalRvalueV2_pure {bl : List MirTy} {l : List LocalSlot}
       let ⟨_, _, hE⟩ := ptrMeta_keep h
       exact evalOperandToSlotV2_pure hN hOk hE
     | _ =>
+      rw [evalRvalueV2_unaryOp_vtables _ _ _ _ _ _ _ (fun hc => by cases hc)] at h
       let ⟨_, hA⟩ := evalRvalueV2_unaryOp_inv (fun hc => by cases hc) h
       exact evalPrimitiveOperandV2_pure hN hOk hA
   | cast ck o cty =>
     cases ck with
     | intToInt =>
-      let ⟨_, _, hE⟩ := evalRvalueV2_cast_inv (Or.inl rfl) h
+      let ⟨_, _, hE⟩ := evalRvalueV2_cast_inv (Or.inl rfl)
+        (h : evalRvalueV2 bl l m ty (.cast .intToInt o cty) [] = .ok (v, l1, m1))
       exact evalOperandToSlotV2_pure hN hOk hE
     | boxAsRef =>
-      let ⟨_, _, hE⟩ := evalRvalueV2_cast_inv (Or.inr rfl) h
+      let ⟨_, _, hE⟩ := evalRvalueV2_cast_inv (Or.inr rfl)
+        (h : evalRvalueV2 bl l m ty (.cast .boxAsRef o cty) [] = .ok (v, l1, m1))
       exact evalOperandToSlotV2_pure hN hOk hE
     | _ => cases hOk
   | discriminant pl =>
-    exact fin_pres (evalRvalueV2_discriminant_frame h) hN
+    exact fin_pres (evalRvalueV2_discriminant_frame
+      (h : evalRvalueV2 bl l m ty (.discriminant pl) [] = .ok (v, l1, m1))) hN
   | ref rm pl =>
     cases pl with
     | mk k projs =>
@@ -952,15 +991,19 @@ theorem evalRvalueV2_pure {bl : List MirTy} {l : List LocalSlot}
         | deref => exact fin_pres (evalRvalueV2_ref_deref_keep h) hN
         | _ => cases hOk
   | aggregateTuple fs =>
-    cases evalRvalueV2_aggregateTuple_inv h with
+    cases evalRvalueV2_aggregateTuple_inv
+      (h : evalRvalueV2 bl l m ty (.aggregateTuple fs) [] = .ok (v, l1, m1)) with
     | inl e => exact fin_pres e hN
     | inr hI =>
       let ⟨_, hE⟩ := hI
       exact evalArgOperandsV2_pure hN hOk hE
   | aggregateStruct sty fs =>
-    let ⟨_, hE⟩ := evalRvalueV2_aggregateStruct_inv h
+    let ⟨_, hE⟩ := evalRvalueV2_aggregateStruct_inv
+      (h : evalRvalueV2 bl l m ty (.aggregateStruct sty fs) [] = .ok (v, l1, m1))
     exact evalArgOperandsV2_pure hN hOk hE
-  | aggregateOption vi ity pay => exact rv_option_pure hN hOk h
+  | aggregateOption vi ity pay =>
+    exact rv_option_pure hN hOk
+      (h : evalRvalueV2 bl l m ty (.aggregateOption vi ity pay) [] = .ok (v, l1, m1))
   | _ => cases hOk
 
 /-! ## Statements -/
@@ -1098,7 +1141,7 @@ private theorem stmt_local_assign {body : Body} {f : FrameState}
     rw [show resolvePlaceDestV2 body.locals f.locals m ⟨k, []⟩ ty =
       .ok (.local k) from rfl]
     dsimp only
-    cases hR : evalRvalueV2 body.locals f.locals m ty rv with
+    cases hR : evalRvalueV2 body.locals f.locals m ty rv body.vtables with
     | error _ => exact True.intro
     | ok r =>
       cases r with
@@ -1564,7 +1607,7 @@ theorem call_next {p : Program} {S : List Nat} {body : Body}
               | none => exact True.intro
               | some cb =>
                 dsimp only
-                cases bodyCallAdmittedV2 cb with
+                cases bodyCallAdmittedWithProgramV2 p cb with
                 | false => exact True.intro
                 | true =>
                   cases Trusted.MirSemantics.getElem? cb.locals 0 with
@@ -1607,15 +1650,27 @@ theorem call_next {p : Program} {S : List Nat} {body : Body}
                                       ((cb.locals.drop 1).take cb.argumentCount) with
                                   | false => exact True.intro
                                   | true =>
-                                    cases refsValidInMemList ma
-                                        ((cb.locals.drop 1).take cb.argumentCount)
-                                        (argValues ta) with
+                                    cases (if !tyListHasDynV2
+                                        ((cb.locals.drop 1).take cb.argumentCount) then
+                                        refsValidInMemList ma
+                                          ((cb.locals.drop 1).take cb.argumentCount)
+                                          (argValues ta)
+                                      else
+                                        refsValidInMemListWithVTables p.vtables ma
+                                          ((cb.locals.drop 1).take cb.argumentCount)
+                                          (argValues ta)) with
                                     | false => exact True.intro
                                     | true =>
                                       cases spansPairwiseDisjoint
-                                          (valueAccessSpansList ma
-                                            ((cb.locals.drop 1).take cb.argumentCount)
-                                            (argValues ta)) with
+                                          (if !tyListHasDynV2
+                                              ((cb.locals.drop 1).take cb.argumentCount) then
+                                            valueAccessSpansList ma
+                                              ((cb.locals.drop 1).take cb.argumentCount)
+                                              (argValues ta)
+                                           else
+                                            valueAccessSpansListWithVTables p.vtables ma
+                                              ((cb.locals.drop 1).take cb.argumentCount)
+                                              (argValues ta)) with
                                       | false => exact True.intro
                                       | true =>
                                         exact ⟨hP.1, rfl, Or.inr ⟨_, _, rfl, hG,
@@ -1722,10 +1777,13 @@ theorem ret_next {p : Program} {S : List Nat} {body : Body}
             dsimp only
             rw [dealloc_frame_ok m hN]
             dsimp only
-            cases refsValidInMem m retTy r with
+            cases (if !tyHasDynV2 retTy then refsValidInMem m retTy r
+              else refsValidInMemWithVTables body.vtables m retTy r) with
             | false => exact True.intro
             | true =>
-              cases spansPairwiseDisjoint (valueAccessSpans m retTy r) with
+              cases spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then valueAccessSpans m retTy r
+                 else valueAccessSpansWithVTables body.vtables m retTy r) with
               | false => exact True.intro
               | true =>
                 cases frame.retDst? with
@@ -1768,6 +1826,9 @@ theorem ret_next {p : Program} {S : List Nat} {body : Body}
                                 (t := t) (ty := ty) (v := .bool !b) hFc.2
                           | _ => exact True.intro
                         | callVia _ _ _ _ _ _ =>
+                          rw [hTm] at hCT
+                          cases hCT
+                        | vtableCall _ _ _ _ _ _ =>
                           rw [hTm] at hCT
                           cases hCT
                         | _ => exact True.intro
@@ -1919,8 +1980,11 @@ theorem pure_step {p : Program} {S : List Nat} {f : FrameState}
   bb.cleanup = false ∧ ∃ retTy r,
     Trusted.MirSemantics.getElem? body.locals 0 = some retTy ∧
     Trusted.MirSemantics.getElem? f.locals 0 = some (.immediate (some r)) ∧
-    refsValidInMem m retTy r = true ∧
-    spansPairwiseDisjoint (valueAccessSpans m retTy r) = true
+    (if !tyHasDynV2 retTy then refsValidInMem m retTy r
+     else refsValidInMemWithVTables body.vtables m retTy r) = true ∧
+    spansPairwiseDisjoint
+      (if !tyHasDynV2 retTy then valueAccessSpans m retTy r
+       else valueAccessSpansWithVTables body.vtables m retTy r) = true
 
 theorem root_ret {body : Body} {bb : BasicBlock} {f : FrameState}
     {m : MemoryState} {cm : CallerMemory} {ps : PanicStrategy} {hp oc : Bool}
@@ -1951,8 +2015,11 @@ theorem root_ret {body : Body} {bb : BasicBlock} {f : FrameState}
             dsimp only
             cases hasEscapingRodataPtr cm m retTy r <;>
               cases refsStayInCallerMem cm retTy r <;>
-              cases hV : refsValidInMem m retTy r <;>
-              cases hS : spansPairwiseDisjoint (valueAccessSpans m retTy r) <;>
+              cases hV : (if !tyHasDynV2 retTy then refsValidInMem m retTy r
+                else refsValidInMemWithVTables body.vtables m retTy r) <;>
+              cases hS : spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then valueAccessSpans m retTy r
+                 else valueAccessSpansWithVTables body.vtables m retTy r) <;>
               first
                 | exact Or.inl ⟨_, rfl⟩
                 | exact Or.inr ⟨hc, retTy, r, hR, hz, hV, hS⟩
@@ -1985,10 +2052,13 @@ theorem nonroot_ret {p : Program} {body : Body} {bb : BasicBlock}
             dsimp only
             rw [dealloc_frame_ok m hN]
             dsimp only
-            cases hV : refsValidInMem m retTy r with
+            cases hV : (if !tyHasDynV2 retTy then refsValidInMem m retTy r
+              else refsValidInMemWithVTables body.vtables m retTy r) with
             | false => exact Or.inl ⟨_, rfl⟩
             | true =>
-              cases hS : spansPairwiseDisjoint (valueAccessSpans m retTy r) with
+              cases hS : spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then valueAccessSpans m retTy r
+                 else valueAccessSpansWithVTables body.vtables m retTy r) with
               | false => exact Or.inl ⟨_, rfl⟩
               | true => exact Or.inr ⟨hc, retTy, r, hR, hz, hV, hS⟩
 

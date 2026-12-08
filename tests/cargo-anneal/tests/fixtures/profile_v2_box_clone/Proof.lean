@@ -674,7 +674,7 @@ private theorem stmt_assign {body : Body} {frame : FrameState}
     {mem mem1 : MemoryState} {cm : CallerMemory} {dst : LocalId} {rv : Rvalue}
     {dstTy : MirTy} {val : Val} {locals1 locals2 : List LocalSlot}
     (hTy : placeStaticTyV2 body.locals ⟨dst, []⟩ = some dstTy)
-    (hRv : evalRvalueV2 body.locals frame.locals mem dstTy rv =
+    (hRv : evalRvalueV2 body.locals frame.locals mem dstTy rv body.vtables =
       .ok (val, locals1, mem1))
     (hW : writePlaceDestV2 locals1 mem1 (.local dst) dstTy val =
       .ok (locals2, mem1))
@@ -695,7 +695,7 @@ private theorem step_term {p : Program} {frame : FrameState} {cm : CallerMemory}
       Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx = some bb)
     (hEnd : frame.stmtIdx = bb.statements.length)
     (hNC : (match bb.terminator with
-      | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ => false
+      | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       evalTerminatorV2 body bb frame mem cm p.panicStrategy
@@ -754,7 +754,8 @@ private theorem evalStepV2_return_imm {p : Program} {frame : FrameState}
     (hStay : refsStayInCallerMem cm retTy retVal = true)
     (hRefs : refsValidInMem mem retTy retVal = true)
     (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
-    (hNoRodata : hasEscapingRodataPtr cm mem retTy retVal = false := by rfl) :
+    (hNoRodata : hasEscapingRodataPtr cm mem retTy retVal = false := by rfl)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .done (.returned
         ⟨retVal, extractReturnMemoryV2 cm mem frame.locals⟩) := by
@@ -763,21 +764,25 @@ private theorem evalStepV2_return_imm {p : Program} {frame : FrameState}
   rw [ib_false bb.cleanup hNoClean]
   rw [hRetTy, hRetSlot]; dsimp only
   rw [ib_false _ hNoRodata]
-  rw [ib_false (!refsStayInCallerMem cm retTy retVal ||
-      !refsValidInMem mem retTy retVal ||
-      !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal))
-    (by rw [hStay, hRefs, hDisj]; rfl)]
+  rw [ib_false _ (by
+    rw [hNoDyn]
+    change (!refsStayInCallerMem cm retTy retVal ||
+        !refsValidInMem mem retTy retVal ||
+        !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal)) = false
+    rw [hStay, hRefs, hDisj]; rfl)]
 
 /-! ## Entry Arguments -/
 
 private theorem checkValV2_ref_ptr_inv {pt : MirTy}
     (hNonSlice : ∀ elem, pt ≠ .slice elem) {v : Val}
     (h : checkValV2 v (.ref .shared pt) = true)
-    (hNonStr : pt ≠ .str := by intro h; cases h) :
+    (hNonStr : pt ≠ .str := by intro h; cases h)
+    (hNonDyn : ∀ tid, pt ≠ .dynTrait tid := by intro _ h; cases h) :
     ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize := by
   cases pt with
   | slice elem => exact absurd rfl (hNonSlice elem)
   | str => exact absurd rfl hNonStr
+  | dynTrait tid => exact absurd rfl (hNonDyn tid)
   | _ =>
     cases v with
     | ptr p =>
@@ -794,7 +799,7 @@ private theorem checkValV2_ref_ptr_inv {pt : MirTy}
           exact ⟨⟨aid, off, pw⟩, rfl, hEqW⟩
     | bool _ | scalar _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
     | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _
-    | bytes _ | adtVal _ _ => cases h
+    | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
 
@@ -803,7 +808,8 @@ private theorem entry_ref_inv {body : Body} {q : Query} {pt : MirTy}
     (hNonSlice : ∀ elem, pt ≠ .slice elem)
     (hParams : (body.locals.drop 1).take body.argumentCount = [.ref .shared pt])
     (hValid : ValidEntryArgsV2 body q)
-    (hNonStr : pt ≠ .str := by intro h; cases h) :
+    (hNonStr : pt ≠ .str := by intro h; cases h)
+    (hPtNoDyn : tyHasDynV2 pt = false := by rfl) :
     ∃ pv : PtrVal, q.args = [.ptr pv] ∧ pv.width = .isize ∧
       refValidInMem (entryMemoryWithCaller q.callerMem) .shared pt (.ptr pv) =
         .ok () := by
@@ -813,6 +819,8 @@ private theorem entry_ref_inv {body : Body} {q : Query} {pt : MirTy}
   have hRefs' : refsValidInMemList (entryMemoryWithCaller q.callerMem)
       [.ref .shared pt] q.args = true := by
     rw [← hParams]; exact hRefs
+  have hNonDyn : ∀ tid, pt ≠ .dynTrait tid := by
+    intro tid hEq; subst hEq; cases hPtNoDyn
   cases hQ : q.args with
   | nil => rw [hQ] at hArgs'; cases hArgs'
   | cons a rest =>
@@ -829,7 +837,7 @@ private theorem entry_ref_inv {body : Body} {q : Query} {pt : MirTy}
           true := hArgs'
       have h1 : checkArgsMatchV2 [] [] = true := rfl
       rw [h1, Bool.and_true] at h0
-      let ⟨pv, hv, hW⟩ := checkValV2_ref_ptr_inv hNonSlice h0 hNonStr
+      let ⟨pv, hv, hW⟩ := checkValV2_ref_ptr_inv hNonSlice h0 hNonStr hNonDyn
       subst hv
       unfold refsValidInMemList refsValidInMem at hRefs'
       cases hR : refValidInMem (entryMemoryWithCaller q.callerMem) .shared pt
@@ -1617,7 +1625,9 @@ private theorem evalCallVia_boxClone_ok {p : Program} {body calleeBody : Body}
       ((calleeBody.locals.drop 1).take calleeBody.argumentCount)
       [.ptr b.ptr]) = true)
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
-    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl) :
+    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.boxClone pointee) callee args
       dst (some t) u =
       .step {
@@ -1636,7 +1646,7 @@ private theorem evalCallVia_boxClone_ok {p : Program} {body calleeBody : Body}
     rw [ib_false _ (by rw [hMv]; rfl)]
     rw [ib_false _ hInPlace, ib_false _ hIndDst]
     rw [hDst, hCallee]; try dsimp only
-    rw [ib_false _ (by rw [hAdm]; rfl), hRet]; try dsimp only
+    rw [ib_false _ (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]; try dsimp only
     rw [ib_false _ hTys]
     rw [hLay, hEval]; try dsimp only
     rw [hLive]; try dsimp only
@@ -1698,14 +1708,19 @@ private theorem retToCaller_boxClone {p : Program} {body callerBody : Body}
     (hAid : pB.allocId = some aid)
     (hEnc : encodeValV2 profileV2TargetEndian pointee retVal = .ok bytes)
     (hWr : writeBytes mem ⟨aid, pB.offsetBytes.toNat⟩ lay.alignLog2 bytes =
-      .ok mem2) :
+      .ok mem2)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalReturnToCallerV2 p body bb frame caller rest mem cm =
       .step ⟨{ caller with blockIdx := t, stmtIdx := 0 } :: rest, cm, mem2⟩ := by
   unfold evalReturnToCallerV2
   rw [ib_false _ hClean, hRetTy]; try dsimp only
   rw [hRetSlot]; try dsimp only
   rw [hDealloc]; try dsimp only
-  rw [ib_false _ (by rw [hRefs, hDisj]; rfl)]
+  rw [ib_false _ (by
+    rw [hNoDyn]
+    change (!refsValidInMem mem retTy retVal ||
+        !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal)) = false
+    rw [hRefs, hDisj]; rfl)]
   rw [hDst, hT]; try dsimp only
   rw [hCB]; try dsimp only
   rw [hCBB]; try dsimp only

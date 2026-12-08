@@ -546,7 +546,7 @@ theorem canary_fake_addr_verified (q : Query)
       | bool _ | scalar _ | slicePtr _ _ | vec _ _ _
       | rangeTo _ | rangeFrom _ | range _ _ | char _
       | ordering _ | unit | enumVal _ _ | tuple _ | array _
-      | adtVal _ _ | bytes _ => cases hCa
+      | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hCa
 
 @[expose] def promotedIndirectBody : Body :=
   mkCanaryBody "canary::neg_promoted_indirect"

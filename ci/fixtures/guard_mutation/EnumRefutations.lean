@@ -776,4 +776,53 @@ theorem refute_enum_v2_check_val_raw_str_ptr_width :
     isSupportedV2LocalTy (.ref .mut .str) = false :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+
+/-- Guard `enum_v2_program_rec_tys_vtables`: `programRecTysAdmittedV2` checks
+recursive-binder coherence across `p.vtables` even when the concrete types do
+not appear in any body's locals. -/
+theorem refute_enum_v2_program_rec_tys_vtables :
+    let conflictDefn : MirTy :=
+      .struct_ recTreeLayout [.int .i32 false, .vec (.recSelf 7)]
+    let vt0 : VTableDesc := {
+      traitId := 0
+      concreteTy := .recAdt 7 recTreeDefn
+      size := 32
+      alignLog2 := 3
+      methods := []
+    }
+    let vt1 : VTableDesc := {
+      traitId := 1
+      concreteTy := .recAdt 7 conflictDefn
+      size := 32
+      alignLog2 := 3
+      methods := []
+    }
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::vt_rec_conflict"
+      vtables := [vt0, vt1]
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      bodies := [body]
+      vtables := [vt0, vt1]
+    }
+    programRecTysAdmittedV2 prog = false :=
+  rfl
+
+/-- Guard `enum_v2_dyn_concrete_inhabited`: `isDynV2ConcreteTyCore` rejects
+uninhabited concrete receiver types (`.never`, `[!; 1]`, `Box<!>`) so
+uninhabited impls cannot satisfy vtable admission while making
+`ValidEntryArgsV2` vacuously `False`. -/
+theorem refute_enum_v2_dyn_concrete_inhabited :
+    isDynV2ConcreteTyCore .never = false ∧
+    isDynV2ConcreteTyCore (.array .never 1) = false ∧
+    isDynV2ConcreteTyCore (.box .never) = false ∧
+    isDynV2ConcreteTyCore (.int .i32 false) = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

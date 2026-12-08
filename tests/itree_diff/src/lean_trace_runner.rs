@@ -1875,7 +1875,7 @@ partial def encodeBoundaryValBytes : Val → List (Option Nat)
   -- Fail closed: a payload enum's boundary bytes depend on its niche or tag
   -- layout, which this encoder does not model, and `[]` never matches a real
   -- (non-zero-sized) payload-enum boundary slot.
-  | .adtVal _ _ => []
+  | .adtVal _ _ | .dynPtr _ _ | .dynMeta _ => []
   | .bytes bs =>
     bs.map (fun ab => match ab with | .init b _ => some b.toNat | .uninit => none)
 
@@ -2377,7 +2377,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .ptrReadUnaligned _ _ | .ptrWriteUnaligned _
               | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _
               | .nonNullNewUnchecked _
-              | .sliceLen | .arrayEq _ _ | .memSizeOfVal _ | .strAsBytes
+              | .sliceLen | .arrayEq _ _ | .memSizeOfVal _ | .memAlignOfVal _ | .strAsBytes
               | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
@@ -2409,7 +2409,8 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
             | .error _ =>
               "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
         | .call _ argOps dstPlace _ _ | .sysrootCall _ argOps dstPlace _ _
-        | .callNe _ argOps dstPlace _ _ | .callVia _ _ argOps dstPlace _ _ =>
+        | .callNe _ argOps dstPlace _ _ | .callVia _ _ argOps dstPlace _ _
+        | .vtableCall _ _ argOps dstPlace _ _ =>
           match evalCallArgs body.locals argOps frame.locals mem with
           | .ok _ =>
             if isDeadSlotOpt (compGetElem? frame.locals dstPlace.localId) then
@@ -2528,6 +2529,10 @@ def inspectStrictPreAction (prog : Program) (extCallees : List String) (st : Sta
             -- callee runs, which the call-event bookkeeping does not model.
             | .callVia _ _ _ _ _ _ =>
               .unsupportedTerminator "callVia unsupported in StrictVerbatim"
+            -- Fail closed: `vtableCall` dispatches dynamically through a
+            -- vtable, which the call-event bookkeeping does not model.
+            | .vtableCall _ _ _ _ _ _ =>
+              .unsupportedTerminator "vtableCall unsupported in StrictVerbatim"
             | .return_ =>
               if callers.isEmpty then
                 .none
@@ -3188,6 +3193,12 @@ partial def compositionalLoop (prog : Program) (extCallees : List String) (origF
           | .callVia _ _ _ _ _ _ =>
             finishJson "fault_unsupported" "null"
               "callVia unsupported in CompositionalITree"
+              origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
+          -- Fail closed: `vtableCall` dispatches dynamically through a vtable,
+          -- which `PendingCall` bookkeeping does not model.
+          | .vtableCall _ _ _ _ _ _ =>
+            finishJson "fault_unsupported" "null"
+              "vtableCall unsupported in CompositionalITree"
               origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
 
 end

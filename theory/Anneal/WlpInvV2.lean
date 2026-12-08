@@ -1175,7 +1175,7 @@ theorem evalRvalueV2_ref_deref_imm {bl : List MirTy} {l : List LocalSlot}
       intro h
       have h2 := ite_err_ok (ite_err_ok h)
       revert h2
-      cases refValidInMem m rm pt x with
+      cases refValidInMemWithVTables [] m rm pt x with
       | error e => intro h2; cases h2
       | ok u => intro h2; cases h2; exact ⟨rfl, rfl, rfl⟩
     | _ => exact Function.comp False.elim eq_error_not_ok

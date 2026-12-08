@@ -926,7 +926,7 @@ theorem liveUninitSlot_ne_dead (ty : MirTy) : liveUninitSlot ty ≠ .dead := by
   | bool | int _ _ | never | char | str | ordering | rawPtr _ _ | ref _ _
   | slice _ | rangeTo _ | rangeFrom _ | range _ | option _ | tuple _
   | array _ _ | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _
-  | adtEnum _ _ | nonZero _ _ | float _ | unsupported =>
+  | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | unsupported =>
     intro h; cases h
 
 @[simp] theorem deallocateLocal_immediate (m : MemoryState)
@@ -1089,14 +1089,15 @@ theorem evalRvalueV2_useRetag_move_immediate_none {bodyLocals : List MirTy}
     (hRV : refsValidInMem mem ty v = true)
     (hSet : Trusted.MirSemantics.setElem? locals lid (.immediate none) =
       some locals')
-    (hUninit : liveUninitSlot ty = .immediate none := by rfl) :
+    (hUninit : liveUninitSlot ty = .immediate none := by rfl)
+    (hNoDyn : tyHasDynV2 ty = false := by rfl) :
     evalRvalueV2 bodyLocals locals mem ty (.useRetag (.move ⟨lid, []⟩)) =
       .ok (v, locals', mem) := by
   unfold evalRvalueV2 evalOperandToSlotV2
   dsimp only
   rw [readPlaceV2_move_local_immediate_none hTy hSlot hSup hSet hUninit]
   dsimp only
-  rw [mirTy_beq_refl ty, hRV]
+  rw [mirTy_beq_refl ty, hNoDyn, hRV]
   rfl
 
 /-- `StorageLive` in an arbitrary frame `f` with its newly live slot normalized

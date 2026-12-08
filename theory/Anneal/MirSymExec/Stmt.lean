@@ -519,7 +519,7 @@ theorem symCastIntToInt_sound {v res : SymVal} {castTy : MirTy}
       | bool | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
         cases h
 
 /-- Symbolic local slot (uninitialized/initialized immediate or dead; indirect
@@ -552,7 +552,7 @@ theorem liveSymUninitSlot_eval (env : SymEnv) (ty : MirTy) :
   | bool | int _ _ | char | ordering | unit | never | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ => rfl
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ => rfl
 
 /-- Symbolic single-frame MIR execution state (always at `defId = 0`, `mem =
 entryMemory`, `callerMem = ⟨[]⟩`). -/
@@ -957,7 +957,7 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                               | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _ | ordering _
                               | unit | tuple _ | array _ | bytes _
                               | rangeTo _ | rangeFrom _ | optionVal _
-                              | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+                              | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                                 intro hE; dsimp only at hE; cases hE
                             | scalar _ _ =>
                               cases v0 with
@@ -976,7 +976,7 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                               | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _ | ordering _
                               | unit | tuple _ | array _ | bytes _
                               | rangeTo _ | rangeFrom _ | optionVal _
-                              | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+                              | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                                 intro hE; dsimp only at hE; cases hE
                 | ordering =>
                   rw [ht, hs] at h
@@ -999,14 +999,14 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                         | ordering ord => cases hEv; rfl
                         | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _ | unit | enumVal _ _
                         | tuple _ | array _ | bytes _ | rangeTo _
-                        | rangeFrom _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+                        | rangeFrom _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                           cases hEv
                         | optionVal optV => cases optV <;> (cases hEv)
                 | bool | int _ _ | char | unit | never | tuple _ | ref _ _
                 | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
                 | unsupported | option _ | range _ | box _ | vec _
                 | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-                | nonZero _ _ | float _ =>
+                | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
                   rw [ht, hs] at h; cases h
 
 /-- Symbolic `evalStatement`. -/

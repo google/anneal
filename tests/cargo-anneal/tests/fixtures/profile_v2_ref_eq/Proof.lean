@@ -15,6 +15,7 @@ import Captured
 import Spec
 import Expected
 import Anneal.MirWp
+import Anneal.MirWp.V2Memory
 
 namespace Proof
 
@@ -533,20 +534,19 @@ theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
       ((body.locals.drop 1).take body.argumentCount) q.args) = true)
     (hNoRaw : tyListHasRawPtrV2
       ((body.locals.drop 1).take body.argumentCount) = false := by rfl)
-    (hNotExt : body.isExternal = false := by rfl) :
+    (hNotExt : body.isExternal = false := by rfl)
+    (hNoDyn : tyListHasDynV2
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && body.vtables.isEmpty) ||
+      vtableDescListBeq body.vtables p.vtables) = true := by rfl) :
     initStateV2 p q = .ok ⟨[⟨p.entryDefId, 0, 0, initLocalsLoop body q.args 0 body.locals,
       none, none, none⟩],
       q.callerMem, entryMemoryWithCaller q.callerMem⟩ := by
-  have hMem : entryMemoryForArgsV2 q.callerMem
-      ((body.locals.drop 1).take body.argumentCount) q.args =
-      entryMemoryWithCaller q.callerMem := by
-    unfold entryMemoryForArgsV2; rw [hNoRaw]; rfl
-  unfold initStateV2
-  rw [hPW, hPV, hCM, hEntry]
-  dsimp only
-  rw [hNotExt, hNonEmpty, hArgLt, hSto, hDiscr, hCast, hAssert, hLocs]
-  rw [hArgs, hMem, hRefs, hDisj]
-  rfl
+  have h := Anneal.MirWp.initStateV2_ok_of hPW hPV hCM hEntry hNonEmpty hArgLt
+    hSto hDiscr hCast hAssert hLocs hArgs hRefs hDisj hNotExt hNoDyn hVt
+  unfold entryMemoryForArgsV2 at h
+  rw [hNoRaw] at h
+  exact h
 
 theorem writePlaceDestV2_immediate_ok {locals locals' : List LocalSlot}
     {mem : MemoryState} {lid : LocalId} {ty : MirTy} {val : Val} {oldOpt : Option Val}
@@ -618,7 +618,8 @@ theorem evalTerminatorV2_return_ok {body : Body} {bb : BasicBlock} {frame : Fram
     (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
     (hIds : ∀ a, a ∈ mem.allocations →
       a.allocId ∈ allocIdsOf callerMem.allocations := by
-      exact fun _ ha => rm2_mem_allocIdsOf ha) :
+      exact fun _ ha => rm2_mem_allocIdsOf ha)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
       .done (.returned ⟨retVal, extractCallerMemory callerMem mem⟩) := by
   unfold evalTerminatorV2
@@ -626,7 +627,12 @@ theorem evalTerminatorV2_return_ok {body : Body} {bb : BasicBlock} {frame : Fram
   dsimp only
   rw [ite_bool_false hCleanup, hRetTy, hRetSlot]
   dsimp only
-  rw [ite_bool_false hNoRodata, ite_bool_false (by rw [hStay, hValid, hDisj]; rfl)]
+  rw [ite_bool_false hNoRodata, ite_bool_false (by
+    rw [hNoDyn]
+    change (!refsStayInCallerMem callerMem retTy retVal ||
+        !refsValidInMem mem retTy retVal ||
+        !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal)) = false
+    rw [hStay, hValid, hDisj]; rfl)]
   rw [rm2_extractReturnMemoryV2_eq _ hIds]
 
 /-! ## Appended-Allocation and Pointer Roundtrip Helpers
@@ -980,11 +986,13 @@ private theorem re_readPtrProv_all_eq (prov : Option AllocId) :
 private theorem pb_checkValV2_ref_ptr_inv {reqMut : Mutability} {pt : MirTy}
     {hNonSlice : ∀ elem, pt ≠ .slice elem} {v : Val}
     (h : checkValV2 v (.ref reqMut pt) = true)
-    (hNonStr : pt ≠ .str := by intro h; cases h) :
+    (hNonStr : pt ≠ .str := by intro h; cases h)
+    (hNonDyn : ∀ tid, pt ≠ .dynTrait tid := by intro _ h; cases h) :
     ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize := by
   cases pt with
   | slice elem => exact absurd rfl (hNonSlice elem)
   | str => exact absurd rfl hNonStr
+  | dynTrait tid => exact absurd rfl (hNonDyn tid)
   | _ =>
     cases v with
     | ptr p =>
@@ -1001,7 +1009,7 @@ private theorem pb_checkValV2_ref_ptr_inv {reqMut : Mutability} {pt : MirTy}
           exact ⟨⟨aid, off, pw⟩, rfl, hEqW⟩
     | bool _ | scalar _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
     | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | bytes _
-    | adtVal _ _ => cases h
+    | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
 
@@ -1683,7 +1691,7 @@ private theorem digest_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Capture
       rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
       dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
       rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
-      dsimp only [argValues, Trusted.MirSemantics.getElem?, execCoreCallOpWithMemOutcome,
+      dsimp only [argValues, Trusted.MirSemantics.getElem?, execCoreCallOpWithVTablesOutcome, execCoreCallOpWithMemOutcome,
         execAllocCoreCallOutcome, execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
         execCoreCallOp]
       rw [ite_bool_false]; rotate_left; decide
@@ -1766,7 +1774,9 @@ private theorem pb_evalCallViaV2_ok {p : Program} {body calleeBody : Body}
     (hArity : args.length = 2)
     (hLive : Trusted.MirSemantics.getElem? locals1 dst.localId = some (.immediate v))
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
-    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl) :
+    (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
+    (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.refPartialEq neg) callee args dst
         (some t) u =
       .step {
@@ -1784,7 +1794,7 @@ private theorem pb_evalCallViaV2_ok {p : Program} {body calleeBody : Body}
     rw [ite_bool_false hInPlace, ite_bool_false hIndDst]
     rw [hDst, hCallee]
     dsimp only
-    rw [ite_bool_false (by rw [hAdm]; rfl), hRet]
+    rw [ite_bool_false (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]
     dsimp only
     rw [ite_bool_false (by rw [hArity]; rfl), hEval]
     dsimp only
@@ -2047,7 +2057,8 @@ private theorem evalTerminatorV2_return_frame {body : Body} {bb : BasicBlock}
     (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true) :
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
+    (hNoDyn : tyHasDynV2 retTy = false := by rfl) :
     evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
       .done (.returned ⟨retVal, extractReturnMemoryV2 callerMem mem frame.locals⟩) := by
   unfold evalTerminatorV2
@@ -2055,7 +2066,12 @@ private theorem evalTerminatorV2_return_frame {body : Body} {bb : BasicBlock}
   dsimp only
   rw [ite_bool_false hCleanup, hRetTy, hRetSlot]
   dsimp only
-  rw [ite_bool_false hNoRodata, ite_bool_false (by rw [hStay, hValid, hDisj]; rfl)]
+  rw [ite_bool_false hNoRodata, ite_bool_false (by
+    rw [hNoDyn]
+    change (!refsStayInCallerMem callerMem retTy retVal ||
+        !refsValidInMem mem retTy retVal ||
+        !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal)) = false
+    rw [hStay, hValid, hDisj]; rfl)]
 
 private theorem digests_same_correct (q : Query)
     (hValid : ValidEntryArgsV2 Captured.body_0 q) :
@@ -2350,7 +2366,7 @@ private theorem digests_same_correct (q : Query)
       rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
       dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
       rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
-      dsimp only [argValues, Trusted.MirSemantics.getElem?, execCoreCallOpWithMemOutcome,
+      dsimp only [argValues, Trusted.MirSemantics.getElem?, execCoreCallOpWithVTablesOutcome, execCoreCallOpWithMemOutcome,
         execAllocCoreCallOutcome, execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
         execCoreCallOp]
       rw [ite_bool_false]; rotate_left; decide

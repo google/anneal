@@ -1607,7 +1607,8 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                       | unit | enumVal _ _ | ordering _ | tuple _
                       | bytes _ | ptr _ | slicePtr _ _ | rangeTo _
                       | rangeFrom _ | array _ | optionVal _ | range _ _
-                      | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
+                      | vec _ _ _ | boxPtr _ _ | adtVal _ _
+                      | dynPtr _ _ | dynMeta _ =>
                           intro h; dsimp only at h
                           revert h
                           cases hBr : tgts.branches with
@@ -1679,11 +1680,11 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                               | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _
                               | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _
                               | array _ | ordering _ | range _ _ | boxPtr _ _
-                              | vec _ _ _ | adtVal _ _ => cases h
+                              | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h
                               | optionVal optV => cases optV <;> (cases h)
               | unreachable | unwindResume
               | coreCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-              | callVia _ _ _ _ _ _ | drop _ _ _ =>
+              | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
                   intro h; dsimp only [attachCallers] at h; cases h
 
 /-- `evalOpenOperand` preserves `frame.defId`. -/
@@ -2403,7 +2404,7 @@ theorem openEvalDetStep_preserves_framesNoParam (prog : OpenProgram)
                                   | bytes _ | ptr _ | slicePtr _ _ | rangeTo _
                                   | rangeFrom _ | array _ | optionVal _
                                   | range _ _ | vec _ _ _ | boxPtr _ _
-                                  | adtVal _ _ =>
+                                  | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                                       intro hStep; dsimp only at hStep
                                       revert hStep
                                       cases hBr : tgts.branches with

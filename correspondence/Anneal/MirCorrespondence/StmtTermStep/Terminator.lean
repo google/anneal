@@ -1006,7 +1006,7 @@ private theorem switchInt_forIn_char (rp : RefProg) (c : Choice)
           · rfl
         | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
         | optionVal _ | bool _
-        | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ =>
+        | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
           exact False.elim h_cmp
 
 private theorem switchInt_forIn_pair (rp : RefProg) (c : Choice)
@@ -1646,7 +1646,7 @@ theorem evalTerminator_ref_eq (rp : RefProg) (c : Choice)
   | sysrootCall op rargs rdst tgt uw =>
     exact False.elim (h_noncall.2 op rargs rdst tgt uw h_rt)
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
     intro res
     rw [h_rt] at h_term_dec
     dsimp only [decodeTerminator, optMap2] at h_term_dec

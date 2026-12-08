@@ -501,9 +501,18 @@ Constructor correspondence:
   every bit pattern is a valid value and copies, moves, memory accesses, and
   constants are exact. No operation interprets the bits: arithmetic,
   comparisons, and casts on floats fail closed.
+- `.dynTrait traitId` corresponds to a crate-local, safe, object-safe
+  `TyKind::Dynamic(preds, ..)` (`compiler/rustc_type_ir/src/ty_kind.rs`,
+  `rust-lang/rust` `8144389c895da997dbdecaa635e41d6a50be6ffd`), keyed by the
+  canonical trait-object hash `traitId` and backed by `VTableDesc` entries
+  (Profile v2; admitted only behind single-level references or raw pointers).
+- `.dynMetadata traitId` corresponds to `core::ptr::DynMetadata<dyn Trait>`
+  (`LangItem::DynMetadata`, `library/core/src/ptr/metadata.rs`, same pin), a
+  non-forged symbolic vtable handle carrying reserved provenance `0`
+  (Profile v2).
 - `.unsupported` represents all other `TyKind` variants (`f16`, `f128`,
-  other `Adt`, `Foreign`, `Pat`, `FnDef`,
-  `FnPtr`, `Dynamic`, `Closure`, `CoroutineClosure`, `Coroutine`, etc.), causing
+  other `Adt`, `Foreign`, `Pat`, `FnDef`, `FnPtr`, unmodeled `Dynamic`,
+  `Closure`, `CoroutineClosure`, `Coroutine`, etc.), causing
   $M_{\text{anneal}}$ to fail closed with `FaultKind.unsupported`. -/
 inductive MirTy where
   | bool
@@ -531,13 +540,15 @@ inductive MirTy where
   | adtEnum (layout : AdtEnumLayout) (variants : List MirTy)
   | nonZero (width : IntWidth) (signed : Bool)
   | float (width : FloatWidth)
+  | dynTrait (traitId : Nat)
+  | dynMetadata (traitId : Nat)
   | unsupported
 
 /-- Return `true` when `ty` is an unsized dynamically-sized MIR type
-(`.slice _` or `.str`), which may appear behind `.ref` or `.rawPtr` but cannot
-be stored directly in a local slot by value. -/
+(`.slice _`, `.str`, or `.dynTrait _`), which may appear behind `.ref` or
+`.rawPtr` but cannot be stored directly in a local slot by value. -/
 noncomputable def isUnsizedTy : MirTy → Bool
-  | .slice _ | .str => true
+  | .slice _ | .str | .dynTrait _ => true
   | _ => false
 
 /-- Explicit structural equality on `IntWidth` (avoiding `deriving BEq` inside
@@ -634,6 +645,8 @@ mutual
       AdtEnumLayout.beq l₁ l₂ && MirTy.beqList vs₁ vs₂
     | .nonZero w₁ s₁, .nonZero w₂ s₂ => IntWidth.beq w₁ w₂ && (s₁ == s₂)
     | .float w₁, .float w₂ => FloatWidth.beq w₁ w₂
+    | .dynTrait a, .dynTrait b => Nat.beq a b
+    | .dynMetadata a, .dynMetadata b => Nat.beq a b
     | .unsupported, .unsupported => true
     | _, _ => false
 
@@ -643,6 +656,53 @@ mutual
     | x :: xs, y :: ys => MirTy.beq x y && MirTy.beqList xs ys
     | _, _ => false
 end
+
+/-- Virtual method dispatch slot entry in a `VTableDesc`, mapping trait object
+vtable slot index `slotIdx` (`rustc`'s `tcx.vtable_entries` order) to a concrete
+captured body index `callee` in `Program.bodies`, along with whether the
+method receiver requires `&mut self` (`requiresMut`). All three fields are
+required explicitly with no defaults. -/
+structure VTableMethodEntry where
+  slotIdx : Nat
+  callee : Nat
+  requiresMut : Bool
+
+/-- Symbolic vtable descriptor for a concrete `concreteTy : impl Trait` object
+coercion into `MirTy.dynTrait traitId`, indexed by `vtableId : Nat` in
+`Program.vtables` and `Body.vtables`. All five fields are required explicitly
+with no defaults. -/
+structure VTableDesc where
+  traitId : Nat
+  concreteTy : MirTy
+  size : Nat
+  alignLog2 : Nat
+  methods : List VTableMethodEntry
+
+/-- Explicit structural equality on `VTableMethodEntry`. -/
+noncomputable def VTableMethodEntry.beq (a b : VTableMethodEntry) : Bool :=
+  Nat.beq a.slotIdx b.slotIdx && Nat.beq a.callee b.callee &&
+    (a.requiresMut == b.requiresMut)
+
+/-- Elementwise structural equality on `List VTableMethodEntry`. -/
+noncomputable def vtableMethodEntryListBeq :
+    List VTableMethodEntry → List VTableMethodEntry → Bool
+  | [], [] => true
+  | x :: xs, y :: ys =>
+    VTableMethodEntry.beq x y && vtableMethodEntryListBeq xs ys
+  | _, _ => false
+
+/-- Explicit structural equality on `VTableDesc`. -/
+noncomputable def VTableDesc.beq (a b : VTableDesc) : Bool :=
+  Nat.beq a.traitId b.traitId && MirTy.beq a.concreteTy b.concreteTy &&
+    Nat.beq a.size b.size && Nat.beq a.alignLog2 b.alignLog2 &&
+    vtableMethodEntryListBeq a.methods b.methods
+
+/-- Elementwise structural equality on `List VTableDesc`. -/
+noncomputable def vtableDescListBeq :
+    List VTableDesc → List VTableDesc → Bool
+  | [], [] => true
+  | x :: xs, y :: ys => VTableDesc.beq x y && vtableDescListBeq xs ys
+  | _, _ => false
 
 end Trusted.MirAst
 

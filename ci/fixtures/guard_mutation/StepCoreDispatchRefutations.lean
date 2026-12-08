@@ -399,4 +399,23 @@ theorem refute_step_v2_non_null_new_unchecked_guards :
       .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guard `step_v2_core_mem_align_of_val_pointee_eq`:
+`execCoreCallOp .memAlignOfVal` rejects a mismatched argument pointee type even
+over a valid 4-byte allocation. -/
+theorem refute_step_v2_core_mem_align_of_val :
+    let mem4 : MemoryState := {
+      allocations := [{
+        allocId := 1
+        alignLog2 := 2
+        mutability := .shared
+        bytes := List.replicate 4 (.init 0 none)
+        live := true
+      }]
+      nextAllocId := 2
+    }
+    execCoreCallOp mem4 (.memAlignOfVal (.int .i32 false))
+      [(.ref .shared (.int .i8 false), .ptr ⟨some 1, 0, .isize⟩)]
+      (.int .isize false) = .error .unsupported :=
+  rfl
+
 end GuardMutation

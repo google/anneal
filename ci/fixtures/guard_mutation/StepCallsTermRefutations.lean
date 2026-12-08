@@ -2636,4 +2636,172 @@ theorem refute_step_v2_ptr_cast_operand_guards :
       (.ptrCast .mut) [.copy ⟨1, []⟩] ⟨0, []⟩ = false :=
   ⟨rfl, rfl, rfl⟩
 
+noncomputable def vtStepU32 : MirTy := .int .i32 false
+
+noncomputable def vtStepAlloc : Allocation := {
+  allocId := 1
+  alignLog2 := 2
+  mutability := .mut
+  bytes := [.init 1, .init 0, .init 0, .init 0]
+  live := true
+}
+
+noncomputable def vtStepMem : MemoryState := {
+  allocations := [vtStepAlloc]
+  nextAllocId := 2
+}
+
+noncomputable def vtStepMutCallee (vts : List VTableDesc) : Body := {
+  argumentCount := 1
+  locals := [vtStepU32, .ref .mut vtStepU32]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "guard_mutation::vt_step_mut_callee"
+  vtables := vts
+}
+
+noncomputable def vtStepSharedCallee (vts : List VTableDesc) : Body := {
+  argumentCount := 1
+  locals := [vtStepU32, .ref .shared vtStepU32]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "guard_mutation::vt_step_shared_callee"
+  vtables := vts
+}
+
+noncomputable def vtStepDesc (tid : Nat) (reqMut : Bool) : VTableDesc := {
+  traitId := tid
+  concreteTy := vtStepU32
+  size := 4
+  alignLog2 := 2
+  methods := [{ slotIdx := 0, callee := 0, requiresMut := reqMut }]
+}
+
+/-- Guard `step_v2_vtable_call_trait_id`: `evalVtableCallV2` rejects a receiver
+whose static `argTid` (`1`) differs from the call's `traitId` (`0`) with
+`.fault .unsupported`. -/
+theorem refute_step_v2_vtable_call_trait_id :
+    let vts := [vtStepDesc 1 false]
+    let callerBody : Body := {
+      argumentCount := 1
+      locals := [vtStepU32, .ref .shared (.dynTrait 1)]
+      basicBlocks := [{
+        statements := []
+        terminator :=
+          .vtableCall 0 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_
+      }]
+      identity := "guard_mutation::vt_caller_wrong_arg_tid"
+      vtables := vts
+    }
+    let prog : Program := {
+      bodies := [vtStepSharedCallee vts, callerBody]
+      entryDefId := 1
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      scope := .crate
+      vtables := vts
+    }
+    let frame : FrameState := {
+      defId := 1
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate none, .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0))]
+    }
+    evalVtableCallV2 prog callerBody frame [] vtStepMem ⟨[vtStepAlloc]⟩
+      0 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_ = .fault .unsupported :=
+  rfl
+
+/-- Guard `step_v2_vtable_call_requires_mut`: `evalVtableCallV2` rejects
+calling a `&mut self` slot through a shared `&dyn` receiver with
+`.fault .undefined`. -/
+theorem refute_step_v2_vtable_call_requires_mut :
+    let vts := [vtStepDesc 0 true]
+    let callerBody : Body := {
+      argumentCount := 1
+      locals := [vtStepU32, .ref .shared (.dynTrait 0)]
+      basicBlocks := [{
+        statements := []
+        terminator :=
+          .vtableCall 0 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_
+      }]
+      identity := "guard_mutation::vt_caller_shared_to_mut"
+      vtables := vts
+    }
+    let prog : Program := {
+      bodies := [vtStepMutCallee vts, callerBody]
+      entryDefId := 1
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      scope := .crate
+      vtables := vts
+    }
+    let frame : FrameState := {
+      defId := 1
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate none, .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0))]
+    }
+    evalVtableCallV2 prog callerBody frame [] vtStepMem ⟨[vtStepAlloc]⟩
+      0 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_ = .fault .undefined :=
+  rfl
+
+/-- Guard `step_v2_call_callee_vtable_coherence`: both direct `evalCallV2` and
+virtual `evalVtableCallV2` reject a callee whose `vtables` disagree with
+`p.vtables`. -/
+theorem refute_step_v2_call_callee_vtable_coherence :
+    let vts := [vtStepDesc 0 false]
+    let badCallee := vtStepSharedCallee []
+    let callerDirect : Body := {
+      argumentCount := 1
+      locals := [vtStepU32, .ref .shared vtStepU32]
+      basicBlocks := [{
+        statements := []
+        terminator := .call 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_
+      }]
+      identity := "guard_mutation::direct_caller_bad_vt"
+      vtables := vts
+    }
+    let progDirect : Program := {
+      bodies := [badCallee, callerDirect]
+      entryDefId := 1
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      scope := .crate
+      vtables := vts
+    }
+    let frameDirect : FrameState := {
+      defId := 1
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+    }
+    let callerVirt : Body := {
+      argumentCount := 1
+      locals := [vtStepU32, .ref .shared (.dynTrait 0)]
+      basicBlocks := [{
+        statements := []
+        terminator :=
+          .vtableCall 0 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_
+      }]
+      identity := "guard_mutation::virt_caller_bad_vt"
+      vtables := vts
+    }
+    let progVirt : Program := {
+      bodies := [badCallee, callerVirt]
+      entryDefId := 1
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      scope := .crate
+      vtables := vts
+    }
+    let frameVirt : FrameState := {
+      defId := 1
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate none, .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0))]
+    }
+    evalCallV2 progDirect callerDirect frameDirect [] vtStepMem ⟨[vtStepAlloc]⟩
+      0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_ = .fault .unsupported ∧
+    evalVtableCallV2 progVirt callerVirt frameVirt [] vtStepMem ⟨[vtStepAlloc]⟩
+      0 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_ = .fault .unsupported :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

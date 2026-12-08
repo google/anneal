@@ -717,6 +717,7 @@ anchor = "      IntWidth.beq p.width .isize && Nat.blt cap.toNat (Nat.pow 2 63)"
 replacement = "      IntWidth.beq p.width .isize"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_vec_cap_valid"
+needs_wf_helper = true
 
 [[guards]]
 guard_id = "enum_v2_check_val_nonzero_zero"
@@ -775,6 +776,37 @@ anchor = "    | .rawPtr _ (.slice elemTy) => isSizedNoRefV2Ty elemTy"
 replacement = "    | .rawPtr _ (.slice _) => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_ptr_or_ref_struct_field_arms"
+
+[[guards]]
+guard_id = "enum_v2_program_rec_tys_vtables"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "programRecTysAdmittedV2 checks concreteTy entries of p.vtables alongside body local types"
+anchor = """
+  if p.vtables.isEmpty then
+    recTysAdmittedV2 (bodiesLocalTysV2 p.bodies)
+  else
+    recTysAdmittedV2 (bodiesLocalTysV2 p.bodies ++ vtableConcreteTysV2 p.vtables)"""
+replacement = "  recTysAdmittedV2 (bodiesLocalTysV2 p.bodies)"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_program_rec_tys_vtables"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_dyn_concrete_inhabited"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isDynV2ConcreteTyCore requires concrete vtable receiver types to be inhabited (isInhabitedV2Ty)"
+anchor = """
+noncomputable def isDynV2ConcreteTyCore (ty : MirTy) : Bool :=
+  (isSupportedV2PointeeTy ty || isOwnedDataTyV2 ty) &&
+    !tyHasDynV2 ty && !isUnsizedTy ty && isInhabitedV2Ty ty && recTyWfV2 none ty"""
+replacement = """
+noncomputable def isDynV2ConcreteTyCore (ty : MirTy) : Bool :=
+  (isSupportedV2PointeeTy ty || isOwnedDataTyV2 ty) &&
+    !tyHasDynV2 ty && !isUnsizedTy ty && true && recTyWfV2 none ty"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_dyn_concrete_inhabited"
 needs_wf_helper = false
 
 [[guards]]

@@ -1035,7 +1035,8 @@ theorem MemFrameExt.sizedRefValidInMem_mono {keep : AllocId → Bool}
             exact hValid
   | scalar _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
   | rangeFrom _ | range _ _ | optionVal _ | bool _ | char _ | ordering _
-  | unit | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _ =>
+  | unit | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _
+  | dynPtr _ _ | dynMeta _ =>
     dsimp only [SizedRefValidInMem] at hValid
     cases hLay : (!Nat.blt size isizeMaxBytes || !Nat.ble alignLog2 29) with
     | true => rw [hLay] at hValid; nomatch hValid
@@ -1083,7 +1084,8 @@ theorem sizedRefValidInMem_weaken_mut {m : MemoryState} {srcMut reqMut : Bool}
               rfl
     | scalar _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
     | rangeFrom _ | range _ _ | optionVal _ | bool _ | char _ | ordering _
-    | unit | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _ =>
+    | unit | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _
+    | dynPtr _ _ | dynMeta _ =>
       unfold SizedRefValidInMem at hValid
       cases hLay : (!Nat.blt size isizeMaxBytes || !Nat.ble alignLog2 29) with
       | true => rw [hLay] at hValid; nomatch hValid

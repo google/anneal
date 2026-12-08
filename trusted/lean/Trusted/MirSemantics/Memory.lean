@@ -381,8 +381,8 @@ mutual
     -- A back edge stands for its enclosing binder, whose `defn` is scanned by
     -- the `.recAdt` arm.
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str
-    | .ordering | .enum _ | .ref _ _ | .slice _ | .recSelf _ | .unsupported =>
-      false
+    | .ordering | .enum _ | .ref _ _ | .slice _ | .recSelf _ | .dynTrait _
+    | .dynMetadata _ | .unsupported => false
 
   noncomputable def tyListHasRawPtrV2 : List MirTy → Bool
     | [] => false
@@ -407,7 +407,7 @@ mutual
     | .box pointee => tyHasRawPtrTb pointee
     | .recAdt _ defn => tyHasRawPtrTb defn
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str | .ordering | .enum _
-    | .recSelf _ | .unsupported => false
+    | .recSelf _ | .dynTrait _ | .dynMetadata _ | .unsupported => false
 
   noncomputable def tyListHasRawPtrTb : List MirTy → Bool
     | [] => false
@@ -427,7 +427,7 @@ mutual
     | .tuple fs | .struct_ _ fs | .adtEnum _ fs => tyListHasHeapHandleTb fs
     | .recAdt _ defn => tyHasHeapHandleTb defn
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str | .ordering | .enum _
-    | .recSelf _ | .unsupported => false
+    | .recSelf _ | .dynTrait _ | .dynMetadata _ | .unsupported => false
 
   noncomputable def tyListHasHeapHandleTb : List MirTy → Bool
     | [] => false
@@ -442,6 +442,7 @@ mutual
   noncomputable def maxValPtrAllocId : Val → AllocId
     | .ptr p => p.allocId.getD 0
     | .slicePtr p _ => p.allocId.getD 0
+    | .dynPtr p _ => p.allocId.getD 0
     | .vec p _ _ => p.allocId.getD 0
     | .boxPtr p _ => p.allocId.getD 0
     | .tuple vs => maxValPtrAllocIdList vs
@@ -450,8 +451,8 @@ mutual
     | .optionVal (some v) => maxValPtrAllocId v
     | .optionVal none => 0
     | .adtVal _ payload => maxValPtrAllocId payload
-    | .scalar _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .bool _ | .char _
-    | .ordering _ | .unit | .enumVal _ _ => 0
+    | .scalar _ | .dynMeta _ | .rangeTo _ | .rangeFrom _ | .range _ _
+    | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ => 0
 
   noncomputable def maxValPtrAllocIdList : List Val → AllocId
     | [] => 0

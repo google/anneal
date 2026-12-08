@@ -107,9 +107,13 @@ theorem decodeBody_inv {ts : List MirTy} {rbody : RefBody} {body : Body}
     | none => rw [h₁, h₂] at h; cases h
     | some bbs =>
       rw [h₁, h₂] at h
-      injection h with h_eq
-      rw [← h_eq]
-      exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+      cases h₃ : mapOption (decodeVTableDesc ts) rbody.vtables with
+      | none => rw [h₃] at h; cases h
+      | some _ =>
+        rw [h₃] at h
+        injection h with h_eq
+        rw [← h_eq]
+        exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem decodeBody_isExternal {ts : List MirTy} {rbody : RefBody} {body : Body}
     (h : decodeBody ts rbody = some body) :
@@ -122,8 +126,12 @@ theorem decodeBody_isExternal {ts : List MirTy} {rbody : RefBody} {body : Body}
     | none => rw [h₁, h₂] at h; cases h
     | some bbs =>
       rw [h₁, h₂] at h
-      injection h with h_eq
-      rw [← h_eq]
+      cases h₃ : mapOption (decodeVTableDesc ts) rbody.vtables with
+      | none => rw [h₃] at h; cases h
+      | some _ =>
+        rw [h₃] at h
+        injection h with h_eq
+        rw [← h_eq]
 
 theorem decodeProg_inv {rp : RefProg} {p : Program}
     (h : decodeProg rp = some p) :
@@ -137,9 +145,13 @@ theorem decodeProg_inv {rp : RefProg} {p : Program}
   | none => rw [h_b] at h; cases h
   | some b' =>
     rw [h_b] at h
-    injection h with h_eq
-    rw [← h_eq]
-    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+    cases h_vts : mapOption (decodeVTableDesc rp.types) rp.vtables with
+    | none => rw [h_vts] at h; cases h
+    | some _ =>
+      rw [h_vts] at h
+      injection h with h_eq
+      rw [← h_eq]
+      exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem decodeProg_panicStrategy {rp : RefProg} {p : Program}
     (h : decodeProg rp = some p) :
@@ -150,9 +162,13 @@ theorem decodeProg_panicStrategy {rp : RefProg} {p : Program}
   | none => rw [h_b] at h; cases h
   | some b' =>
     rw [h_b] at h
-    injection h with h_eq
-    rw [← h_eq]
-    exact ⟨rfl, rfl⟩
+    cases h_vts : mapOption (decodeVTableDesc rp.types) rp.vtables with
+    | none => rw [h_vts] at h; cases h
+    | some _ =>
+      rw [h_vts] at h
+      injection h with h_eq
+      rw [← h_eq]
+      exact ⟨rfl, rfl⟩
 
 namespace StmtTermStepInternal
 theorem discriminantTypesValid_stmt {body : Body} {bb : BasicBlock}
@@ -419,7 +435,7 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
     · cases h_step
   | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | drop _ _ _ =>
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
     cases h_step
   | assert cond expected _ target _ =>
     dsimp only [evalTerminator] at h_step
@@ -446,7 +462,7 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
       | boxPtr _ _ | vec _ _ _
-      | adtVal _ _ =>
+      | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
         cases h_step
   | switchInt discr targets =>
     dsimp only [evalTerminator] at h_step
@@ -485,7 +501,7 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
         · injection h_step with h_eq
           refine ⟨_, h_eq.symm, rfl, h_inv₁, h_pc0 _ localsAfterDiscr⟩
       | unit | enumVal _ _ | tuple _ | array _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
-      | adtVal _ _
+      | adtVal _ _ | dynPtr _ _ | dynMeta _
       | rangeFrom _ | range _ _ | optionVal _ | bytes _ | ordering _ =>
         dsimp only at h_step
         cases h_br : targets.branches with

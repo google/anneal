@@ -202,6 +202,14 @@ impl TyDefs {
 /// type definitions they share ([`TyDefs`]), and return the text with the
 /// body definition names.
 fn body_defs(bodies: &[ir::Body]) -> (String, Vec<String>) {
+    let (out, names, _) = body_defs_with_vtables(bodies, &[]);
+    (out, names)
+}
+
+fn body_defs_with_vtables(
+    bodies: &[ir::Body],
+    vtables: &[ir::VTableDesc],
+) -> (String, Vec<String>, String) {
     let tys = TyDefs::default();
     let mut body_text = String::new();
     let mut names = Vec::with_capacity(bodies.len());
@@ -210,13 +218,22 @@ fn body_defs(bodies: &[ir::Body]) -> (String, Vec<String>) {
         write_body_def(&mut body_text, &tys, &name, item);
         names.push(name);
     }
+    let vtables_expr = if vtables.is_empty() {
+        String::new()
+    } else {
+        list_pretty(vtables, 4, |vt, i| vtable_desc_at(&tys, vt, i))
+    };
     let mut out = tys.render_defs();
     out.push_str(&body_text);
-    (out, names)
+    (out, names, vtables_expr)
 }
 
 fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
     match t {
+        Ty::DynTrait { trait_id } => format!("(Trusted.MirAst.MirTy.dynTrait {trait_id})"),
+        Ty::DynMetadata { trait_id } => {
+            format!("(Trusted.MirAst.MirTy.dynMetadata {trait_id})")
+        }
         Ty::Bool => "Trusted.MirAst.MirTy.bool".into(),
         Ty::Char => "Trusted.MirAst.MirTy.char".into(),
         Ty::Ordering => "Trusted.MirAst.MirTy.ordering".into(),
@@ -926,6 +943,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::MemSizeOfVal { pointee } => {
             format!("(Trusted.MirAst.CoreCallOp.memSizeOfVal {})", ty_at(tys, pointee, indent))
         }
+        CoreCallOp::MemAlignOfVal { pointee } => {
+            format!("(Trusted.MirAst.CoreCallOp.memAlignOfVal {})", ty_at(tys, pointee, indent))
+        }
         CoreCallOp::StrAsBytes => "Trusted.MirAst.CoreCallOp.strAsBytes".into(),
         CoreCallOp::PtrCast { mutability } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrCast Trusted.MirAst.Mutability.{})",
@@ -1194,6 +1214,28 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                 unwind.lean_name(),
             )
         }
+        Terminator::VtableCall {
+            trait_id,
+            slot_idx,
+            args,
+            dst,
+            target,
+            unwind,
+        } => {
+            let child_pad = " ".repeat(indent + 2);
+            format!(
+                "(Trusted.MirAst.TerminatorKind.vtableCall\n\
+                 {child_pad}{trait_id}\n\
+                 {child_pad}{slot_idx}\n\
+                 {child_pad}{}\n\
+                 {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
+                 {child_pad}{}\n\
+                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
+                block_target_opt(*target),
+                unwind.lean_name(),
+            )
+        }
         Terminator::SysrootCall {
             op,
             args,
@@ -1284,10 +1326,45 @@ fn block_at(tys: &TyDefs, block: &ir::Block, block_indent: usize) -> String {
     )
 }
 
+fn vtable_method_entry_at(entry: &ir::VTableMethodEntry) -> String {
+    format!(
+        "({{ slotIdx := {}, callee := {}, requiresMut := {} }} : Trusted.MirAst.VTableMethodEntry)",
+        entry.slot_idx, entry.callee, entry.requires_mut
+    )
+}
+
+fn vtable_desc_at(tys: &TyDefs, vt: &ir::VTableDesc, indent: usize) -> String {
+    let field_col = indent + 2;
+    let field_pad = " ".repeat(field_col);
+    let close_pad = " ".repeat(indent);
+    format!(
+        "({{\n\
+         {field_pad}traitId := {},\n\
+         {field_pad}concreteTy := {},\n\
+         {field_pad}size := {},\n\
+         {field_pad}alignLog2 := {},\n\
+         {field_pad}methods := {}\n\
+         {close_pad}}} : Trusted.MirAst.VTableDesc)",
+        vt.trait_id,
+        ty_at(tys, &vt.concrete_ty, field_col),
+        vt.size,
+        vt.align_log2,
+        list_pretty(&vt.methods, field_col, |m, _| vtable_method_entry_at(m)),
+    )
+}
+
 fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str) -> String {
     let field_col = indent + 2;
     let field_pad = " ".repeat(field_col);
     let close_pad = " ".repeat(indent);
+    let vtables_field = if body.vtables().is_empty() {
+        String::new()
+    } else {
+        format!(
+            ",\n{field_pad}vtables := {}",
+            list_pretty(body.vtables(), field_col, |vt, i| vtable_desc_at(tys, vt, i))
+        )
+    };
     format!(
         "{{\n\
          {field_pad}argumentCount := {},\n\
@@ -1296,7 +1373,7 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
          {field_pad}basicBlocks := {basic_blocks},\n\
          {field_pad}identity := {},\n\
          {field_pad}isExternal := {},\n\
-         {field_pad}abi := {}\n\
+         {field_pad}abi := {}{vtables_field}\n\
          {close_pad}}}",
         body.arg_count(),
         body.is_unsafe(),
@@ -1383,7 +1460,8 @@ pub fn render(program: &ir::Program) -> String {
         ir::Scope::Crate { .. } => "crate",
     };
     let mut out = String::from(HEADER);
-    let (defs, body_names) = body_defs(program.bodies());
+    let (defs, body_names, vtables_expr) =
+        body_defs_with_vtables(program.bodies(), program.vtables());
     out.push_str(&defs);
     let bodies_expr = match body_names.as_slice() {
         [] => "[]".into(),
@@ -1409,6 +1487,11 @@ pub fn render(program: &ir::Program) -> String {
     let overflow_checks = program.overflow_checks();
     let panic_strategy = program.panic().as_str();
     let has_local_panic_handler = program.has_local_panic_handler();
+    let vtables_field = if vtables_expr.is_empty() {
+        String::new()
+    } else {
+        format!(",\n    vtables := {vtables_expr}")
+    };
     let _ = write!(
         out,
         "def program : Trusted.MirAst.Program :=\n\
@@ -1420,7 +1503,7 @@ pub fn render(program: &ir::Program) -> String {
          \x20   bodies := {bodies_expr},\n\
          \x20   overflowChecks := {overflow_checks},\n\
          \x20   panicStrategy := Trusted.MirAst.PanicStrategy.{panic_strategy},\n\
-         \x20   hasLocalPanicHandler := {has_local_panic_handler}\n\
+         \x20   hasLocalPanicHandler := {has_local_panic_handler}{vtables_field}\n\
          \x20 }}\n\nend Captured\n\nend\n"
     );
     out
@@ -1466,6 +1549,7 @@ pub(crate) fn render_sharded_root(
     overflow_checks: bool,
     panic: ir::PanicStrategy,
     has_local_panic_handler: bool,
+    vtables: &[ir::VTableDesc],
     shards: &[crate::shard::CaptureShardEntry],
 ) -> String {
     let scope_name = match scope {
@@ -1493,6 +1577,14 @@ pub(crate) fn render_sharded_root(
             );
         }
     }
+    let vtables_field = if vtables.is_empty() {
+        String::new()
+    } else {
+        let tys = TyDefs::default();
+        let vtables_expr = list_pretty(vtables, 4, |vt, i| vtable_desc_at(&tys, vt, i));
+        out.push_str(&tys.render_defs());
+        format!(",\n    vtables := {vtables_expr}")
+    };
     let bodies_expr = join_balanced_slice(&shard_refs, Some(4), &|s, _| s.clone());
     let _ = write!(
         out,
@@ -1505,7 +1597,7 @@ pub(crate) fn render_sharded_root(
          \x20   bodies := {bodies_expr},\n\
          \x20   overflowChecks := {overflow_checks},\n\
          \x20   panicStrategy := Trusted.MirAst.PanicStrategy.{panic_strategy},\n\
-         \x20   hasLocalPanicHandler := {has_local_panic_handler}\n\
+         \x20   hasLocalPanicHandler := {has_local_panic_handler}{vtables_field}\n\
          \x20 }}\n\nend Captured\n\nend\n"
     );
     out

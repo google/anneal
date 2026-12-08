@@ -283,11 +283,11 @@ private theorem decodeValV2_ptrLike_of_not_unsized
       (if isRef then MirTy.ref mutab pt else MirTy.rawPtr mutab pt) bs =
     decodePtrLikeV2 profileV2TargetEndian pt bs := by
   cases pt with
-  | str => cases hUnsized
+  | str | dynTrait _ => cases hUnsized
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
   | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | adtEnum _ _ | unsupported =>
+  | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | dynMetadata _ | adtEnum _ _ | unsupported =>
     cases isRef <;> cases mutab <;> rfl
 
 /-- `encodeValV2` roundtrips through `decodeValV2` for thin pointers (`.rawPtr`

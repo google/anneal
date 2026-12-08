@@ -93,7 +93,7 @@ pub fn extract_concrete_body<'tcx>(
     let resolved = crate::mono::instantiate_resolved(tcx, verified_inst)?;
     let inst_path = instance_path(tcx, verified_inst);
     tripwires::check_mir_body(&admission.as_crate_facts(), &inst_path, &resolved.body)?;
-    let extracted = extract_instantiated_body(
+    let (extracted, _) = extract_instantiated_body(
         tcx,
         &resolved,
         crate::capture::FeaturePolicy::Normal(&[]),

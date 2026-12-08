@@ -324,7 +324,7 @@ theorem layoutOfTy_props (ty : MirTy) (lay : MirSemantics.LayoutData)
       | _ => dsimp only [layoutOfTy] at h; cases h
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
   | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
     dsimp only [layoutOfTy] at h; cases h
 
 /-- Every zero-sized `MirTy` layout admitted by `layoutOfTy` (`.unit`,
@@ -375,7 +375,7 @@ theorem zst_day1_alignLog2_zero (ty : MirTy) (lay : MirSemantics.LayoutData)
       | _ => dsimp only [layoutOfTy] at h; cases h
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
   | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
     dsimp only [layoutOfTy] at h; cases h
 
 /-- `Trusted.MirSemantics.readBytes` at `size = 0` resolves the allocation
@@ -2524,7 +2524,7 @@ theorem refValidInMem_slice_general_spec
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | option _ | range _ | unsupported | box _ | vec _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
         dsimp only at h_rv
         let ⟨h_inh, h_lt, h_none, h_some⟩ := h_other h_rv
         exact ⟨h_sz_true, h_inh, lay, rfl, h_lt, h_none, h_some⟩
@@ -2650,6 +2650,18 @@ private theorem evalRefRvalueV2_projs_refValid
             rw [h_rv_eq, h_m_eq]
             exact ⟨leafTy, MirTy.eq_of_beq h_beq, h_rv⟩
 
+private theorem refValidInMemWithVTables_nil_ok {m : MirSemantics.MemoryState}
+    {reqMut : MirAst.Mutability} {pt : MirTy} {v : Val}
+    (h : refValidInMemWithVTables [] m reqMut pt v = .ok ()) :
+    refValidInMem m reqMut pt v = .ok () := by
+  unfold refValidInMemWithVTables at h
+  cases pt with
+  | dynTrait _ =>
+    cases v with
+    | dynPtr _ _ => cases h
+    | _ => exact h
+  | _ => exact h
+
 /-- Every successful `evalRefRvalueV2` produces a reference valid against the
 resulting memory (`refValidInMem`) at `reqMut`. -/
 theorem evalRefRvalueV2_requires_refValidInMem
@@ -2735,7 +2747,7 @@ theorem evalRefRvalueV2_requires_refValidInMem
               | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
               | rangeFrom _ | unsupported | option _ | range _ | box _
               | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-              | nonZero _ _ | float _ =>
+              | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
                 dsimp only at h_ref; cases h_ref
             | immediate optVal =>
               rw [h_sl] at h_ref
@@ -2756,7 +2768,7 @@ theorem evalRefRvalueV2_requires_refValidInMem
                     | none => cases h_ref
                     | some v =>
                       dsimp only at h_ref
-                      cases h_rv : refValidInMem m reqMut pt v with
+                      cases h_rv : refValidInMemWithVTables [] m reqMut pt v with
                       | error k =>
                         rw [h_rv] at h_ref; dsimp only at h_ref; cases h_ref
                       | ok u =>
@@ -2769,12 +2781,13 @@ theorem evalRefRvalueV2_requires_refValidInMem
                         have h_m_eq : m' = m :=
                           (congrArg (fun p => p.2.2) h_eq).symm
                         rw [h_rv_eq, h_m_eq]
-                        exact ⟨pt, MirTy.eq_of_beq h_beq, h_rv⟩
+                        exact ⟨pt, MirTy.eq_of_beq h_beq,
+                          refValidInMemWithVTables_nil_ok h_rv⟩
               | bool | int _ _ | unit | never | char | ordering | enum _
               | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
               | rangeFrom _ | unsupported | option _ | range _ | box _
               | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-              | nonZero _ _ | float _ =>
+              | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
                 dsimp only at h_ref; cases h_ref
             | indirect mplace =>
               rw [h_sl] at h_ref
@@ -2800,7 +2813,7 @@ theorem evalRefRvalueV2_requires_refValidInMem
                       | none => cases h_ref
                       | some v =>
                         dsimp only at h_ref
-                        cases h_rv : refValidInMem m reqMut pt v with
+                        cases h_rv : refValidInMemWithVTables [] m reqMut pt v with
                         | error k =>
                           rw [h_rv] at h_ref; dsimp only at h_ref; cases h_ref
                         | ok u =>
@@ -2813,12 +2826,13 @@ theorem evalRefRvalueV2_requires_refValidInMem
                           have h_m_eq : m' = m :=
                             (congrArg (fun p => p.2.2) h_eq).symm
                           rw [h_rv_eq, h_m_eq]
-                          exact ⟨pt, MirTy.eq_of_beq h_beq, h_rv⟩
+                          exact ⟨pt, MirTy.eq_of_beq h_beq,
+                            refValidInMemWithVTables_nil_ok h_rv⟩
               | bool | int _ _ | unit | never | char | ordering | enum _
               | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
               | rangeFrom _ | unsupported | option _ | range _ | box _
               | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-              | nonZero _ _ | float _ =>
+              | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
                 dsimp only at h_ref; cases h_ref
     | field _ _ | constantIndex _ _ _ | unsupported | downcast _ | index _ =>
       rw [h_proj] at h_ref
@@ -2879,17 +2893,17 @@ theorem execCoreCallOp_sliceGetUncheckedRangeTo_spec
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
         dsimp only at h_op; cases h_op
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | str | array _ _ | rangeTo _ | rangeFrom _
     | unsupported | option _ | range _ | box _ | vec _
-    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
       dsimp only at h_op; cases h_op
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
     dsimp only at h_op; cases h_op
 
 /-- `execCoreCallOp .sliceGetUncheckedRangeFrom` rejects `.shared -> .mut`
@@ -2946,17 +2960,17 @@ theorem execCoreCallOp_sliceGetUncheckedRangeFrom_spec
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
         dsimp only at h_op; cases h_op
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | str | array _ _ | rangeTo _ | rangeFrom _
     | unsupported | option _ | range _ | box _ | vec _
-    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
       dsimp only at h_op; cases h_op
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
     dsimp only at h_op; cases h_op
 
 /-- `execCoreCallOp .sliceLen` validates the slice reference via
@@ -3125,6 +3139,7 @@ theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
               exact Or.inr (Or.inr (Or.inr (Or.inl
                 ⟨srcMut, .slice srcElem, p, len, rfl, rfl, h_mut, Or.inr rfl,
                   Or.inr ⟨srcElem, rfl, h_us⟩, Or.inl rfl, h_r.symm⟩)))
+          | dynTrait _ => dsimp only [isUnsizedTy] at h_c; cases h_c
           | _ =>
             dsimp only [isUnsizedTy] at h_c
             injection h_c with h_r
@@ -3148,6 +3163,7 @@ theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
             exact Or.inr (Or.inr (Or.inr (Or.inl
               ⟨srcMut, .str, p, len, rfl, rfl, h_mut, Or.inl rfl, Or.inl rfl,
                 Or.inl rfl, h_r.symm⟩)))
+          | dynTrait _ => dsimp only [isUnsizedTy] at h_c; cases h_c
           | _ =>
             dsimp only [isUnsizedTy] at h_c
             injection h_c with h_r
@@ -3203,7 +3219,7 @@ theorem aggregateTuple_evalRvalueV2_preserves_checkValV2
   | bool | int _ _ | never | char | ordering | enum _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
     dsimp only at h_ev; cases h_ev
 
 /-- Every successful `writePlaceDestV2` (used by both `evalStatementV2 .assign`
@@ -3282,7 +3298,7 @@ private theorem resolvePlaceDestV2_deref_branch (pt dstTy : MirTy)
                   ⟨lay, pv, rfl, h_d.symm⟩⟩
               | scalar _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | bool _
               | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _
-              | bytes _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+              | bytes _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
                 cases h_match
 
 /-- Any `.deref` destination resolved by `resolvePlaceDestV2` (used by both
@@ -3336,7 +3352,7 @@ theorem resolvePlaceDestV2_deref_requires_mut_ptr
         | bool | int _ _ | unit | never | char | ordering | enum _
         | tuple _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
         | unsupported | option _ | range _ | box _ | vec _
-        | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+        | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
           cases h_res
       | partialTuple _ | movedEnumDiscr _ =>
         rw [h_sl] at h_res
@@ -3360,7 +3376,7 @@ theorem resolvePlaceDestV2_deref_requires_mut_ptr
         | bool | int _ _ | unit | never | char | ordering | enum _
         | tuple _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
         | unsupported | option _ | range _ | box _ | vec _
-        | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ =>
+        | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ =>
           cases h_res
 
 /-- Any `.deref` store accepted by `writePlaceV2` must originate from a
@@ -3407,7 +3423,7 @@ theorem evalStatementV2_assign_deref_requires_mut_ptr_and_checkVal
       layoutOfTyV2 pt = some lay ∧
       resolvePlaceDestV2 body.locals frame.locals m dst dstTy =
         .ok (.deref pt lay pv) ∧
-      evalRvalueV2 body.locals frame.locals m dstTy rv =
+      evalRvalueV2 body.locals frame.locals m dstTy rv body.vtables =
         .ok (val, locals1, mem1) ∧
       writePlaceDestV2 locals1 mem1 (.deref pt lay pv) dstTy val =
         .ok (locals2, mem2) ∧
@@ -3424,7 +3440,7 @@ theorem evalStatementV2_assign_deref_requires_mut_ptr_and_checkVal
     | ok dest =>
       rw [h_res] at h_st
       dsimp only at h_st
-      cases h_ev : evalRvalueV2 body.locals frame.locals m dstTy rv with
+      cases h_ev : evalRvalueV2 body.locals frame.locals m dstTy rv body.vtables with
       | error k => rw [h_ev] at h_st; cases h_st
       | ok res =>
         cases res with | mk val res =>
@@ -3479,7 +3495,7 @@ theorem evalStatementV2_assign_use_copy_nonoverlapping
   dsimp only at h_st
   rw [h_res] at h_st
   dsimp only at h_st
-  cases h_ev : evalRvalueV2 body.locals frame.locals m dstTy (.use (.copy src)) with
+  cases h_ev : evalRvalueV2 body.locals frame.locals m dstTy (.use (.copy src)) body.vtables with
   | error k => rw [h_ev] at h_st; cases h_st
   | ok res =>
     cases res with | mk val res =>
@@ -3519,8 +3535,11 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
     ∃ retTy,
       MirSemantics.getElem? body.locals 0 = some retTy ∧
       refsStayInCallerMem callerMem retTy rv.ret = true ∧
-      refsValidInMem m retTy rv.ret = true ∧
-      spansPairwiseDisjoint (valueAccessSpans m retTy rv.ret) = true ∧
+      (if !tyHasDynV2 retTy then refsValidInMem m retTy rv.ret
+       else refsValidInMemWithVTables body.vtables m retTy rv.ret) = true ∧
+      spansPairwiseDisjoint
+        (if !tyHasDynV2 retTy then valueAccessSpans m retTy rv.ret
+         else valueAccessSpansWithVTables body.vtables m retTy rv.ret) = true ∧
       rv.callerMem = extractReturnMemoryV2 callerMem m frame.locals := by
   dsimp only [evalTerminatorV2] at h_t
   cases h_term : bb.terminator with
@@ -3571,7 +3590,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
           | _ => cases h_t
       | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
-      | bytes _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+      | bytes _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
         dsimp only at h_t; cases h_t
   | coreCall op args dst cont unwind =>
     rw [h_term] at h_t
@@ -3620,7 +3639,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
             | vec _ | box _ | struct_ _ _
             | recAdt _ _
             | recSelf _
-            | adtEnum _ _ | nonZero _ _ | float _
+            | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _
             | unsupported =>
               cases h_sl : MirSemantics.getElem? frame.locals dst.localId <;>
                 (rw [h_sl] at h_t; cases h_t)
@@ -3647,8 +3666,8 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
               cases res with | mk locals1 mem1 =>
               rw [h_args] at h_t
               dsimp only at h_t
-              have h_live :
-                  (match execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy with
+              have h_live : ∀ (outcome : MirSemantics.CoreCallOutcome),
+                  (match outcome with
                    | .fault k => MirSemantics.StepResult.fault k
                    | .panicked =>
                      evalCorePanicAbort .unwind unwind
@@ -3661,16 +3680,14 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                        jumpToBlock { frame with locals := locals2 } mem3
                          callerMem target) ≠
                   .done (.returned rv) := by
-                intro h_eq
-                cases h_op :
-                    execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy with
-                | fault k => rw [h_op] at h_eq; dsimp only at h_eq; cases h_eq
+                intro outcome h_eq
+                cases outcome with
+                | fault k => cases h_eq
                 | panicked =>
-                  rw [h_op] at h_eq
                   dsimp only [evalCorePanicAbort] at h_eq
                   cases h_eq
                 | ok resVal mem2 =>
-                  rw [h_op] at h_eq; dsimp only at h_eq
+                  dsimp only at h_eq
                   cases h_wp :
                       writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
                   | error k => rw [h_wp] at h_eq; dsimp only at h_eq; cases h_eq
@@ -3685,9 +3702,9 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                 | dead => dsimp only at h_t; cases h_t
                 | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
                   dsimp only at h_t
-                  exact False.elim (h_live h_t)
+                  exact False.elim (h_live _ h_t)
   | unwindResume | call _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ =>
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ =>
     rw [h_term] at h_t; cases h_t
   | drop place target _ =>
     rw [h_term] at h_t
@@ -3995,9 +4012,11 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                  if hasEscapingRodataPtr callerMem m retTy retVal then
                    .fault .unsupported
                  else if !refsStayInCallerMem callerMem retTy retVal ||
-                     !refsValidInMem m retTy retVal ||
+                     !(if !tyHasDynV2 retTy then refsValidInMem m retTy retVal
+                       else refsValidInMemWithVTables body.vtables m retTy retVal) ||
                      !spansPairwiseDisjoint
-                       (valueAccessSpans m retTy retVal) then
+                       (if !tyHasDynV2 retTy then valueAccessSpans m retTy retVal
+                        else valueAccessSpansWithVTables body.vtables m retTy retVal) then
                    .fault .undefined
                  else
                    .done (TerminalOut.returned
@@ -4007,8 +4026,11 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                 (@MirSemantics.StepResult.done MirSemantics.State TerminalOut
                   (TerminalOut.returned rv)) →
               refsStayInCallerMem callerMem retTy rv.ret = true ∧
-              refsValidInMem m retTy rv.ret = true ∧
-              spansPairwiseDisjoint (valueAccessSpans m retTy rv.ret) = true ∧
+              (if !tyHasDynV2 retTy then refsValidInMem m retTy rv.ret
+               else refsValidInMemWithVTables body.vtables m retTy rv.ret) = true ∧
+              spansPairwiseDisjoint
+                (if !tyHasDynV2 retTy then valueAccessSpans m retTy rv.ret
+                 else valueAccessSpansWithVTables body.vtables m retTy rv.ret) = true ∧
               rv.callerMem =
                 extractReturnMemoryV2 callerMem m frame.locals := by
           intro retRes h_match
@@ -4024,12 +4046,14 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
               cases h1 : refsStayInCallerMem callerMem retTy retVal with
               | false => rw [h1] at h_match; cases h_match
               | true =>
-                cases h2 : refsValidInMem m retTy retVal with
+                cases h2 : (if !tyHasDynV2 retTy then refsValidInMem m retTy retVal
+                    else refsValidInMemWithVTables body.vtables m retTy retVal) with
                 | false => rw [h1, h2] at h_match; cases h_match
                 | true =>
                   cases h3 :
                       spansPairwiseDisjoint
-                        (valueAccessSpans m retTy retVal) with
+                        (if !tyHasDynV2 retTy then valueAccessSpans m retTy retVal
+                         else valueAccessSpansWithVTables body.vtables m retTy retVal) with
                   | false => rw [h1, h2, h3] at h_match; cases h_match
                   | true =>
                     rw [h1, h2, h3] at h_match

@@ -301,6 +301,9 @@ pub enum CoreCallOp {
     PartialEqNe {
         ty: Ty,
     },
+    MemAlignOfVal {
+        pointee: Ty,
+    },
 }
 
 /// A `core::num` arithmetic method that Profile v1 calls through its pinned
@@ -342,6 +345,34 @@ pub enum CallVia {
     /// with the two arguments unchanged and mapping its `Option<Ordering>` to
     /// a `bool`.
     PartialOrd { greater: bool, or_equal: bool },
+}
+
+/// A single virtual method slot inside [`VTableDesc`]
+/// (`Trusted.MirAst.VTableMethodEntry`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct VTableMethodEntry {
+    pub slot_idx: usize,
+    pub callee: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_mut: bool,
+}
+
+/// Static vtable descriptor for one `(trait_id, concrete_ty)` pair
+/// (`Trusted.MirAst.VTableDesc`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct VTableDesc {
+    pub trait_id: u32,
+    pub concrete_ty: Ty,
+    pub size: usize,
+    pub align_log2: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<VTableMethodEntry>,
+}
+
+impl VTableDesc {
+    pub(super) fn ast_nodes(&self) -> usize {
+        4 + self.concrete_ty.ast_nodes() + self.methods.len() * 3
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -403,6 +434,16 @@ pub enum Terminator {
     CallVia {
         via: CallVia,
         callee: usize,
+        args: Vec<Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    /// Dynamic dispatch through a trait-object vtable slot
+    /// (`Trusted.MirAst.TerminatorKind.vtableCall`).
+    VtableCall {
+        trait_id: u32,
+        slot_idx: usize,
         args: Vec<Operand>,
         dst: u32,
         target: Option<u32>,
@@ -554,6 +595,7 @@ impl Terminator {
                     | CoreCallOp::PtrIsNull { pointee, .. }
                     | CoreCallOp::PtrIsAligned { pointee, .. }
                     | CoreCallOp::NonNullNewUnchecked { pointee }
+                    | CoreCallOp::MemAlignOfVal { pointee }
                     | CoreCallOp::BoxNew { pointee } => 1 + pointee.ast_nodes(),
                     CoreCallOp::SliceIndexRange { elem, .. }
                     | CoreCallOp::SliceIndexRangeFrom { elem, .. }
@@ -653,7 +695,9 @@ impl Terminator {
             Self::Call { args, .. } | Self::SysrootCall { args, .. } | Self::CallNe { args, .. } => {
                 2 + args.iter().map(Operand::ast_nodes).sum::<usize>()
             }
-            Self::CallVia { args, .. } => 3 + args.iter().map(Operand::ast_nodes).sum::<usize>(),
+            Self::CallVia { args, .. } | Self::VtableCall { args, .. } => {
+                3 + args.iter().map(Operand::ast_nodes).sum::<usize>()
+            }
             Self::Drop { place, .. } => 2 + place.ast_nodes(),
         }
     }
@@ -721,6 +765,8 @@ pub(super) fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Re
         | Ty::RecSelf { .. }
         | Ty::NonZero(_)
         | Ty::Float { .. }
+        | Ty::DynTrait { .. }
+        | Ty::DynMetadata { .. }
         | Ty::AdtEnum(_) => Err(format!(
             "SwitchInt operand type {discr_ty:?} is not primitive-switchable"
         )),

@@ -167,6 +167,7 @@ structure Body where
   identity : String := ""
   isExternal : Bool := false
   abi : AbiKind := .rust
+  vtables : List VTableDesc := []
 
 namespace Utf8CompatV435
 /-- `List.utf8Encode` byte-list equality for Lean versions where
@@ -367,8 +368,11 @@ the MIR semantic profile version `mirProfileVersion`, the capture scope
 state the target layout, profile contract, and intended verification scope
 explicitly rather than silently inheriting accepted or `.unit` values.
 The remaining Lean field defaults across `Trusted.MirAst` exist solely for
-concise hand-written canary literals. Two defaults equal unprojected/non-cleanup
-values (`BasicBlock.cleanup := false` and `Place.projection := []`),
+concise hand-written canary literals. Defaults equal to empty, unprojected,
+or non-cleanup values (`BasicBlock.cleanup := false`, `Place.projection := []`,
+`Body.vtables := []`, and `Program.vtables := []`) fail closed on any missing
+vtable descriptor (`[]` rejects all `dyn Trait` operations unless coherent
+non-empty vtable descriptors are explicitly supplied),
 `Program.entryDefId := 0` selects body `0` as the entry point, and
 `Program.overflowChecks := false` matches the default capture configuration.
 The remaining defaults fail closed: `Body.isUnsafe := false` withholds
@@ -399,6 +403,7 @@ structure Program where
   overflowChecks : Bool := false
   panicStrategy : PanicStrategy := .unwind
   hasLocalPanicHandler : Bool := true
+  vtables : List VTableDesc := []
 
 end Trusted.MirAst
 

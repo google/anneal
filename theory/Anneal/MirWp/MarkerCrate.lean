@@ -206,7 +206,7 @@ theorem allAt_getElem {α : Type} {P : Nat → α → Prop} :
     (fun _ => false) false (fun _ _ => false) (fun _ => false) (fun _ => false)
     (fun _ => false) (fun _ => false) (fun _ => false) (fun _ => false)
     (fun _ _ => false) (fun _ _ => false) (fun _ => false) (fun _ _ => false)
-    (fun _ _ => false) (fun _ => false) false
+    (fun _ _ => false) (fun _ => false) (fun _ => false) (fun _ => false) false
 
 @[expose] def isZeroSizedLit (lit : ConstLit) : Bool :=
   ConstLit.casesOn lit (fun _ => false) true (fun _ => false)
@@ -228,7 +228,7 @@ theorem allAt_getElem {α : Type} {P : Nat → α → Prop} :
   TerminatorKind.casesOn t (fun _ => false) (fun _ _ => false) true false false
     (fun _ _ _ _ _ => false) (fun _ _ _ _ _ => false) (fun _ _ _ _ _ => false)
     (fun _ _ _ _ _ => false) (fun _ _ _ _ _ => false) (fun _ _ _ _ _ _ => false)
-    (fun _ _ _ => false) false
+    (fun _ _ _ _ _ _ => false) (fun _ _ _ => false) false
 
 @[expose] def isCanonicalUnitMarkerStmt (st : StatementKind) : Bool :=
   StatementKind.casesOn st
@@ -247,7 +247,7 @@ theorem allAt_getElem {α : Type} {P : Nat → α → Prop} :
   (!stringIsEmpty identity) && stringBeq body.identity identity &&
   isSingleton isUnitTy body.locals &&
   isSingleton isCanonicalUnitMarkerBlock body.basicBlocks &&
-  (!body.isExternal) && AbiKind.beq body.abi .rust
+  (!body.isExternal) && AbiKind.beq body.abi .rust && body.vtables.isEmpty
 
 private theorem bool_and_split {a b : Bool} (h : (a && b) = true) :
     a = true ∧ b = true :=
@@ -323,24 +323,29 @@ theorem eq_canonicalUnitMarkerBody_of_check {body : Body} {identity : String}
     body = canonicalUnitMarkerBody identity expectedUnsafe ∧
     (!stringIsEmpty identity) = true := by
   unfold isCanonicalUnitMarkerBody at h
-  have ⟨h_, hAbi⟩ := bool_and_split h
+  have ⟨hV, hVt⟩ := bool_and_split h
+  have ⟨h_, hAbi⟩ := bool_and_split hV
   have ⟨h0, hNotExt⟩ := bool_and_split h_
   have ⟨h1, hBB⟩ := bool_and_split h0
   have ⟨h2, hLoc⟩ := bool_and_split h1
   have ⟨h3, hIdBeq⟩ := bool_and_split h2
   have ⟨h4, hNonEmpty⟩ := bool_and_split h3
   have ⟨hArgc, hUns⟩ := bool_and_split h4
-  cases body with | mk argCount locals bbs isUns idStr isExt abi =>
-    dsimp only at hArgc hUns hIdBeq hLoc hBB hNotExt hAbi
+  cases body with | mk argCount locals bbs isUns idStr isExt abi vtables =>
+    dsimp only at hArgc hUns hIdBeq hLoc hBB hNotExt hAbi hVt
     have hAbiEq : abi = .rust := by
       cases abi with
       | rust => rfl
       | c _ => nomatch hAbi
       | system _ => nomatch hAbi
+    have hVtEq : vtables = [] := by
+      cases vtables with
+      | nil => rfl
+      | cons _ _ => nomatch hVt
     rw [Nat.eq_of_beq_eq_true hArgc, eq_of_beq hUns, eq_of_stringBeq hIdBeq,
       eq_singleton_of_isSingleton (fun _ => eq_unit_of_isUnitTy) hLoc,
       eq_singleton_of_isSingleton (fun _ => eq_canonicalUnitMarkerBlock) hBB,
-      Anneal.InitLemmas.bool_not_true_eq_false hNotExt, hAbiEq]
+      Anneal.InitLemmas.bool_not_true_eq_false hNotExt, hAbiEq, hVtEq]
     exact ⟨rfl, hNonEmpty⟩
 
 theorem canonical_body_verified_and_at {p : Program} {defId : DefId} {body : Body}
@@ -610,7 +615,8 @@ evaluating `stringBeq` or `stringIsEmpty`. -/
   isSingleton isUnitTy body.locals &&
   isSingleton isCanonicalUnitMarkerBlock body.basicBlocks &&
   (!body.isExternal) &&
-  (match body.abi with | .rust => true | .c _ => false | .system _ => false)
+  (match body.abi with | .rust => true | .c _ => false | .system _ => false) &&
+  body.vtables.isEmpty
 
 /-- Reconstruct `isCanonicalUnitMarkerBody` from a string-free shape check,
 a structural non-emptiness proof, and an identity equality. -/
@@ -622,7 +628,8 @@ theorem isCanonicalUnitMarkerBody_of_shape_eq {body : Body} {identity : String}
     isCanonicalUnitMarkerBody body identity expectedUnsafe = true := by
   unfold isCanonicalUnitMarkerShape at hShape
   unfold isCanonicalUnitMarkerBody
-  have ⟨h_, hAbi⟩ := bool_and_split hShape
+  have ⟨hV, hVt⟩ := bool_and_split hShape
+  have ⟨h_, hAbi⟩ := bool_and_split hV
   have hAbiBeq : AbiKind.beq body.abi .rust = true := by
     cases h : body.abi with
     | rust => rfl
@@ -632,7 +639,7 @@ theorem isCanonicalUnitMarkerBody_of_shape_eq {body : Body} {identity : String}
   have ⟨h1, hBB⟩ := bool_and_split h0
   have ⟨h2, hLoc⟩ := bool_and_split h1
   have ⟨hArgc, hUns⟩ := bool_and_split h2
-  rw [hArgc, hUns, hNonEmpty, hId, stringBeq_refl identity, hLoc, hBB, hNotExt, hAbiBeq]
+  rw [hArgc, hUns, hNonEmpty, hId, stringBeq_refl identity, hLoc, hBB, hNotExt, hAbiBeq, hVt]
   rfl
 
 /-- Check that every body in `bodies` has the canonical safe unit-marker

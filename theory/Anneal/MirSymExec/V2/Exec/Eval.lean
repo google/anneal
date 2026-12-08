@@ -105,7 +105,7 @@ effective pointee address `SymValV2` and pointee type, returning
                         | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _
                         | .array _ _ | .vec _ | .box _ | .rangeTo _ | .rangeFrom _
                         | .range _ | .option _ | .struct_ _ _ | .recAdt _ _
-                        | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _ | .unsupported => none
+                        | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported => none
                     | .deref | .field _ _ | .downcast _ | .unsupported => none
         | none | some .dead | some (.uninit _) | some (.partialTuple _) => none
     | .field _ _ | .constantIndex _ _ _ | .downcast _ | .index _ | .unsupported => none
@@ -289,7 +289,7 @@ locals and `SymMemV2`. -/
   | .useRetag opnd =>
     match symEvalOperandWithTreesV2 localsT slotsT mem opnd with
     | some (srcTy, sv, slots1, opObs) =>
-      if symMirTyEq srcTy dstTy then
+      if symMirTyEq srcTy dstTy && !tyHasDynV2 srcTy then
         some (sv, slots1, appendObs opObs [.refsValid sv srcTy mem])
       else none
     | none => none
@@ -308,7 +308,7 @@ locals and `SymMemV2`. -/
             | some (srcMut, srcPt) =>
               if Mutability.beq reqMut dstMut && symMirTyEq srcPt dstPt &&
                   !(Mutability.beq srcMut .shared &&
-                    Mutability.beq reqMut .mut) then
+                    Mutability.beq reqMut .mut) && !tyHasDynV2 dstPt then
                 some (sv, slotsT, [.reborrowValid mem reqMut dstPt sv])
               else none
           | none | some .dead | some (.uninit _) | some (.partialTuple _) => none
@@ -342,7 +342,8 @@ locals and `SymMemV2`. -/
         | some (.val sv) =>
           match asPtrOrRefTy? baseTy with
           | some (isRef, srcMut, pt) =>
-            if !isOverflowPairTy pt && symMirTyEq dstTy (.rawPtr .shared pt) then
+            if !isOverflowPairTy pt && symMirTyEq dstTy (.rawPtr .shared pt) &&
+                (!isRef || !tyHasDynV2 pt) then
               some (sv, slotsT,
                 if isRef then [.reborrowValid mem srcMut pt sv] else [])
             else none
@@ -404,7 +405,7 @@ locals and `SymMemV2`. -/
           | .bool | .int _ _ | .unit | .never | .char | .ordering
           | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .array _ _
           | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
-          | .option _ | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _
+          | .option _ | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
           | .adtEnum _ _ | .unsupported =>
             if !isUnsizedTy pt && symMirTyEq dstTy .unit then
               some (.conc .unit, slots1,
@@ -419,7 +420,7 @@ locals and `SymMemV2`. -/
           | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
           | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .array _ _
           | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
-          | .option _ | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _
+          | .option _ | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _
           | .adtEnum _ _ | .unsupported =>
             if !isUnsizedTy pt && symMirTyEq dstTy .unit then
               some (.conc .unit, slots1, appendObs opObs [.checkVal sv srcTy])
@@ -427,7 +428,7 @@ locals and `SymMemV2`. -/
         | .bool | .int _ _ | .unit | .never | .char | .str
         | .ordering | .enum _ | .tuple _ | .slice _ | .array _ _ | .vec _
         | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-        | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .adtEnum _ _
+        | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _
         | .unsupported => none
   | .binaryOp op lhs rhs =>
     if isNotOffsetBinOp op then

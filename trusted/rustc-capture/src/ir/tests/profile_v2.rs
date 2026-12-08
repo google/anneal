@@ -1820,3 +1820,215 @@ fn tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refus
     )
     .is_err());
 }
+
+#[test]
+fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let dyn_ref_ty = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::DynTrait { trait_id: 0 }),
+    };
+    let dyn_meta_ty = Ty::DynMetadata { trait_id: 1 };
+
+    let passthrough_body = Body::try_new(
+        1,
+        false,
+        vec![Ty::Unit, dyn_ref_ty.clone()],
+        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        "rust-path-v1::dyn_passthrough".into(),
+    )
+    .unwrap();
+    let err = Program::try_new_with_options_and_vtables(
+        Scope::Crate { excluded_traits: BTreeSet::new() },
+        false,
+        PanicStrategy::Unwind,
+        false,
+        vec![passthrough_body],
+        Vec::new(),
+    )
+    .expect_err("dynTrait body with empty vtables must be rejected");
+    assert!(
+        err.contains("zero matching vtable descriptors"),
+        "unexpected error: {err}"
+    );
+
+    let vtable_call_body = Body::try_new(
+        1,
+        false,
+        vec![u32_ty.clone(), dyn_ref_ty.clone()],
+        vec![
+            Block {
+                statements: vec![],
+                terminator: Terminator::VtableCall {
+                    trait_id: 0,
+                    slot_idx: 3,
+                    args: vec![Operand::Copy { local: 1 }],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+            },
+            Block { statements: vec![], terminator: Terminator::Ret },
+        ],
+        "rust-path-v1::dyn_vtable_call".into(),
+    )
+    .unwrap();
+    let err = Program::try_new_with_options_and_vtables(
+        Scope::Crate { excluded_traits: BTreeSet::new() },
+        false,
+        PanicStrategy::Unwind,
+        false,
+        vec![vtable_call_body.clone()],
+        Vec::new(),
+    )
+    .expect_err("VtableCall with empty vtables must be rejected");
+    assert!(
+        err.contains("zero matching vtable descriptors"),
+        "unexpected error: {err}"
+    );
+
+    // Non-empty vtables for trait 0 still must reject a body referencing
+    // DynMetadata for trait 1 (missing trait_id).
+    let callee_body = Body::try_new_with_callees_abi_and_vtables(
+        1,
+        false,
+        vec![
+            u32_ty.clone(),
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(u32_ty.clone()),
+            },
+        ],
+        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        "rust-path-v1::impl_u32_f".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        vec![VTableDesc {
+            trait_id: 0,
+            concrete_ty: u32_ty.clone(),
+            size: 4,
+            align_log2: 2,
+            methods: vec![VTableMethodEntry {
+                slot_idx: 3,
+                callee: 0,
+                requires_mut: false,
+            }],
+        }],
+    )
+    .unwrap();
+    let vt0 = callee_body.vtables().to_vec();
+    let meta_body = Body::try_new_with_callees_abi_and_vtables(
+        1,
+        false,
+        vec![Ty::Unit, dyn_meta_ty],
+        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        "rust-path-v1::dyn_meta_missing".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        vt0.clone(),
+    )
+    .unwrap();
+    let err = Program::try_new_with_options_and_vtables(
+        Scope::Crate { excluded_traits: BTreeSet::new() },
+        false,
+        PanicStrategy::Unwind,
+        false,
+        vec![callee_body.clone(), meta_body],
+        vt0.clone(),
+    )
+    .expect_err("DynMetadata for missing trait_id must be rejected");
+    assert!(
+        err.contains("dyn trait 1") && err.contains("zero matching vtable descriptors"),
+        "unexpected error: {err}"
+    );
+
+    // Positive control: once trait 0 has a matching VTableDesc, the
+    // VtableCall program is admitted.
+    let vtable_call_with_vt = Body::try_new_with_callees_abi_and_vtables(
+        1,
+        false,
+        vec![u32_ty, dyn_ref_ty],
+        vec![
+            Block {
+                statements: vec![],
+                terminator: Terminator::VtableCall {
+                    trait_id: 0,
+                    slot_idx: 3,
+                    args: vec![Operand::Copy { local: 1 }],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+            },
+            Block { statements: vec![], terminator: Terminator::Ret },
+        ],
+        "rust-path-v1::dyn_vtable_call_ok".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        vt0.clone(),
+    )
+    .unwrap();
+    Program::try_new_with_options_and_vtables(
+        Scope::Crate { excluded_traits: BTreeSet::new() },
+        false,
+        PanicStrategy::Unwind,
+        false,
+        vec![callee_body, vtable_call_with_vt],
+        vt0,
+    )
+    .expect("VtableCall with matching VTableDesc should succeed");
+
+    // Uninhabited concrete types (`Never`, `[Never; 1]`, `Box<Never>`) must be
+    // rejected as vtable descriptors so uninhabited impls cannot produce a
+    // vacuously uninhabited `ValidEntryArgsV2` domain.
+    for (concrete_ty, size, align_log2) in [
+        (Ty::Never, 0usize, 0u32),
+        (Ty::Array { elem: Box::new(Ty::Never), len: 1 }, 0usize, 0u32),
+        (Ty::Box { pointee: Box::new(Ty::Never) }, 8usize, 3u32),
+    ] {
+        assert!(
+            !concrete_ty.is_inhabited_v2(),
+            "{concrete_ty:?} must be uninhabited"
+        );
+        assert!(
+            !concrete_ty.is_dyn_v2_concrete_ty(),
+            "{concrete_ty:?} must be refused as a dyn concrete type"
+        );
+        let vt_uninhabited = vec![VTableDesc {
+            trait_id: 0,
+            concrete_ty,
+            size,
+            align_log2,
+            methods: vec![],
+        }];
+        let bad_body = Body::try_new_with_callees_abi_and_vtables(
+            1,
+            false,
+            vec![
+                Ty::Unit,
+                Ty::Ref {
+                    mutability: Mutability::Shared,
+                    pointee: Box::new(Ty::DynTrait { trait_id: 0 }),
+                },
+            ],
+            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            "rust-path-v1::uninhabited_dyn".into(),
+            BTreeSet::new(),
+            AbiKind::Rust,
+            vt_uninhabited.clone(),
+        )
+        .unwrap();
+        assert!(
+            Program::try_new_with_options_and_vtables(
+                Scope::Crate { excluded_traits: BTreeSet::new() },
+                false,
+                PanicStrategy::Unwind,
+                false,
+                vec![bad_body],
+                vt_uninhabited,
+            )
+            .is_err(),
+            "uninhabited VTableDesc must be rejected by Program::try_new_with_options_and_vtables"
+        );
+    }
+}

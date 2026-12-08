@@ -16,8 +16,8 @@ use super::rvalues::{
     AliasingMode,
 };
 use super::terminators::{
-    AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, check_move_definitely_disjoint,
-    check_move_disjoint, check_switch_targets,
+    AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, VTableDesc,
+    check_move_definitely_disjoint, check_move_disjoint, check_switch_targets,
 };
 use super::types::{
     AdtEnumTy, AdtTagEncoding, IntTy, IntWidth, Mutability, StructTy, Ty, check_place_mention,
@@ -105,7 +105,8 @@ pub(super) fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool 
         Terminator::Call { args, dst, .. }
         | Terminator::SysrootCall { args, dst, .. }
         | Terminator::CallNe { args, dst, .. }
-        | Terminator::CallVia { args, dst, .. } => {
+        | Terminator::CallVia { args, dst, .. }
+        | Terminator::VtableCall { args, dst, .. } => {
             args.iter().any(|op| operand_mentions_local_v2(op, lid)) || *dst == lid
         }
         Terminator::Drop { place, .. } => place_mentions_local_v2(place, lid),
@@ -407,6 +408,11 @@ pub struct Body {
     /// on every body.
     #[serde(default, skip_serializing_if = "AbiKind::is_rust")]
     pub(super) abi: AbiKind,
+    /// Program-wide vtable descriptors attached when `vtables` is non-empty
+    /// (`Trusted.MirAst.Body.vtables`). Omitted from `capture.json` when empty
+    /// so non-`dyn` captures keep exact manifest bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) vtables: Vec<VTableDesc>,
     /// Intra-crate static `ty::FnDef` callee identities extracted from MIR
     /// assign-rvalue operands and call/branch/assert terminators for Tarjan SCC
     /// `.olean` sharding. Omitted from `capture.json` and projected into
@@ -452,13 +458,14 @@ impl Body {
         identity: String,
         abi: AbiKind,
     ) -> Result<Self, String> {
-        Self::try_new_external_stub_with_abi_and_mode(
+        Self::try_new_external_stub_with_abi_mode_and_vtables(
             arg_count,
             is_unsafe,
             local_tys,
             identity,
             abi,
             AliasingMode::NoAliasingV2,
+            Vec::new(),
         )
     }
 
@@ -472,18 +479,20 @@ impl Body {
         identity: String,
         mode: AliasingMode,
     ) -> Result<Self, String> {
-        Self::try_new_external_stub_with_abi_and_mode(
+        Self::try_new_external_stub_with_abi_mode_and_vtables(
             arg_count,
             is_unsafe,
             local_tys,
             identity,
             AbiKind::Rust,
             mode,
+            Vec::new(),
         )
     }
 
     /// Validate and construct a signature-only external stub body with an
     /// explicit admitted [`AbiKind`] and [`AliasingMode`].
+    #[allow(dead_code)]
     pub fn try_new_external_stub_with_abi_and_mode(
         arg_count: usize,
         is_unsafe: bool,
@@ -491,6 +500,51 @@ impl Body {
         identity: String,
         abi: AbiKind,
         mode: AliasingMode,
+    ) -> Result<Self, String> {
+        Self::try_new_external_stub_with_abi_mode_and_vtables(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            identity,
+            abi,
+            mode,
+            Vec::new(),
+        )
+    }
+
+    /// Validate and construct a signature-only external stub body with an
+    /// explicit admitted [`AbiKind`] and vtable table under default Profile v2
+    /// aliasing.
+    #[allow(dead_code)]
+    pub fn try_new_external_stub_with_abi_and_vtables(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        identity: String,
+        abi: AbiKind,
+        vtables: Vec<VTableDesc>,
+    ) -> Result<Self, String> {
+        Self::try_new_external_stub_with_abi_mode_and_vtables(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            identity,
+            abi,
+            AliasingMode::NoAliasingV2,
+            vtables,
+        )
+    }
+
+    /// Validate and construct a signature-only external stub body with an
+    /// explicit admitted [`AbiKind`], [`AliasingMode`], and vtable table.
+    pub fn try_new_external_stub_with_abi_mode_and_vtables(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        identity: String,
+        abi: AbiKind,
+        mode: AliasingMode,
+        vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
         if matches!(abi, AbiKind::C { unwind: true } | AbiKind::System { unwind: true }) {
             return Err("unwinding foreign stub ABIs are unsupported".into());
@@ -524,6 +578,7 @@ impl Body {
             identity,
             is_external: true,
             abi,
+            vtables,
             callees: BTreeSet::new(),
             aliasing_mode: mode,
         })
@@ -567,6 +622,7 @@ impl Body {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn try_new_with_callees_and_abi(
         arg_count: usize,
         is_unsafe: bool,
@@ -576,7 +632,7 @@ impl Body {
         callees: BTreeSet<String>,
         abi: AbiKind,
     ) -> Result<Self, String> {
-        Self::try_new_with_mode(
+        Self::try_new_with_callees_abi_mode_and_vtables(
             arg_count,
             is_unsafe,
             local_tys,
@@ -585,9 +641,11 @@ impl Body {
             callees,
             abi,
             AliasingMode::NoAliasingV2,
+            Vec::new(),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn try_new_with_mode(
         arg_count: usize,
         is_unsafe: bool,
@@ -597,6 +655,55 @@ impl Body {
         callees: BTreeSet<String>,
         abi: AbiKind,
         mode: AliasingMode,
+    ) -> Result<Self, String> {
+        Self::try_new_with_callees_abi_mode_and_vtables(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            blocks,
+            identity,
+            callees,
+            abi,
+            mode,
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_new_with_callees_abi_and_vtables(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        blocks: Vec<Block>,
+        identity: String,
+        callees: BTreeSet<String>,
+        abi: AbiKind,
+        vtables: Vec<VTableDesc>,
+    ) -> Result<Self, String> {
+        Self::try_new_with_callees_abi_mode_and_vtables(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            blocks,
+            identity,
+            callees,
+            abi,
+            AliasingMode::NoAliasingV2,
+            vtables,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_new_with_callees_abi_mode_and_vtables(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        blocks: Vec<Block>,
+        identity: String,
+        callees: BTreeSet<String>,
+        abi: AbiKind,
+        mode: AliasingMode,
+        vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
         if identity.is_empty() {
             return Err("captured function identity must not be empty".into());
@@ -695,7 +802,8 @@ impl Body {
                 | Terminator::Call { args, .. }
                 | Terminator::SysrootCall { args, .. }
                 | Terminator::CallNe { args, .. }
-                | Terminator::CallVia { args, .. } => {
+                | Terminator::CallVia { args, .. }
+                | Terminator::VtableCall { args, .. } => {
                     for op in args {
                         record_move_operand(op, &mut promoted_locals);
                     }
@@ -2144,14 +2252,15 @@ impl Body {
                                 && ty.v2_layout().is_some()
                                 && dst_ty == *ty => {}
                         (
-                            CoreCallOp::MemSizeOfVal { pointee },
+                            CoreCallOp::MemSizeOfVal { pointee }
+                            | CoreCallOp::MemAlignOfVal { pointee },
                             [Ty::Ref {
                                 mutability: Mutability::Shared,
                                 pointee: arg_pt,
                             }],
                         ) if **arg_pt == *pointee
                             && dst_ty == usize_ty
-                            && (matches!(pointee, Ty::Str)
+                            && (matches!(pointee, Ty::DynTrait { .. } | Ty::Str)
                                 || matches!(
                                     pointee,
                                     Ty::Slice { elem }
@@ -2571,6 +2680,35 @@ impl Body {
                         check_block(*target_block)?;
                     }
                 }
+                Terminator::VtableCall {
+                    trait_id,
+                    args,
+                    dst,
+                    target,
+                    ..
+                } => {
+                    let arg_tys = args
+                        .iter()
+                        .map(|op| check_operand(&local_tys, op))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    check_local(&local_tys, *dst, "vtable call destination")?;
+                    check_move_disjoint(args, *dst)?;
+                    let Some(Ty::Ref { pointee, .. }) = arg_tys.first() else {
+                        return Err(format!(
+                            "VtableCall receiver must be &dyn Trait, got {:?}",
+                            arg_tys.first()
+                        ));
+                    };
+                    if **pointee != (Ty::DynTrait { trait_id: *trait_id }) {
+                        return Err(format!(
+                            "VtableCall trait_id {trait_id} disagrees with receiver {pointee:?}"
+                        ));
+                    }
+                    let Some(target_block) = target else {
+                        return Err("diverging VtableCall without return target is unsupported".into());
+                    };
+                    check_block(*target_block)?;
+                }
                 Terminator::CallVia {
                     via,
                     args,
@@ -2826,6 +2964,7 @@ impl Body {
             identity,
             is_external: false,
             abi,
+            vtables,
             callees,
             aliasing_mode: mode,
         })
@@ -2845,6 +2984,10 @@ impl Body {
 
     pub const fn abi(&self) -> AbiKind {
         self.abi
+    }
+
+    pub fn vtables(&self) -> &[VTableDesc] {
+        &self.vtables
     }
 
     pub fn local_tys(&self) -> &[Ty] {
@@ -2870,12 +3013,15 @@ impl Body {
     /// rules, described for diagnostics, or `None` if the body stays in
     /// Profile v1.
     ///
-    /// [`super::Program::try_new_with_options`] names this construct when it
-    /// refuses a Profile v1 call, so users can find which body selected
-    /// Profile v2.
+    /// [`super::Program::try_new_with_options_and_vtables`] names this
+    /// construct when it refuses a Profile v1 call, so users can find which
+    /// body selected Profile v2.
     pub fn profile_v2_trigger(&self) -> Option<String> {
         if self.is_external {
             return Some("external stub declaration".into());
+        }
+        if !self.vtables.is_empty() {
+            return Some("body carries trait-object vtable descriptors".into());
         }
         let v2_local = self.local_tys.iter().enumerate().find(|(_, ty)| ty.is_profile_v2());
         if let Some((idx, ty)) = v2_local {
@@ -2994,6 +3140,11 @@ impl Body {
                 Terminator::CallVia { via, callee, .. } => {
                     return Some(format!("bb{bb} terminator: `{via:?}` via body {callee}"));
                 }
+                Terminator::VtableCall { trait_id, slot_idx, .. } => {
+                    return Some(format!(
+                        "bb{bb} terminator: virtual call on trait {trait_id} slot {slot_idx}"
+                    ));
+                }
                 Terminator::Drop { place, .. } => {
                     return Some(format!("bb{bb} terminator: `Drop` of {place:?}"));
                 }
@@ -3021,6 +3172,7 @@ impl Body {
         self.identity_ast_nodes()
             + self.local_tys.iter().map(Ty::ast_nodes).sum::<usize>()
             + self.blocks.iter().map(Block::ast_nodes).sum::<usize>()
+            + self.vtables.iter().map(VTableDesc::ast_nodes).sum::<usize>()
     }
 
     pub(super) fn identity_ast_nodes(&self) -> usize {
@@ -3062,9 +3214,24 @@ impl Body {
         self.for_each_ty(&mut |ty| ty.collect_keyed_enums(out));
     }
 
+    /// Record every `trait_id` referenced by any `DynTrait`, `DynMetadata`, or
+    /// `Terminator::VtableCall` in this body, mirroring
+    /// `Trusted.MirSemantics.bodyDynTraitIdsAdmittedV2`.
+    pub fn collect_dyn_trait_ids(&self, out: &mut BTreeSet<u32>) {
+        self.for_each_ty(&mut |ty| ty.collect_dyn_trait_ids(out));
+        for block in &self.blocks {
+            if let Terminator::VtableCall { trait_id, .. } = &block.terminator {
+                out.insert(*trait_id);
+            }
+        }
+    }
+
     /// Visit every type written in this body: local types, projection field
     /// types, constant types, and the types carried by rvalues and core calls.
     pub(super) fn for_each_ty(&self, f: &mut dyn FnMut(&Ty)) {
+        for vt in &self.vtables {
+            f(&vt.concrete_ty);
+        }
         for ty in &self.local_tys {
             f(ty);
         }
@@ -3161,6 +3328,7 @@ impl Body {
                         | CoreCallOp::MemSizeOf { ty }
                         | CoreCallOp::MemZeroed { ty }
                         | CoreCallOp::MemSizeOfVal { pointee: ty }
+                        | CoreCallOp::MemAlignOfVal { pointee: ty }
                         | CoreCallOp::BoxNew { pointee: ty }
                         | CoreCallOp::ArrayEq { elem: ty, .. }
                         | CoreCallOp::SliceIndexRange { elem: ty, .. }
@@ -3255,7 +3423,8 @@ impl Body {
                 }
                 Terminator::Call { args, .. }
                 | Terminator::CallNe { args, .. }
-                | Terminator::SysrootCall { args, .. } => {
+                | Terminator::SysrootCall { args, .. }
+                | Terminator::VtableCall { args, .. } => {
                     for a in args {
                         a.for_each_ty(f);
                     }

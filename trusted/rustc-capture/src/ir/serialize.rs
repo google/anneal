@@ -14,8 +14,8 @@ use serde::{Serialize, Serializer};
 
 use super::body::Body;
 use super::rvalues::{AliasingMode, Operand};
-use super::terminators::{Terminator, check_call_via_callee};
-use super::types::{Ty, check_rec_tys};
+use super::terminators::{Terminator, VTableDesc, check_call_via_callee};
+use super::types::{Mutability, Ty, check_rec_tys};
 
 pub(super) fn serialize_u128_decimal<S: Serializer>(val: &u128, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&val.to_string())
@@ -170,7 +170,68 @@ pub struct Program {
     pub(super) panic: PanicStrategy,
     pub(super) has_local_panic_handler: bool,
     pub(super) mir_profile_version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) vtables: Vec<VTableDesc>,
     pub(super) bodies: Vec<Body>,
+}
+
+fn validate_vtable_desc(vt: &VTableDesc, bodies: &[Body]) -> Result<(), String> {
+    if !vt.concrete_ty.is_dyn_v2_concrete_ty() {
+        return Err(format!(
+            "vtable concrete receiver type {:?} is not an admissible Profile v2 dyn receiver",
+            vt.concrete_ty
+        ));
+    }
+    if vt.concrete_ty.v2_layout() != Some((vt.size, vt.align_log2)) {
+        return Err(format!(
+            "vtable layout ({}, {}) disagrees with concrete receiver type {:?}",
+            vt.size, vt.align_log2, vt.concrete_ty
+        ));
+    }
+    let mut seen_slots = BTreeSet::new();
+    for entry in &vt.methods {
+        if !seen_slots.insert(entry.slot_idx) {
+            return Err(format!(
+                "duplicate vtable method slot index {} on trait {}",
+                entry.slot_idx, vt.trait_id
+            ));
+        }
+        let callee_body = bodies.get(entry.callee).ok_or_else(|| {
+            format!(
+                "vtable method callee index {} out of bounds for {} bodies",
+                entry.callee,
+                bodies.len()
+            )
+        })?;
+        if callee_body.is_external || callee_body.is_unsafe {
+            return Err(format!(
+                "vtable method callee {} must be non-external and safe",
+                callee_body.identity
+            ));
+        }
+        if callee_body.arg_count == 0 || callee_body.arg_count >= callee_body.local_tys.len() {
+            return Err(format!(
+                "vtable method callee {} has invalid argument count {}",
+                callee_body.identity, callee_body.arg_count
+            ));
+        }
+        let expected_self = Ty::Ref {
+            mutability: if entry.requires_mut {
+                Mutability::Mut
+            } else {
+                Mutability::Shared
+            },
+            pointee: Box::new(vt.concrete_ty.clone()),
+        };
+        if callee_body.local_tys.get(1) != Some(&expected_self) {
+            return Err(format!(
+                "vtable method callee {} self parameter {:?} disagrees with expected {expected_self:?}",
+                callee_body.identity,
+                callee_body.local_tys.get(1)
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl Program {
@@ -187,16 +248,18 @@ impl Program {
         has_local_panic_handler: bool,
         bodies: Vec<Body>,
     ) -> Result<Self, String> {
-        Self::try_new_with_aliasing_mode(
+        Self::try_new_with_options_mode_and_vtables(
             scope,
             overflow_checks,
             panic,
             has_local_panic_handler,
             AliasingMode::NoAliasingV2,
             bodies,
+            Vec::new(),
         )
     }
 
+    #[allow(dead_code)]
     pub fn try_new_with_aliasing_mode(
         scope: Scope,
         overflow_checks: bool,
@@ -204,6 +267,46 @@ impl Program {
         has_local_panic_handler: bool,
         aliasing_mode: AliasingMode,
         bodies: Vec<Body>,
+    ) -> Result<Self, String> {
+        Self::try_new_with_options_mode_and_vtables(
+            scope,
+            overflow_checks,
+            panic,
+            has_local_panic_handler,
+            aliasing_mode,
+            bodies,
+            Vec::new(),
+        )
+    }
+
+    #[allow(dead_code)]
+    pub fn try_new_with_options_and_vtables(
+        scope: Scope,
+        overflow_checks: bool,
+        panic: PanicStrategy,
+        has_local_panic_handler: bool,
+        bodies: Vec<Body>,
+        vtables: Vec<VTableDesc>,
+    ) -> Result<Self, String> {
+        Self::try_new_with_options_mode_and_vtables(
+            scope,
+            overflow_checks,
+            panic,
+            has_local_panic_handler,
+            AliasingMode::NoAliasingV2,
+            bodies,
+            vtables,
+        )
+    }
+
+    pub fn try_new_with_options_mode_and_vtables(
+        scope: Scope,
+        overflow_checks: bool,
+        panic: PanicStrategy,
+        has_local_panic_handler: bool,
+        aliasing_mode: AliasingMode,
+        bodies: Vec<Body>,
+        vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
         if let Scope::SelectedUnit { roots, instantiations } = &scope
             && roots.is_empty()
@@ -234,9 +337,127 @@ impl Program {
                 ));
             }
         }
-        check_rec_tys(bodies.iter().flat_map(|b| b.local_tys.iter()))?;
+        check_rec_tys(
+            bodies
+                .iter()
+                .flat_map(|b| b.local_tys.iter())
+                .chain(vtables.iter().map(|vt| &vt.concrete_ty)),
+        )?;
+        let mut seen_vtable_keys: Vec<(u32, &Ty)> = Vec::with_capacity(vtables.len());
+        for vt in &vtables {
+            validate_vtable_desc(vt, &bodies)?;
+            if seen_vtable_keys
+                .iter()
+                .any(|(tid, cty)| *tid == vt.trait_id && **cty == vt.concrete_ty)
+            {
+                return Err(format!(
+                    "duplicate vtable entry for trait {} and concrete type {:?}",
+                    vt.trait_id, vt.concrete_ty
+                ));
+            }
+            seen_vtable_keys.push((vt.trait_id, &vt.concrete_ty));
+        }
+        let vtable_trait_ids: BTreeSet<u32> = vtables
+            .iter()
+            .filter(|vt| vt.concrete_ty.is_inhabited_v2())
+            .map(|vt| vt.trait_id)
+            .collect();
         for body in &bodies {
+            if body.vtables != vtables {
+                return Err(format!(
+                    "body {} vtables disagree with program vtables",
+                    body.identity
+                ));
+            }
+            let mut referenced_traits = BTreeSet::new();
+            body.collect_dyn_trait_ids(&mut referenced_traits);
+            for trait_id in referenced_traits {
+                if !vtable_trait_ids.contains(&trait_id) {
+                    return Err(format!(
+                        "body {} references dyn trait {trait_id} with zero matching vtable descriptors",
+                        body.identity
+                    ));
+                }
+            }
             for block in &body.blocks {
+                if let Terminator::VtableCall {
+                    trait_id,
+                    slot_idx,
+                    args,
+                    dst,
+                    ..
+                } = &block.terminator
+                {
+                    let Some(Operand::Copy { local: recv_local } | Operand::Move { local: recv_local }) =
+                        args.first()
+                    else {
+                        return Err("VtableCall self receiver must be a local operand".into());
+                    };
+                    let Ty::Ref { mutability: recv_mut, .. } = &body.local_tys[*recv_local as usize]
+                    else {
+                        return Err("VtableCall self receiver must be &dyn Trait".into());
+                    };
+                    let mut matched_vtable = false;
+                    for vt in vtables.iter().filter(|vt| vt.trait_id == *trait_id) {
+                        matched_vtable = true;
+                        let Some(entry) = vt.methods.iter().find(|e| e.slot_idx == *slot_idx)
+                        else {
+                            return Err(format!(
+                                "vtable for trait {} concrete type {:?} is missing method slot {}",
+                                vt.trait_id, vt.concrete_ty, slot_idx
+                            ));
+                        };
+                        let callee_body = &bodies[entry.callee];
+                        if entry.requires_mut && *recv_mut != Mutability::Mut {
+                            return Err(format!(
+                                "VtableCall on shared &dyn Trait invokes &mut method {}",
+                                callee_body.identity
+                            ));
+                        }
+                        if args.len() != callee_body.arg_count {
+                            return Err(format!(
+                                "vtable call argument count {} disagrees with callee {} arity {}",
+                                args.len(),
+                                callee_body.identity,
+                                callee_body.arg_count
+                            ));
+                        }
+                        let dst_ty = &body.local_tys[*dst as usize];
+                        if *dst_ty != callee_body.local_tys[0] {
+                            return Err(format!(
+                                "vtable call destination {dst_ty:?} disagrees with callee {} return type {:?}",
+                                callee_body.identity,
+                                callee_body.local_tys[0]
+                            ));
+                        }
+                        for (idx, arg) in args.iter().enumerate().skip(1) {
+                            let arg_ty = match arg {
+                                Operand::Copy { local } | Operand::Move { local } => {
+                                    &body.local_tys[*local as usize]
+                                }
+                                Operand::Constant { ty, .. } => ty,
+                                Operand::CopyPlace { .. } | Operand::MovePlace { .. } => {
+                                    return Err(format!(
+                                        "vtable call argument {idx} must be unprojected"
+                                    ));
+                                }
+                            };
+                            let param_ty = &callee_body.local_tys[1 + idx];
+                            if arg_ty != param_ty {
+                                return Err(format!(
+                                    "vtable call argument {idx} type {arg_ty:?} disagrees with callee {} parameter {param_ty:?}",
+                                    callee_body.identity
+                                ));
+                            }
+                        }
+                    }
+                    if !matched_vtable {
+                        return Err(format!(
+                            "VtableCall for trait {trait_id} in {} has zero matching vtable descriptors",
+                            body.identity
+                        ));
+                    }
+                }
                 if let Terminator::CallVia {
                     via,
                     callee,
@@ -308,7 +529,8 @@ impl Program {
                 }
             }
         }
-        let uses_profile_v2 = bodies.iter().any(|body| body.profile_v2_trigger().is_some());
+        let uses_profile_v2 =
+            !vtables.is_empty() || bodies.iter().any(|body| body.profile_v2_trigger().is_some());
         let mir_profile_version = if aliasing_mode == AliasingMode::TreeBorrowsV3 {
             3
         } else if uses_profile_v2 {
@@ -322,6 +544,7 @@ impl Program {
             panic,
             has_local_panic_handler,
             mir_profile_version,
+            vtables,
             bodies,
         })
     }
@@ -344,6 +567,10 @@ impl Program {
 
     pub fn mir_profile_version(&self) -> u32 {
         self.mir_profile_version
+    }
+
+    pub fn vtables(&self) -> &[VTableDesc] {
+        &self.vtables
     }
 
     pub fn bodies(&self) -> &[Body] {
@@ -570,6 +797,7 @@ impl Manifest {
                     | Terminator::Assert { .. }
                     | Terminator::CoreCall { .. }
                     | Terminator::SysrootCall { .. }
+                    | Terminator::VtableCall { .. }
                     | Terminator::Drop { .. }
                     | Terminator::Ret
                     | Terminator::Unreachable
@@ -580,6 +808,16 @@ impl Manifest {
                     .and_then(|opt| *opt)
                     .ok_or_else(|| format!("call callee index {} out of bounds", *callee))?;
             }
+            for vt in &mut body.vtables {
+                for entry in &mut vt.methods {
+                    entry.callee = old_to_new
+                        .get(entry.callee)
+                        .and_then(|opt| *opt)
+                        .ok_or_else(|| {
+                            format!("vtable callee index {} out of bounds", entry.callee)
+                        })?;
+                }
+            }
             new_bodies.push(body);
         }
         let aliasing_mode = if self.program.mir_profile_version == 3 {
@@ -587,13 +825,23 @@ impl Manifest {
         } else {
             AliasingMode::NoAliasingV2
         };
-        self.program = Program::try_new_with_aliasing_mode(
+        let mut new_vtables = std::mem::take(&mut self.program.vtables);
+        for vt in &mut new_vtables {
+            for entry in &mut vt.methods {
+                entry.callee = old_to_new
+                    .get(entry.callee)
+                    .and_then(|opt| *opt)
+                    .ok_or_else(|| format!("vtable callee index {} out of bounds", entry.callee))?;
+            }
+        }
+        self.program = Program::try_new_with_options_mode_and_vtables(
             self.program.scope.clone(),
             self.program.overflow_checks,
             self.program.panic,
             self.program.has_local_panic_handler,
             aliasing_mode,
             new_bodies,
+            new_vtables,
         )?;
         for sel in &mut self.selected {
             sel.body_index = old_to_new

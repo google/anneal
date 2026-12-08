@@ -541,6 +541,7 @@ mutual
   noncomputable def refMaxValAllocIdV2 : Val → Trusted.MirAst.AllocId
     | .ptr p => p.allocId.getD 0
     | .slicePtr p _ => p.allocId.getD 0
+    | .dynPtr p _ => p.allocId.getD 0
     | .vec p _ _ => p.allocId.getD 0
     | .boxPtr p _ => p.allocId.getD 0
     | .tuple vs => refMaxValListAllocIdV2 vs
@@ -549,8 +550,8 @@ mutual
     | .optionVal none => 0
     | .optionVal (some v') => refMaxValAllocIdV2 v'
     | .adtVal _ p => refMaxValAllocIdV2 p
-    | .scalar _ | .range _ _ | .rangeTo _ | .rangeFrom _ | .bool _ | .char _
-    | .ordering _ | .unit | .enumVal _ _ => 0
+    | .scalar _ | .dynMeta _ | .range _ _ | .rangeTo _ | .rangeFrom _
+    | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ => 0
 
   /-- Largest provenance `allocId` across a list of argument values. -/
   noncomputable def refMaxValListAllocIdV2 :
@@ -572,6 +573,10 @@ mutual
       match p.allocId with
       | none => false
       | some aid => Nat.beq aid id
+    | .dynPtr p _ =>
+      match p.allocId with
+      | none => false
+      | some aid => Nat.beq aid id
     | .vec p _ _ =>
       match p.allocId with
       | none => false
@@ -586,8 +591,8 @@ mutual
     | .optionVal none => false
     | .optionVal (some v') => refValHasAllocIdV2 id v'
     | .adtVal _ p => refValHasAllocIdV2 id p
-    | .scalar _ | .range _ _ | .rangeTo _ | .rangeFrom _ | .bool _ | .char _
-    | .ordering _ | .unit | .enumVal _ _ => false
+    | .scalar _ | .dynMeta _ | .range _ _ | .rangeTo _ | .rangeFrom _
+    | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ => false
 
   /-- Whether `id` occurs as provenance anywhere inside `vs`. -/
   noncomputable def refValListHasAllocIdV2 (id : Trusted.MirAst.AllocId) :
@@ -3149,7 +3154,7 @@ mutual
   theorem refValHasAllocIdV2_false_of_gt (id : Trusted.MirAst.AllocId) :
       ∀ (v : Trusted.MirSemantics.Val), refMaxValAllocIdV2 v < id →
         refValHasAllocIdV2 id v = false
-    | .ptr p, h_lt | .slicePtr p _, h_lt
+    | .ptr p, h_lt | .slicePtr p _, h_lt | .dynPtr p _, h_lt
     | .vec p _ _, h_lt | .boxPtr p _, h_lt => by
       dsimp only [refMaxValAllocIdV2] at h_lt
       dsimp only [refValHasAllocIdV2]
@@ -3167,9 +3172,9 @@ mutual
     | .optionVal none, _ => rfl
     | .optionVal (some v'), h_lt => refValHasAllocIdV2_false_of_gt id v' h_lt
     | .adtVal _ p, h_lt => refValHasAllocIdV2_false_of_gt id p h_lt
-    | .scalar _, _ | .range _ _, _ | .rangeTo _, _ | .rangeFrom _, _
-    | .bool _, _ | .char _, _ | .ordering _, _ | .unit, _
-    | .enumVal _ _, _ => rfl
+    | .scalar _, _ | .dynMeta _, _ | .range _ _, _ | .rangeTo _, _
+    | .rangeFrom _, _ | .bool _, _ | .char _, _ | .ordering _, _
+    | .unit, _ | .enumVal _ _, _ => rfl
 
   /-- Pointwise upper-bound non-occurrence across argument values `vs`. -/
   theorem refValListHasAllocIdV2_false_of_gt (id : Trusted.MirAst.AllocId) :
@@ -3326,9 +3331,10 @@ private theorem refValidateRefInMiriV2_push_spec (mBefore mAfter : RefMiriMem)
               | some _ =>
                 rw [h_f] at h_ok; dsimp only at h_ok
                 rw [h_live_mono mid h_f]; exact h_ok
-  | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
+  | scalar _ | dynMeta _ | bool _ | char _ | ordering _ | unit
+  | enumVal _ _ | tuple _
   | array _ | range _ _ | rangeTo _ | rangeFrom _ | optionVal _
-  | vec _ _ _ | boxPtr _ _ | bytes _ | adtVal _ _ =>
+  | vec _ _ _ | boxPtr _ _ | bytes _ | adtVal _ _ | dynPtr _ _ =>
     cases pointee with
     | slice elem => cases elem <;> exact ⟨fun _ => rfl, id⟩
     | _ => exact ⟨fun _ => rfl, id⟩
@@ -3382,7 +3388,8 @@ mutual
     | .array _ _, .rangeTo _ | .array _ _, .rangeFrom _
     | .array _ _, .optionVal _ | .array _ _, .tuple _
     | .array _ _, .vec _ _ _ | .array _ _, .boxPtr _ _
-    | .array _ _, .bytes _ | .array _ _, .adtVal _ _ =>
+    | .array _ _, .bytes _ | .array _ _, .adtVal _ _
+    | .array _ _, .dynPtr _ _ | .array _ _, .dynMeta _ =>
       ⟨fun _ => rfl, id⟩
     | .bool, v => by cases v <;> exact ⟨fun _ => rfl, id⟩
     | .int _ _, v => by cases v <;> exact ⟨fun _ => rfl, id⟩
@@ -3409,7 +3416,7 @@ mutual
          exact h⟩
     | .never, v | .slice _, v | .str, v | .range _, v | .option _, v
     | .vec _, v | .box _, v | .unsupported, v | .struct_ _ _, v
-    | .recAdt _ _, v | .recSelf _, v | .adtEnum _ _, v | .nonZero _ _, v | .float _, v => by
+    | .recAdt _ _, v | .recSelf _, v | .adtEnum _ _, v | .nonZero _ _, v | .float _, v | .dynTrait _, v | .dynMetadata _, v => by
       cases v <;> exact ⟨fun _ => rfl, id⟩
 
   /-- Fresh-allocation push framing and monotonicity for

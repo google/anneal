@@ -86,6 +86,10 @@ flow. -/
     match optTgt with
     | some tgt => [tgt]
     | none => []
+  | .vtableCall _ _ _ _ optTgt _ =>
+    match optTgt with
+    | some tgt => [tgt]
+    | none => []
   | .drop _ target _ => [target]
   | .return_ => []
   | .unreachable => []

@@ -421,16 +421,25 @@ guard_id = "state_v2_init_invalid_entry_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
 description = "initStateV2 rejects invalid entry reference arguments as UB"
-anchor = '''
-          if !refsValidInMemList entryMem paramTys q.args ||
+anchor = """
+          if !(if !tyListHasDynV2 paramTys then
+                refsValidInMemList entryMem paramTys q.args
+               else
+                refsValidInMemListWithVTables body.vtables entryMem paramTys q.args) ||
               !spansPairwiseDisjoint
-                (valueAccessSpansList entryMem paramTys q.args) then
-            .error .undefined'''
-replacement = '''
+                (if !tyListHasDynV2 paramTys then
+                  valueAccessSpansList entryMem paramTys q.args
+                 else
+                  valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) then
+            .error .undefined"""
+replacement = """
           if false ||
               !spansPairwiseDisjoint
-                (valueAccessSpansList entryMem paramTys q.args) then
-            .error .undefined'''
+                (if !tyListHasDynV2 paramTys then
+                  valueAccessSpansList entryMem paramTys q.args
+                 else
+                  valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) then
+            .error .undefined"""
 fixture_module = "ProfileV2Refutations"
 theorem_name = "refute_state_v2_init_invalid_entry_ref"
 needs_wf_helper = false
@@ -440,15 +449,24 @@ guard_id = "state_v2_init_aliased_entry_refs"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
 description = "initStateV2 rejects overlapping mutable entry references as UB"
-anchor = '''
-          if !refsValidInMemList entryMem paramTys q.args ||
+anchor = """
+          if !(if !tyListHasDynV2 paramTys then
+                refsValidInMemList entryMem paramTys q.args
+               else
+                refsValidInMemListWithVTables body.vtables entryMem paramTys q.args) ||
               !spansPairwiseDisjoint
-                (valueAccessSpansList entryMem paramTys q.args) then
-            .error .undefined'''
-replacement = '''
-          if !refsValidInMemList entryMem paramTys q.args ||
+                (if !tyListHasDynV2 paramTys then
+                  valueAccessSpansList entryMem paramTys q.args
+                 else
+                  valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) then
+            .error .undefined"""
+replacement = """
+          if !(if !tyListHasDynV2 paramTys then
+                refsValidInMemList entryMem paramTys q.args
+               else
+                refsValidInMemListWithVTables body.vtables entryMem paramTys q.args) ||
               false then
-            .error .undefined'''
+            .error .undefined"""
 fixture_module = "ProfileV2Refutations"
 theorem_name = "refute_state_v2_init_aliased_entry_refs"
 needs_wf_helper = false
@@ -785,4 +803,20 @@ replacement = '''
     callsAdmitted p body'''
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_static_admitted_local_types"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_init_vtable_coherence"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateV2 rejects entry bodies whose vtable table disagrees with p.vtables"
+anchor = """
+      else if !((p.vtables.isEmpty && body.vtables.isEmpty) ||
+          vtableDescListBeq body.vtables p.vtables) then
+        .error .unsupported"""
+replacement = """
+      else if false then
+        .error .unsupported"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_init_vtable_coherence"
 needs_wf_helper = false
