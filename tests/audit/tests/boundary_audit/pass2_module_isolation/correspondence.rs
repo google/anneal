@@ -24,9 +24,13 @@ fn rejects_trusted_correspondence_import_of_theory_in_pass2_preflight() {
     copy_dir_all(&checkout.join("vendor/lean-miri"), &fix.root.join("vendor/lean-miri")).unwrap();
     let (_, theory_manifest) = anneal_audit::bundle::load_theory_bundle_manifest(&checkout)
         .expect("checkout theory bundle manifest");
-    for rel in anneal_audit::bundle::TRUSTED_BUNDLE_SOURCES
+    let trusted_sources = anneal_audit::bundle::list_trusted_bundle_sources(&checkout)
+        .expect("checkout trusted bundle sources");
+    for rel in trusted_sources
         .iter()
-        .copied()
+        .map(String::as_str)
+        .chain(std::iter::once(anneal_audit::bundle::CANDIDATE_LEAN_MANIFEST))
+        .chain(std::iter::once("trusted/locks/cartridges.lock.json"))
         .chain(std::iter::once(anneal_audit::bundle::THEORY_BUNDLE_MANIFEST))
         .chain(theory_manifest.modules.iter().map(|entry| entry.path.as_str()))
         .chain(std::iter::once("theory/Anneal/MirWp/Canaries.lean"))

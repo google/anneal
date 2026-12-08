@@ -331,6 +331,32 @@ class RenderCorrespondenceProvenanceTests(unittest.TestCase):
             finally:
                 _make_tree_writable(ro_src)
 
+    def test_rejects_untracked_trusted_lean_and_bad_candidate_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "anneal"
+            _stage_writable_anneal_fixture(ANNEAL_ROOT, root)
+            kwargs = dict(
+                trusted_bundle_rs=root / "trusted/cargo-anneal/src/trusted_bundle.rs",
+                upstream_pin=root / "vendor/lean-miri/UPSTREAM_PIN.json",
+                minirust_upstream_pin=root / "vendor/minirust/UPSTREAM_PIN.json",
+                correspondence_adapters_dir=root / "trusted/correspondence",
+                correspondence_proofs_dir=root / "correspondence",
+                trusted_lean_dir=root / "trusted/lean",
+            )
+            extra_lean = root / "trusted/lean/Trusted/Unregistered.lean"
+            extra_lean.write_text("-- anneal-trust-tier: candidate:mir_ast\n")
+            with self.assertRaisesRegex(ValueError, "trusted/lean inventory mismatch"):
+                render_provenance_json(**kwargs)
+            extra_lean.unlink()
+
+            cand_manifest = root / "trusted/lean/candidate-manifest.json"
+            orig_manifest = cand_manifest.read_bytes()
+            cand_manifest.write_text('{"schema_version": 1, "modules": ["trusted/lean/Trusted/Vetted/X.lean"]}\n')
+            with self.assertRaisesRegex(ValueError, "invalid candidate Lean path"):
+                render_provenance_json(**kwargs)
+            cand_manifest.write_bytes(orig_manifest)
+            render_provenance_json(**kwargs)
+
 
 if __name__ == "__main__":
     unittest.main()

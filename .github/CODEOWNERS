@@ -78,8 +78,9 @@ rust-toolchain.toml @joshlf @jswrenn @mdittmer
 # `trusted/`: locks, toolchain roots, the boundary auditor, the receipt
 # verifier and `core-verified` primitives it depends on, the Lean host crate,
 # the verifier CLI, and every crate manifest. Candidate Lean
-# (`trusted/lean/Trusted/**`, `trusted/correspondence/**`) and the sources of
-# `rustc-capture` and `mir-ir` are deliberately unowned.
+# (`trusted/lean/Trusted/**`, `trusted/lean/candidate-manifest.json`,
+# `trusted/correspondence/**`) and the sources of `rustc-capture` and `mir-ir`
+# are deliberately unowned.
 /trusted/root-manifest.sha256 @joshlf @jswrenn @mdittmer
 /trusted/toolchain-epoch-lock.json @joshlf @jswrenn @mdittmer
 /trusted/locks/** @joshlf @jswrenn @mdittmer

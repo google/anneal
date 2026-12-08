@@ -70,9 +70,12 @@ fn admits_only_theory_bundle_manifest_and_rejects_deleted_theory_bundle() {
     let fix = TempFixture::new(None);
     copy_cargo_workspace(&fix.root);
     copy_dir_all(&checkout.join("vendor/lean-miri"), &fix.root.join("vendor/lean-miri")).unwrap();
-    for rel in anneal_audit::bundle::TRUSTED_BUNDLE_SOURCES
+    let trusted_sources = anneal_audit::bundle::list_trusted_bundle_sources(&checkout).unwrap();
+    for rel in trusted_sources
         .iter()
-        .copied()
+        .map(String::as_str)
+        .chain(std::iter::once(anneal_audit::bundle::CANDIDATE_LEAN_MANIFEST))
+        .chain(std::iter::once("trusted/locks/cartridges.lock.json"))
         .chain(anneal_audit::bundle::PROVENANCE_SOURCES.iter().copied())
     {
         let dst = fix.root.join(rel);
@@ -182,9 +185,12 @@ fn checker_rejects_malformed_tampered_and_symlinked_theory_bundle_manifests() {
     let fix = TempFixture::new(None);
     copy_cargo_workspace(&fix.root);
     copy_dir_all(&checkout.join("vendor/lean-miri"), &fix.root.join("vendor/lean-miri")).unwrap();
-    for rel in anneal_audit::bundle::TRUSTED_BUNDLE_SOURCES
+    let trusted_sources = anneal_audit::bundle::list_trusted_bundle_sources(&checkout).unwrap();
+    for rel in trusted_sources
         .iter()
-        .copied()
+        .map(String::as_str)
+        .chain(std::iter::once(anneal_audit::bundle::CANDIDATE_LEAN_MANIFEST))
+        .chain(std::iter::once("trusted/locks/cartridges.lock.json"))
         .chain(anneal_audit::bundle::PROVENANCE_SOURCES.iter().copied())
     {
         let dst = fix.root.join(rel);

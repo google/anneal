@@ -45,11 +45,6 @@ def _write_synthetic_repo(root: Path) -> None:
         f'pub const LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256: &str = "{sysroot_sha}";\n'
         'pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[\n'
         '    "trusted/lean/lean-toolchain",\n'
-        '    "trusted/lean/Trusted/MirModel.lean",\n'
-        '    "trusted/lean/Trusted/MirAst/Types.lean",\n'
-        '    "trusted/lean/Trusted/MirAst/Rvalues.lean",\n'
-        '    "trusted/lean/Trusted/MirAst/Statements.lean",\n'
-        '    "trusted/lean/Trusted/MirAst/Terminators.lean",\n'
         "];\n"
         'pub const CORRESPONDENCE_ADAPTER_PATHS: &[&str] = &[\n'
         '    "trusted/correspondence/Trusted/Correspondence.lean",\n'
@@ -61,6 +56,23 @@ def _write_synthetic_repo(root: Path) -> None:
         '    "correspondence/Anneal/MirCorrespondence/ProfileV2EdgeWitnesses.lean",\n'
         '    "correspondence/Anneal/MirCorrespondence/ProfileV2RefMachine.lean",\n'
         "];\n",
+        encoding="utf-8",
+    )
+    (root / "trusted/lean/candidate-manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "modules": [
+                    "trusted/lean/Trusted/MirAst/Rvalues.lean",
+                    "trusted/lean/Trusted/MirAst/Statements.lean",
+                    "trusted/lean/Trusted/MirAst/Terminators.lean",
+                    "trusted/lean/Trusted/MirAst/Types.lean",
+                    "trusted/lean/Trusted/MirModel.lean",
+                ],
+            },
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
     (root / "trusted/lean/lean-toolchain").write_text("leanprover/lean4:v4.35.0\n", encoding="utf-8")

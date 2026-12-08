@@ -53,6 +53,7 @@ GitHub leaves unowned. Write `/a/b/` or `**/a/b/` instead.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import posixpath
@@ -65,8 +66,9 @@ CHECKED_ROOTS = ("trusted", "ci")
 
 UNOWNED_ALLOWLIST = re.compile(
     r"^(?:"
-    # Candidate Lean semantics and correspondence modules.
+    # Candidate Lean semantics, candidate registry, and correspondence modules.
     r"trusted/lean/Trusted/(?!Vetted/|Vetted\.lean$).*\.lean"
+    r"|trusted/lean/candidate-manifest\.json"
     r"|trusted/correspondence/.*\.lean"
     # Rust sources of the candidate crates (manifests stay owned).
     r"|trusted/(?:rustc-capture|mir-ir)/src/.*\.rs"
@@ -76,6 +78,12 @@ UNOWNED_ALLOWLIST = re.compile(
     # Declarative intrinsic registry, validated by an owned generator.
     r"|ci/stdlib_intrinsics\.toml"
     r")$"
+)
+
+CANDIDATE_MANIFEST = "trusted/lean/candidate-manifest.json"
+CANDIDATE_LEAN_PATH = re.compile(
+    r"^trusted/lean/Trusted/(?!Vetted/|Vetted\.lean$)(?:[A-Za-z][A-Za-z0-9_]*/)*"
+    r"[A-Za-z][A-Za-z0-9_]*\.lean$"
 )
 
 # How `extractSourceRole` in `trusted/audit/TrustedBoundary/Preflight.lean`
@@ -292,6 +300,39 @@ def violations(repo_root: Path, codeowners_text: str) -> list[str]:
         for p in files
         if p not in owned and not UNOWNED_ALLOWLIST.fullmatch(p)
     ]
+    if CANDIDATE_MANIFEST in files:
+        manifest_path = repo_root / CANDIDATE_MANIFEST
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            out.append(f"`{CANDIDATE_MANIFEST}` must be a regular non-symlink file")
+        else:
+            try:
+                manifest = json.loads(manifest_path.read_bytes().decode("utf-8"))
+            except (OSError, ValueError) as exc:
+                out.append(f"`{CANDIDATE_MANIFEST}`: malformed JSON ({exc})")
+                manifest = None
+            if manifest is not None:
+                if (
+                    not isinstance(manifest, dict)
+                    or set(manifest.keys()) != {"schema_version", "modules"}
+                    or manifest.get("schema_version") != 1
+                    or isinstance(manifest.get("schema_version"), bool)
+                    or not isinstance(manifest.get("modules"), list)
+                ):
+                    out.append(
+                        f"`{CANDIDATE_MANIFEST}` must be a schema_version 1 object "
+                        "with a `modules` array"
+                    )
+                else:
+                    for entry in manifest["modules"]:
+                        if not isinstance(entry, str) or not CANDIDATE_LEAN_PATH.fullmatch(entry):
+                            out.append(
+                                f"`{CANDIDATE_MANIFEST}` contains invalid candidate path `{entry}`"
+                            )
+                        elif owners_of(entry, rules):
+                            out.append(
+                                f"`{CANDIDATE_MANIFEST}` lists owned path `{entry}`; "
+                                "owned/graduated modules must move to Ring-0 `TRUSTED_BUNDLE_SOURCES`"
+                            )
     unowned_capture = [p for p in files
                        if p.startswith(CAPTURE_SOURCES) and p not in owned]
     for p in files:

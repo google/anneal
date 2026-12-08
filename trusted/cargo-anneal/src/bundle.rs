@@ -32,6 +32,11 @@ pub use crate::{
     },
 };
 
+pub use crate::trusted_bundle::{
+    CANDIDATE_LEAN_MANIFEST, CandidateLeanManifest, list_trusted_bundle_sources,
+    load_candidate_lean_manifest,
+};
+
 // Generated deterministically by `build.rs` into `$OUT_DIR` from canonical
 // workspace sources (or from `packaged/bundled_theory.json` in standalone
 // `.crate` builds), keeping edits to `theory/` free of checked-in monolith

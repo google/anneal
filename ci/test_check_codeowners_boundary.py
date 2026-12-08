@@ -201,6 +201,35 @@ class AllowlistTests(unittest.TestCase):
         }) as repo:
             self.assertEqual(repo.violations(), [])
 
+    def test_candidate_manifest_unowned_and_rejects_owned_or_vetted_entries(self) -> None:
+        manifest = "trusted/lean/candidate-manifest.json"
+        mod = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+        valid_json = f'{{"schema_version": 1, "modules": ["{mod}"]}}\n'
+        with FakeRepo("", {
+            manifest: valid_json,
+            mod: "-- anneal-trust-tier: candidate:mir_semantics\n",
+        }) as repo:
+            self.assertEqual(repo.violations(), [])
+        # Owned module listed in candidate-manifest.json fails closed.
+        with FakeRepo(f"/{mod} {O}\n", {
+            manifest: valid_json,
+            mod: "-- anneal-trust-tier: candidate:mir_semantics\n",
+        }) as repo:
+            self.assertTrue(any("lists owned path" in v for v in repo.violations()),
+                            repo.violations())
+        # Vetted namespace or invalid path in candidate-manifest.json fails
+        # closed.
+        for bad_path in (
+            "trusted/lean/Trusted.lean",
+            "trusted/lean/Trusted/Vetted/X.lean",
+            "trusted/lean/Trusted/../Evil.lean",
+        ):
+            with FakeRepo("", {
+                manifest: f'{{"schema_version": 1, "modules": ["{bad_path}"]}}\n',
+            }) as repo:
+                self.assertTrue(any("invalid candidate path" in v for v in repo.violations()),
+                                repo.violations())
+
 
 class GraduationTests(unittest.TestCase):
     """No module besides `trusted/lean/Trusted.lean` may be vetted while

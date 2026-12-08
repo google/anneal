@@ -75,46 +75,33 @@ pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[
     "trusted/lean/lean-toolchain",
     "trusted/locks/cartridges.lock.json",
     "trusted/lean/Trusted.lean",
-    "trusted/lean/Trusted/CppAst.lean",
-    "trusted/lean/Trusted/CppSemantics.lean",
-    "trusted/lean/Trusted/CppSemantics/Eval.lean",
-    "trusted/lean/Trusted/CppSemantics/Memory.lean",
-    "trusted/lean/Trusted/CppSemantics/State.lean",
-    "trusted/lean/Trusted/CppSemantics/Step.lean",
-    "trusted/lean/Trusted/Framework.lean",
-    "trusted/lean/Trusted/Framework/Bridge.lean",
-    "trusted/lean/Trusted/Framework/Instances.lean",
-    "trusted/lean/Trusted/Framework/Link.lean",
-    "trusted/lean/Trusted/MirAst.lean",
-    "trusted/lean/Trusted/MirAst/Body.lean",
-    "trusted/lean/Trusted/MirAst/Places.lean",
-    "trusted/lean/Trusted/MirAst/Rvalues.lean",
-    "trusted/lean/Trusted/MirAst/Statements.lean",
-    "trusted/lean/Trusted/MirAst/TargetProfile.lean",
-    "trusted/lean/Trusted/MirAst/Terminators.lean",
-    "trusted/lean/Trusted/MirAst/Types.lean",
-    "trusted/lean/Trusted/MirModel.lean",
-    "trusted/lean/Trusted/MirSemantics.lean",
-    "trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
-    "trusted/lean/Trusted/MirSemantics/Boundary.lean",
-    "trusted/lean/Trusted/MirSemantics/Bytes.lean",
-    "trusted/lean/Trusted/MirSemantics/CanaryFixtures.lean",
-    "trusted/lean/Trusted/MirSemantics/Contract.lean",
-    "trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
-    "trusted/lean/Trusted/MirSemantics/Enum.lean",
-    "trusted/lean/Trusted/MirSemantics/Layout.lean",
-    "trusted/lean/Trusted/MirSemantics/Memory.lean",
-    "trusted/lean/Trusted/MirSemantics/Ops.lean",
-    "trusted/lean/Trusted/MirSemantics/State.lean",
-    "trusted/lean/Trusted/MirSemantics/Step.lean",
-    "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean",
-    "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean",
-    "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean",
-    "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean",
-    "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean",
-    "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean",
-    "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean",
 ];
+
+/// Names the repository-relative path of the unowned Ring-1 manifest listing
+/// candidate `trusted/lean/Trusted/**/*.lean` modules.
+///
+/// Entries are path-only (no per-file SHA-256 pins) so editing an existing
+/// candidate `.lean` file requires zero manifest edits, while adding a new
+/// candidate module never requires editing Ring-0 `trusted_bundle.rs`.
+/// Every entry is verified fail-closed against
+/// `trusted/locks/cartridges.lock.json` and its
+/// `-- anneal-trust-tier: candidate:<feature>` directive so a candidate
+/// registration can never claim `vetted` (stable) status.
+pub const CANDIDATE_LEAN_MANIFEST: &str = "trusted/lean/candidate-manifest.json";
+
+/// Names the repository-relative root directory of `Trusted` Lean sources.
+const TRUSTED_LEAN_DIR: &str = "trusted/lean";
+
+/// Represents the validated contents of [`CANDIDATE_LEAN_MANIFEST`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateLeanManifest {
+    /// Manifest format version (must be `1`).
+    pub schema_version: u32,
+    /// Strictly lexicographically sorted, duplicate-free list of candidate
+    /// `trusted/lean/Trusted/**/*.lean` module paths.
+    pub modules: Vec<String>,
+}
 
 /// Names the repository-relative path of the pinned upstream Miri manifest.
 pub const UPSTREAM_PIN_PATH: &str = "vendor/lean-miri/UPSTREAM_PIN.json";
@@ -375,7 +362,7 @@ struct CorrespondenceProvenance {
     minirust_upstream: MiniRustProvenance,
     correspondence_adapters: BTreeMap<&'static str, String>,
     correspondence_proofs: BTreeMap<&'static str, String>,
-    trusted_lean: BTreeMap<&'static str, String>,
+    trusted_lean: BTreeMap<String, String>,
     note: &'static str,
 }
 
@@ -647,7 +634,7 @@ fn hash_bundle_sources(
 /// `correspondence/`, and `trusted_lean` digests.
 pub fn render_correspondence_provenance(
     root: &Path,
-    trusted_lean: BTreeMap<&'static str, String>,
+    trusted_lean: BTreeMap<String, String>,
 ) -> Result<String, BundleError> {
     let pin_path = validate_bundle_source(root, UPSTREAM_PIN_PATH)?;
     let pin_bytes = fs::read(pin_path).map_err(BundleError::Io)?;
@@ -755,6 +742,359 @@ pub fn render_correspondence_provenance(
     })
 }
 
+fn is_lean_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|first| first.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_clean_relative_path(rel: &str) -> bool {
+    if rel.is_empty()
+        || rel.contains('\\')
+        || rel.contains('\0')
+        || rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let path = Path::new(rel);
+    if path.is_absolute() {
+        return false;
+    }
+    let mut comps = path.components();
+    comps.clone().next().is_some() && comps.all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn is_candidate_feature_name(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_lowercase()
+        && bytes[1..].iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+fn is_valid_cartridge_stability(s: &str) -> bool {
+    s == "vetted" || s.strip_prefix("candidate:").is_some_and(is_candidate_feature_name)
+}
+
+fn trim_lean_ascii_whitespace(s: &str) -> &str {
+    s.trim_matches([' ', '\t', '\r', '\n'])
+}
+
+fn trim_loose_ascii_whitespace(s: &str) -> &str {
+    s.trim_matches([' ', '\t', '\r', '\n', '\x0b', '\x0c'])
+}
+
+fn is_near_tier_directive(trimmed: &str) -> bool {
+    let Some(rest) = trimmed.strip_prefix("--") else {
+        return false;
+    };
+    let rest = rest.trim_start_matches([' ', '\t', '\r', '\n', '\x0b', '\x0c']);
+    let Some(after) = rest.strip_prefix("anneal-trust-tier") else {
+        return false;
+    };
+    after.is_empty()
+        || (!after.as_bytes()[0].is_ascii_alphanumeric() && after.as_bytes()[0] != b'_')
+}
+
+/// Validate a single [`CANDIDATE_LEAN_MANIFEST`] path and return its Lean
+/// module name (e.g. `"Trusted.MirAst.Types"`).
+fn validate_candidate_lean_path(path: &str) -> Result<String, BundleError> {
+    if !is_clean_relative_path(path) {
+        return Err(BundleError::Policy(format!("invalid relative candidate Lean path: {path}")));
+    }
+    let Some(rest) = path.strip_prefix(TRUSTED_LEAN_PREFIX) else {
+        return Err(BundleError::Policy(format!(
+            "candidate Lean path must reside under trusted/lean/Trusted/: {path}"
+        )));
+    };
+    let Some(stem) = rest.strip_suffix(".lean") else {
+        return Err(BundleError::Policy(format!("candidate Lean path must end in .lean: {path}")));
+    };
+    let components: Vec<&str> = stem.split('/').collect();
+    if components.len() < 2
+        || components[0] != "Trusted"
+        || !components.iter().copied().all(is_lean_ident)
+    {
+        return Err(BundleError::Policy(format!(
+            "candidate Lean path must name a module under trusted/lean/Trusted/: {path}"
+        )));
+    }
+    if components[1] == "Vetted" {
+        return Err(BundleError::Policy(format!(
+            "candidate Lean path must not target vetted namespace trusted/lean/Trusted/Vetted: {path}"
+        )));
+    }
+    Ok(components.join("."))
+}
+
+/// Load and strictly validate [`CANDIDATE_LEAN_MANIFEST`] under `root`.
+///
+/// Rejects symlinks, malformed JSON, unknown fields, wrong `schema_version`,
+/// out-of-tree / traversal / non-`.lean` / `Vetted` paths, duplicate or
+/// unsorted entries, and any overlap with Ring-0 [`TRUSTED_BUNDLE_SOURCES`].
+pub fn load_candidate_lean_manifest(root: &Path) -> Result<CandidateLeanManifest, BundleError> {
+    let manifest_path = validate_bundle_source(root, CANDIDATE_LEAN_MANIFEST)?;
+    let manifest_bytes = fs::read(manifest_path).map_err(BundleError::Io)?;
+    let manifest: CandidateLeanManifest = serde_json::from_slice(&manifest_bytes).map_err(|err| {
+        BundleError::Policy(format!("malformed {CANDIDATE_LEAN_MANIFEST}: {err}"))
+    })?;
+    if manifest.schema_version != 1 {
+        return Err(BundleError::Policy(format!(
+            "unsupported schema_version {} in {CANDIDATE_LEAN_MANIFEST}",
+            manifest.schema_version
+        )));
+    }
+    let ring0_set: BTreeSet<&str> = TRUSTED_BUNDLE_SOURCES.iter().copied().collect();
+    let mut seen = BTreeSet::new();
+    let mut prev: Option<&str> = None;
+    for path in &manifest.modules {
+        validate_candidate_lean_path(path)?;
+        if !seen.insert(path.as_str()) {
+            return Err(BundleError::Policy(format!(
+                "duplicate candidate Lean path in {CANDIDATE_LEAN_MANIFEST}: {path}"
+            )));
+        }
+        if let Some(prev_path) = prev
+            && path.as_str() < prev_path
+        {
+            return Err(BundleError::Policy(format!(
+                "unsorted candidate Lean entry in {CANDIDATE_LEAN_MANIFEST}: {path} precedes {prev_path}"
+            )));
+        }
+        if ring0_set.contains(path.as_str()) {
+            return Err(BundleError::Policy(format!(
+                "candidate Lean entry overlaps Ring-0 TRUSTED_BUNDLE_SOURCES: {path}"
+            )));
+        }
+        prev = Some(path.as_str());
+    }
+    Ok(manifest)
+}
+
+/// Return the combined ordered list of Ring-0 [`TRUSTED_BUNDLE_SOURCES`]
+/// followed by all validated candidate modules in [`CANDIDATE_LEAN_MANIFEST`].
+pub fn list_trusted_bundle_sources(root: &Path) -> Result<Vec<String>, BundleError> {
+    let candidate = load_candidate_lean_manifest(root)?;
+    let mut all = Vec::with_capacity(TRUSTED_BUNDLE_SOURCES.len() + candidate.modules.len());
+    all.extend(TRUSTED_BUNDLE_SOURCES.iter().map(|s| (*s).to_owned()));
+    all.extend(candidate.modules);
+    Ok(all)
+}
+
+fn parse_candidate_tier_directive(rel: &str, source: &str) -> Result<String, BundleError> {
+    const DIRECTIVE: &str = "-- anneal-trust-tier:";
+    let mut directives = Vec::new();
+    for raw_line in source.split('\n') {
+        let strict = trim_lean_ascii_whitespace(raw_line);
+        let loose = trim_loose_ascii_whitespace(raw_line);
+        let is_strict = strict.starts_with(DIRECTIVE);
+        let is_loose = loose.starts_with(DIRECTIVE);
+        if is_strict != is_loose {
+            return Err(BundleError::Policy(format!(
+                "ambiguous whitespace on trust-tier directive in candidate manifest entry {rel}"
+            )));
+        }
+        if is_strict {
+            directives.push(trim_lean_ascii_whitespace(&strict[DIRECTIVE.len()..]));
+        } else if is_near_tier_directive(loose) {
+            return Err(BundleError::Policy(format!(
+                "malformed trust-tier directive in candidate manifest entry {rel}"
+            )));
+        }
+    }
+    match directives.as_slice() {
+        [] => Err(BundleError::Policy(format!(
+            "candidate manifest entry {rel} is missing `-- anneal-trust-tier: candidate:<feature>`"
+        ))),
+        [_, _, ..] => Err(BundleError::Policy(format!(
+            "candidate manifest entry {rel} has multiple trust-tier directives"
+        ))),
+        [raw_tier] => {
+            if *raw_tier == "vetted" {
+                return Err(BundleError::Policy(format!(
+                    "candidate manifest entry {rel} must not declare `vetted` trust tier"
+                )));
+            }
+            if let Some(feat) = raw_tier.strip_prefix("candidate:")
+                && is_candidate_feature_name(feat)
+            {
+                Ok((*raw_tier).to_owned())
+            } else {
+                Err(BundleError::Policy(format!(
+                    "candidate manifest entry {rel} has invalid trust tier `{raw_tier}`"
+                )))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CartridgeLockEntryMin {
+    id: String,
+    namespace_prefix: String,
+    stability: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    parents: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    incompatible_with: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    stage_l_required: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    required_semantic_epoch: Option<u64>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    decl_map_sha256: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CartridgesLockMin {
+    schema_version: u32,
+    reference_lean_id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    polarized_bridge_rustc_commit: Option<String>,
+    cartridges: Vec<CartridgeLockEntryMin>,
+}
+
+fn load_cartridges_lock_stability(root: &Path) -> Result<Vec<CartridgeLockEntryMin>, BundleError> {
+    let lock_path = validate_bundle_source(root, CARTRIDGES_LOCK_PATH)?;
+    let lock_bytes = fs::read(lock_path).map_err(BundleError::Io)?;
+    let lock: CartridgesLockMin = serde_json::from_slice(&lock_bytes).map_err(|err| {
+        BundleError::Policy(format!("malformed {CARTRIDGES_LOCK_PATH}: {err}"))
+    })?;
+    if lock.schema_version != 1 {
+        return Err(BundleError::Policy(format!(
+            "unsupported schema_version {} in {CARTRIDGES_LOCK_PATH}",
+            lock.schema_version
+        )));
+    }
+    if lock.reference_lean_id.trim().is_empty() || lock.cartridges.is_empty() {
+        return Err(BundleError::Policy(format!(
+            "invalid metadata or empty cartridges in {CARTRIDGES_LOCK_PATH}"
+        )));
+    }
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_prefixes = BTreeSet::new();
+    for entry in &lock.cartridges {
+        if entry.id.is_empty() || !seen_ids.insert(entry.id.as_str()) {
+            return Err(BundleError::Policy(format!(
+                "invalid or duplicate cartridge id `{}` in {CARTRIDGES_LOCK_PATH}",
+                entry.id
+            )));
+        }
+        if entry.namespace_prefix.is_empty()
+            || !seen_prefixes.insert(entry.namespace_prefix.as_str())
+        {
+            return Err(BundleError::Policy(format!(
+                "invalid or duplicate namespace_prefix `{}` in {CARTRIDGES_LOCK_PATH}",
+                entry.namespace_prefix
+            )));
+        }
+        if !is_valid_cartridge_stability(&entry.stability) {
+            return Err(BundleError::Policy(format!(
+                "invalid cartridge stability `{}` for `{}` in {CARTRIDGES_LOCK_PATH}",
+                entry.stability, entry.id
+            )));
+        }
+    }
+    Ok(lock.cartridges)
+}
+
+fn owning_non_root_cartridge<'a>(
+    cartridges: &'a [CartridgeLockEntryMin],
+    module: &str,
+) -> Option<&'a CartridgeLockEntryMin> {
+    let mut best: Option<&CartridgeLockEntryMin> = None;
+    for entry in cartridges {
+        if entry.namespace_prefix == "Trusted" {
+            continue;
+        }
+        let matches = module == entry.namespace_prefix
+            || (module.starts_with(&entry.namespace_prefix)
+                && module.as_bytes().get(entry.namespace_prefix.len()) == Some(&b'.'));
+        if matches && best.is_none_or(|b| entry.namespace_prefix.len() > b.namespace_prefix.len()) {
+            best = Some(entry);
+        }
+    }
+    best
+}
+
+/// Walk `root/trusted/lean` without following symlinks and assert that its
+/// exact set of `.lean` files equals the union of Ring-0
+/// [`TRUSTED_BUNDLE_SOURCES`] under `trusted/lean/` and `candidate_modules`,
+/// failing closed on any unregistered `.lean` file or symlink.
+fn verify_trusted_lean_inventory(
+    root: &Path,
+    candidate_modules: &[String],
+) -> Result<(), BundleError> {
+    let dir_rel = Path::new(TRUSTED_LEAN_DIR);
+    validate_parent_directories(root, dir_rel, "trusted/lean directory parent")?;
+    let dir = root.join(dir_rel);
+    let root_meta = fs::symlink_metadata(&dir).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            BundleError::Policy(format!("missing trusted/lean directory: {}", dir.display()))
+        } else {
+            BundleError::Io(err)
+        }
+    })?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Err(BundleError::Policy(format!(
+            "trusted/lean directory must be a regular directory: {}",
+            dir.display()
+        )));
+    }
+    let mut found = BTreeSet::new();
+    for entry in WalkDir::new(&dir).follow_links(false) {
+        let entry = entry.map_err(|err| {
+            let msg = err.to_string();
+            err.into_io_error().map_or(BundleError::Policy(msg), BundleError::Io)
+        })?;
+        let ft = entry.file_type();
+        if ft.is_symlink() {
+            return Err(BundleError::Policy(format!(
+                "symlink forbidden under {TRUSTED_LEAN_DIR}: {}",
+                entry.path().display()
+            )));
+        }
+        if ft.is_dir() {
+            continue;
+        }
+        if !ft.is_file() {
+            return Err(BundleError::Policy(format!(
+                "non-regular file under {TRUSTED_LEAN_DIR}: {}",
+                entry.path().display()
+            )));
+        }
+        let rel =
+            entry.path().strip_prefix(root).map_err(|e| BundleError::Policy(e.to_string()))?;
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str.ends_with(".lean") {
+            found.insert(rel_str);
+        }
+    }
+    let expected: BTreeSet<String> = TRUSTED_BUNDLE_SOURCES
+        .iter()
+        .copied()
+        .filter(|p| p.starts_with(TRUSTED_LEAN_PREFIX) && p.ends_with(".lean"))
+        .map(str::to_owned)
+        .chain(candidate_modules.iter().cloned())
+        .collect();
+    if found != expected {
+        let unregistered: Vec<&str> = found.difference(&expected).map(String::as_str).collect();
+        let missing: Vec<&str> = expected.difference(&found).map(String::as_str).collect();
+        return Err(BundleError::Policy(format!(
+            "trusted/lean inventory mismatch (unregistered: {unregistered:?}, missing: {missing:?})"
+        )));
+    }
+    Ok(())
+}
+
 /// Render the Pass 2 correspondence provenance record directly from the
 /// canonical sources under `root`.
 ///
@@ -762,13 +1102,20 @@ pub fn render_correspondence_provenance(
 /// CI checks that `ci/render_correspondence_provenance.py` (which renders the
 /// archive's `share/anneal/correspondence-provenance.json`) agrees with it.
 pub fn render_correspondence_provenance_from_checkout(root: &Path) -> Result<String, BundleError> {
+    let candidate_manifest = load_candidate_lean_manifest(root)?;
+    verify_trusted_lean_inventory(root, &candidate_manifest.modules)?;
     let mut trusted_lean = BTreeMap::new();
     for path in TRUSTED_BUNDLE_SOURCES {
         if path.starts_with(TRUSTED_LEAN_PREFIX) {
             let source_path = validate_bundle_source(root, path)?;
             let bytes = fs::read(source_path).map_err(BundleError::Io)?;
-            trusted_lean.insert(*path, sha256_bytes(&bytes));
+            trusted_lean.insert((*path).to_owned(), sha256_bytes(&bytes));
         }
+    }
+    for path in &candidate_manifest.modules {
+        let source_path = validate_bundle_source(root, path)?;
+        let bytes = fs::read(source_path).map_err(BundleError::Io)?;
+        trusted_lean.insert(path.clone(), sha256_bytes(&bytes));
     }
     render_correspondence_provenance(root, trusted_lean)
 }
@@ -776,21 +1123,55 @@ pub fn render_correspondence_provenance_from_checkout(root: &Path) -> Result<Str
 /// Holds rendered canonical bundle entries.
 pub struct RenderedBundleParts {
     /// Ordered `(repo_rel_path, source_text)` entries matching `BUNDLE`.
-    pub entries: Vec<(&'static str, String)>,
+    pub entries: Vec<(String, String)>,
 }
 
-/// Validate canonical files in [`TRUSTED_BUNDLE_SOURCES`] under `root` and
-/// return [`RenderedBundleParts`].
+/// Validate canonical files in [`TRUSTED_BUNDLE_SOURCES`] plus candidate
+/// modules in [`CANDIDATE_LEAN_MANIFEST`] under `root` and return
+/// [`RenderedBundleParts`].
 ///
 /// [`PROVENANCE_SOURCES`] are deliberately not read here, so Pass 2
 /// correspondence edits never change (or invalidate) the `cargo-anneal`
 /// binary.
 pub fn render_bundled_resources_parts(root: &Path) -> Result<RenderedBundleParts, BundleError> {
-    let mut entries = Vec::with_capacity(TRUSTED_BUNDLE_SOURCES.len());
+    let candidate_manifest = load_candidate_lean_manifest(root)?;
+    let cartridges = load_cartridges_lock_stability(root)?;
+    verify_trusted_lean_inventory(root, &candidate_manifest.modules)?;
+
+    let mut entries =
+        Vec::with_capacity(TRUSTED_BUNDLE_SOURCES.len() + candidate_manifest.modules.len());
     for path in TRUSTED_BUNDLE_SOURCES {
         let source_path = validate_bundle_source(root, path)?;
         let source = fs::read_to_string(source_path).map_err(BundleError::Io)?;
-        entries.push((*path, source));
+        entries.push(((*path).to_owned(), source));
+    }
+    for path in candidate_manifest.modules {
+        let module_name = validate_candidate_lean_path(&path)?;
+        let source_path = validate_bundle_source(root, &path)?;
+        let source = fs::read_to_string(source_path).map_err(BundleError::Io)?;
+        let declared_tier = parse_candidate_tier_directive(&path, &source)?;
+        let Some(cartridge) = owning_non_root_cartridge(&cartridges, &module_name) else {
+            return Err(BundleError::Policy(format!(
+                "candidate manifest entry {path} (module {module_name}) has no owning non-root \
+                 cartridge in {CARTRIDGES_LOCK_PATH}"
+            )));
+        };
+        if cartridge.stability == "vetted" {
+            return Err(BundleError::Policy(format!(
+                "candidate manifest entry {path} (module {module_name}) belongs to vetted \
+                 (stable) cartridge `{}` in {CARTRIDGES_LOCK_PATH}; stable modules \
+                 must be registered in Ring-0 TRUSTED_BUNDLE_SOURCES",
+                cartridge.id
+            )));
+        }
+        if cartridge.stability != declared_tier {
+            return Err(BundleError::Policy(format!(
+                "candidate manifest entry {path} declares `{declared_tier}`, which does not \
+                 match cartridge `{}` stability `{}` in {CARTRIDGES_LOCK_PATH}",
+                cartridge.id, cartridge.stability
+            )));
+        }
+        entries.push((path, source));
     }
     Ok(RenderedBundleParts { entries })
 }
@@ -887,6 +1268,12 @@ pub fn resolve_build_script_bundle(manifest_dir: &Path) -> Result<BuildScriptPla
 
     if in_workspace {
         for rel in TRUSTED_BUNDLE_SOURCES {
+            rerun_if_changed.push(workspace_root.join(rel));
+        }
+        rerun_if_changed.push(workspace_root.join(CANDIDATE_LEAN_MANIFEST));
+        rerun_if_changed.push(workspace_root.join(CARTRIDGES_LOCK_PATH));
+        let candidate_manifest = load_candidate_lean_manifest(&workspace_root)?;
+        for rel in &candidate_manifest.modules {
             rerun_if_changed.push(workspace_root.join(rel));
         }
 
@@ -994,6 +1381,49 @@ mod tests {
                 fs::write(&dst, format!("-- synthetic fixture for {rel}\n")).unwrap();
             }
         }
+        let candidate_rel = "trusted/lean/Trusted/MirAst.lean";
+        let candidate_path = dest.join(candidate_rel);
+        fs::create_dir_all(candidate_path.parent().unwrap()).unwrap();
+        fs::write(
+            &candidate_path,
+            "-- anneal-trust-tier: candidate:mir_ast\n-- synthetic candidate\n",
+        )
+        .unwrap();
+        let candidate_manifest = CandidateLeanManifest {
+            schema_version: 1,
+            modules: vec![candidate_rel.to_owned()],
+        };
+        fs::write(
+            dest.join(CANDIDATE_LEAN_MANIFEST),
+            format!("{}\n", serde_json::to_string_pretty(&candidate_manifest).unwrap()),
+        )
+        .unwrap();
+        let lock_path = dest.join(CARTRIDGES_LOCK_PATH);
+        fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+        fs::write(
+            &lock_path,
+            concat!(
+                "{\n",
+                "  \"schema_version\": 1,\n",
+                "  \"reference_lean_id\": \"v4.35.0\",\n",
+                "  \"cartridges\": [\n",
+                "    {\n",
+                "      \"id\": \"Trusted\",\n",
+                "      \"namespace_prefix\": \"Trusted\",\n",
+                "      \"stability\": \"vetted\",\n",
+                "      \"parents\": []\n",
+                "    },\n",
+                "    {\n",
+                "      \"id\": \"Trusted.MirAst\",\n",
+                "      \"namespace_prefix\": \"Trusted.MirAst\",\n",
+                "      \"stability\": \"candidate:mir_ast\",\n",
+                "      \"parents\": [\"Trusted\"]\n",
+                "    }\n",
+                "  ]\n",
+                "}\n",
+            ),
+        )
+        .unwrap();
         manifest_dir
     }
 
@@ -1016,6 +1446,9 @@ mod tests {
         for rel in TRUSTED_BUNDLE_SOURCES {
             assert!(watches(rel), "{rel}");
         }
+        assert!(watches(CANDIDATE_LEAN_MANIFEST));
+        assert!(watches(CARTRIDGES_LOCK_PATH));
+        assert!(watches("trusted/lean/Trusted/MirAst.lean"));
         for rel in PROVENANCE_SOURCES
             .iter()
             .chain([&CORRESPONDENCE_ADAPTER_DIR, &CORRESPONDENCE_PROOF_DIR])
@@ -1179,5 +1612,122 @@ mod tests {
 
         fs::write(&mr_pin_path, valid).unwrap();
         assert!(render_correspondence_provenance_from_checkout(&workspace_root).is_ok());
+    }
+
+    #[test]
+    fn candidate_manifest_validation_enforces_path_tier_and_cartridge_invariants() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace_root = tmp.path().join("anneal");
+        seed_synthetic_workspace_fixture(&workspace_root);
+        let manifest_path = workspace_root.join(CANDIDATE_LEAN_MANIFEST);
+        let orig_manifest = fs::read(&manifest_path).unwrap();
+        let candidate_path = workspace_root.join("trusted/lean/Trusted/MirAst.lean");
+        let orig_candidate = fs::read(&candidate_path).unwrap();
+        let lock_path = workspace_root.join(CARTRIDGES_LOCK_PATH);
+        let orig_lock = fs::read(&lock_path).unwrap();
+
+        // Valid baseline renders and includes the candidate module.
+        let parts = render_bundled_resources_parts(&workspace_root).unwrap();
+        assert!(parts.entries.iter().any(|(p, _)| p == "trusted/lean/Trusted/MirAst.lean"));
+
+        // Path rejections: traversal, absolute, non-.lean, root Trusted.lean,
+        // Vetted namespace, duplicate, unsorted, wrong schema, unknown field.
+        for (payload, needle) in [
+            (
+                r#"{"schema_version": 2, "modules": []}"#,
+                "unsupported schema_version 2",
+            ),
+            (
+                r#"{"schema_version": 1, "modules": [], "extra": true}"#,
+                "malformed trusted/lean/candidate-manifest.json",
+            ),
+            (
+                r#"{"schema_version": 1, "modules": ["trusted/lean/Trusted/../MirAst.lean"]}"#,
+                "invalid relative candidate Lean path",
+            ),
+            (
+                r#"{"schema_version": 1, "modules": ["trusted/lean/Trusted.lean"]}"#,
+                "must name a module under trusted/lean/Trusted/",
+            ),
+            (
+                r#"{"schema_version": 1, "modules": ["trusted/lean/Trusted/Vetted/X.lean"]}"#,
+                "must not target vetted namespace",
+            ),
+            (
+                r#"{"schema_version": 1, "modules": ["trusted/lean/Trusted/Vetted.lean"]}"#,
+                "must not target vetted namespace",
+            ),
+            (
+                r#"{"schema_version": 1, "modules": ["trusted/lean/Trusted/MirAst.txt"]}"#,
+                "must end in .lean",
+            ),
+            (
+                r#"{"schema_version": 1, "modules": ["trusted/lean/Trusted/MirAst.lean", "trusted/lean/Trusted/MirAst.lean"]}"#,
+                "duplicate candidate Lean path",
+            ),
+            (
+                r#"{"schema_version": 1, "modules": ["trusted/lean/Trusted/Z.lean", "trusted/lean/Trusted/A.lean"]}"#,
+                "unsorted candidate Lean entry",
+            ),
+        ] {
+            fs::write(&manifest_path, payload).unwrap();
+            let err = render_bundled_resources(&workspace_root).unwrap_err();
+            assert!(err.to_string().contains(needle), "expected {needle:?}, got: {err}");
+        }
+        fs::write(&manifest_path, &orig_manifest).unwrap();
+
+        // Candidate file declaring vetted, missing, multiple, or mismatched
+        // tier fails.
+        for (content, needle) in [
+            ("-- anneal-trust-tier: vetted\n", "must not declare `vetted` trust tier"),
+            ("-- no tier directive\n", "missing `-- anneal-trust-tier: candidate:<feature>`"),
+            (
+                "-- anneal-trust-tier: candidate:mir_ast\n-- anneal-trust-tier: candidate:mir_ast\n",
+                "multiple trust-tier directives",
+            ),
+            (
+                "--anneal-trust-tier: candidate:mir_ast\n",
+                "malformed trust-tier directive",
+            ),
+            (
+                "-- anneal-trust-tier: candidate:mir_semantics\n",
+                "does not match cartridge `Trusted.MirAst` stability `candidate:mir_ast`",
+            ),
+        ] {
+            fs::write(&candidate_path, content).unwrap();
+            let err = render_bundled_resources(&workspace_root).unwrap_err();
+            assert!(err.to_string().contains(needle), "expected {needle:?}, got: {err}");
+        }
+        fs::write(&candidate_path, &orig_candidate).unwrap();
+
+        // Candidate registered under a vetted (stable) cartridge in
+        // `cartridges.lock.json` fails.
+        let vetted_lock = String::from_utf8(orig_lock.clone())
+            .unwrap()
+            .replace("\"candidate:mir_ast\"", "\"vetted\"");
+        fs::write(&lock_path, vetted_lock).unwrap();
+        let err = render_bundled_resources(&workspace_root).unwrap_err();
+        assert!(err.to_string().contains("belongs to vetted (stable) cartridge"), "{err}");
+        fs::write(&lock_path, &orig_lock).unwrap();
+
+        // Unregistered cartridge (falls through to root `Trusted`) fails.
+        let extra_path = workspace_root.join("trusted/lean/Trusted/Sneaky.lean");
+        fs::write(&extra_path, "-- anneal-trust-tier: candidate:mir_ast\n").unwrap();
+        fs::write(
+            &manifest_path,
+            r#"{"schema_version": 1, "modules": ["trusted/lean/Trusted/MirAst.lean", "trusted/lean/Trusted/Sneaky.lean"]}"#,
+        )
+        .unwrap();
+        let err = render_bundled_resources(&workspace_root).unwrap_err();
+        assert!(err.to_string().contains("has no owning non-root cartridge"), "{err}");
+
+        // Unregistered `.lean` file on disk fails inventory check.
+        fs::write(&manifest_path, &orig_manifest).unwrap();
+        let err = render_bundled_resources(&workspace_root).unwrap_err();
+        assert!(err.to_string().contains("trusted/lean inventory mismatch"), "{err}");
+        fs::remove_file(&extra_path).unwrap();
+
+        // Restored fixture passes cleanly.
+        assert!(render_bundled_resources(&workspace_root).is_ok());
     }
 }

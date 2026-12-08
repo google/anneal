@@ -131,7 +131,7 @@ pub fn scan_lean_tree(
     umbrella_prefix: &str,
 ) -> Result<BTreeMap<String, PathBuf>, Failure> {
     let (require_umbrella, allowed_non_lean): (bool, &[&str]) = match umbrella_prefix {
-        "Trusted" => (true, &["lean-toolchain", "foundation-lock.json"]),
+        "Trusted" => (true, &["lean-toolchain", "foundation-lock.json", "candidate-manifest.json"]),
         "Anneal" => (false, &["bundle-manifest.json"]),
         _ => (true, &[]),
     };
@@ -1286,7 +1286,7 @@ impl Checker {
             "Trusted",
             "src/trusted",
             true,
-            &["lean-toolchain", "foundation-lock.json"],
+            &["lean-toolchain", "foundation-lock.json", "candidate-manifest.json"],
         )?;
         self.theory_modules = self.probe_and_stage_theory_modules(&theory_dir)?;
 

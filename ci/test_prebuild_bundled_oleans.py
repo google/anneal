@@ -2490,6 +2490,47 @@ sys.exit(1)
                 [("TrustedBoundary.Types", types_path)],
             )
 
+    def test_load_trusted_module_sources_reads_and_validates_candidate_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "trusted/cargo-anneal/src").mkdir(parents=True)
+            (root / "trusted/lean/Trusted").mkdir(parents=True)
+            (root / "trusted/cargo-anneal/src/trusted_bundle.rs").write_text(
+                'pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[\n'
+                '    "trusted/lean/Trusted.lean",\n'
+                "];\n",
+                encoding="utf-8",
+            )
+            (root / "trusted/lean/Trusted.lean").write_text("-- vetted\n", encoding="utf-8")
+            mir_ast = root / "trusted/lean/Trusted/MirAst.lean"
+            mir_ast.write_text("-- anneal-trust-tier: candidate:mir_ast\n", encoding="utf-8")
+            cm = root / "trusted/lean/candidate-manifest.json"
+            cm.write_text(
+                json.dumps({"schema_version": 1, "modules": ["trusted/lean/Trusted/MirAst.lean"]}),
+                encoding="utf-8",
+            )
+            mods = prebuild_bundled_oleans.load_trusted_module_sources(root)
+            self.assertEqual(sorted(mods.keys()), ["Trusted", "Trusted.MirAst"])
+
+            # Invalid Vetted path fails closed.
+            cm.write_text(
+                json.dumps({"schema_version": 1, "modules": ["trusted/lean/Trusted/Vetted/X.lean"]}),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "invalid candidate Lean path"):
+                prebuild_bundled_oleans.load_trusted_module_sources(root)
+
+            # Symlinked candidate manifest fails closed.
+            outside = Path(tmp) / "outside.json"
+            outside.write_text(
+                json.dumps({"schema_version": 1, "modules": ["trusted/lean/Trusted/MirAst.lean"]}),
+                encoding="utf-8",
+            )
+            cm.unlink()
+            cm.symlink_to(outside)
+            with self.assertRaisesRegex(RuntimeError, "symlinked candidate manifest"):
+                prebuild_bundled_oleans.load_trusted_module_sources(root)
+
     def test_inspector_import_edge_schema_and_unlisted_or_cyclic_edges_rejected(self):
         sha = "a" * 64
         base_entry = {

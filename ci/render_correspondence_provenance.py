@@ -168,6 +168,66 @@ def _is_sha256_hex(value: str) -> bool:
     return len(value) == 64 and all(c in "0123456789abcdefABCDEF" for c in value)
 
 
+_CANDIDATE_LEAN_PATH_RE = re.compile(
+    r"^trusted/lean/Trusted/(?!Vetted/|Vetted\.lean$)(?:[A-Za-z][A-Za-z0-9_]*/)*"
+    r"[A-Za-z][A-Za-z0-9_]*\.lean$"
+)
+
+
+def _load_candidate_lean_manifest(
+    trusted_lean_dir: Path,
+    trusted_sources: list[str],
+    *,
+    anneal_root: Path | None,
+) -> list[str]:
+    manifest_path = trusted_lean_dir / "candidate-manifest.json"
+    raw_bytes = _require_regular_file(
+        manifest_path, "trusted/lean/candidate-manifest.json", root=anneal_root
+    )
+    data = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    if not isinstance(data, dict):
+        raise ValueError("expected JSON object in trusted/lean/candidate-manifest.json")
+    extra_keys = sorted(set(data.keys()) - {"schema_version", "modules"})
+    if extra_keys:
+        raise ValueError(
+            f"unexpected keys in trusted/lean/candidate-manifest.json: {', '.join(extra_keys)}"
+        )
+    sv = data.get("schema_version")
+    if isinstance(sv, bool) or sv != 1:
+        raise ValueError(
+            f"unsupported schema_version in trusted/lean/candidate-manifest.json: {sv!r}"
+        )
+    raw_modules = data.get("modules")
+    if not isinstance(raw_modules, list):
+        raise ValueError("missing `modules` array in trusted/lean/candidate-manifest.json")
+    ring0_set = set(trusted_sources)
+    seen: set[str] = set()
+    prev: str | None = None
+    out: list[str] = []
+    for entry in raw_modules:
+        if not isinstance(entry, str) or not _CANDIDATE_LEAN_PATH_RE.fullmatch(entry):
+            raise ValueError(
+                f"invalid candidate Lean path in trusted/lean/candidate-manifest.json: {entry!r}"
+            )
+        if entry in seen:
+            raise ValueError(
+                f"duplicate candidate Lean path in trusted/lean/candidate-manifest.json: {entry}"
+            )
+        if prev is not None and entry < prev:
+            raise ValueError(
+                f"unsorted candidate Lean entry in trusted/lean/candidate-manifest.json: "
+                f"{entry} precedes {prev}"
+            )
+        if entry in ring0_set:
+            raise ValueError(
+                f"candidate Lean entry overlaps TRUSTED_BUNDLE_SOURCES: {entry}"
+            )
+        seen.add(entry)
+        prev = entry
+        out.append(entry)
+    return out
+
+
 def render_provenance_json(
     *,
     trusted_bundle_rs: Path,
@@ -188,8 +248,11 @@ def render_provenance_json(
     note = _extract_rust_string_const(rust_src, "CORRESPONDENCE_PROVENANCE_NOTE")
 
     trusted_sources = _extract_string_array(rust_src, "TRUSTED_BUNDLE_SOURCES")
+    candidate_modules = _load_candidate_lean_manifest(
+        trusted_lean_dir, trusted_sources, anneal_root=anneal_root
+    )
     expected_trusted_lean = sorted(
-        p for p in trusted_sources if p.startswith("trusted/lean/")
+        [p for p in trusted_sources if p.startswith("trusted/lean/")] + candidate_modules
     )
     expected_adapters = sorted(_extract_string_array(rust_src, "CORRESPONDENCE_ADAPTER_PATHS"))
     expected_proofs = sorted(_extract_string_array(rust_src, "CORRESPONDENCE_PROOF_PATHS"))
@@ -297,6 +360,13 @@ def render_provenance_json(
         )
 
     trusted_lean_all = _walk_regular_tree(trusted_lean_dir, "trusted/lean")
+    found_lean = sorted(p for p in trusted_lean_all if p.endswith(".lean"))
+    expected_lean = sorted(p for p in expected_trusted_lean if p.endswith(".lean"))
+    if found_lean != expected_lean:
+        raise ValueError(
+            "trusted/lean inventory mismatch: "
+            f"expected {expected_lean}, found {found_lean}"
+        )
     trusted_lean: dict[str, str] = {}
     for rel in expected_trusted_lean:
         if rel not in trusted_lean_all:

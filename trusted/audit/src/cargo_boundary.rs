@@ -21,8 +21,8 @@ use std::{
 use cargo_anneal::{
     EMBEDDED_BUNDLE_SOURCES, EMBEDDED_THEORY_BUNDLE_JSON, Failure, SafeFs,
     bundle::{
-        BundleError, LEGACY_BUNDLE_DESTINATION, LEGACY_THEORY_BUNDLE_DESTINATION,
-        render_bundled_resources_parts, render_bundled_theory,
+        BundleError, CANDIDATE_LEAN_MANIFEST, LEGACY_BUNDLE_DESTINATION,
+        LEGACY_THEORY_BUNDLE_DESTINATION, render_bundled_resources_parts, render_bundled_theory,
         render_correspondence_provenance_from_checkout, validate_bundle_source,
     },
     is_clean_relative_path, is_sha256_hex, regular, sha256_file,
@@ -354,8 +354,10 @@ fn map_bundle_error(err: BundleError) -> Failure {
 
 /// Verify that `trusted/cargo-anneal/build.rs`,
 /// `trusted/cargo-anneal/src/trusted_bundle.rs`,
-/// `trusted/cargo-anneal/src/theory_bundle.rs`, `theory/bundle-manifest.json`,
+/// `trusted/cargo-anneal/src/theory_bundle.rs`,
+/// `trusted/lean/candidate-manifest.json`, `theory/bundle-manifest.json`,
 /// and every canonical source in [`cargo_anneal::bundle::TRUSTED_BUNDLE_SOURCES`],
+/// [`cargo_anneal::bundle::CANDIDATE_LEAN_MANIFEST`],
 /// [`cargo_anneal::bundle::THEORY_BUNDLE_MANIFEST`], and
 /// [`cargo_anneal::bundle::PROVENANCE_SOURCES`] are regular files under
 /// regular directories, that legacy checked-in `src/bundled_resources.rs`,
@@ -372,6 +374,7 @@ pub fn verify_bundled_resources(checkout: &Path) -> Result<(), Failure> {
         .map_err(map_bundle_error)?;
     validate_bundle_source(checkout, "trusted/cargo-anneal/src/theory_bundle.rs")
         .map_err(map_bundle_error)?;
+    validate_bundle_source(checkout, CANDIDATE_LEAN_MANIFEST).map_err(map_bundle_error)?;
     for (label, rel) in [
         ("bundled_resources.rs", LEGACY_BUNDLE_DESTINATION),
         ("bundled_theory.json", LEGACY_THEORY_BUNDLE_DESTINATION),
@@ -412,7 +415,7 @@ pub fn verify_bundled_resources(checkout: &Path) -> Result<(), Failure> {
     for ((exp_path, exp_src), (emb_path, emb_src)) in
         expected.entries.iter().zip(EMBEDDED_BUNDLE_SOURCES.iter())
     {
-        if exp_path != emb_path || exp_src.as_str() != *emb_src {
+        if exp_path.as_str() != *emb_path || exp_src.as_str() != *emb_src {
             return Err(Failure::policy(
                 phase,
                 format!(

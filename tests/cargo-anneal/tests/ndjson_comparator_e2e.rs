@@ -285,9 +285,11 @@ fn build_scalar_target_request(
     let root = repo_root();
     let mut modules = Vec::new();
 
-    for rel in cargo_anneal::bundle::TRUSTED_BUNDLE_SOURCES {
+    for rel in cargo_anneal::bundle::list_trusted_bundle_sources(&root)
+        .expect("load trusted bundle sources")
+    {
         if rel.starts_with("trusted/lean/") && rel.ends_with(".lean") {
-            let src = root.join(rel);
+            let src = root.join(&rel);
             let bytes = fs::read(&src).expect("read trusted lean module");
             modules.push(TargetModule {
                 module: rel

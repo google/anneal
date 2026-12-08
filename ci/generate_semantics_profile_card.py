@@ -422,6 +422,59 @@ def _load_json_object(path: Path, label: str, *, root: Path) -> tuple[dict[str, 
     return parsed, digest
 
 
+CANDIDATE_LEAN_PATH_RE = re.compile(
+    r"^trusted/lean/Trusted/(?!Vetted/|Vetted\.lean$)(?:[A-Za-z][A-Za-z0-9_]*/)*"
+    r"[A-Za-z][A-Za-z0-9_]*\.lean$"
+)
+
+
+def _load_candidate_lean_manifest(repo_root: Path, trusted_sources: list[str]) -> list[str]:
+    manifest_obj, _ = _load_json_object(
+        repo_root / "trusted/lean/candidate-manifest.json",
+        "trusted/lean/candidate-manifest.json",
+        root=repo_root,
+    )
+    extra_keys = sorted(set(manifest_obj.keys()) - {"schema_version", "modules"})
+    if extra_keys:
+        raise ValueError(
+            f"unexpected keys in trusted/lean/candidate-manifest.json: {', '.join(extra_keys)}"
+        )
+    sv = manifest_obj.get("schema_version")
+    if isinstance(sv, bool) or sv != 1:
+        raise ValueError(
+            f"unsupported schema_version in trusted/lean/candidate-manifest.json: {sv!r}"
+        )
+    raw_modules = manifest_obj.get("modules")
+    if not isinstance(raw_modules, list):
+        raise ValueError("missing `modules` array in trusted/lean/candidate-manifest.json")
+    ring0_set = set(trusted_sources)
+    seen: set[str] = set()
+    prev: str | None = None
+    out: list[str] = []
+    for entry in raw_modules:
+        if not isinstance(entry, str) or not CANDIDATE_LEAN_PATH_RE.fullmatch(entry):
+            raise ValueError(
+                f"invalid candidate Lean path in trusted/lean/candidate-manifest.json: {entry!r}"
+            )
+        if entry in seen:
+            raise ValueError(
+                f"duplicate candidate Lean path in trusted/lean/candidate-manifest.json: {entry}"
+            )
+        if prev is not None and entry < prev:
+            raise ValueError(
+                f"unsorted candidate Lean entry in trusted/lean/candidate-manifest.json: "
+                f"{entry} precedes {prev}"
+            )
+        if entry in ring0_set:
+            raise ValueError(
+                f"candidate Lean entry overlaps TRUSTED_BUNDLE_SOURCES: {entry}"
+            )
+        seen.add(entry)
+        prev = entry
+        out.append(entry)
+    return out
+
+
 def collect_profile_card_data(repo_root: Path) -> dict[str, object]:
     """Read, validate, and hash all semantics profile card inputs."""
     repo_root = repo_root.resolve()
@@ -438,7 +491,10 @@ def collect_profile_card_data(repo_root: Path) -> dict[str, object]:
         raise ValueError(f"invalid sysroot manifest sha256: {sysroot_sha!r}")
 
     trusted_sources = _extract_string_array(bundle_src, "TRUSTED_BUNDLE_SOURCES")
-    expected_trusted_lean = sorted(p for p in trusted_sources if p.startswith("trusted/lean/"))
+    candidate_modules = _load_candidate_lean_manifest(repo_root, trusted_sources)
+    expected_trusted_lean = sorted(
+        [p for p in trusted_sources if p.startswith("trusted/lean/")] + candidate_modules
+    )
     expected_adapters = sorted(_extract_string_array(bundle_src, "CORRESPONDENCE_ADAPTER_PATHS"))
     expected_proofs = sorted(_extract_string_array(bundle_src, "CORRESPONDENCE_PROOF_PATHS"))
 

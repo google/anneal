@@ -190,6 +190,12 @@ class TestFastChecks(unittest.TestCase):
             (root / "theory" / "bundle-manifest.json").write_text(
                 '{"schema_version": 2, "modules": [{"path": "theory/Anneal/Foo.lean"}]}\n'
             )
+            cand_mod = root / "trusted" / "lean" / "Trusted" / "MirAst.lean"
+            cand_mod.parent.mkdir(parents=True, exist_ok=True)
+            cand_mod.write_text("-- anneal-trust-tier: candidate:mir_ast\n")
+            (root / "trusted" / "lean" / "candidate-manifest.json").write_text(
+                '{"schema_version": 1, "modules": ["trusted/lean/Trusted/MirAst.lean"]}\n'
+            )
             wf_ok = root / ".github" / "workflows" / "heredoc_ok.yml"
             wf_ok.parent.mkdir(parents=True)
             wf_ok.write_text(
@@ -266,12 +272,23 @@ class TestFastChecks(unittest.TestCase):
             self.assertTrue(any("group/sub/action.yml" in e and "checkout@v4" in e for e in errs_rec), errs_rec)
             self.assertTrue(any("ci/local-act/action.yml" in e and "unpinned docker" in e for e in errs_rec), errs_rec)
 
-            # Missing bundle-manifest.json and blank commands fail closed.
+            # Missing bundle-manifest.json, bad candidate-manifest.json, and
+            # blank commands fail closed.
             (root / "theory" / "bundle-manifest.json").unlink()
+            (root / "trusted" / "lean" / "candidate-manifest.json").write_text(
+                '{"schema_version": 1, "modules": ["trusted/lean/Trusted/Vetted/X.lean", '
+                '"trusted/lean/Trusted/MirAst.lean", "trusted/lean/Trusted/MirAst.lean"]}\n'
+            )
             (root / "ci" / "checks.toml").write_text('[[checks]]\nid = "blank"\ncommand = ["  "]\n')
             errs_miss = man_chk.check_repo(root)
             self.assertTrue(any("missing theory/bundle-manifest.json" in e for e in errs_miss), errs_miss)
+            self.assertTrue(any("invalid candidate path" in e for e in errs_miss), errs_miss)
+            self.assertTrue(any("duplicate module path: trusted/lean/Trusted/MirAst.lean" in e for e in errs_miss), errs_miss)
             self.assertTrue(any("check `blank` missing non-empty command" in e for e in errs_miss), errs_miss)
+
+            (root / "trusted" / "lean" / "candidate-manifest.json").unlink()
+            errs_no_cm = man_chk.check_repo(root)
+            self.assertTrue(any("missing or non-regular trusted/lean/candidate-manifest.json" in e for e in errs_no_cm), errs_no_cm)
 
     def test_docs_link_checker_html_comments_unmatched_backticks_and_pre(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -460,6 +477,10 @@ class TestFastChecks(unittest.TestCase):
             mod.write_text("-- demo\n")
             (root / "theory" / "bundle-manifest.json").write_text(
                 '{"schema_version": 2, "modules": [{"path": "theory/Anneal/Foo.lean"}]}\n'
+            )
+            (root / "trusted" / "lean").mkdir(parents=True)
+            (root / "trusted" / "lean" / "candidate-manifest.json").write_text(
+                '{"schema_version": 1, "modules": []}\n'
             )
             wf_dir = root / ".github" / "workflows"
             wf_dir.mkdir(parents=True)

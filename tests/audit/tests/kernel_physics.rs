@@ -200,10 +200,12 @@ fn bundled_modules(root: &Path) -> BTreeMap<String, Module> {
     let mut add = |name: String, src_root: PathBuf, source: PathBuf| {
         modules.insert(name, Module { root: src_root, source, deps: BTreeSet::new() });
     };
-    for rel in anneal_audit::bundle::TRUSTED_BUNDLE_SOURCES {
+    for rel in anneal_audit::bundle::list_trusted_bundle_sources(root)
+        .expect("load trusted bundle sources")
+    {
         if let Some(stem) = rel.strip_prefix("trusted/lean/").and_then(|r| r.strip_suffix(".lean"))
         {
-            add(stem.replace('/', "."), root.join("trusted/lean"), root.join(rel));
+            add(stem.replace('/', "."), root.join("trusted/lean"), root.join(&rel));
         }
     }
     let (_, manifest) = anneal_audit::bundle::load_theory_bundle_manifest(root)

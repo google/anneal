@@ -30,8 +30,9 @@ mod source_and_dir_checks;
 fn enforces_bundled_resources_parity_and_regular_files() {
     use anneal_audit::{
         bundle::{
-            PROVENANCE_SOURCES, THEORY_BUNDLE_MANIFEST, TRUSTED_BUNDLE_SOURCES,
-            load_theory_bundle_manifest, render_bundled_resources, render_bundled_theory,
+            CANDIDATE_LEAN_MANIFEST, PROVENANCE_SOURCES, THEORY_BUNDLE_MANIFEST,
+            list_trusted_bundle_sources, load_theory_bundle_manifest, render_bundled_resources,
+            render_bundled_theory,
         },
         verify_bundled_resources,
     };
@@ -42,10 +43,13 @@ fn enforces_bundled_resources_parity_and_regular_files() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     let (_, manifest) = load_theory_bundle_manifest(&checkout).unwrap();
-    for rel in TRUSTED_BUNDLE_SOURCES
+    let trusted_sources = list_trusted_bundle_sources(&checkout).unwrap();
+    for rel in trusted_sources
         .iter()
-        .copied()
+        .map(String::as_str)
         .chain(PROVENANCE_SOURCES.iter().copied())
+        .chain(std::iter::once(CANDIDATE_LEAN_MANIFEST))
+        .chain(std::iter::once("trusted/locks/cartridges.lock.json"))
         .chain(std::iter::once(THEORY_BUNDLE_MANIFEST))
         .chain(manifest.modules.iter().map(|entry| entry.path.as_str()))
         .chain([
@@ -91,15 +95,18 @@ fn copy_canonical_bundle_tree(
 ) -> anneal_audit::bundle::TheoryBundleManifest {
     use anneal_audit::bundle::*;
     let (_, manifest) = load_theory_bundle_manifest(checkout).unwrap();
+    let trusted_sources = list_trusted_bundle_sources(checkout).unwrap();
     let extras = [
+        CANDIDATE_LEAN_MANIFEST,
+        "trusted/locks/cartridges.lock.json",
         "trusted/cargo-anneal/build.rs",
         "trusted/cargo-anneal/src/trusted_bundle.rs",
         "trusted/cargo-anneal/src/theory_bundle.rs",
     ];
-    for rel in TRUSTED_BUNDLE_SOURCES
+    for rel in trusted_sources
         .iter()
-        .chain(PROVENANCE_SOURCES.iter())
-        .copied()
+        .map(String::as_str)
+        .chain(PROVENANCE_SOURCES.iter().copied())
         .chain(std::iter::once(THEORY_BUNDLE_MANIFEST))
         .chain(manifest.modules.iter().map(|e| e.path.as_str()))
         .chain(extras)

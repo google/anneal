@@ -140,8 +140,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     use cargo_anneal::bundle::{
-        PROVENANCE_SOURCES, THEORY_BUNDLE_MANIFEST, TRUSTED_BUNDLE_SOURCES, TheoryBundleEntry,
-        TheoryBundleManifest,
+        CANDIDATE_LEAN_MANIFEST, CandidateLeanManifest, PROVENANCE_SOURCES, THEORY_BUNDLE_MANIFEST,
+        TRUSTED_BUNDLE_SOURCES, TheoryBundleEntry, TheoryBundleManifest,
     };
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::Path;
@@ -152,6 +152,50 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, format!("canonical bytes for {source}\n")).unwrap();
         }
+        let candidate_rel = "trusted/lean/Trusted/MirAst.lean";
+        let candidate_path = root.join(candidate_rel);
+        fs::create_dir_all(candidate_path.parent().unwrap()).unwrap();
+        fs::write(
+            candidate_path,
+            format!("-- anneal-trust-tier: candidate:mir_ast\ncanonical bytes for {candidate_rel}\n"),
+        )
+        .unwrap();
+        let candidate_manifest = CandidateLeanManifest {
+            schema_version: 1,
+            modules: vec![candidate_rel.to_owned()],
+        };
+        let candidate_manifest_path = root.join(CANDIDATE_LEAN_MANIFEST);
+        fs::create_dir_all(candidate_manifest_path.parent().unwrap()).unwrap();
+        fs::write(
+            candidate_manifest_path,
+            format!("{}\n", serde_json::to_string_pretty(&candidate_manifest).unwrap()),
+        )
+        .unwrap();
+        let cartridges_lock_path = root.join("trusted/locks/cartridges.lock.json");
+        fs::create_dir_all(cartridges_lock_path.parent().unwrap()).unwrap();
+        fs::write(
+            cartridges_lock_path,
+            r#"{
+  "schema_version": 1,
+  "reference_lean_id": "v4.35.0",
+  "cartridges": [
+    {
+      "id": "Trusted",
+      "namespace_prefix": "Trusted",
+      "stability": "vetted",
+      "parents": []
+    },
+    {
+      "id": "Trusted.MirAst",
+      "namespace_prefix": "Trusted.MirAst",
+      "stability": "candidate:mir_ast",
+      "parents": ["Trusted"]
+    }
+  ]
+}
+"#,
+        )
+        .unwrap();
         let theory_sources = [
             "theory/Anneal/MirWp.lean",
             "theory/Anneal/NatBitwise.lean",

@@ -9,7 +9,10 @@
 //! Correspondence provenance inventory and theory bundle manifest checks.
 
 use anneal_audit::{
-    bundle::{THEORY_BUNDLE_MANIFEST, TheoryBundleManifest},
+    bundle::{
+        CANDIDATE_LEAN_MANIFEST, CandidateLeanManifest, THEORY_BUNDLE_MANIFEST,
+        TheoryBundleManifest, load_candidate_lean_manifest,
+    },
     verify_bundled_resources,
 };
 
@@ -155,4 +158,92 @@ pub(super) fn check_provenance_and_manifest(
     expect_policy(
         "missing canonical bundle source: trusted/correspondence/Trusted/Correspondence.lean",
     );
+    fs::write(&prov, &orig_prov).unwrap();
+    verify_bundled_resources(root).unwrap();
+
+    // 15. `trusted/lean/candidate-manifest.json` fail-closed rejections:
+    // symlink, missing, malformed/unknown fields, wrong schema, traversal,
+    // `Vetted` namespace, unsorted, duplicate, vetted tier declaration,
+    // stable cartridge in `cartridges.lock.json`, and unregistered `.lean`
+    // file.
+    let cand_manifest_path = root.join(CANDIDATE_LEAN_MANIFEST);
+    let orig_cand_bytes = fs::read(&cand_manifest_path).unwrap();
+    let cand_manifest = load_candidate_lean_manifest(root).unwrap();
+    let write_cand = |m: &CandidateLeanManifest| {
+        fs::write(&cand_manifest_path, format!("{}\n", serde_json::to_string_pretty(m).unwrap()))
+            .unwrap();
+    };
+
+    let outside_cand = tmp_dir.join("outside-candidate-manifest.json");
+    fs::write(&outside_cand, &orig_cand_bytes).unwrap();
+    fs::remove_file(&cand_manifest_path).unwrap();
+    expect_policy("missing canonical bundle source: trusted/lean/candidate-manifest.json");
+    symlink(&outside_cand, &cand_manifest_path).unwrap();
+    expect_policy("bundle source must be a regular file");
+    fs::remove_file(&cand_manifest_path).unwrap();
+    fs::write(&cand_manifest_path, &orig_cand_bytes).unwrap();
+    verify_bundled_resources(root).unwrap();
+
+    let mut wrong_cand_schema = cand_manifest.clone();
+    wrong_cand_schema.schema_version = 2;
+    write_cand(&wrong_cand_schema);
+    expect_policy("unsupported schema_version 2");
+
+    fs::write(&cand_manifest_path, b"{\"schema_version\": 1, \"modules\": [], \"extra\": 1}\n")
+        .unwrap();
+    expect_policy("malformed trusted/lean/candidate-manifest.json");
+
+    let mut cand_traversal = cand_manifest.clone();
+    cand_traversal.modules[0] = "trusted/lean/Trusted/../Trusted.lean".to_owned();
+    write_cand(&cand_traversal);
+    expect_policy("invalid relative candidate Lean path");
+
+    let mut cand_vetted_ns = cand_manifest.clone();
+    cand_vetted_ns.modules[0] = "trusted/lean/Trusted/Vetted/X.lean".to_owned();
+    write_cand(&cand_vetted_ns);
+    expect_policy("must not target vetted namespace");
+
+    let mut cand_dup = cand_manifest.clone();
+    let first_cand = cand_dup.modules[0].clone();
+    cand_dup.modules.push(first_cand);
+    write_cand(&cand_dup);
+    expect_policy("duplicate candidate Lean path");
+
+    let mut cand_unsorted = cand_manifest.clone();
+    cand_unsorted.modules.swap(0, 1);
+    write_cand(&cand_unsorted);
+    expect_policy("unsorted candidate Lean entry");
+
+    fs::write(&cand_manifest_path, &orig_cand_bytes).unwrap();
+    verify_bundled_resources(root).unwrap();
+
+    // Candidate file claiming `vetted` trust tier fails closed.
+    let mir_ast_path = root.join("trusted/lean/Trusted/MirAst.lean");
+    let orig_mir_ast = fs::read(&mir_ast_path).unwrap();
+    let vetted_mir_ast = String::from_utf8(orig_mir_ast.clone())
+        .unwrap()
+        .replace("-- anneal-trust-tier: candidate:mir_ast", "-- anneal-trust-tier: vetted");
+    fs::write(&mir_ast_path, vetted_mir_ast).unwrap();
+    expect_policy("must not declare `vetted` trust tier");
+    fs::write(&mir_ast_path, &orig_mir_ast).unwrap();
+    verify_bundled_resources(root).unwrap();
+
+    // Candidate module belonging to a `vetted` (stable) cartridge in
+    // `cartridges.lock.json` fails closed.
+    let lock_path = root.join("trusted/locks/cartridges.lock.json");
+    let orig_lock = fs::read(&lock_path).unwrap();
+    let vetted_lock = String::from_utf8(orig_lock.clone())
+        .unwrap()
+        .replace("\"candidate:mir_ast\"", "\"vetted\"");
+    fs::write(&lock_path, vetted_lock).unwrap();
+    expect_policy("belongs to vetted (stable) cartridge");
+    fs::write(&lock_path, &orig_lock).unwrap();
+    verify_bundled_resources(root).unwrap();
+
+    // Extra unregistered `.lean` file under `trusted/lean/` fails closed.
+    let extra_trusted = root.join("trusted/lean/Trusted/Unregistered.lean");
+    fs::write(&extra_trusted, b"-- anneal-trust-tier: candidate:mir_ast\n").unwrap();
+    expect_policy("trusted/lean inventory mismatch");
+    fs::remove_file(&extra_trusted).unwrap();
+    verify_bundled_resources(root).unwrap();
 }

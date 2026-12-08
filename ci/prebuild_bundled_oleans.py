@@ -193,6 +193,54 @@ def module_name_from_rel(rel_path: str, prefix: str) -> str:
     return ".".join(parts)
 
 
+CANDIDATE_LEAN_PATH_RE = re.compile(
+    r"^trusted/lean/Trusted/(?!Vetted/|Vetted\.lean$)(?:[A-Za-z][A-Za-z0-9_]*/)*"
+    r"[A-Za-z][A-Za-z0-9_]*\.lean$"
+)
+
+
+def _load_candidate_lean_paths(anneal_root: Path, ring0_rels: set[str]) -> list[str]:
+    manifest_path = anneal_root / "trusted/lean/candidate-manifest.json"
+    if manifest_path.is_symlink():
+        raise RuntimeError(f"symlinked candidate manifest forbidden: {manifest_path}")
+    if not manifest_path.exists():
+        return []
+    if not manifest_path.is_file():
+        raise RuntimeError(f"candidate manifest must be a regular file: {manifest_path}")
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise RuntimeError(f"malformed {manifest_path}: {exc}") from exc
+    if not isinstance(data, dict) or set(data.keys()) != {"schema_version", "modules"}:
+        raise RuntimeError(f"malformed {manifest_path}: expected schema_version and modules")
+    sv = data.get("schema_version")
+    if isinstance(sv, bool) or sv != 1:
+        raise RuntimeError(f"unsupported schema_version {sv!r} in {manifest_path}")
+    raw_modules = data.get("modules")
+    if not isinstance(raw_modules, list):
+        raise RuntimeError(f"malformed {manifest_path}: modules must be a list")
+    seen: set[str] = set()
+    prev: str | None = None
+    out: list[str] = []
+    for rel in raw_modules:
+        if not isinstance(rel, str) or not CANDIDATE_LEAN_PATH_RE.fullmatch(rel):
+            raise RuntimeError(f"invalid candidate Lean path in {manifest_path}: {rel!r}")
+        if rel in seen:
+            raise RuntimeError(f"duplicate candidate Lean path in {manifest_path}: {rel}")
+        if prev is not None and rel < prev:
+            raise RuntimeError(
+                f"unsorted candidate Lean entry in {manifest_path}: {rel} precedes {prev}"
+            )
+        if rel in ring0_rels:
+            raise RuntimeError(
+                f"candidate Lean entry overlaps TRUSTED_BUNDLE_SOURCES: {rel}"
+            )
+        seen.add(rel)
+        prev = rel
+        out.append(rel)
+    return out
+
+
 def load_trusted_module_sources(anneal_root: Path) -> dict[str, Path]:
     trusted_bundle_rs = anneal_root / "trusted/cargo-anneal/src/trusted_bundle.rs"
     text = trusted_bundle_rs.read_text(encoding="utf-8")
@@ -202,12 +250,14 @@ def load_trusted_module_sources(anneal_root: Path) -> dict[str, Path]:
     end = text.find("];", start)
     if end < 0:
         raise RuntimeError(f"unterminated TRUSTED_BUNDLE_SOURCES in {trusted_bundle_rs}")
+    ring0_rels = TRUSTED_SOURCE_RE.findall(text[start:end])
+    candidate_rels = _load_candidate_lean_paths(anneal_root, set(ring0_rels))
     modules: dict[str, Path] = {}
-    for rel in TRUSTED_SOURCE_RE.findall(text[start:end]):
+    for rel in [*ring0_rels, *candidate_rels]:
         mod = module_name_from_rel(rel, "trusted/lean/")
         path = anneal_root / rel
-        if not path.is_file():
-            raise RuntimeError(f"missing bundled trusted module {path}")
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"missing or symlinked bundled trusted module {path}")
         modules[mod] = path
     if not modules:
         raise RuntimeError("discovered 0 bundled Trusted.* modules")

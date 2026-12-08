@@ -39,6 +39,10 @@ else:
 
 SHA_PIN_RE = re.compile(r"@[0-9a-f]{40}$")
 DOCKER_DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
+CANDIDATE_LEAN_PATH_RE = re.compile(
+    r"^trusted/lean/Trusted/(?!Vetted/|Vetted\.lean$)(?:[A-Za-z][A-Za-z0-9_]*/)*"
+    r"[A-Za-z][A-Za-z0-9_]*\.lean$"
+)
 # All PR-, review-, comment-, merge-group-, and workflow_run-triggered events
 # governed by the repository least-privilege workflow policy.
 RESTRICTED_TRIGGER_EVENTS = frozenset({
@@ -637,6 +641,68 @@ def check_repo(repo_root: Path) -> list[str]:
                 if raw_target.is_symlink() or not mod_file.is_file():
                     errors.append(f"theory/bundle-manifest.json missing module file: {mp}")
                     continue
+
+    # 4. Validate trusted/lean/candidate-manifest.json presence, schema, and
+    # path hygiene.
+    cm_path = repo_root / "trusted" / "lean" / "candidate-manifest.json"
+    if cm_path.is_symlink() or not cm_path.is_file():
+        errors.append("missing or non-regular trusted/lean/candidate-manifest.json")
+    else:
+        try:
+            cm = json.loads(cm_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"trusted/lean/candidate-manifest.json parse error: {exc}")
+            cm = None
+        if cm is not None and not isinstance(cm, dict):
+            errors.append("trusted/lean/candidate-manifest.json root must be a JSON object")
+            cm = None
+        if isinstance(cm, dict):
+            extra_keys = sorted(set(cm.keys()) - {"schema_version", "modules"})
+            if extra_keys:
+                errors.append(
+                    f"trusted/lean/candidate-manifest.json unexpected keys: {', '.join(extra_keys)}"
+                )
+            sv = cm.get("schema_version")
+            if isinstance(sv, bool) or sv != 1:
+                errors.append(
+                    f"trusted/lean/candidate-manifest.json unsupported schema_version: {sv!r}"
+                )
+            raw_cmods = cm.get("modules")
+            if not isinstance(raw_cmods, list):
+                errors.append("trusted/lean/candidate-manifest.json must define a `modules` array")
+                raw_cmods = []
+            seen_cmods: set[str] = set()
+            prev_cmod: str | None = None
+            for idx, entry in enumerate(raw_cmods):
+                if not isinstance(entry, str) or not entry:
+                    errors.append(
+                        f"trusted/lean/candidate-manifest.json modules[{idx}] must be a non-empty string"
+                    )
+                    continue
+                if not CANDIDATE_LEAN_PATH_RE.fullmatch(entry):
+                    errors.append(
+                        f"trusted/lean/candidate-manifest.json invalid candidate path: `{entry}`"
+                    )
+                    continue
+                if entry in seen_cmods:
+                    errors.append(
+                        f"trusted/lean/candidate-manifest.json duplicate module path: {entry}"
+                    )
+                seen_cmods.add(entry)
+                if prev_cmod is not None and entry < prev_cmod:
+                    errors.append(
+                        f"trusted/lean/candidate-manifest.json unsorted module path: {entry} precedes {prev_cmod}"
+                    )
+                prev_cmod = entry
+                cmod_file, cmod_err = _resolve_in_repo(repo_abs, entry)
+                if cmod_err:
+                    errors.append(f"trusted/lean/candidate-manifest.json invalid module {cmod_err}")
+                    continue
+                raw_target = repo_root / entry
+                if raw_target.is_symlink() or cmod_file is None or not cmod_file.is_file():
+                    errors.append(
+                        f"trusted/lean/candidate-manifest.json missing or symlinked module file: {entry}"
+                    )
 
     return errors
 
