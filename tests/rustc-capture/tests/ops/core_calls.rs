@@ -1,0 +1,927 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Sysroot core contracts, numeric methods, PartialEq/PartialOrd forwarding,
+//! Try/?, and call boundaries.
+
+use serde_json::Value;
+
+use crate::common::*;
+
+#[test]
+fn unsupported_calls_fail_closed() {
+    let bad_call_cases: &[(&str, &[u8], &str)] = &[
+        (
+            "indirect_fn_ptr_call",
+            b"pub fn selected(f: fn(u16) -> u16, x: u16) -> u16 { f(x) }\n",
+            "unsupported",
+        ),
+        (
+            "external_non_whitelisted_core_call",
+            b"pub fn selected(x: u16) -> u16 { x.swap_bytes() }\n",
+            "unsupported core call",
+        ),
+        (
+            "track_caller_intra_crate_callee",
+            b"#[track_caller] fn helper(x: u16) -> u16 { x }\n\
+              pub fn selected(x: u16) -> u16 { helper(x) }\n",
+            "#[track_caller]",
+        ),
+        (
+            "transitive_unsupported_helper",
+            b"fn bad_helper(a: f32) -> f32 { a + 1.0 }\n\
+              pub fn selected(a: u32) -> u32 { let _ = bad_helper(1.0); a }\n",
+            "unsupported",
+        ),
+    ];
+    for (name, source, expected) in bad_call_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn each_sysroot_num_method_captures_its_own_kind() {
+    // Each `core::num` method maps to exactly one `SysrootNumKind`; a swapped
+    // entry would otherwise still emit some valid kind.
+    let kinds = [
+        ("unchecked_add", "uncheckedAdd"),
+        ("unchecked_sub", "uncheckedSub"),
+        ("unchecked_mul", "uncheckedMul"),
+        ("wrapping_add", "wrappingAdd"),
+        ("wrapping_sub", "wrappingSub"),
+        ("wrapping_mul", "wrappingMul"),
+    ];
+    for (method, kind) in kinds {
+        let source = format!(
+            "pub unsafe fn selected(a: u16, b: u16) -> u16 {{\n\
+                 #[allow(unused_unsafe)]\n\
+                 unsafe {{ a.{method}(b) }}\n\
+             }}\n"
+        );
+        let fixture = Capture::new(source.as_bytes());
+        let output = fixture.selected_command().output().unwrap();
+        assert!(output.status.success(), "{method}: {output:?}");
+        let subject = fixture.lean_source();
+        for (_, other) in kinds {
+            let needle = format!("Trusted.MirAst.SysrootNumKind.{other} ");
+            assert_eq!(
+                subject.contains(&needle),
+                other == kind,
+                "{method} must capture only `{kind}`:\n{subject}"
+            );
+        }
+    }
+}
+
+#[test]
+fn profile_v1_calls_and_profile_v2_core_calls_stay_disjoint() {
+    // `usize::unchecked_sub` is in the Profile v2 `CoreCallOp` table, so it
+    // lowers to `coreCall` rather than the Profile v1 `sysrootCall` path.
+    let core_call = Capture::new(
+        b"pub unsafe fn selected(a: usize, b: usize) -> usize {\n\
+              unsafe { a.unchecked_sub(b) }\n\
+          }\n",
+    );
+    let output = core_call.selected_command().output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let subject = core_call.lean_source();
+    assert!(
+        subject.contains("Trusted.MirAst.TerminatorKind.coreCall")
+            && subject.contains("Trusted.MirAst.CoreCallOp.usizeUncheckedSub")
+            && !subject.contains("Trusted.MirAst.TerminatorKind.sysrootCall"),
+        "{subject}"
+    );
+
+    // Primitive division-by-zero `Assert` stays on Profile v1, so intra-crate
+    // calls to `helper` remain admitted in Profile v1.
+    let v1_div_call = Capture::new(
+        b"fn helper(a: u32, b: u32) -> u32 { a / b }\n\
+          pub fn selected(a: u32, b: u32) -> u32 { helper(a, b) }\n",
+    );
+    let v1_div_call_out = v1_div_call.selected_command().output().unwrap();
+    assert!(v1_div_call_out.status.success(), "{v1_div_call_out:?}");
+    assert_eq!(v1_div_call.manifest()["program"]["mir_profile_version"], 1);
+
+    // Lowering `assert!` to `CoreCallOp.panicAbort` under `--panic=abort` makes
+    // `helper` a Profile v2 body. Intra-crate calls are admitted in both
+    // profiles, so the whole program is captured as Profile v2.
+    let v2_call = Capture::new(
+        b"fn helper(a: u32, b: u32) -> u32 { assert!(b != 0); a / b }\n\
+          pub fn selected(a: u32, b: u32) -> u32 { helper(a, b) }\n",
+    );
+    let output = v2_call.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(v2_call.manifest()["program"]["mir_profile_version"], 2);
+    assert!(v2_call.lean_source().contains("Trusted.MirAst.TerminatorKind.call\n"));
+
+    // Profile v2 also admits the `core::num` sysroot path, which stays a
+    // `sysrootCall` rather than a `coreCall`.
+    let mixed = Capture::new(
+        b"fn helper(a: u32, b: u32) -> u32 { assert!(b != 0); a / b }\n\
+          pub fn selected(a: u32, b: u32) -> u32 { helper(a, b).wrapping_add(1) }\n",
+    );
+    let output = mixed.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(mixed.manifest()["program"]["mir_profile_version"], 2);
+    let mixed_lean = mixed.lean_source();
+    assert!(
+        mixed_lean.contains("Trusted.MirAst.TerminatorKind.sysrootCall")
+            && mixed_lean.contains("Trusted.MirAst.SysrootNumKind.wrappingAdd"),
+        "{mixed_lean}"
+    );
+}
+
+#[test]
+fn core_num_calls_beside_a_profile_v2_trigger_capture_under_profile_v2() {
+    // Each case pairs a `core::num` sysroot call with a construct that selects
+    // Profile v2, in another body or the same one. Profile v2 admits the
+    // sysroot call, so the crate captures under Profile v2.
+    // (name, source, extra flags)
+    type Case<'a> = (&'a str, &'a [u8], &'a [&'a str]);
+    let cases: [Case<'_>; 2] = [
+        (
+            // `--overflow-checks` gives `helper` an optional `Add` overflow
+            // `Assert`, which selects Profile v2 for `caller`'s intra-crate
+            // call and `wrapping_add` sysroot call too.
+            "overflow_checks",
+            b"pub fn helper(x: u32) -> u32 { x + 1 }\n\
+              pub fn caller(x: u32) -> u32 { helper(x).wrapping_add(1) }\n",
+            &["--overflow-checks"],
+        ),
+        (
+            // Building the `(u64, bool)` return value with a tuple aggregate
+            // selects Profile v2 for the body's own `wrapping_sub` call.
+            "tuple_return",
+            b"pub fn sub_borrow(a: u64, b: u32) -> (u64, bool) {\n\
+                  let c = b as u64;\n\
+                  (a.wrapping_sub(c), a < c)\n\
+              }\n",
+            &[],
+        ),
+    ];
+    for (name, source, flags) in cases {
+        let fixture = Capture::new(source);
+        let output = fixture.command().arg("--scope=crate").args(flags).output().unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert_eq!(fixture.manifest()["program"]["mir_profile_version"], 2, "{name}");
+    }
+}
+
+#[test]
+fn ergonomic_clones_and_call_source_use_fail_closed_at_capture() {
+    // Even on a pure scalar function, enabling `#![feature(ergonomic_clones)]`
+    // activates post-capture `optimize_use_clone` in `rustc_codegen_ssa` and
+    // must fail closed during capture.
+    let feature_only = Capture::new(
+        b"#![feature(ergonomic_clones)]\n\
+          #![allow(incomplete_features)]\n\
+          pub fn selected(x: u64) -> u64 { x }\n",
+    );
+    let output = feature_only.selected_command().output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let failure = status(&output);
+    assert_eq!(failure["status"], "unsupported", "{failure}");
+    assert!(
+        failure.to_string().contains("ergonomic_clones")
+            && failure.to_string().contains("optimize_use_clone"),
+        "expected explicit ergonomic_clones/optimize_use_clone refusal, got {failure}"
+    );
+    feature_only.assert_no_capture_artifacts();
+
+    // Concrete `.use` syntax requires `#![feature(ergonomic_clones)]`. Here
+    // `Wrapper` is `!Copy`, so `rustc_mir_build` lowers `x.use` to
+    // `TerminatorKind::Call { call_source: CallSource::Use, .. }` rather than
+    // `Rvalue::Use(Copy)` (`capture::collect`, with `extract::body` in defense
+    // in depth, rejects `ergonomic_clones` first with no published capture
+    // artifacts, while `extract::tests` directly unit-tests
+    // `check_call_source(mir::CallSource::Use)` via
+    // `call_source_use_fails_closed_while_other_call_sources_pass_guard`).
+    let use_site = Capture::new(
+        b"#![feature(ergonomic_clones)]\n\
+          #![allow(incomplete_features)]\n\
+          use core::clone::UseCloned;\n\
+          pub struct Wrapper(pub u32);\n\
+          impl Clone for Wrapper {\n\
+              fn clone(&self) -> Self { Wrapper(self.0 + 1) }\n\
+          }\n\
+          impl UseCloned for Wrapper {}\n\
+          pub fn selected(x: Wrapper) -> u32 {\n\
+              let a = x.use;\n\
+              a.0\n\
+          }\n",
+    );
+    let output = use_site.selected_command().output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let failure = status(&output);
+    assert_eq!(failure["status"], "unsupported", "{failure}");
+    assert!(
+        failure.to_string().contains("ergonomic_clones")
+            && failure.to_string().contains("optimize_use_clone"),
+        "expected explicit ergonomic_clones/optimize_use_clone refusal on use site, got {failure}"
+    );
+    use_site.assert_no_capture_artifacts();
+
+    // Even a bodyless crate enabling `#![feature(ergonomic_clones)]` under
+    // `--scope=crate` must fail closed before reaching per-body extraction.
+    let bodyless_crate = Capture::new(
+        b"#![feature(ergonomic_clones)]\n\
+          #![allow(incomplete_features)]\n\
+          pub struct Empty;\n",
+    );
+    let output = bodyless_crate.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let failure = status(&output);
+    assert_eq!(failure["status"], "unsupported", "{failure}");
+    assert!(
+        failure.to_string().contains("ergonomic_clones")
+            && failure.to_string().contains("optimize_use_clone"),
+        "expected explicit ergonomic_clones/optimize_use_clone refusal on bodyless crate, got {failure}"
+    );
+    bodyless_crate.assert_no_capture_artifacts();
+}
+
+#[test]
+fn captures_core_contracts_range_scalar_slice_mem_and_option() {
+    let src = b"\
+        pub fn slice_ranges<'a>(s: &'a [u8], a: usize, b: usize) -> (&'a [u8], &'a [u8]) {\n\
+            (&s[a..b], &s[a..])\n\
+        }\n\
+        pub fn slice_range_mut<'a>(s: &'a mut [u8], a: usize, b: usize) -> &'a mut [u8] {\n\
+            &mut s[a..b]\n\
+        }\n\
+        pub fn scalar_contracts(a: u64, b: u64, s: u32, x: usize, y: usize) -> (bool, usize, u64, u32, (u64, bool)) {\n\
+            let m = a.is_multiple_of(b) && x.is_multiple_of(8) && (s.is_multiple_of(2));\n\
+            let sat = x.saturating_add(y);\n\
+            let mn = core::cmp::min(x, y);\n\
+            let w = a.wrapping_shl(s) ^ a.wrapping_shr(s);\n\
+            let lz = a.leading_zeros();\n\
+            let (_, ov) = a.overflowing_sub(b);\n\
+            let (sum, c) = a.overflowing_add(b);\n\
+            (m, sat ^ mn, w ^ sum, lz, (sum, ov ^ c))\n\
+        }\n\
+        pub fn checked_and_option(a: usize, b: usize, mut opt: Option<u64>, p: &mut u64) -> (bool, usize, u64) {\n\
+            let c1 = a.checked_add(b);\n\
+            let c2 = a.checked_mul(2);\n\
+            let c3 = a.checked_sub(1);\n\
+            let v1 = match c1 { Some(x) => x, None => 0 };\n\
+            let v2 = match c2 { Some(y) => y, None => 0 };\n\
+            let v3 = match c3 { Some(z) => z, None => 0 };\n\
+            let v = v1 ^ v2 ^ v3;\n\
+            let was_some = opt.is_some();\n\
+            let not_some = opt.is_none();\n\
+            let taken = opt.take();\n\
+            let old = core::mem::replace(p, 99);\n\
+            let made = if was_some && !not_some { Some(old) } else { None };\n\
+            let out = match made {\n\
+                Some(x) => taken.unwrap() ^ x,\n\
+                None => old,\n\
+            };\n\
+            (was_some, v, out)\n\
+        }\n\
+        pub fn slice_helpers<'a>(s: &'a [u8], mid: usize) -> (bool, (&'a [u8], &'a [u8])) {\n\
+            (s.is_empty(), s.split_at(mid))\n\
+        }\n";
+    let cap = Capture::new(src);
+    let out = cap.command().arg("--scope=crate").output().unwrap();
+    assert!(
+        out.status.success(),
+        "Core contracts capture failed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let lean = std::fs::read_to_string(cap.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "MirTy.range",
+        "MirTy.option",
+        "ProjectionElem.downcast",
+        "Rvalue.aggregateRange",
+        "Rvalue.aggregateOption",
+        "CoreCallOp.sliceIndexRange",
+        "CoreCallOp.sliceIndexRangeFrom",
+        "CoreCallOp.sliceIsEmpty",
+        "CoreCallOp.sliceSplitAt",
+        "CoreCallOp.numIsMultipleOf",
+        "CoreCallOp.numCheckedAdd",
+        "CoreCallOp.numCheckedMul",
+        "CoreCallOp.numCheckedSub",
+        "CoreCallOp.numSaturatingAdd",
+        "CoreCallOp.numWrappingShl",
+        "CoreCallOp.numWrappingShr",
+        "CoreCallOp.numLeadingZeros",
+        "CoreCallOp.numOverflowingAdd",
+        "CoreCallOp.numOverflowingSub",
+        "CoreCallOp.cmpMin",
+        "CoreCallOp.memReplace",
+        "CoreCallOp.optionIsSome",
+        "CoreCallOp.optionIsNone",
+        "CoreCallOp.optionTake",
+        "CoreCallOp.optionUnwrap",
+    ] {
+        assert!(lean.contains(needle), "missing {needle} in:\n{lean}");
+    }
+}
+
+/// `a == b` and `a != b` on `&A` call `core`'s forwarding
+/// `impl PartialEq<&B> for &A`, whose body is `PartialEq::eq(*self, *other)`
+/// (likewise `ne`). For a crate-local `A`, capture keeps that call, with its
+/// `move` arguments, as a `call_via` (`ref_partial_eq`) naming the method the
+/// forwarding body calls: `eq` or an overriding `ne`, or `eq` negated for the
+/// provided `ne`. The provided `ne` is also admitted directly on payload enums
+/// and self-recursive types, and a derived `eq` is called like a hand-written
+/// one.
+#[test]
+fn profile_v2_captures_reference_partial_eq_forwarded_to_local_impls() {
+    let src = b"\
+        pub enum Tree { Leaf(u64), Node(u64, Box<Tree>) }\n\
+        impl PartialEq for Tree {\n\
+            fn eq(&self, other: &Self) -> bool {\n\
+                match (self, other) {\n\
+                    (Tree::Leaf(a), Tree::Leaf(b)) => *a == *b,\n\
+                    (Tree::Node(a, x), Tree::Node(b, y)) => *a == *b && (**x).eq(&**y),\n\
+                    _ => false,\n\
+                }\n\
+            }\n\
+        }\n\
+        pub struct Overrides(pub u8);\n\
+        impl PartialEq for Overrides {\n\
+            fn eq(&self, other: &Self) -> bool { self.0 == other.0 }\n\
+            fn ne(&self, other: &Self) -> bool { self.0 != other.0 }\n\
+        }\n\
+        pub fn same(a: &Tree, b: &Tree) -> bool { a == b }\n\
+        pub fn differ(a: &Tree, b: &Tree) -> bool { a != b }\n\
+        pub fn differ_by_value(a: &Tree, b: &Tree) -> bool { *a != *b }\n\
+        pub fn overridden(a: &Overrides, b: &Overrides) -> bool { a != b }\n\
+        #[repr(u8)]\n\
+        #[derive(Copy, Clone, PartialEq)]\n\
+        pub enum Tag { A = 0, B = 1 }\n\
+        pub fn same_tag(a: &Tag, b: &Tag) -> bool { a == b }\n";
+    let cap = Capture::new(src);
+    let out = cap.command().arg("--scope=crate").output().unwrap();
+    assert!(
+        out.status.success(),
+        "reference PartialEq capture should succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let index_of = |identity: &str| {
+        bodies
+            .iter()
+            .position(|body| body["identity"] == identity)
+            .unwrap_or_else(|| panic!("missing body {identity} in {manifest}"))
+    };
+    let tree_eq = index_of("rust-path-v1::<Tree as core::cmp::PartialEq>::eq");
+    let overrides_ne = index_of("rust-path-v1::<Overrides as core::cmp::PartialEq>::ne");
+    let tag_eq = index_of("rust-path-v1::<Tag as core::cmp::PartialEq>::eq");
+    // Each caller's single call moves `_3` and `_4`, the `&&A` borrows of its
+    // two arguments, as rustc's call does.
+    let moved = |local: u64| serde_json::json!({ "kind": "move", "local": local });
+    for (caller, negate, callee) in [
+        ("rust-path-v1::same", false, tree_eq),
+        ("rust-path-v1::differ", true, tree_eq),
+        ("rust-path-v1::overridden", false, overrides_ne),
+        ("rust-path-v1::same_tag", false, tag_eq),
+    ] {
+        let body = &bodies[index_of(caller)];
+        let calls: Vec<&Value> = body["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| &block["terminator"])
+            .filter(|t| t["kind"].as_str().is_some_and(|k| k.starts_with("call")))
+            .collect();
+        assert_eq!(calls.len(), 1, "{caller}: {body}");
+        assert_eq!(calls[0]["kind"], "call_via", "{caller}: {body}");
+        assert_eq!(
+            calls[0]["via"],
+            serde_json::json!({ "kind": "ref_partial_eq", "negate": negate }),
+            "{caller}: {body}"
+        );
+        assert_eq!(calls[0]["callee"], callee, "{caller}: {body}");
+        assert_eq!(calls[0]["args"], serde_json::json!([moved(3), moved(4)]), "{caller}: {body}");
+    }
+    // `*a != *b` calls the provided `ne` on the self-recursive `Tree` itself.
+    assert!(
+        body_terminator_kinds(&manifest, "rust-path-v1::differ_by_value")
+            .contains(&"call_ne".into())
+    );
+    let lean = std::fs::read_to_string(cap.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "(Trusted.MirAst.TerminatorKind.callVia\n",
+        "(Trusted.MirAst.CallVia.refPartialEq false)",
+        "(Trusted.MirAst.CallVia.refPartialEq true)",
+    ] {
+        assert!(lean.contains(needle), "missing {needle}:\n{lean}");
+    }
+
+    // A comparison against a different crate-local type, and a forwarded
+    // `#[track_caller]` method, stay refused.
+    let refused: &[(&str, &[u8], &str)] = &[
+        (
+            "cross_type",
+            b"pub struct A(pub u8);\n\
+              pub struct B(pub u8);\n\
+              impl PartialEq<B> for A { fn eq(&self, o: &B) -> bool { self.0 == o.0 } }\n\
+              pub fn selected(a: &A, b: &B) -> bool { a == b }\n",
+            "PartialEq::eq on &A against &B is unsupported",
+        ),
+        (
+            "track_caller",
+            b"pub struct A(pub u8);\n\
+              impl PartialEq for A {\n\
+                  #[track_caller]\n\
+                  fn eq(&self, o: &Self) -> bool { self.0 == o.0 }\n\
+              }\n\
+              pub fn selected(a: &A, b: &A) -> bool { a == b }\n",
+            "forwarded call is #[track_caller]",
+        ),
+    ];
+    for (name, source, expected) in refused {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(failure.to_string().contains(expected), "{name}: {failure}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// `a < b`, `a <= b`, `a > b`, and `a >= b` on a crate-local `A` whose
+/// `PartialOrd` impl provides only `partial_cmp` call `PartialOrd`'s provided
+/// `lt`, `le`, `gt`, and `ge`, whose bodies are
+/// `self.partial_cmp(other).is_some_and(Ordering::is_*)`. Capture keeps each
+/// call, with its `move` arguments, as a `call_via` (`partial_ord`) naming
+/// `A::partial_cmp`. A method that the impl overrides stays an ordinary call.
+#[test]
+fn profile_v2_captures_provided_partial_ord_comparisons() {
+    let src = b"\
+        use core::cmp::Ordering;\n\
+        pub struct K { pub a: u64, pub b: u8 }\n\
+        impl PartialEq for K {\n\
+            fn eq(&self, o: &K) -> bool { self.a == o.a && self.b == o.b }\n\
+        }\n\
+        impl PartialOrd for K {\n\
+            fn partial_cmp(&self, o: &K) -> Option<Ordering> {\n\
+                if self.b != o.b { None }\n\
+                else if self.a < o.a { Some(Ordering::Less) }\n\
+                else if self.a == o.a { Some(Ordering::Equal) }\n\
+                else { Some(Ordering::Greater) }\n\
+            }\n\
+        }\n\
+        pub struct Overrides(pub u8);\n\
+        impl PartialEq for Overrides {\n\
+            fn eq(&self, o: &Self) -> bool { self.0 == o.0 }\n\
+        }\n\
+        impl PartialOrd for Overrides {\n\
+            fn partial_cmp(&self, o: &Self) -> Option<Ordering> {\n\
+                if self.0 < o.0 { Some(Ordering::Less) } else { Some(Ordering::Greater) }\n\
+            }\n\
+            fn ge(&self, o: &Self) -> bool { self.0 >= o.0 }\n\
+        }\n\
+        pub struct Pair { pub x: K, pub y: K }\n\
+        pub fn lt(a: &K, b: &K) -> bool { *a < *b }\n\
+        pub fn le(a: &K, b: &K) -> bool { *a <= *b }\n\
+        pub fn gt(a: &K, b: &K) -> bool { *a > *b }\n\
+        pub fn ge(a: &K, b: &K) -> bool { *a >= *b }\n\
+        pub fn fields_ge(p: &Pair) -> bool { p.x >= p.y }\n\
+        pub fn overridden(a: &Overrides, b: &Overrides) -> bool { *a >= *b }\n";
+    let cap = Capture::new(src);
+    let out = cap.command().arg("--scope=crate").output().unwrap();
+    assert!(
+        out.status.success(),
+        "provided PartialOrd capture should succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let index_of = |identity: &str| {
+        bodies
+            .iter()
+            .position(|body| body["identity"] == identity)
+            .unwrap_or_else(|| panic!("missing body {identity} in {manifest}"))
+    };
+    let k_cmp = index_of("rust-path-v1::<K as core::cmp::PartialOrd>::partial_cmp");
+    let overrides_ge = index_of("rust-path-v1::<Overrides as core::cmp::PartialOrd>::ge");
+    let calls = |caller: &str| -> Vec<Value> {
+        let body = &bodies[index_of(caller)];
+        body["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| block["terminator"].clone())
+            .filter(|t| t["kind"].as_str().is_some_and(|k| k.starts_with("call")))
+            .collect()
+    };
+    for (caller, greater, or_equal) in [
+        ("rust-path-v1::lt", false, false),
+        ("rust-path-v1::le", false, true),
+        ("rust-path-v1::gt", true, false),
+        ("rust-path-v1::ge", true, true),
+        ("rust-path-v1::fields_ge", true, true),
+    ] {
+        let calls = calls(caller);
+        assert_eq!(calls.len(), 1, "{caller}: {calls:?}");
+        assert_eq!(calls[0]["kind"], "call_via", "{caller}: {calls:?}");
+        assert_eq!(
+            calls[0]["via"],
+            serde_json::json!({ "kind": "partial_ord", "greater": greater, "or_equal": or_equal }),
+            "{caller}: {calls:?}"
+        );
+        assert_eq!(calls[0]["callee"], k_cmp, "{caller}: {calls:?}");
+    }
+    // An overriding `ge` runs as itself.
+    let calls = calls("rust-path-v1::overridden");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0]["kind"], "call", "{calls:?}");
+    assert_eq!(calls[0]["callee"], overrides_ge, "{calls:?}");
+    let lean = std::fs::read_to_string(cap.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "(Trusted.MirAst.CallVia.partialOrd false false)",
+        "(Trusted.MirAst.CallVia.partialOrd false true)",
+        "(Trusted.MirAst.CallVia.partialOrd true false)",
+        "(Trusted.MirAst.CallVia.partialOrd true true)",
+    ] {
+        assert!(lean.contains(needle), "missing {needle}:\n{lean}");
+    }
+
+    // Comparing references goes through `core`'s forwarding
+    // `impl PartialOrd<&B> for &A`, which is not modeled; a comparison
+    // against another type and a `#[track_caller]` `partial_cmp` are refused.
+    let refused: &[(&str, &[u8], &str)] = &[
+        (
+            "forwarded_refs",
+            b"use core::cmp::Ordering;\n\
+              pub struct A(pub u8);\n\
+              impl PartialEq for A { fn eq(&self, o: &A) -> bool { self.0 == o.0 } }\n\
+              impl PartialOrd for A {\n\
+                  fn partial_cmp(&self, o: &A) -> Option<Ordering> { self.0.partial_cmp(&o.0) }\n\
+              }\n\
+              pub fn selected(a: &A, b: &A) -> bool { a >= b }\n",
+            "PartialOrd<&B> for &A>::ge",
+        ),
+        (
+            "cross_type",
+            b"use core::cmp::Ordering;\n\
+              pub struct A(pub u8);\n\
+              pub struct B(pub u8);\n\
+              impl PartialEq<B> for A { fn eq(&self, o: &B) -> bool { self.0 == o.0 } }\n\
+              impl PartialOrd<B> for A {\n\
+                  fn partial_cmp(&self, o: &B) -> Option<Ordering> { None }\n\
+              }\n\
+              pub fn selected(a: &A, b: &B) -> bool { *a >= *b }\n",
+            "PartialOrd between",
+        ),
+        (
+            "track_caller",
+            b"use core::cmp::Ordering;\n\
+              pub struct A(pub u8);\n\
+              impl PartialEq for A { fn eq(&self, o: &A) -> bool { self.0 == o.0 } }\n\
+              impl PartialOrd for A {\n\
+                  #[track_caller]\n\
+                  fn partial_cmp(&self, o: &A) -> Option<Ordering> { None }\n\
+              }\n\
+              pub fn selected(a: &A, b: &A) -> bool { *a >= *b }\n",
+            "partial_cmp is #[track_caller]",
+        ),
+    ];
+    for (name, source, expected) in refused {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(failure.to_string().contains(expected), "{name}: {failure}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// `?` desugars through `ControlFlow<R, T>` and the residuals
+/// `Result<Infallible, E>` and `Option<Infallible>`. `rustc` lays a residual
+/// out as `Variants::Single { index }` of its one inhabited variant (`Err`,
+/// index 1, or `None`, index 0), which capture records as an untagged
+/// (`single`) payload enum naming that variant, with `Infallible` as `!`.
+/// `ControlFlow` is a sysroot payload enum like `Result`.
+#[test]
+fn profile_v2_captures_try_residual_and_control_flow_types() {
+    let src = br#"
+        use core::convert::Infallible;
+        use core::ops::ControlFlow;
+
+        #[derive(Clone, Copy)]
+        pub enum E { A, B(u8) }
+
+        pub fn err_of(r: Result<Infallible, E>) -> E {
+            match r {
+                Err(e) => e,
+                Ok(x) => match x {},
+            }
+        }
+
+        pub fn none_of(o: Option<Infallible>) -> bool {
+            match o {
+                None => true,
+                Some(x) => match x {},
+            }
+        }
+
+        pub fn cont(c: ControlFlow<E, u16>) -> u16 {
+            match c {
+                ControlFlow::Continue(x) => x,
+                ControlFlow::Break(_) => 0,
+            }
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let arg_ty = |name: &str| {
+        let body = bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("missing {name}: {manifest}"));
+        body["local_tys"][1].clone()
+    };
+    for (name, index) in [("err_of", 1), ("none_of", 0)] {
+        let ty = arg_ty(name);
+        assert_eq!(ty["kind"], "adt_enum", "{name}: {ty}");
+        assert_eq!(ty["layout"]["encoding"]["kind"], "single", "{name}: {ty}");
+        assert_eq!(ty["layout"]["tag_valid_start"], index.to_string(), "{name}: {ty}");
+        let other = &ty["variants"][1 - index];
+        assert_eq!(other["fields"][0]["kind"], "never", "{name}: {ty}");
+    }
+    let ty = arg_ty("cont");
+    assert_eq!(ty["kind"], "adt_enum", "{ty}");
+    assert_eq!(ty["variants"].as_array().map(Vec::len), Some(2), "{ty}");
+}
+
+/// `?` on `Result` and `Option` lowers to the `CoreCallOp`s for `Try::branch`
+/// and `FromResidual::from_residual`. The error is converted with the
+/// identity `From` only, so `?` that converts one error type into another is
+/// refused.
+#[test]
+fn profile_v2_captures_question_mark_with_identity_from() {
+    let src = br#"
+        #[derive(Clone, Copy)]
+        pub enum E { A, B(u8) }
+
+        fn get(x: u8) -> Result<u8, E> {
+            if x > 3 { Ok(x) } else { Err(E::A) }
+        }
+
+        pub fn res(x: u8) -> Result<u8, E> {
+            let y = get(x)?;
+            Ok(y + 1)
+        }
+
+        pub fn opt(x: Option<u8>) -> Option<u8> {
+            let y = x?;
+            Some(y)
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    for op in ["tryBranchResult", "fromResidualResult", "tryBranchOption", "fromResidualOption"] {
+        assert!(lean.contains(&format!("Trusted.MirAst.CoreCallOp.{op} ")), "{op}: {lean}");
+    }
+
+    let fixture = Capture::new(b"pub fn f(r: Result<u8, u8>) -> Result<u8, u16> { Ok(r?) }\n");
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let failure = status(&out);
+    assert!(failure.to_string().contains("with `From` is unsupported"), "{failure}");
+}
+
+#[test]
+fn profile_v2_captures_default_ref_int_unit_partial_eq_and_ordering_aggregates() {
+    let fixture = Capture::new(
+        b"pub fn defaults() -> (u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, bool) {\n\
+              (\n\
+                  u8::default(), u16::default(), u32::default(), u64::default(),\n\
+                  u128::default(), usize::default(), i8::default(), i16::default(),\n\
+                  i32::default(), i64::default(), i128::default(), isize::default(),\n\
+                  bool::default(),\n\
+              )\n\
+          }\n\
+          pub fn ref_int_eq_ne(a: &u32, b: &u32, c: &i16, d: &i16) -> (bool, bool) {\n\
+              (a == b, c != d)\n\
+          }\n\
+          pub fn unit_eq_ne(a: (), b: ()) -> (bool, bool) {\n\
+              (a == b, a != b)\n\
+          }\n\
+          pub fn make_ordering(x: u8, y: u8) -> core::cmp::Ordering {\n\
+              if x < y {\n\
+                  core::cmp::Ordering::Less\n\
+              } else if x > y {\n\
+                  core::cmp::Ordering::Greater\n\
+              } else {\n\
+                  core::cmp::Ordering::Equal\n\
+              }\n\
+          }\n",
+    );
+    let out = fixture.command().args(["--scope=crate"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "Core calls and Ordering aggregates should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.defaultVal (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i8 false)",
+        "Trusted.MirAst.CoreCallOp.defaultVal (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i64 false)",
+        "Trusted.MirAst.CoreCallOp.defaultVal (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.isize true)",
+        "Trusted.MirAst.CoreCallOp.defaultVal Trusted.MirAst.MirTy.bool",
+        "Trusted.MirAst.CoreCallOp.refIntPartialEq Trusted.MirAst.IntWidth.i32 false false",
+        "Trusted.MirAst.CoreCallOp.refIntPartialEq Trusted.MirAst.IntWidth.i16 true true",
+        "Trusted.MirAst.CoreCallOp.unitPartialEq false",
+        "Trusted.MirAst.CoreCallOp.unitPartialEq true",
+        "Trusted.MirAst.Rvalue.aggregateOrdering 255",
+        "Trusted.MirAst.Rvalue.aggregateOrdering 0",
+        "Trusted.MirAst.Rvalue.aggregateOrdering 1",
+    ] {
+        assert!(lean.contains(needle), "missing {needle:?} in:\n{lean}");
+    }
+}
+
+#[test]
+fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_ordering() {
+    // A user `Default` impl is an ordinary crate-local call, and a local enum
+    // named `Ordering` is a fieldless enum, not `core::cmp::Ordering`: both
+    // capture, the latter as `Rvalue.aggregateAdtEnum` at its own `.enum`
+    // type rather than as `Rvalue.aggregateOrdering`.
+    let captured_cases: &[(&str, &[u8])] = &[
+        (
+            "user_impl_default",
+            b"#[repr(u8)]\n\
+              #[derive(Copy, Clone)]\n\
+              pub enum Mode { Zero = 0, One = 1 }\n\
+              impl Default for Mode { fn default() -> Self { Mode::Zero } }\n\
+              pub fn selected() -> Mode { Mode::default() }\n",
+        ),
+        (
+            "local_ordering_lookalike_aggregate",
+            b"#[repr(i8)]\n\
+              pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }\n\
+              pub fn selected() -> Ordering { Ordering::Less }\n",
+        ),
+    ];
+    for (name, source) in captured_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+        let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+        assert!(lean.contains("Rvalue.aggregateAdtEnum"), "{name}: {lean}");
+        assert!(!lean.contains("Rvalue.aggregateOrdering"), "{name}: {lean}");
+    }
+    let refused_cases: &[(&str, &[u8], &str)] = &[
+        (
+            "char_default",
+            b"pub fn selected() -> char { char::default() }\n",
+            "unsupported Default type Char",
+        ),
+        (
+            "ref_bool_partial_eq",
+            b"pub fn selected(a: &bool, b: &bool) -> bool { a == b }\n",
+            "unsupported PartialEq::eq types",
+        ),
+        (
+            "ref_unit_partial_eq",
+            b"pub fn selected(a: &(), b: &()) -> bool { a == b }\n",
+            "unsupported PartialEq::eq types",
+        ),
+        (
+            "mut_ref_int_partial_eq",
+            b"pub fn selected(a: &mut u32, b: &mut u32) -> bool { a == b }\n",
+            "unsupported PartialEq::eq types",
+        ),
+        (
+            "mixed_ref_int_partial_eq",
+            b"pub fn selected(a: &u32, b: &mut u32) -> bool { a == b }\n",
+            "unsupported PartialEq::eq types",
+        ),
+        (
+            "nested_ref_signature_param",
+            b"pub fn selected(a: &&u32) -> u32 { **a }\n",
+            "nested `&&T` reference",
+        ),
+        (
+            "nested_ref_signature_return",
+            b"pub fn selected<'a>(a: &'a &'a u32) -> &'a &'a u32 { a }\n",
+            "nested `&&T` reference",
+        ),
+        (
+            "option_nested_ref",
+            b"pub fn selected(a: &u32) -> bool {\n\
+                  let o: Option<&&u32> = Some(&a);\n\
+                  o.is_some()\n\
+              }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "triple_ref_int",
+            b"pub fn selected(a: &u32) -> u32 {\n\
+                  let r: &&u32 = &a;\n\
+                  let rr: &&&u32 = &r;\n\
+                  ***rr\n\
+              }\n",
+            "outside the Profile v2 type fragment",
+        ),
+    ];
+    for (name, source, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn refuses_unsupported_core_scalar_ops() {
+    for (name, source, expected_reason) in [
+        (
+            "size-of-ref-tuple-missing-v2-layout",
+            "pub fn selected() -> usize { core::mem::size_of::<(&'static u16, u64)>() }\n",
+            "lacks v2 layout",
+        ),
+        (
+            "size-of-range-missing-v2-layout",
+            "pub fn selected() -> usize { core::mem::size_of::<core::ops::Range<usize>>() }\n",
+            "lacks v2 layout",
+        ),
+        (
+            "size-of-array-of-ref",
+            "pub fn selected() -> usize { core::mem::size_of::<[&'static u64; 2]>() }\n",
+            "unsupported core::mem::size_of type",
+        ),
+        (
+            "get-unchecked-range-inclusive",
+            "pub unsafe fn selected<'a>(s: &'a [u16], start: usize, end: usize) -> &'a [u16] {\n\
+                 unsafe { s.get_unchecked(start..=end) }\n\
+             }\n",
+            "unsupported type: std::ops::RangeInclusive<usize>",
+        ),
+        (
+            "get-unchecked-mut-index",
+            "pub unsafe fn selected(s: &mut [u16], idx: usize) -> u16 { unsafe { *s.get_unchecked_mut(idx) } }\n",
+            "unsupported core/alloc call",
+        ),
+        (
+            "get-unchecked-enum-slice",
+            "#[repr(u8)] pub enum Tag { A = 0, B = 1 }\n\
+             pub unsafe fn selected<'a>(s: &'a [Tag], start: usize, end: usize) -> &'a [Tag] {\n\
+                 unsafe { s.get_unchecked(start..end) }\n\
+             }\n",
+            "invalid CoreCall SliceGetUncheckedRange",
+        ),
+        (
+            "get-unchecked-mut-range",
+            "pub unsafe fn selected<'a>(s: &'a mut [u16], start: usize, end: usize) -> &'a mut [u16] {\n\
+                 unsafe { s.get_unchecked_mut(start..end) }\n\
+             }\n",
+            "unsupported core/alloc call",
+        ),
+    ] {
+        let fixture = Capture::new(source.as_bytes());
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        let reason = failure["unsupported"][0]["reason"].as_str().unwrap_or_default();
+        assert!(
+            reason.contains(expected_reason),
+            "{name}: expected `{expected_reason}` in reason `{reason}` ({failure})"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
