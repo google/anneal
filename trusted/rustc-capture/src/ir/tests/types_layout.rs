@@ -1060,26 +1060,74 @@ fn enum_instances_are_keyed_and_checked_for_collisions() {
     assert_eq!(ids, BTreeSet::from([40]));
     let sysroot = make(7, false, 2);
     Ty::AdtEnum(Box::new(sysroot.clone())).collect_keyed_enums(&mut keyed);
-    assert_eq!(keyed, vec![e_u8.clone(), e_u32.clone(), sysroot.clone()]);
+    let k_u8 = KeyedEnum::Payload(e_u8.clone());
+    let k_u32 = KeyedEnum::Payload(e_u32.clone());
+    let k_sysroot = KeyedEnum::Payload(sysroot.clone());
+    assert_eq!(keyed, vec![k_u8.clone(), k_u32.clone(), k_sysroot.clone()]);
     let none = BTreeSet::new();
     assert_eq!(check_enum_instance_ids(&keyed, &none), Ok(()));
     // Repeated occurrences of one instantiation are fine.
-    assert_eq!(check_enum_instance_ids([&e_u8, &e_u8, &sysroot, &sysroot], &none), Ok(()));
+    assert_eq!(
+        check_enum_instance_ids([&k_u8, &k_u8, &k_sysroot, &k_sysroot], &none),
+        Ok(())
+    );
     // A reserved definition or synthetic struct key fails closed.
     assert!(
-        check_enum_instance_ids([&e_u8], &BTreeSet::from([id_u8]))
+        check_enum_instance_ids([&k_u8], &BTreeSet::from([id_u8]))
             .unwrap_err()
             .contains("collision")
     );
     // A forced collision with a different instantiation (same id, other key
     // or layout) or a sysroot payload enum fails closed in either order.
-    let forged_key = AdtEnumTy { instance: Some((key_u32.clone(), 40)), ..e_u8.clone() };
-    let forged_layout = make(id_u8, true, 3).with_instance_key(key_u8.clone(), 40).unwrap();
-    let forged_sysroot = make(id_u8, false, 2);
+    let forged_key =
+        KeyedEnum::Payload(AdtEnumTy { instance: Some((key_u32.clone(), 40)), ..e_u8.clone() });
+    let forged_layout =
+        KeyedEnum::Payload(make(id_u8, true, 3).with_instance_key(key_u8.clone(), 40).unwrap());
+    let forged_sysroot = KeyedEnum::Payload(make(id_u8, false, 2));
     for other in [&forged_key, &forged_layout, &forged_sysroot] {
-        for pair in [[&e_u8, other], [other, &e_u8]] {
+        for pair in [[&k_u8, other], [other, &k_u8]] {
             assert!(check_enum_instance_ids(pair, &none).unwrap_err().contains("collision"));
         }
+    }
+    // Fieldless generic enum instantiations follow the same key/collision
+    // rules, including cross-collisions with payload enum instances.
+    let flag_key_1 = "anneal:enum-inst:v1:rust-path-v1::Flag<1>".to_owned();
+    let flag_key_2 = "anneal:enum-inst:v1:rust-path-v1::Flag<2>".to_owned();
+    let flag_id_1 = synthetic_struct_id(&flag_key_1);
+    let flag_id_2 = synthetic_struct_id(&flag_key_2);
+    assert_ne!(flag_id_1, flag_id_2);
+    let make_fieldless = |id: u32| {
+        EnumTy::try_new(
+            id,
+            IntTy { width: IntWidth::Isize, signed: true },
+            EnumTagRepr::Scalar(IntTy { width: IntWidth::I8, signed: false }),
+            vec![0, 1],
+        )
+        .unwrap()
+    };
+    let flag_1 = make_fieldless(flag_id_1).with_instance_key(flag_key_1.clone(), 42).unwrap();
+    let flag_2 = make_fieldless(flag_id_2).with_instance_key(flag_key_2.clone(), 42).unwrap();
+    assert!(make_fieldless(flag_id_2).with_instance_key(flag_key_1.clone(), 42).is_err());
+    assert!(flag_1.clone().with_instance_key(flag_key_1.clone(), 42).is_err());
+    let mut f_ids = BTreeSet::new();
+    let mut f_keyed = Vec::new();
+    for ety in [&flag_1, &flag_2] {
+        let ty = Ty::Enum(ety.clone());
+        ty.collect_enum_ids(&mut f_ids);
+        ty.collect_keyed_enums(&mut f_keyed);
+    }
+    assert_eq!(f_ids, BTreeSet::from([42]));
+    assert_eq!(check_enum_instance_ids(&f_keyed, &none), Ok(()));
+    assert!(
+        check_enum_instance_ids(&f_keyed, &BTreeSet::from([flag_id_1]))
+            .unwrap_err()
+            .contains("collision")
+    );
+    let forged_fieldless = KeyedEnum::Fieldless(
+        make_fieldless(id_u8).with_instance_key(key_u8.clone(), 42).unwrap(),
+    );
+    for pair in [[&k_u8, &forged_fieldless], [&forged_fieldless, &k_u8]] {
+        assert!(check_enum_instance_ids(pair, &none).unwrap_err().contains("collision"));
     }
     // A generic struct instantiation is a synthetic struct that records its
     // definition's key for the nominal collision check.

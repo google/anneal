@@ -1035,3 +1035,63 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
     let err = validate_dead_cleanup_blocks(&bad_blocks).unwrap_err();
     assert!(err.contains("normal control-flow edge from bb0 to cleanup block bb1"), "{err}");
 }
+
+#[test]
+fn generic_adt_unsatisfied_trait_bound_is_refused() {
+    let src = r#"
+pub trait Tr {}
+impl Tr for u8 {}
+pub struct Bounded<T: Tr>(pub T);
+pub struct Buf<const N: usize>(pub [u8; N]);
+"#;
+    crate::family::lower::tests::run_unit_tcx("generic_adt_predicates", src, |tcx| {
+        let find_adt = |name: &str| {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .unwrap_or_else(|| panic!("find {name}"));
+            tcx.adt_def(def.to_def_id())
+        };
+        let bounded = find_adt("Bounded");
+        let ok_ty = rustc_middle::ty::Ty::new_adt(tcx, bounded, tcx.mk_args(&[tcx.types.u8.into()]));
+        assert!(super::ty(tcx, ok_ty).is_ok(), "satisfied trait bound should pass");
+
+        let bad_ty =
+            rustc_middle::ty::Ty::new_adt(tcx, bounded, tcx.mk_args(&[tcx.types.u16.into()]));
+        let err = super::ty(tcx, bad_ty).expect_err("unsatisfied trait bound must fail closed");
+        assert!(err.contains("unsatisfied"), "unexpected error: {err}");
+
+        let buf = find_adt("Buf");
+        let bad_const = rustc_middle::ty::Const::from_bits(
+            tcx,
+            1,
+            rustc_middle::ty::TypingEnv::fully_monomorphized(),
+            tcx.types.bool,
+        );
+        let bad_buf_ty =
+            rustc_middle::ty::Ty::new_adt(tcx, buf, tcx.mk_args(&[bad_const.into()]));
+        let err =
+            super::ty(tcx, bad_buf_ty).expect_err("mismatched const arg type must fail closed");
+        assert!(err.contains("unsatisfied"), "unexpected error: {err}");
+    });
+}
+
+#[test]
+fn generic_adt_non_scalar_const_arg_is_refused() {
+    let src = "pub struct S<const N: usize>(pub u8);\n";
+    crate::family::lower::tests::run_unit_tcx("generic_adt_non_scalar_const", src, |tcx| {
+        let def = tcx
+            .hir_crate_items(())
+            .definitions()
+            .find(|d| tcx.def_path_str(d.to_def_id()) == "S")
+            .expect("find S");
+        let adt = tcx.adt_def(def.to_def_id());
+        let branch = rustc_middle::ty::ValTree::from_branches(tcx, []);
+        let non_scalar = rustc_middle::ty::Const::new_value(tcx, branch, tcx.types.unit);
+        let bad_ty = rustc_middle::ty::Ty::new_adt(tcx, adt, tcx.mk_args(&[non_scalar.into()]));
+        let err = super::ty(tcx, bad_ty)
+            .expect_err("non-scalar const generic argument must fail closed");
+        assert!(err.contains("non-scalar const generic argument"), "unexpected error: {err}");
+    });
+}

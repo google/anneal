@@ -231,9 +231,9 @@ fn profile_v2_refuses_unsupported_structs_and_calls() {
             "structs with a Drop impl are unsupported",
         ),
         (
-            "generic-struct",
-            "pub struct W<T: Copy>(pub T);\npub fn selected(w: W<u8>) -> u8 { w.0 }\n",
-            "bounded by more than sizedness",
+            "generic-struct-nested-ref-field",
+            "pub struct W<'a, T: Copy>(pub &'a &'a T);\npub fn selected(w: W<'_, u8>) -> u8 { **w.0 }\n",
+            "outside the Profile v2 owned data fragment",
         ),
         (
             "nested-ref-struct",
@@ -268,6 +268,16 @@ fn profile_v2_refuses_unsupported_structs_and_calls() {
         );
         fixture.assert_no_capture_artifacts();
     }
+}
+
+#[test]
+fn profile_v2_captures_bounded_local_generic_struct() {
+    let fixture =
+        Capture::new(b"pub struct W<T: Copy>(pub T);\npub fn selected(w: W<u8>) -> u8 { w.0 }\n");
+    let output = fixture.selected_command().output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let captured = status(&output);
+    assert_eq!(captured["status"], "captured", "{captured}");
 }
 
 #[test]

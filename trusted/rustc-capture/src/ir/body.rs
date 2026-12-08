@@ -20,7 +20,7 @@ use super::terminators::{
     check_move_definitely_disjoint, check_move_disjoint, check_switch_targets,
 };
 use super::types::{
-    AdtEnumTy, AdtTagEncoding, IntTy, IntWidth, Mutability, StructTy, Ty, check_place_mention,
+    AdtTagEncoding, IntTy, IntWidth, KeyedEnum, Mutability, StructTy, Ty, check_place_mention,
     check_use_retag, niche_field_untagged, validate_constant,
 };
 
@@ -3208,9 +3208,9 @@ impl Body {
         self.for_each_ty(&mut |ty| ty.collect_synthetic_structs(out));
     }
 
-    /// Collect every non-nominal payload enum in this body
+    /// Collect every non-nominal keyed enum in this body
     /// ([`Ty::collect_keyed_enums`]).
-    pub fn collect_keyed_enums(&self, out: &mut Vec<AdtEnumTy>) {
+    pub fn collect_keyed_enums(&self, out: &mut Vec<KeyedEnum>) {
         self.for_each_ty(&mut |ty| ty.collect_keyed_enums(out));
     }
 

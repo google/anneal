@@ -217,13 +217,18 @@ pub struct FamilySchema {
     pub address_of_base_tys: Vec<FamilyTy>,
 }
 
-/// Concrete `Trusted.MirAst.StructLayout` stored inside [`FamilyGenArgs`].
+/// Concrete `Trusted.MirAst.StructLayout` stored inside [`FamilyGenArgs`],
+/// together with its canonical synthetic instantiation key and nominal
+/// definition key so [`FamilyTy::Struct::instantiate`] matches concrete
+/// capture's [`ir::StructTy`] representation verbatim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FamilyStructLayoutVal {
     pub id: u32,
     pub size: usize,
     pub align_log2: u32,
     pub field_offsets: Vec<usize>,
+    pub key: String,
+    pub instance_def: u32,
 }
 
 /// Closed `Anneal.Generics.GenArgs` record for one concrete instantiation.
@@ -344,13 +349,20 @@ impl FamilyTy {
                     .ok_or_else(|| format!("missing layout slot {layout_slot} in GenArgs"))?;
                 let inst_fields =
                     fields.iter().map(|f| f.instantiate(args)).collect::<Result<Vec<_>, _>>()?;
-                let sty = ir::StructTy::try_new(
-                    layout.id,
+                let sty = ir::StructTy::try_new_synthetic(
+                    layout.key.clone(),
                     layout.size,
                     layout.align_log2,
                     layout.field_offsets.clone(),
                     inst_fields,
-                )?;
+                )?
+                .with_instance_def(layout.instance_def)?;
+                if sty.layout().id() != layout.id {
+                    return Err(format!(
+                        "layout slot {layout_slot} id {} disagrees with synthetic key `{}`",
+                        layout.id, layout.key
+                    ));
+                }
                 ir::Ty::Struct(sty)
             }
         })

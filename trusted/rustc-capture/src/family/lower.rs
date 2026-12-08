@@ -69,7 +69,7 @@ use crate::{
         core_def_path, core_or_alloc_def_path, decode_rodata_ref_lit, decode_scalar_bits, enum_id,
         find_shadowed_impl_header_component, find_shadowed_local_def_in_args, instance_path,
         is_core_range, is_global_allocator, is_nonnull_ptr_ty, is_uninstantiated_callable,
-        local_def_shadowed_external_crate, struct_id,
+        local_adt_instance_key, local_def_shadowed_external_crate, struct_id,
     },
     tripwires,
 };
@@ -1754,13 +1754,11 @@ pub fn extract_closed_gen_args<'tcx>(
         &local_enum_ids,
     )?;
     check_keyed_enums(&keyed_enums, &local_struct_ids, &local_enum_ids, &concrete_synthetics)?;
-    // Generic struct ids below must not reuse a synthetic struct's or a keyed
-    // payload enum's id.
-    let concrete_synthetic_ids: BTreeSet<u32> = concrete_synthetics
-        .iter()
-        .map(|sty| sty.layout().id())
-        .chain(keyed_enums.iter().map(|aty| aty.layout().id()))
-        .collect();
+    // Generic struct ids below must not collide with any distinct concrete
+    // synthetic struct or any keyed enum id.
+    let concrete_synthetics_by_id: BTreeMap<u32, &StructTy> =
+        concrete_synthetics.iter().map(|sty| (sty.layout().id(), *sty)).collect();
+    let keyed_enum_ids: BTreeSet<u32> = keyed_enums.iter().map(ir::KeyedEnum::id).collect();
 
     let mut layouts = Vec::with_capacity(family.schema.layouts.len());
     let mut seen_generic_struct_ids: BTreeMap<u32, ty::Ty<'tcx>> = BTreeMap::new();
@@ -1879,18 +1877,36 @@ pub fn extract_closed_gen_args<'tcx>(
             );
             concrete_fields.push(field_ir);
         }
-        let inst_key = generic_adt_key(adt_ty);
+        let inst_key = local_adt_instance_key(tcx, adt.did(), adt_args, "struct");
         let inst_struct_id = ir::synthetic_struct_id(&inst_key);
+        let adt_def_id = struct_id(tcx, adt.did());
         if local_struct_ids.contains(&inst_struct_id) || local_enum_ids.contains(&inst_struct_id) {
             return Err(format!(
                 "generic struct nominal id collision ({inst_struct_id}) between `{inst_key}` and \
                  a crate-local struct or enum definition"
             ));
         }
-        if concrete_synthetic_ids.contains(&inst_struct_id) {
+        if keyed_enum_ids.contains(&inst_struct_id) {
             return Err(format!(
                 "generic struct nominal id collision ({inst_struct_id}) between `{inst_key}` and \
-                 a concrete synthetic struct or keyed payload enum"
+                 a keyed enum"
+            ));
+        }
+        let inst_sty = StructTy::try_new_synthetic(
+            inst_key.clone(),
+            size,
+            align_log2,
+            field_offsets.clone(),
+            concrete_fields,
+        )
+        .and_then(|sty| sty.with_instance_def(adt_def_id))
+        .map_err(|reason| format!("{reason}: `{adt_ty:?}`"))?;
+        if let Some(&prev_synth) = concrete_synthetics_by_id.get(&inst_struct_id)
+            && *prev_synth != inst_sty
+        {
+            return Err(format!(
+                "generic struct nominal id collision ({inst_struct_id}) between `{inst_key}` and \
+                 a concrete synthetic struct"
             ));
         }
         if let Some(prev_ty) = seen_generic_struct_ids.insert(inst_struct_id, adt_ty)
@@ -1901,9 +1917,14 @@ pub fn extract_closed_gen_args<'tcx>(
                  `{adt_ty:?}`"
             ));
         }
-        StructTy::try_new(inst_struct_id, size, align_log2, field_offsets.clone(), concrete_fields)
-            .map_err(|reason| format!("{reason}: `{adt_ty:?}`"))?;
-        layouts.push(FamilyStructLayoutVal { id: inst_struct_id, size, align_log2, field_offsets });
+        layouts.push(FamilyStructLayoutVal {
+            id: inst_struct_id,
+            size,
+            align_log2,
+            field_offsets,
+            key: inst_key,
+            instance_def: adt_def_id,
+        });
     }
 
     // Validate every concrete Drop terminator on this instance against
@@ -2306,10 +2327,10 @@ fn reconstruct_vec_ty<'tcx>(tcx: TyCtxt<'tcx>, elem: ty::Ty<'tcx>) -> Result<ty:
 }
 
 /// Refuse a generic enum instantiation id that a local definition, a
-/// synthetic struct, or a different keyed payload enum shares
+/// synthetic struct, or a different keyed enum shares
 /// ([`ir::check_enum_instance_ids`]), as concrete capture does.
 fn check_keyed_enums(
-    keyed_enums: &[ir::AdtEnumTy],
+    keyed_enums: &[ir::KeyedEnum],
     local_struct_ids: &BTreeSet<u32>,
     local_enum_ids: &BTreeSet<u32>,
     synthetics: &[&StructTy],
@@ -2321,17 +2342,6 @@ fn check_keyed_enums(
         .chain(synthetics.iter().map(|sty| sty.layout().id()))
         .collect();
     ir::check_enum_instance_ids(keyed_enums, &reserved)
-}
-
-// Concrete capture keys a generic struct instantiation as a synthetic struct
-// under `anneal:struct-inst:v1:` (`extract::types::local_instance_key`), so
-// parity between a family instance over such a struct and its concrete body
-// fails closed until the two schemes are unified.
-fn generic_adt_key(t: ty::Ty<'_>) -> String {
-    let printed = rustc_middle::ty::print::with_no_trimmed_paths!(
-        rustc_middle::ty::print::with_no_visible_paths!(format!("{t:?}"))
-    );
-    format!("anneal:generic-adt:v1:{printed}")
 }
 
 fn ensure_reconstructible_family_ty<'tcx>(tcx: TyCtxt<'tcx>, fty: &FamilyTy) -> Result<(), String> {
@@ -2489,6 +2499,12 @@ fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'
             reconstruct_vec_ty(tcx, inner)?
         }
         ir::Ty::Enum(ety) => {
+            if ety.is_instance() {
+                return Err(format!(
+                    "cannot reconstruct generic concrete enum id {} without substs",
+                    ety.id()
+                ));
+            }
             let adt_local = find_local_enum_by_id(tcx, ety.id())?.ok_or_else(|| {
                 format!("cannot reconstruct non-local or missing enum id {}", ety.id())
             })?;
@@ -3714,7 +3730,7 @@ fn decode_closed_const_lit<'tcx>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{path::PathBuf, sync::Mutex};
 
     use rustc_abi::FieldIdx;
@@ -3742,7 +3758,7 @@ mod tests {
         PathBuf::from(String::from_utf8(out.stdout).expect("utf-8 sysroot").trim())
     }
 
-    fn run_unit_tcx(name: &str, src: &str, f: impl FnOnce(TyCtxt<'_>) + Send) {
+    pub(crate) fn run_unit_tcx(name: &str, src: &str, f: impl FnOnce(TyCtxt<'_>) + Send) {
         let _guard = TEST_COMPILER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         static USING_INTERNAL_FEATURES: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);

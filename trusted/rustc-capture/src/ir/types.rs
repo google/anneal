@@ -140,6 +140,15 @@ pub struct EnumTy {
     tag_repr: EnumTagRepr,
     #[serde(serialize_with = "serialize_u128_slice_decimal")]
     discriminants: Vec<u128>,
+    /// For an instantiation of a generic crate-local fieldless enum
+    /// ([`EnumTy::with_instance_key`]), its canonical pre-hash key and the key
+    /// of its definition; `None` otherwise. Its own id names no definition, so
+    /// [`Ty::collect_enum_ids`] records the definition key instead (catching
+    /// definitions that share a printed path) and
+    /// [`check_enum_instance_ids`] checks the id. The model sees an ordinary
+    /// `Trusted.MirAst.EnumTy` either way.
+    #[serde(skip)]
+    pub(super) instance: Option<(String, u32)>,
 }
 
 impl EnumTy {
@@ -190,7 +199,25 @@ impl EnumTy {
             discr_signed: discr.signed,
             tag_repr,
             discriminants,
+            instance: None,
         })
+    }
+
+    /// Mark this crate-local fieldless enum as the instantiation keyed by
+    /// `key` of the definition keyed by `def`. The digest of `key`
+    /// ([`synthetic_struct_id`]) must be its id, so the emitted id always
+    /// derives from the whole instantiation key.
+    pub fn with_instance_key(self, key: String, def: u32) -> Result<Self, String> {
+        if self.instance.is_some() || synthetic_struct_id(&key) != self.id {
+            return Err(format!("enum instantiation id does not derive from its key `{key}`"));
+        }
+        Ok(Self { instance: Some((key, def)), ..self })
+    }
+
+    /// Whether this enum is an instantiation of a generic crate-local
+    /// fieldless enum definition.
+    pub fn is_instance(&self) -> bool {
+        self.instance.is_some()
     }
 
     pub fn id(&self) -> u32 {
@@ -561,21 +588,47 @@ pub fn check_synthetic_struct_ids<'a>(
     Ok(())
 }
 
-/// Refuse an id of a generic crate-local enum instantiation that is
-/// `reserved` (a crate-local struct or enum definition key, or a synthetic
-/// struct id) or that another, different enum in `keyed` shares (the
-/// instantiations and sysroot payload enums that
-/// [`Ty::collect_keyed_enums`] gathers), so every instantiation id that
-/// enters the program names one type.
+/// An enum type whose `id` is not a crate-local nominal definition key:
+/// either a generic crate-local fieldless enum instantiation
+/// ([`EnumTy::with_instance_key`]) or a generic/sysroot payload enum
+/// ([`AdtEnumTy`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyedEnum {
+    Fieldless(EnumTy),
+    Payload(AdtEnumTy),
+}
+
+impl KeyedEnum {
+    pub fn id(&self) -> u32 {
+        match self {
+            Self::Fieldless(ety) => ety.id(),
+            Self::Payload(aty) => aty.layout().id(),
+        }
+    }
+
+    fn is_instance(&self) -> bool {
+        match self {
+            Self::Fieldless(ety) => ety.instance.is_some(),
+            Self::Payload(aty) => aty.instance.is_some(),
+        }
+    }
+}
+
+/// Refuse an id of a generic crate-local enum instantiation (fieldless or
+/// payload) that is `reserved` (a crate-local struct or enum definition key,
+/// or a synthetic struct id) or that another, different enum in `keyed` shares
+/// (the instantiations and sysroot payload enums that
+/// [`Ty::collect_keyed_enums`] gathers), so every instantiation id that enters
+/// the program names one type.
 pub fn check_enum_instance_ids<'a>(
-    keyed: impl IntoIterator<Item = &'a AdtEnumTy>,
+    keyed: impl IntoIterator<Item = &'a KeyedEnum>,
     reserved: &BTreeSet<u32>,
 ) -> Result<(), String> {
-    let mut seen: BTreeMap<u32, &AdtEnumTy> = BTreeMap::new();
+    let mut seen: BTreeMap<u32, &KeyedEnum> = BTreeMap::new();
     for aty in keyed {
-        let id = aty.layout().id();
+        let id = aty.id();
         let prev = seen.insert(id, aty);
-        if aty.instance.is_none() && prev.is_none_or(|p| p.instance.is_none()) {
+        if !aty.is_instance() && prev.is_none_or(|p| !p.is_instance()) {
             continue;
         }
         if reserved.contains(&id) || prev.is_some_and(|p| p != aty) {
@@ -2168,9 +2221,14 @@ impl Ty {
     /// collision checks.
     pub fn collect_enum_ids(&self, out: &mut BTreeSet<u32>) {
         self.for_each_nested(&mut |ty| match ty {
-            Self::Enum(ety) => {
-                out.insert(ety.id());
-            }
+            Self::Enum(ety) => match &ety.instance {
+                Some((_, def)) => {
+                    out.insert(*def);
+                }
+                None => {
+                    out.insert(ety.id());
+                }
+            },
             Self::AdtEnum(aty) => match &aty.instance {
                 Some((_, def)) => {
                     out.insert(*def);
@@ -2184,16 +2242,19 @@ impl Ty {
         });
     }
 
-    /// Collect every payload enum embedded in this type whose id is not a
-    /// nominal definition key: generic enum instantiations and sysroot
-    /// instantiations such as `Result<T, E>`.
-    pub fn collect_keyed_enums(&self, out: &mut Vec<AdtEnumTy>) {
-        self.for_each_nested(&mut |ty| {
-            if let Self::AdtEnum(aty) = ty
-                && (aty.instance.is_some() || !aty.local)
-            {
-                out.push((**aty).clone());
+    /// Collect every enum embedded in this type whose id is not a nominal
+    /// definition key: generic crate-local fieldless or payload enum
+    /// instantiations and sysroot payload instantiations such as
+    /// `Result<T, E>`.
+    pub fn collect_keyed_enums(&self, out: &mut Vec<KeyedEnum>) {
+        self.for_each_nested(&mut |ty| match ty {
+            Self::Enum(ety) if ety.instance.is_some() => {
+                out.push(KeyedEnum::Fieldless(ety.clone()));
             }
+            Self::AdtEnum(aty) if aty.instance.is_some() || !aty.local => {
+                out.push(KeyedEnum::Payload((**aty).clone()));
+            }
+            _ => {}
         });
     }
 

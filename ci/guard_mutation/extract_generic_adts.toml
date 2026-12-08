@@ -44,22 +44,18 @@ allow_downstream_fallback = true
 stdlib_crate = "core"
 
 [[guards]]
-guard_id = "extract_generic_adt_reject_const_args"
+guard_id = "extract_generic_adt_reject_non_scalar_const_args"
 target_file = "trusted/rustc-capture/src/extract/types.rs"
-mode = "capture"
-description = "local_instance_key refuses const generic arguments ahead of the predicate check"
+mode = "unit"
+description = "local_instance_key refuses non-scalar const generic arguments such as ADT const params"
 anchor = """
-    if args.consts().next().is_some() {"""
+        if !matches!(cv.ty.kind(), ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_))
+            || !matches!(*cv.valtree, ty::ValTreeKind::Leaf(_))"""
 replacement = """
-    if false && args.consts().next().is_some() {"""
-negative_source = """
-pub enum C<T, const N: usize> { A([T; N]), B }
-pub fn selected(c: &C<u8, 2>) -> u8 { match c { C::A(_) => 1, C::B => 0 } }
-"""
-expected_baseline_diagnostic = "const generic arguments of enum types are unsupported"
-expected_fallback_diagnostic = "bounded by more than sizedness or outlives"
-allow_downstream_fallback = true
-panic_strategy = "abort"
+        if false
+            && (!matches!(cv.ty.kind(), ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_))
+                || !matches!(*cv.valtree, ty::ValTreeKind::Leaf(_)))"""
+unit_test_name = "extract::tests::generic_adt_non_scalar_const_arg_is_refused"
 
 [[guards]]
 guard_id = "extract_generic_adt_reject_non_concrete_args"
@@ -77,31 +73,26 @@ pub enum G<T> { A(T), N }
 """
 capture_scope = "crate"
 expected_baseline_diagnostic = "enum instantiations with non-concrete arguments are unsupported"
-expected_fallback_diagnostic = "interior-mutable or unsafe-field enums are unsupported"
+expected_fallback_diagnostic = "trait or well-formedness predicates unsatisfied"
 allow_downstream_fallback = true
 panic_strategy = "abort"
 
 [[guards]]
-guard_id = "extract_generic_adt_reject_trait_bounds"
+guard_id = "extract_generic_adt_reject_unsatisfied_predicates"
 target_file = "trusted/rustc-capture/src/extract/types.rs"
-mode = "capture"
-description = "local_instance_key refuses generic ADTs bounded by traits other than Sized"
+mode = "unit"
+description = "local_instance_key verifies trait, const-arg-type, and well-formedness predicates under TypingEnv::fully_monomorphized"
 anchor = """
-        if !admitted {
-            return Err(format!(
-                "generic {kind} types bounded by more than sizedness or outlives are unsupported: {t:?}"
-            ));
-        }"""
+    crate::mono::verify_predicates_and_wf(
+        tcx,
+        TypingEnv::fully_monomorphized(),
+        adt.did(),
+        static_args,
+        &format!("generic {kind} instantiation"),
+    )?;"""
 replacement = """
-        let _ = admitted;"""
-negative_source = """
-pub trait Tr {}
-impl Tr for u8 {}
-pub enum B<T: Tr> { A(T), N }
-pub fn selected(b: &B<u8>) -> u8 { match b { B::A(x) => *x, B::N => 0 } }
-"""
-expected_baseline_diagnostic = "bounded by more than sizedness or outlives"
-panic_strategy = "abort"
+    let _ = static_args;"""
+unit_test_name = "extract::tests::generic_adt_unsatisfied_trait_bound_is_refused"
 
 [[guards]]
 guard_id = "extract_ir_enum_instance_id_derives_from_key"
@@ -154,15 +145,28 @@ expected_baseline_diagnostic = "external crate shadowing"
 panic_strategy = "abort"
 
 [[guards]]
+guard_id = "extract_ir_fieldless_enum_instance_id_derives_from_key"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "EnumTy::with_instance_key refuses an id that is not the digest of the key"
+anchor = """
+        if self.instance.is_some() || synthetic_struct_id(&key) != self.id {"""
+replacement = """
+        if self.instance.is_some() {"""
+unit_test_name = "ir::tests::types_layout::enum_instances_are_keyed_and_checked_for_collisions"
+
+[[guards]]
 guard_id = "extract_ir_collect_enum_instance_def_key"
 target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "capture"
-description = "collect_enum_ids records the definition key of a generic enum instantiation, so definitions sharing a printed path are refused"
+description = "collect_enum_ids records the definition key of a generic payload enum instantiation, so definitions sharing a printed path are refused"
 anchor = """
+            Self::AdtEnum(aty) => match &aty.instance {
                 Some((_, def)) => {
                     out.insert(*def);
                 }"""
 replacement = """
+            Self::AdtEnum(aty) => match &aty.instance {
                 Some((_, def)) => {
                     let _ = def;
                 }"""
@@ -171,6 +175,37 @@ pub fn selected(x: u8) -> u8 {
     let a = { pub enum E<T> { A(T), N } match E::A(x) { E::A(v) => v, E::N => 0 } };
     let b = { pub enum E<T> { A(T), N } match E::A(x) { E::A(v) => v, E::N => 0 } };
     a ^ b
+}
+"""
+expected_baseline_diagnostic = "enum identity collision"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_ir_collect_fieldless_enum_instance_def_key"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "capture"
+description = "collect_enum_ids records the definition key of a generic fieldless enum instantiation, so definitions sharing a printed path are refused"
+anchor = """
+            Self::Enum(ety) => match &ety.instance {
+                Some((_, def)) => {
+                    out.insert(*def);
+                }"""
+replacement = """
+            Self::Enum(ety) => match &ety.instance {
+                Some((_, def)) => {
+                    let _ = def;
+                }"""
+negative_source = """
+pub fn selected(b: bool) -> u8 {
+    let x = {
+        pub enum Flag<const N: usize> { A, B }
+        match if b { Flag::<1>::A } else { Flag::<1>::B } { Flag::A => 1, Flag::B => 2 }
+    };
+    let y = {
+        pub enum Flag<const N: usize> { A, B }
+        match if b { Flag::<1>::A } else { Flag::<1>::B } { Flag::A => 3, Flag::B => 4 }
+    };
+    x ^ y
 }
 """
 expected_baseline_diagnostic = "enum identity collision"

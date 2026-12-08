@@ -29,10 +29,8 @@ use super::calls::{
     CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_core_option,
     is_global_allocator, top_level_non_null_ty,
 };
-use super::generics::{
-    canonical_def_path_with_args, check_shadowed_def_id, find_shadowed_local_def_in_args_visited,
-};
 use super::canonical_def_path;
+use super::generics::{check_shadowed_def_id, find_shadowed_local_def_in_args_visited};
 use super::rvalues::operand;
 
 /// Decode a `TyKind::Int` or `TyKind::Uint` into [`IntTy`], preserving pointer-
@@ -805,37 +803,7 @@ pub(super) fn ty_in<'tcx>(
                     aty
                 });
             }
-            // `discriminant_ty` "Returns the type of the discriminant of this
-            // type": the `repr` integer, or `isize` by default. That is the
-            // "typeck type" of the discriminant; layout may store a smaller
-            // tag, which `enum_tag_repr` records separately.
-            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/sty.rs#L1682-L1685
-            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L198-L204
-            let discr = int_ty(t.discriminant_ty(tcx))
-                .map_err(|err| format!("unsupported enum discriminant type for {t:?}: {err}"))?;
-            let tag_repr = enum_tag_repr(tcx, t, adt.variants().len())?;
-            // `discriminants` computes explicit and implicit discriminants;
-            // it is not safe to substitute the enumeration index here. Record
-            // explicit discriminant `AnonConst`s as selected constant roots so
-            // `--stdlib-crate=core` audits them strictly alongside global CTFE
-            // interception.
-            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/adt.rs#L660-L679
-            for variant in adt.variants() {
-                if let ty::VariantDiscr::Explicit(discr_did) = variant.discr {
-                    ctfe::record_selected_const_root(discr_did, None);
-                }
-            }
-            let discriminants = adt
-                .discriminants(tcx)
-                .map(|(_, entry)| {
-                    if int_ty(entry.ty)? != discr {
-                        return Err("enum discriminant type disagrees with discriminant_ty".into());
-                    }
-                    Ok(entry.val)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let ety = ir::EnumTy::try_new(enum_id(tcx, adt.did()), discr, tag_repr, discriminants)
-                .map_err(|reason| format!("{reason}: {t:?}"))?;
+            let ety = fieldless_enum_ty(tcx, t, adt, enum_id(tcx, adt.did()))?;
             Ok(ir::Ty::Enum(ety))
         }
         // Non-generic structs (`args` has at most lifetime regions, and
@@ -881,15 +849,15 @@ pub(super) fn ty_in<'tcx>(
                 Ok(sty)
             }
         }
-        // A crate-local struct or enum instantiated with type arguments, such
-        // as `SizeInfo<usize>`. Its key names the whole instantiation
-        // ([`local_instance_key`]), so distinct instantiations of one
-        // definition get distinct ids; `capture.rs` refuses any such id that a
-        // definition or a different type shares.
+        // A crate-local struct or enum instantiated with type and/or const
+        // arguments, such as `SizeInfo<usize>` or `Buf<4>`. Its key names the
+        // whole instantiation ([`local_instance_key`]), so distinct
+        // instantiations of one definition get distinct ids; `capture.rs`
+        // refuses any such id that a definition or a different type shares.
         ty::Adt(adt, args)
             if adt.did().is_local()
                 && (adt.is_struct() || adt.is_enum())
-                && args.types().next().is_some() =>
+                && (args.types().next().is_some() || args.consts().next().is_some()) =>
         {
             local_instance_ty(tcx, t, adt, args, visiting)
         }
@@ -897,26 +865,62 @@ pub(super) fn ty_in<'tcx>(
     }
 }
 
+/// Translate a crate-local fieldless enum (non-generic or generic
+/// instantiation) into [`ir::EnumTy`] under nominal key `id`.
+///
+/// `discriminant_ty` "Returns the type of the discriminant of this type": the
+/// `repr` integer, or `isize` by default. That is the "typeck type" of the
+/// discriminant; layout may store a smaller tag, which `enum_tag_repr` records
+/// separately. `discriminants` computes explicit and implicit discriminants;
+/// explicit discriminant `AnonConst`s are recorded as selected constant roots
+/// so `--stdlib-crate=core` audits them alongside global CTFE interception.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/sty.rs#L1682-L1685
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L198-L204
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/adt.rs#L660-L679
+fn fieldless_enum_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    id: u32,
+) -> Result<ir::EnumTy> {
+    let discr = int_ty(t.discriminant_ty(tcx))
+        .map_err(|err| format!("unsupported enum discriminant type for {t:?}: {err}"))?;
+    let tag_repr = enum_tag_repr(tcx, t, adt.variants().len())?;
+    for variant in adt.variants() {
+        if let ty::VariantDiscr::Explicit(discr_did) = variant.discr {
+            ctfe::record_selected_const_root(discr_did, None);
+        }
+    }
+    let discriminants = adt
+        .discriminants(tcx)
+        .map(|(_, entry)| {
+            if int_ty(entry.ty)? != discr {
+                return Err("enum discriminant type disagrees with discriminant_ty".into());
+            }
+            Ok(entry.val)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ir::EnumTy::try_new(id, discr, tag_repr, discriminants)
+        .map_err(|reason| format!("{reason}: {t:?}"))
+}
+
 /// The identity key of the crate-local struct or enum `t`, which `args`
 /// instantiates: `anneal:struct-inst:v1:` or `anneal:enum-inst:v1:`, then
 /// `rust-path-v1::` and the definition's path applied to the region-erased
-/// `args` ([`canonical_def_path_with_args`]). The prefixes keep these keys
-/// apart from definition keys ([`struct_id`], [`enum_id`]) and from sysroot
-/// keys ([`std_adt_key`]).
+/// `args` ([`crate::mir_shared::local_adt_instance_key`]). The prefixes keep
+/// these keys apart from definition keys ([`struct_id`], [`enum_id`]) and from
+/// sysroot keys ([`std_adt_key`]).
 ///
 /// Every argument must be concrete: no type or const parameter, inference
-/// variable, unnormalized alias, or bound variable. Const arguments are
-/// refused outright, as are language items, whose types the model may give
-/// meaning beyond their layout, and definitions or arguments under a local
-/// module named like a loaded crate, which would print as that crate's. The
-/// definition may bound its parameters only by sizedness (`Sized`, or the
-/// `MetaSized` and `PointeeSized` bounds of `?Sized`) and outlives
-/// requirements. Neither carries runtime meaning (an unsized argument fails
-/// layout instead), and without a trait bound a field can project a
-/// parameter away only through a blanket impl. Even then the layout, `Freeze`
-/// check, drop glue, and fields all come from the instantiation itself, so
-/// two instantiations that share a key and a translation have the same model
-/// meaning.
+/// variable, unnormalized alias, or bound variable. Const arguments must be
+/// evaluated scalar leaf values (`bool`, `char`, signed/unsigned integers).
+/// Language items and definitions or arguments under a local module named like
+/// a loaded crate stay refused. Every trait, const-arg-type, outlives, and
+/// well-formedness predicate of `adt` is checked against
+/// `TypingEnv::fully_monomorphized()` via
+/// [`crate::mono::verify_predicates_and_wf`] (lifting erased MIR regions to
+/// `'static`), while layout, `Freeze`, drop glue, and field translations come
+/// from the concrete instantiation itself.
 fn local_instance_key<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
@@ -938,9 +942,6 @@ fn local_instance_key<'tcx>(
              `{shadowed}` shadowing external crate `{ext}`"
         ));
     }
-    if args.consts().next().is_some() {
-        return Err(format!("const generic arguments of {kind} types are unsupported: {t:?}"));
-    }
     if t.has_non_region_param()
         || t.has_non_region_infer()
         || t.has_aliases()
@@ -950,37 +951,34 @@ fn local_instance_key<'tcx>(
     {
         return Err(format!("{kind} instantiations with non-concrete arguments are unsupported: {t:?}"));
     }
-    for (clause, _) in tcx.predicates_of(adt.did()).predicates {
-        let admitted = match clause.kind().skip_binder() {
-            ty::ClauseKind::Trait(pred) => {
-                pred.polarity == ty::PredicatePolarity::Positive
-                    && [
-                        rustc_hir::LangItem::Sized,
-                        rustc_hir::LangItem::MetaSized,
-                        rustc_hir::LangItem::PointeeSized,
-                    ]
-                    .into_iter()
-                    .any(|item| tcx.is_lang_item(pred.def_id(), item))
-                    && matches!(pred.self_ty().kind(), ty::Param(_))
-            }
-            ty::ClauseKind::RegionOutlives(_) | ty::ClauseKind::TypeOutlives(_) => true,
-            _ => false,
-        };
-        if !admitted {
+    for ct in args.consts() {
+        let ty::ConstKind::Value(cv) = ct.kind() else {
             return Err(format!(
-                "generic {kind} types bounded by more than sizedness or outlives are unsupported: {t:?}"
+                "non-concrete const generic argument `{ct:?}` of {kind} type is unsupported: {t:?}"
+            ));
+        };
+        if !matches!(cv.ty.kind(), ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_))
+            || !matches!(*cv.valtree, ty::ValTreeKind::Leaf(_))
+        {
+            return Err(format!(
+                "non-scalar const generic argument `{ct:?}` of {kind} type is unsupported: {t:?}"
             ));
         }
     }
-    let args = tcx.erase_and_anonymize_regions(args);
-    Ok(format!(
-        "anneal:{kind}-inst:v1:rust-path-v1::{}",
-        canonical_def_path_with_args(tcx, adt.did(), args)
-    ))
+    let static_args = crate::mono::replace_erased_regions_with_static(tcx, args);
+    crate::mono::verify_predicates_and_wf(
+        tcx,
+        TypingEnv::fully_monomorphized(),
+        adt.did(),
+        static_args,
+        &format!("generic {kind} instantiation"),
+    )?;
+    Ok(crate::mir_shared::local_adt_instance_key(tcx, adt.did(), args, kind))
 }
 
 /// Translate the crate-local struct or enum `t`, which `args` instantiates
-/// with concrete types, exactly as a non-generic one ([`struct_ty_with_args`],
+/// with concrete type and/or scalar const arguments, exactly as a non-generic
+/// one ([`struct_ty_with_args`], [`empty_enum_ty`], [`fieldless_enum_ty`],
 /// [`adt_enum_ty`]: layout and every field verified against `rustc`'s layout
 /// of this instantiation), but keyed by [`local_instance_key`] and recording
 /// the key of its definition, so that `capture.rs` refuses definitions that
@@ -1017,6 +1015,21 @@ fn local_instance_ty<'tcx>(
                 }
                 _ => Err(format!("struct instantiation {t:?} is not a struct")),
             })
+    } else if adt.variants().is_empty() {
+        empty_enum_ty(tcx, t, adt)
+    } else if adt.variants().iter().all(|variant| variant.fields.is_empty()) {
+        if adt.has_dtor(tcx) {
+            Err(format!("enums with a Drop impl are unsupported: {t:?}"))
+        } else {
+            let id = ir::synthetic_struct_id(&key);
+            let def = enum_id(tcx, adt.did());
+            fieldless_enum_ty(tcx, t, adt, id)
+                .and_then(|ety| {
+                    ety.with_instance_key(key, def)
+                        .map_err(|reason| format!("{reason}: {t:?}"))
+                })
+                .map(ir::Ty::Enum)
+        }
     } else {
         let id = ir::synthetic_struct_id(&key);
         let def = enum_id(tcx, adt.did());

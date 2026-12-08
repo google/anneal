@@ -663,9 +663,10 @@ pub fn wrap_twice<T>(x: T) -> Wrapper<Wrapper<T>> {
         assert!(w_new_family.instantiate_concrete(&w_ga).is_ok());
         let w_concrete =
             extract_concrete_body(tcx, w_inst, &|_| None).expect("concrete Wrapper<u32>::new");
-        // Family capture keys `Wrapper<u32>` by its own scheme, so parity
-        // with the concrete body fails closed.
-        assert!(check_parity(&w_new_family, &w_ga, &w_concrete).is_err());
+        // Family capture and concrete capture share `local_adt_instance_key`,
+        // so `Wrapper<u32>::new` satisfies full parity.
+        check_parity(&w_new_family, &w_ga, &w_concrete)
+            .expect("family parity for Wrapper<u32>::new");
 
         let w_box_inst = ty::Instance::try_resolve(
             tcx,
@@ -2801,9 +2802,9 @@ fn real_zerocopy_wrappers_family_capture_and_parity() {
             let mu_bool = check_instance_parity(tcx, must_use, &must_use_fam, bool_args, &empty);
             check_unique_inst_names(&[mu_u32, mu_bool]).expect("unique instNames");
 
-            // `ReadOnly<T>` (`#[repr(transparent)]`): family lowering, closed
-            // `GenArgs` extraction, and `instantiate_concrete` (concrete
-            // capture does not yet extract generic structs).
+            // `ReadOnly<T>` (`#[repr(transparent)]`): full concrete parity
+            // between family lowering and concrete capture (unified
+            // `anneal:struct-inst:v1:` layout keys).
             for fn_path in [
                 "wrappers::read_only_def::ReadOnly::<T>::new",
                 "wrappers::read_only_def::ReadOnly::<T>::into_inner",
@@ -2814,28 +2815,8 @@ fn real_zerocopy_wrappers_family_capture_and_parity() {
                 let family = lower_family(tcx, local)
                     .unwrap_or_else(|e| panic!("lower `{fn_path}` failed: {e}"));
                 assert_eq!(family.schema.layouts[0].repr, StructReprKind::ReprTransparent);
-                let inst_u32 = ty::Instance::try_resolve(
-                    tcx,
-                    TypingEnv::fully_monomorphized(),
-                    local.to_def_id(),
-                    u32_args,
-                )
-                .unwrap()
-                .unwrap();
-                let inst_bool = ty::Instance::try_resolve(
-                    tcx,
-                    TypingEnv::fully_monomorphized(),
-                    local.to_def_id(),
-                    bool_args,
-                )
-                .unwrap()
-                .unwrap();
-                let ga_u32 = extract_closed_gen_args(tcx, &family, inst_u32, &|_| None)
-                    .expect("extract GenArgs for ReadOnly<u32>");
-                let ga_bool = extract_closed_gen_args(tcx, &family, inst_bool, &|_| None)
-                    .expect("extract GenArgs for ReadOnly<bool>");
-                assert!(family.instantiate_concrete(&ga_u32).is_ok());
-                assert!(family.instantiate_concrete(&ga_bool).is_ok());
+                let ga_u32 = check_instance_parity(tcx, local, &family, u32_args, &empty);
+                let ga_bool = check_instance_parity(tcx, local, &family, bool_args, &empty);
                 assert_ne!(
                     ga_u32.layouts[0].id, ga_bool.layouts[0].id,
                     "ReadOnly<u32> and ReadOnly<bool> must carry distinct StructLayout.id values"

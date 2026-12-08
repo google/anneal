@@ -175,6 +175,22 @@ pub fn struct_id(tcx: TyCtxt<'_>, def: DefId) -> u32 {
     u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
 }
 
+/// Canonical pre-hash instantiation key for a crate-local generic struct or
+/// enum (`kind` is `"struct"` or `"enum"`): `anneal:{kind}-inst:v1:` followed
+/// by `rust-path-v1::` and the definition's path applied to the region-erased
+/// `args` ([`canonical_def_path_with_args`]). Shared between concrete
+/// extraction and generic family lowering so both derive identical
+/// `StructLayout.id` and enum instantiation digests.
+pub(crate) fn local_adt_instance_key<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+    kind: &str,
+) -> String {
+    let args = tcx.erase_and_anonymize_regions(args);
+    format!("anneal:{kind}-inst:v1:rust-path-v1::{}", canonical_def_path_with_args(tcx, def, args))
+}
+
 /// Return the shadowed external crate name if `local_def` resides under a
 /// top-level crate-local module or item whose name equals any loaded external
 /// crate in `tcx.crates(())` (including transitive sysroot/dependency crates),

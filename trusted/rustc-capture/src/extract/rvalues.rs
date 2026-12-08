@@ -484,7 +484,7 @@ pub(super) fn rvalue<'tcx>(
             // (`Trusted.MirSemantics.evalFieldlessEnumAggregateV2`), whose
             // discriminant becomes the tag only when the value is stored.
             mir::AggregateKind::Adt(adt_did, variant, substs, _, None)
-                if adt_did.is_local() && tcx.adt_def(*adt_did).is_enum() && substs.is_empty() =>
+                if adt_did.is_local() && tcx.adt_def(*adt_did).is_enum() =>
             {
                 let enum_ir = ty(tcx, ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs))?;
                 if !matches!(enum_ir, ir::Ty::Enum(_)) || !ops.is_empty() {

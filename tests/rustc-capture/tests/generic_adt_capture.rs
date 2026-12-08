@@ -122,13 +122,124 @@ fn captures_distinct_instantiations_of_generic_local_adts() {
     assert!(lean.contains("Rvalue.aggregateAdtEnum"), "{lean}");
 }
 
+/// Generic const-parameter, mixed type+const, trait-bounded, fieldless, and
+/// zero-variant local ADTs capture cleanly with distinct instantiation keys.
+#[test]
+fn captures_const_generic_bounded_and_fieldless_local_adts() {
+    let fixture = Capture::new(
+        "pub trait Tr {}\n\
+         impl Tr for u8 {}\n\
+         impl Tr for u32 {}\n\
+         pub trait HasElem { type Elem; }\n\
+         impl HasElem for u8 { type Elem = u32; }\n\
+         pub struct Buf<const N: usize>(pub [u8; N]);\n\
+         pub struct Bounded<T: Tr>(pub T);\n\
+         pub struct Proj<T: HasElem>(pub T::Elem);\n\
+         pub enum C<T, const N: usize> { A([T; N]), B }\n\
+         pub enum Flag<const N: usize> { A, B }\n\
+         pub enum Empty<const N: usize> {}\n\
+         pub fn buf4(b: Buf<4>) -> u8 { b.0[2] }\n\
+         pub fn buf0(b: Buf<0>) -> usize { core::mem::size_of_val(&b) }\n\
+         pub fn bounded_u32(b: Bounded<u32>, p: Proj<u8>) -> u32 { b.0.wrapping_add(p.0) }\n\
+         pub fn mixed_enum(c: C<u8, 3>) -> u8 {\n\
+             match c { C::A(a) => a[0].wrapping_add(a[2]), C::B => 7 }\n\
+         }\n\
+         pub fn flag_one(b: bool) -> Flag<1> {\n\
+             if b { Flag::<1>::A } else { Flag::<1>::B }\n\
+         }\n\
+         pub fn flag_two(f: Flag<2>) -> u8 {\n\
+             match f { Flag::A => 10, Flag::B => 20 }\n\
+         }\n\
+         pub fn empty_opt(x: Option<Empty<1>>) -> u8 {\n\
+             match x { Some(never) => match never {}, None => 9 }\n\
+         }\n\
+         pub fn selected(b: bool) -> u8 {\n\
+             let x = buf4(Buf([1, 2, 3, 4]));\n\
+             let _z = buf0(Buf([]));\n\
+             let y = bounded_u32(Bounded(5), Proj(6)) as u8;\n\
+             let m = mixed_enum(C::A([10, 20, 30]));\n\
+             let f1 = match flag_one(b) { Flag::A => 1, Flag::B => 2 };\n\
+             let f2 = flag_two(Flag::<2>::B);\n\
+             let e = empty_opt(None);\n\
+             x.wrapping_add(y).wrapping_add(m).wrapping_add(f1).wrapping_add(f2).wrapping_add(e)\n\
+         }\n",
+    );
+    let out = fixture.run("--select=selected");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let manifest = fixture.manifest();
+    let buf4_arg = &local_tys(&manifest, "::buf4")[1];
+    let buf0_arg = &local_tys(&manifest, "::buf0")[1];
+    assert_eq!(buf4_arg["kind"], "struct", "{buf4_arg}");
+    assert_eq!(buf0_arg["kind"], "struct", "{buf0_arg}");
+    assert_eq!(
+        buf4_arg["layout"]["id"],
+        key_id("anneal:struct-inst:v1:rust-path-v1::Buf<4>"),
+        "{buf4_arg}"
+    );
+    assert_eq!(
+        buf0_arg["layout"]["id"],
+        key_id("anneal:struct-inst:v1:rust-path-v1::Buf<0>"),
+        "{buf0_arg}"
+    );
+    assert_ne!(buf4_arg["layout"]["id"], buf0_arg["layout"]["id"]);
+
+    let bounded_arg = &local_tys(&manifest, "::bounded_u32")[1];
+    let proj_arg = &local_tys(&manifest, "::bounded_u32")[2];
+    assert_eq!(
+        bounded_arg["layout"]["id"],
+        key_id("anneal:struct-inst:v1:rust-path-v1::Bounded<u32>"),
+        "{bounded_arg}"
+    );
+    assert_eq!(
+        proj_arg["layout"]["id"],
+        key_id("anneal:struct-inst:v1:rust-path-v1::Proj<u8>"),
+        "{proj_arg}"
+    );
+
+    let mixed_arg = &local_tys(&manifest, "::mixed_enum")[1];
+    assert_eq!(mixed_arg["kind"], "adt_enum", "{mixed_arg}");
+    assert_eq!(
+        mixed_arg["layout"]["id"],
+        key_id("anneal:enum-inst:v1:rust-path-v1::C<u8, 3>"),
+        "{mixed_arg}"
+    );
+
+    let flag1_ret = &local_tys(&manifest, "::flag_one")[0];
+    let flag2_arg = &local_tys(&manifest, "::flag_two")[1];
+    assert_eq!(flag1_ret["kind"], "enum", "{flag1_ret}");
+    assert_eq!(flag2_arg["kind"], "enum", "{flag2_arg}");
+    assert_eq!(
+        flag1_ret["id"],
+        key_id("anneal:enum-inst:v1:rust-path-v1::Flag<1>"),
+        "{flag1_ret}"
+    );
+    assert_eq!(
+        flag2_arg["id"],
+        key_id("anneal:enum-inst:v1:rust-path-v1::Flag<2>"),
+        "{flag2_arg}"
+    );
+    assert_ne!(flag1_ret["id"], flag2_arg["id"]);
+
+    let empty_opt_arg = &local_tys(&manifest, "::empty_opt")[1];
+    assert_eq!(empty_opt_arg["kind"], "adt_enum", "{empty_opt_arg}");
+    assert_eq!(empty_opt_arg["variants"][1]["fields"][0]["kind"], "never", "{empty_opt_arg}");
+}
+
 /// A generic struct instantiation that owns a heap buffer is dropped with
 /// the drop glue of its fields, as a non-generic struct is.
 #[test]
 fn captures_drop_of_generic_struct_instantiation() {
     let fixture = Capture::new(
         "pub struct W<T>(pub T);\n\
-         pub fn selected(w: W<Vec<u8>>) -> usize { w.0.len() }\n",
+         pub struct ArrBuf<T, const N: usize>(pub [T; N]);\n\
+         pub fn selected(w: W<Vec<u8>>, a: ArrBuf<Vec<u8>, 2>) -> usize {\n\
+             w.0.len() + a.0[0].len() + a.0[1].len()\n\
+         }\n",
     );
     let out = fixture.run("--select=selected");
     assert!(
@@ -198,30 +309,52 @@ fn captures_generic_structs_with_ref_mut_ref_and_raw_ptr_fields() {
     assert_ne!(raw_tys[1]["layout"]["id"], raw_tys[2]["layout"]["id"]);
 }
 
-/// What generic instantiation capture refuses: const arguments, bounds other
-/// than `Sized`, `Drop` impls, recursion or nesting through the definition,
-/// nested `&&T` / mixed ref+raw-ptr / ref+heap fields or references to
-/// ref-carrying generic structs, packed representations, non-`Freeze` or
-/// unsupported payloads, distinct definitions that print the same path,
-/// definitions under a module named like a loaded crate, and (in whole-crate
-/// scope) a generic definition itself.
+/// What generic instantiation capture refuses: `Drop` impls, recursion or
+/// nesting through the definition, nested `&&T` / mixed ref+raw-ptr /
+/// ref+heap fields or references to ref-carrying generic structs, packed
+/// representations, non-`Freeze` or unsupported payloads, distinct definitions
+/// that print the same path, definitions under a module named like a loaded
+/// crate, and (in whole-crate scope) generic definitions themselves
+/// (non-scalar const arguments and unsatisfied bounds are additionally guarded
+/// at the `extract::ty` unit level).
 #[test]
 fn refuses_unmodeled_generic_local_adts() {
     for (name, scope, source, needle) in [
         (
-            "const-arg",
-            "--select=selected",
-            "pub enum C<T, const N: usize> { A([T; N]), B }\n\
-             pub fn selected(c: &C<u8, 2>) -> u8 { match c { C::A(_) => 1, C::B => 0 } }\n",
-            "const generic arguments of enum types are unsupported",
+            "const-generic-definition",
+            "--scope=crate",
+            "pub struct Buf<const N: usize>(pub [u8; N]);\n",
+            "struct instantiations with non-concrete arguments are unsupported",
         ),
         (
-            "trait-bound",
+            "const-generic-enum-definition",
+            "--scope=crate",
+            "pub enum Flag<const N: usize> { A, B }\n",
+            "enum instantiations with non-concrete arguments are unsupported",
+        ),
+        (
+            "fieldless-enum-drop",
             "--select=selected",
-            "pub trait Tr {}\nimpl Tr for u8 {}\n\
-             pub enum B<T: Tr> { A(T), N }\n\
-             pub fn selected(b: &B<u8>) -> u8 { match b { B::A(x) => *x, B::N => 0 } }\n",
-            "bounded by more than sizedness or outlives",
+            "pub enum Flag<const N: usize> { A, B }\n\
+             impl<const N: usize> Drop for Flag<N> { fn drop(&mut self) {} }\n\
+             pub fn selected(f: &Flag<1>) -> u8 { match f { Flag::A => 1, Flag::B => 0 } }\n",
+            "enums with a Drop impl are unsupported",
+        ),
+        (
+            "sibling-fieldless-enums",
+            "--select=selected",
+            "pub fn selected(b: bool) -> u8 {\n\
+                 let x = {\n\
+                     pub enum Flag<const N: usize> { A, B }\n\
+                     match if b { Flag::<1>::A } else { Flag::<1>::B } { Flag::A => 1, Flag::B => 2 }\n\
+                 };\n\
+                 let y = {\n\
+                     pub enum Flag<const N: usize> { A, B }\n\
+                     match if b { Flag::<1>::A } else { Flag::<1>::B } { Flag::A => 3, Flag::B => 4 }\n\
+                 };\n\
+                 x ^ y\n\
+             }\n",
+            "enum identity collision",
         ),
         (
             "enum-drop",

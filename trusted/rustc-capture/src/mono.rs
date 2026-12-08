@@ -1120,7 +1120,7 @@ fn has_param_index_at_least<'tcx>(ty: Ty<'tcx>, limit: usize) -> bool {
 /// every free region of a requested type is `'static` and an erased region can
 /// stand for no other. Bound regions stay intact. Erased regions must never
 /// enter `InferCtxt`, whose region resolution cannot relate them.
-fn replace_erased_regions_with_static<'tcx, T: TypeFoldable<TyCtxt<'tcx>>>(
+pub(crate) fn replace_erased_regions_with_static<'tcx, T: TypeFoldable<TyCtxt<'tcx>>>(
     tcx: TyCtxt<'tcx>,
     value: T,
 ) -> T {
@@ -1266,7 +1266,7 @@ fn check_registered_obligations<'tcx>(
 
 /// Check concrete argument well-formedness, trait/predicate fulfillment, and
 /// region/outlives obligations for `def_id` under `typing_env`.
-fn verify_predicates_and_wf<'tcx>(
+pub(crate) fn verify_predicates_and_wf<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: ty::TypingEnv<'tcx>,
     def_id: DefId,
