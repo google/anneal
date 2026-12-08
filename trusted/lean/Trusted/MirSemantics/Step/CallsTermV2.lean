@@ -74,10 +74,11 @@ the operands are evaluated:
     move its source (`Operand.move`) or pass a constant (`Operand.constant`,
     whose active variant is already restricted to heap-free owned data). A copy
     would give each buffer two owners.
-- For raw-pointer core calls (`.ptrIsNull`, `.ptrIsAligned`,
-  `.ptrReadUnaligned`, `.ptrWriteUnaligned`, `.ptrCopyNonoverlapping`,
-  `.ptrCopyFromNonoverlapping`, `.nonNullNewUnchecked`), which are regular
-  Rust functions
+- For raw-pointer core calls (`.ptrIsNull`, `.ptrNull`,
+  `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrReadUnaligned`,
+  `.ptrWriteUnaligned`, `.ptrCopyNonoverlapping`,
+  `.ptrCopyFromNonoverlapping`, `.nonNullNewUnchecked`, `.ptrCast`), which are
+  regular Rust functions
   (`InstanceKind::Item`) where upstream Miri unconditionally writes uninit
   and installs a `Mutable` protector on an `.indirect` destination in
   `init_stack_frame` and passes moved `.indirect` arguments in place
@@ -98,7 +99,8 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
        | _ => !tyHasHeapHandleV2 ty)
   | .optionTake _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
     moveDefinitelyDisjoint args dst &&

@@ -324,6 +324,25 @@ fn core_call_supported<'tcx>(
                 && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, dst, mutab)))
             .then_some((SC, false))
         }
+        "core::ptr::null" | "core::ptr::null_mut" => {
+            let mutab = if path.ends_with("_mut") { Mutability::Mut } else { Mutability::Not };
+            let pt = ta(0)?;
+            let sized = tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
+            (sized && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
+                .then_some((SC, false))
+        }
+        "core::ptr::slice_from_raw_parts" | "core::ptr::slice_from_raw_parts_mut" => {
+            let mutab = if path.ends_with("_mut") { Mutability::Mut } else { Mutability::Not };
+            let elem = ta(0)?;
+            let sized = tcx.layout_of(tenv.as_query_input(elem)).is_ok_and(|l| !l.is_unsized());
+            (sized
+                && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, elem, mutab))
+                && !classify::has_ty_blockers(
+                    tcx,
+                    Ty::new_ptr(tcx, Ty::new_slice(tcx, elem), mutab),
+                ))
+            .then_some((SC, false))
+        }
         "core::cmp::PartialEq::eq" => match (ta(0)?.kind(), ta(1)?.kind()) {
             (ty::Array(e, len), ty::Array(..))
                 if ta(0) == ta(1)

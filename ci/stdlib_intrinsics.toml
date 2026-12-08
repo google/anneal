@@ -865,7 +865,7 @@ params = [
 [[intrinsics]]
 id = "ptr_null"
 tier = "tier2_intrinsic"
-status = "planned"
+status = "implemented"
 category = "raw_ptr"
 lean_ctor = "ptrNull"
 rust_variant = "PtrNull"
@@ -882,6 +882,28 @@ tier1_ineligible_reason = "Synthesizes provenance-free zero-address raw ptr."
 params = [
   { name = "mutability", kind = "mutability" },
   { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_slice_from_raw_parts"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrSliceFromRawParts"
+rust_variant = "PtrSliceFromRawParts"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::slice_from_raw_parts",
+  "core::ptr::slice_from_raw_parts_mut",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Constructs wide raw slice pointer preserving data provenance and len metadata."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "elem", kind = "ty" },
 ]
 
 [[intrinsics]]

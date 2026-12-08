@@ -504,6 +504,8 @@ mod num_saturating_endian_bits_probes;
 mod panic_fmt_abort_probes;
 #[path = "differential_oracle/prov_scalar_and_ptr_splice_probes.rs"]
 mod prov_scalar_and_ptr_splice_probes;
+#[path = "differential_oracle/ptr_null_and_slice_from_raw_parts_probes.rs"]
+mod ptr_null_and_slice_from_raw_parts_probes;
 #[path = "differential_oracle/ptr_or_ref_struct_probes.rs"]
 mod ptr_or_ref_struct_probes;
 #[path = "differential_oracle/ptr_read_unaligned_ctfe_litmus.rs"]

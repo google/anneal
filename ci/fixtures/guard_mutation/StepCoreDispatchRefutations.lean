@@ -418,4 +418,28 @@ theorem refute_step_v2_core_mem_align_of_val :
       (.int .isize false) = .error .unsupported :=
   rfl
 
+/-- Guards `step_v2_core_call_ptr_null_dst_type`,
+`step_v2_core_call_ptr_null_supported_pointee`,
+`step_v2_core_call_ptr_slice_from_raw_parts_mut_check`, and
+`step_v2_core_call_ptr_slice_from_raw_parts_elem_sized_no_ref`: `.ptrNull`
+rejects mismatched destination mutability and unsized pointees, and
+`.ptrSliceFromRawParts` rejects `*const T -> *mut [T]` upgrades and
+non-`isSizedNoRefV2Ty` slice elements. -/
+theorem refute_step_v2_ptr_null_and_slice_from_raw_parts_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let arrTy : MirTy := .array u8Ty 2
+    execCoreCallOp MemoryState.empty (.ptrNull .shared u8Ty)
+      [] (.rawPtr .mut u8Ty) = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.ptrNull .shared (.slice u8Ty))
+      [] (.rawPtr .shared (.slice u8Ty)) = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.ptrSliceFromRawParts .mut u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr ⟨none, 0, .isize⟩),
+       (.int .isize false, .scalar ⟨.isize, false, 3⟩)]
+      (.rawPtr .mut (.slice u8Ty)) = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.ptrSliceFromRawParts .shared arrTy)
+      [(.rawPtr .shared arrTy, .ptr ⟨none, 0, .isize⟩),
+       (.int .isize false, .scalar ⟨.isize, false, 1⟩)]
+      (.rawPtr .shared (.slice arrTy)) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

@@ -182,6 +182,24 @@ signature, and any mismatch is `.unsupported`.
   > such pointers."
   > "To remain maximally conservative, we stop execution when we don't
   > know whether the pointer is null or not."
+- `.ptrNull`: returns the provenance-free zero-address thin raw pointer
+  `.ptr ⟨none, 0, .isize⟩` for any sized admitted pointee `pointee`
+  (`!isUnsizedTy pointee && isSupportedV2PointeeTy pointee`), performing no
+  memory access and never raising UB at construction time
+  (`library/core/src/ptr/mod.rs:1488-1519`, same pin):
+
+  > "pub const fn null<T: ?Sized + Thin>() -> *const T"
+  > "pub const fn null_mut<T: ?Sized + Thin>() -> *mut T"
+- `.ptrSliceFromRawParts`: takes `(data: *const/*mut elem, len: usize)` and
+  returns the wide raw slice pointer
+  `.slicePtr p (UInt64.ofNat lenSv.bits.toNat)` at `*const [elem]` /
+  `*mut [elem]` (`isSizedNoRefV2Ty elem`), preserving `data`'s exact address
+  and provenance and `len` metadata with no dereference, bounds, null, or
+  alignment check at construction time
+  (`library/core/src/ptr/mod.rs:1596-1636`, same pin):
+
+  > "pub const fn slice_from_raw_parts<T>(data: *const T, len: usize)"
+  > "pub const fn slice_from_raw_parts_mut<T>(data: *mut T, len: usize)"
 - `.ptrIsAligned`: checks `offset % 2^lay.alignLog2 == 0` for `alignLog2 = 0`
   or provenance-free pointers, and for provenance-bearing pointers checks
   `offset % 2^lay.alignLog2 == 0` only when `lay.alignLog2 ≤ a.alignLog2`,
@@ -445,6 +463,22 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
         | .slice _ => checkPtr p
         | _ => .error .unsupported
       | _, _ => .error .unsupported
+  | .ptrNull reqMut pointee, [] =>
+    if !MirTy.beq dstTy (.rawPtr reqMut pointee) || isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee then
+      .error .unsupported
+    else
+      .ok (.ptr ⟨none, 0, .isize⟩)
+  | .ptrSliceFromRawParts reqMut elem,
+      [(.rawPtr argMut argPt, .ptr p), (.int .isize false, .scalar lenSv)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq elem argPt ||
+        !MirTy.beq dstTy (.rawPtr reqMut (.slice elem)) ||
+        isUnsizedTy elem || !isSizedNoRefV2Ty elem ||
+        !IntWidth.beq p.width .isize ||
+        !IntWidth.beq lenSv.width .isize || lenSv.signed || !lenSv.wf then
+      .error .unsupported
+    else
+      .ok (.slicePtr p (UInt64.ofNat lenSv.bits.toNat))
   -- Deterministic alignment check: fails closed with `.unsupported` when the
   -- pointer carries an allocation whose modeled `alignLog2` bound is smaller
   -- than `2^lay.alignLog2`, since a lower allocation alignment bound does not
@@ -743,7 +777,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .strAsBytes
   | .ptrCast _
   | .nonNullNewUnchecked _
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _
   | .partialEqNe _ =>
@@ -1059,6 +1094,8 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
               let tags2 := tbRecordValTags aid p.offsetBytes.toNat ty srcVal tSrc cleared
               (.ok oldVal mem2, oldTv, { st1 with mem := mem2, memTags := tags2 })
   | .ptrAdd _ _, _, t0 :: _ => execPure t0
+  | .ptrNull _ _, _, _ => execPure (.ptrTag Option.none)
+  | .ptrSliceFromRawParts _ _, _, t0 :: _ => execPure t0
   | .defaultVal _, _, _ =>
     if !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then execPure .none
     else (.fault .unsupported, .none, st)

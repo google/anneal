@@ -604,3 +604,94 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_non_null_new_unchecked_guards"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_null_dst_type"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .ptrNull requires destination type to match (.rawPtr reqMut pointee)"
+anchor = """
+  | .ptrNull reqMut pointee, [] =>
+    if !MirTy.beq dstTy (.rawPtr reqMut pointee) || isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee then
+      .error .unsupported
+    else
+      .ok (.ptr ⟨none, 0, .isize⟩)"""
+replacement = """
+  | .ptrNull reqMut pointee, [] =>
+    if false || isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee then
+      .error .unsupported
+    else
+      .ok (.ptr ⟨none, 0, .isize⟩)"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_null_and_slice_from_raw_parts_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_null_supported_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .ptrNull rejects unsized and unsupported pointee types"
+anchor = """
+  | .ptrNull reqMut pointee, [] =>
+    if !MirTy.beq dstTy (.rawPtr reqMut pointee) || isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee then
+      .error .unsupported
+    else
+      .ok (.ptr ⟨none, 0, .isize⟩)"""
+replacement = """
+  | .ptrNull reqMut pointee, [] =>
+    if !MirTy.beq dstTy (.rawPtr reqMut pointee) || false then
+      .error .unsupported
+    else
+      .ok (.ptr ⟨none, 0, .isize⟩)"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_null_and_slice_from_raw_parts_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_slice_from_raw_parts_mut_check"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .ptrSliceFromRawParts requires argument mutability to match reqMut"
+anchor = """
+  | .ptrSliceFromRawParts reqMut elem,
+      [(.rawPtr argMut argPt, .ptr p), (.int .isize false, .scalar lenSv)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq elem argPt ||
+        !MirTy.beq dstTy (.rawPtr reqMut (.slice elem)) ||
+        isUnsizedTy elem || !isSizedNoRefV2Ty elem ||"""
+replacement = """
+  | .ptrSliceFromRawParts reqMut elem,
+      [(.rawPtr argMut argPt, .ptr p), (.int .isize false, .scalar lenSv)] =>
+    if false || !MirTy.beq elem argPt ||
+        !MirTy.beq dstTy (.rawPtr reqMut (.slice elem)) ||
+        isUnsizedTy elem || !isSizedNoRefV2Ty elem ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_null_and_slice_from_raw_parts_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_slice_from_raw_parts_elem_sized_no_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .ptrSliceFromRawParts requires element type to satisfy isSizedNoRefV2Ty"
+anchor = """
+  | .ptrSliceFromRawParts reqMut elem,
+      [(.rawPtr argMut argPt, .ptr p), (.int .isize false, .scalar lenSv)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq elem argPt ||
+        !MirTy.beq dstTy (.rawPtr reqMut (.slice elem)) ||
+        isUnsizedTy elem || !isSizedNoRefV2Ty elem ||"""
+replacement = """
+  | .ptrSliceFromRawParts reqMut elem,
+      [(.rawPtr argMut argPt, .ptr p), (.int .isize false, .scalar lenSv)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq elem argPt ||
+        !MirTy.beq dstTy (.rawPtr reqMut (.slice elem)) ||
+        false ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_null_and_slice_from_raw_parts_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

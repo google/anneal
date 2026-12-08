@@ -221,6 +221,18 @@ Every other external `Call` remains `.unsupported`.
 - `.ptrIsNull mutability pointee` models `<*const T>::is_null` and
   `<*mut T>::is_null` (`library/core/src/ptr/{const_ptr,mut_ptr}.rs:22`,
   `library/core/src/ptr/docs/is_null.md`; see `execCoreCallOp`).
+- `.ptrNull mutability pointee` models `core::ptr::null::<T>` (`.shared`) and
+  `core::ptr::null_mut::<T>` (`.mut`) (`library/core/src/ptr/mod.rs:1488-1519`,
+  same pin; see `execCoreCallOp`), constructing a provenance-free zero-address
+  thin raw pointer for any sized admitted pointee `T` without memory access or
+  UB.
+- `.ptrSliceFromRawParts mutability elem` models
+  `core::ptr::slice_from_raw_parts::<T>` (`.shared`) and
+  `core::ptr::slice_from_raw_parts_mut::<T>` (`.mut`)
+  (`library/core/src/ptr/mod.rs:1596-1636`, same pin; see `execCoreCallOp`),
+  constructing `*const [T]` / `*mut [T]` carrying the data pointer's address
+  and provenance plus `len` metadata with no dereference, bounds, null, or
+  alignment checks.
 - `.ptrIsAligned mutability pointee` models `<*const T>::is_aligned` and
   `<*mut T>::is_aligned` (`library/core/src/ptr/const_ptr.rs:1332`,
   `library/core/src/ptr/mut_ptr.rs:1598`; see `execCoreCallOp`).
@@ -319,6 +331,8 @@ inductive CoreCallOp where
   | unitPartialEq (isNe : Bool)
   | ptrAdd (mutability : Mutability) (pointee : MirTy)
   | ptrIsNull (mutability : Mutability) (pointee : MirTy)
+  | ptrNull (mutability : Mutability) (pointee : MirTy)
+  | ptrSliceFromRawParts (mutability : Mutability) (elem : MirTy)
   | ptrIsAligned (mutability : Mutability) (pointee : MirTy)
   | ptrReadUnaligned (mutability : Mutability) (ty : MirTy)
   | ptrWriteUnaligned (ty : MirTy)

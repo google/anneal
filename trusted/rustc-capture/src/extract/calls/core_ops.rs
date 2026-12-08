@@ -13,7 +13,7 @@ use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
 use crate::extract::Result;
-use crate::extract::types::ty;
+use crate::extract::types::{ty, ty_in};
 use crate::ir::{self, IntTy, IntWidth};
 
 use super::{
@@ -107,10 +107,14 @@ fn verify_pointee_v2_layout<'tcx>(
 /// - `<*const T>::{add, cast, is_null, is_aligned, read_unaligned,
 ///   copy_to_nonoverlapping}`, `<*mut T>::{add, cast, is_null, is_aligned,
 ///   read_unaligned, write_unaligned, copy_to_nonoverlapping,
-///   copy_from_nonoverlapping}`, and
+///   copy_from_nonoverlapping}`, `core::ptr::{null, null_mut}`,
+///   `core::ptr::{slice_from_raw_parts, slice_from_raw_parts_mut}`, and
 ///   `core::ptr::{read_unaligned, write_unaligned, copy_nonoverlapping}` (`add`
-///   requires `T: Sized`; `cast::<U>` preserves address and provenance for
-///   thin-to-thin and wide-to-thin slice casts to a sized pointee `U`);
+///   and `null`/`null_mut` require `T: Sized`; `slice_from_raw_parts{,_mut}`
+///   constructs `*const [T]` / `*mut [T]` preserving data address, provenance,
+///   and `len` metadata with no dereference or validity checks; `cast::<U>`
+///   preserves address and provenance for thin-to-thin and wide-to-thin slice
+///   casts to a sized pointee `U`);
 /// - `core::num` inherent integer methods `unchecked_sub` (`usize` only),
 ///   `is_multiple_of` / `next_multiple_of` / `div_ceil` / `next_power_of_two`
 ///   (unsigned), `checked_{add, mul, sub, shl}`, `saturating_{add, sub, mul}`,
@@ -610,6 +614,39 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 mutability,
                 pointee: ty(tcx, pt)?,
             })
+        }
+        "core::ptr::null" | "core::ptr::null_mut" => {
+            let mutability = if path == "core::ptr::null_mut" {
+                ir::Mutability::Mut
+            } else {
+                ir::Mutability::Shared
+            };
+            let Some(pt) = fn_args.first().and_then(|a| a.as_type()).filter(|_| fn_args.len() == 1)
+            else {
+                return Err(format!("unexpected type arguments in {path}"));
+            };
+            let pointee = ty_in(tcx, pt, &mut Vec::new())?;
+            if !pointee.is_sized() || !pointee.is_supported_v2_pointee() {
+                return Err(format!("unsupported {path} pointee type {pointee:?}"));
+            }
+            Ok(ir::CoreCallOp::PtrNull { mutability, pointee })
+        }
+        "core::ptr::slice_from_raw_parts" | "core::ptr::slice_from_raw_parts_mut" => {
+            let mutability = if path == "core::ptr::slice_from_raw_parts_mut" {
+                ir::Mutability::Mut
+            } else {
+                ir::Mutability::Shared
+            };
+            let Some(elem_raw) =
+                fn_args.first().and_then(|a| a.as_type()).filter(|_| fn_args.len() == 1)
+            else {
+                return Err(format!("unexpected type arguments in {path}"));
+            };
+            let elem = ty_in(tcx, elem_raw, &mut Vec::new())?;
+            if !elem.is_sized_no_ref() {
+                return Err(format!("unsupported {path} slice element type {elem:?}"));
+            }
+            Ok(ir::CoreCallOp::PtrSliceFromRawParts { mutability, elem })
         }
         "core::ptr::const_ptr::<impl *const T>::is_aligned"
         | "core::ptr::mut_ptr::<impl *mut T>::is_aligned" => {

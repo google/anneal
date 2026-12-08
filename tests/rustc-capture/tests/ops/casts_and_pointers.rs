@@ -1317,3 +1317,126 @@ fn refuses_nested_and_unmodeled_non_null() {
         bad.assert_no_capture_artifacts();
     }
 }
+
+/// Profile v2 captures `core::ptr::{null, null_mut}` as `CoreCallOp.ptrNull`
+/// and `core::ptr::{slice_from_raw_parts, slice_from_raw_parts_mut}` as
+/// `CoreCallOp.ptrSliceFromRawParts`.
+#[test]
+fn profile_v2_captures_ptr_null_and_slice_from_raw_parts() {
+    let src = br#"
+#[repr(C)]
+pub struct Pair {
+    pub a: u32,
+    pub b: u32,
+}
+
+pub fn make_null_const() -> *const u32 {
+    core::ptr::null()
+}
+
+pub fn make_null_mut() -> *mut u8 {
+    core::ptr::null_mut()
+}
+
+pub fn make_null_zst() -> *const () {
+    core::ptr::null()
+}
+
+pub fn make_null_struct() -> *mut Pair {
+    core::ptr::null_mut()
+}
+
+pub fn make_slice_const(data: *const u32, len: usize) -> *const [u32] {
+    core::ptr::slice_from_raw_parts(data, len)
+}
+
+pub fn make_slice_mut(data: *mut u8, len: usize) -> *mut [u8] {
+    core::ptr::slice_from_raw_parts_mut(data, len)
+}
+"#;
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args([
+            "--panic=abort",
+            "--select=make_null_const",
+            "--select=make_null_mut",
+            "--select=make_null_zst",
+            "--select=make_null_struct",
+            "--select=make_slice_const",
+            "--select=make_slice_mut",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let body_ops: Vec<String> = manifest["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|b| b["blocks"].as_array().unwrap().iter())
+        .filter_map(|bb| bb["terminator"]["op"]["kind"].as_str().map(str::to_owned))
+        .collect();
+    for expected in ["ptr_null", "ptr_slice_from_raw_parts"] {
+        assert!(body_ops.iter().any(|k| k == expected), "missing {expected} in {body_ops:?}");
+    }
+    let lean_path = cap.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    for needle in [
+        "(Trusted.MirAst.CoreCallOp.ptrNull Trusted.MirAst.Mutability.shared ",
+        "(Trusted.MirAst.CoreCallOp.ptrNull Trusted.MirAst.Mutability.mut ",
+        "(Trusted.MirAst.CoreCallOp.ptrSliceFromRawParts Trusted.MirAst.Mutability.shared ",
+        "(Trusted.MirAst.CoreCallOp.ptrSliceFromRawParts Trusted.MirAst.Mutability.mut ",
+    ] {
+        assert!(lean.contains(needle), "missing {needle} in:\n{lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+}
+
+/// `core::ptr::{null, null_mut, slice_from_raw_parts, slice_from_raw_parts_mut}`
+/// fail closed on unsupported pointee/element types (nested `NonNull`,
+/// references, atomics, and non-`is_sized_no_ref` slice elements).
+#[test]
+fn refuses_unsupported_ptr_null_and_slice_from_raw_parts() {
+    for (name, src, needle) in [
+        (
+            "null-non-null",
+            "pub fn selected() -> *const core::ptr::NonNull<u8> { core::ptr::null() }\n",
+            "NonNull",
+        ),
+        (
+            "null-ref-pointee",
+            "pub fn selected() -> *const &'static u8 { core::ptr::null() }\n",
+            "unsupported",
+        ),
+        (
+            "null-atomic-pointee",
+            "pub fn selected() -> *mut core::sync::atomic::AtomicUsize { core::ptr::null_mut() }\n",
+            "atomic",
+        ),
+        (
+            "slice-from-raw-parts-struct-elem",
+            "#[repr(C)] pub struct Pair { pub a: u8, pub b: u8 }\n\
+             pub fn selected(p: *const Pair, n: usize) -> *const [Pair] {\n\
+                 core::ptr::slice_from_raw_parts(p, n)\n\
+             }\n",
+            "unsupported",
+        ),
+        (
+            "slice-from-raw-parts-array-elem",
+            "pub fn selected(p: *mut [u8; 2], n: usize) -> *mut [[u8; 2]] {\n\
+                 core::ptr::slice_from_raw_parts_mut(p, n)\n\
+             }\n",
+            "unsupported",
+        ),
+    ] {
+        let bad = Capture::new(src.as_bytes());
+        let bad_out = bad.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(fail.to_string().contains(needle), "{name}: expected {needle:?} in {fail}");
+        bad.assert_no_capture_artifacts();
+    }
+}

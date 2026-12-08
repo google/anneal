@@ -1301,14 +1301,16 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "coreCallOperandsAdmittedV2 refuses aliased move/dst locals on raw-pointer core calls"
 anchor = """
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId"""
 replacement = """
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
     true &&
@@ -1325,14 +1327,16 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "coreCallOperandsAdmittedV2 refuses in-place moved indirect arguments on raw-pointer core calls"
 anchor = """
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId"""
 replacement = """
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
     moveDefinitelyDisjoint args dst &&
@@ -1349,14 +1353,16 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "coreCallOperandsAdmittedV2 refuses indirect destinations on raw-pointer core calls"
 anchor = """
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId"""
 replacement = """
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
     moveDefinitelyDisjoint args dst &&
@@ -1423,14 +1429,32 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "coreCallOperandsAdmittedV2 includes .ptrCast in the raw-pointer move-disjointness and non-indirect-argument/destination gate"
 anchor = """
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>"""
 replacement = """
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ =>"""
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_ptr_cast_operand_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_slice_from_raw_parts_move_disjoint"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "coreCallOperandsAdmittedV2 includes .ptrSliceFromRawParts in the raw-pointer move-disjointness and non-indirect-argument/destination gate"
+anchor = """
+  | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _"""
+replacement = """
+  | .ptrIsNull _ _ | .ptrNull _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _"""
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_ptr_slice_from_raw_parts_operand_guards"
 sanity_module = "PositiveSanity"
 needs_wf_helper = false

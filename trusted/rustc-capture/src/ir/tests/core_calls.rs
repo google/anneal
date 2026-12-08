@@ -1797,6 +1797,108 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
     ] {
         assert_invalid_call(label, dst_ty, args, op);
     }
+
+    // `core::ptr::{null, null_mut}` -> `*const/*mut T` for sized pointees.
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let u32_slice = Ty::Slice { elem: Box::new(u32_ty()) };
+    assert!(
+        call_body(
+            raw_const(u32_ty()),
+            vec![],
+            CoreCallOp::PtrNull { mutability: Mutability::Shared, pointee: u32_ty() },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            raw_mut(Ty::Unit),
+            vec![],
+            CoreCallOp::PtrNull { mutability: Mutability::Mut, pointee: Ty::Unit },
+        )
+        .is_ok()
+    );
+    for (label, dst_ty, args, op) in [
+        (
+            "ptr_null_mut_dst_mismatch",
+            raw_mut(u32_ty()),
+            vec![],
+            CoreCallOp::PtrNull { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+        (
+            "ptr_null_pointee_mismatch",
+            raw_const(u8_ty()),
+            vec![],
+            CoreCallOp::PtrNull { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+        (
+            "ptr_null_unsized_slice",
+            raw_const(u32_slice.clone()),
+            vec![],
+            CoreCallOp::PtrNull { mutability: Mutability::Shared, pointee: u32_slice.clone() },
+        ),
+        (
+            "ptr_null_extra_arg",
+            raw_const(u32_ty()),
+            vec![usize_ty.clone()],
+            CoreCallOp::PtrNull { mutability: Mutability::Shared, pointee: u32_ty() },
+        ),
+    ] {
+        assert_invalid_call(label, dst_ty, args, op);
+    }
+
+    // `core::ptr::{slice_from_raw_parts, slice_from_raw_parts_mut}`:
+    // `(*const/*mut T, usize) -> *const/*mut [T]` for `is_sized_no_ref` `T`.
+    assert!(
+        call_body(
+            raw_const(u32_slice.clone()),
+            vec![raw_const(u32_ty()), usize_ty.clone()],
+            CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Shared, elem: u32_ty() },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            raw_mut(u32_slice.clone()),
+            vec![raw_mut(u32_ty()), usize_ty.clone()],
+            CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Mut, elem: u32_ty() },
+        )
+        .is_ok()
+    );
+    let u8_arr2 = Ty::Array { elem: Box::new(u8_ty()), len: 2 };
+    for (label, dst_ty, args, op) in [
+        (
+            "ptr_slice_from_raw_parts_const_to_mut_dst",
+            raw_mut(u32_slice.clone()),
+            vec![raw_const(u32_ty()), usize_ty.clone()],
+            CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Shared, elem: u32_ty() },
+        ),
+        (
+            "ptr_slice_from_raw_parts_const_arg_for_mut_op",
+            raw_mut(u32_slice.clone()),
+            vec![raw_const(u32_ty()), usize_ty.clone()],
+            CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Mut, elem: u32_ty() },
+        ),
+        (
+            "ptr_slice_from_raw_parts_elem_mismatch",
+            raw_const(u32_slice.clone()),
+            vec![raw_const(u8_ty()), usize_ty.clone()],
+            CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Shared, elem: u32_ty() },
+        ),
+        (
+            "ptr_slice_from_raw_parts_wrong_len_ty",
+            raw_const(u32_slice.clone()),
+            vec![raw_const(u32_ty()), u32_ty()],
+            CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Shared, elem: u32_ty() },
+        ),
+        (
+            "ptr_slice_from_raw_parts_non_sized_no_ref_array_elem",
+            raw_const(Ty::Slice { elem: Box::new(u8_arr2.clone()) }),
+            vec![raw_const(u8_arr2.clone()), usize_ty],
+            CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Shared, elem: u8_arr2 },
+        ),
+    ] {
+        assert_invalid_call(label, dst_ty, args, op);
+    }
 }
 
 #[test]
@@ -1942,9 +2044,45 @@ fn raw_ptr_core_calls_enforce_move_definitely_disjoint() {
     );
     assert!(
         mk_body(
-            vec![raw_mut_u8, raw_mut_u32],
+            vec![raw_mut_u8, raw_mut_u32.clone()],
             CoreCallOp::PtrCast { mutability: Mutability::Mut },
             vec![Operand::Move { local: 1 }],
+            0,
+        )
+        .is_ok()
+    );
+
+    // 6. `CoreCallOp::PtrSliceFromRawParts` enforces
+    //    `check_move_definitely_disjoint`: projected `MovePlace` fails closed,
+    //    while disjoint `Move` passes.
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let raw_mut_u32_slice = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u32_ty.clone()) }),
+    };
+    let pair_mut_u32 = Ty::Tuple { fields: vec![raw_mut_u32.clone()] };
+    let err_sfrp_proj = mk_body(
+        vec![raw_mut_u32_slice.clone(), pair_mut_u32, usize_ty.clone()],
+        CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Mut, elem: u32_ty.clone() },
+        vec![
+            Operand::MovePlace {
+                place: Place {
+                    local: 1,
+                    projection: vec![PlaceElem::Field { index: 0, ty: raw_mut_u32.clone() }],
+                },
+            },
+            Operand::Copy { local: 2 },
+        ],
+        0,
+    )
+    .unwrap_err();
+    assert!(err_sfrp_proj.contains("projected MovePlace"), "{err_sfrp_proj}");
+
+    assert!(
+        mk_body(
+            vec![raw_mut_u32_slice, raw_mut_u32, usize_ty],
+            CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Mut, elem: u32_ty },
+            vec![Operand::Move { local: 1 }, Operand::Move { local: 2 }],
             0,
         )
         .is_ok()

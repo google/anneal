@@ -1891,6 +1891,36 @@ impl Body {
                                 ))
                             && dst_ty == Ty::Bool => {}
                         (
+                            CoreCallOp::PtrNull {
+                                mutability,
+                                pointee,
+                            },
+                            [],
+                        ) if pointee.is_sized()
+                            && pointee.is_supported_v2_pointee()
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(pointee.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::PtrSliceFromRawParts { mutability, elem },
+                            [Ty::RawPtr {
+                                mutability: arg_mut,
+                                pointee: arg_pt,
+                            }, len_ty],
+                        ) if arg_mut == mutability
+                            && **arg_pt == *elem
+                            && elem.is_sized_no_ref()
+                            && *len_ty == usize_ty
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(Ty::Slice {
+                                        elem: Box::new(elem.clone()),
+                                    }),
+                                } => {}
+                        (
                             CoreCallOp::PtrIsAligned {
                                 mutability,
                                 pointee,
@@ -2615,6 +2645,8 @@ impl Body {
                         }
                         CoreCallOp::OptionTake { .. } => check_move_disjoint(args, dst.local)?,
                         CoreCallOp::PtrIsNull { .. }
+                        | CoreCallOp::PtrNull { .. }
+                        | CoreCallOp::PtrSliceFromRawParts { .. }
                         | CoreCallOp::PtrIsAligned { .. }
                         | CoreCallOp::PtrReadUnaligned { .. }
                         | CoreCallOp::PtrWriteUnaligned { .. }
@@ -3317,6 +3349,8 @@ impl Body {
                     match op {
                         CoreCallOp::PtrAdd { pointee: ty, .. }
                         | CoreCallOp::PtrIsNull { pointee: ty, .. }
+                        | CoreCallOp::PtrNull { pointee: ty, .. }
+                        | CoreCallOp::PtrSliceFromRawParts { elem: ty, .. }
                         | CoreCallOp::PtrIsAligned { pointee: ty, .. }
                         | CoreCallOp::PtrReadUnaligned { ty, .. }
                         | CoreCallOp::PtrWriteUnaligned { ty }

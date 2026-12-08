@@ -154,4 +154,28 @@ theorem sanity_step_v2_non_null_new_unchecked_ok :
       .ok (.slicePtr ⟨some 1, 0, .isize⟩ 4) :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Positive canary for `.ptrNull` and `.ptrSliceFromRawParts`: null raw
+pointers synthesize `⟨none, 0, .isize⟩` for sized pointees (including ZSTs),
+and `slice_from_raw_parts{,_mut}` preserves data pointer address/provenance
+and `len` metadata without dereferencing or null-checking. -/
+theorem sanity_step_v2_ptr_null_and_slice_from_raw_parts_ok :
+    let u8Ty : MirTy := .int .i8 false
+    execCoreCallOp MemoryState.empty (.ptrNull .shared u8Ty)
+      [] (.rawPtr .shared u8Ty) = .ok (.ptr ⟨none, 0, .isize⟩) ∧
+    execCoreCallOp MemoryState.empty (.ptrNull .mut .unit)
+      [] (.rawPtr .mut .unit) = .ok (.ptr ⟨none, 0, .isize⟩) ∧
+    execCoreCallOp (v2MemOf v2MutInit4Alloc)
+      (.ptrSliceFromRawParts .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr ⟨some 1, 0, .isize⟩),
+       (.int .isize false, .scalar ⟨.isize, false, 4⟩)]
+      (.rawPtr .shared (.slice u8Ty)) =
+      .ok (.slicePtr ⟨some 1, 0, .isize⟩ 4) ∧
+    execCoreCallOp MemoryState.empty
+      (.ptrSliceFromRawParts .mut u8Ty)
+      [(.rawPtr .mut u8Ty, .ptr ⟨none, 0, .isize⟩),
+       (.int .isize false, .scalar ⟨.isize, false, 99⟩)]
+      (.rawPtr .mut (.slice u8Ty)) =
+      .ok (.slicePtr ⟨none, 0, .isize⟩ 99) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

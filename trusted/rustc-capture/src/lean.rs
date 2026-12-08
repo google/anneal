@@ -715,6 +715,19 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
+        CoreCallOp::PtrNull {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrNull Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrSliceFromRawParts { mutability, elem } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrSliceFromRawParts Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, elem, indent)
+        ),
         CoreCallOp::PtrIsAligned {
             mutability,
             pointee,

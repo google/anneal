@@ -898,7 +898,7 @@ fn call_gates_intra_core_alloc_panic_and_refused_targets() {
     let src = r#"
 use core::mem::{MaybeUninit, replace, size_of, transmute};
 use core::ops::{Range, RangeFrom};
-use core::ptr::{NonNull, null};
+use core::ptr::{NonNull, dangling, null, null_mut, slice_from_raw_parts, slice_from_raw_parts_mut};
 use core::slice::{from_raw_parts, from_raw_parts_mut};
 use core::sync::atomic::AtomicUsize;
 
@@ -959,6 +959,13 @@ pub fn ok_size_of_val_refs(s: &str, sl: &[u8], pl: &[Pair], p: &Pair, b: &Box<u8
 pub fn ok_ptr_cast(p_sl: *const [u8], p_mut: *mut u32) -> (*const u8, *mut u8) {
     (p_sl.cast::<u8>(), p_mut.cast::<u8>())
 }
+pub fn ok_ptr_null_and_slice_from_raw_parts(
+    p_c: *const u8,
+    p_m: *mut u32,
+    n: usize,
+) -> (*const u8, *mut u32, *const [u8], *mut [u32]) {
+    (null(), null_mut(), slice_from_raw_parts(p_c, n), slice_from_raw_parts_mut(p_m, n))
+}
 pub unsafe fn ok_zeroed_and_usize_unchecked_sub(a: usize, b: usize) -> (u32, Pair, usize) {
     let z0: u32 = unsafe { core::mem::zeroed() };
     let z1: Pair = unsafe { core::mem::zeroed() };
@@ -993,7 +1000,7 @@ pub unsafe fn bad_from_raw_mut(p: *mut u8) -> &'static mut [u8] { unsafe { from_
 pub fn bad_slice_as_ptr(s: &[u8]) -> *const u8 { s.as_ptr() } pub fn bad_slice_as_mut_ptr(s: &mut [u8]) -> *mut u8 { s.as_mut_ptr() }
 pub fn bad_slice_as_ptr_range(s: &[u8]) -> Range<*const u8> { s.as_ptr_range() } pub fn bad_nonnull_as_ptr(p: NonNull<u8>) -> *mut u8 { p.as_ptr() }
 pub fn bad_maybe_uninit_as_ptr(m: &MaybeUninit<u8>) -> *const u8 { m.as_ptr() } pub fn bad_vec_as_ptr(v: &Vec<u8>) -> *const u8 { v.as_ptr() }
-pub fn bad_ptr_null() -> *const u8 { null() } pub fn bad_atomic() -> AtomicUsize { AtomicUsize::new(0) }
+pub fn bad_ptr_dangling() -> *const u8 { dangling() } pub fn bad_atomic() -> AtomicUsize { AtomicUsize::new(0) }
 pub fn bad_atomic_as_ptr(a: &AtomicUsize) -> *mut usize { a.as_ptr() } pub fn bad_local_trait_gen<T: LocalTr>(x: &T) -> u8 { x.get() }
 pub fn bad_panic_fmt(x: u8) -> ! { panic!("x={x}") } pub fn bad_size_of_opt_ptr() -> usize { size_of::<Option<*const u8>>() }
 pub fn bad_size_of_range() -> usize { size_of::<Range<usize>>() } pub fn bad_non_triv_resize() -> usize { let mut v = Vec::new(); v.resize(1, NonTriv(0)); v.len() }
@@ -1011,7 +1018,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_unreachable_unchecked".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_unreachable_unchecked".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let derived_ord = rep
@@ -1078,6 +1085,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
             && uop_modeled("ok_zeroed_only", "term_call_core_scalar_cmp_mem_option")
             && get("ok_size_of_val_refs").unsafe_ops.is_empty()
             && get("ok_ptr_cast").unsafe_ops.is_empty()
+            && get("ok_ptr_null_and_slice_from_raw_parts").unsafe_ops.is_empty()
     );
     assert!(uop("ok_unreachable_unchecked", "term_goto_return_unreachable"));
     let (sb, eb) = ("core_slice_as_ptr_from_raw_parts", "term_call_external_crate");
@@ -1091,7 +1099,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
         ("term_call_diverging_other_unsupported", "bad_ext_div bad_panic_fmt"),
         ("cast_transmute_and_box_as_raw_ptr", "bad_transmute"),
         (sb, "bad_from_raw bad_from_raw_mut bad_slice_as_ptr bad_slice_as_mut_ptr"),
-        ("core_ptr_ops_unmodeled", "bad_ptr_null bad_nonnull_as_ptr bad_ptr_cast_str"),
+        ("core_ptr_ops_unmodeled", "bad_ptr_dangling bad_nonnull_as_ptr bad_ptr_cast_str"),
         ("std_atomics_and_threads", "bad_atomic bad_atomic_as_ptr"),
         (eb, "bad_size_of_opt_ptr bad_size_of_range bad_non_triv_resize bad_char_ord_cmp"),
         (
