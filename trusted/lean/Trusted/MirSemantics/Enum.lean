@@ -823,8 +823,8 @@ mutual
   (`isPtrOrRefStructTyV2`):
   - 1-level shared/mutable thin or slice references (or shared `&str`),
     excluding two-level `&&T` / `& &mut T` and `&*const T`;
-  - 1-level `*const`/`*mut` raw pointers to `isSupportedV2PointeeTy` or
-    sized-no-ref slices `[T]`;
+  - 1-level `*const`/`*mut` raw pointers to `isSupportedV2PointeeTy`,
+    sized-no-ref slices `[T]`, or `str`;
   - nested non-recursive `isPtrOrRefStructTyV2` structs (or fixed-size
     arrays thereof);
   - heap-handle-free owned data
@@ -834,6 +834,7 @@ mutual
     | .ref .shared .str => true
     | .ref _ pointee => isNestedRefInnerPointeeV2 pointee
     | .rawPtr _ (.slice elemTy) => isSizedNoRefV2Ty elemTy
+    | .rawPtr _ .str => true
     | .rawPtr _ pointee => isSupportedV2PointeeTy pointee
     | .struct_ _ fs => isPtrOrRefStructFieldsV2 fs
     | .array (.struct_ _ fs) _ => isPtrOrRefStructFieldsV2 fs

@@ -185,7 +185,7 @@ fn check_drop_ty<'tcx>(
             if !adt.did().is_local()
                 || !adt.is_struct()
                 || adt.has_dtor(tcx)
-                || !args.is_empty()
+                || !classify::local_struct_generics_ok(tcx, t, adt, args)
                 || visiting.contains(&adt.did())
             {
                 return None;

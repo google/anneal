@@ -478,7 +478,8 @@ impl LeanQuery {
         Self::default()
     }
 
-    fn render_lean(&self) -> String {
+    /// Render this query as a typed `Trusted.MirSemantics.Query` Lean literal.
+    pub fn render_lean(&self) -> String {
         let args = self.args.iter().map(LeanVal::render_lean).collect::<Vec<_>>().join(", ");
         let allocs =
             self.caller_mem.iter().map(LeanAllocation::render_lean).collect::<Vec<_>>().join(", ");

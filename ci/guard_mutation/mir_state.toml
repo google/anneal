@@ -388,6 +388,21 @@ fixture_module = "BytesRefutations"
 theorem_name = "refute_state_adt_ref_and_drop"
 
 [[guards]]
+guard_id = "state_v2_struct_has_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tyHasRefV2 recurses into struct fields so ref-field structs cannot sneak past bodyMixesRefsAndRawPtrsV2"
+anchor = '''
+    | .struct_ _ fs | .adtEnum _ fs => tyListHasRefV2 fs
+'''
+replacement = '''
+    | .struct_ _ _ => false
+    | .adtEnum _ fs => tyListHasRefV2 fs
+'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_struct_has_ref"
+
+[[guards]]
 guard_id = "state_v2_vec_counts_as_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"

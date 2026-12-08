@@ -86,6 +86,11 @@ fn raw_str_pointer_casts_capture() {
             let str_ptr: *const str = (slice_ptr as *mut str) as *const str;\n\
             let thin: *const u8 = str_ptr as *const u8;\n\
             unsafe { *thin }\n\
+        }\n\
+        pub struct RawStrHolder { pub p: *const str }\n\
+        pub fn raw_str_struct_field(s: RawStrHolder) -> usize {\n\
+            let _ = s;\n\
+            0\n\
         }\n";
     let ok_fixture = Capture::new(str_casts_ok);
     let ok_out = ok_fixture
@@ -101,6 +106,7 @@ fn raw_str_pointer_casts_capture() {
             "--select=non_utf8_raw_str_roundtrip_byte",
             "--select=raw_str_zeroed_is_null",
             "--select=raw_str_to_thin_read",
+            "--select=raw_str_struct_field",
         ])
         .output()
         .unwrap();
@@ -112,18 +118,13 @@ fn raw_str_pointer_casts_capture() {
     assert!(ok_lean.contains("CoreCallOp.memZeroed"), "{ok_lean}");
     compile_captured_lean_if_trusted_sources_present(&ok_fixture.output.join("Captured.lean"));
 
-    // `*const str as *mut str`, structs holding raw `str` pointers, and
-    // static raw `str` pointer constants stay refused fail-closed.
+    // `*const str as *mut str` and static raw `str` pointer constants stay
+    // refused fail-closed.
     for (label, bad_src, needle) in [
         (
             "const_to_mut",
             &b"pub fn selected(p: *const str) -> *mut str { p as *mut str }\n"[..],
             "`*const T` to `*mut T`",
-        ),
-        (
-            "struct_field",
-            &b"pub struct S { pub p: *const str }\npub fn selected(s: S) -> usize { let _ = s; 0 }\n"[..],
-            "RawPtr",
         ),
         (
             "static_const",
@@ -893,14 +894,31 @@ pub fn read_outer<'a>(o: OuterWrapper<'a>) -> u8 {
     *o.tag
 }
 
+pub struct MutWrapper<'a> {
+    pub val: &'a mut u8,
+    pub slice: &'a mut [u16],
+}
+
+pub fn write_mut_wrapper<'a>(w: MutWrapper<'a>, x: u8) -> u8 {
+    *w.val = x;
+    if !w.slice.is_empty() {
+        w.slice[0] = x as u16;
+    }
+    *w.val
+}
+
 pub struct RawPtrView {
     pub ro: *const u8,
     pub rw: *mut u16,
+    pub raw_str: *const str,
+    pub raw_mut_str: *mut str,
     pub len: usize,
 }
 
 pub fn raw_view_non_null(v: RawPtrView) -> bool {
-    !v.ro.is_null() && v.rw.is_aligned()
+    let thin: *const u8 = v.raw_str as *const u8;
+    let _ = v.raw_mut_str as *mut u8;
+    !v.ro.is_null() && v.rw.is_aligned() && !thin.is_null()
 }
 "#;
     let fixture = Capture::new(ok_src);
@@ -909,6 +927,7 @@ pub fn raw_view_non_null(v: RawPtrView) -> bool {
     let json = fixture.manifest();
     let bodies = json["program"]["bodies"].as_array().unwrap();
     assert!(bodies.iter().any(|b| b["identity"].as_str().unwrap().contains("sum_wrapper")));
+    assert!(bodies.iter().any(|b| b["identity"].as_str().unwrap().contains("write_mut_wrapper")));
     assert!(bodies.iter().any(|b| b["identity"].as_str().unwrap().contains("raw_view_non_null")));
 
     // Negative cases that MUST remain refused fail-closed with specific

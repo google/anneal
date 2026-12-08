@@ -258,9 +258,10 @@ impl StructLayout {
 /// [`StructTy::try_new_tuple`] restrict every field to owned Profile v2 data
 /// ([`Ty::is_owned_data`]); [`StructTy::try_new_variant`] additionally admits
 /// enum-variant reference fields ([`Ty::is_ref_enum_field_v2`]); and
-/// [`StructTy::try_new_ptr_or_ref`] (crate-local structs only) additionally
-/// admits 1-level borrowed reference or raw-pointer fields
-/// ([`Ty::is_ptr_or_ref_struct_field_v2`]).
+/// [`StructTy::try_new_ptr_or_ref`] and
+/// [`StructTy::try_new_synthetic_ptr_or_ref`] (crate-local structs and their
+/// concrete generic instantiations) additionally admit 1-level borrowed
+/// reference or raw-pointer fields ([`Ty::is_ptr_or_ref_struct_field_v2`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StructTy {
     pub(super) layout: StructLayout,
@@ -431,6 +432,30 @@ impl StructTy {
         }
         let id = synthetic_struct_id(&key);
         let sty = Self::try_new(id, size, align_log2, field_offsets, fields)?;
+        Ok(Self { synthetic: Some(key), ..sty })
+    }
+
+    /// A synthetic struct representing a concrete instantiation of a generic
+    /// crate-local struct whose fields may be owned data or 1-level borrowed
+    /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]),
+    /// keyed by its canonical pre-hash identity string `key` (via
+    /// [`synthetic_struct_id`]). [`Ty::is_supported_v2_local`] admits the
+    /// struct only when it is purely owned data or satisfies
+    /// [`Ty::is_ptr_or_ref_struct_v2`], and
+    /// `validate_local_tys_with_exemptions` enforces the Profile v2 no-mix
+    /// rule across its fields.
+    pub fn try_new_synthetic_ptr_or_ref(
+        key: String,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        if key.is_empty() {
+            return Err("synthetic struct key must be non-empty".into());
+        }
+        let id = synthetic_struct_id(&key);
+        let sty = Self::try_new_ptr_or_ref(id, size, align_log2, field_offsets, fields)?;
         Ok(Self { synthetic: Some(key), ..sty })
     }
 
@@ -1435,6 +1460,7 @@ impl Ty {
             },
             Self::RawPtr { pointee, .. } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref(),
+                Self::Str => true,
                 other => other.is_supported_v2_pointee(),
             },
             Self::Struct(sty) => sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2),

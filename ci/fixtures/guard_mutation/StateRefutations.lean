@@ -486,4 +486,16 @@ theorem refute_state_v2_vec_counts_as_ref :
           basicBlocks := [] } = true :=
   rfl
 
+/-- Guard `state_v2_struct_has_ref`: `tyHasRefV2` recurses into `.struct_`
+fields, so a struct carrying a reference field cannot share a body with a raw
+pointer local under `bodyMixesRefsAndRawPtrsV2`. -/
+theorem refute_state_v2_struct_has_ref :
+    bodyMixesRefsAndRawPtrsV2
+        { argumentCount := 0,
+          locals := [.unit,
+            .struct_ ⟨910, 8, 3, [0]⟩ [.ref .shared (.int .i8 false)],
+            .rawPtr .shared (.int .i8 false)],
+          basicBlocks := [] } = true :=
+  rfl
+
 end GuardMutation

@@ -399,8 +399,9 @@ pub(super) struct RecVisit {
 
 /// [`ty`] with the crate-local structs currently being translated in
 /// `visiting`, innermost last. A struct can reach itself only through a
-/// pointer or an owning `Box`/`Vec` handle: synthetic structs refuse reference
-/// and raw-pointer fields before recursing, and non-recursive `Freeze` structs
+/// pointer or an owning `Box`/`Vec` handle: non-local synthetic structs refuse
+/// reference and raw-pointer fields before recursing, and non-recursive
+/// `Freeze` crate-local structs (and their concrete generic instantiations)
 /// with reference or raw-pointer fields (`isPtrOrRefStructTyV2`) reject any
 /// re-entry of `visiting` (only `Box`/`Vec` handles emit [`ir::Ty::RecSelf`]).
 /// A `Box` or `Vec` whose pointee is the innermost struct in `visiting` becomes
@@ -949,10 +950,13 @@ fn local_instance_key<'tcx>(
 /// [`adt_enum_ty`]: layout and every field verified against `rustc`'s layout
 /// of this instantiation), but keyed by [`local_instance_key`] and recording
 /// the key of its definition, so that `capture.rs` refuses definitions that
-/// share a printed path. A struct
-/// becomes a synthetic struct, so it refuses reference and raw-pointer
-/// fields. Any recursion through the definition is refused, including a
-/// finite nesting such as `W<W<u8>>`.
+/// share a printed path. Like non-generic crate-local structs, a generic
+/// crate-local struct instantiation admits owned-data fields or 1-level
+/// borrowed reference / raw-pointer fields
+/// ([`ir::StructTy::try_new_synthetic_ptr_or_ref`], gated by
+/// [`ir::Ty::is_supported_v2_local`] and Profile v2's no-mix check across
+/// struct fields). Any recursion through the definition is refused, including
+/// a finite nesting such as `W<W<u8>>`.
 fn local_instance_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
@@ -972,12 +976,13 @@ fn local_instance_ty<'tcx>(
         back_edge: false,
     });
     let result = if adt.is_struct() {
-        struct_ty_with_args(tcx, t, adt, args, StructIdentity::Synthetic(key), visiting).and_then(
-            |sty| match sty {
-                ir::Ty::Struct(sty) => Ok(ir::Ty::Struct(sty.with_instance_def(struct_id(tcx, adt.did()))?)),
+        struct_ty_with_args(tcx, t, adt, args, StructIdentity::LocalInstance(key), visiting)
+            .and_then(|sty| match sty {
+                ir::Ty::Struct(sty) => {
+                    Ok(ir::Ty::Struct(sty.with_instance_def(struct_id(tcx, adt.did()))?))
+                }
                 _ => Err(format!("struct instantiation {t:?} is not a struct")),
-            },
-        )
+            })
     } else {
         let id = ir::synthetic_struct_id(&key);
         let def = enum_id(tcx, adt.did());
@@ -1459,12 +1464,15 @@ pub(super) fn handle_pointee_ty<'tcx>(
     ty_in(tcx, t, visiting)
 }
 
-/// Identity source for a lowered [`ir::StructTy`]: either a crate-local
-/// nominal struct keyed by [`struct_id`], or a synthetic non-local struct
-/// keyed by its canonical pre-hash string
+/// Identity source for a lowered [`ir::StructTy`]: a non-generic crate-local
+/// nominal struct keyed by [`struct_id`], a concrete instantiation of a
+/// generic crate-local struct keyed by its canonical pre-hash string
+/// ([`ir::StructTy::try_new_synthetic_ptr_or_ref`]), or a non-local synthetic
+/// struct keyed by its canonical pre-hash string
 /// ([`ir::StructTy::try_new_synthetic`]).
 pub(super) enum StructIdentity {
     Local(u32),
+    LocalInstance(String),
     Synthetic(String),
 }
 
@@ -1500,10 +1508,12 @@ pub(super) fn struct_ty<'tcx>(
 /// Admission refuses structs whose values carry behavior or invariants the
 /// model lacks: a `Drop` impl, unsafe fields, interior mutability (`!Freeze`),
 /// `packed`, `simd`, or `scalable` representations, uninhabited layouts, and
-/// open recursive back edges inside synthetic structs. Crate-local structs
-/// admit owned-data fields or 1-level borrowed reference / raw-pointer fields
-/// (checked by [`ir::StructTy::try_new_ptr_or_ref`] and
-/// [`ir::Ty::is_supported_v2_local`]), while synthetic structs refuse
+/// open recursive back edges inside synthetic structs. Crate-local structs and
+/// their concrete generic instantiations admit owned-data fields or 1-level
+/// borrowed reference / raw-pointer fields (checked by
+/// [`ir::StructTy::try_new_ptr_or_ref`] /
+/// [`ir::StructTy::try_new_synthetic_ptr_or_ref`] and
+/// [`ir::Ty::is_supported_v2_local`]), while non-local synthetic structs refuse
 /// reference and raw-pointer fields outright. Each field's model layout must
 /// agree with `rustc`'s layout of the field type. Note: opt-in Profile v3 Tree
 /// Borrows capture (`AliasingMode::TreeBorrowsV3`) still keeps `impl Drop` and
@@ -1549,19 +1559,23 @@ pub(super) fn struct_ty_with_args<'tcx>(
     if offsets.len() != variant.fields.len() {
         return Err(format!("struct layout field count disagrees with {t:?}"));
     }
-    let is_synthetic = matches!(identity, StructIdentity::Synthetic(_));
+    let is_synthetic =
+        matches!(identity, StructIdentity::LocalInstance(_) | StructIdentity::Synthetic(_));
+    let refuse_ptr_or_ref = matches!(identity, StructIdentity::Synthetic(_));
     let mut fields = Vec::with_capacity(offsets.len());
     let mut field_offsets = Vec::with_capacity(offsets.len());
     for (index, field) in variant.fields.iter_enumerated() {
         let field_raw = tcx
             .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
             .map_err(|_| format!("unnormalizable field {index:?} in {t:?}"))?;
-        // For synthetic non-local structs (`core::ops::Range*`), refuse any
+        // For non-local synthetic structs (`core::ops::Range*`), refuse any
         // reference or raw pointer in the field's own type before translating.
-        // Crate-local structs admit borrowed references and raw pointers
-        // checked by `ir::StructTy::try_new_ptr_or_ref` and
+        // Crate-local structs (and their concrete generic instantiations) admit
+        // 1-level borrowed references and raw pointers checked by
+        // `ir::StructTy::try_new_ptr_or_ref` /
+        // `ir::StructTy::try_new_synthetic_ptr_or_ref` and
         // `is_supported_v2_local`.
-        if is_synthetic
+        if refuse_ptr_or_ref
             && field_raw.walk().any(|arg| {
                 arg.as_type()
                     .is_some_and(|inner| matches!(inner.kind(), ty::Ref(..) | ty::RawPtr(..)))
@@ -1605,6 +1619,9 @@ pub(super) fn struct_ty_with_args<'tcx>(
     let sty = match identity {
         StructIdentity::Local(id) => {
             ir::StructTy::try_new_ptr_or_ref(id, size, align_log2, field_offsets, fields)
+        }
+        StructIdentity::LocalInstance(key) => {
+            ir::StructTy::try_new_synthetic_ptr_or_ref(key, size, align_log2, field_offsets, fields)
         }
         StructIdentity::Synthetic(key) => {
             ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)

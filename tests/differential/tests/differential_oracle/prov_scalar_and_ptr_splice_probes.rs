@@ -597,58 +597,7 @@ pub(super) fn u32_alloc(alloc_id: u64, val: u32) -> LeanAllocation {
 }
 
 pub(super) fn render_lean_query_literal(q: &LeanQuery) -> String {
-    let render_ptr = |p: LeanPtrVal| -> String {
-        let aid = p.alloc_id.map_or_else(|| "none".to_owned(), |id| format!("(some {id})"));
-        format!(
-            "({{ allocId := {aid}, offsetBytes := UInt64.ofNat {}, width := {} }} : PtrVal)",
-            p.offset_bytes,
-            width_str(p.width).0,
-        )
-    };
-    let args = q
-        .args
-        .iter()
-        .map(|v| match v {
-            LeanVal::Bool(b) => format!("(Val.bool {b})"),
-            LeanVal::Scalar(s) => format!(
-                "(Val.scalar ({{ width := {}, signed := {}, bits := BitVec.ofNat 128 {} }} : ScalarVal))",
-                width_str(s.width).0,
-                s.signed,
-                s.bits
-            ),
-            LeanVal::Ptr(p) => format!("(Val.ptr {})", render_ptr(*p)),
-            LeanVal::SlicePtr { ptr, len } => {
-                format!("(Val.slicePtr {} (UInt64.ofNat {len}))", render_ptr(*ptr))
-            }
-            other => panic!("unexpected LeanVal in batch renderer: {other:?}"),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let allocs = q
-        .caller_mem
-        .iter()
-        .map(|a| {
-            let bytes = a
-                .bytes
-                .iter()
-                .map(|b| match b {
-                    LeanAllocByte::Uninit => "AllocByte.uninit".to_owned(),
-                    LeanAllocByte::Init { byte, prov } => {
-                        let p = prov.map_or_else(|| "none".to_owned(), |id| format!("(some {id})"));
-                        format!("(AllocByte.init (UInt8.ofNat {byte}) {p})")
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let muts = if a.mutability == LeanMutability::Mut { ".mut" } else { ".shared" };
-            format!(
-                "({{ allocId := {}, alignLog2 := {}, mutability := {muts}, bytes := [{bytes}], live := {} }} : Allocation)",
-                a.alloc_id, a.align_log2, a.live
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("({{ args := [{args}], callerMem := ⟨[{allocs}]⟩ }} : Query)")
+    q.render_lean()
 }
 
 pub(super) fn mk_miri_case(

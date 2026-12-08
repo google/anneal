@@ -1790,3 +1790,140 @@ fn validate_constant_admits_heap_free_rec_adt_variant_and_refuses_heap_variant()
             .is_ok()
     );
 }
+
+#[test]
+fn generic_ptr_or_ref_struct_enforces_no_mix_and_identity() {
+    let u8_ty = u8_ty();
+    let ref_u8 = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
+    let mut_ref_u8 = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
+    let raw_u8 = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
+    let raw_mut_str = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Str) };
+    let nested_ref_u8 =
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(ref_u8.clone()) };
+    let nested_raw_u8 =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(raw_u8.clone()) };
+
+    // Empty synthetic key fails closed.
+    assert!(
+        StructTy::try_new_synthetic_ptr_or_ref(String::new(), 8, 3, vec![0], vec![ref_u8.clone()])
+            .is_err()
+    );
+    // Nested references and raw pointers to raw pointers fail closed.
+    assert!(
+        StructTy::try_new_synthetic_ptr_or_ref(
+            "anneal:struct-inst:v1:rust-path-v1::BadRef<u8>".into(),
+            8,
+            3,
+            vec![0],
+            vec![nested_ref_u8],
+        )
+        .is_err()
+    );
+    assert!(
+        StructTy::try_new_synthetic_ptr_or_ref(
+            "anneal:struct-inst:v1:rust-path-v1::BadRaw<u8>".into(),
+            8,
+            3,
+            vec![0],
+            vec![nested_raw_u8],
+        )
+        .is_err()
+    );
+
+    let ref_wrap = StructTy::try_new_synthetic_ptr_or_ref(
+        "anneal:struct-inst:v1:rust-path-v1::RefWrap<'_, u8>".into(),
+        8,
+        3,
+        vec![0],
+        vec![ref_u8.clone()],
+    )
+    .unwrap()
+    .with_instance_def(101)
+    .unwrap();
+    let mut_wrap = StructTy::try_new_synthetic_ptr_or_ref(
+        "anneal:struct-inst:v1:rust-path-v1::MutWrap<'_, u8>".into(),
+        8,
+        3,
+        vec![0],
+        vec![mut_ref_u8.clone()],
+    )
+    .unwrap()
+    .with_instance_def(102)
+    .unwrap();
+    let raw_wrap = StructTy::try_new_synthetic_ptr_or_ref(
+        "anneal:struct-inst:v1:rust-path-v1::RawWrap<u8>".into(),
+        8,
+        3,
+        vec![0],
+        vec![raw_u8.clone()],
+    )
+    .unwrap()
+    .with_instance_def(103)
+    .unwrap();
+    let raw_str_wrap = StructTy::try_new_synthetic_ptr_or_ref(
+        "anneal:struct-inst:v1:rust-path-v1::RawWrap<str>".into(),
+        16,
+        3,
+        vec![0],
+        vec![raw_mut_str],
+    )
+    .unwrap()
+    .with_instance_def(103)
+    .unwrap();
+    let mixed_struct = Ty::Struct(
+        StructTy::try_new_synthetic_ptr_or_ref(
+            "anneal:struct-inst:v1:rust-path-v1::Mixed<'_, u8>".into(),
+            16,
+            3,
+            vec![0, 8],
+            vec![ref_u8.clone(), raw_u8.clone()],
+        )
+        .unwrap(),
+    );
+
+    let ref_wrap_ty = Ty::Struct(ref_wrap.clone());
+    let mut_wrap_ty = Ty::Struct(mut_wrap);
+    let raw_wrap_ty = Ty::Struct(raw_wrap);
+    let raw_str_wrap_ty = Ty::Struct(raw_str_wrap);
+
+    assert!(ref_wrap_ty.is_ptr_or_ref_struct_v2());
+    assert!(ref_wrap_ty.is_supported_v2_local());
+    assert!(ref_wrap_ty.has_ref_v2());
+    assert!(!ref_wrap_ty.has_raw_ptr_v2());
+    assert!(!ref_wrap_ty.is_retag_noop());
+
+    assert!(mut_wrap_ty.is_ptr_or_ref_struct_v2());
+    assert!(mut_wrap_ty.is_supported_v2_local());
+    assert!(mut_wrap_ty.has_ref_v2());
+    assert!(!mut_wrap_ty.has_raw_ptr_v2());
+    assert!(!mut_wrap_ty.is_retag_noop());
+
+    assert!(raw_wrap_ty.is_ptr_or_ref_struct_v2());
+    assert!(raw_wrap_ty.is_supported_v2_local());
+    assert!(!raw_wrap_ty.has_ref_v2());
+    assert!(raw_wrap_ty.has_raw_ptr_v2());
+    assert!(raw_wrap_ty.is_retag_noop());
+
+    assert!(raw_str_wrap_ty.is_ptr_or_ref_struct_v2());
+    assert!(raw_str_wrap_ty.is_supported_v2_local());
+    assert!(!raw_str_wrap_ty.has_ref_v2());
+    assert!(raw_str_wrap_ty.has_raw_ptr_v2());
+
+    // Synthetic instantiation identity & definition tracking stay intact.
+    assert!(ref_wrap.is_synthetic());
+    let mut def_ids = BTreeSet::new();
+    ref_wrap_ty.collect_struct_ids(&mut def_ids);
+    assert_eq!(def_ids, BTreeSet::from([101]));
+    let mut synthetics = Vec::new();
+    ref_wrap_ty.collect_synthetic_structs(&mut synthetics);
+    assert_eq!(synthetics, vec![ref_wrap]);
+
+    // Ref-only and raw-pointer-only bodies succeed; every mixed combination
+    // fails closed.
+    assert!(validate_local_tys(&[u8_ty.clone(), ref_wrap_ty.clone(), mut_wrap_ty.clone()]).is_ok());
+    assert!(validate_local_tys(&[u8_ty.clone(), raw_wrap_ty.clone(), raw_str_wrap_ty]).is_ok());
+    assert!(validate_local_tys(&[u8_ty.clone(), mixed_struct]).is_err());
+    assert!(validate_local_tys(&[u8_ty.clone(), ref_wrap_ty.clone(), raw_u8]).is_err());
+    assert!(validate_local_tys(&[u8_ty.clone(), ref_u8, raw_wrap_ty.clone()]).is_err());
+    assert!(validate_local_tys(&[u8_ty, ref_wrap_ty, raw_wrap_ty]).is_err());
+}

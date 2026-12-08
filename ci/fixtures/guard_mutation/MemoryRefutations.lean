@@ -399,6 +399,15 @@ theorem refute_mem_v2_adt_raw_ptr_ty :
       .single⟩ [.struct_ ⟨91, 1, 0, [0]⟩ [.int .i8 false]]) = false :=
   ⟨rfl, rfl⟩
 
+/-- Guard `mem_v2_struct_has_raw_ptr`: `tyHasRawPtrV2` recurses into `.struct_`
+fields, so a struct carrying a raw pointer counts as holding a raw pointer for
+entry `nextAllocId` advancement and `bodyMixesRefsAndRawPtrsV2`. -/
+theorem refute_mem_v2_struct_has_raw_ptr :
+    tyHasRawPtrV2 (.struct_ ⟨911, 8, 3, [0]⟩ [.rawPtr .shared (.int .i8 false)]) =
+      true ∧
+    tyHasRawPtrV2 (.struct_ ⟨912, 1, 0, [0]⟩ [.int .i8 false]) = false :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `mem_v2_entry_adt_raw_ptr_val`: `maxValPtrAllocId` looks inside the
 payload of a payload enum value, so a dangling `some 7` pointer held by a
 variant is counted. -/

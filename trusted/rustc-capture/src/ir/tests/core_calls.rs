@@ -345,14 +345,15 @@ fn core_panic_ops_validate_diverging_signatures() {
     assert!(mut_str_ref_ty.is_sized());
     assert_eq!(mut_str_ref_ty.v2_layout(), Some((16, 3)));
     assert!(!mut_str_ref_ty.is_supported_v2_local());
-    // Raw `str` pointers of both mutabilities are admitted wide locals, but
-    // not struct fields (`Trusted.MirSemantics.isPtrOrRefStructFieldTyV2`).
+    // Raw `str` pointers of both mutabilities are admitted wide locals and
+    // raw-pointer struct fields
+    // (`Trusted.MirSemantics.isPtrOrRefStructFieldTyV2`).
     for raw_str_ptr_ty in [&const_str_ptr_ty, &mut_str_ptr_ty] {
         assert!(raw_str_ptr_ty.is_sized());
         assert_eq!(raw_str_ptr_ty.v2_layout(), Some((16, 3)));
         assert!(raw_str_ptr_ty.is_supported_v2_local());
         assert!(raw_str_ptr_ty.is_profile_v2());
-        assert!(!raw_str_ptr_ty.is_ptr_or_ref_struct_field_v2());
+        assert!(raw_str_ptr_ty.is_ptr_or_ref_struct_field_v2());
     }
 
     // `check_unary_types` for `UnOp::PtrMetadata` across shared/mut `&str`,

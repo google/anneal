@@ -334,3 +334,50 @@ pub fn selected(x: u32) -> i32 {
 }
 """
 expected_baseline_diagnostic = "unsupported cast Transmute"
+
+[[guards]]
+guard_id = "extract_ir_struct_has_ref_v2"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Ty::has_ref_v2 recurses into Struct fields so ref-field structs trigger the Profile v2 no-mix gate"
+anchor = "            Self::Struct(sty) => sty.fields().iter().any(Self::has_ref_v2),"
+replacement = "            Self::Struct(_) => false,"
+unit_test_name = "ir::tests::types_layout::generic_ptr_or_ref_struct_enforces_no_mix_and_identity"
+
+[[guards]]
+guard_id = "extract_ir_struct_has_raw_ptr_v2"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Ty::has_raw_ptr_v2 recurses into Struct fields so raw-pointer-field structs trigger the Profile v2 no-mix gate"
+anchor = "            Self::Struct(sty) => sty.fields().iter().any(Self::has_raw_ptr_v2),"
+replacement = "            Self::Struct(_) => false,"
+unit_test_name = "ir::tests::types_layout::generic_ptr_or_ref_struct_enforces_no_mix_and_identity"
+
+[[guards]]
+guard_id = "extract_ir_synthetic_ptr_or_ref_non_empty_key"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "StructTy::try_new_synthetic_ptr_or_ref rejects an empty canonical pre-hash key"
+anchor = """
+    pub fn try_new_synthetic_ptr_or_ref(
+        key: String,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        if key.is_empty() {
+            return Err("synthetic struct key must be non-empty".into());
+        }"""
+replacement = """
+    pub fn try_new_synthetic_ptr_or_ref(
+        key: String,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        if false && key.is_empty() {
+            return Err("synthetic struct key must be non-empty".into());
+        }"""
+unit_test_name = "ir::tests::types_layout::generic_ptr_or_ref_struct_enforces_no_mix_and_identity"

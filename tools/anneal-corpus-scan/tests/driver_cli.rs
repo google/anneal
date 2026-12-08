@@ -321,6 +321,15 @@ pub struct WithDrop(u8);
 impl Drop for WithDrop { fn drop(&mut self) {} }
 pub struct WithCell(Cell<u8>);
 pub struct WithRef<'a>(&'a u8);
+pub struct WithMutRef<'a>(&'a mut u8);
+pub struct WithRawPtr(*const u8, *mut u16);
+pub struct GenRef<'a, T: ?Sized>(&'a T);
+pub struct GenMutRef<'a, T: ?Sized>(&'a mut T);
+pub struct GenRawPtr<T: ?Sized>(*mut T);
+pub struct NestedRef<'a>(&'a &'a u8);
+pub struct RawPtrPtr(*const *const u8);
+pub struct RefVec<'a>(&'a u8, Vec<u8>);
+pub struct MixedStruct<'a>(&'a u8, *const u8);
 pub struct MutA(Box<MutB>);
 pub struct MutB(Box<MutA>);
 #[repr(u8)] #[derive(Copy, Clone)] pub enum Tag { A = 0, B = 1 }
@@ -375,7 +384,21 @@ pub fn bad_u32_range(r: Range<u32>) -> Range<u32> { r }
 pub fn bad_full_range(r: RangeFull) -> RangeFull { r }
 pub fn bad_inc_range(r: RangeInclusive<usize>) -> RangeInclusive<usize> { r }
 pub fn bad_packed(p: Packed) -> Packed { p } pub fn bad_drop(d: WithDrop) -> WithDrop { d }
-pub fn bad_cell(c: WithCell) -> WithCell { c } pub fn bad_ref_field<'a>(r: WithRef<'a>) -> WithRef<'a> { r }
+pub fn bad_cell(c: WithCell) -> WithCell { c }
+pub fn ok_ref_field<'a>(r: WithRef<'a>) -> WithRef<'a> { r }
+pub fn ok_mut_ref_field<'a>(r: WithMutRef<'a>) -> WithMutRef<'a> { r }
+pub fn ok_raw_ptr_field(p: WithRawPtr) -> WithRawPtr { p }
+pub fn ok_generic_ref_struct<'a>(r: GenRef<'a, u8>) -> u8 { *r.0 }
+pub fn ok_generic_mut_ref_struct<'a>(r: GenMutRef<'a, u8>) -> u8 { *r.0 = 1; *r.0 }
+pub fn ok_generic_raw_ptr_struct(p: GenRawPtr<str>) -> GenRawPtr<str> { p }
+pub fn ok_arr_ref_struct<'a>(a: [WithRef<'a>; 2]) -> u8 { *a[0].0 }
+pub fn bad_nested_ref_field<'a>(r: NestedRef<'a>) -> u8 { **r.0 }
+pub fn bad_raw_ptr_ptr_field(p: RawPtrPtr) -> RawPtrPtr { p }
+pub fn bad_ref_vec_struct<'a>(r: RefVec<'a>) -> u8 { *r.0 }
+pub fn bad_mixed_struct<'a>(m: MixedStruct<'a>) -> u8 { *m.0 }
+pub fn bad_ref_struct_plus_raw_ptr<'a>(r: WithRef<'a>, p: *const u8) -> (*const u8, u8) { (p, *r.0) }
+pub fn bad_raw_struct_plus_ref<'a>(p: WithRawPtr, r: &'a u8) -> (*const u8, u8) { (p.0, *r) }
+pub fn bad_ref_to_ref_struct<'a>(r: &'a WithRef<'a>) -> u8 { *r.0 }
 pub fn bad_mut_rec(a: MutA) -> MutA { a } pub fn bad_mixed(r: &u8, p: *const u8) -> (*const u8, u8) { (p, *r) }
 pub fn bad_nested_ref<'a>(x: &'a mut &'a u8) -> u8 { **x } pub fn bad_sig_nested_ref<'a>(y: &'a &'a u8) -> u8 { **y }
 pub fn bad_ret_nested_ref() -> &'static &'static u8 { const R: &u8 = &1; &R }
@@ -444,6 +467,13 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "deep_float_struct_ref",
         "ok_float_tuple_ref",
         "ok_float_slice_len",
+        "ok_ref_field",
+        "ok_mut_ref_field",
+        "ok_raw_ptr_field",
+        "ok_generic_ref_struct",
+        "ok_generic_mut_ref_struct",
+        "ok_generic_raw_ptr_struct",
+        "ok_arr_ref_struct",
     ] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
     }
@@ -476,7 +506,9 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
                 "bad_packed",
                 "bad_drop",
                 "bad_cell",
-                "bad_ref_field",
+                "bad_nested_ref_field",
+                "bad_raw_ptr_ptr_field",
+                "bad_ref_vec_struct",
                 "bad_mut_rec",
                 "bad_slice_pair_pat",
                 "bad_huge_struct",
@@ -493,6 +525,10 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
                 "bad_deep_box_ptr",
                 "bad_opt_ref_ref",
                 "bad_mixed",
+                "bad_mixed_struct",
+                "bad_ref_struct_plus_raw_ptr",
+                "bad_raw_struct_plus_ref",
+                "bad_ref_to_ref_struct",
                 "bad_nested_ref",
                 "bad_sig_nested_ref",
                 "bad_ret_nested_ref",

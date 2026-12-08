@@ -141,10 +141,68 @@ fn captures_drop_of_generic_struct_instantiation() {
     assert!(lean.contains("TerminatorKind.drop"), "{lean}");
 }
 
+/// Generic crate-local structs carrying `&T`, `&mut T`, `*const T`, and
+/// `*mut T` fields (including `?Sized` slice/`str` pointees and wrapper
+/// instantiations such as `Wrap<&u8>` / `Wrap<*mut str>`) capture cleanly in
+/// ref-only and raw-pointer-only bodies, keyed by their canonical
+/// region-erased instantiation.
+#[test]
+fn captures_generic_structs_with_ref_mut_ref_and_raw_ptr_fields() {
+    let ref_fixture = Capture::new(
+        "pub struct RefPtr<'a, T: ?Sized, I> { pub r: &'a T, pub inv: I }\n\
+         pub struct MutPtr<'a, T: ?Sized, I> { pub r: &'a mut T, pub inv: I }\n\
+         pub struct Wrap<T>(pub T);\n\
+         pub fn selected<'a>(a: RefPtr<'a, u8, ()>, b: MutPtr<'a, u8, ()>, s: RefPtr<'a, [u8], u8>, t: Wrap<&'a str>) -> u8 {\n\
+             *b.r = (*a.r).wrapping_add(s.inv);\n\
+             let n = if s.r.is_empty() { 0 } else { s.r[0] };\n\
+             (*b.r).wrapping_add(n).wrapping_add(t.0.as_bytes().len() as u8)\n\
+         }\n",
+    );
+    let ref_out = ref_fixture.run("--select=selected");
+    assert!(
+        ref_out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&ref_out.stdout),
+        String::from_utf8_lossy(&ref_out.stderr)
+    );
+    let ref_manifest = ref_fixture.manifest();
+    let ref_tys = local_tys(&ref_manifest, "::selected");
+    assert_eq!(ref_tys[1]["kind"], "struct", "{ref_tys:?}");
+    assert_eq!(ref_tys[2]["kind"], "struct", "{ref_tys:?}");
+    assert_eq!(ref_tys[3]["kind"], "struct", "{ref_tys:?}");
+    assert_eq!(ref_tys[4]["kind"], "struct", "{ref_tys:?}");
+    assert_ne!(ref_tys[1]["layout"]["id"], ref_tys[3]["layout"]["id"]);
+
+    let raw_fixture = Capture::new(
+        "pub struct RawPtr<T: ?Sized, I> { pub ptr: *mut T, pub inv: I }\n\
+         pub struct ConstWrap<T: ?Sized> { pub ptr: *const T }\n\
+         pub unsafe fn selected(a: RawPtr<u8, ()>, b: RawPtr<str, ()>, c: ConstWrap<[u8]>) -> bool {\n\
+             unsafe { *a.ptr = 7; }\n\
+             let _ = b;\n\
+             let p: *const u8 = c.ptr as *const u8;\n\
+             !p.is_null()\n\
+         }\n",
+    );
+    let raw_out = raw_fixture.run("--select=selected");
+    assert!(
+        raw_out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&raw_out.stdout),
+        String::from_utf8_lossy(&raw_out.stderr)
+    );
+    let raw_manifest = raw_fixture.manifest();
+    let raw_tys = local_tys(&raw_manifest, "::selected");
+    assert_eq!(raw_tys[1]["kind"], "struct", "{raw_tys:?}");
+    assert_eq!(raw_tys[2]["kind"], "struct", "{raw_tys:?}");
+    assert_eq!(raw_tys[3]["kind"], "struct", "{raw_tys:?}");
+    assert_ne!(raw_tys[1]["layout"]["id"], raw_tys[2]["layout"]["id"]);
+}
+
 /// What generic instantiation capture refuses: const arguments, bounds other
 /// than `Sized`, `Drop` impls, recursion or nesting through the definition,
-/// reference fields in a generic struct, packed representations, non-`Freeze`
-/// or unsupported payloads, distinct definitions that print the same path,
+/// nested `&&T` / mixed ref+raw-ptr / ref+heap fields or references to
+/// ref-carrying generic structs, packed representations, non-`Freeze` or
+/// unsupported payloads, distinct definitions that print the same path,
 /// definitions under a module named like a loaded crate, and (in whole-crate
 /// scope) a generic definition itself.
 #[test]
@@ -187,11 +245,46 @@ fn refuses_unmodeled_generic_local_adts() {
             "recursive generic enum types are unsupported",
         ),
         (
-            "struct-ref-field",
+            "generic-struct-nested-ref-field",
             "--select=selected",
-            "pub struct R<'a, T> { pub r: &'a T }\n\
-             pub fn selected(r: R<'_, u8>) -> u8 { *r.r }\n",
-            "contains a reference or raw pointer",
+            "pub struct R<'a, T> { pub r: &'a &'a T }\n\
+             pub fn selected(r: R<'_, u8>) -> u8 { **r.r }\n",
+            "outside the Profile v2 owned data fragment",
+        ),
+        (
+            "generic-struct-mixed-ref-raw-field",
+            "--select=selected",
+            "pub struct M<'a, T> { pub r: &'a T, pub p: *const T }\n\
+             pub fn selected(m: M<'_, u8>) -> bool { *m.r == 0 && m.p.is_null() }\n",
+            "body mixes reference and raw-pointer locals",
+        ),
+        (
+            "generic-struct-raw-field-mixed-with-ref-arg",
+            "--select=selected",
+            "pub struct Raw<T> { pub p: *const T }\n\
+             pub fn selected<'a>(r: &'a u8, p: Raw<u8>) -> bool { *r == 0 && p.p.is_null() }\n",
+            "body mixes reference and raw-pointer locals",
+        ),
+        (
+            "generic-struct-ref-field-mixed-with-raw-arg",
+            "--select=selected",
+            "pub struct Ref<'a, T> { pub r: &'a T }\n\
+             pub fn selected<'a>(r: Ref<'a, u8>, p: *const u8) -> bool { *r.r == 0 && p.is_null() }\n",
+            "body mixes reference and raw-pointer locals",
+        ),
+        (
+            "generic-struct-ref-and-vec",
+            "--select=selected",
+            "pub struct Bad<'a, T> { pub r: &'a T, pub v: Vec<T> }\n\
+             pub fn selected(b: Bad<'_, u8>) -> u8 { *b.r }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "ref-to-generic-ref-struct",
+            "--select=selected",
+            "pub struct Ref<'a, T> { pub r: &'a T }\n\
+             pub fn selected<'a>(r: &'a Ref<'a, u8>) -> u8 { *r.r }\n",
+            "outside the Profile v2 type fragment",
         ),
         (
             "packed",

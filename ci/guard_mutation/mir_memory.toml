@@ -728,6 +728,23 @@ sanity_module = "MemorySanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "mem_v2_struct_has_raw_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "tyHasRawPtrV2 recurses into struct fields so raw-pointer-field structs cannot sneak past bodyMixesRefsAndRawPtrsV2"
+anchor = """
+    | .struct_ _ fs | .adtEnum _ fs => tyListHasRawPtrV2 fs
+"""
+replacement = """
+    | .struct_ _ _ => false
+    | .adtEnum _ fs => tyListHasRawPtrV2 fs
+"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_struct_has_raw_ptr"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "mem_v2_entry_adt_raw_ptr_val"
 target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
 target_module = "Trusted/MirSemantics/Memory"
