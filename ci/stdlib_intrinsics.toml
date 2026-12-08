@@ -502,6 +502,114 @@ params = [
 ]
 
 [[intrinsics]]
+id = "ptr_read"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrRead"
+rust_variant = "PtrRead"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::read",
+  "core::ptr::const_ptr::<impl *const T>::read",
+  "core::ptr::mut_ptr::<impl *mut T>::read",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Bitwise raw-pointer load via read_via_copy."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_write"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrWrite"
+rust_variant = "PtrWrite"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::write",
+  "core::ptr::mut_ptr::<impl *mut T>::write",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Raw-pointer store without dropping old pointee."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_copy"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrCopy"
+rust_variant = "PtrCopy"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::copy",
+  "core::ptr::const_ptr::<impl *const T>::copy_to",
+  "core::ptr::mut_ptr::<impl *mut T>::copy_to",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Direct memmove intrinsic allowing overlapping spans."
+params = [
+  { name = "src_mutability", kind = "mutability" },
+  { name = "elem", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_copy_from"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrCopyFrom"
+rust_variant = "PtrCopyFrom"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::mut_ptr::<impl *mut T>::copy_from",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Direct memmove intrinsic (dst, src, count) allowing overlap."
+params = [
+  { name = "elem", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_swap"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrSwap"
+rust_variant = "PtrSwap"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::swap",
+  "core::ptr::mut_ptr::<impl *mut T>::swap",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Untyped raw-pointer byte swap allowing overlapping spans."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
 id = "mem_replace"
 tier = "tier2_intrinsic"
 status = "implemented"
@@ -995,7 +1103,7 @@ tier1_ineligible_reason = "Projects Unique<T> heap allocation to shared ref."
 params = []
 
 # ---------------------------------------------------------------------------
-# Planned Tier-2 Compiler & Raw-Memory Intrinsics (13 future train entries)
+# Planned Tier-2 Compiler & Raw-Memory Intrinsics (10 future train entries)
 # ---------------------------------------------------------------------------
 
 [[intrinsics]]
@@ -1040,42 +1148,6 @@ tier1_ineligible_reason = "Backward pointer arithmetic via intrinsics::offset."
 params = [
   { name = "mutability", kind = "mutability" },
   { name = "pointee", kind = "ty" },
-]
-
-[[intrinsics]]
-id = "ptr_read"
-tier = "tier2_intrinsic"
-status = "planned"
-category = "raw_ptr"
-lean_ctor = "ptrRead"
-rust_variant = "PtrRead"
-rust_style = "struct"
-taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
-rust_paths = ["core::ptr::read"]
-can_panic = false
-diverges = false
-requires_unsafe = true
-tier1_ineligible_reason = "Bitwise raw-pointer load via read_via_copy."
-params = [
-  { name = "ty", kind = "ty" },
-]
-
-[[intrinsics]]
-id = "ptr_write"
-tier = "tier2_intrinsic"
-status = "planned"
-category = "raw_ptr"
-lean_ctor = "ptrWrite"
-rust_variant = "PtrWrite"
-rust_style = "struct"
-taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
-rust_paths = ["core::ptr::write"]
-can_panic = false
-diverges = false
-requires_unsafe = true
-tier1_ineligible_reason = "Raw-pointer store without dropping old pointee."
-params = [
-  { name = "ty", kind = "ty" },
 ]
 
 [[intrinsics]]
@@ -1265,7 +1337,7 @@ params = [
 ]
 
 # ---------------------------------------------------------------------------
-# Explicit Exclusion Ledger (46 remaining live CoreCallOps: 41 + 46 = 87/87)
+# Explicit Exclusion Ledger (remaining live CoreCallOps)
 # ---------------------------------------------------------------------------
 
 [[excluded]]

@@ -325,6 +325,19 @@ signature, and any mismatch is `.unsupported`.
   > valid for reads/writes."
   > "`src` must be [valid] for reads."
   > "`src` must point to a properly initialized value of type `T`."
+- `.ptrRead`: aligned bitwise load (`core::ptr::read`, `<*const T>::read`,
+  `<*mut T>::read`, `library/core/src/ptr/mod.rs:41-44,1587-1598,1694-1735`,
+  `const_ptr.rs:1166-1171`, `mut_ptr.rs:1258-1263`, same pin). Reads
+  `lay.size` bytes at alignment `lay.alignLog2`, fails closed with
+  `.unsupported` if any read byte carries pointer provenance (`anyByteHasProv`),
+  and decodes a valid `ty` value (faulting `.undefined` on null, unaligned,
+  dead, out-of-bounds, uninitialized, or invalid bit patterns); for ZSTs,
+  requires proper alignment via `checkZeroByteCopyPtr` (allowing aligned null
+  pointers per `mod.rs:41,1591,1598,1731`) before decoding `[]`:
+
+  > "`src` must be [valid] for reads or `T` must be a ZST."
+  > "`src` must be properly aligned."
+  > "Note that even if `T` has size `0`, the pointer must be properly aligned."
 - `.usizeUncheckedSub`: UB exactly when `rhs > lhs`, which is the
   precondition of `usize::unchecked_sub`
   (`library/core/src/num/uint_macros.rs:1139-1146`, same pin):
@@ -683,6 +696,37 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
                 | .ok (some v) => .ok v
                 | .ok none => .error .undefined
                 | .error k => .error k
+  | .ptrRead reqMut ty, [(.rawPtr argMut argPt, .ptr p)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq ty argPt ||
+        !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        !isSupportedV2PointeeTy ty || !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match layoutOfTyV2 ty with
+      | none => .error .unsupported
+      | some lay =>
+        if Nat.beq lay.size 0 then
+          match checkZeroByteCopyPtr m false lay.alignLog2 p with
+          | .error k => .error k
+          | .ok () =>
+            match decodeValV2 profileV2TargetEndian ty [] with
+            | .ok (some v) => .ok v
+            | .ok none => .error .undefined
+            | .error k => .error k
+        else
+          match p.allocId with
+          | none => .error .undefined
+          | some aid =>
+            match readBytes m ⟨aid, p.offsetBytes.toNat⟩ lay.size lay.alignLog2 with
+            | .error k => .error k
+            | .ok readBs =>
+              if anyByteHasProv readBs then
+                .error .unsupported
+              else
+                match decodeValV2 profileV2TargetEndian ty readBs with
+                | .ok (some v) => .ok v
+                | .ok none => .error .undefined
+                | .error k => .error k
   | .usizeUncheckedSub,
       [(.int .isize false, .scalar lSv), (.int .isize false, .scalar rSv)] =>
     if !MirTy.beq dstTy (.int .isize false) then
@@ -911,7 +955,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .ptrCast _
   | .nonNullNewUnchecked _
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _ | .ptrRead _ _
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _
   | .partialEqNe _ =>
@@ -933,7 +977,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memReplace _ | .memSwap _
   | .ptrWriteUnaligned _
-  | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .optionIsSome _
+  | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .ptrWrite _
+  | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .optionIsSome _
   | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _

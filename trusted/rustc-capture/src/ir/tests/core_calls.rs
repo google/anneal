@@ -2282,3 +2282,138 @@ fn raw_ptr_core_calls_enforce_move_definitely_disjoint() {
         .is_ok()
     );
 }
+
+#[test]
+fn ptr_read_write_copy_swap_ir_validation_and_move_disjoint() {
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let raw_const_u32 =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty.clone()) };
+    let raw_mut_u32 =
+        Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u32_ty.clone()) };
+    let raw_const_u8 =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
+    let raw_mut_u8 =
+        Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
+
+    let mk_body = |local_tys: Vec<Ty>, op: CoreCallOp, args: Vec<Operand>| {
+        Body::try_new(
+            local_tys.len() - 1,
+            local_tys,
+            vec![
+                Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args,
+                        dst: Place { local: 0, projection: Vec::new() },
+                        target: Some(1),
+                        unwind: UnwindAction::Continue,
+                    },
+                },
+                Block { statements: Vec::new(), terminator: Terminator::Ret },
+            ],
+            "demo::ptr_rw_copy_swap".into(),
+        )
+    };
+
+    // Valid signatures for all five ops.
+    assert!(
+        mk_body(
+            vec![u32_ty.clone(), raw_const_u32.clone()],
+            CoreCallOp::PtrRead { mutability: Mutability::Shared, ty: u32_ty.clone() },
+            vec![Operand::Copy { local: 1 }],
+        )
+        .is_ok()
+    );
+    assert!(
+        mk_body(
+            vec![u32_ty.clone(), raw_mut_u32.clone()],
+            CoreCallOp::PtrRead { mutability: Mutability::Mut, ty: u32_ty.clone() },
+            vec![Operand::Copy { local: 1 }],
+        )
+        .is_ok()
+    );
+    assert!(
+        mk_body(
+            vec![Ty::Unit, raw_mut_u32.clone(), u32_ty.clone()],
+            CoreCallOp::PtrWrite { ty: u32_ty.clone() },
+            vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }],
+        )
+        .is_ok()
+    );
+    assert!(
+        mk_body(
+            vec![Ty::Unit, raw_const_u32.clone(), raw_mut_u32.clone(), usize_ty.clone()],
+            CoreCallOp::PtrCopy {
+                src_mutability: Mutability::Shared,
+                elem: u32_ty.clone(),
+            },
+            vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }, Operand::Copy { local: 3 }],
+        )
+        .is_ok()
+    );
+    assert!(
+        mk_body(
+            vec![Ty::Unit, raw_mut_u32.clone(), raw_const_u32.clone(), usize_ty.clone()],
+            CoreCallOp::PtrCopyFrom { elem: u32_ty.clone() },
+            vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }, Operand::Copy { local: 3 }],
+        )
+        .is_ok()
+    );
+    assert!(
+        mk_body(
+            vec![Ty::Unit, raw_mut_u32.clone(), raw_mut_u32.clone()],
+            CoreCallOp::PtrSwap { ty: u32_ty.clone() },
+            vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }],
+        )
+        .is_ok()
+    );
+
+    // Reject mutability / return / pointee mismatches fail-closed.
+    assert!(
+        mk_body(
+            vec![Ty::Unit, raw_const_u32.clone(), u32_ty.clone()],
+            CoreCallOp::PtrWrite { ty: u32_ty.clone() },
+            vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }],
+        )
+        .is_err()
+    );
+    assert!(
+        mk_body(
+            vec![u8_ty.clone(), raw_const_u32.clone()],
+            CoreCallOp::PtrRead { mutability: Mutability::Shared, ty: u32_ty.clone() },
+            vec![Operand::Copy { local: 1 }],
+        )
+        .is_err()
+    );
+    assert!(
+        mk_body(
+            vec![Ty::Unit, raw_const_u32.clone(), raw_const_u32.clone(), usize_ty.clone()],
+            CoreCallOp::PtrCopy {
+                src_mutability: Mutability::Shared,
+                elem: u32_ty.clone(),
+            },
+            vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }, Operand::Copy { local: 3 }],
+        )
+        .is_err()
+    );
+    assert!(
+        mk_body(
+            vec![Ty::Unit, raw_const_u8, raw_mut_u8],
+            CoreCallOp::PtrSwap { ty: u8_ty },
+            vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }],
+        )
+        .is_err()
+    );
+
+    // Reject duplicate Move operands via `check_move_definitely_disjoint`.
+    let err_dup = mk_body(
+        vec![Ty::Unit, raw_mut_u32],
+        CoreCallOp::PtrSwap { ty: u32_ty },
+        vec![Operand::Move { local: 1 }, Operand::Move { local: 1 }],
+    )
+    .unwrap_err();
+    assert!(err_dup.contains("duplicate Move operand"), "{err_dup}");
+}

@@ -371,6 +371,27 @@ fn core_call_supported<'tcx>(
             (pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
                 .then_some((SC, false))
         }
+        "core::ptr::read"
+        | "core::ptr::const_ptr::<impl *const T>::read"
+        | "core::ptr::mut_ptr::<impl *mut T>::read"
+        | "core::ptr::write"
+        | "core::ptr::mut_ptr::<impl *mut T>::write"
+        | "core::ptr::copy"
+        | "core::ptr::const_ptr::<impl *const T>::copy_to"
+        | "core::ptr::mut_ptr::<impl *mut T>::copy_to"
+        | "core::ptr::mut_ptr::<impl *mut T>::copy_from"
+        | "core::ptr::swap"
+        | "core::ptr::mut_ptr::<impl *mut T>::swap" => {
+            let pt = ta(0)?;
+            let sized = tcx
+                .layout_of(tenv.as_query_input(pt))
+                .is_ok_and(|l| !l.is_unsized() && usize::try_from(l.size.bytes()).is_ok());
+            (sized
+                && !classify::has_ty_blockers(tcx, Ty::new_imm_ptr(tcx, pt))
+                && (is_sized_no_ref(tcx, pt, 0)
+                    || walker::is_const_plain_data(tcx, pt, &mut Vec::new(), 0)))
+            .then_some((SC, true))
+        }
         "core::ptr::const_ptr::<impl *const T>::cast"
         | "core::ptr::mut_ptr::<impl *mut T>::cast" => {
             let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };

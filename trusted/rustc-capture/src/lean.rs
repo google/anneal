@@ -845,6 +845,31 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             "(Trusted.MirAst.CoreCallOp.ptrCopyFromNonoverlapping {})",
             ty_at(tys, elem, indent)
         ),
+        CoreCallOp::PtrRead { mutability, ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrRead Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::PtrWrite { ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrWrite {})",
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::PtrCopy {
+            src_mutability,
+            elem,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrCopy Trusted.MirAst.Mutability.{} {})",
+            src_mutability.lean_name(),
+            ty_at(tys, elem, indent)
+        ),
+        CoreCallOp::PtrCopyFrom { elem } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrCopyFrom {})",
+            ty_at(tys, elem, indent)
+        ),
+        CoreCallOp::PtrSwap { ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrSwap {})",
+            ty_at(tys, ty, indent)
+        ),
         CoreCallOp::SliceIndexRange { mutability, elem } => format!(
             "(Trusted.MirAst.CoreCallOp.sliceIndexRange Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),

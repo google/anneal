@@ -514,6 +514,8 @@ mod ptr_null_and_slice_from_raw_parts_probes;
 mod ptr_or_ref_struct_probes;
 #[path = "differential_oracle/ptr_read_unaligned_ctfe_litmus.rs"]
 mod ptr_read_unaligned_ctfe_litmus;
+#[path = "differential_oracle/ptr_rw_copy_swap_probes.rs"]
+mod ptr_rw_copy_swap_probes;
 #[path = "differential_oracle/raw_str_ptr_probes.rs"]
 mod raw_str_ptr_probes;
 #[path = "differential_oracle/ref_int_ord_cmp_probes.rs"]

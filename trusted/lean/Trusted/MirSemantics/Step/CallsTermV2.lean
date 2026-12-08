@@ -77,7 +77,8 @@ the operands are evaluated:
 - For raw-pointer core calls (`.ptrIsNull`, `.ptrNull`,
   `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrReadUnaligned`,
   `.ptrWriteUnaligned`, `.ptrCopyNonoverlapping`,
-  `.ptrCopyFromNonoverlapping`, `.nonNullNewUnchecked`, `.ptrCast`), which are
+  `.ptrCopyFromNonoverlapping`, `.ptrRead`, `.ptrWrite`, `.ptrCopy`,
+  `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`, `.ptrCast`), which are
   regular Rust functions
   (`InstanceKind::Item`) where upstream Miri unconditionally writes uninit
   and installs a `Mutable` protector on an `.indirect` destination in
@@ -101,6 +102,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrRead _ _ | .ptrWrite _ | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
     moveDefinitelyDisjoint args dst &&

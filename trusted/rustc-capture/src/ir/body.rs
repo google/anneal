@@ -2096,6 +2096,76 @@ impl Body {
                             && elem.is_supported_v2_pointee()
                             && *count_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::PtrRead { mutability, ty },
+                            [Ty::RawPtr {
+                                mutability: arg_mut,
+                                pointee: arg_pt,
+                            }],
+                        ) if arg_mut == mutability
+                            && **arg_pt == *ty
+                            && ty.is_sized()
+                            && ty.is_supported_v2_pointee()
+                            && dst_ty == *ty => {}
+                        (
+                            CoreCallOp::PtrWrite { ty },
+                            [Ty::RawPtr {
+                                mutability: Mutability::Mut,
+                                pointee: arg_pt,
+                            }, val_ty],
+                        ) if **arg_pt == *ty
+                            && *val_ty == *ty
+                            && ty.is_sized()
+                            && ty.is_supported_v2_pointee()
+                            && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::PtrCopy {
+                                src_mutability,
+                                elem,
+                            },
+                            [Ty::RawPtr {
+                                mutability: s_mut,
+                                pointee: s_pt,
+                            }, Ty::RawPtr {
+                                mutability: Mutability::Mut,
+                                pointee: d_pt,
+                            }, count_ty],
+                        ) if s_mut == src_mutability
+                            && **s_pt == *elem
+                            && **d_pt == *elem
+                            && elem.is_sized()
+                            && elem.is_supported_v2_pointee()
+                            && *count_ty == usize_ty
+                            && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::PtrCopyFrom { elem },
+                            [Ty::RawPtr {
+                                mutability: Mutability::Mut,
+                                pointee: d_pt,
+                            }, Ty::RawPtr {
+                                mutability: Mutability::Shared,
+                                pointee: s_pt,
+                            }, count_ty],
+                        ) if **d_pt == *elem
+                            && **s_pt == *elem
+                            && elem.is_sized()
+                            && elem.is_supported_v2_pointee()
+                            && *count_ty == usize_ty
+                            && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::PtrSwap { ty },
+                            [Ty::RawPtr {
+                                mutability: Mutability::Mut,
+                                pointee: x_pt,
+                            }, Ty::RawPtr {
+                                mutability: Mutability::Mut,
+                                pointee: y_pt,
+                            }],
+                        ) if **x_pt == *ty
+                            && **y_pt == *ty
+                            && ty.is_sized()
+                            && ty.is_supported_v2_pointee()
+                            && dst_ty == Ty::Unit => {}
                         // `NonNull::new_unchecked(ptr: *mut T) -> NonNull<T>`
                         // on the `*mut T` model of `NonNull<T>`, for the
                         // pointees `ptrIsNull` admits.
@@ -2782,6 +2852,11 @@ impl Body {
                         | CoreCallOp::PtrIsAligned { .. }
                         | CoreCallOp::PtrReadUnaligned { .. }
                         | CoreCallOp::PtrWriteUnaligned { .. }
+                        | CoreCallOp::PtrRead { .. }
+                        | CoreCallOp::PtrWrite { .. }
+                        | CoreCallOp::PtrCopy { .. }
+                        | CoreCallOp::PtrCopyFrom { .. }
+                        | CoreCallOp::PtrSwap { .. }
                         | CoreCallOp::PtrCopyNonoverlapping { .. }
                         | CoreCallOp::PtrCopyFromNonoverlapping { .. }
                         | CoreCallOp::NonNullNewUnchecked { .. }
@@ -3512,6 +3587,11 @@ impl Body {
                         | CoreCallOp::PtrWriteUnaligned { ty }
                         | CoreCallOp::PtrCopyNonoverlapping { elem: ty, .. }
                         | CoreCallOp::PtrCopyFromNonoverlapping { elem: ty }
+                        | CoreCallOp::PtrRead { ty, .. }
+                        | CoreCallOp::PtrWrite { ty }
+                        | CoreCallOp::PtrCopy { elem: ty, .. }
+                        | CoreCallOp::PtrCopyFrom { elem: ty }
+                        | CoreCallOp::PtrSwap { ty }
                         | CoreCallOp::NonNullNewUnchecked { pointee: ty }
                         | CoreCallOp::MemReplace { ty }
                         | CoreCallOp::MemSwap { ty }

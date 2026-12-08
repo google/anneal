@@ -1440,3 +1440,95 @@ fn refuses_unsupported_ptr_null_and_slice_from_raw_parts() {
         bad.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn profile_v2_captures_ptr_read_write_copy_swap_and_refuses_unsupported_pointees() {
+    let ok_src = br#"#![no_std]
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Pair {
+    pub a: u32,
+    pub b: u32,
+}
+
+pub unsafe fn ptr_read_write_free(src: *const Pair, dst: *mut Pair) -> Pair {
+    let v = unsafe { core::ptr::read(src) };
+    unsafe { core::ptr::write(dst, v) };
+    v
+}
+
+pub unsafe fn ptr_read_write_methods(src: *const u32, msrc: *mut u32, dst: *mut u32) -> u32 {
+    let a = unsafe { src.read() };
+    let b = unsafe { msrc.read() };
+    unsafe { dst.write(a.wrapping_add(b)) };
+    a
+}
+
+pub unsafe fn ptr_copy_and_swap_all(
+    src_ro: *const u32,
+    src_rw: *mut u32,
+    dst: *mut u32,
+    count: usize,
+) {
+    unsafe { core::ptr::copy(src_ro, dst, count) };
+    unsafe { src_ro.copy_to(dst, count) };
+    unsafe { src_rw.copy_to(dst, count) };
+    unsafe { dst.copy_from(src_ro, count) };
+    unsafe { core::ptr::swap(src_rw, dst) };
+    unsafe { src_rw.swap(dst) };
+}
+"#;
+    let fixture = Capture::new(ok_src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let json = fixture.manifest();
+    assert_eq!(json["program"]["mir_profile_version"], 2);
+    let body_ops: Vec<String> = json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|b| b["blocks"].as_array().unwrap().iter())
+        .filter_map(|bb| bb["terminator"]["op"]["kind"].as_str().map(str::to_owned))
+        .collect();
+    for expected in ["ptr_read", "ptr_write", "ptr_copy", "ptr_copy_from", "ptr_swap"] {
+        assert!(body_ops.iter().any(|k| k == expected), "missing {expected} in {body_ops:?}");
+    }
+    let lean_src = fixture.lean_source();
+    for needle in [
+        "CoreCallOp.ptrRead",
+        "CoreCallOp.ptrWrite",
+        "CoreCallOp.ptrCopy",
+        "CoreCallOp.ptrCopyFrom",
+        "CoreCallOp.ptrSwap",
+    ] {
+        assert!(lean_src.contains(needle), "missing {needle} in Captured.lean");
+    }
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+
+    // Unsupported pointees (e.g., references and `Box`) fail closed cleanly.
+    for (name, bad_src) in [
+        (
+            "read-ref-pointee",
+            "pub unsafe fn selected<'a>(p: *const &'a u8) -> &'a u8 { unsafe { core::ptr::read(p) } }\n",
+        ),
+        (
+            "write-ref-pointee",
+            "pub unsafe fn selected<'a>(p: *mut &'a u8, v: &'a u8) { unsafe { core::ptr::write(p, v) } }\n",
+        ),
+        (
+            "copy-ref-pointee",
+            "pub unsafe fn selected<'a>(s: *const &'a u8, d: *mut &'a u8, n: usize) { unsafe { core::ptr::copy(s, d, n) } }\n",
+        ),
+        (
+            "swap-ref-pointee",
+            "pub unsafe fn selected<'a>(x: *mut &'a u8, y: *mut &'a u8) { unsafe { core::ptr::swap(x, y) } }\n",
+        ),
+    ] {
+        let bad = Capture::new(bad_src.as_bytes());
+        let bad_out = bad.selected_command().output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        bad.assert_no_capture_artifacts();
+    }
+}

@@ -1550,3 +1550,88 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_contracts_cmp_clamp"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contract_ptr_write_mut_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "ptrWrite requires a mutable (*mut T) destination pointer"
+anchor = """
+  | .ptrWrite ty, [(.rawPtr argMut argPt, .ptr p), (valTy, v)] =>
+    if !Mutability.beq argMut .mut || !MirTy.beq ty argPt ||"""
+replacement = """
+  | .ptrWrite ty, [(.rawPtr _argMut argPt, .ptr p), (valTy, v)] =>
+    if !MirTy.beq ty argPt ||"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contract_ptr_write_copy_swap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contract_ptr_write_aligned"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "ptrWrite enforces pointee alignment (lay.alignLog2) rather than allowing unaligned writes"
+anchor = """
+              match writeBytes m ⟨aid, p.offsetBytes.toNat⟩ lay.alignLog2 writeBs with"""
+replacement = """
+              match writeBytes m ⟨aid, p.offsetBytes.toNat⟩ 0 writeBs with"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contract_ptr_write_copy_swap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contract_ptr_copy_prov_refused"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execPtrCopy fails closed with .unsupported when any copied source byte carries pointer provenance"
+anchor = """
+          | .ok srcBytes =>
+            if anyByteHasProv srcBytes then
+              .error .unsupported"""
+replacement = """
+          | .ok srcBytes =>
+            if false then
+              .error .unsupported"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contract_ptr_write_copy_swap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contract_ptr_swap_mut_ptrs"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "ptrSwap requires both operands to be mutable (*mut T) raw pointers"
+anchor = """
+  | .ptrSwap ty,
+      [(.rawPtr xMut xPt, .ptr xPtr), (.rawPtr yMut yPt, .ptr yPtr)] =>
+    if !Mutability.beq xMut .mut || !Mutability.beq yMut .mut ||
+        !MirTy.beq ty xPt || !MirTy.beq ty yPt ||"""
+replacement = """
+  | .ptrSwap ty,
+      [(.rawPtr _xMut xPt, .ptr xPtr), (.rawPtr _yMut yPt, .ptr yPtr)] =>
+    if !MirTy.beq ty xPt || !MirTy.beq ty yPt ||"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contract_ptr_write_copy_swap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contract_ptr_swap_prov_refused"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execPtrSwap fails closed with .unsupported when any swapped byte carries pointer provenance"
+anchor = """
+          | .ok xBytes, .ok yBytes =>
+            if anyByteHasProv xBytes || anyByteHasProv yBytes then
+              .error .unsupported"""
+replacement = """
+          | .ok xBytes, .ok yBytes =>
+            if false then
+              .error .unsupported"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contract_ptr_write_copy_swap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

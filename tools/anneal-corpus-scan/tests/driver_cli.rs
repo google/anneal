@@ -648,7 +648,8 @@ pub fn ok_place_mention(r: &u8) { let _ = *r; } pub fn bad_place_mention_slice(s
 pub fn helper() {} pub fn bad_fn_cast() -> *const () { helper as *const () }
 pub fn bad_unsize_wrap(w: &WrapUnsize<[u8; 2]>) -> &WrapUnsize<[u8]> { w } pub fn ok_enum_agg(b: bool) -> Tag { if b { Tag::A } else { Tag::B } }
 pub fn bad_clo_agg(x: u8) -> u8 { let _c = move || x; x }
-pub unsafe fn bad_ptr_read(p: *const u8) -> u8 { unsafe { core::ptr::read(p) } }
+pub unsafe fn ok_ptr_rw_copy_swap(s: *const u8, d: *mut u8, o: *mut u8) -> u8 { unsafe { let v = core::ptr::read(s); core::ptr::write(d, v); core::ptr::copy(s, d, 1); core::ptr::swap(d, o); v } }
+pub unsafe fn bad_ptr_read_volatile(p: *const u8) -> u8 { unsafe { core::ptr::read_volatile(p) } }
 pub unsafe fn bad_union_acc(u: &U) -> u8 { unsafe { u.a } } pub fn bad_static_const() -> &'static u8 { &ST }
 pub fn bad_indirect_ref() -> &'static [u16] { INDIR_SL } pub fn bad_tuple_const() -> &'static (u8, u8) { &(1u8, 2u8) }
 pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub unsafe extern "C" fn bad_naked() { core::arch::naked_asm!("ret") }
@@ -665,12 +666,21 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         "ok_tup_opt_u32_vec",
         "ok_enum_agg",
         "ok_place_mention",
+        "ok_ptr_rw_copy_swap",
     ]
     .into_iter()
     .for_each(ok);
     assert!(
-        !get("bad_ptr_read").transitive_admissible
-            && has(&get("bad_ptr_read").direct_blockers, "core_ptr_ops_unmodeled")
+        get("ok_ptr_rw_copy_swap")
+            .unsafe_ops
+            .iter()
+            .any(|o| o.construct_id == "term_call_core_scalar_cmp_mem_option"),
+        "{:?}",
+        get("ok_ptr_rw_copy_swap").unsafe_ops
+    );
+    assert!(
+        !get("bad_ptr_read_volatile").transitive_admissible
+            && has(&get("bad_ptr_read_volatile").direct_blockers, "core_ptr_ops_unmodeled")
     );
     let ops = &get("ok_ptr_ops").unsafe_ops;
     let exp = "ty_raw_ptr_single_level rvalue_raw_ptr_address_of_and_fake_meta cast_ptr_to_ptr cast_pointer_with_exposed_provenance";

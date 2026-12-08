@@ -265,6 +265,21 @@ Every other external `Call` remains `.unsupported`.
   `<*mut T>::copy_from_nonoverlapping` (`mut_ptr.rs:1379`, reversed
   destination/source argument order; see `execPtrCopyNonoverlapping` and
   `execCoreContractOpInfallible`).
+- `.ptrRead mutability ty` models `core::ptr::read`, `<*const T>::read`, and
+  `<*mut T>::read` (`library/core/src/ptr/mod.rs:1694`, `const_ptr.rs:1166`,
+  `mut_ptr.rs:1258`; see `execCoreCallOp`).
+- `.ptrWrite ty` models `core::ptr::write` and `<*mut T>::write`
+  (`library/core/src/ptr/mod.rs:1910`, `mut_ptr.rs:1413`; see
+  `execCoreContractOpInfallible`).
+- `.ptrCopy srcMutability elem` models `core::ptr::copy`,
+  `<*const T>::copy_to`, and `<*mut T>::copy_to`
+  (`library/core/src/ptr/mod.rs:627`, `const_ptr.rs:1227`, `mut_ptr.rs:1319`),
+  and `.ptrCopyFrom elem` models `<*mut T>::copy_from` (`mut_ptr.rs:1359`,
+  reversed destination/source argument order; see `execPtrCopy` and
+  `execCoreContractOpInfallible`).
+- `.ptrSwap ty` models `core::ptr::swap` and `<*mut T>::swap`
+  (`library/core/src/ptr/mod.rs:1316`, `mut_ptr.rs:1508`; see `execPtrSwap`
+  and `execCoreContractOpInfallible`).
 - `.nonNullNewUnchecked pointee` models
   `core::ptr::NonNull::<T>::new_unchecked(ptr: *mut T)` on the `*mut T` model
   of `NonNull<T>` (`library/core/src/ptr/non_null.rs:230-239`, same pin; see
@@ -365,6 +380,11 @@ inductive CoreCallOp where
   | ptrWriteUnaligned (ty : MirTy)
   | ptrCopyNonoverlapping (srcMutability : Mutability) (elem : MirTy)
   | ptrCopyFromNonoverlapping (elem : MirTy)
+  | ptrRead (mutability : Mutability) (ty : MirTy)
+  | ptrWrite (ty : MirTy)
+  | ptrCopy (srcMutability : Mutability) (elem : MirTy)
+  | ptrCopyFrom (elem : MirTy)
+  | ptrSwap (ty : MirTy)
   | nonNullNewUnchecked (pointee : MirTy)
   | usizeUncheckedSub
   | intToLeBytes (width : IntWidth) (signed : Bool)

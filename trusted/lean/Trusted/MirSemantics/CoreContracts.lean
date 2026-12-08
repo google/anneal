@@ -827,6 +827,122 @@ noncomputable def execPtrCopyNonoverlapping (m : MemoryState) (elem : MirTy)
                 | .ok m' => .ok (.unit, m')
         | _, _ => .error .undefined
 
+/-- Execute untyped byte-preserving `core::ptr::copy` (and
+`<*const T>::copy_to`, `<*mut T>::copy_to`, and `<*mut T>::copy_from` with
+swapped `src`/`dst`), copying `count * size_of::<elem>()` bytes with `memmove`
+semantics that allow overlapping source and destination regions
+(`library/core/src/ptr/mod.rs:560-589,627-644`, `const_ptr.rs:1227`,
+`mut_ptr.rs:1319,1359`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Reads the full source byte span
+into an intermediate list before writing to destination, rejecting total byte
+counts `≥ isizeMaxBytes`, provenance-free non-zero copies, misaligned or
+out-of-bounds spans, dead allocations, read-only destinations, and misaligned
+zero-byte pointers as `.undefined` (accepting aligned provenance-free null
+pointers on zero-byte copies per `mod.rs:575-589,630-641`), while failing
+closed with `.unsupported` on unknown or out-of-bounds provenance pointers in
+zero-byte copies or whenever any copied source byte carries pointer provenance
+(`anyByteHasProv`, preserving CTFE `OFFSET_IS_ADDR = false`):
+
+> "Copying takes place as if the bytes were copied from `src` to a temporary
+> array and then copied from the array to `dst`."
+> "The copy is 'untyped' in the sense that data may be uninitialized or
+> otherwise violate the requirements of `T`. The initialization state is
+> preserved exactly."
+> "Note that even if the effectively copied size (`count * size_of::<T>()`) is
+> `0`, the pointers must be properly aligned." -/
+noncomputable def execPtrCopy (m : MemoryState) (elem : MirTy)
+    (srcPtr dstPtr : PtrVal) (count : Nat) :
+    Except FaultKind (Val × MemoryState) :=
+  if isUnsizedTy elem || !isSupportedV2PointeeTy elem ||
+      !IntWidth.beq srcPtr.width .isize || !IntWidth.beq dstPtr.width .isize then
+    .error .unsupported
+  else
+    match layoutOfTyV2 elem with
+    | none => .error .unsupported
+    | some lay =>
+      let totalBytes := count * lay.size
+      if !Nat.blt totalBytes isizeMaxBytes then
+        .error .undefined
+      else if Nat.beq totalBytes 0 then
+        match checkZeroByteCopyPtr m false lay.alignLog2 srcPtr,
+            checkZeroByteCopyPtr m true lay.alignLog2 dstPtr with
+        | .error k, _ => .error k
+        | _, .error k => .error k
+        | .ok (), .ok () => .ok (.unit, m)
+      else
+        match srcPtr.allocId, dstPtr.allocId with
+        | some sAid, some dAid =>
+          let sOff := srcPtr.offsetBytes.toNat
+          let dOff := dstPtr.offsetBytes.toNat
+          match readBytes m ⟨sAid, sOff⟩ totalBytes lay.alignLog2 with
+          | .error k => .error k
+          | .ok srcBytes =>
+            if anyByteHasProv srcBytes then
+              .error .unsupported
+            else
+              match writeBytes m ⟨dAid, dOff⟩ lay.alignLog2 srcBytes with
+              | .error k => .error k
+              | .ok m' => .ok (.unit, m')
+        | _, _ => .error .undefined
+
+/-- Execute untyped byte-preserving `core::ptr::swap` and `<*mut T>::swap`
+(`library/core/src/ptr/mod.rs:1245-1331`, `mut_ptr.rs:1508-1514`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "The two pointed-to values may overlap. If the values do overlap, then the
+> overlapping region of memory from `x` will be used."
+> "The operation is 'untyped' in the sense that data may be uninitialized or
+> otherwise violate the requirements of `T`. The initialization state is
+> preserved exactly."
+> "copy_nonoverlapping(x, tmp.as_mut_ptr(), 1); copy(y, x, 1);
+> copy_nonoverlapping(tmp.as_ptr(), y, 1);"
+
+Reads both `x` and `y` spans before mutating, writes `y`'s original bytes to
+`x`, then writes `x`'s original bytes to `y`, matching the pinned 3-copy
+implementation for disjoint, equal (`x == y`), and partially overlapping
+regions. Rejects non-zero accesses through provenance-free, dead,
+out-of-bounds, misaligned, or read-only pointers and misaligned zero-sized
+pointers as `.undefined`, and fails closed with `.unsupported` when any
+swapped byte carries pointer provenance (`anyByteHasProv`) or on unknown /
+out-of-bounds provenance pointers for ZSTs. -/
+noncomputable def execPtrSwap (m : MemoryState) (ty : MirTy)
+    (xPtr yPtr : PtrVal) : Except FaultKind (Val × MemoryState) :=
+  if isUnsizedTy ty || !isSupportedV2PointeeTy ty ||
+      !IntWidth.beq xPtr.width .isize || !IntWidth.beq yPtr.width .isize then
+    .error .unsupported
+  else
+    match layoutOfTyV2 ty with
+    | none => .error .unsupported
+    | some lay =>
+      if !Nat.blt lay.size isizeMaxBytes then
+        .error .undefined
+      else if Nat.beq lay.size 0 then
+        match checkZeroByteCopyPtr m true lay.alignLog2 xPtr,
+            checkZeroByteCopyPtr m true lay.alignLog2 yPtr with
+        | .error k, _ => .error k
+        | _, .error k => .error k
+        | .ok (), .ok () => .ok (.unit, m)
+      else
+        match xPtr.allocId, yPtr.allocId with
+        | some xAid, some yAid =>
+          let xOff := xPtr.offsetBytes.toNat
+          let yOff := yPtr.offsetBytes.toNat
+          match readBytes m ⟨xAid, xOff⟩ lay.size lay.alignLog2,
+              readBytes m ⟨yAid, yOff⟩ lay.size lay.alignLog2 with
+          | .error k, _ => .error k
+          | _, .error k => .error k
+          | .ok xBytes, .ok yBytes =>
+            if anyByteHasProv xBytes || anyByteHasProv yBytes then
+              .error .unsupported
+            else
+              match writeBytes m ⟨xAid, xOff⟩ lay.alignLog2 yBytes with
+              | .error k => .error k
+              | .ok m1 =>
+                match writeBytes m1 ⟨yAid, yOff⟩ lay.alignLog2 xBytes with
+                | .error k => .error k
+                | .ok m2 => .ok (.unit, m2)
+        | _, _ => .error .undefined
+
 /-- Execute `CoreCallOp` contract calls added for `core` scalars, slices,
 `mem::replace`, `Range`, `Option`, `Default`, and `PartialEq` (`rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Existing Profile v2 slice and raw
@@ -847,6 +963,17 @@ Upstream implementations for non-helper arms:
   / `<*mut T>::copy_from_nonoverlapping` (`execPtrCopyNonoverlapping`,
   `library/core/src/ptr/mod.rs:439-473,530-545`, `const_ptr.rs:1247-1253`,
   `mut_ptr.rs:1339-1385`).
+- `core::ptr::write` / `<*mut T>::write`
+  (`library/core/src/ptr/mod.rs:41-44,1839-1850,1910-1935`,
+  `mut_ptr.rs:1413-1419`): writes encoded bytes with alignment requirement
+  `lay.alignLog2` without reading or dropping the old value; for ZSTs,
+  requires proper alignment via `checkZeroByteCopyPtr` (allowing aligned null
+  pointers per `mod.rs:41,1843,1848,1931`).
+- `core::ptr::copy` / `<*{const,mut} T>::copy_to` / `<*mut T>::copy_from`
+  (`execPtrCopy`, `library/core/src/ptr/mod.rs:560-589,627-644`,
+  `const_ptr.rs:1227`, `mut_ptr.rs:1319,1359`).
+- `core::ptr::swap` / `<*mut T>::swap` (`execPtrSwap`,
+  `library/core/src/ptr/mod.rs:1245-1331`, `mut_ptr.rs:1508-1514`).
 - `<uint>::is_multiple_of` (`library/core/src/num/uint_macros.rs:3840-3845`):
   `match rhs { 0 => self == 0, _ => self % rhs == 0 }`
 - `<uint>::div_ceil` (`library/core/src/num/uint_macros.rs:3755-3763`):
@@ -1447,6 +1574,60 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
     else
       execPtrCopyNonoverlapping m elem srcPtr dstPtr
         (truncateBits .isize countSv.bits).toNat
+  | .ptrWrite ty, [(.rawPtr argMut argPt, .ptr p), (valTy, v)] =>
+    if !Mutability.beq argMut .mut || !MirTy.beq ty argPt ||
+        !MirTy.beq ty valTy || !MirTy.beq dstTy .unit || isUnsizedTy ty ||
+        !isSupportedV2PointeeTy ty || !IntWidth.beq p.width .isize ||
+        !checkValV2 v ty then
+      .error .unsupported
+    else
+      match layoutOfTyV2 ty with
+      | none => .error .unsupported
+      | some lay =>
+        match encodeValV2 profileV2TargetEndian ty v with
+        | .error k => .error k
+        | .ok writeBs =>
+          if Nat.beq lay.size 0 then
+            match checkZeroByteCopyPtr m true lay.alignLog2 p with
+            | .error k => .error k
+            | .ok () => .ok (.unit, m)
+          else
+            match p.allocId with
+            | none => .error .undefined
+            | some aid =>
+              match writeBytes m ⟨aid, p.offsetBytes.toNat⟩ lay.alignLog2 writeBs with
+              | .error k => .error k
+              | .ok m' => .ok (.unit, m')
+  | .ptrCopy srcMut elem,
+      [(.rawPtr sMut sPt, .ptr srcPtr), (.rawPtr dMut dPt, .ptr dstPtr),
+       (.int .isize false, .scalar countSv)] =>
+    if !Mutability.beq srcMut sMut || !Mutability.beq dMut .mut ||
+        !MirTy.beq elem sPt || !MirTy.beq elem dPt ||
+        !MirTy.beq dstTy .unit || countSv.signed || !countSv.wf ||
+        !IntWidth.beq countSv.width .isize then
+      .error .unsupported
+    else
+      execPtrCopy m elem srcPtr dstPtr
+        (truncateBits .isize countSv.bits).toNat
+  | .ptrCopyFrom elem,
+      [(.rawPtr dMut dPt, .ptr dstPtr), (.rawPtr sMut sPt, .ptr srcPtr),
+       (.int .isize false, .scalar countSv)] =>
+    if !Mutability.beq dMut .mut || !Mutability.beq sMut .shared ||
+        !MirTy.beq elem sPt || !MirTy.beq elem dPt ||
+        !MirTy.beq dstTy .unit || countSv.signed || !countSv.wf ||
+        !IntWidth.beq countSv.width .isize then
+      .error .unsupported
+    else
+      execPtrCopy m elem srcPtr dstPtr
+        (truncateBits .isize countSv.bits).toNat
+  | .ptrSwap ty,
+      [(.rawPtr xMut xPt, .ptr xPtr), (.rawPtr yMut yPt, .ptr yPtr)] =>
+    if !Mutability.beq xMut .mut || !Mutability.beq yMut .mut ||
+        !MirTy.beq ty xPt || !MirTy.beq ty yPt ||
+        !MirTy.beq dstTy .unit then
+      .error .unsupported
+    else
+      execPtrSwap m ty xPtr yPtr
   | _, _ => .error .unsupported
 
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the

@@ -767,3 +767,35 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_ptr_arith_guards"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_read_aligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "ptrRead enforces pointee alignment (lay.alignLog2) rather than allowing unaligned reads"
+anchor = """
+            match readBytes m ⟨aid, p.offsetBytes.toNat⟩ lay.size lay.alignLog2 with"""
+replacement = """
+            match readBytes m ⟨aid, p.offsetBytes.toNat⟩ lay.size 0 with"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_read_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_read_no_prov"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "ptrRead fails closed with .unsupported when any read byte carries pointer provenance (OFFSET_IS_ADDR = false)"
+anchor = """
+            | .ok readBs =>
+              if anyByteHasProv readBs then
+                .error .unsupported"""
+replacement = """
+            | .ok readBs =>
+              if false then
+                .error .unsupported"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_read_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

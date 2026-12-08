@@ -403,7 +403,8 @@ matching `projectValFieldV2`. -/
   | .ptrByteSub _ _ | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _
+  | .ptrCopyFromNonoverlapping _ | .ptrRead _ _ | .ptrWrite _
+  | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .nonNullNewUnchecked _
   | .usizeUncheckedSub | .arrayEq _ _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref

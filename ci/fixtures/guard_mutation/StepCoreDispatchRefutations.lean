@@ -476,4 +476,29 @@ theorem refute_step_v2_ptr_arith_guards :
       (.rawPtr .shared sliceU8Ty) = .ok (.slicePtr ⟨some 1, 2, .isize⟩ 5) :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guards `step_v2_core_call_ptr_read_aligned` and
+`step_v2_core_call_ptr_read_no_prov`: `ptrRead` rejects misaligned loads as
+`.undefined` and fails closed with `.unsupported` on provenance bytes. -/
+theorem refute_step_v2_ptr_read_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let u32Ty : MirTy := .int .i32 false
+    let memAligned : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 2, mutability := .mut,
+              bytes := [.init 1, .init 2, .init 3, .init 4,
+                        .init 5, .init 6, .init 7, .init 8], live := true } ],
+        nextAllocId := 2 }
+    let memProv : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 0 (some 7)], live := true } ],
+        nextAllocId := 2 }
+    execCoreCallOp memAligned (.ptrRead .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr ⟨some 1, 1, .isize⟩)] u32Ty =
+      .error .undefined ∧
+    execCoreCallOp memProv (.ptrRead .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr ⟨some 1, 0, .isize⟩)] u8Ty =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

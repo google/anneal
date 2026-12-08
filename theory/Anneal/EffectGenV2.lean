@@ -1819,7 +1819,9 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     | ptrIsNull _ _ | ptrNull _ _ | ptrSliceFromRawParts _ _
     | ptrIsAligned _ _ | ptrReadUnaligned _ _
     | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
-    | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _ | ptrCast _ =>
+    | ptrCopyFromNonoverlapping _ | ptrRead _ _ | ptrWrite _
+    | ptrCopy _ _ | ptrCopyFrom _ | ptrSwap _
+    | nonNullNewUnchecked _ | ptrCast _ =>
       cases dst with
       | mk k projs => cases projs <;> cases tgt <;> (intro hOk; cases hOk)
     | _ =>

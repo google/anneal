@@ -1181,4 +1181,40 @@ theorem refute_core_contracts_cmp_clamp :
      | _ => False) :=
   ⟨trivial, rfl, rfl⟩
 
+/-- Guards `core_contract_ptr_write_mut_dst`, `core_contract_ptr_write_aligned`,
+`core_contract_ptr_copy_prov_refused`, `core_contract_ptr_swap_mut_ptrs`, and
+`core_contract_ptr_swap_prov_refused`: `ptrWrite` requires `*mut T` and pointee
+alignment, `ptrSwap` requires mutable raw pointers, and both `execPtrCopy` and
+`execPtrSwap` fail closed with `.unsupported` on provenance-bearing bytes. -/
+theorem refute_core_contract_ptr_write_copy_swap_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let u32Ty : MirTy := .int .i32 false
+    let mem8 : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 2, mutability := .mut,
+              bytes := [.init 1, .init 2, .init 3, .init 4,
+                        .init 5, .init 6, .init 7, .init 8], live := true } ],
+        nextAllocId := 2 }
+    let memProv : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 7 (some 99), .init 8], live := true } ],
+        nextAllocId := 2 }
+    let p0 : PtrVal := ⟨some 1, 0, .isize⟩
+    let p1 : PtrVal := ⟨some 1, 1, .isize⟩
+    let vByte : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 9⟩
+    let vU32 : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩
+    execCoreContractOpInfallible mem8 (.ptrWrite u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p0), (u8Ty, vByte)] .unit =
+      .error .unsupported ∧
+    execCoreContractOpInfallible mem8 (.ptrWrite u32Ty)
+      [(.rawPtr .mut u32Ty, .ptr p1), (u32Ty, vU32)] .unit =
+      .error .undefined ∧
+    execPtrCopy memProv u8Ty p0 p1 1 = .error .unsupported ∧
+    execCoreContractOpInfallible mem8 (.ptrSwap u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p0), (.rawPtr .mut u8Ty, .ptr p1)] .unit =
+      .error .unsupported ∧
+    execPtrSwap memProv u8Ty p0 p1 = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation
