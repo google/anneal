@@ -334,8 +334,7 @@ fn pass1_v2_merkle_prebuilt_cache_hit_miss_and_tamper_fail_closed() {
     );
 }
 
-#[test]
-fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_rejects_poison() {
+fn setup_pass1_scope_fixture() -> TempFixture {
     let fix = materialize_mir_wp(&MirWpFixtureSpec::valid());
 
     // Add an extra Trusted module, the remaining pinned Pass 1 canary modules,
@@ -375,18 +374,27 @@ fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_re
         b"prelude\nimport Trusted\nnamespace Anneal.Unrelated.Mod\ndef unrelatedVal : Nat := 9\nend Anneal.Unrelated.Mod\n",
     )
     .unwrap();
+    fix
+}
 
-    let bin = env!("CARGO_BIN_EXE_anneal-audit-test-bin");
+fn audit_cli_command(root: &Path, lean: &Path, use_prebuilt: bool) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anneal-audit-test-bin"));
+    cmd.arg("--lean").arg(lean).arg("--anneal-root").arg(root);
+    if use_prebuilt && let Some(pb) = anneal_testkit::default_prebuilt_dir_for_lean(lean) {
+        cmd.arg("--prebuilt-dir").arg(pb);
+    }
+    cmd
+}
+
+#[test]
+fn pass1_scope_trusted_and_canary_and_changed_files() {
+    let fix = setup_pass1_scope_fixture();
     let lean = default_lean_path();
 
     // 1. `--pass1-scope=trusted-and-canary` audits 100% of `trusted/lean/**`
     // plus only the 5 pinned canary modules (skipping `Anneal.Wp`,
     // `Anneal.Changed.*`, and `Anneal.Unrelated.Mod`).
-    let out_base = Command::new(bin)
-        .arg("--lean")
-        .arg(&lean)
-        .arg("--anneal-root")
-        .arg(&fix.root)
+    let out_base = audit_cli_command(&fix.root, &lean, true)
         .arg("--pass1-scope=trusted-and-canary")
         .arg("--json")
         .output()
@@ -417,11 +425,7 @@ fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_re
     // ignored non-theory file `README.md`) expands the compiled theory slice by
     // `Anneal.Changed.Leaf` AND its transitive import `Anneal.Changed.Dep`
     // while still excluding `Anneal.Unrelated.Mod` and `Anneal.Wp`.
-    let out_changed = Command::new(bin)
-        .arg("--lean")
-        .arg(&lean)
-        .arg("--anneal-root")
-        .arg(&fix.root)
+    let out_changed = audit_cli_command(&fix.root, &lean, true)
         .arg("--pass1-scope=trusted-and-canary")
         .arg("--changed-file")
         .arg("theory/Anneal/Changed/Leaf.lean")
@@ -446,15 +450,17 @@ fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_re
         "expected pinned canaries + Changed.Dep + Changed.Leaf"
     );
     assert_eq!(parsed_changed.total_theory_modules, Some(9));
+}
+
+#[test]
+fn pass1_scope_full_no_olean_cache_and_correspondence_conflict() {
+    let fix = setup_pass1_scope_fixture();
+    let lean = default_lean_path();
 
     // 3. Explicit `--pass1-scope=full --no-olean-cache` audits 100% of
     // `trusted/lean/**` + `theory/**` and omits sharding-only JSON keys
     // identically to default.
-    let out_full = Command::new(bin)
-        .arg("--lean")
-        .arg(&lean)
-        .arg("--anneal-root")
-        .arg(&fix.root)
+    let out_full = audit_cli_command(&fix.root, &lean, false)
         .arg("--pass1-scope=full")
         .arg("--no-olean-cache")
         .arg("--json")
@@ -473,17 +479,31 @@ fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_re
     assert_eq!(parsed_full.compiled_theory_modules, None);
     assert_eq!(parsed_full.total_theory_modules, None);
 
+    // 9. Negative control: `Checker` API rejects combining
+    // `AuditScope::TrustedAndCanary` with `require_correspondence = true`.
+    let mut checker_conflict = fix.checker();
+    checker_conflict.set_require_correspondence(true);
+    checker_conflict.set_audit_scope(AuditScope::TrustedAndCanary);
+    let err_conflict = checker_conflict.run().unwrap_err();
+    assert_eq!(err_conflict.code, 1);
+    assert!(
+        err_conflict.message.contains("--pass1-scope=trusted-and-canary"),
+        "unexpected conflict error: {err_conflict}",
+    );
+}
+
+#[test]
+fn pass1_scope_rejects_poisoned_canary_and_trusted_axiom() {
+    let fix = setup_pass1_scope_fixture();
+    let lean = default_lean_path();
+
     // 4. Negative control: poisoning a pinned canary module with `sorry` fails
     // closed with exit code 1.
     let canary_path = fix.root.join("theory/Anneal/MirWp/CanariesV2.lean");
     let orig_canary = fs::read_to_string(&canary_path).unwrap();
     fs::write(&canary_path, format!("{orig_canary}\ntheorem poisonedCanary : False := sorry\n"))
         .unwrap();
-    let out_bad_canary = Command::new(bin)
-        .arg("--lean")
-        .arg(&lean)
-        .arg("--anneal-root")
-        .arg(&fix.root)
+    let out_bad_canary = audit_cli_command(&fix.root, &lean, true)
         .arg("--pass1-scope=trusted-and-canary")
         .output()
         .expect("spawn anneal-audit-test-bin");
@@ -502,11 +522,7 @@ fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_re
     let orig_extra = fs::read_to_string(&extra_trusted).unwrap();
     fs::write(&extra_trusted, format!("{orig_extra}\naxiom poisonedTrustedAxiom : False\n"))
         .unwrap();
-    let out_bad_trusted = Command::new(bin)
-        .arg("--lean")
-        .arg(&lean)
-        .arg("--anneal-root")
-        .arg(&fix.root)
+    let out_bad_trusted = audit_cli_command(&fix.root, &lean, true)
         .arg("--pass1-scope=trusted-and-canary")
         .output()
         .expect("spawn anneal-audit-test-bin");
@@ -518,6 +534,12 @@ fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_re
         String::from_utf8_lossy(&out_bad_trusted.stderr),
     );
     fs::write(&extra_trusted, &orig_extra).unwrap();
+}
+
+#[test]
+fn pass1_scope_rejects_broken_or_missing_changed_and_canary() {
+    let fix = setup_pass1_scope_fixture();
+    let lean = default_lean_path();
 
     // 6. Negative control: a type error in a `--changed-file` theory module
     // fails closed with non-zero exit (compile exit code 2).
@@ -528,11 +550,7 @@ fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_re
         "prelude\nimport Anneal.Changed.Dep\nnamespace Anneal.Changed.Leaf\ndef broken : Nat := \"not a nat\"\nend Anneal.Changed.Leaf\n",
     )
     .unwrap();
-    let out_bad_changed = Command::new(bin)
-        .arg("--lean")
-        .arg(&lean)
-        .arg("--anneal-root")
-        .arg(&fix.root)
+    let out_bad_changed = audit_cli_command(&fix.root, &lean, true)
         .arg("--pass1-scope=trusted-and-canary")
         .arg("--changed-file")
         .arg("theory/Anneal/Changed/Leaf.lean")
@@ -549,11 +567,7 @@ fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_re
 
     // 7. Negative control: missing `--changed-file` theory module fails closed
     // with exit code 1.
-    let out_missing_changed = Command::new(bin)
-        .arg("--lean")
-        .arg(&lean)
-        .arg("--anneal-root")
-        .arg(&fix.root)
+    let out_missing_changed = audit_cli_command(&fix.root, &lean, true)
         .arg("--pass1-scope=trusted-and-canary")
         .arg("--changed-file")
         .arg("theory/Anneal/DoesNotExist.lean")
@@ -568,12 +582,10 @@ fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_re
     );
 
     // 8. Negative control: deleting a pinned canary fails closed with exit 1.
+    let canary_path = fix.root.join("theory/Anneal/MirWp/CanariesV2.lean");
+    let orig_canary = fs::read_to_string(&canary_path).unwrap();
     fs::remove_file(&canary_path).unwrap();
-    let out_missing_canary = Command::new(bin)
-        .arg("--lean")
-        .arg(&lean)
-        .arg("--anneal-root")
-        .arg(&fix.root)
+    let out_missing_canary = audit_cli_command(&fix.root, &lean, true)
         .arg("--pass1-scope=trusted-and-canary")
         .output()
         .expect("spawn anneal-audit-test-bin");
@@ -591,16 +603,4 @@ fn pass1_scope_trusted_and_canary_audits_trusted_canary_and_changed_files_and_re
         String::from_utf8_lossy(&out_missing_canary.stderr),
     );
     fs::write(&canary_path, &orig_canary).unwrap();
-
-    // 9. Negative control: `Checker` API rejects combining
-    // `AuditScope::TrustedAndCanary` with `require_correspondence = true`.
-    let mut checker_conflict = fix.checker();
-    checker_conflict.set_require_correspondence(true);
-    checker_conflict.set_audit_scope(AuditScope::TrustedAndCanary);
-    let err_conflict = checker_conflict.run().unwrap_err();
-    assert_eq!(err_conflict.code, 1);
-    assert!(
-        err_conflict.message.contains("--pass1-scope=trusted-and-canary"),
-        "unexpected conflict error: {err_conflict}",
-    );
 }
