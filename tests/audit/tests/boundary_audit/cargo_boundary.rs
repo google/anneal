@@ -58,7 +58,7 @@ fn rejects_cargo_workspace_members_and_path_deps_outside_trusted() {
         assert!(
             err_rev
                 .message
-                .contains("trusted/rustc-capture (Trusted) path dependency violates monotonic boundary targeting tests/audit (Tests)"),
+                .contains("trusted/rustc-capture (TrustedRing1) path dependency violates monotonic boundary targeting tests/audit (Tests)"),
             "unexpected error for {section}: {err_rev}"
         );
     }
@@ -343,6 +343,7 @@ fn enforces_two_zone_monotonic_cargo_boundary_lattice() {
 resolver = \"2\"
 members = [
     \"trusted/rustc-capture\",
+    \"trusted/anneal-lean-host\",
     \"trusted/cargo-anneal\",
     \"trusted/audit\",
     \"tests/testkit\",
@@ -357,13 +358,18 @@ members = [
         )
         .unwrap();
         ws.write_work_file(
+            "trusted/anneal-lean-host/Cargo.toml",
+            b"[package]\nname = \"anneal-lean-host\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        ws.write_work_file(
             "trusted/cargo-anneal/Cargo.toml",
-            b"[package]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            b"[package]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nanneal-lean-host = { path = \"../anneal-lean-host\" }\n",
         )
         .unwrap();
         ws.write_work_file(
             "trusted/audit/Cargo.toml",
-            b"[package]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\ncargo-anneal = { path = \"../cargo-anneal\" }\n",
+            b"[package]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nanneal-lean-host = { path = \"../anneal-lean-host\" }\n",
         )
         .unwrap();
         ws.write_work_file(
@@ -376,11 +382,12 @@ members = [
             b"[package]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n[dependencies]\nanneal-audit = { path = \"../../trusted/audit\" }\nanneal-testkit = { path = \"../testkit\" }\n",
         )
         .unwrap();
-        ws.write_work_file("trusted/cargo-anneal/build.rs", b"fn main() {}\n").unwrap();
+        ws.write_work_file("trusted/anneal-lean-host/build.rs", b"fn main() {}\n").unwrap();
         ws.write_work_file(
             "Cargo.lock",
             b"version = 4\n\
 [[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-lean-host\"\nversion = \"0.1.0\"\n\
 [[package]]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\n\
 [[package]]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\n\
 [[package]]\nname = \"anneal-testkit\"\nversion = \"0.1.0\"\n\
@@ -1043,7 +1050,7 @@ fn enforces_three_zone_tools_cargo_boundary() {
     .unwrap();
     assert_cargo_boundary_rejects(
         ws.work_dir(),
-        "trusted/rustc-capture (Trusted) path dependency violates monotonic boundary targeting tools/single (Tools)",
+        "trusted/rustc-capture (TrustedRing1) path dependency violates monotonic boundary targeting tools/single (Tools)",
     );
     write_base(&mut ws, "", "exclude = [\"tools/single\"]\n");
 
@@ -1193,7 +1200,7 @@ fn enforces_four_zone_crates_cargo_boundary() {
     .unwrap();
     assert_cargo_boundary_rejects(
         ws.work_dir(),
-        "trusted/rustc-capture (Trusted) path dependency violates monotonic boundary targeting crates/pub-lib (Crates)",
+        "trusted/rustc-capture (TrustedRing1) path dependency violates monotonic boundary targeting crates/pub-lib (Crates)",
     );
     write_base(&mut ws, "", "exclude = [\"crates/pub-lib\"]\n");
 
@@ -1419,7 +1426,7 @@ fn copies_excluded_tool_workspace_members_dynamically() {
     write(
         src.path(),
         "Cargo.toml",
-        "[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/cargo-anneal\",\n    \"tests/audit\",\n]\nexclude = [\n    \"crates/exocrate\",\n    \"tools/sample-ws\",\n    \"tools/anneal-mir-eval\",\n]\n",
+        "[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/anneal-lean-host\",\n    \"trusted/cargo-anneal\",\n    \"tests/audit\",\n]\nexclude = [\n    \"crates/exocrate\",\n    \"tools/sample-ws\",\n    \"tools/anneal-mir-eval\",\n]\n",
     );
     write(
         src.path(),
@@ -1428,10 +1435,15 @@ fn copies_excluded_tool_workspace_members_dynamically() {
     );
     write(
         src.path(),
+        "trusted/anneal-lean-host/Cargo.toml",
+        "[package]\nname = \"anneal-lean-host\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write(src.path(), "trusted/anneal-lean-host/build.rs", "fn main() {}\n");
+    write(
+        src.path(),
         "trusted/cargo-anneal/Cargo.toml",
         "[package]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     );
-    write(src.path(), "trusted/cargo-anneal/build.rs", "fn main() {}\n");
     write(
         src.path(),
         "tests/audit/Cargo.toml",
@@ -1501,6 +1513,7 @@ fn copies_excluded_tool_workspace_members_dynamically() {
         "Cargo.lock",
         "version = 4\n\
 [[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-lean-host\"\nversion = \"0.1.0\"\n\
 [[package]]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\n\
 [[package]]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\n",
     );
@@ -1692,12 +1705,13 @@ fn trusted_and_tests_hygiene_and_symlink_containment_fail_closed() {
         };
         write(
             "Cargo.toml",
-            b"[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/cargo-anneal\",\n    \"trusted/audit\",\n    \"tests/audit\",\n]\nexclude = [\"tools/helper\"]\n",
+            b"[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/anneal-lean-host\",\n    \"trusted/cargo-anneal\",\n    \"trusted/audit\",\n    \"tests/audit\",\n]\nexclude = [\"tools/helper\"]\n",
         );
         write(
             "Cargo.lock",
             b"version = 4\n\
 [[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-lean-host\"\nversion = \"0.1.0\"\n\
 [[package]]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\n\
 [[package]]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\n\
 [[package]]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\n",
@@ -1707,10 +1721,14 @@ fn trusted_and_tests_hygiene_and_symlink_containment_fail_closed() {
             b"[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
         );
         write(
+            "trusted/anneal-lean-host/Cargo.toml",
+            b"[package]\nname = \"anneal-lean-host\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        write("trusted/anneal-lean-host/build.rs", b"fn main() {}\n");
+        write(
             "trusted/cargo-anneal/Cargo.toml",
             b"[package]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
         );
-        write("trusted/cargo-anneal/build.rs", b"fn main() {}\n");
         write(
             "trusted/audit/Cargo.toml",
             b"[package]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\npath = \"src/lib.rs\"\n",
@@ -1778,7 +1796,7 @@ fn trusted_and_tests_hygiene_and_symlink_containment_fail_closed() {
         let dir = make_ws();
         fs::write(
             dir.path().join("Cargo.toml"),
-            b"[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/cargo-anneal\",\n    \"trusted/audit\",\n    \"tests/audit\",\n    \"tests/foo\",\n]\nexclude = [\"tools/helper\"]\n",
+            b"[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/anneal-lean-host\",\n    \"trusted/cargo-anneal\",\n    \"trusted/audit\",\n    \"tests/audit\",\n    \"tests/foo\",\n]\nexclude = [\"tools/helper\"]\n",
         )
         .unwrap();
         symlink(Path::new("../tools/helper"), dir.path().join("tests/foo")).unwrap();
@@ -2102,4 +2120,121 @@ fn operational_probe_errors_on_trusted_and_member_dirs_fail_closed() {
             );
         }
     }
+}
+
+/// Verifies strict Ring-0 -> Ring-1 Cargo monotonicity:
+/// - `TrustedRing0` (`trusted/anneal-lean-host`, `trusted/audit`,
+///   `trusted/cargo-anneal`, `trusted/core-verified`, and any new unlisted
+///   `trusted/*` crate) must NEVER path-depend on `TrustedRing1`
+///   (`trusted/mir-ir`, `trusted/rustc-capture`) across `[dependencies]`,
+///   `[dev-dependencies]`, `[build-dependencies]`, or `[target.<cfg>.*]`.
+/// - `TrustedRing1 -> TrustedRing0` (`trusted/mir-ir -> trusted/core-verified`)
+///   and `TrustedRing1 -> TrustedRing1`
+///   (`trusted/rustc-capture -> trusted/mir-ir`) pass cleanly.
+#[test]
+fn enforces_ring0_to_ring1_monotonic_cargo_boundary() {
+    use std::time::Duration;
+
+    let checkout = repo_root();
+    let mut ws =
+        anneal_testkit::WorkspaceBuilder::new("anneal-ring0-ring1-audit-", Duration::from_secs(10))
+            .unwrap();
+    ws.seed_minimal_audit_locks(&checkout).unwrap();
+
+    let reset = |ws: &mut anneal_testkit::WorkspaceBuilder| {
+        ws.write_work_file(
+            "Cargo.toml",
+            b"[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/anneal-lean-host\",\n    \"trusted/audit\",\n    \"trusted/cargo-anneal\",\n    \"trusted/core-verified\",\n    \"trusted/mir-ir\",\n    \"trusted/rustc-capture\",\n]\n",
+        )
+        .unwrap();
+        ws.write_work_file(
+            "trusted/anneal-lean-host/Cargo.toml",
+            b"[package]\nname = \"anneal-lean-host\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        ws.write_work_file("trusted/anneal-lean-host/build.rs", b"fn main() {}\n").unwrap();
+        ws.write_work_file(
+            "trusted/audit/Cargo.toml",
+            b"[package]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nanneal-lean-host = { path = \"../anneal-lean-host\" }\n",
+        )
+        .unwrap();
+        ws.write_work_file(
+            "trusted/cargo-anneal/Cargo.toml",
+            b"[package]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nanneal-lean-host = { path = \"../anneal-lean-host\" }\n",
+        )
+        .unwrap();
+        ws.write_work_file(
+            "trusted/core-verified/Cargo.toml",
+            b"[package]\nname = \"anneal-core-verified\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        ws.write_work_file(
+            "trusted/mir-ir/Cargo.toml",
+            b"[package]\nname = \"anneal-mir-ir\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nanneal-core-verified = { path = \"../core-verified\" }\n",
+        )
+        .unwrap();
+        ws.write_work_file(
+            "trusted/rustc-capture/Cargo.toml",
+            b"[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nanneal-mir-ir = { path = \"../mir-ir\" }\n",
+        )
+        .unwrap();
+        ws.write_work_file(
+            "Cargo.lock",
+            b"version = 4\n\
+[[package]]\nname = \"anneal-lean-host\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-core-verified\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-mir-ir\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+    };
+
+    // Baseline: Ring-1 -> Ring-0 (`trusted/mir-ir -> trusted/core-verified`),
+    // Ring-1 -> Ring-1 (`trusted/rustc-capture -> trusted/mir-ir`), and
+    // Ring-0 -> Ring-0 (`trusted/{audit,cargo-anneal}` ->
+    // `trusted/anneal-lean-host`) all pass.
+    reset(&mut ws);
+    check_cargo_boundary(ws.work_dir()).unwrap();
+
+    // Negative cases: Ring-0 -> Ring-1 rejected across every dependency table.
+    for (ring0_member, ring0_name) in [
+        ("trusted/anneal-lean-host", "anneal-lean-host"),
+        ("trusted/audit", "anneal-audit"),
+        ("trusted/cargo-anneal", "cargo-anneal"),
+    ] {
+        for section in [
+            "dependencies",
+            "dev-dependencies",
+            "build-dependencies",
+            "target.'cfg(unix)'.dependencies",
+        ] {
+            for (ring1_rel, ring1_path, ring1_pkg) in [
+                ("trusted/mir-ir", "../mir-ir", "anneal-mir-ir"),
+                ("trusted/rustc-capture", "../rustc-capture", "anneal-rustc-capture"),
+            ] {
+                reset(&mut ws);
+                ws.write_work_file(
+                    &format!("{ring0_member}/Cargo.toml"),
+                    format!(
+                        "[package]\nname = \"{ring0_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[{section}]\n{ring1_pkg} = {{ path = \"{ring1_path}\" }}\n"
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+                let err = check_cargo_boundary(ws.work_dir()).unwrap_err();
+                assert_eq!(err.code, 1, "{ring0_member} [{section}] -> {ring1_rel}: {err}");
+                assert_eq!(err.phase, "cargo-boundary");
+                assert!(
+                    err.message.contains(&format!(
+                        "{ring0_member} (TrustedRing0) path dependency violates monotonic boundary targeting {ring1_rel} (TrustedRing1)"
+                    )),
+                    "{ring0_member} [{section}] -> {ring1_rel}: {err}"
+                );
+            }
+        }
+    }
+
+    ws.stage().unwrap().finish(Ok(())).unwrap();
 }

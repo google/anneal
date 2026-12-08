@@ -8,16 +8,19 @@
 
 [workspace]
 resolver = "2"
-# Keep a monotonic Cargo dependency boundary across production TCB crates under
-# `trusted/`, non-shipping test/harness crates under `tests/`, excluded
-# publishable/embeddable non-TCB libraries under `crates/`, excluded untrusted
-# standalone tools under `tools/`, and the isolated `experimental/` incubator
-# leaf: `trusted/` may depend only on `trusted/`, `tests/` on `trusted/` and
-# `tests/`, `crates/` on `trusted/` and `crates/`, `tools/` on `trusted/`,
-# `tests/`, `crates/`, and `tools/`, and nothing outside `experimental/` may
-# depend on `experimental/` (enforced mechanically by `check_cargo_boundary`
-# in `anneal-audit`).
+# Keep a monotonic Cargo dependency boundary across production Ring-0 and
+# Ring-1 TCB crates under `trusted/`, non-shipping test/harness crates under
+# `tests/`, excluded publishable/embeddable non-TCB libraries under `crates/`,
+# excluded untrusted standalone tools under `tools/`, and the isolated
+# `experimental/` incubator leaf: Ring-0 `trusted/` crates may depend only on
+# Ring-0 `trusted/` crates, Ring-1 `trusted/` crates (`trusted/mir-ir`,
+# `trusted/rustc-capture`) may depend on Ring-0 or Ring-1 `trusted/` crates,
+# `tests/` on `trusted/` and `tests/`, `crates/` on `trusted/` and `crates/`,
+# `tools/` on `trusted/`, `tests/`, `crates/`, and `tools/`, and nothing
+# outside `experimental/` may depend on `experimental/` (enforced mechanically
+# by `check_cargo_boundary` in `anneal-audit`).
 members = [
+    "trusted/anneal-lean-host",
     "trusted/anneal-tcb-verify",
     "trusted/audit",
     "trusted/cargo-anneal",

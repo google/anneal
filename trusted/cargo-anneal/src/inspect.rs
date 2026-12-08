@@ -1878,15 +1878,136 @@ mod tests {
         assert!(validate_artifact_dir_chain(&real_root, "authored/Link.lean").is_err());
     }
 
+    fn sample_envelope_v2_json() -> serde_json::Value {
+        use std::collections::BTreeMap;
+
+        use serde_json::json;
+
+        let h = "a".repeat(64);
+        let b = "b".repeat(64);
+        let spec_manifest_sha = crate::specification_manifest_sha256(
+            "Spec.specs",
+            &BTreeMap::from([("Spec".to_owned(), h.clone())]),
+        )
+        .unwrap();
+        let mut r = json!({
+            "schema_version": 3,
+            "status": "crate_verified",
+            "taint_reasons": [],
+            "elaboration_sandbox": "linux_bwrap",
+            "experimental": true,
+            "candidate_features": ["mir_semantics", "refinement"],
+            "spec_closure_sha256": b,
+            "request_sha256": h,
+            "capture_sha256": h,
+            "capture_binary_sha256": h,
+            "toolchain_identity": {
+                "sha256_locked": ["Lean executable in foundation-lock.json"],
+                "sha256_recorded": ["capture executable as capture_binary_sha256"],
+                "unhashed": ["Rust compiler and sysroot"]
+            },
+            "model_manifest_sha256": h,
+            "specification_manifest_version": crate::SPECIFICATION_MANIFEST_VERSION,
+            "specification_manifest_sha256": spec_manifest_sha,
+            "correspondence_provenance": {
+                "applicable": false,
+                "reason": "Profile v2 decoupled"
+            },
+            "scope": { "kind": "crate" },
+            "selected": [{ "def_id": 0, "path": "scalar::zero", "body_index": 0 }],
+            "census": [{
+                "def_id": 0,
+                "path": "scalar::zero",
+                "kind": "fn",
+                "has_body": true,
+                "selected": true,
+                "required": true
+            }],
+            "sources": [{ "relative_path": "lib.rs", "sha256": h }],
+            "configuration": {
+                "crate_root": "lib.rs",
+                "crate_name": "scalar",
+                "crate_type": "lib",
+                "panic": "unwind",
+                "edition": "2024",
+                "target": "x86_64-unknown-linux-gnu",
+                "cfg": [],
+                "env": {},
+                "opt_level": 0,
+                "debug_assertions": false,
+                "overflow_checks": true,
+                "mir_preserve_ub": true,
+                "pointer_bits": 64,
+                "endian": "little",
+                "declared_source_files": ["lib.rs"]
+            },
+            "timing_ms": { "capture": 12, "proof_and_audit": 34, "total": 46 },
+            "assumptions": [
+                "faithful pinned compiler capture",
+                "experimental Profile v2 MIR semantics: caller memory",
+                "Lean kernel and admitted foundation",
+                "intact compiler and verification environment"
+            ],
+            "deferred": ["complete review-surface reporting"],
+            "spec_warnings": []
+        });
+        r["audit"] = json!({
+            "theorem": "Proof.verify",
+            "canonicalRoot": "Trusted.Framework.CrateMirEnvelopeTheorem",
+            "mirProfileVersion": 2,
+            "subject": "Captured.program",
+            "specification": "Spec.specs",
+            "graph": { "Init.Prelude": [] },
+            "expected": "Expected.claim",
+            "axioms": ["propext"],
+            "sorryDeclarations": [],
+            "replay": true,
+            "exactType": true,
+            "replayedDeclarations": 42,
+            "checkedAlternateProofs": 0,
+            "subjectClosure": [{ "name": "Captured.program", "module": "Captured" }],
+            "modelClosure": [{ "name": "Trusted.MirSemantics.CrateTheorem", "module": "Trusted.MirSemantics" }],
+            "specificationClosure": [{ "name": "Spec.specs", "module": "Spec" }],
+            "bindings": {
+                "requestSha256": h,
+                "captureSha256": h,
+                "modelManifestSha256": h,
+                "specificationManifestSha256": spec_manifest_sha
+            },
+            "sources": [{ "module": "Spec", "role": "specification", "sourceSha256": h }],
+            "moduleIdentities": {},
+            "toolchain": "leanprover/lean4:v4.34.1",
+            "specWarnings": [],
+            "specificationUserDecls": [
+                { "module": "Spec", "name": "Spec.specs", "kind": "def" }
+            ],
+            "specificationEnvelope": {
+                "entries": [{
+                    "identity": "rust-path-v1::zero",
+                    "is_unsafe": false,
+                    "terminates": true,
+                    "no_unwind": true,
+                    "no_abort": true,
+                    "require_inhabited": true
+                }],
+                "stubs": [],
+                "refutations": [],
+                "claim_shapes": ["forallSafety"],
+                "gaps": ["unbridgedSemantics(mir_profile_v2)"],
+                "law_heads": [],
+                "has_step_bounds": false
+            }
+        });
+        r
+    }
+
     #[test]
     fn verify_retained_spec_closure_enforces_full_coverage_disjointness_and_request_mode() {
         use serde_json::json;
 
         use crate::core::{
             digest::sha256_bytes,
-            inspect::schema::{
-                ParsedReceipt, parse_and_validate_receipt, tests::sample_envelope_v2_json,
-            },
+            inspect::schema::{ParsedReceipt, parse_and_validate_receipt},
         };
 
         let tmp = tempfile::tempdir().unwrap();
@@ -2215,10 +2336,7 @@ mod tests {
 
         use serde_json::json;
 
-        use crate::{
-            core::inspect::{parse_and_validate_receipt, schema::tests::sample_envelope_v2_json},
-            sha256_bytes,
-        };
+        use crate::{core::inspect::parse_and_validate_receipt, sha256_bytes};
 
         let dir = tempfile::tempdir().unwrap();
         let art = dir.path();

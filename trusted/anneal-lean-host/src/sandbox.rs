@@ -43,7 +43,7 @@ pub const DEFAULT_CHILD_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Leading text of a child timeout failure's detail, followed by the limit
 /// in whole seconds and `s`.
-pub(crate) const CHILD_TIMEOUT_DETAIL_PREFIX: &str =
+pub const CHILD_TIMEOUT_DETAIL_PREFIX: &str =
     "sandboxed child exceeded wall-clock timeout of ";
 
 /// Maximum bytes retained in memory from each child stdout or stderr stream

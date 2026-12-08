@@ -334,7 +334,7 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
 /// entry points, so they do not require `allow_foreign_exports` or
 /// `ffi_exports.json`. Unwinding foreign stub ABIs (`abi.unwind == true`) and
 /// `extern "system"` stubs on non-Linux or unknown targets fail closed.
-pub(crate) fn validate_external_foreign_stub_abi(
+pub fn validate_external_foreign_stub_abi(
     identity: &str,
     abi: &ForeignEntryAbi,
     target: Option<&str>,

@@ -242,7 +242,7 @@ def _load_candidate_lean_paths(anneal_root: Path, ring0_rels: set[str]) -> list[
 
 
 def load_trusted_module_sources(anneal_root: Path) -> dict[str, Path]:
-    trusted_bundle_rs = anneal_root / "trusted/cargo-anneal/src/trusted_bundle.rs"
+    trusted_bundle_rs = anneal_root / "trusted/anneal-lean-host/src/trusted_bundle.rs"
     text = trusted_bundle_rs.read_text(encoding="utf-8")
     start = text.find("pub const TRUSTED_BUNDLE_SOURCES")
     if start < 0:
@@ -266,7 +266,7 @@ def load_trusted_module_sources(anneal_root: Path) -> dict[str, Path]:
 
 def load_trusted_boundary_submodule_sources(anneal_root: Path) -> list[tuple[str, Path]]:
     """Return ordered `(module_name, path)` pairs for `TrustedBoundary.*` submodules."""
-    trusted_bundle_rs = anneal_root / "trusted/cargo-anneal/src/trusted_bundle.rs"
+    trusted_bundle_rs = anneal_root / "trusted/anneal-lean-host/src/trusted_bundle.rs"
     if not trusted_bundle_rs.is_file():
         return []
     text = trusted_bundle_rs.read_text(encoding="utf-8")

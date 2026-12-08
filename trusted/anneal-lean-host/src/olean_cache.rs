@@ -44,7 +44,7 @@ use crate::{
 };
 
 const CACHE_FORMAT_VERSION: u32 = 2;
-pub(crate) const PREBUILT_MANIFEST_FILE: &str = "manifest.json";
+pub const PREBUILT_MANIFEST_FILE: &str = "manifest.json";
 const ENTRY_METADATA_FILE: &str = "metadata.json";
 
 /// Discriminates cached `TrustedBoundary` inspector artifacts from regular
@@ -247,7 +247,7 @@ pub(crate) fn is_cacheable_target_shard_module(module: &str) -> bool {
 /// or `~/Library/Caches` on macOS) that holds the default disk cache, from
 /// explicit `HOME` and optional `XDG_CACHE_HOME` values without reading
 /// ambient process environment variables.
-pub(crate) fn cache_base_from_env_vars(
+pub fn cache_base_from_env_vars(
     home: Option<&OsStr>,
     xdg_cache_home: Option<&OsStr>,
 ) -> Option<PathBuf> {
@@ -257,7 +257,7 @@ pub(crate) fn cache_base_from_env_vars(
 
 /// Derive a per-user disk cache directory (`<cache>/anneal/olean-cache`)
 /// under [`cache_base_from_env_vars`].
-pub(crate) fn cache_dir_from_env_vars(
+pub fn cache_dir_from_env_vars(
     home: Option<&OsStr>,
     xdg_cache_home: Option<&OsStr>,
 ) -> Option<PathBuf> {
@@ -299,7 +299,7 @@ const FORBIDDEN_BROAD_PREBUILT_DIRS: &[&str] = &[
 
 /// Reject normalized prebuilt roots naming broad host trees (`/`, `/tmp`,
 /// `/var/tmp`, etc.) or having fewer than two normal components.
-pub(crate) fn validate_prebuilt_path_shape(path: &Path) -> Result<(), Failure> {
+pub fn validate_prebuilt_path_shape(path: &Path) -> Result<(), Failure> {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(Failure::operational(
             "olean-cache",
@@ -355,7 +355,7 @@ fn is_allowed_sticky_ancestor(mode: u32, uid: u32, euid: u32) -> bool {
 /// paths, `/tmp`/`/var/tmp`, ancestor symlinks, world-writable or
 /// foreign/non-primary-group-writable permissions, and foreign-owned children
 /// directly beneath sticky shared directories (such as `/tmp` or `/var/tmp`).
-pub(crate) fn validate_prebuilt_dir_safety(
+pub fn validate_prebuilt_dir_safety(
     prebuilt_dir: &Path,
     allow_macos_top_symlinks: bool,
 ) -> Result<(), Failure> {
@@ -483,8 +483,7 @@ pub(crate) fn validate_prebuilt_dir_safety(
 /// sticky-parent child-UID rules on every lexical ancestor, every intermediate
 /// symlink entry, and every symlink target directory traversed, while refusing
 /// any symlink at or below `no_symlink_from`.
-#[cfg(any(feature = "setup", test))]
-pub(crate) fn validate_installed_prebuilt_lexical_safety(
+pub fn validate_installed_prebuilt_lexical_safety(
     lexical_prebuilt: &Path,
     no_symlink_from: &Path,
 ) -> Result<(), Failure> {
@@ -695,7 +694,7 @@ pub(crate) fn validate_installed_prebuilt_lexical_safety(
 
 /// Reject world-writable or foreign/non-primary-group-writable permissions on
 /// a prebuilt regular file when Unix permissions are available.
-pub(crate) fn reject_broad_writable_mode(
+pub fn reject_broad_writable_mode(
     path: &Path,
     meta: &fs::Metadata,
     label: &str,

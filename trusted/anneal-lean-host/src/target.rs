@@ -206,7 +206,7 @@ struct PreparedTarget {
 /// `compile-*`) and `compile-*` code-1 policy rejections (e.g. a backtracking
 /// tactic like `first | decide +kernel | <alt>` or `try decide +kernel; simp`
 /// that committed to a failing branch when kernel checking was skipped).
-pub(crate) fn should_recheck_skip_kernel_tc_failure(
+pub fn should_recheck_skip_kernel_tc_failure(
     export_lean_lib: bool,
     last_proof_skipped_kernel_tc: bool,
     err: &Failure,
@@ -2464,7 +2464,7 @@ impl Checker {
     ///
     /// Returns the count of elaborated target modules without producing any
     /// audit report.
-    pub(crate) fn run_target_fast_check_with_progress(
+    pub fn run_target_fast_check_with_progress(
         &mut self,
         request: &TargetAuditRequest,
         mut on_progress: impl FnMut(TargetProgress) + Send,
@@ -5655,14 +5655,6 @@ mod tests {
     };
     use crate::toolchain::LOCKED_LEAN_SHA256;
 
-    mod embedded {
-        include!(concat!(env!("OUT_DIR"), "/bundled_resources.rs"));
-
-        pub fn entries() -> &'static [(&'static str, &'static str)] {
-            BUNDLE
-        }
-    }
-
     struct EmbeddedBundle {
         root: PathBuf,
         model_modules: Vec<TargetModule>,
@@ -5670,14 +5662,14 @@ mod tests {
     }
 
     impl EmbeddedBundle {
-        /// Materialize `cargo-anneal`'s embedded trusted and theory bundles
+        /// Materialize `anneal-lean-host`'s embedded trusted and theory bundles
         /// into `root` just as `verify.rs` does, so `target::tests` runs
         /// without reaching outside the package (including from an unpacked
         /// `cargo package` tarball).
         fn materialize(root: &Path) -> Self {
             let mut model_modules = Vec::new();
             let mut theory_modules = Vec::new();
-            for &(relative, text) in embedded::entries() {
+            for &(relative, text) in crate::bundle::EMBEDDED_BUNDLE_SOURCES {
                 assert!(
                     !relative.starts_with("theory/"),
                     "trusted bundle must not contain theory source: {relative}"

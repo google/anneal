@@ -1316,7 +1316,7 @@ fn verify_pinned_exec_and_prefix_runtime_libs(
 /// Per-unit phase wall-clock timings and subprocess counts collected outside
 /// Receipt Schema v3 (written only to an explicit timing sidecar file).
 #[derive(Clone, Debug, Default, Serialize)]
-pub(crate) struct CheckerTelemetry {
+pub struct CheckerTelemetry {
     pub headers_ms: u64,
     pub spec_preflight_ms: u64,
     pub elaborate_ms: u64,
@@ -1759,7 +1759,7 @@ impl Checker {
         self.subprocess_count.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(crate) fn telemetry_snapshot(&self) -> CheckerTelemetry {
+    pub fn telemetry_snapshot(&self) -> CheckerTelemetry {
         let mut snap = self.telemetry.clone();
         snap.subprocess_count = self.subprocess_count.load(Ordering::Relaxed);
         snap

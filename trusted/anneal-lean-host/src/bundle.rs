@@ -38,10 +38,19 @@ pub use crate::trusted_bundle::{
 };
 
 // Generated deterministically by `build.rs` into `$OUT_DIR` from canonical
+// workspace sources (or from `packaged/bundled_resources.rs` in standalone
+// `.crate` builds), keeping edits to `trusted/` free of checked-in monolith
+// conflicts while binding the compiled binary to audited bytes.
+include!(concat!(env!("OUT_DIR"), "/bundled_resources.rs"));
+
+/// Canonical audited trusted sources embedded by `build.rs`.
+pub const EMBEDDED_BUNDLE_SOURCES: &[(&str, &str)] = BUNDLE;
+
+// Generated deterministically by `build.rs` into `$OUT_DIR` from canonical
 // workspace sources (or from `packaged/bundled_theory.json` in standalone
 // `.crate` builds), keeping edits to `theory/` free of checked-in monolith
 // conflicts while binding the compiled binary to audited bytes.
-pub(crate) const EMBEDDED_THEORY_BUNDLE_JSON: &str =
+pub const EMBEDDED_THEORY_BUNDLE_JSON: &str =
     include_str!(concat!(env!("OUT_DIR"), "/bundled_theory.json"));
 
 /// Return the parsed, self-verified [`BundledTheory`] generated into

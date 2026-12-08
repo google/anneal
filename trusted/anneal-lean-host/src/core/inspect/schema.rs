@@ -421,7 +421,7 @@ pub struct SpecClosureGolden {
 
 /// Return `true` iff `root` is one of the 2 structured
 /// `{Crate,Unit}MirEnvelopeTheorem` canonical theorem roots.
-pub(crate) fn canonical_root_is_envelope(root: &str) -> bool {
+pub fn canonical_root_is_envelope(root: &str) -> bool {
     matches!(
         root,
         "Trusted.Framework.CrateMirEnvelopeTheorem" | "Trusted.Framework.UnitMirEnvelopeTheorem"
@@ -429,13 +429,13 @@ pub(crate) fn canonical_root_is_envelope(root: &str) -> bool {
 }
 
 /// Return `true` iff `code` is a fatal specification warning on envelope roots.
-pub(crate) fn is_fatal_envelope_spec_warning(code: &str) -> bool {
+pub fn is_fatal_envelope_spec_warning(code: &str) -> bool {
     FATAL_ENVELOPE_SPEC_WARNING_CODES.contains(&code)
 }
 
 /// Validate normalized `SpecUserDecl` ordering/vocabulary and
 /// `SpecEnvelopeSummary` non-empty identifier invariants.
-pub(crate) fn validate_spec_envelope_metadata(
+pub fn validate_spec_envelope_metadata(
     decls: &[SpecUserDecl],
     env_sum: &SpecEnvelopeSummary,
 ) -> Result<(), String> {

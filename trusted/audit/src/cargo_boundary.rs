@@ -18,7 +18,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use cargo_anneal::{
+use anneal_lean_host::{
     EMBEDDED_BUNDLE_SOURCES, EMBEDDED_THEORY_BUNDLE_JSON, Failure, SafeFs,
     bundle::{
         BundleError, CANDIDATE_LEAN_MANIFEST, LEGACY_BUNDLE_DESTINATION,
@@ -352,27 +352,28 @@ fn map_bundle_error(err: BundleError) -> Failure {
     }
 }
 
-/// Verify that `trusted/cargo-anneal/build.rs`,
-/// `trusted/cargo-anneal/src/trusted_bundle.rs`,
-/// `trusted/cargo-anneal/src/theory_bundle.rs`,
+/// Verify that `trusted/anneal-lean-host/build.rs`,
+/// `trusted/anneal-lean-host/src/trusted_bundle.rs`,
+/// `trusted/anneal-lean-host/src/theory_bundle.rs`,
 /// `trusted/lean/candidate-manifest.json`, `theory/bundle-manifest.json`,
-/// and every canonical source in [`cargo_anneal::bundle::TRUSTED_BUNDLE_SOURCES`],
-/// [`cargo_anneal::bundle::CANDIDATE_LEAN_MANIFEST`],
-/// [`cargo_anneal::bundle::THEORY_BUNDLE_MANIFEST`], and
-/// [`cargo_anneal::bundle::PROVENANCE_SOURCES`] are regular files under
+/// and every canonical source in
+/// [`anneal_lean_host::bundle::TRUSTED_BUNDLE_SOURCES`],
+/// [`anneal_lean_host::bundle::CANDIDATE_LEAN_MANIFEST`],
+/// [`anneal_lean_host::bundle::THEORY_BUNDLE_MANIFEST`], and
+/// [`anneal_lean_host::bundle::PROVENANCE_SOURCES`] are regular files under
 /// regular directories, that legacy checked-in `src/bundled_resources.rs`,
 /// `src/bundled_theory.json`, and transient `packaged/` staging directories
-/// are absent, that canonical bundle rendering matches `cargo-anneal`'s
+/// are absent, that canonical bundle rendering matches `anneal-lean-host`'s
 /// compiled-in [`EMBEDDED_BUNDLE_SOURCES`] and [`EMBEDDED_THEORY_BUNDLE_JSON`]
 /// byte-for-byte, and that the Pass 2 correspondence provenance record (which
-/// `cargo-anneal` no longer embeds) renders from the checkout.
+/// `anneal-lean-host` no longer embeds) renders from the checkout.
 pub fn verify_bundled_resources(checkout: &Path) -> Result<(), Failure> {
     let phase = "bundle-manifest";
-    validate_bundle_source(checkout, "trusted/cargo-anneal/build.rs")
+    validate_bundle_source(checkout, "trusted/anneal-lean-host/build.rs")
         .map_err(map_bundle_error)?;
-    validate_bundle_source(checkout, "trusted/cargo-anneal/src/trusted_bundle.rs")
+    validate_bundle_source(checkout, "trusted/anneal-lean-host/src/trusted_bundle.rs")
         .map_err(map_bundle_error)?;
-    validate_bundle_source(checkout, "trusted/cargo-anneal/src/theory_bundle.rs")
+    validate_bundle_source(checkout, "trusted/anneal-lean-host/src/theory_bundle.rs")
         .map_err(map_bundle_error)?;
     validate_bundle_source(checkout, CANDIDATE_LEAN_MANIFEST).map_err(map_bundle_error)?;
     for (label, rel) in [
@@ -405,8 +406,8 @@ pub fn verify_bundled_resources(checkout: &Path) -> Result<(), Failure> {
         return Err(Failure::policy(
             phase,
             format!(
-                "embedded cargo-anneal BUNDLE entry count ({}) differs from canonical checkout \
-                 sources ({}); rebuild cargo-anneal and anneal-audit",
+                "embedded anneal-lean-host BUNDLE entry count ({}) differs from canonical checkout \
+                 sources ({}); rebuild anneal-lean-host and anneal-audit",
                 EMBEDDED_BUNDLE_SOURCES.len(),
                 expected.entries.len(),
             ),
@@ -419,14 +420,14 @@ pub fn verify_bundled_resources(checkout: &Path) -> Result<(), Failure> {
             return Err(Failure::policy(
                 phase,
                 format!(
-                    "embedded cargo-anneal BUNDLE entry {exp_path} differs from canonical \
-                     checkout sources; rebuild cargo-anneal and anneal-audit"
+                    "embedded anneal-lean-host BUNDLE entry {exp_path} differs from canonical \
+                     checkout sources; rebuild anneal-lean-host and anneal-audit"
                 ),
             ));
         }
     }
     render_correspondence_provenance_from_checkout(checkout).map_err(map_bundle_error)?;
-    let packaged_dir = checkout.join("trusted/cargo-anneal/packaged");
+    let packaged_dir = checkout.join("trusted/anneal-lean-host/packaged");
     match fs::symlink_metadata(&packaged_dir) {
         Ok(_) => {
             return Err(Failure::policy(
@@ -450,8 +451,8 @@ pub fn verify_bundled_resources(checkout: &Path) -> Result<(), Failure> {
     if expected_theory != EMBEDDED_THEORY_BUNDLE_JSON {
         return Err(Failure::policy(
             phase,
-            "embedded cargo-anneal EMBEDDED_THEORY_BUNDLE_JSON differs from canonical \
-             checkout sources; rebuild cargo-anneal and anneal-audit",
+            "embedded anneal-lean-host EMBEDDED_THEORY_BUNDLE_JSON differs from canonical \
+             checkout sources; rebuild anneal-lean-host and anneal-audit",
         ));
     }
     Ok(())
@@ -615,24 +616,37 @@ fn validate_member_target(
     Ok(())
 }
 
+/// Explicit allowlist of Ring-1 crates under `trusted/`. Every other
+/// `trusted/*` crate defaults fail-closed to [`WorkspaceZone::TrustedRing0`],
+/// preventing Ring-0 crates (auditor, Lean host, verifier CLI, receipt
+/// verifier, and `core-verified`) from acquiring Cargo path dependencies on
+/// Ring-1 capture/IR crates (`trusted/mir-ir`, `trusted/rustc-capture`).
+const RING1_TRUSTED_CRATES: &[&str] = &["trusted/mir-ir", "trusted/rustc-capture"];
+
 /// Monotonic trust lattice for Cargo workspace crates:
-/// `Trusted` (bottom) < `{Tests, Crates}` (incomparable) < `Tools` (top),
-/// alongside the isolated `Experimental` incubator container.
+/// `TrustedRing0` (bottom) < `TrustedRing1` < `{Tests, Crates}` (incomparable)
+/// < `Tools` (top), alongside the isolated `Experimental` incubator container.
 ///
 /// Permitted `path` dependency edges (`allows_path_dep`):
-/// - `Trusted -> Trusted`
-/// - `Tests -> Trusted | Tests`
-/// - `Crates -> Trusted | Crates` (publishable/embeddable non-TCB libraries
-///   never depend on `tests/` or `tools/`)
-/// - `Tools -> Trusted | Tests | Crates | Tools`
+/// - `TrustedRing0 -> TrustedRing0`
+/// - `TrustedRing1 -> TrustedRing0 | TrustedRing1`
+/// - `Tests -> TrustedRing0 | TrustedRing1 | Tests`
+/// - `Crates -> TrustedRing0 | TrustedRing1 | Crates` (publishable/embeddable
+///   non-TCB libraries never depend on `tests/` or `tools/`)
+/// - `Tools -> TrustedRing0 | TrustedRing1 | Tests | Crates | Tools`
 ///
 /// Nothing outside `experimental/` may depend on `Experimental`, and every
-/// other edge (`Trusted -> Tests/Crates/Tools`, `Tests -> Crates/Tools`, and
+/// other edge (`TrustedRing0 -> TrustedRing1/Tests/Crates/Tools`,
+/// `TrustedRing1 -> Tests/Crates/Tools`, `Tests -> Crates/Tools`, and
 /// `Crates -> Tests/Tools`) is rejected across every Cargo dependency table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkspaceZone {
-    /// Production TCB crates under `trusted/`.
-    Trusted,
+    /// Production Ring-0 TCB crates under `trusted/` (fail-closed default for
+    /// any `trusted/*` member not listed in [`RING1_TRUSTED_CRATES`]).
+    TrustedRing0,
+    /// Production Ring-1 capture/IR TCB crates under `trusted/`
+    /// ([`RING1_TRUSTED_CRATES`]: `trusted/mir-ir`, `trusted/rustc-capture`).
+    TrustedRing1,
     /// Non-shipping test and harness crates under `tests/`.
     Tests,
     /// Excluded publishable/embeddable non-TCB libraries under `crates/`.
@@ -647,9 +661,10 @@ enum WorkspaceZone {
 impl WorkspaceZone {
     fn allows_path_dep(self, dst: Self) -> bool {
         match self {
-            Self::Trusted => matches!(dst, Self::Trusted),
-            Self::Tests => matches!(dst, Self::Trusted | Self::Tests),
-            Self::Crates => matches!(dst, Self::Trusted | Self::Crates),
+            Self::TrustedRing0 => matches!(dst, Self::TrustedRing0),
+            Self::TrustedRing1 => matches!(dst, Self::TrustedRing0 | Self::TrustedRing1),
+            Self::Tests => matches!(dst, Self::TrustedRing0 | Self::TrustedRing1 | Self::Tests),
+            Self::Crates => matches!(dst, Self::TrustedRing0 | Self::TrustedRing1 | Self::Crates),
             Self::Tools => !matches!(dst, Self::Experimental),
             Self::Experimental => false,
         }
@@ -681,7 +696,11 @@ fn classify_member_zone(rel_path: &str) -> Result<WorkspaceZone, Failure> {
         return Err(Failure::new(1, "cargo-boundary", msg));
     }
     if rel_path.starts_with("trusted/") {
-        Ok(WorkspaceZone::Trusted)
+        if RING1_TRUSTED_CRATES.contains(&rel_path) {
+            Ok(WorkspaceZone::TrustedRing1)
+        } else {
+            Ok(WorkspaceZone::TrustedRing0)
+        }
     } else if rel_path.starts_with("tests/") {
         Ok(WorkspaceZone::Tests)
     } else if rel_path.starts_with("crates/") {
@@ -1020,12 +1039,12 @@ fn verify_member_dir_and_manifest(
 }
 
 /// Enforce the `build.rs` boundary rule for `member`: only
-/// `trusted/cargo-anneal` may carry a regular `build.rs`, and any
+/// `trusted/anneal-lean-host` may carry a regular `build.rs`, and any
 /// non-`NotFound` metadata error fails closed as an operational failure
 /// (`code == 2`).
 fn check_member_build_rs(checkout: &Path, member: &str, phase: &str) -> Result<(), Failure> {
     let build_rs_path = checkout.join(member).join("build.rs");
-    if member == "trusted/cargo-anneal" {
+    if member == "trusted/anneal-lean-host" {
         match SafeFs::probe_symlink_metadata(&build_rs_path, phase)? {
             Some(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => Ok(()),
             Some(_) => Err(Failure::policy(
@@ -1389,7 +1408,7 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
             ));
         }
         match src_zone {
-            WorkspaceZone::Trusted => {
+            WorkspaceZone::TrustedRing0 | WorkspaceZone::TrustedRing1 => {
                 registered_trusted_manifests.insert(format!("{member}/Cargo.toml"));
             }
             WorkspaceZone::Tests => {
@@ -1537,7 +1556,7 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
         } else {
             reject_cargo_toolchain_overrides(&excl_root)?;
             match excl_zone {
-                WorkspaceZone::Trusted => {
+                WorkspaceZone::TrustedRing0 | WorkspaceZone::TrustedRing1 => {
                     registered_trusted_manifests.insert(format!("{excl}/Cargo.toml"));
                     registered_trusted_locks.insert(format!("{excl}/Cargo.lock"));
                 }
@@ -1886,7 +1905,7 @@ legacy = { version = "0.1", default_features = false }
         validate_dep_table(
             &canon,
             "trusted/audit",
-            WorkspaceZone::Trusted,
+            WorkspaceZone::TrustedRing0,
             &member_dir,
             &member_set,
             "dependencies",
@@ -1923,7 +1942,7 @@ legacy = { version = "0.1", default_features = false }
             let err = validate_dep_table(
                 &canon,
                 "trusted/audit",
-                WorkspaceZone::Trusted,
+                WorkspaceZone::TrustedRing0,
                 &member_dir,
                 &member_set,
                 "dependencies",
@@ -1938,7 +1957,8 @@ legacy = { version = "0.1", default_features = false }
     #[test]
     fn experimental_zone_disallows_all_cross_zone_path_deps() {
         for src in [
-            WorkspaceZone::Trusted,
+            WorkspaceZone::TrustedRing0,
+            WorkspaceZone::TrustedRing1,
             WorkspaceZone::Tests,
             WorkspaceZone::Crates,
             WorkspaceZone::Tools,
@@ -1953,5 +1973,82 @@ legacy = { version = "0.1", default_features = false }
                 "Experimental must not depend on {src:?}"
             );
         }
+    }
+
+    #[test]
+    fn ring0_to_ring1_monotonicity_lattice_is_strict() {
+        assert_eq!(classify_member_zone("trusted/anneal-lean-host").unwrap(), WorkspaceZone::TrustedRing0);
+        assert_eq!(classify_member_zone("trusted/audit").unwrap(), WorkspaceZone::TrustedRing0);
+        assert_eq!(classify_member_zone("trusted/cargo-anneal").unwrap(), WorkspaceZone::TrustedRing0);
+        assert_eq!(classify_member_zone("trusted/core-verified").unwrap(), WorkspaceZone::TrustedRing0);
+        assert_eq!(classify_member_zone("trusted/anneal-tcb-verify").unwrap(), WorkspaceZone::TrustedRing0);
+        assert_eq!(classify_member_zone("trusted/new-unlisted-crate").unwrap(), WorkspaceZone::TrustedRing0);
+        assert_eq!(classify_member_zone("trusted/mir-ir").unwrap(), WorkspaceZone::TrustedRing1);
+        assert_eq!(classify_member_zone("trusted/rustc-capture").unwrap(), WorkspaceZone::TrustedRing1);
+
+        assert!(WorkspaceZone::TrustedRing0.allows_path_dep(WorkspaceZone::TrustedRing0));
+        assert!(!WorkspaceZone::TrustedRing0.allows_path_dep(WorkspaceZone::TrustedRing1));
+        assert!(WorkspaceZone::TrustedRing1.allows_path_dep(WorkspaceZone::TrustedRing0));
+        assert!(WorkspaceZone::TrustedRing1.allows_path_dep(WorkspaceZone::TrustedRing1));
+
+        // Direct `validate_dep_table` checks across `[dependencies]`,
+        // `[dev-dependencies]`, and `[build-dependencies]`.
+        let dir = tempfile::tempdir().unwrap();
+        for rel in ["trusted/audit", "trusted/core-verified", "trusted/mir-ir", "trusted/rustc-capture"] {
+            fs::create_dir_all(dir.path().join(rel)).unwrap();
+            fs::write(
+                dir.path().join(rel).join("Cargo.toml"),
+                format!("[package]\nname = \"{}\"\nversion = \"0.1.0\"\n", rel.rsplit('/').next().unwrap()),
+            )
+            .unwrap();
+        }
+        let canon = fs::canonicalize(dir.path()).unwrap();
+        let member_set: BTreeSet<String> = [
+            "trusted/audit",
+            "trusted/core-verified",
+            "trusted/mir-ir",
+            "trusted/rustc-capture",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        // Ring-0 -> Ring-1 fails closed across every dependency table.
+        for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            for target_rel in ["../mir-ir", "../rustc-capture"] {
+                let tbl: toml::Value =
+                    toml::from_str(&format!("ring1_dep = {{ path = \"{target_rel}\" }}")).unwrap();
+                let err = validate_dep_table(
+                    &canon,
+                    "trusted/audit",
+                    WorkspaceZone::TrustedRing0,
+                    &dir.path().join("trusted/audit"),
+                    &member_set,
+                    section,
+                    Some(&tbl),
+                )
+                .unwrap_err();
+                assert_eq!(err.code, 1, "{section} -> {target_rel}: {err}");
+                assert!(
+                    err.message.contains("violates monotonic boundary"),
+                    "{section} -> {target_rel}: {err}"
+                );
+            }
+        }
+
+        // Ring-1 -> Ring-0 (`trusted/mir-ir -> trusted/core-verified`) passes.
+        let ok_tbl: toml::Value =
+            toml::from_str("core_verified = { path = \"../core-verified\" }").unwrap();
+        let deps = validate_dep_table(
+            &canon,
+            "trusted/mir-ir",
+            WorkspaceZone::TrustedRing1,
+            &dir.path().join("trusted/mir-ir"),
+            &member_set,
+            "dependencies",
+            Some(&ok_tbl),
+        )
+        .unwrap();
+        assert_eq!(deps, vec!["trusted/core-verified".to_string()]);
     }
 }

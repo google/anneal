@@ -544,7 +544,7 @@ class CiCoreWorkflowCases:
             "trusted/audit/TrustedBoundary.lean",
             "trusted/audit/TrustedBoundary/**",
             "trusted/audit/library-lock.json",
-            "trusted/cargo-anneal/src/trusted_bundle.rs",
+            "trusted/anneal-lean-host/src/trusted_bundle.rs",
             "ci/anneal_ci_lib.py",
             "ci/pack_omnibus_archive.sh",
             "ci/prebuild_bundled_oleans.py",
@@ -594,7 +594,7 @@ class CiCoreWorkflowCases:
             "trusted/audit/TrustedBoundary.lean",
             "trusted/audit/TrustedBoundary/**",
             "trusted/audit/SpecPreflight.lean",
-            "trusted/cargo-anneal/src/trusted_bundle.rs",
+            "trusted/anneal-lean-host/src/trusted_bundle.rs",
         ):
             self.assertNotIn(excluded_path, base_inputs)
         mounting_base_cache = {

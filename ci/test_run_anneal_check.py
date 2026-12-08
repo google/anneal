@@ -702,7 +702,7 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
             "trusted/audit/TrustedBoundary/SpecLint.lean": b"-- SpecLint\n",
             "trusted/audit/TrustedBoundary/TargetAudit.lean": b"-- TargetAudit\n",
             "trusted/audit/library-lock.json": ("\n".join(lock_lines) + "\n").encode("utf-8"),
-            "trusted/cargo-anneal/src/trusted_bundle.rs": b"// bundle\n",
+            "trusted/anneal-lean-host/src/trusted_bundle.rs": b"// bundle\n",
             "vendor/lean-miri/UPSTREAM_PIN.json": b"{}\n",
             "vendor/minirust/UPSTREAM_PIN.json": b"{}\n",
             "trusted/correspondence/adapter.lean": b"-- adapter\n",
@@ -1525,7 +1525,7 @@ class PreparedCrateExtractionTests(unittest.TestCase):
     def program(self) -> str:
         text = SCRIPT.read_text(encoding="utf-8")
         match = re.search(
-            r"PREPARED_MANIFEST=\"\$\(/usr/bin/python3 -I -B - <<'PY'\n"
+            r"mapfile -t PREPARED_PATHS < <\(/usr/bin/python3 -I -B - <<'PY'\n"
             r"(.*?)^PY$",
             text,
             re.M | re.S,
@@ -1541,13 +1541,19 @@ class PreparedCrateExtractionTests(unittest.TestCase):
         diag.mkdir()
         prepared.mkdir(parents=True)
         (diag / "package-metadata.json").write_text(json.dumps(
-            {"packages": [{"name": "cargo-anneal", "version": "9.9.9"}]}
+            {
+                "packages": [
+                    {"name": "anneal-lean-host", "version": "9.9.9"},
+                    {"name": "cargo-anneal", "version": "9.9.9"},
+                ]
+            }
         ))
-        src = root / "src" / "cargo-anneal-9.9.9"
-        src.mkdir(parents=True)
-        (src / "Cargo.toml").write_text("[package]\n")
-        with tarfile.open(prepared / "cargo-anneal-9.9.9.crate", "w:gz") as tf:
-            tf.add(src, arcname="cargo-anneal-9.9.9")
+        for pkg in ("anneal-lean-host-9.9.9", "cargo-anneal-9.9.9"):
+            src = root / "src" / pkg
+            src.mkdir(parents=True)
+            (src / "Cargo.toml").write_text("[package]\n")
+            with tarfile.open(prepared / f"{pkg}.crate", "w:gz") as tf:
+                tf.add(src, arcname=pkg)
         seed(prepared / "cargo-anneal-9.9.9")
         env = dict(os.environ, ANNEAL_TEST_DIAGNOSTICS=str(diag),
                    CARGO_TARGET_DIR=str(target))
@@ -1569,7 +1575,14 @@ class PreparedCrateExtractionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result, extracted = self.run_extract(Path(tmp), seed)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), str(extracted / "Cargo.toml"))
+            lines = result.stdout.strip().splitlines()
+            self.assertEqual(
+                lines,
+                [
+                    str(extracted.parent / "anneal-lean-host-9.9.9"),
+                    str(extracted / "Cargo.toml"),
+                ],
+            )
             self.assertFalse((extracted / "stale.rs").exists())
             self.assertTrue((extracted / "Cargo.toml").is_file())
 
@@ -2356,7 +2369,7 @@ class WsTestShardRebalanceTests(unittest.TestCase):
         ]
         self.assertTrue(regexes, "expected test(/.../) regex in 240s override")
         target_rs = (
-            REPO_ROOT / "trusted" / "cargo-anneal" / "src" / "target.rs"
+            REPO_ROOT / "trusted" / "anneal-lean-host" / "src" / "target.rs"
         ).read_text(encoding="utf-8")
         pinned_target_tests = re.findall(
             r"#\[test\]\s+fn\s+(pinned_[a-zA-Z0-9_]+)\s*\(", target_rs

@@ -54,14 +54,17 @@ class ReleaseContractCases:
             qual_run,
         )
         self.assertIn(
-            "trap 'rm -rf \"$target_src/trusted/cargo-anneal/packaged\"' EXIT",
+            "trap 'rm -rf \"$target_src/trusted/anneal-lean-host/packaged\"' EXIT",
             qual_run,
         )
         self.assertIn(
-            "?? trusted/cargo-anneal/packaged/bundled_theory.json",
+            "?? trusted/anneal-lean-host/packaged/bundled_theory.json",
             qual_run,
         )
-        self.assertIn("cargo package --locked --allow-dirty -p cargo-anneal", qual_run)
+        self.assertIn(
+            "cargo package --locked --allow-dirty -p anneal-lean-host -p cargo-anneal",
+            qual_run,
+        )
         self.assertIn(
             '"$GITHUB_WORKSPACE/ci/alpha_release.py" verify-crate',
             qual_run,
@@ -95,23 +98,27 @@ class ReleaseContractCases:
         )
         self.assertIn("--stage-package", precheck_run)
         self.assertIn(
-            "?? trusted/cargo-anneal/packaged/bundled_theory.json",
+            "?? trusted/anneal-lean-host/packaged/bundled_theory.json",
             precheck_run,
         )
         self.assertIn('publish_src="$RUNNER_TEMP/publish-src"', precheck_run)
         self.assertIn('publish_target="$RUNNER_TEMP/publish-target"', precheck_run)
-        self.assertEqual(precheck_run.count("verify-crate"), 2)
+        self.assertEqual(precheck_run.count("verify-crate"), 4)
         self.assertIn(
-            'rm -rf "$CARGO_TARGET_DIR/package/cargo-anneal-$VERSION.crate" "$target_src"',
+            '"$CARGO_TARGET_DIR/package/cargo-anneal-$VERSION.crate" "$target_src"',
             precheck_run,
         )
         pub_step = pub_steps["Publish the qualified package to crates.io"]
         pub_run = pub_step["run"]
         self.assertIn('cd "$RUNNER_TEMP/publish-src"', pub_run)
-        self.assertIn("trap 'rm -rf \"$RUNNER_TEMP/publish-src/trusted/cargo-anneal/packaged\"' EXIT", pub_run)
+        self.assertIn("trap 'rm -rf \"$RUNNER_TEMP/publish-src/trusted/anneal-lean-host/packaged\"' EXIT", pub_run)
         self.assertIn('test "$staged_status" = "$expected_status"', pub_run)
         self.assertIn(
-            "?? trusted/cargo-anneal/packaged/bundled_theory.json",
+            "?? trusted/anneal-lean-host/packaged/bundled_theory.json",
+            pub_run,
+        )
+        self.assertIn(
+            "cargo publish --locked --no-verify --allow-dirty -p anneal-lean-host --registry crates-io",
             pub_run,
         )
         self.assertIn(
