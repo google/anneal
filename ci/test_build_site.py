@@ -10,12 +10,17 @@
 
 from __future__ import annotations
 
+import fnmatch
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 _CI_DIR = str(Path(__file__).resolve().parent)
@@ -26,6 +31,79 @@ import build_site  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = Path(__file__).resolve().parent / "build_site.py"
+EXPECTED_SKILLS = [
+    "cargo-anneal",
+    "spec-authoring",
+    "proof-scaling",
+    "boundary-audit",
+]
+CONTRIBUTOR_ONLY_SKILLS = (
+    "change-review",
+    "source-control",
+    "trust-review",
+)
+
+
+def _populate_minimal_site_repo(
+    repo: Path, *, generate_sitemap: bool | None = None
+) -> None:
+    """Create minimal valid repo inputs for `build_site` unit tests."""
+    zola_lines = [
+        'base_url = "https://anneal.rs"',
+        'title = "Anneal"',
+    ]
+    if generate_sitemap is not None:
+        val = "true" if generate_sitemap else "false"
+        zola_lines.append(f"generate_sitemap = {val}")
+
+    files: dict[str, str] = {
+        "site/zola.toml": "\n".join(zola_lines) + "\n",
+        "site/content/_index.md": "+++\ntitle = 'Anneal'\n+++\n",
+        "ACKNOWLEDGMENTS.md": "# Acknowledgments\n\nHello.\n",
+        "SECURITY.md": "# Security\n\nReport to https://g.co/vulnz.\n",
+        "THIRD_PARTY_NOTICES.md": "Notices\n",
+        "README.md": (
+            "<!-- Copyright 2026 The Fuchsia Authors -->\n\n"
+            "# Anneal\n\nSee [Security](SECURITY.md) and [Alpha](docs/alpha.md).\n"
+            "Footnote[^1].\n\n[^1]: Footnote body.\n"
+        ),
+        "PRINCIPLES.md": "# Principles\n",
+        "THREAT_MODEL.md": "# Threat Model\n",
+        "docs/alpha.md": "# Alpha\n",
+        "docs/how-anneal-earns-trust.md": "# Trust\n",
+        "docs/extensibility-quickstart.md": "# Extensibility\n",
+        "docs/semantics/PROFILE_CARD.md": "# Profile Card\n",
+        "docs/generated/mir_coverage.md": (
+            "<!-- Copyright 2026 The Fuchsia Authors -->\n"
+            "<!-- Generated -->\n\n"
+            "# MIR Coverage Matrix\n\n"
+            "See [README](../../README.md).\n"
+        ),
+    }
+    for name, rel in build_site.USER_SKILLS:
+        files[rel] = (
+            "---\n"
+            f"name: {name}\n"
+            "description: >-\n"
+            f"  Description for {name} skill.\n"
+            "---\n\n"
+            f"# {name}\n\nBody for {name}.\n"
+        )
+    # Also place contributor-only skills in the synthetic repo to verify they
+    # are never leaked into published entrypoints.
+    for contrib in CONTRIBUTOR_ONLY_SKILLS:
+        files[f"skills/{contrib}/SKILL.md"] = (
+            "---\n"
+            f"name: {contrib}\n"
+            f"description: Internal {contrib} workflow.\n"
+            "---\n\n"
+            f"# {contrib}\n"
+        )
+
+    for rel, content in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
 
 
 class TransformAcknowledgmentsTests(unittest.TestCase):
@@ -184,15 +262,13 @@ class TransformAcknowledgmentsTests(unittest.TestCase):
         self.assertIn("`[x](../not-a-link.md)`", out)
 
     def test_stage_site_succeeds_on_read_only_source_tree(self):
+        _populate_minimal_site_repo(self.repo)
         site_dir = self.repo / "site"
         content_dir = site_dir / "content"
-        content_dir.mkdir(parents=True)
         index_md = content_dir / "_index.md"
-        index_md.write_text("+++\ntitle = 'Anneal'\n+++\n", encoding="utf-8")
-        (self.repo / "ACKNOWLEDGMENTS.md").write_text(
-            "# Acknowledgments\n\nHello.\n", encoding="utf-8"
-        )
+        zola_toml = site_dir / "zola.toml"
         os.chmod(index_md, 0o444)
+        os.chmod(zola_toml, 0o444)
         os.chmod(content_dir, 0o555)
         os.chmod(site_dir, 0o555)
         try:
@@ -201,10 +277,304 @@ class TransformAcknowledgmentsTests(unittest.TestCase):
                 self.assertTrue(
                     (staged / "content" / "acknowledgments.md").is_file()
                 )
+                self.assertTrue((staged / "static" / "llms.txt").is_file())
+                self.assertTrue(
+                    (
+                        staged
+                        / "static"
+                        / ".well-known"
+                        / "agent-skills"
+                        / "index.json"
+                    ).is_file()
+                )
         finally:
             os.chmod(site_dir, 0o755)
             os.chmod(content_dir, 0o755)
             os.chmod(index_md, 0o644)
+            os.chmod(zola_toml, 0o644)
+
+
+class AgentEntrypointsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="anneal-entrypoints-")
+        self.repo = Path(self._tmp.name)
+        _populate_minimal_site_repo(self.repo)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_llms_txt_generation_and_base_url_substitution(self):
+        files = build_site.build_agent_entrypoints(
+            self.repo, "https://google.github.io/anneal/"
+        )
+        llms = files["llms.txt"].decode("utf-8")
+        self.assertTrue(llms.startswith("# Anneal\n"))
+        self.assertIn("alpha software", llms.lower())
+        self.assertIn("capture_alpha", llms)
+        self.assertIn(
+            "https://google.github.io/anneal/skills/cargo-anneal/SKILL.md", llms
+        )
+        self.assertIn(
+            "https://google.github.io/anneal/.well-known/agent-skills/index.json",
+            llms,
+        )
+        self.assertIn("https://google.github.io/anneal/llms-full.txt", llms)
+        self.assertNotIn("anneal//", llms)
+        for contrib in CONTRIBUTOR_ONLY_SKILLS:
+            self.assertNotIn(contrib, llms)
+
+    def test_llms_txt_fails_closed_on_missing_referenced_doc(self):
+        for rel in (
+            "docs/alpha.md", "PRINCIPLES.md", "SECURITY.md",
+            "docs/semantics/PROFILE_CARD.md",
+        ):
+            with self.subTest(missing=rel):
+                with tempfile.TemporaryDirectory(prefix="anneal-miss-") as td:
+                    repo = Path(td)
+                    _populate_minimal_site_repo(repo)
+                    (repo / rel).unlink()
+                    with self.assertRaisesRegex(
+                        build_site.BuildError, "missing required repository"
+                    ):
+                        build_site.build_agent_entrypoints(repo, "https://anneal.rs")
+
+    def test_skill_frontmatter_fails_closed_on_missing_description_or_mismatch(self):
+        skill_path = self.repo / "trusted/cargo-anneal/skills/cargo-anneal/SKILL.md"
+        skill_path.write_text("---\nname: cargo-anneal\n---\n\n# Body\n",
+                              encoding="utf-8")
+        with self.assertRaisesRegex(build_site.BuildError, "missing frontmatter"):
+            build_site.build_agent_entrypoints(self.repo, "https://anneal.rs")
+
+        skill_path.write_text("---\nname: wrong\ndescription: x\n---\n\n# Body\n",
+                              encoding="utf-8")
+        with self.assertRaisesRegex(build_site.BuildError, "does not match expected"):
+            build_site.build_agent_entrypoints(self.repo, "https://anneal.rs")
+
+    def test_llms_full_rewrites_links_strips_comments_and_enforces_cap(self):
+        files = build_site.build_agent_entrypoints(
+            self.repo, "https://example.test/anneal/"
+        )
+        full = files["llms-full.txt"].decode("utf-8")
+        self.assertIn("> Index: https://example.test/anneal/llms.txt", full)
+        self.assertNotIn("Copyright 2026 The Fuchsia Authors", full)
+        self.assertIn(
+            f"[Security]({build_site.GITHUB_REPO_URL}/blob/main/SECURITY.md)", full
+        )
+        self.assertIn(
+            f"[README]({build_site.GITHUB_REPO_URL}/blob/main/README.md)", full
+        )
+        self.assertIn("[^1]: Footnote body.", full)
+        for contrib in CONTRIBUTOR_ONLY_SKILLS:
+            self.assertNotIn(contrib, full)
+
+        (self.repo / "docs/generated/mir_coverage.md").write_text(
+            "# MIR\n\n" + ("x" * (build_site.LLMS_FULL_MAX_BYTES + 1)),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(build_site.BuildError, "exceeds cap"):
+            build_site.build_agent_entrypoints(self.repo, "https://anneal.rs")
+
+    def test_agent_skills_index_schema_allowlist_and_digests(self):
+        base = "https://anneal.rs"
+        files = build_site.build_agent_entrypoints(self.repo, base)
+        index_raw = files[".well-known/agent-skills/index.json"].decode("utf-8")
+        data = json.loads(index_raw)
+        self.assertEqual(data["$schema"], build_site.AGENT_SKILLS_SCHEMA_URL)
+        skills = data["skills"]
+        self.assertEqual([s["name"] for s in skills], EXPECTED_SKILLS)
+        for entry in skills:
+            name = entry["name"]
+            self.assertEqual(entry["type"], "skill-md")
+            self.assertTrue(entry["description"])
+            self.assertEqual(entry["url"], f"{base}/skills/{name}/SKILL.md")
+            served = files[f"skills/{name}/SKILL.md"]
+            self.assertEqual(
+                entry["digest"], "sha256:" + hashlib.sha256(served).hexdigest()
+            )
+        for contrib in CONTRIBUTOR_ONLY_SKILLS:
+            self.assertNotIn(f"skills/{contrib}/SKILL.md", files)
+            self.assertNotIn(contrib, index_raw)
+
+    def test_security_txt_and_robots_txt(self):
+        files = build_site.build_agent_entrypoints(
+            self.repo, "https://preview.anneal.rs/"
+        )
+        sec = files[".well-known/security.txt"].decode("utf-8")
+        self.assertEqual(
+            sec,
+            "Contact: https://g.co/vulnz\n"
+            f"Policy: {build_site.GITHUB_REPO_URL}/blob/main/SECURITY.md\n"
+            "Canonical: https://preview.anneal.rs/.well-known/security.txt\n"
+            "Preferred-Languages: en\n"
+            f"Expires: {build_site.SECURITY_TXT_EXPIRES}\n",
+        )
+        self.assertEqual(
+            files["robots.txt"].decode("utf-8"),
+            "User-agent: *\nAllow: /\n"
+            "Sitemap: https://preview.anneal.rs/sitemap.xml\n",
+        )
+        (self.repo / "site/zola.toml").write_text(
+            'base_url = "https://anneal.rs"\ntitle = "Anneal"\n'
+            "generate_sitemap = false\n",
+            encoding="utf-8",
+        )
+        no_map = build_site.build_agent_entrypoints(
+            self.repo, "https://preview.anneal.rs"
+        )
+        self.assertEqual(no_map["robots.txt"].decode("utf-8"),
+                         "User-agent: *\nAllow: /\n")
+
+    def test_real_repo_entrypoints_budget_and_digests(self):
+        files = build_site.build_agent_entrypoints(REPO_ROOT, "https://anneal.rs")
+        llms = files["llms.txt"].decode("utf-8")
+        self.assertGreaterEqual(len(llms.splitlines()), 35)
+        self.assertLessEqual(len(llms.splitlines()), 65)
+        full_bytes = files["llms-full.txt"]
+        self.assertLess(len(full_bytes), 80_000)
+        self.assertLessEqual(len(full_bytes), build_site.LLMS_FULL_MAX_BYTES)
+        full_text = full_bytes.decode("utf-8")
+        for contrib in CONTRIBUTOR_ONLY_SKILLS:
+            self.assertNotIn(contrib, llms)
+            self.assertNotIn(contrib, full_text)
+        idx = json.loads(
+            files[".well-known/agent-skills/index.json"].decode("utf-8")
+        )
+        self.assertEqual([s["name"] for s in idx["skills"]], EXPECTED_SKILLS)
+        for entry in idx["skills"]:
+            served = files[f"skills/{entry['name']}/SKILL.md"]
+            self.assertEqual(
+                entry["digest"], "sha256:" + hashlib.sha256(served).hexdigest()
+            )
+
+    def test_build_emits_dotfiles_even_when_zola_skips_them(self):
+        # Fake `zola` that intentionally skips leading-dot directories under
+        # `static/` to prove `ci/build_site.py build` writes `.well-known/`
+        # directly into `output_dir` after `zola build`.
+        with tempfile.TemporaryDirectory(prefix="anneal-fake-zola-") as td:
+            td_path = Path(td)
+            fake_zola = td_path / "fake-zola"
+            fake_zola.write_text(
+                f"#!{sys.executable}\n"
+                "import pathlib, shutil, sys\n"
+                "args = sys.argv[1:]\n"
+                "if args and args[0] == 'check':\n"
+                "    sys.exit(0)\n"
+                "out = pathlib.Path(args[args.index('--output-dir') + 1])\n"
+                "out.mkdir(parents=True, exist_ok=True)\n"
+                "(out / 'index.html').write_text('<html></html>')\n"
+                "static_dir = pathlib.Path('static')\n"
+                "if static_dir.is_dir():\n"
+                "    for entry in static_dir.iterdir():\n"
+                "        if entry.name.startswith('.'):\n"
+                "            continue\n"
+                "        dest = out / entry.name\n"
+                "        if entry.is_dir():\n"
+                "            shutil.copytree(entry, dest, dirs_exist_ok=True)\n"
+                "        else:\n"
+                "            shutil.copy2(entry, dest)\n",
+                encoding="utf-8",
+            )
+            os.chmod(fake_zola, stat.S_IRWXU)
+            out_dir = td_path / "out"
+            env = {**os.environ, "ZOLA": str(fake_zola)}
+            res = subprocess.run(
+                [sys.executable, "-I", "-B", str(SCRIPT), "build", "--check",
+                 "--base-url", "https://anneal.rs/",
+                 "--output-dir", str(out_dir), "--repo-root", str(self.repo)],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            for rel in (
+                "index.html", "llms.txt", "llms-full.txt", "robots.txt",
+                ".well-known/security.txt", ".well-known/agent-skills/index.json",
+                *(f"skills/{name}/SKILL.md" for name in EXPECTED_SKILLS),
+            ):
+                self.assertTrue((out_dir / rel).is_file(), f"missing {rel}")
+            idx = json.loads(
+                (out_dir / ".well-known/agent-skills/index.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            for entry in idx["skills"]:
+                raw = (out_dir / f"skills/{entry['name']}/SKILL.md").read_bytes()
+                self.assertEqual(
+                    entry["digest"], "sha256:" + hashlib.sha256(raw).hexdigest()
+                )
+
+    def test_html_templates_declare_llms_txt_alternate_link(self):
+        expected = (
+            '<link rel="alternate" type="text/markdown" '
+            'href="{{ get_url(path=\'llms.txt\') }}" '
+            'title="LLM Documentation Index">'
+        )
+        for rel in ("site/templates/index.html",
+                    "site/templates/acknowledgments.html"):
+            self.assertIn(expected, (REPO_ROOT / rel).read_text(encoding="utf-8"))
+
+    def test_anneal_ci_tests_inputs_cover_build_site_repo_targets(self):
+        cfg = tomllib.loads(
+            (REPO_ROOT / "ci/checks.toml").read_text(encoding="utf-8")
+        )
+        ci_tests = next(
+            c for c in cfg["checks"] if c["id"] == "anneal-ci-tests"
+        )
+        includes = [
+            pat for inp in ci_tests["inputs"] for pat in inp.get("include", [])
+        ]
+
+        def covered(rel: str, is_dir: bool) -> bool:
+            for pat in includes:
+                if pat.endswith("/**"):
+                    prefix = pat[:-3]
+                    if rel == prefix or rel.startswith(prefix + "/"):
+                        return True
+                elif "/" not in pat:
+                    if not is_dir and "/" not in rel and fnmatch.fnmatch(rel, pat):
+                        return True
+                elif rel == pat or (is_dir and pat.startswith(rel + "/")):
+                    return True
+            return False
+
+        checked: set[tuple[str, bool]] = set()
+        orig_resolve = build_site._resolve_link
+        orig_require = build_site._require_repo_file
+
+        def rec_resolve(target, repo_root, source_dir=None):
+            res = orig_resolve(target, repo_root, source_dir)
+            if not target.startswith(("http://", "https://", "mailto:", "#")):
+                path_part = target.partition("#")[0]
+                if path_part:
+                    base = (source_dir or repo_root).resolve()
+                    full = (base / path_part).resolve()
+                    rel = full.relative_to(repo_root.resolve()).as_posix()
+                    checked.add((rel, full.is_dir()))
+            return res
+
+        def rec_require(repo_root, rel_path):
+            p = orig_require(repo_root, rel_path)
+            checked.add((p.relative_to(repo_root).as_posix(), p.is_dir()))
+            return p
+
+        build_site._resolve_link = rec_resolve
+        build_site._require_repo_file = rec_require
+        try:
+            build_site.build_agent_entrypoints(REPO_ROOT, "https://anneal.rs")
+            build_site.transform_acknowledgments(
+                (REPO_ROOT / "ACKNOWLEDGMENTS.md").read_text(encoding="utf-8"),
+                REPO_ROOT,
+            )
+        finally:
+            build_site._resolve_link = orig_resolve
+            build_site._require_repo_file = orig_require
+
+        missing = sorted(
+            rel for rel, is_dir in checked if not covered(rel, is_dir)
+        )
+        self.assertEqual(
+            missing,
+            [],
+            "anneal-ci-tests inputs in ci/checks.toml omit build_site targets",
+        )
 
 
 class RealZolaBuildTests(unittest.TestCase):
@@ -241,6 +611,12 @@ class RealZolaBuildTests(unittest.TestCase):
                     ).read_text(encoding="utf-8")
                     self.assertIn(f"{base_url}/acknowledgments/", idx)
                     self.assertIn(f'href="{base_url}/"', ack)
+                    self.assertIn(
+                        f'href="{base_url}/llms.txt"', idx
+                    )
+                    self.assertIn(
+                        f'href="{base_url}/llms.txt"', ack
+                    )
                     self.assertEqual(ack.count("<h1>"), 1)
                     self.assertIn("𝔽₂", ack)
                     self.assertIn(
@@ -250,6 +626,17 @@ class RealZolaBuildTests(unittest.TestCase):
                     )
                     self.assertNotIn("{% raw %}", ack)
                     self.assertNotIn("{% endraw %}", ack)
+                    for rel in (
+                        "llms.txt",
+                        "llms-full.txt",
+                        "robots.txt",
+                        ".well-known/security.txt",
+                        ".well-known/agent-skills/index.json",
+                        *(f"skills/{n}/SKILL.md" for n in EXPECTED_SKILLS),
+                    ):
+                        self.assertTrue(
+                            (out_dir / rel).is_file(), f"missing {rel}"
+                        )
 
 
 if __name__ == "__main__":

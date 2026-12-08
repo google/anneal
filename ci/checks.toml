@@ -613,6 +613,9 @@ inputs = [
     ".agents/**",
     ".gemini/**",
     "*.md",
+    "LICENSE-APACHE",
+    "LICENSE-BSD",
+    "LICENSE-MIT",
   ], exclude = ["target/**", "tools/*/target/**", "crates/*/target/**", "**/__pycache__/**"] },
   { kind = "glob", include = [
     "experimental",

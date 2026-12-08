@@ -23,6 +23,34 @@ run the site staging wrapper from the repository root so root
 python3 -I -B ci/build_site.py serve
 ```
 
+## Agent-discovery entrypoints
+
+[`ci/build_site.py`](../ci/build_site.py) generates machine-readable agent and
+crawler entrypoints at build time from canonical repository files (never check
+generated copies into `site/static/`):
+
+- `/llms.txt`: Concise `llmstxt.org` index linking user-facing skills and raw
+  Markdown documentation.
+- `/llms-full.txt`: Concise single-file Markdown user bundle (`README.md`, the
+  `cargo-anneal` skill, and `docs/generated/mir_coverage.md`), bounded by a
+  fail-closed 150 KiB cap.
+- `/skills/<name>/SKILL.md`: The four user-facing skills (`cargo-anneal`,
+  `spec-authoring`, `proof-scaling`, and `boundary-audit`); contributor-only
+  skills are excluded.
+- `/.well-known/agent-skills/index.json`: Agent Skills Discovery v0.2.0 index
+  carrying SHA-256 digests computed from the exact served `SKILL.md` bytes.
+- `/.well-known/security.txt`: RFC 9116 security disclosure metadata with
+  `Canonical:` bound to `--base-url`. Renew `SECURITY_TXT_EXPIRES` in
+  [`ci/build_site.py`](../ci/build_site.py) at least annually so `Expires:`
+  stays within one year per RFC 9116.
+- `/robots.txt`: Crawler rules (including `Sitemap:` when `generate_sitemap` is
+  enabled in [`site/zola.toml`](zola.toml)).
+
+During `build`, `ci/build_site.py` stages these files under `static/` for
+`zola check`/`zola serve` and writes them directly into `--output-dir` after
+`zola build` so `.well-known/` files are guaranteed present in the published
+Pages artifact regardless of Zola's dotfile handling.
+
 ## Deployment
 
 GitHub Pages serves one site per repository, and each deployment replaces the
