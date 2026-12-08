@@ -323,25 +323,33 @@ def parse_trusted_boundary_imports(raw: bytes) -> list[str]:
 
 def load_theory_module_sources(anneal_root: Path) -> dict[str, Path]:
     manifest_path = anneal_root / "theory/bundle-manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise RuntimeError(f"missing or symlinked theory manifest {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest.get("schema_version") != 1:
+    if (
+        not isinstance(manifest, dict)
+        or set(manifest.keys()) != {"schema_version", "modules"}
+        or type(manifest.get("schema_version")) is not int
+        or manifest.get("schema_version") != 2
+    ):
         raise RuntimeError(f"unsupported theory manifest schema_version in {manifest_path}")
-    modules: dict[str, Path] = {}
-    for entry in manifest["modules"]:
-        rel = entry["path"]
-        expected_sha = entry["sha256"]
-        mod = module_name_from_rel(rel, "theory/")
-        path = anneal_root / rel
-        if not path.is_file():
-            raise RuntimeError(f"missing bundled theory module {path}")
-        actual_sha = sha256_file(path)
-        if actual_sha != expected_sha.lower():
-            raise RuntimeError(
-                f"theory manifest digest mismatch for {rel}: expected {expected_sha}, got {actual_sha}"
-            )
-        modules[mod] = path
-    if not modules:
+    raw_modules = manifest.get("modules")
+    if not isinstance(raw_modules, list) or not raw_modules:
         raise RuntimeError("discovered 0 bundled theory modules")
+    modules: dict[str, Path] = {}
+    for entry in raw_modules:
+        if not isinstance(entry, dict) or set(entry.keys()) != {"path"}:
+            raise RuntimeError(f"malformed theory manifest entry in {manifest_path}: {entry!r}")
+        rel = entry["path"]
+        if not isinstance(rel, str):
+            raise RuntimeError(f"malformed theory manifest path in {manifest_path}: {rel!r}")
+        mod = module_name_from_rel(rel, "theory/")
+        if mod in modules:
+            raise RuntimeError(f"duplicate bundled theory module {mod} in {manifest_path}")
+        path = anneal_root / rel
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"missing or symlinked bundled theory module {path}")
+        modules[mod] = path
     return modules
 
 

@@ -466,31 +466,34 @@ def _hash_bundled_theory_inputs(h: hashlib._Hash, anneal_root: Path) -> None:
         manifest_path.read_text(encoding="utf-8"),
         object_pairs_hook=reject_duplicate_json_keys,
     )
-    if not isinstance(manifest, dict) or not is_exact_int(
-        manifest.get("schema_version"), 1
+    if (
+        not isinstance(manifest, dict)
+        or set(manifest.keys()) != {"schema_version", "modules"}
+        or not is_exact_int(manifest.get("schema_version"), 2)
     ):
         raise RuntimeError(f"invalid theory/bundle-manifest.json: {manifest_path}")
     raw_mods = manifest.get("modules")
     if not isinstance(raw_mods, list) or not raw_mods:
         raise RuntimeError(f"empty modules in {manifest_path}")
-    entries: list[tuple[str, str]] = []
+    entries: list[str] = []
+    seen: set[str] = set()
     for entry in raw_mods:
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or set(entry.keys()) != {"path"}:
             raise RuntimeError(f"malformed theory manifest entry: {entry!r}")
         rel = entry.get("path")
-        want_sha = entry.get("sha256")
         if (
             not isinstance(rel, str)
             or not _is_safe_rel_path(rel)
             or not rel.startswith("theory/")
-            or not isinstance(want_sha, str)
-            or not SHA256_HEX_RE.match(want_sha.lower())
         ):
             raise RuntimeError(f"invalid theory manifest entry: {entry!r}")
-        entries.append((rel, want_sha.lower()))
-    entries.sort(key=lambda item: item[0].encode("utf-8"))
+        if rel in seen:
+            raise RuntimeError(f"duplicate theory manifest entry: {rel}")
+        seen.add(rel)
+        entries.append(rel)
+    entries.sort(key=lambda item: item.encode("utf-8"))
     h.update(struct.pack("<Q", len(entries)))
-    for rel, want_sha in entries:
+    for rel in entries:
         mod_path = anneal_root / rel
         digest = sha256_raw_file(
             mod_path,
@@ -498,11 +501,6 @@ def _hash_bundled_theory_inputs(h: hashlib._Hash, anneal_root: Path) -> None:
             missing_label=rel,
             exc_type=RuntimeError,
         )
-        if digest.hex() != want_sha:
-            raise RuntimeError(
-                f"theory/bundle-manifest.json SHA-256 mismatch for {rel}: "
-                f"expected {want_sha}, got {digest.hex()}"
-            )
         _feed_len_str(h, rel)
         h.update(digest)
 

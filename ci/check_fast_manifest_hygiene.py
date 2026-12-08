@@ -7,7 +7,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-"""Fast deterministic check for CI manifests, workflows, and bundle hashes.
+"""Fast deterministic check for CI manifests, workflows, and theory bundle paths.
 
 Requires PyYAML (`workflow_yaml.load_workflow_yaml`), available in both the
 repo's pinned CI Python environment and GitHub `ubuntu-latest` runners.
@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 from collections import deque
 from dataclasses import dataclass
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -40,7 +39,6 @@ else:
 
 SHA_PIN_RE = re.compile(r"@[0-9a-f]{40}$")
 DOCKER_DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # All PR-, review-, comment-, merge-group-, and workflow_run-triggered events
 # governed by the repository least-privilege workflow policy.
 RESTRICTED_TRIGGER_EVENTS = frozenset({
@@ -572,9 +570,10 @@ def check_repo(repo_root: Path) -> list[str]:
             seen_actions.add(act)
             _check_action_file(act, repo_abs, errors, pending_actions, pending_workflows)
 
-    # 3. Validate theory/bundle-manifest.json presence, duplicates, and SHA256.
+    # 3. Validate hashless v2 theory/bundle-manifest.json presence, schema,
+    # ordering, duplicates, and regular source files.
     bm_path = repo_root / "theory" / "bundle-manifest.json"
-    if not bm_path.is_file():
+    if bm_path.is_symlink() or not bm_path.is_file():
         errors.append("missing theory/bundle-manifest.json")
     else:
         try:
@@ -586,15 +585,32 @@ def check_repo(repo_root: Path) -> list[str]:
             errors.append("theory/bundle-manifest.json root must be a JSON object")
             bm = None
         if isinstance(bm, dict):
+            extra_top = sorted(set(bm.keys()) - {"schema_version", "modules"})
+            if extra_top:
+                errors.append(
+                    f"theory/bundle-manifest.json unexpected top-level keys: {', '.join(extra_top)}"
+                )
+            schema_ver = bm.get("schema_version")
+            if type(schema_ver) is not int or schema_ver != 2:
+                errors.append(
+                    f"theory/bundle-manifest.json unsupported schema_version: {schema_ver!r} (expected 2)"
+                )
             raw_mods = bm.get("modules")
             if not isinstance(raw_mods, list) or not raw_mods:
                 errors.append("theory/bundle-manifest.json must define a non-empty `modules` array")
                 raw_mods = []
             seen_mods: set[str] = set()
+            prev_mp: str | None = None
             for idx, mod in enumerate(raw_mods):
                 if not isinstance(mod, dict):
                     errors.append(f"theory/bundle-manifest.json modules[{idx}] must be a JSON object")
                     continue
+                extra_keys = sorted(set(mod.keys()) - {"path"})
+                if extra_keys:
+                    errors.append(
+                        f"theory/bundle-manifest.json modules[{idx}] unexpected keys "
+                        f"(hashless v2 allows only `path`): {', '.join(extra_keys)}"
+                    )
                 raw_mp = mod.get("path")
                 if not isinstance(raw_mp, str) or not raw_mp.strip():
                     errors.append(
@@ -612,20 +628,15 @@ def check_repo(repo_root: Path) -> list[str]:
                 if norm_mp in seen_mods:
                     errors.append(f"theory/bundle-manifest.json duplicate module path: {norm_mp}")
                 seen_mods.add(norm_mp)
-                if not mod_file.is_file():
+                if prev_mp is not None and norm_mp < prev_mp:
+                    errors.append(
+                        f"theory/bundle-manifest.json unsorted module path: {norm_mp} precedes {prev_mp}"
+                    )
+                prev_mp = norm_mp
+                raw_target = repo_abs / mp
+                if raw_target.is_symlink() or not mod_file.is_file():
                     errors.append(f"theory/bundle-manifest.json missing module file: {mp}")
                     continue
-                raw_sha = mod.get("sha256")
-                expected_sha = raw_sha.strip().lower() if isinstance(raw_sha, str) else ""
-                if not SHA256_RE.fullmatch(expected_sha):
-                    errors.append(f"theory/bundle-manifest.json invalid sha256 for `{mp}`")
-                    continue
-                actual_sha = hashlib.sha256(mod_file.read_bytes()).hexdigest()
-                if actual_sha != expected_sha:
-                    errors.append(
-                        f"theory/bundle-manifest.json sha256 mismatch for `{mp}`: "
-                        f"manifest={expected_sha[:12]} actual={actual_sha[:12]}"
-                    )
 
     return errors
 

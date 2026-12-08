@@ -129,12 +129,12 @@ class TestFastChecks(unittest.TestCase):
             mod.write_text("-- demo\n")
             good_sha = hashlib.sha256(mod.read_bytes()).hexdigest()
             (root / "theory" / "bundle-manifest.json").write_text(
-                f'{{"schema_version": 1, "modules": [{{"path": "theory/Anneal/Foo.lean", "sha256": "{good_sha[::-1]}"}}]}}\n'
+                f'{{"schema_version": 2, "modules": [{{"path": "theory/Anneal/Foo.lean", "sha256": "{good_sha}"}}]}}\n'
             )
             errs = man_chk.check_repo(root)
             self.assertTrue(any("unpinned workflow action" in e for e in errs), errs)
             self.assertTrue(any("dockerfile missing" in e for e in errs), errs)
-            self.assertTrue(any("sha256 mismatch" in e for e in errs), errs)
+            self.assertTrue(any("unexpected keys" in e and "sha256" in e for e in errs), errs)
 
             # Malformed manifest shapes and path traversal report errors instead
             # of raising.
@@ -143,8 +143,8 @@ class TestFastChecks(unittest.TestCase):
             self.assertTrue(any("root must be a JSON object" in e for e in errs_bad_root), errs_bad_root)
 
             (root / "theory" / "bundle-manifest.json").write_text(
-                f'{{"modules": ["bad-entry", {{"path": "../escape.lean", "sha256": "{good_sha}"}}, '
-                f'{{"path": "/etc/hosts", "sha256": "{good_sha}"}}]}}\n'
+                '{"schema_version": 2, "modules": ["bad-entry", {"path": "../escape.lean"}, '
+                '{"path": "/etc/hosts"}]}\n'
             )
             errs_bad_mod = man_chk.check_repo(root)
             self.assertTrue(any("modules[0] must be a JSON object" in e for e in errs_bad_mod), errs_bad_mod)
@@ -175,12 +175,11 @@ class TestFastChecks(unittest.TestCase):
             mod = root / "theory" / "Anneal" / "Foo.lean"
             mod.parent.mkdir(parents=True)
             mod.write_text("-- demo\n")
-            good_sha = hashlib.sha256(mod.read_bytes()).hexdigest()
             (root / "ci" / "checks.toml").write_text('[[checks]]\nid = "a"\ncommand = ["true"]\n')
             (root / "theory" / "bundle-manifest.json").write_text(
-                f'{{"modules": ['
-                f'{{"path": "theory/Anneal/Foo.lean", "sha256": "{good_sha}"}}, '
-                f'{{"path": "./theory/Anneal/Foo.lean", "sha256": "{good_sha}"}}]}}\n'
+                '{"schema_version": 2, "modules": ['
+                '{"path": "theory/Anneal/Foo.lean"}, '
+                '{"path": "./theory/Anneal/Foo.lean"}]}\n'
             )
             errs_dup = man_chk.check_repo(root)
             self.assertTrue(any("duplicate module path: theory/Anneal/Foo.lean" in e for e in errs_dup), errs_dup)
@@ -189,7 +188,7 @@ class TestFastChecks(unittest.TestCase):
             # `uses:`, unpinned `docker://`, excess PR perms, and unpinned
             # composite action `uses:` ARE flagged.
             (root / "theory" / "bundle-manifest.json").write_text(
-                f'{{"modules": [{{"path": "theory/Anneal/Foo.lean", "sha256": "{good_sha}"}}]}}\n'
+                '{"schema_version": 2, "modules": [{"path": "theory/Anneal/Foo.lean"}]}\n'
             )
             wf_ok = root / ".github" / "workflows" / "heredoc_ok.yml"
             wf_ok.parent.mkdir(parents=True)
@@ -459,9 +458,8 @@ class TestFastChecks(unittest.TestCase):
             mod = root / "theory" / "Anneal" / "Foo.lean"
             mod.parent.mkdir(parents=True)
             mod.write_text("-- demo\n")
-            sha = hashlib.sha256(mod.read_bytes()).hexdigest()
             (root / "theory" / "bundle-manifest.json").write_text(
-                f'{{"modules": [{{"path": "theory/Anneal/Foo.lean", "sha256": "{sha}"}}]}}\n'
+                '{"schema_version": 2, "modules": [{"path": "theory/Anneal/Foo.lean"}]}\n'
             )
             wf_dir = root / ".github" / "workflows"
             wf_dir.mkdir(parents=True)

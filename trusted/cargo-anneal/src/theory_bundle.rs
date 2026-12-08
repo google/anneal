@@ -23,8 +23,9 @@ use super::trusted_bundle::{
     validate_destination_path, validate_parent_directories,
 };
 
-/// Names the repository-relative path of the sorted, SHA-256-pinned manifest
+/// Names the repository-relative path of the sorted, path-only manifest
 /// enumerating bundled Pass 1 `theory/Anneal/**/*.lean` proof libraries.
+/// Per-file SHA-256 digests are computed at build and prebuild time.
 pub const THEORY_BUNDLE_MANIFEST: &str = "theory/bundle-manifest.json";
 
 /// Names the legacy checked-in JSON theory bundle path, which must stay absent
@@ -69,21 +70,19 @@ fn is_lowercase_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Describes one SHA-256-pinned entry in [`THEORY_BUNDLE_MANIFEST`].
+/// Describes one path-only entry in [`THEORY_BUNDLE_MANIFEST`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TheoryBundleEntry {
     /// Clean repository-relative path under `theory/Anneal/` ending in `.lean`.
     pub path: String,
-    /// Lowercase 64-character hex SHA-256 digest of the file's UTF-8 bytes.
-    pub sha256: String,
 }
 
 /// Represents the validated contents of [`THEORY_BUNDLE_MANIFEST`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TheoryBundleManifest {
-    /// Manifest format version (must be `1`).
+    /// Manifest format version (must be `2`).
     pub schema_version: u32,
     /// Strictly lexicographically sorted, duplicate-free list of bundled
     /// `theory/Anneal/**/*.lean` modules.
@@ -211,12 +210,12 @@ where
 /// Load and strictly validate [`THEORY_BUNDLE_MANIFEST`] under `root`,
 /// returning `(manifest_sha256, manifest)`.
 ///
-/// Rejects symlinks, malformed JSON, unknown fields, wrong `schema_version`,
-/// out-of-tree or non-`Anneal` paths, duplicate or unsorted entries, missing
-/// required core theory (`theory/Anneal/MirWp.lean`), and non-lowercase or
-/// malformed SHA-256 digests. Callers that need on-disk source parity should
-/// use [`render_bundled_theory`], which also checks every listed file's bytes
-/// against its manifest digest.
+/// Rejects symlinks, malformed JSON, unknown fields (including legacy
+/// checked-in `"sha256"` fields), wrong `schema_version`, out-of-tree or
+/// non-`Anneal` paths, duplicate or unsorted entries, and missing required
+/// core theory (`theory/Anneal/MirWp.lean`). Callers that need the rendered
+/// self-verified bundle should use [`render_bundled_theory`], which reads
+/// every listed regular file and computes its UTF-8 SHA-256 dynamically.
 pub fn load_theory_bundle_manifest(
     root: &Path,
 ) -> Result<(String, TheoryBundleManifest), BundleError> {
@@ -226,7 +225,7 @@ pub fn load_theory_bundle_manifest(
     let manifest: TheoryBundleManifest = serde_json::from_slice(&manifest_bytes).map_err(|err| {
         BundleError::Policy(format!("malformed {THEORY_BUNDLE_MANIFEST}: {err}"))
     })?;
-    if manifest.schema_version != 1 {
+    if manifest.schema_version != 2 {
         return Err(BundleError::Policy(format!(
             "unsupported schema_version {} in {THEORY_BUNDLE_MANIFEST}",
             manifest.schema_version
@@ -236,14 +235,6 @@ pub fn load_theory_bundle_manifest(
         manifest.modules.iter().map(|entry| entry.path.as_str()),
         THEORY_BUNDLE_MANIFEST,
     )?;
-    for entry in &manifest.modules {
-        if !is_lowercase_sha256_hex(&entry.sha256) {
-            return Err(BundleError::Policy(format!(
-                "invalid lowercase SHA-256 in {THEORY_BUNDLE_MANIFEST} for {}",
-                entry.path
-            )));
-        }
-    }
     Ok((manifest_sha256, manifest))
 }
 
@@ -299,12 +290,6 @@ fn render_bundled_theory_from_manifest(
         let source_path = validate_bundle_source(root, &entry.path)?;
         let content = fs::read_to_string(source_path).map_err(BundleError::Io)?;
         let actual_sha = sha256_bytes(content.as_bytes());
-        if actual_sha != entry.sha256 {
-            return Err(BundleError::Policy(format!(
-                "theory bundle manifest SHA-256 mismatch for {}: expected {}, got {actual_sha}",
-                entry.path, entry.sha256
-            )));
-        }
         modules.push(BundledTheoryModule {
             path: entry.path,
             sha256: actual_sha,
@@ -326,9 +311,9 @@ fn render_bundled_theory_from_manifest(
 /// Render the exact expected contents of `bundled_theory.json` (generated into
 /// `$OUT_DIR/bundled_theory.json` by `build.rs` or staged for standalone
 /// `.crate` packaging) from [`THEORY_BUNDLE_MANIFEST`] and the canonical
-/// regular `theory/` source files under `root`, failing closed on any missing
-/// file, symlink, invalid path, unsorted/duplicate manifest entry, or SHA-256
-/// mismatch.
+/// regular `theory/` source files under `root`, computing each module's SHA-256
+/// dynamically and failing closed on any missing file, symlink, invalid path,
+/// or unsorted/duplicate manifest entry.
 pub fn render_bundled_theory(root: &Path) -> Result<String, BundleError> {
     let (manifest_sha256, manifest) = load_theory_bundle_manifest(root)?;
     render_bundled_theory_from_manifest(root, manifest_sha256, manifest)
@@ -447,12 +432,9 @@ mod tests {
             fs::create_dir_all(dst.parent().unwrap()).unwrap();
             let content = format!("-- synthetic theory fixture for {rel}\n");
             fs::write(&dst, content.as_bytes()).unwrap();
-            entries.push(TheoryBundleEntry {
-                path: rel.to_owned(),
-                sha256: sha256_bytes(content.as_bytes()),
-            });
+            entries.push(TheoryBundleEntry { path: rel.to_owned() });
         }
-        let manifest = TheoryBundleManifest { schema_version: 1, modules: entries };
+        let manifest = TheoryBundleManifest { schema_version: 2, modules: entries };
         let manifest_path = dest.join(THEORY_BUNDLE_MANIFEST);
         fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
         fs::write(&manifest_path, format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap()))
@@ -531,6 +513,39 @@ mod tests {
             staged_plan.rerun_if_changed.contains(&PathBuf::from(PACKAGED_THEORY_BUNDLE_CRATE_REL))
         );
         assert_eq!(staged_plan.rendered_json, plan.rendered_json);
+    }
+
+    #[test]
+    fn editing_bundled_theory_recomputes_sha256_without_manifest_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace_root = tmp.path().join("anneal");
+        let manifest_dir = seed_synthetic_workspace_fixture(&workspace_root);
+        let before = parse_bundled_theory(
+            &resolve_build_script_theory_bundle(&manifest_dir).unwrap().rendered_json,
+        )
+        .unwrap();
+
+        let edited_content = "-- edited theory module without touching bundle-manifest.json\n";
+        fs::write(workspace_root.join("theory/Anneal/MirWp.lean"), edited_content).unwrap();
+
+        let after = parse_bundled_theory(
+            &resolve_build_script_theory_bundle(&manifest_dir).unwrap().rendered_json,
+        )
+        .unwrap();
+        assert_eq!(before.manifest_sha256, after.manifest_sha256);
+        let mir_wp = after.modules.iter().find(|m| m.path == "theory/Anneal/MirWp.lean").unwrap();
+        assert_eq!(mir_wp.content, edited_content);
+        assert_eq!(mir_wp.sha256, sha256_bytes(edited_content.as_bytes()));
+
+        // Legacy checked-in `sha256` field in `theory/bundle-manifest.json`
+        // fails closed.
+        let legacy_manifest = format!(
+            r#"{{"schema_version": 2, "modules": [{{"path": "theory/Anneal/MirWp.lean", "sha256": "{}"}}]}}"#,
+            mir_wp.sha256
+        );
+        fs::write(workspace_root.join(THEORY_BUNDLE_MANIFEST), legacy_manifest).unwrap();
+        let err = load_theory_bundle_manifest(&workspace_root).unwrap_err();
+        assert!(err.to_string().contains("malformed theory/bundle-manifest.json"), "{err}");
     }
 
     #[test]

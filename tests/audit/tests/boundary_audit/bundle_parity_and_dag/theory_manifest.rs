@@ -220,39 +220,33 @@ fn checker_rejects_malformed_tampered_and_symlinked_theory_bundle_manifests() {
     for (payload, pat) in [
         ("{bad".to_owned(), "malformed theory/bundle-manifest.json"),
         (
-            orig_manifest.replace("\"schema_version\": 1", "\"schema_version\": 2"),
-            "unsupported schema_version 2",
+            orig_manifest.replace("\"schema_version\": 2", "\"schema_version\": 1"),
+            "unsupported schema_version 1",
         ),
         (
-            orig_manifest.replace("\"schema_version\": 1", "\"schema_version\": 1, \"extra\": 1"),
+            orig_manifest.replace("\"schema_version\": 2", "\"schema_version\": 2, \"extra\": 1"),
             "malformed theory/bundle-manifest.json",
         ),
         (
-            orig_manifest.replacen(
-                &sha256_bytes(&fs::read(fix.root.join("theory/Anneal/MirWp.lean")).unwrap()),
-                &"0".repeat(64),
-                1,
+            format!(
+                "{{\"schema_version\": 2, \"modules\": [{{\"path\": \"theory/Anneal/MirWp.lean\", \"sha256\": \"{}\"}}]}}\n",
+                "0".repeat(64)
             ),
-            "theory bundle manifest SHA-256 mismatch",
+            "malformed theory/bundle-manifest.json",
         ),
     ] {
         fs::write(&manifest_path, payload).unwrap();
         assert_bundle_err(pat);
     }
+    fs::write(&manifest_path, &orig_manifest).unwrap();
 
     let mir_wp = fix.root.join("theory/Anneal/MirWp.lean");
     let orig_mir_wp = fs::read(&mir_wp).unwrap();
     let mut mod_mir_wp = orig_mir_wp.clone();
     mod_mir_wp.extend_from_slice(b"\n-- drifted\n");
     fs::write(&mir_wp, &mod_mir_wp).unwrap();
-    fs::write(
-        &manifest_path,
-        orig_manifest.replacen(&sha256_bytes(&orig_mir_wp), &sha256_bytes(&mod_mir_wp), 1),
-    )
-    .unwrap();
     assert_bundle_err("EMBEDDED_THEORY_BUNDLE_JSON differs");
     fs::write(&mir_wp, orig_mir_wp).unwrap();
-    fs::write(&manifest_path, orig_manifest).unwrap();
 
     let legacy = fix.root.join(anneal_audit::bundle::LEGACY_THEORY_BUNDLE_DESTINATION);
     symlink(outside.path().join("missing.json"), &legacy).unwrap();

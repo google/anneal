@@ -119,14 +119,12 @@ pub(super) fn check_bundle_sources_and_legacy(
 // 1-byte content drift in embedded Rust and theory bundle sources.
 #[test]
 fn rejects_directory_sources_file_parents_and_bundled_content_drift() {
-    use anneal_audit::bundle::{
-        THEORY_BUNDLE_MANIFEST, render_bundled_resources, render_bundled_theory,
-    };
+    use anneal_audit::bundle::{render_bundled_resources, render_bundled_theory};
 
     let checkout = repo_root();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
-    let manifest = super::copy_canonical_bundle_tree(&checkout, &root);
+    let _manifest = super::copy_canonical_bundle_tree(&checkout, &root);
     assert_eq!(render_bundled_resources(&root).unwrap(), render_bundled_resources(&root).unwrap());
     assert_eq!(render_bundled_theory(&root).unwrap(), render_bundled_theory(&root).unwrap());
     verify_bundled_resources(&root).unwrap();
@@ -199,22 +197,11 @@ fn rejects_directory_sources_file_parents_and_bundled_content_drift() {
     fs::write(&trusted_lean, &orig_trusted).unwrap();
 
     let mir_wp = root.join("theory/Anneal/MirWp.lean");
-    let manifest_p = root.join(THEORY_BUNDLE_MANIFEST);
     let orig_mir_wp = fs::read(&mir_wp).unwrap();
-    let orig_manifest = fs::read(&manifest_p).unwrap();
     let mut drifted_wp = orig_mir_wp.clone();
     drifted_wp.push(b'\n');
     fs::write(&mir_wp, &drifted_wp).unwrap();
-    let mut drifted_manifest = manifest;
-    drifted_manifest
-        .modules
-        .iter_mut()
-        .find(|m| m.path == "theory/Anneal/MirWp.lean")
-        .unwrap()
-        .sha256 = sha256_bytes(&drifted_wp);
-    fs::write(&manifest_p, serde_json::to_vec(&drifted_manifest).unwrap()).unwrap();
     expect_policy("embedded cargo-anneal EMBEDDED_THEORY_BUNDLE_JSON differs");
     fs::write(&mir_wp, &orig_mir_wp).unwrap();
-    fs::write(&manifest_p, &orig_manifest).unwrap();
     verify_bundled_resources(&root).unwrap();
 }

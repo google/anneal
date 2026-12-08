@@ -688,13 +688,13 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
 
         # Synthetic Anneal source tree.
         modules = [
-            {"path": "theory/Anneal/MirWp.lean", "sha256": "a" * 64},
-            {"path": "theory/Anneal/Scalar.lean", "sha256": "c" * 64},
-            {"path": "theory/Anneal/Wp.lean", "sha256": "d" * 64},
+            {"path": "theory/Anneal/MirWp.lean"},
+            {"path": "theory/Anneal/Scalar.lean"},
+            {"path": "theory/Anneal/Wp.lean"},
         ]
         if manifest_extra_paths:
             for extra in manifest_extra_paths:
-                modules.append({"path": extra, "sha256": "b" * 64})
+                modules.append({"path": extra})
         for rel, content in {
             "trusted/lean/foundation-lock.json": b"{}\n",
             "trusted/lean/lean-toolchain": b"leanprover/lean4:v4.34.1\n",
@@ -719,7 +719,7 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
             "theory/Anneal/Wp.lean": b"-- Wp\n",
             "theory/Anneal/Canaries.lean": b"-- must never enter archive\n",
             "theory/bundle-manifest.json": (
-                json.dumps({"schema_version": 1, "modules": modules}) + "\n"
+                json.dumps({"schema_version": 2, "modules": modules}) + "\n"
             ).encode("utf-8"),
         }.items():
             p = anneal / rel

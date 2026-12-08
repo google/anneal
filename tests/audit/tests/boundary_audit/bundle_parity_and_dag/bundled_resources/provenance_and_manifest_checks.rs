@@ -50,44 +50,37 @@ pub(super) fn check_provenance_and_manifest(
     fs::remove_file(&extra_trusted_corr).unwrap();
     verify_bundled_resources(root).unwrap();
 
-    // 11. Drifted theory source + manifest vs compiled-in
-    // `EMBEDDED_THEORY_BUNDLE_JSON` -> policy rejection (code 1).
+    // 11. Drifted theory source vs compiled-in `EMBEDDED_THEORY_BUNDLE_JSON`
+    // -> policy rejection (code 1), without touching
+    // `theory/bundle-manifest.json`.
     let manifest_path = root.join(THEORY_BUNDLE_MANIFEST);
     let original_manifest_bytes = fs::read(&manifest_path).unwrap();
     let source = root.join("theory/Anneal/MirWp.lean");
     let orig_mir_wp = fs::read(&source).unwrap();
     let drifted_mir_wp = format!("{}\n-- drifted\n", String::from_utf8_lossy(&orig_mir_wp));
     fs::write(&source, drifted_mir_wp.as_bytes()).unwrap();
-    let mut drifted_manifest = manifest.clone();
-    drifted_manifest
-        .modules
-        .iter_mut()
-        .find(|m| m.path == "theory/Anneal/MirWp.lean")
-        .unwrap()
-        .sha256 = sha256_bytes(drifted_mir_wp.as_bytes());
-    fs::write(
-        &manifest_path,
-        format!("{}\n", serde_json::to_string_pretty(&drifted_manifest).unwrap()),
-    )
-    .unwrap();
     expect_policy("embedded cargo-anneal EMBEDDED_THEORY_BUNDLE_JSON differs");
     fs::write(&source, &orig_mir_wp).unwrap();
-    fs::write(&manifest_path, &original_manifest_bytes).unwrap();
     verify_bundled_resources(root).unwrap();
 
-    // 12. Theory manifest fail-closed rejections: tampered hash, duplicate
-    // entry, unsorted entry, out-of-tree / path-traversal / umbrella paths,
-    // missing required `MirWp.lean`, unknown JSON field, wrong schema, symlink,
-    // and missing manifest.
+    // 12. Theory manifest fail-closed rejections: legacy sha256 field,
+    // duplicate entry, unsorted entry, out-of-tree / path-traversal / umbrella
+    // paths, missing required `MirWp.lean`, unknown JSON field, wrong schema,
+    // symlink, and missing manifest.
     let write_manifest = |m: &TheoryBundleManifest| {
         fs::write(&manifest_path, format!("{}\n", serde_json::to_string_pretty(m).unwrap()))
             .unwrap();
     };
 
-    let mut bad_hash = manifest.clone();
-    bad_hash.modules[0].sha256 = "0".repeat(64);
-    write_manifest(&bad_hash);
-    expect_policy("theory bundle manifest SHA-256 mismatch");
+    fs::write(
+        &manifest_path,
+        format!(
+            "{{\"schema_version\": 2, \"modules\": [{{\"path\": \"theory/Anneal/MirWp.lean\", \"sha256\": \"{}\"}}]}}\n",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    expect_policy("malformed theory/bundle-manifest.json");
 
     let mut dup = manifest.clone();
     let first = dup.modules[0].clone();
@@ -121,11 +114,11 @@ pub(super) fn check_provenance_and_manifest(
     expect_policy("missing required theory module: theory/Anneal/MirWp.lean");
 
     let mut wrong_schema = manifest.clone();
-    wrong_schema.schema_version = 2;
+    wrong_schema.schema_version = 1;
     write_manifest(&wrong_schema);
-    expect_policy("unsupported schema_version 2");
+    expect_policy("unsupported schema_version 1");
 
-    fs::write(&manifest_path, b"{\"schema_version\": 1, \"modules\": [], \"extra\": true}\n")
+    fs::write(&manifest_path, b"{\"schema_version\": 2, \"modules\": [], \"extra\": true}\n")
         .unwrap();
     expect_policy("malformed theory/bundle-manifest.json");
 

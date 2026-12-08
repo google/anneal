@@ -143,7 +143,6 @@ mod tests {
         PROVENANCE_SOURCES, THEORY_BUNDLE_MANIFEST, TRUSTED_BUNDLE_SOURCES, TheoryBundleEntry,
         TheoryBundleManifest,
     };
-    use cargo_anneal::sha256_bytes;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::Path;
 
@@ -165,11 +164,10 @@ mod tests {
             fs::write(&path, &bytes).unwrap();
             entries.push(TheoryBundleEntry {
                 path: source.to_owned(),
-                sha256: sha256_bytes(bytes.as_bytes()),
             });
         }
         let manifest = TheoryBundleManifest {
-            schema_version: 1,
+            schema_version: 2,
             modules: entries,
         };
         let manifest_path = root.join(THEORY_BUNDLE_MANIFEST);
@@ -409,7 +407,7 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("repository");
         repository(&root);
-        fs::write(root.join("theory/Anneal/MirWp.lean"), b"-- tampered\n").unwrap();
+        fs::remove_file(root.join("theory/Anneal/MirWp.lean")).unwrap();
 
         let error = run(Args {
             root: root.clone(),
@@ -417,7 +415,10 @@ mod tests {
             stage_package: true,
         })
         .unwrap_err();
-        assert!(error.to_string().contains("SHA-256 mismatch"), "{error}");
+        assert!(
+            error.to_string().contains("missing canonical bundle source: theory/Anneal/MirWp.lean"),
+            "{error}"
+        );
         assert!(
             !root.join("trusted/cargo-anneal/packaged").exists(),
             "theory validation failure must not leave empty packaged/ dir behind"

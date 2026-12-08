@@ -96,12 +96,11 @@ class PrebuildBundledOleansTests(unittest.TestCase):
 
             wp = root / "theory/Anneal/MirWp.lean"
             wp.write_text("module\nprelude\npublic import Trusted.MirAst\n", encoding="utf-8")
-            wp_sha = prebuild_bundled_oleans.sha256_file(wp)
             (root / "theory/bundle-manifest.json").write_text(
                 json.dumps(
                     {
-                        "schema_version": 1,
-                        "modules": [{"path": "theory/Anneal/MirWp.lean", "sha256": wp_sha}],
+                        "schema_version": 2,
+                        "modules": [{"path": "theory/Anneal/MirWp.lean"}],
                     }
                 ),
                 encoding="utf-8",
@@ -267,15 +266,13 @@ sys.exit(1)
                 "-- leading comment\nmodule\nprelude\nimport Trusted.MirAst\n",
                 encoding="utf-8",
             )
-            wp_sha = prebuild_bundled_oleans.sha256_file(wp)
             (root / "theory/bundle-manifest.json").write_text(
                 json.dumps(
                     {
-                        "schema_version": 1,
+                        "schema_version": 2,
                         "modules": [
                             {
                                 "path": "theory/Anneal/MirWp.lean",
-                                "sha256": wp_sha,
                             }
                         ],
                     }
@@ -380,11 +377,10 @@ sys.exit(1)
             (root / "theory/bundle-manifest.json").write_text(
                 json.dumps(
                     {
-                        "schema_version": 1,
+                        "schema_version": 2,
                         "modules": [
                             {
                                 "path": "theory/Anneal.lean",
-                                "sha256": prebuild_bundled_oleans.sha256_file(theory_mod),
                             }
                         ],
                     }
@@ -466,11 +462,10 @@ sys.exit(1)
             (root / "theory/bundle-manifest.json").write_text(
                 json.dumps(
                     {
-                        "schema_version": 1,
+                        "schema_version": 2,
                         "modules": [
                             {
                                 "path": "theory/Anneal/Downstream.lean",
-                                "sha256": prebuild_bundled_oleans.sha256_file(downstream),
                             }
                         ],
                     }
@@ -804,11 +799,10 @@ sys.exit(1)
             (root / "theory/bundle-manifest.json").write_text(
                 json.dumps(
                     {
-                        "schema_version": 1,
+                        "schema_version": 2,
                         "modules": [
                             {
                                 "path": "theory/Anneal/MirWp.lean",
-                                "sha256": prebuild_bundled_oleans.sha256_file(wp),
                             }
                         ],
                     }
@@ -1370,14 +1364,7 @@ sys.exit(1)
             mod_path.write_text(content, encoding="utf-8")
             src_paths[mod_name] = mod_path
             if rel.startswith("theory/"):
-                theory_entries.append(
-                    {
-                        "path": rel,
-                        "sha256": prebuild_bundled_oleans.sha256_bytes(
-                            content.encode("utf-8")
-                        ),
-                    }
-                )
+                theory_entries.append({"path": rel})
 
         bundle_lines = "".join(f'    "{rel}",\n' for rel in trusted_rel_paths)
         tb_sub_block = ""
@@ -1391,7 +1378,7 @@ sys.exit(1)
             encoding="utf-8",
         )
         (root / "theory/bundle-manifest.json").write_text(
-            json.dumps({"schema_version": 1, "modules": theory_entries}),
+            json.dumps({"schema_version": 2, "modules": theory_entries}),
             encoding="utf-8",
         )
 
@@ -1474,14 +1461,6 @@ sys.exit(1)
                 compiled_ins.append(out_name)
         return (compiled_mods, compiled_ins, run_calls)
 
-    @staticmethod
-    def _update_theory_manifest(root: Path) -> None:
-        manifest_path = root / "theory/bundle-manifest.json"
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for entry in data["modules"]:
-            entry["sha256"] = prebuild_bundled_oleans.sha256_file(root / entry["path"])
-        manifest_path.write_text(json.dumps(data), encoding="utf-8")
-
     def test_incremental_merkle_dag_leaf_edit_restores_105_of_106(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -1525,15 +1504,15 @@ sys.exit(1)
             self.assertEqual(len(mods), 106)
             self.assertEqual(len(ins), 2)
 
-            # 2. Edit the single leaf module (`Anneal.Leaf`) in a PR where
-            # `primary_cache` starts empty (cold miss on PR commit) and
-            # `base_cache` holds clean `main` `.olean`s.
+            # 2. Edit the single leaf module (`Anneal.Leaf`) in a PR without
+            # modifying `theory/bundle-manifest.json`, where `primary_cache`
+            # starts empty (cold miss on PR commit) and `base_cache` holds
+            # clean `main` `.olean`s.
             leaf_path = fix["src_paths"]["Anneal.Leaf"]
             leaf_path.write_text(
                 "module\nprelude\npublic import Trusted.M103\n-- rev2-pr\n",
                 encoding="utf-8",
             )
-            self._update_theory_manifest(fix["root"])
             lean_calls.unlink()
             out_pr = tmp_path / "out_pr"
             m_pr = prebuild_bundled_oleans.prebuild(
@@ -1622,18 +1601,10 @@ sys.exit(1)
             (fix["root"] / "theory/bundle-manifest.json").write_text(
                 json.dumps(
                     {
-                        "schema_version": 1,
+                        "schema_version": 2,
                         "modules": [
-                            {
-                                "path": "theory/Anneal/Added.lean",
-                                "sha256": prebuild_bundled_oleans.sha256_file(added_path),
-                            },
-                            {
-                                "path": "theory/Anneal/Keep.lean",
-                                "sha256": prebuild_bundled_oleans.sha256_file(
-                                    fix["src_paths"]["Anneal.Keep"]
-                                ),
-                            },
+                            {"path": "theory/Anneal/Added.lean"},
+                            {"path": "theory/Anneal/Keep.lean"},
                         ],
                     }
                 ),
@@ -2146,7 +2117,6 @@ sys.exit(1)
                 "module\nprelude\npublic import Trusted.A\n-- edited\n",
                 encoding="utf-8",
             )
-            self._update_theory_manifest(fix["root"])
             lean_calls.unlink()
             with (
                 mock.patch.dict(os.environ, {"TMPDIR": str(foreign_tmp)}),

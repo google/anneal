@@ -220,7 +220,6 @@ fn render_and_parse_bundled_theory_enforce_determinism_schema_and_digests() {
             mk(&|m| m.modules[0].path = "theory/Anneal/bad-mod.lean".into()),
             "must name a module under theory/Anneal/",
         ),
-        (mk(&|m| m.modules[0].sha256 = "A".repeat(64)), "invalid lowercase SHA-256"),
     ] {
         fs::write(&man_p, serde_json::to_vec(&bad).unwrap()).unwrap();
         let Err(BundleError::Policy(msg)) = load_theory_bundle_manifest(&root) else {
@@ -228,6 +227,21 @@ fn render_and_parse_bundled_theory_enforce_determinism_schema_and_digests() {
         };
         assert!(msg.contains(needle), "{needle}: {msg}");
     }
+    // Legacy per-entry `"sha256"` fields in `theory/bundle-manifest.json`
+    // fail closed.
+    fs::write(
+        &man_p,
+        serde_json::to_vec(&json!({
+            "schema_version": 2,
+            "modules": [{"path": "theory/Anneal/MirWp.lean", "sha256": "0".repeat(64)}],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let Err(BundleError::Policy(msg)) = load_theory_bundle_manifest(&root) else {
+        panic!("expected legacy sha256 field rejection");
+    };
+    assert!(msg.contains("malformed theory/bundle-manifest.json"), "{msg}");
 
     // `parse_bundled_theory` schema, digest, ordering, and tamper rejections.
     assert!(parse_bundled_theory("{bad").is_err());

@@ -135,7 +135,7 @@ pub(super) fn lean_case(case: &mut CaseDirectory, root: &Path, jobs: usize) -> T
         .map_err(|error| format!("read {}: {error}", manifest_path.display()))?;
     let manifest_json: Value = serde_json::from_str(&manifest_raw)
         .map_err(|error| format!("parse {}: {error}", manifest_path.display()))?;
-    if manifest_json["schema_version"] != 1 {
+    if manifest_json["schema_version"] != 2 {
         return Err(format!(
             "unexpected bundle-manifest.json schema_version in {}",
             manifest_path.display()

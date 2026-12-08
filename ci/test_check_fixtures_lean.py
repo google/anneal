@@ -172,11 +172,10 @@ class TestCheckFixturesLean(unittest.TestCase):
         )
         (repo / "theory/bundle-manifest.json").write_text(
             json.dumps({
-                "schema_version": 1,
+                "schema_version": 2,
                 "modules": [
                     {
                         "path": "theory/Anneal/MirWp.lean",
-                        "sha256": pbo.sha256_file(mir_wp),
                     }
                 ],
             }),
@@ -610,23 +609,11 @@ class TestCheckFixturesLean(unittest.TestCase):
             finally:
                 mir_ast.write_text(orig_mir_ast, encoding="utf-8")
 
-            # 4. Updating a bundled `theory/` module + bundle-manifest.json
-            # invalidates stale `--prebuilt-dir`.
+            # 4. Updating a bundled `theory/` module without modifying
+            # `theory/bundle-manifest.json` invalidates stale `--prebuilt-dir`.
             mir_wp = paths["repo"] / "theory/Anneal/MirWp.lean"
             orig_wp = mir_wp.read_text(encoding="utf-8")
             mir_wp.write_text(orig_wp + "-- edited\n", encoding="utf-8")
-            (paths["repo"] / "theory/bundle-manifest.json").write_text(
-                json.dumps({
-                    "schema_version": 1,
-                    "modules": [
-                        {
-                            "path": "theory/Anneal/MirWp.lean",
-                            "sha256": pbo.sha256_file(mir_wp),
-                        }
-                    ],
-                }),
-                encoding="utf-8",
-            )
             with self.assertRaisesRegex(
                 RuntimeError, "stale or mismatched source digest"
             ):

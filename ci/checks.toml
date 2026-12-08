@@ -180,10 +180,10 @@ inputs = [
 mount = "/ci-cache/bundled-oleans"
 tier = "public_cas"
 # `theory/bundle-manifest.json` (already a `tier2` file in `codex_review.py`)
-# pins the SHA-256 of every bundled `theory/` module (enforced fail-closed by
-# `prebuild_bundled_oleans.py`), so keying on the manifest avoids invalidating
-# the slot on unbundled `theory/` files and avoids escalating unbundled
-# `theory/**/*.lean` PRs to `tier2`.
+# lists the bundled `theory/` modules without per-file SHA-256 pins; keying on
+# the manifest keeps `theory/**/*.lean` PRs in `tier1_code` while
+# `prebuild_bundled_oleans.py` re-hashes every bundled module on disk and
+# reuses clean upstream `.olean`s via per-module Merkle-DAG verification.
 inputs = [
   { kind = "glob", include = [
     "flake.nix",

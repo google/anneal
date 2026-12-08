@@ -93,13 +93,12 @@ class SyntheticRepoFixture:
         )
         wp = anneal / "theory/Anneal/MirWp.lean"
         wp.write_text("prelude\nimport Trusted.MirAst\n")
-        wp_sha = hashlib.sha256(wp.read_bytes()).hexdigest()
         (anneal / "theory/bundle-manifest.json").write_text(
             json.dumps(
                 {
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "modules": [
-                        {"path": "theory/Anneal/MirWp.lean", "sha256": wp_sha}
+                        {"path": "theory/Anneal/MirWp.lean"}
                     ],
                 }
             )

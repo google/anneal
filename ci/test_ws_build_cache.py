@@ -111,7 +111,6 @@ class WsBuildCacheTests(unittest.TestCase):
         target_dir = root / "ws-nextest-extracted" / "target"
 
         mir_wp_bytes = b"-- MirWp v1\n"
-        mir_wp_sha = hashlib.sha256(mir_wp_bytes).hexdigest()
         files: dict[str, bytes] = {
             "Cargo.toml": (
                 '[workspace]\nmembers = [\n'
@@ -135,9 +134,9 @@ class WsBuildCacheTests(unittest.TestCase):
             "theory/bundle-manifest.json": (
                 json.dumps(
                     {
-                        "schema_version": 1,
+                        "schema_version": 2,
                         "modules": [
-                            {"path": "theory/Anneal/MirWp.lean", "sha256": mir_wp_sha}
+                            {"path": "theory/Anneal/MirWp.lean"}
                         ],
                     }
                 )
