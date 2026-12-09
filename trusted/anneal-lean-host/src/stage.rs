@@ -3655,6 +3655,8 @@ impl Checker {
                 if skip_kernel_tc {
                     **last_proof_skipped_kernel_tc = true;
                 }
+                let mod_warn_as_err =
+                    warn_as_err || (target_rejection && is_bundled_theory_module(module));
                 match prepare_module_cache(
                     olean_cache,
                     adm,
@@ -3663,7 +3665,7 @@ impl Checker {
                     mod_is_module,
                     src_path,
                     &lib_dir,
-                    warn_as_err,
+                    mod_warn_as_err,
                     disable_auto_implicit,
                     skip_kernel_tc,
                     allow_target_shard_cache,
@@ -3721,7 +3723,7 @@ impl Checker {
                             &mapped_out,
                             &mapped_src,
                             mem_limit_mb,
-                            warn_as_err,
+                            mod_warn_as_err,
                             target_rejection,
                             disable_auto_implicit,
                             skip_kernel_tc,

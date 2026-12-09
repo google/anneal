@@ -1606,6 +1606,8 @@ class ModeTimeoutTests(unittest.TestCase):
         "installed-smoke": 2700,
         "dogfood-full": 2700,
         "guard-mutation": 2700,
+        "pass1-theory": 2700,
+        "zerocopy-smoke": 2700,
         "clippy": 1800,
         "flake-eval": 1800,
         "ci-tests": 1800,
@@ -1671,7 +1673,7 @@ esac
     def test_every_dispatched_mode_has_explicit_limit(self) -> None:
         text = SCRIPT.read_text(encoding="utf-8")
         dispatch = text[text.index('\ncase "$MODE" in\n'):]
-        modes = set(re.findall(r"^  ([a-z][a-z-]*)\)$", dispatch, re.M))
+        modes = set(re.findall(r"^  ([a-z][a-z0-9-]*)\)$", dispatch, re.M))
         self.assertEqual(modes, set(self.LIMITS))
         table = shell_function(text, "check_timeout_secs")
         for mode in modes:
@@ -3684,6 +3686,230 @@ class AuditShardTests(unittest.TestCase):
             )
             self.assertNotEqual(empty_res.returncode, 0)
             self.assertIn("invalid AUDIT_SHARD", empty_res.stderr)
+
+    def test_pass1_theory_shard_spec_and_prebuilt_cache_selection(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        parse_fn = shell_function(text, "parse_pass1_theory_shard_spec")
+        resolve_fn = shell_function(text, "resolve_pass1_prebuilt_cache")
+        pass1_body = case_branch(text, "pass1-theory").replace(
+            "cp -rL /opt/anneal-nix/lean-toolchain",
+            "mkdir -p",
+        )
+
+        for valid in ("1/1", "1/4", "4/4"):
+            with self.subTest(valid=valid):
+                res = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        f'{parse_fn}\nparse_pass1_theory_shard_spec "$1"',
+                        "parse",
+                        valid,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+        for invalid in ("", "0/4", "5/4", "1/0", "01/4", "pass1-1/4", "1/2/3"):
+            with self.subTest(invalid=invalid):
+                res = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        f'{parse_fn}\nparse_pass1_theory_shard_spec "$1"',
+                        "parse",
+                        invalid,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(res.returncode, 0, invalid)
+                self.assertIn("PASS1_THEORY_SHARD", res.stderr)
+
+        with tempfile.TemporaryDirectory(prefix="anneal-pass1-theory-test-") as tmp:
+            tmp_path = Path(tmp)
+            checkout_dir = tmp_path / "checkout"
+            checkout_dir.mkdir()
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            cargo_log = tmp_path / "cargo.log"
+            env_log = tmp_path / "env.log"
+            stub_cargo = bin_dir / "cargo"
+            stub_cargo.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf '%s\\n' \"$*\" >> '{cargo_log}'\n"
+                f"printf '%s|%s|%s' "
+                '"${ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR-UNSET}" '
+                '"${ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR-UNSET}" '
+                f'"${{ANNEAL_AUDIT_PREBUILT_DIR-UNSET}}" > \'{env_log}\'\n',
+                encoding="utf-8",
+            )
+            stub_cargo.chmod(0o755)
+
+            primary = tmp_path / "primary"
+            primary.mkdir()
+            (primary / "manifest.json").write_text('{"schema_version":2,"entries":[]}', encoding="utf-8")
+            (primary / "marker").write_text("primary", encoding="utf-8")
+
+            base = tmp_path / "base"
+            base.mkdir()
+            (base / "manifest.json").write_text('{"schema_version":2,"entries":[]}', encoding="utf-8")
+            (base / "marker").write_text("base", encoding="utf-8")
+
+            empty_dir = tmp_path / "empty"
+            empty_dir.mkdir()
+
+            in_checkout = checkout_dir / "in-checkout-cache"
+            in_checkout.mkdir()
+            (in_checkout / "manifest.json").write_text('{"schema_version":2,"entries":[]}', encoding="utf-8")
+
+            link_cache = tmp_path / "link-cache"
+            link_cache.symlink_to(primary, target_is_directory=True)
+
+            def run_pass1(shard: str, prim: Path, bas: Path) -> tuple[str, str]:
+                cargo_log.unlink(missing_ok=True)
+                env_log.unlink(missing_ok=True)
+                harness = (
+                    "set -euo pipefail\n"
+                    f"{parse_fn}\n"
+                    f"{resolve_fn}\n"
+                    f'PASS1_THEORY_SHARD="{shard}"\n'
+                    f'export ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR="{prim}"\n'
+                    f'export ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR="{bas}"\n'
+                    'export ANNEAL_AUDIT_PREBUILT_DIR="/ambient/poison"\n'
+                    "HOST_CPUS=4\n"
+                    "detect_eff_mem_mib() { echo 15984; }\n"
+                    "resolve_audit_compile_workers() { :; }\n"
+                    f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                    "HASH_OPT_ARGS=()\n"
+                    "verify_bwrap_sandbox() { :; }\n"
+                    "apply_bundle_env() { export ANNEAL_TEST_INSTALL_ROOT=/fake; }\n"
+                    f"{pass1_body}\n"
+                )
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", harness],
+                    cwd=checkout_dir,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return (
+                    cargo_log.read_text(encoding="utf-8").strip(),
+                    env_log.read_text(encoding="utf-8"),
+                )
+
+            # 1. Primary cache hit passes --prebuilt-dir and unsets cache env
+            # vars.
+            cmd_prim, env_prim = run_pass1("2/4", primary, base)
+            self.assertIn("--pass1-theory-shard 2/4", cmd_prim)
+            self.assertIn(f"--prebuilt-dir {tmp_path}/scratch/anneal-pass1-prebuilt", cmd_prim)
+            self.assertEqual(env_prim, "UNSET|UNSET|UNSET")
+
+            # 2. Empty primary falls back to base cache.
+            cmd_base, env_base = run_pass1("3/4", empty_dir, base)
+            self.assertIn("--pass1-theory-shard 3/4", cmd_base)
+            self.assertIn(f"--prebuilt-dir {tmp_path}/scratch/anneal-pass1-prebuilt", cmd_base)
+            self.assertEqual(env_base, "UNSET|UNSET|UNSET")
+
+            # 3. Symlinked / in-checkout / empty caches degrade cleanly to a
+            # cold compile.
+            for bad_prim, bad_base in (
+                (empty_dir, empty_dir),
+                (link_cache, in_checkout),
+            ):
+                cmd_cold, env_cold = run_pass1("1/4", bad_prim, bad_base)
+                self.assertIn("--pass1-theory-shard 1/4", cmd_cold)
+                self.assertNotIn("--prebuilt-dir", cmd_cold)
+                self.assertEqual(env_cold, "UNSET|UNSET|UNSET")
+
+            # 4. Explicit empty PASS1_THEORY_SHARD="" fails closed.
+            empty_harness = (
+                "set -euo pipefail\n"
+                f"{parse_fn}\n"
+                f"{resolve_fn}\n"
+                'PASS1_THEORY_SHARD=""\n'
+                "HOST_CPUS=4\n"
+                "detect_eff_mem_mib() { echo 15984; }\n"
+                "resolve_audit_compile_workers() { :; }\n"
+                f'SCRATCH_ROOT="{tmp_path}/scratch"\n'
+                "HASH_OPT_ARGS=()\n"
+                "verify_bwrap_sandbox() { :; }\n"
+                "apply_bundle_env() { export ANNEAL_TEST_INSTALL_ROOT=/fake; }\n"
+                f"{pass1_body}\n"
+            )
+            empty_res = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c", empty_harness],
+                cwd=checkout_dir,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(empty_res.returncode, 0)
+            self.assertIn("invalid PASS1_THEORY_SHARD", empty_res.stderr)
+
+    def test_zerocopy_smoke_mode_and_populated_prebuilt_nextest_override(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        smoke_body = case_branch(text, "zerocopy-smoke")
+        self.assertIn('stage_ws_toolchain_root "$INSTALL_ROOT"', smoke_body)
+        self.assertIn("--clearenv --cap-drop ALL", smoke_body)
+        self.assertIn("ci/verify_zerocopy.py", smoke_body)
+        self.assertIn('--prebuilt-dir "$ANNEAL_TEST_INSTALL_ROOT/share/anneal/prebuilt"', smoke_body)
+        for unit in (
+            "01_usize_pointer_metadata",
+            "08_byte_slice_split_at_unchecked",
+            "16_enum_impls_and_pointer_to_metadata",
+        ):
+            self.assertIn(f"--unit {unit}", smoke_body)
+
+        nextest_cfg = tomllib.loads(
+            (REPO_ROOT / ".config" / "nextest.toml").read_text(encoding="utf-8")
+        )
+        overrides = nextest_cfg["profile"]["default"]["overrides"]
+        for binary_name, test_name in (
+            ("suite", "populated_prebuilt_supports_readonly_no_cache_and_precedes_disk"),
+            ("suite", "real_profile_v2_zerocopy_receipt_and_artifacts_pass_strict_inspect_e2e"),
+            ("suite", "rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint"),
+            ("suite", "verifies_under_hostile_environment_and_cargo_configs"),
+            ("boundary_audit", "enforces_mir_wp_canary_claim_proof_rules"),
+            ("boundary_audit", "anneal_auto_lincert_pass1_replay_and_propext_only"),
+        ):
+            with self.subTest(binary=binary_name, test_name=test_name):
+                matching = [
+                    ov
+                    for ov in overrides
+                    if test_name in ov.get("filter", "")
+                ]
+                self.assertEqual(len(matching), 1)
+                first_match = None
+                for ov in overrides:
+                    flt = ov.get("filter", "")
+                    if (
+                        (f"binary({binary_name})" in flt and " & " not in flt)
+                        or any(
+                            re.search(m.group(1), test_name)
+                            for m in re.finditer(r"test\(/([^/]+)/\)", flt)
+                        )
+                    ):
+                        first_match = ov
+                        break
+                self.assertIsNotNone(first_match)
+                assert first_match is not None
+                self.assertEqual(first_match.get("threads-required"), 2)
+                self.assertEqual(
+                    first_match.get("slow-timeout"),
+                    {"period": "90s", "terminate-after": 4},
+                )
 
 
 if __name__ == "__main__":

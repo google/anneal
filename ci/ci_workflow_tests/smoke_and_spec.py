@@ -170,6 +170,7 @@ class SmokeAndSpecCases:
         # Inline specifications live in the pinned zerocopy dogfood checkout
         # baked into the image, so both checks must rerun when its pin changes.
         for check_id in (
+            "anneal-zerocopy-smoke",
             "anneal-installed-smoke",
             "anneal-dogfood-full",
             "tools-anneal-spec",

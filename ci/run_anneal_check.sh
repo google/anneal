@@ -11,7 +11,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 <flake-eval|ci-tests|structure-lint|clippy|sandbox|cargo-boundary|audit|guard-mutation|ws-meta|rustc-capture-ops|ws-test|installed-smoke|dogfood-full>" >&2
+  echo "usage: $0 <flake-eval|ci-tests|structure-lint|clippy|sandbox|cargo-boundary|audit|guard-mutation|ws-meta|rustc-capture-ops|pass1-theory|zerocopy-smoke|ws-test|installed-smoke|dogfood-full>" >&2
   exit 2
 fi
 
@@ -23,7 +23,7 @@ fi
 # explicit entry, rather than running unbounded.
 check_timeout_secs() {
   case "$1" in
-    ws-test|audit|installed-smoke|dogfood-full|guard-mutation) echo 2700 ;;
+    ws-test|audit|installed-smoke|dogfood-full|guard-mutation|pass1-theory|zerocopy-smoke) echo 2700 ;;
     clippy|flake-eval|ci-tests|structure-lint|sandbox|cargo-boundary|ws-meta|rustc-capture-ops) echo 1800 ;;
     *) echo 1800 ;;
   esac
@@ -503,6 +503,48 @@ parse_audit_shard_spec() {
       return 1
       ;;
   esac
+}
+
+# Validate `PASS1_THEORY_SHARD` for `pass1-theory`: `<index>/<total>`
+# (`1 <= index <= total`, bounded to <= 18 digits).
+parse_pass1_theory_shard_spec() {
+  local spec="$1" idx total
+  if [[ ! "$spec" =~ ^([1-9][0-9]{0,17})/([1-9][0-9]{0,17})$ ]]; then
+    echo "error: invalid PASS1_THEORY_SHARD (expected <index>/<total>): $spec" >&2
+    return 1
+  fi
+  idx="${BASH_REMATCH[1]}"
+  total="${BASH_REMATCH[2]}"
+  if (( idx > total )); then
+    echo "error: PASS1_THEORY_SHARD index exceeds total: $spec" >&2
+    return 1
+  fi
+}
+
+# Select the first populated, checkout-disjoint, non-symlink prebuilt `.olean`
+# cache directory carrying a regular `manifest.json` (`bundled-oleans` first,
+# then `bundled-oleans-base` fallback). Emits empty on a cold miss.
+resolve_pass1_prebuilt_cache() {
+  local resolved_pwd cache_dir resolved_cache
+  resolved_pwd="$(readlink -f "$PWD")"
+  for cache_dir in \
+    "${ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR:-/ci-cache/bundled-oleans}" \
+    "${ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR:-/ci-cache/bundled-oleans-base}"; do
+    while [[ "$cache_dir" == */ && "$cache_dir" != "/" ]]; do
+      cache_dir="${cache_dir%/}"
+    done
+    if [[ -d "$cache_dir" && ! -L "$cache_dir" \
+      && -f "$cache_dir/manifest.json" && ! -L "$cache_dir/manifest.json" ]]; then
+      resolved_cache="$(readlink -f "$cache_dir")"
+      if [[ "$resolved_cache" != "/" \
+        && "$resolved_cache" != "$resolved_pwd" \
+        && "$resolved_cache" != "$resolved_pwd/"* \
+        && "$resolved_pwd" != "$resolved_cache/"* ]]; then
+        echo "$cache_dir"
+        return 0
+      fi
+    fi
+  done
 }
 
 # Validate `SHARD_SPEC` for `ws-test`: either `<index>/<total>` (`1/1` runs all
@@ -1009,6 +1051,115 @@ case "$MODE" in
       "${FULL_OPT_ARGS[@]}" \
       --no-fail-fast --failure-output immediate \
       --test typed_capture
+    ;;
+
+  pass1-theory)
+    # Run sharded Pass 1 `trusted/lean/` + `theory/` compilation and kernel
+    # replay on Tier-A PR CI while reusing cached `Trusted.*` / inspector
+    # `.olean`s from `anneal-bundled-oleans-v1` (with `bundled-oleans-base-v1`
+    # partial-hit fallback) so `theory/` regressions (such as unbundled
+    # `ValRefLemmas` / `MirTyEq`) are caught before entering the merge queue.
+    PASS1_THEORY_SHARD="${PASS1_THEORY_SHARD-1/1}"
+    parse_pass1_theory_shard_spec "$PASS1_THEORY_SHARD"
+    verify_bwrap_sandbox
+    if [[ -z "${ANNEAL_COMPILE_WORKERS:-}" ]]; then
+      EFF_MEM_MIB="$(detect_eff_mem_mib /proc/meminfo /sys/fs/cgroup /proc/self/cgroup)"
+      AUDIT_WORKERS="$(resolve_audit_compile_workers "$HOST_CPUS" "$EFF_MEM_MIB")"
+      if [[ -n "$AUDIT_WORKERS" ]]; then
+        export ANNEAL_COMPILE_WORKERS="$AUDIT_WORKERS"
+      fi
+    fi
+    LEAN_STAGE="${SCRATCH_ROOT}/anneal-pass1-lean-root"
+    PREBUILT_STAGE="${SCRATCH_ROOT}/anneal-pass1-prebuilt"
+    rm -rf "$LEAN_STAGE" "$PREBUILT_STAGE"
+    mkdir -p "$LEAN_STAGE"
+    cp -rL /opt/anneal-nix/lean-toolchain "$LEAN_STAGE/lean"
+    chmod -R u+w "$LEAN_STAGE/lean"
+    apply_bundle_env --root "$LEAN_STAGE" --lean-only
+    PASS1_PREBUILT_SRC="$(resolve_pass1_prebuilt_cache)"
+    PASS1_PREBUILT_ARGS=()
+    if [[ -n "$PASS1_PREBUILT_SRC" ]]; then
+      mkdir -p "$PREBUILT_STAGE"
+      cp -a "$PASS1_PREBUILT_SRC/." "$PREBUILT_STAGE/"
+      chmod -R u+w,go-w "$PREBUILT_STAGE"
+      PASS1_PREBUILT_ARGS=(--prebuilt-dir "$PREBUILT_STAGE")
+    fi
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR ANNEAL_AUDIT_PREBUILT_DIR
+    cargo "${HASH_OPT_ARGS[@]}" run --locked --offline -p anneal-audit -- \
+      --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean" \
+      ${PASS1_PREBUILT_ARGS[@]+"${PASS1_PREBUILT_ARGS[@]}"} \
+      --pass1-theory-shard "$PASS1_THEORY_SHARD"
+    rm -rf "$PREBUILT_STAGE" "$LEAN_STAGE"
+    ;;
+
+  zerocopy-smoke)
+    # Run a fast, cached 3-unit `verify_zerocopy.py` canary on Tier-A PR CI
+    # (Profile v1 + Profile v2 slice + Profile v2 enum/hValid projection units)
+    # using `stage_ws_toolchain_root` (reusing `bundled-oleans`,
+    # `bundled-oleans-base`, and `rustc-capture` caches without `zstd -12`
+    # archive packing or `cargo package`) so zerocopy regressions fail before
+    # entering the merge queue.
+    export ANNEAL_TEST_JOBS="4"
+    export ANNEAL_TEST_TIMEOUT_SECS="120"
+    verify_bwrap_sandbox
+    DIAG="${SCRATCH_ROOT}/zerocopy-smoke-diag"
+    TOOLS_ROOT="${SCRATCH_ROOT}/anneal-tools"
+    BOOT_TARGET="${SCRATCH_ROOT}/anneal-bootstrap-target"
+    INSTALL_CACHE="${SCRATCH_ROOT}/anneal-zerocopy-smoke-toolchain"
+    INSTALL_ROOT="$INSTALL_CACHE/anneal/toolchain/extracted"
+    rm -rf "$DIAG" "$TOOLS_ROOT" "$BOOT_TARGET" "$INSTALL_CACHE"
+    mkdir -p "$DIAG" "$TOOLS_ROOT" "$BOOT_TARGET" "$INSTALL_ROOT"
+    export ANNEAL_TEST_DIAGNOSTICS="$DIAG"
+
+    stage_ws_toolchain_root "$INSTALL_ROOT"
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR
+
+    cargo install --locked --offline --debug --path trusted/cargo-anneal \
+      "${FULL_OPT_ARGS[@]}" \
+      --target-dir "$BOOT_TARGET" --root "$TOOLS_ROOT"
+    rm -rf "$BOOT_TARGET"
+    export ANNEAL_TEST_CARGO_ANNEAL="$TOOLS_ROOT/bin/cargo-anneal"
+    export ANNEAL_TEST_TOOLS_ROOT="$TOOLS_ROOT"
+
+    apply_bundle_env \
+      --cache-root "$INSTALL_CACHE" \
+      --root "$INSTALL_ROOT"
+
+    REPO_ROOT="$PWD"
+    ZEROCOPY_ROOT="${ANNEAL_ZEROCOPY_ROOT:-/opt/zerocopy-dogfood/zerocopy}"
+    ZC_SMOKE_OUT="${SCRATCH_ROOT}/zerocopy-smoke-run"
+    rm -rf "$ZC_SMOKE_OUT"
+    mkdir -p "$ZC_SMOKE_OUT"
+    bwrap --unshare-all --die-with-parent --new-session \
+      --clearenv --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
+      --tmpfs /tmp --dir /tmp/home --chdir "$PWD" \
+      --setenv HOME /tmp/home --setenv TMPDIR /tmp \
+      --setenv PATH /usr/bin:/bin \
+      --setenv LD_LIBRARY_PATH "$ANNEAL_SYSROOT/lib" \
+      --ro-bind /usr /usr \
+      --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
+      --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
+      --ro-bind-try /nix/store /nix/store \
+      --ro-bind "$REPO_ROOT" "$REPO_ROOT" \
+      --ro-bind "$ANNEAL_TEST_INSTALL_ROOT" "$ANNEAL_TEST_INSTALL_ROOT" \
+      --ro-bind "$ANNEAL_TEST_TOOLS_ROOT" "$ANNEAL_TEST_TOOLS_ROOT" \
+      --ro-bind-try /opt/zerocopy-dogfood /opt/zerocopy-dogfood \
+      --ro-bind "$ZEROCOPY_ROOT" "$ZEROCOPY_ROOT" \
+      --setenv ANNEAL_ZEROCOPY_ROOT "$ZEROCOPY_ROOT" \
+      --bind "$ZC_SMOKE_OUT" "$ZC_SMOKE_OUT" \
+      -- /usr/bin/python3 -I -B ci/verify_zerocopy.py \
+      --proofs-dir "$ZEROCOPY_ROOT/proofs" \
+      --src-dir "$ZEROCOPY_ROOT/src" \
+      --unit 01_usize_pointer_metadata \
+      --unit 08_byte_slice_split_at_unchecked \
+      --unit 16_enum_impls_and_pointer_to_metadata \
+      --cli "$ANNEAL_TEST_CARGO_ANNEAL" \
+      --capture "$ANNEAL_CAPTURE" \
+      --sysroot "$ANNEAL_SYSROOT" \
+      --lean "$ANNEAL_LEAN" \
+      --prebuilt-dir "$ANNEAL_TEST_INSTALL_ROOT/share/anneal/prebuilt" \
+      --artifacts-dir "$ZC_SMOKE_OUT/zerocopy-evidence" \
+      --jobs "$ANNEAL_TEST_JOBS"
     ;;
 
   ws-test)

@@ -80,6 +80,7 @@ from prebuild_bundled_oleans import (  # noqa: E402
     _open_nofollow_file_under,
     _read_nofollow_bytes_under,
     _stage_verified_part,
+    canonical_compile_flags_for,
     collect_sysroot_artifacts,
     compute_sysroot_manifest,
     compute_transitive_module_sha256,
@@ -802,7 +803,7 @@ def _validate_and_stage_prebuilt_dir(
             or type(entry.get("is_module")) is not bool
             or not isinstance(flags, list)
             or not all(isinstance(f, str) for f in flags)
-            or flags != list(CANONICAL_COMPILE_FLAGS)
+            or flags != canonical_compile_flags_for(kind, mod)
         ):
             raise RuntimeError(
                 f"invalid --prebuilt-dir {prebuilt_dir}: Lean/sysroot/flag "

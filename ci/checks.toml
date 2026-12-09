@@ -231,8 +231,9 @@ inputs = [
 mount = "/ci-cache/rustc-capture"
 tier = "public_cas"
 # Non-audit release binary cache for `anneal-rustc-capture` mounted only on
-# `anneal-ws-test`, `anneal-installed-smoke`, and `anneal-dogfood-full` (never
-# `anneal-audit` or releases). `ci/ws_build_cache.py` re-derives the exact
+# `anneal-ws-test`, `anneal-installed-smoke`, `anneal-dogfood-full`, and
+# `anneal-zerocopy-smoke` (never `anneal-audit` or releases).
+# `ci/ws_build_cache.py` re-derives the exact
 # SHA-256 input digest across `Cargo.toml`, `Cargo.lock`,
 # `trusted/rustc-capture`, toolchain binaries, and `RUSTFLAGS` fail-closed
 # before restoring.
@@ -904,6 +905,113 @@ inputs = [
   ] },
 ]
 command = ["./ci/run_anneal_check.sh", "rustc-capture-ops"]
+
+[[checks]]
+id = "anneal-pass1-theory"
+image = "anneal-tc"
+sandbox = "nested_bwrap"
+runner = "ubuntu-24.04"
+caches = [
+  "anneal-bundled-oleans-v1",
+  "anneal-bundled-oleans-base-v1",
+]
+inputs = [
+  { kind = "glob", include = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "flake.nix",
+    "flake.lock",
+    "trusted/**",
+    "theory/**",
+    "correspondence/**",
+    "vendor/lean-miri/**",
+    "vendor/minirust/UPSTREAM_PIN.json",
+    "tests/**/Cargo.toml",
+    "tests/**/build.rs",
+    "tests/**/src/**",
+    "crates/**/Cargo.toml",
+    "crates/**/Cargo.lock",
+    "crates/**/build.rs",
+    "tools/**/Cargo.toml",
+    "tools/**/Cargo.lock",
+    "tools/**/build.rs",
+    "tools/anneal-stage-elab/src/**",
+    "ci/run_anneal_check.sh",
+    "ci/check_bundle_tree.py",
+    "ci/anneal_ci_lib.py",
+    "ci/workflow_yaml.py",
+  ], exclude = [
+    "target/**",
+    "tools/*/target/**",
+    "crates/*/target/**",
+  ] },
+  { kind = "glob", include = [
+    "experimental",
+    "experimental/**",
+    "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]",
+    "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]/**",
+    ".cargo",
+    ".cargo/**",
+    ".gitmodules",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "rust-toolchain.*",
+    ".[cC][aA][rR][gG][oO]",
+    ".[cC][aA][rR][gG][oO]/**",
+    ".[gG][iI][tT][mM][oO][dD][uU][lL][eE][sS]",
+    "[rR][uU][sS][tT]-[tT][oO][oO][lL][cC][hH][aA][iI][nN]",
+    "[rR][uU][sS][tT]-[tT][oO][oO][lL][cC][hH][aA][iI][nN].*",
+  ] },
+]
+command = ["./ci/run_anneal_check.sh", "pass1-theory"]
+env = { PASS1_THEORY_SHARD = "${matrix.shard}", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base" }
+matrix = { shard = ["1/4", "2/4", "3/4", "4/4"] }
+
+[[checks]]
+id = "anneal-zerocopy-smoke"
+image = "anneal-tc"
+sandbox = "nested_bwrap"
+runner = "ubuntu-24.04"
+caches = [
+  "anneal-bundled-oleans-v1",
+  "anneal-bundled-oleans-base-v1",
+  "anneal-rustc-capture-v1",
+]
+inputs = [
+  { kind = "glob", include = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "flake.nix",
+    "flake.lock",
+    "trusted/**",
+    "theory/**",
+    "correspondence/**",
+    "tests/**/Cargo.toml",
+    "tests/**/src/**",
+    "ci/run_anneal_check.sh",
+    "ci/pack_omnibus_archive.sh",
+    "ci/prebuild_bundled_oleans.py",
+    "ci/render_correspondence_provenance.py",
+    "ci/check_bundle_tree.py",
+    "ci/verify_zerocopy.py",
+    "ci/anneal_ci_lib.py",
+    "ci/workflow_yaml.py",
+    "ci/ws_build_cache.py",
+  ], exclude = [
+    "target/**",
+  ] },
+  { kind = "glob", include = [
+    "vendor/lean-miri/UPSTREAM_PIN.json",
+    "vendor/minirust/UPSTREAM_PIN.json",
+    "ci/pins/zerocopy-dogfood.json",
+    "ci/scripts/fetch_zerocopy_dogfood.py",
+  ] },
+  { kind = "glob", include = [
+    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
+  ] },
+]
+command = ["./ci/run_anneal_check.sh", "zerocopy-smoke"]
+env = { ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy", ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR = "/ci-cache/bundled-oleans", ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR = "/ci-cache/bundled-oleans-base", ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR = "/ci-cache/rustc-capture" }
 
 [[checks]]
 id = "anneal-ws-test"

@@ -143,6 +143,8 @@ class CiCoreWorkflowCases:
             "anneal-cargo-boundary",
             "anneal-ws-meta",
             "anneal-rustc-capture-ops",
+            "anneal-pass1-theory",
+            "anneal-zerocopy-smoke",
         )
         expected_trusted_only_anneal = (
             "anneal-flake-eval",
@@ -205,6 +207,8 @@ class CiCoreWorkflowCases:
             "anneal-guard-mutation": "anneal-lean-lite",
             "anneal-ws-meta": "anneal-tc",
             "anneal-rustc-capture-ops": "anneal-tc",
+            "anneal-pass1-theory": "anneal-tc",
+            "anneal-zerocopy-smoke": "anneal-tc",
             "anneal-ws-test": "anneal-tc",
             "anneal-installed-smoke": "anneal-tc",
             "anneal-dogfood-full": "anneal-tc",
@@ -286,6 +290,11 @@ class CiCoreWorkflowCases:
         tc_froms = re.findall(r"(?m)^FROM\s+(\S+)(?:\s+AS\s+\S+)?$", tc_df)
         self.assertEqual(len(tc_froms), 2, "anneal-tc must use a 2-stage build")
         self.assertEqual(tc_froms[0], tc_froms[1])
+        lite_froms = re.findall(r"(?m)^FROM\s+(\S+)(?:\s+AS\s+\S+)?$", lite_df)
+        self.assertEqual(
+            len(lite_froms), 2, "anneal-lean-lite must use a 2-stage build"
+        )
+        self.assertEqual(lite_froms[0], lite_froms[1])
         tc_from = re.search(r"(?m)^FROM\s+(\S+)$", tc_df)
         lite_from = re.search(r"(?m)^FROM\s+(\S+)$", lite_df)
         flake_eval_from = re.search(r"(?m)^FROM\s+(\S+)$", flake_eval_df)
@@ -311,6 +320,9 @@ class CiCoreWorkflowCases:
         tc_code = "\n".join(
             line for line in tc_df.splitlines() if not line.lstrip().startswith("#")
         )
+        lite_code = "\n".join(
+            line for line in lite_df.splitlines() if not line.lstrip().startswith("#")
+        )
         flake_eval_code = "\n".join(
             line
             for line in flake_eval_df.splitlines()
@@ -334,6 +346,10 @@ class CiCoreWorkflowCases:
         self.assertNotIn("release-check-python", tc_code)
         self.assertIn("test ! -e /nix", tc_code)
         self.assertIn("test ! -e /opt/zerocopy-dogfood/zerocopy/vendor", tc_code)
+        self.assertNotIn("release-check-python", lite_code)
+        self.assertIn("python3-yaml", lite_code)
+        self.assertIn("bubblewrap", lite_code)
+        self.assertIn("test ! -e /nix", lite_code)
         self.assertNotIn("#lean-toolchain", flake_eval_code)
         self.assertNotIn("#rust-toolchain", flake_eval_code)
         self.assertNotIn("cargo vendor", flake_eval_code)
@@ -376,6 +392,22 @@ class CiCoreWorkflowCases:
             "anneal-audit-lite Dockerfile must exist",
         )
         audit_lite_text = audit_lite_dockerfile.read_text(encoding="utf-8")
+        audit_lite_froms = re.findall(
+            r"(?m)^FROM\s+(\S+)(?:\s+AS\s+\S+)?$", audit_lite_text
+        )
+        self.assertEqual(
+            len(audit_lite_froms), 2, "anneal-audit-lite must use a 2-stage build"
+        )
+        self.assertEqual(audit_lite_froms[0], audit_lite_froms[1])
+        self.assertEqual(audit_lite_froms[1], tc_from.group(1))
+        self.assertNotIn("sha256sum -c -", audit_lite_text)
+        audit_lite_code = "\n".join(
+            line
+            for line in audit_lite_text.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        self.assertIn("bubblewrap", audit_lite_code)
+        self.assertIn("test ! -e /nix", audit_lite_code)
         for manifest in sorted({"Cargo.toml", "Cargo.lock", *workspace_member_manifests}):
             self.assertIn(
                 f"COPY {manifest} /tmp/anneal-cargo-seed/{manifest}",
@@ -474,6 +506,18 @@ class CiCoreWorkflowCases:
             {"WS_META_SHARD_SPEC": "${matrix.shard}"},
         )
         self.assertEqual(
+            checks_by_id["anneal-pass1-theory"]["matrix"]["shard"],
+            ["1/4", "2/4", "3/4", "4/4"],
+        )
+        self.assertEqual(
+            checks_by_id["anneal-pass1-theory"]["env"].get("PASS1_THEORY_SHARD"),
+            "${matrix.shard}",
+        )
+        self.assertEqual(
+            checks_by_id["anneal-zerocopy-smoke"]["env"].get("ANNEAL_ZEROCOPY_ROOT"),
+            "/opt/zerocopy-dogfood/zerocopy",
+        )
+        self.assertEqual(
             checks_by_id["anneal-ws-test"]["matrix"]["shard"],
             [
                 *(f"{i}/20" for i in range(1, 21)),
@@ -563,7 +607,13 @@ class CiCoreWorkflowCases:
         }
         self.assertEqual(
             mounting_olean_cache,
-            {"anneal-ws-test", "anneal-installed-smoke", "anneal-dogfood-full"},
+            {
+                "anneal-pass1-theory",
+                "anneal-zerocopy-smoke",
+                "anneal-ws-test",
+                "anneal-installed-smoke",
+                "anneal-dogfood-full",
+            },
         )
 
         olean_base_cache = self.checks_cfg["caches"]["anneal-bundled-oleans-base-v1"]
@@ -606,13 +656,25 @@ class CiCoreWorkflowCases:
         }
         self.assertEqual(
             mounting_base_cache,
-            {"anneal-ws-test", "anneal-installed-smoke", "anneal-dogfood-full"},
+            {
+                "anneal-pass1-theory",
+                "anneal-zerocopy-smoke",
+                "anneal-ws-test",
+                "anneal-installed-smoke",
+                "anneal-dogfood-full",
+            },
         )
         self.assertNotIn(
             "anneal-bundled-oleans-base-v1",
             checks_by_id["anneal-audit"].get("caches", ()),
         )
-        for cid in ("anneal-ws-test", "anneal-installed-smoke", "anneal-dogfood-full"):
+        for cid in (
+            "anneal-pass1-theory",
+            "anneal-zerocopy-smoke",
+            "anneal-ws-test",
+            "anneal-installed-smoke",
+            "anneal-dogfood-full",
+        ):
             chk_env = checks_by_id[cid].get("env", {})
             self.assertEqual(
                 chk_env.get("ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR"),
@@ -622,17 +684,23 @@ class CiCoreWorkflowCases:
                 chk_env.get("ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR"),
                 "/ci-cache/bundled-oleans-base",
             )
-            self.assertEqual(
-                chk_env.get("ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR"),
-                "/ci-cache/rustc-capture",
-            )
+            if cid != "anneal-pass1-theory":
+                self.assertEqual(
+                    chk_env.get("ANNEAL_CI_RUSTC_CAPTURE_CACHE_DIR"),
+                    "/ci-cache/rustc-capture",
+                )
         self.assertEqual(
             checks_by_id["anneal-ws-test"].get("env", {}).get(
                 "ANNEAL_CI_WS_ARCHIVE_CACHE_DIR"
             ),
             "/ci-cache/ws-nextest-archive",
         )
-        for mode_header in ("ws-test)", "installed-smoke)", "dogfood-full)"):
+        for mode_header in (
+            "zerocopy-smoke)",
+            "ws-test)",
+            "installed-smoke)",
+            "dogfood-full)",
+        ):
             idx = self.runner_script.index(f"  {mode_header}\n")
             end = self.runner_script.index("\n    ;;", idx)
             window = self.runner_script[idx:end]
@@ -644,6 +712,15 @@ class CiCoreWorkflowCases:
             )
             if mode_header == "ws-test)":
                 self.assertIn("unset ANNEAL_CI_WS_ARCHIVE_CACHE_DIR", window)
+        p1_idx = self.runner_script.index("  pass1-theory)\n")
+        p1_end = self.runner_script.index("\n    ;;", p1_idx)
+        p1_window = self.runner_script[p1_idx:p1_end]
+        self.assertIn(
+            "unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR "
+            "ANNEAL_CI_PREBUILT_OLEANS_BASE_CACHE_DIR "
+            "ANNEAL_AUDIT_PREBUILT_DIR",
+            p1_window,
+        )
 
         capture_cache = self.checks_cfg["caches"]["anneal-rustc-capture-v1"]
         self.assertEqual(capture_cache["tier"], "public_cas")
@@ -674,7 +751,12 @@ class CiCoreWorkflowCases:
         }
         self.assertEqual(
             mounting_capture_cache,
-            {"anneal-ws-test", "anneal-installed-smoke", "anneal-dogfood-full"},
+            {
+                "anneal-zerocopy-smoke",
+                "anneal-ws-test",
+                "anneal-installed-smoke",
+                "anneal-dogfood-full",
+            },
         )
 
         ws_archive_cache = self.checks_cfg["caches"]["anneal-ws-nextest-archive-v1"]
@@ -1017,6 +1099,8 @@ class CiCoreWorkflowCases:
             "audit)",
             "ws-meta)",
             "rustc-capture-ops)",
+            "pass1-theory)",
+            "zerocopy-smoke)",
             "ws-test)",
             "installed-smoke)",
             "dogfood-full)",
@@ -1205,6 +1289,41 @@ class CiCoreWorkflowCases:
                 required,
                 includes,
                 f"anneal-audit must include {required!r}",
+            )
+
+        pass1_theory = checks_by_id["anneal-pass1-theory"]
+        pass1_includes = {
+            pat
+            for entry in pass1_theory.get("inputs", [])
+            if entry.get("kind") == "glob"
+            for pat in entry.get("include", [])
+        }
+        for required in (
+            "Cargo.toml",
+            "Cargo.lock",
+            "flake.nix",
+            "flake.lock",
+            "trusted/**",
+            "theory/**",
+            "correspondence/**",
+            "vendor/lean-miri/**",
+            "vendor/minirust/UPSTREAM_PIN.json",
+            "tests/**/Cargo.toml",
+            "tests/**/build.rs",
+            "tests/**/src/**",
+            "crates/**/Cargo.toml",
+            "crates/**/Cargo.lock",
+            "crates/**/build.rs",
+            "tools/**/Cargo.toml",
+            "tools/**/Cargo.lock",
+            "tools/**/build.rs",
+            *root_override_globs,
+        ):
+            self.assertIn(
+                required,
+                pass1_includes,
+                f"anneal-pass1-theory must include {required!r} so anneal-audit "
+                "hygiene, vendor pin, and correspondence provenance checks pass",
             )
         for required in (
             "ci/check_pass2_canaries.py",

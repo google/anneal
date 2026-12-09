@@ -49,6 +49,9 @@ pub(crate) const LEAN_COMPILE_FLAGS: &[&str] =
 const CANONICAL_PREBUILT_FLAGS: &[&str] =
     &["-j1", "-t0", "-DElab.async=false", "-Ddebug.skipKernelTC=false"];
 
+const CANONICAL_PREBUILT_THEORY_FLAGS: &[&str] =
+    &["-j1", "-t0", "-DElab.async=false", "-Ddebug.skipKernelTC=false", "-DwarningAsError=true"];
+
 const LEAN_ARTIFACT_EXTS: &[&str] = &["olean", "olean.server", "olean.private", "ir", "ir.sig"];
 const LEAN_SYSROOT_PACKAGES: &[&str] = &["Init", "Std", "Lean"];
 
@@ -3962,7 +3965,12 @@ fn inspect_prebuilt_overlay(
         {
             continue;
         }
-        if !entry.flags.iter().map(String::as_str).eq(CANONICAL_PREBUILT_FLAGS.iter().copied()) {
+        let expected_flags = if spec.module == "Anneal" || spec.module.starts_with("Anneal.") {
+            CANONICAL_PREBUILT_THEORY_FLAGS
+        } else {
+            CANONICAL_PREBUILT_FLAGS
+        };
+        if !entry.flags.iter().map(String::as_str).eq(expected_flags.iter().copied()) {
             continue;
         }
 

@@ -24,15 +24,13 @@ max-threads = 1
 # Heavy integration binaries and corpus runners that spawn multiple Lean
 # workers per test.
 # `balances_large_captured_lists_through_lean_and_target_audit` (full
-# Lean verification and target audit over large captured lists),
+# Lean verification and target audit over large captured lists) and
 # `selected_unit_normalization_and_boundary_rejections`
-# (21 sequential `cargo anneal verify` calls, 7 full Lean verifications) and
-# `rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint` (11
-# sequential `cargo anneal verify` calls: 7 full Lean verifications and 4
-# rejection checks) join them because both can exceed 120s on contended CI
-# runners. Listed ahead of the general slow-test override below so
-# overlapping tests (such as correspondence checks in `boundary_audit`)
-# keep the 60s slow-timeout period.
+# (21 sequential `cargo anneal verify` calls, 7 full Lean verifications)
+# join them because both can exceed 120s on contended CI runners. Listed
+# ahead of the general slow-test override below so overlapping tests
+# (such as correspondence checks in `boundary_audit`) keep the 60s
+# slow-timeout period.
 [[profile.default.overrides]]
 filter = 'binary(differential_oracle)'
 threads-required = 2
@@ -49,8 +47,17 @@ filter = '(binary(boundary_audit) & test(/pass2_module_isolation::correspondence
 threads-required = 4
 slow-timeout = { period = "120s", terminate-after = 4 }
 
+# Heavy `boundary_audit` Pass-1 canary/lincert tests compile bundled `Trusted.*`
+# and `Anneal.*` modules cold in isolated fixtures and can exceed 240s on
+# contended CI runners. Listed ahead of `binary(boundary_audit)` below so
+# first-match precedence applies the 360s timeout rather than 240s.
 [[profile.default.overrides]]
-filter = 'binary(boundary_audit) | binary(target_audit) | test(/verifies_scalar_spec_corpus|balances_large_captured_lists_through_lean_and_target_audit|selected_unit_normalization_and_boundary_rejections|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source|target::tests::live_|target::tests::pinned_|colon_in_stage_dir_succeeds_across_tier2|unpinned_admission_tests|verify::tests::proof_failed_export_lean_lib_fails_closed_on_ledger_or_fs_error|stage::process_tests::unpinned_bazel_runfiles_admission_and_fail_closed_symlink_guards_end_to_end/)'
+filter = 'test(/enforces_mir_wp_canary_claim_proof_rules|anneal_auto_lincert_pass1_replay_and_propext_only/)'
+threads-required = 2
+slow-timeout = { period = "90s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = 'binary(boundary_audit) | binary(target_audit) | test(/verifies_scalar_spec_corpus|balances_large_captured_lists_through_lean_and_target_audit|selected_unit_normalization_and_boundary_rejections|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source|target::tests::live_|target::tests::pinned_|colon_in_stage_dir_succeeds_across_tier2|unpinned_admission_tests|verify::tests::proof_failed_export_lean_lib_fails_closed_on_ledger_or_fs_error|stage::process_tests::unpinned_bazel_runfiles_admission_and_fail_closed_symlink_guards_end_to_end/)'
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 4 }
 
@@ -89,10 +96,22 @@ slow-timeout = { period = "45s", terminate-after = 4 }
 
 # Dual-engine pinned verification adds NDJSON export and `con-ron` checking to
 # every `cargo anneal verify` call; multi-case E2E tests in
-# `ndjson_comparator_e2e` and multi-verify `suite` tests can exceed the
-# default 120s timeout on contended CI runners.
+# `ndjson_comparator_e2e` and multi-verify `suite` tests (including
+# `populated_prebuilt_supports_readonly_no_cache_and_precedes_disk`, which runs
+# six sequential `cargo anneal verify` invocations and has timed out at 120s on
+# contended CI runners) can exceed the default 120s timeout on contended CI
+# runners.
 [[profile.default.overrides]]
-filter = 'binary(ndjson_comparator_e2e) | test(/enforces_ancestor_and_cargo_home_compiler_override_policy|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|ffi_export_entry_e2e/)'
+filter = 'binary(ndjson_comparator_e2e) | test(/enforces_ancestor_and_cargo_home_compiler_override_policy|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|ffi_export_entry_e2e|populated_prebuilt_supports_readonly_no_cache_and_precedes_disk|verifies_under_hostile_environment_and_cargo_configs/)'
+threads-required = 2
+slow-timeout = { period = "90s", terminate-after = 4 }
+
+# `inspect_profile_v2_e2e::real_profile_v2_zerocopy_receipt_and_artifacts_pass_strict_inspect_e2e`
+# verifies full Profile v2 semantics on real `zerocopy` sources before running
+# strict `inspect` checks (its in-process `VERIFY_TIMEOUT` is 600s) and has
+# timed out at the default 120s on contended CI runners.
+[[profile.default.overrides]]
+filter = 'test(/real_profile_v2_zerocopy_receipt_and_artifacts_pass_strict_inspect_e2e/)'
 threads-required = 2
 slow-timeout = { period = "90s", terminate-after = 4 }
 

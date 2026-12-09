@@ -145,6 +145,23 @@ CANONICAL_COMPILE_FLAGS = [
     "-DElab.async=false",
     "-Ddebug.skipKernelTC=false",
 ]
+CANONICAL_THEORY_COMPILE_FLAGS = [
+    *CANONICAL_COMPILE_FLAGS,
+    "-DwarningAsError=true",
+]
+
+
+def canonical_compile_flags_for(kind: str, mod: str) -> list[str]:
+    """Return canonical compiler flags matching `olean_cache::canonical_compile_flags`.
+
+    Inspectors and `Trusted.*` modules omit `-DwarningAsError=true`
+    (`warn_as_err = false`), while bundled `Anneal.*` theory modules enable it
+    (`warn_as_err = true`) so prebuilt `.olean`s hit in both Pass-1
+    `anneal-audit` and Pass-2 `cargo-anneal verify`.
+    """
+    if kind == "module" and (mod == "Anneal" or mod.startswith("Anneal.")):
+        return list(CANONICAL_THEORY_COMPILE_FLAGS)
+    return list(CANONICAL_COMPILE_FLAGS)
 TRUSTED_SOURCE_RE = re.compile(r'"(trusted/lean/(?:Trusted\.lean|Trusted/[^"]+\.lean))"')
 TRUSTED_BOUNDARY_SUBMODULE_RE = re.compile(r'"(trusted/audit/TrustedBoundary/[^"]+\.lean)"')
 IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -994,7 +1011,7 @@ def _validate_manifest_entry_schema(
         or type(entry.get("is_module")) is not bool
         or not isinstance(flags, list)
         or not all(isinstance(f, str) for f in flags)
-        or flags != list(CANONICAL_COMPILE_FLAGS)
+        or flags != canonical_compile_flags_for(kind, mod)
     ):
         return None
     parts = entry.get("parts")
@@ -2399,10 +2416,11 @@ def prebuild(
                         )
                         out_olean = output_dir / "lib" / f"{mod.replace('.', '/')}.olean"
                         out_olean.parent.mkdir(parents=True, exist_ok=True)
+                        mod_flags = canonical_compile_flags_for("module", mod)
                         args = [
-                            CANONICAL_COMPILE_FLAGS[0],
+                            mod_flags[0],
                             "-M2048",
-                            *CANONICAL_COMPILE_FLAGS[1:],
+                            *mod_flags[1:],
                             "--setup",
                             str(setup_path),
                             "-o",
@@ -2462,7 +2480,7 @@ def prebuild(
                         "sysroot_manifest_sha256": sysroot_manifest_sha256,
                         "source_sha256": sha256_bytes(src_bytes),
                         "is_module": is_mod,
-                        "flags": list(CANONICAL_COMPILE_FLAGS),
+                        "flags": canonical_compile_flags_for("module", mod),
                         "imports": [
                             {
                                 "module": e["module"],

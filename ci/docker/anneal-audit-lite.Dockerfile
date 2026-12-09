@@ -6,14 +6,15 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-# Lightweight Lean + minimal stable Rust OCI image for `anneal-audit`. Bakes
-# read-only vendored Cargo crates at `/opt/anneal-cargo-vendor` (like
-# `anneal-tc`) so `anneal-audit` never mounts a writable, publishable Cargo
-# cache alongside unsandboxed Pass 1 `theory/` elaboration, while omitting the
-# nightly Rust sysroot, Starnix sources, `zerocopy` dogfood checkout, and
-# site/CI tools to cut OCI pull latency.
+# Multi-stage lightweight Lean + minimal stable Rust OCI image for
+# `anneal-audit`. Bakes read-only vendored Cargo crates at
+# `/opt/anneal-cargo-vendor` (like `anneal-tc`) so `anneal-audit` never mounts
+# a writable, publishable Cargo cache alongside unsandboxed Pass 1 `theory/`
+# elaboration, while stripping `/nix` and omitting the nightly Rust sysroot,
+# Starnix sources, `zerocopy` dogfood checkout, and site/CI tools to cut OCI
+# pull latency.
 
-FROM docker.io/library/ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a
+FROM docker.io/library/ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a AS builder
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -28,7 +29,6 @@ ENV CARGO_NET_RETRY=10 \
     NIX_CONFIG="experimental-features = nix-command flakes"
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    bubblewrap \
     build-essential \
     ca-certificates \
     curl \
@@ -41,7 +41,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 RUN mkdir -p /tmp/dl && \
     curl -fsSL --retry 3 -o /tmp/dl/nix.tar.xz \
       "https://releases.nixos.org/nix/nix-2.26.3/nix-2.26.3-x86_64-linux.tar.xz" && \
-    echo "d378a057253fb98f05c3e7c431c1852cca6afae3376f5853a9fcb7ae423a05ad  /tmp/dl/nix.tar.xz" | sha256sum -c - && \
+    echo "d378a057253fb98f05c3e7c431c1852cca6afae3376f5853a9fcb7ae423a05ad  /tmp/dl/nix.tar.xz" | sha256sum --check --strict - && \
     mkdir -p /tmp/dl/nix-unpack && \
     tar -xJf /tmp/dl/nix.tar.xz -C /tmp/dl/nix-unpack --strip-components=1 && \
     mkdir -p /etc/nix && \
@@ -53,7 +53,7 @@ RUN mkdir -p /tmp/dl && \
 
 RUN curl -fsSL --retry 3 -o /tmp/rustup-init \
       "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init" && \
-    echo "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55  /tmp/rustup-init" | sha256sum -c - && \
+    echo "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55  /tmp/rustup-init" | sha256sum --check --strict - && \
     chmod 0755 /tmp/rustup-init && \
     /tmp/rustup-init -y --default-toolchain "${PIN_RUST_TOOLCHAINS__STABLE}" --profile minimal --no-modify-path && \
     rm -f /tmp/rustup-init && \
@@ -67,14 +67,58 @@ COPY flake.lock /tmp/anneal-seed/anneal/flake.lock
 COPY trusted/lean/lean-toolchain /tmp/anneal-seed/anneal/trusted/lean/lean-toolchain
 COPY trusted/lean/foundation-lock.json /tmp/anneal-seed/anneal/trusted/lean/foundation-lock.json
 
-RUN mkdir -p /opt/anneal-nix && \
+RUN mkdir -p /opt/anneal-nix/lean-toolchain /opt/anneal-nix/runtime-libs && \
     export HOME=/root && \
     nix build --no-link --print-out-paths \
       "path:/tmp/anneal-seed/anneal#lean-toolchain" \
       > /tmp/lean-out && \
-    ln -snf "$(cat /tmp/lean-out)" /opt/anneal-nix/lean-toolchain && \
+    ZLIB_PATH="$(nix eval --raw --impure --expr '(builtins.getFlake "path:/tmp/anneal-seed/anneal").inputs.nixpkgs.legacyPackages.x86_64-linux.zlib.outPath')" && \
+    GCC_LIB_PATH="$(nix eval --raw --impure --expr '(builtins.getFlake "path:/tmp/anneal-seed/anneal").inputs.nixpkgs.legacyPackages.x86_64-linux.stdenv.cc.cc.lib.outPath')" && \
+    nix build --no-link "$ZLIB_PATH" "$GCC_LIB_PATH" && \
+    cp -L "$ZLIB_PATH/lib/libz.so.1" /opt/anneal-nix/runtime-libs/libz.so.1 && \
+    cp -L "$GCC_LIB_PATH/lib/libgcc_s.so.1" /opt/anneal-nix/runtime-libs/libgcc_s.so.1 && \
+    cp -a "$(cat /tmp/lean-out)/." /opt/anneal-nix/lean-toolchain/ && \
+    chmod -R u+w /opt/anneal-nix/lean-toolchain && \
+    rm -rf \
+      /opt/anneal-nix/lean-toolchain/include \
+      /opt/anneal-nix/lean-toolchain/bin/lake \
+      /opt/anneal-nix/lean-toolchain/bin/leanchecker* \
+      /opt/anneal-nix/lean-toolchain/bin/clang* \
+      /opt/anneal-nix/lean-toolchain/bin/ld.lld \
+      /opt/anneal-nix/lean-toolchain/bin/lld* \
+      /opt/anneal-nix/lean-toolchain/bin/llvm-* \
+      /opt/anneal-nix/lean-toolchain/bin/leanc \
+      /opt/anneal-nix/lean-toolchain/bin/leanir \
+      /opt/anneal-nix/lean-toolchain/bin/leantar \
+      /opt/anneal-nix/lean-toolchain/bin/cadical \
+      /opt/anneal-nix/lean-toolchain/bin/leanmake \
+      /opt/anneal-nix/lean-toolchain/lib/clang \
+      /opt/anneal-nix/lean-toolchain/lib/libLLVM* \
+      /opt/anneal-nix/lean-toolchain/lib/libclang* \
+      /opt/anneal-nix/lean-toolchain/lib/*.a \
+      /opt/anneal-nix/lean-toolchain/lib/lean/*.a \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Init.ilean \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Std.ilean \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Lean.ilean \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Lake \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Lake.* \
+      /opt/anneal-nix/lean-toolchain/lib/lean/LakeMain.* \
+      /opt/anneal-nix/lean-toolchain/lib/lean/LeanIR \
+      /opt/anneal-nix/lean-toolchain/lib/lean/LeanIR.* \
+      /opt/anneal-nix/lean-toolchain/lib/lean/LeanChecker* \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Leanc* \
+      /opt/anneal-nix/lean-toolchain/src/lean/lake \
+      /opt/anneal-nix/lean-toolchain/src/lean/Lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/Lean.lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/Std.lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/LeanChecker.lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/LeanExport \
+      /opt/anneal-nix/lean-toolchain/src/lean/LeanExport.lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/LeanIR.lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/Leanc.lean && \
+    find /opt/anneal-nix/lean-toolchain/lib/lean/Lean -name '*.ilean' -delete && \
     rm -rf /tmp/anneal-seed /tmp/*-out /root/.cache && \
-    chmod -R a+rX /nix /opt/anneal-nix
+    chmod -R a+rX /opt/anneal-nix
 
 COPY Cargo.toml /tmp/anneal-cargo-seed/Cargo.toml
 COPY Cargo.lock /tmp/anneal-cargo-seed/Cargo.lock
@@ -133,3 +177,38 @@ RUN mkdir -p /opt/anneal-cargo-vendor /tmp/vendor-cargo-home \
       /opt/anneal-cargo-vendor >/dev/null && \
     rm -rf /tmp/anneal-cargo-seed /tmp/vendor-cargo-home /root/.cargo && \
     chmod -R a+rX /opt/anneal-cargo-vendor
+
+FROM docker.io/library/ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+ENV CARGO_NET_RETRY=10 \
+    RUSTUP_MAX_RETRIES=10 \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    CARGO_TERM_COLOR=always \
+    PATH="/usr/local/cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    bubblewrap \
+    build-essential \
+    ca-certificates \
+    curl \
+    pkg-config \
+    python3 \
+    xz-utils \
+    zlib1g \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m compileall -f -q --invalidation-mode=checked-hash /usr/lib/python3.12 /usr/lib/python3
+
+COPY --from=builder /opt/anneal-nix /opt/anneal-nix
+COPY --from=builder /opt/anneal-cargo-vendor /opt/anneal-cargo-vendor
+COPY --from=builder /usr/local/rustup /usr/local/rustup
+COPY --from=builder /usr/local/cargo /usr/local/cargo
+
+RUN /opt/anneal-nix/lean-toolchain/bin/lean --version >/dev/null && \
+    cargo --version >/dev/null && \
+    bwrap --version >/dev/null && \
+    test -f /opt/anneal-nix/runtime-libs/libz.so.1 && \
+    test -f /opt/anneal-nix/runtime-libs/libgcc_s.so.1 && \
+    test ! -e /nix

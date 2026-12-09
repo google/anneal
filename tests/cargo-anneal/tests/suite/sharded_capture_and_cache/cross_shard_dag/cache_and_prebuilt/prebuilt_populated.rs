@@ -118,10 +118,15 @@ pub(super) fn check_populated_prebuilt_bundle(
         );
     }
 }
-/// Canonical compiler flags encoded in `cargo-anneal verify` bundled-module
+/// Canonical compiler flags encoded in `cargo-anneal verify` `Trusted.*`
 /// and inspector `.olean` cache keys (`canonical_compile_flags(false)`).
 const VERIFY_CACHE_FLAGS: &[&str] =
     &["-j1", "-t0", "-DElab.async=false", "-Ddebug.skipKernelTC=false"];
+
+/// Canonical compiler flags encoded in `cargo-anneal verify` bundled `Anneal.*`
+/// theory `.olean` cache keys (`canonical_compile_flags(true)`).
+const VERIFY_THEORY_CACHE_FLAGS: &[&str] =
+    &["-j1", "-t0", "-DElab.async=false", "-Ddebug.skipKernelTC=false", "-DwarningAsError=true"];
 
 /// Extra `Anneal.*` theory root required by [`Pop::warm`]'s minimal crate
 /// fixture (all embedded inspectors and `Trusted.*` modules are also included).
@@ -304,19 +309,28 @@ fn select_warm_entries(
         {
             continue;
         }
-        let flags_match = input.get("flags").and_then(Value::as_array).is_some_and(|fs| {
-            fs.len() == expected_flags.len()
-                && fs.iter().zip(expected_flags).all(|(v, expected)| v.as_str() == Some(*expected))
-        });
-        if !flags_match {
-            continue;
-        }
         let (Some(kind), Some(md)) = (
             input.get("kind").and_then(Value::as_str),
             input.get("module").and_then(Value::as_str),
         ) else {
             continue;
         };
+        let mod_expected_flags =
+            if kind == "module" && (md == "Anneal" || md.starts_with("Anneal.")) {
+                VERIFY_THEORY_CACHE_FLAGS
+            } else {
+                expected_flags
+            };
+        let flags_match = input.get("flags").and_then(Value::as_array).is_some_and(|fs| {
+            fs.len() == mod_expected_flags.len()
+                && fs
+                    .iter()
+                    .zip(mod_expected_flags)
+                    .all(|(v, expected)| v.as_str() == Some(*expected))
+        });
+        if !flags_match {
+            continue;
+        }
         let slot = (kind.to_owned(), md.to_owned());
         let Some((expected_src_sha, expected_is_module)) = expected_sources.get(&slot) else {
             continue;

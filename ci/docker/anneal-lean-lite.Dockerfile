@@ -6,11 +6,20 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-# Lightweight Lean + Python + site-validation image for `anneal-guard-mutation`
-# and `anneal-ci-tests`. Omits the Rust nightly sysroot, vendored Cargo crates,
-# Starnix sources, and `zerocopy` dogfood checkout to cut OCI pull latency.
+# Multi-stage lightweight Lean + Python + site-validation image for
+# `anneal-structure-lint`, `anneal-ci-tests`, and `anneal-guard-mutation`.
+#
+# Stage 1 (`builder`) uses pinned Nix (`flake.nix` + `flake.lock`) to realize
+# and hash-verify `lean-toolchain` (against `trusted/lean/foundation-lock.json`),
+# copies the trimmed Lean runtime and shared runtime libraries into
+# `/opt/anneal-nix`, and downloads pinned `action-validator`, `yq`, and `zola`.
+#
+# Stage 2 copies only `/opt/anneal-nix` and the pinned CLI tools onto the pinned
+# Ubuntu 24.04 base with `python3-yaml` and `bubblewrap`, dropping `/nix` (and
+# its build-time store closure) and `release-check-python` to cut OCI pull
+# latency.
 
-FROM docker.io/library/ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a
+FROM docker.io/library/ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a AS builder
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -20,15 +29,8 @@ ENV PATH="/usr/local/bin:/nix/var/nix/profiles/default/bin:/usr/sbin:/usr/bin:/s
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
-    xz-utils \
-    zstd \
-    jq \
-    git \
-    ripgrep \
-    bubblewrap \
     python3 \
-    build-essential \
-    patchelf \
+    xz-utils \
     zlib1g \
     && rm -rf /var/lib/apt/lists/*
 
@@ -63,15 +65,93 @@ COPY flake.lock /tmp/anneal-seed/anneal/flake.lock
 COPY trusted/lean/lean-toolchain /tmp/anneal-seed/anneal/trusted/lean/lean-toolchain
 COPY trusted/lean/foundation-lock.json /tmp/anneal-seed/anneal/trusted/lean/foundation-lock.json
 
-RUN mkdir -p /opt/anneal-nix && \
+RUN mkdir -p /opt/anneal-nix/lean-toolchain /opt/anneal-nix/runtime-libs && \
     export HOME=/root && \
     nix build --no-link --print-out-paths \
       "path:/tmp/anneal-seed/anneal#lean-toolchain" \
       > /tmp/lean-out && \
-    ln -snf "$(cat /tmp/lean-out)" /opt/anneal-nix/lean-toolchain && \
-    nix build --no-link --print-out-paths \
-      "path:/tmp/anneal-seed/anneal#release-check-python" \
-      > /tmp/py-out && \
-    ln -snf "$(cat /tmp/py-out)" /opt/anneal-nix/release-check-python && \
+    ZLIB_PATH="$(nix eval --raw --impure --expr '(builtins.getFlake "path:/tmp/anneal-seed/anneal").inputs.nixpkgs.legacyPackages.x86_64-linux.zlib.outPath')" && \
+    GCC_LIB_PATH="$(nix eval --raw --impure --expr '(builtins.getFlake "path:/tmp/anneal-seed/anneal").inputs.nixpkgs.legacyPackages.x86_64-linux.stdenv.cc.cc.lib.outPath')" && \
+    nix build --no-link "$ZLIB_PATH" "$GCC_LIB_PATH" && \
+    cp -L "$ZLIB_PATH/lib/libz.so.1" /opt/anneal-nix/runtime-libs/libz.so.1 && \
+    cp -L "$GCC_LIB_PATH/lib/libgcc_s.so.1" /opt/anneal-nix/runtime-libs/libgcc_s.so.1 && \
+    cp -a "$(cat /tmp/lean-out)/." /opt/anneal-nix/lean-toolchain/ && \
+    chmod -R u+w /opt/anneal-nix/lean-toolchain && \
+    rm -rf \
+      /opt/anneal-nix/lean-toolchain/include \
+      /opt/anneal-nix/lean-toolchain/bin/lake \
+      /opt/anneal-nix/lean-toolchain/bin/leanchecker* \
+      /opt/anneal-nix/lean-toolchain/bin/clang* \
+      /opt/anneal-nix/lean-toolchain/bin/ld.lld \
+      /opt/anneal-nix/lean-toolchain/bin/lld* \
+      /opt/anneal-nix/lean-toolchain/bin/llvm-* \
+      /opt/anneal-nix/lean-toolchain/bin/leanc \
+      /opt/anneal-nix/lean-toolchain/bin/leanir \
+      /opt/anneal-nix/lean-toolchain/bin/leantar \
+      /opt/anneal-nix/lean-toolchain/bin/cadical \
+      /opt/anneal-nix/lean-toolchain/bin/leanmake \
+      /opt/anneal-nix/lean-toolchain/lib/clang \
+      /opt/anneal-nix/lean-toolchain/lib/libLLVM* \
+      /opt/anneal-nix/lean-toolchain/lib/libclang* \
+      /opt/anneal-nix/lean-toolchain/lib/*.a \
+      /opt/anneal-nix/lean-toolchain/lib/lean/*.a \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Init.ilean \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Std.ilean \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Lean.ilean \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Lake \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Lake.* \
+      /opt/anneal-nix/lean-toolchain/lib/lean/LakeMain.* \
+      /opt/anneal-nix/lean-toolchain/lib/lean/LeanIR \
+      /opt/anneal-nix/lean-toolchain/lib/lean/LeanIR.* \
+      /opt/anneal-nix/lean-toolchain/lib/lean/LeanChecker* \
+      /opt/anneal-nix/lean-toolchain/lib/lean/Leanc* \
+      /opt/anneal-nix/lean-toolchain/src/lean/lake \
+      /opt/anneal-nix/lean-toolchain/src/lean/Lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/Lean.lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/Std.lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/LeanChecker.lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/LeanExport \
+      /opt/anneal-nix/lean-toolchain/src/lean/LeanExport.lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/LeanIR.lean \
+      /opt/anneal-nix/lean-toolchain/src/lean/Leanc.lean && \
+    find /opt/anneal-nix/lean-toolchain/lib/lean/Lean -name '*.ilean' -delete && \
     rm -rf /tmp/anneal-seed /tmp/*-out /root/.cache && \
-    chmod -R a+rX /nix /opt/anneal-nix
+    chmod -R a+rX /opt/anneal-nix
+
+FROM docker.io/library/ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+ENV PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    xz-utils \
+    zstd \
+    jq \
+    git \
+    ripgrep \
+    bubblewrap \
+    python3 \
+    python3-yaml \
+    build-essential \
+    patchelf \
+    zlib1g \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m compileall -f -q --invalidation-mode=checked-hash /usr/lib/python3.12 /usr/lib/python3
+
+COPY --from=builder /usr/local/bin/action-validator /usr/local/bin/action-validator
+COPY --from=builder /usr/local/bin/yq /usr/local/bin/yq
+COPY --from=builder /usr/local/bin/zola /usr/local/bin/zola
+COPY --from=builder /opt/anneal-nix /opt/anneal-nix
+
+RUN python3 -c "import yaml" && \
+    bwrap --version >/dev/null && \
+    action-validator --version >/dev/null && \
+    yq --version >/dev/null && \
+    zola --version >/dev/null && \
+    /opt/anneal-nix/lean-toolchain/bin/lean --version >/dev/null && \
+    test -f /opt/anneal-nix/runtime-libs/libz.so.1 && \
+    test -f /opt/anneal-nix/runtime-libs/libgcc_s.so.1 && \
+    test ! -e /nix

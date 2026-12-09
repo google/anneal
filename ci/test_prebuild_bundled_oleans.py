@@ -2972,6 +2972,89 @@ sys.exit(1)
             )
             self.assertFalse((cache_dir / "TrustedBoundary").exists())
 
+    def test_theory_modules_use_warning_as_error_while_trusted_and_inspectors_omit_it(
+        self,
+    ):
+        self.assertEqual(
+            prebuild_bundled_oleans.canonical_compile_flags_for(
+                "inspector", "TrustedBoundary"
+            ),
+            list(prebuild_bundled_oleans.CANONICAL_COMPILE_FLAGS),
+        )
+        self.assertEqual(
+            prebuild_bundled_oleans.canonical_compile_flags_for(
+                "module", "Trusted.MirSemantics"
+            ),
+            list(prebuild_bundled_oleans.CANONICAL_COMPILE_FLAGS),
+        )
+        self.assertEqual(
+            prebuild_bundled_oleans.canonical_compile_flags_for(
+                "module", "Anneal.MirWp"
+            ),
+            [*prebuild_bundled_oleans.CANONICAL_COMPILE_FLAGS, "-DwarningAsError=true"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            calls_log = tmp_path / "lean_calls.log"
+            fix = self._build_synthetic_dag_fixture(
+                tmp_path / "repo",
+                modules=[
+                    ("Trusted.A", "module\nprelude\npublic import Init.Core\n", ["Init.Core"]),
+                    ("Anneal.B", "module\nprelude\npublic import Trusted.A\n", ["Trusted.A"]),
+                ],
+                lean_calls_log=calls_log,
+            )
+            manifest = prebuild_bundled_oleans.prebuild(
+                anneal_root=fix["root"],
+                lean_bin=fix["lean_bin"],
+                lean_exec=fix["lean_bin"],
+                lean_prefix=fix["lean_prefix"],
+                output_dir=tmp_path / "out",
+                jobs=2,
+            )
+            by_key = {(e["kind"], e["module"]): e for e in manifest["entries"]}
+            self.assertNotIn(
+                "-DwarningAsError=true",
+                by_key[("inspector", "TrustedBoundary")]["flags"],
+            )
+            self.assertNotIn(
+                "-DwarningAsError=true",
+                by_key[("module", "Trusted.A")]["flags"],
+            )
+            self.assertIn(
+                "-DwarningAsError=true",
+                by_key[("module", "Anneal.B")]["flags"],
+            )
+
+            # Schema validation rejects an Anneal.* entry missing
+            # `-DwarningAsError=true` and rejects a Trusted.* entry carrying
+            # `-DwarningAsError=true`.
+            lean_sha = by_key[("module", "Anneal.B")]["lean_sha256"]
+            sys_sha = by_key[("module", "Anneal.B")]["sysroot_manifest_sha256"]
+            stale_theory = dict(
+                by_key[("module", "Anneal.B")],
+                flags=list(prebuild_bundled_oleans.CANONICAL_COMPILE_FLAGS),
+            )
+            self.assertIsNone(
+                prebuild_bundled_oleans._validate_manifest_entry_schema(
+                    stale_theory,
+                    lean_sha256=lean_sha,
+                    sysroot_manifest_sha256=sys_sha,
+                )
+            )
+            bad_trusted = dict(
+                by_key[("module", "Trusted.A")],
+                flags=list(prebuild_bundled_oleans.CANONICAL_THEORY_COMPILE_FLAGS),
+            )
+            self.assertIsNone(
+                prebuild_bundled_oleans._validate_manifest_entry_schema(
+                    bad_trusted,
+                    lean_sha256=lean_sha,
+                    sysroot_manifest_sha256=sys_sha,
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
