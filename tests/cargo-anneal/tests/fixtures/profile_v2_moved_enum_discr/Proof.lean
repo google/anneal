@@ -229,7 +229,7 @@ private theorem extractCallerMemory_append_eq {cm : CallerMemory}
       (fun _ hs => by cases hs) hCM
     have hLoop : ∀ xs : List Allocation,
         (∀ a ∈ xs, findAllocation a.allocId (allocs ++ ext) = some a) →
-        extractCallerAllocations ⟨nid', allocs ++ ext⟩ xs = xs := by
+        extractCallerAllocations ⟨nid', allocs ++ ext, []⟩ xs = xs := by
       intro xs hF
       induction xs with
       | nil => rfl
@@ -996,7 +996,8 @@ private theorem evalBoxNew_u32_ok (cm : CallerMemory) (b0 : UInt8)
   dsimp only [allocHeapBuffer, MemoryState.reserveAllocId, boxPtrVal]
   rw [ite_bool_false (Nat.beq 4 0) rfl]
   have hAlloc : (entryMemoryWithCaller cm).allocations = cm.allocations := rfl
-  rw [hAlloc, hWr]; rfl
+  have hExp : (entryMemoryWithCaller cm).exposedAllocs = [] := rfl
+  rw [hAlloc, hExp, hWr]; rfl
 
 private theorem evalCast_boxAsRef_u32 (cm : CallerMemory) (b0 : UInt8) :
     evalCastKindV2 (boxMem cm b0 true) (.ref .shared u32T) boxU32T

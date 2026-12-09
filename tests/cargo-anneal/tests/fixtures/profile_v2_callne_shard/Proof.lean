@@ -922,6 +922,7 @@ theorem tag_ne_correct (q : Query) (hValid : ValidEntryArgsV2 Captured.body_20 q
         evalRvalueV2, evalRefRvalueV2, refValidInMemWithVTables, neBody, Captured.Shard_001.body_0,
         Trusted.MirSemantics.getElem?]
       rw [promote_tag (by rfl) (by rfl) (by rfl) hLt0 hx]
+      rw [show (entryMemoryWithCaller q.callerMem).exposedAllocs = [] from rfl]
       repeat (first | (rw [ite_bool_false]; rotate_left; first | rfl | decide) | dsimp only)
       rw [refValid_tagAlloc hFind1 hx]
       repeat (first | (rw [ite_bool_false]; rotate_left; first | rfl | decide) | dsimp only)
