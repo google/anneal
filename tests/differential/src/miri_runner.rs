@@ -391,26 +391,6 @@ impl MiriSession {
         })
     }
 
-    fn resolve_miri_rustc_bin(
-        &self,
-    ) -> Result<(PathBuf, Option<Arc<ImmutableStagingDir>>), String> {
-        if let Some(ref staging) = self._sysroot_staging {
-            let _ = staging.open_verified_rel_file(Path::new("bin/rustc"), "Miri rustc binary")?;
-            return Ok((staging.pin_path(Path::new("bin/rustc")), None));
-        }
-        let prepared = prepare_sysroot_binary(
-            &self.rust_sysroot,
-            "bin/rustc",
-            Path::new(STORE_PREFIX),
-            "Miri rustc binary",
-        )?;
-        let pinned_bin = ImmutableStagingDir::pin_path_with_guards(
-            &[prepared._staging.as_ref()],
-            &prepared.binary,
-        );
-        Ok((pinned_bin, prepared._staging))
-    }
-
     /// Execute all litmus cases under Miri, grouping harness generation by
     /// fixture source file and running cases across bounded worker threads.
     pub fn run_cases(
@@ -426,7 +406,7 @@ impl MiriSession {
         let ld_path = &self.ld_library_path;
         let path_env =
             build_child_path(&self.rust_sysroot.join("bin"), env::var_os("PATH").as_deref())?;
-        let (rustc_bin, _rustc_staging) = self.resolve_miri_rustc_bin()?;
+        let rlib_compiler = &self.miri_bin;
         let setup_timeout = effective_timeout_secs(MIRI_SETUP_TIMEOUT_SECS)?;
 
         let work_root = crate::mir_eval_runner::build_temp_dir(
@@ -454,7 +434,7 @@ impl MiriSession {
                 group_idx,
                 &source_text,
                 group_cases,
-                &rustc_bin,
+                rlib_compiler,
                 &self.miri_sysroot,
                 child_env,
                 Duration::from_secs(setup_timeout),
@@ -603,7 +583,7 @@ impl MiriSession {
         let ld_path = &self.ld_library_path;
         let path_env =
             build_child_path(&self.rust_sysroot.join("bin"), env::var_os("PATH").as_deref())?;
-        let (rustc_bin, _rustc_staging) = self.resolve_miri_rustc_bin()?;
+        let rustc_bin = self.miri_bin.clone();
         let work_root = crate::mir_eval_runner::build_temp_dir(
             "anneal-miri-fuzz-",
             self.validated_tmpdir.as_deref(),
@@ -878,12 +858,19 @@ fn compile_miri_rlib_status(
     extra_lib_dir: Option<&Path>,
     timeout: Duration,
 ) -> Result<(), MiriBatchFailure> {
+    // Compile `corpus`/`bridge` `.rlib`s through `miri` with
+    // `MIRI_BE_RUSTC=target` and `-Zmir-preserve-ub` (matching `cargo miri`
+    // dependency compilation) so `rustc` preserves `StorageLive`/`StorageDead`
+    // markers, emits Tree Borrows `Retag` statements, and skips MIR passes
+    // (`ReferencePropagation`, `CopyProp`) that would otherwise optimize away
+    // genuine UB before Miri interprets the crate.
     let mut inv = Invocation::new(rustc_bin, &["--edition=2024", "--target", PINNED_MIRI_TARGET])
         .arg("--sysroot")
         .arg(miri_sysroot)
         .arg("--cfg")
         .arg("miri")
         .arg("-Zalways-encode-mir")
+        .arg("-Zmir-preserve-ub")
         .arg("-C")
         .arg("opt-level=0")
         .arg("-C")
@@ -905,6 +892,7 @@ fn compile_miri_rlib_status(
         .arg("-o")
         .arg(out_rlib)
         .arg(src_path)
+        .env("MIRI_BE_RUSTC", "target")
         .env("LD_LIBRARY_PATH", child_env.ld_path)
         .env("PATH", child_env.path_env);
     if let Some(td) = child_env.tmpdir {

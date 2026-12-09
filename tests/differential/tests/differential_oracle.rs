@@ -497,6 +497,8 @@ mod num_rotate_probes;
 mod num_saturating_endian_bits_probes;
 #[path = "differential_oracle/panic_fmt_abort_probes.rs"]
 mod panic_fmt_abort_probes;
+#[path = "differential_oracle/profile_v2_ub_surfaces_probes.rs"]
+mod profile_v2_ub_surfaces_probes;
 #[path = "differential_oracle/prov_scalar_and_ptr_splice_probes.rs"]
 mod prov_scalar_and_ptr_splice_probes;
 #[path = "differential_oracle/ptr_or_ref_struct_probes.rs"]
@@ -519,3 +521,5 @@ mod stage2_shrinker;
 mod static_closure_probes;
 #[path = "differential_oracle/transmute_probes.rs"]
 mod transmute_probes;
+#[path = "differential_oracle/tree_borrows_v3_probes.rs"]
+mod tree_borrows_v3_probes;

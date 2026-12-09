@@ -1837,6 +1837,16 @@ EOF\n\
         fs::write(
             &fake_miri,
             "#!/bin/sh\nset -eu\n\
+             if [ \"${MIRI_BE_RUSTC:-}\" = \"target\" ]; then\n\
+               out=\"\"\n\
+               prev=\"\"\n\
+               for a in \"$@\"; do\n\
+                 if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n\
+                 prev=\"$a\"\n\
+               done\n\
+               if [ -n \"$out\" ]; then : > \"$out\"; fi\n\
+               exit 0\n\
+             fi\n\
              mode=\"single\"\nsaw_sep=0\nlast=\"\"\nharness=\"\"\nfmt_json=0\n\
              for a in \"$@\"; do\n\
                if [ \"$saw_sep\" = 1 ] && [ \"$a\" = \"__BATCH__\" ]; then mode=\"batch\"; fi\n\

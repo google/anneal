@@ -54,11 +54,32 @@ pub(super) fn miri_compile_diagnostic_bisects_subset_harnesses_to_isolate_bad_pr
     .unwrap();
     fs::set_permissions(&fake_rustc, fs::Permissions::from_mode(0o755)).unwrap();
 
-    // Fake Miri driver evaluates clean `__BATCH__` or single-selector calls
-    // on isolated `h/harness.rs`.
+    // Fake Miri driver handles both `MIRI_BE_RUSTC=target` `.rlib` compilation
+    // (failing with ordinary `error[E0308]` iff `corpus.rs` includes
+    // `fn fuzz_fn_5(`) and clean `__BATCH__` / single-selector execution on
+    // isolated `h/harness.rs`.
     fs::write(
         &fake_miri,
         "#!/bin/sh\nset -eu\n\
+         if [ \"${MIRI_BE_RUSTC:-}\" = \"target\" ]; then\n\
+           out=\"\"\n\
+           src=\"\"\n\
+           while [ \"$#\" -gt 0 ]; do\n\
+             case \"$1\" in\n\
+               -o) out=\"$2\"; shift 2 ;;\n\
+               *.rs) src=\"$1\"; shift ;;\n\
+               *) shift ;;\n\
+             esac\n\
+           done\n\
+           if [ -n \"$src\" ] && grep -q 'fn fuzz_fn_5(' \"$src\"; then\n\
+             echo 'error[E0308]: mismatched types in fuzz_fn_5' >&2\n\
+             exit 1\n\
+           fi\n\
+           if [ -n \"$out\" ]; then\n\
+             : > \"$out\"\n\
+           fi\n\
+           exit 0\n\
+         fi\n\
          harness=\"\"\n\
          while [ \"$#\" -gt 0 ]; do\n\
            case \"$1\" in\n\

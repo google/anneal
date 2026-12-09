@@ -806,6 +806,24 @@ fn miri_drops_ambient_ld_library_path_and_rejects_symlinked_lib() {
         &fake_miri,
         format!(
             "#!/bin/sh\nset -eu\n\
+             if [ \"${{MIRI_BE_RUSTC:-}}\" = \"target\" ]; then\n\
+               out=\"\"\n\
+               saw_preserve_ub=0\n\
+               prev=\"\"\n\
+               for a in \"$@\"; do\n\
+                 if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n\
+                 if [ \"$a\" = \"-Zmir-preserve-ub\" ]; then saw_preserve_ub=1; fi\n\
+                 prev=\"$a\"\n\
+               done\n\
+               if [ \"$saw_preserve_ub\" != 1 ]; then\n\
+                 echo 'missing -Zmir-preserve-ub in MIRI_BE_RUSTC=target compile' >&2\n\
+                 exit 1\n\
+               fi\n\
+               printf '%s\\n' \"${{LD_LIBRARY_PATH:-}}\" >> '{}'\n\
+               printf '%s\\n' \"${{PATH:-}}\" >> '{}'\n\
+               if [ -n \"$out\" ]; then : > \"$out\"; fi\n\
+               exit 0\n\
+             fi\n\
              printf '%s\\n' \"${{LD_LIBRARY_PATH:-}}\" >> '{}'\n\
              printf '%s\\n' \"${{PATH:-}}\" >> '{}'\n\
              harness=\"\"\n\
@@ -840,6 +858,8 @@ fn miri_drops_ambient_ld_library_path_and_rejects_symlinked_lib() {
              else\n\
                printf '%sc_stage1:f_s1\\n%sINT:u32:7\\n' \"$run_pfx\" \"$ret_pfx\"\n\
              fi\n",
+            compile_ld_log.display(),
+            compile_path_log.display(),
             run_ld_log.display(),
             run_path_log.display()
         ),
@@ -987,6 +1007,16 @@ fn miri_drops_ambient_ld_library_path_and_rejects_symlinked_lib() {
         &fake_miri,
         format!(
             "#!/bin/sh\nset -eu\n\
+             if [ \"${{MIRI_BE_RUSTC:-}}\" = \"target\" ]; then\n\
+               printf '%s\\n' \"${{TMPDIR:-}}\" >> '{}'\n\
+               out=\"\"\n\
+               while [ \"$#\" -gt 0 ]; do\n\
+                 if [ \"$1\" = \"-o\" ]; then shift; out=\"${{1:-}}\"; fi\n\
+                 shift\n\
+               done\n\
+               : > \"$out\"\n\
+               exit 0\n\
+             fi\n\
              printf '%s\\n' \"${{TMPDIR:-}}\" >> '{}'\n\
              harness=\"\"\n\
              while [ \"$#\" -gt 0 ]; do\n\
@@ -1002,6 +1032,7 @@ fn miri_drops_ambient_ld_library_path_and_rejects_symlinked_lib() {
                  printf 'ANNEAL_MIRI_RET:%s=INT:u32:7\\n' \"$tok\"\n\
                fi\n\
              done\n",
+            miri_tmp_log.display(),
             run_tmp_log.display(),
         ),
     )
