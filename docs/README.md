@@ -36,7 +36,9 @@ XDG_CACHE_HOME="$(mktemp -d)" \
 The command uses a fresh cache because setup reuses an existing installation
 for the same version key.
 
-The [MIR verifier alpha](alpha.md) includes an end-to-end scalar example.
+The [Quickstart](quickstart.md) and
+[`examples/01-flagship/`](../examples/01-flagship/) include runnable end-to-end
+verification examples.
 
 See the [scaffold build and testing guide](contributing/scaffolding.md) to run
 workspace tests with the pinned toolchain, execute or filter `installed_smoke`
@@ -64,8 +66,8 @@ cargo run --locked -p anneal-audit -- \
   the units whose specifications are written inline have fresh generated
   modules; `tools-anneal-spec` lints and tests the untrusted `anneal-spec`
   tool against those modules.
-- The [release workflows](alpha.md#cut-the-release) prepare and publish
-  the [Anneal alpha](alpha.md).
+- The [release workflows](contributing/releasing.md#cut-the-release) prepare
+  and publish the [Anneal alpha](alpha.md).
 - The [Gate 2 review guide](codex-review.md) describes review gates and the
   standalone diagnostic evaluator.
 
@@ -80,8 +82,11 @@ incrementally.
 | Document | Status | Scope |
 | :--- | :--- | :--- |
 | [Anneal overview](../README.md) | Current | High-level introduction to Anneal, why safe Rust is not enough for `unsafe` code, and how Anneal earns trust. |
+| [Quickstart](quickstart.md) | Current | Pinned install, toolchain setup, `init --standalone`, flagship `unsafe` example, and macOS/Windows container options. |
+| [CLI Reference](cli-reference.md) | Current | Subcommands, flags, exit codes, taint flags, batch runs, and Receipt v3 `inspect`. |
+| [Supported Rust](supported-rust.md) | Current | Exact Profile v1 scalar subset, experimental Profile v2 subset, and links to generated MIR coverage and profile cards. |
 | [How Anneal Earns Your Trust](how-anneal-earns-trust.md) | Current | Plain-English assurance model: the four `trusted/` components and external grounding vs. internal checks. |
-| [MIR verifier alpha](alpha.md) | Current | Exact Profile v1 scalar subset, experimental Profile v2 slice/raw-pointer subset, `cargo anneal` usage, taint flags, and alpha releases. |
+| [MIR verifier alpha (index)](alpha.md) | Current | Index linking the Quickstart, CLI Reference, Supported Rust, and Maintainer Releasing guides. |
 
 ### Governing docs
 

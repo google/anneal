@@ -1,0 +1,23 @@
+{
+  "name": "Anneal (x86_64 Linux)",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "runArgs": [
+    "--platform=linux/amd64"
+  ],
+  "features": {
+    "ghcr.io/devcontainers/features/rust:1": {
+      "version": "1.89.0",
+      "profile": "default"
+    }
+  },
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap && echo 'Anneal devcontainer ready (x86_64 Ubuntu 24.04). Next: see docs/quickstart.md to install cargo-anneal@<VERSION> and run cargo anneal setup.'",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "leanprover.lean4"
+      ]
+    }
+  },
+  "remoteUser": "vscode"
+}

@@ -11,9 +11,40 @@ a human-readable **receipt** of what has been *proven* to be correct, what is
 *assumed* to be correct, and what *isn't* correct.
 
 > [!WARNING]
-> Anneal is alpha quality software in rapid development. While it is not yet a
-> trustworthy oracle for program correctness, it *is* a useful oracle for program
-> bugginess. Proceed with cautious excitement.
+> **Alpha software — soundness not yet audited:** Anneal is under rapid
+> development and its Trusted Computing Base (TCB) has **not** yet completed an
+> independent audit. While it is not yet a trustworthy oracle for program
+> correctness, it *is* a useful oracle for program bugginess. Public soundness
+> bug reports and false proofs are actively encouraged on
+> [GitHub Issues](https://github.com/google/anneal/issues) (please report
+> `cargo-anneal` sandbox escapes or host security bugs via
+> [`SECURITY.md`](SECURITY.md)).
+
+## Quickstart
+
+- **Supported native platform:** `x86_64` Linux with glibc `>= 2.35` (for
+  example, Ubuntu 24.04) and Rust `>= 1.89.0`.
+- **macOS (Apple Silicon / Intel), Windows, or zero-install:** Try Anneal in
+  your browser at **[https://anneal.rs](https://anneal.rs)**, open this repo in
+  GitHub Codespaces / VS Code Dev Containers
+  ([`.devcontainer/devcontainer.json`][devcontainer]), or run an `x86_64` Linux
+  container:
+  `docker run --rm -it --platform linux/amd64 -v "$PWD:/work" -w /work rust:1.89-bookworm bash`.
+
+<!-- FIXME(alpha-release): pin exact 0.2.0-alpha.<N> at Thursday release cut -->
+
+```sh
+# Replace <VERSION> with the latest anneal-v<VERSION> prerelease tag
+# on GitHub Releases (e.g. 0.2.0-alpha.16; bare `cargo install cargo-anneal` cannot resolve prereleases).
+cargo install --locked cargo-anneal@<VERSION>
+cargo anneal setup                          # downloads ~842 MiB (~3.6 GiB unpacked)
+cargo anneal init --standalone --proof-dir ./hello-anneal
+cargo anneal verify --request ./hello-anneal/request.json
+```
+
+See the full **[Quickstart][quickstart]** for mutating a proof to see it fail
+closed, inspecting Receipt v3 offline, and running inside an existing Cargo
+crate.
 
 ## Why safe Rust is not enough for `unsafe` code
 
@@ -26,47 +57,73 @@ Rust code.
 
 One way to understand this distinction is that a safe Rust function must be
 memory safe *no matter what value is passed in*. Consider
-[`usize::strict_div`](https://doc.rust-lang.org/std/primitive.usize.html#method.strict_div):
+[`u64::strict_sub`](https://doc.rust-lang.org/std/primitive.u64.html#method.strict_sub):
 
 ```rust
-impl usize {
+impl u64 {
     /// # Panics
     ///
-    /// This function will panic if `rhs` is zero.
-    pub fn strict_div(self, rhs: usize) -> usize;
+    /// This function will panic if `rhs > self`.
+    pub fn strict_sub(self, rhs: u64) -> u64;
 }
 ```
 
-A safe implementation of `strict_div` is forced to handle *all possible values*
-of `self` and `rhs`, including `rhs == 0`. It can choose to return an arbitrary
-`usize` or, as it does in practice, panic — but it cannot exhibit a memory safety
-bug, because `rustc` will reject any safe implementation that could.
+A safe implementation of `strict_sub` is forced to handle *all possible values*
+of `self` and `rhs`, including `rhs > self`. It can choose to return an
+arbitrary `u64` or, as it does in practice, panic — but it cannot exhibit a
+memory safety bug, because `rustc` will reject any safe implementation that
+could.
 
-By contrast, consider the unsafe
-[`usize::unchecked_div_exact`](https://doc.rust-lang.org/std/primitive.usize.html#method.unchecked_div_exact):
+By contrast, consider the stable unsafe method
+[`u64::unchecked_sub`](https://doc.rust-lang.org/std/primitive.u64.html#method.unchecked_sub),
+wrapped in our runnable flagship example
+([`examples/01-flagship/`][flagship-example]):
 
 ```rust
-impl usize {
-    /// # Safety
-    ///
-    /// This results in undefined behavior when `rhs == 0` or `self % rhs != 0`.
-    pub unsafe fn unchecked_div_exact(self, rhs: usize) -> usize;
+/// Subtracts `rhs` from `lhs` without checking for underflow.
+///
+/// # Safety
+///
+/// The caller must ensure `rhs <= lhs`.
+pub unsafe fn unchecked_sub_u64(lhs: u64, rhs: u64) -> u64 {
+    // SAFETY: Caller guarantees `rhs <= lhs`.
+    unsafe { lhs.unchecked_sub(rhs) }
 }
 ```
 
-The Rust type system has no way to express "a pair of `usize`s such that `rhs != 0`
-and `self % rhs == 0`". The type signature of `unchecked_div_exact` is therefore
-*too permissive*. While the type system still rules out some invalid inputs
-(for example, `-1`), other illegal values compile and trigger undefined behavior at
-runtime:
+The Rust type system has no way to express "a pair of `u64`s such that
+`rhs <= lhs`". The type signature of `unchecked_sub_u64` is therefore *too
+permissive*: calling `unsafe { unchecked_sub_u64(0, 1) }` compiles cleanly and
+triggers undefined behavior at runtime. In this view, unsafe Rust differs from
+safe Rust in that **some type-safe values are still illegal**, while in safe
+Rust **all type-safe values are legal** (where "illegal" means "will trigger
+undefined behavior").
 
-```rust
-let res: usize = unsafe { 1usize.unchecked_div_exact(0) };
+Anneal makes that `# Safety` contract machine-checked. In
+[`examples/01-flagship/proof/Spec.lean`][flagship-spec], the caller safety
+precondition and functional postcondition are stated directly over the captured
+MIR:
+
+```lean
+def uncheckedSubSafety (args : List Val) : Prop :=
+  match args with
+  | [.scalar lhs, .scalar rhs] => rhs.bits.toNat ≤ lhs.bits.toNat
+  | _ => False
 ```
 
-In this view, unsafe Rust differs from safe Rust in that **some type-safe values
-are still illegal**, while in safe Rust **all type-safe values are legal**
-(where "illegal" means "will trigger undefined behavior").
+And [`examples/01-flagship/proof/Proof.lean`][flagship-proof] proves that for
+every valid pair `(lhs, rhs)` satisfying `rhs ≤ lhs`, `unchecked_sub_u64`
+terminates without UB and returns `lhs - rhs`. Verify it from a checkout of
+this repository:
+
+```sh
+cargo anneal verify \
+  --manifest-path examples/01-flagship/Cargo.toml \
+  --proof-dir examples/01-flagship/proof
+```
+
+Mutate `examples/01-flagship/src/lib.rs` (for example, swap `lhs` and `rhs`),
+and `cargo anneal verify` rejects the crate immediately with exit code `1`.
 
 Anneal's goal is to extend Rust's compile-time promise to `unsafe` code — and
 beyond memory safety to developer-defined contracts — by making those contracts
@@ -88,6 +145,44 @@ machine-checked just like types already are.
   uncompromised environment, *then* the verified code is UB-free and satisfies
   its stated specifications. See [Principles][principles] and the
   [threat model][threat-model].
+
+## Real-world Rust: verifying unmodified `google/zerocopy`
+
+Beyond standalone examples, blocking CI on `main` verifies unmodified
+production `unsafe` Rust from [`google/zerocopy`][zerocopy-pinned]
+(`src/byte_slice.rs`, pinned in
+[`ci/pins/zerocopy-dogfood.json`][zerocopy-pin]):
+
+```rust
+impl SplitByteSlice for &[u8] {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        // SAFETY: By contract on caller, `mid` is not greater than
+        // `self.len()`.
+        #[allow(clippy::multiple_unsafe_ops_per_block)]
+        unsafe {
+            (<[u8]>::get_unchecked(self, ..mid), <[u8]>::get_unchecked(self, mid..))
+        }
+    }
+}
+```
+
+In [`tests/cargo-anneal/tests/fixtures/profile_v2_zerocopy/Spec.lean`][zerocopy-spec],
+Anneal encodes the exact `# Safety` precondition (`mid ≤ self.len()`) and
+postcondition (returning two contiguous subslices whose lengths sum to
+`self.len()`, with caller memory untouched):
+
+```lean
+def splitAtSafety (q : Query) : Prop :=
+  match q.args with
+  | [.slicePtr _ len, .scalar mid] => mid.bits.toNat ≤ len.toNat
+  | _ => False
+```
+
+[`tests/cargo-anneal/tests/profile_v2_e2e/zerocopy.rs`][zerocopy-test]
+verifies this unmodified `zerocopy` implementation end-to-end under
+experimental Profile v2 (`UnitTheoremV2`, axioms `[propext]`, zero taint) — and
+simultaneously tests that weakening `mid.bits.toNat ≤ len.toNat` to `True`
+fails closed during audit.
 
 ## How Anneal earns your trust
 
@@ -165,11 +260,13 @@ practices follow three core principles:
   runs default-deny syntactic pre-flight checks, compiles and replays proofs
   through Lean's standalone kernel, and enforces repository hygiene and pin
   lints, while `cargo-anneal` sandboxes target Lean elaboration on Linux
-  (`bwrap` or Landlock+seccomp). Out-of-process proof replay across independent
-  external kernels (`nanoda` and `con-ron`) is implemented on `main` for newer
-  Lean toolchains (`v4.35.0+`, opt-in via `--allow-unpinned-lean`), and
-  additional structural lints—such as exhaustive wildcard-match enforcement
-  across `trusted/` and split spec/model cone hashing—are in progress.
+  (`bwrap` or Landlock+seccomp). The bundled Lean `v4.35.0` toolchain runs
+  out-of-process Universal NDJSON Comparator proof replay via `con-ron` by
+  default (substituting `nanoda_bin` under `--allow-sorry-in-proof`, and
+  cross-checking `con-ron`, `nanoda_bin`, `con-leche`, and `lean4lean` under
+  `--paranoid-quorum`). Additional structural lints—such as exhaustive
+  wildcard-match enforcement across `trusted/` and split spec/model cone
+  hashing—are in progress.
 
 For the full explanation of our assurance model—what does not need to be
 trusted, where trust lives, and how we ground and test our trusted
@@ -177,9 +274,10 @@ components—read **[How Anneal Earns Your Trust][how-anneal-earns-trust]**.
 
 ## Trying the alpha and documentation map
 
-You can find installation commands, local toolchain setup, and `cargo anneal`
-CLI usage alongside CI-tested workflows in the [alpha guide][alpha-guide].
-Anneal's verification core also supports
+Start with the **[Quickstart][quickstart]** for installation, local toolchain
+setup, and running your first proof, or explore the
+**[CLI Reference][cli-reference]** and **[Supported Rust][supported-rust]**
+guides. Anneal's verification core also supports
 [out-of-tree specification and proof modules][extensibility-quickstart] so
 downstream projects can add custom models and witness checkers without
 expanding the trusted computing base.
@@ -207,25 +305,41 @@ and [boundary-audit][boundary-audit-skill] skills.
 
 | Document | What it covers |
 | :--- | :--- |
+| **[Quickstart][quickstart]** | Pinned `cargo install`, `cargo anneal setup`, `init --standalone`, mutating a proof, `inspect`, and macOS/Windows container options. |
+| **[CLI Reference][cli-reference]** | Subcommands, flags, exit codes, Cargo config checks, taint flags, batch runs, and offline Receipt v3 `inspect`. |
+| **[Supported Rust][supported-rust]** | Exact Profile v1 and experimental Profile v2 construct tables, plus links to the auto-generated MIR coverage matrix and semantics profile card. |
+| **[Examples][examples]** | Runnable examples verified against `cargo anneal verify`, starting with [`examples/01-flagship/`][flagship-example]. |
 | **[How Anneal Earns Your Trust][how-anneal-earns-trust]** | Complete account of our assurance model, the four `trusted/` components, and external grounding vs. internal checks. |
 | **[Project Principles][principles]** | Anneal's mission, conditional correctness promise, and design priorities. |
 | **[Threat Model][threat-model]** | Adversarial assumptions, bounded two-surface human review, and explicit assumptions vs. total defenses. |
-| **[Alpha Guide][alpha-guide]** | Supported vs. refused Rust constructs (Profile v1 and experimental Profile v2), installation, CLI usage, and receipt inspection. |
 | **[Out-of-Tree Extensibility][extensibility-quickstart]** | Adding project-specific specification models, witness checkers, and rewrite rules outside `trusted/`. |
-| **[Contributor & Architecture Docs][developing-anneal]** | Building from source, repository layout, CI checks, and deep architecture references. |
+| **[Contributor & Architecture Docs][developing-anneal]** | Building from source, repository layout, CI checks, [releasing][releasing], and deep architecture references. |
 
 [alpha-guide]: https://github.com/google/anneal/blob/main/docs/alpha.md
 [boundary-audit-skill]: https://github.com/google/anneal/blob/main/skills/boundary-audit/SKILL.md
+[cli-reference]: https://github.com/google/anneal/blob/main/docs/cli-reference.md
+[devcontainer]: https://github.com/google/anneal/blob/main/.devcontainer/devcontainer.json
 [developing-anneal]: https://github.com/google/anneal/blob/main/docs/README.md
+[examples]: https://github.com/google/anneal/tree/main/examples
 [extensibility-quickstart]: https://github.com/google/anneal/blob/main/docs/extensibility-quickstart.md
+[flagship-example]: https://github.com/google/anneal/tree/main/examples/01-flagship
+[flagship-proof]: https://github.com/google/anneal/blob/main/examples/01-flagship/proof/Proof.lean
+[flagship-spec]: https://github.com/google/anneal/blob/main/examples/01-flagship/proof/Spec.lean
 [gh-skill]: https://cli.github.com/manual/gh_skill_install
 [how-anneal-earns-trust]: https://github.com/google/anneal/blob/main/docs/how-anneal-earns-trust.md
 [principles]: https://github.com/google/anneal/blob/main/PRINCIPLES.md
 [proof-scaling-skill]: https://github.com/google/anneal/blob/main/skills/proof-scaling/SKILL.md
+[quickstart]: https://github.com/google/anneal/blob/main/docs/quickstart.md
+[releasing]: https://github.com/google/anneal/blob/main/docs/contributing/releasing.md
 [skills-index]: https://github.com/google/anneal/blob/main/skills/README.md
 [spec-authoring-skill]: https://github.com/google/anneal/blob/main/skills/spec-authoring/SKILL.md
+[supported-rust]: https://github.com/google/anneal/blob/main/docs/supported-rust.md
 [threat-model]: https://github.com/google/anneal/blob/main/THREAT_MODEL.md
 [trusted-dir]: https://github.com/google/anneal/tree/main/trusted
+[zerocopy-pin]: https://github.com/google/anneal/blob/main/ci/pins/zerocopy-dogfood.json
+[zerocopy-pinned]: https://github.com/google/zerocopy/tree/491825bcdbd10e1357c10658819c148da26a9cdd/src/byte_slice.rs
+[zerocopy-spec]: https://github.com/google/anneal/blob/main/tests/cargo-anneal/tests/fixtures/profile_v2_zerocopy/Spec.lean
+[zerocopy-test]: https://github.com/google/anneal/blob/main/tests/cargo-anneal/tests/profile_v2_e2e/zerocopy.rs
 
 ## Acknowledgments
 
