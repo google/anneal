@@ -486,12 +486,14 @@ anchor = """
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
-    programRecTysAdmittedV2 p"""
+    !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
+    programRecTysAndVTablesAdmittedV2 p body"""
 replacement = """
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     true &&
-    programRecTysAdmittedV2 p"""
+    !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
+    programRecTysAndVTablesAdmittedV2 p body"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_tb_rejects_heap_handle_raw_ptr_mix"
 needs_wf_helper = false
@@ -506,13 +508,15 @@ anchor = """
     !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
-    programRecTysAdmittedV2 p"""
+    !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
+    programRecTysAndVTablesAdmittedV2 p body"""
 replacement = """
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     true &&
-    programRecTysAdmittedV2 p"""
+    !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
+    programRecTysAndVTablesAdmittedV2 p body"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_stub_boundary_tb_rejects_heap_handle_raw_ptr_mix"
 needs_wf_helper = false
@@ -522,8 +526,8 @@ guard_id = "boundary_tb_entry_owned_tree"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "ValidEntryArgsTbWith requires the owned heap buffers of entry arguments to form a forest"
-anchor = "  ownedTreeOkV2 tbEntryMem paramTys q.args = true"
-replacement = "  True"
+anchor = "    ownedTreeOkV2 tbEntryMem paramTys q.args = true"
+replacement = "    True"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_tb_entry_owned_tree"
 needs_wf_helper = false

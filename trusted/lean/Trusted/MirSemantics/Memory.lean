@@ -720,7 +720,7 @@ mutual
   initial caller-supplied values and freshly allocated buffers. -/
   noncomputable def tbStampValFromRoots (roots : List (AllocId × Nat)) :
       Val → TbTagVal
-    | .ptr p | .slicePtr p _ | .boxPtr p _ | .vec p _ _ =>
+    | .ptr p | .slicePtr p _ | .dynPtr p _ | .boxPtr p _ | .vec p _ _ =>
       match p.allocId with
       | Option.none => .ptrTag Option.none
       | Option.some aid => .ptrTag (tbLookupRootTag aid roots)

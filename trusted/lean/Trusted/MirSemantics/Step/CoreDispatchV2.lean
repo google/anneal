@@ -846,6 +846,36 @@ noncomputable def execCoreCallOpWithMemOutcome (m : MemoryState)
   | some res => res
   | none => execCoreCallWithMemOutcome m op args dstTy
 
+/-- Execute a Profile v2 `CoreCallOp` with access to `vtables` for
+`.memSizeOfVal`, `.memAlignOfVal`, `.optionUnwrap`, and `.tryBranchOption`
+(when `tyHasDynV2`), reducing definitionally to `execCoreCallOpWithMemOutcome`
+on every other `CoreCallOp`. -/
+noncomputable def execCoreCallOpWithVTablesOutcome (vtables : List VTableDesc)
+    (m : MemoryState) (op : CoreCallOp) (args : List (MirTy × Val))
+    (dstTy : MirTy) : CoreCallOutcome :=
+  match op with
+  | .memSizeOfVal pointee =>
+    if tyHasDynV2 pointee then
+      execCoreContractOpWithVTablesOutcome vtables m op args dstTy
+    else
+      execCoreCallOpWithMemOutcome m op args dstTy
+  | .memAlignOfVal pointee =>
+    if tyHasDynV2 pointee then
+      execCoreContractOpWithVTablesOutcome vtables m op args dstTy
+    else
+      execCoreCallOpWithMemOutcome m op args dstTy
+  | .optionUnwrap inner =>
+    if !tyHasDynV2 inner then
+      execCoreCallOpWithMemOutcome m (.optionUnwrap inner) args dstTy
+    else
+      execCoreContractOpWithVTablesOutcome vtables m (.optionUnwrap inner) args dstTy
+  | .tryBranchOption inner =>
+    if !tyHasDynV2 inner then
+      execCoreCallOpWithMemOutcome m (.tryBranchOption inner) args dstTy
+    else
+      execCoreContractOpWithVTablesOutcome vtables m (.tryBranchOption inner) args dstTy
+  | _ => execCoreCallOpWithMemOutcome m op args dstTy
+
 /-! ### Cluster: CoreDispatchV2 — Tree Borrows Core-Call Hooks -/
 
 /-- Retag the left/right slices produced by `CoreCallOp.sliceSplitAt` under TB.
@@ -877,7 +907,8 @@ and retag the full input slice `self` under `tmeta.implicitWrites` (failing
 empty-subslice return). -/
 noncomputable def tbBeginTransientSliceCall (tmeta : TbTypeMeta)
     (recvFacts : MiriTypeFacts) (st : StateTb)
-    (inTy : MirTy) (inVal : Val) (inTag : TbTagVal) :
+    (inTy : MirTy) (inVal : Val) (inTag : TbTagVal)
+    (vtables : List VTableDesc := []) :
     Except FaultKind (Nat × StateTb × TbTagVal) :=
   let fid := st.nextFrameId
   match miriBeginFrame st.tbState fid with
@@ -886,7 +917,7 @@ noncomputable def tbBeginTransientSliceCall (tmeta : TbTypeMeta)
     let stFrame : StateTb :=
       { st with nextFrameId := fid + 1, tbState := tbBegin }
     match tbReborrowVal stFrame (Option.some fid) .fnEntry tmeta.implicitWrites
-        inTy inVal inTag recvFacts Option.none with
+        inTy inVal inTag recvFacts Option.none vtables with
     | .error fk => .error fk
     | .ok (stRetagged, selfTag) => .ok (fid, stRetagged, selfTag)
 
@@ -932,26 +963,35 @@ and failing closed on unmodeled memory-accessing or heap-allocating core calls.
 -/
 noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     (recvFacts : MiriTypeFacts) (st : StateTb) (op : CoreCallOp)
-    (args : List (MirTy × Val)) (argTags : List TbTagVal) (dstTy : MirTy) :
+    (args : List (MirTy × Val)) (argTags : List TbTagVal) (dstTy : MirTy)
+    (vtables : List VTableDesc := []) :
     CoreCallOutcome × TbTagVal × StateTb :=
   let dstFacts := lookupLocalFacts dstId tmeta.localFacts
   let execPure (resTag : TbTagVal) : CoreCallOutcome × TbTagVal × StateTb :=
-    match execCoreCallOpWithMemOutcome st.mem op args dstTy with
+    match execCoreCallOpWithVTablesOutcome vtables st.mem op args dstTy with
     | .fault k => (.fault k, .none, st)
     | .panicked => (.panicked, .none, st)
     | .ok resVal mem2 => (.ok resVal mem2, resTag, { st with mem := mem2 })
   let runSlice (reqMut inMut : Mutability) (pt : MirTy) (inVal : Val) (t0 : TbTagVal)
       (f : StateTb → TbTagVal → CoreCallOutcome × TbTagVal × StateTb) :=
     if Mutability.beq inMut .shared && Mutability.beq reqMut .mut then (.fault .undefined, .none, st)
-    else match tbBeginTransientSliceCall tmeta recvFacts st (.ref reqMut pt) inVal t0 with
+    else match tbBeginTransientSliceCall tmeta recvFacts st (.ref reqMut pt) inVal t0 vtables with
       | .error k => (.fault k, .none, st)
       | .ok (fid, st1, selfTag) => tbEndTransientSliceCall fid (f st1 selfTag)
   let reborrowRes (st1 : StateTb) (resV : Val) (mem2 : MemoryState) (selfTag : TbTagVal) :=
     match tbReborrowVal { st1 with mem := mem2 } Option.none .default_ false
-        dstTy resV selfTag dstFacts Option.none with
+        dstTy resV selfTag dstFacts Option.none vtables with
     | .error k => (.fault k, .none, st1)
     | .ok (st2, tv') => (.ok resV st2.mem, tv', st2)
   match op, args, argTags with
+  | .memSizeOfVal ty, [(.ref .shared argPt, argVal)], t0 :: _
+  | .memAlignOfVal ty, [(.ref .shared argPt, argVal)], t0 :: _ =>
+    if !MirTy.beq argPt ty then (.fault .unsupported, .none, st)
+    else runSlice .shared .shared ty argVal t0 fun st1 _ =>
+      match execCoreCallOpWithVTablesOutcome vtables st1.mem op args dstTy with
+      | .fault k => (.fault k, .none, st1)
+      | .panicked => (.panicked, .none, st1)
+      | .ok v mem2 => (.ok v mem2, .none, { st1 with mem := mem2 })
   | .sliceSplitAt reqMut elem,
       [(.ref inMut (.slice inElem), .slicePtr p len), _], t0 :: _ =>
     if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
@@ -1026,36 +1066,6 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     if isPureValueCoreCallOpTb op && !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then
       execPure .none
     else (.fault .unsupported, .none, st)
-
-/-- Execute a Profile v2 `CoreCallOp` with access to `vtables` for
-`.memSizeOfVal`, `.memAlignOfVal`, `.optionUnwrap`, and `.tryBranchOption`
-(when `tyHasDynV2`), reducing definitionally to `execCoreCallOpWithMemOutcome`
-on every other `CoreCallOp`. -/
-noncomputable def execCoreCallOpWithVTablesOutcome (vtables : List VTableDesc)
-    (m : MemoryState) (op : CoreCallOp) (args : List (MirTy × Val))
-    (dstTy : MirTy) : CoreCallOutcome :=
-  match op with
-  | .memSizeOfVal pointee =>
-    if tyHasDynV2 pointee then
-      execCoreContractOpWithVTablesOutcome vtables m op args dstTy
-    else
-      execCoreCallOpWithMemOutcome m op args dstTy
-  | .memAlignOfVal pointee =>
-    if tyHasDynV2 pointee then
-      execCoreContractOpWithVTablesOutcome vtables m op args dstTy
-    else
-      execCoreCallOpWithMemOutcome m op args dstTy
-  | .optionUnwrap inner =>
-    if !tyHasDynV2 inner then
-      execCoreCallOpWithMemOutcome m (.optionUnwrap inner) args dstTy
-    else
-      execCoreContractOpWithVTablesOutcome vtables m (.optionUnwrap inner) args dstTy
-  | .tryBranchOption inner =>
-    if !tyHasDynV2 inner then
-      execCoreCallOpWithMemOutcome m (.tryBranchOption inner) args dstTy
-    else
-      execCoreContractOpWithVTablesOutcome vtables m (.tryBranchOption inner) args dstTy
-  | _ => execCoreCallOpWithMemOutcome m op args dstTy
 
 end Trusted.MirSemantics
 

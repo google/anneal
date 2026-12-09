@@ -432,6 +432,8 @@ noncomputable def evalStepTbWith (p : Program) (progMeta : TbProgramMeta)
             | .call callee args dst target unwind
             | .callNe callee args dst target unwind =>
               evalCallTb progMeta p body f rest s callee args dst target unwind
+            | .vtableCall traitId slotIdx args dst target unwind =>
+              evalVtableCallTb progMeta p body f rest s traitId slotIdx args dst target unwind
             | .return_ =>
               match rest with
               | [] =>

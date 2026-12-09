@@ -1812,20 +1812,21 @@ noncomputable def placeAddrTb (bodyLocals : List MirTy)
 
 
 /-- Evaluate `Rvalue.ref` under Tree Borrows (admitting reborrows through
-references and raw pointers, `!Unpin` exemptions, `&dyn Tr` `.cell`/`.frozen`,
-and per-byte `UnsafeCell` freeze maps). -/
+references and raw pointers, `!Unpin` exemptions, `&dyn Trait` `VTableDesc.size`
+and `RetagPermV2.sharedReadWrite`, and per-byte `UnsafeCell` freeze maps). -/
 noncomputable def evalRefRvalueTb (tmeta : TbTypeMeta) (dstId : LocalId)
     (bodyLocals : List MirTy) (locals : List LocalSlot) (lTags : List TbTagVal)
-    (st : StateTb) (dstTy : MirTy) (reqMut : Mutability) (place : Place) :
+    (st : StateTb) (dstTy : MirTy) (reqMut : Mutability) (place : Place)
+    (vtables : List VTableDesc := []) :
     Except FaultKind (Val × TbTagVal × List LocalSlot × List TbTagVal × StateTb) :=
   let facts := lookupLocalFacts dstId tmeta.localFacts
   let ptSizeOpt := lookupPointeeSize dstId tmeta.pointeeSizes
   let finishRef (pt : MirTy) (rv : Val) (pTval : TbTagVal)
       (ls : List LocalSlot) (ts : List TbTagVal) (s : StateTb) :=
     if !MirTy.beq dstTy (.ref reqMut pt) then .error .unsupported
-    else match refValidInMemTb s.mem reqMut pt rv facts ptSizeOpt with
+    else match refValidInMemTb s.mem reqMut pt rv facts ptSizeOpt vtables with
       | .error k => .error k
-      | .ok () => match tbReborrowVal s Option.none .default_ false dstTy rv pTval facts ptSizeOpt with
+      | .ok () => match tbReborrowVal s Option.none .default_ false dstTy rv pTval facts ptSizeOpt vtables with
         | .error k => .error k | .ok (s', newTv) => .ok (rv, newTv, ls, ts, s')
   match place.projection with
   | [] => match promoteLocalToMemoryTb bodyLocals locals lTags st place.localId with
@@ -1861,7 +1862,8 @@ noncomputable def evalRefRvalueTb (tmeta : TbTypeMeta) (dstId : LocalId)
 both references and raw pointers without retagging, preserving parent tags). -/
 noncomputable def evalAddressOfRvalueTb (tmeta : TbTypeMeta)
     (bodyLocals : List MirTy) (locals : List LocalSlot) (lTags : List TbTagVal)
-    (st : StateTb) (dstTy : MirTy) (reqMut : Mutability) (place : Place) :
+    (st : StateTb) (dstTy : MirTy) (reqMut : Mutability) (place : Place)
+    (vtables : List VTableDesc := []) :
     Except FaultKind (Val × TbTagVal × List LocalSlot × List TbTagVal × StateTb) :=
   let srcFacts := lookupLocalFacts place.localId tmeta.localFacts
   match place.projection with
@@ -1881,14 +1883,15 @@ noncomputable def evalAddressOfRvalueTb (tmeta : TbTypeMeta)
           | .ok (Option.some (v, pTval), st1) => .ok (v, pTval, locals, lTags, st1)
       | .ref srcMut pt =>
         let srcPtSize := lookupPointeeSize place.localId tmeta.pointeeSizes
-        if Mutability.beq srcMut .shared && Mutability.beq reqMut .mut && srcFacts.isFreeze then .error .undefined
+        let effSrcFacts := tbDynRetagFacts srcMut pt srcFacts
+        if Mutability.beq srcMut .shared && Mutability.beq reqMut .mut && effSrcFacts.isFreeze then .error .undefined
         else if !MirTy.beq dstTy (.rawPtr reqMut pt) then .error .unsupported
         else
           match readSlotValTb st baseTy slot ((getElem? lTags place.localId).getD .none) with
           | .error k => .error k
           | .ok (Option.none, _) => .error .undefined
           | .ok (Option.some (v, pTval), st1) =>
-            match refValidInMemTb st1.mem srcMut pt v srcFacts srcPtSize with
+            match refValidInMemTb st1.mem srcMut pt v effSrcFacts srcPtSize vtables with
             | .error k => .error k
             | .ok () => .ok (v, pTval, locals, lTags, st1)
       | _ => .error .unsupported
@@ -1918,6 +1921,10 @@ noncomputable def evalPtrToPtrCastTb (srcTy : MirTy) (srcVal : Val)
   | .rawPtr _ (.slice castElem), .rawPtr _ (.slice srcElem), .slicePtr p len =>
     if MirTy.beq srcElem castElem then .ok (.slicePtr p len) else .error .unsupported
   | .rawPtr _ castPt, .rawPtr _ (.slice _), .slicePtr p _ =>
+    if isUnsizedTy castPt then .error .unsupported else .ok (.ptr p)
+  | .rawPtr _ (.dynTrait castTid), .rawPtr _ (.dynTrait srcTid), .dynPtr p vtId =>
+    if Nat.beq srcTid castTid then .ok (.dynPtr p vtId) else .error .unsupported
+  | .rawPtr _ castPt, .rawPtr _ (.dynTrait _), .dynPtr p _ =>
     if isUnsizedTy castPt then .error .unsupported else .ok (.ptr p)
   | _, _, _ => .error .unsupported
 
@@ -2046,12 +2053,13 @@ for reference- or `Box`-bearing aggregate rvalues (matching Miri
 `Aggregate.lean:73-74, 90`). Fast-paths tag-free aggregates via
 `!tyHasRefV2 ty`. -/
 noncomputable def tbValidateAndRetagAggregate (st : StateTb) (ty : MirTy)
-    (val : Val) (tval : TbTagVal) (facts : MiriTypeFacts) (ptSizeOpt : Option Nat) :
+    (val : Val) (tval : TbTagVal) (facts : MiriTypeFacts) (ptSizeOpt : Option Nat)
+    (vtables : List VTableDesc := []) :
     Except FaultKind (TbTagVal × StateTb) :=
-  if !tyHasRefV2 ty then .ok (tval, st)
-  else match refsValidInMemTb st.mem ty val facts ptSizeOpt with
+  if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok (tval, st)
+  else match refsValidInMemTb st.mem ty val facts ptSizeOpt vtables with
     | .error k => .error k
-    | .ok () => match tbReborrowVal st Option.none .default_ false ty val tval facts ptSizeOpt with
+    | .ok () => match tbReborrowVal st Option.none .default_ false ty val tval facts ptSizeOpt vtables with
       | .error k => .error k | .ok (st', tv') => .ok (tv', st')
 
 /-- Evaluate an `Rvalue` into `dstTy` (with optional unprojected destination
@@ -2059,7 +2067,8 @@ local `dstIdOpt`) in a single TB-aware pass without re-invoking `evalRvalueV2`
 on stale state. -/
 noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
     (bodyLocals : List MirTy) (locals : List LocalSlot) (lTags : List TbTagVal)
-    (st : StateTb) (dstTy : MirTy) (rv : Rvalue) :
+    (st : StateTb) (dstTy : MirTy) (rv : Rvalue)
+    (vtables : List VTableDesc := []) :
     Except FaultKind (Val × TbTagVal × List LocalSlot × List TbTagVal × StateTb) :=
   let andThen {α β : Type} (r : Except FaultKind α) (f : α → Except FaultKind β) :
       Except FaultKind β := match r with | .error k => .error k | .ok a => f a
@@ -2069,7 +2078,7 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
     | Option.some id => lookupPointeeSize id tmeta.pointeeSizes | Option.none => Option.none
   let evalAggOps (ops : List Operand) := evalArgOperandsTb bodyLocals locals lTags st ops
   let finishAgg (st1 : StateTb) (resVal : Val) (tv : TbTagVal) (ls : List LocalSlot) (ts : List TbTagVal) :=
-    andThen (tbValidateAndRetagAggregate st1 dstTy resVal tv dstFacts dstPtSizeOpt) fun (tv', st2) =>
+    andThen (tbValidateAndRetagAggregate st1 dstTy resVal tv dstFacts dstPtSizeOpt vtables) fun (tv', st2) =>
       .ok (resVal, tv', ls, ts, st2)
   let evalUsizeOp (ls : List LocalSlot) (ts : List TbTagVal) (s : StateTb) (op : Operand) :
       Except FaultKind (UInt64 × List LocalSlot × List TbTagVal × StateTb) :=
@@ -2090,9 +2099,9 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
     let doRetag := match rv with | .useRetag _ => tmeta.retagSafeUse | _ => false
     andThen (evalSomeOp opnd) fun (srcTy, v, tval, locals1, lTags1, st1) =>
       if !MirTy.beq srcTy dstTy then .error .unsupported
-      else andThen (refsValidInMemTb st1.mem srcTy v dstFacts dstPtSizeOpt) fun () =>
+      else andThen (refsValidInMemTb st1.mem srcTy v dstFacts dstPtSizeOpt vtables) fun () =>
         if !doRetag then .ok (v, tval, locals1, lTags1, st1)
-        else andThen (tbReborrowVal st1 Option.none .default_ false dstTy v tval dstFacts dstPtSizeOpt)
+        else andThen (tbReborrowVal st1 Option.none .default_ false dstTy v tval dstFacts dstPtSizeOpt vtables)
           fun (st2, tval') => .ok (v, tval', locals1, lTags1, st2)
   | .binaryOp .offset lhs rhs =>
     andThen (evalSomeOp lhs) fun res => match res with
@@ -2126,6 +2135,15 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
       | .rawPtr _ (.slice _), .slicePtr _ len =>
         if !MirTy.beq dstTy (.int .isize false) then .error .unsupported
         else .ok (lenScalar len, .none, ls1, ts1, st1)
+      | .ref srcMut (.dynTrait traitId), .dynPtr p vtId =>
+        if !MirTy.beq dstTy (.dynMetadata traitId) then .error .unsupported
+        else andThen (refValidInMemWithVTables vtables st1.mem srcMut (.dynTrait traitId) (.dynPtr p vtId)) fun () =>
+          .ok (.dynMeta vtId, .none, ls1, ts1, st1)
+      | .rawPtr _ (.dynTrait traitId), .dynPtr _ vtId =>
+        if !MirTy.beq dstTy (.dynMetadata traitId) then .error .unsupported
+        else match tbDynPointeeSize vtables traitId vtId with
+          | Option.none => .error .undefined
+          | Option.some _ => .ok (.dynMeta vtId, .none, ls1, ts1, st1)
       | .ref srcMut pt, .ptr _ =>
         if isUnsizedTy pt || !MirTy.beq dstTy .unit then .error .unsupported else checkRef srcMut pt .unit
       | .rawPtr _ pt, .ptr _ =>
@@ -2169,6 +2187,41 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
         if badUnsize srcElem dstElem len then .error .unsupported
         else if Mutability.beq srcMut .shared && Mutability.beq dstMut .mut then .error .undefined
         else .ok (.slicePtr p (UInt64.ofNat len), tval, ls1, ts1, st1)
+      | .ref srcMut (.dynTrait srcTid), .ref dstMut (.dynTrait dstTid), .dynPtr p vtId =>
+        if !Nat.beq srcTid dstTid then .error .unsupported
+        else if Mutability.beq srcMut .shared && Mutability.beq dstMut .mut then .error .undefined
+        else andThen (refValidInMemWithVTables vtables st1.mem srcMut (.dynTrait srcTid) (.dynPtr p vtId)) fun () =>
+          andThen (refValidInMemWithVTables vtables st1.mem dstMut (.dynTrait dstTid) (.dynPtr p vtId)) fun () =>
+            andThen (tbReborrowVal st1 Option.none .default_ false castTy (.dynPtr p vtId) tval dstFacts dstPtSizeOpt vtables)
+              fun (st2, tv') => .ok (.dynPtr p vtId, tv', ls1, ts1, st2)
+      | .rawPtr srcMut (.dynTrait srcTid), .rawPtr dstMut (.dynTrait dstTid), .dynPtr p vtId =>
+        if !Nat.beq srcTid dstTid then .error .unsupported
+        else if Mutability.beq srcMut .shared && Mutability.beq dstMut .mut then .error .undefined
+        else match tbDynPointeeSize vtables srcTid vtId with
+          | Option.none => .error .undefined
+          | Option.some _ => .ok (.dynPtr p vtId, tval, ls1, ts1, st1)
+      | .ref srcMut srcPt, .ref dstMut (.dynTrait traitId), .ptr p =>
+        if isUnsizedTy srcPt then .error .unsupported
+        else if Mutability.beq srcMut .shared && Mutability.beq dstMut .mut then .error .undefined
+        else andThen (refValidInMemTb st1.mem srcMut srcPt (.ptr p) dstFacts Option.none vtables) fun () =>
+          match findVTableIdV2 vtables traitId srcPt with
+          | Option.none => .error .unsupported
+          | Option.some vtId =>
+            let dv : Val := .dynPtr p vtId
+            andThen (refValidInMemWithVTables vtables st1.mem dstMut (.dynTrait traitId) dv) fun () =>
+              andThen (tbReborrowVal st1 Option.none .default_ false castTy dv tval dstFacts dstPtSizeOpt vtables)
+                fun (st2, tv') => .ok (dv, tv', ls1, ts1, st2)
+      | .rawPtr srcMut srcPt, .rawPtr dstMut (.dynTrait traitId), .ptr p =>
+        if isUnsizedTy srcPt then .error .unsupported
+        else if Mutability.beq srcMut .shared && Mutability.beq dstMut .mut then .error .undefined
+        else match findVTableIdV2 vtables traitId srcPt with
+          | Option.none => .error .unsupported
+          | Option.some vtId =>
+            match getElem? vtables vtId with
+            | Option.none => .error .unsupported
+            | Option.some vt =>
+              if !isDynV2ConcreteTyCore vt.concreteTy then .error .unsupported
+              else .ok (.dynPtr p vtId, tval, ls1, ts1, st1)
       | _, _, _ => .error .unsupported
   | .cast .transmute opnd castTy =>
     if !MirTy.beq dstTy castTy then .error .unsupported
@@ -2274,9 +2327,9 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
   | .ref reqMut place =>
     let effMeta := match dstIdOpt with
       | Option.some _ => tmeta | Option.none => { tmeta with localFacts := [], pointeeSizes := [] }
-    evalRefRvalueTb effMeta (dstIdOpt.getD 0) bodyLocals locals lTags st dstTy reqMut place
+    evalRefRvalueTb effMeta (dstIdOpt.getD 0) bodyLocals locals lTags st dstTy reqMut place vtables
   | .addressOf reqMut place =>
-    evalAddressOfRvalueTb tmeta bodyLocals locals lTags st dstTy reqMut place
+    evalAddressOfRvalueTb tmeta bodyLocals locals lTags st dstTy reqMut place vtables
   | .fakeAddressOf place =>
     match place.projection, getElem? bodyLocals place.localId, getElem? locals place.localId with
     | [.deref], Option.some _, Option.some .dead => .error .undefined
@@ -2297,7 +2350,7 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
             | Option.some srcMut =>
               let srcFacts := lookupLocalFacts place.localId tmeta.localFacts
               let srcPtSize := lookupPointeeSize place.localId tmeta.pointeeSizes
-              andThen (refValidInMemTb st1.mem srcMut pt v srcFacts srcPtSize) fun () =>
+              andThen (refValidInMemTb st1.mem srcMut pt v srcFacts srcPtSize vtables) fun () =>
                 .ok (v, tval, locals, lTags, st1)
     | _, _, _ => .error .unsupported
   | .aggregateTuple fields =>

@@ -462,4 +462,149 @@ theorem refute_tb_call_rejects_caller_heap_callee_raw :
       .fault .unsupported :=
   rfl
 
+private def tbDynU32Ty : MirTy := .int .i32 false
+
+private def tbDynSmallStruct : MirTy :=
+  .struct_ { id := 1, size := 4, alignLog2 := 2, fieldOffsets := [0] } [tbDynU32Ty]
+
+private def tbDynMutCallee : Body :=
+  { argumentCount := 1
+    isUnsafe := false
+    identity := "guard::tb_dyn_mut_callee"
+    locals := [tbDynU32Ty, .ref .mut tbDynSmallStruct]
+    basicBlocks := [{
+      statements := [.assign ⟨0, []⟩ (.use (.constant ⟨tbDynU32Ty, .scalar 1⟩))]
+      terminator := .return_
+    }] }
+
+private def tbDynVt : VTableDesc :=
+  { traitId := 0
+    concreteTy := tbDynSmallStruct
+    size := 4
+    alignLog2 := 2
+    methods := [{ slotIdx := 0, callee := 0, requiresMut := true }] }
+
+private def tbDynSharedCaller : Body :=
+  { argumentCount := 1
+    isUnsafe := false
+    identity := "guard::tb_dyn_shared_caller"
+    locals := [tbDynU32Ty, .ref .shared (.dynTrait 0)]
+    basicBlocks := [{
+      statements := []
+      terminator := .vtableCall 0 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_
+    }]
+    vtables := [tbDynVt] }
+
+private def tbDynSmallAlloc : Allocation :=
+  { allocId := 1
+    alignLog2 := 2
+    mutability := .mut
+    bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none]
+    live := true }
+
+/-- Guard `tb_dyn_retag_srw_not_frozen`: `tbDynRetagFacts` maps
+`RetagPermV2.sharedReadWrite` (`&dyn Trait`) to `isFreeze = false` (`.cell`),
+not `isFreeze = true` (`.frozen`). -/
+theorem refute_tb_dyn_retag_srw_not_frozen :
+    (tbDynRetagFacts .shared (.dynTrait 0) { isFreeze := true }).isFreeze = false :=
+  rfl
+
+/-- Guard `tb_init_state_rejects_incoherent_vtables`: `initStateTbWith` fails
+closed `.error .unsupported` when `body.vtables` disagrees with `p.vtables`. -/
+theorem refute_tb_init_state_rejects_incoherent_vtables :
+    let prog : Program := {
+      scope := .unit
+      bodies := [tbDynMutCallee, { tbDynSharedCaller with vtables := [] }]
+      entryDefId := 1
+      pointerWidthBits := 64
+      mirProfileVersion := 3
+      vtables := [tbDynVt]
+    }
+    initStateTbWith prog { bodyMeta := [] }
+        { args := [.dynPtr ⟨some 1, 0, .isize⟩ 0], callerMem := ⟨[tbDynSmallAlloc]⟩ } =
+      .error .unsupported :=
+  rfl
+
+/-- Guard `tb_vtable_call_rejects_shared_mut_slot`: `evalVtableCallTb` fails
+closed `.fault .undefined` when calling a `requiresMut = true` slot through a
+shared `&dyn Trait` receiver. -/
+theorem refute_tb_vtable_call_rejects_shared_mut_slot :
+    let prog : Program := {
+      scope := .unit
+      bodies := [{ tbDynMutCallee with vtables := [tbDynVt] }, tbDynSharedCaller]
+      entryDefId := 1
+      pointerWidthBits := 64
+      mirProfileVersion := 3
+      vtables := [tbDynVt]
+    }
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 2
+      nextTag := 2
+      tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 4
+      memTags := []
+      allocRootTags := [(1, 1)]
+      callerMem := ⟨[tbDynSmallAlloc]⟩
+      mem := { allocations := [tbDynSmallAlloc], nextAllocId := 2 }
+    }
+    let fr : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 1, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none, .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0))]
+      }
+      localTags := [.none, .ptrTag (some 1)]
+    }
+    evalVtableCallTb { bodyMeta := [] } prog tbDynSharedCaller fr [] st
+        0 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined :=
+  rfl
+
+/-- Guard `tb_vtable_call_protects_self`: `evalVtableCallTb` retags the
+unpacked concrete receiver under `calleeFid` (`tbRetagParamsLoop`), allocating
+a fresh protected child tag (`nextTag` advances from 2 to 3). -/
+theorem refute_tb_vtable_call_protects_self :
+    let mutCaller : Body := {
+      argumentCount := 1
+      isUnsafe := false
+      identity := "guard::tb_dyn_mut_caller"
+      locals := [tbDynU32Ty, .ref .mut (.dynTrait 0)]
+      basicBlocks := [{
+        statements := []
+        terminator := .vtableCall 0 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_
+      }]
+      vtables := [tbDynVt]
+    }
+    let prog : Program := {
+      scope := .unit
+      bodies := [{ tbDynMutCallee with vtables := [tbDynVt] }, mutCaller]
+      entryDefId := 1
+      pointerWidthBits := 64
+      mirProfileVersion := 3
+      vtables := [tbDynVt]
+    }
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 2
+      nextTag := 2
+      tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 4
+      memTags := []
+      allocRootTags := [(1, 1)]
+      callerMem := ⟨[tbDynSmallAlloc]⟩
+      mem := { allocations := [tbDynSmallAlloc], nextAllocId := 2 }
+    }
+    let fr : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 1, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none, .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0))]
+      }
+      localTags := [.none, .ptrTag (some 1)]
+    }
+    match evalVtableCallTb { bodyMeta := [] } prog mutCaller fr [] st
+        0 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_ with
+    | .step st' => st'.nextTag = 3
+    | _ => False :=
+  rfl
+
 end GuardMutation

@@ -1514,7 +1514,7 @@ noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
         else
         let dstIdOpt := if dst.projection.isEmpty then Option.some dst.localId else Option.none
         match evalRvalueTb tmeta dstIdOpt body.locals f.frame.locals
-            f.localTags st0 dstTy rvalue with
+            f.localTags st0 dstTy rvalue body.vtables with
         | .error k => .fault k
         | .ok (val, tval, locals1, lTags1, st1) =>
           match writePlaceDestTb locals1 lTags1 st1 dest dstTy val tval with

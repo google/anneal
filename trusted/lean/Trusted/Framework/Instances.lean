@@ -340,9 +340,9 @@ noncomputable def ValidMirReturnValTbWith (retMeta : TbTypeMeta) (body : Body)
     checkValV2 ret retTy = true ∧
     validCallerMemory mem = true ∧
     refsStayInCallerMem mem retTy ret = true ∧
-    entryRefsValidTb retMeta (entryMemoryWithCaller mem) 0 [retTy] [ret] = true ∧
+    entryRefsValidTb retMeta (entryMemoryWithCaller mem) 0 [retTy] [ret] body.vtables = true ∧
     spansPairwiseDisjoint
-      (tbEntryValueSpans retMeta (entryMemoryWithCaller mem) 0 [retTy] [ret]) =
+      (tbEntryValueSpans retMeta (entryMemoryWithCaller mem) 0 [retTy] [ret] body.vtables) =
       true
   | none => False
 
@@ -361,19 +361,24 @@ locals retain `DisclosedGap.callerRawPtrAliasing "mir_profile_v3_tb"` until
 caller-side raw-pointer provenance restrictions are modeled. External stub
 bodies retain `DisclosedGap.unverifiedDownstream "uninspected_stub_body"`. -/
 noncomputable def mirProfileV3RequiredGaps (body : Body) : List DisclosedGap :=
-  if bodyHasRawPtrLocalTb body then
-    if body.isExternal then
+  let base : List DisclosedGap :=
+    if bodyHasRawPtrLocalTb body then
+      if body.isExternal then
+        [.unverifiedDownstream "uninspected_stub_body",
+         .callerMemoryThreadIsolation "mir_profile_v3_tb",
+         .callerRawPtrAliasing "mir_profile_v3_tb"]
+      else
+        [.callerMemoryThreadIsolation "mir_profile_v3_tb",
+         .callerRawPtrAliasing "mir_profile_v3_tb"]
+    else if body.isExternal then
       [.unverifiedDownstream "uninspected_stub_body",
-       .callerMemoryThreadIsolation "mir_profile_v3_tb",
-       .callerRawPtrAliasing "mir_profile_v3_tb"]
+       .callerMemoryThreadIsolation "mir_profile_v3_tb"]
     else
-      [.callerMemoryThreadIsolation "mir_profile_v3_tb",
-       .callerRawPtrAliasing "mir_profile_v3_tb"]
-  else if body.isExternal then
-    [.unverifiedDownstream "uninspected_stub_body",
-     .callerMemoryThreadIsolation "mir_profile_v3_tb"]
+      [.callerMemoryThreadIsolation "mir_profile_v3_tb"]
+  if bodyHasDynV2 body then
+    .unverifiedDownstream "closed_world_dyn_vtables" :: base
   else
-    [.callerMemoryThreadIsolation "mir_profile_v3_tb"]
+    base
 
 /-- Model-wide gaps required by Profile v3 Tree Borrows (`mir_profile_v3_tb`),
 matching `mirProfileV2ModelGaps` for `--panic abort` runtime abstraction. -/

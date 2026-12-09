@@ -102,7 +102,7 @@ target_module = "Trusted/MirSemantics/State"
 description = "initStateTbWith rejects invalid entry references as UB"
 anchor = """
           let entryMeta := lookupBodyTbMeta p.entryDefId progMeta.bodyMeta
-          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args then
+          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables then
             .error .undefined"""
 replacement = """
           let entryMeta := lookupBodyTbMeta p.entryDefId progMeta.bodyMeta
@@ -137,13 +137,13 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalTerminatorTb root return rejects overlapping returned mutable references as UB"
 anchor = """
             else if !refsStayInCallerMem st2.callerMem retTy retVal ||
-                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] ||
+                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] body.vtables ||
                 !spansPairwiseDisjoint
-                  (tbEntryValueSpans tmeta st2.mem 0 [retTy] [retVal]) then
+                  (tbEntryValueSpans tmeta st2.mem 0 [retTy] [retVal] body.vtables) then
               .fault .undefined"""
 replacement = """
             else if !refsStayInCallerMem st2.callerMem retTy retVal ||
-                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] then
+                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] body.vtables then
               .fault .undefined"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_root_return_rejects_overlapping_mut"
@@ -176,7 +176,7 @@ description = "evalTerminatorTb root return retags returned references/boxes und
 anchor = """
               match tbReborrowVal st2 Option.none .default_ false retTy retVal
                   retTag (lookupLocalFacts 0 tmeta.localFacts)
-                  (lookupPointeeSize 0 tmeta.pointeeSizes) with
+                  (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables with
               | .error k => .fault k
               | .ok _ =>"""
 replacement = """
@@ -236,7 +236,7 @@ anchor = """
           | .error k => .error k
           | .ok (Option.none, _) => .error .undefined
           | .ok (Option.some (v, pTval), st1) =>
-            match refValidInMemTb st1.mem srcMut pt v srcFacts srcPtSize with
+            match refValidInMemTb st1.mem srcMut pt v effSrcFacts srcPtSize vtables with
             | .error k => .error k
             | .ok () => .ok (v, pTval, locals, lTags, st1)"""
 replacement = """
@@ -281,9 +281,10 @@ target_module = "Trusted/MirSemantics/State"
 description = "initStateTbWith enforces spansPairwiseDisjoint on Vec/Box/implicitWrites entry arguments"
 anchor = """
           else if (entryMeta.implicitWrites ||
-              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t)) &&
+              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+              (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
               !spansPairwiseDisjoint
-                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args) then
+                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then
             .error .undefined"""
 replacement = """
           else if false then
@@ -299,15 +300,16 @@ target_module = "Trusted/MirSemantics/State"
 description = "initStateTbWith checks tyHasNestedHeapHandleV2 so aliased heap buffers behind &mut Box/&mut Vec cannot bypass spansPairwiseDisjoint when implicitWrites = false"
 anchor = """
           else if (entryMeta.implicitWrites ||
-              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t)) &&
+              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+              (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
               !spansPairwiseDisjoint
-                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args) then
+                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then
             .error .undefined"""
 replacement = """
           else if (entryMeta.implicitWrites ||
               paramTys.any tyHasHeapHandleV2) &&
               !spansPairwiseDisjoint
-                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args) then
+                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then
             .error .undefined"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_init_state_rejects_nested_heap_overlap"
@@ -398,4 +400,69 @@ replacement = """
           .fault .unsupported"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_call_rejects_caller_heap_callee_raw"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_dyn_retag_srw_not_frozen"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tbDynRetagFacts maps RetagPermV2.sharedReadWrite (&dyn Trait) to isFreeze := false (Tree Borrows .cell) instead of .frozen"
+anchor = """
+  match retagPermOfRefV2 reqMut pointee with
+  | .sharedReadWrite =>
+    if facts.isDynTrait then facts
+    else { facts with isFreeze := false, isDynTrait := true }"""
+replacement = """
+  match retagPermOfRefV2 reqMut pointee with
+  | .sharedReadWrite =>
+    if facts.isDynTrait then facts
+    else { facts with isFreeze := true, isDynTrait := true }"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_dyn_retag_srw_not_frozen"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_init_state_rejects_incoherent_vtables"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateTbWith rejects entry bodies whose vtables disagree with Program.vtables"
+anchor = """
+      else if !((p.vtables.isEmpty && body.vtables.isEmpty) ||
+            vtableDescListBeq body.vtables p.vtables) ||
+          (bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) then
+        .error .unsupported"""
+replacement = """
+      else if false then
+        .error .unsupported"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_init_state_rejects_incoherent_vtables"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vtable_call_rejects_shared_mut_slot"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalVtableCallTb rejects invoking a requiresMut = true vtable slot through a shared &dyn Trait receiver"
+anchor = """
+                        | Option.some entry =>
+                          if entry.requiresMut && !Mutability.beq recvMut .mut then .fault .undefined"""
+replacement = """
+                        | Option.some entry =>
+                          if false then .fault .undefined"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_vtable_call_rejects_shared_mut_slot"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vtable_call_protects_self"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalVtableCallTb retags unpacked concrete callee parameters under calleeFid FnEntry protector"
+anchor = """
+                                        match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
+                                            1 calleeParamTys calleeArgVals calleeArgTags p.vtables with"""
+replacement = """
+                                        match (.ok (st2, calleeArgTags) : Except FaultKind (StateTb × List TbTagVal)) with"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_vtable_call_protects_self"
 needs_wf_helper = false

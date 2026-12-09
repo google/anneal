@@ -943,6 +943,13 @@ hardcoded `Vec`/`Box` handle layouts. -/
 noncomputable def bodyMixesHeapHandleAndRawPtrTb (body : Body) : Bool :=
   body.locals.any tyHasHeapHandleTb && bodyHasRawPtrLocalTb body
 
+/-- Return `true` when any `VTableDesc` concrete receiver type in `vtables`
+reaches a `Vec`/`Box` heap handle (`tyHasHeapHandleTb`). Used by Profile v3
+Tree Borrows to prevent bodies with raw pointers from aliasing erased heap
+handles behind `&dyn Trait` / `&mut dyn Trait`. -/
+noncomputable def vtablesHaveHeapHandleTb (vtables : List VTableDesc) : Bool :=
+  vtables.any (fun vt => tyHasHeapHandleTb vt.concreteTy)
+
 /-- Return `true` when `body` declares any non-`FakeForPtrMetadata` raw-pointer
 local (including raw pointers nested inside tuples or arrays). -/
 noncomputable def bodyHasRawPtrLocalV2 (body : Body) : Bool :=
@@ -1125,8 +1132,31 @@ noncomputable def tbPointeeSize (pt : MirTy) (lenOpt ptSizeOpt : Option Nat) : O
     | .slice elem, Option.some len => (layoutOfTyV2 elem).map (fun lay => len * lay.size)
     | _, _ => if isUnsizedTy pt then Option.none else (layoutOfTyV2 pt).map (·.size)
 
+/-- Resolve dynamic pointee byte size for `(traitId, vtId)` from `vtables`,
+failing closed with `none` when `vtId` is out of bounds or
+`vt.traitId ≠ traitId`. -/
+noncomputable def tbDynPointeeSize (vtables : List VTableDesc)
+    (traitId vtId : Nat) : Option Nat :=
+  match getElem? vtables vtId with
+  | Option.none => Option.none
+  | Option.some vt =>
+    if Nat.beq vt.traitId traitId then Option.some vt.size else Option.none
+
+/-- Effective `MiriTypeFacts` for reborrowing `.ref reqMut pointee` under Tree
+Borrows: maps `RetagPermV2.sharedReadWrite` (shared `&dyn Trait`) to
+`isFreeze := false` (`MiriPerm.cell`, preventing spurious freezing across a
+trait-object boundary) unless `facts.isDynTrait` is already set explicitly by
+`TbTypeMeta`. -/
+noncomputable def tbDynRetagFacts (reqMut : Mutability) (pointee : MirTy)
+    (facts : MiriTypeFacts) : MiriTypeFacts :=
+  match retagPermOfRefV2 reqMut pointee with
+  | .sharedReadWrite =>
+    if facts.isDynTrait then facts
+    else { facts with isFreeze := false, isDynTrait := true }
+  | .unique | .frozen => facts
+
 /-- Core single-pointer Tree Borrows reborrow helper shared across `&T`,
-`&mut T`, `&[T]`, `Box<T>`, and `Vec<T>`. -/
+`&mut T`, `&[T]`, `&dyn Trait`, `Box<T>`, and `Vec<T>`. -/
 noncomputable def tbReborrowOnePtr (st : StateTb) (frameIdOpt : Option Nat)
     (mode : MiriRetagMode) (implicitWrites : Bool) (rk : MiriRefKind)
     (isBox : Bool) (p : PtrVal) (tval : TbTagVal) (facts : MiriTypeFacts)
@@ -1154,10 +1184,11 @@ def tbFactsIsDefault (f : MiriTypeFacts) : Bool :=
 mutual
   /-- Structural core of `tbReborrowVal`, recursing strictly on `val : Val`
   (never well-founded recursion, keeping kernel `whnf` fast). -/
-  noncomputable def tbReborrowValCore (frameIdOpt : Option Nat)
-      (mode : MiriRetagMode) (implicitWrites : Bool) (val : Val) (st : StateTb)
-      (ty : MirTy) (tval : TbTagVal) (facts : MiriTypeFacts)
-      (ptSizeOpt : Option Nat) : Except FaultKind (StateTb × TbTagVal) :=
+  noncomputable def tbReborrowValCore (vtables : List VTableDesc)
+      (frameIdOpt : Option Nat) (mode : MiriRetagMode) (implicitWrites : Bool)
+      (val : Val) (st : StateTb) (ty : MirTy) (tval : TbTagVal)
+      (facts : MiriTypeFacts) (ptSizeOpt : Option Nat) :
+      Except FaultKind (StateTb × TbTagVal) :=
     if !tyHasRefV2 ty then .ok (st, tval)
     else
       let badMeta := ptSizeOpt.isSome || !tbFactsIsDefault facts
@@ -1169,6 +1200,18 @@ mutual
         | Option.some sz =>
           let rk := if Mutability.beq reqMut .mut then .mutable else .shared
           tbReborrowOnePtr st frameIdOpt mode implicitWrites rk false p tval facts sz
+      | .dynPtr p vtId, .ref reqMut (.dynTrait traitId) =>
+        match tbDynPointeeSize vtables traitId vtId with
+        | Option.none => .error .undefined
+        | Option.some vtSz =>
+          let szOk := match ptSizeOpt with
+            | Option.none => true
+            | Option.some explicitSz => Nat.beq explicitSz vtSz
+          if !szOk then .error .undefined
+          else
+            let rk := if Mutability.beq reqMut .mut then .mutable else .shared
+            let effFacts := tbDynRetagFacts reqMut (.dynTrait traitId) facts
+            tbReborrowOnePtr st frameIdOpt mode implicitWrites rk false p tval effFacts vtSz
       | .boxPtr p optLen, .box pt =>
         match tbPointeeSize pt (optLen.map UInt64.toNat) ptSizeOpt with
         | Option.none => .error .unsupported
@@ -1178,31 +1221,31 @@ mutual
       | .optionVal Option.none, .option _ => if badMeta then .error .unsupported else .ok (st, .none)
       | .optionVal (Option.some iv), .option inner =>
         if badMeta then .error .unsupported
-        else match tbReborrowValCore frameIdOpt mode implicitWrites iv st inner
+        else match tbReborrowValCore vtables frameIdOpt mode implicitWrites iv st inner
             (match tval with | .some x => x | _ => .none) facts Option.none with
           | .error k => .error k | .ok (st1, it') => .ok (st1, .some it')
       | .tuple vs, .tuple ts | .tuple vs, .struct_ _ ts =>
         if badMeta then .error .unsupported
-        else match tbReborrowValList frameIdOpt mode implicitWrites vs st ts
+        else match tbReborrowValList vtables frameIdOpt mode implicitWrites vs st ts
             (match tval with | .seq x => x | _ => []) facts with
           | .error k => .error k | .ok (st1, tvs') => .ok (st1, .seq tvs')
       | .tuple vs, .recAdt id defn =>
         if badMeta then .error .unsupported
         else match unfoldRecV2 id defn with
-          | .struct_ _ ts => match tbReborrowValList frameIdOpt mode implicitWrites vs st ts
+          | .struct_ _ ts => match tbReborrowValList vtables frameIdOpt mode implicitWrites vs st ts
               (match tval with | .seq x => x | _ => []) facts with
             | .error k => .error k | .ok (st1, tvs') => .ok (st1, .seq tvs')
           | _ => .error .unsupported
       | .array vs, .array elem _ =>
         if badMeta then .error .unsupported
-        else match tbReborrowValArray frameIdOpt mode implicitWrites vs st elem
+        else match tbReborrowValArray vtables frameIdOpt mode implicitWrites vs st elem
             (match tval with | .seq x => x | _ => []) facts with
           | .error k => .error k | .ok (st1, tvs') => .ok (st1, .seq tvs')
       | .adtVal vi pv, .adtEnum _ variants =>
         if badMeta then .error .unsupported
         else match getElem? variants vi with
           | Option.none => .error .unsupported
-          | Option.some vTy => match tbReborrowValCore frameIdOpt mode implicitWrites pv st vTy
+          | Option.some vTy => match tbReborrowValCore vtables frameIdOpt mode implicitWrites pv st vTy
               (match tval with | .some x => x | _ => .none) facts Option.none with
             | .error k => .error k | .ok (st1, pt') => .ok (st1, .some pt')
       | .adtVal vi pv, .recAdt id defn =>
@@ -1210,49 +1253,52 @@ mutual
         else match unfoldRecV2 id defn with
           | .adtEnum _ variants => match getElem? variants vi with
             | Option.none => .error .unsupported
-            | Option.some vTy => match tbReborrowValCore frameIdOpt mode implicitWrites pv st vTy
+            | Option.some vTy => match tbReborrowValCore vtables frameIdOpt mode implicitWrites pv st vTy
                 (match tval with | .some x => x | _ => .none) facts Option.none with
               | .error k => .error k | .ok (st1, pt') => .ok (st1, .some pt')
           | _ => .error .unsupported
       | _, _ => .error .unsupported
 
-  noncomputable def tbReborrowValList (frameIdOpt : Option Nat)
-      (mode : MiriRetagMode) (implicitWrites : Bool) :
+  noncomputable def tbReborrowValList (vtables : List VTableDesc)
+      (frameIdOpt : Option Nat) (mode : MiriRetagMode) (implicitWrites : Bool) :
       List Val → StateTb → List MirTy → List TbTagVal → MiriTypeFacts →
         Except FaultKind (StateTb × List TbTagVal)
     | v :: vs, st, t :: ts, tvals, facts =>
-      match tbReborrowValCore frameIdOpt mode implicitWrites v st t (tvals.headD .none) facts Option.none with
+      match tbReborrowValCore vtables frameIdOpt mode implicitWrites v st t (tvals.headD .none) facts Option.none with
       | .error k => .error k
-      | .ok (st1, tv') => match tbReborrowValList frameIdOpt mode implicitWrites vs st1 ts tvals.tail facts with
+      | .ok (st1, tv') => match tbReborrowValList vtables frameIdOpt mode implicitWrites vs st1 ts tvals.tail facts with
         | .error k => .error k | .ok (st2, rest') => .ok (st2, tv' :: rest')
     | [], st, [], _, _ => .ok (st, [])
     | _, _, _, _, _ => .error .unsupported
 
-  noncomputable def tbReborrowValArray (frameIdOpt : Option Nat)
-      (mode : MiriRetagMode) (implicitWrites : Bool) :
+  noncomputable def tbReborrowValArray (vtables : List VTableDesc)
+      (frameIdOpt : Option Nat) (mode : MiriRetagMode) (implicitWrites : Bool) :
       List Val → StateTb → MirTy → List TbTagVal → MiriTypeFacts →
         Except FaultKind (StateTb × List TbTagVal)
     | v :: vs, st, elem, tvals, facts =>
-      match tbReborrowValCore frameIdOpt mode implicitWrites v st elem (tvals.headD .none) facts Option.none with
+      match tbReborrowValCore vtables frameIdOpt mode implicitWrites v st elem (tvals.headD .none) facts Option.none with
       | .error k => .error k
-      | .ok (st1, tv') => match tbReborrowValArray frameIdOpt mode implicitWrites vs st1 elem tvals.tail facts with
+      | .ok (st1, tv') => match tbReborrowValArray vtables frameIdOpt mode implicitWrites vs st1 elem tvals.tail facts with
         | .error k => .error k | .ok (st2, rest') => .ok (st2, tv' :: rest')
     | [], st, _, _, _ => .ok (st, [])
 end
 
-/-- Perform a Tree Borrows reborrow over `(ty, val, tval)` matching `mode`
-and `facts`. Fast-paths tag-free values via `!tyHasRefV2 ty`, recurses
-structurally on `val` into options, tuples, structs, arrays, payload enums
-(`.adtEnum`), and recursive ADTs (`.recAdt`), and fails closed with
-`.error .unsupported` on any unmatched reference-bearing `(ty, val)` shape. -/
+/-- Perform a Tree Borrows reborrow over `(ty, val, tval)` matching `mode`,
+`facts`, and optional `vtables` (resolving `VTableDesc.size` and
+`RetagPermV2.sharedReadWrite` for `&dyn Trait` / `&mut dyn Trait`). Fast-paths
+tag-free values via `!tyHasRefV2 ty`, recurses structurally on `val` into
+options, tuples, structs, arrays, payload enums (`.adtEnum`), and recursive
+ADTs (`.recAdt`), and fails closed with `.error .unsupported` on any unmatched
+reference-bearing `(ty, val)` shape. -/
 noncomputable def tbReborrowVal (st : StateTb) (frameIdOpt : Option Nat)
     (mode : MiriRetagMode) (implicitWrites : Bool) (ty : MirTy) (val : Val)
-    (tval : TbTagVal) (facts : MiriTypeFacts) (ptSizeOpt : Option Nat) :
+    (tval : TbTagVal) (facts : MiriTypeFacts) (ptSizeOpt : Option Nat)
+    (vtables : List VTableDesc := []) :
     Except FaultKind (StateTb × TbTagVal) :=
   if !tyHasRefV2 ty then
     .ok (st, tval)
   else
-    tbReborrowValCore frameIdOpt mode implicitWrites val st ty tval facts
+    tbReborrowValCore vtables frameIdOpt mode implicitWrites val st ty tval facts
       ptSizeOpt
 
 /-- Field type admitted inside a Profile v3 TB struct: heap-handle-free
@@ -1298,13 +1344,18 @@ noncomputable def checkRefAllocTb (m : MemoryState) (aid : AllocId)
       .error .undefined
     else .ok a
 
-/-- Validate reference validity under Tree Borrows: delegates to
-`refValidInMem`, additionally accepting `&dyn Tr` with explicit `pointeeSizes`
-when `facts.isDynTrait = true` and `isSupportedTbStructTy` struct pointees
-(e.g. `&mut WriteBackOnDrop`). -/
+/-- Validate reference validity under Tree Borrows: delegates `.dynTrait`
+pointees to `refValidInMemWithVTables vtables`, accepts synthetic `pointeeSizes`
+when `facts.isDynTrait = true` on non-`.dynTrait` pointees, accepts
+`isSupportedTbStructTy` struct pointees, and delegates all other pointees to
+`refValidInMem`. -/
 noncomputable def refValidInMemTb (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (v : Val) (facts : MiriTypeFacts)
-    (ptSizeOpt : Option Nat) : Except FaultKind Unit :=
+    (ptSizeOpt : Option Nat) (vtables : List VTableDesc := []) :
+    Except FaultKind Unit :=
+  match pointee with
+  | .dynTrait _ => refValidInMemWithVTables vtables m reqMut pointee v
+  | _ =>
   if facts.isDynTrait then
     match v, tbPointeeSize pointee Option.none ptSizeOpt with
     | .ptr p, Option.some sz | .slicePtr p _, Option.some sz =>
@@ -1339,70 +1390,98 @@ noncomputable def refValidInMemTb (m : MemoryState) (reqMut : Mutability)
   else refValidInMem m reqMut pointee v
 
 mutual
-  noncomputable def refsValidInMemTbCore (m : MemoryState) :
-      Val → MirTy → Except FaultKind Unit
-    | v, .ref reqMut pt => refValidInMemTb m reqMut pt v { isFreeze := true } Option.none
-    | .optionVal (Option.some iv), .option inner => refsValidInMemTbCore m iv inner
+  noncomputable def refsValidInMemTbCore (vtables : List VTableDesc)
+      (m : MemoryState) : Val → MirTy → Except FaultKind Unit
+    | v, .ref reqMut pt => refValidInMemTb m reqMut pt v { isFreeze := true } Option.none vtables
+    | .dynPtr _ vtId, .rawPtr _ (.dynTrait traitId) =>
+      match tbDynPointeeSize vtables traitId vtId with
+      | Option.some _ => .ok () | Option.none => .error .undefined
+    | _, .rawPtr _ (.dynTrait _) => .error .unsupported
+    | .dynMeta vtId, .dynMetadata traitId =>
+      match tbDynPointeeSize vtables traitId vtId with
+      | Option.some _ => .ok () | Option.none => .error .undefined
+    | _, .dynMetadata _ => .error .unsupported
+    | .optionVal (Option.some iv), .option inner => refsValidInMemTbCore vtables m iv inner
     | .optionVal Option.none, .option _ => .ok ()
     | v, .vec elem => ownedValidInMem m true (.vec elem) v
     | v, .box pt => ownedValidInMem m true (.box pt) v
-    | .tuple vs, .tuple ts | .tuple vs, .struct_ _ ts => refsValidInMemTbList m vs ts
+    | .tuple vs, .tuple ts | .tuple vs, .struct_ _ ts => refsValidInMemTbList vtables m vs ts
     | .array vs, .array elem n =>
       if tyHasHeapHandleV2 elem then ownedValidInMem m true (.array elem n) (.array vs)
-      else refsValidInMemTbArray m vs elem
+      else refsValidInMemTbArray vtables m vs elem
     | v, .recAdt id defn => ownedValidInMem m true (.recAdt id defn) v
     | .adtVal vi pv, .adtEnum l vs =>
       if isRefEnumTyV2 (.adtEnum l vs) then match getElem? vs vi with
-        | Option.some vTy => refsValidInMemTbCore m pv vTy | Option.none => .error .unsupported
+        | Option.some vTy => refsValidInMemTbCore vtables m pv vTy | Option.none => .error .unsupported
       else ownedValidInMem m true (.adtEnum l vs) (.adtVal vi pv)
-    | _, ty => if !tyHasRefV2 ty then .ok () else .error .unsupported
+    | _, ty => if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok () else .error .unsupported
 
-  noncomputable def refsValidInMemTbList (m : MemoryState) :
-      List Val → List MirTy → Except FaultKind Unit
-    | v :: vs, t :: ts => match refsValidInMemTbCore m v t with
-      | .error k => .error k | .ok () => refsValidInMemTbList m vs ts
+  noncomputable def refsValidInMemTbList (vtables : List VTableDesc)
+      (m : MemoryState) : List Val → List MirTy → Except FaultKind Unit
+    | v :: vs, t :: ts => match refsValidInMemTbCore vtables m v t with
+      | .error k => .error k | .ok () => refsValidInMemTbList vtables m vs ts
     | [], [] => .ok () | _, _ => .error .unsupported
 
-  noncomputable def refsValidInMemTbArray (m : MemoryState) :
-      List Val → MirTy → Except FaultKind Unit
-    | v :: vs, elem => match refsValidInMemTbCore m v elem with
-      | .error k => .error k | .ok () => refsValidInMemTbArray m vs elem
+  noncomputable def refsValidInMemTbArray (vtables : List VTableDesc)
+      (m : MemoryState) : List Val → MirTy → Except FaultKind Unit
+    | v :: vs, elem => match refsValidInMemTbCore vtables m v elem with
+      | .error k => .error k | .ok () => refsValidInMemTbArray vtables m vs elem
     | [], _ => .ok ()
 end
 
-/-- Validate references and heap handles in `v : ty` under Tree Borrows,
-preserving `.error .unsupported` vs `.error .undefined` on nested composites
-and failing closed on non-default composite metadata. -/
+/-- Validate references, heap handles, and `VTableDesc`-backed trait objects /
+`DynMetadata` in `v : ty` under Tree Borrows, preserving `.error .unsupported`
+vs `.error .undefined` on nested composites and failing closed on non-default
+composite metadata. -/
 noncomputable def refsValidInMemTb (m : MemoryState) (ty : MirTy) (v : Val)
-    (facts : MiriTypeFacts) (ptSizeOpt : Option Nat) : Except FaultKind Unit :=
-  if !tyHasRefV2 ty then .ok ()
+    (facts : MiriTypeFacts) (ptSizeOpt : Option Nat)
+    (vtables : List VTableDesc := []) : Except FaultKind Unit :=
+  if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok ()
   else match ty with
-    | .ref reqMut pt => refValidInMemTb m reqMut pt v facts ptSizeOpt
+    | .ref reqMut pt => refValidInMemTb m reqMut pt v facts ptSizeOpt vtables
+    | .rawPtr _ (.dynTrait traitId) =>
+      match v with
+      | .dynPtr _ vtId =>
+        match tbDynPointeeSize vtables traitId vtId with
+        | Option.some _ => .ok () | Option.none => .error .undefined
+      | _ => .error .unsupported
+    | .dynMetadata traitId =>
+      match v with
+      | .dynMeta vtId =>
+        match tbDynPointeeSize vtables traitId vtId with
+        | Option.some _ => .ok () | Option.none => .error .undefined
+      | _ => .error .unsupported
     | .box _ =>
       if ptSizeOpt.isSome || facts.isDynTrait then .error .unsupported
       else ownedValidInMem m true ty v
     | _ =>
       if ptSizeOpt.isSome || !tbFactsIsDefault facts then .error .unsupported
-      else refsValidInMemTbCore m v ty
+      else refsValidInMemTbCore vtables m v ty
 
 /-- Validate entry/return references under Tree Borrows. -/
 noncomputable def entryRefsValidTb (tmeta : TbTypeMeta) (m : MemoryState)
-    (idx : Nat) : List MirTy → List Val → Bool
+    (idx : Nat) (tys : List MirTy) (vs : List Val)
+    (vtables : List VTableDesc := []) : Bool :=
+  match tys, vs with
   | ty :: tys, v :: vs =>
     let okHere := match refsValidInMemTb m ty v (lookupLocalFacts idx tmeta.localFacts)
-        (lookupPointeeSize idx tmeta.pointeeSizes) with
+        (lookupPointeeSize idx tmeta.pointeeSizes) vtables with
       | .ok () => true | .error _ => false
-    okHere && entryRefsValidTb tmeta m (idx + 1) tys vs
+    okHere && entryRefsValidTb tmeta m (idx + 1) tys vs vtables
   | [], [] => true | _, _ => false
 
 /-- Extract mutable/shared access spans for `spansPairwiseDisjoint` under Tree
-Borrows. Shared `&UnsafeCell<T>` overlap is already permitted by `spanDisjoint`,
-while `&mut UnsafeCell<T>` stays pairwise disjoint; only `!Unpin`
+Borrows. Shared `&UnsafeCell<T>` and `&dyn Trait`
+(`RetagPermV2.sharedReadWrite`) overlap is permitted by `spanDisjoint`, while
+`&mut UnsafeCell<T>` and `&mut dyn Trait` stay pairwise disjoint; only `!Unpin`
 (`!(facts.isUnpin && facts.isUnsafeUnpin)`) exempts mutable spans while
 retaining shared spans so they still conflict with `Unpin` `&mut` parameters.
 -/
 noncomputable def tbEntryValueSpans (tmeta : TbTypeMeta) (m : MemoryState)
-    (idx : Nat) : List MirTy → List Val → List (Bool × AllocId × Nat × Nat)
+    (idx : Nat) (tys : List MirTy) (vs : List Val)
+    (vtables : List VTableDesc := []) :
+    List (Bool × AllocId × Nat × Nat) :=
+  match tys, vs with
   | ty :: tys, v :: vs =>
     let facts := lookupLocalFacts idx tmeta.localFacts
     let spans := match ty, v, lookupPointeeSize idx tmeta.pointeeSizes with
@@ -1410,21 +1489,25 @@ noncomputable def tbEntryValueSpans (tmeta : TbTypeMeta) (m : MemoryState)
         match p.allocId with
         | Option.some aid => [(Mutability.beq reqMut .mut, aid, p.offsetBytes.toNat, sz)]
         | Option.none => []
-      | _, _, _ => valueAccessSpans m ty v
+      | _, _, _ => valueAccessSpansWithVTables vtables m ty v
     let here := if facts.isUnpin && facts.isUnsafeUnpin then spans else spans.filter (fun s => !s.1)
-    here ++ tbEntryValueSpans tmeta m (idx + 1) tys vs
+    here ++ tbEntryValueSpans tmeta m (idx + 1) tys vs vtables
   | _, _ => []
 
 /-- Retag all call/entry arguments `[1..=argCount]` under `frameIdOpt` with
-`.fnEntry` protectors using `tmeta`. -/
+`.fnEntry` protectors using `tmeta` and `vtables`. -/
 noncomputable def tbRetagParamsLoop (tmeta : TbTypeMeta) (st : StateTb)
-    (frameIdOpt : Option Nat) (idx : Nat) :
-    List MirTy → List Val → List TbTagVal → Except FaultKind (StateTb × List TbTagVal)
+    (frameIdOpt : Option Nat) (idx : Nat)
+    (tys : List MirTy) (vs : List Val) (tvs : List TbTagVal)
+    (vtables : List VTableDesc := []) :
+    Except FaultKind (StateTb × List TbTagVal) :=
+  match tys, vs, tvs with
   | ty :: tys, v :: vs, tv :: tvs =>
     match tbReborrowVal st frameIdOpt .fnEntry tmeta.implicitWrites ty v tv
-        (lookupLocalFacts idx tmeta.localFacts) (lookupPointeeSize idx tmeta.pointeeSizes) with
+        (lookupLocalFacts idx tmeta.localFacts) (lookupPointeeSize idx tmeta.pointeeSizes)
+        vtables with
     | .error k => .error k
-    | .ok (st1, tv') => match tbRetagParamsLoop tmeta st1 frameIdOpt (idx + 1) tys vs tvs with
+    | .ok (st1, tv') => match tbRetagParamsLoop tmeta st1 frameIdOpt (idx + 1) tys vs tvs vtables with
       | .error k => .error k | .ok (st2, rest') => .ok (st2, tv' :: rest')
   | [], [], [] => .ok (st, []) | _, _, _ => .error .unsupported
 
@@ -1470,7 +1553,7 @@ mutual
       | Option.some t => { allocId := aid, byteOffset := off, tag := t } :: accIn
       | Option.none => accIn
     match val, ty with
-    | .ptr p, .rawPtr _ _ | .slicePtr p _, .rawPtr _ _ =>
+    | .ptr p, .rawPtr _ _ | .slicePtr p _, .rawPtr _ _ | .dynPtr p _, .rawPtr _ _ =>
       match p.allocId with
       | Option.some targetAid => stampRoot targetAid baseOff acc
       | Option.none => acc
@@ -1556,11 +1639,11 @@ noncomputable def tbSeedDecodedPointeeAt (roots : List (AllocId × Nat))
 
 mutual
   /-- Seed `memTags` for a caller-supplied entry argument value `(val, ty)`,
-  covering `.ref`/`.rawPtr` pointees and slices, owned `.box`/`.vec` heap
-  allocations, and composite entry values. -/
-  noncomputable def tbSeedEntryValMemTags (roots : List (AllocId × Nat))
-      (m : MemoryState) (fuel : Nat) (val : Val) (ty : MirTy)
-      (acc : List MemPtrTag) : List MemPtrTag :=
+  covering `.ref`/`.rawPtr` pointees, slices, `VTableDesc` concrete trait-object
+  pointees, owned `.box`/`.vec` heap allocations, and composite entry values. -/
+  noncomputable def tbSeedEntryValMemTags (vtables : List VTableDesc)
+      (roots : List (AllocId × Nat)) (m : MemoryState) (fuel : Nat)
+      (val : Val) (ty : MirTy) (acc : List MemPtrTag) : List MemPtrTag :=
     let seedOne := tbSeedDecodedPointeeAt roots m fuel
     let seedSlice (elem : MirTy) (p : PtrVal) (len : UInt64) :=
       if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem then
@@ -1574,6 +1657,15 @@ mutual
       if tyHasRawPtrTb pt || tyHasHeapHandleV2 pt then
         match p.allocId with | Option.some aid => seedOne aid p.offsetBytes.toNat pt acc | Option.none => acc
       else acc
+    | .dynPtr p vtId, .ref _ (.dynTrait tid) | .dynPtr p vtId, .rawPtr _ (.dynTrait tid) =>
+      match getElem? vtables vtId with
+      | Option.some vt =>
+        if Nat.beq vt.traitId tid && (tyHasRawPtrTb vt.concreteTy || tyHasHeapHandleV2 vt.concreteTy) then
+          match p.allocId with
+          | Option.some aid => seedOne aid p.offsetBytes.toNat vt.concreteTy acc
+          | Option.none => acc
+        else acc
+      | Option.none => acc
     | .slicePtr p len, .ref _ (.slice elem) | .slicePtr p len, .rawPtr _ (.slice elem)
     | .vec p _ len, .vec elem => seedSlice elem p len
     | .boxPtr p optLen, .box pt =>
@@ -1582,40 +1674,40 @@ mutual
       | Option.some aid, _, _ =>
         if tyHasRawPtrTb pt || tyHasHeapHandleV2 pt then seedOne aid p.offsetBytes.toNat pt acc else acc
       | Option.none, _, _ => acc
-    | .optionVal (Option.some iv), .option inner => tbSeedEntryValMemTags roots m fuel iv inner acc
-    | .tuple vs, .tuple ts | .tuple vs, .struct_ _ ts => tbSeedEntryMemTagsList roots m fuel vs ts acc
+    | .optionVal (Option.some iv), .option inner => tbSeedEntryValMemTags vtables roots m fuel iv inner acc
+    | .tuple vs, .tuple ts | .tuple vs, .struct_ _ ts => tbSeedEntryMemTagsList vtables roots m fuel vs ts acc
     | .tuple vs, .recAdt id defn =>
       match unfoldRecV2 id defn with
-      | .struct_ _ ts => tbSeedEntryMemTagsList roots m fuel vs ts acc
+      | .struct_ _ ts => tbSeedEntryMemTagsList vtables roots m fuel vs ts acc
       | _ => acc
-    | .array vs, .array elem _ => tbSeedEntryMemTagsArray roots m fuel elem vs acc
+    | .array vs, .array elem _ => tbSeedEntryMemTagsArray vtables roots m fuel elem vs acc
     | .adtVal vi pv, .adtEnum _ vs =>
       match getElem? vs vi with
-      | Option.some vTy => tbSeedEntryValMemTags roots m fuel pv vTy acc
+      | Option.some vTy => tbSeedEntryValMemTags vtables roots m fuel pv vTy acc
       | Option.none => acc
     | .adtVal vi pv, .recAdt id defn =>
       match unfoldRecV2 id defn with
       | .adtEnum _ vs =>
         match getElem? vs vi with
-        | Option.some vTy => tbSeedEntryValMemTags roots m fuel pv vTy acc
+        | Option.some vTy => tbSeedEntryValMemTags vtables roots m fuel pv vTy acc
         | Option.none => acc
       | _ => acc
     | _, _ => acc
 
-  noncomputable def tbSeedEntryMemTagsList (roots : List (AllocId × Nat))
-      (m : MemoryState) (fuel : Nat) :
+  noncomputable def tbSeedEntryMemTagsList (vtables : List VTableDesc)
+      (roots : List (AllocId × Nat)) (m : MemoryState) (fuel : Nat) :
       List Val → List MirTy → List MemPtrTag → List MemPtrTag
     | v :: vs, ty :: tys, acc =>
-      tbSeedEntryMemTagsList roots m fuel vs tys
-        (tbSeedEntryValMemTags roots m fuel v ty acc)
+      tbSeedEntryMemTagsList vtables roots m fuel vs tys
+        (tbSeedEntryValMemTags vtables roots m fuel v ty acc)
     | _, _, acc => acc
 
-  noncomputable def tbSeedEntryMemTagsArray (roots : List (AllocId × Nat))
-      (m : MemoryState) (fuel : Nat) (elem : MirTy) :
+  noncomputable def tbSeedEntryMemTagsArray (vtables : List VTableDesc)
+      (roots : List (AllocId × Nat)) (m : MemoryState) (fuel : Nat) (elem : MirTy) :
       List Val → List MemPtrTag → List MemPtrTag
     | v :: vs, acc =>
-      tbSeedEntryMemTagsArray roots m fuel elem vs
-        (tbSeedEntryValMemTags roots m fuel v elem acc)
+      tbSeedEntryMemTagsArray vtables roots m fuel elem vs
+        (tbSeedEntryValMemTags vtables roots m fuel v elem acc)
     | [], acc => acc
 end
 
@@ -1626,14 +1718,14 @@ stamping each provenance-bearing pointer with its target allocation's root
 tag. -/
 noncomputable def tbSeedEntryMemTags (roots : List (AllocId × Nat))
     (m : MemoryState) (tys : List MirTy) (vs : List Val)
-    (acc : List MemPtrTag) : List MemPtrTag :=
-  tbSeedEntryMemTagsList roots m (m.allocations.length + 2) vs tys acc
+    (acc : List MemPtrTag) (vtables : List VTableDesc := []) : List MemPtrTag :=
+  tbSeedEntryMemTagsList vtables roots m (m.allocations.length + 2) vs tys acc
 
 /-- Entry state initialization under Tree Borrows (`mirProfileVersion = 3`):
 registers root borrow trees for caller allocations, seeds `memTags` for
 raw-pointer-bearing entry struct pointees, opens root `FnEntry` frame
 `frameId := 1`, stamps caller pointers, and retags entry parameters respecting
-`TbProgramMeta`. -/
+`TbProgramMeta` and `p.vtables`. -/
 noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
     (q : Query) : Except FaultKind StateTb :=
   if !Nat.beq p.pointerWidthBits 64 || !Nat.beq p.mirProfileVersion 3 then
@@ -1653,18 +1745,23 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
           !body.locals.all isSupportedTbLocalTy ||
           bodyMixesHeapHandleAndRawPtrTb body then
         .error .unsupported
+      else if !((p.vtables.isEmpty && body.vtables.isEmpty) ||
+            vtableDescListBeq body.vtables p.vtables) ||
+          (bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) then
+        .error .unsupported
       else
         let paramTys := (body.locals.drop 1).take body.argumentCount
         if !checkArgsMatchV2 q.args paramTys then .error .unsupported
         else
           let tbEntryMem := entryMemoryForArgsV2 q.callerMem paramTys q.args
           let entryMeta := lookupBodyTbMeta p.entryDefId progMeta.bodyMeta
-          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args then
+          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables then
             .error .undefined
           else if (entryMeta.implicitWrites ||
-              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t)) &&
+              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+              (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
               !spansPairwiseDisjoint
-                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args) then
+                (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then
             .error .undefined
           else
             let baseSt : StateTb :=
@@ -1672,14 +1769,14 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
                 tbState := { frames := [], allocTrees := [] }, memTags := [],
                 allocRootTags := [], callerMem := q.callerMem, mem := tbEntryMem }
             let stAllocs := tbRegisterMissingAllocs baseSt tbEntryMem.allocations
-            let seededTags := tbSeedEntryMemTags stAllocs.allocRootTags tbEntryMem paramTys q.args []
+            let seededTags := tbSeedEntryMemTags stAllocs.allocRootTags tbEntryMem paramTys q.args [] p.vtables
             match miriBeginFrame stAllocs.tbState 1 with
             | .err _ _ => .error .undefined
             | .ok tbBegin =>
               let stFrame : StateTb :=
                 { stAllocs with nextFrameId := 2, tbState := tbBegin, memTags := seededTags }
               let rawArgTags := q.args.map (tbStampValFromRoots stFrame.allocRootTags)
-              match tbRetagParamsLoop entryMeta stFrame (Option.some 1) 1 paramTys q.args rawArgTags with
+              match tbRetagParamsLoop entryMeta stFrame (Option.some 1) 1 paramTys q.args rawArgTags p.vtables with
               | .error k => .error k
               | .ok (stRetagged, argTags') =>
                 let locals := initLocalsLoop body q.args 0 body.locals
@@ -1811,13 +1908,16 @@ mutual
   capacity/length, and fat-pointer length bytes must carry no provenance. -/
   noncomputable def tbValBytesProvOk (bytes : List AllocByte) (val : Val)
       (ty : MirTy) : Bool :=
-    if !tyHasRefV2 ty && !tyHasRawPtrTb ty then
+    if !tyHasRefV2 ty && !tyHasRawPtrTb ty && !tyHasDynV2 ty then
       tbBytesHaveNoProv bytes
     else
       match val, ty with
       | .slicePtr _ _, .ref _ _ | .slicePtr _ _, .rawPtr _ _
       | .boxPtr _ (Option.some _), .box _ =>
         tbBytesHaveNoProv ((bytes.drop 8).take 8)
+      | .dynPtr _ _, .ref _ (.dynTrait _) | .dynPtr _ _, .rawPtr _ (.dynTrait _)
+      | .dynMeta _, .dynMetadata _ =>
+        true
       | .ptr _, .ref _ _ | .ptr _, .rawPtr _ _ | .boxPtr _ Option.none, .box _ =>
         true
       | .vec _ _ _, .vec _ =>

@@ -1492,6 +1492,15 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                 | Option.some b => b.locals.any tyHasHeapHandleTb
                 | Option.none => true)) then
           .fault .unsupported
+        else if !((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+              vtableDescListBeq calleeBody.vtables p.vtables) ||
+            (bodyHasRawPtrLocalTb calleeBody && vtablesHaveHeapHandleTb p.vtables) ||
+            (calleeBody.locals.any tyHasHeapHandleTb &&
+              (f :: rest).any (fun fr =>
+                match getElem? p.bodies fr.frame.defId with
+                | Option.some b => bodyHasRawPtrLocalTb b
+                | Option.none => true)) then
+          .fault .unsupported
         else
           let paramTys := (calleeBody.locals.drop 1).take calleeBody.argumentCount
           match getElem? calleeBody.locals 0 with
@@ -1511,12 +1520,13 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                   let calleeMeta := lookupBodyTbMeta callee progMeta.bodyMeta
                   if !typedArgsMatchV2 typedArgs paramTys ||
                       !checkArgsMatchV2 argVals paramTys then .fault .unsupported
-                  else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals ||
+                  else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals p.vtables ||
                       ((calleeMeta.implicitWrites ||
                           paramTys.any (fun t =>
-                            tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t)) &&
+                            tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+                          (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
                         !spansPairwiseDisjoint
-                          (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals)) then
+                          (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals p.vtables)) then
                     .fault .undefined
                   else
                     let calleeFid := st1.nextFrameId
@@ -1525,7 +1535,7 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                     | .ok tbBegin =>
                       let st2 := { st1 with nextFrameId := calleeFid + 1, tbState := tbBegin }
                       match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
-                          1 paramTys argVals argTags with
+                          1 paramTys argVals argTags p.vtables with
                       | .error k => .fault k
                       | .ok (st3, retaggedArgTags) =>
                         let calleeTb : FrameTb := {
@@ -1544,6 +1554,125 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                               frame := { f.frame with locals := locals1 }
                               localTags := lTags1 } :: rest }
       | _, _ => .fault .unsupported
+
+/-- Evaluate virtual trait-object method dispatch `TerminatorKind.vtableCall`
+under Tree Borrows (`MirProfileV3Tb`), validating `&dyn`/`&mut dyn` receiver,
+`VTableDesc` trait/slot/mutability, unpacking `.dynPtr recvPtr vtId` to
+`.ptr recvPtr` at `vt.concreteTy`, pushing a fresh `FnEntry` protector frame
+`calleeFid`, and retagging all concrete callee parameters (including `self`)
+under `calleeFid`. -/
+noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
+    (callerBody : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (traitId slotIdx : Nat) (args : List Operand) (dst : Place)
+    (target : Option BasicBlockId) (unwind : UnwindAction) :
+    StepResult StateTb TerminalOut :=
+  match target, unwind with
+  | Option.none, _ | Option.some _, .cleanup _ => .fault .unsupported
+  | Option.some _, _ =>
+    if !dst.projection.isEmpty || !moveDefinitelyDisjoint args dst ||
+        callInPlaceArgsV2 f.frame.locals args ||
+        localIsIndirectV2 f.frame.locals dst.localId then .fault .unsupported
+    else
+      match getElem? callerBody.locals dst.localId with
+      | Option.none => .fault .unsupported
+      | Option.some dstTy =>
+        match evalArgOperandsTb callerBody.locals f.frame.locals f.localTags st args with
+        | .error k => .fault k
+        | .ok (typedArgs, argTags, locals1, lTags1, st1) =>
+          match getElem? locals1 dst.localId with
+          | Option.none => .fault .unsupported
+          | Option.some .dead => .fault .undefined
+          | Option.some _ =>
+            match typedArgs, argTags with
+            | (.ref recvMut (.dynTrait argTid), recvVal) :: restTypedArgs,
+              recvTag :: restArgTags =>
+              if !Nat.beq argTid traitId then .fault .unsupported
+              else match recvVal with
+                | .dynPtr recvPtr vtId =>
+                  let allArgTys := argTypes typedArgs
+                  let allArgVals := argValues typedArgs
+                  if !entryRefsValidTb { localFacts := [] } st1.mem 1 allArgTys allArgVals p.vtables then
+                    .fault .undefined
+                  else match getElem? p.vtables vtId with
+                    | Option.none => .fault .undefined
+                    | Option.some vt =>
+                      if !Nat.beq vt.traitId traitId then .fault .undefined
+                      else match findVTableMethodSlotV2 slotIdx vt.methods with
+                        | Option.none => .fault .undefined
+                        | Option.some entry =>
+                          if entry.requiresMut && !Mutability.beq recvMut .mut then .fault .undefined
+                          else match getElem? p.bodies entry.callee with
+                            | Option.none => .fault .unsupported
+                            | Option.some calleeBody =>
+                              if !bodyCallAdmittedTb calleeBody ||
+                                  !((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+                                    vtableDescListBeq calleeBody.vtables p.vtables) ||
+                                  (bodyHasRawPtrLocalTb calleeBody &&
+                                    (vtablesHaveHeapHandleTb p.vtables ||
+                                      (f :: rest).any (fun fr =>
+                                        match getElem? p.bodies fr.frame.defId with
+                                        | Option.some b => b.locals.any tyHasHeapHandleTb
+                                        | Option.none => true))) ||
+                                  (calleeBody.locals.any tyHasHeapHandleTb &&
+                                    (f :: rest).any (fun fr =>
+                                      match getElem? p.bodies fr.frame.defId with
+                                      | Option.some b => bodyHasRawPtrLocalTb b
+                                      | Option.none => true)) then
+                                .fault .unsupported
+                              else match getElem? calleeBody.locals 0 with
+                                | Option.none => .fault .unsupported
+                                | Option.some retTy =>
+                                  if !MirTy.beq retTy dstTy then .fault .unsupported
+                                  else
+                                    let calleeParamTys :=
+                                      (calleeBody.locals.drop 1).take calleeBody.argumentCount
+                                    let recvExpectedMut : Mutability :=
+                                      if entry.requiresMut then .mut else .shared
+                                    let calleeRecvTy : MirTy := .ref recvExpectedMut vt.concreteTy
+                                    let restArgVals := argValues restTypedArgs
+                                    let calleeTypedArgs := (calleeRecvTy, .ptr recvPtr) :: restTypedArgs
+                                    let calleeArgVals := .ptr recvPtr :: restArgVals
+                                    let calleeArgTags := recvTag :: restArgTags
+                                    let calleeMeta := lookupBodyTbMeta entry.callee progMeta.bodyMeta
+                                    if !Nat.beq calleeBody.argumentCount (restArgVals.length + 1) ||
+                                        !typedArgsMatchV2 calleeTypedArgs calleeParamTys ||
+                                        !checkArgsMatchV2 calleeArgVals calleeParamTys then
+                                      .fault .unsupported
+                                    else if !entryRefsValidTb calleeMeta st1.mem 1 calleeParamTys calleeArgVals p.vtables ||
+                                        ((calleeMeta.implicitWrites ||
+                                            calleeParamTys.any (fun t =>
+                                              tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+                                            (tyListHasDynV2 calleeParamTys && vtablesHaveHeapHandleTb p.vtables)) &&
+                                          !spansPairwiseDisjoint
+                                            (tbEntryValueSpans calleeMeta st1.mem 1 calleeParamTys calleeArgVals p.vtables)) then
+                                      .fault .undefined
+                                    else
+                                      let calleeFid := st1.nextFrameId
+                                      match miriBeginFrame st1.tbState calleeFid with
+                                      | .err _ _ => .fault .undefined
+                                      | .ok tbBegin =>
+                                        let st2 := { st1 with nextFrameId := calleeFid + 1, tbState := tbBegin }
+                                        match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
+                                            1 calleeParamTys calleeArgVals calleeArgTags p.vtables with
+                                        | .error k => .fault k
+                                        | .ok (st3, retaggedArgTags) =>
+                                          let calleeTb : FrameTb := {
+                                            frameId := calleeFid
+                                            frame := {
+                                              defId := entry.callee, blockIdx := 0, stmtIdx := 0
+                                              locals := initLocalsLoop calleeBody calleeArgVals 0 calleeBody.locals
+                                              retDst? := Option.some dst, retTarget? := target
+                                            }
+                                            localTags := tbInitCallLocalTags calleeBody.argumentCount
+                                              retaggedArgTags 0 calleeBody.locals
+                                          }
+                                          .step { st3 with
+                                            frames := calleeTb ::
+                                              { f with
+                                                frame := { f.frame with locals := locals1 }
+                                                localTags := lTags1 } :: rest }
+                | _ => .fault .undefined
+            | _, _ => .fault .unsupported
 
 /-- Read local 0 (`_0`) for function return under Tree Borrows. -/
 noncomputable def tbReadRetLocal (st : StateTb) (retTy : MirTy) (f : FrameTb) :
@@ -1576,12 +1705,13 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
       | .error k => .fault k
       | .ok st2 =>
         let retMeta := lookupBodyTbMeta f.frame.defId progMeta.bodyMeta
-        if !entryRefsValidTb retMeta st2.mem 0 [retTy] [retVal] ||
-            !spansPairwiseDisjoint (tbEntryValueSpans retMeta st2.mem 0 [retTy] [retVal]) then
+        if !entryRefsValidTb retMeta st2.mem 0 [retTy] [retVal] p.vtables ||
+            !spansPairwiseDisjoint (tbEntryValueSpans retMeta st2.mem 0 [retTy] [retVal] p.vtables) then
           .fault .undefined
         else
           match tbReborrowVal st2 Option.none .default_ false retTy retVal retTag
-              (lookupLocalFacts 0 retMeta.localFacts) (lookupPointeeSize 0 retMeta.pointeeSizes) with
+              (lookupLocalFacts 0 retMeta.localFacts) (lookupPointeeSize 0 retMeta.pointeeSizes)
+              p.vtables with
           | .error k => .fault k
           | .ok (st2', retTag') =>
             match f.frame.retDst?, f.frame.retTarget?, activeFrameBody p caller.frame with
@@ -1596,6 +1726,7 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
                     match callerBb.terminator, retVal with
                     | .call _ _ _ _ _, _ => .ok retVal
                     | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
+                    | .vtableCall _ _ _ _ _ _, _ => .ok retVal
                     | _, _ => .error .unsupported
                   match resRes with
                   | .error k => .fault k
@@ -1619,7 +1750,7 @@ noncomputable def tbCoreRecvFacts (tmeta : TbTypeMeta) (args : List Operand)
   | .copy ⟨lid, []⟩ :: _ | .move ⟨lid, []⟩ :: _ => .ok (lookupLocalFacts lid tmeta.localFacts)
   | _ =>
     match typedArgs with
-    | (.ref _ (.slice _), _) :: _ | (.ref _ .str, _) :: _ =>
+    | (.ref _ (.slice _), _) :: _ | (.ref _ .str, _) :: _ | (.ref _ (.dynTrait _), _) :: _ =>
       if tmeta.localFacts.isEmpty then .ok { isFreeze := true } else .error .unsupported
     | _ => .ok { isFreeze := true }
 
@@ -1664,14 +1795,14 @@ noncomputable def evalTerminatorTb (tmeta : TbTypeMeta) (body : Body)
             if hasEscapingRodataPtr st2.callerMem st2.mem retTy retVal then
               .fault .unsupported
             else if !refsStayInCallerMem st2.callerMem retTy retVal ||
-                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] ||
+                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] body.vtables ||
                 !spansPairwiseDisjoint
-                  (tbEntryValueSpans tmeta st2.mem 0 [retTy] [retVal]) then
+                  (tbEntryValueSpans tmeta st2.mem 0 [retTy] [retVal] body.vtables) then
               .fault .undefined
             else
               match tbReborrowVal st2 Option.none .default_ false retTy retVal
                   retTag (lookupLocalFacts 0 tmeta.localFacts)
-                  (lookupPointeeSize 0 tmeta.pointeeSizes) with
+                  (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables with
               | .error k => .fault k
               | .ok _ =>
                 .done (.returned
@@ -1700,7 +1831,7 @@ noncomputable def evalTerminatorTb (tmeta : TbTypeMeta) (body : Body)
             | .ok recvFacts =>
             let (out, resTag, st2) :=
               execCoreCallTb tmeta dst.localId recvFacts st1 op typedArgs
-                argTags dstTy
+                argTags dstTy body.vtables
             match out with
             | .fault k => .fault k
             | .panicked =>

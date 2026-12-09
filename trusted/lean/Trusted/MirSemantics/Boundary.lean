@@ -944,7 +944,8 @@ noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
-    programRecTysAdmittedV2 p
+    !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
+    programRecTysAndVTablesAdmittedV2 p body
 
 /-- Static admission for external stub bodies under `mirProfileVersion = 3`. -/
 noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
@@ -956,7 +957,8 @@ noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
-    programRecTysAdmittedV2 p
+    !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
+    programRecTysAndVTablesAdmittedV2 p body
 
 /-- Unified body admission under Tree Borrows (`MirProfileV3Tb`). -/
 noncomputable def MirBodyAdmittedTb (p : Program) (body : Body) : Bool :=
@@ -1023,12 +1025,16 @@ noncomputable def ValidEntryArgsTbWith (entryMeta : TbTypeMeta)
   let tbEntryMem := entryMemoryForArgsV2 q.callerMem paramTys q.args
   validCallerMemory q.callerMem = true ∧
   checkArgsMatchV2 q.args paramTys = true ∧
-  entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args = true ∧
+  entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args body.vtables = true ∧
   ((entryMeta.implicitWrites ||
-      paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t)) = true →
+      paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+      (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb body.vtables)) = true →
     spansPairwiseDisjoint
-      (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args) = true) ∧
-  ownedTreeOkV2 tbEntryMem paramTys q.args = true
+      (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args body.vtables) = true) ∧
+  if !tyListHasDynV2 paramTys then
+    ownedTreeOkV2 tbEntryMem paramTys q.args = true
+  else
+    ownedTreeOkWithVTablesV2 body.vtables tbEntryMem paramTys q.args = true
 
 /-- Zero-meta entry domain predicate used by `MirProfileV3Tb`. -/
 noncomputable def ValidEntryArgsTb (body : Body) (q : Query) : Prop :=
