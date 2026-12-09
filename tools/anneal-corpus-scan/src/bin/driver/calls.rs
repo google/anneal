@@ -437,12 +437,21 @@ fn core_call_supported<'tcx>(
         "core::ptr::read"
         | "core::ptr::const_ptr::<impl *const T>::read"
         | "core::ptr::mut_ptr::<impl *mut T>::read"
+        | "core::ptr::read_unaligned"
+        | "core::ptr::const_ptr::<impl *const T>::read_unaligned"
+        | "core::ptr::mut_ptr::<impl *mut T>::read_unaligned"
         | "core::ptr::write"
         | "core::ptr::mut_ptr::<impl *mut T>::write"
+        | "core::ptr::write_unaligned"
+        | "core::ptr::mut_ptr::<impl *mut T>::write_unaligned"
         | "core::ptr::copy"
         | "core::ptr::const_ptr::<impl *const T>::copy_to"
         | "core::ptr::mut_ptr::<impl *mut T>::copy_to"
         | "core::ptr::mut_ptr::<impl *mut T>::copy_from"
+        | "core::ptr::copy_nonoverlapping"
+        | "core::ptr::const_ptr::<impl *const T>::copy_to_nonoverlapping"
+        | "core::ptr::mut_ptr::<impl *mut T>::copy_to_nonoverlapping"
+        | "core::ptr::mut_ptr::<impl *mut T>::copy_from_nonoverlapping"
         | "core::ptr::swap"
         | "core::ptr::mut_ptr::<impl *mut T>::swap" => {
             let pt = ta(0)?;
@@ -454,6 +463,27 @@ fn core_call_supported<'tcx>(
                 && (is_sized_no_ref(tcx, pt, 0)
                     || walker::is_const_plain_data(tcx, pt, &mut Vec::new(), 0)))
             .then_some((SC, true))
+        }
+        "core::ptr::const_ptr::<impl *const T>::is_null"
+        | "core::ptr::mut_ptr::<impl *mut T>::is_null" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let pt = ta(0)?;
+            let pt_ok = matches!(*pt.kind(), ty::Slice(_))
+                || tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
+            (pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
+                .then_some((SC, false))
+        }
+        "core::ptr::const_ptr::<impl *const T>::is_aligned"
+        | "core::ptr::mut_ptr::<impl *mut T>::is_aligned" => {
+            let pt = ta(0)?;
+            let sized = tcx
+                .layout_of(tenv.as_query_input(pt))
+                .is_ok_and(|l| !l.is_unsized() && usize::try_from(l.size.bytes()).is_ok());
+            (sized
+                && !classify::has_ty_blockers(tcx, Ty::new_imm_ptr(tcx, pt))
+                && (is_sized_no_ref(tcx, pt, 0)
+                    || walker::is_const_plain_data(tcx, pt, &mut Vec::new(), 0)))
+            .then_some((SC, false))
         }
         "core::ptr::const_ptr::<impl *const T>::cast"
         | "core::ptr::mut_ptr::<impl *mut T>::cast" => {

@@ -1733,8 +1733,63 @@ noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
               | false => .step { st2 with
                 frames := { f with frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1 } } :: rest }
     | _, _ => .fault .unsupported
-  | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _ =>
-    .fault .unsupported
+  | .intrinsicAssume cond =>
+    match evalOperandToSlotTb body.locals f.frame.locals f.localTags st cond with
+    | .error k => .fault k
+    | .ok (.bool, Option.none, _, _, _, _) => .fault .undefined
+    | .ok (.bool, Option.some (.bool true), _, locals1, lTags1, st1) =>
+      .step { st1 with
+        frames := { f with
+          frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1, locals := locals1 }
+          localTags := lTags1 } :: rest }
+    | .ok (.bool, Option.some (.bool false), _, _, _, _) => .fault .undefined
+    | .ok (_, _, _, _, _, _) => .fault .unsupported
+  | .intrinsicCopyNonoverlapping elem src dst count =>
+    match evalArgOperandsTb body.locals f.frame.locals f.localTags st [src, dst, count] with
+    | .error k => .fault k
+    | .ok ([(.rawPtr .shared sPt, .ptr srcPtr),
+            (.rawPtr .mut dPt, .ptr dstPtr),
+            (.int .isize false, .scalar countSv)],
+           [tSrc, tDst, _], locals1, lTags1, st1) =>
+      match layoutOfTyV2 elem with
+      | Option.none => .fault .unsupported
+      | Option.some lay =>
+        if !MirTy.beq elem sPt || !MirTy.beq elem dPt ||
+            countSv.signed || !countSv.wf || !IntWidth.beq countSv.width .isize then
+          .fault .unsupported
+        else
+          let countNat := (truncateBits .isize countSv.bits).toNat
+          match execPtrCopyNonoverlapping st1.mem elem srcPtr dstPtr countNat with
+          | .error k => .fault k
+          | .ok (_, mem2) =>
+            let totalBytes := countNat * lay.size
+            if Nat.beq totalBytes 0 then
+              .step { st1 with
+                mem := mem2
+                frames := { f with
+                  frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1, locals := locals1 }
+                  localTags := lTags1 } :: rest }
+            else
+              match tbAccessMem st1 srcPtr.allocId (tbExtractPtrTag? tSrc)
+                  srcPtr.offsetBytes.toNat totalBytes .read with
+              | .error k => .fault k
+              | .ok st2 =>
+                match tbAccessMem st2 dstPtr.allocId (tbExtractPtrTag? tDst)
+                    dstPtr.offsetBytes.toNat totalBytes .write with
+                | .error k => .fault k
+                | .ok st3 =>
+                  let tags3 :=
+                    match dstPtr.allocId with
+                    | Option.some dAid =>
+                      tbClearMemTagsRange dAid dstPtr.offsetBytes.toNat totalBytes st3.memTags
+                    | Option.none => st3.memTags
+                  .step { st3 with
+                    mem := mem2
+                    memTags := tags3
+                    frames := { f with
+                      frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1, locals := locals1 }
+                      localTags := lTags1 } :: rest }
+    | .ok (_, _, _, _, _) => .fault .unsupported
   | .unsupported => .fault .unsupported
 
 end Trusted.MirSemantics

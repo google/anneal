@@ -397,11 +397,13 @@ pub fn ok_arr_ref_struct<'a>(a: [WithRef<'a>; 2]) -> u8 { *a[0].0 }
 pub fn bad_nested_ref_field<'a>(r: NestedRef<'a>) -> u8 { **r.0 }
 pub fn bad_raw_ptr_ptr_field(p: RawPtrPtr) -> RawPtrPtr { p }
 pub fn bad_ref_vec_struct<'a>(r: RefVec<'a>) -> u8 { *r.0 }
-pub fn bad_mixed_struct<'a>(m: MixedStruct<'a>) -> u8 { *m.0 }
-pub fn bad_ref_struct_plus_raw_ptr<'a>(r: WithRef<'a>, p: *const u8) -> (*const u8, u8) { (p, *r.0) }
-pub fn bad_raw_struct_plus_ref<'a>(p: WithRawPtr, r: &'a u8) -> (*const u8, u8) { (p.0, *r) }
+pub fn ok_mixed_struct<'a>(m: MixedStruct<'a>) -> u8 { *m.0 }
+pub fn ok_ref_struct_plus_raw_ptr<'a>(r: WithRef<'a>, p: *const u8) -> (*const u8, u8) { (p, *r.0) }
+pub fn ok_raw_struct_plus_ref<'a>(p: WithRawPtr, r: &'a u8) -> (*const u8, u8) { (p.0, *r) }
 pub fn bad_ref_to_ref_struct<'a>(r: &'a WithRef<'a>) -> u8 { *r.0 }
-pub fn bad_mut_rec(a: MutA) -> MutA { a } pub fn bad_mixed(r: &u8, p: *const u8) -> (*const u8, u8) { (p, *r) }
+pub fn bad_mut_rec(a: MutA) -> MutA { a } pub fn ok_mixed(r: &u8, p: *const u8) -> (*const u8, u8) { (p, *r) }
+pub fn bad_box_ptr(b: Box<u8>, p: *const u8) -> (u8, *const u8) { (*b, p) }
+pub fn bad_ref_vec_ptr(v: &Vec<u8>, p: *const u8) -> (usize, *const u8) { (v.len(), p) }
 pub fn bad_nested_ref<'a>(x: &'a mut &'a u8) -> u8 { **x } pub fn bad_sig_nested_ref<'a>(y: &'a &'a u8) -> u8 { **y }
 pub fn bad_ret_nested_ref() -> &'static &'static u8 { const R: &u8 = &1; &R }
 pub fn bad_sig_tuple_nested_ref<'a>(t: (u8, &'a &'a u8)) -> u8 { **t.1 }
@@ -477,6 +479,10 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "ok_generic_raw_ptr_struct",
         "ok_arr_ref_struct",
         "ok_packed",
+        "ok_mixed",
+        "ok_mixed_struct",
+        "ok_ref_struct_plus_raw_ptr",
+        "ok_raw_struct_plus_ref",
     ] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
     }
@@ -524,12 +530,10 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
             "ty_nested_refs_ptrs_mixed_body",
             &[
                 "bad_vec_ptr",
+                "bad_box_ptr",
+                "bad_ref_vec_ptr",
                 "bad_deep_box_ptr",
                 "bad_opt_ref_ref",
-                "bad_mixed",
-                "bad_mixed_struct",
-                "bad_ref_struct_plus_raw_ptr",
-                "bad_raw_struct_plus_ref",
                 "bad_ref_to_ref_struct",
                 "bad_nested_ref",
                 "bad_sig_nested_ref",
@@ -1057,6 +1061,31 @@ pub unsafe fn ok_slice_from_raw_u8(p: *const u8) -> &'static [u8] { unsafe { fro
 pub unsafe fn ok_slice_from_raw_mut_u8(p: *mut u8) -> &'static mut [u8] { unsafe { from_raw_parts_mut(p, 1) } }
 pub fn ok_slice_as_ptr_u8(s: &[u8]) -> *const u8 { s.as_ptr() }
 pub fn ok_slice_as_mut_ptr_u8(s: &mut [u8]) -> *mut u8 { s.as_mut_ptr() }
+pub unsafe trait ZcSplitByteSlice: Sized {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self);
+}
+unsafe impl ZcSplitByteSlice for &mut [u8] {
+    #[inline]
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        let l_ptr = self.as_mut_ptr();
+        let r_ptr = unsafe { l_ptr.add(mid) };
+        let l_len = mid;
+        let r_len = unsafe { self.len().unchecked_sub(mid) };
+        unsafe { (from_raw_parts_mut(l_ptr, l_len), from_raw_parts_mut(r_ptr, r_len)) }
+    }
+}
+#[inline(always)]
+pub(crate) unsafe fn ok_zc_copy_unchecked(src: &[u8], dst: &mut [u8]) {
+    debug_assert!(src.len() <= dst.len());
+    unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), src.len()); }
+}
+pub unsafe fn ok_ptr_unaligned_and_predicates(src: *const u32, dst: *mut u32) -> (bool, bool) {
+    if !src.is_null() && dst.is_aligned() {
+        let v = unsafe { core::ptr::read_unaligned(src) };
+        unsafe { core::ptr::write_unaligned(dst, v) };
+    }
+    (src.is_null(), dst.is_aligned())
+}
 pub fn bad_slice_as_ptr_range(s: &[u8]) -> Range<*const u8> { s.as_ptr_range() } pub fn bad_nonnull_as_ptr(p: NonNull<u8>) -> *mut u8 { p.as_ptr() }
 pub fn bad_maybe_uninit_as_ptr(m: &MaybeUninit<u8>) -> *const u8 { m.as_ptr() } pub fn bad_vec_as_ptr(v: &Vec<u8>) -> *const u8 { v.as_ptr() }
 pub fn bad_ptr_dangling() -> *const u8 { dangling() } pub fn bad_atomic() -> AtomicUsize { AtomicUsize::new(0) }
@@ -1095,7 +1124,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let gen_wrap_callees = &get("ok_gen_wrap_calls").intra_crate_callees;
@@ -1107,6 +1136,15 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
             && gen_wrap_callees.iter().any(|c| c.contains("GenWrap") && c.ends_with("::clone")),
         "{gen_wrap_callees:?}"
     );
+    let zc_split = rep
+        .functions
+        .iter()
+        .find(|f| {
+            f.def_path.contains("ZcSplitByteSlice") && f.def_path.ends_with("::split_at_unchecked")
+        })
+        .expect("missing ZcSplitByteSlice::split_at_unchecked");
+    assert!(zc_split.direct_blockers.is_empty() && zc_split.direct_admissible, "{zc_split:?}");
+    assert!(get("ok_zc_copy_unchecked").direct_admissible);
     for ty_name in ["FmtEmpty", "FmtUnit", "FmtOrder"] {
         let dbg_fn = rep
             .functions

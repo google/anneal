@@ -1255,4 +1255,122 @@ theorem refute_step_v2_intrinsic_copy_nonoverlapping_elem_match :
      | _ => False) :=
   ⟨rfl, rfl, trivial⟩
 
+/-- Guard `tb_intrinsic_assume_false_ub`: `evalStatementTb` faults `.undefined`
+when `.intrinsicAssume` receives `false` or an uninitialized `bool`, and steps
+`stmtIdx` on `true`. -/
+theorem refute_tb_intrinsic_assume_false_ub :
+    let body : Body := {
+      argumentCount := 1
+      locals := [.unit, .bool]
+      basicBlocks := []
+    }
+    let st0 : StateTb := {
+      frames := []
+      nextFrameId := 2
+      nextTag := 1
+      tbState := { frames := [], allocTrees := [] }
+      memTags := []
+      allocRootTags := []
+      callerMem := ⟨[]⟩
+      mem := emptyMemory
+    }
+    let frameFalse : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 0, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none, .immediate (some (.bool false))]
+      }
+      localTags := [.none, .none]
+    }
+    let frameTrue : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 0, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none, .immediate (some (.bool true))]
+      }
+      localTags := [.none, .none]
+    }
+    let frameUninit : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 0, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none, .immediate none]
+      }
+      localTags := [.none, .none]
+    }
+    evalStatementTb { implicitWrites := true } body frameFalse [] st0
+        (.intrinsicAssume (.copy ⟨1, []⟩)) = .fault .undefined ∧
+    evalStatementTb { implicitWrites := true } body frameUninit [] st0
+        (.intrinsicAssume (.copy ⟨1, []⟩)) = .fault .undefined ∧
+    (match evalStatementTb { implicitWrites := true } body frameTrue [] st0
+        (.intrinsicAssume (.copy ⟨1, []⟩)) with
+     | .step s' =>
+       match s'.frames with
+       | [f'] => f'.frame.stmtIdx = 1
+       | _ => False
+     | _ => False) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `tb_intrinsic_copy_nonoverlapping_checks_tb_access`:
+`evalStatementTb` performs Tree Borrows `.read`/`.write` accesses on non-zero
+`.intrinsicCopyNonoverlapping` statements, faulting `.undefined` when a pointer
+carries no provenance tag while copying bytes cleanly when tags are valid. -/
+theorem refute_tb_intrinsic_copy_nonoverlapping_checks_tb_access :
+    let usizeTy : MirTy := .int .isize false
+    let body : Body := {
+      argumentCount := 3
+      locals := [.unit, .rawPtr .shared u8Ty, .rawPtr .mut u8Ty, usizeTy]
+      basicBlocks := []
+    }
+    let alloc1 : Allocation := {
+      allocId := 1, alignLog2 := 0, mutability := .mut
+      bytes := [.init 0x11 none, .init 0x22 none], live := true
+    }
+    let alloc2 : Allocation := {
+      allocId := 2, alignLog2 := 0, mutability := .mut
+      bytes := [.init 0 none, .init 0 none], live := true
+    }
+    let mem : MemoryState := { nextAllocId := 3, allocations := [alloc1, alloc2] }
+    let tb1 := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 2
+    let tb2 := miriInitAllocTree tb1 2 2 2
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 2
+      nextTag := 3
+      tbState := tb2
+      memTags := []
+      allocRootTags := [(1, 1), (2, 2)]
+      callerMem := ⟨[alloc1, alloc2]⟩
+      mem := mem
+    }
+    let baseFrame : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [
+        .immediate none,
+        .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+        .immediate (some (.ptr ⟨some 2, 0, .isize⟩)),
+        .immediate (some (v2UsizeVal 2))
+      ]
+    }
+    let fMissingDstTag : FrameTb := {
+      frameId := 1, frame := baseFrame
+      localTags := [.none, .ptrTag (some 1), .ptrTag none, .none]
+    }
+    let fValidTags : FrameTb := {
+      frameId := 1, frame := baseFrame
+      localTags := [.none, .ptrTag (some 1), .ptrTag (some 2), .none]
+    }
+    evalStatementTb { implicitWrites := true } body fMissingDstTag [] st
+        (.intrinsicCopyNonoverlapping u8Ty
+          (.copy ⟨1, []⟩) (.copy ⟨2, []⟩) (.copy ⟨3, []⟩)) = .fault .undefined ∧
+    (match evalStatementTb { implicitWrites := true } body fValidTags [] st
+        (.intrinsicCopyNonoverlapping u8Ty
+          (.copy ⟨1, []⟩) (.copy ⟨2, []⟩) (.copy ⟨3, []⟩)) with
+     | .step s' =>
+       match readBytes s'.mem ⟨2, 0⟩ 2 0 with
+       | .ok [.init 0x11 none, .init 0x22 none] => True
+       | _ => False
+     | _ => False) :=
+  ⟨rfl, trivial⟩
+
 end GuardMutation

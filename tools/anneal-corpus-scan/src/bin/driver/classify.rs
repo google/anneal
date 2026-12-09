@@ -462,14 +462,14 @@ const B_STR: &str = "ty_mut_str_bare_str_nonusize_range";
 /// Approximates `trusted/rustc-capture`'s type and layout admission gates
 /// (`is_supported_v2_local`, `is_owned_data`, `is_sized_no_ref`,
 /// `is_supported_v2_data`, `is_option_payload_supported_v2`,
-/// `has_ref_v2`/`has_raw_ptr_v2`, `struct_ty`, and `enum_tag_repr`), erring on
-/// the conservative side so unsupported MIR types are never miscounted as
-/// admitted.
+/// `has_heap_handle_tb`/`has_raw_ptr_tb`, `struct_ty`, and `enum_tag_repr`),
+/// erring on the conservative side so unsupported MIR types are never
+/// miscounted as admitted.
 struct TyClassifier<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     rec: &'a mut RawFunctionInput,
     visiting: Vec<DefId>,
-    has_ref: bool,
+    has_heap_handle: bool,
     has_raw_ptr: bool,
     is_sig: bool,
 }
@@ -554,7 +554,6 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                 }
             }
             ty::Ref(_, pt, m) => {
-                self.has_ref = true;
                 if ctx == TyCtx::PtrOrRefStructField {
                     match *pt.kind() {
                         ty::Str if m.is_mut() => blk(self.rec, B_STR),
@@ -659,7 +658,7 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             TyCtx::Local | TyCtx::Owned | TyCtx::Ref { .. } | TyCtx::SliceElem { raw: false }
         );
         if let Some(inner) = is_box_ty(self.tcx, t) {
-            self.has_ref = true;
+            self.has_heap_handle = true;
             if !handle_ctx {
                 blk(self.rec, if ctx == TyCtx::PtrOrRefStructField { B_STRUCT } else { B_MIXED });
             }
@@ -671,7 +670,7 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             return;
         }
         if let Some(inner) = is_vec_ty(self.tcx, t) {
-            self.has_ref = true;
+            self.has_heap_handle = true;
             if !handle_ctx {
                 blk(self.rec, if ctx == TyCtx::PtrOrRefStructField { B_STRUCT } else { B_MIXED });
             }
@@ -884,7 +883,7 @@ pub(super) fn has_ty_blockers<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         tcx,
         rec: &mut rec,
         visiting: Vec::new(),
-        has_ref: false,
+        has_heap_handle: false,
         has_raw_ptr: false,
         is_sig: true,
     };
@@ -902,7 +901,7 @@ pub(super) fn classify_body<'tcx>(
         tcx,
         rec,
         visiting: Vec::new(),
-        has_ref: false,
+        has_heap_handle: false,
         has_raw_ptr: false,
         is_sig: false,
     };
@@ -910,7 +909,7 @@ pub(super) fn classify_body<'tcx>(
         cls.visiting.clear();
         cls.is_sig = lid.as_usize() <= body.arg_count;
         if exempt.promoted_box.contains(&lid) {
-            cls.has_ref = true;
+            cls.has_heap_handle = true;
             if let ty::RawPtr(pt, _) = *decl.ty.kind() {
                 cls.check(pt, TyCtx::Ref { shared: true }, false, 1);
             }
@@ -922,7 +921,12 @@ pub(super) fn classify_body<'tcx>(
             }
         }
     }
-    if cls.has_ref && cls.has_raw_ptr {
+    // Profile v3 Tree Borrows (`MirProfileV3Tb` /
+    // `bodyMixesHeapHandleAndRawPtrTb`) admits mixed `&T`/`&mut T` +
+    // `*const T`/`*mut T` bodies while still refusing `Vec`/`Box` heap handles
+    // mixed with non-fake raw-pointer locals so heap-handle layout
+    // encapsulation is preserved.
+    if cls.has_heap_handle && cls.has_raw_ptr {
         blk(cls.rec, B_MIXED);
     }
     if body.coroutine.is_some() {

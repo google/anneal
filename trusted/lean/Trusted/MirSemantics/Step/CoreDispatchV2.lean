@@ -1737,6 +1737,17 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
         | .error k => (.fault k, .none, st2)
         | .ok st3 => (.ok oldVal st3.mem, oldTv, st3)
   | .ptrAdd _ _, _, t0 :: _
+  | .ptrOffset _ _, _, t0 :: _
+  | .ptrSub _ _, _, t0 :: _
+  | .ptrWrappingOffset _ _, _, t0 :: _
+  | .ptrWrappingAdd _ _, _, t0 :: _
+  | .ptrWrappingSub _ _, _, t0 :: _
+  | .ptrByteOffset _ _, _, t0 :: _
+  | .ptrByteAdd _ _, _, t0 :: _
+  | .ptrByteSub _ _, _, t0 :: _
+  | .ptrWrappingByteOffset _ _, _, t0 :: _
+  | .ptrWrappingByteAdd _ _, _, t0 :: _
+  | .ptrWrappingByteSub _ _, _, t0 :: _
   | .ptrSliceFromRawParts _ _, _, t0 :: _
   | .ptrCast _, _, t0 :: _
   | .nonNullNewUnchecked _, _, t0 :: _ => execPure t0

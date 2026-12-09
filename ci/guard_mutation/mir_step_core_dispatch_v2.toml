@@ -944,3 +944,33 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_manually_drop_guards"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_ptr_arith_preserves_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallTb preserves pointer provenance tags across pointer-arithmetic core calls (ptrOffset, ptrByteAdd, etc.)"
+anchor = """
+  | .ptrByteOffset _ _, _, t0 :: _
+  | .ptrByteAdd _ _, _, t0 :: _
+  | .ptrByteSub _ _, _, t0 :: _
+  | .ptrWrappingByteOffset _ _, _, t0 :: _
+  | .ptrWrappingByteAdd _ _, _, t0 :: _
+  | .ptrWrappingByteSub _ _, _, t0 :: _
+  | .ptrSliceFromRawParts _ _, _, t0 :: _
+  | .ptrCast _, _, t0 :: _
+  | .nonNullNewUnchecked _, _, t0 :: _ => execPure t0"""
+replacement = """
+  | .ptrByteOffset _ _, _, t0 :: _
+  | .ptrByteAdd _ _, _, t0 :: _
+  | .ptrByteSub _ _, _, t0 :: _
+  | .ptrWrappingByteOffset _ _, _, t0 :: _
+  | .ptrWrappingByteAdd _ _, _, t0 :: _
+  | .ptrWrappingByteSub _ _, _, t0 :: _
+  | .ptrSliceFromRawParts _ _, _, t0 :: _
+  | .ptrCast _, _, t0 :: _
+  | .nonNullNewUnchecked _, _, t0 :: _ => execPure .none"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_ptr_arith_preserves_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

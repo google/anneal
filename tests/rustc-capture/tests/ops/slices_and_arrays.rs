@@ -919,6 +919,115 @@ fn refuses_unsupported_slice_raw_parts_element_types_in_v3() {
     }
 }
 
+/// Verbatim `zerocopy` mixed reference + raw-pointer targets
+/// (`<&mut [u8] as SplitByteSlice>::split_at_unchecked` and
+/// `util::copy_unchecked` with `#[inline(always)]` + `debug_assert!`) and
+/// mixed pointer-arithmetic bodies (`byte_add` / `offset`) capture cleanly
+/// under `--experimental-tree-borrows --panic=abort`, while mixing `Vec`/`Box`
+/// heap handles with raw pointers stays fail-closed even in Profile v3.
+#[test]
+fn captures_verbatim_zerocopy_mixed_ref_raw_ptr_patterns_in_v3() {
+    let src = br#"
+pub unsafe trait SplitByteSlice: Sized {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self);
+}
+
+unsafe impl SplitByteSlice for &mut [u8] {
+    #[inline]
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        use core::slice::from_raw_parts_mut;
+        let l_ptr = self.as_mut_ptr();
+        let r_ptr = unsafe { l_ptr.add(mid) };
+        let l_len = mid;
+        let r_len = unsafe { self.len().unchecked_sub(mid) };
+        unsafe {
+            (
+                from_raw_parts_mut(l_ptr, l_len),
+                from_raw_parts_mut(r_ptr, r_len),
+            )
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) unsafe fn copy_unchecked(src: &[u8], dst: &mut [u8]) {
+    debug_assert!(src.len() <= dst.len());
+    unsafe {
+        core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), src.len());
+    }
+}
+
+pub unsafe fn mixed_ptr_byte_add_and_offset(s: &mut [u8], mid: usize) -> &mut [u8] {
+    let p = s.as_mut_ptr();
+    let q = unsafe { p.byte_add(mid) };
+    let r = unsafe { q.offset(0) };
+    unsafe { core::slice::from_raw_parts_mut(r, s.len().unchecked_sub(mid)) }
+}
+"#;
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args([
+            "--experimental-tree-borrows",
+            "--panic=abort",
+            "--select=<&mut [u8] as SplitByteSlice>::split_at_unchecked",
+            "--select=copy_unchecked",
+            "--select=mixed_ptr_byte_add_and_offset",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 3, "{manifest}");
+    let lean_path = cap.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    for needle in [
+        "CoreCallOp.sliceAsPtr",
+        "CoreCallOp.sliceAsMutPtr",
+        "CoreCallOp.sliceFromRawPartsMut",
+        "CoreCallOp.ptrAdd",
+        "CoreCallOp.ptrByteAdd",
+        "CoreCallOp.ptrOffset",
+        "CoreCallOp.ptrCopyNonoverlapping",
+        "CoreCallOp.panicAbort",
+    ] {
+        assert!(lean.contains(needle), "missing {needle} in:\n{lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+
+    // Profile v3 Tree Borrows must still refuse mixing `Vec`/`Box` heap
+    // handles with non-fake raw-pointer locals.
+    for (name, bad_src) in [
+        (
+            "vec-plus-raw-ptr",
+            "pub fn selected(v: Vec<u8>, p: *const u8) -> (usize, *const u8) { (v.len(), p) }\n",
+        ),
+        (
+            "box-plus-raw-ptr",
+            "pub fn selected(b: Box<u8>, p: *const u8) -> (u8, *const u8) { (*b, p) }\n",
+        ),
+    ] {
+        let bad_cap = Capture::new(bad_src.as_bytes());
+        let bad_out = bad_cap
+            .command()
+            .args([
+                "--experimental-tree-borrows",
+                "--panic=abort",
+                "--select=selected",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let failure = status(&bad_out);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains("mixes Vec/Box heap-handle and raw-pointer locals"),
+            "{name}: {failure}"
+        );
+    }
+}
+
 #[test]
 fn profile_v2_captures_subslice_projections() {
     let src = br#"

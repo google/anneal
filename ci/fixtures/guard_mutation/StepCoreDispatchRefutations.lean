@@ -628,4 +628,24 @@ theorem refute_step_v2_manually_drop_guards :
       .error .undefined :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guard `tb_ptr_arith_preserves_tag`: pure provenance-preserving pointer
+arithmetic (`ptrOffset`, `ptrByteAdd`, etc.) preserves the input pointer's
+Tree Borrows provenance tag in `execCoreCallTb`. -/
+theorem refute_tb_ptr_arith_preserves_tag :
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.ptrByteAdd .mut (.int .i8 false))
+        [(.rawPtr .mut (.int .i8 false), .ptr ⟨some 1, 0, .isize⟩),
+         (.int .isize false, .scalar ⟨.isize, false, BitVec.ofNat 128 1⟩)]
+        [.ptrTag (some 1), .none] (.rawPtr .mut (.int .i8 false)) with
+     | (.ok (.ptr p) _, .ptrTag (some 1), _) => Nat.beq p.offsetBytes.toNat 1
+     | _ => false) = true ∧
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.ptrOffset .mut (.int .i8 false))
+        [(.rawPtr .mut (.int .i8 false), .ptr ⟨some 1, 0, .isize⟩),
+         (.int .isize true, .scalar ⟨.isize, true, BitVec.ofNat 128 1⟩)]
+        [.ptrTag (some 1), .none] (.rawPtr .mut (.int .i8 false)) with
+     | (.ok (.ptr p) _, .ptrTag (some 1), _) => Nat.beq p.offsetBytes.toNat 1
+     | _ => false) = true :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation
