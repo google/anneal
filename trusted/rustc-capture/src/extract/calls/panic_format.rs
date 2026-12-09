@@ -24,20 +24,20 @@ use super::{
     is_core_option,
 };
 
-pub(in crate::extract) struct PanicFormatErasure {
-    pub(in crate::extract) erased_blocks: Vec<bool>,
-    pub(in crate::extract) erased_locals: Vec<bool>,
+pub(crate) struct PanicFormatErasure {
+    pub(crate) erased_blocks: Vec<bool>,
+    pub(crate) erased_locals: Vec<bool>,
     /// For each erased block, the `CoreCallOp::PanicAbort` terminator it
     /// lowers to instead of `Terminator::Unsupported` (see
     /// [`compute_panic_abort_lowering`]).
-    pub(in crate::extract) abort_terminators: Vec<Option<ir::Terminator>>,
+    pub(crate) abort_terminators: Vec<Option<ir::Terminator>>,
     /// Erased locals that are the `!` destination of some terminator in
     /// `abort_terminators`; they keep type `!` rather than `()`.
-    pub(in crate::extract) never_locals: Vec<bool>,
+    pub(crate) never_locals: Vec<bool>,
 }
 
 impl PanicFormatErasure {
-    pub(in crate::extract) fn is_erased_storage_stmt(&self, kind: &mir::StatementKind<'_>) -> bool {
+    pub(crate) fn is_erased_storage_stmt(&self, kind: &mir::StatementKind<'_>) -> bool {
         matches!(
             kind,
             mir::StatementKind::StorageLive(l) | mir::StatementKind::StorageDead(l)
@@ -191,7 +191,7 @@ fn is_erased_panic_format_stmt<'tcx>(
 /// `eval_required_consts`, `check_call_source`, and
 /// `ctfe::check_diverging_call_no_location` still enforce compile-time constant
 /// validity, `CallSource::Use` rejection, and `Location` hygiene.
-pub(in crate::extract) fn compute_panic_format_erasure<'tcx>(
+pub(crate) fn compute_panic_format_erasure<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     body: &mir::Body<'tcx>,

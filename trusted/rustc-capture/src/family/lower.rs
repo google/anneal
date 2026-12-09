@@ -60,8 +60,8 @@ use crate::{
     capture::{finalize_session_ctfe_audit, verify_session_crate_admission},
     ctfe,
     extract::{
-        mentions_core_atomic, ty as extract_any_closed_ty,
-        ty_nested as extract_any_closed_nested_ty,
+        compute_panic_format_erasure, mentions_core_atomic, ty as extract_any_closed_ty,
+        ty_nested as extract_any_closed_nested_ty, validate_dead_cleanup_blocks,
     },
     ir::{self, ConstLit, IntTy, IntWidth, StructTy},
     mir_shared::{
@@ -123,6 +123,7 @@ struct LoweringCtx<'tcx> {
     mem_replace_tys: Vec<FamilyTy>,
     address_of_base_tys: Vec<FamilyTy>,
     visiting_adt_tys: Vec<ty::Ty<'tcx>>,
+    erased_cleanup_blocks: Option<Vec<bool>>,
 }
 
 impl<'tcx> LoweringCtx<'tcx> {
@@ -207,6 +208,7 @@ impl<'tcx> LoweringCtx<'tcx> {
             mem_replace_tys: Vec::new(),
             address_of_base_tys: Vec::new(),
             visiting_adt_tys: Vec::new(),
+            erased_cleanup_blocks: None,
         })
     }
 
@@ -217,9 +219,10 @@ impl<'tcx> LoweringCtx<'tcx> {
     }
 
     /// Lower a top-level local, argument, return, `Drop`, `size_of`, or
-    /// predicate type, admitting a top-level closed `core::ptr::NonNull<T>`
-    /// (matching concrete `extract::types::ty`) while refusing `NonNull<T>`
-    /// in every nested position via [`Self::lower_nested_ty`].
+    /// predicate type, admitting a top-level (closed or open)
+    /// `core::ptr::NonNull<T>` (matching concrete `extract::types::ty`) while
+    /// refusing `NonNull<T>` in every nested position via
+    /// [`Self::lower_nested_ty`].
     fn lower_ty(&mut self, raw: ty::Ty<'tcx>) -> Result<FamilyTy, String> {
         self.lower_ty_inner(raw, true)
     }
@@ -285,7 +288,29 @@ impl<'tcx> LoweringCtx<'tcx> {
                 }
                 Ok(FamilyTy::Tuple(fields))
             }
-            ty::Adt(adt, args) => self.lower_generic_adt(t, adt, args),
+            ty::Adt(adt, args) => {
+                if is_nonnull_ptr_ty(self.tcx, t) {
+                    if !allow_top_level_non_null {
+                        return Err(format!(
+                            "nested `core::ptr::NonNull` type `{t:?}` is unsupported in family \
+                             capture"
+                        ));
+                    }
+                    let Some(pointee) =
+                        args.first().and_then(|a| a.as_type()).filter(|_| args.len() == 1)
+                    else {
+                        return Err(format!("unsupported NonNull type arguments: {t:?}"));
+                    };
+                    if !adt.repr().transparent() {
+                        return Err(format!("NonNull is not #[repr(transparent)]: {t:?}"));
+                    }
+                    return Ok(FamilyTy::RawPtr {
+                        mutability: ir::Mutability::Mut,
+                        pointee: Box::new(self.lower_nested_ty(pointee)?),
+                    });
+                }
+                self.lower_generic_adt(t, adt, args)
+            }
             _ => Err(format!(
                 "unsupported generic type `{t:?}` in family lowering of `{}`",
                 self.def_path
@@ -420,8 +445,8 @@ impl<'tcx> LoweringCtx<'tcx> {
                             param_def.name
                         )
                     })?;
-                    let (len, kind) = self.lower_const_generic_arg(ct, expected_kind)?;
-                    arg_templates.push(FamilyGenericArg::Const(len, kind));
+                    let (fconst, kind) = self.lower_const_generic_arg(ct, expected_kind)?;
+                    arg_templates.push(FamilyGenericArg::Const(fconst, kind));
                 }
                 #[allow(unreachable_patterns)]
                 other => {
@@ -432,64 +457,13 @@ impl<'tcx> LoweringCtx<'tcx> {
             }
         }
 
-        // Fail closed on phantom or unused generic parameters (including unused
-        // const generics such as `struct Tagged<T, const N: usize>(pub T)`),
-        // whose distinct nominal instantiations would otherwise carry identical
-        // lowered field lists.
-        let identity_args = ty::GenericArgs::identity_for_item(self.tcx, adt.did());
-        let adt_env = TypingEnv::non_body_analysis(self.tcx, adt.did());
-        let mut used_type_params = BTreeSet::new();
-        let mut used_const_params = BTreeSet::new();
-        for field in adt.non_enum_variant().fields.iter() {
-            let field_ty = self
-                .tcx
-                .try_normalize_erasing_regions(adt_env, field.ty(self.tcx, identity_args))
-                .map_err(|_| format!("unnormalizable field in generic struct `{raw_ty:?}`"))?;
-            for arg in field_ty.walk() {
-                match arg.kind() {
-                    ty::GenericArgKind::Type(t) => {
-                        if let ty::Param(p) = t.kind() {
-                            used_type_params.insert(p.index);
-                        }
-                    }
-                    ty::GenericArgKind::Const(c) => {
-                        if let ty::ConstKind::Param(p) = c.kind() {
-                            used_const_params.insert(p.index);
-                        }
-                    }
-                    ty::GenericArgKind::Lifetime(_) => {}
-                    #[allow(unreachable_patterns)]
-                    other => {
-                        return Err(format!(
-                            "unsupported generic argument `{other:?}` in field of `{raw_ty:?}`"
-                        ));
-                    }
-                }
-            }
-        }
-        for param in &adt_params {
-            match param.kind {
-                ty::GenericParamDefKind::Type { .. }
-                    if !used_type_params.contains(&param.index) =>
-                {
-                    return Err(format!(
-                        "generic struct `{raw_ty:?}` has unused type parameter `{}` \
-                         (unsupported in family capture)",
-                        param.name
-                    ));
-                }
-                ty::GenericParamDefKind::Const { .. }
-                    if !used_const_params.contains(&param.index) =>
-                {
-                    return Err(format!(
-                        "generic struct `{raw_ty:?}` has unused const parameter `{}` \
-                         (unsupported in family capture)",
-                        param.name
-                    ));
-                }
-                _ => {}
-            }
-        }
+        // Every generic type and const parameter of `adt` is captured in
+        // `arg_templates` above, included in `LayoutSlot` deduplication, and
+        // hashed into `local_adt_instance_key` during
+        // `extract_closed_gen_args`, so unused/marker parameters (such as
+        // `Tagged<T, const N: usize>` or `Flagged<T, const B: bool>`) receive
+        // distinct nominal `StructLayout.id`s matching concrete capture
+        // verbatim.
 
         self.visiting_adt_tys.push(raw_ty);
         let res = (|| {
@@ -607,7 +581,7 @@ impl<'tcx> LoweringCtx<'tcx> {
         &self,
         ct: ty::Const<'tcx>,
         expected_kind: ConstParamKind,
-    ) -> Result<(FamilyArrayLen, ConstParamKind), String> {
+    ) -> Result<(FamilyConst, ConstParamKind), String> {
         let ct = self
             .tcx
             .try_normalize_erasing_regions(self.typing_env, ty::Unnormalized::new(ct))
@@ -624,23 +598,25 @@ impl<'tcx> LoweringCtx<'tcx> {
                         p.name
                     ));
                 }
-                Ok((FamilyArrayLen::ConstParam(slot), kind))
+                Ok((FamilyConst::ConstParam { slot, kind }, kind))
             }
             _ => {
-                let usize_kind =
-                    ConstParamKind::Int(IntTy { width: IntWidth::Isize, signed: false });
-                if expected_kind != usize_kind {
+                if ct.has_non_region_param() {
                     return Err(format!(
-                        "non-usize concrete const generic arg `{ct:?}` of kind \
-                         `{expected_kind:?}` is unsupported in family capture"
+                        "unevaluated generic const generic arg `{ct:?}` is unsupported in family \
+                         capture"
                     ));
                 }
-                let len = ct
-                    .try_to_target_usize(self.tcx)
-                    .ok_or_else(|| format!("unevaluated const generic arg `{ct:?}`"))?;
-                let len_usize = usize::try_from(len)
-                    .map_err(|_| format!("const generic arg {len} overflows usize"))?;
-                Ok((FamilyArrayLen::Concrete(len_usize), usize_kind))
+                if let ty::ConstKind::Value(cv) = ct.kind()
+                    && !matches!(*cv.valtree, ty::ValTreeKind::Leaf(_))
+                {
+                    return Err(format!(
+                        "non-scalar const generic arg `{ct:?}` is unsupported in family capture"
+                    ));
+                }
+                let val = extract_const_val(self.tcx, ct, expected_kind)?;
+                let lit = expected_kind.encode_const_lit(val)?;
+                Ok((FamilyConst::Concrete(lit), expected_kind))
             }
         }
     }
@@ -1029,7 +1005,11 @@ impl<'tcx> LoweringCtx<'tcx> {
                     expected: *expected,
                     msg: translate_assert_msg(msg)?,
                     target: target.as_u32(),
-                    unwind: translate_unwind(*unwind, "assert")?,
+                    unwind: translate_unwind(
+                        *unwind,
+                        "assert",
+                        self.erased_cleanup_blocks.as_deref(),
+                    )?,
                 }
             }
             mir::TerminatorKind::Drop {
@@ -1046,7 +1026,8 @@ impl<'tcx> LoweringCtx<'tcx> {
                 if !dropped.projection.is_empty() {
                     return Err("projected Drop place is unsupported in family capture".into());
                 }
-                let unwind_ir = translate_unwind(*unwind, "drop")?;
+                let unwind_ir =
+                    translate_unwind(*unwind, "drop", self.erased_cleanup_blocks.as_deref())?;
                 let dropped_ty = self.normalize_ty(dropped.ty(local_decls, self.tcx).ty)?;
                 // Retain Drop on parameter-mentioning places, validating
                 // structural support (refusing custom Drop/ManuallyDrop).
@@ -1108,7 +1089,8 @@ impl<'tcx> LoweringCtx<'tcx> {
                         && destination.projection.is_empty()
                         && local_decls[destination.local].ty.is_never()
                         && args.len() == 1
-                        && let Ok(uw) = translate_unwind(*unwind, "call")
+                        && let Ok(uw) =
+                            translate_unwind(*unwind, "call", self.erased_cleanup_blocks.as_deref())
                         && let mir::Operand::Constant(func_const) = func
                         && matches!(
                             func_const.const_,
@@ -1185,7 +1167,8 @@ impl<'tcx> LoweringCtx<'tcx> {
                 for arg in args.iter() {
                     lowered_args.push(self.lower_operand(local_decls, &arg.node)?);
                 }
-                let unwind_ir = translate_unwind(*unwind, "call")?;
+                let unwind_ir =
+                    translate_unwind(*unwind, "call", self.erased_cleanup_blocks.as_deref())?;
 
                 if let Some(core_path) = core_or_alloc_def_path(self.tcx, callee_did) {
                     if !destination.projection.is_empty() {
@@ -1476,11 +1459,20 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
             canonical_def_path(tcx, def_id)
         ));
     }
-    if let Some((bb, _)) = body.basic_blocks.iter_enumerated().find(|(_, data)| data.is_cleanup) {
-        return Err(format!("cleanup block {bb:?} is unsupported in family capture"));
-    }
-    let erased_blocks = vec![false; body.basic_blocks.len()];
-    check_nested_mut_ref_copies(&body, &erased_blocks)?;
+    let elide_dead_cleanup_blocks = tcx.sess.panic_strategy() == PanicStrategy::Abort;
+    let erased_cleanup_blocks = if elide_dead_cleanup_blocks {
+        Some(validate_dead_cleanup_blocks(&body.basic_blocks)?)
+    } else {
+        if let Some((bb, _)) = body.basic_blocks.iter_enumerated().find(|(_, data)| data.is_cleanup)
+        {
+            return Err(format!("cleanup block {bb:?} is unsupported in family capture"));
+        }
+        None
+    };
+    let typing_env = TypingEnv::non_body_analysis(tcx, def_id);
+    let panic_erasure =
+        compute_panic_format_erasure(tcx, typing_env, &body, erased_cleanup_blocks.as_deref())?;
+    check_nested_mut_ref_copies(&body, &panic_erasure.erased_blocks)?;
 
     // Fail closed on generic const assertions / generic required_consts.
     let Some(req_consts) = body.required_consts.as_deref() else {
@@ -1505,22 +1497,42 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
     }
 
     let mut ctx = LoweringCtx::new(tcx, local)?;
+    ctx.erased_cleanup_blocks = erased_cleanup_blocks;
 
     let local_tys = body
         .local_decls
         .iter_enumerated()
-        .map(|(_, decl)| ctx.lower_ty(decl.ty))
+        .map(|(local, decl)| {
+            let idx = local.as_usize();
+            if panic_erasure.never_locals[idx] {
+                Ok(FamilyTy::Concrete(ir::Ty::Never))
+            } else if panic_erasure.erased_locals[idx] {
+                Ok(FamilyTy::Concrete(ir::Ty::Unit))
+            } else {
+                ctx.lower_ty(decl.ty)
+            }
+        })
         .collect::<Result<Vec<_>, _>>()?;
 
     let blocks = body
         .basic_blocks
         .iter_enumerated()
         .map(|(bb, data)| {
+            if panic_erasure.erased_blocks[bb.as_usize()] {
+                let terminator = match &panic_erasure.abort_terminators[bb.as_usize()] {
+                    Some(abort) => family_terminator_from_panic_abort(abort)?,
+                    None => FamilyTerminator::Unsupported,
+                };
+                return Ok(FamilyBlock { statements: Vec::new(), terminator });
+            }
             let statements = data
                 .statements
                 .iter()
                 .enumerate()
                 .map(|(idx, stmt)| {
+                    if panic_erasure.is_erased_storage_stmt(&stmt.kind) {
+                        return Ok(FamilyStatement::Nop);
+                    }
                     ctx.lower_statement(&body.local_decls, &stmt.kind)
                         .map_err(|err| format!("{bb:?} stmt {idx}: {err}"))
                 })
@@ -1558,6 +1570,7 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
         mem_replace_tys: Vec::new(),
         address_of_base_tys: Vec::new(),
         visiting_adt_tys: Vec::new(),
+        erased_cleanup_blocks: None,
     };
     let hypotheses = classify_predicates(
         tcx,
@@ -1938,8 +1951,22 @@ pub fn extract_closed_gen_args<'tcx>(
     }
     let mir_body = mir_steal.borrow();
     let non_body_env = TypingEnv::non_body_analysis(tcx, def_id);
+    let erased_cleanup_blocks = if tcx.sess.panic_strategy() == PanicStrategy::Abort {
+        Some(validate_dead_cleanup_blocks(&mir_body.basic_blocks)?)
+    } else {
+        None
+    };
+    let mir_panic_erasure = compute_panic_format_erasure(
+        tcx,
+        non_body_env,
+        &mir_body,
+        erased_cleanup_blocks.as_deref(),
+    )?;
     let mut mir_drop_tys = Vec::new();
-    for data in mir_body.basic_blocks.iter() {
+    for (bb, data) in mir_body.basic_blocks.iter_enumerated() {
+        if mir_panic_erasure.erased_blocks[bb.as_usize()] {
+            continue;
+        }
         if let Some(term) = &data.terminator
             && let mir::TerminatorKind::Drop { place, .. } = &term.kind
         {
@@ -2177,11 +2204,46 @@ fn build_adt_args_from_family_schema<'tcx>(
             FamilyGenericArg::Type(fty) => {
                 args.push(reconstruct_rustc_ty(tcx, schema, inst_consts, parent_args, fty)?.into())
             }
-            FamilyGenericArg::Const(len, kind) => {
-                let ct = match len {
-                    FamilyArrayLen::Concrete(n) => ty::Const::from_target_usize(tcx, *n as u64),
-                    FamilyArrayLen::ConstParam(slot) => {
-                        let _ = kind;
+            FamilyGenericArg::Const(fconst, kind) => {
+                let ct = match fconst {
+                    FamilyConst::Concrete(lit) => {
+                        let ConstLit::Scalar { bits } = *lit else {
+                            return Err(format!(
+                                "non-scalar concrete const arg `{lit:?}` in layout reconstruction"
+                            ));
+                        };
+                        let const_ty = reconstruct_ir_ty(tcx, &kind.to_ir_ty())?;
+                        let mono_env = TypingEnv::fully_monomorphized();
+                        let layout =
+                            tcx.layout_of(mono_env.as_query_input(const_ty)).map_err(|err| {
+                                format!(
+                                    "failed to compute const arg layout for `{const_ty:?}`: {err}"
+                                )
+                            })?;
+                        if layout.size.truncate(bits) != bits {
+                            return Err(format!(
+                                "const arg bits {bits:#x} exceed `{const_ty:?}` width"
+                            ));
+                        }
+                        if matches!(kind, ConstParamKind::Bool) && bits > 1 {
+                            return Err(format!("boolean const arg bits {bits} out of range"));
+                        }
+                        if matches!(kind, ConstParamKind::Char)
+                            && u32::try_from(bits).ok().and_then(char::from_u32).is_none()
+                        {
+                            return Err(format!(
+                                "char const arg bits {bits} is not a valid Unicode scalar"
+                            ));
+                        }
+                        ty::Const::from_bits(tcx, bits, mono_env, const_ty)
+                    }
+                    FamilyConst::ConstParam { slot, kind: param_kind } => {
+                        if param_kind != kind {
+                            return Err(format!(
+                                "const slot {slot} kind `{param_kind:?}` disagrees with ADT \
+                                 parameter kind `{kind:?}` during layout reconstruction"
+                            ));
+                        }
                         let decl = schema.consts.get(*slot).ok_or_else(|| {
                             format!("const slot {slot} out of bounds during layout reconstruction")
                         })?;
@@ -3583,7 +3645,48 @@ fn ir_mutability(m: AstMutability) -> Result<ir::Mutability, String> {
     }
 }
 
-fn translate_unwind(unwind: mir::UnwindAction, what: &str) -> Result<ir::UnwindAction, String> {
+fn family_terminator_from_panic_abort(term: &ir::Terminator) -> Result<FamilyTerminator, String> {
+    let ir::Terminator::CoreCall {
+        op: ir::CoreCallOp::PanicAbort,
+        args,
+        dst,
+        target: None,
+        unwind,
+    } = term
+    else {
+        return Err(format!("unexpected erased abort terminator `{term:?}` in family capture"));
+    };
+    if !dst.projection.is_empty() {
+        return Err("projected destination on erased PanicAbort is unsupported".into());
+    }
+    let mut fam_args = Vec::with_capacity(args.len());
+    for arg in args {
+        match arg {
+            ir::Operand::Constant { ty, lit } => fam_args.push(FamilyOperand::Constant {
+                ty: FamilyTy::Concrete(ty.clone()),
+                val: FamilyConst::Concrete(lit.clone()),
+            }),
+            other => {
+                return Err(format!(
+                    "unexpected operand `{other:?}` on erased PanicAbort in family capture"
+                ));
+            }
+        }
+    }
+    Ok(FamilyTerminator::CoreCall {
+        op: FamilyCoreCallOp::PanicAbort,
+        args: fam_args,
+        dst: FamilyPlace { local: dst.local, projection: Vec::new() },
+        target: None,
+        unwind: *unwind,
+    })
+}
+
+fn translate_unwind(
+    unwind: mir::UnwindAction,
+    what: &str,
+    erased_cleanup_blocks: Option<&[bool]>,
+) -> Result<ir::UnwindAction, String> {
     match unwind {
         mir::UnwindAction::Continue => Ok(ir::UnwindAction::Continue),
         mir::UnwindAction::Unreachable => Ok(ir::UnwindAction::Unreachable),
@@ -3600,8 +3703,14 @@ fn translate_unwind(unwind: mir::UnwindAction, what: &str) -> Result<ir::UnwindA
                 }
             },
         }),
-        mir::UnwindAction::Cleanup(_) => {
-            Err(format!("cleanup unwinds on {what} are unsupported in family capture"))
+        mir::UnwindAction::Cleanup(target) => {
+            if erased_cleanup_blocks
+                .is_some_and(|blocks| blocks.get(target.as_usize()).copied().unwrap_or(false))
+            {
+                Ok(ir::UnwindAction::Unreachable)
+            } else {
+                Err(format!("cleanup unwinds on {what} are unsupported in family capture"))
+            }
         }
         #[allow(unreachable_patterns)]
         other => Err(format!("unsupported unwind action `{other:?}` on {what} in family capture")),
@@ -3988,9 +4097,12 @@ pub fn unsize_nn<T>(x: NonNull<[u8; 2]>, _y: *const T) -> NonNull<[u8]> {
                 Ok(tcx.types.i32)
             );
 
-            let cleanup_err =
-                translate_unwind(mir::UnwindAction::Cleanup(mir::BasicBlock::from_u32(0)), "call")
-                    .expect_err("cleanup unwind must fail closed");
+            let cleanup_err = translate_unwind(
+                mir::UnwindAction::Cleanup(mir::BasicBlock::from_u32(0)),
+                "call",
+                None,
+            )
+            .expect_err("cleanup unwind must fail closed");
             assert!(cleanup_err.contains("cleanup unwinds"), "unexpected error: {cleanup_err}");
 
             let cast_err = translate_cast_kind(mir::CastKind::IntToFloat)
@@ -4124,6 +4236,162 @@ pub fn poly<T>(p: Poly<u8>, y: *const T) -> *const T {
                 .expect("find Poly<u8> local");
             // The expansion cap stops the walk, which then fails closed.
             assert!(mentions_core_atomic(tcx, poly_ty));
+        });
+    }
+
+    #[test]
+    fn open_nested_non_null_in_family_ty_fails_closed() {
+        let src = r#"
+use std::ptr::NonNull;
+pub fn open_nn<T>(x: NonNull<T>, r: &NonNull<T>) -> NonNull<T> {
+    let _ = r;
+    x
+}
+pub fn nested_nn_nn<T>(x: NonNull<NonNull<T>>) -> NonNull<NonNull<T>> {
+    x
+}
+"#;
+        run_unit_tcx("open_nested_non_null_family_test", src, |tcx| {
+            let helper = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == "open_nn")
+                .expect("find open_nn");
+            let mut ctx = LoweringCtx::new(tcx, helper).expect("init LoweringCtx");
+            let mir_body = tcx.mir_drops_elaborated_and_const_checked(helper).borrow();
+            let top_nn = mir_body.local_decls[mir::Local::from_u32(1)].ty;
+            assert!(
+                matches!(
+                    ctx.lower_ty(top_nn).expect("top-level open NonNull<T> must lower"),
+                    FamilyTy::RawPtr { mutability: ir::Mutability::Mut, .. }
+                ),
+                "top-level open NonNull<T> must lower to *mut T"
+            );
+            let ref_nn_ty = mir_body.local_decls[mir::Local::from_u32(2)].ty;
+            let err = ctx
+                .lower_ty(ref_nn_ty)
+                .expect_err("nested open NonNull<T> behind reference must fail closed");
+            assert!(err.contains("nested `core::ptr::NonNull`"), "unexpected error: {err}");
+
+            let nested_fn = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == "nested_nn_nn")
+                .expect("find nested_nn_nn");
+            let mut nested_ctx = LoweringCtx::new(tcx, nested_fn).expect("init LoweringCtx");
+            let nested_body = tcx.mir_drops_elaborated_and_const_checked(nested_fn).borrow();
+            let nn_nn_ty = nested_body.local_decls[mir::Local::from_u32(1)].ty;
+            let err =
+                nested_ctx.lower_ty(nn_nn_ty).expect_err("NonNull<NonNull<T>> must fail closed");
+            assert!(err.contains("nested `core::ptr::NonNull`"), "unexpected error: {err}");
+        });
+    }
+
+    #[test]
+    fn non_scalar_const_arg_in_family_fails_closed() {
+        let src = "pub fn helper<T>(x: T) -> T { x }\n";
+        run_unit_tcx("non_scalar_const_arg_family_test", src, |tcx| {
+            let helper = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == "helper")
+                .expect("find helper");
+            let ctx = LoweringCtx::new(tcx, helper).expect("init LoweringCtx");
+            let branch = ty::ValTree::from_branches(tcx, []);
+            let non_scalar = ty::Const::new_value(tcx, branch, tcx.types.unit);
+            let err = ctx
+                .lower_const_generic_arg(
+                    non_scalar,
+                    ConstParamKind::Int(IntTy { width: IntWidth::Isize, signed: false }),
+                )
+                .expect_err("non-scalar const generic arg must fail closed");
+            assert!(
+                err.contains("non-scalar const generic arg"),
+                "unexpected non-scalar const error: {err}"
+            );
+        });
+    }
+
+    #[test]
+    fn cleanup_unwind_edge_requires_erased_target_in_family() {
+        let bb0 = mir::BasicBlock::from_u32(0);
+        let bb1 = mir::BasicBlock::from_u32(1);
+        assert_eq!(
+            translate_unwind(mir::UnwindAction::Cleanup(bb1), "drop", Some(&[false, true])),
+            Ok(ir::UnwindAction::Unreachable)
+        );
+        let err = translate_unwind(mir::UnwindAction::Cleanup(bb0), "drop", Some(&[false, true]))
+            .expect_err("cleanup unwind targeting non-erased block must fail closed");
+        assert!(err.contains("cleanup unwinds"), "unexpected error: {err}");
+        let err = translate_unwind(mir::UnwindAction::Cleanup(bb1), "drop", None)
+            .expect_err("cleanup unwind without erased cleanup map must fail closed");
+        assert!(err.contains("cleanup unwinds"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn unwind_cleanup_block_in_family_fails_closed() {
+        let _guard = TEST_COMPILER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        static USING_INTERNAL_FEATURES: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        let src = r#"
+pub fn drop_two_boxes<T>(x: Box<T>, y: Box<T>) -> Box<T> {
+    let _ = y;
+    x
+}
+"#;
+        let sysroot = test_explicit_sysroot();
+        let mut opts = rustc_session::config::Options::default();
+        opts.sysroot.explicit = Some(sysroot.clone());
+        opts.sysroot.default = sysroot;
+        opts.crate_types = vec![rustc_session::config::CrateType::Rlib];
+        opts.cg.opt_level = "0".to_owned();
+        opts.debug_assertions = false;
+        opts.cg.debug_assertions = Some(false);
+        opts.cg.overflow_checks = Some(false);
+        opts.cg.panic = Some(PanicStrategy::Unwind);
+        opts.unstable_opts.mir_preserve_ub = true;
+        opts.unstable_opts.mir_opt_level = Some(0);
+        opts.unstable_opts.allow_features = Some(Vec::new());
+        crate::ctfe::clear_staged_session_declared_env();
+        let config = rustc_interface::Config {
+            opts,
+            crate_cfg: Vec::new(),
+            crate_check_cfg: Vec::new(),
+            input: rustc_session::config::Input::Str {
+                name: rustc_span::FileName::Custom("unwind_cleanup_family_test".into()),
+                input: src.to_owned(),
+            },
+            output_dir: None,
+            output_file: None,
+            ice_file: None,
+            file_loader: None,
+            lint_caps: Default::default(),
+            psess_created: None,
+            track_state: None,
+            register_lints: None,
+            override_queries: Some(crate::family::override_session_queries),
+            extra_symbols: Vec::new(),
+            make_codegen_backend: None,
+            using_internal_features: &USING_INTERNAL_FEATURES,
+        };
+        rustc_interface::run_compiler(config, |compiler| {
+            let krate = rustc_interface::passes::parse(&compiler.sess);
+            rustc_interface::passes::create_and_enter_global_ctxt(compiler, krate, |tcx| {
+                let func = tcx
+                    .hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == "drop_two_boxes")
+                    .expect("find drop_two_boxes");
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(func).borrow();
+                assert!(
+                    mir_body.basic_blocks.iter().any(|bb| bb.is_cleanup),
+                    "expected drop_two_boxes to contain at least one cleanup block"
+                );
+                drop(mir_body);
+                let err = lower_family(tcx, func)
+                    .expect_err("-Cpanic=unwind cleanup blocks must fail closed in lower_family");
+                assert!(err.contains("cleanup block"), "unexpected error: {err}");
+            });
         });
     }
 }

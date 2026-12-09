@@ -178,7 +178,7 @@ pub enum StructReprKind {
 pub enum FamilyGenericArg {
     LifetimeErased,
     Type(FamilyTy),
-    Const(FamilyArrayLen, ConstParamKind),
+    Const(FamilyConst, ConstParamKind),
 }
 
 /// Struct-layout slot in `GenArgs.layouts`.

@@ -43,3 +43,77 @@ replacement = """
     ) -> Result<FamilyRvalue, String> {
         let _ = check_non_null_rvalue;"""
 unit_test_name = "family::lower::tests::cast_to_non_null_in_family_rvalue_fails_closed"
+
+[[guards]]
+guard_id = "extract_family_open_nested_non_null_refused"
+target_file = "trusted/rustc-capture/src/family/lower.rs"
+mode = "unit"
+description = "LoweringCtx::lower_ty_inner refuses open core::ptr::NonNull<T> in every nested position when allow_top_level_non_null is false"
+anchor = """
+                if is_nonnull_ptr_ty(self.tcx, t) {
+                    if !allow_top_level_non_null {
+                        return Err(format!(
+                            "nested `core::ptr::NonNull` type `{t:?}` is unsupported in family \\
+                             capture"
+                        ));
+                    }"""
+replacement = """
+                if is_nonnull_ptr_ty(self.tcx, t) {
+                    if false && !allow_top_level_non_null {
+                        return Err(format!(
+                            "nested `core::ptr::NonNull` type `{t:?}` is unsupported in family \\
+                             capture"
+                        ));
+                    }"""
+unit_test_name = "family::lower::tests::open_nested_non_null_in_family_ty_fails_closed"
+
+[[guards]]
+guard_id = "extract_family_non_scalar_const_arg_refused"
+target_file = "trusted/rustc-capture/src/family/lower.rs"
+mode = "unit"
+description = "LoweringCtx::lower_const_generic_arg refuses non-scalar ValTree const generic arguments"
+anchor = """
+                if let ty::ConstKind::Value(cv) = ct.kind()
+                    && !matches!(*cv.valtree, ty::ValTreeKind::Leaf(_))
+                {
+                    return Err(format!(
+                        "non-scalar const generic arg `{ct:?}` is unsupported in family capture"
+                    ));
+                }"""
+replacement = """
+                if false
+                    && let ty::ConstKind::Value(cv) = ct.kind()
+                    && !matches!(*cv.valtree, ty::ValTreeKind::Leaf(_))
+                {
+                    return Err(format!(
+                        "non-scalar const generic arg `{ct:?}` is unsupported in family capture"
+                    ));
+                }"""
+unit_test_name = "family::lower::tests::non_scalar_const_arg_in_family_fails_closed"
+
+[[guards]]
+guard_id = "extract_family_unwind_cleanup_block_refused"
+target_file = "trusted/rustc-capture/src/family/lower.rs"
+mode = "unit"
+description = "lower_family only elides dead cleanup blocks under -Cpanic=abort and refuses cleanup blocks under -Cpanic=unwind"
+anchor = """
+    let elide_dead_cleanup_blocks = tcx.sess.panic_strategy() == PanicStrategy::Abort;"""
+replacement = """
+    let elide_dead_cleanup_blocks = true || tcx.sess.panic_strategy() == PanicStrategy::Abort;"""
+unit_test_name = "family::lower::tests::unwind_cleanup_block_in_family_fails_closed"
+
+[[guards]]
+guard_id = "extract_family_cleanup_unwind_requires_erased_target"
+target_file = "trusted/rustc-capture/src/family/lower.rs"
+mode = "unit"
+description = "translate_unwind refuses UnwindAction::Cleanup unless its target is a validated erased cleanup block"
+anchor = """
+        mir::UnwindAction::Cleanup(target) => {
+            if erased_cleanup_blocks
+                .is_some_and(|blocks| blocks.get(target.as_usize()).copied().unwrap_or(false))
+            {"""
+replacement = """
+        mir::UnwindAction::Cleanup(target) => {
+            let _ = (target, erased_cleanup_blocks);
+            if true {"""
+unit_test_name = "family::lower::tests::cleanup_unwind_edge_requires_erased_target_in_family"

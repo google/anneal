@@ -50,10 +50,12 @@ pub(crate) use generics::{
     alpha_callable_owner_tag, alpha_normalized_def_paths, shadowed_external_crate_prefix,
     untrimmed_visible_def_path,
 };
+pub(crate) use calls::compute_panic_format_erasure;
+pub(crate) use drops::validate_dead_cleanup_blocks;
 pub(crate) use types::ty_nested;
 pub use types::ty;
 
-use calls::{collect_block_callees, compute_panic_format_erasure, terminator};
+use calls::{collect_block_callees, terminator};
 use generics::instance_identity;
 use places::{collect_mir_fake_ptr_metadata_locals, mentioned_locals, promote_box_as_ref};
 use rvalues::{eval_required_consts, statement};

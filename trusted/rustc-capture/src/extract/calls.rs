@@ -47,7 +47,7 @@ pub(super) use self::core_ops::*;
 pub(crate) use self::core_paths::*;
 pub(crate) use self::non_null::check_non_null_rvalue;
 pub(super) use self::non_null::*;
-pub(super) use self::panic_format::*;
+pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_erasure};
 pub(super) use self::partial_eq_ord::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;

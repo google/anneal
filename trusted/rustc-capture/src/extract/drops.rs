@@ -79,7 +79,7 @@ pub(super) fn unwind_action(
 /// only branch to other unwind blocks."
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L1337-L1341
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L692-L981
-pub(super) fn validate_dead_cleanup_blocks(
+pub(crate) fn validate_dead_cleanup_blocks(
     basic_blocks: &IndexSlice<mir::BasicBlock, mir::BasicBlockData<'_>>,
 ) -> Result<Vec<bool>> {
     let cleanup_blocks: Vec<bool> = basic_blocks.iter().map(|block| block.is_cleanup).collect();

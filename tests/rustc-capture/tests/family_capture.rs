@@ -940,12 +940,6 @@ pub fn bad_mutual_rec_struct<T>(x: MutualA<T>) -> MutualA<T> {
     x
 }
 
-pub struct ConstU64<T, const N: u64>(pub T);
-
-pub fn bad_struct_u64_const<T>(x: ConstU64<T, 4>) -> ConstU64<T, 4> {
-    x
-}
-
 #[unsafe(no_mangle)]
 pub extern "Rust" fn bad_no_mangle<T>(x: T) -> T {
     x
@@ -986,7 +980,6 @@ pub fn bad_size_of_ref_array<T>(_x: T) -> usize {
             ("bad_packed_wrap", "packed"),
             ("bad_rec_struct", "recursive generic struct"),
             ("bad_mutual_rec_struct", "recursive generic struct"),
-            ("bad_struct_u64_const", "non-usize concrete const generic arg"),
             ("bad_no_mangle", "NO_MANGLE"),
             ("bad_size_of_nested_mut_ref", "unsupported core::mem::size_of"),
             ("bad_size_of_ptr_vec", "unsupported core::mem::size_of"),
@@ -1990,9 +1983,34 @@ pub fn size_of_option_arr_3() -> usize {
             "unexpected bounded inherent callee error: {err}"
         );
 
-        let err = lower_family(tcx, find_local_fn(tcx, "use_tagged"))
-            .expect_err("generic struct with unused const generic parameter must fail closed");
-        assert!(err.contains("unused const parameter"), "unexpected unused const error: {err}");
+        // Generic structs with unused const generic parameters are now admitted
+        // because every generic argument is captured in `LayoutSlot` and hashed
+        // into `local_adt_instance_key`, yielding distinct nominal layout IDs.
+        let tagged_fn = find_local_fn(tcx, "use_tagged");
+        let tagged_fam =
+            lower_family(tcx, tagged_fn).expect("lower use_tagged with unused const param");
+        let empty = BTreeMap::new();
+        let one = ty::Const::from_target_usize(tcx, 1);
+        let two = ty::Const::from_target_usize(tcx, 2);
+        let tagged_1 = check_instance_parity(
+            tcx,
+            tagged_fn,
+            &tagged_fam,
+            tcx.mk_args(&[tcx.types.u32.into(), one.into()]),
+            &empty,
+        );
+        let tagged_2 = check_instance_parity(
+            tcx,
+            tagged_fn,
+            &tagged_fam,
+            tcx.mk_args(&[tcx.types.u32.into(), two.into()]),
+            &empty,
+        );
+        assert_ne!(
+            tagged_1.layouts[0].id, tagged_2.layouts[0].id,
+            "Tagged<u32, 1> and Tagged<u32, 2> must carry distinct StructLayout.id values"
+        );
+        check_unique_inst_names(&[tagged_1, tagged_2]).expect("unique Tagged instNames");
 
         // Closed `Option<u32>` inside generic struct args and `size_of`
         // templates succeeds symmetrically in both `lower_family` and
@@ -3440,4 +3458,471 @@ pub fn id_generic<T>(x: T) -> T {
         check_parity(&id_fam, &id_ga, &id_conc)
             .expect("id_generic::<NonNull<u8>> family/concrete parity");
     });
+}
+
+#[test]
+fn t2_17b_const_args_unused_params_open_non_null_and_cleanup_parity() {
+    let src = r#"
+#![allow(dead_code)]
+extern crate alloc;
+use alloc::boxed::Box;
+use core::ptr::NonNull;
+
+#[repr(C)]
+pub struct Tagged<T, const N: usize>(pub T);
+
+#[repr(C)]
+pub struct Flagged<T, const B: bool>(pub T);
+
+#[repr(C)]
+pub struct SignedTag<T, const K: i8>(pub T);
+
+#[repr(C)]
+pub struct CharTag<T, const C: char>(pub T);
+
+#[repr(C)]
+pub struct ConstU64<T, const N: u64>(pub T);
+
+pub struct Wrap<T>(pub T);
+
+pub fn id_tagged<T, const N: usize>(x: Tagged<T, N>) -> Tagged<T, N> {
+    x
+}
+
+pub fn id_flagged<T, const B: bool>(x: Flagged<T, B>) -> Flagged<T, B> {
+    x
+}
+
+pub fn pick_flag<T>(a: Flagged<T, true>, _b: Flagged<T, false>) -> Flagged<T, true> {
+    a
+}
+
+pub fn with_signed_tag<T>(x: SignedTag<T, -1>) -> SignedTag<T, -1> {
+    x
+}
+
+pub fn with_char_tag<T>(x: CharTag<T, 'Z'>) -> CharTag<T, 'Z'> {
+    x
+}
+
+pub fn with_u64_tag<T>(x: ConstU64<T, 4>) -> ConstU64<T, 4> {
+    x
+}
+
+pub fn repeat_n<T: Copy, const N: usize>(x: T) -> [T; N] {
+    [x; N]
+}
+
+pub fn id_open_nn<T>(x: NonNull<T>) -> NonNull<T> {
+    x
+}
+
+pub fn id_open_nn_unsized<T: ?Sized>(x: NonNull<T>) -> NonNull<T> {
+    x
+}
+
+pub fn id_open_nn_arr<const N: usize>(x: NonNull<[u8; N]>) -> NonNull<[u8; N]> {
+    x
+}
+
+pub fn size_of_open_nn<T>() -> usize {
+    core::mem::size_of::<NonNull<T>>()
+}
+
+pub fn bad_nested_open_nn_tuple<T>(x: NonNull<T>, y: *const T) -> *const T {
+    let _p = (x, y);
+    y
+}
+
+pub fn bad_nested_open_nn_nn<T>(x: NonNull<NonNull<T>>) -> NonNull<NonNull<T>> {
+    x
+}
+
+pub fn bad_nested_open_nn_arr<T, const N: usize>(x: [NonNull<T>; N]) -> [NonNull<T>; N] {
+    x
+}
+
+pub fn bad_nested_open_nn_struct<T>(x: Wrap<NonNull<T>>) -> Wrap<NonNull<T>> {
+    x
+}
+
+pub fn bad_nested_open_nn_ref<T>(x: &NonNull<T>) -> &NonNull<T> {
+    x
+}
+
+pub fn bad_unsize_open_nn<T>(x: NonNull<[T; 2]>) -> NonNull<[T]> {
+    x
+}
+
+unsafe extern "C-unwind" {
+    fn foreign_may_unwind() -> !;
+}
+
+pub fn noop_helper() -> u32 {
+    1
+}
+
+pub fn drop_second_box<T>(x: Box<T>, y: Box<T>) -> Box<T> {
+    let _ = y;
+    x
+}
+
+pub fn box_with_cleanup_abort<T>(x: Box<T>, flag: bool) -> Box<T> {
+    if flag {
+        unsafe { foreign_may_unwind() }
+    }
+    x
+}
+
+pub fn box_with_call<T>(x: Box<T>) -> Box<T> {
+    let _ = noop_helper();
+    x
+}
+
+pub fn box_with_assert<T>(x: Box<T>, s: &[u8], i: usize) -> (Box<T>, u8) {
+    let v = s[i];
+    (x, v)
+}
+
+pub fn box_with_literal_panic<T>(x: Box<T>, fail: bool) -> Box<T> {
+    if fail {
+        panic!("boom");
+    }
+    x
+}
+
+pub fn box_with_fmt_panic<T>(x: Box<T>, n: u32) -> Box<T> {
+    if n == 0 {
+        panic!("bad: {n}");
+    }
+    x
+}
+"#;
+    let mut lean_src = String::new();
+    run_with_crate_source(src, "t2_17b_parity", &["-Cpanic=abort"], |tcx| {
+        let mono_env = TypingEnv::fully_monomorphized();
+        let empty = BTreeMap::new();
+        emit_lean_prelude(&mut lean_src, "TestT217b").expect("emit prelude");
+
+        // 1. Unused const generic param `Tagged<T, N>` (usize).
+        let tagged_fn = find_local_fn(tcx, "id_tagged");
+        let tagged_fam = lower_family(tcx, tagged_fn).expect("lower id_tagged");
+        let ga_tag1 = check_instance_parity(
+            tcx,
+            tagged_fn,
+            &tagged_fam,
+            tcx.mk_args(&[tcx.types.u32.into(), ty::Const::from_target_usize(tcx, 1).into()]),
+            &empty,
+        );
+        let ga_tag2 = check_instance_parity(
+            tcx,
+            tagged_fn,
+            &tagged_fam,
+            tcx.mk_args(&[tcx.types.u32.into(), ty::Const::from_target_usize(tcx, 2).into()]),
+            &empty,
+        );
+        assert_ne!(ga_tag1.layouts[0].id, ga_tag2.layouts[0].id);
+        emit_lean_family(&mut lean_src, "id_tagged", &tagged_fam);
+        emit_lean_gen_args(&mut lean_src, "id_tagged_u32_1", &ga_tag1);
+
+        // 2. Parameterized and concrete non-usize const args (`bool`, `i8`,
+        //    `char`, `u64`).
+        let flagged_fn = find_local_fn(tcx, "id_flagged");
+        let flagged_fam = lower_family(tcx, flagged_fn).expect("lower id_flagged");
+        let ct_true = ty::Const::from_bits(tcx, 1, mono_env, tcx.types.bool);
+        let ct_false = ty::Const::from_bits(tcx, 0, mono_env, tcx.types.bool);
+        let ga_ft = check_instance_parity(
+            tcx,
+            flagged_fn,
+            &flagged_fam,
+            tcx.mk_args(&[tcx.types.u32.into(), ct_true.into()]),
+            &empty,
+        );
+        let ga_ff = check_instance_parity(
+            tcx,
+            flagged_fn,
+            &flagged_fam,
+            tcx.mk_args(&[tcx.types.u32.into(), ct_false.into()]),
+            &empty,
+        );
+        assert_ne!(
+            ga_ft.layouts[0].id, ga_ff.layouts[0].id,
+            "Flagged<u32, true> and Flagged<u32, false> must have distinct StructLayout.id values"
+        );
+        emit_lean_family(&mut lean_src, "id_flagged", &flagged_fam);
+        emit_lean_gen_args(&mut lean_src, "id_flagged_u32_true", &ga_ft);
+
+        let pick_fn = find_local_fn(tcx, "pick_flag");
+        let pick_fam = lower_family(tcx, pick_fn).expect("lower pick_flag");
+        assert_eq!(
+            pick_fam.schema.layouts.len(),
+            2,
+            "Flagged<T, true> and Flagged<T, false> must occupy distinct layout slots"
+        );
+        let ga_pick = check_instance_parity(
+            tcx,
+            pick_fn,
+            &pick_fam,
+            tcx.mk_args(&[tcx.types.u32.into()]),
+            &empty,
+        );
+        assert_ne!(ga_pick.layouts[0].id, ga_pick.layouts[1].id);
+        emit_lean_family(&mut lean_src, "pick_flag", &pick_fam);
+        emit_lean_gen_args(&mut lean_src, "pick_flag_u32", &ga_pick);
+
+        for (name, slug) in [
+            ("with_signed_tag", "signed_tag"),
+            ("with_char_tag", "char_tag"),
+            ("with_u64_tag", "u64_tag"),
+        ] {
+            let f = find_local_fn(tcx, name);
+            let fam = lower_family(tcx, f).unwrap_or_else(|e| panic!("lower {name}: {e}"));
+            let ga =
+                check_instance_parity(tcx, f, &fam, tcx.mk_args(&[tcx.types.u32.into()]), &empty);
+            emit_lean_family(&mut lean_src, slug, &fam);
+            emit_lean_gen_args(&mut lean_src, &format!("{slug}_u32"), &ga);
+        }
+
+        // 3. `repeat_n<T: Copy, const N: usize>(x: T) -> [T; N]`.
+        let rep_fn = find_local_fn(tcx, "repeat_n");
+        let rep_fam = lower_family(tcx, rep_fn).expect("lower repeat_n");
+        let ga_rep4 = check_instance_parity(
+            tcx,
+            rep_fn,
+            &rep_fam,
+            tcx.mk_args(&[tcx.types.u8.into(), ty::Const::from_target_usize(tcx, 4).into()]),
+            &empty,
+        );
+        let ga_rep0 = check_instance_parity(
+            tcx,
+            rep_fn,
+            &rep_fam,
+            tcx.mk_args(&[tcx.types.u32.into(), ty::Const::from_target_usize(tcx, 0).into()]),
+            &empty,
+        );
+        check_unique_inst_names(&[ga_rep4.clone(), ga_rep0]).expect("unique repeat_n instNames");
+        emit_lean_family(&mut lean_src, "repeat_n", &rep_fam);
+        emit_lean_gen_args(&mut lean_src, "repeat_n_u8_4", &ga_rep4);
+
+        // 4. Top-level open `NonNull<T>` parity + nested open `NonNull<T>`
+        //    refusals.
+        let open_nn_fn = find_local_fn(tcx, "id_open_nn");
+        let open_nn_fam = lower_family(tcx, open_nn_fn).expect("lower id_open_nn");
+        let ga_nn_u8 = check_instance_parity(
+            tcx,
+            open_nn_fn,
+            &open_nn_fam,
+            tcx.mk_args(&[tcx.types.u8.into()]),
+            &empty,
+        );
+        emit_lean_family(&mut lean_src, "id_open_nn", &open_nn_fam);
+        emit_lean_gen_args(&mut lean_src, "id_open_nn_u8", &ga_nn_u8);
+
+        let open_nn_unsized_fn = find_local_fn(tcx, "id_open_nn_unsized");
+        let open_nn_unsized_fam =
+            lower_family(tcx, open_nn_unsized_fn).expect("lower id_open_nn_unsized");
+        let slice_u8 = ty::Ty::new_slice(tcx, tcx.types.u8);
+        let _ = check_instance_parity(
+            tcx,
+            open_nn_unsized_fn,
+            &open_nn_unsized_fam,
+            tcx.mk_args(&[tcx.types.u8.into()]),
+            &empty,
+        );
+        let _ = check_instance_parity(
+            tcx,
+            open_nn_unsized_fn,
+            &open_nn_unsized_fam,
+            tcx.mk_args(&[slice_u8.into()]),
+            &empty,
+        );
+
+        let open_nn_arr_fn = find_local_fn(tcx, "id_open_nn_arr");
+        let open_nn_arr_fam = lower_family(tcx, open_nn_arr_fn).expect("lower id_open_nn_arr");
+        let _ = check_instance_parity(
+            tcx,
+            open_nn_arr_fn,
+            &open_nn_arr_fam,
+            tcx.mk_args(&[ty::Const::from_target_usize(tcx, 4).into()]),
+            &empty,
+        );
+
+        let size_nn_fn = find_local_fn(tcx, "size_of_open_nn");
+        let size_nn_fam = lower_family(tcx, size_nn_fn).expect("lower size_of_open_nn");
+        let _ = check_instance_parity(
+            tcx,
+            size_nn_fn,
+            &size_nn_fam,
+            tcx.mk_args(&[tcx.types.u32.into()]),
+            &empty,
+        );
+
+        // Instantiating `id_open_nn::<NonNull<u8>>` must fail closed (nested
+        // NonNull).
+        let non_null_u8 = tcx
+            .instantiate_bound_regions_with_erased(
+                tcx.try_normalize_erasing_regions(
+                    mono_env,
+                    tcx.fn_sig(open_nn_fn.to_def_id())
+                        .instantiate(tcx, tcx.mk_args(&[tcx.types.u8.into()])),
+                )
+                .expect("normalize id_open_nn::<u8> sig"),
+            )
+            .output();
+        let nested_inst = ty::Instance::try_resolve(
+            tcx,
+            mono_env,
+            open_nn_fn.to_def_id(),
+            tcx.mk_args(&[non_null_u8.into()]),
+        )
+        .unwrap()
+        .unwrap();
+        let nested_ga_err = extract_closed_gen_args(tcx, &open_nn_fam, nested_inst, &|_| None)
+            .expect_err("id_open_nn::<NonNull<u8>> must fail closed");
+        assert!(nested_ga_err.contains("NonNull"), "unexpected error: {nested_ga_err}");
+        let nested_conc_err = extract_concrete_body(tcx, nested_inst, &|_| None)
+            .expect_err("concrete id_open_nn::<NonNull<u8>> must fail closed");
+        assert!(nested_conc_err.contains("NonNull"), "unexpected error: {nested_conc_err}");
+
+        for (bad_name, needle) in [
+            ("bad_nested_open_nn_tuple", "NonNull"),
+            ("bad_nested_open_nn_nn", "NonNull"),
+            ("bad_nested_open_nn_arr", "NonNull"),
+            ("bad_nested_open_nn_struct", "NonNull"),
+            ("bad_nested_open_nn_ref", "NonNull"),
+            (
+                "bad_unsize_open_nn",
+                "only `NonNull::new_unchecked` and `NonNull::cast` may produce a NonNull",
+            ),
+        ] {
+            let err = lower_family(tcx, find_local_fn(tcx, bad_name))
+                .expect_err(&format!("{bad_name} must fail closed in lower_family"));
+            assert!(err.contains(needle), "{bad_name} error `{err}` missing `{needle}`");
+        }
+
+        // 5. `-Cpanic=abort` dead cleanup-block & panic-formatting erasure
+        //    parity.
+        let box_u32 = {
+            let drop_box_fn = find_local_fn(tcx, "drop_second_box");
+            tcx.instantiate_bound_regions_with_erased(
+                tcx.try_normalize_erasing_regions(
+                    mono_env,
+                    tcx.fn_sig(drop_box_fn.to_def_id())
+                        .instantiate(tcx, tcx.mk_args(&[tcx.types.u32.into()])),
+                )
+                .expect("normalize drop_second_box::<u32> sig"),
+            )
+            .output()
+        };
+        let mut saw_cleanup_under_abort = false;
+        let mut with_noop = BTreeMap::new();
+        with_noop.insert("rust-path-v1::noop_helper".to_owned(), 1usize);
+        for (name, slug, callees) in [
+            ("drop_second_box", "drop_second_box", &empty),
+            ("box_with_cleanup_abort", "box_cleanup_abort", &empty),
+            ("box_with_call", "box_with_call", &with_noop),
+            ("box_with_literal_panic", "box_lit_panic", &empty),
+            ("box_with_fmt_panic", "box_fmt_panic", &empty),
+        ] {
+            let f = find_local_fn(tcx, name);
+            {
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(f).borrow();
+                if mir_body.basic_blocks.iter().any(|bb| bb.is_cleanup) {
+                    saw_cleanup_under_abort = true;
+                } else if name == "box_with_cleanup_abort" {
+                    panic!("expected `box_with_cleanup_abort` MIR to contain an is_cleanup block");
+                }
+            }
+            let fam = lower_family(tcx, f).unwrap_or_else(|e| panic!("lower {name}: {e}"));
+            let ga_u32 =
+                check_instance_parity(tcx, f, &fam, tcx.mk_args(&[tcx.types.u32.into()]), callees);
+            let _ga_box =
+                check_instance_parity(tcx, f, &fam, tcx.mk_args(&[box_u32.into()]), callees);
+            emit_lean_family(&mut lean_src, slug, &fam);
+            emit_lean_gen_args(&mut lean_src, &format!("{slug}_u32"), &ga_u32);
+        }
+        assert!(
+            saw_cleanup_under_abort,
+            "expected at least one -Cpanic=abort generic Box<T> body to contain an is_cleanup block"
+        );
+
+        emit_lean_epilogue(&mut lean_src, "TestT217b").expect("emit epilogue");
+    });
+
+    // 6. `-Cpanic=unwind` negative refusal on the exact same cleanup-block
+    //    body.
+    run_with_crate_source(src, "t2_17b_unwind_neg", &["-Cpanic=unwind"], |tcx| {
+        for name in ["drop_second_box", "box_with_literal_panic"] {
+            let f = find_local_fn(tcx, name);
+            let err = lower_family(tcx, f)
+                .expect_err(&format!("{name} under -Cpanic=unwind must fail closed"));
+            assert!(err.contains("cleanup block"), "unexpected unwind error for {name}: {err}");
+        }
+    });
+
+    // 7. Lean 4.35 Type-0 (`levelParams = []`) elaboration of emitted T2-17b
+    //    families.
+    let dir = tempfile::tempdir().expect("create t2-17b lean temp dir");
+    let stage_lib = dir.path().join("lib");
+    std::fs::create_dir_all(&stage_lib).expect("create lean stage lib dir");
+    let (lean, lean_path_str) = prepare_lean_oleans_paths(&stage_lib);
+    let lean_file = dir.path().join("T217bFamilyTest.lean");
+    let lean_olean = stage_lib.join("T217bFamilyTest.olean");
+    std::fs::write(&lean_file, &lean_src).expect("write T217b emitted Lean");
+    let out = Command::new(&lean)
+        .current_dir(dir.path())
+        .arg("-DwarningAsError=true")
+        .arg("-o")
+        .arg(&lean_olean)
+        .arg(&lean_file)
+        .env("LEAN_PATH", &lean_path_str)
+        .output()
+        .expect("run lean on T217b family module");
+    assert!(
+        out.status.success(),
+        "lean failed on T217b emitted family module:\nstdout:\n{}\nstderr:\n{}\nsource:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+        lean_src
+    );
+
+    let level_params_file = dir.path().join("T217bLevelParams.lean");
+    let level_params_src = r#"
+import Lean
+import T217bFamilyTest
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  let env ← Lean.getEnv
+  for name in [`TestT217b.bodyOf_id_tagged, `TestT217b.hyp_id_tagged,
+               `TestT217b.bodyOf_id_flagged, `TestT217b.hyp_id_flagged,
+               `TestT217b.bodyOf_pick_flag, `TestT217b.hyp_pick_flag,
+               `TestT217b.bodyOf_signed_tag, `TestT217b.hyp_signed_tag,
+               `TestT217b.bodyOf_char_tag, `TestT217b.hyp_char_tag,
+               `TestT217b.bodyOf_u64_tag, `TestT217b.hyp_u64_tag,
+               `TestT217b.bodyOf_repeat_n, `TestT217b.hyp_repeat_n,
+               `TestT217b.bodyOf_id_open_nn, `TestT217b.hyp_id_open_nn,
+               `TestT217b.bodyOf_drop_second_box, `TestT217b.hyp_drop_second_box,
+               `TestT217b.bodyOf_box_cleanup_abort, `TestT217b.hyp_box_cleanup_abort,
+               `TestT217b.bodyOf_box_with_call, `TestT217b.hyp_box_with_call,
+               `TestT217b.bodyOf_box_lit_panic, `TestT217b.hyp_box_lit_panic,
+               `TestT217b.bodyOf_box_fmt_panic, `TestT217b.hyp_box_fmt_panic] do
+    let some info := env.find? name
+      | throwError "missing constant {name}"
+    if !info.levelParams.isEmpty then
+      throwError "expected empty levelParams for {name}, got {info.levelParams}"
+"#;
+    std::fs::write(&level_params_file, level_params_src).expect("write T217b levelParams probe");
+    let probe_out = Command::new(&lean)
+        .current_dir(dir.path())
+        .arg("-DwarningAsError=true")
+        .arg(&level_params_file)
+        .env("LEAN_PATH", &lean_path_str)
+        .output()
+        .expect("run lean levelParams check on T217bFamilyTest");
+    assert!(
+        probe_out.status.success(),
+        "lean levelParams check failed on T217b:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&probe_out.stdout),
+        String::from_utf8_lossy(&probe_out.stderr)
+    );
 }

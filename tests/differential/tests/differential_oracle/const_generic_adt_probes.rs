@@ -20,6 +20,8 @@
 //!    construction and discriminant dispatch (`Flag<2>`).
 //! 5. Drop glue on generic and const-generic structs owning heap buffers
 //!    (`W<Vec<u8>>` and `ArrBuf<Vec<u8>, 2>`).
+//! 6. `[T; N]` repeat/index and `bool`/`u32`/`i128` const-generic functions and
+//!    unused const-parameter marker structs (`Flagged<T, const B: bool>`).
 
 #![forbid(unsafe_code)]
 
@@ -70,6 +72,39 @@ pub enum Flag<const N: usize> {
 pub struct W<T>(pub T);
 
 pub struct ArrBuf<T, const N: usize>(pub [T; N]);
+
+pub struct Flagged<T, const B: bool>(pub T);
+
+fn repeat_n<T: Copy, const N: usize>(x: T) -> [T; N] {
+    [x; N]
+}
+
+fn const_bool_select<const B: bool>(a: u32, b: u32) -> u32 {
+    if B { a } else { b }
+}
+
+fn const_u32_add<const K: u32>(x: u32) -> u32 {
+    x.wrapping_add(K)
+}
+
+fn const_i128_add<const DELTA: i128>(x: i128) -> i128 {
+    x.wrapping_add(DELTA)
+}
+
+pub fn repeat_index_u8(val: u8, idx: usize) -> u8 {
+    let arr = repeat_n::<u8, 4>(val);
+    arr[idx]
+}
+
+pub fn flagged_bool_u32(a: u32, b: u32) -> u32 {
+    let ft: Flagged<u32, true> = Flagged(const_bool_select::<true>(a, b));
+    let ff: Flagged<u32, false> = Flagged(const_bool_select::<false>(a, b));
+    const_u32_add::<7>(ft.0).wrapping_add(ff.0)
+}
+
+pub fn const_i128_step(x: u128) -> u128 {
+    const_i128_add::<-5>(x as i128) as u128
+}
 
 pub fn buf4_read(a: u8, b: u8, c: u8, d: u8, idx: usize) -> u8 {
     let buf: Buf<4> = Buf([a, b, c, d]);
@@ -127,8 +162,16 @@ fn const_generic_adt_differential_probes_pass_live() {
 
     let src_path = cap_dir.join("const_generic_adt_v2.rs");
     fs::write(&src_path, CONST_GENERIC_ADT_FNS).expect("write const_generic_adt_v2.rs");
-    let selected =
-        ["buf4_read", "mixed_enum_sum", "bounded_add", "flag_match", "drop_wrapped_vecs"];
+    let selected = [
+        "buf4_read",
+        "mixed_enum_sum",
+        "bounded_add",
+        "flag_match",
+        "drop_wrapped_vecs",
+        "repeat_index_u8",
+        "flagged_bool_u32",
+        "const_i128_step",
+    ];
     let compiled =
         env.capture_and_compile_v2(&cap_dir, "const_generic_adt_v2", &src_path, &selected);
 
@@ -221,6 +264,33 @@ fn const_generic_adt_differential_probes_pass_live() {
             ret_kind: IntKind::Usize,
             ret_rust: "usize",
             expected: 4,
+        },
+        Probe {
+            id: "repeat_index_u8_idx3",
+            func: "repeat_index_u8",
+            args: vec![(LeanIntWidth::I8, 42, "u8"), (LeanIntWidth::Isize, 3, "usize")],
+            ret_w: LeanIntWidth::I8,
+            ret_kind: IntKind::U8,
+            ret_rust: "u8",
+            expected: 42,
+        },
+        Probe {
+            id: "flagged_bool_u32_sum",
+            func: "flagged_bool_u32",
+            args: vec![(LeanIntWidth::I32, 10, "u32"), (LeanIntWidth::I32, 20, "u32")],
+            ret_w: LeanIntWidth::I32,
+            ret_kind: IntKind::U32,
+            ret_rust: "u32",
+            expected: 37,
+        },
+        Probe {
+            id: "const_i128_step_neg",
+            func: "const_i128_step",
+            args: vec![(LeanIntWidth::I128, 12, "u128")],
+            ret_w: LeanIntWidth::I128,
+            ret_kind: IntKind::U128,
+            ret_rust: "u128",
+            expected: 7,
         },
     ];
 
