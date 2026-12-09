@@ -48,7 +48,7 @@ tripwire prefixes matching
 
 Every public `PHASE0_TRIPWIRE!` entry must track a public GitHub issue in
 `google/anneal` titled `[anneal][<subsystem>] <BUG_ID>: <concise summary>`
-with label `anneal` and a reference to its owning `[anneal][*]` subsystem
+with label `bug` and a reference to its owning `[anneal][*]` subsystem
 umbrella (`[anneal][mir]`, `[anneal][capture]`, `[anneal][audit]`,
 `[anneal][theory]`, `[anneal][ffi-isa]`, `[anneal][specs]`, or `[anneal][ux]`):
 
@@ -80,8 +80,16 @@ umbrella (`[anneal][mir]`, `[anneal][capture]`, `[anneal][audit]`,
 - **Phase 0 PR (`mitigated_phase0`, issue stays OPEN):** Link Phase-0 PRs using
   **`Mitigates #<N>`** (never `Fixes #<N>`), and record the exact public issue
   URL `https://github.com/google/anneal/issues/<N>` in the tripwire's
-  `issue:` field alongside a live Cargo negative regression test executed by CI
-  asserting `[PHASE0_TRIPWIRE:<bug_id>]` refusal.
+  `issue:` field alongside a live Cargo negative regression test executed by
+  CI asserting `[PHASE0_TRIPWIRE:<bug_id>]` refusal. *Prerequisite:* while
+  `ci/tripwire_checker/repo_view.py` accepts both `google/anneal` and
+  pre-split issue URLs, `is_valid_issue_ref` inside `#[cfg(test)]` in
+  [`tripwires.rs`][tripwires-rs] still accepts only pre-split issue URLs.
+  Because `--mode phase0-diff` forbids edits outside the
+  `PHASE 0 MUTABLE REGISTRY` fences, widen `is_valid_issue_ref` to accept
+  `google/anneal` in a separate TCB-reviewed prerequisite PR (alongside the
+  `tripwires.rs` cleanup in [`#834`][gh-834]) before adding an active
+  `google/anneal` entry.
 - **Phase 1 PR (`fixed`, closes `#<N>`):** Only after deleting the tripwire,
   flipping the regression test off `[PHASE0_TRIPWIRE:<bug_id>]`, and replaying
   all retained duplicate witnesses cleanly on the un-tripwired Phase-1 tree,
@@ -115,7 +123,9 @@ production change; `SYNTHETIC_DEMO_TRIPWIRE` (`ITREE-DEMO-000000000001`) and
    and allocate `<BUG_ID>` (for embargoed upstream defects without a public
    issue, use a neutral invariant guard outside `PHASE0_TRIPWIRE!` per
    [rustc workarounds][rustc-wa]).
-2. Edit only between `// === PHASE 0 MUTABLE REGISTRY START ===` and `END` in
+2. After confirming `is_valid_issue_ref` accepts `google/anneal` issue URLs
+   (landed in a separate TCB-reviewed prerequisite PR outside any Phase-0 PR),
+   edit only between `// === PHASE 0 MUTABLE REGISTRY START ===` and `END` in
    [`tripwires.rs`][tripwires-rs] to add a `PHASE0_TRIPWIRE!` entry with
    `issue: "https://github.com/google/anneal/issues/<N>"` and
    `activation: TripwireActivation::Always`. Keep the macro definition,
@@ -183,9 +193,9 @@ structural hygiene modes (`--repo-root`, `--head`, `--json` apply across modes):
 - **`--mode tree` (runs automatically in CI):** Wired into `anneal-ci-tests`
   via [`run_anneal_check.sh`][run-check]. Validates `PHASE0_TRIPWIRE!` rules in
   [`tripwires.rs`][tripwires-rs] and trusted comment markers across
-  `trusted/**/*.{rs,lean}`, canonical IDs, public `google/anneal`
-  `issue` URLs, valid dates, CI-wired Rust/Python regression tests
-  (`Cargo.toml`, crate `Cargo.toml`, and
+  `trusted/**/*.{rs,lean}`, canonical IDs, public `google/anneal` (and
+  pre-split legacy) `issue` URLs, valid dates, CI-wired Rust/Python regression
+  tests (root `Cargo.toml`, crate `Cargo.toml`, and
   `ci/checks.toml`/`run_anneal_check.sh` when present) citing `<bug_id>` refusal
   without skips or disabling `#[cfg(...)]`, and zero raw struct literals, type
   aliases, disabled stubs, or unreferenced top-level helpers in
@@ -221,4 +231,5 @@ Gate 2, or Gate 5 code review or `AGENTS.md` Pass 1 / Pass 2 semantic gates.
 [guard-mut]: ../ci/check_guard_mutation.py
 [tripwire-ci]: ../ci/check_phase0_tripwires.py
 [tripwire-ci-tests]: ../ci/test_check_phase0_tripwires.py
+[gh-834]: https://github.com/google/anneal/issues/834
 [run-check]: ../ci/run_anneal_check.sh

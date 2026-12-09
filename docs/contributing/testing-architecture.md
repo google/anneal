@@ -8,20 +8,19 @@ those terms. -->
 
 # Anneal Testing and Verification Architecture Specification
 
-> **Status: Target Architecture (Policy Confirmed: `D1-A`–`D4-A`).**
+> **Status: Target Architecture (Policy Decisions Confirmed).**
 >
 > **Document Structure:** This specification is organized into three strictly
 > separated partitions:
 > - **Partition 1 (§1–§6) — Normative Architecture Specification:** Timeless
 >   structural, API, corpus, regression-gate, and CI specification spanning
->   the landed Wave 0–2A baseline and remaining target Waves 2B–4 (relocating
->   alongside sibling `docs/` specs if [`#4125`][zc-4125] merges).
+>   the landed Wave 0–2A baseline and remaining target Waves 2B–4.
 > - **Partition 2 (§7) — Decision Rationale and Eliminated Alternatives:**
 >   Comparative architectural justification and falsified or dominated
 >   alternatives grounded in repository measurements.
-> - **Partition 3 (§8–§9) — Confirmed Policy Decisions (`D1-A`–`D4-A`), Outcome
->   Contract, and Epistemic Calibration:** Maintainer-approved policy
->   selections, the complete `(C+, C-)` contract ledger, and verification
+> - **Partition 3 (§8–§9) — Confirmed Policy Decisions, Outcome Contract,
+>   and Epistemic Calibration:** Maintainer-approved policy selections,
+>   the positive obligations and explicit exclusions ledger, and verification
 >   calibration.
 
 ---
@@ -497,7 +496,8 @@ impl StagedWorkspace {
      those grandchildren on parent exit even though `waitpid(-pgid)` immediately
      returns `ECHILD` for their distinct PGIDs.
    - *Process-Per-Test Isolation and `finish()` Cleanup:* Under `cargo-nextest`
-     (`D3-A`), process-per-test execution isolates the process-wide subreaper
+     (see §8, workspace test runner decision), process-per-test execution
+     isolates the process-wide subreaper
      to a single `#[test]`, eliminating cross-test subreaper zombie and
      teardown races (and reclaiming any reparented zombies at test-process
      exit). Under multi-threaded `cargo test` (`libtest`), where `waitpid(-1)`
@@ -593,7 +593,7 @@ isolation require a distinct compilation unit:
 | :--- | :--- | :--- | :--- | :--- |
 | `audit/tests/boundary_audit.rs` (`12,996`L before the split; `9,824`L at `c351dd381a`) | **Split (Wave 2B)** (`LeanAuditFixture`/`SharedOleanCache` & `MirWpFixtureSpec` wired; the target keeps its `boundary_audit` binary name, which `.config/nextest.toml` filters on; submodules span `406`–`1,000`L, apart from `forged_olean_replay.rs` (`111`L), which keeps its single test's setup while its section helpers live in `forged_olean_replay/{pass1_replay_invariants,foundation_alternates,sysroot_and_vendor_origins,sysroot_alternate_order}.rs` (`183`–`496`L)) | `anneal-audit-tests` `tests/boundary_audit.rs` root with `#[path]` submodules in `tests/boundary_audit/` | `cargo_boundary.rs`, `foundation_and_sysroot.rs`, `forged_olean_replay.rs`, `pass1_preflight.rs`, `pass1_tiers_and_theory.rs`, `pass1_universes_and_framework.rs`, `pass1_mir_wp_gates.rs`, `pass2_miri_pin.rs`, `pass2_miri_cache_and_sandbox.rs`, `pass2_correspondence_audit.rs`, `pass2_correspondence_non_backsliding.rs`, `pass2_module_isolation.rs`, `pass2_import_graph.rs`, `pass2_syntax_preflight.rs`, `bundle_parity_and_dag.rs`, `compiler_overrides.rs` | `LeanAuditFixture`, `SharedOleanCache`, `MirWpFixtureSpec`, `ReadOnlyTreeGuard`, forged-`.olean` script helper |
 | `audit/tests/target_audit.rs` (`6,494`L before the split; `2,332`L at `c351dd381a`) | **Split (Wave 2B)** (`LeanAuditFixture`/`SharedOleanCache` wired; the target keeps its `target_audit` binary name, which `.config/nextest.toml` filters on; submodules span `298`–`1,346`L) | `anneal-audit-tests` `tests/target_audit.rs` root with `#[path]` submodules in `tests/target_audit/` | `role_and_origin_gates.rs`, `axiom_metadata_and_failure_gates.rs`, `library_inventory.rs`, `module_headers.rs`, `spec_preflight_parse_tree.rs` (with vector tables in `spec_preflight_parse_tree/{command_vectors,term_vectors}.rs` (`264`L and `458`L)), `spec_and_phase_gates.rs`, `companions_and_module_mode.rs`, `spec_effects_and_module_index.rs`, `forged_library_replay.rs`, `uninventoried_and_alternate_replay.rs`, `spec_vacuity.rs`, `spec_g4_vacuity.rs`, `spec_envelope_positive.rs`, `spec_envelope_negative.rs` | `LeanAuditFixture`, `SharedOleanCache` |
-| `cargo-anneal/tests/integration.rs` + `mvp_e2e.rs` (`4,315`L + `1,566`L at `c351dd381a`; deleted in [`#4187`][zc-4187]) | **Landed (Wave 2A, [`#4187`][zc-4187])** (+ Wave-3 `ndjson_quorum_e2e.rs` once [`#4016`][zc-4016] lands) | `cargo-anneal-tests` `tests/suite/main.rs` | Landed submodules: `corpora_runner.rs` (`//@` engine driving `tests/corpora/{adversarial/capture,scalar,scalar_specs,spin,unsafe_identity}`), `receipt_and_bindings.rs`, `host_and_stage_security.rs`, `capture_and_cargo_isolation.rs`, `anti_vacuity_and_e2e.rs`, `spec_envelope_e2e.rs`, `spec_envelope_zerocopy_e2e.rs`, `split_store_bwrap.rs`, `helpers.rs`; Wave-3 addition: `ndjson_quorum_e2e.rs` (`5-init`/`5a`/`5b`/`5c` + 2-/4-kernel `ExecSeal` + 3-part `module` `expected_lib` linking) | `ToolchainEnv` (`WorkspaceBuild`), `StagedWorkspace::run_verify`, `corpora::DirectiveParser` (`1,388`L doc-comment synthesizer retired in [`#4187`][zc-4187] per `D2-A`), `store_sim::run_in_simulated_nix_store` |
+| `cargo-anneal/tests/integration.rs` + `mvp_e2e.rs` (`4,315`L + `1,566`L at `c351dd381a`; deleted in [`#4187`][zc-4187]) | **Landed (Wave 2A, [`#4187`][zc-4187])** (+ Wave-3 `ndjson_quorum_e2e.rs` once [`#4016`][zc-4016] lands) | `cargo-anneal-tests` `tests/suite/main.rs` | Landed submodules: `corpora_runner.rs` (`//@` engine driving `tests/corpora/{adversarial/capture,scalar,scalar_specs,spin,unsafe_identity}`), `receipt_and_bindings.rs`, `host_and_stage_security.rs`, `capture_and_cargo_isolation.rs`, `anti_vacuity_and_e2e.rs`, `spec_envelope_e2e.rs`, `spec_envelope_zerocopy_e2e.rs`, `split_store_bwrap.rs`, `helpers.rs`; Wave-3 addition: `ndjson_quorum_e2e.rs` (`5-init`/`5a`/`5b`/`5c` + 2-/4-kernel `ExecSeal` + 3-part `module` `expected_lib` linking) | `ToolchainEnv` (`WorkspaceBuild`), `StagedWorkspace::run_verify`, `corpora::DirectiveParser` (`1,388`L doc-comment synthesizer retired in [`#4187`][zc-4187]), `store_sim::run_in_simulated_nix_store` |
 | `cargo-anneal/tests/{cli,harness,installed_smoke,profile_v2_e2e,sandbox_escape}.rs` + `support_{paths,regressions,signals}.rs` | **Migrated onto `anneal-testkit`** (`support/mod.rs` retired; `cli.rs` split into `cli/` domain submodules; `profile_v2_e2e.rs` split into `profile_v2_e2e/` domain submodules; `sandbox_escape.rs` split into `sandbox_escape/` domain submodules; `support_{paths,regressions,signals}` kept for runner regression coverage) | `cargo-anneal-tests` (`cli.rs`, `harness.rs`, `installed_smoke.rs`, `profile_v2_e2e.rs`, `sandbox_escape.rs`, `support_*.rs`) | `cli.rs` remains a separate binary so `--no-default-features --test cli` compiles with zero `exocrate` deps, with tests organized under `cli/{artifacts_and_overwrite,capture_request_binding,cargo_shortcut,help_and_bundled_resources,init_and_receipt_output,policy_taint_and_unstable_features,receipt_out,rustc_mode_and_env,setup_and_tool_discovery,sharding_and_limits}.rs`; `sandbox_escape.rs` runs on both `x86_64` and `sandbox-aarch64`, keeps in its root the three tests that `ci/run_anneal_check.sh` selects with `--exact`, and organizes the rest under `sandbox_escape/{live_lean,prefix_and_seccomp}.rs`; `profile_v2_e2e.rs` keeps its `profile_v2_e2e` binary target name and thin top-level `#[test]` wrappers (preserving unprefixed `nextest` names and CI shard duration-weight digests) while organizing its implementations and shared harness under `profile_v2_e2e/{common,alloc_and_heap,arrays_and_indexing,core_contracts,core_scalar_ops,ebpf_assert,enums_and_traits,mut_slices_and_rodata,overflow,panic_abort,raw_ptr,structs_and_aggregates,zerocopy}.rs` (with `ebpf_assert/{const_div,fixtures}.rs`) sharing `SharedOleanCache`; `installed_smoke.rs` consumes `RunDirectory`/`CaseDirectory`/`MirWpFixtureSpec` directly | `ToolchainEnv`, `RunDirectory`/`CaseDirectory`, `ProcessSupervisor`, `SharedOleanCache`, `VerifyReceipt`, `MirWpFixtureSpec`, `ReadOnlyTreeGuard` |
 | `rustc-capture/tests/{typed_capture,stdlib_capture,compiler_session}.rs` (`typed_capture.rs`: `3,122`L on `main`) | **In Progress (Wave 2B)** (`common/mod.rs` retired; all 3 suites directly on `anneal-testkit`; `typed_capture` submodule split remaining) | `anneal-rustc-capture-tests` `tests/suite/main.rs` (`compiler_session.rs` & `stdlib_capture.rs` separate) | `cli_and_publication.rs` (mode flags, response-file refusal, atomic non-UTF8/symlink output guards), `namespace_and_env.rs` (`--source-file` allowlists, `include_str!`, `--env KEY=VALUE` `env_depinfo` binding), `mir_extraction.rs` (scalars, shifts, fieldless enums, `enum_id` `const _` scoping, `PlaceMention`, `required_consts` CTFE), `linux_residency.rs` (5-cell `DT_RUNPATH`/`DT_RPATH`, symlinked CAS sysroots, `libLLVM` splice rejection, `FORBIDDEN_LOADER_ENV_VARS`) | `ToolchainEnv`, `default_rust_sysroot`/`default_lean_path`, `StagedWorkspace::run_capture`, `ElfStoreBuilder` in `anneal-testkit` |
 
@@ -971,7 +971,7 @@ orthogonal axes:
 | :--- | :--- | :--- | :--- |
 | **1. Cold `lean -j1` Per-Module Time & Heartbeats** | **Landed (`perf_tracking.py`):** Wall-clock `theory_elab.<mod>.cold_j1_ms` under `lean -j1 -M2048 -t0 -DElab.async=false -Ddebug.skipKernelTC=false` (`+ -DwarningAsError=true` for `Anneal.*`), plus `TrustedBoundary` ban on `set_option` (`maxHeartbeats`) | **Landed Tier A Hard Ceiling:** `<= 75,000 ms` (`75 s`, leaving `45 s` safety headroom below `installed_smoke`'s `120 s` child timeout)<br>**Landed Tier B (`main`):** Rolling 25-commit `Median / MAD` step-shift detector (`z > 3.5` sustained or `z > 6.0` severe) | Names exact slow module + critical-path contribution (`theory_elab.summary.*`); split `4,000+`L modules or eliminate `Meta.whnf` `_sunfold` / nested `simp` blowups |
 | **2. Per-Process Peak RSS (`ru_maxrss`)** | **Landed (`perf_tracking.py`):** Isolated child `maxrss_kib` via fresh-`exec` `/usr/bin/time` wrapper (avoiding Linux `exec_mm_put_old` parent `mm_struct` high-water contamination) across cold `lean -j1`, `TrustedBoundary.lean`, and `cargo-anneal verify` | **Landed Tier A Ceilings:** `<= 2,621,440 KiB` (`2,560 MiB` / `2.5 GiB`) for `memory_rss.theory_*.cold_j1_maxrss_kib`, `memory_rss.theory_elab.max_module_maxrss_kib`, and `memory_rss.verify_scalar.*_maxrss_kib` (`4` workers $\times$ `2.5 GiB` = `10 GiB` on `16 GiB` runners)<br>**Target Wave 3 ([`#4016`][zc-4016]/[`#4109`][zc-4109]):** Add standalone `SpecPreflight` / `leanexport <= 1,048,576 KiB` (`1 GiB`) and `nanoda_bin` / `con-ron <= 524,288 KiB` (`512 MiB`) | Reports exact metric ID + peak RSS (`KiB`); catches exponential `Expr` tree/unsharing blowups before kernel OOM-killer `SIGKILL` (`exit 137`) |
-| **3. 3-Part Lean `module` `.olean*`, Binary, & Archive Artifact Budgets** | **Landed (`perf_tracking.py`):** Deterministic (`CV = 0%`) byte counts across all 3 `module` parts (`.olean`, `.olean.server`, `.olean.private`), release Rust binaries, and the packaged `.tar.zst` archive | **Landed Tier A Ceilings (`perf_budgets.json`):**<br>• `Trusted` / `Trusted.*` / `Anneal.*` public `.olean`: `<= 3,145,728 B` (`3 MiB`)<br>• `TrustedBoundary.olean`: `<= 25,165,824 B` (`24 MiB`)<br>• Per-module `.olean.private`: `<= 12,582,912 B` (`12 MiB`)<br>• Total bundled `.olean*` (`artifact_size.bundled_olean.total_bytes`): `<= 402,653,184 B` (`384 MiB`, recalibrated from the initial `64 MiB` cap set at `37.4 MiB` on `2026-11-23` to give headroom above the `308.8 MiB` expanded bundled library)<br>• Release binaries (`cargo-anneal`, `anneal-rustc-capture`, `anneal-audit`): `<= 33,554,432 B` (`32 MiB`) each; omnibus `.tar.zst`: `<= 943,718,400 B` (`900 MiB`)<br>**Landed Tier B (`main`):** `+5.0%` (`>= 4,096 B`) deterministic growth notice | Flags exact module/artifact + `.olean` vs. `.olean.private` split; catches accidental `@[expose]` leaking theorem proof bodies into public `.olean` and keeps `*Canaries.lean` out of user runtime cones (`D1-A`) |
+| **3. 3-Part Lean `module` `.olean*`, Binary, & Archive Artifact Budgets** | **Landed (`perf_tracking.py`):** Deterministic (`CV = 0%`) byte counts across all 3 `module` parts (`.olean`, `.olean.server`, `.olean.private`), release Rust binaries, and the packaged `.tar.zst` archive | **Landed Tier A Ceilings (`perf_budgets.json`):**<br>• `Trusted` / `Trusted.*` / `Anneal.*` public `.olean`: `<= 3,145,728 B` (`3 MiB`)<br>• `TrustedBoundary.olean`: `<= 25,165,824 B` (`24 MiB`)<br>• Per-module `.olean.private`: `<= 12,582,912 B` (`12 MiB`)<br>• Total bundled `.olean*` (`artifact_size.bundled_olean.total_bytes`): `<= 402,653,184 B` (`384 MiB`, recalibrated from the initial `64 MiB` cap set at `37.4 MiB` on `2026-11-23` to give headroom above the `308.8 MiB` expanded bundled library)<br>• Release binaries (`cargo-anneal`, `anneal-rustc-capture`, `anneal-audit`): `<= 33,554,432 B` (`32 MiB`) each; omnibus `.tar.zst`: `<= 943,718,400 B` (`900 MiB`)<br>**Landed Tier B (`main`):** `+5.0%` (`>= 4,096 B`) deterministic growth notice | Flags exact module/artifact + `.olean` vs. `.olean.private` split; catches accidental `@[expose]` leaking theorem proof bodies into public `.olean` and keeps `*Canaries.lean` out of user runtime cones (see §8, bundled theory decision) |
 | **4. End-to-End Pipeline, First-Customer Floor, & Quorum Stage Telemetry** | **Landed (`perf_tracking.py`):** Receipt v3 `timing_ms.{total,capture,proof_and_audit}` (recorded as `verify.scalar.{cold_no_cache,cold_prebuilt,warm_disk}_{total,capture,proof_audit}_ms` and `zerocopy_proofs.<unit>.*`), plus `verified_units_count` | **Landed Tier A Floor:** `zerocopy_proofs.suite.verified_units_count >= 4`<br>**Landed Tier B (`main`):** Rolling 25-commit `Median / MAD` latency regression detection (avoiding noisy wall-clock micro-shift PR blocks per [`perf-tracking.md`](perf-tracking.md#12-explicit-non-goals))<br>**Target Wave 3 ([`#4016`][zc-4016]):** Add per-substage `5-init`/`5a`/`5b`/`5c` and 2-/4-kernel `--paranoid-quorum` timing series (`scalar`, `starnix`) | Pinpoints phase or unit regression (`capture` vs. `proof_and_audit` today; `spec-preflight`, `5-init`, `5a`, `5b`, `5c`, `nanoda_bin`, `con-ron` once [`#4016`][zc-4016] lands) |
 
 #### 5.2 Two-Level Axiom-Footprint and Constructive-Purity Gate
@@ -1043,9 +1043,9 @@ under `NestedBwrap` with `--network=none`):
 | CI Tier | Trigger & Isolation | Executed Suites & Gates | Wall-Clock Target | Caching Policy |
 | :--- | :--- | :--- | ---: | :--- |
 | **Tier 0: Static & Boundary Preflight** | Every PR, `merge_group`, & `push` (`Container --network=none`) | `root-manifest.sha256`, zero-symlink `trusted/`/`tests/` scan, `check_cargo_boundary` (2-zone lattice via `anneal-cargo-boundary` on `anneal-rust`), `regenerate_bundle --check`, `check_todo.sh`, `check_pr_hygiene.py` (required, soft-blocking `PR hygiene` check in `anneal-pr-hygiene.yml`, outside `ci-core`), `check_skills.py`, Python `ci/test_*.py`, `--no-default-features` `cargo clippy` + `cli` offline tests | `< 90 s` | Content-addressed `cargo_locked` + `anneal-rust` / `anneal-lean-lite` / `anneal-flake-eval` / `anneal-tc` images |
-| **Tier 1: PR Verification & Regression Gate** | PRs touching `trusted/**`, `theory/**`, `tests/**`, CI TCB, or `zerocopy/proofs/**` (`ci-core`: `NestedBwrap` + `ubuntu-24.04-arm` `sandbox-aarch64`) | Workspace unit + single-binary integration suites (`anneal-testkit`, `anneal-audit-tests`, `cargo-anneal-tests`, `anneal-itree-diff` in `DegradedNoMiri` parity mode when `bin/miri` is trimmed from the omnibus archive, `anneal-rustc-capture-tests`) run via `cargo nextest run --profile ci --workspace --locked` (`D3-A`, keeping `cargo test --workspace --locked` supported), `adversarial/` `must-reject` corpus, Lean TCB `check_guard_mutation.py` (`926` Lean guards: `843` `MirSemantics` + `12` header + `71` boundary; `173` `extract_guards` pending `workspace-tests` wiring), path-filtered Rust TCB guard ablation on PR-modified `trusted/**/*.rs` files (`D4-A`), `anneal-audit --require-correspondence` (with verified `lean-miri` `.olean` cache), `perf_tracking.py check-budgets` against `ci/perf_budgets.json` (plus target Wave-3 `theory/axiom-footprint.json`), `installed_smoke` + `verify_zerocopy.py` (`zerocopy/proofs/` + target `ratchet.json`) + `starnix` | `< 12 min` critical path | `ci-core` attested `Claim::Cache` (`lean-miri` `.olean` + Cargo target) |
-| **Tier 2: Merge-Queue Assurance Gate** | `merge_group` (`NestedBwrap`) | **Pass-1 & Pass-2 `anneal-audit --require-correspondence`** (`miri-v1` restored only from an attested entry, rebuilt cold on key changes, verified against `UPSTREAM_PIN.json`, and kernel-replayed on every run), full Rust + Lean TCB guard-ablation matrix (`D4-A`), **4-kernel `--paranoid-quorum`** (`nanoda_bin` + `con-ron` + `con-leche` + `lean4lean --import` once `v4.35.0` lands), full `zerocopy/proofs/` (`real_crates/zerocopy`) verification | `< 18 min` | Cold on pin edits; attested `miri-v1`, SHA-256-verified against `UPSTREAM_PIN.json` (zero unverified `.olean` cache hits) |
-| **Tier 3: Continuous `main` Telemetry & Scheduled Deep Sweep** | `push` to `main` (`.github/workflows/anneal-perf.yml`), nightly cron, & pre-release qualification (`0.2.0-alpha.11+`) | Continuous `perf_tracking.py collect`/`analyze`/`check-budgets` + static dashboard publication on `benchmark-data` (`anneal-perf.yml`), full **all-guards Rust + Lean TCB ablation matrix** (recompiling all `rustc-capture`/`audit`/`cargo-anneal` single-guard mutants per `D4-A`), full 4-way **`differential/` Miri $\leftrightarrow$ `MirSemantics` boundary/fuzz sweep**, multi-version Lean (`v4.33.1`/`v4.34.1`/`v4.35.0`) matrix, and extended external crate smoke suite | `< 45 min` | Isolated ephemeral runners |
+| **Tier 1: PR Verification & Regression Gate** | PRs touching `trusted/**`, `theory/**`, `tests/**`, CI TCB, or `zerocopy/proofs/**` (`ci-core`: `NestedBwrap` + `ubuntu-24.04-arm` `sandbox-aarch64`) | Workspace unit + single-binary integration suites (`anneal-testkit`, `anneal-audit-tests`, `cargo-anneal-tests`, `anneal-itree-diff` in `DegradedNoMiri` parity mode when `bin/miri` is trimmed from the omnibus archive, `anneal-rustc-capture-tests`) run via `cargo nextest run --profile ci --workspace --locked` (keeping `cargo test --workspace --locked` supported; §8), `adversarial/` `must-reject` corpus, Lean TCB `check_guard_mutation.py` (`926` Lean guards: `843` `MirSemantics` + `12` header + `71` boundary; `173` `extract_guards` pending `workspace-tests` wiring), path-filtered Rust TCB guard ablation on PR-modified `trusted/**/*.rs` files (§8), `anneal-audit --require-correspondence` (with verified `lean-miri` `.olean` cache), `perf_tracking.py check-budgets` against `ci/perf_budgets.json` (plus target Wave-3 `theory/axiom-footprint.json`), `installed_smoke` + `verify_zerocopy.py` (`zerocopy/proofs/` + target `ratchet.json`) + `starnix` | `< 12 min` critical path | `ci-core` attested `Claim::Cache` (`lean-miri` `.olean` + Cargo target) |
+| **Tier 2: Merge-Queue Assurance Gate** | `merge_group` (`NestedBwrap`) | **Pass-1 & Pass-2 `anneal-audit --require-correspondence`** (`miri-v1` restored only from an attested entry, rebuilt cold on key changes, verified against `UPSTREAM_PIN.json`, and kernel-replayed on every run), full Rust + Lean TCB guard-ablation matrix (§8), **4-kernel `--paranoid-quorum`** (`nanoda_bin` + `con-ron` + `con-leche` + `lean4lean --import` once `v4.35.0` lands), full `zerocopy/proofs/` (`real_crates/zerocopy`) verification | `< 18 min` | Cold on pin edits; attested `miri-v1`, SHA-256-verified against `UPSTREAM_PIN.json` (zero unverified `.olean` cache hits) |
+| **Tier 3: Continuous `main` Telemetry & Scheduled Deep Sweep** | `push` to `main` (`.github/workflows/anneal-perf.yml`), nightly cron, & pre-release qualification (`0.2.0-alpha.11+`) | Continuous `perf_tracking.py collect`/`analyze`/`check-budgets` + static dashboard publication on `benchmark-data` (`anneal-perf.yml`), full **all-guards Rust + Lean TCB ablation matrix** (recompiling all `rustc-capture`/`audit`/`cargo-anneal` single-guard mutants per §8), full 4-way **`differential/` Miri $\leftrightarrow$ `MirSemantics` boundary/fuzz sweep**, multi-version Lean (`v4.33.1`/`v4.34.1`/`v4.35.0`) matrix, and extended external crate smoke suite | `< 45 min` | Isolated ephemeral runners |
 
 The `ci-core` cutover changes where some former pre-merge Anneal checks run.
 Before merge, `ci/run_anneal_check.sh` packs the omnibus archive with
@@ -1070,18 +1070,19 @@ trailer on the PR's `HEAD` commit, as
 
 #### 6.2 Phased Rollout Roadmap (Landed Baseline vs. Remaining Stages)
 
-Waves 0 (core foundation and `D1-A`), 1, and 2A have landed on `main`. Ad-hoc
+Waves 0 (core foundation and canary-decoupled theory bundles), 1, and 2A have
+landed on `main`. Ad-hoc
 per-file line-coverage padding remains **frozen** until Wave 2B finishes
 decomposing the remaining `audit` and `rustc-capture` monoliths and Wave 3
 completes the declarative corpora.
 
 | Wave | Status on `main` | Scope & Concrete Deliverables | Sequencing & Acceptance Invariants |
 | :--- | :--- | :--- | :--- |
-| **Wave 0 (Foundation, Perf Pipeline, & `D1-A`)** | **Core & `D1-A` Landed; [`#4016`][zc-4016]/[`#4109`][zc-4109] & `ci-core` In Progress** | **Landed on `main`:** [`#4078`][zc-4078] (balanced Lean list literals), [`#4131`][zc-4131] (`enum_id` scoping & `--env`), [`#4137`][zc-4137] (`ci/check_skills.py`), [`#4138`][zc-4138] (`ANNEAL_RELEASE_LOCK`, superseded by commit-bound dispatch), [`#4139`][zc-4139] (`6a0932de51`, Lean 4 `module` 3-part `.olean*` + `4.33`–`4.35` compat), [`#4142`][zc-4142] (`7c7f821539`, cross-family Gate 2), [`#4148`][zc-4148] (`d3362d9a65`, `zerocopy/proofs/` + `verify_zerocopy.py`), [`#4171`][zc-4171]–[`#4173`][zc-4173]/[`#4212`][zc-4212] (`perf_tracking.py`, `perf_budgets.json`, static dashboard, and `anneal-perf.yml`), and **`D1-A`** (`*Canaries*.lean` decoupled from runtime umbrellas; monolithic `theory/Anneal.lean` retired in favor of demand-driven domain umbrellas `Anneal.Scalar`, `Anneal.Wp`, `Anneal.Simd`, and `Anneal.PureLift`, keeping `share/anneal/theory` matched 1-for-1 to `bundle-manifest.json`'s `20` modules).<br>**Remaining queue:** Land [`#4016`][zc-4016]/[`#4109`][zc-4109] (`SpecPreflight.lean` + `ndjson_comparator` `5a`/`5b`/`5c` + multi-kernel `ExecSeal`), and cutover cleanup ([`#4125`][zc-4125] relocates `docs/` if merged). | Zero `module` $\times$ `ndjson_comparator` regressions; `*Canaries*.lean` excluded from domain umbrellas and user bundles (`0` `*Canaries*` in `20` bundled modules) while `scan_lean_tree` discovers and audits every `.lean` module under `theory/` in repository Pass-1 `anneal-audit`. |
-| **Wave 1 ([`#4015`][zc-4015] Two-Zone Split & `anneal-testkit`)** | **Landed ([`#4154`][zc-4154], [`#4159`][zc-4159]); Optional Active-Member & CI `nextest` Follow-Up** | **Landed on `main`:** [`#4154`][zc-4154] (`348147c22d`, closing [`#4015`][zc-4015]) moved `trusted/{audit,cargo-anneal,rustc-capture}/tests/` into fenced `tests/{audit,cargo-anneal,rustc-capture}/` crates (`publish = false`, `*-test-bin` shims, `trusted/cargo-anneal/assets/scalar/`, lockstep policy updates keeping `AGENTS.md` at `30,654 B` below `check_skills.py`'s `31,744 B` cap); [`#4159`][zc-4159] (`aa8d82c9bb`) added the `WorkspaceZone::Trusted(0) < WorkspaceZone::Tests(1)` monotonic lattice and `proc-macro` ban in `cargo_boundary.rs`, `tests/testkit` (`anneal-testkit`: `toolchain`, `workspace`, `process`, `store_sim`, `corpora`, `assertions`), and `.config/nextest.toml`.<br>**Remaining follow-up:** Optionally tighten `cargo_boundary.rs` active-member checks for all three `trusted/*` crates in `workspace.members` (rejecting `workspace.exclude`), and switch CI test steps to `cargo nextest run --profile ci` (`D3-A`) once `anneal-tc` / `flake.nix` bundles `cargo-nextest`. | `trusted/` reduced by `31,016` LOC at [`#4154`][zc-4154]; 2-zone boundary + `proc-macro` negative/positive tests active; `cargo test --workspace --locked` preserved alongside `nextest`. |
-| **Wave 2A (`cargo-anneal` Split & `D2-A`)** | **Landed ([`#4187`][zc-4187], `a508ef1ba6`)** | Executed **`D2-A`**: retired and deleted `integration.rs`, `mvp_e2e.rs`, and the `1,388`-line `/// anneal:*` doc-comment synthesizer; migrated `19` scalar spec/proof suites into `tests/corpora/scalar_specs/`, `27` capture-refusal cases into `tests/corpora/adversarial/capture/`, and `scalar`/`spin`/`unsafe_identity` into `tests/corpora/`; split `cargo-anneal-tests` into `<800`L submodules under `tests/cargo-anneal/tests/suite/` (`main.rs` + 7 submodules, including `split_store_bwrap.rs` exercising `run_in_simulated_nix_store` alongside [`#4159`][zc-4159]'s 5-cell `ElfStoreBuilder`). | Doc-comment synthesizer deleted; `cargo-anneal` `suite/*` submodules modularized atop `anneal-testkit`; simulated `/nix/store` `symlinkJoin` tests passing without host Nix. |
+| **Wave 0 (Foundation, Perf Pipeline, & Bundled Theory)** | **Core & Bundled Theory Landed; [`#4016`][zc-4016]/[`#4109`][zc-4109] & `ci-core` In Progress** | **Landed on `main`:** [`#4078`][zc-4078] (balanced Lean list literals), [`#4131`][zc-4131] (`enum_id` scoping & `--env`), [`#4137`][zc-4137] (`ci/check_skills.py`), [`#4138`][zc-4138] (`ANNEAL_RELEASE_LOCK`, superseded by commit-bound dispatch), [`#4139`][zc-4139] (`6a0932de51`, Lean 4 `module` 3-part `.olean*` + `4.33`–`4.35` compat), [`#4142`][zc-4142] (`7c7f821539`, cross-family Gate 2), [`#4148`][zc-4148] (`d3362d9a65`, `zerocopy/proofs/` + `verify_zerocopy.py`), [`#4171`][zc-4171]–[`#4173`][zc-4173]/[`#4212`][zc-4212] (`perf_tracking.py`, `perf_budgets.json`, static dashboard, and `anneal-perf.yml`), and **canary-decoupled theory bundles** (`*Canaries*.lean` decoupled from runtime umbrellas; monolithic `theory/Anneal.lean` retired in favor of demand-driven domain umbrellas `Anneal.Scalar`, `Anneal.Wp`, `Anneal.Simd`, and `Anneal.PureLift`, keeping `share/anneal/theory` matched 1-for-1 to `bundle-manifest.json`'s `20` modules).<br>**Remaining queue:** Land [`#4016`][zc-4016]/[`#4109`][zc-4109] (`SpecPreflight.lean` + `ndjson_comparator` `5a`/`5b`/`5c` + multi-kernel `ExecSeal`). | Zero `module` $\times$ `ndjson_comparator` regressions; `*Canaries*.lean` excluded from domain umbrellas and user bundles (`0` `*Canaries*` in `20` bundled modules) while `scan_lean_tree` discovers and audits every `.lean` module under `theory/` in repository Pass-1 `anneal-audit`. |
+| **Wave 1 ([`#4015`][zc-4015] Two-Zone Split & `anneal-testkit`)** | **Landed ([`#4154`][zc-4154], [`#4159`][zc-4159]); Optional Active-Member & CI `nextest` Follow-Up** | **Landed on `main`:** [`#4154`][zc-4154] (`348147c22d`, closing [`#4015`][zc-4015]) moved `trusted/{audit,cargo-anneal,rustc-capture}/tests/` into fenced `tests/{audit,cargo-anneal,rustc-capture}/` crates (`publish = false`, `*-test-bin` shims, `trusted/cargo-anneal/assets/scalar/`, lockstep policy updates keeping `AGENTS.md` at `30,654 B` below `check_skills.py`'s `31,744 B` cap); [`#4159`][zc-4159] (`aa8d82c9bb`) added the `WorkspaceZone::Trusted(0) < WorkspaceZone::Tests(1)` monotonic lattice and `proc-macro` ban in `cargo_boundary.rs`, `tests/testkit` (`anneal-testkit`: `toolchain`, `workspace`, `process`, `store_sim`, `corpora`, `assertions`), and `.config/nextest.toml`.<br>**Remaining follow-up:** Optionally tighten `cargo_boundary.rs` active-member checks for all three `trusted/*` crates in `workspace.members` (rejecting `workspace.exclude`), and switch CI test steps to `cargo nextest run --profile ci` (§8) once `anneal-tc` / `flake.nix` bundles `cargo-nextest`. | `trusted/` reduced by `31,016` LOC at [`#4154`][zc-4154]; 2-zone boundary + `proc-macro` negative/positive tests active; `cargo test --workspace --locked` preserved alongside `nextest`. |
+| **Wave 2A (`cargo-anneal` Split & Synthesizer Retirement)** | **Landed ([`#4187`][zc-4187], `a508ef1ba6`)** | Retired and deleted `integration.rs`, `mvp_e2e.rs`, and the `1,388`-line `/// anneal:*` doc-comment synthesizer; migrated `19` scalar spec/proof suites into `tests/corpora/scalar_specs/`, `27` capture-refusal cases into `tests/corpora/adversarial/capture/`, and `scalar`/`spin`/`unsafe_identity` into `tests/corpora/`; split `cargo-anneal-tests` into `<800`L submodules under `tests/cargo-anneal/tests/suite/` (`main.rs` + 7 submodules, including `split_store_bwrap.rs` exercising `run_in_simulated_nix_store` alongside [`#4159`][zc-4159]'s 5-cell `ElfStoreBuilder`). | Doc-comment synthesizer deleted; `cargo-anneal` `suite/*` submodules modularized atop `anneal-testkit`; simulated `/nix/store` `symlinkJoin` tests passing without host Nix. |
 | **Wave 2B (Testkit Consolidation & Remaining Monolith Decomposition)** | **In Progress (Testkit Migration & Shim Retirement Landed; Submodule Split Remaining)** | **Landed:** expanded `anneal-testkit` (`digest`, `case_runner`, `audit_fixture`, `mir_wp_fixture`); migrated `harness.rs`, `sandbox_escape.rs`, `installed_smoke.rs`, `profile_v2_e2e.rs` (split into `10` parallel tests), `support_{paths,regressions,signals}.rs`, `compiler_session.rs`, `stdlib_capture.rs`, `typed_capture.rs`, `audit/tests/common/{mod,correspondence_dsl}.rs`, `boundary_audit.rs`, and `target_audit.rs` directly onto `anneal-testkit`; deleted `tests/cargo-anneal/tests/support/mod.rs` and `tests/rustc-capture/tests/common/mod.rs` shims.<br>Split `tests/audit/tests/boundary_audit.rs` and `tests/audit/tests/target_audit.rs` into domain submodules under `tests/audit/tests/boundary_audit/` and `tests/audit/tests/target_audit/`.<br>**Remaining:** break up `boundary_audit` tests longer than `800`L, and decompose `tests/rustc-capture/tests/typed_capture.rs`, `tests/cargo-anneal/tests/cli.rs`, and `tests/itree_diff/tests/itree_differential.rs` into `<800`L domain submodules under single-binary `tests/suite/main.rs` targets. | Pure `tests/` refactoring (`0` `trusted/` edits); zero test files `> 1,000` lines; zero duplicated `Tools::discover`, `MirWpSyntheticSpec`, or `TempFixture` helpers. |
-| **Wave 3 (Expanded Corpora, Rust Guard Ablation, & Quorum/Axiom Gates)** | **Target** | Expand `tests/corpora/adversarial/` (`guards.toml` adding Rust TCB guards for `rustc-capture`, `cargo_boundary`, and `ndjson_comparator` with path-filtered Tier 1 + full Tier 2/3 ablation per `D4-A`, plus `spec_and_preflight/`, `mir_ub_refutations/`, `audit_and_ndjson/`), add `tests/corpora/differential/` (`Miri <-> MirSemantics` directional refinement + `v4.35.0+` 2-/4-kernel NDJSON quorum suites once [`#4016`][zc-4016] lands), add `tests/corpora/real_crates/` (`zerocopy/ratchet.json` item-class floors + `external/starnix/`), extend `perf_tracking.py` with quorum stage/RSS metrics, and enable `theory/axiom-footprint.json`. | `100%` Lean + Rust cataloged guard kill rate ($K_{\text{entry}} = 100\%$); monotone `zerocopy` item-class ratchet active; NDJSON quorum and `axiom-footprint.json` gates active. |
+| **Wave 3 (Expanded Corpora, Rust Guard Ablation, & Quorum/Axiom Gates)** | **Target** | Expand `tests/corpora/adversarial/` (`guards.toml` adding Rust TCB guards for `rustc-capture`, `cargo_boundary`, and `ndjson_comparator` with path-filtered Tier 1 + full Tier 2/3 ablation per §8, plus `spec_and_preflight/`, `mir_ub_refutations/`, `audit_and_ndjson/`), add `tests/corpora/differential/` (`Miri <-> MirSemantics` directional refinement + `v4.35.0+` 2-/4-kernel NDJSON quorum suites once [`#4016`][zc-4016] lands), add `tests/corpora/real_crates/` (`zerocopy/ratchet.json` item-class floors + `external/starnix/`), extend `perf_tracking.py` with quorum stage/RSS metrics, and enable `theory/axiom-footprint.json`. | `100%` Lean + Rust cataloged guard kill rate ($K_{\text{entry}} = 100\%$); monotone `zerocopy` item-class ratchet active; NDJSON quorum and `axiom-footprint.json` gates active. |
 | **Wave 4 (Targeted Coverage & Fuzz Expansion)** | **Target** | *Only after Waves 2B–3 are merged:* measure branch/guard coverage gaps in `trusted/` (`cargo-llvm-cov`, disabling `--remap-path-prefix` strictly inside isolated coverage runs so line tables resolve cleanly without affecting release or hermetic builds) and add declarative corpus entries or property tests solely for uncovered high-risk state transitions. | High-signal branch & guard coverage across `trusted/` with minimal declarative corpus additions (`10–30` lines per entry). |
 
 ---
@@ -1097,27 +1098,27 @@ dominance:
 
 | Area | Eliminated Alternative | Elimination Basis (Contract Violation, Falsification, or Dominance) |
 | :--- | :--- | :--- |
-| **Workspace Containment** | **A1. Retain integration suites under `trusted/*/tests/`** (brownfield incumbent at `c351dd381a`). | **Violates `C+1` (TCB Isolation):** Leaves `50` non-TCB files (`30,302` lines, `33.96%` of `trusted/`) inside the human-audited TCB directory, forces fragile `exclude` lists in `trusted/cargo-anneal/Cargo.toml`, and retains `tests/`-only dependencies (`wait-timeout`, fixture archive builders) in the production TCB manifest. |
-| **Workspace Containment** | **A2. Strict target-only dependency check `rel_str.starts_with("trusted/")`** across all workspace members. | **Comparatively Dominated by Two-Zone Monotonic Lattice (`zone(dst) <= zone(src)`):** While `rel_str.starts_with("trusted/")` blocks `trusted/ -> tests/`, it also rejects `tests/{audit,cargo-anneal,rustc-capture} -> tests/testkit`, forcing 4x harness duplication across test crates or pushing `testkit` back into `trusted/`. The 2-zone lattice (`0 <= 0`, `0 <= 1`, `1 <= 1`, forbidding `1 <= 0`) preserves identical `trusted/` isolation while admitting `anneal-testkit`. |
-| **CLI Binary Resolution** | **A3. Invoke `target/debug/cargo-anneal` by relative path from `tests/*` instead of `*-test-bin` shims.** | **Empirically Falsified (under feature flags):** Cargo does not rebuild sibling-crate binaries when running `cargo test -p cargo-anneal-tests --no-default-features --test cli`, allowing a stale default-feature binary in `target/debug/` to satisfy an offline test falsely. `#[doc(hidden)]` library CLI delegation + `*-test-bin` shims preserve exact active Cargo features via `CARGO_BIN_EXE_*` with zero binary name collisions. |
-| **Monolith Decomposition** | **A4. Split monoliths into `20–30` separate top-level `tests/*.rs` Cargo test targets.** | **Comparatively Dominated by Single-Binary Domain Submodules (`tests/suite/main.rs`) + `cargo-nextest`:** Cargo links a separate executable per top-level `tests/*.rs` file; linking `anneal-audit` and `rustc_private` drivers `25` times inflates compile/link latency and adds multi-GiB `target/` disk pressure on standard 14–32 GB CI runners. Submodules under `tests/suite/main.rs` achieve `<800`L file modularity with **one** link per crate, while `cargo-nextest` isolates every `#[test]` in its own OS process. |
-| **Hermetic Split-Store Testing** | **A5. Test split-output Nix `symlinkJoin` Lean trees (`0002-lean-joined -> 0001-lean-unwrapped`) and `0o555` stores directly in raw `/tmp` `TempDir`s.** | **Empirically Falsified (on Linux):** (1) `sandbox.rs:588-600` (`symlink_stays_within_dedicated_root`) rejects cross-package symlinks inside `lib/lean` unless both canonical paths start with `/nix/store`; (2) `identity.rs:381-387` rejects `PT_INTERP`/`DT_RUNPATH` dirs if `cwd` shares their ancestor root; (3) `TempDir::drop` fails with `EACCES` on `0o555` directories. `ReadOnlyTreeGuard` + sibling `store/`/`work/` + `bwrap --ro-bind <store> /nix/store` resolves all three deterministically without host Nix. |
-| **Declarative Directives** | **A6. Adopt `dtolnay/trybuild` whole-`.stderr` byte snapshots or expand `integration.rs`'s `1,388`L `/// anneal:*` Rust doc-comment synthesizer.** | **Comparatively Dominated:** `trybuild` `.stderr` snapshots break on harmless nightly `rustc` diagnostic formatting shifts and lack `Capture`/`Preflight`/`Proof`/`Audit` stage typing; conversely, growing a bespoke `1,388`L Rust parser inside `integration.rs` tests test-only code rather than Anneal's real specification/request pipeline. Stage-typed `//@ fail(<stage>)` directives over native requests + real specs preserve polarity-locked precision with zero shadow compiler. |
-| **Multi-Kernel Proof Replay** | **A7. Wrap `lake comparator --paranoid` or `leanchecker --from-export` as the Lean `v4.35.0+` verdict gate** (earlier target sketch in [auditing-and-comparator.md](../trust/auditing-and-comparator.md#optional-paranoid-multi-kernel-ci-mode)). | **Empirically Falsified (on `leanprover/lean4` `v4.35.0`):** `Lean.Kernel.Environment.replay` (`src/lean/Lean/Replay.lean:77, 186`) iterates `NameSet` in `Name.quickCmp` hash order without recursing on implicit string-literal reduction constants (`String.ofList`), failing on every real Anneal `Captured.program` string literal; additionally, `lake comparator` hardcodes `"unpermitted_axiom_hard_error": false` in `nanoda_bin`. Running `nanoda_bin` (`"unpermitted_axiom_hard_error": true`), `con-ron --verified`, `con-leche`, and `lean4lean --import` directly under strict Rust config checks inside `ExecSeal` is faster (`<3.0 s`), stricter, and immune to `Replay.lean` ordering bugs while `leanchecker --from-export` remains deferred behind a non-gating probe. |
+| **Workspace Containment** | **Retain integration suites under `trusted/*/tests/`** (brownfield incumbent at `c351dd381a`). | **Violates TCB Isolation (§9.1):** Leaves `50` non-TCB files (`30,302` lines, `33.96%` of `trusted/`) inside the human-audited TCB directory, forces fragile `exclude` lists in `trusted/cargo-anneal/Cargo.toml`, and retains `tests/`-only dependencies (`wait-timeout`, fixture archive builders) in the production TCB manifest. |
+| **Workspace Containment** | **Strict target-only dependency check `rel_str.starts_with("trusted/")`** across all workspace members. | **Comparatively Dominated by Two-Zone Monotonic Lattice (`zone(dst) <= zone(src)`):** While `rel_str.starts_with("trusted/")` blocks `trusted/ -> tests/`, it also rejects `tests/{audit,cargo-anneal,rustc-capture} -> tests/testkit`, forcing 4x harness duplication across test crates or pushing `testkit` back into `trusted/`. The 2-zone lattice (`0 <= 0`, `0 <= 1`, `1 <= 1`, forbidding `1 <= 0`) preserves identical `trusted/` isolation while admitting `anneal-testkit`. |
+| **CLI Binary Resolution** | **Invoke `target/debug/cargo-anneal` by relative path from `tests/*` instead of `*-test-bin` shims.** | **Empirically Falsified (under feature flags):** Cargo does not rebuild sibling-crate binaries when running `cargo test -p cargo-anneal-tests --no-default-features --test cli`, allowing a stale default-feature binary in `target/debug/` to satisfy an offline test falsely. `#[doc(hidden)]` library CLI delegation + `*-test-bin` shims preserve exact active Cargo features via `CARGO_BIN_EXE_*` with zero binary name collisions. |
+| **Monolith Decomposition** | **Split monoliths into `20–30` separate top-level `tests/*.rs` Cargo test targets.** | **Comparatively Dominated by Single-Binary Domain Submodules (`tests/suite/main.rs`) + `cargo-nextest`:** Cargo links a separate executable per top-level `tests/*.rs` file; linking `anneal-audit` and `rustc_private` drivers `25` times inflates compile/link latency and adds multi-GiB `target/` disk pressure on standard 14–32 GB CI runners. Submodules under `tests/suite/main.rs` achieve `<800`L file modularity with **one** link per crate, while `cargo-nextest` isolates every `#[test]` in its own OS process. |
+| **Hermetic Split-Store Testing** | **Test split-output Nix `symlinkJoin` Lean trees (`0002-lean-joined -> 0001-lean-unwrapped`) and `0o555` stores directly in raw `/tmp` `TempDir`s.** | **Empirically Falsified (on Linux):** (1) `sandbox.rs:588-600` (`symlink_stays_within_dedicated_root`) rejects cross-package symlinks inside `lib/lean` unless both canonical paths start with `/nix/store`; (2) `identity.rs:381-387` rejects `PT_INTERP`/`DT_RUNPATH` dirs if `cwd` shares their ancestor root; (3) `TempDir::drop` fails with `EACCES` on `0o555` directories. `ReadOnlyTreeGuard` + sibling `store/`/`work/` + `bwrap --ro-bind <store> /nix/store` resolves all three deterministically without host Nix. |
+| **Declarative Directives** | **Adopt `dtolnay/trybuild` whole-`.stderr` byte snapshots or expand `integration.rs`'s `1,388`L `/// anneal:*` Rust doc-comment synthesizer.** | **Comparatively Dominated:** `trybuild` `.stderr` snapshots break on harmless nightly `rustc` diagnostic formatting shifts and lack `Capture`/`Preflight`/`Proof`/`Audit` stage typing; conversely, growing a bespoke `1,388`L Rust parser inside `integration.rs` tests test-only code rather than Anneal's real specification/request pipeline. Stage-typed `//@ fail(<stage>)` directives over native requests + real specs preserve polarity-locked precision with zero shadow compiler. |
+| **Multi-Kernel Proof Replay** | **Wrap `lake comparator --paranoid` or `leanchecker --from-export` as the Lean `v4.35.0+` verdict gate** (earlier target sketch in [auditing-and-comparator.md](../trust/auditing-and-comparator.md#optional-paranoid-multi-kernel-ci-mode)). | **Empirically Falsified (on `leanprover/lean4` `v4.35.0`):** `Lean.Kernel.Environment.replay` (`src/lean/Lean/Replay.lean:77, 186`) iterates `NameSet` in `Name.quickCmp` hash order without recursing on implicit string-literal reduction constants (`String.ofList`), failing on every real Anneal `Captured.program` string literal; additionally, `lake comparator` hardcodes `"unpermitted_axiom_hard_error": false` in `nanoda_bin`. Running `nanoda_bin` (`"unpermitted_axiom_hard_error": true`), `con-ron --verified`, `con-leche`, and `lean4lean --import` directly under strict Rust config checks inside `ExecSeal` is faster (`<3.0 s`), stricter, and immune to `Replay.lean` ordering bugs while `leanchecker --from-export` remains deferred behind a non-gating probe. |
 
 ---
 
 ## Partition 3 — Policy Decisions, Outcome Contract, and Calibration
 
-### 8. Confirmed Policy Decisions (`D1-A`–`D4-A`)
+### 8. Confirmed Policy Decisions
 
-The four policy trade-offs below were resolved with maintainer confirmation of
-**`D1-A`**, **`D2-A`**, **`D3-A`**, and **`D4-A`** (`anneal-testkit`,
-`corpora/`, and `ci/perf_tracking.py` + `ci/perf_budgets.json` execute these
-choices declaratively via configuration and manifests). Rejected options and
-blast radii remain documented below for durable architectural rationale.
+The four policy trade-offs below were resolved with maintainer confirmation
+(`anneal-testkit`, `corpora/`, and `ci/perf_tracking.py` +
+`ci/perf_budgets.json` execute these choices declaratively via configuration
+and manifests). Rejected options and blast radii remain documented below for
+durable architectural rationale.
 
-#### Decision D1: `Anneal.lean` & Canaries vs. `bundle-manifest.json` (`D1-A`)
+#### Bundled Theory Modules & Canaries vs. `bundle-manifest.json`
 
 - **Context (Measured at `74d509c852` / `c351dd381a`):**
   `theory/bundle-manifest.json` embeds `18` `theory/` modules (`16,799`L) into
@@ -1133,7 +1134,7 @@ blast radii remain documented below for durable architectural rationale.
   `trusted/lean/` + `theory/` closure) and drags `*Canaries.lean` into
   user-imported runtime umbrellas (`Anneal.MirWp`, `Anneal.PureLift`).
 - **Options Considered:**
-  - **Option D1-A (Confirmed & Landed):** Decouple `*Canaries*.lean` from
+  - **Chosen (Confirmed & Landed):** Decouple `*Canaries*.lean` from
     runtime umbrella modules (`Anneal.MirWp`, `Anneal.PureLift`, `Anneal.Core`,
     `Anneal`, and sibling subsystem umbrellas) and from
     `theory/bundle-manifest.json` so `*Canaries*.lean` are compiled and audited
@@ -1142,15 +1143,15 @@ blast radii remain documented below for durable architectural rationale.
     umbrellas) + `share/anneal/theory` to match `theory/bundle-manifest.json`
     1-for-1 (promoting mature modules like `PureLift` into
     `bundle-manifest.json` explicitly when shipped to users).
-  - **Option D1-B:** Keep `theory/Anneal.lean` as a repository-wide superset
-    umbrella (divergent from `bundle-manifest.json`), decouple `*Canaries.lean`
-    only, and scope `installed_smoke` `lean-file` strictly to
-    `bundle-manifest.json` roots while `test-and-verify` compiles the rest of
-    `theory/`.
-  - **Option D1-C (Status Quo):** Keep all `54` `theory/` modules (including
+  - **Rejected Alternative (Superset Umbrella):** Keep `theory/Anneal.lean` as a
+    repository-wide superset umbrella (divergent from `bundle-manifest.json`),
+    decouple `*Canaries.lean` only, and scope `installed_smoke` `lean-file`
+    strictly to `bundle-manifest.json` roots while `test-and-verify` compiles
+    the rest of `theory/`.
+  - **Rejected Status Quo:** Keep all `54` `theory/` modules (including
     `*Canaries.lean`) reachable from `Anneal.lean` and compiled cold in
     `installed_smoke`.
-- **Confirmed Decision (`D1-A`):** Eliminates the silent divergence between
+- **Confirmed Decision Rationale:** Eliminates the silent divergence between
   `cargo-anneal`'s embedded `bundled_theory.json` and the `exocrate` archive's
   `share/anneal/theory`, removes `~56 s` of dead canary elaboration + `5b`
   NDJSON export bloat from user builds, and keeps `installed_smoke` well below
@@ -1216,7 +1217,7 @@ blast radii remain documented below for durable architectural rationale.
   `docs/{architecture,mir-correspondence-design}.md`,
   `docs/{scaffolding,testing-architecture,trust-model}.md`.
 
-#### Decision D2: Retiring Doc-Comment Synthesis (`D2-A`, [`#4187`][zc-4187])
+#### Retiring Doc-Comment Synthesis ([`#4187`][zc-4187])
 
 - **Context (Source inspection at `c351dd381a`):**
   `integration.rs:907-2294` (`1,388` lines) implemented a test-only Rust lexer
@@ -1229,7 +1230,7 @@ blast radii remain documented below for durable architectural rationale.
   parses
   Rust doc comments.
 - **Options Considered:**
-  - **Option D2-A (Confirmed & Landed in [`#4187`][zc-4187]):** Convert the
+  - **Chosen (Confirmed & Landed in [`#4187`][zc-4187]):** Convert the
     scalar
     spec/proof cases (including `safe_fn_requires_cannot_guard_ub` and native
     `Spec.lean` rejections `spec_preflight_rejected` and
@@ -1239,11 +1240,12 @@ blast radii remain documented below for durable architectural rationale.
     cases to `tests/corpora/adversarial/capture/` (which need zero Lean proof
     compilation), and **delete the `1,388`-line test-only synthesizer** (further
     expanding `adversarial/spec_and_preflight/` in Wave 3).
-  - **Option D2-B:** Retain the `1,388`-line synthesizer quarantined inside a
-    frozen `legacy_doc_spec_synth.rs` module solely for the existing scalar
-    cases (forbidding new `/// anneal:*` fixtures), and delete it once Anneal's
+  - **Rejected Alternative (Quarantined Legacy Synthesizer):** Retain the
+    `1,388`-line synthesizer quarantined inside a frozen
+    `legacy_doc_spec_synth.rs` module solely for the existing scalar cases
+    (forbidding new `/// anneal:*` fixtures), and delete it once Anneal's
     production surface-spec macro/annotation lands.
-- **Confirmed Decision (`D2-A`, Landed at `a508ef1ba6`):** The `27`
+- **Confirmed Decision Rationale (Landed at `a508ef1ba6`):** The `27`
   capture-refusal cases run without Lean proof compilation, while converting
   all `19` passing, proof-failing, and spec-failing scalar suites into native
   `(lib.rs, Spec.lean, Proof.lean)` fixtures preserves full rejection coverage
@@ -1252,7 +1254,7 @@ blast radii remain documented below for durable architectural rationale.
 - **Blast Radius:** Confined strictly to `tests/cargo-anneal/` and
   `tests/corpora/` (`0` production `trusted/` impact).
 
-#### Decision D3: `cargo-nextest` as Workspace Test Runner (`D3-A`)
+#### `cargo-nextest` as Workspace Test Runner
 
 - **Context:** `ci-core`'s `zc-nightly` and `zc-stable-msrv` images already
   bundle `cargo-nextest` (`0.9.152`), as does `anneal-tc`, whose
@@ -1263,17 +1265,17 @@ blast radii remain documented below for durable architectural rationale.
   suites, and `cargo test` is kept for doctests and Ring-0 crate tests
   (`.config/nextest.toml` landed in [`#4159`][zc-4159]).
 - **Options Considered:**
-  - **Option D3-A (Confirmed):** Pre-install pinned `cargo-nextest` inside
+  - **Chosen (Confirmed):** Pre-install pinned `cargo-nextest` inside
     `anneal-tc` (and `flake.nix` devShell) and run `cargo nextest run
     --profile ci --workspace --locked` in CI while keeping `cargo test
     --workspace --locked` 100% supported for local contributors without
     `nextest` (`anneal-testkit` enforces `-pgid` reaping + kernel
     `PR_SET_PDEATHSIG` + `ReadOnlyTreeGuard` restoration internally, while
     `nextest` isolates the process-wide Linux subreaper per `#[test]`).
-  - **Option D3-B:** Keep `cargo test` everywhere in CI and rely solely on
-    `anneal-testkit`'s internal subprocess supervisor and `Condvar` concurrency
-    cap.
-- **Confirmed Decision (`D3-A`):** Provides process-per-test crash/env
+  - **Rejected Alternative (`cargo test` Only):** Keep `cargo test` everywhere
+    in CI and rely solely on `anneal-testkit`'s internal subprocess supervisor
+    and `Condvar` concurrency cap.
+- **Confirmed Decision Rationale:** Provides process-per-test crash/env
   isolation, built-in JUnit/JSON slow-test telemetry, and declarative
   `threads-required` slot scheduling for heavy Lean tests while preserving
   `cargo test` compatibility (`.config/nextest.toml` landed in
@@ -1284,7 +1286,7 @@ blast radii remain documented below for durable architectural rationale.
   binary in `anneal-tc` / `flake.nix` and the test step command in
   `ci/checks.toml` / `ci/run_anneal_check.sh`.
 
-#### Decision D4: CI Tiering for Rust TCB Guard Ablation (`D4-A`)
+#### CI Tiering for Rust TCB Guard Ablation
 
 - **Context:** Lean TCB guard mutation (`926` Lean guards in
   `check_guard_mutation.py`: `843` `MirSemantics` + `12` header + `71` boundary
@@ -1299,20 +1301,21 @@ blast radii remain documented below for durable architectural rationale.
   `rustc_private`-linked `rustc-capture`, or `~4–6 min` for `98` capture/unit
   guards across `4` cores).
 - **Options Considered:**
-  - **Option D4-A (Confirmed):** **Path-filtered hybrid tiering** — run Lean TCB
+  - **Chosen (Confirmed):** **Path-filtered hybrid tiering** — run Lean TCB
     guard mutation on every Anneal PR (Tier 1); run **per-file
     targeted Rust TCB guard ablation** in Tier 1 *only* for `.rs` files under
     `trusted/` actually modified by the PR diff (`~15–60 s` incremental
     when `trusted/*.rs` changes, **`0 s`** on `theory/`, `docs/`, or `zerocopy`
     proof PRs), and run the **full all-guards Rust + Lean ablation matrix** on
     `merge_group` (Tier 2) or nightly (Tier 3).
-  - **Option D4-B:** Run the full Rust + Lean guard-ablation matrix
-    unconditionally in Tier 2 (`merge_group`) and Tier 3 (nightly) only, keeping
-    Tier 1 PRs strictly to Lean guard mutation + unmodified `adversarial/`
-    `must-reject` execution.
-  - **Option D4-C:** Run the full Rust + Lean guard-ablation matrix
-    unconditionally on every Tier 1 PR (`+4–6 min` per PR).
-- **Confirmed Decision (`D4-A`):** Catches weakened Rust TCB guards pre-review
+  - **Rejected Alternative (Tier 2/3 Only):** Run the full Rust + Lean
+    guard-ablation matrix unconditionally in Tier 2 (`merge_group`) and Tier 3
+    (nightly) only, keeping Tier 1 PRs strictly to Lean guard mutation +
+    unmodified `adversarial/` `must-reject` execution.
+  - **Rejected Alternative (Always Full in Tier 1):** Run the full Rust + Lean
+    guard-ablation matrix unconditionally on every Tier 1 PR (`+4–6 min` per
+    PR).
+- **Confirmed Decision Rationale:** Catches weakened Rust TCB guards pre-review
   on the exact PRs that edit `trusted/**/*.rs` at `<60 s` incremental cost
   while imposing zero latency tax on `theory/` or `zerocopy/proofs/` PRs.
 - **Blast Radius:** Configures `ci-core` (`ci/checks.toml`) check filter
@@ -1323,31 +1326,31 @@ blast radii remain documented below for durable architectural rationale.
 
 ### 9. Outcome Contract Ledger and Epistemic Calibration
 
-#### 9.1 Sealed Outcome Contract `(C+, C-)`
+#### 9.1 Sealed Outcome Contract
 
-- **Confirmed Positive Obligations (`C+`):**
-  - `C+1` (TCB Isolation): Move non-production test suites out of
+- **Confirmed Positive Obligations:**
+  - **TCB Isolation:** Move non-production test suites out of
     `trusted/` into `publish = false`, build-script- and proc-macro-free
     workspace crates under `tests/`, enforcing one-way `tests/ ->
     trusted/` boundary containment and active TCB membership in
     `check_cargo_boundary` while permitting shared `tests/ -> tests/testkit`
     dependencies.
-  - `C+2` (Shared Scaffolding & Monolith Decomposition): Consolidate duplicated
+  - **Shared Scaffolding & Monolith Decomposition:** Consolidate duplicated
     harness logic into typestate-safe `anneal-testkit` (including process-group
     + subreaper supervision and hermetic split-store / symlink / ELF
     `DT_RUNPATH` simulation) and decompose `boundary_audit.rs`,
     `integration.rs`, `typed_capture.rs`, `target_audit.rs`, and `mvp_e2e.rs`
     before line-coverage expansion.
-  - `C+3` (Declarative Soundness, Differential, & Real-Crate Corpora): Establish
+  - **Declarative Soundness, Differential, & Real-Crate Corpora:** Establish
     data-driven `adversarial/` (`must-reject` + guard-ablation),
     `differential/` (`rustc`/`Miri` $\leftrightarrow$ `MirSemantics` +
     `v4.35.0+` multi-kernel NDJSON replay), and `real_crates/` (verbatim
     `zerocopy` + pinned external crates) suites.
-  - `C+4` (Performance, Memory, Artifact, & Axiom Gates): Enforce cold
+  - **Performance, Memory, Artifact, & Axiom Gates:** Enforce cold
     `lean -j1` time, child peak RSS, 3-part `module` / 1-part `.olean*` size,
     stage-latency, and constructive axiom-footprint regression gates, alongside
-    confirmed policy decisions `D1-A`–`D4-A`.
-  - `C+5` (CI Sequencing & Public Hygiene): Sequence cleanly across the landed
+    the four confirmed policy decisions in §8.
+  - **CI Sequencing & Public Hygiene:** Sequence cleanly across the landed
     foundation and test-boundary PRs ([`#4015`][zc-4015]/[`#4154`][zc-4154],
     [`#4078`][zc-4078], [`#4131`][zc-4131],
     [`#4137`][zc-4137]–[`#4139`][zc-4139], [`#4142`][zc-4142],
@@ -1357,25 +1360,27 @@ blast radii remain documented below for durable architectural rationale.
     ([`#4016`][zc-4016]/[`#4109`][zc-4109], [`#4077`][zc-4077],
     [`#4079`][zc-4079], [`#4140`][zc-4140]–[`#4141`][zc-4141]), maintaining 100%
     OSS-clean documentation.
-- **Confirmed Exclusions & Retired Foil Assumptions (`C-`):**
-  - `C-1`: Zero ad-hoc per-file patch tests or line-coverage padding ahead of
-    Wave 1–3 scaffolding.
-  - `C-2` *(completed during specification phase)*: Kept architectural
+- **Confirmed Exclusions & Retired Foil Assumptions:**
+  - **No Premature Line-Coverage Padding:** Zero ad-hoc per-file patch tests or
+    line-coverage padding ahead of Wave 1–3 scaffolding.
+  - **Read-Only Specification Phase *(completed)*:** Kept architectural
     specification authoring strictly read-only with zero production code edits
-    prior to policy sign-off on `D1-A`–`D4-A`.
-  - `C-3` *(retired foil)*: Retire `installed_smoke` test-binary
-    self-re-execution (`install_archive_worker`) once `setup::install_at` /
-    `--install-dir` is called directly via `cargo-anneal`.
-  - `C-4` *(retired foil)*: Exclude binary `.olean` mutation stubbing and
-    1-part-only `.olean` assumptions for Pass-1 `module` libraries
-    ([`#4139`][zc-4139]).
+    prior to policy sign-off on §8.
+  - **No `installed_smoke` Self-Re-Execution *(retired foil)*:** Retire
+    `installed_smoke` test-binary self-re-execution (`install_archive_worker`)
+    once `setup::install_at` / `--install-dir` is called directly via
+    `cargo-anneal`.
+  - **No Binary `.olean` Stubbing *(retired foil)*:** Exclude binary `.olean`
+    mutation stubbing and 1-part-only `.olean` assumptions for Pass-1 `module`
+    libraries ([`#4139`][zc-4139]).
 
 #### 9.2 Verification Basis & Epistemic Calibration
 
-- **Specification Status:** **Confirmed Target Architecture (`D1-A`–`D4-A`
-  Approved)** — Normative architecture in Partition 1 and policy decisions
-  `D1-A`–`D4-A` in §8 are locked in; Waves 0 (core foundation and `D1-A`), 1,
-  and 2A are merged on `main`, and implementation continues across Waves 2B–4.
+- **Specification Status:** **Confirmed Target Architecture (Policy Decisions
+  Approved)** — Normative architecture in Partition 1 and the four policy
+  decisions in §8 are locked in; Waves 0 (core foundation and canary-decoupled
+  theory bundles), 1, and 2A are merged on `main`, and implementation continues
+  across Waves 2B–4.
 - **Primary Evidence Basis:**
   - *Direct source inspection & measured repository invariants (verified against
     initial design baseline `google/zerocopy@74d509c852` / `c351dd381a` and
@@ -1421,7 +1426,6 @@ blast radii remain documented below for durable architectural rationale.
 [zc-4079]: https://github.com/google/zerocopy/pull/4079
 [zc-4093]: https://github.com/google/zerocopy/pull/4093
 [zc-4109]: https://github.com/google/zerocopy/issues/4109
-[zc-4125]: https://github.com/google/zerocopy/pull/4125
 [zc-4131]: https://github.com/google/zerocopy/pull/4131
 [zc-4137]: https://github.com/google/zerocopy/pull/4137
 [zc-4138]: https://github.com/google/zerocopy/pull/4138
