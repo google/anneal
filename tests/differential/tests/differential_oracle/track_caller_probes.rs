@@ -136,7 +136,8 @@ pub fn trait_eq_ord_tracked(a: u32, b: u32) -> u32 {
 pub fn box_clone_tracked(x: u32) -> u32 {
     let b = Box::new(TrackedVal(x));
     let c = b.clone();
-    c.0
+    let r: &TrackedVal = &*c;
+    r.0
 }
 
 #[track_caller]
