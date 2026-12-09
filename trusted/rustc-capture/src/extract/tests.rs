@@ -757,8 +757,10 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
     static EXTRACT_TEST_COMPILER_LOCK: Mutex<()> = Mutex::new(());
 
     fn test_explicit_sysroot() -> PathBuf {
-        if let Some(dir) = std::env::var_os("ANNEAL_RUST_SYSROOT") {
-            return PathBuf::from(dir);
+        for key in ["ANNEAL_SYSROOT", "ANNEAL_TEST_RUST_SYSROOT", "ANNEAL_RUST_SYSROOT"] {
+            if let Some(dir) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+                return PathBuf::from(dir);
+            }
         }
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         let out = std::process::Command::new(rustc)
