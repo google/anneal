@@ -319,6 +319,11 @@ class AgentEntrypointsTests(unittest.TestCase):
             llms,
         )
         self.assertIn("https://google.github.io/anneal/llms-full.txt", llms)
+        self.assertIn("https://google.github.io/anneal/tour/", llms)
+        self.assertIn("https://google.github.io/anneal/play/", llms)
+        self.assertIn("https://google.github.io/anneal/faq/", llms)
+        self.assertIn("https://google.github.io/anneal/blog/", llms)
+        self.assertIn("https://google.github.io/anneal/blog/hello-world/", llms)
         self.assertNotIn("anneal//", llms)
         for contrib in CONTRIBUTOR_ONLY_SKILLS:
             self.assertNotIn(contrib, llms)
@@ -356,6 +361,10 @@ class AgentEntrypointsTests(unittest.TestCase):
         )
         full = files["llms-full.txt"].decode("utf-8")
         self.assertIn("> Index: https://example.test/anneal/llms.txt", full)
+        self.assertIn("https://example.test/anneal/faq/", full)
+        self.assertIn("https://example.test/anneal/tour/", full)
+        self.assertIn("https://example.test/anneal/play/", full)
+        self.assertIn("https://example.test/anneal/blog/", full)
         self.assertNotIn("Copyright 2026 The Fuchsia Authors", full)
         self.assertIn(
             f"[Security]({build_site.GITHUB_REPO_URL}/blob/main/SECURITY.md)", full
@@ -617,6 +626,7 @@ class RealZolaBuildTests(unittest.TestCase):
                     ).read_text(encoding="utf-8")
                     self.assertIn(f"{base_url}/acknowledgments/", idx)
                     self.assertIn(f"{base_url}/blog/", idx)
+                    self.assertIn(f"{base_url}/faq/", idx)
                     self.assertIn(f'href="{base_url}/blog/atom.xml"', idx)
                     self.assertIn(f'href="{base_url}/"', ack)
                     self.assertIn(
@@ -627,9 +637,35 @@ class RealZolaBuildTests(unittest.TestCase):
                     )
                     self.assertTrue((out_dir / "blog" / "index.html").is_file())
                     self.assertTrue((out_dir / "blog" / "atom.xml").is_file())
-                    self.assertTrue(
-                        (out_dir / "blog" / "hello-world" / "index.html").is_file()
+                    hello_path = out_dir / "blog" / "hello-world" / "index.html"
+                    self.assertTrue(hello_path.is_file())
+                    hello_html = hello_path.read_text(encoding="utf-8")
+                    self.assertEqual(hello_html.count("<h1>"), 1)
+                    self.assertIn("split_at_unchecked", hello_html)
+                    self.assertIn(f"{base_url}/tour/break-the-bounds/", hello_html)
+                    self.assertIn(f"{base_url}/play/", hello_html)
+                    self.assertIn(f"{base_url}/faq/", hello_html)
+                    faq_path = out_dir / "faq" / "index.html"
+                    self.assertTrue(faq_path.is_file())
+                    faq_html = faq_path.read_text(encoding="utf-8")
+                    self.assertEqual(faq_html.count("<h1>"), 1)
+                    self.assertIn("rust-soundness-specimen", faq_html)
+                    self.assertIn(
+                        f"{base_url}/play/#s=rust-soundness-specimen", faq_html
                     )
+                    self.assertIn(f"{base_url}/tour/live-rust-spec/", faq_html)
+                    self.assertIn("Kani", faq_html)
+                    self.assertIn("Verus", faq_html)
+                    self.assertIn("Creusot", faq_html)
+                    self.assertIn("Aeneas", faq_html)
+                    self.assertIn("Miri", faq_html)
+                    self.assertIn("https://g.co/vulnz", faq_html)
+                    self.assertIn("docs/generated/mir_coverage.md", faq_html)
+                    self.assertIn("docs/semantics/PROFILE_CARD.md", faq_html)
+                    self.assertNotIn("concrete_mir_eval", faq_html)
+                    self.assertNotIn("SyncOPFSFile", faq_html)
+                    self.assertNotIn("Tier-1", faq_html)
+                    self.assertNotIn("Tier-2", faq_html)
                     self.assertTrue((out_dir / "play" / "index.html").is_file())
                     self.assertTrue((out_dir / "tour" / "index.html").is_file())
                     self.assertTrue((out_dir / "tour" / "all" / "index.html").is_file())

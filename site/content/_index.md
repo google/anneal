@@ -46,4 +46,9 @@ path = "@/play/_index.md"
 title = "Blog"
 page = "→"
 path = "@/blog/_index.md"
+
+[[extra.toc]]
+title = "FAQ"
+page = "→"
+path = "@/faq.md"
 +++

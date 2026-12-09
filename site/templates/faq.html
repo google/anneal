@@ -1,0 +1,169 @@
+{#-
+Copyright 2026 The Fuchsia Authors
+
+Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+<LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+This file may not be copied, modified, or distributed except according to
+those terms.
+-#}
+{% extends "base.html" %}
+{% block title %}{{ page.title }} &middot; {{ config.title }}{% endblock %}
+{% block og_title %}{{ page.title }} · {{ config.title }}{% endblock %}
+{% block twitter_title %}{{ page.title }} · {{ config.title }}{% endblock %}
+{% block extra_head %}
+  <link rel="stylesheet" href="{{ get_url(path='css/specimen.css') }}">
+  <style>
+    .faq-toc {
+      margin: 0 0 2.25rem;
+      padding: 0 0 1.5rem;
+      border-bottom: 1px solid rgba(17, 17, 17, 0.2);
+    }
+
+    .faq-toc-heading {
+      margin: 0 0 0.75rem;
+      font-weight: 400;
+      font-size: 1rem;
+      font-style: italic;
+      letter-spacing: 0.04em;
+      color: rgba(17, 17, 17, 0.72);
+    }
+
+    .faq-toc ol {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      font-size: clamp(0.98rem, 1.25vw, 1.08rem);
+      line-height: 1.75;
+    }
+
+    .faq-toc li + li {
+      margin-top: 0.35rem;
+    }
+
+    .faq-toc .toc-entry {
+      text-decoration: none;
+    }
+
+    .faq-toc .toc-title {
+      flex: 0 1 auto;
+    }
+
+    .faq-page h2 {
+      margin: 2.4rem 0 0.85rem;
+      padding-top: 1.65rem;
+      border-top: 1px solid rgba(17, 17, 17, 0.14);
+      line-height: 1.35;
+      scroll-margin-top: 1.5rem;
+    }
+
+    .faq-page h2:first-of-type {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: none;
+    }
+
+    .faq-page ol:not(.faq-toc-list) {
+      margin: 0 0 1.25em;
+      padding-left: 1.35rem;
+    }
+
+    .faq-table-wrap {
+      overflow-x: auto;
+      max-width: 100%;
+      margin: 1.25rem 0 1.4rem;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .faq-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.93rem;
+      line-height: 1.52;
+    }
+
+    .faq-table th,
+    .faq-table td {
+      padding: 0.55rem 0.7rem;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid rgba(17, 17, 17, 0.16);
+    }
+
+    .faq-table thead th {
+      border-top: 1.5px solid rgba(17, 17, 17, 0.55);
+      border-bottom: 1.5px solid rgba(17, 17, 17, 0.55);
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+
+    .faq-table tbody th {
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .faq-table tbody tr:last-child th,
+    .faq-table tbody tr:last-child td {
+      border-bottom: 1.5px solid rgba(17, 17, 17, 0.55);
+    }
+
+    .faq-page anneal-specimen pre {
+      margin: 0;
+      padding: 0;
+      border-left: none;
+      background: transparent;
+    }
+
+    .faq-page anneal-specimen .specimen-code {
+      padding: 0.85rem 1rem;
+    }
+
+    .faq-page anneal-specimen .line-hl,
+    .faq-page anneal-specimen .line-ok {
+      display: inline-block;
+      min-width: 100%;
+    }
+
+    @media (max-width: 36rem) {
+      .faq-toc .toc-entry {
+        justify-content: space-between;
+        gap: 0.75rem;
+      }
+
+      .faq-toc .toc-leader {
+        display: none;
+      }
+    }
+  </style>
+{% endblock %}
+{% block body %}
+  <header class="subpage-header">
+    <a class="back-link" href="{{ get_url(path='@/_index.md') }}">&larr; anneal</a>
+    <h1>{{ page.title }}</h1>
+    {% if page.description %}
+    <p class="subpage-subtitle">{{ page.description }}</p>
+    {% endif %}
+  </header>
+  <main class="prose-page faq-page">
+    {% if page.toc %}
+    <nav class="faq-toc" aria-label="Questions">
+      <p class="faq-toc-heading">Questions</p>
+      <ol class="faq-toc-list">
+        {% for h in page.toc %}
+        <li>
+          <a class="toc-entry" href="#{{ h.id }}">
+            <span class="toc-title">{{ h.title }}</span>
+            <span class="toc-leader" aria-hidden="true"></span>
+            <span class="toc-page">{{ loop.index }}</span>
+          </a>
+        </li>
+        {% endfor %}
+      </ol>
+    </nav>
+    {% endif %}
+    {{ page.content | safe }}
+  </main>
+  {% include "partials/colophon.html" %}
+  <script type="module" src="{{ get_url(path='js/specimen-runtime.js') }}"></script>
+{% endblock %}

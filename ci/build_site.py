@@ -396,7 +396,8 @@ def render_llms_txt(
          "experimental second profile adds borrowed slices and raw pointers "
          "without a pointer aliasing model."),
         "",
-        "- **Platform:** x86-64 Linux (glibc).",
+        "- **Platform:** x86-64 Linux (glibc); macOS/Windows via Docker, "
+        f"GitHub Codespaces, or the browser playground (`{base}/play/`).",
         f"- **Repository:** `{GITHUB_REPO_URL}`.",
         ("- **Install:** `cargo install --locked cargo-anneal@<version>` "
          "(prerelease from crates.io), then `cargo anneal setup`."),
@@ -411,8 +412,10 @@ def render_llms_txt(
         ("- **Alpha caveat:** Fail-closed on unsupported Rust constructs; "
          "receipts stamp `capture_alpha`; do not treat alpha runs as a "
          "production soundness guarantee."),
-        (f"- **Security reporting:** `https://g.co/vulnz` "
-         f"(see `{base}/.well-known/security.txt`)."),
+        ("- **Reporting:** Public GitHub issues for soundness bugs / false "
+         "proofs (`" + GITHUB_REPO_URL + "/issues`); private `https://g.co/vulnz` "
+         f"for `cargo-anneal` security vulnerabilities (see "
+         f"`{base}/.well-known/security.txt`)."),
         "",
         "## Agent Skills",
         "",
@@ -430,6 +433,20 @@ def render_llms_txt(
             for title, rel, desc in CORE_DOCS
         ),
         "",
+        "## Interactive Site & Guides",
+        "",
+        (f"- [Interactive Tour]({base}/tour/): Nine-stop browser walkthrough "
+         f"from Receipts and MIR UB to live Lean 4 proofs and inline specs "
+         f"(single-page edition: `{base}/tour/all/`)."),
+        (f"- [Playground]({base}/play/): In-browser Rust, `#[anneal::spec]`, "
+         "Lean 4, Receipt v3, and 2-kernel proof workbench."),
+        (f"- [FAQ]({base}/faq/): Answers on MIR soundness, comparison with "
+         "Kani/Verus/Creusot/Aeneas/Miri, Lean 4 workflow, alpha caveats, "
+         "supported Rust features, and `google/zerocopy`."),
+        (f"- [Blog]({base}/blog/): Launch post "
+         f"([Hello, Anneal]({base}/blog/hello-world/)) and technical notes "
+         f"(Atom feed: `{base}/blog/atom.xml`)."),
+        "",
         "## Optional",
         "",
         *(
@@ -438,12 +455,6 @@ def render_llms_txt(
         ),
         (f"- [Acknowledgments]({base}/acknowledgments/): External papers, "
          "tools, and libraries that shaped Anneal."),
-        (f"- [Interactive Tour]({base}/tour/): Nine-stop hands-on walkthrough "
-         f"(single-page edition: `{base}/tour/all/`)."),
-        (f"- [Playground]({base}/play/): In-browser WebAssembly MIR evaluator, "
-         "Receipt v3 inspector, 2-kernel replay, and Lean 4 scratchpad."),
-        (f"- [Blog]({base}/blog/): Technical notes and updates "
-         f"(Atom feed: `{base}/blog/atom.xml`)."),
         f"- [Benchmarks]({base}/bench/): Verification performance dashboards.",
         (f"- [Full Concise User Bundle]({base}/llms-full.txt): Single-file "
          "Markdown bundle combining README, the `cargo-anneal` skill, and "
@@ -490,6 +501,8 @@ def render_llms_full_txt(
     header = (
         "# Anneal — Full Concise User Documentation Bundle\n\n"
         f"> Index: {base}/llms.txt\n"
+        f"> Interactive Site: {base}/tour/ · {base}/play/ · "
+        f"{base}/blog/ · {base}/faq/\n"
         "> Alpha software — soundness not yet promised or independently "
         "audited. Do not treat alpha runs as a production soundness "
         "guarantee.\n\n"
