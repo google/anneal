@@ -19,16 +19,21 @@ use alloc::{
 use serde::{Deserialize, Serialize};
 
 mod alloc_ops;
+mod call_v2;
 mod core_ops_mem;
 mod core_ops_pure;
 mod drop;
 mod proj_v2;
 
 pub use self::{
-    alloc_ops::drop_glue_v2, core_ops_mem::CoreCallOutcome, drop::is_drop_handle_ref_v2,
+    alloc_ops::drop_glue_v2,
+    call_v2::{body_call_admitted_v2, body_has_nested_ref_signature_v2},
+    core_ops_mem::CoreCallOutcome,
+    drop::is_drop_handle_ref_v2,
 };
 use self::{
     alloc_ops::{eval_box_as_ref_v2, try_exec_alloc_core_call},
+    call_v2::{assert_condition_types_valid, eval_call_terminator_v2, eval_return_to_caller_v2},
     core_ops_mem::try_exec_mem_core_call,
     core_ops_pure::{INVALID_CORE_CALL_SIG, try_exec_pure_core_call},
     drop::eval_drop_terminator_v2,
@@ -134,9 +139,9 @@ pub enum EvalProfile {
     /// Profile v1 (`mir_profile_version == 1`): scalars/enums/overflow pairs
     /// with multi-frame intra-crate `Call` and pinned `SysrootCall`.
     StrictV1,
-    /// Profile v2 (`mir_profile_version == 2`): single-frame execution with
-    /// caller memory, references, raw pointers, slices, `CoreCall`, `Assert`,
-    /// and single-level `PartialTuple` moves.
+    /// Profile v2 (`mir_profile_version == 2`): multi-frame execution with
+    /// caller memory, references, raw pointers, slices, heap handles,
+    /// `CoreCall`, `Assert`, `Drop`, and single-level `PartialTuple` moves.
     ProfileV2,
 }
 
@@ -751,27 +756,52 @@ impl MachineState {
         }
     }
 
+    fn with_active_frame_v2<F: FnOnce(&mut Self) -> StepOutcome>(&mut self, f: F) -> StepOutcome {
+        if self.frames.len() <= 1 {
+            return f(self);
+        }
+        let active = self.frames.pop().expect("len >= 2");
+        let active_moved = self.moved_locals_per_frame.pop().expect("len >= 2");
+        let mut callers = core::mem::replace(&mut self.frames, vec![active]);
+        let mut callers_moved =
+            core::mem::replace(&mut self.moved_locals_per_frame, vec![active_moved]);
+        let out = f(self);
+        callers.append(&mut self.frames);
+        callers_moved.append(&mut self.moved_locals_per_frame);
+        self.frames = callers;
+        self.moved_locals_per_frame = callers_moved;
+        out
+    }
+
     fn step_v2(&mut self, program: &Program, config: &EvalConfig) -> StepOutcome {
         self.ensure_moved_tracking();
-        if self.frames.len() != 1 {
-            return StepOutcome::Fault(FaultDetail::unsupported(
-                "Profile v2 requires single active frame",
-            ));
-        }
-        let def_id = self.frames[0].def_id;
-        let block_idx = self.frames[0].block_idx;
-        let stmt_idx = self.frames[0].stmt_idx;
-        let Some(body) = program.bodies.get(def_id) else {
+        let Some(frame_idx) = self.frames.len().checked_sub(1) else {
+            return StepOutcome::Fault(FaultDetail::unsupported("empty call stack"));
+        };
+        let Some(body) = active_frame_body(program, &self.frames[frame_idx]) else {
             return StepOutcome::Fault(FaultDetail::unsupported("frame def_id out of bounds"));
         };
+        let block_idx = self.frames[frame_idx].block_idx;
+        let stmt_idx = self.frames[frame_idx].stmt_idx;
         let Some(bb) = body.blocks.get(block_idx) else {
             return StepOutcome::Fault(FaultDetail::unsupported("basic block index out of bounds"));
         };
         self.step_count += 1;
         if let Some(stmt) = bb.statements.get(stmt_idx) {
-            self.eval_statement_v2(body, stmt, config)
+            self.with_active_frame_v2(|st| st.eval_statement_v2(&body, stmt, config))
         } else if stmt_idx == bb.statements.len() {
-            self.eval_terminator_v2(program, body, bb, config)
+            match &bb.terminator {
+                Terminator::Call { .. }
+                | Terminator::CallNe { .. }
+                | Terminator::CallVia { .. } => {
+                    eval_call_terminator_v2(self, program, &body, frame_idx, &bb.terminator, config)
+                }
+                Terminator::Ret if frame_idx > 0 => {
+                    eval_return_to_caller_v2(self, program, &body, bb, frame_idx, config)
+                }
+                _ => self
+                    .with_active_frame_v2(|st| st.eval_terminator_v2(program, &body, bb, config)),
+            }
         } else {
             StepOutcome::Fault(FaultDetail::unsupported("statement index out of bounds"))
         }
@@ -2411,11 +2441,11 @@ fn move_definitely_disjoint(
     seen.insert(dst_local)
 }
 
-fn local_is_indirect_v2(locals: &[LocalSlot], local: u32) -> bool {
+pub(super) fn local_is_indirect_v2(locals: &[LocalSlot], local: u32) -> bool {
     matches!(locals.get(local as usize), Some(LocalSlot::Indirect { .. }))
 }
 
-fn call_in_place_args_v2(locals: &[LocalSlot], args: &[Operand]) -> bool {
+pub(super) fn call_in_place_args_v2(locals: &[LocalSlot], args: &[Operand]) -> bool {
     let has_move = args.iter().any(|a| matches!(a.as_place(), Some((_, _, true))));
     args.iter().any(|a| match a.as_place() {
         Some((local, _, true)) => local_is_indirect_v2(locals, local),
@@ -2594,14 +2624,15 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
     if !cast_types_valid(body) {
         return Err(FaultDetail::unsupported("cast assignment destination type invalid"));
     }
+    if !assert_condition_types_valid(body) {
+        return Err(FaultDetail::unsupported("Assert condition must be bool"));
+    }
     if config.enable_profile_v2() && body_mixes_refs_and_raw_ptrs_v2(body) {
         return Err(FaultDetail::unsupported(
             "Profile v2 refuses bodies mixing reference and raw-pointer locals",
         ));
     }
-    if config.enable_profile_v2()
-        && body.local_tys.iter().take(body.arg_count + 1).any(Ty::has_nested_ref_v2)
-    {
+    if config.enable_profile_v2() && body_has_nested_ref_signature_v2(body) {
         return Err(FaultDetail::unsupported(
             "Profile v2 refuses two-level references in function signatures",
         ));

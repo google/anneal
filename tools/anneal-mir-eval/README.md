@@ -33,8 +33,10 @@ CI ergonomics:
      `SysrootCall`, and unchecked arithmetic.
    - Profile v2 matches `Trusted.MirSemantics.{Layout,Memory,Bytes,Step}`
      including `CallerMemory`, thin and wide slice pointers, `PtrMetadata`,
-     `BinOp::Offset`, `CastKind::{PtrToPtr,IntToPtr}`, `Rvalue::{UseRetag,Ref,
-     AddressOf,AggregateRangeTo,AggregateRangeFrom}`, `CoreCallOp`, `Assert`
+     `BinOp::Offset`, `CastKind::{PtrToPtr,IntToPtr}`,
+     `Rvalue::{UseRetag,Ref,AddressOf,AggregateRangeTo,AggregateRangeFrom}`,
+     `CoreCallOp`, multi-frame intra-crate `Call` / `CallNe` /
+     `CallVia::{RefPartialEq, BoxClone}` and non-root `Return`, `Assert`
      (`MisalignedPtrDeref`/`NullPtrDeref` -> `Unsupported`; safe panicking
      asserts (`BoundsCheck`, `DivByZero`, `RemByZero`, `Overflow(Div|Rem)`,
      plus `Overflow(Add|Sub|Mul|Shl|Shr)` and `OverflowNeg` when
