@@ -689,13 +689,16 @@ pub(crate) enum CoreRange {
     To,
     From,
     Range,
+    Inclusive,
+    ToInclusive,
+    Full,
 }
 
-/// Classify `def` as sysroot `core::ops::range::{RangeTo, RangeFrom, Range}`
-/// by lang item (`LangItem::{RangeTo, RangeFrom, Range}`, each a
-/// `Target::Struct`), after pinning `def` to the authenticated sysroot `core`
-/// as in [`core_def_path`]. The newer `core::range::{RangeFrom, Range}`
-/// (`RangeFromCopy`, `RangeCopy`) are distinct lang items and stay refused.
+/// Classify `def` as sysroot `core::ops::range::{RangeTo, RangeFrom, Range,
+/// RangeInclusive, RangeToInclusive, RangeFull}`, after pinning `def` to the
+/// authenticated sysroot `core` as in [`core_def_path`]. The newer
+/// `core::range::{RangeFrom, Range}` (`RangeFromCopy`, `RangeCopy`) are
+/// distinct types under `core::range` and stay refused.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/lang_items.rs#L406-L421
 pub(crate) fn core_range(tcx: TyCtxt<'_>, def: DefId) -> Option<CoreRange> {
     if def.is_local() || Some(def.krate) != sysroot_core_crate(tcx) {
@@ -708,14 +711,19 @@ pub(crate) fn core_range(tcx: TyCtxt<'_>, def: DefId) -> Option<CoreRange> {
     } else if tcx.is_lang_item(def, rustc_hir::LangItem::Range) {
         Some(CoreRange::Range)
     } else {
-        None
+        match core_def_path(tcx, def).as_deref() {
+            Some("core::ops::range::RangeInclusive") => Some(CoreRange::Inclusive),
+            Some("core::ops::range::RangeToInclusive") => Some(CoreRange::ToInclusive),
+            Some("core::ops::range::RangeFull") => Some(CoreRange::Full),
+            _ => None,
+        }
     }
 }
 
-/// Return `true` when `def` is sysroot
-/// `core::ops::range::{RangeTo, RangeFrom, Range}`
-/// (`LangItem::{RangeTo, RangeFrom, Range}`), pinned to the authenticated
-/// sysroot `core` crate ([`core_range`]).
+/// Return `true` when `def` is one of the admitted sysroot `core::ops::range`
+/// structs (`RangeTo`, `RangeFrom`, `Range`, `RangeInclusive`,
+/// `RangeToInclusive`, `RangeFull`), pinned to the authenticated sysroot
+/// `core` crate ([`core_range`]).
 pub(crate) fn is_core_range(tcx: TyCtxt<'_>, def: DefId) -> bool {
     core_range(tcx, def).is_some()
 }

@@ -857,36 +857,33 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                 | ordering _ | unit | enumVal _ _ | tuple _ | array _
                 | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEv
           | str =>
-            cases srcMut with
-            | «mut» => cases hRv
-            | shared =>
-              cases hEq : symMirTyEq dstTy (.int .isize false) with
-              | false => rw [hEq] at hRv; cases hRv
-              | true =>
-                rw [hEq, ite_bool_true rfl] at hRv; cases hRv
-                rw [SymValV2.evalFrom_sliceLen] at hEv
-                cases hEv0 : sv0.evalFrom args base with
-                | none => rw [hEv0] at hEv; cases hEv
-                | some v0 =>
-                  rw [hEv0] at hEv
-                  cases v0 with
-                  | slicePtr p len =>
-                    cases hEv
-                    let ⟨hOpObs, hRefObs⟩ := symObligationsHoldV2_appendObs.mp hObs
-                    let ⟨⟨ms0, v1, hM0, hEv1, hRefOk⟩, _⟩ := hRefObs
-                    rw [hMem] at hM0; cases hM0
-                    rw [hEv0] at hEv1; cases hEv1
-                    let ⟨ls1, hWf1, hConc1, hSlot⟩ :=
-                      symEvalOperandWithTreesV2_sound hMem hWf hConc hOp hOpObs hEv0
-                    refine ⟨ls1, hWf1, hConc1, ?_⟩
-                    dsimp only [evalRvalueV2]
-                    rw [hSlot]
-                    dsimp only
-                    rw [ite_bool_false (by rw [symMirTyEq_mirTyBeq hEq]; rfl), hRefOk]
-                  | bool _ | scalar _ | ptr _ | vec _ _ _ | boxPtr _ _
-                  | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
-                  | ordering _ | unit | enumVal _ _ | tuple _ | array _
-                  | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEv
+            cases hEq : symMirTyEq dstTy (.int .isize false) with
+            | false => rw [hEq] at hRv; cases hRv
+            | true =>
+              rw [hEq, ite_bool_true rfl] at hRv; cases hRv
+              rw [SymValV2.evalFrom_sliceLen] at hEv
+              cases hEv0 : sv0.evalFrom args base with
+              | none => rw [hEv0] at hEv; cases hEv
+              | some v0 =>
+                rw [hEv0] at hEv
+                cases v0 with
+                | slicePtr p len =>
+                  cases hEv
+                  let ⟨hOpObs, hRefObs⟩ := symObligationsHoldV2_appendObs.mp hObs
+                  let ⟨⟨ms0, v1, hM0, hEv1, hRefOk⟩, _⟩ := hRefObs
+                  rw [hMem] at hM0; cases hM0
+                  rw [hEv0] at hEv1; cases hEv1
+                  let ⟨ls1, hWf1, hConc1, hSlot⟩ :=
+                    symEvalOperandWithTreesV2_sound hMem hWf hConc hOp hOpObs hEv0
+                  refine ⟨ls1, hWf1, hConc1, ?_⟩
+                  dsimp only [evalRvalueV2]
+                  rw [hSlot]
+                  dsimp only
+                  rw [ite_bool_false (by rw [symMirTyEq_mirTyBeq hEq]; rfl), hRefOk]
+                | bool _ | scalar _ | ptr _ | vec _ _ _ | boxPtr _ _
+                | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
+                | ordering _ | unit | enumVal _ _ | tuple _ | array _
+                | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEv
           | dynTrait _ => dsimp only at hRv; cases hRv
           | bool | int _ _ | unit | never | char | ordering | enum _
           | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _

@@ -298,6 +298,9 @@ structure StructLayout where
 >     },
 > }"
 
+- `.empty` is `Variants::Empty` (or an uninhabited `Variants::Single`): no
+  variant is inhabited, no tag is stored, and every load or decode fails as
+  undefined behavior while preserving the enum's `size` and `alignLog2`.
 - `.single` is `Variants::Single { index }`: no tag is stored, and
   `tagValidStart = tagValidEnd = index` names the one inhabited variant
   (variant 0 of a one-variant enum, or the inhabited variant of an enum
@@ -308,6 +311,7 @@ structure StructLayout where
   `niche_start = start`. For it, "the discriminant and variant index of
   each variant coincide". -/
 inductive AdtTagEncoding where
+  | empty
   | single
   | direct
   | niche (untagged first last start : Nat)
@@ -412,8 +416,8 @@ Constructor correspondence:
 
   > "/// The pointee of an array slice. Written as `[T]`.
   > Slice(I::Ty),"
-- `.str` corresponds to `TyKind::Str`; it is unsized and appears behind shared
-  `.ref` on string slices (`&str`, Profile v2)
+- `.str` corresponds to `TyKind::Str`; it is unsized and appears behind `.ref`
+  (`&str`, `&mut str`) or `.rawPtr` (`*const str`, `*mut str`, Profile v2)
   (`compiler/rustc_type_ir/src/ty_kind.rs:131-132`, same pin):
 
   > "/// The pointee of a string slice. Written as `str`.
@@ -595,6 +599,7 @@ noncomputable def StructLayout.beq (a b : StructLayout) : Bool :=
 
 /-- Explicit structural equality on `AdtTagEncoding`. -/
 noncomputable def AdtTagEncoding.beq : AdtTagEncoding → AdtTagEncoding → Bool
+  | .empty, .empty => true
   | .single, .single => true
   | .direct, .direct => true
   | .niche u₁ f₁ l₁ s₁, .niche u₂ f₂ l₂ s₂ =>

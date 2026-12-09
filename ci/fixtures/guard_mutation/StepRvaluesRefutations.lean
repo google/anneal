@@ -1351,4 +1351,89 @@ theorem refute_step_v2_coerce_shared_src_ref_valid :
         shrU8Wrap = .error .undefined :=
   rfl
 
+/-- Guard `step_v2_float_neg_dst_ty`: `evalFloatUnOpRvalueV2` rejects negating
+an `f32` operand into a `u32` destination with `.unsupported`. -/
+theorem refute_step_v2_float_neg_dst_ty :
+    (match evalRvalueV2
+        [.int .i32 false, .float .f32]
+        [.immediate none,
+          .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩))]
+        { allocations := [], nextAllocId := 1 }
+        (.int .i32 false)
+        (.unaryOp .neg (.copy { localId := 1, projection := [] })) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_float_cmp_width_mismatch`: `evalFloatBinOpRvalueV2` rejects
+comparing an `f32` operand against an `f64` operand with `.unsupported` before
+reading the RHS value. -/
+theorem refute_step_v2_float_cmp_width_mismatch :
+    (match evalRvalueV2
+        [.bool, .float .f32, .float .f64]
+        [.immediate none,
+          .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩)),
+          .immediate none]
+        { allocations := [], nextAllocId := 1 }
+        .bool
+        (.binaryOp .eq (.copy { localId := 1, projection := [] })
+          (.copy { localId := 2, projection := [] })) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_float_cmp_dst_bool`: `evalFloatBinOpRvalueV2` rejects a
+float comparison whose destination type is not `.bool`. -/
+theorem refute_step_v2_float_cmp_dst_bool :
+    (match evalRvalueV2
+        [.int .i8 false, .float .f32]
+        [.immediate none,
+          .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩))]
+        { allocations := [], nextAllocId := 1 }
+        (.int .i8 false)
+        (.binaryOp .eq (.copy { localId := 1, projection := [] })
+          (.copy { localId := 1, projection := [] })) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `tb_float_neg_dst_ty`: `evalFloatUnOpRvalueTb` rejects negating an
+`f32` operand into a `u32` destination with `.unsupported`, while valid `f32`
+negation and `f32` `-0.0 == +0.0` comparison succeed under Tree Borrows. -/
+theorem refute_tb_float_neg_dst_ty :
+    (match evalRvalueTb { localFacts := [] } none
+        [.int .i32 false, .float .f32]
+        [.immediate none,
+          .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩))]
+        [.none, .none]
+        tbDanglingRefState
+        (.int .i32 false)
+        (.unaryOp .neg (.copy { localId := 1, projection := [] })) with
+     | .error .unsupported => True
+     | _ => False) ∧
+    (match evalRvalueTb { localFacts := [] } none
+        [.float .f32, .float .f32]
+        [.immediate none,
+          .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩))]
+        [.none, .none]
+        tbDanglingRefState
+        (.float .f32)
+        (.unaryOp .neg (.copy { localId := 1, projection := [] })) with
+     | .ok (.scalar sv, _, _, _, _) =>
+       IntWidth.beq sv.width .i32 = true ∧ sv.signed = false ∧
+         sv.bits = BitVec.ofNat 128 2147483648
+     | _ => False) ∧
+    (match evalRvalueTb { localFacts := [] } none
+        [.bool, .float .f32, .float .f32]
+        [.immediate none,
+          .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩)),
+          .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 2147483648⟩))]
+        [.none, .none, .none]
+        tbDanglingRefState
+        .bool
+        (.binaryOp .eq (.copy { localId := 1, projection := [] })
+          (.copy { localId := 2, projection := [] })) with
+     | .ok (.bool true, _, _, _, _) => True
+     | _ => False) :=
+  ⟨trivial, ⟨rfl, rfl, rfl⟩, trivial⟩
 end GuardMutation

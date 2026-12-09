@@ -503,11 +503,167 @@ theorem writePlaceDestV2_local_indirect {l : List LocalSlot}
 
 /-! ## Binary Operations -/
 
-/-- A successful non-`offset` binary operation evaluates both operands as
-primitives, left to right, and applies `evalBinOp`. -/
+/-- A successful float binary comparison evaluates both operands as
+initialized slots left to right with a float LHS type. -/
+theorem evalFloatBinOpRvalueV2_slot_inv {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {ty : MirTy} {op : BinOp}
+    {a b : Operand} {v : Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : evalFloatBinOpRvalueV2 bl l m ty op a b = .ok (v, l1, m1)) :
+    ∃ ta lw va la ma tb vb,
+      floatWidthOfTy? ta = some lw ∧
+      evalOperandToSlotV2 bl l m a = .ok (ta, some va, la, ma) ∧
+      evalOperandToSlotV2 bl la ma b = .ok (tb, some vb, l1, m1) := by
+  unfold evalFloatBinOpRvalueV2 at h
+  cases hOp : isFloatCmpBinOp op with
+  | false =>
+    rw [hOp] at h
+    cases h
+  | true =>
+    rw [hOp] at h
+    cases hDst : MirTy.beq ty .bool with
+    | false =>
+      rw [hDst] at h
+      cases h
+    | true =>
+      rw [hDst] at h
+      rw [ite_bool_false (b := !true || !true) rfl] at h
+      cases hA : evalOperandToSlotV2 bl l m a with
+      | error e =>
+        rw [hA] at h
+        cases h
+      | ok ra =>
+        rw [hA] at h
+        cases ra with
+        | mk ta r2 =>
+          cases r2 with
+          | mk oa r3 =>
+            cases r3 with
+            | mk la ma =>
+              dsimp only at h
+              cases hFL : floatWidthOfTy? ta with
+              | none =>
+                rw [hFL] at h
+                cases h
+              | some lw =>
+                rw [hFL] at h
+                dsimp only at h
+                cases oa with
+                | none => cases h
+                | some va =>
+                  dsimp only at h
+                  cases hB : evalOperandToSlotV2 bl la ma b with
+                  | error e =>
+                    rw [hB] at h
+                    cases h
+                  | ok rb =>
+                    rw [hB] at h
+                    cases rb with
+                    | mk tb r4 =>
+                      cases r4 with
+                      | mk ob r5 =>
+                        cases r5 with
+                        | mk lb mb =>
+                          dsimp only at h
+                          cases hFR : floatWidthOfTy? tb with
+                          | none =>
+                            rw [hFR] at h
+                            cases h
+                          | some rw_ =>
+                            rw [hFR] at h
+                            dsimp only at h
+                            cases hW : FloatWidth.beq lw rw_ with
+                            | false =>
+                              rw [hW] at h
+                              cases h
+                            | true =>
+                              rw [hW] at h
+                              rw [ite_bool_false (b := !true) rfl] at h
+                              cases ob with
+                              | none => cases h
+                              | some vb =>
+                                dsimp only at h
+                                cases hC : evalFloatBinOp op lw va vb with
+                                | error e =>
+                                  rw [hC] at h
+                                  cases h
+                                | ok r =>
+                                  rw [hC] at h
+                                  cases h
+                                  exact ⟨ta, lw, va, la, ma, tb, vb, hFL, rfl, hB⟩
+
+/-- A successful non-`offset` binary operation (primitive or float comparison)
+evaluates both operands as initialized slots left to right. -/
+theorem evalRvalueV2_binaryOp_slot_inv {bl : List MirTy} {l : List LocalSlot}
+    {m : MemoryState} {ty : MirTy} {op : BinOp} {a b : Operand} {v : Val}
+    {l1 : List LocalSlot} {m1 : MemoryState} (hop : op ≠ .offset)
+    (h : evalRvalueV2 bl l m ty (.binaryOp op a b) = .ok (v, l1, m1)) :
+    ∃ ta va la ma tb vb,
+      evalOperandToSlotV2 bl l m a = .ok (ta, some va, la, ma) ∧
+      evalOperandToSlotV2 bl la ma b = .ok (tb, some vb, l1, m1) := by
+  have hEq : evalRvalueV2 bl l m ty (.binaryOp op a b) =
+      (match evalPrimitiveOperandV2 bl l m a with
+       | .ok (lVal, locals1, mem1) =>
+         match evalPrimitiveOperandV2 bl locals1 mem1 b with
+         | .error k => .error k
+         | .ok (rVal, locals2, mem2) =>
+           match evalBinOp op lVal rVal with
+           | .error k => .error k
+           | .ok res => .ok (res, locals2, mem2)
+       | .error .unsupported =>
+         evalFloatBinOpRvalueV2 bl l m ty op a b
+       | .error k => .error k) := by
+    cases op <;> first
+      | exact absurd rfl hop
+      | rfl
+  rw [hEq] at h
+  cases hA : evalPrimitiveOperandV2 bl l m a with
+  | error k =>
+    cases k with
+    | undefined =>
+      rw [hA] at h
+      cases h
+    | unsupported =>
+      rw [hA] at h
+      let ⟨ta, _, va, la, ma, tb, vb, _, hSA, hSB⟩ :=
+        evalFloatBinOpRvalueV2_slot_inv h
+      exact ⟨ta, va, la, ma, tb, vb, hSA, hSB⟩
+  | ok ra =>
+    rw [hA] at h
+    cases ra with
+    | mk va r2 =>
+      cases r2 with
+      | mk la ma =>
+        dsimp only at h
+        cases hB : evalPrimitiveOperandV2 bl la ma b with
+        | error e =>
+          rw [hB] at h
+          cases h
+        | ok rb =>
+          rw [hB] at h
+          cases rb with
+          | mk vb r3 =>
+            cases r3 with
+            | mk lb mb =>
+              dsimp only at h
+              cases hC : evalBinOp op va vb with
+              | error e =>
+                rw [hC] at h
+                cases h
+              | ok r =>
+                rw [hC] at h
+                cases h
+                let ⟨ta, hSA⟩ := evalPrimitiveOperandV2_inv hA
+                let ⟨tb, hSB⟩ := evalPrimitiveOperandV2_inv hB
+                exact ⟨ta, va, la, ma, tb, vb, hSA, hSB⟩
+
+/-- A successful non-`offset` non-float binary operation evaluates both
+operands as primitives, left to right, and applies `evalBinOp`. -/
 theorem evalRvalueV2_binaryOp_inv {bl : List MirTy} {l : List LocalSlot}
     {m : MemoryState} {ty : MirTy} {op : BinOp} {a b : Operand} {v : Val}
     {l1 : List LocalSlot} {m1 : MemoryState} (hop : op ≠ .offset)
+    (hNonFloat : ∀ ta ov la ma,
+      evalOperandToSlotV2 bl l m a = .ok (ta, ov, la, ma) →
+      floatWidthOfTy? ta = none)
     (h : evalRvalueV2 bl l m ty (.binaryOp op a b) = .ok (v, l1, m1)) :
     ∃ va la ma vb,
       evalPrimitiveOperandV2 bl l m a = .ok (va, la, ma) ∧
@@ -515,22 +671,32 @@ theorem evalRvalueV2_binaryOp_inv {bl : List MirTy} {l : List LocalSlot}
       evalBinOp op va vb = .ok v := by
   have hEq : evalRvalueV2 bl l m ty (.binaryOp op a b) =
       (match evalPrimitiveOperandV2 bl l m a with
-       | .error k => .error k
        | .ok (lVal, locals1, mem1) =>
          match evalPrimitiveOperandV2 bl locals1 mem1 b with
          | .error k => .error k
          | .ok (rVal, locals2, mem2) =>
            match evalBinOp op lVal rVal with
            | .error k => .error k
-           | .ok res => .ok (res, locals2, mem2)) := by
+           | .ok res => .ok (res, locals2, mem2)
+       | .error .unsupported =>
+         evalFloatBinOpRvalueV2 bl l m ty op a b
+       | .error k => .error k) := by
     cases op <;> first
       | exact absurd rfl hop
       | rfl
   rw [hEq] at h
   cases hA : evalPrimitiveOperandV2 bl l m a with
-  | error e =>
-    rw [hA] at h
-    cases h
+  | error k =>
+    cases k with
+    | undefined =>
+      rw [hA] at h
+      cases h
+    | unsupported =>
+      rw [hA] at h
+      let ⟨ta, _, va, la, ma, _, _, hFL, hSA, _⟩ :=
+        evalFloatBinOpRvalueV2_slot_inv h
+      rw [hNonFloat ta (some va) la ma hSA] at hFL
+      cases hFL
   | ok ra =>
     rw [hA] at h
     cases ra with
@@ -558,7 +724,8 @@ theorem evalRvalueV2_binaryOp_inv {bl : List MirTy} {l : List LocalSlot}
                 cases h
                 exact ⟨va, la, ma, vb, rfl, hB, hC⟩
 
-/-- `binaryOp op (move _a) (move _b)` on immediate locals `_a ≠ _b`. -/
+/-- `binaryOp op (move _a) (move _b)` on non-float immediate locals
+`_a ≠ _b`. -/
 theorem evalRvalueV2_binaryOp_move_move {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {ty : MirTy} {op : BinOp}
     {ka kb : LocalId} {tya tyb : MirTy} {xa xb : Val} {v : Val}
@@ -568,6 +735,7 @@ theorem evalRvalueV2_binaryOp_move_move {bl : List MirTy}
     (hA : Trusted.MirSemantics.getElem? l ka = some (.immediate (some xa)))
     (hB : Trusted.MirSemantics.getElem? l kb = some (.immediate (some xb)))
     (hNe : Nat.beq ka kb = false)
+    (hNotFloat : floatWidthOfTy? tya = none := by rfl)
     (h : evalRvalueV2 bl l m ty (.binaryOp op (.move ⟨ka, []⟩)
       (.move ⟨kb, []⟩)) = .ok (v, l1, m1)) :
     evalBinOp op xa xb = .ok v ∧ m1 = m ∧
@@ -575,7 +743,15 @@ theorem evalRvalueV2_binaryOp_move_move {bl : List MirTy}
           some la ∧
         Trusted.MirSemantics.setElem? la kb (liveUninitSlot tyb) =
           some l1 := by
-  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop h
+  have hNF : ∀ ta ov la ma,
+      evalOperandToSlotV2 bl l m (.move ⟨ka, []⟩) = .ok (ta, ov, la, ma) →
+      floatWidthOfTy? ta = none := by
+    intro ta ov la ma hSA
+    let ⟨hT, _, _, _⟩ := evalOperandToSlotV2_move_imm hA hSA
+    rw [hTyA] at hT
+    cases hT
+    exact hNotFloat
+  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop hNF h
   let ⟨hva, hla, hma⟩ := evalPrimitiveOperandV2_move_imm hTyA hA hEA
   subst hva hma
   have hB' : Trusted.MirSemantics.getElem? la kb =
@@ -585,26 +761,37 @@ theorem evalRvalueV2_binaryOp_move_move {bl : List MirTy}
   subst hvb hmb
   exact ⟨hC, rfl, la, hla, hlb⟩
 
-/-- `binaryOp op (copy _a) (const c)` on an immediate local and a scalar
-constant. -/
+/-- `binaryOp op (copy _a) (const c)` on a non-float immediate local and a
+scalar constant. -/
 theorem evalRvalueV2_binaryOp_copy_const {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {ty : MirTy} {op : BinOp}
-    {ka : LocalId} {xa : Val} {c : ConstOperand} {bits : BitVec 128}
-    {v : Val} {l1 : List LocalSlot} {m1 : MemoryState} (hop : op ≠ .offset)
+    {ka : LocalId} {tya : MirTy} {xa : Val} {c : ConstOperand}
+    {bits : BitVec 128} {v : Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (hop : op ≠ .offset)
+    (hTyA : Trusted.MirSemantics.getElem? bl ka = some tya)
     (hA : Trusted.MirSemantics.getElem? l ka = some (.immediate (some xa)))
     (hLit : c.lit = .scalar bits)
+    (hNotFloat : floatWidthOfTy? tya = none := by rfl)
     (h : evalRvalueV2 bl l m ty (.binaryOp op (.copy ⟨ka, []⟩)
       (.constant c)) = .ok (v, l1, m1)) :
     ∃ vb, evalConstLitV2 c.ty c.lit = .ok vb ∧ evalBinOp op xa vb = .ok v ∧
       l1 = l ∧ m1 = m := by
-  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop h
+  have hNF : ∀ ta ov la ma,
+      evalOperandToSlotV2 bl l m (.copy ⟨ka, []⟩) = .ok (ta, ov, la, ma) →
+      floatWidthOfTy? ta = none := by
+    intro ta ov la ma hSA
+    let ⟨hT, _, _, _⟩ := evalOperandToSlotV2_copy_imm hA hSA
+    rw [hTyA] at hT
+    cases hT
+    exact hNotFloat
+  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop hNF h
   let ⟨hva, hla, hma⟩ := evalPrimitiveOperandV2_copy_imm hA hEA
   subst hva hla hma
   let ⟨hK, hlb, hmb⟩ := evalPrimitiveOperandV2_const_scalar hLit hEB
   exact ⟨vb, hK, hC, hlb, hmb⟩
 
-/-- `binaryOp op (move _a) (const c)` on an immediate local and a scalar
-constant. -/
+/-- `binaryOp op (move _a) (const c)` on a non-float immediate local and a
+scalar constant. -/
 theorem evalRvalueV2_binaryOp_move_const {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {ty : MirTy} {op : BinOp}
     {ka : LocalId} {tya : MirTy} {xa : Val} {c : ConstOperand}
@@ -613,32 +800,51 @@ theorem evalRvalueV2_binaryOp_move_const {bl : List MirTy}
     (hTyA : Trusted.MirSemantics.getElem? bl ka = some tya)
     (hA : Trusted.MirSemantics.getElem? l ka = some (.immediate (some xa)))
     (hLit : c.lit = .scalar bits)
+    (hNotFloat : floatWidthOfTy? tya = none := by rfl)
     (h : evalRvalueV2 bl l m ty (.binaryOp op (.move ⟨ka, []⟩)
       (.constant c)) = .ok (v, l1, m1)) :
     ∃ vb, evalConstLitV2 c.ty c.lit = .ok vb ∧ evalBinOp op xa vb = .ok v ∧
       Trusted.MirSemantics.setElem? l ka (liveUninitSlot tya) = some l1 ∧
       m1 = m := by
-  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop h
+  have hNF : ∀ ta ov la ma,
+      evalOperandToSlotV2 bl l m (.move ⟨ka, []⟩) = .ok (ta, ov, la, ma) →
+      floatWidthOfTy? ta = none := by
+    intro ta ov la ma hSA
+    let ⟨hT, _, _, _⟩ := evalOperandToSlotV2_move_imm hA hSA
+    rw [hTyA] at hT
+    cases hT
+    exact hNotFloat
+  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop hNF h
   let ⟨hva, hla, hma⟩ := evalPrimitiveOperandV2_move_imm hTyA hA hEA
   subst hva hma
   let ⟨hK, hlb, hmb⟩ := evalPrimitiveOperandV2_const_scalar hLit hEB
   subst hlb hmb
   exact ⟨vb, hK, hC, hla, rfl⟩
 
-/-- `binaryOp op (copy _a) (move _b)` on immediate locals. -/
+/-- `binaryOp op (copy _a) (move _b)` on non-float immediate locals. -/
 theorem evalRvalueV2_binaryOp_copy_move {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {ty : MirTy} {op : BinOp}
-    {ka kb : LocalId} {tyb : MirTy} {xa xb : Val} {v : Val}
+    {ka kb : LocalId} {tya tyb : MirTy} {xa xb : Val} {v : Val}
     {l1 : List LocalSlot} {m1 : MemoryState} (hop : op ≠ .offset)
+    (hTyA : Trusted.MirSemantics.getElem? bl ka = some tya)
     (hTyB : Trusted.MirSemantics.getElem? bl kb = some tyb)
     (hA : Trusted.MirSemantics.getElem? l ka = some (.immediate (some xa)))
     (hB : Trusted.MirSemantics.getElem? l kb = some (.immediate (some xb)))
+    (hNotFloat : floatWidthOfTy? tya = none := by rfl)
     (h : evalRvalueV2 bl l m ty (.binaryOp op (.copy ⟨ka, []⟩)
       (.move ⟨kb, []⟩)) = .ok (v, l1, m1)) :
     evalBinOp op xa xb = .ok v ∧
       Trusted.MirSemantics.setElem? l kb (liveUninitSlot tyb) = some l1 ∧
       m1 = m := by
-  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop h
+  have hNF : ∀ ta ov la ma,
+      evalOperandToSlotV2 bl l m (.copy ⟨ka, []⟩) = .ok (ta, ov, la, ma) →
+      floatWidthOfTy? ta = none := by
+    intro ta ov la ma hSA
+    let ⟨hT, _, _, _⟩ := evalOperandToSlotV2_copy_imm hA hSA
+    rw [hTyA] at hT
+    cases hT
+    exact hNotFloat
+  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop hNF h
   let ⟨hva, hla, hma⟩ := evalPrimitiveOperandV2_copy_imm hA hEA
   subst hva hla hma
   let ⟨hvb, hlb, hmb⟩ := evalPrimitiveOperandV2_move_imm hTyB hB hEB

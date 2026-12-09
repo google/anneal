@@ -2045,7 +2045,7 @@ noncomputable def tbDowncastAdtTag (st : StateTb) (aid base vi : Nat)
     | .error k => .error k
     | .ok allBytes =>
       let (tagRel, tagSz) :=
-        match l.encoding with | .single => (0, 0) | _ => (l.tagOffset, l.tagWidth.byteSize)
+        match l.encoding with | .single | .empty => (0, 0) | _ => (l.tagOffset, l.tagWidth.byteSize)
       let stRes :=
         if Nat.beq tagSz 0 then .ok st
         else tbAccessMem st (Option.some aid) tagOpt (base + tagRel) tagSz .read

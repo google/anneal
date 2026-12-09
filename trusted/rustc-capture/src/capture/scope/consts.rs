@@ -107,7 +107,12 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
         ty::Adt(adt, args)
             if adt.is_struct()
                 && ((adt.did().is_local() && args.is_empty())
-                    || (args.len() == 1 && extract::is_core_range(tcx, adt.did()))) =>
+                    || (args.len() == 1 && extract::is_core_range(tcx, adt.did()))
+                    || (args.is_empty()
+                        && matches!(
+                            extract::core_range(tcx, adt.did()),
+                            Some(extract::CoreRange::Full)
+                        ))) =>
         {
             if adt.has_dtor(tcx) {
                 return Err(format!("{context}: Drop struct constant type {ty:?} is unsupported"));

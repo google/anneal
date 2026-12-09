@@ -608,33 +608,34 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
             dsimp only
             rw [hEq, sharedIntRefValidInMem_allocations_eq hEq]
           | false =>
-            cases hSStr : isSharedStrRef (.ref innerMut innerPt) with
+            cases hStr : isStrTy innerPt with
             | true =>
-              let ⟨hMutEq, hPtEq⟩ := eq_shared_str_ref_of_isSharedStrRef hSStr
-              subst hMutEq; subst hPtEq
-              unfold refValidInMem
-              dsimp only
-              rw [hEq]
-              cases p.allocId with
-              | none => rfl
-              | some aid =>
+              have hPtEq := eq_str_of_isStrTy hStr
+              subst hPtEq
+              cases innerMut <;> (
+                unfold refValidInMem
                 dsimp only
-                cases findAllocation aid m2.allocations with
+                rw [hEq]
+                cases p.allocId with
                 | none => rfl
-                | some a =>
+                | some aid =>
                   dsimp only
-                  cases decodeValV2 profileV2TargetEndian (.ref .shared .str)
-                      ((a.bytes.drop p.offsetBytes.toNat).take 16) with
-                  | error k => rfl
-                  | ok o =>
-                    cases o with
-                    | none => rfl
-                    | some w =>
-                      cases w with
-                      | slicePtr innerP len =>
-                        dsimp only
-                        rw [sliceFromRawPartsCheck_allocations_eq hEq]
-                      | _ => rfl
+                  cases findAllocation aid m2.allocations with
+                  | none => rfl
+                  | some a =>
+                    dsimp only
+                    cases decodeValV2 profileV2TargetEndian (.ref _ .str)
+                        ((a.bytes.drop p.offsetBytes.toNat).take 16) with
+                    | error k => rfl
+                    | ok o =>
+                      cases o with
+                      | none => rfl
+                      | some w =>
+                        cases w with
+                        | slicePtr innerP len =>
+                          dsimp only
+                          rw [sliceFromRawPartsCheck_allocations_eq hEq]
+                        | _ => rfl)
             | false =>
               cases hSl : isSliceTy innerPt with
               | true =>
@@ -665,8 +666,8 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
                             rw [sliceValidInMemFromV2_allocations_eq hEq]
                           | _ => rfl)
               | false =>
-                rw [refValidInMem_nestedRef_eq m1 reqMut innerMut innerPt p hSR hSStr hSl,
-                    refValidInMem_nestedRef_eq m2 reqMut innerMut innerPt p hSR hSStr hSl]
+                rw [refValidInMem_nestedRef_eq m1 reqMut innerMut innerPt p hSR hStr hSl,
+                    refValidInMem_nestedRef_eq m2 reqMut innerMut innerPt p hSR hStr hSl]
                 exact refNestedRefBody_allocations_eq hEq reqMut innerMut innerPt p
     | inr hSp =>
       let ⟨p, len, hsp⟩ := hSp

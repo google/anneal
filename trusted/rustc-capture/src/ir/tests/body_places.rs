@@ -11,6 +11,53 @@ use std::collections::BTreeSet;
 use super::*;
 
 #[test]
+fn float_unary_and_binary_type_checks() {
+    let f32_ty = Ty::Float { width: FloatWidth::F32 };
+    let f64_ty = Ty::Float { width: FloatWidth::F64 };
+    let u32_ty = Ty::Int(IntTy {
+        width: IntWidth::I32,
+        signed: false,
+    });
+
+    // `UnOp::Neg` admits `f32 -> f32` and `f64 -> f64`, rejects width/type
+    // mismatches, and `UnOp::Not` stays refused on floats.
+    assert!(check_unary_types(UnOp::Neg, &f32_ty, &f32_ty).is_ok());
+    assert!(check_unary_types(UnOp::Neg, &f64_ty, &f64_ty).is_ok());
+    assert!(check_unary_types(UnOp::Neg, &f32_ty, &f64_ty).is_err());
+    assert!(check_unary_types(UnOp::Neg, &f32_ty, &u32_ty).is_err());
+    assert!(check_unary_types(UnOp::Not, &f32_ty, &f32_ty).is_err());
+    assert!(check_unary_types(UnOp::Not, &f64_ty, &f64_ty).is_err());
+
+    // IEEE-754 comparisons admit same-width `f32`/`f64` into `bool` and reject
+    // mixed widths, mixed float/int operands, and non-`bool` destinations.
+    for op in [BinOp::Eq, BinOp::Ne, BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge] {
+        assert!(check_binary_types(op, &f32_ty, &f32_ty, &Ty::Bool).is_ok());
+        assert!(check_binary_types(op, &f64_ty, &f64_ty, &Ty::Bool).is_ok());
+        assert!(check_binary_types(op, &f32_ty, &f64_ty, &Ty::Bool).is_err());
+        assert!(check_binary_types(op, &f32_ty, &u32_ty, &Ty::Bool).is_err());
+        assert!(check_binary_types(op, &f32_ty, &f32_ty, &f32_ty).is_err());
+    }
+
+    // Float arithmetic, `Cmp`, bitwise, and shift operators stay refused.
+    for op in [
+        BinOp::Add,
+        BinOp::Sub,
+        BinOp::Mul,
+        BinOp::Div,
+        BinOp::Rem,
+        BinOp::BitAnd,
+        BinOp::BitOr,
+        BinOp::BitXor,
+        BinOp::Shl,
+        BinOp::Shr,
+    ] {
+        assert!(check_binary_types(op, &f32_ty, &f32_ty, &f32_ty).is_err());
+        assert!(check_binary_types(op, &f64_ty, &f64_ty, &f64_ty).is_err());
+    }
+    assert!(check_binary_types(BinOp::Cmp, &f32_ty, &f32_ty, &Ty::Ordering).is_err());
+}
+
+#[test]
 fn body_try_new_checks_box_as_ref_cast_mutability() {
     let u8_ty = Ty::Int(IntTy {
         width: IntWidth::I8,

@@ -563,6 +563,53 @@ fn profile_v2_lowers_non_usize_owned_ranges_to_layout_structs() {
     assert!(lean.contains("Trusted.MirAst.Rvalue.aggregateRangeTo "), "{lean}");
 }
 
+/// `RangeInclusive<I>`, `RangeToInclusive<I>` (across integer widths including
+/// `usize` and `isize`), and `RangeFull` lower to layout-verified synthetic
+/// `MirTy.struct_` values, and `const` `RangeInclusive` / `RangeFull` items
+/// capture cleanly under `--scope=crate`.
+#[test]
+fn profile_v2_lowers_range_inclusive_to_inclusive_and_full_to_synthetic_structs() {
+    let source = br#"
+use core::ops::{RangeFull, RangeInclusive, RangeToInclusive};
+
+const CONST_INC: RangeInclusive<u32> = 1..=5;
+const CONST_FULL: RangeFull = ..;
+
+pub fn inc_u8_id(r: RangeInclusive<u8>) -> RangeInclusive<u8> { r }
+pub fn inc_u16_id(r: RangeInclusive<u16>) -> RangeInclusive<u16> { r }
+pub fn inc_u32_id(r: RangeInclusive<u32>) -> RangeInclusive<u32> { r }
+pub fn inc_u64_id(r: RangeInclusive<u64>) -> RangeInclusive<u64> { r }
+pub fn inc_u128_id(r: RangeInclusive<u128>) -> RangeInclusive<u128> { r }
+pub fn inc_i8_id(r: RangeInclusive<i8>) -> RangeInclusive<i8> { r }
+pub fn inc_i16_id(r: RangeInclusive<i16>) -> RangeInclusive<i16> { r }
+pub fn inc_i32_id(r: RangeInclusive<i32>) -> RangeInclusive<i32> { r }
+pub fn inc_i64_id(r: RangeInclusive<i64>) -> RangeInclusive<i64> { r }
+pub fn inc_i128_id(r: RangeInclusive<i128>) -> RangeInclusive<i128> { r }
+pub fn inc_isize_id(r: RangeInclusive<isize>) -> RangeInclusive<isize> { r }
+pub fn inc_usize_id(r: RangeInclusive<usize>) -> RangeInclusive<usize> { r }
+pub fn inc_const_val() -> RangeInclusive<u32> { CONST_INC }
+pub fn inc_size_of() -> usize { core::mem::size_of::<RangeInclusive<u32>>() }
+pub fn to_inc_u16_make(end: u16) -> RangeToInclusive<u16> { ..=end }
+pub fn to_inc_usize_end(r: RangeToInclusive<usize>) -> usize { r.end }
+pub fn full_make() -> RangeFull { .. }
+pub fn full_const_val() -> RangeFull { CONST_FULL }
+pub fn full_size_of() -> usize { core::mem::size_of::<RangeFull>() }
+"#;
+    let fixture = Capture::new(source);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(
+        out.status.success(),
+        "inclusive/full ranges should capture cleanly:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = fixture.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2);
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("Trusted.MirAst.MirTy.struct_"), "{lean}");
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+}
+
 /// Non-owned-data range index types (references, raw pointers, layout-less
 /// primitive tuples, and `usize` ranges) must fail closed.
 #[test]
@@ -645,9 +692,19 @@ fn profile_v2_refuses_uninhabited_recursive_spoofed_and_const_ranges() {
             "recursive occurrence inside synthetic struct",
         ),
         (
-            "range-inclusive-u64",
+            "range-inclusive-start-unmodeled-call",
             &b"pub fn selected(r: core::ops::RangeInclusive<u64>) -> u64 { *r.start() }\n"[..],
-            "unsupported type",
+            "unsupported core/alloc call",
+        ),
+        (
+            "range-inclusive-shared-ref-idx",
+            &b"pub fn selected<'a>(r: core::ops::RangeInclusive<&'a u64>) -> core::ops::RangeInclusive<&'a u64> { r }\n"[..],
+            "unsupported range index type",
+        ),
+        (
+            "range-inclusive-infallible-uninhabited",
+            &b"pub fn selected(r: core::ops::RangeInclusive<core::convert::Infallible>) -> core::ops::RangeInclusive<core::convert::Infallible> { r }\n"[..],
+            "uninhabited structs are unsupported",
         ),
         (
             "local-spoof-range-u64",

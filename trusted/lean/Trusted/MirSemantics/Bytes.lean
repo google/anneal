@@ -603,6 +603,7 @@ noncomputable def adtDecodeVariantV2 (endian : TargetEndian)
     (l : AdtEnumLayout) (bytes : List AllocByte) :
     Except FaultKind (Option Nat) :=
   match l.encoding with
+  | .empty => .ok none
   | .single => .ok (some l.tagValidStart)
   | enc =>
     let tagBytes := (bytes.drop l.tagOffset).take l.tagWidth.byteSize
@@ -647,7 +648,7 @@ variants outside `first..=last`, which `rustc` cannot represent, have
 none. -/
 noncomputable def adtTagValueV2 (l : AdtEnumLayout) (v : Nat) : Option Nat :=
   match l.encoding with
-  | .single => none
+  | .empty | .single => none
   | .direct =>
     match getElem? l.discriminants v with
     | some d =>
@@ -777,7 +778,7 @@ mutual
       | .rawPtr _ (.slice _), .slicePtr p len
       | .rawPtr _ .str, .slicePtr p len
       | .ref _ (.slice _), .slicePtr p len
-      | .ref .shared .str, .slicePtr p len =>
+      | .ref _ .str, .slicePtr p len =>
         .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
             (fun b => AllocByte.init b p.allocId) ++
           (encodeUInt endian 8 len.toNat).map
@@ -993,7 +994,6 @@ mutual
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
   noncomputable def decodeValV2 (endian : TargetEndian) :
       MirTy → List AllocByte → Except FaultKind (Option Val)
-    | .ref .mut .str, _ => .error .unsupported
     | .ref .shared .fmtFormatter, _ | .rawPtr _ .fmtFormatter, _ =>
       .error .unsupported
     | .rawPtr _ pt, bytes => decodePtrLikeV2 endian pt bytes
@@ -1221,12 +1221,16 @@ mutual
         | .ok (some v), .ok (some vs) => .ok (some (v :: vs))
     | _, _ => .error .unsupported
 
-  /-- `decodeValV2` of `bytes` at element `i` of `tys`. -/
+  /-- `decodeValV2` of `bytes` at element `i` of `tys`. An uninhabited
+  variant payload returns `.ok none` immediately (faulting `.undefined` in
+  callers, matching `UninhabitedEnumVariantRead`) without decoding its
+  unlaid-out `FieldsShape::Union` fields. -/
   noncomputable def decodeValNthV2 (endian : TargetEndian)
       (bytes : List AllocByte) :
       Nat → List MirTy → Except FaultKind (Option Val)
     | _, [] => .error .unsupported
-    | 0, t :: _ => decodeValV2 endian t bytes
+    | 0, t :: _ =>
+      if !isInhabitedV2Ty t then .ok none else decodeValV2 endian t bytes
     | i + 1, _ :: ts => decodeValNthV2 endian bytes i ts
 end
 
@@ -1974,9 +1978,9 @@ noncomputable def sliceValidInMemFromV2 (m : MemoryState) (isMut : Bool)
                       | .error k => .error k
 
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
-`&mut [T]`, or `&str` value `v` in `m`: non-null, provenance-backed (except
-valid aligned non-null `len = 0` slices / ZSTs), live allocation, bounds,
-alignment, mutability for `.mut`, and initialized valid pointee value.
+`&mut [T]`, `&str`, or `&mut str` value `v` in `m`: non-null, provenance-backed
+(except valid aligned non-null `len = 0` slices / ZSTs), live allocation,
+bounds, alignment, mutability for `.mut`, and initialized valid pointee value.
 
 This implements the Reference's validity invariant for references and `str`
 (`src/behavior-considered-undefined.md:180-181,195-199,136-143`,
@@ -2029,12 +2033,9 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (v : Val) : Except FaultKind Unit :=
   match pointee, v with
   | .str, .slicePtr p len =>
-    if Mutability.beq reqMut .mut then
-      .error .unsupported
-    else
-      match sliceFromRawPartsCheck m false 1 0 p len with
-      | .ok _ => .ok ()
-      | .error k => .error k
+    match sliceFromRawPartsCheck m (Mutability.beq reqMut .mut) 1 0 p len with
+    | .ok _ => .ok ()
+    | .error k => .error k
   | .slice elem, .slicePtr p len =>
     if !isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem then
       .error .unsupported
@@ -2136,9 +2137,10 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok (some _) => .error .unsupported
             | .ok none => .error .undefined
             | .error k => .error k
-  -- An intra-body `&&str`: the outer shared thin reference points at a live,
-  -- aligned, 16-byte slot holding a valid shared `&str` wide pointer.
-  | .ref .shared .str, .ptr p =>
+  -- An intra-body `&&str` or `& &mut str`: the outer shared thin reference
+  -- points at a live, aligned, 16-byte slot holding a wide `str` reference
+  -- that is valid at its own mutability (`sliceFromRawPartsCheck`).
+  | .ref innerMut .str, .ptr p =>
     if !Mutability.beq reqMut .shared then
       .error .unsupported
     else
@@ -2153,10 +2155,10 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             .error .undefined
           else
             let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
-            match decodeValV2 profileV2TargetEndian (.ref .shared .str)
+            match decodeValV2 profileV2TargetEndian (.ref innerMut .str)
                 sliceBytes with
             | .ok (some (.slicePtr innerP len)) =>
-              match sliceFromRawPartsCheck m false 1 0 innerP len with
+              match sliceFromRawPartsCheck m (Mutability.beq innerMut .mut) 1 0 innerP len with
               | .ok _ => .ok ()
               | .error k => .error k
             | .ok (some _) => .error .unsupported

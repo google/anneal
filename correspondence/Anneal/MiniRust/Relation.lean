@@ -189,6 +189,7 @@ private theorem band_split_rel {a b : Bool} (h : (a && b) = true) :
 theorem adtTagEncoding_eq_of_beq {a b : AdtTagEncoding}
     (h : AdtTagEncoding.beq a b = true) : a = b := by
   cases a with
+  | empty => cases b <;> first | rfl | cases h
   | single => cases b <;> first | rfl | cases h
   | direct => cases b <;> first | rfl | cases h
   | niche u1 f1 l1 s1 =>
@@ -201,7 +202,7 @@ theorem adtTagEncoding_eq_of_beq {a b : AdtTagEncoding}
       have k1 := band_split_rel k2.1
       rw [Nat.eq_of_beq_eq_true k1.1, Nat.eq_of_beq_eq_true k1.2,
         Nat.eq_of_beq_eq_true k2.2, Nat.eq_of_beq_eq_true k3.2]
-    | single | direct => cases h
+    | empty | single | direct => cases h
 
 theorem adtEnumLayout_eq_of_beq {a b : AdtEnumLayout}
     (h : AdtEnumLayout.beq a b = true) : a = b := by

@@ -224,18 +224,18 @@ noncomputable def natSpansPairwiseDisjoint : List (Nat × Nat) → Bool
 /-! ### Payload enums (`MirTy.adtEnum`) -/
 
 /-- The byte span `(offset, size)` of a payload enum's tag; empty for
-`.single`, which stores no tag. -/
+`.empty` and `.single`, which store no tag. -/
 noncomputable def adtTagSpanV2 (l : AdtEnumLayout) : Nat × Nat :=
   match l.encoding with
-  | .single => (l.tagOffset, 0)
+  | .empty | .single => (l.tagOffset, 0)
   | _ => (l.tagOffset, l.tagWidth.byteSize)
 
 /-- Whether variant `i` of a payload enum stores a tag: every variant of a
 `.direct` enum, every variant but the untagged one of a `.niche` enum, and
-no variant of a `.single` enum. -/
+no variant of an `.empty` or `.single` enum. -/
 noncomputable def adtVariantTaggedV2 (l : AdtEnumLayout) (i : Nat) : Bool :=
   match l.encoding with
-  | .single => false
+  | .empty | .single => false
   | .direct => true
   | .niche u _ _ _ => !Nat.beq i u
 
@@ -295,13 +295,15 @@ noncomputable def adtEnumHeadWfV2 (l : AdtEnumLayout) (n : Nat) : Bool :=
   let tagFits :=
     Nat.ble (l.tagOffset + l.tagWidth.byteSize) l.size &&
       Nat.blt l.tagValidStart tagMod && Nat.blt l.tagValidEnd tagMod
-  Nat.blt 0 n && Nat.beq ds.length n &&
+  (match l.encoding with | .empty => true | _ => Nat.blt 0 n) &&
+    Nat.beq ds.length n &&
     ds.all (fun d => Nat.blt d (Nat.pow 2 l.discrWidth.bitWidth)) &&
     natListPairwiseNe ds &&
     Nat.blt l.size structSizeBound &&
     Nat.ble l.alignLog2 29 &&
     Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&
     match l.encoding with
+    | .empty => true
     | .single =>
       Nat.blt l.tagValidStart n && Nat.beq l.tagValidStart l.tagValidEnd
     | .direct =>
@@ -374,25 +376,51 @@ mutual
     | i, v :: vs => adtVariantWfV2 l i v && adtVariantsWfV2 l (i + 1) vs
 
   /-- Variant `i` of a payload enum with layout `l` is a `.struct_` with the
-  enum's size and alignment whose fields have layouts, are aligned, lie
-  inside the enum, and do not overlap (`structFieldSpansV2`). The fields of
-  a tagged variant (`adtVariantTaggedV2`) also do not overlap the tag
-  (zero-sized fields may sit at its offset): the tag is written over the
-  variant's bytes, as in `rustc`'s `write_discriminant`. A variant that a
-  `.single` layout does not hold (`adtSingleOtherVariantV2`) has an
-  uninhabited field. -/
+  enum's size and alignment:
+  - When inhabited (`isInhabitedV2TyList fs = true`), it cannot appear in an
+    `.empty` enum or as a non-selected variant of a `.single` enum
+    (`adtSingleOtherVariantV2`), and its fields must have layouts, be aligned,
+    lie inside the enum, be pairwise disjoint (`structFieldSpansV2`), and not
+    overlap the tag when tagged (`adtVariantTaggedV2`).
+  - When uninhabited (`isInhabitedV2TyList fs = false`), `rustc_abi` uses
+    `uninhabited_variant` (`FieldsShape::Union`, all fields nominally at
+    offset `0` without contributing size/alignment to the enum); it cannot be
+    the selected variant of `.single` or the untagged variant of `.niche`, and
+    every field must carry an offset and a valid Profile v2 layout
+    (`fieldsHaveLayoutV2`). -/
   noncomputable def adtVariantWfV2 (l : AdtEnumLayout) (i : Nat) :
       MirTy → Bool
     | .struct_ sl fs =>
       Nat.beq sl.size l.size && Nat.beq sl.alignLog2 l.alignLog2 &&
-        (!adtSingleOtherVariantV2 l i || fieldsHaveNeverV2 fs) &&
-        match structFieldSpansV2 sl.size sl.alignLog2 sl.fieldOffsets fs with
-        | none => false
-        | some spans =>
-          natSpansPairwiseDisjoint spans &&
-            (!adtVariantTaggedV2 l i ||
-              natSpanDisjointWith (adtTagSpanV2 l) spans)
+        match isInhabitedV2TyList fs with
+        | false =>
+          !(match l.encoding with
+            | .single => Nat.beq i l.tagValidStart
+            | .niche u _ _ _ => Nat.beq i u
+            | _ => false) &&
+            Nat.beq sl.fieldOffsets.length fs.length &&
+            fieldsHaveLayoutV2 fs
+        | true =>
+          !(match l.encoding with
+            | .empty => true
+            | _ => adtSingleOtherVariantV2 l i) &&
+            match structFieldSpansV2 sl.size sl.alignLog2 sl.fieldOffsets fs with
+            | none => false
+            | some spans =>
+              natSpansPairwiseDisjoint spans &&
+                (!adtVariantTaggedV2 l i ||
+                  natSpanDisjointWith (adtTagSpanV2 l) spans)
     | _ => false
+
+  /-- Return `true` when every field type in `tys` has a valid Profile v2
+  layout (`layoutOfArrayV2`). Used for uninhabited enum variants whose fields
+  are not placed in memory (`FieldsShape::Union`). -/
+  noncomputable def fieldsHaveLayoutV2 : List MirTy → Bool
+    | [] => true
+    | ty :: tys =>
+      match layoutOfArrayV2 ty with
+      | some _ => fieldsHaveLayoutV2 tys
+      | none => false
 
   /-- Byte spans `(offset, size)` of struct fields with types `fields` at
   `offsets` inside a struct of `size` bytes and alignment `2^alignLog2`, or

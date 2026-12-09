@@ -356,11 +356,14 @@ pub fn panic_2015_boom() -> u32 {
     );
     compile_captured_lean_if_trusted_sources_present(&lean_2015_path);
 
-    // Shared `&str` is also admitted as a Profile v2 parameter/local type,
-    // while `&mut str` fails closed at capture. Raw `*const str` and
-    // `*mut str` are admitted (`raw_str_pointer_casts_capture`).
+    // Shared `&str` and mutable `&mut str` are admitted as Profile v2
+    // parameter/local types (raw `*const str` / `*mut str` are covered in
+    // `raw_str_pointer_casts_capture`), while `Box<str>` fails closed.
     let str_local_src = br#"#![no_std]
 pub fn str_id<'a>(s: &'a str) -> &'a str {
+    s
+}
+pub fn mut_str_id<'a>(s: &'a mut str) -> &'a mut str {
     s
 }
 "#;
@@ -369,7 +372,7 @@ pub fn str_id<'a>(s: &'a str) -> &'a str {
         str_local_fix.command().args(["--panic=abort", "--scope=crate"]).output().unwrap();
     assert!(
         str_local_out.status.success(),
-        "shared &str parameter/local must capture cleanly:\n{}\n{}",
+        "&str and &mut str parameter/local must capture cleanly:\n{}\n{}",
         stdout(&str_local_out),
         stderr(&str_local_out)
     );
@@ -379,13 +382,16 @@ pub fn str_id<'a>(s: &'a str) -> &'a str {
         str_local_lean.contains(
             "Trusted.MirAst.MirTy.ref \
              Trusted.MirAst.Mutability.shared Trusted.MirAst.MirTy.str"
+        ) && str_local_lean.contains(
+            "Trusted.MirAst.MirTy.ref \
+             Trusted.MirAst.Mutability.mut Trusted.MirAst.MirTy.str"
         ),
         "{str_local_lean}"
     );
     compile_captured_lean_if_trusted_sources_present(&str_local_lean_path);
 
     for (label, bad_str_src) in [
-        ("mut_str_ref", &b"#![no_std]\npub fn f<'a>(s: &'a mut str) -> &'a mut str { s }\n"[..]),
+        ("box_str", &b"pub fn f(s: Box<str>) -> usize { s.len() }\n"[..]),
     ] {
         let bad_fix = Capture::new(bad_str_src);
         let bad_out = bad_fix.command().args(["--panic=abort", "--scope=crate"]).output().unwrap();

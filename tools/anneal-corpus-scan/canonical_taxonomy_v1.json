@@ -6,8 +6,8 @@
   "lean_toolchain": "leanprover/lean4:v4.35.0",
   "total_constructs": 107,
   "status_counts": {
-    "SUPPORTED_END_TO_END": 62,
-    "FAIL_CLOSED_REFUSED": 40,
+    "SUPPORTED_END_TO_END": 63,
+    "FAIL_CLOSED_REFUSED": 39,
     "CAPTURED_ONLY_NO_SEMANTICS": 2,
     "UNMODELED_OUT_OF_SCOPE": 3
   },
@@ -20,8 +20,8 @@
   "correspondence_tier_counts": {
     "PROFILE_V1_UNIVERSAL_LOCKED": 20,
     "PROFILE_V2_CANARY_ONLY": 17,
-    "NO_CORRESPONDENCE_PROOF": 25,
-    "NOT_APPLICABLE": 45
+    "NO_CORRESPONDENCE_PROOF": 26,
+    "NOT_APPLICABLE": 44
   },
   "categories": {
     "scalars_control_flow": "Scalar primitives (bool, char, fixed/pointer ints, Ordering, OverflowPair, ()), arithmetic/bitwise/shift/comparison/cast operations, basic control flow (Goto, SwitchInt, Return, Unreachable, Assert), safe direct calls, and sysroot checked/wrapping arithmetic.",
@@ -1823,7 +1823,7 @@
     {
       "id": "ty_payload_enum_v2",
       "mir_family": "TyKind",
-      "variant": "Adt(crate-local non-generic payload Enum or core::result::Result/Option falling back to AdtEnum: !Drop, Freeze, direct/niche tag layout)",
+      "variant": "Adt(crate-local payload/overaligned/uninhabited Enum, core::result::Result, core::ops::ControlFlow, or Option falling back to AdtEnum: !Drop, !packed, Freeze, empty/single/direct/niche tag layout, uninhabited variants)",
       "primary_category": "enums_unions_layout",
       "secondary_categories": [
         "memory_refs_slices"
@@ -1834,7 +1834,7 @@
       "unsafe_class": "none",
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
-      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#adt_enum_ty,ty_in",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#adt_enum_ty,empty_enum_ty,ty_in",
       "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Types.lean#MirTy; trusted/lean/Trusted/MirSemantics/Layout.lean#layoutOfTyV2",
       "atomic_subcodes": [],
       "source_variants": [
@@ -1845,7 +1845,7 @@
     {
       "id": "ty_enum_with_payload_or_uninhabited_or_overaligned",
       "mir_family": "TyKind",
-      "variant": "Adt(unmodeled Enum: uninhabited payload enum | #[repr(u8, align(N))] over-aligned | user Drop | mut-ref/nested-ref fields | external/generic != Option/Result/Infallible)",
+      "variant": "Adt(unmodeled Enum: user Drop | packed | interior-mutable/unsafe fields | mut-ref/nested-ref fields | external/generic != Option/Result/ControlFlow/Infallible)",
       "primary_category": "enums_unions_layout",
       "secondary_categories": [],
       "status": "FAIL_CLOSED_REFUSED",
@@ -1854,7 +1854,7 @@
       "unsafe_class": "none",
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "NOT_APPLICABLE",
-      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#ty_in",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#adt_enum_ty,ty_in",
       "lean_semantics_ref": "none",
       "atomic_subcodes": [],
       "source_variants": []
@@ -1928,7 +1928,7 @@
     {
       "id": "ty_tuple_array_slice_str_range_v2",
       "mir_family": "TyKind",
-      "variant": "Tuple (owned-data tuples lowered to layout-verified synthetic Struct) | [T; N] (scalar/array elements) | [T] | str (via &str, *const/*mut str) | Range/RangeTo/RangeFrom<usize>",
+      "variant": "Tuple (owned-data tuples lowered to layout-verified synthetic Struct) | [T; N] (scalar/array elements) | [T] | str (via &str, &mut str, *const/*mut str) | Range/RangeTo/RangeFrom<usize>",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [],
       "status": "SUPPORTED_END_TO_END",
@@ -1960,24 +1960,24 @@
     {
       "id": "ty_mut_str_bare_str_nonusize_range",
       "mir_family": "TyKind",
-      "variant": "&mut str | bare local str | RangeInclusive | Range<u32>",
+      "variant": "&mut str (& &mut str intra-body, &mut/*const/*mut str struct fields) | non-usize Range/RangeTo/RangeFrom<I> | RangeInclusive<I> | RangeToInclusive<I> | RangeFull",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [],
-      "status": "FAIL_CLOSED_REFUSED",
-      "admissible_for_coverage": false,
+      "status": "SUPPORTED_END_TO_END",
+      "admissible_for_coverage": true,
       "capture_lean_mismatch": false,
       "unsafe_class": "none",
       "oracle_coverage": "RUSTC_AND_MIRI",
-      "correspondence_tier": "NOT_APPLICABLE",
-      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#ty_in; trusted/rustc-capture/src/ir/body.rs#validate_local_ty_fragment; docs/alpha.md",
-      "lean_semantics_ref": "none",
+      "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#ty_in; trusted/rustc-capture/src/ir/types.rs#Ty; trusted/rustc-capture/src/mir_shared.rs#core_range",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirSemantics/Bytes.lean#refValidInMem; trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean#evalRvalueV2; trusted/lean/Trusted/MirSemantics/Boundary.lean#BodyStaticAdmittedV2",
       "atomic_subcodes": [],
       "source_variants": []
     },
     {
       "id": "ty_ref_shared_mut_single_level",
       "mir_family": "TyKind",
-      "variant": "&T / &mut T (1-level to owned data/[T]/str/&mut core::fmt::Formatter; bounded intra-body &&T / & &mut T / &&[T] / & &mut [T] / &&str locals)",
+      "variant": "&T / &mut T (1-level to owned data/[T]/str/&mut core::fmt::Formatter; bounded intra-body &&T / & &mut T / &&[T] / & &mut [T] / &&str / & &mut str locals)",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [],
       "status": "SUPPORTED_END_TO_END",
@@ -2019,7 +2019,7 @@
     {
       "id": "ty_nested_refs_ptrs_mixed_body",
       "mir_family": "TyKind",
-      "variant": "signature &&T | &mut &T | & &mut str | &&&T | *const &T | &[&T] | [&T; N] | Box<&T> | Mixed(Vec/Box heap handles + *const/*mut T locals; Profile v2 also refuses &T + *const T)",
+      "variant": "signature &&T | &mut &T | &mut &mut str | &&&T | *const &T | &[&T] | [&T; N] | Box<&T> | Box<str> | bare unsized [T]/str | Mixed(Vec/Box heap handles + *const/*mut T locals; Profile v2 also refuses &T + *const T)",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [
         "unsafe_ops"

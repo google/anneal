@@ -340,6 +340,60 @@ impl StructTy {
         })
     }
 
+    /// An uninhabited payload enum variant's payload struct
+    /// (`rustc_abi::LayoutCalculator::uninhabited_variant`,
+    /// `FieldsShape::Union`), matching the uninhabited branch of
+    /// `Trusted.MirSemantics.adtVariantWfV2`. At least one field must be
+    /// uninhabited (`!f.is_inhabited_v2()`), and every field must belong to
+    /// the admitted variant-field fragment and have a Profile v2 layout, while
+    /// field offsets are not required to fit within or be disjoint from the
+    /// enum's size/alignment (e.g. `B(u64, Empty)` inside a 4-byte enum).
+    pub fn try_new_uninhabited_variant(
+        id: u32,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        if field_offsets.len() != fields.len() {
+            return Err(format!(
+                "struct layout has {} offsets for {} fields",
+                field_offsets.len(),
+                fields.len()
+            ));
+        }
+        let size_u64 = u64::try_from(size).map_err(|_| "struct size overflows u64")?;
+        if size_u64 >= (1u64 << 61) {
+            return Err(format!("struct size {size} is not below 2^61"));
+        }
+        let Some(align) = (align_log2 <= 29).then(|| 1u64 << align_log2) else {
+            return Err(format!("struct alignment 2^{align_log2} is unsupported"));
+        };
+        if !size_u64.is_multiple_of(align) {
+            return Err(format!("struct size {size} is not a multiple of its alignment {align}"));
+        }
+        for (index, field) in fields.iter().enumerate() {
+            if !(field.is_owned_data() || field.is_ref_enum_field_v2()) {
+                return Err(format!(
+                    "struct field {index} of type {field:?} is outside the Profile v2 owned \
+                     data fragment"
+                ));
+            }
+            if field.v2_layout().is_none() {
+                return Err(format!("struct field {index} of type {field:?} lacks layout"));
+            }
+        }
+        if !fields.iter().any(|f| !f.is_inhabited_v2()) {
+            return Err("uninhabited enum variant must have an uninhabited field".into());
+        }
+        Ok(Self {
+            layout: StructLayout { id, size, align_log2, field_offsets },
+            fields,
+            synthetic: None,
+            instance_def: None,
+        })
+    }
+
     /// A crate-local struct whose fields may be owned data or borrowed
     /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]).
     /// [`Ty::is_supported_v2_local`] admits the struct only when it is purely
@@ -706,11 +760,13 @@ pub fn check_enum_instance_ids<'a>(
 }
 
 /// Tag encoding of a payload enum, matching `Trusted.MirAst.AdtTagEncoding`
-/// and `rustc_abi::TagEncoding` (plus `Variants::Single` as `Single`).
+/// and `rustc_abi::TagEncoding` (plus `Variants::Empty` as `Empty` and
+/// `Variants::Single` as `Single`).
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1964-L2000
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AdtTagEncoding {
+    Empty,
     Single,
     Direct,
     Niche {
@@ -769,11 +825,11 @@ impl AdtEnumLayout {
         self.encoding
     }
 
-    /// The tag's byte span `(offset, size)`, empty for `Single`
+    /// The tag's byte span `(offset, size)`, empty for `Empty` and `Single`
     /// (`Trusted.MirSemantics.adtTagSpanV2`).
     pub(super) fn tag_span(&self) -> (usize, usize) {
         match self.encoding {
-            AdtTagEncoding::Single => (self.tag_offset, 0),
+            AdtTagEncoding::Empty | AdtTagEncoding::Single => (self.tag_offset, 0),
             _ => (self.tag_offset, self.tag.width.bits() as usize / 8),
         }
     }
@@ -782,7 +838,7 @@ impl AdtEnumLayout {
     /// (`Trusted.MirSemantics.adtVariantTaggedV2`).
     pub(super) fn variant_tagged(&self, i: usize) -> bool {
         match self.encoding {
-            AdtTagEncoding::Single => false,
+            AdtTagEncoding::Empty | AdtTagEncoding::Single => false,
             AdtTagEncoding::Direct => true,
             AdtTagEncoding::Niche { untagged, .. } => i != untagged as usize,
         }
@@ -835,9 +891,11 @@ impl AdtEnumTy {
         variants: Vec<Ty>,
     ) -> Result<Self, String> {
         let n = variants.len();
-        if n == 0 || discriminants.len() != n {
-            return Err(format!("payload enum has {n} variants and {} discriminants",
-                discriminants.len()));
+        if (n == 0 && encoding != AdtTagEncoding::Empty) || discriminants.len() != n {
+            return Err(format!(
+                "payload enum has {n} variants and {} discriminants",
+                discriminants.len()
+            ));
         }
         if discriminants.iter().any(|&d| d > discr.width.mask()) {
             return Err("payload enum discriminant exceeds its discriminant width".into());
@@ -850,7 +908,7 @@ impl AdtEnumTy {
         if size_u64 >= (1u64 << 61) {
             return Err(format!("payload enum size {size} is not below 2^61"));
         }
-        let Some(align) = 1u64.checked_shl(align_log2).filter(|a| *a < (1u64 << 61)) else {
+        let Some(align) = (align_log2 <= 29).then(|| 1u64 << align_log2) else {
             return Err(format!("payload enum alignment 2^{align_log2} is unsupported"));
         };
         if !size_u64.is_multiple_of(align) {
@@ -862,6 +920,9 @@ impl AdtEnumTy {
             && tag_valid_range.0 <= tag_mask
             && tag_valid_range.1 <= tag_mask;
         match encoding {
+            // `Variants::Empty` (or a single-variant uninhabited enum): no
+            // variant is inhabited (checked below).
+            AdtTagEncoding::Empty => {}
             // `Variants::Single { index }` names its one inhabited variant
             // in `tag_valid_range` (`Trusted.MirSemantics.adtEnumHeadWfV2`);
             // every other variant must be uninhabited (checked below).
@@ -918,23 +979,44 @@ impl AdtEnumTy {
             if sty.layout().size() != size || sty.layout().align_log2() != align_log2 {
                 return Err(format!("payload enum variant {i} payload layout differs from the enum"));
             }
-            // `Trusted.MirSemantics.adtSingleOtherVariantV2`: an untagged
-            // enum's other variants have an uninhabited (`!`) field.
-            if encoding == AdtTagEncoding::Single
-                && i as u128 != tag_valid_range.0
-                && !sty.fields().iter().any(|f| matches!(f, Ty::Never))
-            {
-                return Err(format!(
-                    "payload enum variant {i} is inhabited but not the untagged variant"
-                ));
-            }
-            if layout.variant_tagged(i) && tag_len != 0 {
-                for (field, &off) in sty.fields().iter().zip(sty.layout().field_offsets()) {
-                    let Some((fsize, _)) = field.v2_layout() else {
-                        return Err(format!("payload enum variant {i} field lacks layout"));
-                    };
-                    if fsize != 0 && off < tag_off + tag_len && tag_off < off + fsize {
-                        return Err(format!("payload enum variant {i} field overlaps the tag"));
+            let variant_inhabited = sty.fields().iter().all(Ty::is_inhabited_v2);
+            if !variant_inhabited {
+                // `Trusted.MirSemantics.adtVariantWfV2`: an uninhabited variant
+                // cannot be `Single`'s selected variant or `Niche`'s untagged
+                // variant, and its unlaid-out fields (`FieldsShape::Union`)
+                // need not be disjoint from the tag.
+                if encoding == AdtTagEncoding::Single && i as u128 == tag_valid_range.0 {
+                    return Err(format!(
+                        "payload enum variant {i} is uninhabited but is the untagged variant"
+                    ));
+                }
+                if matches!(encoding, AdtTagEncoding::Niche { untagged, .. } if i == untagged as usize)
+                {
+                    return Err(format!(
+                        "payload enum variant {i} is uninhabited but is the untagged niche variant"
+                    ));
+                }
+            } else {
+                if encoding == AdtTagEncoding::Empty {
+                    return Err(format!(
+                        "empty-encoded payload enum variant {i} must be uninhabited"
+                    ));
+                }
+                // `Trusted.MirSemantics.adtSingleOtherVariantV2`: an untagged
+                // enum's other variants must be uninhabited.
+                if encoding == AdtTagEncoding::Single && i as u128 != tag_valid_range.0 {
+                    return Err(format!(
+                        "payload enum variant {i} is inhabited but not the untagged variant"
+                    ));
+                }
+                if layout.variant_tagged(i) && tag_len != 0 {
+                    for (field, &off) in sty.fields().iter().zip(sty.layout().field_offsets()) {
+                        let Some((fsize, _)) = field.v2_layout() else {
+                            return Err(format!("payload enum variant {i} field lacks layout"));
+                        };
+                        if fsize != 0 && off < tag_off + tag_len && tag_off < off + fsize {
+                            return Err(format!("payload enum variant {i} field overlaps the tag"));
+                        }
                     }
                 }
             }
@@ -1644,9 +1726,9 @@ impl Ty {
     /// (`Trusted.MirSemantics.isPtrOrRefStructFieldTyV2`).
     pub fn is_ptr_or_ref_struct_field_v2(&self) -> bool {
         match self {
-            Self::Ref { mutability, pointee } => match &**pointee {
+            Self::Ref { pointee, .. } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
-                Self::Str => *mutability == Mutability::Shared,
+                Self::Str => true,
                 Self::RawPtr { .. } | Self::Ref { .. } | Self::DynTrait { .. } => false,
                 other => Self::Ref {
                     mutability: Mutability::Shared,
@@ -1780,21 +1862,21 @@ impl Ty {
             // encoding (`Trusted.MirSemantics.encodeValV2`) does not match.
             Self::Ref { mutability, pointee } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
-                Self::Str if *mutability == Mutability::Shared => true,
+                Self::Str => true,
                 Self::DynTrait { .. } => true,
                 Self::FmtFormatter if *mutability == Mutability::Mut => true,
                 Self::Vec { .. } | Self::Box { .. } => {
                     pointee.handle_payload_is_owned_data()
                 }
                 // An intra-body two-level shared reference (`&&T`, `& &mut T`,
-                // `&&[T]`, `& &mut [T]`, or `&&str`): the outer shared
-                // reference points at a slot holding an admitted 1-level
+                // `&&[T]`, `& &mut [T]`, `&&str`, or `& &mut str`): the outer
+                // shared reference points at a slot holding an admitted 1-level
                 // reference (`Trusted.MirSemantics.isSupportedV2LocalTy`).
-                // A match guard on `&mut self` also views a `&mut T` or
-                // `&mut [T]` binding through a shared reference. Capture only
-                // admits reads through such a local and through the `&mut`
-                // reference copied out of it (`check_nested_mut_ref_copies`
-                // in `extract/places.rs`).
+                // A match guard on `&mut self` also views a `&mut T`,
+                // `&mut [T]`, or `&mut str` binding through a shared
+                // reference. Capture only admits reads through such a local
+                // and through the `&mut` reference copied out of it
+                // (`check_nested_mut_ref_copies` in `extract/places.rs`).
                 Self::Ref {
                     mutability: Mutability::Shared | Mutability::Mut,
                     pointee: inner_pt,
@@ -1814,8 +1896,7 @@ impl Ty {
                 // A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)`
                 // pointer with no validity invariant on its target, so both
                 // mutabilities are admitted
-                // (`Trusted.MirSemantics.isSupportedV2LocalTy`); `&mut str`
-                // stays refused above.
+                // (`Trusted.MirSemantics.isSupportedV2LocalTy`).
                 Self::Str => true,
                 Self::DynTrait { .. } => true,
                 other => other.is_supported_v2_pointee(),
@@ -2950,6 +3031,7 @@ pub(super) fn rodata_adt_variant_is_heap_free_owned(ty: &Ty, bytes: &[RodataByte
         return false;
     }
     let variant_idx: Option<usize> = match layout.encoding() {
+        AdtTagEncoding::Empty => None,
         AdtTagEncoding::Single => usize::try_from(layout.tag_valid_range().0).ok(),
         enc => {
             let tag_size = (layout.tag().width.bits() / 8) as usize;
@@ -2997,7 +3079,7 @@ pub(super) fn rodata_adt_variant_is_heap_free_owned(ty: &Ty, bytes: &[RodataByte
                         layout.discriminants().iter().position(|&d| d == discr)
                     }
                 }
-                AdtTagEncoding::Single => unreachable!(),
+                AdtTagEncoding::Empty | AdtTagEncoding::Single => unreachable!(),
             }
         }
     };
@@ -3133,6 +3215,9 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
         (Ty::AdtEnum(aty), ConstLit::ZeroSized) => {
             if ty.has_heap_handle_v2() {
                 return Err("constant of a payload enum owning a heap buffer is unsupported".into());
+            }
+            if aty.layout().encoding() == AdtTagEncoding::Empty {
+                return Err("uninhabited payload enum has no constants".into());
             }
             if aty.layout().size() == 0 {
                 Ok(())

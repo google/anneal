@@ -800,6 +800,7 @@ fn render_ir_ty(ty: &Ty) -> Result<String, String> {
         Ty::AdtEnum(aty) => {
             let l = aty.layout();
             let enc = match l.encoding() {
+                ir::AdtTagEncoding::Empty => "Trusted.MirAst.AdtTagEncoding.empty".to_owned(),
                 ir::AdtTagEncoding::Single => "Trusted.MirAst.AdtTagEncoding.single".to_owned(),
                 ir::AdtTagEncoding::Direct => "Trusted.MirAst.AdtTagEncoding.direct".to_owned(),
                 ir::AdtTagEncoding::Niche { untagged, first, last, start } => format!(

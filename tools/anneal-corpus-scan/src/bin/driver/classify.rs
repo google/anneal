@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 
 use anneal_corpus_scan::RawFunctionInput;
-use rustc_abi::{Primitive, TagEncoding, Variants};
+use rustc_abi::{FieldsShape, Primitive, TagEncoding, Variants};
 use rustc_hir::{LangItem, def::DefKind};
 use rustc_middle::{
     middle::codegen_fn_attrs::CodegenFnAttrFlags,
@@ -77,12 +77,45 @@ pub(super) fn is_core_opt(tcx: TyCtxt<'_>, did: DefId) -> bool {
         && tcx.is_lang_item(did, LangItem::Option)
 }
 
-pub(super) fn is_core_range(tcx: TyCtxt<'_>, did: DefId) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CoreRangeKind {
+    Range,
+    To,
+    From,
+    Inclusive,
+    ToInclusive,
+    Full,
+}
+
+pub(super) fn core_range_kind(tcx: TyCtxt<'_>, did: DefId) -> Option<CoreRangeKind> {
+    if did.is_local() || Some(did.krate) != ctfe::sysroot_core_crate(tcx) {
+        return None;
+    }
+    if tcx.is_lang_item(did, LangItem::Range) {
+        Some(CoreRangeKind::Range)
+    } else if tcx.is_lang_item(did, LangItem::RangeTo) {
+        Some(CoreRangeKind::To)
+    } else if tcx.is_lang_item(did, LangItem::RangeFrom) {
+        Some(CoreRangeKind::From)
+    } else {
+        match ctfe::core_or_alloc_def_path(tcx, did).as_deref() {
+            Some("core::ops::range::RangeInclusive") => Some(CoreRangeKind::Inclusive),
+            Some("core::ops::range::RangeToInclusive") => Some(CoreRangeKind::ToInclusive),
+            Some("core::ops::range::RangeFull") => Some(CoreRangeKind::Full),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn is_core_result_or_cf(tcx: TyCtxt<'_>, did: DefId) -> bool {
     !did.is_local()
-        && Some(did.krate) == ctfe::sysroot_core_crate(tcx)
-        && (tcx.is_lang_item(did, LangItem::Range)
-            || tcx.is_lang_item(did, LangItem::RangeTo)
-            || tcx.is_lang_item(did, LangItem::RangeFrom))
+        && matches!(
+            ctfe::core_or_alloc_def_path(tcx, did).as_deref(),
+            Some("core::result::Result" | "core::ops::control_flow::ControlFlow")
+        )
+}
+pub(super) fn is_core_range(tcx: TyCtxt<'_>, did: DefId) -> bool {
+    core_range_kind(tcx, did).is_some()
 }
 
 pub(super) fn is_core_fmt_formatter(
@@ -369,6 +402,53 @@ pub(super) fn enum_layout_ok<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, variants_len:
     }
 }
 
+/// Layout admission for Profile v2 `MirTy.adtEnum` enums (payload enums,
+/// overaligned fieldless or zero-variant enums, and uninhabited payload
+/// enums), mirroring `trusted/rustc-capture/src/extract/types.rs::adt_enum_ty`
+/// and `empty_enum_ty`.
+pub(super) fn adt_enum_layout_ok<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+) -> bool {
+    let mono = TypingEnv::fully_monomorphized();
+    if adt.has_dtor(tcx) || adt.repr().packed() || t.has_unsafe_fields() || !t.is_freeze(tcx, mono)
+    {
+        return false;
+    }
+    let Ok(layout) = tcx.layout_of(mono.as_query_input(t)) else {
+        return false;
+    };
+    let size = layout.size.bytes();
+    let align = layout.align.abi.bytes();
+    if size >= (1u64 << 61)
+        || align == 0
+        || align.trailing_zeros() > 29
+        || !size.is_multiple_of(align)
+    {
+        return false;
+    }
+    let n = adt.variants().len();
+    if layout.is_uninhabited() {
+        return matches!(layout.variants, Variants::Empty)
+            || matches!(layout.variants, Variants::Single { index } if index.as_usize() < n);
+    }
+    match &layout.variants {
+        Variants::Single { index } => {
+            index.as_usize() < n
+                && (!adt.variants().iter().all(|v| v.fields.is_empty()) || size == 0)
+        }
+        Variants::Multiple { tag, tag_encoding, tag_field, .. } => {
+            matches!(tag.primitive(), Primitive::Int(..) | Primitive::Pointer(_))
+                && (matches!(&layout.fields, FieldsShape::Arbitrary { offsets, .. } if offsets.get(*tag_field).is_some())
+                    || (matches!(&layout.fields, FieldsShape::Primitive)
+                        && tag_field.as_usize() == 0))
+                && matches!(tag_encoding, TagEncoding::Direct | TagEncoding::Niche { .. })
+        }
+        _ => false,
+    }
+}
+
 fn is_scalar_opt_payload(t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Bool | ty::Int(_) | ty::Uint(_))
         || matches!(t.kind(), ty::Tuple(ts) if ts.is_empty())
@@ -547,7 +627,6 @@ pub(super) fn ty_has_ptr_or_ref_leaf<'tcx>(
 const B_MIXED: &str = "ty_nested_refs_ptrs_mixed_body";
 const B_STRUCT: &str = "ty_struct_packed_simd_unsafecell_ref_fields_drop";
 const B_ENUM: &str = "ty_enum_with_payload_or_uninhabited_or_overaligned";
-const B_STR: &str = "ty_mut_str_bare_str_nonusize_range";
 
 /// Approximates `trusted/rustc-capture`'s type and layout admission gates
 /// (`is_supported_v2_local`, `is_owned_data`, `is_sized_no_ref`,
@@ -577,14 +656,18 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             ty::Float(f) if matches!(f.bit_width(), 32 | 64) => {}
             ty::Float(_) => blk(self.rec, "ty_floats"),
             ty::Str => {
-                if ctx != (TyCtx::Ref { shared: true }) {
-                    blk(self.rec, B_STR);
+                if !matches!(ctx, TyCtx::Ref { .. } | TyCtx::RawPtr) {
+                    let o = matches!(ctx, TyCtx::Owned | TyCtx::Data);
+                    blk(self.rec, if o { B_STRUCT } else { B_MIXED });
                 }
             }
             ty::Slice(e) => match ctx {
                 TyCtx::Ref { .. } => self.check(e, TyCtx::SliceElem { raw: false }, false, next),
                 TyCtx::RawPtr => self.check(e, TyCtx::SliceElem { raw: true }, false, next),
-                _ => blk(self.rec, B_STR),
+                _ => {
+                    let o = matches!(ctx, TyCtx::Owned | TyCtx::Data);
+                    blk(self.rec, if o { B_STRUCT } else { B_MIXED });
+                }
             },
             ty::Array(e, len) => {
                 if len.has_param() || len.has_aliases() {
@@ -646,7 +729,6 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             ty::Ref(_, pt, m) => {
                 if ctx == TyCtx::PtrOrRefStructField {
                     match *pt.kind() {
-                        ty::Str if m.is_mut() => blk(self.rec, B_STR),
                         ty::Str => {}
                         ty::Slice(e) => self.check(e, TyCtx::SliceElem { raw: false }, false, next),
                         ty::Ref(..) | ty::RawPtr(..) => {
@@ -663,15 +745,13 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                     return;
                 }
                 match *pt.kind() {
-                    ty::Str if m.is_mut() => blk(self.rec, B_STR),
                     ty::Str => {}
                     ty::Slice(e) => self.check(e, TyCtx::SliceElem { raw: false }, false, next),
                     ty::Ref(_, ipt, im) => {
                         let ok = !self.is_sig
                             && m.is_not()
                             && match *ipt.kind() {
-                                ty::Str => im.is_not(),
-                                ty::Slice(_) => true,
+                                ty::Str | ty::Slice(_) => true,
                                 ty::Ref(..) | ty::RawPtr(..) => false,
                                 ty::Adt(adt, args)
                                     if is_core_fmt_formatter(self.tcx, adt, args) =>
@@ -684,7 +764,6 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                             blk(self.rec, B_MIXED);
                         }
                         match *ipt.kind() {
-                            ty::Str if im.is_mut() => blk(self.rec, B_STR),
                             ty::Str => {}
                             ty::Slice(e) => {
                                 self.check(e, TyCtx::SliceElem { raw: false }, false, next);
@@ -813,7 +892,7 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             }
             match *inner.kind() {
                 ty::Slice(e) => self.check(e, TyCtx::Owned, false, next),
-                ty::Str => blk(self.rec, B_STR),
+                ty::Str => blk(self.rec, B_MIXED),
                 _ => self.check(inner, TyCtx::Owned, true, next),
             }
             return;
@@ -830,50 +909,96 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             if let Some(inner) = args[0].as_type() {
                 let is_h =
                     is_box_ty(self.tcx, inner).is_some() || is_vec_ty(self.tcx, inner).is_some();
+                let is_adt_enum = matches!(
+                    *inner.kind(),
+                    ty::Adt(a, al)
+                        if a.is_enum()
+                            && ((a.did().is_local() && al.is_empty())
+                                || (al.len() == 2 && is_core_result_or_cf(self.tcx, a.did())))
+                );
                 if !is_h {
-                    let ok = match ctx {
-                        TyCtx::Local => match *inner.kind() {
-                            ty::Ref(_, ipt, _) => {
-                                !matches!(ipt.kind(), ty::Ref(..))
-                                    && !is_core_fmt_formatter_ty(self.tcx, ipt)
+                    let ok = if is_adt_enum {
+                        true
+                    } else {
+                        match ctx {
+                            TyCtx::Local => match *inner.kind() {
+                                ty::Ref(_, ipt, _) => {
+                                    !matches!(ipt.kind(), ty::Ref(..))
+                                        && !is_core_fmt_formatter_ty(self.tcx, ipt)
+                                }
+                                ty::RawPtr(..) => true,
+                                _ => is_scalar_opt_payload(inner),
+                            },
+                            TyCtx::Ref { .. } | TyCtx::RawPtr | TyCtx::SliceElem { .. } => {
+                                is_scalar_opt_payload(inner)
                             }
-                            ty::RawPtr(..) => true,
-                            _ => is_scalar_opt_payload(inner),
-                        },
-                        TyCtx::Ref { .. } | TyCtx::RawPtr | TyCtx::SliceElem { .. } => {
-                            is_scalar_opt_payload(inner)
+                            TyCtx::Owned | TyCtx::Data | TyCtx::PtrOrRefStructField => false,
                         }
-                        TyCtx::Owned | TyCtx::Data | TyCtx::PtrOrRefStructField => false,
                     };
                     if !ok {
                         let ref_in = matches!(inner.kind(), ty::Ref(..)) && ctx == TyCtx::Local;
                         blk(self.rec, if ref_in { B_MIXED } else { B_ENUM });
                     }
                 }
-                self.check(inner, ctx, false, next);
+                let inner_ctx = if is_adt_enum {
+                    if matches!(ctx, TyCtx::RawPtr | TyCtx::Data | TyCtx::PtrOrRefStructField) {
+                        TyCtx::Data
+                    } else {
+                        TyCtx::Owned
+                    }
+                } else {
+                    ctx
+                };
+                self.check(inner, inner_ctx, false, next);
             }
             return;
         }
-        if args.len() == 1 && adt.is_struct() && is_core_range(self.tcx, adt.did()) {
-            if ctx != TyCtx::Local {
-                let o = matches!(ctx, TyCtx::Owned | TyCtx::Data | TyCtx::PtrOrRefStructField);
-                blk(self.rec, if o { B_STRUCT } else { B_MIXED });
+        if adt.is_struct() {
+            if let Some(rk) = core_range_kind(self.tcx, adt.did()) {
+                let mono = TypingEnv::fully_monomorphized();
+                if rk == CoreRangeKind::Full {
+                    if !args.is_empty() || ctx == (TyCtx::SliceElem { raw: true }) {
+                        blk(self.rec, B_STRUCT);
+                    }
+                    return;
+                }
+                if args.len() != 1 {
+                    blk(self.rec, B_STRUCT);
+                    return;
+                }
+                let Some(idx) = args[0].as_type() else {
+                    blk(self.rec, B_STRUCT);
+                    return;
+                };
+                let is_usize = matches!(idx.kind(), ty::Uint(ty::UintTy::Usize));
+                if is_usize
+                    && matches!(rk, CoreRangeKind::Range | CoreRangeKind::To | CoreRangeKind::From)
+                {
+                    if ctx != TyCtx::Local {
+                        let o =
+                            matches!(ctx, TyCtx::Owned | TyCtx::Data | TyCtx::PtrOrRefStructField);
+                        blk(self.rec, if o { B_STRUCT } else { B_MIXED });
+                    }
+                    return;
+                }
+                let idx_owned =
+                    super::walker::owned_data_info(self.tcx, mono, idx, &mut Vec::new(), 0).0;
+                let layout_ok = self
+                    .tcx
+                    .layout_of(mono.as_query_input(t))
+                    .is_ok_and(|l| !l.is_unsized() && !l.is_uninhabited());
+                if !idx_owned || !layout_ok || ctx == (TyCtx::SliceElem { raw: true }) {
+                    blk(self.rec, B_STRUCT);
+                }
+                let fctx =
+                    if matches!(ctx, TyCtx::Data | TyCtx::RawPtr | TyCtx::PtrOrRefStructField) {
+                        TyCtx::Data
+                    } else {
+                        TyCtx::Owned
+                    };
+                self.check(idx, fctx, false, next);
+                return;
             }
-            if !args[0].as_type().is_some_and(|x| matches!(x.kind(), ty::Uint(ty::UintTy::Usize))) {
-                blk(self.rec, B_STR);
-            }
-            return;
-        }
-        if matches!(
-            ctfe::core_or_alloc_def_path(self.tcx, adt.did()).as_deref(),
-            Some(
-                "core::ops::range::RangeFull"
-                    | "core::ops::range::RangeInclusive"
-                    | "core::ops::range::RangeToInclusive"
-            )
-        ) {
-            blk(self.rec, B_STR);
-            return;
         }
         if is_core_fmt_formatter(self.tcx, adt, args) {
             if ctx != (TyCtx::Ref { shared: false }) {
@@ -885,29 +1010,6 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             if ctx == (TyCtx::SliceElem { raw: true }) {
                 blk(self.rec, B_STRUCT);
             }
-            return;
-        }
-        if args.len() == 2
-            && adt.is_enum()
-            && !adt.did().is_local()
-            && Some(adt.did().krate) == ctfe::sysroot_core_crate(self.tcx)
-            && ctfe::core_or_alloc_def_path(self.tcx, adt.did()).as_deref()
-                == Some("core::result::Result")
-        {
-            let mono = TypingEnv::fully_monomorphized();
-            let (Some(ok_ty), Some(err_ty)) = (args[0].as_type(), args[1].as_type()) else {
-                blk(self.rec, B_ENUM);
-                return;
-            };
-            let inhabited =
-                self.tcx.layout_of(mono.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited());
-            if ctx == (TyCtx::SliceElem { raw: true }) || !inhabited {
-                blk(self.rec, B_ENUM);
-            }
-            let fctx =
-                if matches!(ctx, TyCtx::Data | TyCtx::RawPtr) { TyCtx::Data } else { TyCtx::Owned };
-            self.check(ok_ty, fctx, false, next);
-            self.check(err_ty, fctx, false, next);
             return;
         }
         if !adt.did().is_local()
@@ -956,18 +1058,82 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             self.check(inner, fctx, false, next);
             return;
         }
+        if args.len() == 2 && adt.is_enum() && is_core_result_or_cf(self.tcx, adt.did()) {
+            if ctx == (TyCtx::SliceElem { raw: true }) || !adt_enum_layout_ok(self.tcx, t, adt) {
+                blk(self.rec, B_ENUM);
+                return;
+            }
+            let fctx =
+                if matches!(ctx, TyCtx::Data | TyCtx::RawPtr) { TyCtx::Data } else { TyCtx::Owned };
+            for arg in args.types() {
+                let shared_ref = ctx == TyCtx::Local
+                    && matches!(
+                        *arg.kind(),
+                        ty::Ref(_, pt, mir::Mutability::Not)
+                            if !pt.walk().any(|a| a.as_type().is_some_and(|i| matches!(i.kind(), ty::Ref(..) | ty::RawPtr(..))))
+                    );
+                if shared_ref {
+                    self.check(arg, TyCtx::Local, false, next);
+                } else {
+                    if arg.walk().any(|a| {
+                        a.as_type()
+                            .is_some_and(|i| matches!(i.kind(), ty::Ref(..) | ty::RawPtr(..)))
+                    }) {
+                        blk(self.rec, B_ENUM);
+                    }
+                    self.check(arg, fctx, false, next);
+                }
+            }
+            return;
+        }
         if !adt.did().is_local() {
             blk(self.rec, if adt.is_enum() { B_ENUM } else { B_STRUCT });
             return;
         }
         if adt.is_enum() {
-            if !args.is_empty()
-                || adt.variants().iter().any(|v| !v.fields.is_empty())
-                || adt.has_dtor(self.tcx)
-                || !enum_layout_ok(self.tcx, t, adt.variants().len())
-            {
+            if !args.is_empty() || !adt_enum_layout_ok(self.tcx, t, adt) {
                 blk(self.rec, B_ENUM);
+                return;
             }
+            if adt.variants().iter().all(|v| v.fields.is_empty()) {
+                return;
+            }
+            if in_handle && self.visiting.last() == Some(&adt.did()) {
+                return;
+            }
+            if self.visiting.contains(&adt.did()) {
+                blk(self.rec, B_ENUM);
+                return;
+            }
+            let mono = TypingEnv::fully_monomorphized();
+            let fctx =
+                if matches!(ctx, TyCtx::Data | TyCtx::RawPtr) { TyCtx::Data } else { TyCtx::Owned };
+            self.visiting.push(adt.did());
+            for f in adt.all_fields() {
+                let raw = f.ty(self.tcx, args);
+                let fty = self
+                    .tcx
+                    .try_normalize_erasing_regions(mono, raw)
+                    .unwrap_or_else(|_| raw.skip_norm_wip());
+                let shared_ref = ctx == TyCtx::Local
+                    && matches!(
+                        *fty.kind(),
+                        ty::Ref(_, pt, mir::Mutability::Not)
+                            if !pt.walk().any(|a| a.as_type().is_some_and(|i| matches!(i.kind(), ty::Ref(..) | ty::RawPtr(..))))
+                    );
+                if shared_ref {
+                    self.check(fty, TyCtx::Local, false, next);
+                } else {
+                    if fty.walk().any(|a| {
+                        a.as_type()
+                            .is_some_and(|i| matches!(i.kind(), ty::Ref(..) | ty::RawPtr(..)))
+                    }) {
+                        blk(self.rec, B_ENUM);
+                    }
+                    self.check(fty, fctx, false, next);
+                }
+            }
+            self.visiting.pop();
             return;
         }
         if ctx == (TyCtx::SliceElem { raw: true })

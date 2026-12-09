@@ -410,13 +410,10 @@ locals and `SymMemV2`. -/
                 appendObs opObs [.reborrowValid mem srcMut (.slice elem) sv])
             else none
           | .str =>
-            match srcMut with
-            | .shared =>
-              if symMirTyEq dstTy (.int .isize false) then
-                some (.sliceLen sv, slots1,
-                  appendObs opObs [.reborrowValid mem .shared .str sv])
-              else none
-            | .mut => none
+            if symMirTyEq dstTy (.int .isize false) then
+              some (.sliceLen sv, slots1,
+                appendObs opObs [.reborrowValid mem srcMut .str sv])
+            else none
           | .bool | .int _ _ | .unit | .never | .char | .ordering
           | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .array _ _
           | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _

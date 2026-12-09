@@ -302,7 +302,7 @@ theorem positive_enum_v2_nested_shared_ref :
     isSupportedV2LocalTy
         (.ref .shared (.ref .mut (.slice (.int .i8 false)))) = true ∧
     isSupportedV2LocalTy (.ref .shared (.ref .shared .str)) = true ∧
-    isSupportedV2LocalTy (.ref .shared (.ref .mut .str)) = false ∧
+    isSupportedV2LocalTy (.ref .shared (.ref .mut .str)) = true ∧
     isSupportedV2LocalTy
         (.ref .shared (.ref .shared (.ref .shared (.int .i32 false)))) =
       false :=
@@ -319,9 +319,10 @@ theorem refute_enum_v2_nested_ref_outer_shared :
 
 /-- Guard `enum_v2_nested_ref_arm_pointee`: the inner reference of a
 two-level local, shared or mutable, must have an admitted pointee, so
-`& &mut str` and `& &mut &T` are not local types. -/
+`& &*const bool` and `& &mut &T` are not local types. -/
 theorem refute_enum_v2_nested_ref_arm_pointee :
-    isSupportedV2LocalTy (.ref .shared (.ref .mut .str)) = false ∧
+    isSupportedV2LocalTy
+        (.ref .shared (.ref .shared (.rawPtr .shared .bool))) = false ∧
     isSupportedV2LocalTy
         (.ref .shared (.ref .mut (.ref .shared .bool))) = false :=
   ⟨rfl, rfl⟩
@@ -748,13 +749,15 @@ theorem refute_enum_v2_nested_slice_elem_admitted :
         (.ref .shared (.ref .mut (.slice (.int .i8 false)))) = true :=
   ⟨rfl, rfl, rfl⟩
 
-/-- Guard `enum_v2_nested_str_shared_only`: only shared `&&str` is admitted;
-`& &mut str` and `&mut &str` remain rejected. -/
+/-- Guard `enum_v2_nested_str_shared_only`: two-level string references
+`&&str` and `& &mut str` require a shared outer reference; `&mut &str` and
+`&mut &mut str` remain rejected. -/
 theorem refute_enum_v2_nested_str_shared_only :
-    isSupportedV2LocalTy (.ref .shared (.ref .mut .str)) = false ∧
+    isSupportedV2LocalTy (.ref .mut (.ref .mut .str)) = false ∧
     isSupportedV2LocalTy (.ref .mut (.ref .shared .str)) = false ∧
+    isSupportedV2LocalTy (.ref .shared (.ref .mut .str)) = true ∧
     isSupportedV2LocalTy (.ref .shared (.ref .shared .str)) = true :=
-  ⟨rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Guard `enum_v2_check_val_float_width`: `checkValV2` accepts a `MirTy.float`
 value only as an unsigned scalar of the float's bit width. -/
@@ -766,14 +769,25 @@ theorem refute_enum_v2_check_val_float_width :
   ⟨rfl, rfl, rfl⟩
 
 /-- Guard `enum_v2_check_val_raw_str_ptr_width`: `checkValV2` requires the
-address of a raw `str` pointer to have pointer width. Raw `*const str` and
-`*mut str` are admitted locals, while `&mut str` stays refused. -/
+address of a raw `str` pointer to have pointer width. Raw `*const str`,
+`*mut str`, and `&mut str` are admitted locals. -/
 theorem refute_enum_v2_check_val_raw_str_ptr_width :
     checkValV2 (.slicePtr ⟨none, 0, .i32⟩ 0) (.rawPtr .shared .str) = false ∧
     checkValV2 (.slicePtr ⟨none, 0, .isize⟩ 0) (.rawPtr .mut .str) = true ∧
     isSupportedV2LocalTy (.rawPtr .shared .str) = true ∧
     isSupportedV2LocalTy (.rawPtr .mut .str) = true ∧
-    isSupportedV2LocalTy (.ref .mut .str) = false :=
+    isSupportedV2LocalTy (.ref .mut .str) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `enum_v2_check_val_str_ref_width`: `checkValV2` requires the address
+of a `&str` or `&mut str` to have pointer width, and `&mut str` / `*const str` /
+`*mut str` are admitted struct fields. -/
+theorem refute_enum_v2_check_val_str_ref_width :
+    checkValV2 (.slicePtr ⟨none, 0, .i32⟩ 0) (.ref .mut .str) = false ∧
+    checkValV2 (.slicePtr ⟨none, 0, .isize⟩ 0) (.ref .mut .str) = true ∧
+    isPtrOrRefStructFieldTyV2 (.ref .mut .str) = true ∧
+    isPtrOrRefStructFieldTyV2 (.rawPtr .shared .str) = true ∧
+    isPtrOrRefStructFieldTyV2 (.rawPtr .mut .str) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guard `enum_v2_program_rec_tys_vtables`: `programRecTysAdmittedV2` checks

@@ -797,33 +797,39 @@ Capture refuses calls of `std::rt::begin_panic` and `std::panic::panic_any`
 outright, because their caller locations depend on the build. Panic hooks and
 handlers themselves remain unverified as described above.
 
-### `f32` and `f64` as opaque bit patterns
+### `f32` and `f64` bit patterns, negation, and comparisons
 
-Profile v2 admits `f32` and `f64` (`MirTy.float`) only as fixed-size data
-whose value is its raw IEEE 754 bit pattern, stored like the unsigned integer
-of the same width (`u32` or `u64`). Every bit pattern is a valid value,
-including every NaN payload, and float bytes carry no provenance. Capture
-checks that `tcx.layout_of` gives each float type the size and alignment of
-that integer. The model executes only the operations that never interpret the
-bits, and each one preserves them exactly: moves, copies, reads and writes
-through admitted pointers, fields of admitted aggregates, constants (whose
-literal is the compiler's exact bit pattern), and `CastKind::Transmute` across
-equal-size layout-verified plain data types (primitives, floats, `NonZero`,
-`char`, `Ordering`, fieldless and payload enums, addressable `Option`, arrays,
-and structs), same-width raw pointers (excluding `*const` to `*mut`), and
-same-extent shared references (re-validating the target reference with
-`refValidInMem`), which `evalBitsTransmuteV2` and `evalTransmuteV2` define as
-encoding the operand's bytes and decoding them at the target type (faulting
-`.undefined` on uninitialized padding or invalid target bit patterns).
+Profile v2 admits `f32` and `f64` (`MirTy.float`) as fixed-size IEEE 754 data
+whose value is its raw bit pattern, stored like the unsigned integer of the
+same width (`u32` or `u64`). Every bit pattern is a valid value, including
+every quiet and signaling NaN payload, and float bytes carry no provenance.
+Capture checks that `tcx.layout_of` gives each float type the size and
+alignment of that integer.
 
-Every operation that does interpret float bits stays refused, both in capture
-and in Lean (`isPrimitiveReadableTy` and `isIntLikeTy` reject `MirTy.float`):
-float arithmetic and negation, comparisons, `as` casts to or from integers and
-between float types, pointer-integer/heap-handle/mutable-reference transmutes,
-float intrinsics, and calls such as `f32::to_bits`. Rounding modes, NaN
-payload propagation, and the nondeterministic NaN results that Rust allows for
-arithmetic are therefore never modeled, so no proof can depend on them. `f16`
-and `f128` stay refused.
+The model executes moves, copies, reads and writes through admitted pointers,
+fields of admitted aggregates, constants (whose literal is the compiler's exact
+bit pattern), `CastKind::Transmute` across equal-size layout-verified plain
+data types (primitives, floats, `NonZero`, `char`, `Ordering`, fieldless and
+payload enums, addressable `Option`, arrays, and structs), same-width raw
+pointers (excluding `*const` to `*mut`), and same-extent shared references
+(re-validating the target reference with `refValidInMem`), which
+`evalBitsTransmuteV2` and `evalTransmuteV2` define as encoding the operand's
+bytes and decoding them at the target type (faulting `.undefined` on
+uninitialized padding or invalid target bit patterns), IEEE 754 unary negation
+(`UnOp::Neg`, via `evalFloatUnOp`, flipping solely the sign bit while
+preserving normals, subnormals, signed zeros, infinities, and all NaN
+payloads), and IEEE 754 partial-order comparisons (`==`, `!=`, `<`, `<=`, `>`,
+`>=` on same-width floats into `bool`, via `evalFloatBinOp`, with unordered
+NaNs and `-0.0 == +0.0`).
+
+Float operations with rounding or NaN-payload nondeterminism stay refused, both
+in capture and in Lean (`isPrimitiveReadableTy` and `isIntLikeTy` still reject
+`MirTy.float`): float arithmetic (`+`, `-`, `*`, `/`, `%`), `as` casts to or
+from integers and between float types, pointer-integer, heap-handle, and
+mutable-reference transmutes, float intrinsics, and calls such as
+`f32::to_bits`. Rounding modes, NaN payload propagation, and the
+nondeterministic NaN results that Rust allows for arithmetic are therefore never
+modeled, so no proof can depend on them. `f16` and `f128` stay refused.
 
 ### Sysroot calls that run a captured callee (`callVia`)
 

@@ -205,6 +205,7 @@ pub(super) fn lean_ty(ty: &Value) -> Result<String, String> {
                 .collect::<Result<Vec<_>, _>>()?;
             let enc = l.get("encoding").ok_or("adt_enum layout has no encoding")?;
             let encoding = match enc.get("kind").and_then(Value::as_str) {
+                Some("empty") => "AdtTagEncoding.empty".to_owned(),
                 Some("single") => "AdtTagEncoding.single".to_owned(),
                 Some("direct") => "AdtTagEncoding.direct".to_owned(),
                 Some("niche") => {

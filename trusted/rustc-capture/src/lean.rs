@@ -328,6 +328,7 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             let indent = 2;
             let l = aty.layout();
             let encoding = match l.encoding() {
+                ir::AdtTagEncoding::Empty => "Trusted.MirAst.AdtTagEncoding.empty".into(),
                 ir::AdtTagEncoding::Single => "Trusted.MirAst.AdtTagEncoding.single".into(),
                 ir::AdtTagEncoding::Direct => "Trusted.MirAst.AdtTagEncoding.direct".into(),
                 ir::AdtTagEncoding::Niche { untagged, first, last, start } => format!(

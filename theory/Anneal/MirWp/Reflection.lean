@@ -185,6 +185,7 @@ theorem AdtTagEncoding.beq_iff {a b : AdtTagEncoding} :
   constructor
   · intro h
     cases a with
+    | empty => cases b <;> first | rfl | cases h
     | single => cases b <;> first | rfl | cases h
     | direct => cases b <;> first | rfl | cases h
     | niche u₁ f₁ l₁ s₁ =>
@@ -197,10 +198,11 @@ theorem AdtTagEncoding.beq_iff {a b : AdtTagEncoding} :
         have k1 := band_split k2.1
         rw [Nat.eq_of_beq_eq_true k1.1, Nat.eq_of_beq_eq_true k1.2,
           Nat.eq_of_beq_eq_true k2.2, Nat.eq_of_beq_eq_true k3.2]
-      | single | direct => cases h
+      | empty | single | direct => cases h
   · intro h
     subst h
     cases a with
+    | empty => rfl
     | single => rfl
     | direct => rfl
     | niche u f l s =>

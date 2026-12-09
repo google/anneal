@@ -336,7 +336,12 @@ pub struct MutA(Box<MutB>);
 pub struct MutB(Box<MutA>);
 #[repr(u8)] #[derive(Copy, Clone)] pub enum Tag { A = 0, B = 1 }
 #[repr(u8, align(16))] pub enum Over { A = 0, B = 1 }
-pub enum Zero {}
+#[repr(align(16))] pub enum OverZst { Only }
+#[repr(align(16))] #[derive(Copy, Clone)] pub struct Align16Zst;
+#[derive(Copy, Clone)] pub enum Zero {}
+#[derive(Copy, Clone)] pub enum OverZero { A(Align16Zst, Zero) }
+pub enum UninhabPay { A(Zero) }
+pub enum MultiUninhab { A(u8), B(Zero), C(u16) }
 pub enum DropZero {}
 impl Drop for DropZero { fn drop(&mut self) {} }
 
@@ -366,7 +371,12 @@ pub fn ok_float_copy(x: f64) -> f64 { x }
 pub fn ok_float_tuple_ref(p: &(f32, u32)) -> u32 { p.1 }
 pub fn ok_float_slice_len(s: &[f32]) -> bool { s.is_empty() }
 pub fn bad_union(x: MaybeUninit<u8>) -> MaybeUninit<u8> { x }
-pub fn bad_over_enum(e: Over) -> Over { e }
+pub fn ok_over_enum(e: Over) -> Over { e }
+pub fn ok_over_zst_enum(e: OverZst) -> OverZst { e }
+pub fn ok_over_zero_enum(e: OverZero) -> ! { match e { OverZero::A(_, z) => match z {} } }
+pub fn ok_uninhab_payload_enum(e: UninhabPay) -> u8 { match e { UninhabPay::A(z) => match z {} } }
+pub fn ok_multi_uninhab_enum(e: MultiUninhab) -> u16 { match e { MultiUninhab::A(x) => x as u16, MultiUninhab::B(z) => match z {}, MultiUninhab::C(y) => y } }
+pub fn ok_uninhab_result(r: Result<Zero, Zero>) -> u8 { match r { Ok(z) | Err(z) => match z {} } }
 pub fn ok_zero_enum(e: Zero) -> ! { match e {} }
 pub fn ok_zero_slice_empty(s: &[Zero]) -> bool { s.is_empty() }
 pub fn bad_drop_zero_enum(e: DropZero) -> ! { match e {} }
@@ -375,16 +385,18 @@ pub fn bad_uninhabited_tuple_enum(x: (Zero, Tag)) -> (Zero, Tag) { x }
 pub fn bad_uninhabited_tuple_box(x: (Zero, Box<u8>)) -> (Zero, Box<u8>) { x }
 pub fn bad_opt_opt(x: Option<Option<u8>>) -> Option<Option<u8>> { x }
 pub fn bad_opt_ref_ref<'a>(x: Option<&'a &'a u8>) -> Option<&'a &'a u8> { x }
-pub fn bad_mut_str(s: &mut str) -> usize { s.len() }
+pub fn ok_mut_str(s: &mut str) -> usize { s.as_bytes().len() }
 pub fn ok_raw_str(p: *const str) -> *const str { p }
 pub fn ok_raw_str_casts(p: *mut [u8]) -> (*mut str, *mut [u8], *const u8) {
     let s = p as *mut str;
     (s, s as *mut [u8], s as *const u8)
 }
 pub fn bad_raw_str_const_to_mut(p: *const str) -> *mut str { p as *mut str }
-pub fn bad_u32_range(r: Range<u32>) -> Range<u32> { r }
-pub fn bad_full_range(r: RangeFull) -> RangeFull { r }
-pub fn bad_inc_range(r: RangeInclusive<usize>) -> RangeInclusive<usize> { r }
+pub fn ok_u32_range(r: Range<u32>) -> Range<u32> { r }
+pub fn ok_full_range(r: RangeFull) -> RangeFull { r }
+pub fn ok_inc_range(r: RangeInclusive<usize>) -> RangeInclusive<usize> { r }
+pub fn ok_to_inc_range(r: core::ops::RangeToInclusive<u32>) -> core::ops::RangeToInclusive<u32> { r }
+pub fn bad_range_ref_idx<'a>(r: Range<&'a u32>) -> Range<&'a u32> { r }
 pub fn ok_packed(p: Packed) -> Packed { p } pub fn bad_drop(d: WithDrop) -> WithDrop { d }
 pub fn bad_cell(c: WithCell) -> WithCell { c }
 pub fn ok_ref_field<'a>(r: WithRef<'a>) -> WithRef<'a> { r }
@@ -436,7 +448,8 @@ pub fn bad_eq_str(s: &str, t: &str) -> bool { s == t }
 pub fn ok_nested_slice_local(s: &[u8]) -> usize { let r: &&[u8] = &s; (*r).len() }
 pub fn ok_nested_str_local(s: &str) -> usize { let r: &&str = &s; (*r).as_bytes().len() }
 pub fn ok_nested_mut_slice_local(s: &mut [u8]) -> usize { let r: &&mut [u8] = &s; (*r).len() }
-pub fn bad_nested_mut_str_local(s: &mut str) -> usize { let r: &&mut str = &s; (*r).len() }
+pub fn ok_nested_mut_str_local(s: &mut str) -> usize { let r: &&mut str = &s; (*r).as_bytes().len() }
+pub fn bad_mut_nested_mut_str_local(mut s: &mut str) -> usize { let r: &mut &mut str = &mut s; (*r).len() }
 pub fn bad_mut_nested_slice_local(mut s: &[u8]) -> usize { let r: &mut &[u8] = &mut s; (*r).len() }
 pub fn ok_prim_tuple_ref(p: &(u32, u8)) -> u32 { p.0 }
 pub fn ok_prim_tuple_array(a: [(u8, u16); 2]) -> u16 { a[0].1 }
@@ -445,7 +458,8 @@ pub fn bad_ref_ref_str<'a>(s: &'a &'a str) -> usize { s.len() }
 pub fn bad_ref_ref_mut_str<'a>(s: &'a &'a mut str) -> usize { s.len() }
 pub fn bad_ref_ref_slice<'a>(s: &'a &'a [u8]) -> usize { s.len() }
 pub fn bad_ref_ref_float_slice<'a>(s: &'a &'a [f64]) -> usize { s.len() }
-pub fn bad_float_neg(x: f32) -> f32 { -x }
+pub fn ok_float_neg(x: f32) -> f32 { -x }
+pub fn bad_float_add(x: f32) -> f32 { x + x }
 pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s.len() }
 "#;
     let x = Ctx::new("ty");
@@ -466,12 +480,24 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "ok_rec_node",
         "ok_vec_opt_ref",
         "ok_zero_enum",
+        "ok_over_enum",
+        "ok_over_zst_enum",
+        "ok_over_zero_enum",
+        "ok_uninhab_payload_enum",
+        "ok_multi_uninhab_enum",
+        "ok_uninhab_result",
         "ok_zero_slice_empty",
+        "ok_mut_str",
         "ok_raw_str",
         "ok_raw_str_casts",
+        "ok_u32_range",
+        "ok_full_range",
+        "ok_inc_range",
+        "ok_to_inc_range",
         "ok_nested_slice_local",
         "ok_nested_str_local",
         "ok_nested_mut_slice_local",
+        "ok_nested_mut_str_local",
         "ok_prim_tuple_ref",
         "ok_prim_tuple_array",
         "ok_float_copy",
@@ -493,31 +519,16 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "ok_closure_fn",
         "ok_closure_fnmut",
         "ok_closure_fnonce_borrow",
+        "ok_float_neg",
     ] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
     }
     for (b, ns) in [
-        ("ty_floats", &["bad_float_neg"][..]),
+        ("ty_floats", &["bad_float_add"][..]),
         ("ty_union", &["bad_union"]),
         (
             "ty_enum_with_payload_or_uninhabited_or_overaligned",
-            &[
-                "bad_over_enum",
-                "bad_drop_zero_enum",
-                "bad_opt_opt",
-                "bad_drop_enum",
-                "bad_wrap_drop_enum",
-            ],
-        ),
-        (
-            "ty_mut_str_bare_str_nonusize_range",
-            &[
-                "bad_mut_str",
-                "bad_u32_range",
-                "bad_full_range",
-                "bad_inc_range",
-                "bad_ref_ref_mut_str",
-            ],
+            &["bad_drop_zero_enum", "bad_opt_opt", "bad_drop_enum", "bad_wrap_drop_enum"],
         ),
         (
             "ty_struct_packed_simd_unsafecell_ref_fields_drop",
@@ -534,6 +545,7 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
                 "bad_uninhabited_tuple_enum",
                 "bad_uninhabited_tuple_box",
                 "bad_uninhabited_prim_tuple",
+                "bad_range_ref_idx",
             ],
         ),
         (
@@ -557,7 +569,7 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
                 "bad_slice_box_pat",
                 "bad_ref_raw_float",
                 "bad_ref_raw_dyn",
-                "bad_nested_mut_str_local",
+                "bad_mut_nested_mut_str_local",
                 "bad_mut_nested_slice_local",
                 "bad_ref_ref_str",
                 "bad_ref_ref_mut_str",
@@ -661,9 +673,10 @@ pub fn bad_drop_impl(_w: WrapDrop) {} pub fn bad_drop_enum(_e: DropEnum) {} pub 
 pub fn bad_rec_drop(_n: Option<Box<Node>>) {} pub fn bad_proj_drop(mut t: (Box<u8>, u8)) { t.0 = Box::new(2); }
 pub fn bad_drop_pay(_b: Box<DropPay>) {} pub fn bad_drop_range(_r: Box<core::ops::Range<WithDrop>>) {} pub fn bad_drop_zarr(_a: Box<[ManuallyDrop<Box<u8>>; 0]>) {}
 pub trait Lending<'a> { type Item; }
-pub fn bad_drop_lending<'a>(x: <u8 as Lending<'a>>::Item) -> bool where u8: Lending<'a> { { let _y = x; } 1.0_f64 < 2.0_f64 }
-pub fn bad_float_cmp(a: f64, b: f64) -> bool { a < b } pub fn bad_float_lit(x: f64) -> f64 { x + 1.0 }
-pub fn bad_float_const_cmp() -> bool { 1.0_f64 < 2.0_f64 } pub fn bad_float_cast(x: u32) -> f32 { x as f32 }
+pub fn bad_drop_lending<'a>(x: <u8 as Lending<'a>>::Item) -> bool where u8: Lending<'a> { { let _y = x; } (1.0_f64 + 2.0_f64) < 4.0_f64 }
+pub fn ok_float_cmp(a: f64, b: f64) -> bool { a < b } pub fn bad_float_lit(x: f64) -> f64 { x + 1.0 }
+pub fn ok_float_const_cmp() -> bool { 1.0_f64 < 2.0_f64 } pub fn bad_float_const_add() -> f64 { 1.0_f64 + 2.0_f64 }
+pub fn bad_float_cast(x: u32) -> f32 { x as f32 }
 pub unsafe fn bad_ptr_upgrade(p: *const u8) -> *mut u8 { p as *mut u8 } pub unsafe fn ok_isize_ptr(x: isize) -> *const u8 { x as *const u8 }
 pub unsafe fn ok_expose(p: *const u8) -> usize { p as usize } pub unsafe fn bad_transmute(p: *const u8) -> usize { unsafe { transmute(p) } }
 pub fn bad_ptr_eq(p: *const u8, q: *const u8) -> bool { p == q } pub fn ok_subslice(s: &[u8]) -> usize { match s { [_, m @ .., _] => m.len(), _ => 0 } }
@@ -698,6 +711,8 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         "ok_expose",
         "ok_subslice",
         "ok_clo_agg",
+        "ok_float_cmp",
+        "ok_float_const_cmp",
     ]
     .into_iter()
     .for_each(ok);
@@ -722,7 +737,7 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     for (b, ns) in [
         (db, "bad_drop_impl bad_drop_enum bad_md_drop bad_rec_drop"),
         (db, "bad_proj_drop bad_drop_pay bad_drop_range bad_drop_zarr bad_drop_lending"),
-        ("ty_floats", "bad_float_cmp bad_float_lit bad_float_const_cmp"),
+        ("ty_floats", "bad_float_lit bad_float_const_add"),
         (cb, "bad_static_const bad_tuple_const bad_indirect_ref"),
         ("cast_transmute_and_box_as_raw_ptr", "bad_ptr_upgrade bad_transmute"),
         ("cast_fnptr_and_coercions", "bad_fn_cast bad_unsize_wrap"),
@@ -739,9 +754,10 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     ] {
         assert!(ns.split_whitespace().all(|n| has(&get(n).direct_blockers, b)), "{b}");
     }
-    assert!(!has(&get("bad_float_cmp").direct_blockers, "core_ptr_ops_unmodeled"));
+    assert!(!has(&get("ok_float_cmp").direct_blockers, "core_ptr_ops_unmodeled"));
     assert!(!has(&get("bad_float_lit").direct_blockers, cb));
-    assert!(!has(&get("bad_float_const_cmp").direct_blockers, cb));
+    assert!(!has(&get("ok_float_const_cmp").direct_blockers, cb));
+    assert!(!has(&get("bad_float_const_add").direct_blockers, cb));
     assert!(!has(&get("bad_drop_lending").direct_blockers, "crate_tainted_errors_and_mir_phase"));
     assert!(has(&get("bad_drop_lending").direct_blockers, "ty_floats"));
     let uw = x.lib("pub fn bad_unwind(b: Box<u8>) -> u8 { *b }\n", &[]);
@@ -847,6 +863,8 @@ pub struct Big(pub [u8; 20]);
 #[repr(align(4))] pub struct Aligned8(pub [u8; 8]);
 #[repr(packed)] pub struct Packed { pub a: u8, pub b: u16 }
 #[repr(u8, align(4))] pub enum OverEnum { A = 1, B = 2 }
+#[repr(u8)] pub enum DropConstEnum { A = 1, B = 2 }
+impl Drop for DropConstEnum { fn drop(&mut self) {} }
 pub enum ZstEnum { One }
 pub static mut ST_MUT: u8 = 1;
 pub const ARR_BYTES: [u8; 4] = [1, 2, 3, 4];
@@ -870,6 +888,7 @@ pub const BAD_PROV_ARR: [PadProv; 1] =
 pub const MIXED_VAL_REF: &u8 = &const { WithPtr { p: &ARR_BYTES[0], val: 7 } }.val;
 pub const P_PACKED: *const Packed = &const { Packed { a: 1, b: 2 } };
 pub const P_ENUM: *const OverEnum = &const { OverEnum::A };
+pub const P_DROP_ENUM: *const DropConstEnum = &const { DropConstEnum::A };
 pub const WRAP_ST_MUT: Option<*mut u8> = Some(&raw mut ST_MUT);
 pub const NESTED_ST_MUT: &&Option<*mut u8> = &&Some(&raw mut ST_MUT);
 
@@ -909,11 +928,12 @@ pub fn bad_indir_utf8() -> &'static str { BAD_UTF8 }
 pub fn bad_prov_arr() -> [PadProv; 1] { BAD_PROV_ARR }
 pub fn bad_prov_offset() -> &'static u8 { MIXED_VAL_REF }
 pub fn ok_packed_ptr() -> *const u8 { P_PACKED as *const u8 }
-pub fn bad_over_enum_ptr() -> *const u8 { P_ENUM as *const u8 }
+pub fn ok_over_enum_ptr() -> *const u8 { P_ENUM as *const u8 }
+pub fn bad_drop_enum_ptr() -> *const u8 { P_DROP_ENUM as *const u8 }
 "#;
     let rep = Ctx::new("rodata").lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in ["ok_rodata", "ok_dangling_zst", "ok_packed_ptr"] {
+    for n in ["ok_rodata", "ok_dangling_zst", "ok_packed_ptr", "ok_over_enum_ptr"] {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     const B: &str = "operand_const_static_fn_vtable_typeid_prov";
@@ -931,7 +951,7 @@ pub fn bad_over_enum_ptr() -> *const u8 { P_ENUM as *const u8 }
         "bad_indir_utf8",
         "bad_prov_arr",
         "bad_prov_offset",
-        "bad_over_enum_ptr",
+        "bad_drop_enum_ptr",
     ] {
         assert!(has(&get(n).direct_blockers, B), "{n}: {:?}", get(n).direct_blockers);
     }
@@ -1139,14 +1159,14 @@ pub fn bad_fmt_pad(f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.pa
 pub fn bad_empty_ne(a: Empty, b: Empty) -> bool { a != b } pub fn bad_empty_ref_eq(a: &Empty, b: &Empty) -> bool { a == b }
 pub fn bad_empty_ref_ne(a: &Empty, b: &Empty) -> bool { a != b } pub fn bad_empty_lt(a: Empty, b: Empty) -> bool { a < b }
 pub fn bad_empty_opt_is_none(o: &Option<Empty>) -> bool { o.is_none() }
-pub fn bad_replace_uninhabited_res(a: &mut Option<Result<Empty, Empty>>, b: Option<Result<Empty, Empty>>) -> Option<Result<Empty, Empty>> { replace(a, b) }
+pub fn ok_replace_uninhabited_res(a: &mut Option<Result<Empty, Empty>>, b: Option<Result<Empty, Empty>>) -> Option<Result<Empty, Empty>> { replace(a, b) }
 pub fn bad_replace_uninhabited_range(a: &mut Option<Range<Empty>>, b: Option<Range<Empty>>) -> Option<Range<Empty>> { replace(a, b) }
-pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpty>) -> Option<OnlyEmpty> { replace(a, b) }
+pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpty>) -> Option<OnlyEmpty> { replace(a, b) }
 "#;
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let gen_wrap_callees = &get("ok_gen_wrap_calls").intra_crate_callees;
@@ -1291,10 +1311,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
         (eb, "bad_slice_struct_ops bad_get_unchecked_bool_range bad_unit_clone"),
         (eb, "bad_slice_as_ptr_range bad_maybe_uninit_as_ptr bad_vec_as_ptr"),
         (eb, "bad_empty_ne bad_empty_ref_eq bad_empty_ref_ne bad_empty_lt"),
-        (
-            eb,
-            "bad_empty_opt_is_none bad_replace_uninhabited_res bad_replace_uninhabited_range bad_replace_uninhabited_enum",
-        ),
+        (eb, "bad_empty_opt_is_none bad_replace_uninhabited_range"),
     ] {
         assert!(ns.split_whitespace().all(|n| has(&get(n).direct_blockers, b)), "{b}");
     }
@@ -1304,9 +1321,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
         "bad_empty_ref_ne",
         "bad_empty_lt",
         "bad_empty_opt_is_none",
-        "bad_replace_uninhabited_res",
         "bad_replace_uninhabited_range",
-        "bad_replace_uninhabited_enum",
     ] {
         assert!(!get(n).transitive_admissible, "{n}: {:?}", get(n));
     }

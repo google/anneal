@@ -344,10 +344,10 @@ fn core_panic_ops_validate_diverging_signatures() {
     assert!(str_ref_ty.is_profile_v2());
     assert!(mut_str_ref_ty.is_sized());
     assert_eq!(mut_str_ref_ty.v2_layout(), Some((16, 3)));
-    assert!(!mut_str_ref_ty.is_supported_v2_local());
+    assert!(mut_str_ref_ty.is_supported_v2_local());
+    assert!(mut_str_ref_ty.is_ptr_or_ref_struct_field_v2());
     // Raw `str` pointers of both mutabilities are admitted wide locals and
-    // raw-pointer struct fields
-    // (`Trusted.MirSemantics.isPtrOrRefStructFieldTyV2`).
+    // struct fields (`Trusted.MirSemantics.isPtrOrRefStructFieldTyV2`).
     for raw_str_ptr_ty in [&const_str_ptr_ty, &mut_str_ptr_ty] {
         assert!(raw_str_ptr_ty.is_sized());
         assert_eq!(raw_str_ptr_ty.v2_layout(), Some((16, 3)));
@@ -372,7 +372,8 @@ fn core_panic_ops_validate_diverging_signatures() {
     assert!(check_unary_types(UnOp::PtrMetadata, &str_ref_ty, &usize_ty).is_ok());
     assert!(check_unary_types(UnOp::PtrMetadata, &str_ref_ty, &u64_ty).is_err());
     assert!(check_unary_types(UnOp::PtrMetadata, &str_ref_ty, &Ty::Unit).is_err());
-    assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ref_ty, &usize_ty).is_err());
+    assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ref_ty, &usize_ty).is_ok());
+    assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ref_ty, &u64_ty).is_err());
     assert!(check_unary_types(UnOp::PtrMetadata, &mut_str_ref_ty, &Ty::Unit).is_err());
     assert!(check_unary_types(UnOp::PtrMetadata, &const_str_ptr_ty, &usize_ty).is_ok());
     assert!(check_unary_types(UnOp::PtrMetadata, &const_str_ptr_ty, &u64_ty).is_err());

@@ -143,6 +143,7 @@ theorem structLayoutBeq_eq (a b : StructLayout) :
 /-- Computable structural equality on `AdtTagEncoding`, matching
 `AdtTagEncoding.beq`. -/
 def adtTagEncodingBeq : AdtTagEncoding → AdtTagEncoding → Bool
+  | .empty, .empty => true
   | .single, .single => true
   | .direct, .direct => true
   | .niche u₁ f₁ l₁ s₁, .niche u₂ f₂ l₂ s₂ =>

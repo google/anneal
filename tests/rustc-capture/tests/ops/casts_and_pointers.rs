@@ -31,7 +31,7 @@ fn retag_flags_are_recorded_on_scalar_use_and_reference_assignments_are_refused(
     let ref_lean = std::fs::read_to_string(ref_fixture.output.join("Captured.lean")).unwrap();
     assert!(ref_lean.contains("Trusted.MirAst.Rvalue.useRetag"), "{ref_lean}");
 
-    let unsupported_ref = Capture::new(b"pub fn selected(x: &mut str) -> &mut str { x }\n");
+    let unsupported_ref = Capture::new(b"pub fn selected<'a>(x: &'a mut &'a str) -> &'a mut &'a str { x }\n");
     let output = unsupported_ref.selected_command().output().unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(status(&output)["status"], "unsupported", "{output:?}");
@@ -91,7 +91,18 @@ fn raw_str_pointer_casts_capture() {
         pub fn raw_str_struct_field(s: RawStrHolder) -> usize {\n\
             let _ = s;\n\
             0\n\
-        }\n";
+        }\n\
+        pub struct RawStrWrap { pub p: *const str, pub q: *mut str }\n\
+        pub fn raw_str_struct_id(w: RawStrWrap) -> *const str { w.p }\n\
+        pub struct MutStrWrap<'a> { pub s: &'a mut str }\n\
+        pub fn mut_str_id(s: &mut str) -> &mut str { s }\n\
+        pub fn mut_str_len(s: &mut str) -> usize { s.as_bytes().len() }\n\
+        pub fn mut_str_reborrow_bytes(s: &mut str) -> usize { s.as_bytes().len() }\n\
+        pub fn mut_str_nested_local(s: &mut str) -> usize {\n\
+            let r: &&mut str = &s;\n\
+            (*r).as_bytes().len()\n\
+        }\n\
+        pub fn mut_str_struct_len(w: MutStrWrap<'_>) -> usize { w.s.as_bytes().len() }\n";
     let ok_fixture = Capture::new(str_casts_ok);
     let ok_out = ok_fixture
         .command()
@@ -107,6 +118,12 @@ fn raw_str_pointer_casts_capture() {
             "--select=raw_str_zeroed_is_null",
             "--select=raw_str_to_thin_read",
             "--select=raw_str_struct_field",
+            "--select=raw_str_struct_id",
+            "--select=mut_str_id",
+            "--select=mut_str_len",
+            "--select=mut_str_reborrow_bytes",
+            "--select=mut_str_nested_local",
+            "--select=mut_str_struct_len",
         ])
         .output()
         .unwrap();
@@ -118,13 +135,18 @@ fn raw_str_pointer_casts_capture() {
     assert!(ok_lean.contains("CoreCallOp.memZeroed"), "{ok_lean}");
     compile_captured_lean_if_trusted_sources_present(&ok_fixture.output.join("Captured.lean"));
 
-    // `*const str as *mut str` and static raw `str` pointer constants stay
-    // refused fail-closed.
+    // `*const str as *mut str`, static raw `str` pointer constants, and
+    // `Box<str>` stay refused fail-closed.
     for (label, bad_src, needle) in [
         (
             "const_to_mut",
             &b"pub fn selected(p: *const str) -> *mut str { p as *mut str }\n"[..],
             "`*const T` to `*mut T`",
+        ),
+        (
+            "box_str",
+            &b"pub fn selected(s: Box<str>) -> Box<str> { s }\n"[..],
+            "outside the Profile v2 type fragment",
         ),
         (
             "static_const",
@@ -1117,8 +1139,8 @@ fn profile_v2_admits_nested_wide_refs_and_owned_primitive_tuples_and_fails_close
             "outside the Profile v2 type fragment",
         ),
         (
-            "local-shared-mut-str",
-            &b"pub fn selected(s: &mut str) -> usize { let r: &&mut str = &s; let _ = r; 0 }\n"[..],
+            "local-mut-outer-nested-mut-str",
+            &b"pub fn selected(mut s: &mut str) -> usize { let r: &mut &mut str = &mut s; let _ = r; 0 }\n"[..],
             "outside the Profile v2 type fragment",
         ),
         (

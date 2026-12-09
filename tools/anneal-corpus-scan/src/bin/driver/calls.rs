@@ -101,11 +101,11 @@ fn size_of_arg_ok<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, t: Ty<'tcx>) -
     match *t.kind() {
         ty::Tuple(ts) => ts.is_empty(),
         ty::Adt(adt, args) if classify::is_core_range(tcx, adt.did()) => {
-            !tcx.is_lang_item(adt.did(), LangItem::Range)
+            !(classify::core_range_kind(tcx, adt.did()) == Some(classify::CoreRangeKind::Range)
                 && args.len() == 1
                 && args[0]
                     .as_type()
-                    .is_some_and(|x| matches!(x.kind(), ty::Uint(ty::UintTy::Usize)))
+                    .is_some_and(|x| matches!(x.kind(), ty::Uint(ty::UintTy::Usize))))
         }
         ty::Adt(adt, args) if args.len() == 1 && classify::is_core_opt(tcx, adt.did()) => {
             args[0].as_type().is_some_and(|i| {

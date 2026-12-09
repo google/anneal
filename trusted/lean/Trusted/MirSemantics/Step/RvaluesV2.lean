@@ -1216,6 +1216,70 @@ noncomputable def findVTableIdV2 (vtables : List VTableDesc)
     (traitId : Nat) (concreteTy : MirTy) : Option Nat :=
   findVTableIdLoopV2 traitId concreteTy 0 vtables
 
+/-- Evaluate an IEEE 754 binary comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`)
+on same-width `MirTy.float` operands into `.bool` in Profile v2. Both operands
+are evaluated left to right; float arithmetic, mixed float widths, non-float
+operands, and non-`bool` destinations fail closed with `.unsupported`, while
+uninitialized float operands fault with `.undefined`. -/
+noncomputable def evalFloatBinOpRvalueV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
+    (op : BinOp) (lhs rhs : Operand) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  if !isFloatCmpBinOp op || !MirTy.beq dstTy .bool then
+    .error .unsupported
+  else
+    match evalOperandToSlotV2 bodyLocals locals mem lhs with
+    | .error k => .error k
+    | .ok (lTy, optLVal, locals1, mem1) =>
+      match floatWidthOfTy? lTy with
+      | none => .error .unsupported
+      | some lw =>
+        match optLVal with
+        | none => .error .undefined
+        | some lVal =>
+          match evalOperandToSlotV2 bodyLocals locals1 mem1 rhs with
+          | .error k => .error k
+          | .ok (rTy, optRVal, locals2, mem2) =>
+            match floatWidthOfTy? rTy with
+            | none => .error .unsupported
+            | some rw =>
+              if !FloatWidth.beq lw rw then
+                .error .unsupported
+              else
+                match optRVal with
+                | none => .error .undefined
+                | some rVal =>
+                  match evalFloatBinOp op lw lVal rVal with
+                  | .error k => .error k
+                  | .ok res => .ok (res, locals2, mem2)
+
+/-- Evaluate IEEE 754 unary negation (`UnOp.neg`) on a `MirTy.float w` operand
+into `dstTy = .float w` in Profile v2. Non-`.neg` operators, non-float
+operands, and destination-type mismatches fail closed with `.unsupported`,
+while an uninitialized float operand faults with `.undefined`. -/
+noncomputable def evalFloatUnOpRvalueV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
+    (op : UnOp) (opnd : Operand) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match op with
+  | .neg =>
+    match evalOperandToSlotV2 bodyLocals locals mem opnd with
+    | .error k => .error k
+    | .ok (srcTy, optVal, locals1, mem1) =>
+      match floatWidthOfTy? srcTy with
+      | none => .error .unsupported
+      | some w =>
+        if !MirTy.beq dstTy (.float w) then
+          .error .unsupported
+        else
+          match optVal with
+          | none => .error .undefined
+          | some v =>
+            match evalFloatUnOp .neg w v with
+            | .error k => .error k
+            | .ok res => .ok (res, locals1, mem1)
+  | _ => .error .unsupported
+
 /-- Evaluate an `Rvalue` in Profile v2.
 
 The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
@@ -1265,6 +1329,12 @@ The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
   types, same-width raw pointers (excluding `*const` to `*mut`), same-extent
   shared references, or `CoerceShared` struct reborrows (see
   `evalBitsTransmuteV2` and `evalTransmuteV2`).
+- `.unaryOp .neg` on `MirTy.float w` flips solely the IEEE 754 sign bit
+  (`evalFloatUnOpRvalueV2` / `evalFloatUnOp`), and `.binaryOp` comparisons
+  (`.eq`, `.ne`, `.lt`, `.le`, `.gt`, `.ge`) on same-width `MirTy.float w`
+  operands implement IEEE 754 partial-order comparison into `bool`
+  (`evalFloatBinOpRvalueV2` / `evalFloatBinOp`). Float arithmetic remains
+  unsupported.
 - `.cast .intToPtr` is `CastKind::PointerWithExposedProvenance` from any
   integer type to a thin raw pointer. The integer is first cast to `usize`
   (`cast_from_int_like`), then `findExposedAllocAt` checks live exposed
@@ -1351,7 +1421,6 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
       | some _ => .error .unsupported
   | .binaryOp op lhs rhs =>
     match evalPrimitiveOperandV2 bodyLocals locals mem lhs with
-    | .error k => .error k
     | .ok (lVal, locals1, mem1) =>
       match evalPrimitiveOperandV2 bodyLocals locals1 mem1 rhs with
       | .error k => .error k
@@ -1359,6 +1428,9 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
         match evalBinOp op lVal rVal with
         | .error k => .error k
         | .ok res => .ok (res, locals2, mem2)
+    | .error .unsupported =>
+      evalFloatBinOpRvalueV2 bodyLocals locals mem dstTy op lhs rhs
+    | .error k => .error k
   | .unaryOp .ptrMetadata opnd =>
     match evalOperandToSlotV2 bodyLocals locals mem opnd with
     | .error k => .error k
@@ -1375,11 +1447,11 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             .ok (.scalar ⟨.isize, false,
               truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩,
               locals1, mem1)
-      | .ref .shared .str, .slicePtr p len =>
+      | .ref srcMut .str, .slicePtr p len =>
         if !MirTy.beq dstTy (.int .isize false) then
           .error .unsupported
         else
-          match refValidInMem mem1 .shared .str (.slicePtr p len) with
+          match refValidInMem mem1 srcMut .str (.slicePtr p len) with
           | .error k => .error k
           | .ok () =>
             .ok (.scalar ⟨.isize, false,
@@ -1435,11 +1507,13 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
       | _, _ => .error .unsupported
   | .unaryOp op opnd =>
     match evalPrimitiveOperandV2 bodyLocals locals mem opnd with
-    | .error k => .error k
     | .ok (v, locals1, mem1) =>
       match evalUnOp op v with
       | .error k => .error k
       | .ok res => .ok (res, locals1, mem1)
+    | .error .unsupported =>
+      evalFloatUnOpRvalueV2 bodyLocals locals mem dstTy op opnd
+    | .error k => .error k
   | .cast .intToInt opnd castTy =>
     match evalOperandToSlotV2 bodyLocals locals mem opnd with
     | .error k => .error k
@@ -2349,7 +2423,7 @@ noncomputable def tbReadMemDiscriminant (st : StateTb) (aid base : Nat)
       if !MirTy.beq dstTy (.int l.discrWidth l.discrSigned) then .error .unsupported
       else andThen (readBytes st.mem ⟨aid, base⟩ eLay.size eLay.alignLog2) fun allBytes =>
         let (tagRel, tagSz) :=
-          match l.encoding with | .single => (0, 0) | _ => (l.tagOffset, l.tagWidth.byteSize)
+          match l.encoding with | .single | .empty => (0, 0) | _ => (l.tagOffset, l.tagWidth.byteSize)
         let stRes :=
           if Nat.beq tagSz 0 then .ok st
           else tbAccessMem st (Option.some aid) tagOpt (base + tagRel) tagSz .read
@@ -2375,6 +2449,66 @@ noncomputable def tbValidateAndRetagAggregate (st : StateTb) (ty : MirTy)
     | .error k => .error k
     | .ok () => match tbReborrowVal st Option.none .default_ false ty val tval facts ptSizeOpt vtables with
       | .error k => .error k | .ok (st', tv') => .ok (tv', st')
+
+/-- Evaluate an IEEE 754 binary comparison on same-width `MirTy.float` operands
+into `.bool` under Tree Borrows (mirroring `evalFloatBinOpRvalueV2`). -/
+noncomputable def evalFloatBinOpRvalueTb (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (lTags : List TbTagVal) (st : StateTb)
+    (dstTy : MirTy) (op : BinOp) (lhs rhs : Operand) :
+    Except FaultKind (Val × TbTagVal × List LocalSlot × List TbTagVal × StateTb) :=
+  if !isFloatCmpBinOp op || !MirTy.beq dstTy .bool then
+    .error .unsupported
+  else
+    match evalOperandToSlotTb bodyLocals locals lTags st lhs with
+    | .error k => .error k
+    | .ok (lTy, optLVal, _, ls1, ts1, st1) =>
+      match floatWidthOfTy? lTy with
+      | Option.none => .error .unsupported
+      | Option.some lw =>
+        match optLVal with
+        | Option.none => .error .undefined
+        | Option.some lVal =>
+          match evalOperandToSlotTb bodyLocals ls1 ts1 st1 rhs with
+          | .error k => .error k
+          | .ok (rTy, optRVal, _, ls2, ts2, st2) =>
+            match floatWidthOfTy? rTy with
+            | Option.none => .error .unsupported
+            | Option.some rw =>
+              if !FloatWidth.beq lw rw then
+                .error .unsupported
+              else
+                match optRVal with
+                | Option.none => .error .undefined
+                | Option.some rVal =>
+                  match evalFloatBinOp op lw lVal rVal with
+                  | .error k => .error k
+                  | .ok res => .ok (res, .none, ls2, ts2, st2)
+
+/-- Evaluate IEEE 754 unary negation (`UnOp.neg`) on a `MirTy.float w` operand
+into `dstTy = .float w` under Tree Borrows (mirroring
+`evalFloatUnOpRvalueV2`). -/
+noncomputable def evalFloatUnOpRvalueTb (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (lTags : List TbTagVal) (st : StateTb)
+    (dstTy : MirTy) (op : UnOp) (opnd : Operand) :
+    Except FaultKind (Val × TbTagVal × List LocalSlot × List TbTagVal × StateTb) :=
+  match op with
+  | .neg =>
+    match evalOperandToSlotTb bodyLocals locals lTags st opnd with
+    | .error k => .error k
+    | .ok (srcTy, optVal, _, ls1, ts1, st1) =>
+      match floatWidthOfTy? srcTy with
+      | Option.none => .error .unsupported
+      | Option.some w =>
+        if !MirTy.beq dstTy (.float w) then
+          .error .unsupported
+        else
+          match optVal with
+          | Option.none => .error .undefined
+          | Option.some v =>
+            match evalFloatUnOp .neg w v with
+            | .error k => .error k
+            | .ok res => .ok (res, .none, ls1, ts1, st1)
+  | _ => .error .unsupported
 
 /-- Evaluate an `Rvalue` into `dstTy` (with optional unprojected destination
 local `dstIdOpt`) in a single TB-aware pass without re-invoking `evalRvalueV2`
@@ -2429,9 +2563,13 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
             andThen (evalPtrOffsetV2 st2.mem lay.size p rVal) fun r => .ok (r, lhsTval, ls2, ts2, st2)
       | _ => .error .unsupported
   | .binaryOp op lhs rhs =>
-    andThen (evalPrimitiveOperandTb bodyLocals locals lTags st lhs) fun (lVal, ls1, ts1, st1) =>
+    match evalPrimitiveOperandTb bodyLocals locals lTags st lhs with
+    | .ok (lVal, ls1, ts1, st1) =>
       andThen (evalPrimitiveOperandTb bodyLocals ls1 ts1 st1 rhs) fun (rVal, ls2, ts2, st2) =>
         andThen (evalBinOp op lVal rVal) fun res => .ok (res, .none, ls2, ts2, st2)
+    | .error .unsupported =>
+      evalFloatBinOpRvalueTb bodyLocals locals lTags st dstTy op lhs rhs
+    | .error k => .error k
   | .unaryOp .ptrMetadata opnd =>
     andThen (evalSomeOp opnd) fun (srcTy, val, _, ls1, ts1, st1) =>
       let lenScalar (len : UInt64) : Val :=
@@ -2464,8 +2602,12 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
         if isUnsizedTy pt || !MirTy.beq dstTy .unit then .error .unsupported else .ok (.unit, .none, ls1, ts1, st1)
       | _, _ => .error .unsupported
   | .unaryOp op opnd =>
-    andThen (evalPrimitiveOperandTb bodyLocals locals lTags st opnd) fun (v, ls1, ts1, st1) =>
+    match evalPrimitiveOperandTb bodyLocals locals lTags st opnd with
+    | .ok (v, ls1, ts1, st1) =>
       andThen (evalUnOp op v) fun res => .ok (res, .none, ls1, ts1, st1)
+    | .error .unsupported =>
+      evalFloatUnOpRvalueTb bodyLocals locals lTags st dstTy op opnd
+    | .error k => .error k
   | .cast .intToInt opnd castTy =>
     andThen (evalSomeOp opnd) fun (srcTy, castV, _, ls1, ts1, st1) =>
       if !isIntLikeTy srcTy || !MirTy.beq dstTy castTy then .error .unsupported
