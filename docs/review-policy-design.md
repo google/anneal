@@ -33,7 +33,6 @@ the single repository-wide ownership map:
 | File | Sole canonical ownership |
 |---|---|
 | [`AGENTS.md`](../AGENTS.md) | Repository standing rules, PR documentation requirement, deterministic preflight checklist, privacy rule, trivial-edit path, and shared [Code Review Rules](../AGENTS.md#code-review-rules) |
-| [`.gemini/styleguide.md`](../.gemini/styleguide.md) | Role-pure single-turn reviewer mirror of the shared Code Review Rules (zero links, zero author workflow) |
 | [`skills/change-review/SKILL.md`](../skills/change-review/SKILL.md) | Reviewer coverage, isolated probes, and host-constrained reporting (Part I); evidence reuse, risk/structure sizing, delegation, holdouts, pipelining, adjudication, and receipts (Part II) |
 | [`skills/trust-review/SKILL.md`](../skills/trust-review/SKILL.md) | Path-to-surface map, repo-wide filesystem/Unicode hygiene, Pass 1 untrusted/seam/spec audit, Pass 2 TCB/CI checklists, and pre-existing hazard reporting |
 | [`skills/source-control/SKILL.md`](../skills/source-control/SKILL.md) | Commit sizing, bottom-up stack self-containment, commit messages, delegated-worker quarantine, PR/stack publication and readiness, and stack locking/rebasing |
@@ -44,14 +43,13 @@ the single repository-wide ownership map:
 
 ### Parity between Code Review Rules and skill hubs
 
-Single-turn hosted reviewers cannot follow links, so `AGENTS.md` and
-`.gemini/styleguide.md` carry a verbatim marker-delimited `Code Review Rules`
-block. Codex's `project_doc_max_bytes` (32 KiB) is a **shared cumulative
-budget** across global user instructions, root `AGENTS.md`, and nested
-`AGENTS.md` files, with silent truncation at the limit. Keep the root and
-Anneal instructions under 31 KiB combined. The check below reserves 1 KiB
-for global instructions by default, or `GLOBAL_AGENTS_BYTES` when set.
-Maintain parity using two rules:
+Single-turn hosted reviewers cannot follow links, so `AGENTS.md` carries a
+self-contained marker-delimited `Code Review Rules` block. Codex's
+`project_doc_max_bytes` (32 KiB) is a **shared cumulative budget** across
+global user instructions, root `AGENTS.md`, and nested `AGENTS.md` files, with
+silent truncation at the limit. Keep the root and Anneal instructions under
+31 KiB combined. The check below reserves 1 KiB for global instructions by
+default, or `GLOBAL_AGENTS_BYTES` when set. Maintain parity using two rules:
 
 1. Every bullet in `Code Review Rules` maps to one canonical section in
    `change-review` or `trust-review`; the skill hubs add multi-turn procedures,
@@ -64,11 +62,10 @@ Maintain parity using two rules:
    `TrustedBoundary.lean` and `docs/trust-model.md` whenever the allowlists
    change.
 
-`AGENTS.md` owns the documentation rule, and `.gemini/styleguide.md`,
-`AGENTS.md`'s embedded review rules, and `change-review` mirror the reviewer
-clause. The checks below compare each marked clause across line wrapping. Each
-clause must be an ordinary Markdown paragraph after its designated heading or
-list label.
+`AGENTS.md` owns the documentation rule, and `AGENTS.md`'s embedded review
+rules and `change-review` mirror the reviewer clause. The checks below compare
+each marked clause across line wrapping. Each clause must be an ordinary
+Markdown paragraph after its designated heading or list label.
 
 ## Drift checks
 
@@ -78,8 +75,7 @@ documentation mirror. Run from the repository root with Python 3.11 or newer and
 environment (`python3 -m pip install markdown-it-py==4.3.0`). The parser is
 only needed for this maintainer check. Also run
 `python3 -B -m unittest discover -s ci -p 'test_codex_review.py'` when
-`ci/codex_review.py`, `.github/workflows/codex-review.yml`, or
-`.github/codex-review-ruleset.json` changes:
+`ci/codex_review.py` changes:
 
 ```bash
 set -euo pipefail
@@ -89,10 +85,8 @@ k() {
     "$1"
 }
 fail() { echo "drift check failed: $*" >&2; exit 1; }
-for f in AGENTS.md .gemini/styleguide.md; do
-  c="$(k "$f" | grep -c 'code-review-rules:' || true)"
-  if [ "$c" -ne 2 ]; then fail "markers: $f"; fi
-done
+c="$(k AGENTS.md | grep -c 'code-review-rules:' || true)"
+if [ "$c" -ne 2 ]; then fail "markers: AGENTS.md"; fi
 rules="$(k AGENTS.md)"
 for req in \
   '^- \*\*Untrusted input and policy stability:\*\*' \
@@ -108,9 +102,6 @@ for req in \
     fail "missing section: $req"
   fi
 done
-if ! diff -u <(k AGENTS.md) <(k .gemini/styleguide.md); then
-  fail 'copies differ'
-fi
 for tok in \
   allowedCommandKinds allowedDeclarationKinds allowedAttributeNames \
   allowedTrustedSyntaxKinds allowedTheoryTacticKinds SourceRole \
@@ -128,16 +119,6 @@ for tok in \
     fail "token missing in trust-review: $tok"
   fi
 done
-sg_body="$(tail -n +8 .gemini/styleguide.md)"
-if grep -En '\]\(|\[[^]]+\]\[[^]]*\]|^\[[^]]+\]:|https?://' <<< "$sg_body"; then
-  fail 'link or URL in styleguide'
-fi
-if grep -En '\bgh (pr|stack)\b|\bdiff[-]tree\b' <<< "$sg_body"; then
-  fail 'author workflow token in styleguide'
-fi
-if [ "$(grep -c '^#' .gemini/styleguide.md)" -ne 1 ]; then
-  fail 'unexpected heading in styleguide'
-fi
 global_reserve="${GLOBAL_AGENTS_BYTES:-1024}"
 repo_root="$(git rev-parse --show-toplevel)"
 agents_bytes="$(
@@ -214,7 +195,6 @@ if not author:
 
 reviewer = clause("AGENTS.md", "reviewer", "**Documentation review:**", "p")
 mirrors = {
-    ".gemini/styleguide.md": ("**Documentation review:**", "p"),
     "skills/change-review/SKILL.md": ("**Documentation review:**", "p"),
 }
 for path, (anchor, label_tag) in mirrors.items():
@@ -415,9 +395,8 @@ against its canonical owner and required outcome:
    inflation, forbids clean `[]` on incomplete runs, and keeps Gate 1 owning
    lower-severity questions.
 7. **Single-file reviewer self-containment and role purity:**
-   [`AGENTS.md`](../AGENTS.md#code-review-rules) and
-   [`.gemini/styleguide.md`](../.gemini/styleguide.md) — byte-identical,
-   link-free, parity-aligned with skill hubs, and read-only.
+   [`AGENTS.md`](../AGENTS.md#code-review-rules) — self-contained,
+   parity-aligned with skill hubs, and read-only for hosted reviewers.
 8. **Multi-PR stack pipelining, cumulative CI-push gating, coalesced repair
    batches, and locking/rebase:**
    [`change-review`](../skills/change-review/SKILL.md#schedule-by-data-dependency)

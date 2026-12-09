@@ -70,7 +70,6 @@ class TestPrPreflight(unittest.TestCase):
         _git(repo, "config", "user.name", "Test Engineer")
         _git(repo, "config", "user.email", "engineer@google.com")
         (repo / "docs").mkdir(parents=True)
-        (repo / ".gemini").mkdir(parents=True)
         header = (
             "<!-- Copyright 2026 The Fuchsia Authors\n\n"
             "Licensed under a BSD-style license <LICENSE-BSD>, Apache License, "
@@ -90,9 +89,6 @@ class TestPrPreflight(unittest.TestCase):
         )
         (repo / "AGENTS.md").write_text(
             "# Agents\n\n" + crr, encoding="utf-8"
-        )
-        (repo / ".gemini" / "styleguide.md").write_text(
-            "# Style\n\n" + crr, encoding="utf-8"
         )
         (repo / "THIRD_PARTY_NOTICES.md").write_text(
             header + "# Third-Party Notices\n", encoding="utf-8"

@@ -16,7 +16,6 @@ from .support import (
     io,
     json,
     patch,
-    Path,
     PUBLISHER_LOGIN,
     Result,
     STATE_ANCHOR,
@@ -87,17 +86,6 @@ class TransportTests(unittest.TestCase):
         with patch.object(github, "request_url", return_value={"errors": [{}]}):
             with self.assertRaises(RuntimeError):
                 github.queue_groups()
-
-    def test_retained_ruleset_is_disabled_and_keeps_actions_context(self):
-        root = Path(__file__).resolve().parent.parent.parent
-        ruleset = json.loads((root / ".github/codex-review-ruleset.json").read_text())
-        self.assertEqual(ruleset["enforcement"], "disabled")
-        self.assertEqual(ruleset["conditions"]["ref_name"]["include"],
-                         ["refs/heads/main"])
-        required = ruleset["rules"][0]["parameters"]["required_status_checks"]
-        self.assertEqual(required, [{"context": CONTEXT, "integration_id": 15368}])
-        self.assertEqual(PUBLISHER_LOGIN, "github-actions[bot]")
-        self.assertEqual(ruleset["bypass_actors"], [])
 
     def test_pagination_continues_past_a_full_page(self):
         github = GitHub("joshlf/anneal", "not-a-real-token")

@@ -31,8 +31,8 @@ tree at `--head`:
   citations and rendered-documentation links in `trusted/lean/` and
   `trusted/rustc-capture/`.
 - `agents-budget` and `code-review-rules-parity`: the cumulative `AGENTS.md`
-  byte budget and the verbatim `Code Review Rules` mirror in
-  `.gemini/styleguide.md`.
+  byte budget and the marker-delimited `Code Review Rules` block in
+  `AGENTS.md`.
 - `skill-hygiene`: public-skill lexicon and leak hygiene across `SKILL.md`
   files under `skills/` and `trusted/cargo-anneal/` (Scope 1), plus
   installed-bundle path and lexicon checks on bundled user-facing skills
@@ -123,7 +123,7 @@ COMMIT_SCOPE_PREFIXES = (ANNEAL,)
 
 CRR_BEGIN = "<!-- code-review-rules:begin -->"
 CRR_END = "<!-- code-review-rules:end -->"
-CRR_FILES = ("AGENTS.md", ".gemini/styleguide.md")
+CRR_FILES = ("AGENTS.md",)
 
 SHA40_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 REVIEW_ROUND_RE = re.compile(r"\bG\d-R\d+\b")
@@ -2515,16 +2515,19 @@ def crr_parity_findings(git: Git, head: str) -> list[Finding]:
         if err:
             return [Finding("code-review-rules-parity", err, path)]
         blocks.append(block)
-    if blocks[0] != blocks[1]:
-        a, b = blocks[0].split("\n"), blocks[1].split("\n")
-        first = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]),
-                     min(len(a), len(b)))
-        return [Finding(
-            "code-review-rules-parity",
-            f"`Code Review Rules` block differs from `{CRR_FILES[0]}` at "
-            f"block line {first + 1}; keep the mirrors byte-identical",
-            CRR_FILES[1],
-        )]
+    for path, block in zip(CRR_FILES[1:], blocks[1:]):
+        if blocks[0] != block:
+            a, b = blocks[0].split("\n"), block.split("\n")
+            first = next(
+                (i for i in range(min(len(a), len(b))) if a[i] != b[i]),
+                min(len(a), len(b)),
+            )
+            return [Finding(
+                "code-review-rules-parity",
+                f"`Code Review Rules` block differs from `{CRR_FILES[0]}` at "
+                f"block line {first + 1}; keep the mirrors byte-identical",
+                path,
+            )]
     return []
 
 

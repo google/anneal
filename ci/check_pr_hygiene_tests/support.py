@@ -100,7 +100,6 @@ class RepoTestCase(unittest.TestCase):
         git(self.repo, "init", "-q")
         self.write("AGENTS.md", "Root agent instructions.\n")
         self.write("AGENTS.md", HEADER_MD + "\n# Rules\n\n" + CRR)
-        self.write(".gemini/styleguide.md", "# Style\n\n" + CRR)
         self.write("docs/existing.md", HEADER_MD + "\n" + "x" * 100
                    + " y\n")
         self.write("ci/existing.py", HEADER_PY + "\nVALUE = 1\n")

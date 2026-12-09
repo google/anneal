@@ -320,11 +320,10 @@ class TreeCheckCases:
         self.commit()
         self.assert_clean(base=None)
 
-    def test_crr_mirror_drift(self):
-        self.write(".gemini/styleguide.md",
-                   "# Style\n\n" + CRR.replace("Rules", "Rulez"))
+    def test_crr_missing_file(self):
+        git(self.repo, "rm", "-q", "AGENTS.md")
         self.commit()
-        self.assert_finding("code-review-rules-parity", "byte-identical",
+        self.assert_finding("code-review-rules-parity", "file is missing",
                             base=None)
 
     def test_rustc_workaround_anchors(self):
@@ -345,7 +344,7 @@ class TreeCheckCases:
         self.assert_finding("rustc-workaround", "malformed anchor", base=None)
 
     def test_crr_missing_marker(self):
-        self.write(".gemini/styleguide.md", "# Style\n\nNo markers.\n")
+        self.write("AGENTS.md", HEADER_MD + "\n# Rules\n\nNo markers.\n")
         self.commit()
         self.assert_finding("code-review-rules-parity", "expected one",
                             base=None)

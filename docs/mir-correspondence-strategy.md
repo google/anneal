@@ -460,8 +460,8 @@ relations, and the locked `CorrespondenceClaim` and `FaultEquivalenceClaim`
 statements), and the outer theorem-stating boundary of $M_{\text{anneal}}$ in
 `Trusted/MirAst.lean` and `Trusted/MirSemantics.lean` (excluding `initState`,
 `evalStep`, and the helpers that only those rules use, once Pass 2 and the
-corresponding `AGENTS.md`/`.gemini/styleguide.md`/`skills/trust-review/SKILL.md`
-review-policy updates are active)—require human semantic
+corresponding `AGENTS.md`/`skills/trust-review/SKILL.md` review-policy updates
+are active)—require human semantic
 audit (alongside Stage 1's `trusted/rustc-capture/` and the non-semantic TCB
 enforcement infrastructure). Per-crate verification (`cargo anneal verify`)
 discharges `Trusted.CrateTheorem` or `Trusted.UnitTheorem` over

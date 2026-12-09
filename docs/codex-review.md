@@ -337,7 +337,7 @@ gate whenever the identity changes:
        without a comparable patch or blob fails closed; and
      - the base moved strictly forward (`compare` status `ahead`) without
        touching the review rules (any `AGENTS.md`, `AGENTS.override.md`,
-       `CLAUDE.md`, or `GEMINI.md`, `.gemini/styleguide.md` files, `skills/`
+       `CLAUDE.md`, `GEMINI.md`, or `.gemini/styleguide.md` files, `skills/`
        and `.github/` trees, this document, `review-policy-design.md`,
        `rustc-workarounds.md`, `trust-model.md`, the principles and threat
        model docs, or `ci/codex_review.py`) or any file the PR touches except
@@ -466,8 +466,7 @@ gate whenever the identity changes:
 ## Automated Gate 2 reviewers and skill boundaries
 
 Automated Gate 2 reviewers follow the
-[Code Review Rules](../AGENTS.md#code-review-rules) (mirrored verbatim in
-[`.gemini/styleguide.md`](../.gemini/styleguide.md)) and report within host
+[Code Review Rules](../AGENTS.md#code-review-rules) and report within host
 output and severity limits per
 [`change-review`](../skills/change-review/SKILL.md#report-within-the-hosts-constraints);
 these instructions never create a setting for unlimited findings or override a
@@ -490,10 +489,7 @@ retired; run `ci/codex_review.py` locally for read-only diagnostics instead.
 
 While [#28](https://github.com/google/anneal/issues/28) remains open:
 
-- Keep
-  [`.github/codex-review-ruleset.json`](../.github/codex-review-ruleset.json)
-  at `"enforcement": "disabled"` (retaining its original status context and
-  GitHub Actions App binding for future work).
+- Leave automated Codex-review ruleset enforcement disabled on GitHub.
 - Leave the active `google/anneal` branch rulesets enabled: `28448234`
   (**Main — human review**) and `28448236`
   (**Main — required checks & merge queue**).
@@ -591,11 +587,9 @@ locally with:
 python3 -B -m unittest discover -s ci -p 'test_codex_review.py' -v
 ```
 
-These tests use fake API data, make no GitHub changes, and include a deployment
-assertion requiring `.github/codex-review-ruleset.json` to remain disabled.
-Passing these tests does **not** by itself validate live GitHub ruleset
-enforcement or a reviewer's model-family honesty without an authenticated bot
-identity.
+These tests use fake API data and make no GitHub changes. Passing these tests
+does **not** by itself validate live GitHub ruleset enforcement or a
+reviewer's model-family honesty without an authenticated bot identity.
 
 Before enabling a dedicated Gate 2 ruleset and automated status publication:
 
@@ -605,8 +599,8 @@ Before enabling a dedicated Gate 2 ruleset and automated status publication:
    against the live GitHub integration before enabling enforcement.
 2. Deploy and validate the evaluator and provide a **recovery path that
    preserves review history** rather than deleting prior reviews.
-3. Reconcile the live GitHub ruleset with the checked-in ruleset template (and
-   update the disabled-template deployment test deliberately).
+3. Configure and reconcile the live GitHub ruleset for the required Gate 2
+   status context before enabling enforcement.
 
 Re-enabling enforcement without those checks would restore the unresolved
 failure modes.

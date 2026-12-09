@@ -218,8 +218,8 @@ witness-theorem type checks in `anneal-audit` for `Anneal.MirWp`—not as extra
 trust assumptions for per-crate soundness, because per-crate proofs discharge
 `CrateTheorem` or `UnitTheorem` (or `CrateTheoremV2` or `UnitTheoremV2`)
 directly in the Lean kernel.) Once Pass 2
-lands and the corresponding review-policy updates are adopted in `AGENTS.md`,
-`.gemini/styleguide.md`, and `skills/trust-review/SKILL.md`, the evolving
+lands and the corresponding review-policy updates are adopted in `AGENTS.md`
+and `skills/trust-review/SKILL.md`, the evolving
 execution rules of $M_{\text{anneal}}$ (`initState` and `evalStep`), the stable
 IR, the lowering passes, and all downstream proof tactics are planned to remain
 **outside the human-audited semantic assumptions** (a planned relaxation of the

@@ -152,7 +152,6 @@ class PrHygieneWorkflowCases:
                 "<!-- code-review-rules:end -->\n"
             )
             fx.write_file("repo/AGENTS.md", rules)
-            fx.write_file("repo/.gemini/styleguide.md", rules)
             fx.write_file("repo/THIRD_PARTY_NOTICES.md", "# Notices\n")
             base = fx.commit_all(root, "init")
             fx.write_file("repo/ci/new.py", "X = 1\n")

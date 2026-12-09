@@ -124,7 +124,7 @@ never proves defect absence or substitutes for CI or merge gates.
   `ci/`, `.github/`, pinned root manifests, lockfiles, packaged toolchain
   archives, governing docs (`META_PRINCIPLES.md`, `PRINCIPLES.md`,
   `THREAT_MODEL.md`, `docs/trust-model.md`), policy files (`AGENTS.md`,
-  `CLAUDE.md`, `.gemini/styleguide.md`, `skills/`, `docs/codex-review.md`,
+  `CLAUDE.md`, `skills/`, `docs/codex-review.md`,
   `docs/review-policy-design.md`, `docs/rustc-workarounds.md`,
   `experimental/README.md`), and editor or
   agent configs. Every PR's Review Receipt comment (or branch-only handoff) must

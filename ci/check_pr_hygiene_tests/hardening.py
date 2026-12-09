@@ -139,7 +139,6 @@ class HardeningCases:
     def test_crr_markers_on_one_line(self):
         one = "<!-- code-review-rules:begin --><!-- code-review-rules:end -->\n"
         self.write("AGENTS.md", HEADER_MD + one)
-        self.write(".gemini/styleguide.md", one)
         self.commit()
         self.assert_finding("code-review-rules-parity", "expected one",
                             base=None)

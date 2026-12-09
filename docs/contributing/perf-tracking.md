@@ -372,12 +372,10 @@ accurate memory telemetry down to small verifier tools.
 - **Hard Upper Ceilings (`max_value`):**
   - Deterministic artifact caps (`Trusted` / `Trusted.*` / `Anneal.*` public
     `.olean <= 3,145,728 B`, `TrustedBoundary.olean <= 25,165,824 B`,
-    per-module `TrustedBoundary.*` public `.olean <= 10,485,760 B` (`10 MiB`;
-    `warn_value` `9,437,184 B` in `ci/perf_budgets_v2.json`), per-module
-    `.olean.private <= 12,582,912 B`, bundled `.olean*` sum `<= 402,653,184 B`
-    (`384 MiB`),
-    compiled `cargo-anneal` / `anneal-rustc-capture` / `anneal-audit` binaries
-    `<= 33,554,432 B` each).
+    per-module `TrustedBoundary.*` public `.olean <= 10,485,760 B` (`10 MiB`),
+    per-module `.olean.private <= 12,582,912 B`, bundled `.olean*` sum
+    `<= 402,653,184 B` (`384 MiB`), compiled `cargo-anneal` /
+    `anneal-rustc-capture` / `anneal-audit` binaries `<= 33,554,432 B` each).
   - Catastrophic memory and timeout caps calibrated with wide runner headroom
     (per-module `lean -j1` `maxrss_kib <= 2,621,440 KiB` [`2.5 GiB`], per-module
     cold `lean -j1 <= 75,000 ms` below `installed_smoke`'s `120 s` child

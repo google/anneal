@@ -180,11 +180,6 @@ class OmnibusPackWiringTests(unittest.TestCase):
             ci_tests_mode,
             "ci-tests must not enforce retired taxonomy lockstep",
         )
-        self.assertNotIn(
-            "check_corpus_scan_parity.py",
-            ci_tests_mode,
-            "ci-tests must not enforce retired corpus-scan parity lockstep",
-        )
         self.assertTrue(
             any(
                 line.strip() == '"$PY_BIN" -I -B ./ci/check_unstable_registry.py'

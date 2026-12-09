@@ -500,7 +500,6 @@ Landing the new Pass 2 Lean directories (`trusted/correspondence/`,
 correspondence certification as a substitute for human semantic audit of
 `initState` and `evalStep` inside `trusted/lean/`—also requires lockstep
 updates to [`AGENTS.md`](../../AGENTS.md),
-[`.gemini/styleguide.md`](../../.gemini/styleguide.md),
 [`docs/trust-model.md`](../trust-model.md), and
 [`skills/trust-review/SKILL.md`](../../skills/trust-review/SKILL.md) so the
 repository code-review rules, trust model, and human review checklist cover

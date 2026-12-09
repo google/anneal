@@ -1610,8 +1610,8 @@ Introducing `vendor/lean-miri/` and (later) `correspondence/` into the
 repository—and later treating Pass 2 correspondence certification as a
 substitute for human semantic audit of `initState` and `evalStep` inside
 `trusted/lean/` (which otherwise remains governed by standard `trusted/lean/`
-semantic-review rules)—requires updating `AGENTS.md`, `.gemini/styleguide.md`,
-and `skills/trust-review/SKILL.md` in lockstep with `trusted/audit/` so
+semantic-review rules)—requires updating `AGENTS.md` and
+`skills/trust-review/SKILL.md` in lockstep with `trusted/audit/` so
 code-review and TCB rules reflect both the active Pass 2 roots and the exact
 boundary between human-audited definitions and Pass 2-certified step rules.
 
