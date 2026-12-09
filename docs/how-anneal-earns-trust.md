@@ -10,8 +10,8 @@ those terms. -->
 
 > "Extraordinary claims require extraordinary evidence." — Carl Sagan
 
-Anneal is a large codebase which aspires to be used in security-critical domains.
-***So why should you trust Anneal?***
+Anneal is a large codebase which aspires to be used in security-critical
+domains. ***So why should you trust Anneal?***
 
 A formal verifier makes a stronger claim than a test suite. A test suite says,
 "these particular inputs do not violate expectations." A verifier claims that
