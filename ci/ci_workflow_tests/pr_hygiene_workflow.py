@@ -84,6 +84,7 @@ class PrHygieneWorkflowCases:
             [s.get("if") for s in steps],
             [self.ON_PR, self.ON_PR,
              "${{ !cancelled() && " + self.ON_PR + " }}",
+             "${{ !cancelled() && " + self.ON_PR + " }}",
              self.ON_MERGE_GROUP],
         )
         checkout = steps[0]
@@ -293,3 +294,126 @@ class PrHygieneWorkflowCases:
                 self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
                 res = run(url)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_phase0_tripwire_diff_step_reads_event_data_from_env(self):
+        step = find_workflow_step(
+            self.workflow,
+            "pr-hygiene",
+            step_name="Run Phase-0 tripwire and Miri corpus diff checks",
+        )
+        self.assertNotIn("${{", step["run"])
+        self.assertEqual(step["env"], {
+            "PR_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+        })
+        self.assertIn("set -euo pipefail", step["run"])
+        self.assertIn("ci/check_phase0_tripwires.py", step["run"])
+        self.assertIn("--mode", step["run"])
+        self.assertIn("phase0-diff", step["run"])
+        self.assertIn("phase1-cleanup", step["run"])
+        self.assertIn("ci/run_miri_ub_oracle.py", step["run"])
+        self.assertIn("--check-monotonic-ids", step["run"])
+
+    def test_phase0_tripwire_diff_step_behavior(self):
+        step = find_workflow_step(
+            self.workflow,
+            "pr-hygiene",
+            step_name="Run Phase-0 tripwire and Miri corpus diff checks",
+        )
+        with WorkflowRepoFixture(prefix="anneal-phase0-diff-step-") as fx:
+            root = fx.init_repo("repo")
+            fx.write_bytes(
+                "repo/ci/check_phase0_tripwires.py",
+                (SOURCE / "check_phase0_tripwires.py").read_bytes(),
+            )
+            for py_file in (SOURCE / "tripwire_checker").glob("*.py"):
+                fx.write_bytes(
+                    f"repo/ci/tripwire_checker/{py_file.name}",
+                    py_file.read_bytes(),
+                )
+            fx.write_file(
+                "repo/Cargo.toml",
+                '[workspace]\nmembers = ["tests/rustc-capture"]\n',
+            )
+            fx.write_file(
+                "repo/tests/rustc-capture/Cargo.toml",
+                '[package]\nname = "rc-tests"\nversion = "0.1.0"\nedition = "2024"\n',
+            )
+            base_tw = (REPO_ROOT / "trusted/rustc-capture/src/tripwires.rs").read_text(
+                encoding="utf-8"
+            )
+            fx.write_file("repo/trusted/rustc-capture/src/tripwires.rs", base_tw)
+            fx.write_bytes(
+                "repo/tests/rustc-capture/tests/phase0_tripwires.rs",
+                (REPO_ROOT / "tests/rustc-capture/tests/phase0_tripwires.rs").read_bytes(),
+            )
+            base = fx.commit_all(root, "init")
+
+            def run_step(base_sha: str, head_sha: str):
+                env = os.environ.copy()
+                env.update(PR_BASE_SHA=base_sha, PR_HEAD_SHA=head_sha)
+                return fx.run_bash(step["run"], cwd=root, env=env)
+
+            # 1. Unrelated file edits skip phase0-diff cleanly.
+            fx.write_file("repo/docs/note.md", "hi\n")
+            unrelated = fx.commit_all(root, "docs edit")
+            res = run_step(base, unrelated)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            # 2. Infrastructure edit outside mutable fences skips phase0-diff.
+            fx.git(root, "checkout", "-q", base)
+            fx.write_file(
+                "repo/trusted/rustc-capture/src/tripwires.rs",
+                base_tw + "\n// infra comment\n",
+            )
+            infra = fx.commit_all(root, "infra edit")
+            res = run_step(base, infra)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            # 3. Valid Phase-0 containment passes; leaking an extra file fails.
+            fx.git(root, "checkout", "-q", base)
+            empty_slice = "pub(crate) const ACTIVE_PHASE0_TRIPWIRES: &[Phase0Tripwire] = &[];"
+            self.assertIn(empty_slice, base_tw)
+            tw_added = base_tw.replace(
+                empty_slice,
+                "pub(crate) const ACTIVE_PHASE0_TRIPWIRES: &[Phase0Tripwire] = &[\n"
+                "    PHASE0_TRIPWIRE!(\n"
+                '        bug_id: "DIFF-TEST-0123456789ab",\n'
+                '        issue: "https://github.com/google/anneal/issues/1",\n'
+                '        owner: "joshlf",\n'
+                '        added_date: "2026-12-09",\n'
+                '        scope: "test",\n'
+                '        rationale: "test containment",\n'
+                '        regression_test: "tests/rustc-capture/tests/phase0_test.rs::test_tripwire",\n'
+                "        activation: TripwireActivation::Always,\n"
+                "        predicate: |_body| false,\n"
+                "    ),\n"
+                "];",
+                1,
+            )
+            fx.write_file("repo/trusted/rustc-capture/src/tripwires.rs", tw_added)
+            fx.write_file(
+                "repo/tests/rustc-capture/tests/phase0_test.rs",
+                '#[test]\nfn test_tripwire() {\n    assert!("unsupported DIFF-TEST-0123456789ab".len() > 0);\n}\n',
+            )
+            phase0_ok = fx.commit_all(root, "add valid phase0 tripwire")
+            res = run_step(base, phase0_ok)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            fx.write_file("repo/docs/unrelated.md", "oops\n")
+            phase0_bad = fx.commit_all(root, "leak outside phase0 containment")
+            res = run_step(base, phase0_bad)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("phase0-diff forbids non-tripwire file edits", res.stderr)
+
+            # 4. Removing an active tripwire runs phase1-cleanup and enforces
+            # the flipped test.
+            fx.git(root, "checkout", "-q", phase0_ok)
+            fx.write_file("repo/trusted/rustc-capture/src/tripwires.rs", base_tw)
+            fx.write_file(
+                "repo/tests/rustc-capture/tests/phase0_test.rs",
+                "#[test]\nfn test_tripwire() {\n    assert!(true);\n}\n",
+            )
+            phase1_ok = fx.commit_all(root, "clean phase1 removal")
+            res = run_step(phase0_ok, phase1_ok)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

@@ -149,6 +149,8 @@ class CiCoreWorkflowCases:
             "anneal-sandbox-aarch64",
             "anneal-audit",
             "anneal-guard-mutation",
+            "anneal-guard-mutation-rust",
+            "anneal-soundness-smoke",
             "anneal-ws-test",
             "anneal-installed-smoke",
             "anneal-dogfood-full",
@@ -203,6 +205,8 @@ class CiCoreWorkflowCases:
             "anneal-ci-tests": "anneal-lean-lite",
             "anneal-audit": "anneal-audit-lite",
             "anneal-guard-mutation": "anneal-lean-lite",
+            "anneal-guard-mutation-rust": "anneal-tc",
+            "anneal-soundness-smoke": "anneal-tc",
             "anneal-ws-meta": "anneal-tc",
             "anneal-rustc-capture-ops": "anneal-tc",
             "anneal-ws-test": "anneal-tc",
@@ -464,6 +468,36 @@ class CiCoreWorkflowCases:
         self.assertEqual(
             checks_by_id["anneal-guard-mutation"]["matrix"]["shard"],
             ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
+        )
+        self.assertEqual(
+            checks_by_id["anneal-guard-mutation-rust"]["matrix"]["shard"],
+            ["1/4", "2/4", "3/4", "4/4"],
+        )
+        self.assertEqual(
+            checks_by_id["anneal-guard-mutation-rust"]["command"],
+            ["./ci/run_anneal_check.sh", "guard-mutation-rust"],
+        )
+        self.assertEqual(
+            checks_by_id["anneal-guard-mutation-rust"]["env"],
+            {"GUARD_SHARD_SPEC": "${matrix.shard}"},
+        )
+        self.assertEqual(
+            checks_by_id["anneal-soundness-smoke"]["matrix"]["shard"],
+            [
+                "redteam-proof-only-ub",
+                "redteam-proof-only-wrong-return",
+                "redteam-spec-preflight",
+                "redteam-theory-audit",
+                "audit-spec-dual-polar",
+            ],
+        )
+        self.assertEqual(
+            checks_by_id["anneal-soundness-smoke"]["command"],
+            ["./ci/run_anneal_check.sh", "soundness-smoke"],
+        )
+        self.assertEqual(
+            checks_by_id["anneal-soundness-smoke"]["env"],
+            {"SOUNDNESS_SMOKE_SHARD": "${matrix.shard}"},
         )
         self.assertEqual(
             checks_by_id["anneal-ws-meta"]["matrix"]["shard"],
@@ -1015,6 +1049,8 @@ class CiCoreWorkflowCases:
         for mode_header in (
             "sandbox)",
             "audit)",
+            "guard-mutation-rust)",
+            "soundness-smoke)",
             "ws-meta)",
             "rustc-capture-ops)",
             "ws-test)",

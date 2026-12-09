@@ -226,8 +226,18 @@ class OmnibusPackWiringTests(unittest.TestCase):
         # checks live exclusively in `ws-meta`.
         self.assertIn('parse_ws_test_shard_spec "$SHARD_SPEC"', ws_test)
         self.assertIn('WS_SHARD_KIND" == "heavy-diff"', ws_test)
+        self.assertIn("export ANNEAL_ITREE_REQUIRE_MIRI=1", ws_test)
         self.assertIn("ci/check_mir_differential.py", ws_test)
         self.assertIn('-E "not (${WS_HEAVY_ALL})"', ws_test)
+
+        guard_rust = case_branch(self.script_text, "guard-mutation-rust")
+        self.assertIn("--suite extract_guards", guard_rust)
+        self.assertIn("--rustc /opt/anneal-nix/build-rustc", guard_rust)
+
+        soundness_smoke = case_branch(self.script_text, "soundness-smoke")
+        self.assertIn("ci/redteam/harness.py", soundness_smoke)
+        self.assertIn("ci/audit_spec.py", soundness_smoke)
+        self.assertIn("DEFENDER_HELD_ANNEAL_FAIL_CLOSED", soundness_smoke)
 
         for cmd_fragment in (
             "--example regenerate_bundle",
@@ -1606,6 +1616,8 @@ class ModeTimeoutTests(unittest.TestCase):
         "installed-smoke": 2700,
         "dogfood-full": 2700,
         "guard-mutation": 2700,
+        "guard-mutation-rust": 2700,
+        "soundness-smoke": 2700,
         "clippy": 1800,
         "flake-eval": 1800,
         "ci-tests": 1800,

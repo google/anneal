@@ -110,6 +110,110 @@ jobs:
             args+=(--skip-commit-messages)
           fi
           python3 -I -B ci/check_pr_hygiene.py "${args[@]}"
+      - name: Run Phase-0 tripwire and Miri corpus diff checks
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          merge_base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")"
+          changed_files="$(git diff --name-only "$merge_base" "$PR_HEAD_SHA")"
+          if grep -q '^tests/corpora/miri_ub/' <<< "$changed_files"; then
+            python3 -I -B ci/run_miri_ub_oracle.py \
+              --check-monotonic-ids "$merge_base"
+          fi
+          python3 -I -B - "$merge_base" "$PR_HEAD_SHA" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          merge_base, head_sha = sys.argv[1], sys.argv[2]
+          tripwires_rel = "trusted/rustc-capture/src/tripwires.rs"
+          start_marker = "// === PHASE 0 MUTABLE REGISTRY START ==="
+          end_marker = "// === PHASE 0 MUTABLE REGISTRY END ==="
+
+          def git_show(rev: str, path: str) -> str:
+              proc = subprocess.run(
+                  ["git", "show", f"{rev}:{path}"],
+                  capture_output=True,
+                  text=True,
+              )
+              return proc.stdout if proc.returncode == 0 else ""
+
+          def mutable_slice(text: str) -> str:
+              if start_marker in text and end_marker in text:
+                  return text.split(start_marker, 1)[1].split(end_marker, 1)[0]
+              return ""
+
+          def active_ids(rev: str) -> set[str]:
+              proc = subprocess.run(
+                  [
+                      sys.executable, "-I", "-B",
+                      "ci/check_phase0_tripwires.py",
+                      "--mode", "tree", "--head", rev, "--json",
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              if proc.returncode != 0:
+                  sys.stderr.write(proc.stderr)
+                  sys.stdout.write(proc.stdout)
+                  raise SystemExit(proc.returncode)
+              return set(json.loads(proc.stdout)["active_production_tripwires"])
+
+          diff_proc = subprocess.run(
+              ["git", "diff", "--name-only", merge_base, head_sha],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          changed = [p for p in diff_proc.stdout.splitlines() if p]
+          touches_trusted = any(
+              p == tripwires_rel
+              or p.startswith("trusted/lean/Trusted/MirSemantics/")
+              for p in changed
+          )
+          if not touches_trusted:
+              raise SystemExit(0)
+
+          base_ids = active_ids(merge_base)
+          head_ids = active_ids(head_sha)
+          added = sorted(head_ids - base_ids)
+          removed = sorted(base_ids - head_ids)
+          fence_changed = (
+              tripwires_rel in changed
+              and mutable_slice(git_show(merge_base, tripwires_rel))
+              != mutable_slice(git_show(head_sha, tripwires_rel))
+          )
+
+          if removed:
+              cmd = [
+                  sys.executable, "-I", "-B",
+                  "ci/check_phase0_tripwires.py",
+                  "--mode", "phase1-cleanup",
+                  "--base", merge_base,
+                  "--head", head_sha,
+              ]
+              for bug_id in removed:
+                  cmd.extend(["--resolved-bug", bug_id])
+              raise SystemExit(subprocess.run(cmd).returncode)
+
+          if added or fence_changed:
+              cmd = [
+                  sys.executable, "-I", "-B",
+                  "ci/check_phase0_tripwires.py",
+                  "--mode", "phase0-diff",
+                  "--base", merge_base,
+                  "--head", head_sha,
+              ]
+              if tripwires_rel not in changed and any(
+                  p.startswith("trusted/lean/Trusted/MirSemantics/")
+                  for p in changed
+              ):
+                  cmd.append("--allow-runtime-semantics-fallback")
+              raise SystemExit(subprocess.run(cmd).returncode)
+          PY
       - name: Skip PR hygiene on merge groups
         if: github.event_name == 'merge_group'
         run: |

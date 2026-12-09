@@ -827,6 +827,88 @@ env = { GUARD_SHARD_SPEC = "${matrix.shard}" }
 matrix = { shard = ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"] }
 
 [[checks]]
+id = "anneal-guard-mutation-rust"
+image = "anneal-tc"
+sandbox = "nested_bwrap"
+runner = "ubuntu-24.04"
+events = ["merge_group", "push"]
+inputs = [
+  { kind = "glob", include = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "flake.nix",
+    "flake.lock",
+    "trusted/root-manifest.sha256",
+    "ci/run_anneal_check.sh",
+    "ci/check_guard_mutation.py",
+    "ci/guard_mutation/**",
+    "ci/fixtures/guard_mutation/**",
+    "trusted/lean/**",
+    "trusted/audit/SpecPreflight.lean",
+    "trusted/audit/TrustedBoundary.lean",
+    "trusted/audit/TrustedBoundary/**",
+    "trusted/rustc-capture/**",
+    "trusted/*/Cargo.toml",
+    "trusted/*/build.rs",
+    "trusted/*/src/lib.rs",
+    "trusted/*/src/main.rs",
+    "trusted/*/examples/**",
+    "tests/*/Cargo.toml",
+    "tests/*/build.rs",
+    "tests/*/src/lib.rs",
+    "tests/*/src/bin/**",
+  ], exclude = [
+    "target/**",
+  ] },
+  { kind = "glob", include = [
+    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
+  ] },
+]
+command = ["./ci/run_anneal_check.sh", "guard-mutation-rust"]
+env = { GUARD_SHARD_SPEC = "${matrix.shard}" }
+matrix = { shard = ["1/4", "2/4", "3/4", "4/4"] }
+
+[[checks]]
+id = "anneal-soundness-smoke"
+image = "anneal-tc"
+sandbox = "nested_bwrap"
+runner = "ubuntu-24.04"
+events = ["merge_group", "push"]
+inputs = [
+  { kind = "glob", include = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "flake.nix",
+    "flake.lock",
+    "trusted/**",
+    "theory/**",
+    "tests/*/Cargo.toml",
+    "tests/*/build.rs",
+    "tests/*/src/lib.rs",
+    "tests/*/src/bin/**",
+    "ci/run_anneal_check.sh",
+    "ci/anneal_ci_lib.py",
+    "ci/workflow_yaml.py",
+    "ci/audit_spec.py",
+    "ci/redteam/**",
+  ], exclude = [
+    "target/**",
+  ] },
+  { kind = "glob", include = [
+    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
+  ] },
+]
+command = ["./ci/run_anneal_check.sh", "soundness-smoke"]
+env = { SOUNDNESS_SMOKE_SHARD = "${matrix.shard}" }
+matrix = { shard = [
+  "redteam-proof-only-ub",
+  "redteam-proof-only-wrong-return",
+  "redteam-spec-preflight",
+  "redteam-theory-audit",
+  "audit-spec-dual-polar",
+] }
+
+[[checks]]
 id = "anneal-ws-meta"
 image = "anneal-tc"
 sandbox = "nested_bwrap"

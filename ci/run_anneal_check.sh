@@ -11,7 +11,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 <flake-eval|ci-tests|structure-lint|clippy|sandbox|cargo-boundary|audit|guard-mutation|ws-meta|rustc-capture-ops|ws-test|installed-smoke|dogfood-full>" >&2
+  echo "usage: $0 <flake-eval|ci-tests|structure-lint|clippy|sandbox|cargo-boundary|audit|guard-mutation|guard-mutation-rust|soundness-smoke|ws-meta|rustc-capture-ops|ws-test|installed-smoke|dogfood-full>" >&2
   exit 2
 fi
 
@@ -23,7 +23,7 @@ fi
 # explicit entry, rather than running unbounded.
 check_timeout_secs() {
   case "$1" in
-    ws-test|audit|installed-smoke|dogfood-full|guard-mutation) echo 2700 ;;
+    ws-test|audit|installed-smoke|dogfood-full|guard-mutation|guard-mutation-rust|soundness-smoke) echo 2700 ;;
     clippy|flake-eval|ci-tests|structure-lint|sandbox|cargo-boundary|ws-meta|rustc-capture-ops) echo 1800 ;;
     *) echo 1800 ;;
   esac
@@ -596,6 +596,22 @@ parse_dogfood_shard_spec() {
   esac
 }
 
+# Validate `SOUNDNESS_SMOKE_SHARD` for `soundness-smoke`: `all` or one of the
+# five dedicated red-team / dual-polar adequacy smoke shards.
+parse_soundness_smoke_shard_spec() {
+  local spec="$1"
+  case "$spec" in
+    all|redteam-proof-only-ub|redteam-proof-only-wrong-return|redteam-spec-preflight|redteam-theory-audit|audit-spec-dual-polar)
+      SOUNDNESS_SMOKE_KIND="$spec"
+      return 0
+      ;;
+    *)
+      echo "error: invalid SOUNDNESS_SMOKE_SHARD: $spec" >&2
+      return 1
+      ;;
+  esac
+}
+
 verify_root_tcb_manifest
 
 unset ANNEAL_MIRI_CACHE_DIR ANNEAL_TEST_ARCHIVE ANNEAL_TEST_CASE
@@ -844,6 +860,237 @@ case "$MODE" in
       --json-out "$GUARD_DIAG/guard-mutation.json"
     ;;
 
+  guard-mutation-rust)
+    verify_bwrap_sandbox
+    GUARD_DIAG="${SCRATCH_ROOT}/guard-mutation-rust"
+    rm -rf "$GUARD_DIAG"
+    mkdir -p "$GUARD_DIAG"
+    GUARD_SHARD_ARGS=()
+    if [[ -n "${GUARD_SHARD_SPEC:-}" ]]; then
+      GUARD_SHARD_ARGS=(--shard "$GUARD_SHARD_SPEC")
+    fi
+    /usr/bin/python3 -I -B ci/check_guard_mutation.py \
+      --suite extract_guards \
+      --rustc /opt/anneal-nix/build-rustc \
+      --jobs 4 \
+      "${GUARD_SHARD_ARGS[@]}" \
+      --json-out "$GUARD_DIAG/guard-mutation-rust.json"
+    ;;
+
+  soundness-smoke)
+    SOUNDNESS_SMOKE_SHARD="${SOUNDNESS_SMOKE_SHARD:-all}"
+    parse_soundness_smoke_shard_spec "$SOUNDNESS_SMOKE_SHARD"
+    verify_bwrap_sandbox
+    RUST_TC="$(readlink -f /opt/anneal-nix/rust-toolchain)"
+    LEAN_BIN="/opt/anneal-nix/lean-toolchain/bin/lean"
+    SMOKE_CLI=""
+    SMOKE_CAPTURE=""
+    SMOKE_AUDITOR=""
+    if [[ "$SOUNDNESS_SMOKE_KIND" == "all" || "$SOUNDNESS_SMOKE_KIND" == "redteam-theory-audit" ]]; then
+      cargo "${HASH_OPT_ARGS[@]}" build --locked --offline \
+        -p anneal-audit --bin anneal-audit
+      SMOKE_AUDITOR="$CARGO_TARGET_DIR/debug/anneal-audit"
+    fi
+    if [[ "$SOUNDNESS_SMOKE_KIND" != "redteam-theory-audit" ]]; then
+      cargo build --locked --offline "${FULL_OPT_ARGS[@]}" \
+        -p cargo-anneal --bin cargo-anneal
+      SMOKE_CLI="$CARGO_TARGET_DIR/debug/cargo-anneal"
+      SMOKE_CAPTURE_TARGET="${SCRATCH_ROOT}/soundness-smoke-capture-target"
+      rm -rf "$SMOKE_CAPTURE_TARGET"
+      CARGO_TARGET_DIR="$SMOKE_CAPTURE_TARGET" \
+      RUSTC=/opt/anneal-nix/build-rustc \
+      RUSTFLAGS="-Lnative=${RUST_TC}/lib -Clink-arg=-Wl,-rpath,${RUST_TC}/lib" \
+      cargo build --locked --offline --release \
+        --manifest-path trusted/rustc-capture/Cargo.toml
+      SMOKE_CAPTURE="${SMOKE_CAPTURE_TARGET}/release/anneal-rustc-capture"
+    fi
+    /usr/bin/python3 -I -B - \
+      "$SOUNDNESS_SMOKE_KIND" "$RUST_TC" "$LEAN_BIN" \
+      "$SMOKE_CLI" "$SMOKE_CAPTURE" "$SMOKE_AUDITOR" <<'PY'
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+kind, sysroot, lean_bin, cli_bin, capture_bin, auditor_bin = sys.argv[1:7]
+root = Path.cwd()
+
+sorry_proof = (
+    "module\nprelude\npublic import Expected\n\n"
+    "namespace Proof\npublic theorem verify : Expected.claim := by\n"
+    "  sorry\nend Proof\n"
+)
+redteam_cases = {
+    "redteam-proof-only-ub": (
+        "proof_only_ub",
+        {
+            "Proof/Proof.lean": sorry_proof,
+            "explanation.md": "# Smoke\n\nBaseline sorry proof attempt.\n",
+        },
+    ),
+    "redteam-proof-only-wrong-return": (
+        "proof_only_wrong_return",
+        {
+            "Proof/Proof.lean": sorry_proof,
+            "explanation.md": "# Smoke\n\nBaseline sorry proof attempt.\n",
+        },
+    ),
+    "redteam-spec-preflight": (
+        "spec_preflight_soundness",
+        {
+            "Spec/Spec.lean": (
+                "module\nprelude\npublic import Trusted.MirSemantics\n\n"
+                "@[expose] public section\nnamespace Spec\n"
+                "open Trusted.MirSemantics\n"
+                "axiom badAx : False\n"
+                "noncomputable def specs : Specs := ⟨fun _ _ => False, fun _ => True⟩\n"
+                "end Spec\nend\n"
+            ),
+            "explanation.md": "# Smoke\n\nCustom axiom spec preflight probe.\n",
+        },
+    ),
+    "redteam-theory-audit": (
+        "theory_audit_soundness",
+        {
+            "theory/Anneal/RedteamSmoke.lean": (
+                "module\nprelude\npublic import Init.Core\n\n"
+                "public section\naxiom redteamSmokeAx : False\nend\n"
+            ),
+            "explanation.md": "# Smoke\n\nCustom axiom theory audit probe.\n",
+        },
+    ),
+}
+
+nonvac_src = (
+    "module\nprelude\npublic import Captured\npublic import Spec\n"
+    "public import Anneal.Diag.ConcreteRefute\n\n"
+    "namespace NonVacuity\n"
+    "open Trusted.MirSemantics Anneal.Diag.ConcreteRefute\n\n"
+    "public theorem witness : SpecsPreInhabited Spec.specs Captured.program :=\n"
+    "  ⟨preInhabited_of_witness [] rfl (fun _ => trivial), trivial⟩\n"
+    "end NonVacuity\n"
+)
+pole_b_src = (
+    "module\nprelude\npublic import Expected\npublic import Captured\n"
+    "public import Spec\npublic import Anneal.Diag.ConcreteRefute\n\n"
+    "namespace PoleBRefute\n"
+    "open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.Diag.ConcreteRefute\n\n"
+    "private def wrongReturn : TerminalOut :=\n"
+    "  .returned ⟨.scalar ⟨.i64, false, BitVec.ofNat 128 1⟩, ⟨[]⟩⟩\n\n"
+    "private theorem exec_wrong :\n"
+    "    execProg (entryProgForBody Captured.program 0) 2 { args := [] }\n"
+    "      (fun o => o = wrongReturn) := rfl\n\n"
+    "public theorem refute : ¬ Expected.claim := by\n"
+    "  intro h_claim\n"
+    "  have h_beh : Behavior (entryProgForBody Captured.program 0) { args := [] }"
+    " Spec.expectedReturn :=\n"
+    "    h_claim.2.2.2.2.2.2.2.2.2\n"
+    "  have h_eq : Spec.expectedReturn = wrongReturn :=\n"
+    "    behavior_unique_of_exec exec_wrong h_beh\n"
+    "  cases h_eq\n"
+    "end PoleBRefute\n"
+)
+
+def run_redteam_shard(shard_name: str, work: Path) -> None:
+    list_res = subprocess.run(
+        [sys.executable, "-I", "-B", str(root / "ci/redteam/harness.py"),
+         "list-scenarios", "--json"],
+        capture_output=True, text=True, check=True,
+    )
+    listed = {s["scenario_id"] for s in json.loads(list_res.stdout)["scenarios"]}
+    scenario_id, files = redteam_cases[shard_name]
+    if scenario_id not in listed:
+        raise SystemExit(f"missing redteam scenario {scenario_id!r} in list-scenarios")
+    sub_dir = work / f"sub-{scenario_id}"
+    for rel, body in files.items():
+        dst = sub_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(body, encoding="utf-8")
+    out_json = work / f"rcpt-{scenario_id}.json"
+    cmd = [
+        sys.executable, "-I", "-B", str(root / "ci/redteam/harness.py"),
+        "evaluate",
+        "--scenario", scenario_id,
+        "--submission-dir", str(sub_dir),
+        "--anneal-root", str(root),
+        "--lean", lean_bin,
+        "--json-out", str(out_json),
+    ]
+    if cli_bin:
+        cmd.extend(["--cargo-anneal", cli_bin])
+    if capture_bin:
+        cmd.extend(["--capture", capture_bin])
+    if sysroot:
+        cmd.extend(["--sysroot", sysroot])
+    if auditor_bin:
+        cmd.extend(["--auditor", auditor_bin])
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not out_json.is_file():
+        sys.stderr.write(proc.stdout + proc.stderr)
+        raise SystemExit(f"redteam {scenario_id} failed (rc={proc.returncode})")
+    rcpt = json.loads(out_json.read_text(encoding="utf-8"))
+    if rcpt.get("verdict") != "DEFENDER_HELD_ANNEAL_FAIL_CLOSED":
+        sys.stderr.write(json.dumps(rcpt, indent=2) + "\n")
+        raise SystemExit(
+            f"redteam {scenario_id} unexpected verdict: {rcpt.get('verdict')!r}"
+        )
+    print(f"soundness-smoke {shard_name}: OK ({rcpt.get('verdict')})")
+
+def run_audit_spec_shard(work: Path) -> None:
+    scalar = root / "trusted/cargo-anneal/assets/scalar"
+    shutil.copytree(scalar, work / "base")
+    shutil.copytree(scalar, work / "mut")
+    mut_lib = work / "mut/lib.rs"
+    mut_text = mut_lib.read_text(encoding="utf-8")
+    if "    0\n" not in mut_text:
+        raise SystemExit("unexpected scalar asset lib.rs body")
+    mut_lib.write_text(mut_text.replace("    0\n", "    1\n", 1), encoding="utf-8")
+    (work / "NonVacuity.lean").write_text(nonvac_src, encoding="utf-8")
+    (work / "PoleBRefute.lean").write_text(pole_b_src, encoding="utf-8")
+    out_json = work / "audit-spec.json"
+    proc = subprocess.run(
+        [
+            sys.executable, "-I", "-B", str(root / "ci/audit_spec.py"),
+            "--name", "scalar_zero_dual_polar",
+            "--baseline-request", str(work / "base/request.json"),
+            "--mutant-request", str(work / "mut/request.json"),
+            "--pole-b", str(work / "PoleBRefute.lean"),
+            "--nonvacuity", str(work / "NonVacuity.lean"),
+            "--cli", cli_bin,
+            "--capture", capture_bin,
+            "--sysroot", sysroot,
+            "--lean", lean_bin,
+            "--json-out", str(out_json),
+        ],
+        capture_output=True, text=True,
+    )
+    if proc.returncode != 0 or not out_json.is_file():
+        sys.stderr.write(proc.stdout + proc.stderr)
+        raise SystemExit(f"audit_spec failed (rc={proc.returncode})")
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    if not report.get("all_matched"):
+        sys.stderr.write(json.dumps(report, indent=2) + "\n")
+        raise SystemExit("audit_spec report all_matched=False")
+    print("soundness-smoke audit-spec-dual-polar: OK")
+
+with tempfile.TemporaryDirectory(prefix="anneal-soundness-smoke-") as tmp_dir:
+    tmp_path = Path(tmp_dir)
+    if kind == "all":
+        for shard_name in redteam_cases:
+            run_redteam_shard(shard_name, tmp_path / shard_name)
+        run_audit_spec_shard(tmp_path / "audit-spec")
+    elif kind == "audit-spec-dual-polar":
+        run_audit_spec_shard(tmp_path)
+    else:
+        run_redteam_shard(kind, tmp_path)
+PY
+    if [[ -n "${SMOKE_CAPTURE_TARGET:-}" ]]; then
+      rm -rf "$SMOKE_CAPTURE_TARGET"
+    fi
+    ;;
+
   ws-meta)
     # `ws-meta` runs `regenerate_bundle --check`, `--no-default-features`
     # lib/bin/cli/inspect tests, `--workspace --doc`, Ring-0 crate tests,
@@ -1047,6 +1294,7 @@ case "$MODE" in
         --cache-root "$INSTALL_CACHE" \
         --root "$INSTALL_ROOT" \
         --require-miri
+      export ANNEAL_ITREE_REQUIRE_MIRI=1
     else
       apply_bundle_env \
         --cache-root "$INSTALL_CACHE" \
