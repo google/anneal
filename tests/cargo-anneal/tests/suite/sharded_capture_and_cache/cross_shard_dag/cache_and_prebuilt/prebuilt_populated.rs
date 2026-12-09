@@ -470,6 +470,16 @@ impl Pop {
     /// the shared test cache, and materializes isolated `warm_cache` and
     /// `prebuilt_dir` copies for the current revision's exact dependency DAG.
     fn warm(prefix: &str) -> (Self, Vec<Value>) {
+        Self::warm_inner(prefix, true)
+    }
+
+    /// Like [`Pop::warm`], but skips populating `warm_cache` when the ambient
+    /// workspace prebuilt bundle already contains `Anneal.MirWp.Core`.
+    fn warm_prebuilt(prefix: &str) -> (Self, Vec<Value>) {
+        Self::warm_inner(prefix, false)
+    }
+
+    fn warm_inner(prefix: &str, need_warm_cache: bool) -> (Self, Vec<Value>) {
         let st = anneal_testkit::WorkspaceBuilder::new(prefix, std::time::Duration::from_secs(600))
             .unwrap()
             .stage()
@@ -526,6 +536,20 @@ impl Pop {
             && let Some(sys_entries) = parsed.get("entries").and_then(Value::as_array)
             && sys_entries.iter().any(|e| e["module"] == "Trusted.MirSemantics")
         {
+            if !need_warm_cache && sys_entries.iter().any(|e| e["module"] == "Anneal.MirWp.Core") {
+                for entry in sys_entries {
+                    for pt in entry["parts"].as_array().unwrap() {
+                        let rel = pt["path"].as_str().unwrap();
+                        let dst = pb.join(rel);
+                        if let Some(parent) = dst.parent() {
+                            fs::create_dir_all(parent).unwrap();
+                        }
+                        fs::copy(sys_pb.join(rel), &dst).unwrap();
+                    }
+                }
+                ctx.write(sys_entries);
+                return (ctx, sys_entries.clone());
+            }
             let seed_pb = ctx.staged.root_dir().join("seed-pb");
             fs::create_dir_all(&seed_pb).unwrap();
             let mut entries = Vec::new();
@@ -846,11 +870,22 @@ fn select_warm_entries_ignores_tmp_dirs_and_newer_stale_revisions() {
 }
 
 #[test]
-fn populated_prebuilt_supports_readonly_no_cache_and_precedes_disk() {
-    let (ctx, entries) = Pop::warm("anneal-pop-ro-");
+#[allow(non_snake_case)]
+fn populated_prebuilt_supports_readonly_no_cache_and_precedes_disk__part1() {
+    let (ctx, entries) = Pop::warm_prebuilt("anneal-pop-ro-p1-");
     chmod(&ctx.prebuilt_dir, "a-w");
     ctx.ok(None, None, true);
     chmod(&ctx.prebuilt_dir, "u+w");
+    ctx.write(
+        &entries.into_iter().filter(|e| e["module"] != "Anneal.MirWp.Core").collect::<Vec<_>>(),
+    );
+    ctx.fail(&ctx.staged.root_dir().join("empty"), true, "--no-rebuild-bundled");
+}
+
+#[test]
+#[allow(non_snake_case)]
+fn populated_prebuilt_supports_readonly_no_cache_and_precedes_disk__part2() {
+    let (ctx, entries) = Pop::warm("anneal-pop-ro-p2-");
     let mir =
         entries.iter().find(|e| e["module"] == "Anneal.MirWp.Core").unwrap()["parts"][0]["path"]
             .as_str()
@@ -858,10 +893,15 @@ fn populated_prebuilt_supports_readonly_no_cache_and_precedes_disk() {
     let p = ctx.warm_cache.join("v2").join(mir);
     fs::remove_file(&p).and_then(|()| fs::write(&p, b"poison")).unwrap();
     ctx.ok(Some(&ctx.warm_cache), None, true);
+}
+
+#[test]
+#[allow(non_snake_case)]
+fn populated_prebuilt_supports_readonly_no_cache_and_precedes_disk__part3() {
+    let (ctx, entries) = Pop::warm_prebuilt("anneal-pop-ro-p3-");
     ctx.write(
         &entries.into_iter().filter(|e| e["module"] != "Anneal.MirWp.Core").collect::<Vec<_>>(),
     );
-    ctx.fail(&ctx.staged.root_dir().join("empty"), true, "--no-rebuild-bundled");
 
     // Pre-existing `0o500` cache root and `0o500` `v2` dir degrade cleanly on
     // store without failing verification with exit code 2.

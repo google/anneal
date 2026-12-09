@@ -110,25 +110,30 @@ fn verifies_under_hostile_environment_and_cargo_configs() {
 
     let clean_cache = staged.root_dir().join("clean-xdg-cache");
     fs::create_dir_all(&clean_cache).unwrap();
-    let inv = with_host_cargo_env(
-        &staged,
-        verify_invocation(&[
-            OsStr::new("--manifest-path"),
-            manifest.as_os_str(),
-            OsStr::new("--proof-dir"),
-            lean_dir.as_os_str(),
-        ]),
-    )
-    .env("XDG_CACHE_HOME", &clean_cache)
-    .env("RUSTC", "/nonexistent/rustc")
-    .env("RUSTC_WRAPPER", "/nonexistent/wrapper")
-    .env("RUSTC_WORKSPACE_WRAPPER", "/nonexistent/ws-wrapper")
-    .env("RUSTFLAGS", "--cfg=hostile")
-    .env("CARGO_ENCODED_RUSTFLAGS", "--cfg=hostile")
-    .env("RUSTC_LOG", "debug")
-    .env("LD_LIBRARY_PATH", &evil_lib)
-    .env("LEAN_PATH", work)
-    .env("CARGO_TARGET_DIR", "/nonexistent/target");
+    // Setting `XDG_CACHE_HOME` disables `run_verify_inv`'s automatic
+    // `--prebuilt-dir` injection, so forward the workspace prebuilt bundle
+    // explicitly to preserve clean cache isolation without cold-compiling
+    // bundled `.olean`s.
+    let mut inv_args = vec![
+        OsStr::new("--manifest-path"),
+        manifest.as_os_str(),
+        OsStr::new("--proof-dir"),
+        lean_dir.as_os_str(),
+    ];
+    if let Some(pb) = crate::helpers::workspace_tools().prebuilt_dir.as_deref() {
+        inv_args.extend([OsStr::new("--prebuilt-dir"), pb.as_os_str()]);
+    }
+    let inv = with_host_cargo_env(&staged, verify_invocation(&inv_args))
+        .env("XDG_CACHE_HOME", &clean_cache)
+        .env("RUSTC", "/nonexistent/rustc")
+        .env("RUSTC_WRAPPER", "/nonexistent/wrapper")
+        .env("RUSTC_WORKSPACE_WRAPPER", "/nonexistent/ws-wrapper")
+        .env("RUSTFLAGS", "--cfg=hostile")
+        .env("CARGO_ENCODED_RUSTFLAGS", "--cfg=hostile")
+        .env("RUSTC_LOG", "debug")
+        .env("LD_LIBRARY_PATH", &evil_lib)
+        .env("LEAN_PATH", work)
+        .env("CARGO_TARGET_DIR", "/nonexistent/target");
 
     let res = run_verify_inv(&staged, &inv);
     let ok = expect_verified(&res, "crate_verified", true);

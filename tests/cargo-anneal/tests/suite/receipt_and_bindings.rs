@@ -666,52 +666,71 @@ fn unsafe_contracts_remain_bound_to_function_identities() {
     expect_failed(&swapped_run, 1, "proof_failed", Some("audit"), "Proof.lean");
 }
 
-#[test]
-fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
-    let staged = new_workspace("anneal-rustc-mode-").stage().unwrap();
-    let work = staged.work_dir();
-    let cas = work.join("cas");
-    fs::create_dir(&cas).unwrap();
-    fs::write(cas.join("scalar_lib.rs"), format!("pub mod helper;\n{SCALAR_SOURCE}")).unwrap();
-    fs::write(cas.join("helper_phys.rs"), "pub fn unused() -> u64 { 1 }\n").unwrap();
-    fs::write(
-        cas.join("scalar_spec.lean"),
-        SCALAR_SPEC
-            .replace("namespace Spec", "namespace Contract")
-            .replace("end Spec", "end Contract"),
-    )
-    .unwrap();
-    fs::write(
-        cas.join("scalar_proof.lean"),
-        SCALAR_PROOF
-            .replace("Spec.expectedReturn", "Contract.expectedReturn")
-            .replace("Spec.returnsZero", "Contract.returnsZero")
-            .replace("namespace Proof", "namespace Spec.Helper")
-            .replace("end Proof", "end Spec.Helper")
-            .replace("theorem verify :", "theorem custom_verify :"),
-    )
-    .unwrap();
+const RUSTC_MODE_CUSTOM_THM: Option<&str> = Some("Spec.Helper:Spec.Helper.custom_verify");
 
-    let runfiles = work.join("runfiles/pkg/src");
-    fs::create_dir_all(&runfiles).unwrap();
-    symlink(cas.join("scalar_lib.rs"), runfiles.join("lib.rs")).unwrap();
-    symlink(cas.join("helper_phys.rs"), runfiles.join("helper.rs")).unwrap();
-    symlink(cas.join("scalar_spec.lean"), runfiles.join("Contract.lean")).unwrap();
-    symlink(cas.join("scalar_proof.lean"), runfiles.join("Spec.Helper.lean")).unwrap();
+struct RustcModeFixture {
+    staged: anneal_testkit::StagedWorkspace,
+    cas: PathBuf,
+    runfiles: PathBuf,
+    lib_rs: PathBuf,
+    helper_rs: PathBuf,
+    contract_arg: String,
+    helper_arg: String,
+    olean_cache: Option<SharedOleanCache>,
+}
 
-    let lib_rs = runfiles.join("lib.rs");
-    let helper_rs = runfiles.join("helper.rs");
-    let contract_arg = format!("Contract={}", runfiles.join("Contract.lean").display());
-    let helper_arg = format!("Spec.Helper={}", runfiles.join("Spec.Helper.lean").display());
-    // Share the persistent test `.olean` cache and workspace prebuilt bundle
-    // across the 11 sequential `verify` invocations so repeated pinned and
-    // `--allow-unpinned-lean` runs do not cold-compile bundled `Trusted.*` /
-    // `Anneal.*` / inspector modules from scratch on every call.
-    let olean_cache = SharedOleanCache::shared().ok();
-    let prebuilt_dir = workspace_tools().prebuilt_dir.as_deref();
-    let run_cached = |args: &[&str]| {
+impl RustcModeFixture {
+    fn new(prefix: &str) -> Self {
+        let staged = new_workspace(prefix).stage().unwrap();
+        let work = staged.work_dir();
+        let cas = work.join("cas");
+        fs::create_dir(&cas).unwrap();
+        fs::write(cas.join("scalar_lib.rs"), format!("pub mod helper;\n{SCALAR_SOURCE}")).unwrap();
+        fs::write(cas.join("helper_phys.rs"), "pub fn unused() -> u64 { 1 }\n").unwrap();
+        fs::write(
+            cas.join("scalar_spec.lean"),
+            SCALAR_SPEC
+                .replace("namespace Spec", "namespace Contract")
+                .replace("end Spec", "end Contract"),
+        )
+        .unwrap();
+        fs::write(
+            cas.join("scalar_proof.lean"),
+            SCALAR_PROOF
+                .replace("Spec.expectedReturn", "Contract.expectedReturn")
+                .replace("Spec.returnsZero", "Contract.returnsZero")
+                .replace("namespace Proof", "namespace Spec.Helper")
+                .replace("end Proof", "end Spec.Helper")
+                .replace("theorem verify :", "theorem custom_verify :"),
+        )
+        .unwrap();
+
+        let runfiles = work.join("runfiles/pkg/src");
+        fs::create_dir_all(&runfiles).unwrap();
+        symlink(cas.join("scalar_lib.rs"), runfiles.join("lib.rs")).unwrap();
+        symlink(cas.join("helper_phys.rs"), runfiles.join("helper.rs")).unwrap();
+        symlink(cas.join("scalar_spec.lean"), runfiles.join("Contract.lean")).unwrap();
+        symlink(cas.join("scalar_proof.lean"), runfiles.join("Spec.Helper.lean")).unwrap();
+
+        let lib_rs = runfiles.join("lib.rs");
+        let helper_rs = runfiles.join("helper.rs");
+        let contract_arg = format!("Contract={}", runfiles.join("Contract.lean").display());
+        let helper_arg = format!("Spec.Helper={}", runfiles.join("Spec.Helper.lean").display());
+        // Share the persistent test `.olean` cache and workspace prebuilt
+        // bundle across sequential `verify` invocations so repeated pinned and
+        // `--allow-unpinned-lean` runs do not cold-compile bundled `Trusted.*`
+        // / `Anneal.*` / inspector modules from scratch on every call.
+        let olean_cache = SharedOleanCache::shared().ok();
+        Self { staged, cas, runfiles, lib_rs, helper_rs, contract_arg, helper_arg, olean_cache }
+    }
+
+    fn run_cached(
+        &self,
+        args: &[&str],
+    ) -> anneal_testkit::ExecutedRun<anneal_testkit::VerifyReceipt> {
+        let prebuilt_dir = workspace_tools().prebuilt_dir.as_deref();
         let mut os_args: Vec<&OsStr> = Vec::with_capacity(args.len() + 4);
-        if let Some(cache) = &olean_cache {
+        if let Some(cache) = &self.olean_cache {
             os_args.push(OsStr::new("--olean-cache-dir"));
             os_args.push(cache.olean_cache_dir().as_os_str());
         }
@@ -722,19 +741,26 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
             os_args.push(pb.as_os_str());
         }
         os_args.extend(args.iter().map(OsStr::new));
-        run_verify_inv(&staged, &verify_invocation(&os_args))
-    };
-    let run_rustc = |leading: &[&str], spec_arg: &str, proof_arg: &str, thm: Option<&str>| {
+        run_verify_inv(&self.staged, &verify_invocation(&os_args))
+    }
+
+    fn run_rustc(
+        &self,
+        leading: &[&str],
+        spec_arg: &str,
+        proof_arg: &str,
+        thm: Option<&str>,
+    ) -> anneal_testkit::ExecutedRun<anneal_testkit::VerifyReceipt> {
         let mut args: Vec<&str> = leading.to_vec();
         args.extend([
             "rustc",
-            lib_rs.to_str().unwrap(),
+            self.lib_rs.to_str().unwrap(),
             "--crate-name",
             "scalar",
             "--select",
             "zero",
             "--source-file",
-            helper_rs.to_str().unwrap(),
+            self.helper_rs.to_str().unwrap(),
             "--spec-file",
             spec_arg,
             "--proof-file",
@@ -745,17 +771,36 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
         if let Some(t) = thm {
             args.extend(["--theorem", t]);
         }
-        run_cached(&args)
-    };
-    let custom_thm = Some("Spec.Helper:Spec.Helper.custom_verify");
+        self.run_cached(&args)
+    }
+
+    fn write_sorry_proof(&self) -> String {
+        let sorry_proof = self.runfiles.join("SorryProof.lean");
+        fs::write(
+            &sorry_proof,
+            "prelude\nimport Expected\nnamespace Spec.Helper\n\
+             theorem lemma_hole : Expected.claim := sorry\n\
+             theorem custom_verify : Expected.claim := lemma_hole\n\
+             end Spec.Helper\n",
+        )
+        .unwrap();
+        format!("Spec.Helper={}", sorry_proof.display())
+    }
+}
+
+#[test]
+#[allow(non_snake_case)]
+fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint__part1() {
+    let fx = RustcModeFixture::new("anneal-rustc-mode-p1-");
+    let work = fx.staged.work_dir();
 
     // 1. Passing rustc-mode run with symlinks, --export-lean-lib, and sandbox.
     let pass_art = work.join("rustc-pass");
-    let pass = run_rustc(
+    let pass = fx.run_rustc(
         &["--artifacts", pass_art.to_str().unwrap(), "--export-lean-lib"],
-        &contract_arg,
-        &helper_arg,
-        custom_thm,
+        &fx.contract_arg,
+        &fx.helper_arg,
+        RUSTC_MODE_CUSTOM_THM,
     );
     let pass_ok = expect_verified(&pass, "selected_unit_verified", true);
     assert!(pass_ok.taint_reasons.is_empty());
@@ -781,7 +826,7 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
 
     // 2. Self-contained request.json replays cleanly.
     let replay_art = work.join("rustc-replay");
-    let replay = run_cached(&[
+    let replay = fx.run_cached(&[
         "--request",
         pass_art.join("request.json").to_str().unwrap(),
         "--artifacts",
@@ -789,23 +834,30 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
     ]);
     let replay_ok = expect_verified(&replay, "selected_unit_verified", true);
     assert_eq!(replay_ok.request_sha256, pass_ok.request_sha256);
+}
+
+#[test]
+#[allow(non_snake_case)]
+fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint__part2() {
+    let fx = RustcModeFixture::new("anneal-rustc-mode-p2-");
+    let work = fx.staged.work_dir();
 
     // 3. Proof failure exports non-proof .oleans only (never `Proof.olean`).
     fs::write(
-        cas.join("bad_proof.lean"),
+        fx.cas.join("bad_proof.lean"),
         lean_source(
             "import Expected",
             "namespace Proof\ntheorem verify : True := True.intro\nend Proof",
         ),
     )
     .unwrap();
-    let bad_link = runfiles.join("BadProof.lean");
-    symlink(cas.join("bad_proof.lean"), &bad_link).unwrap();
+    let bad_link = fx.runfiles.join("BadProof.lean");
+    symlink(fx.cas.join("bad_proof.lean"), &bad_link).unwrap();
     let fail_art = work.join("rustc-proof-fail");
     let bad_proof_arg = format!("Proof={}", bad_link.display());
-    let failed = run_rustc(
+    let failed = fx.run_rustc(
         &["--artifacts", fail_art.to_str().unwrap(), "--export-lean-lib"],
-        &contract_arg,
+        &fx.contract_arg,
         &bad_proof_arg,
         None,
     );
@@ -821,23 +873,34 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
     assert!(!fail_art.join("lean-lib/Proof.olean").exists());
 
     // 4. Early header error must not create empty/partial lean-lib.
-    let bad_import = runfiles.join("BadImportProof.lean");
-    fs::write(cas.join("bad_import.lean"), lean_source("import MissingModule", "def x := 1"))
+    let bad_import = fx.runfiles.join("BadImportProof.lean");
+    fs::write(fx.cas.join("bad_import.lean"), lean_source("import MissingModule", "def x := 1"))
         .unwrap();
-    symlink(cas.join("bad_import.lean"), &bad_import).unwrap();
+    symlink(fx.cas.join("bad_import.lean"), &bad_import).unwrap();
     let early_art = work.join("rustc-early-fail");
     let bad_imp_arg = format!("Proof={}", bad_import.display());
-    let early = run_rustc(
+    let early = fx.run_rustc(
         &["--artifacts", early_art.to_str().unwrap(), "--export-lean-lib"],
-        &contract_arg,
+        &fx.contract_arg,
         &bad_imp_arg,
         None,
     );
     expect_failed(&early, 1, "proof_failed", Some("audit"), "MissingModule");
     assert!(!early_art.join("lean-lib").exists());
+}
+
+#[test]
+#[allow(non_snake_case)]
+fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint__part3() {
+    let fx = RustcModeFixture::new("anneal-rustc-mode-p3-");
 
     // 5. Unpinned Lean taint receipt + stderr warning.
-    let unpinned = run_rustc(&["--allow-unpinned-lean"], &contract_arg, &helper_arg, custom_thm);
+    let unpinned = fx.run_rustc(
+        &["--allow-unpinned-lean"],
+        &fx.contract_arg,
+        &fx.helper_arg,
+        RUSTC_MODE_CUSTOM_THM,
+    );
     let unpinned_ok = expect_verified(&unpinned, "tainted_selected_unit_verified", true);
     assert!(String::from_utf8_lossy(&unpinned.process.stderr).contains("TAINTED"));
     assert_eq!(unpinned_ok.taint_reasons, vec!["unpinned_lean"]);
@@ -856,18 +919,32 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
     );
 
     // 6. Unsandboxed elaboration taint.
-    let unsandboxed =
-        run_rustc(&["--allow-unsandboxed-elaboration"], &contract_arg, &helper_arg, custom_thm);
+    let unsandboxed = fx.run_rustc(
+        &["--allow-unsandboxed-elaboration"],
+        &fx.contract_arg,
+        &fx.helper_arg,
+        RUSTC_MODE_CUSTOM_THM,
+    );
     let unsandboxed_ok = expect_verified(&unsandboxed, "tainted_selected_unit_verified", true);
     assert!(String::from_utf8_lossy(&unsandboxed.process.stderr).contains("TAINTED"));
     assert_eq!(unsandboxed_ok.taint_reasons, vec!["unsandboxed_elaboration"]);
     assert_eq!(unsandboxed_ok.elaboration_sandbox.as_deref(), Some("none"));
     assert!(unsandboxed_ok.deferred.iter().any(|d| d.contains("hostile Lean elaborator")));
     assert!(unsandboxed_ok.sorry_declarations.is_none());
+}
+
+#[test]
+#[allow(non_snake_case)]
+fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint__part4() {
+    let fx = RustcModeFixture::new("anneal-rustc-mode-p4-");
 
     // 7. Clean proof with `--allow-sorry-in-proof` still taints cleanly.
-    let clean_sorry =
-        run_rustc(&["--allow-sorry-in-proof"], &contract_arg, &helper_arg, custom_thm);
+    let clean_sorry = fx.run_rustc(
+        &["--allow-sorry-in-proof"],
+        &fx.contract_arg,
+        &fx.helper_arg,
+        RUSTC_MODE_CUSTOM_THM,
+    );
     let cs_ok = expect_verified(&clean_sorry, "tainted_selected_unit_verified", true);
     assert!(String::from_utf8_lossy(&clean_sorry.process.stderr).contains("TAINTED"));
     assert_eq!(cs_ok.taint_reasons, vec!["sorry_in_proof"]);
@@ -877,18 +954,9 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
         Some("linux_bwrap" | "linux_landlock_seccomp")
     ));
 
-    // 8. Proof with `sorry`: strict fails, `--allow-sorry-in-proof` combines.
-    let sorry_proof = runfiles.join("SorryProof.lean");
-    fs::write(
-        &sorry_proof,
-        "prelude\nimport Expected\nnamespace Spec.Helper\n\
-         theorem lemma_hole : Expected.claim := sorry\n\
-         theorem custom_verify : Expected.claim := lemma_hole\n\
-         end Spec.Helper\n",
-    )
-    .unwrap();
-    let sorry_arg = format!("Spec.Helper={}", sorry_proof.display());
-    let strict_sorry = run_rustc(&[], &contract_arg, &sorry_arg, custom_thm);
+    // 8a. Proof with `sorry`: strict fails.
+    let sorry_arg = fx.write_sorry_proof();
+    let strict_sorry = fx.run_rustc(&[], &fx.contract_arg, &sorry_arg, RUSTC_MODE_CUSTOM_THM);
     let ss_fail =
         expect_failed(&strict_sorry, 1, "proof_failed", Some("audit"), "unapproved axiom sorryAx");
     assert!(ss_fail.taint_reasons.is_empty());
@@ -897,8 +965,46 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
         Some("linux_bwrap" | "linux_landlock_seccomp")
     ));
 
-    let sandboxed_sorry =
-        run_rustc(&["--allow-sorry-in-proof"], &contract_arg, &sorry_arg, custom_thm);
+    // 9. Specification `sorry` still fails even with `--allow-sorry-in-proof`.
+    let sorry_spec = fx.runfiles.join("SorryContract.lean");
+    fs::write(
+        &sorry_spec,
+        "prelude\nimport Trusted.MirSemantics\nnamespace Contract\n\
+         theorem bad_spec_hole : True := sorry\n\
+         def specs (_ : Trusted.MirSemantics.Program) : Prop := True\n\
+         end Contract\n",
+    )
+    .unwrap();
+    let sorry_spec_arg = format!("Contract={}", sorry_spec.display());
+    let spec_sorry_fail = fx.run_rustc(
+        &["--allow-sorry-in-proof"],
+        &sorry_spec_arg,
+        &sorry_arg,
+        RUSTC_MODE_CUSTOM_THM,
+    );
+    let sp_fail =
+        expect_failed(&spec_sorry_fail, 1, "proof_failed", Some("audit"), "Lean.Parser.Term.sorry");
+    assert_eq!(sp_fail.taint_reasons, vec!["sorry_in_proof"]);
+    assert!(matches!(
+        sp_fail.elaboration_sandbox.as_deref(),
+        Some("linux_bwrap" | "linux_landlock_seccomp")
+    ));
+}
+
+#[test]
+#[allow(non_snake_case)]
+fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint__part5() {
+    let fx = RustcModeFixture::new("anneal-rustc-mode-p5-");
+    let sorry_arg = fx.write_sorry_proof();
+
+    // 8b. Proof with `sorry` succeeds with `--allow-sorry-in-proof` and
+    // combines cleanly with unpinned + unsandboxed taint flags.
+    let sandboxed_sorry = fx.run_rustc(
+        &["--allow-sorry-in-proof"],
+        &fx.contract_arg,
+        &sorry_arg,
+        RUSTC_MODE_CUSTOM_THM,
+    );
     let ss_allow = expect_verified(&sandboxed_sorry, "tainted_selected_unit_verified", true);
     assert!(String::from_utf8_lossy(&sandboxed_sorry.process.stderr).contains("TAINTED"));
     assert_eq!(ss_allow.taint_reasons, vec!["sorry_in_proof"]);
@@ -908,11 +1014,11 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
         Some("linux_bwrap" | "linux_landlock_seccomp")
     ));
 
-    let all_three = run_rustc(
+    let all_three = fx.run_rustc(
         &["--allow-unsandboxed-elaboration", "--allow-unpinned-lean", "--allow-sorry-in-proof"],
-        &contract_arg,
+        &fx.contract_arg,
         &sorry_arg,
-        custom_thm,
+        RUSTC_MODE_CUSTOM_THM,
     );
     let all_ok = expect_verified(&all_three, "tainted_selected_unit_verified", true);
     assert_eq!(
@@ -923,27 +1029,6 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
     assert_eq!(all_ok.sorry_declarations, Some(vec![json!("Spec.Helper.lemma_hole")]));
     assert!(all_ok.unpinned_lean.is_some());
     assert!(all_ok.deferred.iter().any(|d| d.contains("hostile Lean elaborator")));
-
-    // 9. Specification `sorry` still fails even with `--allow-sorry-in-proof`.
-    let sorry_spec = runfiles.join("SorryContract.lean");
-    fs::write(
-        &sorry_spec,
-        "prelude\nimport Trusted.MirSemantics\nnamespace Contract\n\
-         theorem bad_spec_hole : True := sorry\n\
-         def specs (_ : Trusted.MirSemantics.Program) : Prop := True\n\
-         end Contract\n",
-    )
-    .unwrap();
-    let sorry_spec_arg = format!("Contract={}", sorry_spec.display());
-    let spec_sorry_fail =
-        run_rustc(&["--allow-sorry-in-proof"], &sorry_spec_arg, &sorry_arg, custom_thm);
-    let sp_fail =
-        expect_failed(&spec_sorry_fail, 1, "proof_failed", Some("audit"), "Lean.Parser.Term.sorry");
-    assert_eq!(sp_fail.taint_reasons, vec!["sorry_in_proof"]);
-    assert!(matches!(
-        sp_fail.elaboration_sandbox.as_deref(),
-        Some("linux_bwrap" | "linux_landlock_seccomp")
-    ));
 }
 
 #[test]
