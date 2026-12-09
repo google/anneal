@@ -18,9 +18,14 @@ use alloc::{
 
 use serde::{Deserialize, Serialize};
 
+mod core_ops_mem;
 mod core_ops_pure;
 
-use self::core_ops_pure::{INVALID_CORE_CALL_SIG, try_exec_pure_core_call};
+pub use self::core_ops_mem::CoreCallOutcome;
+use self::{
+    core_ops_mem::try_exec_mem_core_call,
+    core_ops_pure::{INVALID_CORE_CALL_SIG, try_exec_pure_core_call},
+};
 use crate::{
     ir::{
         AggregateKind, AssertKind, BinOp, Block, Body, CastKind, ConstLit, CoreCallOp, EnumTagRepr,
@@ -6205,6 +6210,27 @@ enum CoreCallValue {
     Panicked(&'static str),
 }
 
+/// Execute a Profile v2 `CoreCallOp` against `mem`, threading memory updates
+/// and separating safe panics (`CoreCallOutcome::Panicked`) from faults,
+/// matching `Trusted.MirSemantics.execCoreCallWithMemOutcome`.
+pub fn exec_core_call_with_mem_outcome(
+    mem: &MemoryState,
+    op: &CoreCallOp,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+    endian: TargetEndian,
+) -> CoreCallOutcome {
+    let mut mem_copy = mem.clone();
+    let mut locals = BTreeSet::new();
+    let mut bytes = BTreeSet::new();
+    let mut moved = MoveTracker { locals: &mut locals, bytes: &mut bytes };
+    match exec_core_call_op_with_mem(&mut mem_copy, &mut moved, op, args, dst_ty, endian) {
+        Ok(CoreCallValue::Returned(v)) => CoreCallOutcome::Ok(v, mem_copy),
+        Ok(CoreCallValue::Panicked(_)) => CoreCallOutcome::Panicked,
+        Err(err) => CoreCallOutcome::Fault(err),
+    }
+}
+
 /// Execute a non-mutating, non-panicking Profile v2 `CoreCallOp`, matching
 /// `Trusted.MirSemantics.execCoreCallOp` and pure `CoreContracts` arms.
 /// Returns `FaultKind::Unsupported` for memory-mutating or panicking ops.
@@ -6231,6 +6257,8 @@ pub fn exec_core_call_op(
             | CoreCallOp::NumCheckedAdd(_)
             | CoreCallOp::NumCheckedSub(_)
             | CoreCallOp::NumCheckedMul(_)
+            | CoreCallOp::ArrayEq { .. }
+            | CoreCallOp::PartialEqNe { .. }
     ) {
         return Err(FaultDetail::unsupported(
             "exec_core_call_op only supports pure or read-only CoreCallOp variants",
@@ -6257,12 +6285,28 @@ fn exec_core_call_op_with_mem(
     if let Some(res) = try_exec_pure_core_call(op, args, dst_ty) {
         return res.map(CoreCallValue::Returned);
     }
+    if let Some(outcome) = try_exec_mem_core_call(mem, op, args, dst_ty, endian) {
+        return match outcome {
+            CoreCallOutcome::Ok(v, next_mem) => {
+                *mem = next_mem;
+                Ok(CoreCallValue::Returned(v))
+            }
+            CoreCallOutcome::Panicked => {
+                let reason = if matches!(op, CoreCallOp::OptionUnwrap { .. }) {
+                    "Option::unwrap on None"
+                } else {
+                    "CoreCallOp panicked"
+                };
+                Ok(CoreCallValue::Panicked(reason))
+            }
+            CoreCallOutcome::Fault(err) => Err(err),
+        };
+    }
     match (op, args) {
         (
             CoreCallOp::SliceLen,
             [(Ty::Ref { mutability, pointee }, val @ Val::SlicePtr { len, .. })],
-        ) if matches!(pointee.as_ref(), Ty::Slice { elem } if matches!(elem.as_ref(), Ty::Int(_))) =>
-        {
+        ) if matches!(pointee.as_ref(), Ty::Slice { .. }) => {
             if !dst_ty.is_usize() {
                 return Err(FaultDetail::unsupported("SliceLen destination must be usize"));
             }
@@ -6277,15 +6321,13 @@ fn exec_core_call_op_with_mem(
                 (Ty::RangeTo { elem: idx_ty }, Val::RangeTo(end_off)),
             ],
         ) if idx_ty.is_usize()
-            && matches!(
-                pointee.as_ref(),
-                Ty::Slice { elem }
-                    if matches!(elem.as_ref(), Ty::Int(IntTy { width: IntWidth::I8, signed: false }))
-            ) =>
+            && matches!(pointee.as_ref(), Ty::Slice { elem } if matches!(elem.as_ref(), Ty::Int(_))) =>
         {
+            let Ty::Slice { elem } = pointee.as_ref() else { unreachable!() };
+            let Ty::Int(ity) = elem.as_ref() else { unreachable!() };
             let Ty::Ref { mutability: out_mut, pointee: dst_pt } = dst_ty else {
                 return Err(FaultDetail::unsupported(
-                    "SliceGetUncheckedRangeTo destination must be &[u8] or &mut [u8]",
+                    "SliceGetUncheckedRangeTo destination must be integer slice reference",
                 ));
             };
             if !dst_pt.structural_eq(pointee) {
@@ -6295,11 +6337,12 @@ fn exec_core_call_op_with_mem(
             }
             if *in_mut == Mutability::Shared && *out_mut == Mutability::Mut {
                 return Err(FaultDetail::undefined(
-                    "cannot produce &mut [u8] from &[u8] in get_unchecked",
+                    "cannot produce &mut [T] from &[T] in get_unchecked",
                 ));
             }
             ref_valid_in_mem(mem, endian, *in_mut, pointee, val)?;
-            slice_get_unchecked_check(mem, *ptr, *len, 0, *end_off, 1).map(CoreCallValue::Returned)
+            slice_get_unchecked_check(mem, *ptr, *len, 0, *end_off, ity.width.byte_size() as u64)
+                .map(CoreCallValue::Returned)
         }
         (
             CoreCallOp::SliceGetUncheckedRangeFrom,
@@ -6308,15 +6351,13 @@ fn exec_core_call_op_with_mem(
                 (Ty::RangeFrom { elem: idx_ty }, Val::RangeFrom(start_off)),
             ],
         ) if idx_ty.is_usize()
-            && matches!(
-                pointee.as_ref(),
-                Ty::Slice { elem }
-                    if matches!(elem.as_ref(), Ty::Int(IntTy { width: IntWidth::I8, signed: false }))
-            ) =>
+            && matches!(pointee.as_ref(), Ty::Slice { elem } if matches!(elem.as_ref(), Ty::Int(_))) =>
         {
+            let Ty::Slice { elem } = pointee.as_ref() else { unreachable!() };
+            let Ty::Int(ity) = elem.as_ref() else { unreachable!() };
             let Ty::Ref { mutability: out_mut, pointee: dst_pt } = dst_ty else {
                 return Err(FaultDetail::unsupported(
-                    "SliceGetUncheckedRangeFrom destination must be &[u8] or &mut [u8]",
+                    "SliceGetUncheckedRangeFrom destination must be integer slice reference",
                 ));
             };
             if !dst_pt.structural_eq(pointee) {
@@ -6326,12 +6367,19 @@ fn exec_core_call_op_with_mem(
             }
             if *in_mut == Mutability::Shared && *out_mut == Mutability::Mut {
                 return Err(FaultDetail::undefined(
-                    "cannot produce &mut [u8] from &[u8] in get_unchecked",
+                    "cannot produce &mut [T] from &[T] in get_unchecked",
                 ));
             }
             ref_valid_in_mem(mem, endian, *in_mut, pointee, val)?;
-            slice_get_unchecked_check(mem, *ptr, *len, *start_off, *len, 1)
-                .map(CoreCallValue::Returned)
+            slice_get_unchecked_check(
+                mem,
+                *ptr,
+                *len,
+                *start_off,
+                *len,
+                ity.width.byte_size() as u64,
+            )
+            .map(CoreCallValue::Returned)
         }
         (
             CoreCallOp::PtrAdd { mutability, pointee },
@@ -6703,20 +6751,6 @@ fn exec_core_call_op_with_mem(
                     _ => Err(FaultDetail::unsupported("malformed overflow pair")),
                 },
                 _ => Err(FaultDetail::unsupported("malformed overflow pair")),
-            }
-        }
-        (CoreCallOp::OptionUnwrap { inner }, [(Ty::Option { elem }, Val::OptionVal(opt))]) => {
-            if !inner.structural_eq(elem) || !inner.structural_eq(dst_ty) {
-                return Err(FaultDetail::unsupported("Option::unwrap type mismatch"));
-            }
-            match opt {
-                Some(v) => {
-                    refs_valid_in_mem(mem, endian, inner, v)?;
-                    Ok(CoreCallValue::Returned((**v).clone()))
-                }
-                // `Trusted.MirSemantics.CoreContracts`: `Option::unwrap` on
-                // `None` reports `.panicked` for `evalCorePanicAbort`.
-                None => Ok(CoreCallValue::Panicked("Option::unwrap on None")),
             }
         }
         _ => Err(FaultDetail::unsupported(INVALID_CORE_CALL_SIG)),
