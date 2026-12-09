@@ -5,7 +5,7 @@ it works. Anneal is built to extend this aphorism beyond safe Rust (to unsafe Ru
 and beyond memory safety (to other safety or correctness properties).
 
 Anneal requires three ingredients: your **program**, your **specification** of
-intended program behavior, and your **proof** that your program conforms to you
+intended program behavior, and your **proof** that your program conforms to your
 specification. Anneal validates these artifacts against each other and produces
 a human-readable **receipt** of what has been *proven* to be correct, what is
 *assumed* to be correct, and what *isn't* correct.
