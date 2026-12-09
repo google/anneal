@@ -29,7 +29,7 @@ fi
 cd "$(dirname "$0")/.."
 manifest_path="${manifest_path:-trusted/cargo-anneal/Cargo.toml}"
 
-# FIXME(#4012): We must address all blockers listed in #4012 before permitting
+# FIXME(#27): We must address all blockers listed in #27 before permitting
 # stable releases.
 # Isolate Python (`-I -B`) when stdlib `tomllib` (Python 3.11+) is available so
 # ambient repo files or `PYTHONPATH` cannot shadow stdlib and no `__pycache__`
@@ -75,9 +75,9 @@ if not isinstance(version, str) or not version:
 # Enforce the SemVer 2.0.0 pre-release grammar with an optional build-metadata
 # suffix, requiring a non-empty `-<pre-release>` component so stable versions
 # (such as 0.1.0, 1.0.0, or 0.2.0+build.1) stay blocked until all blockers in
-# #4012 are resolved.
+# #27 are resolved.
 #
-# FIXME(#4012): We must address all blockers listed in #4012 before permitting
+# FIXME(#27): We must address all blockers listed in #27 before permitting
 # stable releases.
 numeric_ident = r"(?:0|[1-9][0-9]*)"
 prerelease_ident = rf"(?:{numeric_ident}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
@@ -92,8 +92,8 @@ if not prerelease_pattern.fullmatch(version):
     print(
         f"Error: package.version '{version}' in {manifest_path} is not a "
         "valid SemVer 2.0.0 pre-release version.\n"
-        "Stable releases are blocked until all issues in #4012 are resolved.\n"
-        "See: https://github.com/google/zerocopy/issues/4012",
+        "Stable releases are blocked until all issues in #27 are resolved.\n"
+        "See: https://github.com/google/anneal/issues/27",
         file=sys.stderr,
     )
     sys.exit(1)

@@ -8,10 +8,11 @@
 
 [package]
 name = "cargo-anneal"
-# FIXME(#4012): We must address all blockers listed in #4012 before permitting
+# FIXME(#27): We must address all blockers listed in #27 before permitting
 # stable releases.
 version = "0.0.0-dev"
 edition = "2024"
+rust-version = "1.89.0"
 description = "Formally verify Rust programs in Lean 4."
 license = "BSD-2-Clause OR Apache-2.0 OR MIT"
 documentation = "https://github.com/google/anneal/tree/main/docs"

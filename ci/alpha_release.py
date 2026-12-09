@@ -174,10 +174,10 @@ def parse_anneal_prerelease_version(version: str):
     prefix, semver = release_notes.parse_tag(tag)
     if prefix != "anneal-v" or tag != f"anneal-v{version}":
         raise ValueError(f"invalid Anneal version: {version!r}")
-    # FIXME(#4012): Keep stable SemVer blocked until all #4012 items close.
+    # FIXME(#27): Keep stable SemVer blocked until all #27 items close.
     if not semver.is_prerelease:
         raise ValueError(
-            f"stable Anneal version {version!r} is blocked until #4012 closes"
+            f"stable Anneal version {version!r} is blocked until #27 closes"
         )
     if ALPHA_VERSION_RE.fullmatch(version) is None:
         raise ValueError(

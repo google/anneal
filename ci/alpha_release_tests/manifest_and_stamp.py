@@ -142,7 +142,7 @@ class ManifestAndStampCases:
                     commit="b" * 40,
                     sha256=digest,
                 )
-            with self.assertRaisesRegex(ValueError, "blocked until #4012"):
+            with self.assertRaisesRegex(ValueError, "blocked until #27"):
                 stamp_manifests(
                     fx.repo,
                     version="0.2.0",
