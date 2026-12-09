@@ -362,9 +362,19 @@ theorem SafetyRefinementV2On.programVerifiedV2_transfer
   let ⟨h1, h2, h3, h4, h5, h_bodies, h_prop⟩ := h_pv
   refine ⟨h1, h2, h3, h4, h5, ?_, h_prop⟩
   intro defId body h_get q h_args h_pre
+  have h_bv : BodyVerifiedV2 p defId body (specs.safety body.identity) := by
+    have h_b := h_bodies defId body h_get
+    dsimp only [BodyVerifiedWithCallSafetyV2] at h_b
+    cases h_u : programHasUnsafeCallV2 p with
+    | false =>
+      rw [h_u] at h_b
+      exact h_b
+    | true =>
+      rw [h_u] at h_b
+      exact h_b.1
   exact (h_ref.bodyVerifiedV2_transfer p defId body
     (specs.safety body.identity) (h_dom defId body h_get)
-    (h_bodies defId body h_get)).2.2 q h_args h_pre
+    h_bv).2.2 q h_args h_pre
 
 /-- Domain-relativized `CrateTheoremV2` transfer under
 `SafetyRefinementV2On`. -/
