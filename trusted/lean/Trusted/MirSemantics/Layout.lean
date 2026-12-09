@@ -397,15 +397,22 @@ mutual
   /-- Byte spans `(offset, size)` of struct fields with types `fields` at
   `offsets` inside a struct of `size` bytes and alignment `2^alignLog2`, or
   `none` when the lists differ in length or some field has no layout, is
-  misaligned, is more aligned than the struct, or extends past `size`. -/
+  misaligned relative to its effective alignment
+  `effAlignLog2 = Nat.min lay.alignLog2 alignLog2`, or extends past `size`.
+  For `#[repr(packed)]` / `#[repr(packed(N))]` structs whose alignment is
+  smaller than a field's natural alignment, `effAlignLog2` caps the required
+  field-offset alignment at `alignLog2`, matching `rustc_abi::LayoutCalculator`
+  (`compiler/rustc_abi/src/layout.rs`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
   noncomputable def structFieldSpansV2 (size alignLog2 : Nat) :
       List Nat → List MirTy → Option (List (Nat × Nat))
     | [], [] => some []
     | off :: offs, ty :: tys =>
       match layoutOfArrayV2 ty, structFieldSpansV2 size alignLog2 offs tys with
       | some lay, some rest =>
-        if Nat.ble (off + lay.size) size && Nat.ble lay.alignLog2 alignLog2 &&
-            Nat.beq (Nat.mod off (Nat.pow 2 lay.alignLog2)) 0 then
+        let effAlignLog2 := Nat.min lay.alignLog2 alignLog2
+        if Nat.ble (off + lay.size) size &&
+            Nat.beq (Nat.mod off (Nat.pow 2 effAlignLog2)) 0 then
           some ((off, lay.size) :: rest)
         else
           none

@@ -385,7 +385,7 @@ pub fn bad_raw_str_const_to_mut(p: *const str) -> *mut str { p as *mut str }
 pub fn bad_u32_range(r: Range<u32>) -> Range<u32> { r }
 pub fn bad_full_range(r: RangeFull) -> RangeFull { r }
 pub fn bad_inc_range(r: RangeInclusive<usize>) -> RangeInclusive<usize> { r }
-pub fn bad_packed(p: Packed) -> Packed { p } pub fn bad_drop(d: WithDrop) -> WithDrop { d }
+pub fn ok_packed(p: Packed) -> Packed { p } pub fn bad_drop(d: WithDrop) -> WithDrop { d }
 pub fn bad_cell(c: WithCell) -> WithCell { c }
 pub fn ok_ref_field<'a>(r: WithRef<'a>) -> WithRef<'a> { r }
 pub fn ok_mut_ref_field<'a>(r: WithMutRef<'a>) -> WithMutRef<'a> { r }
@@ -476,6 +476,7 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "ok_generic_mut_ref_struct",
         "ok_generic_raw_ptr_struct",
         "ok_arr_ref_struct",
+        "ok_packed",
     ] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
     }
@@ -505,7 +506,6 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         (
             "ty_struct_packed_simd_unsafecell_ref_fields_drop",
             &[
-                "bad_packed",
                 "bad_drop",
                 "bad_cell",
                 "bad_nested_ref_field",
@@ -649,7 +649,7 @@ pub fn bad_float_cmp(a: f64, b: f64) -> bool { a < b } pub fn bad_float_lit(x: f
 pub fn bad_float_const_cmp() -> bool { 1.0_f64 < 2.0_f64 } pub fn bad_float_cast(x: u32) -> f32 { x as f32 }
 pub unsafe fn bad_ptr_upgrade(p: *const u8) -> *mut u8 { p as *mut u8 } pub unsafe fn ok_isize_ptr(x: isize) -> *const u8 { x as *const u8 }
 pub unsafe fn ok_expose(p: *const u8) -> usize { p as usize } pub unsafe fn bad_transmute(p: *const u8) -> usize { unsafe { transmute(p) } }
-pub fn bad_ptr_eq(p: *const u8, q: *const u8) -> bool { p == q } pub fn bad_subslice(s: &[u8]) -> usize { match s { [_, m @ .., _] => m.len(), _ => 0 } }
+pub fn bad_ptr_eq(p: *const u8, q: *const u8) -> bool { p == q } pub fn ok_subslice(s: &[u8]) -> usize { match s { [_, m @ .., _] => m.len(), _ => 0 } }
 pub fn ok_place_mention(r: &u8) { let _ = *r; } pub fn bad_place_mention_slice(s: &[u8]) { match *s { _ => () } }
 pub fn helper() {} pub fn bad_fn_cast() -> *const () { helper as *const () }
 pub fn bad_unsize_wrap(w: &WrapUnsize<[u8; 2]>) -> &WrapUnsize<[u8]> { w } pub fn ok_enum_agg(b: bool) -> Tag { if b { Tag::A } else { Tag::B } }
@@ -678,6 +678,7 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         "ok_md_live_copy",
         "ok_isize_ptr",
         "ok_expose",
+        "ok_subslice",
     ]
     .into_iter()
     .for_each(ok);
@@ -709,7 +710,7 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         ("cast_float_numeric", "bad_float_cast"),
         (
             pb,
-            "bad_subslice bad_slice_ci bad_move_tup_nested bad_tup_opt_bool_vec bad_tup_opt_unit_vec bad_tup_opt_veczst_vec bad_tup_opt_bool_drop bad_opt_mem_bool bad_opt_copy_prom bad_opt_move_prom bad_place_mention_slice",
+            "bad_slice_ci bad_move_tup_nested bad_tup_opt_bool_vec bad_tup_opt_unit_vec bad_tup_opt_veczst_vec bad_tup_opt_bool_drop bad_opt_mem_bool bad_opt_copy_prom bad_opt_move_prom bad_place_mention_slice",
         ),
         ("rvalue_aggregate_closure_coroutine_rawptr_union_enum", "bad_clo_agg"),
         ("ty_union", "bad_union_acc"),
@@ -736,19 +737,31 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         pub fn slice_cast_ok(p: *const [u8]) -> *const [u16] { p as *const [u16] }\n\
         pub fn slice_cast_thin_ok(p: *const [u16]) -> *const u8 { p as *const u8 }\n\
         pub fn slice_cast_mut_bad(p: *const [u8]) -> *mut [u16] { p as *mut [u16] }\n\
-        pub unsafe fn asm_u(b: bool) { unsafe { core::intrinsics::assume(b) } }\n";
+        pub unsafe fn asm_u(b: bool) { unsafe { core::intrinsics::assume(b) } }\n\
+        pub unsafe fn cno_u(src: *const u32, dst: *mut u32, n: usize) {\n\
+            unsafe { core::intrinsics::copy_nonoverlapping(src, dst, n) }\n\
+        }\n";
     let ir = x.lib(intr, &[]);
     let f = |n: &str| ir.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
     assert!(f("off").unsafe_ops.iter().any(|o| o.construct_id == "binop_offset"));
     assert!(f("off_u").unsafe_ops.iter().any(|o| o.construct_id == "binop_offset"));
-    for n in
-        ["off", "off_u", "shl_u", "shr_u", "rt_ub", "rt_ovf", "slice_cast_ok", "slice_cast_thin_ok"]
-    {
+    assert!(f("asm_u").unsafe_ops.iter().any(|o| o.construct_id == "stmt_intrinsic"));
+    assert!(f("cno_u").unsafe_ops.iter().any(|o| o.construct_id == "stmt_intrinsic"));
+    for n in [
+        "off",
+        "off_u",
+        "shl_u",
+        "shr_u",
+        "rt_ub",
+        "rt_ovf",
+        "slice_cast_ok",
+        "slice_cast_thin_ok",
+        "asm_u",
+        "cno_u",
+    ] {
         assert!(f(n).direct_blockers.is_empty(), "{n}: {:?}", f(n).direct_blockers);
     }
-    for (n, b) in
-        [("slice_cast_mut_bad", "cast_transmute_and_box_as_raw_ptr"), ("asm_u", "stmt_intrinsic")]
-    {
+    for (n, b) in [("slice_cast_mut_bad", "cast_transmute_and_box_as_raw_ptr")] {
         assert!(has(&f(n).direct_blockers, b), "{n}: {:?}", f(n).direct_blockers);
     }
     let tm_src = r#"
@@ -876,12 +889,12 @@ pub fn bad_utf8(x: &str) -> bool { matches!(x, BAD_UTF8) }
 pub fn bad_indir_utf8() -> &'static str { BAD_UTF8 }
 pub fn bad_prov_arr() -> [PadProv; 1] { BAD_PROV_ARR }
 pub fn bad_prov_offset() -> &'static u8 { MIXED_VAL_REF }
-pub fn bad_packed_ptr() -> *const u8 { P_PACKED as *const u8 }
+pub fn ok_packed_ptr() -> *const u8 { P_PACKED as *const u8 }
 pub fn bad_over_enum_ptr() -> *const u8 { P_ENUM as *const u8 }
 "#;
     let rep = Ctx::new("rodata").lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in ["ok_rodata", "ok_dangling_zst"] {
+    for n in ["ok_rodata", "ok_dangling_zst", "ok_packed_ptr"] {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     const B: &str = "operand_const_static_fn_vtable_typeid_prov";
@@ -899,7 +912,6 @@ pub fn bad_over_enum_ptr() -> *const u8 { P_ENUM as *const u8 }
         "bad_indir_utf8",
         "bad_prov_arr",
         "bad_prov_offset",
-        "bad_packed_ptr",
         "bad_over_enum_ptr",
     ] {
         assert!(has(&get(n).direct_blockers, B), "{n}: {:?}", get(n).direct_blockers);

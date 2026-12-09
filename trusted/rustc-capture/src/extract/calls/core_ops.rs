@@ -49,7 +49,7 @@ fn verify_v2_layout_matches<'tcx>(
 
 /// Translate `raw_ty` as a sized Profile v2 pointee type and verify that its
 /// modeled Profile v2 size and alignment agree with `rustc`'s `layout_of`.
-fn verify_pointee_v2_layout<'tcx>(
+pub(in crate::extract) fn verify_pointee_v2_layout<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     raw_ty: ty::Ty<'tcx>,

@@ -135,9 +135,26 @@ and index locals differ from `dstLid`. -/
                                 | .option _ | .struct_ _ _ | .recAdt _ _
                                 | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .adtEnum _ _ | .unsupported =>
                                   false
-                          | .deref | .field _ _ | .downcast _ | .unsupported =>
-                            false
-              | .field _ _ | .constantIndex _ _ _ | .downcast _ | .index _
+                          | .deref => false
+                          | .field _ _ => false
+                          | .subslice _ _ _ => false
+                          | .downcast _ => false
+                          | .unsupported => false
+              | .field _ _ =>
+                p.projection.all isStaticFieldOrIndexProj &&
+                  (normalizeImmProjPathV2 baseTy p.projection).isSome
+              | .constantIndex _ _ _ =>
+                p.projection.all isStaticFieldOrIndexProj &&
+                  (normalizeImmProjPathV2 baseTy p.projection).isSome
+              | .subslice _ _ _ =>
+                p.projection.all isStaticFieldOrIndexProj &&
+                  (normalizeImmProjPathV2 baseTy p.projection).isSome
+              | .downcast _ =>
+                p.projection.all isStaticFieldOrIndexProj &&
+                  (normalizeImmProjPathV2 baseTy p.projection).isSome
+              | .index _ =>
+                p.projection.all isStaticFieldOrIndexProj &&
+                  (normalizeImmProjPathV2 baseTy p.projection).isSome
               | .unsupported =>
                 p.projection.all isStaticFieldOrIndexProj &&
                   (normalizeImmProjPathV2 baseTy p.projection).isSome

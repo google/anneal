@@ -1407,7 +1407,7 @@ private theorem evalStep_single_done_cases (p : Program) (c : Choice)
             dsimp only at hUnw
             cases stmt with
             | nop => unfold evalStatement at hUnw; cases hUnw
-            | placeMention _ | unsupported =>
+            | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _ | unsupported =>
               unfold evalStatement at hUnw; cases hUnw
             | storageLive id =>
               unfold evalStatement at hUnw
@@ -1890,7 +1890,7 @@ private theorem evalStatement_single_frame {body : Body} {fr : FrameState}
   cases stmt with
   | nop =>
     unfold evalStatement at hStmt; injection hStmt with hEq; rw [← hEq]; rfl
-  | placeMention _ | unsupported =>
+  | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _ | unsupported =>
     unfold evalStatement at hStmt; cases hStmt
   | storageLive id =>
     unfold evalStatement at hStmt; dsimp only at hStmt
@@ -2784,7 +2784,7 @@ private theorem evalStep_step_preserves_callerMem (b : Body) (fr : FrameState)
         dsimp only at hStep
         cases stmt with
         | nop => unfold evalStatement at hStep; cases hStep; rfl
-        | placeMention _ | unsupported =>
+        | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _ | unsupported =>
           unfold evalStatement at hStep; cases hStep
         | storageLive id =>
           unfold evalStatement at hStep

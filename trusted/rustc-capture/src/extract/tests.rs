@@ -47,6 +47,13 @@ fn use_retag_is_admitted_only_for_retag_noop_types() {
 }
 
 #[test]
+fn unsupported_statement_default_deny_fails_closed() {
+    let err = reject_unsupported_statement(&mir::StatementKind::ConstEvalCounter)
+        .expect_err("ConstEvalCounter must fail closed");
+    assert!(err.contains("unsupported statement"), "{err}");
+}
+
+#[test]
 fn enum_ty_constructor_enforces_discriminant_and_tag_invariants() {
     let isize_discr = IntTy {
         width: IntWidth::Isize,
@@ -865,7 +872,8 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                 );
             }
 
-            // SetDiscriminant and Intrinsic statements still fail closed.
+            // SetDiscriminant still fails closed while Intrinsic(Assume) lowers
+            // to Statement::IntrinsicAssume.
             let set_discr = mir::StatementKind::SetDiscriminant {
                 place: Box::new(ret_place),
                 variant_index: VariantIdx::from_u32(0),
@@ -875,8 +883,14 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
             let assume_stmt = mir::StatementKind::Intrinsic(Box::new(
                 mir::NonDivergingIntrinsic::Assume(mir::Operand::Copy(ret_place)),
             ));
-            let err = statement(tcx, typing_env, &mir_body.local_decls, &assume_stmt).unwrap_err();
-            assert!(err.contains("unsupported statement"), "{err}");
+            assert_eq!(
+                statement(tcx, typing_env, &mir_body.local_decls, &assume_stmt).unwrap(),
+                ir::Statement::IntrinsicAssume {
+                    cond: ir::Operand::Copy {
+                        local: ret_place.local.as_u32(),
+                    },
+                },
+            );
 
             // RuntimeChecks operands lower to constant bool `false` (bits = 0).
             for check in [

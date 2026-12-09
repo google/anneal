@@ -1305,4 +1305,27 @@ theorem refute_tb_ptr_expose_restores_tag :
      | _ => False) :=
   trivial
 
+/-- Guard `step_v2_ref_packed_underaligned`: `evalRefRvalueV2` refuses
+borrowing an under-aligned field of a `#[repr(packed)]` struct (both at a
+misaligned offset and at offset 0 inside a 4-byte aligned allocation). -/
+theorem refute_step_v2_ref_packed_underaligned :
+    let packedTy : MirTy :=
+      .struct_ ⟨91, 5, 0, [0, 1]⟩ [rvU8Ty, rvU32Ty]
+    let unalignU32Ty : MirTy :=
+      .struct_ ⟨92, 4, 0, [0]⟩ [rvU32Ty]
+    let pVal : Val :=
+      .tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 7⟩,
+        .scalar ⟨.i32, false, BitVec.ofNat 128 42⟩]
+    evalRefRvalueV2 [.ref .shared rvU32Ty, packedTy]
+      [.immediate none, .immediate (some pVal)] emptyMemory
+      (.ref .shared rvU32Ty) .shared
+      { localId := 1, projection := [.field 1 rvU32Ty] } =
+      .error .unsupported ∧
+    evalRefRvalueV2 [.ref .shared rvU32Ty, unalignU32Ty]
+      [.immediate none, .indirect ⟨1, 0⟩] (v2MemOf v2MutInit4Alloc)
+      (.ref .shared rvU32Ty) .shared
+      { localId := 1, projection := [.field 0 rvU32Ty] } =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

@@ -506,6 +506,8 @@ mod non_null_probes;
 mod num_rotate_probes;
 #[path = "differential_oracle/num_saturating_endian_bits_probes.rs"]
 mod num_saturating_endian_bits_probes;
+#[path = "differential_oracle/packed_struct_probes.rs"]
+mod packed_struct_probes;
 #[path = "differential_oracle/panic_fmt_abort_probes.rs"]
 mod panic_fmt_abort_probes;
 #[path = "differential_oracle/prov_scalar_and_ptr_splice_probes.rs"]
@@ -538,6 +540,10 @@ mod stage2_auth_probe;
 mod stage2_shrinker;
 #[path = "differential_oracle/static_closure_probes.rs"]
 mod static_closure_probes;
+#[path = "differential_oracle/stmt_intrinsic_probes.rs"]
+mod stmt_intrinsic_probes;
+#[path = "differential_oracle/subslice_probes.rs"]
+mod subslice_probes;
 #[path = "differential_oracle/track_caller_probes.rs"]
 mod track_caller_probes;
 #[path = "differential_oracle/transmute_probes.rs"]

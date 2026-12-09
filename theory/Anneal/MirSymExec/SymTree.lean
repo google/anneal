@@ -638,7 +638,8 @@ private theorem evalStatement_step_shape {body : Body} {f : FrameState}
       f'.defId = f.defId ∧ f'.sysrootOp? = f.sysrootOp? ∧
       localsHaveIndirect f'.locals = false := by
   cases stmt with
-  | placeMention _ | unsupported => intro h; cases h
+  | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
+  | unsupported => intro h; cases h
   | nop => intro h; cases h; exact ⟨_, rfl, rfl, rfl, hNoInd⟩
   | storageLive l =>
     dsimp only [evalStatement]
@@ -1470,7 +1471,8 @@ private theorem evalStatement_ne_done (body : Body) (f : FrameState)
     (stmt : StatementKind) (o : TerminalOut) :
     evalStatement body f entryMemory ⟨[]⟩ stmt ≠ .done o := by
   cases stmt with
-  | nop | placeMention _ | unsupported => intro h; cases h
+  | nop | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
+  | unsupported => intro h; cases h
   | storageLive l =>
     dsimp only [evalStatement]
     cases Trusted.MirSemantics.getElem? body.locals l with

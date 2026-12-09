@@ -1230,6 +1230,20 @@ mutual
     | i + 1, _ :: ts => decodeValNthV2 endian bytes i ts
 end
 
+/-- Profile v2 typed load from `place` in `mem` using an explicit access
+alignment `2^alignLog2`. Used for accesses through `#[repr(packed)]` struct
+fields whose effective place alignment is smaller than `layout.alignLog2`;
+when `alignLog2 = layout.alignLog2` this agrees definitionally (`rfl`) with
+`loadIndirectV2`. -/
+noncomputable def loadIndirectAtV2 (mem : MemoryState) (ty : MirTy)
+    (place : MemPlace) (alignLog2 : Nat) : Except FaultKind (Option Val) :=
+  match layoutOfTyV2 ty with
+  | none => .error .unsupported
+  | some layout =>
+    match readBytes mem place layout.size alignLog2 with
+    | .error k => .error k
+    | .ok bytes => decodeValV2 profileV2TargetEndian ty bytes
+
 /-- Profile v2 typed load from `place` in `mem`. -/
 noncomputable def loadIndirectV2 (mem : MemoryState) (ty : MirTy)
     (place : MemPlace) : Except FaultKind (Option Val) :=
@@ -1240,6 +1254,21 @@ noncomputable def loadIndirectV2 (mem : MemoryState) (ty : MirTy)
     | .error k => .error k
     | .ok bytes => decodeValV2 profileV2TargetEndian ty bytes
 
+/-- Profile v2 typed store into `place` in `mem` using an explicit access
+alignment `2^alignLog2`. Used for stores through `#[repr(packed)]` struct
+fields whose effective place alignment is smaller than `layout.alignLog2`;
+when `alignLog2 = layout.alignLog2` this agrees definitionally (`rfl`) with
+`storeIndirectV2`. -/
+noncomputable def storeIndirectAtV2 (mem : MemoryState) (ty : MirTy)
+    (place : MemPlace) (alignLog2 : Nat) (v : Val) :
+    Except FaultKind MemoryState :=
+  match layoutOfTyV2 ty with
+  | none => .error .unsupported
+  | some _ =>
+    match encodeValV2 profileV2TargetEndian ty v with
+    | .error k => .error k
+    | .ok bytes => writeBytes mem place alignLog2 bytes
+
 /-- Profile v2 typed store into `place` in `mem`. -/
 noncomputable def storeIndirectV2 (mem : MemoryState) (ty : MirTy)
     (place : MemPlace) (v : Val) : Except FaultKind MemoryState :=
@@ -1249,6 +1278,14 @@ noncomputable def storeIndirectV2 (mem : MemoryState) (ty : MirTy)
     match encodeValV2 profileV2TargetEndian ty v with
     | .error k => .error k
     | .ok bytes => writeBytes mem place layout.alignLog2 bytes
+
+/-- Profile v2 indirect local deinitialization (`writeUninit`) using an
+explicit access alignment `2^alignLog2`. -/
+noncomputable def deinitIndirectAtV2 (mem : MemoryState) (ty : MirTy)
+    (place : MemPlace) (alignLog2 : Nat) : Except FaultKind MemoryState :=
+  match layoutOfTyV2 ty with
+  | none => .error .unsupported
+  | some layout => writeUninit mem place layout.size alignLog2
 
 /-- Profile v2 indirect local deinitialization (`writeUninit`). -/
 noncomputable def deinitIndirectV2 (mem : MemoryState) (ty : MirTy)

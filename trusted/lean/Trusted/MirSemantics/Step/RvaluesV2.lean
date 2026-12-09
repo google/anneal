@@ -245,6 +245,14 @@ noncomputable def projsDowncastNonOptionV2 : MirTy → List ProjectionElem → B
     match ty with
     | .array elem _ | .slice elem => projsDowncastNonOptionV2 elem rest
     | _ => projsHaveDowncastV2 rest
+  | ty, .subslice fromIdx toIdx fromEnd :: rest =>
+    match ty with
+    | .array elem len =>
+      match subsliceRange len fromIdx toIdx fromEnd with
+      | .ok (_, subLen) => projsDowncastNonOptionV2 (.array elem subLen) rest
+      | .error _ => projsHaveDowncastV2 rest
+    | .slice elem => projsDowncastNonOptionV2 (.slice elem) rest
+    | _ => projsHaveDowncastV2 rest
   | _, .unsupported :: rest => projsHaveDowncastV2 rest
 
 /-- The layout of a payload enum, recursive or not (as `adtVariantsV2`). -/
@@ -414,7 +422,78 @@ noncomputable def projsDowncastMutUnsafeV2 : MirTy → List ProjectionElem → B
     match ty with
     | .array elem _ | .slice elem => projsDowncastMutUnsafeV2 elem rest
     | _ => projsHaveDowncastV2 rest
+  | ty, .subslice fromIdx toIdx fromEnd :: rest =>
+    match ty with
+    | .array elem len =>
+      match subsliceRange len fromIdx toIdx fromEnd with
+      | .ok (_, subLen) => projsDowncastMutUnsafeV2 (.array elem subLen) rest
+      | .error _ => projsHaveDowncastV2 rest
+    | .slice elem => projsDowncastMutUnsafeV2 (.slice elem) rest
+    | _ => projsHaveDowncastV2 rest
   | _, .unsupported :: rest => projsHaveDowncastV2 rest
+
+/-- Return `true` when every element of `projs` is `.subslice`. -/
+noncomputable def projsAllSubsliceV2 : List ProjectionElem → Bool
+  | [] => true
+  | .subslice _ _ _ :: rest => projsAllSubsliceV2 rest
+  | _ :: _ => false
+
+/-- Evaluate a reference (`viaRef = true`) or raw-pointer (`viaRef = false`)
+borrow of a dereferenced slice subslice `(*s)[from..to]`, producing a wide
+pointer `.slicePtr p' subLen` after checking bounds, mutability, destination
+type, and (for references) `refValidInMem`. -/
+noncomputable def evalSliceSubsliceBorrowV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (viaRef : Bool)
+    (dstTy : MirTy) (reqMut : Mutability) (localId : LocalId) :
+    List ProjectionElem →
+      Except FaultKind (Val × List LocalSlot × MemoryState)
+  | .deref :: subProjs =>
+    match getElem? bodyLocals localId, getElem? locals localId with
+    | some _, some .dead => .error .undefined
+    | some baseTy, some slot =>
+      let ptrRes : Except FaultKind (Option Val) :=
+        match slot with
+        | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
+        | .immediate optVal => .ok optVal
+        | .indirect mplace => loadIndirectV2 mem baseTy mplace
+      match viaRef, baseTy with
+      | true, .ref srcMut (.slice elem) =>
+        if Mutability.beq srcMut .shared && Mutability.beq reqMut .mut then
+          .error .undefined
+        else if !MirTy.beq dstTy (.ref reqMut (.slice elem)) then
+          .error .unsupported
+        else
+          match ptrRes with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some (.slicePtr p len)) =>
+            match sliceSubslicePtrV2 mem elem p len.toNat subProjs with
+            | .error k => .error k
+            | .ok (p', subLen) =>
+              let rv : Val := .slicePtr p' subLen
+              match refValidInMem mem reqMut (.slice elem) rv with
+              | .error k => .error k
+              | .ok () => .ok (rv, locals, mem)
+          | .ok (some _) => .error .unsupported
+      | false, .rawPtr srcMut (.slice elem) =>
+        if tyHasPtrOrRefLeafV2 elem || tyHasHeapHandleV2 elem then
+          .error .unsupported
+        else if Mutability.beq srcMut .shared && Mutability.beq reqMut .mut then
+          .error .undefined
+        else if !MirTy.beq dstTy (.rawPtr reqMut (.slice elem)) then
+          .error .unsupported
+        else
+          match ptrRes with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some (.slicePtr p len)) =>
+            match sliceSubslicePtrV2 mem elem p len.toNat subProjs with
+            | .error k => .error k
+            | .ok (p', subLen) => .ok (.slicePtr p' subLen, locals, mem)
+          | .ok (some _) => .error .unsupported
+      | _, _ => .error .unsupported
+    | _, _ => .error .unsupported
+  | _ => .error .unsupported
 
 /-- Resolve a projected place (after `resolveIndexProjsV2`) of local
 `localId` to the memory address of its leaf for `Rvalue.ref` and
@@ -611,6 +690,18 @@ noncomputable def evalRefRvalueV2 (bodyLocals : List MirTy)
     | .error k => .error k
     | .ok projs' =>
       let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
+      if pathIsUnderAlignedV2 baseTy projs' then
+        .error .unsupported
+      else
+      let isSliceSubslice :=
+        match projs', baseTy with
+        | .deref :: .subslice _ _ _ :: more, .ref _ (.slice _) =>
+          projsAllSubsliceV2 more
+        | _, _ => false
+      if isSliceSubslice then
+        evalSliceSubsliceBorrowV2 bodyLocals locals mem true dstTy reqMut
+          place.localId projs'
+      else
       if Mutability.beq reqMut .mut &&
           projsDowncastMutUnsafeV2 baseTy projs' then
         .error .unsupported
@@ -694,6 +785,15 @@ noncomputable def evalAddressOfRvalueV2 (bodyLocals : List MirTy)
     | .error k => .error k
     | .ok projs' =>
       let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
+      let isSliceSubslice :=
+        match projs', baseTy with
+        | .deref :: .subslice _ _ _ :: more, .rawPtr _ (.slice _) =>
+          projsAllSubsliceV2 more
+        | _, _ => false
+      if isSliceSubslice then
+        evalSliceSubsliceBorrowV2 bodyLocals locals mem false dstTy reqMut
+          place.localId projs'
+      else
       if Mutability.beq reqMut .mut &&
           projsDowncastNonOptionV2 baseTy projs' then
         .error .unsupported
@@ -1935,6 +2035,30 @@ noncomputable def evalRefRvalueTb (tmeta : TbTypeMeta) (dstId : LocalId)
     | .ok st0, .ok projs' =>
       let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
       let isRefBase := match baseTy with | .ref _ _ => true | _ => false
+      if pathIsUnderAlignedV2 baseTy projs' then .error .unsupported
+      else
+      let sliceSubElem? : Option (MirTy × List ProjectionElem) :=
+        match projs', baseTy with
+        | .deref :: (.subslice _ _ _ :: more), .ref _ (.slice elem)
+        | .deref :: (.subslice _ _ _ :: more), .rawPtr _ (.slice elem) =>
+          if projsAllSubsliceV2 more then Option.some (elem, projs'.tail) else Option.none
+        | _, _ => Option.none
+      match sliceSubElem? with
+      | Option.some (elem, subProjs) =>
+        match getElem? locals place.localId with
+        | Option.none | Option.some .dead => .error .undefined
+        | Option.some slot =>
+          let sharedToMut := match baseTy with | .ref .shared _ => Mutability.beq reqMut .mut | _ => false
+          if sharedToMut then .error .undefined
+          else match readSlotValTb st0 baseTy slot ((getElem? lTags place.localId).getD .none) with
+            | .error k => .error k
+            | .ok (Option.none, _) => .error .undefined
+            | .ok (Option.some (.slicePtr p len, pTval), st1) =>
+              match sliceSubslicePtrV2 st1.mem elem p len.toNat subProjs with
+              | .error k => .error k
+              | .ok (p', subLen) => finishRef (.slice elem) (.slicePtr p' subLen) pTval locals lTags st1
+            | .ok (Option.some _, _) => .error .unsupported
+      | Option.none =>
       if Mutability.beq reqMut .mut && projsDowncastMutUnsafeV2 baseTy projs' then .error .unsupported
       else match placeAddrTb bodyLocals locals lTags st0 place.localId projs' with
         | .error k => .error k
@@ -1986,6 +2110,39 @@ noncomputable def evalAddressOfRvalueTb (tmeta : TbTypeMeta)
     | .ok st0, .ok projs' =>
       let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
       let isRefBase := match baseTy with | .ref _ _ => true | _ => false
+      let sliceSubElem? : Option (MirTy × List ProjectionElem) :=
+        match projs', baseTy with
+        | .deref :: (.subslice _ _ _ :: more), .ref _ (.slice elem)
+        | .deref :: (.subslice _ _ _ :: more), .rawPtr _ (.slice elem) =>
+          if projsAllSubsliceV2 more then Option.some (elem, projs'.tail) else Option.none
+        | _, _ => Option.none
+      match sliceSubElem? with
+      | Option.some (elem, subProjs) =>
+        match getElem? locals place.localId with
+        | Option.none | Option.some .dead => .error .undefined
+        | Option.some slot =>
+          let sharedToMut := match baseTy with
+            | .ref .shared _ => Mutability.beq reqMut .mut && srcFacts.isFreeze
+            | _ => false
+          if sharedToMut then .error .undefined
+          else if !MirTy.beq dstTy (.rawPtr reqMut (.slice elem)) then .error .unsupported
+          else match readSlotValTb st0 baseTy slot ((getElem? lTags place.localId).getD .none) with
+            | .error k => .error k
+            | .ok (Option.none, _) => .error .undefined
+            | .ok (Option.some (.slicePtr p len, pTval), st1) =>
+              let validSrc : Except FaultKind Unit := match baseTy with
+                | .ref srcMut pt =>
+                  refValidInMemTb st1.mem srcMut pt (.slicePtr p len) srcFacts
+                    (lookupPointeeSize place.localId tmeta.pointeeSizes)
+                | _ => .ok ()
+              match validSrc with
+              | .error k => .error k
+              | .ok () =>
+                match sliceSubslicePtrV2 st1.mem elem p len.toNat subProjs with
+                | .error k => .error k
+                | .ok (p', subLen) => .ok (.slicePtr p' subLen, pTval, locals, lTags, st1)
+            | .ok (Option.some _, _) => .error .unsupported
+      | Option.none =>
       if Mutability.beq reqMut .mut && projsDowncastNonOptionV2 baseTy projs' then .error .unsupported
       else match placeAddrTb bodyLocals locals lTags st0 place.localId projs' with
         | .error k => .error k

@@ -70,6 +70,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
   | .deref => true
   | .field _ _ => false
   | .constantIndex _ _ _ => false
+  | .subslice _ _ _ => false
   | .downcast _ => false
   | .index _ => false
   | .unsupported => false
@@ -84,6 +85,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.S
 @[expose] def isStaticFieldOrIndexProj : ProjectionElem → Bool
   | .field _ _ => true
   | .constantIndex _ _ _ => true
+  | .subslice _ _ _ => false
   | .deref => false
   | .downcast _ => false
   | .index _ => false
@@ -526,6 +528,7 @@ definitionally. -/
   | .field idx fTy => some (idx, fTy)
   | .deref => none
   | .constantIndex _ _ _ => none
+  | .subslice _ _ _ => none
   | .downcast _ => none
   | .index _ => none
   | .unsupported => none

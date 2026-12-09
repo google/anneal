@@ -1520,8 +1520,15 @@ fn struct_ty_try_new_mirrors_struct_layout_valid() {
         err(StructTy::try_new(1, 6, 2, vec![0, 4], vec![u32_ty(), u8_ty()]))
             .contains("not a multiple")
     );
+    // `#[repr(packed)]` (`align_log2 = 0`) and `#[repr(packed(2))]`
+    // (`align_log2 = 1`) cap each field's required alignment at `align_log2`,
+    // while still enforcing alignment modulo
+    // `2^(min(field_align, struct_align))`.
+    assert!(StructTy::try_new(1, 5, 0, vec![0, 1], vec![u8_ty(), u32_ty()]).is_ok());
+    assert!(StructTy::try_new(1, 6, 1, vec![0, 2], vec![u8_ty(), u32_ty()]).is_ok());
     assert!(
-        err(StructTy::try_new(1, 4, 1, vec![0], vec![u32_ty()])).contains("alignment exceeds")
+        err(StructTy::try_new(1, 6, 1, vec![0, 1], vec![u8_ty(), u32_ty()]))
+            .contains("misaligned")
     );
     assert!(err(StructTy::try_new(1, 1 << 61, 0, vec![], vec![])).contains("2^61"));
     let shared_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) };

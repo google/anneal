@@ -1896,6 +1896,25 @@ private theorem refDiscrStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
     cases h_p : decodePlace ts rp with
     | none => rw [h_p] at h_dec; cases h_dec
     | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
+  | intrinsicAssume rop =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_o : decodeOperand ts rop with
+    | none => rw [h_o] at h_dec; cases h_dec
+    | some _ => rw [h_o] at h_dec; injection h_dec with h; subst h; rfl
+  | intrinsicCopyNonoverlapping rty rsrc rdst rcnt =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_t : MirSemantics.getElem? ts rty with
+    | none => rw [h_t] at h_dec; cases h_dec
+    | some _ =>
+      cases h_s : decodeOperand ts rsrc with
+      | none => rw [h_t, h_s] at h_dec; cases h_dec
+      | some _ =>
+        cases h_d : decodeOperand ts rdst with
+        | none => rw [h_t, h_s, h_d] at h_dec; cases h_dec
+        | some _ =>
+          cases h_c : decodeOperand ts rcnt with
+          | none => rw [h_t, h_s, h_d, h_c] at h_dec; cases h_dec
+          | some _ => rw [h_t, h_s, h_d, h_c] at h_dec; injection h_dec with h; subst h; rfl
   | unsupported => injection h_dec with h; subst h; rfl
   | assign rdst rrv =>
     dsimp only [decodeStmt] at h_dec
@@ -2087,6 +2106,25 @@ private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
     cases h_p : decodePlace ts rp with
     | none => rw [h_p] at h_dec; cases h_dec
     | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
+  | intrinsicAssume rop =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_o : decodeOperand ts rop with
+    | none => rw [h_o] at h_dec; cases h_dec
+    | some _ => rw [h_o] at h_dec; injection h_dec with h; subst h; rfl
+  | intrinsicCopyNonoverlapping rty rsrc rdst rcnt =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_t : MirSemantics.getElem? ts rty with
+    | none => rw [h_t] at h_dec; cases h_dec
+    | some _ =>
+      cases h_s : decodeOperand ts rsrc with
+      | none => rw [h_t, h_s] at h_dec; cases h_dec
+      | some _ =>
+        cases h_d : decodeOperand ts rdst with
+        | none => rw [h_t, h_s, h_d] at h_dec; cases h_dec
+        | some _ =>
+          cases h_c : decodeOperand ts rcnt with
+          | none => rw [h_t, h_s, h_d, h_c] at h_dec; cases h_dec
+          | some _ => rw [h_t, h_s, h_d, h_c] at h_dec; injection h_dec with h; subst h; rfl
   | unsupported => injection h_dec with h; subst h; rfl
   | assign rdst rrv =>
     dsimp only [decodeStmt] at h_dec
@@ -2421,6 +2459,25 @@ private theorem refAssignStmtOk_eq {ts localTys : List MirTy}
     cases h_p : decodePlace ts rp with
     | none => rw [h_p] at h_dec; cases h_dec
     | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
+  | intrinsicAssume rop =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_o : decodeOperand ts rop with
+    | none => rw [h_o] at h_dec; cases h_dec
+    | some _ => rw [h_o] at h_dec; injection h_dec with h; subst h; rfl
+  | intrinsicCopyNonoverlapping rty rsrc rdst rcnt =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_t : MirSemantics.getElem? ts rty with
+    | none => rw [h_t] at h_dec; cases h_dec
+    | some _ =>
+      cases h_s : decodeOperand ts rsrc with
+      | none => rw [h_t, h_s] at h_dec; cases h_dec
+      | some _ =>
+        cases h_d : decodeOperand ts rdst with
+        | none => rw [h_t, h_s, h_d] at h_dec; cases h_dec
+        | some _ =>
+          cases h_c : decodeOperand ts rcnt with
+          | none => rw [h_t, h_s, h_d, h_c] at h_dec; cases h_dec
+          | some _ => rw [h_t, h_s, h_d, h_c] at h_dec; injection h_dec with h; subst h; rfl
   | unsupported => injection h_dec with h; subst h; rfl
   | assign rdst rrv =>
     dsimp only [decodeStmt] at h_dec

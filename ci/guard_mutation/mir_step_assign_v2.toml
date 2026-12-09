@@ -559,3 +559,39 @@ fixture_module = "StepAssignRefutations"
 theorem_name = "refute_step_v2_moved_enum_discr_overwrite"
 sanity_module = "StepAssignSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_intrinsic_assume_false_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalStatementV2 faults .undefined when .intrinsicAssume receives false"
+anchor = "    | .ok (.bool, some (.bool false), _, _) => .fault .undefined"
+replacement = '''
+    | .ok (.bool, some (.bool false), locals1, mem1) =>
+      .step {
+        frames := [{ frame with stmtIdx := frame.stmtIdx + 1, locals := locals1 }]
+        callerMem
+        mem := mem1
+      }'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_intrinsic_assume_false_ub"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_intrinsic_copy_nonoverlapping_elem_match"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalStatementV2 rejects mismatched elem/pointee types in .intrinsicCopyNonoverlapping"
+anchor = '''
+      if !MirTy.beq elem sPt || !MirTy.beq elem dPt ||
+          countSv.signed || !countSv.wf ||
+          !IntWidth.beq countSv.width .isize then
+        .fault .unsupported'''
+replacement = '''
+      if false then
+        .fault .unsupported'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_intrinsic_copy_nonoverlapping_elem_match"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false

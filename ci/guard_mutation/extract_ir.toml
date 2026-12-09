@@ -59,6 +59,43 @@ replacement = "                let _ = tag.width.mask();"
 unit_test_name = "extract::tests::body_constructor_rejects_storage_dead_return_place_and_invalid_constants"
 
 [[guards]]
+guard_id = "extract_ir_reject_intrinsic_assume_non_bool"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "ir::Body::try_new rejects Statement::IntrinsicAssume with a non-bool condition"
+anchor = """
+                    Statement::IntrinsicAssume { cond } => {
+                        let cond_ty = check_operand(&local_tys, cond)?;
+                        if cond_ty != Ty::Bool {
+                            return Err(format!(
+                                "IntrinsicAssume condition must be bool, got {cond_ty:?}"
+                            ));
+                        }
+                    }"""
+replacement = """
+                    Statement::IntrinsicAssume { cond } => {
+                        let _ = check_operand(&local_tys, cond)?;
+                    }"""
+unit_test_name = "ir::tests::body_places::intrinsic_statements_validate_operands_and_types"
+
+[[guards]]
+guard_id = "extract_ir_reject_intrinsic_copy_nonoverlapping_bad_types"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "ir::Body::try_new validates src/dst mutability, matching sized pointee, and usize count on IntrinsicCopyNonoverlapping"
+anchor = """
+                            ) if **s_pt == *elem
+                                && **d_pt == *elem
+                                && elem.is_sized()
+                                && elem.is_supported_v2_pointee()
+                                && count_ty == usize_ty => {}"""
+replacement = """
+                            ) if true => {
+                                let _ = (s_pt, d_pt, count_ty, usize_ty);
+                            }"""
+unit_test_name = "ir::tests::body_places::intrinsic_statements_validate_operands_and_types"
+
+[[guards]]
 guard_id = "extract_ir_reject_place_mention_unsized"
 target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"
@@ -148,6 +185,10 @@ target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "capture"
 description = "Body::try_new checks a projected PlaceMention's place as a read operand, refusing an unsized deref"
 anchor = """
+                    Statement::PlaceMentionPlace { place } => {
+                        if place.projection.is_empty() {
+                            return Err("PlaceMentionPlace requires a projected place".into());
+                        }
                         check_place(
                             &local_tys,
                             place,
@@ -156,12 +197,14 @@ anchor = """
                             false,
                             promoted_locals.contains(&place.local),
                         )?;
-                    }
-                    Statement::Nop => {}"""
+                    }"""
 replacement = """
+                    Statement::PlaceMentionPlace { place } => {
+                        if place.projection.is_empty() {
+                            return Err("PlaceMentionPlace requires a projected place".into());
+                        }
                         let _ = place;
-                    }
-                    Statement::Nop => {}"""
+                    }"""
 negative_source = """
 pub fn selected(s: &[u8]) -> usize { let _ = *s; 0 }
 """

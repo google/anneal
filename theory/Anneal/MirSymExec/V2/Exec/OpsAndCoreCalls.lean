@@ -151,6 +151,7 @@ matching `projectValFieldV2`. -/
         | none => none
       | .error _ => none
   | .deref :: _ => none
+  | .subslice _ _ _ :: _ => none
   | .downcast _ :: _ => none
   | .index _ :: _ => none
   | .unsupported :: _ => none

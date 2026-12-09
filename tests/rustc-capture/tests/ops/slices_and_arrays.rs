@@ -918,3 +918,81 @@ fn refuses_unsupported_slice_raw_parts_element_types_in_v3() {
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
     }
 }
+
+#[test]
+fn profile_v2_captures_subslice_projections() {
+    let src = br#"
+        pub fn slice_mid_len(s: &[u8]) -> usize {
+            match s {
+                [_, m @ .., _] => m.len(),
+                _ => 0,
+            }
+        }
+
+        pub fn slice_mut_subslice(s: &mut [u8]) -> usize {
+            match s {
+                [_, m @ .., _] => {
+                    if !m.is_empty() {
+                        m[0] = 7;
+                    }
+                    m.len()
+                }
+                _ => 0,
+            }
+        }
+
+        pub fn slice_nested_subslice(s: &[u8]) -> &[u8] {
+            match s {
+                [_, mid @ .., _] => match mid {
+                    [_, inner @ ..] => inner,
+                    _ => &[],
+                },
+                _ => &[],
+            }
+        }
+
+        pub fn array_subslice_val(a: [u8; 5]) -> [u8; 3] {
+            let [_, mid @ .., _] = a;
+            mid
+        }
+
+        pub fn array_subslice_ref(a: &[u8; 5]) -> &[u8; 3] {
+            let [_, mid @ .., _] = a;
+            mid
+        }
+
+        pub fn array_subslice_mut(a: &mut [u8; 5]) -> &mut [u8; 3] {
+            let [_, mid @ .., _] = a;
+            mid
+        }
+
+        pub fn array_empty_subslice(a: &[u8; 3]) -> &[u8; 0] {
+            let [_, _, _, rest @ ..] = a;
+            rest
+        }
+    "#;
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args([
+            "--panic=abort",
+            "--select=slice_mid_len",
+            "--select=slice_mut_subslice",
+            "--select=slice_nested_subslice",
+            "--select=array_subslice_val",
+            "--select=array_subslice_ref",
+            "--select=array_subslice_mut",
+            "--select=array_empty_subslice",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let cap_json = std::fs::read_to_string(cap.output.join("capture.json")).unwrap();
+    assert!(cap_json.contains("\"kind\": \"subslice\""), "{cap_json}");
+    let lean_path = cap.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    assert!(lean.contains("Trusted.MirAst.ProjectionElem.subslice"), "{lean}");
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+}

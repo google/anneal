@@ -248,10 +248,12 @@ target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
 target_module = "Trusted/MirSemantics/Layout"
 description = "structFieldSpansV2 rejects misaligned struct field offsets"
 anchor = """
-        if Nat.ble (off + lay.size) size && Nat.ble lay.alignLog2 alignLog2 &&
-            Nat.beq (Nat.mod off (Nat.pow 2 lay.alignLog2)) 0 then"""
+        let effAlignLog2 := Nat.min lay.alignLog2 alignLog2
+        if Nat.ble (off + lay.size) size &&
+            Nat.beq (Nat.mod off (Nat.pow 2 effAlignLog2)) 0 then"""
 replacement = """
-        if Nat.ble (off + lay.size) size && Nat.ble lay.alignLog2 alignLog2 &&
+        let effAlignLog2 := Nat.min lay.alignLog2 alignLog2
+        if Nat.ble (off + lay.size) size &&
             true then"""
 fixture_module = "LayoutRefutations"
 theorem_name = "refute_layout_v2_struct_misaligned"

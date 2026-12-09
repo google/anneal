@@ -2577,6 +2577,137 @@ theorem evalRefRvalueV2_deref_no_shared_to_mut
     rw [h_slot] at h_ok
     cases slot <;> cases h_ok
 
+private theorem evalSliceSubsliceBorrowV2_ptrRes_refValid
+    (m : MirSemantics.MemoryState) (locals : List LocalSlot)
+    (reqMut : MirAst.Mutability) (elem dstTy : MirTy)
+    (subProjs : List ProjectionElem)
+    (ptrRes : Except FaultKind (Option Val)) (rv : Val)
+    (locals' : List LocalSlot) (m' : MirSemantics.MemoryState)
+    (h_beq : MirTy.beq dstTy (.ref reqMut (.slice elem)) = true)
+    (h_ref :
+      (match ptrRes with
+      | .error k => .error k
+      | .ok none => .error .undefined
+      | .ok (some (.slicePtr p len)) =>
+        match sliceSubslicePtrV2 m elem p len.toNat subProjs with
+        | .error k => .error k
+        | .ok (p', subLen) =>
+          let rv : Val := .slicePtr p' subLen
+          match refValidInMem m reqMut (.slice elem) rv with
+          | .error k => .error k
+          | .ok () => .ok (rv, locals, m)
+      | .ok (some _) => .error .unsupported) =
+      (.ok (rv, locals', m') :
+        Except FaultKind (Val × List LocalSlot × MirSemantics.MemoryState))) :
+    ∃ pt,
+      dstTy = .ref reqMut pt ∧
+      refValidInMem m' reqMut pt rv = .ok () := by
+  cases ptrRes with
+  | error _ => cases h_ref
+  | ok optV =>
+    cases optV with
+    | none => cases h_ref
+    | some v =>
+      cases v with
+      | slicePtr p len =>
+        dsimp only at h_ref
+        cases h_sub : sliceSubslicePtrV2 m elem p len.toNat subProjs with
+        | error _ => rw [h_sub] at h_ref; cases h_ref
+        | ok res =>
+          cases res with
+          | mk p' subLen =>
+            rw [h_sub] at h_ref
+            dsimp only at h_ref
+            cases h_rv :
+                refValidInMem m reqMut (.slice elem) (.slicePtr p' subLen) with
+            | error _ => rw [h_rv] at h_ref; cases h_ref
+            | ok u =>
+              cases u
+              rw [h_rv] at h_ref
+              dsimp only at h_ref
+              injection h_ref with h_eq
+              have h_rv_eq : rv = .slicePtr p' subLen :=
+                (congrArg Prod.fst h_eq).symm
+              have h_m_eq : m' = m :=
+                (congrArg (fun p => p.2.2) h_eq).symm
+              rw [h_rv_eq, h_m_eq]
+              exact ⟨.slice elem, MirTy.eq_of_beq h_beq, h_rv⟩
+      | _ => cases h_ref
+
+private theorem evalSliceSubsliceBorrowV2_refValid
+    (bodyLocals : List MirTy) (locals : List LocalSlot)
+    (m : MirSemantics.MemoryState) (dstTy : MirTy) (reqMut : MirAst.Mutability)
+    (localId : LocalId) (projs' : List ProjectionElem)
+    (rv : Val) (locals' : List LocalSlot) (m' : MirSemantics.MemoryState)
+    (h_ref : evalSliceSubsliceBorrowV2 bodyLocals locals m true dstTy reqMut
+      localId projs' = .ok (rv, locals', m')) :
+    ∃ pt,
+      dstTy = .ref reqMut pt ∧
+      refValidInMem m' reqMut pt rv = .ok () := by
+  unfold evalSliceSubsliceBorrowV2 at h_ref
+  cases projs' with
+  | nil => cases h_ref
+  | cons p0 subProjs =>
+    cases p0 with
+    | field _ _ | constantIndex _ _ _ | subslice _ _ _ | downcast _
+    | index _ | unsupported => cases h_ref
+    | deref =>
+      dsimp only at h_ref
+      cases h_ty : MirSemantics.getElem? bodyLocals localId with
+      | none =>
+        rw [h_ty] at h_ref
+        cases h_sl : MirSemantics.getElem? locals localId <;>
+          (rw [h_sl] at h_ref; dsimp only at h_ref; cases h_ref)
+      | some baseTy =>
+        rw [h_ty] at h_ref
+        cases h_sl : MirSemantics.getElem? locals localId with
+        | none => rw [h_sl] at h_ref; dsimp only at h_ref; cases h_ref
+        | some slot =>
+          cases slot with
+          | dead => rw [h_sl] at h_ref; dsimp only at h_ref; cases h_ref
+          | partialTuple _ | movedEnumDiscr _ =>
+            rw [h_sl] at h_ref
+            dsimp only at h_ref
+            cases baseTy with
+            | ref srcMut pt =>
+              cases pt with
+              | slice elem =>
+                dsimp only at h_ref
+                cases h_esc :
+                    (Mutability.beq srcMut .shared &&
+                      Mutability.beq reqMut .mut) with
+                | true => rw [h_esc] at h_ref; cases h_ref
+                | false =>
+                  cases h_beq :
+                      MirTy.beq dstTy (.ref reqMut (.slice elem)) with
+                  | false => rw [h_esc, h_beq] at h_ref; cases h_ref
+                  | true => rw [h_esc, h_beq] at h_ref; cases h_ref
+              | _ => cases h_ref
+            | _ => cases h_ref
+          | immediate _ | indirect _ =>
+            rw [h_sl] at h_ref
+            dsimp only at h_ref
+            cases baseTy with
+            | ref srcMut pt =>
+              cases pt with
+              | slice elem =>
+                dsimp only at h_ref
+                cases h_esc :
+                    (Mutability.beq srcMut .shared &&
+                      Mutability.beq reqMut .mut) with
+                | true => rw [h_esc] at h_ref; cases h_ref
+                | false =>
+                  cases h_beq :
+                      MirTy.beq dstTy (.ref reqMut (.slice elem)) with
+                  | false => rw [h_esc, h_beq] at h_ref; cases h_ref
+                  | true =>
+                    rw [h_esc, h_beq] at h_ref
+                    exact evalSliceSubsliceBorrowV2_ptrRes_refValid
+                      m locals reqMut elem dstTy subProjs _ rv locals' m'
+                      h_beq h_ref
+              | _ => cases h_ref
+            | _ => cases h_ref
+
 /-- The projected-place arm of `evalRefRvalueV2` (after
 `resolveIndexProjsV2` and `placeAddrV2`) yields a valid reference. -/
 private theorem evalRefRvalueV2_projs_refValid
@@ -2588,9 +2719,21 @@ private theorem evalRefRvalueV2_projs_refValid
       (match resolveIndexProjsV2 bodyLocals locals m place.projection with
       | .error k => .error k
       | .ok projs' =>
-        if Mutability.beq reqMut .mut && projsDowncastMutUnsafeV2
-            ((MirSemantics.getElem? bodyLocals place.localId).getD .unsupported)
-            projs' then
+        let baseTy :=
+          (MirSemantics.getElem? bodyLocals place.localId).getD .unsupported
+        if pathIsUnderAlignedV2 baseTy projs' then
+          .error .unsupported
+        else
+        let isSliceSubslice :=
+          match projs', baseTy with
+          | .deref :: .subslice _ _ _ :: more, .ref _ (.slice _) =>
+            projsAllSubsliceV2 more
+          | _, _ => false
+        if isSliceSubslice then
+          evalSliceSubsliceBorrowV2 bodyLocals locals m true dstTy reqMut
+            place.localId projs'
+        else if Mutability.beq reqMut .mut && projsDowncastMutUnsafeV2
+            baseTy projs' then
           .error .unsupported
         else
         match placeAddrV2 bodyLocals locals m true place.localId projs' with
@@ -2614,6 +2757,24 @@ private theorem evalRefRvalueV2_projs_refValid
   | ok projs' =>
     rw [hR] at h_ref
     dsimp only at h_ref
+    cases hU : pathIsUnderAlignedV2
+        ((MirSemantics.getElem? bodyLocals place.localId).getD .unsupported)
+        projs' with
+    | true => rw [hU] at h_ref; cases h_ref
+    | false =>
+    rw [hU] at h_ref
+    cases hS :
+        (match projs',
+            (MirSemantics.getElem? bodyLocals place.localId).getD .unsupported with
+        | .deref :: .subslice _ _ _ :: more, .ref _ (.slice _) =>
+          projsAllSubsliceV2 more
+        | _, _ => false) with
+    | true =>
+      rw [hS] at h_ref
+      exact evalSliceSubsliceBorrowV2_refValid bodyLocals locals m dstTy reqMut
+        place.localId projs' rv locals' m' h_ref
+    | false =>
+    rw [hS] at h_ref
     cases hD : (Mutability.beq reqMut .mut && projsDowncastMutUnsafeV2
         ((MirSemantics.getElem? bodyLocals place.localId).getD .unsupported)
         projs') with
@@ -2834,7 +2995,8 @@ theorem evalRefRvalueV2_requires_refValidInMem
               | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
               | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
                 dsimp only at h_ref; cases h_ref
-    | field _ _ | constantIndex _ _ _ | unsupported | downcast _ | index _ =>
+    | field _ _ | constantIndex _ _ _ | subslice _ _ _ | unsupported
+    | downcast _ | index _ =>
       rw [h_proj] at h_ref
       dsimp only at h_ref
       rw [← h_proj] at h_ref
@@ -3944,7 +4106,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                             | _ => cases h_t
                           | _ => cases h_t
               | _ => cases h_t
-      | field _ _ | constantIndex _ _ _ | downcast _ | index _
+      | field _ _ | constantIndex _ _ _ | subslice _ _ _ | downcast _ | index _
       | unsupported =>
         rw [h_p] at h_t
         dsimp only at h_t

@@ -100,7 +100,6 @@ pub(super) fn is_const_plain_data<'tcx>(
             }
             let repr = adt.repr();
             if !adt.is_struct()
-                || repr.packed()
                 || repr.simd()
                 || repr.scalable()
                 || t.has_unsafe_fields()
@@ -441,11 +440,13 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                         ty::Ref(_, pt, m) | ty::RawPtr(pt, m) => Some((pt, m)),
                         _ => None,
                     };
+                    let after_subslice =
+                        p.projection[i + 1..].iter().find(|e| !matches!(e, PE::Subslice { .. }));
                     if i != 0
                         || saw_dc
                         || (role == Role::Write && !deref.is_some_and(|(_, m)| m.is_mut()))
                         || (!matches!(role, Role::Ref | Role::Addr)
-                            && !matches!(p.projection.get(i + 1), Some(PE::Index(_)))
+                            && !matches!(after_subslice, Some(PE::Index(_)))
                             && !deref.is_some_and(|(pt, _)| self.sized(pt)))
                     {
                         self.blk(PLACE_B);
@@ -483,6 +484,29 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                         _ => false,
                     };
                     if saw_dc || !cidx_ok {
+                        self.blk(PLACE_B);
+                    }
+                }
+                PE::Subslice { from, to, from_end } => {
+                    let sub_ok = match *cur.kind() {
+                        ty::Array(_, c) => c.try_to_target_usize(self.tcx).is_some_and(|l| {
+                            if from_end {
+                                from.checked_add(to).is_some_and(|sum| sum <= l)
+                            } else {
+                                from <= to && to <= l
+                            }
+                        }),
+                        ty::Slice(_) => {
+                            saw_deref
+                                && if from_end {
+                                    from.checked_add(to).is_some()
+                                } else {
+                                    from <= to
+                                }
+                        }
+                        _ => false,
+                    };
+                    if saw_dc || !sub_ok {
                         self.blk(PLACE_B);
                     }
                 }
@@ -1018,7 +1042,41 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 self.place(p, sp, Role::Read);
             }
             SK::SetDiscriminant { .. } => self.blk("stmt_set_discriminant"),
-            SK::Intrinsic(_) => self.fail(UnsafeCls::RawPtrDeref, "stmt_intrinsic", sp),
+            SK::Intrinsic(intr) => {
+                self.uop(UnsafeCls::RawPtrDeref, "stmt_intrinsic", sp);
+                match &**intr {
+                    mir::NonDivergingIntrinsic::Assume(cond) => {
+                        self.operand(cond, sp);
+                        if !cond.ty(&self.body.local_decls, self.tcx).is_bool() {
+                            self.blk("stmt_intrinsic");
+                        }
+                    }
+                    mir::NonDivergingIntrinsic::CopyNonOverlapping(cno) => {
+                        self.operand(&cno.src, sp);
+                        self.operand(&cno.dst, sp);
+                        self.operand(&cno.count, sp);
+                        let src_ty = cno.src.ty(&self.body.local_decls, self.tcx);
+                        let dst_ty = cno.dst.ty(&self.body.local_decls, self.tcx);
+                        let count_ty = cno.count.ty(&self.body.local_decls, self.tcx);
+                        let ok = match (*src_ty.kind(), *dst_ty.kind()) {
+                            (
+                                ty::RawPtr(s_pt, Mutability::Not),
+                                ty::RawPtr(d_pt, Mutability::Mut),
+                            ) => {
+                                matches!(count_ty.kind(), ty::Uint(ty::UintTy::Usize))
+                                    && self.sized(s_pt)
+                                    && self.sized(d_pt)
+                                    && has_v2_layout(self.tcx, self.tenv, s_pt)
+                                    && has_v2_layout(self.tcx, self.tenv, d_pt)
+                            }
+                            _ => false,
+                        };
+                        if !ok {
+                            self.blk("stmt_intrinsic");
+                        }
+                    }
+                }
+            }
             #[allow(unreachable_patterns)]
             _ => self.blk("stmt_fake_read_ascribe_coverage_counter_drop_hint"),
         }
@@ -1411,7 +1469,6 @@ pub(super) fn owned_data_info<'tcx>(
             }
             let r = adt.repr();
             if !adt.is_struct()
-                || r.packed()
                 || r.simd()
                 || r.scalable()
                 || t.has_unsafe_fields()

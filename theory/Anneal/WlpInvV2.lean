@@ -1500,16 +1500,113 @@ theorem resolveIndexProjsV2_deref {bl : List MirTy} {l : List LocalSlot}
   | error e => intro h; cases h
   | ok ps' => intro h; cases h; exact ⟨ps', rfl⟩
 
+private theorem ite_bool_cases {α : Type} {b : Bool} {t e r : α}
+    (h : (if b = true then t else e) = r) :
+    (b = true ∧ t = r) ∨ (b = false ∧ e = r) := by
+  cases b with
+  | true => exact Or.inl ⟨rfl, h⟩
+  | false => exact Or.inr ⟨rfl, h⟩
+
+/-- `evalSliceSubsliceBorrowV2` for a reference borrow (`viaRef = true`) never
+modifies `locals` or `mem` and returns a wide `.slicePtr`. -/
+theorem evalSliceSubsliceBorrowV2_ref_frame {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {ty : MirTy}
+    {rm : Mutability} {k : LocalId} {subProjs : List ProjectionElem} {v : Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : evalSliceSubsliceBorrowV2 bl l m true ty rm k (.deref :: subProjs) =
+      .ok (v, l1, m1)) :
+    l1 = l ∧ m1 = m ∧ ∃ q n, v = .slicePtr q n := by
+  revert h
+  unfold evalSliceSubsliceBorrowV2
+  cases Trusted.MirSemantics.getElem? bl k with
+  | none =>
+    cases Trusted.MirSemantics.getElem? l k <;> (intro h; cases h)
+  | some baseTy =>
+    cases Trusted.MirSemantics.getElem? l k with
+    | none => intro h; cases h
+    | some slot =>
+      cases slot with
+      | dead => intro h; cases h
+      | partialTuple _ | movedEnumDiscr _ =>
+        cases baseTy with
+        | ref srcMut pt =>
+          cases pt with
+          | slice elem =>
+            dsimp only
+            intro h
+            have h2 := ite_err_ok (ite_err_ok h)
+            cases h2
+          | _ => intro h; cases h
+        | _ => intro h; cases h
+      | immediate optVal =>
+        cases baseTy with
+        | ref srcMut pt =>
+          cases pt with
+          | slice elem =>
+            dsimp only
+            intro h
+            have h2 := ite_err_ok (ite_err_ok h)
+            revert h2
+            cases optVal with
+            | none => intro h2; cases h2
+            | some val =>
+              cases val with
+              | slicePtr p len =>
+                dsimp only
+                cases sliceSubslicePtrV2 m elem p len.toNat subProjs with
+                | error e => intro h2; cases h2
+                | ok pair =>
+                  cases pair with
+                  | mk p' subLen =>
+                    dsimp only
+                    cases refValidInMem m rm (.slice elem) (.slicePtr p' subLen) with
+                    | error e => intro h2; cases h2
+                    | ok u => intro h2; cases h2; exact ⟨rfl, rfl, p', subLen, rfl⟩
+              | _ => intro h2; cases h2
+          | _ => intro h; cases h
+        | _ => intro h; cases h
+      | indirect mplace =>
+        cases baseTy with
+        | ref srcMut pt =>
+          cases pt with
+          | slice elem =>
+            dsimp only
+            intro h
+            have h2 := ite_err_ok (ite_err_ok h)
+            revert h2
+            cases loadIndirectV2 m (.ref srcMut (.slice elem)) mplace with
+            | error e => intro h2; cases h2
+            | ok optVal =>
+              cases optVal with
+              | none => intro h2; cases h2
+              | some val =>
+                cases val with
+                | slicePtr p len =>
+                  dsimp only
+                  cases sliceSubslicePtrV2 m elem p len.toNat subProjs with
+                  | error e => intro h2; cases h2
+                  | ok pair =>
+                    cases pair with
+                    | mk p' subLen =>
+                      dsimp only
+                      cases refValidInMem m rm (.slice elem) (.slicePtr p' subLen) with
+                      | error e => intro h2; cases h2
+                      | ok u => intro h2; cases h2; exact ⟨rfl, rfl, p', subLen, rfl⟩
+                | _ => intro h2; cases h2
+          | _ => intro h; cases h
+        | _ => intro h; cases h
+
 /-- `ref rm (*_k).p.rest`, a borrow through a dereference followed by at
-least one more projection: a pointer, with the locals and memory unchanged
-(no promotion; see `placeAddrV2_deref_frame`). -/
+least one more projection: a pointer (thin `.ptr` or wide `.slicePtr` for
+slice subslices), with the locals and memory unchanged (no promotion; see
+`placeAddrV2_deref_frame`). -/
 theorem evalRvalueV2_ref_deref_proj {bl : List MirTy} {l : List LocalSlot}
     {m : MemoryState} {ty : MirTy} {rm : Mutability} {k : LocalId}
     {p : ProjectionElem} {rest : List ProjectionElem} {v : Val}
     {l1 : List LocalSlot} {m1 : MemoryState}
     (h : evalRvalueV2 bl l m ty (.ref rm ⟨k, .deref :: p :: rest⟩) =
       .ok (v, l1, m1)) :
-    l1 = l ∧ m1 = m ∧ ∃ q, v = .ptr q := by
+    l1 = l ∧ m1 = m ∧ ((∃ q, v = .ptr q) ∨ (∃ q n, v = .slicePtr q n)) := by
   revert h
   unfold evalRvalueV2 evalRefRvalueV2
   dsimp only
@@ -1520,27 +1617,33 @@ theorem evalRvalueV2_ref_deref_proj {bl : List MirTy} {l : List LocalSlot}
     subst hps
     dsimp only
     intro h
-    have h2 := ite_err_ok h
-    revert h2
-    cases hA : placeAddrV2 bl l m true k (.deref :: ps') with
-    | error e => intro h2; cases h2
-    | ok r =>
-      cases r with
-      | mk lt r2 =>
-        cases r2 with
-        | mk sm r3 =>
-          cases r3 with
-          | mk q r4 =>
-            cases r4 with
-            | mk la ma =>
-              let ⟨hla, hma⟩ := placeAddrV2_deref_frame hA
-              dsimp only
-              intro h2
-              have h3 := ite_err_ok (ite_err_ok h2)
-              revert h3
-              cases refValidInMem ma rm lt (.ptr q) with
-              | error e => intro h3; cases h3
-              | ok u => intro h3; cases h3; exact ⟨hla, hma, q, rfl⟩
+    have h1 := ite_err_ok h
+    cases ite_bool_cases h1 with
+    | inl hSub =>
+      let ⟨hla, hma, q, n, hv⟩ := evalSliceSubsliceBorrowV2_ref_frame hSub.2
+      exact ⟨hla, hma, Or.inr ⟨q, n, hv⟩⟩
+    | inr hNotSub =>
+      have h2 := ite_err_ok hNotSub.2
+      revert h2
+      cases hA : placeAddrV2 bl l m true k (.deref :: ps') with
+      | error e => intro h2; cases h2
+      | ok r =>
+        cases r with
+        | mk lt r2 =>
+          cases r2 with
+          | mk sm r3 =>
+            cases r3 with
+            | mk q r4 =>
+              cases r4 with
+              | mk la ma =>
+                let ⟨hla, hma⟩ := placeAddrV2_deref_frame hA
+                dsimp only
+                intro h2
+                have h3 := ite_err_ok (ite_err_ok h2)
+                revert h3
+                cases refValidInMem ma rm lt (.ptr q) with
+                | error e => intro h3; cases h3
+                | ok u => intro h3; cases h3; exact ⟨hla, hma, Or.inl ⟨q, rfl⟩⟩
 
 /-- The address of `(*_k).rest` for an immediate pointer local `_k : &pt`
 whose projections `rest` have a static layout: the pointer's allocation at
@@ -1611,32 +1714,51 @@ theorem evalRvalueV2_ref_deref_layout {bl : List MirTy}
   rw [hRes]
   dsimp only
   intro h
-  have h2 := ite_err_ok h
-  revert h2
-  cases hA : placeAddrV2 bl l m true k (.deref :: rs) with
-  | error e => intro h2; cases h2
-  | ok r =>
-    cases r with
-    | mk lt' r2 =>
-      cases r2 with
-      | mk sm r3 =>
-        cases r3 with
-        | mk q r4 =>
-          cases r4 with
-          | mk la ma =>
-            let ⟨aid, hAid, hq, hla, hma⟩ :=
-              placeAddrV2_deref_imm_ptr hTy hSlot hLay hA
-            dsimp only
-            intro h2
-            have h3 := ite_err_ok (ite_err_ok h2)
-            revert h3
-            cases refValidInMem ma rm lt' (.ptr q) with
-            | error e => intro h3; cases h3
-            | ok u =>
-              intro h3
-              cases h3
-              rw [hq]
-              exact ⟨hla, hma, aid, hAid, rfl⟩
+  have h1 := ite_err_ok h
+  cases ite_bool_cases h1 with
+  | inl hSub =>
+    have hS := hSub.2
+    revert hS
+    unfold evalSliceSubsliceBorrowV2
+    dsimp only
+    rw [hTy, hSlot]
+    dsimp only
+    cases pt with
+    | slice elem =>
+      dsimp only
+      intro hS
+      have h2 := ite_err_ok (ite_err_ok hS)
+      cases h2
+    | _ =>
+      intro hS
+      cases hS
+  | inr hNotSub =>
+    have h2 := ite_err_ok hNotSub.2
+    revert h2
+    cases hA : placeAddrV2 bl l m true k (.deref :: rs) with
+    | error e => intro h2; cases h2
+    | ok r =>
+      cases r with
+      | mk lt' r2 =>
+        cases r2 with
+        | mk sm r3 =>
+          cases r3 with
+          | mk q r4 =>
+            cases r4 with
+            | mk la ma =>
+              let ⟨aid, hAid, hq, hla, hma⟩ :=
+                placeAddrV2_deref_imm_ptr hTy hSlot hLay hA
+              dsimp only
+              intro h2
+              have h3 := ite_err_ok (ite_err_ok h2)
+              revert h3
+              cases refValidInMem ma rm lt' (.ptr q) with
+              | error e => intro h3; cases h3
+              | ok u =>
+                intro h3
+                cases h3
+                rw [hq]
+                exact ⟨hla, hma, aid, hAid, rfl⟩
 
 /-- `ref rm &(*_k).f_i` for an immediate pointer local `_k : &pt`, where
 `projectMemoryLayoutV2` places field `i` at offset `off`. -/
@@ -1688,16 +1810,12 @@ private theorem readDerefSliceV2_slicePtr_frame {l : List LocalSlot}
     {m : MemoryState} {elem : MirTy} {p : PtrVal} {len : UInt64}
     {rest : List ProjectionElem} {t : MirTy} {o : Option Val}
     {l1 : List LocalSlot} {m1 : MemoryState}
-    (h : ((match sliceElemAddrV2 m elem p len.toNat rest with
-      | .error k => .error k
-      | .ok (leafTy, aid, off) =>
-        match loadIndirectV2 m leafTy ⟨aid, off⟩ with
-        | .error k => .error k
-        | .ok optVal => .ok (leafTy, optVal, l, m)) :
-      Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
+    (h : readDerefSliceV2 l m (.slice elem) (.immediate (some (.slicePtr p len))) rest =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
   revert h
+  unfold readDerefSliceV2
+  dsimp only
   cases sliceElemAddrV2 m elem p len.toNat rest with
   | error _ => intro h; cases h
   | ok r =>
@@ -1706,9 +1824,26 @@ private theorem readDerefSliceV2_slicePtr_frame {l : List LocalSlot}
       cases r2 with
       | mk aid off =>
         dsimp only
-        cases loadIndirectV2 m lt ⟨aid, off⟩ with
-        | error _ => intro h; cases h
-        | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
+        cases rest with
+        | nil =>
+          dsimp only
+          cases loadPlaceLeafAtV2 m (.rawPtr .shared (.slice elem))
+              [.deref] lt ⟨aid, off⟩ with
+          | error _ => intro h; cases h
+          | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
+        | cons e tail =>
+          cases tail with
+          | nil =>
+            dsimp only
+            cases loadIndirectV2 m lt ⟨aid, off⟩ with
+            | error _ => intro h; cases h
+            | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
+          | cons e2 tail2 =>
+            dsimp only
+            cases loadPlaceLeafAtV2 m (.rawPtr .shared (.slice elem))
+                (.deref :: e :: e2 :: tail2) lt ⟨aid, off⟩ with
+            | error _ => intro h; cases h
+            | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
 
 /-- A successful slice-element read through a pointer leaves the locals and
 memory unchanged. -/
@@ -1760,6 +1895,21 @@ private theorem readDerefProjectedV2_load_frame {l : List LocalSlot}
   | error _ => intro h; cases h
   | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
 
+private theorem readDerefProjectedV2_loadPlace_frame {l : List LocalSlot}
+    {m : MemoryState} {baseTy : MirTy} {projs : List ProjectionElem}
+    {leafTy : MirTy} {mp : MemPlace}
+    {t : MirTy} {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : ((match loadPlaceLeafAtV2 m baseTy projs leafTy mp with
+      | .error k => .error k
+      | .ok optVal => .ok (leafTy, optVal, l, m)) :
+      Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases loadPlaceLeafAtV2 m baseTy projs leafTy mp with
+  | error _ => intro h; cases h
+  | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
+
 private theorem readDerefProjectedV2_decode_frame {l : List LocalSlot}
     {m : MemoryState} {leafTy : MirTy} {t : MirTy} {o : Option Val}
     {l1 : List LocalSlot} {m1 : MemoryState}
@@ -1775,7 +1925,8 @@ private theorem readDerefProjectedV2_decode_frame {l : List LocalSlot}
   | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
 
 private theorem readDerefProjectedV2_ok_frame {l : List LocalSlot}
-    {m : MemoryState} {isRef : Bool} {ptLay : LayoutData} {pv : PtrVal}
+    {m : MemoryState} {isRef : Bool} {pt : MirTy} {ptLay : LayoutData}
+    {pv : PtrVal} {rest : List ProjectionElem}
     {leafTy : MirTy} {subOff : Nat} {t : MirTy} {o : Option Val}
     {l1 : List LocalSlot} {m1 : MemoryState}
     (h : ((match layoutOfTyV2 leafTy with
@@ -1809,7 +1960,8 @@ private theorem readDerefProjectedV2_ok_frame {l : List LocalSlot}
             else
               match isRef with
               | true =>
-                match loadIndirectV2 m leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
+                match loadPlaceLeafAtV2 m (.rawPtr .shared pt) (.deref :: rest)
+                    leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
                 | .error k => .error k
                 | .ok optVal => .ok (leafTy, optVal, l, m)
               | false =>
@@ -1818,7 +1970,8 @@ private theorem readDerefProjectedV2_ok_frame {l : List LocalSlot}
                       !isInBounds a pv.offsetBytes.toNat (subOff + leafLay.size)) then
                   .error .undefined
                 else
-                  match loadIndirectV2 m leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
+                  match loadPlaceLeafAtV2 m (.rawPtr .shared pt) (.deref :: rest)
+                      leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
                   | .error k => .error k
                   | .ok optVal => .ok (leafTy, optVal, l, m)) :
       Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
@@ -1841,7 +1994,7 @@ private theorem readDerefProjectedV2_ok_frame {l : List LocalSlot}
       | some _ =>
         dsimp only
         intro h
-        exact readDerefProjectedV2_load_frame
+        exact readDerefProjectedV2_loadPlace_frame
           (bool_match_ite_err_ok (ite_err_ok h))
 
 /-- A successful read through a dereferenced projected place leaves the
@@ -1896,11 +2049,11 @@ theorem readDerefProjectedV2_frame {l : List LocalSlot} {m : MemoryState}
                       | some _ =>
                         dsimp only
                         intro h
-                        exact readDerefProjectedV2_load_frame
+                        exact readDerefProjectedV2_loadPlace_frame
                           (bool_match_ite_err_ok (ite_err_ok h))
             | ok r =>
               cases r with
-              | mk _ _ => dsimp only; exact readDerefProjectedV2_ok_frame (ptLay := ptLay)
+              | mk _ _ => dsimp only; exact readDerefProjectedV2_ok_frame (pt := pt) (ptLay := ptLay) (rest := rest)
           | _ => exact Function.comp False.elim eq_error_not_ok
       | indirect mp =>
         dsimp only
@@ -1934,11 +2087,11 @@ theorem readDerefProjectedV2_frame {l : List LocalSlot} {m : MemoryState}
                         | some _ =>
                           dsimp only
                           intro h
-                          exact readDerefProjectedV2_load_frame
+                          exact readDerefProjectedV2_loadPlace_frame
                             (bool_match_ite_err_ok (ite_err_ok h))
               | ok r =>
                 cases r with
-                | mk _ _ => dsimp only; exact readDerefProjectedV2_ok_frame (ptLay := ptLay)
+                | mk _ _ => dsimp only; exact readDerefProjectedV2_ok_frame (pt := pt) (ptLay := ptLay) (rest := rest)
             | _ => exact Function.comp False.elim eq_error_not_ok
 
 private theorem readPlaceV2_copy_nil_any {bl : List MirTy} {l : List LocalSlot}
@@ -2247,7 +2400,7 @@ private theorem readPlaceV2_copy_ind_mp_frame {l : List LocalSlot}
     (h : ((match projectMemoryPlaceV2 m mp.allocId mp.offset bt [] ps with
       | .error k => .error k
       | .ok (leafTy, off) =>
-        match loadIndirectV2 m leafTy ⟨mp.allocId, off⟩ with
+        match loadPlaceLeafAtV2 m bt ps leafTy ⟨mp.allocId, off⟩ with
         | .error k => .error k
         | .ok optVal => .ok (leafTy, optVal, l, m)) :
       Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
@@ -2260,7 +2413,7 @@ private theorem readPlaceV2_copy_ind_mp_frame {l : List LocalSlot}
     cases r with
     | mk lt off =>
       dsimp only
-      exact readDerefProjectedV2_load_frame
+      exact readDerefProjectedV2_loadPlace_frame
 
 private theorem readPlaceV2_copy_field_any {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {k : LocalId}
@@ -2384,6 +2537,59 @@ private theorem readPlaceV2_copy_constantIndex_any {bl : List MirTy}
         have h := iteF_ok h
         revert h
         cases resolveIndexProjsV2 bl l m (.constantIndex a b c :: rest) with
+        | error _ => intro h; cases h
+        | ok ps => dsimp only; exact readPlaceV2_copy_ind_mp_frame
+
+private theorem readPlaceV2_copy_subslice_any {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId}
+    {a b : Nat} {c : Bool} {rest : List ProjectionElem}
+    {t : MirTy} {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : readPlaceV2 bl l m false ⟨k, .subslice a b c :: rest⟩ =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  cases Trusted.MirSemantics.getElem? bl k with
+  | none => intro h; cases h
+  | some bt =>
+    cases Trusted.MirSemantics.getElem? l k with
+    | none => intro h; cases h
+    | some slot =>
+      cases slot with
+      | dead => intro h; cases h
+      | partialTuple _ | movedEnumDiscr _ =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.subslice a b c :: rest) <;>
+          (intro h; cases h)
+      | immediate o' =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.subslice a b c :: rest) with
+        | error _ => intro h; cases h
+        | ok ps =>
+          dsimp only
+          cases o' with
+          | none => intro h; cases h
+          | some v =>
+            dsimp only
+            cases projectValFieldV2 bt v ps with
+            | error _ => intro h; cases h
+            | ok r =>
+              cases r with
+              | mk _ _ =>
+                dsimp only; intro h; cases iteF_ok h; exact ⟨rfl, rfl⟩
+      | indirect mp =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.subslice a b c :: rest) with
         | error _ => intro h; cases h
         | ok ps => dsimp only; exact readPlaceV2_copy_ind_mp_frame
 
@@ -2753,6 +2959,7 @@ theorem readPlaceV2_copy_frame {bl : List MirTy} {l : List LocalSlot}
         | cons _ _ => exact readPlaceV2_copy_derefN_any h
       | field _ _ => exact readPlaceV2_copy_field_any h
       | constantIndex _ _ _ => exact readPlaceV2_copy_constantIndex_any h
+      | subslice _ _ _ => exact readPlaceV2_copy_subslice_any h
       | downcast _ => exact readPlaceV2_copy_downcast_any h
       | index _ => exact readPlaceV2_copy_index_any h
       | unsupported =>

@@ -1165,4 +1165,94 @@ theorem refute_step_v2_moved_enum_discr_overwrite :
       some (.immPath 2 []) :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `step_v2_intrinsic_assume_false_ub`: `.intrinsicAssume` steps on
+`true` and faults `.undefined` on `false` (and on an uninitialized `bool`). -/
+theorem refute_step_v2_intrinsic_assume_false_ub :
+    let body : Body := {
+      argumentCount := 1
+      locals := [.unit, .bool]
+      basicBlocks := []
+    }
+    let frameFalse : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate none, .immediate (some (.bool false))]
+    }
+    let frameTrue : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate none, .immediate (some (.bool true))]
+    }
+    let frameUninit : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate none, .immediate none]
+    }
+    evalStatementV2 body frameFalse emptyMemory { allocations := [] }
+        (.intrinsicAssume (.copy ⟨1, []⟩)) = .fault .undefined ∧
+    evalStatementV2 body frameUninit emptyMemory { allocations := [] }
+        (.intrinsicAssume (.copy ⟨1, []⟩)) = .fault .undefined ∧
+    (match evalStatementV2 body frameTrue emptyMemory { allocations := [] }
+        (.intrinsicAssume (.copy ⟨1, []⟩)) with
+     | .step s' =>
+       match s'.frames with
+       | [f'] => f'.stmtIdx = 1
+       | _ => False
+     | _ => False) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_intrinsic_copy_nonoverlapping_elem_match`:
+`.intrinsicCopyNonoverlapping` fails closed with `.unsupported` when the
+annotated `elem` type disagrees with the pointer pointee types, faults
+`.undefined` on overlapping spans, and copies bytes cleanly on disjoint
+allocations. -/
+theorem refute_step_v2_intrinsic_copy_nonoverlapping_elem_match :
+    let usizeTy : MirTy := .int .isize false
+    let body : Body := {
+      argumentCount := 3
+      locals := [.unit, .rawPtr .shared u8Ty, .rawPtr .mut u8Ty, usizeTy]
+      basicBlocks := []
+    }
+    let mem : MemoryState := {
+      nextAllocId := 3
+      allocations := [
+        { allocId := 1, alignLog2 := 0, mutability := .shared,
+          bytes := [.init 0x11 none, .init 0x22 none, .init 0x33 none, .init 0x44 none],
+          live := true },
+        { allocId := 2, alignLog2 := 0, mutability := .mut,
+          bytes := [.init 0 none, .init 0 none, .init 0 none, .init 0 none],
+          live := true }
+      ]
+    }
+    let frameDisjoint : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [
+        .immediate none,
+        .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+        .immediate (some (.ptr ⟨some 2, 0, .isize⟩)),
+        .immediate (some (v2UsizeVal 2))
+      ]
+    }
+    let frameOverlap : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [
+        .immediate none,
+        .immediate (some (.ptr ⟨some 2, 0, .isize⟩)),
+        .immediate (some (.ptr ⟨some 2, 1, .isize⟩)),
+        .immediate (some (v2UsizeVal 2))
+      ]
+    }
+    evalStatementV2 body frameDisjoint mem { allocations := [] }
+        (.intrinsicCopyNonoverlapping u32Ty
+          (.copy ⟨1, []⟩) (.copy ⟨2, []⟩) (.copy ⟨3, []⟩)) = .fault .unsupported ∧
+    evalStatementV2 body frameOverlap mem { allocations := [] }
+        (.intrinsicCopyNonoverlapping u8Ty
+          (.copy ⟨1, []⟩) (.copy ⟨2, []⟩) (.copy ⟨3, []⟩)) = .fault .undefined ∧
+    (match evalStatementV2 body frameDisjoint mem { allocations := [] }
+        (.intrinsicCopyNonoverlapping u8Ty
+          (.copy ⟨1, []⟩) (.copy ⟨2, []⟩) (.copy ⟨3, []⟩)) with
+     | .step s' =>
+       match readBytes s'.mem ⟨2, 0⟩ 4 0 with
+       | .ok [.init 0x11 none, .init 0x22 none, .init 0 none, .init 0 none] => True
+       | _ => False
+     | _ => False) :=
+  ⟨rfl, rfl, trivial⟩
+
 end GuardMutation

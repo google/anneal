@@ -19,10 +19,10 @@ use super::{RawTerminator, Result};
 
 /// `Place` has a local plus projections. This adapter preserves the compiler
 /// local index without renumbering and translates `Deref`, `Field`,
-/// `ConstantIndex`, and `Index` projections 1:1, refusing every other
-/// `ProjectionElem`. Which projection sequences are admitted where (at most
-/// one leading `Deref`, `Field` only on tuples, structs, overflow pairs, and
-/// ranges) is checked by `ir::Body::try_new`.
+/// `ConstantIndex`, `Subslice`, `Downcast`, and `Index` projections 1:1,
+/// refusing every other `ProjectionElem`. Which projection sequences are
+/// admitted where (at most one leading `Deref`, `Field` only on tuples,
+/// structs, overflow pairs, and ranges) is checked by `ir::Body::try_new`.
 /// `Field(FieldIdx, T)` records "A field (e.g., `f` in `_1.f`)" with its
 /// type `T`, which `ir::Body::try_new` checks against the projected type.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1182-L1201
@@ -51,6 +51,19 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
                 projection.push(ir::PlaceElem::ConstantIndex {
                     offset: offset_usize,
                     min_length: min_len_usize,
+                    from_end,
+                });
+            }
+            mir::ProjectionElem::Subslice { from, to, from_end } => {
+                let from_usize = usize::try_from(from).map_err(|_| {
+                    format!("Subslice from {from} overflows usize in `{place:?}`")
+                })?;
+                let to_usize = usize::try_from(to).map_err(|_| {
+                    format!("Subslice to {to} overflows usize in `{place:?}`")
+                })?;
+                projection.push(ir::PlaceElem::Subslice {
+                    from: from_usize,
+                    to: to_usize,
                     from_end,
                 });
             }
@@ -318,6 +331,23 @@ pub(super) fn promote_box_as_ref(
                             break 'scan;
                         }
                     }
+                    ir::Statement::IntrinsicAssume { cond } => {
+                        if !operand_only_shared_deref_reads(cond, lid) {
+                            eligible = false;
+                            break 'scan;
+                        }
+                    }
+                    ir::Statement::IntrinsicCopyNonoverlapping {
+                        src, dst, count, ..
+                    } => {
+                        if !operand_only_shared_deref_reads(src, lid)
+                            || !operand_only_shared_deref_reads(dst, lid)
+                            || !operand_only_shared_deref_reads(count, lid)
+                        {
+                            eligible = false;
+                            break 'scan;
+                        }
+                    }
                     ir::Statement::StorageLive { .. }
                     | ir::Statement::StorageDead { .. }
                     | ir::Statement::PlaceMention { .. }
@@ -564,6 +594,22 @@ pub(super) fn collect_mir_fake_ptr_metadata_locals(
                     | mir::StatementKind::BackwardIncompatibleDropHint { .. } => {}
                     mir::StatementKind::PlaceMention(p) => {
                         if mir_place_mentions_local(p, lid) {
+                            valid = false;
+                            break 'blocks;
+                        }
+                    }
+                    mir::StatementKind::Intrinsic(intrinsic) => {
+                        let mentions = match &**intrinsic {
+                            mir::NonDivergingIntrinsic::Assume(cond) => {
+                                mir_operand_mentions_local(cond, lid)
+                            }
+                            mir::NonDivergingIntrinsic::CopyNonOverlapping(cno) => {
+                                mir_operand_mentions_local(&cno.src, lid)
+                                    || mir_operand_mentions_local(&cno.dst, lid)
+                                    || mir_operand_mentions_local(&cno.count, lid)
+                            }
+                        };
+                        if mentions {
                             valid = false;
                             break 'blocks;
                         }

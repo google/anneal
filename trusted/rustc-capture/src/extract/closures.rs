@@ -629,31 +629,48 @@ pub(super) fn check_closure_escapes<'tcx>(
     let operand_mentions = |op: &mir::Operand<'tcx>| mentions_closure(op.ty(local_decls, tcx));
     for (bb, block) in body.basic_blocks.iter_enumerated() {
         for stmt in &block.statements {
-            let mir::StatementKind::Assign(assign) = &stmt.kind else {
-                continue;
-            };
-            let escapes = match &assign.1 {
-                mir::Rvalue::Use(..) | mir::Rvalue::Ref(..) => false,
-                mir::Rvalue::Aggregate(kind, ops) => match &**kind {
-                    // `closure_ty` refuses closure-typed upvars.
-                    mir::AggregateKind::Closure(..) => false,
-                    _ => ops.iter().any(operand_mentions),
-                },
-                mir::Rvalue::Repeat(op, _)
-                | mir::Rvalue::Cast(_, op, _)
-                | mir::Rvalue::UnaryOp(_, op)
-                | mir::Rvalue::WrapUnsafeBinder(op, _) => operand_mentions(op),
-                mir::Rvalue::BinaryOp(_, pair) => {
-                    operand_mentions(&pair.0) || operand_mentions(&pair.1)
+            match &stmt.kind {
+                mir::StatementKind::Assign(assign) => {
+                    let escapes = match &assign.1 {
+                        mir::Rvalue::Use(..) | mir::Rvalue::Ref(..) => false,
+                        mir::Rvalue::Aggregate(kind, ops) => match &**kind {
+                            // `closure_ty` refuses closure-typed upvars.
+                            mir::AggregateKind::Closure(..) => false,
+                            _ => ops.iter().any(operand_mentions),
+                        },
+                        mir::Rvalue::Repeat(op, _)
+                        | mir::Rvalue::Cast(_, op, _)
+                        | mir::Rvalue::UnaryOp(_, op)
+                        | mir::Rvalue::WrapUnsafeBinder(op, _) => operand_mentions(op),
+                        mir::Rvalue::BinaryOp(_, pair) => {
+                            operand_mentions(&pair.0) || operand_mentions(&pair.1)
+                        }
+                        mir::Rvalue::RawPtr(_, p)
+                        | mir::Rvalue::Discriminant(p)
+                        | mir::Rvalue::CopyForDeref(p)
+                        | mir::Rvalue::Reborrow(_, _, p) => place_mentions(p),
+                        mir::Rvalue::ThreadLocalRef(_) => false,
+                    };
+                    if escapes {
+                        return Err(format!("{bb:?}: closure value escapes through {:?}", assign.1));
+                    }
                 }
-                mir::Rvalue::RawPtr(_, p)
-                | mir::Rvalue::Discriminant(p)
-                | mir::Rvalue::CopyForDeref(p)
-                | mir::Rvalue::Reborrow(_, _, p) => place_mentions(p),
-                mir::Rvalue::ThreadLocalRef(_) => false,
-            };
-            if escapes {
-                return Err(format!("{bb:?}: closure value escapes through {:?}", assign.1));
+                mir::StatementKind::Intrinsic(intrinsic) => {
+                    let escapes = match &**intrinsic {
+                        mir::NonDivergingIntrinsic::Assume(cond) => operand_mentions(cond),
+                        mir::NonDivergingIntrinsic::CopyNonOverlapping(cno) => {
+                            operand_mentions(&cno.src)
+                                || operand_mentions(&cno.dst)
+                                || operand_mentions(&cno.count)
+                        }
+                    };
+                    if escapes {
+                        return Err(format!(
+                            "{bb:?}: closure value escapes through {intrinsic:?}"
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
         let Some(term) = &block.terminator else {

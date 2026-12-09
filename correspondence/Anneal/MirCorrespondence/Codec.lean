@@ -575,7 +575,8 @@ theorem encodeStmt_assign_iff_base : EncodeStmtAssignIffClaim := by
       subst h_dst₁; subst h_rv₁
       dsimp only [encodeStmt]
       rw [h_dst, h_rv]
-  | storageLive _ | storageDead _ | nop | placeMention _ | unsupported =>
+  | storageLive _ | storageDead _ | nop | placeMention _
+  | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _ | unsupported =>
     constructor
     · intro h; cases h
     · intro h
@@ -1024,6 +1025,7 @@ theorem collectProjElem_spec (acc : List MirTy) (e : ProjectionElem) :
   cases e with
   | deref => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
   | constantIndex _ _ _ => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
+  | subslice _ _ _ => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
   | downcast _ => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
   | index _ => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
   | unsupported => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
@@ -1236,6 +1238,26 @@ theorem collectStmt_spec (acc : List MirTy) (s : StatementKind) :
     dsimp only [encodeStmt, decodeStmt]
     rw [h_dec ts h_s]
     rfl
+  | intrinsicAssume cond =>
+    let ⟨h_sub, h_dec⟩ := collectOperand_spec acc cond
+    refine ⟨h_sub, fun ts h_s => ?_⟩
+    dsimp only [encodeStmt, decodeStmt]
+    rw [h_dec ts h_s]
+    rfl
+  | intrinsicCopyNonoverlapping elemTy src dst count =>
+    let ⟨h_sub₁, h_dec₁⟩ := collectOperand_spec acc src
+    let ⟨h_sub₂, h_dec₂⟩ := collectOperand_spec (collectOperand acc src) dst
+    let ⟨h_sub₃, h_dec₃⟩ := collectOperand_spec
+      (collectOperand (collectOperand acc src) dst) count
+    let ⟨h_sub₄, h_dec₄⟩ := collectTy_spec
+      (collectOperand (collectOperand (collectOperand acc src) dst) count) elemTy
+    refine ⟨SubTable.trans h_sub₁ (SubTable.trans h_sub₂ (SubTable.trans h_sub₃ h_sub₄)),
+      fun ts h_s => ?_⟩
+    dsimp only [encodeStmt, decodeStmt]
+    rw [h_dec₄ ts h_s,
+      h_dec₁ ts (SubTable.trans h_sub₂ (SubTable.trans h_sub₃ (SubTable.trans h_sub₄ h_s))),
+      h_dec₂ ts (SubTable.trans h_sub₃ (SubTable.trans h_sub₄ h_s)),
+      h_dec₃ ts (SubTable.trans h_sub₄ h_s)]
   | storageLive _ | storageDead _ | nop | unsupported =>
     exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
 
@@ -1529,7 +1551,8 @@ theorem collectProjElem_canonical (acc : List MirTy) (e : ProjectionElem)
     (h : typesAreCanonical acc = true) :
     typesAreCanonical (collectProjElem acc e) = true := by
   cases e with
-  | deref | constantIndex _ _ _ | downcast _ | unsupported | index _ => exact h
+  | deref | constantIndex _ _ _ | subslice _ _ _ | downcast _ | unsupported
+  | index _ => exact h
   | field _ ty => exact collectTy_canonical acc ty h
 
 theorem collectPlace_canonical (acc : List MirTy) (p : Place)
@@ -1598,6 +1621,12 @@ theorem collectStmt_canonical (acc : List MirTy) (s : StatementKind)
     exact collectRvalue_canonical (collectPlace acc dst) rv
       (collectPlace_canonical acc dst h)
   | placeMention p => exact collectPlace_canonical acc p h
+  | intrinsicAssume cond => exact collectOperand_canonical acc cond h
+  | intrinsicCopyNonoverlapping elemTy src dst count =>
+    exact collectTy_canonical _ elemTy
+      (collectOperand_canonical _ count
+        (collectOperand_canonical _ dst
+          (collectOperand_canonical acc src h)))
   | storageLive _ | storageDead _ | nop | unsupported => exact h
 
 theorem collectTerminator_canonical (acc : List MirTy) (term : TerminatorKind)

@@ -6,8 +6,8 @@
   "lean_toolchain": "leanprover/lean4:v4.35.0",
   "total_constructs": 105,
   "status_counts": {
-    "SUPPORTED_END_TO_END": 59,
-    "FAIL_CLOSED_REFUSED": 41,
+    "SUPPORTED_END_TO_END": 60,
+    "FAIL_CLOSED_REFUSED": 40,
     "CAPTURED_ONLY_NO_SEMANTICS": 2,
     "UNMODELED_OUT_OF_SCOPE": 3
   },
@@ -20,8 +20,8 @@
   "correspondence_tier_counts": {
     "PROFILE_V1_UNIVERSAL_LOCKED": 20,
     "PROFILE_V2_CANARY_ONLY": 17,
-    "NO_CORRESPONDENCE_PROOF": 22,
-    "NOT_APPLICABLE": 46
+    "NO_CORRESPONDENCE_PROOF": 23,
+    "NOT_APPLICABLE": 45
   },
   "categories": {
     "scalars_control_flow": "Scalar primitives (bool, char, fixed/pointer ints, Ordering, OverflowPair, ()), arithmetic/bitwise/shift/comparison/cast operations, basic control flow (Goto, SwitchInt, Return, Unreachable, Assert), safe direct calls, and sysroot checked/wrapping arithmetic.",
@@ -239,16 +239,21 @@
       "variant": "Intrinsic(NonDivergingIntrinsic: assume / copy_nonoverlapping)",
       "primary_category": "unsafe_ops",
       "secondary_categories": [],
-      "status": "FAIL_CLOSED_REFUSED",
-      "admissible_for_coverage": false,
+      "status": "SUPPORTED_END_TO_END",
+      "admissible_for_coverage": true,
       "capture_lean_mismatch": false,
       "unsafe_class": "raw_ptr_deref",
       "oracle_coverage": "RUSTC_AND_MIRI",
-      "correspondence_tier": "NOT_APPLICABLE",
+      "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
       "rustc_capture_ref": "trusted/rustc-capture/src/extract/rvalues.rs#statement",
-      "lean_semantics_ref": "none",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Statements.lean#StatementKind; trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean#evalStatementV2; trusted/lean/Trusted/MirSemantics/CoreContracts.lean#execPtrCopyNonoverlapping",
       "atomic_subcodes": [],
-      "source_variants": []
+      "source_variants": [
+        "ir:Statement::IntrinsicAssume",
+        "ir:Statement::IntrinsicCopyNonoverlapping",
+        "lean:StatementKind::intrinsicAssume",
+        "lean:StatementKind::intrinsicCopyNonoverlapping"
+      ]
     },
     {
       "id": "stmt_fake_read_ascribe_coverage_counter_drop_hint",
@@ -1633,7 +1638,7 @@
     {
       "id": "proj_deref_field_constindex_index_downcast",
       "mir_family": "ProjectionElem",
-      "variant": "Deref(first only) | Field | ConstantIndex | Index(usize) | Downcast(Option::Some read/borrow)",
+      "variant": "Deref(first only) | Field | ConstantIndex | Subslice | Index(usize) | Downcast(Option::Some read/borrow)",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [
         "enums_unions_layout"
@@ -1645,14 +1650,14 @@
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "PROFILE_V2_CANARY_ONLY",
       "rustc_capture_ref": "trusted/rustc-capture/src/extract/places.rs#place",
-      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Places.lean#ProjectionElem; trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean#resolvePlaceDestV2; trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean#readPlaceV2",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Places.lean#ProjectionElem; trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean#resolvePlaceDestV2; trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean#readPlaceV2,subsliceRange,sliceSubslicePtrV2; trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean#evalSliceSubsliceBorrowV2",
       "atomic_subcodes": [],
       "source_variants": []
     },
     {
       "id": "proj_subslice_opaquecast_subtype_unwrap_binder",
       "mir_family": "ProjectionElem",
-      "variant": "Subslice | OpaqueCast | Subtype | UnwrapUnsafeBinder",
+      "variant": "OpaqueCast | Subtype | UnwrapUnsafeBinder | PhantomDeref",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [],
       "status": "FAIL_CLOSED_REFUSED",
@@ -1857,7 +1862,7 @@
     {
       "id": "ty_struct_v2_and_recursive",
       "mir_family": "TyKind",
-      "variant": "Adt(crate-local Struct and concrete generic instantiations: !Drop, !packed, !simd, !scalable, Freeze, !unsafe_fields, owned data/Box<Self>/Vec<Self> or non-recursive 1-level &T/&mut T/*const T/*mut T fields)",
+      "variant": "Adt(crate-local Struct and concrete generic instantiations: !Drop, !simd, !scalable, Freeze, !unsafe_fields, including #[repr(packed)] / #[repr(packed(N))], owned data/Box<Self>/Vec<Self> or non-recursive 1-level &T/&mut T/*const T/*mut T fields)",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [
         "enums_unions_layout"
@@ -1869,7 +1874,7 @@
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "PROFILE_V2_CANARY_ONLY",
       "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#struct_ty,local_instance_ty,ty_in",
-      "lean_semantics_ref": "trusted/lean/Trusted/MirSemantics/Layout.lean#layoutOfTyV2; trusted/lean/Trusted/MirSemantics/Memory.lean#validCallerMemory",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirSemantics/Layout.lean#layoutOfTyV2; trusted/lean/Trusted/MirSemantics/Memory.lean#validCallerMemory; trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean#pathIsUnderAlignedV2",
       "atomic_subcodes": [],
       "source_variants": [
         "ir:Ty::RecAdt",
@@ -1883,7 +1888,7 @@
     {
       "id": "ty_struct_packed_simd_unsafecell_ref_fields_drop",
       "mir_family": "TyKind",
-      "variant": "Struct with #[repr(packed/simd/scalable)] | UnsafeCell | unsafe fields | &&T, *T to *T, or recursive &T/*T fields | mixed ref+heap fields | user Drop | const or trait-bounded generic | external",
+      "variant": "Struct with #[repr(simd/scalable)] | UnsafeCell | unsafe fields | &&T, *T to *T, or recursive &T/*T fields | mixed ref+heap fields | user Drop | const or trait-bounded generic | external",
       "primary_category": "enums_unions_layout",
       "secondary_categories": [
         "multithreading_atomics",
@@ -2610,7 +2615,7 @@
       "ir:CastKind": 8,
       "ir:CoreCallOp": 136,
       "ir:Rvalue": 19,
-      "ir:Statement": 7,
+      "ir:Statement": 9,
       "ir:SysrootNumKind": 6,
       "ir:Terminator": 13,
       "ir:Ty": 28,
@@ -2620,13 +2625,13 @@
       "lean:CoreCallOp": 136,
       "lean:MirTy": 28,
       "lean:Rvalue": 20,
-      "lean:StatementKind": 6,
+      "lean:StatementKind": 8,
       "lean:SysrootNumKind": 6,
       "lean:TerminatorKind": 14,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 493,
-    "mapped_to_construct_count": 481,
+    "gated_variant_count": 497,
+    "mapped_to_construct_count": 485,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -2821,6 +2826,8 @@
     "ir:Rvalue::UseRetag": "rvalue_use_retag",
     "ir:Statement::Assign": "stmt_assign_local",
     "ir:Statement::AssignPlace": "stmt_assign_place",
+    "ir:Statement::IntrinsicAssume": "stmt_intrinsic",
+    "ir:Statement::IntrinsicCopyNonoverlapping": "stmt_intrinsic",
     "ir:Statement::Nop": "stmt_nop",
     "ir:Statement::PlaceMention": "stmt_place_mention_unprojected",
     "ir:Statement::PlaceMentionPlace": "stmt_place_mention_projected",
@@ -3095,6 +3102,8 @@
     "lean:Rvalue::use": "rvalue_use",
     "lean:Rvalue::useRetag": "rvalue_use_retag",
     "lean:StatementKind::assign": "stmt_assign_local",
+    "lean:StatementKind::intrinsicAssume": "stmt_intrinsic",
+    "lean:StatementKind::intrinsicCopyNonoverlapping": "stmt_intrinsic",
     "lean:StatementKind::nop": "stmt_nop",
     "lean:StatementKind::placeMention": "stmt_place_mention_unprojected",
     "lean:StatementKind::storageDead": "stmt_storage_live_dead",

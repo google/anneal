@@ -1769,8 +1769,9 @@ pub fn match_guard_and_loop(x: u8, n: u32) -> u32 {
         stderr(&v2_out)
     );
 
-    // 3. Non-no-op statements (`StatementKind::Intrinsic(Assume)`) stay refused
-    //    fail-closed.
+    // 3. Non-no-op statements (`StatementKind::Intrinsic(Assume)`) are not
+    //    collapsed into `Nop`: they route to Profile v2 and therefore stay
+    //    refused fail-closed under Profile v1-only `--stdlib-crate=core`.
     let assume_src = br#"#![feature(no_core, lang_items, intrinsics)]
 #![allow(internal_features)]
 #![no_core]
@@ -1805,8 +1806,10 @@ pub unsafe fn selected(b: bool) -> u8 {
     let assume_fail = status(&assume_out);
     assert_eq!(assume_fail["status"], "unsupported", "{assume_fail}");
     assert!(
-        assume_fail.to_string().contains("unsupported statement"),
-        "expected unsupported statement refusal for Intrinsic::Assume: {assume_fail}"
+        assume_fail
+            .to_string()
+            .contains("--stdlib-crate admits only Profile v1"),
+        "expected Profile v1 refusal for Intrinsic::Assume under --stdlib-crate: {assume_fail}"
     );
     assume_cap.assert_no_capture_artifacts();
 }

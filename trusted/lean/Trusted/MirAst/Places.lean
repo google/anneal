@@ -58,12 +58,16 @@ Constructor correspondence:
   >
   > Note that this does not also dereference, and so it does not exactly
   > correspond to slice indexing in Rust."
+- `.subslice fromIdx toIdx fromEnd` corresponds to
+  `ProjectionElem::Subslice { from, to, from_end }` (Profile v2), projecting a
+  sub-array `[T; N]` or sub-slice `[T]` inside slice/array pattern matching.
 - `.unsupported` represents all other `ProjectionElem` variants
-  (`Subslice`, `OpaqueCast`, `UnwrapUnsafeBinder`, and `PhantomDeref`). -/
+  (`OpaqueCast`, `UnwrapUnsafeBinder`, and `PhantomDeref`). -/
 inductive ProjectionElem where
   | deref
   | field (fieldIdx : FieldIdx) (ty : MirTy)
   | constantIndex (offset : Nat) (minLength : Nat) (fromEnd : Bool)
+  | subslice (fromIdx : Nat) (toIdx : Nat) (fromEnd : Bool)
   | downcast (variantIdx : Nat)
   | index (localId : LocalId)
   | unsupported

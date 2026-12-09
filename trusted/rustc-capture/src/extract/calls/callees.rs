@@ -126,8 +126,8 @@ pub(in crate::extract) fn collect_block_callees<'tcx>(
     out: &mut BTreeSet<String>,
 ) {
     for stmt in &block.statements {
-        if let mir::StatementKind::Assign(assign) = &stmt.kind {
-            match &assign.1 {
+        match &stmt.kind {
+            mir::StatementKind::Assign(assign) => match &assign.1 {
                 mir::Rvalue::Use(op, _)
                 | mir::Rvalue::Repeat(op, _)
                 | mir::Rvalue::UnaryOp(_, op)
@@ -150,7 +150,18 @@ pub(in crate::extract) fn collect_block_callees<'tcx>(
                 | mir::Rvalue::Discriminant(..)
                 | mir::Rvalue::CopyForDeref(..)
                 | mir::Rvalue::Reborrow(..) => {}
-            }
+            },
+            mir::StatementKind::Intrinsic(intrinsic) => match &**intrinsic {
+                mir::NonDivergingIntrinsic::Assume(cond) => {
+                    collect_operand_callee(tcx, typing_env, body, cond, out);
+                }
+                mir::NonDivergingIntrinsic::CopyNonOverlapping(cno) => {
+                    collect_operand_callee(tcx, typing_env, body, &cno.src, out);
+                    collect_operand_callee(tcx, typing_env, body, &cno.dst, out);
+                    collect_operand_callee(tcx, typing_env, body, &cno.count, out);
+                }
+            },
+            _ => {}
         }
     }
     if let Some(term) = &block.terminator {

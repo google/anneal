@@ -837,8 +837,7 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
         }
         let mono = TypingEnv::fully_monomorphized();
         let r = adt.repr();
-        if r.packed()
-            || r.simd()
+        if r.simd()
             || r.scalable()
             || adt.has_dtor(self.tcx)
             || t.has_unsafe_fields()

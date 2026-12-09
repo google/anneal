@@ -1533,7 +1533,6 @@ pub unsafe fn ptr_copy_and_swap_all(
         bad.assert_no_capture_artifacts();
     }
 }
-
 #[test]
 fn pointer_expose_and_with_exposed_provenance_casts_capture() {
     // Thin raw pointers cast to integer types (`PointerExposeProvenance` ->
@@ -1572,4 +1571,83 @@ fn pointer_expose_and_with_exposed_provenance_casts_capture() {
     assert!(ok_lean.contains("CastKind.ptrToInt"), "{ok_lean}");
     assert!(ok_lean.contains("CastKind.intToPtr"), "{ok_lean}");
     compile_captured_lean_if_trusted_sources_present(&ok_fixture.output.join("Captured.lean"));
+}
+
+#[test]
+fn captures_statement_intrinsic_assume_and_copy_nonoverlapping_under_stdlib_core() {
+    // End-to-end `rustc` MIR extraction and `ir::Body::try_new` admission of
+    // `StatementKind::Intrinsic(NonDivergingIntrinsic::{Assume, CopyNonOverlapping})`
+    // under `--stdlib-crate=core`: both clear extraction and IR validation
+    // (`unsupported: []`) and stop solely at `--stdlib-crate`'s Profile-v1-only
+    // policy gate.
+    let assume_core = b"#![feature(no_core, lang_items, intrinsics)]\n\
+        #![allow(internal_features)]\n\
+        #![no_core]\n\
+        #[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
+        #[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n\
+        #[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
+        #[lang = \"copy\"] pub trait Copy {}\n\
+        impl Copy for bool {}\n\
+        impl Copy for u8 {}\n\
+        #[rustc_intrinsic]\n\
+        pub unsafe fn assume(b: bool);\n\
+        pub unsafe fn selected(b: bool) -> u8 {\n\
+            unsafe { assume(b) };\n\
+            1\n\
+        }\n";
+    let assume_fix = Capture::new(assume_core);
+    let assume_out = assume_fix
+        .command_with("core", true)
+        .args(["--stdlib-crate=core", "--select=selected"])
+        .output()
+        .unwrap();
+    assert_eq!(assume_out.status.code(), Some(1), "{assume_out:?}");
+    let assume_status = status(&assume_out);
+    assert_eq!(assume_status["status"], "unsupported", "{assume_status}");
+    assert_eq!(
+        assume_status["unsupported"],
+        serde_json::json!([]),
+        "StatementKind::Intrinsic(Assume) must clear body extraction & IR checks: {assume_status}"
+    );
+    assert!(
+        assume_status.to_string().contains("--stdlib-crate admits only Profile v1 bodies"),
+        "expected Profile-v1-only stdlib gate after IR admission, got {assume_status}"
+    );
+    assume_fix.assert_no_capture_artifacts();
+
+    let cno_core = b"#![feature(no_core, lang_items, intrinsics)]\n\
+        #![allow(internal_features)]\n\
+        #![no_core]\n\
+        #[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
+        #[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n\
+        #[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
+        #[lang = \"copy\"] pub trait Copy {}\n\
+        impl Copy for u32 {}\n\
+        impl Copy for usize {}\n\
+        impl Copy for *const u32 {}\n\
+        impl Copy for *mut u32 {}\n\
+        #[rustc_intrinsic]\n\
+        pub unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize);\n\
+        pub unsafe fn selected(src: *const u32, dst: *mut u32, count: usize) {\n\
+            unsafe { copy_nonoverlapping(src, dst, count) };\n\
+        }\n";
+    let cno_fix = Capture::new(cno_core);
+    let cno_out = cno_fix
+        .command_with("core", true)
+        .args(["--stdlib-crate=core", "--select=selected"])
+        .output()
+        .unwrap();
+    assert_eq!(cno_out.status.code(), Some(1), "{cno_out:?}");
+    let cno_status = status(&cno_out);
+    assert_eq!(cno_status["status"], "unsupported", "{cno_status}");
+    assert_eq!(
+        cno_status["unsupported"],
+        serde_json::json!([]),
+        "StatementKind::Intrinsic(CopyNonOverlapping) must clear body extraction & IR checks: {cno_status}"
+    );
+    assert!(
+        cno_status.to_string().contains("--stdlib-crate admits only Profile v1 bodies"),
+        "expected Profile-v1-only stdlib gate after IR admission, got {cno_status}"
+    );
+    cno_fix.assert_no_capture_artifacts();
 }

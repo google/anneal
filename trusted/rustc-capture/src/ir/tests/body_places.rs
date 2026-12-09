@@ -1256,6 +1256,165 @@ fn projected_place_mention_is_checked_as_a_read() {
 }
 
 #[test]
+fn intrinsic_statements_validate_operands_and_types() {
+    let u32_ty = Ty::Int(IntTy {
+        width: IntWidth::I32,
+        signed: false,
+    });
+    let u8_ty = Ty::Int(IntTy {
+        width: IntWidth::I8,
+        signed: false,
+    });
+    let usize_ty = Ty::Int(IntTy {
+        width: IntWidth::Isize,
+        signed: false,
+    });
+    let const_u32 = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(u32_ty.clone()),
+    };
+    let mut_u32 = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(u32_ty.clone()),
+    };
+    let const_u8 = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(u8_ty.clone()),
+    };
+
+    // Valid `IntrinsicAssume` on bool clears validation and marks Profile v2.
+    let assume_ok = Body::try_new(
+        1,
+        true,
+        vec![Ty::Unit, Ty::Bool],
+        vec![Block {
+            statements: vec![Statement::IntrinsicAssume {
+                cond: Operand::Copy { local: 1 },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::assume_ok".into(),
+    )
+    .unwrap();
+    assert!(assume_ok.uses_profile_v2());
+    let assume_json = serde_json::to_value(&assume_ok).unwrap();
+    assert_eq!(assume_json["blocks"][0]["statements"][0]["kind"], "intrinsic_assume");
+
+    // Non-bool condition is rejected.
+    let assume_bad = Body::try_new(
+        1,
+        true,
+        vec![Ty::Unit, u32_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::IntrinsicAssume {
+                cond: Operand::Copy { local: 1 },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::assume_bad".into(),
+    )
+    .unwrap_err();
+    assert!(assume_bad.contains("IntrinsicAssume condition must be bool"), "{assume_bad}");
+
+    // Valid `IntrinsicCopyNonoverlapping` clears validation (Profile v2).
+    let cno_ok = Body::try_new(
+        3,
+        true,
+        vec![Ty::Unit, const_u32.clone(), mut_u32.clone(), usize_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::IntrinsicCopyNonoverlapping {
+                elem: u32_ty.clone(),
+                src: Operand::Copy { local: 1 },
+                dst: Operand::Copy { local: 2 },
+                count: Operand::Copy { local: 3 },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::cno_ok".into(),
+    )
+    .unwrap();
+    assert!(cno_ok.uses_profile_v2());
+    let cno_json = serde_json::to_value(&cno_ok).unwrap();
+    assert_eq!(
+        cno_json["blocks"][0]["statements"][0]["kind"],
+        "intrinsic_copy_nonoverlapping"
+    );
+
+    // Mismatched elem/pointee, swapped mutability, non-usize count, and
+    // unsized elem fail closed.
+    for (label, local_tys, elem) in [
+        (
+            "mismatched-elem",
+            vec![Ty::Unit, const_u32.clone(), mut_u32.clone(), usize_ty.clone()],
+            u8_ty.clone(),
+        ),
+        (
+            "mismatched-src-pointee",
+            vec![Ty::Unit, const_u8.clone(), mut_u32.clone(), usize_ty.clone()],
+            u32_ty.clone(),
+        ),
+        (
+            "mut-src",
+            vec![Ty::Unit, mut_u32.clone(), mut_u32.clone(), usize_ty.clone()],
+            u32_ty.clone(),
+        ),
+        (
+            "shared-dst",
+            vec![Ty::Unit, const_u32.clone(), const_u32.clone(), usize_ty.clone()],
+            u32_ty.clone(),
+        ),
+        (
+            "u32-count",
+            vec![Ty::Unit, const_u32.clone(), mut_u32.clone(), u32_ty.clone()],
+            u32_ty.clone(),
+        ),
+        (
+            "unsized-slice-elem",
+            vec![
+                Ty::Unit,
+                Ty::RawPtr {
+                    mutability: Mutability::Shared,
+                    pointee: Box::new(Ty::Slice {
+                        elem: Box::new(u8_ty.clone()),
+                    }),
+                },
+                Ty::RawPtr {
+                    mutability: Mutability::Mut,
+                    pointee: Box::new(Ty::Slice {
+                        elem: Box::new(u8_ty.clone()),
+                    }),
+                },
+                usize_ty.clone(),
+            ],
+            Ty::Slice {
+                elem: Box::new(u8_ty),
+            },
+        ),
+    ] {
+        let err = Body::try_new(
+            3,
+            true,
+            local_tys,
+            vec![Block {
+                statements: vec![Statement::IntrinsicCopyNonoverlapping {
+                    elem,
+                    src: Operand::Copy { local: 1 },
+                    dst: Operand::Copy { local: 2 },
+                    count: Operand::Copy { local: 3 },
+                }],
+                terminator: Terminator::Ret,
+            }],
+            format!("rust-path-v1::cno_{label}"),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("invalid IntrinsicCopyNonoverlapping operand types"),
+            "{label}: {err}"
+        );
+    }
+}
+
+#[test]
 fn body_collect_enum_ids_visits_locals_and_constant_operands() {
     let isize_discr = IntTy {
         width: IntWidth::Isize,
@@ -1891,4 +2050,135 @@ fn aggregate_tuple_unit_empty_and_arity_refusal() {
         bad_arity.contains("AggregateTuple arity disagrees"),
         "{bad_arity}"
     );
+}
+
+#[test]
+fn subslice_place_validation_and_bounds_refusal() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let arr5 = Ty::Array { elem: Box::new(u8_ty.clone()), len: 5 };
+    let arr3 = Ty::Array { elem: Box::new(u8_ty.clone()), len: 3 };
+    let slice_u8 = Ty::Slice { elem: Box::new(u8_ty.clone()) };
+    let ref_slice =
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(slice_u8.clone()) };
+    let mut_slice = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(slice_u8) };
+
+    let arr_ok = Body::try_new(
+        1,
+        false,
+        vec![arr3.clone(), arr5.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::CopyPlace {
+                        place: place(
+                            1,
+                            vec![PlaceElem::Subslice { from: 1, to: 4, from_end: false }],
+                        ),
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::arr_subslice_ok".into(),
+    );
+    assert!(arr_ok.is_ok(), "{arr_ok:?}");
+
+    let arr_oob = Body::try_new(
+        1,
+        false,
+        vec![arr3, arr5],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::CopyPlace {
+                        place: place(
+                            1,
+                            vec![PlaceElem::Subslice { from: 1, to: 6, from_end: false }],
+                        ),
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::arr_subslice_oob".into(),
+    )
+    .unwrap_err();
+    assert!(arr_oob.contains("out of bounds"), "{arr_oob}");
+
+    let slice_ok = Body::try_new(
+        1,
+        false,
+        vec![ref_slice.clone(), ref_slice.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Ref {
+                    mutability: Mutability::Shared,
+                    place: place(
+                        1,
+                        vec![
+                            PlaceElem::Deref,
+                            PlaceElem::Subslice { from: 1, to: 1, from_end: true },
+                        ],
+                    ),
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::slice_subslice_ok".into(),
+    );
+    assert!(slice_ok.is_ok(), "{slice_ok:?}");
+
+    let slice_esc = Body::try_new(
+        1,
+        false,
+        vec![mut_slice, ref_slice],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Ref {
+                    mutability: Mutability::Mut,
+                    place: place(
+                        1,
+                        vec![
+                            PlaceElem::Deref,
+                            PlaceElem::Subslice { from: 1, to: 1, from_end: true },
+                        ],
+                    ),
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::slice_subslice_esc".into(),
+    )
+    .unwrap_err();
+    assert!(slice_esc.contains("cannot reborrow"), "{slice_esc}");
+
+    let bad_ty = Body::try_new(
+        1,
+        false,
+        vec![u8_ty.clone(), u8_ty],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::CopyPlace {
+                        place: place(
+                            1,
+                            vec![PlaceElem::Subslice { from: 0, to: 0, from_end: false }],
+                        ),
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::scalar_subslice_bad".into(),
+    )
+    .unwrap_err();
+    assert!(bad_ty.contains("Subslice projection requires"), "{bad_ty}");
 }

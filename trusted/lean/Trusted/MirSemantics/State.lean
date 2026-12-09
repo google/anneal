@@ -770,7 +770,8 @@ projection's index local). -/
 noncomputable def projElemMentionsLocalV2 (lid : LocalId) :
     ProjectionElem → Bool
   | .index i => Nat.beq i lid
-  | .deref | .field _ _ | .constantIndex _ _ _ | .downcast _ | .unsupported =>
+  | .deref | .field _ _ | .constantIndex _ _ _ | .subslice _ _ _
+  | .downcast _ | .unsupported =>
     false
 
 /-- Return `true` when `p` accesses local `lid`, as its base local or as the
@@ -871,6 +872,12 @@ noncomputable def stmtRespectsFakePtrMetadataLocalV2 (locals : List MirTy)
       true
   -- A `PlaceMention` evaluates its place, so it may not read the local.
   | .placeMention p => !placeMentionsLocalV2 lid p
+  -- Statement intrinsics evaluate their operands, so they may not read the
+  -- fake-metadata local.
+  | .intrinsicAssume cond => !operandMentionsLocalV2 lid cond
+  | .intrinsicCopyNonoverlapping _ src dst count =>
+    !operandMentionsLocalV2 lid src && !operandMentionsLocalV2 lid dst &&
+      !operandMentionsLocalV2 lid count
   | .storageLive _ | .storageDead _ | .nop | .unsupported => true
 
 /-- Return `true` when local `lid` of `body` is a compiler-synthesized

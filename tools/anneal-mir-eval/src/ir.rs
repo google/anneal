@@ -587,6 +587,12 @@ pub enum ProjectionElem {
         min_length: u64,
         from_end: bool,
     },
+    /// `ProjectionElem::Subslice` (`PlaceElem::Subslice`).
+    Subslice {
+        from: u64,
+        to: u64,
+        from_end: bool,
+    },
     /// `ProjectionElem::Downcast`; Profile v2 evaluates only the `Option`
     /// payload path `.downcast 1` followed by `.field 0`.
     Downcast {

@@ -116,11 +116,15 @@ theorem refute_layout_v2_struct_overlap :
       none :=
   rfl
 
-/-- Guard `layout_v2_struct_misaligned`: a struct layout placing a `u16` field
-at an odd offset has no Profile v2 layout. -/
+/-- Guard `layout_v2_struct_misaligned`: a struct layout placing a field at an
+offset not divisible by `2^(min field.alignLog2 struct.alignLog2)` (such as a
+`u16` or `u32` at an odd offset in an `align(2)` / `packed(2)` struct) has no
+Profile v2 layout. -/
 theorem refute_layout_v2_struct_misaligned :
-    layoutOfTyV2 (.struct_ ⟨1, 4, 1, [1]⟩ [.int .i16 false]) = none :=
-  rfl
+    layoutOfTyV2 (.struct_ ⟨1, 4, 1, [1]⟩ [.int .i16 false]) = none ∧
+    layoutOfTyV2 (.struct_ ⟨2, 6, 1, [0, 1]⟩
+      [.int .i8 false, .int .i32 false]) = none :=
+  ⟨rfl, rfl⟩
 
 /-- Guard `layout_v2_rec_self_none`: an inline `.recSelf` (which
 `recTyWfV2` rejects) has no layout. -/

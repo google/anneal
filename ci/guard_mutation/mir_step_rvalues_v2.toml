@@ -1276,3 +1276,21 @@ fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_tb_ptr_expose_restores_tag"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ref_packed_underaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRefRvalueV2 refuses borrowing an under-aligned packed struct field"
+anchor = '''
+      if pathIsUnderAlignedV2 baseTy projs' then
+        .error .unsupported
+      else'''
+replacement = '''
+      if false then
+        .error .unsupported
+      else'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_packed_underaligned"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false

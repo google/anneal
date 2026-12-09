@@ -8,29 +8,16 @@
 # rustc-capture extraction guards (extract_rvalues).
 
 [[guards]]
-guard_id = "extract_reject_statement_intrinsic_assume"
+guard_id = "extract_reject_unsupported_statement_default_deny"
 target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
-mode = "capture"
-description = "statement() default-deny refuses StatementKind::Intrinsic(Assume)"
-anchor = "        other => return Err(format!(\"unsupported statement: {other:?}\")),"
+mode = "unit"
+description = "reject_unsupported_statement default-deny refuses unmodeled StatementKind variants"
+anchor = """
+pub(super) fn reject_unsupported_statement(stmt: &mir::StatementKind<'_>) -> Result<ir::Statement> {
+    Err(format!("unsupported statement: {stmt:?}"))
+}"""
 replacement = """
-        mir::StatementKind::Intrinsic(_) => ir::Statement::Nop,
-        other => return Err(format!("unsupported statement: {other:?}")),"""
-negative_source = """
-#![feature(no_core, lang_items, intrinsics)]
-#![allow(internal_features)]
-#![no_core]
-#[lang = "pointee_sized"] pub trait PointeeSized {}
-#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}
-#[lang = "sized"] pub trait Sized: MetaSized {}
-#[lang = "copy"] pub trait Copy {}
-impl Copy for bool {}
-#[rustc_intrinsic]
-pub unsafe fn assume(b: bool);
-pub unsafe fn selected(b: bool) -> u8 {
-    unsafe { assume(b) };
-    0
-}
-"""
-expected_baseline_diagnostic = "unsupported statement"
-stdlib_crate = "core"
+pub(super) fn reject_unsupported_statement(_stmt: &mir::StatementKind<'_>) -> Result<ir::Statement> {
+    Ok(ir::Statement::Nop)
+}"""
+unit_test_name = "extract::tests::unsupported_statement_default_deny_fails_closed"

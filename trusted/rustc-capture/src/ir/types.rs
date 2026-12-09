@@ -278,9 +278,10 @@ impl StructLayout {
 ///
 /// Private fields guarantee the layout invariants shared by every constructor
 /// (mirroring `layoutOfArrayV2` and `structFieldSpansV2`): one offset per
-/// field, every field placed aligned and in bounds, nonzero-size fields
-/// pairwise disjoint, and a size that is a multiple of the alignment and below
-/// `2^61`. Field-type admission depends on the constructor:
+/// field, every field placed aligned to `min(field_align, struct_align)` and
+/// in bounds, nonzero-size fields pairwise disjoint, and a size that is a
+/// multiple of the alignment and below `2^61`. Field-type admission depends on
+/// the constructor:
 /// [`StructTy::try_new`], [`StructTy::try_new_synthetic`], and
 /// [`StructTy::try_new_tuple`] restrict every field to owned Profile v2 data
 /// ([`Ty::is_owned_data`]); [`StructTy::try_new_variant`] additionally admits
@@ -434,10 +435,8 @@ impl StructTy {
             let Some((field_size, field_align_log2)) = field.v2_layout() else {
                 return Err(format!("struct field {index} of type {field:?} lacks layout"));
             };
-            if field_align_log2 > align_log2 {
-                return Err(format!("struct field {index} alignment exceeds the struct alignment"));
-            }
-            if !offset.is_multiple_of(1usize << field_align_log2) {
+            let eff_align_log2 = field_align_log2.min(align_log2);
+            if !offset.is_multiple_of(1usize << eff_align_log2) {
                 return Err(format!("struct field {index} offset {offset} is misaligned"));
             }
             let end = offset

@@ -2049,10 +2049,12 @@ pub(super) fn struct_ty<'tcx>(
 ///
 /// Admission refuses structs whose values carry behavior or invariants the
 /// model lacks: a `Drop` impl, unsafe fields, interior mutability (`!Freeze`),
-/// `packed`, `simd`, or `scalable` representations, uninhabited layouts, and
-/// open recursive back edges inside synthetic structs. Crate-local structs and
-/// their concrete generic instantiations admit owned-data fields or 1-level
-/// borrowed reference / raw-pointer fields (checked by
+/// `simd` or `scalable` representations, uninhabited layouts, and open
+/// recursive back edges inside synthetic structs. `#[repr(packed)]` /
+/// `#[repr(packed(N))]` structs are admitted with effective field alignment
+/// `min(field_align, struct_align)`. Crate-local structs and their concrete
+/// generic instantiations admit owned-data fields or 1-level borrowed
+/// reference / raw-pointer fields (checked by
 /// [`ir::StructTy::try_new_ptr_or_ref`] /
 /// [`ir::StructTy::try_new_synthetic_ptr_or_ref`] and
 /// [`ir::Ty::is_supported_v2_local`]), while non-local synthetic structs refuse
@@ -2083,9 +2085,9 @@ pub(super) fn struct_ty_with_args<'tcx>(
         return Err(format!("!Unpin structs are unsupported: {t:?}"));
     }
     let repr = adt.repr();
-    if repr.packed() || repr.simd() || repr.scalable() {
+    if repr.simd() || repr.scalable() {
         return Err(format!(
-            "packed, simd, or scalable struct representations are unsupported: {t:?}"
+            "simd or scalable struct representations are unsupported: {t:?}"
         ));
     }
     let layout = tcx

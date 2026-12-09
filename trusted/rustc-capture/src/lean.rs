@@ -449,6 +449,13 @@ fn place_at(tys: &TyDefs, place: &Place, indent: usize) -> String {
             } => format!(
                 "(Trusted.MirAst.ProjectionElem.constantIndex {offset} {min_length} {from_end})"
             ),
+            PlaceElem::Subslice {
+                from,
+                to,
+                from_end,
+            } => format!(
+                "(Trusted.MirAst.ProjectionElem.subslice {from} {to} {from_end})"
+            ),
             PlaceElem::Downcast { variant_idx } => {
                 format!("(Trusted.MirAst.ProjectionElem.downcast {variant_idx})")
             }
@@ -677,6 +684,22 @@ fn statement_at(tys: &TyDefs, stmt: &Statement, indent: usize) -> String {
         Statement::PlaceMentionPlace { place } => {
             format!("(Trusted.MirAst.StatementKind.placeMention {})", place_at(tys, place, indent))
         }
+        Statement::IntrinsicAssume { cond } => format!(
+            "(Trusted.MirAst.StatementKind.intrinsicAssume {})",
+            operand_at(tys, cond, indent)
+        ),
+        Statement::IntrinsicCopyNonoverlapping {
+            elem,
+            src,
+            dst,
+            count,
+        } => format!(
+            "(Trusted.MirAst.StatementKind.intrinsicCopyNonoverlapping {} {} {} {})",
+            ty_at(tys, elem, indent),
+            operand_at(tys, src, indent),
+            operand_at(tys, dst, indent),
+            operand_at(tys, count, indent),
+        ),
     }
 }
 

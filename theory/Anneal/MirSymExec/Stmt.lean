@@ -1043,7 +1043,8 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                 fun ls2 => { s with stmt := s.stmt + 1, slots := ls2 }
             | _ => none
           else none
-  | .placeMention _ | .unsupported => none
+  | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
+  | .unsupported => none
 
 private theorem deallocateLocal_symSlot (slot : SymSlot) (env : SymEnv) :
     deallocateLocal entryMemory (slot.eval env) = .ok entryMemory := by
@@ -1055,7 +1056,8 @@ theorem symStatement_sound {body : Body} {s s' : SymState}
     evalStatement body (s.toFrame env) entryMemory ⟨[]⟩ stmt =
       .step (s'.toState env) := by
   cases stmt with
-  | placeMention _ | unsupported => cases h
+  | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
+  | unsupported => cases h
   | nop =>
     cases h
     rfl

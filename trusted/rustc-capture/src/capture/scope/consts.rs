@@ -118,7 +118,7 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
                 ));
             }
             let repr = adt.repr();
-            if repr.simd() || repr.scalable() || repr.packed() {
+            if repr.simd() || repr.scalable() {
                 return Err(format!("{context}: unmodeled repr on struct constant type {ty:?}"));
             }
             // Reject any `#[rustc_*]` or unmodeled attribute on crate-local

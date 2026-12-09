@@ -19,9 +19,11 @@ pub(super) use crate::mir_shared::{
 };
 
 use super::Result;
+use super::atomic::mentions_core_atomic;
 use super::calls::{
     CoreRange, check_non_null_rvalue, core_def_path, core_or_alloc_def_path, core_range,
     is_core_option, is_global_allocator, is_nonnull_ptr_ty, is_unique_ptr_ty,
+    verify_pointee_v2_layout,
 };
 use super::places::place;
 use super::types::{adt_enum_aggregate, int_ty, ty};
@@ -685,14 +687,73 @@ pub(super) fn statement<'tcx>(
                 }
             }
         }
+        mir::StatementKind::Intrinsic(intrinsic) => match &**intrinsic {
+            mir::NonDivergingIntrinsic::Assume(cond) => ir::Statement::IntrinsicAssume {
+                cond: operand(tcx, typing_env, cond)?,
+            },
+            mir::NonDivergingIntrinsic::CopyNonOverlapping(cno) => {
+                let src_ty = cno.src.ty(local_decls, tcx);
+                let dst_ty = cno.dst.ty(local_decls, tcx);
+                let count_ty = cno.count.ty(local_decls, tcx);
+                let (
+                    ty::RawPtr(src_elem, rustc_ast::Mutability::Not),
+                    ty::RawPtr(dst_elem, rustc_ast::Mutability::Mut),
+                ) = (*src_ty.kind(), *dst_ty.kind())
+                else {
+                    return Err(format!(
+                        "unsupported CopyNonOverlapping pointer types: \
+                         src={src_ty:?}, dst={dst_ty:?}"
+                    ));
+                };
+                if !matches!(count_ty.kind(), ty::Uint(ty::UintTy::Usize)) {
+                    return Err(format!(
+                        "unsupported CopyNonOverlapping count type: {count_ty:?}"
+                    ));
+                }
+                if mentions_core_atomic(tcx, src_elem) || mentions_core_atomic(tcx, dst_elem) {
+                    return Err(format!(
+                        "CopyNonOverlapping over atomic pointee type is unsupported: \
+                         src={src_elem:?}, dst={dst_elem:?}"
+                    ));
+                }
+                let elem = verify_pointee_v2_layout(
+                    tcx,
+                    typing_env,
+                    src_elem,
+                    "NonDivergingIntrinsic::CopyNonOverlapping",
+                )?;
+                let dst_elem_ir = verify_pointee_v2_layout(
+                    tcx,
+                    typing_env,
+                    dst_elem,
+                    "NonDivergingIntrinsic::CopyNonOverlapping",
+                )?;
+                if elem != dst_elem_ir {
+                    return Err(format!(
+                        "mismatched CopyNonOverlapping pointee types: \
+                         src={elem:?}, dst={dst_elem_ir:?}"
+                    ));
+                }
+                ir::Statement::IntrinsicCopyNonoverlapping {
+                    elem,
+                    src: operand(tcx, typing_env, &cno.src)?,
+                    dst: operand(tcx, typing_env, &cno.dst)?,
+                    count: operand(tcx, typing_env, &cno.count)?,
+                }
+            }
+        },
         mir::StatementKind::Nop
         | mir::StatementKind::FakeRead(_)
         | mir::StatementKind::AscribeUserType(..)
         | mir::StatementKind::Coverage(_)
         | mir::StatementKind::ConstEvalCounter
         | mir::StatementKind::BackwardIncompatibleDropHint { .. } => ir::Statement::Nop,
-        other => return Err(format!("unsupported statement: {other:?}")),
+        other => return reject_unsupported_statement(other),
     })
+}
+
+pub(super) fn reject_unsupported_statement(stmt: &mir::StatementKind<'_>) -> Result<ir::Statement> {
+    Err(format!("unsupported statement: {stmt:?}"))
 }
 
 /// Recognize the pointer temporary that `rustc`'s `ElaborateBoxDerefs` pass
