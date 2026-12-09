@@ -175,21 +175,11 @@ For the full explanation of our assurance model—what does not need to be
 trusted, where trust lives, and how we ground and test our trusted
 components—read **[How Anneal Earns Your Trust][how-anneal-earns-trust]**.
 
-## Trying the alpha and documentation map
-
-You can find installation commands, local toolchain setup, and `cargo anneal`
-CLI usage alongside CI-tested workflows in the [alpha guide][alpha-guide].
-Anneal's verification core also supports
-[out-of-tree specification and proof modules][extensibility-quickstart] so
-downstream projects can add custom models and witness checkers without
-expanding the trusted computing base.
-
 ### Agent skills
 
 Run `cargo anneal skill` to print the bundled `cargo-anneal` `SKILL.md`
 without setting up the Anneal toolchain, or `cargo anneal skill list` to list
-all bundled skills (including `spec-authoring`, `proof-scaling`, and
-`boundary-audit`). Alternatively, with GitHub CLI's experimental
+all bundled skills. Alternatively, with GitHub CLI's experimental
 [`gh skill`][gh-skill] preview feature, install the skill into a project
 repository by setting `ANNEAL_REV` to an explicit release tag or source commit:
 
@@ -202,17 +192,6 @@ gh skill install google/anneal \
 See the [Anneal skills index][skills-index] for the companion
 [spec-authoring][spec-authoring-skill], [proof-scaling][proof-scaling-skill],
 and [boundary-audit][boundary-audit-skill] skills.
-
-### What to read next
-
-| Document | What it covers |
-| :--- | :--- |
-| **[How Anneal Earns Your Trust][how-anneal-earns-trust]** | Complete account of our assurance model, the four `trusted/` components, and external grounding vs. internal checks. |
-| **[Project Principles][principles]** | Anneal's mission, conditional correctness promise, and design priorities. |
-| **[Threat Model][threat-model]** | Adversarial assumptions, bounded two-surface human review, and explicit assumptions vs. total defenses. |
-| **[Alpha Guide][alpha-guide]** | Supported vs. refused Rust constructs (Profile v1 and experimental Profile v2), installation, CLI usage, and receipt inspection. |
-| **[Out-of-Tree Extensibility][extensibility-quickstart]** | Adding project-specific specification models, witness checkers, and rewrite rules outside `trusted/`. |
-| **[Contributor & Architecture Docs][developing-anneal]** | Building from source, repository layout, CI checks, and deep architecture references. |
 
 [alpha-guide]: https://github.com/google/anneal/blob/main/docs/alpha.md
 [boundary-audit-skill]: https://github.com/google/anneal/blob/main/skills/boundary-audit/SKILL.md
