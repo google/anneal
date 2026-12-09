@@ -1111,3 +1111,153 @@ fn generic_adt_non_scalar_const_arg_is_refused() {
         assert!(err.contains("non-scalar const generic argument"), "unexpected error: {err}");
     });
 }
+
+#[test]
+fn resolve_callee_ref_handles_and_bounds_checks_instance_slots() {
+    use std::collections::BTreeMap;
+
+    let body_indices = BTreeMap::from([(7u32, 3usize)]);
+    let instance_indices = [11usize, 17usize];
+    let local = rustc_span::def_id::LocalDefId {
+        local_def_index: rustc_span::def_id::DefIndex::from_u32(7),
+    };
+    assert_eq!(
+        super::resolve_callee_ref(super::CalleeRef::Local(local), &body_indices, &instance_indices),
+        Ok(3),
+    );
+    assert_eq!(
+        super::resolve_callee_ref(super::CalleeRef::Instance(1), &body_indices, &instance_indices),
+        Ok(17),
+    );
+    let missing_local = rustc_span::def_id::LocalDefId {
+        local_def_index: rustc_span::def_id::DefIndex::from_u32(99),
+    };
+    let err = super::resolve_callee_ref(
+        super::CalleeRef::Local(missing_local),
+        &body_indices,
+        &instance_indices,
+    )
+    .expect_err("missing local callee must fail closed");
+    assert!(err.contains("resolved body index missing for local callee"), "{err}");
+    let err = super::resolve_callee_ref(
+        super::CalleeRef::Instance(2),
+        &body_indices,
+        &instance_indices,
+    )
+    .expect_err("out-of-bounds instance slot must fail closed");
+    assert!(err.contains("resolved body index missing for instance callee 2"), "{err}");
+}
+
+#[test]
+fn generic_call_ne_and_call_via_helpers_resolve_instances_and_refuse_unsatisfied_bounds() {
+    let src = r#"
+extern crate alloc;
+extern crate core;
+use alloc::boxed::Box;
+use core::cmp::Ordering;
+
+pub trait Key { fn key(&self) -> u32; }
+impl Key for u32 { fn key(&self) -> u32 { *self } }
+pub struct NoKey(pub u32);
+pub struct Wrap<T>(pub T);
+
+impl<T: Key> PartialEq for Wrap<T> {
+    fn eq(&self, other: &Self) -> bool { self.0.key() == other.0.key() }
+}
+impl<T: Key> PartialOrd for Wrap<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        let (a, b) = (self.0.key(), other.0.key());
+        if a < b { Some(Ordering::Less) }
+        else if a == b { Some(Ordering::Equal) }
+        else { Some(Ordering::Greater) }
+    }
+}
+impl<T: Clone> Clone for Wrap<T> {
+    fn clone(&self) -> Self { Self(self.0.clone()) }
+}
+pub fn probe_types(
+    _a: Wrap<u32>,
+    _b: Wrap<NoKey>,
+    _ra: &Wrap<u32>,
+    _ba: Box<Wrap<u32>>,
+    _bb: Box<Wrap<NoKey>>,
+) {}
+"#;
+    crate::family::lower::tests::run_unit_tcx("generic_call_via_helpers", src, |tcx| {
+        use rustc_middle::ty::TypingEnv;
+        let tenv = TypingEnv::fully_monomorphized();
+        let probe_def = tcx
+            .hir_crate_items(())
+            .definitions()
+            .find(|d| tcx.def_path_str(d.to_def_id()) == "probe_types")
+            .expect("find probe_types");
+        let normalized_sig = tcx
+            .try_normalize_erasing_regions(
+                tenv,
+                tcx.fn_sig(probe_def.to_def_id()).instantiate_identity(),
+            )
+            .expect("normalize probe_types sig");
+        let probe_sig = tcx.instantiate_bound_regions_with_erased(normalized_sig);
+        let inputs = probe_sig.inputs();
+        let wrap_u32 = inputs[0];
+        let wrap_no_key = inputs[1];
+        let ref_wrap_u32 = inputs[2];
+        let box_wrap_u32 = inputs[3];
+        let box_wrap_no_key = inputs[4];
+
+        let find_trait_item = |method_name: &str| {
+            tcx.hir_crate_items(())
+                .definitions()
+                .filter(|d| tcx.def_kind(d.to_def_id()) == rustc_hir::def::DefKind::AssocFn)
+                .filter(|d| tcx.item_name(d.to_def_id()).as_str() == method_name)
+                .find_map(|d| tcx.associated_item(d.to_def_id()).trait_item_def_id())
+                .unwrap_or_else(|| panic!("find trait method {method_name}"))
+        };
+        let peq_eq = find_trait_item("eq");
+        let peq_ne = tcx
+            .associated_item_def_ids(tcx.parent(peq_eq))
+            .iter()
+            .copied()
+            .find(|d| tcx.item_name(*d).as_str() == "ne")
+            .expect("find PartialEq::ne");
+        let pord_pcmp = find_trait_item("partial_cmp");
+        let pord_lt = tcx
+            .associated_item_def_ids(tcx.parent(pord_pcmp))
+            .iter()
+            .copied()
+            .find(|d| tcx.item_name(*d).as_str() == "lt")
+            .expect("find PartialOrd::lt");
+        let clone_fn = find_trait_item("clone");
+
+        let eq_args = tcx.mk_args(&[wrap_u32.into(), wrap_u32.into()]);
+        assert!(matches!(
+            default_partial_eq_ne(tcx, tenv, peq_ne, eq_args),
+            Ok(Some(super::generics::LocalCallTarget::Instance(_)))
+        ));
+        let ref_args = tcx.mk_args(&[ref_wrap_u32.into(), ref_wrap_u32.into()]);
+        assert!(matches!(
+            ref_forwarded_local_partial_eq(tcx, tenv, peq_eq, ref_args),
+            Ok(Some(RefForwardedPartialEq::Call(super::generics::LocalCallTarget::Instance(_))))
+        ));
+        assert!(matches!(
+            ref_forwarded_local_partial_eq(tcx, tenv, peq_ne, ref_args),
+            Ok(Some(RefForwardedPartialEq::Ne(super::generics::LocalCallTarget::Instance(_))))
+        ));
+        assert!(matches!(
+            default_partial_ord(tcx, tenv, pord_lt, eq_args),
+            Ok(Some((super::generics::LocalCallTarget::Instance(_), false, false)))
+        ));
+        let box_args = tcx.mk_args(&[box_wrap_u32.into()]);
+        assert!(matches!(
+            local_box_clone(tcx, tenv, clone_fn, box_args),
+            Ok(Some((super::generics::LocalCallTarget::Instance(_), _)))
+        ));
+
+        // Unsatisfied bounds on `Wrap<NoKey>` must fail closed.
+        let bad_eq_args = tcx.mk_args(&[wrap_no_key.into(), wrap_no_key.into()]);
+        assert!(default_partial_eq_ne(tcx, tenv, peq_ne, bad_eq_args).is_err());
+        assert!(default_partial_ord(tcx, tenv, pord_lt, bad_eq_args).is_err());
+        let bad_box_args = tcx.mk_args(&[box_wrap_no_key.into()]);
+        assert!(local_box_clone(tcx, tenv, clone_fn, bad_box_args).is_err());
+    });
+}

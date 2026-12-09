@@ -496,6 +496,8 @@ mod drop_cleanup_abort_probes;
 mod float_scalar_probes;
 #[path = "differential_oracle/fmt_write_str_probes.rs"]
 mod fmt_write_str_probes;
+#[path = "differential_oracle/generic_call_probes.rs"]
+mod generic_call_probes;
 #[path = "differential_oracle/manually_drop_probes.rs"]
 mod manually_drop_probes;
 #[path = "differential_oracle/mem_swap_cmp_probes.rs"]

@@ -645,7 +645,7 @@ fn default_local_cmp_callee<'tcx>(
     did: DefId,
     gargs: ty::GenericArgsRef<'tcx>,
     resolved: Option<ty::Instance<'tcx>>,
-) -> Option<LocalDefId> {
+) -> Option<(LocalDefId, ty::GenericArgsRef<'tcx>)> {
     if Some(did.krate) != ctfe::sysroot_core_crate(tcx) {
         return None;
     }
@@ -663,7 +663,8 @@ fn default_local_cmp_callee<'tcx>(
     let ty::Adt(adt, args) = *s.kind() else { return None };
     if s != r
         || !adt.did().is_local()
-        || !args.is_empty()
+        || args.has_non_region_param()
+        || args.has_aliases()
         || (!adt.is_enum() && !adt.is_struct())
         || adt.variants().is_empty()
         || classify::has_ty_blockers(tcx, s)
@@ -680,7 +681,7 @@ fn default_local_cmp_callee<'tcx>(
     })?;
     let inst = ty::Instance::try_resolve(tcx, tenv, target_did, gargs).ok().flatten()?;
     let ty::InstanceKind::Item(imp) = inst.def else { return None };
-    imp.as_local()
+    imp.as_local().map(|local| (local, inst.args))
 }
 
 fn ref_forwarded_local_partial_eq<'tcx>(
@@ -689,7 +690,7 @@ fn ref_forwarded_local_partial_eq<'tcx>(
     did: DefId,
     gargs: ty::GenericArgsRef<'tcx>,
     resolved: Option<ty::Instance<'tcx>>,
-) -> Option<LocalDefId> {
+) -> Option<(LocalDefId, ty::GenericArgsRef<'tcx>)> {
     let core = ctfe::sysroot_core_crate(tcx)?;
     if did.krate != core {
         return None;
@@ -708,7 +709,8 @@ fn ref_forwarded_local_partial_eq<'tcx>(
     let ty::Adt(adt, args) = *pt.kind() else { return None };
     if pt != rpt
         || !adt.did().is_local()
-        || !args.is_empty()
+        || args.has_non_region_param()
+        || args.has_aliases()
         || (!adt.is_enum() && !adt.is_struct())
         || adt.variants().is_empty()
         || classify::has_ty_blockers(tcx, pt)
@@ -727,7 +729,7 @@ fn ref_forwarded_local_partial_eq<'tcx>(
     if is_ne && inner_did == did {
         return default_local_cmp_callee(tcx, tenv, did, inner_args, Some(inner_inst));
     }
-    inner_did.as_local()
+    inner_did.as_local().map(|local| (local, inner_inst.args))
 }
 
 fn local_box_clone<'tcx>(
@@ -736,7 +738,7 @@ fn local_box_clone<'tcx>(
     did: DefId,
     gargs: ty::GenericArgsRef<'tcx>,
     resolved: Option<ty::Instance<'tcx>>,
-) -> Option<LocalDefId> {
+) -> Option<(LocalDefId, ty::GenericArgsRef<'tcx>)> {
     if Some(did.krate) != ctfe::sysroot_core_crate(tcx)
         || ctfe::core_or_alloc_def_path(tcx, did).as_deref() != Some("core::clone::Clone::clone")
     {
@@ -764,14 +766,14 @@ fn local_box_clone<'tcx>(
     let clone_args = tcx.mk_args(&[pointee.into()]);
     let clone_inst = ty::Instance::try_resolve(tcx, tenv, did, clone_args).ok().flatten()?;
     let ty::InstanceKind::Item(clone_did) = clone_inst.def else { return None };
-    clone_did.as_local()
+    clone_did.as_local().map(|local| (local, clone_inst.args))
 }
 
 fn record_local_callee<'tcx>(
     tcx: TyCtxt<'tcx>,
     rec: &mut anneal_corpus_scan::RawFunctionInput,
     eff: DefId,
-    strict_empty_args: bool,
+    resolved_item: bool,
     check_args: ty::GenericArgsRef<'tcx>,
     dest_projected: bool,
     sp: Span,
@@ -787,7 +789,15 @@ fn record_local_callee<'tcx>(
         blk(rec, "term_call_intra_unsafe_fn_callee");
         uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_intra_unsafe_fn_callee", sp);
     }
-    if tcx.generics_of(eff).count() != 0 || (strict_empty_args && !check_args.is_empty()) {
+    // Concrete calls to generic local functions, trait impls, and forwarded
+    // `CallNe`/`CallVia` targets monomorphize transitively in `rustc-capture`,
+    // so only unmonomorphizable calls (unresolved or carrying type/const
+    // params or aliases) stay blocked on `term_call_generic_callee`.
+    let concrete_mono = resolved_item
+        && !check_args.has_non_region_param()
+        && !check_args.has_aliases()
+        && !check_args.references_error();
+    if (tcx.generics_of(eff).count() != 0 || !check_args.is_empty()) && !concrete_mono {
         blk(rec, "term_call_generic_callee");
     }
     if tcx.def_kind(eff).has_codegen_attrs() && has_unmodeled_codegen_attrs(tcx, eff) {
@@ -881,6 +891,8 @@ pub(super) fn walk_call<'tcx>(
         },
         None => did,
     };
+    let resolved_item =
+        matches!(resolved, Some(ty::Instance { def: ty::InstanceKind::Item(_), .. }));
     let dest_proj = !dest.projection.is_empty();
     if eff.is_local() {
         if is_trait && resolved.is_none() {
@@ -895,28 +907,20 @@ pub(super) fn walk_call<'tcx>(
         }
         let local_trait = is_trait && eff != did;
         let check_args = if local_trait { resolved.map_or(gargs, |i| i.args) } else { gargs };
-        return record_local_callee(tcx, rec, eff, !local_trait, check_args, dest_proj, sp);
+        return record_local_callee(tcx, rec, eff, resolved_item, check_args, dest_proj, sp);
     }
-    if let Some(cmp_local) = default_local_cmp_callee(tcx, tenv, did, gargs, resolved)
+    if let Some((cmp_local, cmp_args)) = default_local_cmp_callee(tcx, tenv, did, gargs, resolved)
         .or_else(|| ref_forwarded_local_partial_eq(tcx, tenv, did, gargs, resolved))
     {
-        return record_local_callee(
-            tcx,
-            rec,
-            cmp_local.to_def_id(),
-            false,
-            ty::List::empty(),
-            dest_proj,
-            sp,
-        );
+        return record_local_callee(tcx, rec, cmp_local.to_def_id(), true, cmp_args, dest_proj, sp);
     }
-    if let Some(clone_local) = local_box_clone(tcx, tenv, did, gargs, resolved) {
+    if let Some((clone_local, clone_args)) = local_box_clone(tcx, tenv, did, gargs, resolved) {
         return record_local_callee(
             tcx,
             rec,
             clone_local.to_def_id(),
-            false,
-            ty::List::empty(),
+            true,
+            clone_args,
             dest_proj,
             sp,
         );

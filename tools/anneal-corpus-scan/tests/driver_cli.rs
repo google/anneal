@@ -943,6 +943,12 @@ pub struct RecManual { pub v: usize, pub next: Option<Box<RecManual>> }
 impl PartialEq for RecManual { fn eq(&self, other: &Self) -> bool { self.v == other.v } }
 pub struct NonTriv(pub u8); impl Clone for NonTriv { fn clone(&self) -> Self { Self(self.0) } }
 pub trait LocalTr { fn get(&self) -> u8; } impl LocalTr for Pair { fn get(&self) -> u8 { self.a } }
+impl LocalTr for u32 { fn get(&self) -> u8 { *self as u8 } }
+pub trait AssocTr { type Item; }
+pub struct GenWrap<T>(pub T);
+impl<T: LocalTr> PartialEq for GenWrap<T> { fn eq(&self, other: &Self) -> bool { self.0.get() == other.0.get() } }
+impl<T: LocalTr> PartialOrd for GenWrap<T> { fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> { let (a, b) = (self.0.get(), other.0.get()); if a < b { Some(core::cmp::Ordering::Less) } else if a == b { Some(core::cmp::Ordering::Equal) } else { Some(core::cmp::Ordering::Greater) } } }
+impl<T: Clone> Clone for GenWrap<T> { fn clone(&self) -> Self { Self(self.0.clone()) } }
 pub trait DynTr { fn ping(&self) -> u8; }
 pub fn helper_safe(x: u8) -> u8 { x.wrapping_add(1) } pub unsafe fn helper_unsafe(p: *const u8) -> u8 { unsafe { *p } }
 pub fn helper_gen<T>(x: T) -> T { x } pub fn helper_lt<'a>(x: &'a u8) -> &'a u8 { x }
@@ -982,8 +988,15 @@ pub fn ok_ptr_arith_wrapping(p: *const u32, q: *mut [u8], s: *const str) -> (*co
 }
 pub fn ok_panic_abort(x: u8) -> u8 { assert!(x != 0); x }
 pub unsafe fn bad_unsafe_call(p: *const u8) -> u8 { unsafe { helper_unsafe(p) } }
-pub fn bad_gen_call(x: u8) -> u8 { helper_gen(x) }
+pub fn ok_gen_mono_call(x: u8) -> u8 { helper_gen(x) }
+pub fn bad_open_gen_call<T>(x: T) -> T { helper_gen(x) }
+pub fn bad_alias_gen_call<T: AssocTr>(x: T::Item) -> T::Item { helper_gen(x) }
+pub fn ok_gen_wrap_calls(a: GenWrap<u32>, b: GenWrap<u32>, ra: &GenWrap<u32>, rb: &GenWrap<u32>, bw: &Box<GenWrap<u32>>) -> (bool, Box<GenWrap<u32>>) {
+    (a != b && a < b && ra == rb && ra != rb, bw.clone())
+}
+pub fn bad_open_gen_wrap_ne<T: LocalTr>(a: GenWrap<T>, b: GenWrap<T>) -> bool { a != b }
 pub fn ok_lt_late_call(r: &u8) -> u8 { *helper_lt(r) }
+pub fn ok_lt_early_call(r: &u8) -> u8 { *helper_lt_early(r) }
 pub fn ok_unwrap_and_get_idx(o: Option<Box<u8>>, s: &[Option<u8>], z: usize) -> (u8, Option<u8>) { (*o.unwrap(), unsafe { *s.get_unchecked(z) }) }
 pub fn ok_box_non_triv_clone(b: &Box<NonTriv>) -> Box<NonTriv> { b.clone() }
 pub fn ok_rec_manual_partial_eq_ne(a: &RecManual, b: &RecManual) -> bool { *a != *b }
@@ -1022,7 +1035,6 @@ pub fn bad_size_of_val_range(r: &RangeFrom<usize>) -> usize { core::mem::size_of
 pub fn bad_size_of_val_ptr(p: &*const u8) -> usize { core::mem::size_of_val(p) }
 pub fn bad_ptr_cast_str(p: *const str) -> *const u8 { p.cast::<u8>() }
 pub fn bad_unit_clone() { ().clone() }
-pub fn bad_lt_early_call(r: &u8) -> u8 { *helper_lt_early(r) }
 pub fn bad_opt_box_is_some(o: Option<Box<u8>>) -> bool { o.is_some() }
 pub fn bad_opt_vec_take(mut o: Option<Vec<u8>>) -> Option<Vec<u8>> { o.take() }
 pub fn bad_replace_non_owned(r: &mut &'static u8, t: &mut (u8, u8)) { let _ = (replace(r, &1u8), replace(t, (1, 2))); }
@@ -1083,9 +1095,18 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
+    let gen_wrap_callees = &get("ok_gen_wrap_calls").intra_crate_callees;
+    assert!(
+        gen_wrap_callees.iter().any(|c| c.contains("GenWrap") && c.ends_with("::eq"))
+            && gen_wrap_callees
+                .iter()
+                .any(|c| c.contains("GenWrap") && c.ends_with("::partial_cmp"))
+            && gen_wrap_callees.iter().any(|c| c.contains("GenWrap") && c.ends_with("::clone")),
+        "{gen_wrap_callees:?}"
+    );
     for ty_name in ["FmtEmpty", "FmtUnit", "FmtOrder"] {
         let dbg_fn = rep
             .functions
@@ -1169,7 +1190,10 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let (sb, eb) = ("core_slice_as_ptr_from_raw_parts", "term_call_external_crate");
     for (b, ns) in [
         ("term_call_intra_unsafe_fn_callee", "bad_unsafe_call"),
-        ("term_call_generic_callee", "bad_gen_call bad_lt_early_call bad_local_trait_gen"),
+        (
+            "term_call_generic_callee",
+            "bad_open_gen_call bad_alias_gen_call bad_open_gen_wrap_ne bad_local_trait_gen",
+        ),
         ("term_call_track_caller", "bad_ext_tc_call"),
         ("term_call_closure_or_fnptr", "bad_fnptr_call bad_closure_call"),
         ("term_call_dyn_trait", "bad_dyn_call"),
