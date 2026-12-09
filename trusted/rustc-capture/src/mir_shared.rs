@@ -674,6 +674,15 @@ pub(crate) fn is_core_range(tcx: TyCtxt<'_>, def: DefId) -> bool {
     core_range(tcx, def).is_some()
 }
 
+/// Return `true` when `adt` is sysroot `core::mem::ManuallyDrop`
+/// (`#[lang = "manually_drop"]`), pinned to the authenticated sysroot `core`
+/// crate as in [`core_def_path`].
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/mem/manually_drop.rs#L156-L163
+pub(crate) fn is_core_manually_drop_adt(tcx: TyCtxt<'_>, adt: ty::AdtDef<'_>) -> bool {
+    let def = adt.did();
+    !def.is_local() && Some(def.krate) == sysroot_core_crate(tcx) && adt.is_manually_drop()
+}
+
 /// Refuse a `Cast` whose target type is `NonNull`, which would build a
 /// `NonNull` other than through the calls `non_null_core_call_op` admits:
 /// a `transmute` (which [`cast_kind`] refuses anyway) or an unsizing

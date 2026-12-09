@@ -133,6 +133,19 @@ these constructors only when the callee is the sysroot `core` function below.
 Every other external `Call` remains `.unsupported`.
 
 - `.sliceLen` is `core::slice::<impl [T]>::len` (`execCoreCallOp`).
+- `.sliceAsPtr elem` and `.sliceAsMutPtr elem` are
+  `core::slice::<impl [T]>::as_ptr` and `core::slice::<impl [T]>::as_mut_ptr`
+  (`library/core/src/slice/mod.rs:722-760`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), stripping slice length metadata
+  into a thin `*const T` / `*mut T` preserving provenance (with
+  `#[rustc_no_writable]` on `as_mut_ptr` under Tree Borrows).
+- `.sliceFromRawParts elem` and `.sliceFromRawPartsMut elem` are
+  `core::slice::from_raw_parts` and `core::slice::from_raw_parts_mut`
+  (`library/core/src/slice/raw.rs:124-196`, same pin), validating non-null,
+  alignment, `len * size_of::<T>() <= isize::MAX`, single live allocation
+  bounds, mutability, and initialized valid elements (`refValidInMem`), and
+  reborrowing the raw pointer tag into a shared `&[T]` / mutable `&mut [T]`
+  under Tree Borrows (`execCoreCallTb`).
 - `.sliceGetUncheckedRangeTo`, `.sliceGetUncheckedRangeFrom`,
   `.sliceGetUncheckedRange`, and `.sliceGetUncheckedIndex` are
   `core::slice::<impl [T]>::get_unchecked` with `core::ops::RangeTo<usize>`,
@@ -292,6 +305,16 @@ Every other external `Call` remains `.unsupported`.
 
   > "pub const fn panic(expr: &'static str) -> !"
   > "pub const fn panic_nounwind(expr: &'static str) -> !"
+- `.unsafeCellNew`, `.unsafeCellGet`, `.unsafeCellRawGet`, `.unsafeCellGetMut`,
+  and `.unsafeCellIntoInner` model `core::cell::UnsafeCell::<T>::{new, get,
+  raw_get, get_mut, into_inner}` (`library/core/src/cell.rs`, same pin) under
+  Profile v3 Tree Borrows (`MirProfileV3Tb`), failing closed with
+  `.fault .unsupported` in Profile v2.
+- `.cellNew`, `.cellAsPtr`, `.cellGet`, `.cellSet`, `.cellReplace`,
+  `.cellGetMut`, and `.cellIntoInner` model `core::cell::Cell::<T>::{new,
+  as_ptr, get, set, replace, get_mut, into_inner}` (`library/core/src/cell.rs`,
+  same pin) under Profile v3 Tree Borrows (`MirProfileV3Tb`), failing closed
+  with `.fault .unsupported` in Profile v2.
 
 Each semantic definition cited above quotes the corresponding `core` safety
 contract at `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. -/
@@ -305,6 +328,10 @@ inductive CoreCallOp where
   | sliceIndexRangeFrom (mutability : Mutability) (elem : MirTy)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)
+  | sliceAsPtr (elem : MirTy)
+  | sliceAsMutPtr (elem : MirTy)
+  | sliceFromRawParts (elem : MirTy)
+  | sliceFromRawPartsMut (elem : MirTy)
   | numIsMultipleOf (width : IntWidth) (signed : Bool)
   | numNextMultipleOf (width : IntWidth) (signed : Bool)
   | numDivCeil (width : IntWidth) (signed : Bool)
@@ -342,6 +369,9 @@ inductive CoreCallOp where
   | cmpClamp (width : IntWidth) (signed : Bool)
   | memReplace (ty : MirTy)
   | memSwap (ty : MirTy)
+  | manuallyDropNew (ty : MirTy)
+  | manuallyDropIntoInner (ty : MirTy)
+  | manuallyDropDeref (mutability : Mutability) (ty : MirTy)
   | memSizeOf (ty : MirTy)
   | memZeroed (ty : MirTy)
   | memSizeOfVal (pointee : MirTy)
@@ -413,6 +443,18 @@ inductive CoreCallOp where
   | boxNew (pointee : MirTy)
   | partialEqNe (ty : MirTy)
   | scalarClone (ty : MirTy)
+  | unsafeCellNew (inner : MirTy)
+  | unsafeCellGet (inner : MirTy)
+  | unsafeCellRawGet (inner : MirTy)
+  | unsafeCellGetMut (inner : MirTy)
+  | unsafeCellIntoInner (inner : MirTy)
+  | cellNew (inner : MirTy)
+  | cellAsPtr (inner : MirTy)
+  | cellGet (inner : MirTy)
+  | cellSet (inner : MirTy)
+  | cellReplace (inner : MirTy)
+  | cellGetMut (inner : MirTy)
+  | cellIntoInner (inner : MirTy)
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s

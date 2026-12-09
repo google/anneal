@@ -20,6 +20,7 @@ mod drops;
 mod generics;
 mod places;
 mod rvalues;
+mod tb_meta;
 mod types;
 
 #[cfg(test)]
@@ -119,6 +120,7 @@ pub(crate) struct ExtractedBody<'tcx> {
     callees: BTreeSet<String>,
     ffi_export: Option<crate::ffi_exports::ExtractedFfiExport>,
     aliasing_mode: ir::AliasingMode,
+    tb_local_facts: Vec<(usize, ir::TbLocalFacts)>,
 }
 
 impl<'tcx> ExtractedBody<'tcx> {
@@ -267,7 +269,8 @@ impl<'tcx> ExtractedBody<'tcx> {
             self.abi,
             self.aliasing_mode,
             vtables,
-        )?;
+        )?
+        .with_tb_local_facts(self.tb_local_facts)?;
         Ok((body, self.ffi_export))
     }
 }
@@ -377,12 +380,16 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
     }
     let abi = admitted_abi_kind(tcx, signature, true)?;
     codegen_attrs_for_def_with_options(tcx, def.to_def_id(), false, true, false)?;
-    let ret_ty = ty(tcx, signature.output())?;
-    let mut local_tys = Vec::with_capacity(1 + signature.inputs().len());
-    local_tys.push(ret_ty);
-    for &input in signature.inputs() {
-        local_tys.push(ty(tcx, input)?);
-    }
+    let (ret_ty, local_tys) = types::with_aliasing_mode(aliasing_mode, || {
+        let ret_ty = ty(tcx, signature.output())?;
+        let mut local_tys = Vec::with_capacity(1 + signature.inputs().len());
+        local_tys.push(ret_ty.clone());
+        for &input in signature.inputs() {
+            local_tys.push(ty(tcx, input)?);
+        }
+        Ok::<_, String>((ret_ty, local_tys))
+    })?;
+    let _ = ret_ty;
     let arg_count = signature.inputs().len();
     let identity = item_identity(tcx, def.to_def_id());
     let extracted = ExtractedBody {
@@ -398,6 +405,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         callees: BTreeSet::new(),
         ffi_export: None,
         aliasing_mode,
+        tb_local_facts: Vec::new(),
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     let mut dyn_info = BodyDynInfo::default();
@@ -471,6 +479,30 @@ pub(crate) fn extract_instantiated_body_with_aliasing<'tcx>(
 }
 
 fn body_inner<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: LocalDefId,
+    instance: Option<ty::Instance<'tcx>>,
+    body: &mir::Body<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    features: crate::capture::FeaturePolicy<'_>,
+    allow_foreign_exports: bool,
+    aliasing_mode: ir::AliasingMode,
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
+    types::with_aliasing_mode(aliasing_mode, || {
+        body_inner_in_mode(
+            tcx,
+            def,
+            instance,
+            body,
+            typing_env,
+            features,
+            allow_foreign_exports,
+            aliasing_mode,
+        )
+    })
+}
+
+fn body_inner_in_mode<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
     instance: Option<ty::Instance<'tcx>>,
@@ -845,6 +877,15 @@ fn body_inner<'tcx>(
         .collect::<Result<Vec<_>>>()?;
     local_tys.extend(closure_temps.into_tys());
     promote_box_as_ref(body.arg_count, &mut local_tys, &mut blocks);
+    let tb_local_facts = tb_meta::extract_body_tb_local_facts(
+        tcx,
+        typing_env,
+        body,
+        &panic_erasure.erased_locals,
+        &panic_erasure.never_locals,
+        &local_tys,
+        aliasing_mode,
+    )?;
     // fn_sig lowers ordinary declarations with "sig.header.safety()";
     // lower_fn_ty preserves it with ".set_safety(safety)". FnSig::safety
     // delegates to the getter documented as "Returns the safety mode."
@@ -892,6 +933,7 @@ fn body_inner<'tcx>(
         callees,
         ffi_export,
         aliasing_mode,
+        tb_local_facts,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body

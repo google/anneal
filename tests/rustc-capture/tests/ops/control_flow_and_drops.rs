@@ -1556,6 +1556,15 @@ fn no_drop_glue_drop_elides_to_goto_and_refuses_drop_manually_drop_and_wrappers(
         ("ref-overwrite", r#"{"path":"overwrite_ref","args":["Pair"]}"#),
         ("slice-overwrite", r#"{"path":"overwrite_slice","args":["u8"]}"#),
         ("raw-ptr-overwrite", r#"{"path":"overwrite_ptr","args":["u8"]}"#),
+        ("manually-drop-u8", r#"{"path":"drop_val","args":["core::mem::ManuallyDrop<u8>"]}"#),
+        (
+            "manually-drop-box",
+            r#"{"path":"drop_val","args":["core::mem::ManuallyDrop<alloc::boxed::Box<u8, alloc::alloc::Global>>"]}"#,
+        ),
+        (
+            "manually-drop-vec",
+            r#"{"path":"drop_val","args":["core::mem::ManuallyDrop<alloc::vec::Vec<u8, alloc::alloc::Global>>"]}"#,
+        ),
     ] {
         let cap = Capture::new(src);
         let out =
@@ -1577,7 +1586,8 @@ fn no_drop_glue_drop_elides_to_goto_and_refuses_drop_manually_drop_and_wrappers(
         );
     }
 
-    // Negative cases: custom `Drop`, `ManuallyDrop`, `PhantomData`, `Wrapping`,
+    // Negative cases: custom `Drop`, drop-bearing `ManuallyDrop` inside a live
+    // composite drop, `ManuallyDrop::drop`, `PhantomData`, `Wrapping`,
     // `Saturating`, and `async fn` / coroutines stay strictly refused.
     for (name, bad_src, inst_opt, expected_needle) in [
         (
@@ -1589,18 +1599,30 @@ fn no_drop_glue_drop_elides_to_goto_and_refuses_drop_manually_drop_and_wrappers(
             "structs with a Drop impl are unsupported",
         ),
         (
-            "manually-drop-u8",
-            &b"pub fn drop_val<T>(_x: T) {}\n"[..],
-            Some(r#"{"path":"drop_val","args":["core::mem::ManuallyDrop<u8>"]}"#),
+            "manually-drop-custom-drop-payload",
+            &b"pub struct Guard(pub u8);\n\
+               impl Drop for Guard { fn drop(&mut self) {} }\n\
+               pub fn drop_val<T>(_x: T) {}\n"[..],
+            Some(r#"{"path":"drop_val","args":["core::mem::ManuallyDrop<Guard>"]}"#),
+            "structs with a Drop impl are unsupported",
+        ),
+        (
+            "manually-drop-live-composite-drop",
+            &b"extern crate alloc;\n\
+               use alloc::boxed::Box;\n\
+               use core::mem::ManuallyDrop;\n\
+               pub struct WrapMd(pub Box<u8>, pub ManuallyDrop<Box<u8>>);\n\
+               pub fn selected(_w: WrapMd) {}\n"[..],
+            None,
             "ManuallyDrop",
         ),
         (
-            "manually-drop-vec",
-            &b"extern crate alloc;\n\
-               pub fn drop_val<T>(_x: T) {}\n"[..],
-            Some(
-                r#"{"path":"drop_val","args":["core::mem::ManuallyDrop<alloc::vec::Vec<u8, alloc::alloc::Global>>"]}"#,
-            ),
+            "manually-drop-explicit-drop-call",
+            &b"use core::mem::ManuallyDrop;\n\
+               pub unsafe fn selected(m: &mut ManuallyDrop<u8>) {\n\
+                   unsafe { ManuallyDrop::drop(m) }\n\
+               }\n"[..],
+            None,
             "ManuallyDrop",
         ),
         (

@@ -6,6 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use rustc_abi::{
@@ -26,12 +27,41 @@ use crate::ir::{self, IntTy, IntWidth};
 use super::Result;
 use super::atomic::raw_ptr_pointee_ty;
 use super::calls::{
-    CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_core_option,
-    is_global_allocator, top_level_non_null_ty,
+    CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_core_manually_drop_adt,
+    is_core_option, is_global_allocator, top_level_non_null_ty,
 };
 use super::canonical_def_path;
 use super::generics::{check_shadowed_def_id, find_shadowed_local_def_in_args_visited};
 use super::rvalues::operand;
+use super::tb_meta::{is_sysroot_cell, is_sysroot_unsafe_cell};
+
+thread_local! {
+    static EXTRACT_ALIASING_MODE: Cell<ir::AliasingMode> =
+        const { Cell::new(ir::AliasingMode::NoAliasingV2) };
+}
+
+/// Active [`ir::AliasingMode`] during MIR body extraction (defaults to
+/// [`ir::AliasingMode::NoAliasingV2`] outside [`with_aliasing_mode`]).
+pub(in crate::extract) fn current_aliasing_mode() -> ir::AliasingMode {
+    EXTRACT_ALIASING_MODE.with(Cell::get)
+}
+
+/// Run `f` with [`current_aliasing_mode`] set to `mode`, restoring the
+/// previous mode on normal return or unwind.
+pub(in crate::extract) fn with_aliasing_mode<R>(
+    mode: ir::AliasingMode,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct ResetGuard(ir::AliasingMode);
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            EXTRACT_ALIASING_MODE.with(|cell| cell.set(self.0));
+        }
+    }
+    let prev = EXTRACT_ALIASING_MODE.with(|cell| cell.replace(mode));
+    let _guard = ResetGuard(prev);
+    f()
+}
 
 /// Decode a `TyKind::Int` or `TyKind::Uint` into [`IntTy`], preserving pointer-
 /// sized `isize`/`usize` (`bit_width() == None`) as [`IntWidth::Isize`] on the
@@ -587,6 +617,30 @@ pub(super) fn ty_in<'tcx>(
         {
             Ok(ir::Ty::Ordering)
         }
+        // `core::cell::UnsafeCell<T>` (`#[lang = "unsafe_cell"]`,
+        // `#[repr(transparent)]`) and `core::cell::Cell<T>`
+        // (`#[repr(transparent)]` over `UnsafeCell<T>`) are admitted ONLY under
+        // `AliasingMode::TreeBorrowsV3` (`mirProfileVersion = 3`), lowered as
+        // layout-verified synthetic 1-field structs at offset `0` while
+        // `extract::tb_meta` emits exact per-byte freeze maps into
+        // `TbProgramMeta`. Under `NoAliasingV2` they remain refused
+        // fail-closed.
+        ty::Adt(adt, args)
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && (is_sysroot_unsafe_cell(tcx, t) || is_sysroot_cell(tcx, t)) =>
+        {
+            if !adt.repr().transparent() {
+                return Err(format!("cell wrapper is not #[repr(transparent)]: {t:?}"));
+            }
+            struct_ty_with_args(
+                tcx,
+                t,
+                adt,
+                args,
+                StructIdentity::Synthetic(std_adt_key(t)),
+                visiting,
+            )
+        }
         // `core::ops::range::RangeTo<Idx>` (`#[lang = "RangeTo"]`, one field
         // `pub end: Idx`), `RangeFrom<Idx>` (`#[lang = "RangeFrom"]`, one
         // field `pub start: Idx`), and `Range<Idx>` (`#[lang = "Range"]`, two
@@ -647,6 +701,20 @@ pub(super) fn ty_in<'tcx>(
                 return Err(format!("unsupported NonZero element type in {t:?}"));
             }
             Ok(ir::Ty::NonZero(int_ty(arg_ty)?))
+        }
+        // `core::mem::ManuallyDrop<T>` (`#[lang = "manually_drop"]`,
+        // `#[repr(transparent)]`) wraps `value: MaybeDangling<T>` solely to
+        // suppress automatic `Drop::drop` glue while preserving `T`'s exact
+        // layout and bit validity
+        // (`library/core/src/mem/manually_drop.rs:156-163`, `rust-lang/rust`
+        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Lower to a
+        // `tcx.layout_of`-verified single-field synthetic `MirTy.struct_`
+        // wrapping `T` at offset 0 (admitting any owned-data or 1-level
+        // ref/raw-ptr `T`).
+        ty::Adt(adt, args)
+            if args.len() == 1 && adt.is_struct() && is_core_manually_drop_adt(tcx, adt) =>
+        {
+            manually_drop_ty(tcx, t, adt, args, visiting)
         }
         // A static closure is the struct of its upvars
         // ([`super::closures::closure_ty`]).
@@ -1475,7 +1543,10 @@ pub(super) fn adt_enum_ty<'tcx>(
     if adt.has_dtor(tcx) {
         return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
     }
-    if t.has_unsafe_fields() || !t.is_freeze(tcx, typing_env) {
+    if t.has_unsafe_fields()
+        || (current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3
+            && !t.is_freeze(tcx, typing_env))
+    {
         return Err(format!("interior-mutable or unsafe-field enums are unsupported: {t:?}"));
     }
     if !t.is_unpin(tcx, typing_env) {
@@ -1788,6 +1859,104 @@ pub(super) fn handle_pointee_ty<'tcx>(
     ty_in(tcx, t, visiting)
 }
 
+/// Translate `core::mem::ManuallyDrop<T>` (`#[lang = "manually_drop"]`,
+/// `#[repr(transparent)]`) into a single-field synthetic `MirTy.struct_`
+/// wrapping the translated `T` at byte offset `0`, verifying that `rustc`'s
+/// layout for `ManuallyDrop<T>` matches `T`'s exact size and alignment.
+///
+/// In the pinned sysroot (`library/core/src/mem/manually_drop.rs:156-163`),
+/// `ManuallyDrop<T>`'s sole private field is `value: MaybeDangling<T>`
+/// (`#[repr(transparent)]` around `T`), so this translates `args[0]` (`T`)
+/// directly rather than recursing through `MaybeDangling`. Unsized,
+/// uninhabited, interior-mutable (`!Freeze`), unsafe-field, or recursively
+/// open (`!rec_ty_wf(None)`) payloads fail closed.
+fn manually_drop_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
+    let typing_env = TypingEnv::fully_monomorphized();
+    if adt.has_dtor(tcx) {
+        return Err(format!("ManuallyDrop with a Drop impl is unsupported: {t:?}"));
+    }
+    if !adt.repr().transparent() {
+        return Err(format!("non-transparent ManuallyDrop layout is unsupported: {t:?}"));
+    }
+    if t.has_unsafe_fields() || !t.is_freeze(tcx, typing_env) {
+        return Err(format!(
+            "interior-mutable or unsafe-field ManuallyDrop is unsupported: {t:?}"
+        ));
+    }
+    let layout = tcx
+        .layout_of(typing_env.as_query_input(t))
+        .map_err(|err| format!("failed to compute ManuallyDrop layout for {t:?}: {err}"))?;
+    if layout.is_uninhabited() || layout.is_unsized() {
+        return Err(format!("uninhabited or unsized ManuallyDrop is unsupported: {t:?}"));
+    }
+    if !matches!(layout.variants, Variants::Single { index } if index.as_usize() == 0) {
+        return Err(format!("unexpected ManuallyDrop variant layout: {t:?}"));
+    }
+    let FieldsShape::Arbitrary { offsets, .. } = &layout.fields else {
+        return Err(format!("unexpected ManuallyDrop field layout: {t:?}"));
+    };
+    let variant = adt.non_enum_variant();
+    if variant.fields.len() != 1
+        || offsets.len() != 1
+        || offsets[FieldIdx::from_usize(0)].bytes() != 0
+    {
+        return Err(format!("unexpected ManuallyDrop field count or offset: {t:?}"));
+    }
+    let inner_raw = args
+        .first()
+        .and_then(|arg| arg.as_type())
+        .ok_or_else(|| format!("missing ManuallyDrop type argument: {t:?}"))?;
+    let inner_raw = tcx
+        .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(inner_raw))
+        .map_err(|_| format!("unnormalizable ManuallyDrop inner type in {t:?}"))?;
+    let inner_layout = tcx
+        .layout_of(typing_env.as_query_input(inner_raw))
+        .map_err(|err| format!("failed to compute layout for {inner_raw:?}: {err}"))?;
+    if inner_layout.is_uninhabited() || inner_layout.is_unsized() {
+        return Err(format!("uninhabited or unsized ManuallyDrop payload: {t:?}"));
+    }
+    if layout.size != inner_layout.size || layout.align.abi != inner_layout.align.abi {
+        return Err(format!(
+            "ManuallyDrop layout disagrees with inner type {inner_raw:?} in {t:?}"
+        ));
+    }
+    let inner_ty = ty_in(tcx, inner_raw, visiting)?;
+    if !inner_ty.rec_ty_wf(None) {
+        return Err(format!(
+            "a recursive occurrence inside ManuallyDrop {t:?} is unsupported"
+        ));
+    }
+    let (inner_size, inner_align_log2) = inner_ty
+        .v2_layout()
+        .ok_or_else(|| format!("ManuallyDrop inner type in {t:?} lacks layout"))?;
+    if inner_layout.size.bytes() != inner_size as u64
+        || inner_layout.align.abi.bytes().trailing_zeros() != inner_align_log2
+    {
+        return Err(format!(
+            "ManuallyDrop inner model layout disagrees with rustc in {t:?}"
+        ));
+    }
+    let size = usize::try_from(layout.size.bytes())
+        .map_err(|_| format!("ManuallyDrop size overflows usize in {t:?}"))?;
+    let align_log2 = layout.align.abi.bytes().trailing_zeros();
+    let key = std_adt_key(tcx.erase_and_anonymize_regions(t));
+    let sty = ir::StructTy::try_new_synthetic_ptr_or_ref(
+        key,
+        size,
+        align_log2,
+        vec![0],
+        vec![inner_ty],
+    )
+    .map_err(|reason| format!("{reason}: {t:?}"))?;
+    Ok(ir::Ty::Struct(sty))
+}
+
 /// Identity source for a lowered [`ir::StructTy`]: a non-generic crate-local
 /// nominal struct keyed by [`struct_id`], a concrete instantiation of a
 /// generic crate-local struct keyed by its canonical pre-hash string
@@ -1855,7 +2024,10 @@ pub(super) fn struct_ty_with_args<'tcx>(
     if adt.has_dtor(tcx) {
         return Err(format!("structs with a Drop impl are unsupported: {t:?}"));
     }
-    if t.has_unsafe_fields() || !t.is_freeze(tcx, typing_env) {
+    if t.has_unsafe_fields()
+        || (current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3
+            && !t.is_freeze(tcx, typing_env))
+    {
         return Err(format!("interior-mutable or unsafe-field structs are unsupported: {t:?}"));
     }
     if !t.is_unpin(tcx, typing_env) {
@@ -1901,8 +2073,14 @@ pub(super) fn struct_ty_with_args<'tcx>(
         // `is_supported_v2_local`.
         if refuse_ptr_or_ref
             && field_raw.walk().any(|arg| {
-                arg.as_type()
-                    .is_some_and(|inner| matches!(inner.kind(), ty::Ref(..) | ty::RawPtr(..)))
+                arg.as_type().is_some_and(|inner| match inner.kind() {
+                    ty::Ref(..) => true,
+                    ty::RawPtr(..) => {
+                        current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3
+                            || !(is_sysroot_unsafe_cell(tcx, t) || is_sysroot_cell(tcx, t))
+                    }
+                    _ => false,
+                })
             })
         {
             return Err(format!(
@@ -1948,7 +2126,13 @@ pub(super) fn struct_ty_with_args<'tcx>(
             ir::StructTy::try_new_synthetic_ptr_or_ref(key, size, align_log2, field_offsets, fields)
         }
         StructIdentity::Synthetic(key) => {
-            ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && !fields.iter().all(ir::Ty::is_owned_data)
+            {
+                ir::StructTy::try_new_synthetic_tb(key, size, align_log2, field_offsets, fields)
+            } else {
+                ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)
+            }
         }
     }
     .map_err(|reason| format!("{reason}: {t:?}"))?;

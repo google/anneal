@@ -20,9 +20,37 @@ use super::terminators::{
     check_move_definitely_disjoint, check_move_disjoint, check_switch_targets,
 };
 use super::types::{
-    AdtTagEncoding, IntTy, IntWidth, KeyedEnum, Mutability, StructTy, Ty, check_place_mention,
-    check_use_retag, niche_field_untagged, validate_constant,
+    AdtTagEncoding, IntTy, IntWidth, KeyedEnum, Mutability, StructTy, TbLocalFacts, Ty,
+    check_place_mention, check_use_retag, niche_field_untagged, validate_constant,
 };
+
+fn is_transparent_1_wrapper(wrapper: &Ty, inner: &Ty) -> bool {
+    let Ty::Struct(sty) = wrapper else {
+        return false;
+    };
+    let Some((inner_sz, inner_align)) = inner.v2_layout() else {
+        return false;
+    };
+    sty.fields().len() == 1
+        && sty.fields()[0] == *inner
+        && sty.layout().field_offsets == [0]
+        && sty.layout().size == inner_sz
+        && sty.layout().align_log2 == inner_align
+}
+
+fn is_transparent_2_wrapper(wrapper: &Ty, inner: &Ty) -> bool {
+    let Ty::Struct(sty) = wrapper else {
+        return false;
+    };
+    let Some((inner_sz, inner_align)) = inner.v2_layout() else {
+        return false;
+    };
+    sty.fields().len() == 1
+        && is_transparent_1_wrapper(&sty.fields()[0], inner)
+        && sty.layout().field_offsets == [0]
+        && sty.layout().size == inner_sz
+        && sty.layout().align_log2 == inner_align
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Block {
@@ -425,6 +453,12 @@ pub struct Body {
     /// `NoAliasingV2` (`mirProfileVersion = 2`) program.
     #[serde(skip)]
     pub(super) aliasing_mode: AliasingMode,
+    /// Per-local Tree Borrows type facts (`TbProgramMeta` / `MiriTypeFacts`),
+    /// populated only under `AliasingMode::TreeBorrowsV3` for `!Freeze`
+    /// (`UnsafeCell` / `Cell`) reference/Box locals. Omitted from
+    /// `capture.json` when empty so Profile v1/v2 captures stay byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) tb_local_facts: Vec<(usize, TbLocalFacts)>,
 }
 
 impl Body {
@@ -581,6 +615,7 @@ impl Body {
             vtables,
             callees: BTreeSet::new(),
             aliasing_mode: mode,
+            tb_local_facts: Vec::new(),
         })
     }
     #[cfg(test)]
@@ -1812,6 +1847,68 @@ impl Body {
                             Ty::Slice { elem: e } if e.is_sized_no_ref() || e.is_owned_data()
                         ) && dst_ty == usize_ty => {}
                         (
+                            CoreCallOp::SliceAsPtr { elem },
+                            [Ty::Ref {
+                                mutability: Mutability::Shared,
+                                pointee,
+                            }],
+                        ) if elem.is_sized()
+                            && elem.is_supported_v2_pointee()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Shared,
+                                    pointee: Box::new(elem.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::SliceAsMutPtr { elem },
+                            [Ty::Ref {
+                                mutability: Mutability::Mut,
+                                pointee,
+                            }],
+                        ) if elem.is_sized()
+                            && elem.is_supported_v2_pointee()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(elem.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::SliceFromRawParts { elem },
+                            [Ty::RawPtr {
+                                mutability: Mutability::Shared,
+                                pointee,
+                            }, len_ty],
+                        ) if elem.is_sized()
+                            && elem.is_supported_v2_pointee()
+                            && **pointee == *elem
+                            && *len_ty == usize_ty
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: Box::new(Ty::Slice {
+                                        elem: Box::new(elem.clone()),
+                                    }),
+                                } => {}
+                        (
+                            CoreCallOp::SliceFromRawPartsMut { elem },
+                            [Ty::RawPtr {
+                                mutability: Mutability::Mut,
+                                pointee,
+                            }, len_ty],
+                        ) if elem.is_sized()
+                            && elem.is_supported_v2_pointee()
+                            && **pointee == *elem
+                            && *len_ty == usize_ty
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(Ty::Slice {
+                                        elem: Box::new(elem.clone()),
+                                    }),
+                                } => {}
+                        (
                             CoreCallOp::SliceGetUncheckedRangeTo,
                             [Ty::Ref {
                                 mutability: in_mut,
@@ -2658,6 +2755,98 @@ impl Body {
                         ) if matches!(ty, Ty::Bool | Ty::Char | Ty::Int(_))
                             && **pointee == *ty
                             && dst_ty == *ty => {}
+                        (CoreCallOp::UnsafeCellNew { inner }, [arg_ty])
+                            if mode == AliasingMode::TreeBorrowsV3
+                                && *arg_ty == *inner
+                                && is_transparent_1_wrapper(&dst_ty, inner) => {}
+                        (
+                            CoreCallOp::UnsafeCellGet { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_1_wrapper(pointee, inner)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(inner.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::UnsafeCellRawGet { inner },
+                            [Ty::RawPtr { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_1_wrapper(pointee, inner)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(inner.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::UnsafeCellGetMut { inner },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_1_wrapper(pointee, inner)
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(inner.clone()),
+                                } => {}
+                        (CoreCallOp::UnsafeCellIntoInner { inner }, [arg_ty])
+                            if mode == AliasingMode::TreeBorrowsV3
+                                && is_transparent_1_wrapper(arg_ty, inner)
+                                && dst_ty == *inner => {}
+                        (CoreCallOp::CellNew { inner }, [arg_ty])
+                            if mode == AliasingMode::TreeBorrowsV3
+                                && *arg_ty == *inner
+                                && is_transparent_2_wrapper(&dst_ty, inner) => {}
+                        (
+                            CoreCallOp::CellAsPtr { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_2_wrapper(pointee, inner)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(inner.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::CellGetMut { inner },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_2_wrapper(pointee, inner)
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(inner.clone()),
+                                } => {}
+                        (CoreCallOp::CellIntoInner { inner }, [arg_ty])
+                            if mode == AliasingMode::TreeBorrowsV3
+                                && is_transparent_2_wrapper(arg_ty, inner)
+                                && dst_ty == *inner => {}
+                        (
+                            CoreCallOp::CellGet { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_2_wrapper(pointee, inner)
+                            && !inner.has_ref_v2()
+                            && !inner.has_heap_handle_v2()
+                            && dst_ty == *inner => {}
+                        (
+                            CoreCallOp::CellSet { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, val_ty],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_2_wrapper(pointee, inner)
+                            && *val_ty == *inner
+                            && !inner.has_ref_v2()
+                            && !inner.has_heap_handle_v2()
+                            && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::CellReplace { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, val_ty],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_2_wrapper(pointee, inner)
+                            && *val_ty == *inner
+                            && !inner.has_ref_v2()
+                            && !inner.has_heap_handle_v2()
+                            && dst_ty == *inner => {}
                         (CoreCallOp::VecNew { elem }, [])
                             if elem.is_owned_data()
                                 && dst_ty == Ty::Vec { elem: Box::new(elem.clone()) } => {}
@@ -2811,6 +3000,33 @@ impl Body {
                             && **pt1 == *ty
                             && **pt2 == *ty
                             && dst_ty == Ty::Bool => {}
+                        (CoreCallOp::ManuallyDropNew { ty }, [arg_ty])
+                            if *arg_ty == *ty
+                                && matches!(
+                                    &dst_ty,
+                                    Ty::Struct(sty) if sty.is_transparent_wrapper_of(ty)
+                                ) => {}
+                        (CoreCallOp::ManuallyDropIntoInner { ty }, [Ty::Struct(sty)])
+                            if sty.is_transparent_wrapper_of(ty) && dst_ty == *ty => {}
+                        (
+                            CoreCallOp::ManuallyDropDeref { mutability, ty },
+                            [Ty::Ref {
+                                mutability: arg_mut,
+                                pointee,
+                            }],
+                        ) if *arg_mut == *mutability
+                            && ty.is_owned_data()
+                            && matches!(
+                                &**pointee,
+                                Ty::Struct(sty) if sty.is_transparent_wrapper_of(ty)
+                            )
+                            && matches!(
+                                &dst_ty,
+                                Ty::Ref {
+                                    mutability: dst_mut,
+                                    pointee: dst_pt,
+                                } if *dst_mut == *mutability && **dst_pt == *ty
+                            ) => {}
                         _ => {
                             return Err(format!(
                                 "invalid CoreCall {op:?} arguments {arg_tys:?} -> {dst_ty:?}"
@@ -2846,6 +3062,24 @@ impl Body {
                         CoreCallOp::MemSwap { .. } | CoreCallOp::OptionTake { .. } => {
                             check_move_disjoint(args, dst.local)?
                         }
+                        CoreCallOp::ManuallyDropNew { ty }
+                        | CoreCallOp::ManuallyDropIntoInner { ty } => {
+                            if ty.has_heap_handle_v2()
+                                && !matches!(
+                                    args.first(),
+                                    Some(
+                                        Operand::Move { .. }
+                                            | Operand::MovePlace { .. }
+                                            | Operand::Constant { .. }
+                                    )
+                                )
+                            {
+                                return Err(format!(
+                                    "ManuallyDrop op on {ty:?}, which owns heap buffers, \
+                                     requires a moved or constant operand"
+                                ));
+                            }
+                        }
                         CoreCallOp::PtrIsNull { .. }
                         | CoreCallOp::PtrNull { .. }
                         | CoreCallOp::PtrSliceFromRawParts { .. }
@@ -2860,7 +3094,11 @@ impl Body {
                         | CoreCallOp::PtrCopyNonoverlapping { .. }
                         | CoreCallOp::PtrCopyFromNonoverlapping { .. }
                         | CoreCallOp::NonNullNewUnchecked { .. }
-                        | CoreCallOp::PtrCast { .. } => {
+                        | CoreCallOp::PtrCast { .. }
+                        | CoreCallOp::SliceAsPtr { .. }
+                        | CoreCallOp::SliceAsMutPtr { .. }
+                        | CoreCallOp::SliceFromRawParts { .. }
+                        | CoreCallOp::SliceFromRawPartsMut { .. } => {
                             check_move_definitely_disjoint(args, dst.local)?;
                         }
                         CoreCallOp::PtrOffset { .. }
@@ -3219,7 +3457,42 @@ impl Body {
             vtables,
             callees,
             aliasing_mode: mode,
+            tb_local_facts: Vec::new(),
         })
+    }
+
+    pub fn with_tb_local_facts(
+        mut self,
+        facts: Vec<(usize, TbLocalFacts)>,
+    ) -> Result<Self, String> {
+        if facts.is_empty() {
+            self.tb_local_facts = facts;
+            return Ok(self);
+        }
+        if self.aliasing_mode != AliasingMode::TreeBorrowsV3 {
+            return Err(
+                "TbProgramMeta local facts are only valid under AliasingMode::TreeBorrowsV3"
+                    .into(),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for (lid, _) in &facts {
+            if *lid >= self.local_tys.len() {
+                return Err(format!(
+                    "TbLocalFacts local index _{lid} out of bounds for {} locals",
+                    self.local_tys.len()
+                ));
+            }
+            if !seen.insert(*lid) {
+                return Err(format!("duplicate TbLocalFacts entry for local _{lid}"));
+            }
+        }
+        self.tb_local_facts = facts;
+        Ok(self)
+    }
+
+    pub fn tb_local_facts(&self) -> &[(usize, TbLocalFacts)] {
+        &self.tb_local_facts
     }
 
     pub fn arg_count(&self) -> usize {
@@ -3599,6 +3872,9 @@ impl Body {
                         | CoreCallOp::NonNullNewUnchecked { pointee: ty }
                         | CoreCallOp::MemReplace { ty }
                         | CoreCallOp::MemSwap { ty }
+                        | CoreCallOp::ManuallyDropNew { ty }
+                        | CoreCallOp::ManuallyDropIntoInner { ty }
+                        | CoreCallOp::ManuallyDropDeref { ty, .. }
                         | CoreCallOp::DefaultVal { ty }
                         | CoreCallOp::MemSizeOf { ty }
                         | CoreCallOp::MemZeroed { ty }
@@ -3610,6 +3886,10 @@ impl Body {
                         | CoreCallOp::SliceIndexRangeFrom { elem: ty, .. }
                         | CoreCallOp::SliceIsEmpty { elem: ty }
                         | CoreCallOp::SliceSplitAt { elem: ty, .. }
+                        | CoreCallOp::SliceAsPtr { elem: ty }
+                        | CoreCallOp::SliceAsMutPtr { elem: ty }
+                        | CoreCallOp::SliceFromRawParts { elem: ty }
+                        | CoreCallOp::SliceFromRawPartsMut { elem: ty }
                         | CoreCallOp::OptionIsSome { inner: ty }
                         | CoreCallOp::OptionIsNone { inner: ty }
                         | CoreCallOp::OptionTake { inner: ty }
@@ -3619,7 +3899,19 @@ impl Body {
                         | CoreCallOp::VecNew { elem: ty }
                         | CoreCallOp::VecWithCapacity { elem: ty }
                         | CoreCallOp::PartialEqNe { ty }
-                        | CoreCallOp::ScalarClone { ty } => f(ty),
+                        | CoreCallOp::ScalarClone { ty }
+                        | CoreCallOp::UnsafeCellNew { inner: ty }
+                        | CoreCallOp::UnsafeCellGet { inner: ty }
+                        | CoreCallOp::UnsafeCellRawGet { inner: ty }
+                        | CoreCallOp::UnsafeCellGetMut { inner: ty }
+                        | CoreCallOp::UnsafeCellIntoInner { inner: ty }
+                        | CoreCallOp::CellNew { inner: ty }
+                        | CoreCallOp::CellAsPtr { inner: ty }
+                        | CoreCallOp::CellGet { inner: ty }
+                        | CoreCallOp::CellSet { inner: ty }
+                        | CoreCallOp::CellReplace { inner: ty }
+                        | CoreCallOp::CellGetMut { inner: ty }
+                        | CoreCallOp::CellIntoInner { inner: ty } => f(ty),
                         CoreCallOp::TryBranchResult { ok, err }
                         | CoreCallOp::FromResidualResult { ok, err } => {
                             f(ok);

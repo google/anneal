@@ -318,12 +318,10 @@ description = "Body::try_new enforces check_move_definitely_disjoint on CoreCall
 anchor = """
                         | CoreCallOp::PtrCopyFromNonoverlapping { .. }
                         | CoreCallOp::NonNullNewUnchecked { .. }
-                        | CoreCallOp::PtrCast { .. } => {
-                            check_move_definitely_disjoint(args, dst.local)?;"""
+                        | CoreCallOp::PtrCast { .. }"""
 replacement = """
                         | CoreCallOp::PtrCopyFromNonoverlapping { .. }
-                        | CoreCallOp::NonNullNewUnchecked { .. } => {
-                            check_move_definitely_disjoint(args, dst.local)?;"""
+                        | CoreCallOp::NonNullNewUnchecked { .. }"""
 unit_test_name = "ir::tests::core_calls::raw_ptr_core_calls_enforce_move_definitely_disjoint"
 
 [[guards]]

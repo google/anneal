@@ -611,6 +611,10 @@ use core::mem::{ManuallyDrop, transmute};
 pub struct Pair { pub a: u8, pub b: u16 } pub struct Node { pub v: usize, pub next: Option<Box<Node>> }
 pub struct WithDrop(pub u8); impl Drop for WithDrop { fn drop(&mut self) {} } pub struct WrapDrop(pub WithDrop);
 pub struct WrapMd(pub Box<u8>, pub ManuallyDrop<Box<u8>>); pub struct WrapBox(pub Box<u8>);
+pub struct WrapMdCopy(pub Box<u8>, pub ManuallyDrop<u32>);
+pub fn ok_md_ops(x: u32) -> u32 { let mut m = ManuallyDrop::new(x); let r: &u32 = &*m; let v = *r; *m = v.wrapping_add(1); ManuallyDrop::into_inner(m) }
+pub fn ok_md_box_drop(_m: ManuallyDrop<Box<u8>>) {}
+pub fn ok_md_live_copy(_w: WrapMdCopy) {}
 #[repr(u8)] #[derive(Copy, Clone)] pub enum Tag { A = 0, B = 1 } pub enum DropPay { A(WithDrop) }
 #[repr(u8)] pub enum DropEnum { A = 0 } impl Drop for DropEnum { fn drop(&mut self) {} }
 pub union U { pub a: u8, pub b: u16 } pub struct WrapUnsize<T: ?Sized>(pub T);
@@ -667,6 +671,9 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         "ok_enum_agg",
         "ok_place_mention",
         "ok_ptr_rw_copy_swap",
+        "ok_md_ops",
+        "ok_md_box_drop",
+        "ok_md_live_copy",
     ]
     .into_iter()
     .for_each(ok);
@@ -1015,9 +1022,13 @@ pub fn bad_ext_ffi(x: u32) -> u32 { ext_fn(x) }
 pub unsafe fn bad_ext_div() -> ! { unsafe { ext_div() } }
 pub fn ok_unreachable_unchecked(x: u8) -> u8 { if x > 3 { unsafe { core::hint::unreachable_unchecked() } } x }
 pub unsafe fn bad_transmute(p: *const u8) -> usize { unsafe { transmute(p) } }
-pub unsafe fn bad_from_raw(p: *const u8) -> &'static [u8] { unsafe { from_raw_parts(p, 1) } }
-pub unsafe fn bad_from_raw_mut(p: *mut u8) -> &'static mut [u8] { unsafe { from_raw_parts_mut(p, 1) } }
-pub fn bad_slice_as_ptr(s: &[u8]) -> *const u8 { s.as_ptr() } pub fn bad_slice_as_mut_ptr(s: &mut [u8]) -> *mut u8 { s.as_mut_ptr() }
+pub unsafe fn bad_from_raw(p: *const Vec<u8>) -> &'static [Vec<u8>] { unsafe { from_raw_parts(p, 1) } }
+pub unsafe fn bad_from_raw_mut(p: *mut Vec<u8>) -> &'static mut [Vec<u8>] { unsafe { from_raw_parts_mut(p, 1) } }
+pub fn bad_slice_as_ptr(s: &[Vec<u8>]) -> *const Vec<u8> { s.as_ptr() } pub fn bad_slice_as_mut_ptr(s: &mut [Vec<u8>]) -> *mut Vec<u8> { s.as_mut_ptr() }
+pub unsafe fn ok_slice_from_raw_u8(p: *const u8) -> &'static [u8] { unsafe { from_raw_parts(p, 1) } }
+pub unsafe fn ok_slice_from_raw_mut_u8(p: *mut u8) -> &'static mut [u8] { unsafe { from_raw_parts_mut(p, 1) } }
+pub fn ok_slice_as_ptr_u8(s: &[u8]) -> *const u8 { s.as_ptr() }
+pub fn ok_slice_as_mut_ptr_u8(s: &mut [u8]) -> *mut u8 { s.as_mut_ptr() }
 pub fn bad_slice_as_ptr_range(s: &[u8]) -> Range<*const u8> { s.as_ptr_range() } pub fn bad_nonnull_as_ptr(p: NonNull<u8>) -> *mut u8 { p.as_ptr() }
 pub fn bad_maybe_uninit_as_ptr(m: &MaybeUninit<u8>) -> *const u8 { m.as_ptr() } pub fn bad_vec_as_ptr(v: &Vec<u8>) -> *const u8 { v.as_ptr() }
 pub fn bad_ptr_dangling() -> *const u8 { dangling() } pub fn bad_atomic() -> AtomicUsize { AtomicUsize::new(0) }
@@ -1165,7 +1176,13 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     ] {
         assert!(!get(n).transitive_admissible, "{n}: {:?}", get(n));
     }
-    assert!("bad_atomic bad_atomic_as_ptr bad_nonnull_as_ptr bad_maybe_uninit_as_ptr bad_slice_as_ptr_range bad_vec_as_ptr".split_whitespace().all(|n| !has(&get(n).direct_blockers, sb)));
+    assert!("bad_atomic bad_atomic_as_ptr bad_nonnull_as_ptr bad_maybe_uninit_as_ptr bad_slice_as_ptr_range bad_vec_as_ptr ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8".split_whitespace().all(|n| !has(&get(n).direct_blockers, sb)));
+    assert!(
+        uop("ok_slice_from_raw_u8", "term_call_core_slice_ops")
+            && uop("ok_slice_from_raw_mut_u8", "term_call_core_slice_ops")
+            && get("ok_slice_as_ptr_u8").unsafe_ops.is_empty()
+            && get("ok_slice_as_mut_ptr_u8").unsafe_ops.is_empty()
+    );
     assert!(
         !has(&get("bad_atomic").direct_blockers, eb)
             && !has(&get("bad_atomic_as_ptr").direct_blockers, eb)

@@ -607,4 +607,18 @@ theorem refute_tb_vtable_call_protects_self :
     | _ => False :=
   rfl
 
+private def tbUnsafeCellU32Ty : MirTy :=
+  .struct_ { id := 9901, size := 4, alignLog2 := 2, fieldOffsets := [0] }
+    [.int .i32 false]
+
+/-- Guard `tb_core_recv_facts_rejects_projected_ref`: `tbCoreRecvFacts` fails
+closed `.error .unsupported` when a `.ref` receiver is projected and
+`tmeta.localFacts` is non-empty. -/
+theorem refute_tb_core_recv_facts_rejects_projected_ref :
+    tbCoreRecvFacts { localFacts := [(1, { isFreeze := false })] }
+        [.copy ⟨1, [.field 0 (.ref .shared tbUnsafeCellU32Ty)]⟩]
+        [(.ref .shared tbUnsafeCellU32Ty, .ptr ⟨some 1, 0, .isize⟩)] =
+      .error .unsupported :=
+  rfl
+
 end GuardMutation

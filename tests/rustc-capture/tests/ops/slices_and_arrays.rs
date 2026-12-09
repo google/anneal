@@ -812,3 +812,109 @@ fn refuses_unsupported_mem_zeroed_types() {
         assert!(failure.to_string().contains(expected_reason), "{name}: {failure}");
     }
 }
+
+/// Profile v3 Tree Borrows (`--experimental-tree-borrows`) captures
+/// `<[T]>::{as_ptr, as_mut_ptr}`, `core::slice::from_raw_parts`, and
+/// `core::slice::from_raw_parts_mut`, including verbatim `zerocopy`
+/// first-customer patterns (`<&mut [u8] as SplitByteSlice>::split_at_unchecked`
+/// and `util::copy_unchecked`), while default Profile v2 stays fail-closed on
+/// mixed reference/raw-pointer bodies.
+#[test]
+fn captures_slice_as_ptr_and_from_raw_parts_under_tree_borrows_v3() {
+    let src = br#"
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Pair {
+    pub a: u32,
+    pub b: u32,
+}
+
+pub unsafe fn zc_split_at_unchecked(s: &mut [u8], mid: usize) -> (&mut [u8], &mut [u8]) {
+    let l_ptr = s.as_mut_ptr();
+    let r_ptr = unsafe { l_ptr.add(mid) };
+    let l_len = mid;
+    let r_len = unsafe { s.len().unchecked_sub(mid) };
+    unsafe {
+        (
+            core::slice::from_raw_parts_mut(l_ptr, l_len),
+            core::slice::from_raw_parts_mut(r_ptr, r_len),
+        )
+    }
+}
+
+pub unsafe fn zc_copy_unchecked(src: &[u8], dst: &mut [u8]) {
+    unsafe {
+        core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), src.len());
+    }
+}
+
+pub unsafe fn slice_roundtrip_pair(s: &[Pair]) -> &[Pair] {
+    let p = s.as_ptr();
+    unsafe { core::slice::from_raw_parts(p, s.len()) }
+}
+
+pub unsafe fn slice_roundtrip_zst(s: &[()]) -> &[()] {
+    let p = s.as_ptr();
+    unsafe { core::slice::from_raw_parts(p, s.len()) }
+}
+"#;
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args([
+            "--experimental-tree-borrows",
+            "--select=zc_split_at_unchecked",
+            "--select=zc_copy_unchecked",
+            "--select=slice_roundtrip_pair",
+            "--select=slice_roundtrip_zst",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 3, "{manifest}");
+    let lean_path = cap.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    for needle in [
+        "CoreCallOp.sliceAsPtr",
+        "CoreCallOp.sliceAsMutPtr",
+        "CoreCallOp.sliceFromRawParts",
+        "CoreCallOp.sliceFromRawPartsMut",
+        "CoreCallOp.ptrCopyNonoverlapping",
+    ] {
+        assert!(lean.contains(needle), "missing {needle} in:\n{lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+
+    // Default Profile v2 without `--experimental-tree-borrows` still refuses
+    // mixed reference + raw-pointer bodies.
+    let v2_cap = Capture::new(src);
+    let v2_out = v2_cap.command().arg("--select=zc_split_at_unchecked").output().unwrap();
+    assert_eq!(v2_out.status.code(), Some(1), "{v2_out:?}");
+    let failure = status(&v2_out);
+    assert_eq!(failure["status"], "unsupported", "{failure}");
+    assert!(failure.to_string().contains("mixes reference and raw-pointer locals"), "{failure}");
+}
+
+/// Unsupported slice element types (heap handles or references) must fail
+/// closed even under `--experimental-tree-borrows`.
+#[test]
+fn refuses_unsupported_slice_raw_parts_element_types_in_v3() {
+    for (name, source) in [
+        ("as-ptr-vec-elem", "pub fn selected(s: &[Vec<u8>]) -> *const Vec<u8> { s.as_ptr() }\n"),
+        (
+            "from-raw-parts-ref-elem",
+            "pub unsafe fn selected<'a>(p: *const &'a u8, n: usize) -> &'a [&'a u8] { unsafe { core::slice::from_raw_parts(p, n) } }\n",
+        ),
+    ] {
+        let cap = Capture::new(source.as_bytes());
+        let out = cap
+            .command()
+            .args(["--experimental-tree-borrows", "--select=selected"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+    }
+}

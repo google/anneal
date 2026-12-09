@@ -2032,7 +2032,6 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
         );
     }
 }
-
 /// A `Call` to an `unsafe fn` callee selects Profile v2 even when every body
 /// is otherwise within Profile v1: Profile v1 (`callsAdmitted`) refuses the
 /// call, while Profile v2 (`bodyCallAdmittedV2` + `CallSiteSafetyV2`) and
@@ -2107,4 +2106,215 @@ fn call_to_unsafe_callee_selects_profile_v2() {
     )
     .unwrap();
     assert_eq!(tb_unsafe.mir_profile_version(), 3);
+}
+
+#[test]
+fn tree_borrows_v3_unsafecell_ops_and_tb_local_facts() {
+    let u32_ty = Ty::Int(IntTy {
+        width: IntWidth::I32,
+        signed: false,
+    });
+    let uc_ty = Ty::Struct(
+        StructTy::try_new_synthetic(
+            "anneal:adt:v1:core::cell::UnsafeCell<u32>".into(),
+            4,
+            2,
+            vec![0],
+            vec![u32_ty.clone()],
+        )
+        .unwrap(),
+    );
+    let cell_ty = Ty::Struct(
+        StructTy::try_new_synthetic(
+            "anneal:adt:v1:core::cell::Cell<u32>".into(),
+            4,
+            2,
+            vec![0],
+            vec![uc_ty.clone()],
+        )
+        .unwrap(),
+    );
+    let ref_uc = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(uc_ty.clone()),
+    };
+    let mut_ptr_u32 = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(u32_ty.clone()),
+    };
+    let blocks = vec![
+        Block {
+            statements: vec![],
+            terminator: Terminator::CoreCall {
+                op: CoreCallOp::UnsafeCellGet {
+                    inner: u32_ty.clone(),
+                },
+                args: vec![Operand::Copy { local: 1 }],
+                dst: Place {
+                    local: 0,
+                    projection: vec![],
+                },
+                target: Some(1),
+                unwind: UnwindAction::Continue,
+            },
+        },
+        Block {
+            statements: vec![],
+            terminator: Terminator::Ret,
+        },
+    ];
+    // Profile v2 rejects UnsafeCell CoreCallOps.
+    assert!(Body::try_new_with_mode(
+        1,
+        false,
+        vec![mut_ptr_u32.clone(), ref_uc.clone()],
+        blocks.clone(),
+        "test::uc_get_v2_refused".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::NoAliasingV2,
+    )
+    .is_err());
+
+    // TreeBorrowsV3 admits UnsafeCellGet + TbLocalFacts and renders
+    // tbProgramMeta.
+    let facts = crate::ir::TbLocalFacts {
+        is_freeze: false,
+        is_unpin: true,
+        is_unsafe_unpin: true,
+        freeze_spans: vec![crate::ir::TbFreezeSpan {
+            offset: 0,
+            size: 4,
+            frozen: false,
+        }],
+        is_dyn_trait: false,
+    };
+    let body = Body::try_new_with_mode(
+        1,
+        false,
+        vec![mut_ptr_u32, ref_uc],
+        blocks,
+        "test::uc_get_v3_ok".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::TreeBorrowsV3,
+    )
+    .unwrap()
+    .with_tb_local_facts(vec![(1, facts.clone())])
+    .unwrap();
+    assert_eq!(body.tb_local_facts().len(), 1);
+
+    // Rejects duplicate or out-of-bounds local indices in tb_local_facts.
+    assert!(body.clone().with_tb_local_facts(vec![(9, facts.clone())]).is_err());
+    assert!(body
+        .clone()
+        .with_tb_local_facts(vec![(1, facts.clone()), (1, facts.clone())])
+        .is_err());
+
+    // Profile v2 body rejects non-empty tb_local_facts.
+    let v2_body = Body::try_new_with_mode(
+        1,
+        false,
+        vec![u32_ty.clone(), u32_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::Copy { local: 1 },
+                    with_retag: false,
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "test::v2_plain".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::NoAliasingV2,
+    )
+    .unwrap();
+    assert!(v2_body.clone().with_tb_local_facts(vec![(1, facts)]).is_err());
+
+    let prog_v3 = Program::try_new_with_aliasing_mode(
+        Scope::SelectedUnit {
+            roots: BTreeSet::from(["test::uc_get_v3_ok".into()]),
+            instantiations: BTreeSet::new(),
+        },
+        false,
+        PanicStrategy::Unwind,
+        false,
+        AliasingMode::TreeBorrowsV3,
+        vec![body],
+    )
+    .unwrap();
+    let rendered_v3 = crate::lean::render(&prog_v3);
+    assert!(rendered_v3.contains("public import Trusted.MirSemantics.State"), "{rendered_v3}");
+    assert!(rendered_v3.contains("def tbProgramMeta : Trusted.MirSemantics.TbProgramMeta :="), "{rendered_v3}");
+    assert!(rendered_v3.contains("isFreeze := false"), "{rendered_v3}");
+    assert!(rendered_v3.contains("CoreCallOp.unsafeCellGet"), "{rendered_v3}");
+
+    // Profile v2 rendering stays free of State import and tbProgramMeta.
+    let prog_v2 = Program::try_new_with_aliasing_mode(
+        Scope::SelectedUnit {
+            roots: BTreeSet::from(["test::v2_plain".into()]),
+            instantiations: BTreeSet::new(),
+        },
+        false,
+        PanicStrategy::Unwind,
+        false,
+        AliasingMode::NoAliasingV2,
+        vec![v2_body],
+    )
+    .unwrap();
+    let rendered_v2 = crate::lean::render(&prog_v2);
+    assert!(!rendered_v2.contains("Trusted.MirSemantics.State"), "{rendered_v2}");
+    assert!(!rendered_v2.contains("tbProgramMeta"), "{rendered_v2}");
+
+    // Cell::get also requires TreeBorrowsV3.
+    let ref_cell = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(cell_ty),
+    };
+    let cell_blocks = vec![
+        Block {
+            statements: vec![],
+            terminator: Terminator::CoreCall {
+                op: CoreCallOp::CellGet {
+                    inner: u32_ty.clone(),
+                },
+                args: vec![Operand::Copy { local: 1 }],
+                dst: Place {
+                    local: 0,
+                    projection: vec![],
+                },
+                target: Some(1),
+                unwind: UnwindAction::Continue,
+            },
+        },
+        Block {
+            statements: vec![],
+            terminator: Terminator::Ret,
+        },
+    ];
+    assert!(Body::try_new_with_mode(
+        1,
+        false,
+        vec![u32_ty.clone(), ref_cell.clone()],
+        cell_blocks.clone(),
+        "test::cell_get_v2".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::NoAliasingV2,
+    )
+    .is_err());
+    assert!(Body::try_new_with_mode(
+        1,
+        false,
+        vec![u32_ty, ref_cell],
+        cell_blocks,
+        "test::cell_get_v3".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::TreeBorrowsV3,
+    )
+    .is_ok());
 }

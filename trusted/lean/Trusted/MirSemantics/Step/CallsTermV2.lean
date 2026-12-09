@@ -100,10 +100,16 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
        | _ => !tyHasHeapHandleV2 ty)
   | .memSwap _ | .optionTake _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
+  | .manuallyDropNew ty | .manuallyDropIntoInner ty =>
+    match args with
+    | [.move _] | [.constant _] => true
+    | _ => !tyHasHeapHandleV2 ty
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
+  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
+  | .sliceAsPtr _ | .sliceAsMutPtr _
+  | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId
@@ -1760,14 +1766,14 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
             | _, _, _ => .fault .unsupported
 
 /-- Resolve receiver `MiriTypeFacts` for a `CoreCallOp` (failing closed when a
-slice/`&str` receiver is projected and `tmeta.localFacts` is non-empty). -/
+reference receiver is projected and `tmeta.localFacts` is non-empty). -/
 noncomputable def tbCoreRecvFacts (tmeta : TbTypeMeta) (args : List Operand)
     (typedArgs : List (MirTy × Val)) : Except FaultKind MiriTypeFacts :=
   match args with
   | .copy ⟨lid, []⟩ :: _ | .move ⟨lid, []⟩ :: _ => .ok (lookupLocalFacts lid tmeta.localFacts)
   | _ =>
     match typedArgs with
-    | (.ref _ (.slice _), _) :: _ | (.ref _ .str, _) :: _ | (.ref _ (.dynTrait _), _) :: _ =>
+    | (.ref _ _, _) :: _ =>
       if tmeta.localFacts.isEmpty then .ok { isFreeze := true } else .error .unsupported
     | _ => .ok { isFreeze := true }
 

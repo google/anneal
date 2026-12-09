@@ -1406,3 +1406,137 @@ fn profile_v2_refuses_unsupported_mem_swap_and_ord_min_max_clamp() {
         fixture.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn profile_v2_captures_manually_drop_ops_and_drop_suppression() {
+    let fixture = Capture::new(
+        b"extern crate alloc;\n\
+          use alloc::boxed::Box;\n\
+          use alloc::vec::Vec;\n\
+          use core::mem::ManuallyDrop;\n\
+          #[derive(Copy, Clone)]\n\
+          pub struct Pair { pub a: u16, pub b: u32 }\n\
+          pub struct BoxWithMdU32(pub Box<u8>, pub ManuallyDrop<u32>);\n\
+          pub fn md_scalar_roundtrip(x: i32) -> i32 {\n\
+              let mut m = ManuallyDrop::new(x);\n\
+              let r: &i32 = &*m;\n\
+              let a = *r;\n\
+              let rm: &mut i32 = &mut *m;\n\
+              *rm = a.wrapping_add(1);\n\
+              ManuallyDrop::into_inner(m)\n\
+          }\n\
+          pub fn md_struct_roundtrip(p: Pair) -> u32 {\n\
+              let mut m = ManuallyDrop::new(p);\n\
+              m.b = m.b.wrapping_add(m.a as u32);\n\
+              ManuallyDrop::into_inner(m).b\n\
+          }\n\
+          pub fn md_zst_roundtrip() -> () {\n\
+              let m = ManuallyDrop::new(());\n\
+              let _r: &() = &*m;\n\
+              ManuallyDrop::into_inner(m)\n\
+          }\n\
+          pub fn md_box_roundtrip(v: u32) -> u32 {\n\
+              let m = ManuallyDrop::new(Box::new(v));\n\
+              let b = ManuallyDrop::into_inner(m);\n\
+              *b\n\
+          }\n\
+          pub fn md_box_suppresses_drop(v: u32) {\n\
+              let _m = ManuallyDrop::new(Box::new(v));\n\
+          }\n\
+          pub fn md_vec_suppresses_drop() {\n\
+              let _m = ManuallyDrop::new(Vec::<u8>::new());\n\
+          }\n\
+          pub fn md_ref_wrap<'a>(r: &'a u32) -> &'a u32 {\n\
+              let m = ManuallyDrop::new(r);\n\
+              ManuallyDrop::into_inner(m)\n\
+          }\n\
+          pub fn md_raw_ptr_wrap(p: *const u32) -> *const u32 {\n\
+              let m = ManuallyDrop::new(p);\n\
+              ManuallyDrop::into_inner(m)\n\
+          }\n\
+          pub fn live_drop_with_md_copy(_s: BoxWithMdU32) {}\n",
+    );
+    let out = fixture.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "ManuallyDrop ops should capture cleanly:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.manuallyDropNew",
+        "Trusted.MirAst.CoreCallOp.manuallyDropIntoInner",
+        "Trusted.MirAst.CoreCallOp.manuallyDropDeref Trusted.MirAst.Mutability.shared",
+        "Trusted.MirAst.CoreCallOp.manuallyDropDeref Trusted.MirAst.Mutability.mut",
+    ] {
+        assert!(lean.contains(needle), "missing {needle:?} in:\n{lean}");
+    }
+    let cap: Value =
+        serde_json::from_slice(&std::fs::read(fixture.output.join("capture.json")).unwrap())
+            .unwrap();
+    let bodies = cap["program"]["bodies"].as_array().expect("bodies array");
+    for fn_name in ["md_box_suppresses_drop", "md_vec_suppresses_drop"] {
+        let body = bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap_or("").ends_with(fn_name))
+            .unwrap_or_else(|| panic!("missing captured body {fn_name}"));
+        let has_drop = body["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .any(|blk| blk["terminator"]["kind"] == "drop");
+        assert!(!has_drop, "{fn_name} must elide ManuallyDrop Drop to Goto: {body}");
+    }
+}
+
+#[test]
+fn profile_v2_refuses_unsupported_manually_drop_uses() {
+    let refused_cases: &[(&str, &[u8], &str)] = &[
+        (
+            "manually_drop_unsafe_cell",
+            b"use core::cell::UnsafeCell;\n\
+              use core::mem::ManuallyDrop;\n\
+              pub fn selected(x: u32) -> ManuallyDrop<UnsafeCell<u32>> {\n\
+                  ManuallyDrop::new(UnsafeCell::new(x))\n\
+              }\n",
+            "interior-mutable",
+        ),
+        (
+            "manually_drop_take",
+            b"use core::mem::ManuallyDrop;\n\
+              pub unsafe fn selected(m: &mut ManuallyDrop<u32>) -> u32 {\n\
+                  unsafe { ManuallyDrop::take(m) }\n\
+              }\n",
+            "ManuallyDrop",
+        ),
+        (
+            "manually_drop_unsized_deref",
+            b"use core::mem::ManuallyDrop;\n\
+              pub fn selected(m: &ManuallyDrop<[u8]>) -> &[u8] {\n\
+                  &*m\n\
+              }\n",
+            "unsized",
+        ),
+        (
+            "manually_drop_box_in_live_box",
+            b"extern crate alloc;\n\
+              use alloc::boxed::Box;\n\
+              use core::mem::ManuallyDrop;\n\
+              pub fn selected(_b: Box<ManuallyDrop<Box<u8>>>) {}\n",
+            "ManuallyDrop",
+        ),
+    ];
+    for (name, source, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}

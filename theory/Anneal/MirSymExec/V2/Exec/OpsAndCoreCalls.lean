@@ -378,6 +378,8 @@ matching `projectValFieldV2`. -/
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .sliceIndexRange _ _
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
+  | .sliceAsPtr _ | .sliceAsMutPtr _
+  | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
@@ -388,8 +390,15 @@ matching `projectValFieldV2`. -/
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
   | .numFromBe _ _ | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
-  | .cmpClamp _ _ | .memReplace _ | .memSwap _ | .memZeroed _ | .memSizeOfVal _
+  | .memReplace _
+  | .memZeroed _
+  | .memSizeOfVal _
   | .memAlignOfVal _
+  | .cmpClamp _ _
+  | .memSwap _
+  | .manuallyDropNew _
+  | .manuallyDropIntoInner _
+  | .manuallyDropDeref _ _
   | .strAsBytes | .ptrCast _
   | .optionIsSome _ | .optionIsNone _
   | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
@@ -411,7 +420,11 @@ matching `projectValFieldV2`. -/
   | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
   | .boxClone | .boxNew _ | .partialEqNe _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
-  | .nonZeroNewUnchecked _ _ => none
+  | .nonZeroNewUnchecked _ _
+  | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _
+  | .unsafeCellGetMut _ | .unsafeCellIntoInner _
+  | .cellNew _ | .cellAsPtr _ | .cellGet _ | .cellSet _
+  | .cellReplace _ | .cellGetMut _ | .cellIntoInner _ => none
 
 /-- Check whether `evalConstLit` / empty-decode evaluates `.constant c` cleanly
 (`0` `_sparseCasesOn`). -/

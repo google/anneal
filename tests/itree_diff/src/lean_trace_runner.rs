@@ -2372,7 +2372,8 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
-              | .sliceIsEmpty _ | .sliceSplitAt _ _ | .memReplace _ | .memSwap _
+              | .sliceIsEmpty _ | .sliceSplitAt _ _ | .sliceAsPtr _ | .sliceAsMutPtr _
+              | .sliceFromRawParts _ | .sliceFromRawPartsMut _ | .memReplace _ | .memSwap _
               | .optionTake _ | .ptrAdd _ _ | .ptrOffset _ _ | .ptrSub _ _
               | .ptrWrappingOffset _ _ | .ptrWrappingAdd _ _ | .ptrWrappingSub _ _
               | .ptrByteOffset _ _ | .ptrByteAdd _ _ | .ptrByteSub _ _
@@ -2388,7 +2389,9 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
               | .partialEqNe _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
-              | .scalarClone _ =>
+              | .scalarClone _ | .manuallyDropDeref _ _
+              | .unsafeCellGet _ | .unsafeCellRawGet _ | .unsafeCellGetMut _
+              | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _ | .cellGetMut _ =>
                 "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
               | .numCheckedAdd _ _ | .numCheckedMul _ _
@@ -2403,6 +2406,9 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .numOverflowingSub _ _ | .numOverflowingMul _ _
               | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
               | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .memZeroed _
+              | .manuallyDropNew _ | .manuallyDropIntoInner _
+              | .unsafeCellNew _ | .unsafeCellIntoInner _
+              | .cellNew _ | .cellIntoInner _
               | .optionIsSome _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _

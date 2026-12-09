@@ -135,23 +135,21 @@ pub(crate) fn status(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).expect("typed capture returns one JSON status")
 }
 
-/// Compile `Captured.lean` against `Trusted.MirAst` with the pinned `lean`
-/// executable under its default `maxRecDepth` whenever `../lean` is present in
-/// the source tree (all local and CI workspace runs; inside Nix's isolated
-/// `rustcCaptureSourceFiles` derivation `../lean` is intentionally absent).
+/// Compile `Captured.lean` against its required `Trusted.*` modules with the
+/// pinned `lean` executable under its default `maxRecDepth` whenever all
+/// required `../../trusted/lean` source files are present in the tree (all
+/// local and full-workspace CI runs; inside Nix's isolated
+/// `rustcCaptureSourceFiles` derivation `../lean` is absent, and inside
+/// `anneal-rustc-capture-ops` only `Trusted/MirAst*` is mounted so Profile v3
+/// captures importing `Trusted.MirSemantics.State` skip Lean compilation there
+/// and are compiled in full-workspace runs instead).
 pub(crate) fn compile_captured_lean_if_trusted_sources_present(
     captured_lean: &std::path::Path,
 ) -> bool {
     let lean_src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../trusted/lean");
-    if !lean_src_root.join("Trusted/MirAst.lean").is_file() {
-        return false;
-    }
-    let lean_bin = anneal_testkit::default_lean_path().expect("resolve pinned Lean executable");
-    let stage = tempfile::tempdir().expect("create temporary Lean build directory");
-    let lean_lib = stage.path().join("lib");
-    std::fs::create_dir_all(lean_lib.join("Trusted/MirAst")).unwrap();
-
-    for rel in [
+    let captured_src = std::fs::read_to_string(captured_lean).expect("read Captured.lean");
+    let needs_mir_semantics = captured_src.contains("import Trusted.MirSemantics.State");
+    let mut modules = vec![
         "Trusted/MirAst/Types",
         "Trusted/MirAst/Places",
         "Trusted/MirAst/Rvalues",
@@ -159,7 +157,32 @@ pub(crate) fn compile_captured_lean_if_trusted_sources_present(
         "Trusted/MirAst/Terminators",
         "Trusted/MirAst/Body",
         "Trusted/MirAst",
-    ] {
+    ];
+    if needs_mir_semantics {
+        modules.extend([
+            "Trusted/MirModel",
+            "Trusted/MirSemantics/Ops",
+            "Trusted/MirSemantics/Enum",
+            "Trusted/MirSemantics/Layout",
+            "Trusted/MirSemantics/Memory",
+            "Trusted/MirSemantics/Bytes",
+            "Trusted/MirSemantics/TreeBorrows",
+            "Trusted/MirSemantics/State",
+        ]);
+    }
+    if !modules.iter().all(|rel| lean_src_root.join(format!("{rel}.lean")).is_file()) {
+        return false;
+    }
+
+    let lean_bin = anneal_testkit::default_lean_path().expect("resolve pinned Lean executable");
+    let stage = tempfile::tempdir().expect("create temporary Lean build directory");
+    let lean_lib = stage.path().join("lib");
+    std::fs::create_dir_all(lean_lib.join("Trusted/MirAst")).unwrap();
+    if needs_mir_semantics {
+        std::fs::create_dir_all(lean_lib.join("Trusted/MirSemantics")).unwrap();
+    }
+
+    for rel in modules {
         let src = lean_src_root.join(format!("{rel}.lean"));
         let olean = lean_lib.join(format!("{rel}.olean"));
         let out = Command::new(&lean_bin)

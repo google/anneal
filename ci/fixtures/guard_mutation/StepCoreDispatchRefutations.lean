@@ -501,4 +501,131 @@ theorem refute_step_v2_ptr_read_guards :
       .error .unsupported :=
   ⟨rfl, rfl⟩
 
+private def tbSliceAlloc1 : Allocation :=
+  { allocId := 1
+    alignLog2 := 0
+    mutability := .mut
+    bytes := [AllocByte.init 10 none, AllocByte.init 20 none]
+    live := true }
+
+private def tbSliceAlloc2 : Allocation :=
+  { allocId := 2
+    alignLog2 := 0
+    mutability := .mut
+    bytes := [AllocByte.init 30 none, AllocByte.init 40 none]
+    live := true }
+
+private noncomputable def tbTwoAllocState : StateTb :=
+  let mem : MemoryState := { nextAllocId := 3, allocations := [tbSliceAlloc1, tbSliceAlloc2] }
+  let tb1 := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 2
+  let tb2 := miriInitAllocTree tb1 2 2 2
+  { frames := []
+    nextFrameId := 2
+    nextTag := 3
+    tbState := tb2
+    memTags := []
+    allocRootTags := [(1, 1), (2, 2)]
+    callerMem := ⟨[tbSliceAlloc1, tbSliceAlloc2]⟩
+    mem := mem }
+
+/-- Guard `tb_slice_as_mut_ptr_no_writable`: `sliceAsMutPtr` keeps the returned
+`*mut u8` tag in `Reserved` (not `Unique`), so a subsequent read through the
+parent slice tag (`self.len()`) does not freeze the raw pointer before a write.
+-/
+theorem refute_tb_slice_as_mut_ptr_no_writable :
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.sliceAsMutPtr (.int .i8 false))
+        [(.ref .mut (.slice (.int .i8 false)), .slicePtr ⟨some 1, 0, .isize⟩ 2)]
+        [.ptrTag (some 1)] (.rawPtr .mut (.int .i8 false)) with
+     | (.ok _ _, ptrTag, st1) =>
+       match tbAccessMem st1 (some 1) (some 1) 0 2 .read with
+       | .ok st2 =>
+         match tbAccessMem st2 (some 1) (tbExtractPtrTag? ptrTag) 0 1 .write with
+         | .ok _ => true
+         | .error _ => false
+       | .error _ => false
+     | _ => false) = true :=
+  rfl
+
+/-- Guard `tb_slice_from_raw_parts_mut_reborrows_tag`: `sliceFromRawPartsMut`
+must reborrow the raw pointer tag into `&mut [T]`, faulting `.undefined` when a
+backed non-empty raw pointer lacks a provenance tag. -/
+theorem refute_tb_slice_from_raw_parts_mut_reborrows_tag :
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.sliceFromRawPartsMut (.int .i8 false))
+        [(.rawPtr .mut (.int .i8 false), .ptr ⟨some 1, 0, .isize⟩),
+         (.int .isize false, .scalar ⟨.isize, false, BitVec.ofNat 128 1⟩)]
+        [.ptrTag none, .none] (.ref .mut (.slice (.int .i8 false))) with
+     | (.fault .undefined, _, _) => true
+     | _ => false) = true :=
+  rfl
+
+/-- Guard `tb_ptr_copy_nonoverlapping_checks_tb_access`: `execPtrCopyTb` must
+perform Tree Borrows `.read`/`.write` accesses on non-zero copies, faulting
+`.undefined` when the destination pointer carries no provenance tag. -/
+theorem refute_tb_ptr_copy_nonoverlapping_checks_tb_access :
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.ptrCopyNonoverlapping .shared (.int .i8 false))
+        [(.rawPtr .shared (.int .i8 false), .ptr ⟨some 1, 0, .isize⟩),
+         (.rawPtr .mut (.int .i8 false), .ptr ⟨some 2, 0, .isize⟩),
+         (.int .isize false, .scalar ⟨.isize, false, BitVec.ofNat 128 1⟩)]
+        [.ptrTag (some 1), .ptrTag none, .none] .unit with
+     | (.fault .undefined, _, _) => true
+     | _ => false) = true :=
+  rfl
+
+/-- Guard `tb_cell_call_requires_unfrozen_recv`: `tbBeginTransientCellCall`
+fails closed `.error .unsupported` when `recvFacts` leaves `isFreeze = true`
+(missing `TbProgramMeta` for `&UnsafeCell<u32>`). -/
+theorem refute_tb_cell_call_requires_unfrozen_recv :
+    let ucTy : MirTy :=
+      .struct_ { id := 9901, size := 4, alignLog2 := 2, fieldOffsets := [0] }
+        [.int .i32 false]
+    let a : Allocation :=
+      { allocId := 1, alignLog2 := 2, mutability := .mut,
+        bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none],
+        live := true }
+    let mem : MemoryState := { allocations := [a], nextAllocId := 2 }
+    let tb0 : MiriTbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 4
+    let st : StateTb :=
+      { frames := [], nextFrameId := 2, nextTag := 2, tbState := tb0,
+        memTags := [], allocRootTags := [(1, 1)], callerMem := ⟨[a]⟩, mem := mem }
+    (match tbBeginTransientCellCall { localFacts := [] } { isFreeze := true }
+        st .shared ucTy (.int .i32 false)
+        ⟨some 1, 0, .isize⟩ (.ptrTag (some 1)) with
+     | .error .unsupported => true
+     | _ => false) = true :=
+  rfl
+
+/-- Guards `step_v2_core_call_manually_drop_new_transparent`,
+`step_v2_core_call_manually_drop_into_inner_transparent`,
+`step_v2_core_call_manually_drop_deref_mutability`, and
+`step_v2_core_call_manually_drop_deref_ref_valid`:
+`manuallyDropNew` and `manuallyDropIntoInner` fail closed with
+`.error .unsupported` on non-transparent wrapper layouts, and
+`manuallyDropDeref` fails closed on shared/mut mismatches and faults
+`.error .undefined` on a null `&ManuallyDrop<u32>` reference. -/
+theorem refute_step_v2_manually_drop_guards :
+    let u32Ty : MirTy := .int .i32 false
+    let mdU32 : MirTy := .struct_ ⟨42, 4, 2, [0]⟩ [u32Ty]
+    let paddedU32 : MirTy := .struct_ ⟨43, 8, 2, [0]⟩ [u32Ty]
+    let v7 : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 7⟩
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 2, mutability := .mut,
+              bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none], live := true } ],
+        nextAllocId := 2 }
+    execCoreCallOp mem (.manuallyDropNew u32Ty) [(u32Ty, v7)] paddedU32 =
+      .error .unsupported ∧
+    execCoreCallOp mem (.manuallyDropIntoInner u32Ty)
+      [(paddedU32, .tuple [v7])] u32Ty =
+      .error .unsupported ∧
+    execCoreCallOp mem (.manuallyDropDeref .mut u32Ty)
+      [(.ref .shared mdU32, .ptr ⟨some 1, 0, .isize⟩)] (.ref .mut u32Ty) =
+      .error .unsupported ∧
+    execCoreCallOp mem (.manuallyDropDeref .shared u32Ty)
+      [(.ref .shared mdU32, .ptr ⟨none, 0, .isize⟩)] (.ref .shared u32Ty) =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

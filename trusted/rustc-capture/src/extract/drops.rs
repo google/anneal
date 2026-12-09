@@ -13,6 +13,7 @@ use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use crate::ir;
 
 use super::Result;
+use super::calls::is_core_manually_drop_adt;
 use super::types::ty;
 
 /// Translate an `UnwindAction` into [`ir::UnwindAction`].
@@ -176,52 +177,105 @@ pub(super) fn lower_validated_drop_terminator(
     }
 }
 
-/// Refuse `core::mem::ManuallyDrop` anywhere inside `t`, even when
-/// `t.needs_drop()` is `false`.
+/// Compute whether the model would treat `t` as needing drop glue when
+/// sysroot `core::mem::ManuallyDrop<U>` suppresses drop glue (matching
+/// `rustc`'s `needs_drop`), after validating every reached `ManuallyDrop<U>`
+/// through [`ty`].
 ///
-/// `ManuallyDrop<T>` (`#[lang = "manually_drop"]`) suppresses automatic drop
-/// glue and is outside the admitted type fragment; checking it explicitly
-/// before `!needs_drop` `Drop -> Goto` elision ensures wrapper suppression
-/// never bypasses the type boundary.
+/// Used on the `!dropped_ty.needs_drop(...)` path in `extract/calls.rs` before
+/// eliding the MIR `Drop` terminator to `ir::Terminator::Goto`: elision is
+/// sound because `rustc` resolved `DropGlue(_, None)` and Lean never runs
+/// `dropGlueV2` on an elided terminator, while unsupported payloads inside
+/// `ManuallyDrop<U>` (such as user `Drop` impls or `UnsafeCell`) still fail
+/// closed via [`ty`].
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/mem/manually_drop.rs#L156-L163
-pub(super) fn check_no_manually_drop_ty<'tcx>(
+pub(super) fn model_needs_drop_ignoring_manually_drop<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     t: ty::Ty<'tcx>,
     visiting: &mut Vec<ty::Ty<'tcx>>,
-) -> Result<()> {
+) -> Result<bool> {
     match *t.kind() {
+        ty::Bool
+        | ty::Char
+        | ty::Int(_)
+        | ty::Uint(_)
+        | ty::Float(_)
+        | ty::Never
+        | ty::Ref(..)
+        | ty::RawPtr(..) => Ok(false),
         ty::Tuple(fields) => {
             for field in fields {
-                check_no_manually_drop_ty(tcx, typing_env, field, visiting)?;
+                if model_needs_drop_ignoring_manually_drop(tcx, typing_env, field, visiting)? {
+                    return Ok(true);
+                }
             }
-            Ok(())
+            Ok(false)
         }
-        ty::Array(elem, _) | ty::Slice(elem) => {
-            check_no_manually_drop_ty(tcx, typing_env, elem, visiting)
+        ty::Array(elem, len) => {
+            let n = len
+                .try_to_target_usize(tcx)
+                .ok_or_else(|| format!("unevaluated array length in drop check: {t:?}"))?;
+            if n == 0 {
+                Ok(false)
+            } else {
+                model_needs_drop_ignoring_manually_drop(tcx, typing_env, elem, visiting)
+            }
         }
+        ty::Slice(elem) => model_needs_drop_ignoring_manually_drop(tcx, typing_env, elem, visiting),
         ty::Adt(adt, args) => {
             if adt.is_manually_drop() {
-                return Err(format!(
-                    "Drop of a type containing ManuallyDrop ({t:?}) is unsupported"
-                ));
+                if !is_core_manually_drop_adt(tcx, adt) {
+                    return Err(format!(
+                        "Drop of non-sysroot ManuallyDrop ({t:?}) is unsupported"
+                    ));
+                }
+                let _ = ty(tcx, t)?;
+                return Ok(false);
             }
             if visiting.contains(&t) {
-                return Ok(());
+                return Ok(true);
             }
-            visiting.push(t);
-            let result = adt.all_fields().try_for_each(|field| {
-                let field_ty = tcx
-                    .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
-                    .map_err(|err| {
-                        format!("unnormalizable field of {t:?} in drop check: {err:?}")
-                    })?;
-                check_no_manually_drop_ty(tcx, typing_env, field_ty, visiting)
-            });
-            visiting.pop();
-            result
+            let model = ty(tcx, t)?;
+            match model {
+                ir::Ty::Vec { .. } | ir::Ty::Box { .. } => Ok(true),
+                ir::Ty::Option { .. } => {
+                    let Some(payload) = args.first().and_then(|arg| arg.as_type()) else {
+                        return Err(format!("unsupported Option type in drop check: {t:?}"));
+                    };
+                    model_needs_drop_ignoring_manually_drop(tcx, typing_env, payload, visiting)
+                }
+                ir::Ty::Enum(_)
+                | ir::Ty::NonZero(_)
+                | ir::Ty::Ordering
+                | ir::Ty::RangeTo { .. }
+                | ir::Ty::RangeFrom { .. }
+                | ir::Ty::Range { .. } => Ok(false),
+                _ => {
+                    if adt.has_dtor(tcx) {
+                        return Ok(true);
+                    }
+                    visiting.push(t);
+                    let mut any_drop = false;
+                    let result = adt.all_fields().try_for_each(|field| {
+                        let field_ty = tcx
+                            .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+                            .map_err(|err| {
+                                format!("unnormalizable field of {t:?} in drop check: {err:?}")
+                            })?;
+                        if model_needs_drop_ignoring_manually_drop(
+                            tcx, typing_env, field_ty, visiting,
+                        )? {
+                            any_drop = true;
+                        }
+                        Ok(())
+                    });
+                    visiting.pop();
+                    result.map(|()| any_drop)
+                }
+            }
         }
-        _ => Ok(()),
+        _ => Ok(ty(tcx, t)?.needs_drop_v2()),
     }
 }
 
@@ -276,9 +330,35 @@ pub(super) fn check_drop_glue_tree<'tcx>(
         }
         ty::Adt(adt, args) => {
             if adt.is_manually_drop() {
-                return Err(format!(
-                    "Drop of a type containing ManuallyDrop ({t:?}) is unsupported"
-                ));
+                if !is_core_manually_drop_adt(tcx, adt) {
+                    return Err(format!(
+                        "Drop of non-sysroot ManuallyDrop ({t:?}) is unsupported"
+                    ));
+                }
+                let _ = ty(tcx, t)?;
+                let inner_raw = args
+                    .first()
+                    .and_then(|arg| arg.as_type())
+                    .ok_or_else(|| {
+                        format!("missing ManuallyDrop type argument in drop glue: {t:?}")
+                    })?;
+                let inner = tcx
+                    .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(inner_raw))
+                    .map_err(|_| {
+                        format!("unnormalizable ManuallyDrop payload in drop glue: {t:?}")
+                    })?;
+                let inner_model = ty(tcx, inner)?;
+                // Without a drop-suppression flag on `MirTy.struct_`, Lean's
+                // `dropGlueV2` on a live composite drop would descend into the
+                // wrapped field. Admit `ManuallyDrop<U>` inside a live drop
+                // only when `U` itself has no drop glue; fail closed otherwise.
+                if inner.needs_drop(tcx, typing_env) || inner_model.needs_drop_v2() {
+                    return Err(format!(
+                        "Drop of a composite type containing ManuallyDrop with drop-bearing \
+                         payload ({t:?}) is unsupported"
+                    ));
+                }
+                return Ok(());
             }
             // A back edge of a self-recursive type: its glue is the one being
             // checked further up the path.

@@ -1197,7 +1197,7 @@ params = [
 [[intrinsics]]
 id = "slice_from_raw_parts"
 tier = "tier2_intrinsic"
-status = "planned"
+status = "implemented"
 category = "slice_intrinsic"
 lean_ctor = "sliceFromRawParts"
 rust_variant = "SliceFromRawParts"
@@ -1215,7 +1215,7 @@ params = [
 [[intrinsics]]
 id = "slice_from_raw_parts_mut"
 tier = "tier2_intrinsic"
-status = "planned"
+status = "implemented"
 category = "slice_intrinsic"
 lean_ctor = "sliceFromRawPartsMut"
 rust_variant = "SliceFromRawPartsMut"
@@ -1233,7 +1233,7 @@ params = [
 [[intrinsics]]
 id = "slice_as_ptr"
 tier = "tier2_intrinsic"
-status = "planned"
+status = "implemented"
 category = "slice_intrinsic"
 lean_ctor = "sliceAsPtr"
 rust_variant = "SliceAsPtr"
@@ -1251,7 +1251,7 @@ params = [
 [[intrinsics]]
 id = "slice_as_mut_ptr"
 tier = "tier2_intrinsic"
-status = "planned"
+status = "implemented"
 category = "slice_intrinsic"
 lean_ctor = "sliceAsMutPtr"
 rust_variant = "SliceAsMutPtr"
@@ -1681,3 +1681,93 @@ lean_ctor = "scalarClone"
 rust_variant = "ScalarClone"
 reason = "tier1_candidate"
 note = "Pure scalar Clone helper; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "unsafeCellNew"
+rust_variant = "UnsafeCellNew"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows UnsafeCell::new contract (fail-closed in Profile v2)."
+
+[[excluded]]
+lean_ctor = "unsafeCellGet"
+rust_variant = "UnsafeCellGet"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows UnsafeCell::get transient FnEntry retag contract."
+
+[[excluded]]
+lean_ctor = "unsafeCellRawGet"
+rust_variant = "UnsafeCellRawGet"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows UnsafeCell::raw_get provenance-preserving cast contract."
+
+[[excluded]]
+lean_ctor = "unsafeCellGetMut"
+rust_variant = "UnsafeCellGetMut"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows UnsafeCell::get_mut transient FnEntry reborrow contract."
+
+[[excluded]]
+lean_ctor = "unsafeCellIntoInner"
+rust_variant = "UnsafeCellIntoInner"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows UnsafeCell::into_inner unwrap contract."
+
+[[excluded]]
+lean_ctor = "cellNew"
+rust_variant = "CellNew"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows Cell::new contract (fail-closed in Profile v2)."
+
+[[excluded]]
+lean_ctor = "cellAsPtr"
+rust_variant = "CellAsPtr"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows Cell::as_ptr transient FnEntry retag contract."
+
+[[excluded]]
+lean_ctor = "cellGet"
+rust_variant = "CellGet"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows Cell::get interior-mutable read contract."
+
+[[excluded]]
+lean_ctor = "cellSet"
+rust_variant = "CellSet"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows Cell::set interior-mutable write contract."
+
+[[excluded]]
+lean_ctor = "cellReplace"
+rust_variant = "CellReplace"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows Cell::replace interior-mutable read/write contract."
+
+[[excluded]]
+lean_ctor = "cellGetMut"
+rust_variant = "CellGetMut"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows Cell::get_mut transient FnEntry reborrow contract."
+
+[[excluded]]
+lean_ctor = "cellIntoInner"
+rust_variant = "CellIntoInner"
+reason = "existing_tier2_unmigrated"
+note = "Profile v3 Tree Borrows Cell::into_inner unwrap contract."
+
+[[excluded]]
+lean_ctor = "manuallyDropNew"
+rust_variant = "ManuallyDropNew"
+reason = "tier1_candidate"
+note = "Transparent ManuallyDrop::new wrapper constructor; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "manuallyDropIntoInner"
+rust_variant = "ManuallyDropIntoInner"
+reason = "tier1_candidate"
+note = "Transparent ManuallyDrop::into_inner wrapper extractor; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "manuallyDropDeref"
+rust_variant = "ManuallyDropDeref"
+reason = "tier1_candidate"
+note = "Transparent ManuallyDrop Deref/DerefMut projection; candidate for Tier-1 MIR lowering."

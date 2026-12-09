@@ -1287,7 +1287,9 @@ anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
+  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
+  | .sliceAsPtr _ | .sliceAsMutPtr _
+  | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId"""
@@ -1295,7 +1297,9 @@ replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
+  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
+  | .sliceAsPtr _ | .sliceAsMutPtr _
+  | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
     true &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId"""
@@ -1313,7 +1317,9 @@ anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
+  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
+  | .sliceAsPtr _ | .sliceAsMutPtr _
+  | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId"""
@@ -1321,7 +1327,9 @@ replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
+  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
+  | .sliceAsPtr _ | .sliceAsMutPtr _
+  | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
     moveDefinitelyDisjoint args dst &&
       true &&
       !localIsIndirectV2 locals dst.localId"""
@@ -1339,7 +1347,9 @@ anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
+  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
+  | .sliceAsPtr _ | .sliceAsMutPtr _
+  | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId"""
@@ -1347,7 +1357,9 @@ replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
+  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
+  | .sliceAsPtr _ | .sliceAsMutPtr _
+  | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       true"""
@@ -1415,12 +1427,16 @@ anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>"""
+  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
+  | .sliceAsPtr _ | .sliceAsMutPtr _
+  | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>"""
 replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
-  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ =>"""
+  | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _
+  | .sliceAsPtr _ | .sliceAsMutPtr _
+  | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>"""
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_ptr_cast_operand_guards"
 sanity_module = "PositiveSanity"

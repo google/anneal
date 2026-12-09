@@ -71,6 +71,24 @@ pub(super) fn is_const_plain_data<'tcx>(
                     .is_ok_and(|l| !l.is_unsized() && usize::try_from(l.size.bytes()).is_ok())
         }
         ty::Adt(adt, args) if is_ordering_enum(tcx, adt, args) => true,
+        ty::Adt(adt, args)
+            if args.len() == 1
+                && adt.is_struct()
+                && classify::is_core_manually_drop(tcx, adt)
+                && adt.repr().transparent()
+                && !adt.has_dtor(tcx)
+                && !t.has_unsafe_fields()
+                && t.is_freeze(tcx, mono) =>
+        {
+            let Some(inner) = args[0].as_type() else { return false };
+            let Ok(inner) = tcx.try_normalize_erasing_regions(mono, ty::Unnormalized::new(inner))
+            else {
+                return false;
+            };
+            tcx.layout_of(mono.as_query_input(t))
+                .is_ok_and(|l| !l.is_uninhabited() && !l.is_unsized())
+                && is_const_plain_data(tcx, inner, visiting, depth + 1)
+        }
         ty::Adt(adt, args) if adt.did().is_local() && args.is_empty() => {
             if adt.has_dtor(tcx) || visiting.contains(&adt.did()) {
                 return false;
@@ -136,12 +154,18 @@ fn const_ty_supported<'tcx>(tcx: TyCtxt<'tcx>, raw_ty: Ty<'tcx>) -> bool {
 }
 
 // Unified drop-glue predicate returning `Some(needs_drop_v2)` iff supported.
+// When `live_drop` is false (the dropped root has `needs_drop == false` and
+// elides to `Goto`), sysroot `ManuallyDrop<T>` suppresses drop glue after
+// verifying `T` has no type blockers; inside a live composite drop
+// (`live_drop == true`), `ManuallyDrop<T>` is admitted only when `T` itself
+// has no drop glue.
 fn check_drop_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     tenv: TypingEnv<'tcx>,
     t: Ty<'tcx>,
     visiting: &mut Vec<DefId>,
     depth: u32,
+    live_drop: bool,
 ) -> Option<bool> {
     if depth > MAX_WALK_DEPTH {
         return None;
@@ -151,27 +175,44 @@ fn check_drop_ty<'tcx>(
         ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => false,
         ty::Float(f) if matches!(f.bit_width(), 32 | 64) => false,
         ty::Ref(..) | ty::RawPtr(..) => false,
-        ty::Slice(e) => check_drop_ty(tcx, tenv, e, visiting, next)?,
+        ty::Slice(e) => check_drop_ty(tcx, tenv, e, visiting, next, live_drop)?,
         ty::Array(e, len) => {
-            check_drop_ty(tcx, tenv, e, visiting, next)? && len.try_to_target_usize(tcx)? != 0
+            check_drop_ty(tcx, tenv, e, visiting, next, live_drop)?
+                && len.try_to_target_usize(tcx)? != 0
         }
-        ty::Tuple(ts) => ts
-            .iter()
-            .try_fold(false, |a, e| Some(a | check_drop_ty(tcx, tenv, e, visiting, next)?))?,
+        ty::Tuple(ts) => ts.iter().try_fold(false, |a, e| {
+            Some(a | check_drop_ty(tcx, tenv, e, visiting, next, live_drop)?)
+        })?,
         ty::Adt(adt, args) => {
             if adt.is_manually_drop() {
-                return None;
+                if args.len() != 1
+                    || !adt.is_struct()
+                    || !classify::is_core_manually_drop(tcx, adt)
+                    || classify::has_ty_blockers(tcx, t)
+                {
+                    return None;
+                }
+                let inner = tcx
+                    .try_normalize_erasing_regions(tenv, ty::Unnormalized::new(args[0].as_type()?))
+                    .ok()?;
+                if live_drop {
+                    let inner_needs = check_drop_ty(tcx, tenv, inner, visiting, next, true)?;
+                    if inner.needs_drop(tcx, tenv) || inner_needs {
+                        return None;
+                    }
+                }
+                return Some(false);
             }
             if let Some(inner) = classify::is_box_ty(tcx, t).or_else(|| classify::is_vec_ty(tcx, t))
             {
-                let _ = check_drop_ty(tcx, tenv, inner, visiting, next)?;
+                let _ = check_drop_ty(tcx, tenv, inner, visiting, next, live_drop)?;
                 return Some(true);
             }
             if args.len() == 1
                 && ((adt.is_enum() && classify::is_core_opt(tcx, adt.did()))
                     || classify::is_core_range(tcx, adt.did()))
             {
-                return check_drop_ty(tcx, tenv, args[0].as_type()?, visiting, next);
+                return check_drop_ty(tcx, tenv, args[0].as_type()?, visiting, next, live_drop);
             }
             if is_ordering_enum(tcx, adt, args)
                 || (adt.did().is_local()
@@ -193,7 +234,7 @@ fn check_drop_ty<'tcx>(
             visiting.push(adt.did());
             let any = adt.all_fields().try_fold(false, |a, f| {
                 let ft = tcx.try_normalize_erasing_regions(tenv, f.ty(tcx, args)).ok()?;
-                Some(a | check_drop_ty(tcx, tenv, ft, visiting, next)?)
+                Some(a | check_drop_ty(tcx, tenv, ft, visiting, next, live_drop)?)
             })?;
             visiting.pop();
             any
@@ -352,7 +393,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             return false;
         }
         let needs = dt.needs_drop(self.tcx, self.tenv);
-        check_drop_ty(self.tcx, self.tenv, dt, &mut Vec::new(), 0) == Some(needs)
+        check_drop_ty(self.tcx, self.tenv, dt, &mut Vec::new(), 0, needs) == Some(needs)
             && (needs
                 || matches!(
                     ty::Instance::resolve_drop_glue(self.tcx, dt).def,
@@ -1259,6 +1300,23 @@ pub(super) fn owned_data_info<'tcx>(
             }
             if is_ordering_enum(tcx, adt, args) {
                 return (true, false);
+            }
+            if args.len() == 1 && adt.is_struct() && classify::is_core_manually_drop(tcx, adt) {
+                let Some(inner) = args[0].as_type() else { return (false, false) };
+                let Ok(inner) =
+                    tcx.try_normalize_erasing_regions(mono, ty::Unnormalized::new(inner))
+                else {
+                    return (false, false);
+                };
+                let ok = adt.repr().transparent()
+                    && !adt.has_dtor(tcx)
+                    && !t.has_unsafe_fields()
+                    && t.is_freeze(tcx, mono)
+                    && tcx
+                        .layout_of(mono.as_query_input(t))
+                        .is_ok_and(|l| !l.is_uninhabited() && !l.is_unsized())
+                    && owned_data_info(tcx, tenv, inner, visiting, next).0;
+                return (ok, ok);
             }
             let cpath = (!adt.did().is_local())
                 .then(|| ctfe::core_or_alloc_def_path(tcx, adt.did()))

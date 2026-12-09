@@ -782,9 +782,9 @@ pub unsafe fn copy_to_from_variants(src: *mut u32, dst: *mut u32, ro: *const u32
     }
 
     // Check Lean emission for the pure raw-pointer core calls (combining ref
-    // and raw-pointer locals in one body remains refused until an aliasing
-    // model lands; slice-pointer core calls are validated directly in unit
-    // tests and Lean canaries).
+    // and raw-pointer locals in one body remains refused in Profile v2; Profile
+    // v3 `--experimental-tree-borrows` slice raw-parts capture is tested in
+    // `slices_and_arrays`).
     let lean_src = fixture.lean_source();
     for needle in [
         "CoreCallOp.ptrIsNull",
@@ -797,11 +797,10 @@ pub unsafe fn copy_to_from_variants(src: *mut u32, dst: *mut u32, ro: *const u32
         assert!(lean_src.contains(needle), "missing {needle} in Captured.lean");
     }
 
-    // `<[T]>::{as_ptr, as_mut_ptr}` and
-    // `core::slice::{from_raw_parts, from_raw_parts_mut}` remain refused
-    // fail-closed end-to-end (including when constant slice/pointer operands
-    // avoid mixing reference and raw-pointer locals) until a pointer aliasing
-    // model lands.
+    // Under default Profile v2 (`NoAliasingV2`), `<[T]>::{as_ptr, as_mut_ptr}`
+    // and `core::slice::{from_raw_parts, from_raw_parts_mut}` remain refused
+    // fail-closed whenever the body mixes reference and raw-pointer locals
+    // (including `S.as_ptr()`, which materializes a `&[u8]` receiver local).
     for (name, src, scope_arg, expected_needles) in [
         (
             "slice-as-ptr",
@@ -831,19 +830,7 @@ pub unsafe fn copy_to_from_variants(src: *mut u32, dst: *mut u32, ro: *const u32
             "const-slice-as-ptr",
             &b"#![no_std]\nconst S: &[u8] = &[1, 2];\npub fn f() -> *const u8 { S.as_ptr() }\n"[..],
             "--select=f",
-            &[
-                "body mixes reference and raw-pointer locals",
-                "unsupported core/alloc call",
-            ][..],
-        ),
-        (
-            "const-ptr-from-raw-parts",
-            &b"#![no_std]\nconst P: *const u8 = &1u8 as *const u8;\npub unsafe fn f<'a>() -> &'a [u8] { unsafe { core::slice::from_raw_parts(P, 1) } }\n"[..],
-            "--select=f",
-            &[
-                "unsupported core/alloc call",
-                "body mixes reference and raw-pointer locals",
-            ][..],
+            &["body mixes reference and raw-pointer locals"][..],
         ),
     ] {
         let bad = Capture::new(src);
@@ -861,6 +848,21 @@ pub unsafe fn copy_to_from_variants(src: *mut u32, dst: *mut u32, ro: *const u32
             "{name}: expected refusal reason containing one of {expected_needles:?}, got {fail}"
         );
     }
+
+    // Passing a constant `*const u8` operand to `core::slice::from_raw_parts`
+    // avoids introducing any raw-pointer local, so Profile v2 captures it
+    // cleanly as `CoreCallOp.sliceFromRawParts`.
+    let const_ptr_from_raw_parts = Capture::new(
+        b"#![no_std]\nconst P: *const u8 = &1u8 as *const u8;\npub unsafe fn f<'a>() -> &'a [u8] { unsafe { core::slice::from_raw_parts(P, 1) } }\n",
+    );
+    let out = const_ptr_from_raw_parts.command().arg("--select=f").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "const-ptr-from-raw-parts: {out:?}");
+    let const_json = const_ptr_from_raw_parts.manifest();
+    assert_eq!(const_json["program"]["mir_profile_version"], 2, "{const_json}");
+    assert!(
+        const_ptr_from_raw_parts.lean_source().contains("CoreCallOp.sliceFromRawParts"),
+        "missing CoreCallOp.sliceFromRawParts in Captured.lean"
+    );
 }
 
 #[test]

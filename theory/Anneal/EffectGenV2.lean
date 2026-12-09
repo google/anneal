@@ -1814,7 +1814,7 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
                 | some t =>
                   intro hOk
                   exact vecPush_core hE hL hM hOk
-    | memReplace _ | memSwap _ | memSizeOfVal _ | memAlignOfVal _
+    | memReplace _ | memSizeOfVal _ | memAlignOfVal _ | memSwap _ | manuallyDropNew _ | manuallyDropIntoInner _ | manuallyDropDeref _ _
     | optionTake _ | optionUnwrap _ | tryBranchOption _
     | ptrOffset _ _ | ptrSub _ _ | ptrWrappingOffset _ _ | ptrWrappingAdd _ _
     | ptrWrappingSub _ _ | ptrByteOffset _ _ | ptrByteAdd _ _ | ptrByteSub _ _
@@ -1823,9 +1823,30 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     | ptrIsNull _ _ | ptrNull _ _ | ptrSliceFromRawParts _ _
     | ptrIsAligned _ _ | ptrReadUnaligned _ _
     | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
-    | ptrCopyFromNonoverlapping _ | ptrRead _ _ | ptrWrite _
-    | ptrCopy _ _ | ptrCopyFrom _ | ptrSwap _
-    | nonNullNewUnchecked _ | ptrCast _ =>
+    | ptrCopyFromNonoverlapping _
+    | nonNullNewUnchecked _
+    | ptrCast _
+    | ptrRead _ _
+    | ptrWrite _
+    | ptrCopy _ _
+    | ptrCopyFrom _
+    | ptrSwap _
+    | sliceAsPtr _
+    | sliceAsMutPtr _
+    | sliceFromRawParts _
+    | sliceFromRawPartsMut _
+    | unsafeCellNew _
+    | unsafeCellGet _
+    | unsafeCellRawGet _
+    | unsafeCellGetMut _
+    | unsafeCellIntoInner _
+    | cellNew _
+    | cellAsPtr _
+    | cellGet _
+    | cellSet _
+    | cellReplace _
+    | cellGetMut _
+    | cellIntoInner _ =>
       cases dst with
       | mk k projs => cases projs <;> cases tgt <;> (intro hOk; cases hOk)
     | _ =>

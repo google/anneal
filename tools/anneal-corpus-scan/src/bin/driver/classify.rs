@@ -692,6 +692,45 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
         {
             return;
         }
+        if args.len() == 1 && adt.is_struct() && is_core_manually_drop(self.tcx, adt) {
+            let mono = TypingEnv::fully_monomorphized();
+            let Some(inner) = args[0].as_type() else {
+                blk(self.rec, B_STRUCT);
+                return;
+            };
+            let inner = self
+                .tcx
+                .try_normalize_erasing_regions(mono, ty::Unnormalized::new(inner))
+                .unwrap_or(inner);
+            if adt.has_dtor(self.tcx)
+                || !adt.repr().transparent()
+                || t.has_unsafe_fields()
+                || !t.is_freeze(self.tcx, mono)
+                || !self
+                    .tcx
+                    .layout_of(mono.as_query_input(t))
+                    .is_ok_and(|l| !l.is_uninhabited() && !l.is_unsized())
+                || ctx == (TyCtx::SliceElem { raw: true })
+            {
+                blk(self.rec, B_STRUCT);
+                return;
+            }
+            let inner_is_ref_or_ptr = matches!(inner.kind(), ty::Ref(..) | ty::RawPtr(..));
+            let fctx = match ctx {
+                TyCtx::Local if inner_is_ref_or_ptr => TyCtx::Local,
+                TyCtx::Data | TyCtx::RawPtr => TyCtx::Data,
+                _ => TyCtx::Owned,
+            };
+            if fctx != TyCtx::Local
+                && inner.walk().any(|a| {
+                    a.as_type().is_some_and(|i| matches!(i.kind(), ty::Ref(..) | ty::RawPtr(..)))
+                })
+            {
+                blk(self.rec, B_STRUCT);
+            }
+            self.check(inner, fctx, false, next);
+            return;
+        }
         if !adt.did().is_local() {
             blk(self.rec, if adt.is_enum() { B_ENUM } else { B_STRUCT });
             return;
@@ -756,6 +795,11 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
         }
         self.visiting.pop();
     }
+}
+
+pub(super) fn is_core_manually_drop(tcx: TyCtxt<'_>, adt: ty::AdtDef<'_>) -> bool {
+    let did = adt.did();
+    !did.is_local() && Some(did.krate) == ctfe::sysroot_core_crate(tcx) && adt.is_manually_drop()
 }
 
 pub(super) fn has_ty_blockers<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {

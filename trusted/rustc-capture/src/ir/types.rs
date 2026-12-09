@@ -359,7 +359,6 @@ impl StructTy {
 
     /// Raw-pointer wrapper structs admitted under Profile v3 Tree Borrows
     /// (`Trusted.MirSemantics.isSupportedTbStructTy`), e.g. `WriteBackOnDrop`.
-    #[cfg(test)]
     pub fn try_new_tb(
         id: u32,
         size: usize,
@@ -375,6 +374,24 @@ impl StructTy {
             fields,
             Ty::is_supported_tb_struct_field,
         )
+    }
+
+    /// A synthetic (non-local) struct lowered to `MirTy.struct_` under
+    /// Profile v3 Tree Borrows (admitting raw-pointer fields inside
+    /// `UnsafeCell<*mut T>` / `Cell<*mut T>` wrappers).
+    pub fn try_new_synthetic_tb(
+        key: String,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        if key.is_empty() {
+            return Err("synthetic struct key must be non-empty".into());
+        }
+        let id = synthetic_struct_id(&key);
+        let sty = Self::try_new_tb(id, size, align_log2, field_offsets, fields)?;
+        Ok(Self { synthetic: Some(key), ..sty })
     }
 
     pub(super) fn try_new_with(
@@ -463,12 +480,13 @@ impl StructTy {
     }
 
     /// A synthetic struct representing a concrete instantiation of a generic
-    /// crate-local struct whose fields may be owned data or 1-level borrowed
-    /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]),
-    /// keyed by its canonical pre-hash identity string `key` (via
-    /// [`synthetic_struct_id`]). [`Ty::is_supported_v2_local`] admits the
-    /// struct only when it is purely owned data or satisfies
-    /// [`Ty::is_ptr_or_ref_struct_v2`], and
+    /// crate-local struct or a transparent sysroot wrapper (such as
+    /// `core::mem::ManuallyDrop<T>`) whose fields may be owned data or 1-level
+    /// borrowed references / raw pointers
+    /// ([`Ty::is_ptr_or_ref_struct_field_v2`]), keyed by its canonical pre-hash
+    /// identity string `key` (via [`synthetic_struct_id`]).
+    /// [`Ty::is_supported_v2_local`] admits the struct only when it is purely
+    /// owned data or satisfies [`Ty::is_ptr_or_ref_struct_v2`], and
     /// `validate_local_tys_with_exemptions` enforces the Profile v2 no-mix
     /// rule across its fields.
     pub fn try_new_synthetic_ptr_or_ref(
@@ -524,6 +542,54 @@ impl StructTy {
 
     pub fn fields(&self) -> &[Ty] {
         &self.fields
+    }
+
+    /// Whether this struct is a single-field transparent wrapper around
+    /// `inner` (one field at byte offset `0` whose modeled size and alignment
+    /// equal the struct's), matching
+    /// `Trusted.MirSemantics.isTransparentWrapperStructV2`.
+    pub fn is_transparent_wrapper_of(&self, inner: &Ty) -> bool {
+        let Some((inner_size, inner_align_log2)) = inner.v2_layout() else {
+            return false;
+        };
+        self.layout.field_offsets.as_slice() == [0]
+            && matches!(self.fields.as_slice(), [field] if field == inner)
+            && self.layout.size == inner_size
+            && self.layout.align_log2 == inner_align_log2
+    }
+}
+
+/// Per-range freeze interval relative to a reborrowed pointee base `[0, size)`,
+/// mirroring `Trusted.MirSemantics.MiriFreezeSpan` (`TreeBorrows.lean`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TbFreezeSpan {
+    pub offset: usize,
+    pub size: usize,
+    pub frozen: bool,
+}
+
+/// Per-local Tree Borrows pointee type facts
+/// (`Trusted.MirSemantics.MiriTypeFacts`), extracted under
+/// `AliasingMode::TreeBorrowsV3` via Miri's `visit_freeze_sensitive` algorithm
+/// for `!Freeze` (`UnsafeCell` / `Cell`) pointees.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TbLocalFacts {
+    pub is_freeze: bool,
+    pub is_unpin: bool,
+    pub is_unsafe_unpin: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub freeze_spans: Vec<TbFreezeSpan>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_dyn_trait: bool,
+}
+
+impl TbLocalFacts {
+    pub fn is_default(&self) -> bool {
+        self.is_freeze
+            && self.is_unpin
+            && self.is_unsafe_unpin
+            && self.freeze_spans.is_empty()
+            && !self.is_dyn_trait
     }
 }
 

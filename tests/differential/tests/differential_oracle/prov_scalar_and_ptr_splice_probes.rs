@@ -216,7 +216,7 @@ pub(super) fn check_lean_file_with(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_capture_with(
+fn run_capture_with_args(
     capture_bin: &Path,
     rust_sysroot: &Path,
     ld_library_path: &str,
@@ -225,6 +225,7 @@ fn run_capture_with(
     crate_name: &str,
     source_abs: &Path,
     selected_fns: &[&str],
+    extra_args: &[&str],
 ) -> Output {
     let out_dir = work_dir.join(format!("cap_{crate_name}"));
     let mut cmd = Command::new(capture_bin);
@@ -243,6 +244,7 @@ fn run_capture_with(
         .arg(rust_sysroot)
         .arg("--source-file")
         .arg(source_abs)
+        .args(extra_args)
         .env("PATH", child_path);
     if !ld_library_path.is_empty() {
         cmd.env("LD_LIBRARY_PATH", ld_library_path);
@@ -251,6 +253,30 @@ fn run_capture_with(
         cmd.arg("--select").arg(func);
     }
     cmd.current_dir(work_dir).output().expect("spawn anneal-rustc-capture")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_capture_with(
+    capture_bin: &Path,
+    rust_sysroot: &Path,
+    ld_library_path: &str,
+    child_path: &std::ffi::OsStr,
+    work_dir: &Path,
+    crate_name: &str,
+    source_abs: &Path,
+    selected_fns: &[&str],
+) -> Output {
+    run_capture_with_args(
+        capture_bin,
+        rust_sysroot,
+        ld_library_path,
+        child_path,
+        work_dir,
+        crate_name,
+        source_abs,
+        selected_fns,
+        &[],
+    )
 }
 
 pub(super) struct LiveV2Env {
@@ -349,7 +375,53 @@ impl LiveV2Env {
         source_abs: &Path,
         selected_fns: &[&str],
     ) -> CompiledV2Capture {
-        let out = self.run_capture(work_dir, crate_name, source_abs, selected_fns);
+        self.capture_and_compile_with_profile(
+            work_dir,
+            crate_name,
+            source_abs,
+            selected_fns,
+            2,
+            &[],
+        )
+    }
+
+    pub(super) fn capture_and_compile_v3_tb(
+        &self,
+        work_dir: &Path,
+        crate_name: &str,
+        source_abs: &Path,
+        selected_fns: &[&str],
+    ) -> CompiledV2Capture {
+        self.capture_and_compile_with_profile(
+            work_dir,
+            crate_name,
+            source_abs,
+            selected_fns,
+            3,
+            &["--experimental-tree-borrows"],
+        )
+    }
+
+    fn capture_and_compile_with_profile(
+        &self,
+        work_dir: &Path,
+        crate_name: &str,
+        source_abs: &Path,
+        selected_fns: &[&str],
+        expected_profile: u64,
+        extra_args: &[&str],
+    ) -> CompiledV2Capture {
+        let out = run_capture_with_args(
+            &self.lean_session.capture_bin,
+            &self.lean_session.rust_sysroot,
+            &self.lean_session.ld_library_path,
+            &self.lean_session.child_path,
+            work_dir,
+            crate_name,
+            source_abs,
+            selected_fns,
+            extra_args,
+        );
         assert!(
             out.status.success(),
             "capture {crate_name} failed ({:?}):\nstdout:\n{}\nstderr:\n{}",
@@ -370,7 +442,10 @@ impl LiveV2Env {
         let cap_doc: Value =
             serde_json::from_slice(&fs::read(&capture_json).expect("read capture.json"))
                 .expect("parse capture.json");
-        assert_eq!(cap_doc["program"]["mir_profile_version"], 2, "expected Profile v2 capture");
+        assert_eq!(
+            cap_doc["program"]["mir_profile_version"], expected_profile,
+            "expected Profile v{expected_profile} capture"
+        );
 
         let mut body_ids_by_fn = BTreeMap::new();
         for (idx, body) in
@@ -579,7 +654,7 @@ pub(super) fn ptr_arg(alloc_id: Option<u64>, offset_bytes: u64) -> LeanVal {
     LeanVal::Ptr(LeanPtrVal { alloc_id, offset_bytes, width: LeanIntWidth::Isize })
 }
 
-fn slice_arg(alloc_id: Option<u64>, offset_bytes: u64, len: u64) -> LeanVal {
+pub(super) fn slice_arg(alloc_id: Option<u64>, offset_bytes: u64, len: u64) -> LeanVal {
     LeanVal::SlicePtr {
         ptr: LeanPtrVal { alloc_id, offset_bytes, width: LeanIntWidth::Isize },
         len,

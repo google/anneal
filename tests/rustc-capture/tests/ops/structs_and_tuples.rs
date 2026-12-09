@@ -801,3 +801,199 @@ pub fn bad() -> *const Node { BAD_RAW }
         bad.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn tree_borrows_v3_admits_unsafe_cell_and_emits_freeze_maps() {
+    let src = br#"
+use core::cell::{Cell, UnsafeCell};
+
+#[repr(C)]
+pub struct Mixed {
+    pub frozen: u32,
+    pub cell: UnsafeCell<u32>,
+}
+
+#[repr(C)]
+pub struct PaddedMixed {
+    pub tag: u8,
+    pub cell: UnsafeCell<u32>,
+}
+
+#[repr(transparent)]
+pub struct ZcCellWrap(pub UnsafeCell<u32>);
+
+pub fn uc_write_shared(c: &UnsafeCell<u32>, v: u32) -> u32 {
+    unsafe {
+        *c.get() = v;
+        *c.get()
+    }
+}
+
+pub fn uc_lifecycle(x: u32) -> u32 {
+    let mut c = UnsafeCell::new(x);
+    *c.get_mut() = x.wrapping_add(1);
+    let p = UnsafeCell::raw_get(&raw const c);
+    unsafe { *p = (*p).wrapping_add(2); }
+    c.into_inner()
+}
+
+pub fn mixed_write(m: &Mixed, v: u32) -> u32 {
+    unsafe {
+        *m.cell.get() = v;
+        m.frozen.wrapping_add(*m.cell.get())
+    }
+}
+
+pub fn padded_mixed_read(m: &PaddedMixed) -> u32 {
+    unsafe { (m.tag as u32).wrapping_add(*m.cell.get()) }
+}
+
+pub fn tuple_write(p: &(u32, UnsafeCell<u32>), v: u32) -> u32 {
+    unsafe {
+        *p.1.get() = v;
+        p.0.wrapping_add(*p.1.get())
+    }
+}
+
+pub fn slice_cells_write(s: &[UnsafeCell<u32>], v: u32) -> u32 {
+    unsafe {
+        *s[0].get() = v;
+        *s[0].get()
+    }
+}
+
+pub fn cell_roundtrip(c: &Cell<u32>, v: u32) -> u32 {
+    let old = c.replace(v);
+    c.set(old.wrapping_add(v));
+    c.get()
+}
+
+pub fn zc_wrap_write(w: &ZcCellWrap, v: u32) -> u32 {
+    unsafe {
+        *w.0.get() = v;
+        *w.0.get()
+    }
+}
+"#;
+    let good = Capture::new(src);
+    let mut cmd = good.command();
+    cmd.arg("--experimental-tree-borrows").arg("--panic=abort");
+    for name in [
+        "uc_write_shared",
+        "uc_lifecycle",
+        "mixed_write",
+        "padded_mixed_read",
+        "tuple_write",
+        "slice_cells_write",
+        "cell_roundtrip",
+        "zc_wrap_write",
+    ] {
+        cmd.arg(format!("--select={name}"));
+    }
+    let out = cmd.output().expect("capture UnsafeCell/Cell under TreeBorrowsV3");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "expected TB capture success:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let env = status(&out);
+    assert_eq!(env["status"], "captured", "{env}");
+
+    let cap_doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(good.output.join("capture.json")).unwrap()).unwrap();
+    assert_eq!(cap_doc["program"]["mir_profile_version"], 3);
+    assert_eq!(cap_doc["configuration"]["experimental_tree_borrows"], true);
+
+    let bodies = cap_doc["program"]["bodies"].as_array().unwrap();
+    let body_by_name = |name: &str| {
+        bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap_or("").ends_with(&format!("::{name}")))
+            .unwrap_or_else(|| panic!("missing body {name}"))
+    };
+
+    // `&UnsafeCell<u32>` local 1 is uniformly unfrozen (`is_freeze: false`,
+    // empty `freeze_spans`).
+    let uc_facts = body_by_name("uc_write_shared")["tb_local_facts"].as_array().unwrap();
+    let uc_param1 = uc_facts.iter().find(|e| e[0] == 1).expect("param 1 facts");
+    assert_eq!(uc_param1[1]["is_freeze"], false);
+    assert!(uc_param1[1].get("freeze_spans").is_none());
+
+    // `&Mixed` local 1 has exact per-byte freeze spans: [0..4) frozen,
+    // [4..8) unfrozen.
+    let mixed_facts = body_by_name("mixed_write")["tb_local_facts"].as_array().unwrap();
+    let mixed_param1 = mixed_facts.iter().find(|e| e[0] == 1).expect("mixed param 1 facts");
+    assert_eq!(mixed_param1[1]["is_freeze"], false);
+    assert_eq!(
+        mixed_param1[1]["freeze_spans"],
+        serde_json::json!([
+            {"offset": 0, "size": 4, "frozen": true},
+            {"offset": 4, "size": 4, "frozen": false}
+        ])
+    );
+
+    // `&PaddedMixed` local 1 treats leading u8 + 3 padding bytes [0..4) as
+    // frozen and [4..8) as unfrozen.
+    let pad_facts = body_by_name("padded_mixed_read")["tb_local_facts"].as_array().unwrap();
+    let pad_param1 = pad_facts.iter().find(|e| e[0] == 1).expect("padded param 1 facts");
+    assert_eq!(
+        pad_param1[1]["freeze_spans"],
+        serde_json::json!([
+            {"offset": 0, "size": 4, "frozen": true},
+            {"offset": 4, "size": 4, "frozen": false}
+        ])
+    );
+
+    // `&[UnsafeCell<u32>]` is uniformly unfrozen across dynamic slice length.
+    let slice_facts = body_by_name("slice_cells_write")["tb_local_facts"].as_array().unwrap();
+    let slice_param1 = slice_facts.iter().find(|e| e[0] == 1).expect("slice param 1 facts");
+    assert_eq!(slice_param1[1]["is_freeze"], false);
+    assert!(slice_param1[1].get("freeze_spans").is_none());
+
+    let captured_lean = good.output.join("Captured.lean");
+    let lean_text = std::fs::read_to_string(&captured_lean).unwrap();
+    assert!(lean_text.contains("public import Trusted.MirSemantics.State"));
+    assert!(lean_text.contains("def tbProgramMeta : Trusted.MirSemantics.TbProgramMeta :="));
+    assert!(lean_text.contains("CoreCallOp.unsafeCellGet"));
+    assert!(lean_text.contains("CoreCallOp.cellReplace"));
+
+    // Fail-closed negative capture checks under `--experimental-tree-borrows`:
+    // 1. Composite local holding `&UnsafeCell<u32>` is refused until per-field
+    //    TbTypeMeta lands.
+    // 2. Slice of partially-frozen `!Freeze` elements
+    //    `&[(u32, UnsafeCell<u32>)]` is refused.
+    for (name, bad_src, expected) in [
+        (
+            "composite-ref-to-unsafecell",
+            br#"
+use core::cell::UnsafeCell;
+pub fn bad(pair: (&UnsafeCell<u32>, &u32)) -> u32 { *pair.1 }
+"# as &[u8],
+            "TbTypeMeta",
+        ),
+        (
+            "mixed-slice-unsafecell",
+            br#"
+use core::cell::UnsafeCell;
+pub fn bad(s: &[(u32, UnsafeCell<u32>)]) -> usize { s.len() }
+"# as &[u8],
+            "partially-frozen",
+        ),
+    ] {
+        let bad = Capture::new(bad_src);
+        let bad_out = bad
+            .command()
+            .arg("--experimental-tree-borrows")
+            .arg("--select=bad")
+            .output()
+            .unwrap();
+        assert_ne!(bad_out.status.code(), Some(0), "{name}: expected refusal");
+        let bad_env = status(&bad_out);
+        assert_eq!(bad_env["status"], "unsupported", "{name}: {bad_env}");
+        let reason = bad_env["unsupported"][0]["reason"].as_str().unwrap_or("");
+        assert!(reason.contains(expected), "{name}: expected {expected:?} in {bad_env}");
+        bad.assert_no_capture_artifacts();
+    }
+}

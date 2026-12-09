@@ -14,8 +14,8 @@ use rustc_span::def_id::DefId;
 
 use crate::ir::{IntTy, IntWidth};
 pub(crate) use crate::mir_shared::{
-    CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_global_allocator,
-    is_nonnull_ptr_ty, sysroot_core_crate,
+    CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_core_manually_drop_adt,
+    is_global_allocator, is_nonnull_ptr_ty, sysroot_core_crate,
 };
 
 // RUSTC-WORKAROUND(#4367): match the private `Box`/`Unique`/`NonNull` fields

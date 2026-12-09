@@ -991,6 +991,7 @@ pub fn maybe_shard_manifest(
         manifest.program.has_local_panic_handler(),
         manifest.program.vtables(),
         &shard_entries,
+        manifest.program.bodies(),
     );
     let shards_manifest = CaptureShardsManifest {
         schema_version: CAPTURE_SHARDS_SCHEMA_VERSION,

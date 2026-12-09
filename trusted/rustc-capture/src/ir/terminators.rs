@@ -180,6 +180,20 @@ pub enum CoreCallOp {
     MemSwap {
         ty: Ty,
     },
+    /// `core::mem::ManuallyDrop::<T>::new(value: T) -> ManuallyDrop<T>`.
+    ManuallyDropNew {
+        ty: Ty,
+    },
+    /// `core::mem::ManuallyDrop::<T>::into_inner(slot: ManuallyDrop<T>) -> T`.
+    ManuallyDropIntoInner {
+        ty: Ty,
+    },
+    /// `<core::mem::ManuallyDrop<T> as Deref>::deref` (`Shared`) or
+    /// `<core::mem::ManuallyDrop<T> as DerefMut>::deref_mut` (`Mut`).
+    ManuallyDropDeref {
+        mutability: Mutability,
+        ty: Ty,
+    },
     MemSizeOf {
         ty: Ty,
     },
@@ -349,6 +363,22 @@ pub enum CoreCallOp {
     NonNullNewUnchecked {
         pointee: Ty,
     },
+    /// `core::slice::<impl [T]>::as_ptr(&self) -> *const T`.
+    SliceAsPtr {
+        elem: Ty,
+    },
+    /// `core::slice::<impl [T]>::as_mut_ptr(&mut self) -> *mut T`.
+    SliceAsMutPtr {
+        elem: Ty,
+    },
+    /// `core::slice::from_raw_parts<'a, T>(data: *const T, len: usize) -> &'a [T]`.
+    SliceFromRawParts {
+        elem: Ty,
+    },
+    /// `core::slice::from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T]`.
+    SliceFromRawPartsMut {
+        elem: Ty,
+    },
     UsizeUncheckedSub,
     IntToLeBytes { int_ty: IntTy },
     IntFromLeBytes { int_ty: IntTy },
@@ -381,6 +411,57 @@ pub enum CoreCallOp {
     },
     MemAlignOfVal {
         pointee: Ty,
+    },
+    /// `core::cell::UnsafeCell::<T>::new(value: T) -> UnsafeCell<T>`
+    /// (Profile v3 TB).
+    UnsafeCellNew {
+        inner: Ty,
+    },
+    /// `core::cell::UnsafeCell::<T>::get(&self) -> *mut T` (Profile v3 TB).
+    UnsafeCellGet {
+        inner: Ty,
+    },
+    /// `core::cell::UnsafeCell::<T>::raw_get(this: *const Self) -> *mut T`
+    /// (Profile v3 TB).
+    UnsafeCellRawGet {
+        inner: Ty,
+    },
+    /// `core::cell::UnsafeCell::<T>::get_mut(&mut self) -> &mut T`
+    /// (Profile v3 TB).
+    UnsafeCellGetMut {
+        inner: Ty,
+    },
+    /// `core::cell::UnsafeCell::<T>::into_inner(self) -> T` (Profile v3 TB).
+    UnsafeCellIntoInner {
+        inner: Ty,
+    },
+    /// `core::cell::Cell::<T>::new(value: T) -> Cell<T>` (Profile v3 TB).
+    CellNew {
+        inner: Ty,
+    },
+    /// `core::cell::Cell::<T>::as_ptr(&self) -> *mut T` (Profile v3 TB).
+    CellAsPtr {
+        inner: Ty,
+    },
+    /// `core::cell::Cell::<T>::get(&self) -> T` (Profile v3 TB).
+    CellGet {
+        inner: Ty,
+    },
+    /// `core::cell::Cell::<T>::set(&self, val: T)` (Profile v3 TB).
+    CellSet {
+        inner: Ty,
+    },
+    /// `core::cell::Cell::<T>::replace(&self, val: T) -> T` (Profile v3 TB).
+    CellReplace {
+        inner: Ty,
+    },
+    /// `core::cell::Cell::<T>::get_mut(&mut self) -> &mut T` (Profile v3 TB).
+    CellGetMut {
+        inner: Ty,
+    },
+    /// `core::cell::Cell::<T>::into_inner(self) -> T` (Profile v3 TB).
+    CellIntoInner {
+        inner: Ty,
     },
 }
 
@@ -691,6 +772,10 @@ impl Terminator {
                     | CoreCallOp::SliceIndexRangeFrom { elem, .. }
                     | CoreCallOp::SliceIsEmpty { elem }
                     | CoreCallOp::SliceSplitAt { elem, .. }
+                    | CoreCallOp::SliceAsPtr { elem }
+                    | CoreCallOp::SliceAsMutPtr { elem }
+                    | CoreCallOp::SliceFromRawParts { elem }
+                    | CoreCallOp::SliceFromRawPartsMut { elem }
                     | CoreCallOp::PtrCopyNonoverlapping { elem, .. }
                     | CoreCallOp::PtrCopyFromNonoverlapping { elem }
                     | CoreCallOp::PtrSliceFromRawParts { elem, .. }
@@ -701,6 +786,9 @@ impl Terminator {
                     | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
                     CoreCallOp::MemReplace { ty }
                     | CoreCallOp::MemSwap { ty }
+                    | CoreCallOp::ManuallyDropNew { ty }
+                    | CoreCallOp::ManuallyDropIntoInner { ty }
+                    | CoreCallOp::ManuallyDropDeref { ty, .. }
                     | CoreCallOp::MemSizeOf { ty }
                     | CoreCallOp::MemZeroed { ty }
                     | CoreCallOp::PtrReadUnaligned { ty, .. }
@@ -716,7 +804,19 @@ impl Terminator {
                     | CoreCallOp::OptionTake { inner }
                     | CoreCallOp::OptionUnwrap { inner }
                     | CoreCallOp::TryBranchOption { inner }
-                    | CoreCallOp::FromResidualOption { inner } => 1 + inner.ast_nodes(),
+                    | CoreCallOp::FromResidualOption { inner }
+                    | CoreCallOp::UnsafeCellNew { inner }
+                    | CoreCallOp::UnsafeCellGet { inner }
+                    | CoreCallOp::UnsafeCellRawGet { inner }
+                    | CoreCallOp::UnsafeCellGetMut { inner }
+                    | CoreCallOp::UnsafeCellIntoInner { inner }
+                    | CoreCallOp::CellNew { inner }
+                    | CoreCallOp::CellAsPtr { inner }
+                    | CoreCallOp::CellGet { inner }
+                    | CoreCallOp::CellSet { inner }
+                    | CoreCallOp::CellReplace { inner }
+                    | CoreCallOp::CellGetMut { inner }
+                    | CoreCallOp::CellIntoInner { inner } => 1 + inner.ast_nodes(),
                     CoreCallOp::TryBranchResult { ok, err }
                     | CoreCallOp::FromResidualResult { ok, err } => {
                         1 + ok.ast_nodes() + err.ast_nodes()

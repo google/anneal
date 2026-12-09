@@ -626,19 +626,57 @@ noncomputable def stmtDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CoreCallOp → Bool
   | .sliceIndexRange _ ty | .sliceIndexRangeFrom _ ty | .sliceIsEmpty ty
-  | .sliceSplitAt _ ty | .memReplace ty | .memSwap ty | .memSizeOf ty
-  | .memZeroed ty | .memSizeOfVal ty | .memAlignOfVal ty | .optionIsSome ty
-  | .optionIsNone ty | .optionTake ty | .optionUnwrap ty | .tryBranchOption ty
-  | .fromResidualOption ty | .defaultVal ty | .ptrAdd _ ty | .ptrOffset _ ty
-  | .ptrSub _ ty | .ptrWrappingOffset _ ty | .ptrWrappingAdd _ ty
-  | .ptrWrappingSub _ ty | .ptrByteOffset _ ty | .ptrByteAdd _ ty
-  | .ptrByteSub _ ty | .ptrWrappingByteOffset _ ty | .ptrWrappingByteAdd _ ty
-  | .ptrWrappingByteSub _ ty | .ptrIsNull _ ty | .ptrNull _ ty
-  | .ptrSliceFromRawParts _ ty | .ptrIsAligned _ ty | .ptrReadUnaligned _ ty
-  | .ptrWriteUnaligned ty | .ptrCopyNonoverlapping _ ty
-  | .ptrCopyFromNonoverlapping ty | .ptrRead _ ty | .ptrWrite ty
-  | .ptrCopy _ ty | .ptrCopyFrom ty | .ptrSwap ty
+  | .sliceSplitAt _ ty
+  | .memReplace ty
+  | .memSizeOf ty
+  | .memZeroed ty
+  | .memSizeOfVal ty
+  | .memAlignOfVal ty
+  | .optionIsSome ty
+  | .optionIsNone ty
+  | .optionTake ty
+  | .optionUnwrap ty
+  | .tryBranchOption ty
+  | .fromResidualOption ty
+  | .defaultVal ty
+  | .ptrAdd _ ty
+  | .ptrIsNull _ ty
+  | .ptrIsAligned _ ty
+  | .ptrReadUnaligned _ ty
+  | .ptrWriteUnaligned ty
+  | .ptrCopyNonoverlapping _ ty
+  | .ptrCopyFromNonoverlapping ty
+  | .memSwap ty
+  | .ptrOffset _ ty
+  | .ptrSub _ ty
+  | .ptrWrappingOffset _ ty
+  | .ptrWrappingAdd _ ty
+  | .ptrWrappingSub _ ty
+  | .ptrByteOffset _ ty
+  | .ptrByteAdd _ ty
+  | .ptrByteSub _ ty
+  | .ptrWrappingByteOffset _ ty
+  | .ptrWrappingByteAdd _ ty
+  | .ptrWrappingByteSub _ ty
+  | .ptrNull _ ty
+  | .ptrSliceFromRawParts _ ty
+  | .ptrRead _ ty
+  | .ptrWrite ty
+  | .ptrCopy _ ty
+  | .ptrCopyFrom ty
+  | .ptrSwap ty
+  | .sliceAsPtr ty
+  | .sliceAsMutPtr ty
+  | .sliceFromRawParts ty
+  | .sliceFromRawPartsMut ty
+  | .manuallyDropNew ty
+  | .manuallyDropIntoInner ty
+  | .manuallyDropDeref _ ty
   | .nonNullNewUnchecked ty
+  | .unsafeCellNew ty | .unsafeCellGet ty | .unsafeCellRawGet ty
+  | .unsafeCellGetMut ty | .unsafeCellIntoInner ty
+  | .cellNew ty | .cellAsPtr ty | .cellGet ty | .cellSet ty
+  | .cellReplace ty | .cellGetMut ty | .cellIntoInner ty
   | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .boxNew ty
   | .partialEqNe ty | .scalarClone ty =>
     tyDynTraitIdsAdmittedV2 vtables ty

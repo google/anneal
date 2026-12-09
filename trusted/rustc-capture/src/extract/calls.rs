@@ -29,7 +29,7 @@ use crate::ir;
 use super::atomic::check_core_call;
 use super::closures::{ClosureTemps, closure_call};
 use super::drops::{
-    check_drop_glue_tree, check_no_manually_drop_ty, lower_validated_drop_terminator,
+    check_drop_glue_tree, lower_validated_drop_terminator, model_needs_drop_ignoring_manually_drop,
     unwind_action,
 };
 use super::generics::{
@@ -533,14 +533,25 @@ pub(super) fn terminator<'tcx>(
             }
             // If `needs_drop` "returns `false`, then `ty` definitely has no
             // destructor (i.e., no drop glue)". Cross-check that drop glue
-            // resolution for such a type is the empty `DropGlue(_, None)` shim
-            // and explicitly refuse `ManuallyDrop` before eliding to `Goto`.
+            // resolution for such a type is the empty `DropGlue(_, None)` shim,
+            // validate `dropped_ty` through `ty`, and verify that the model's
+            // drop-glue predicate (with `ManuallyDrop<T>` suppressing drop glue
+            // on the elided path) agrees with `rustc`.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/util.rs#L1288-L1290
             let needs_drop = dropped_ty.needs_drop(tcx, typing_env);
+            let model_ty = ty(tcx, dropped_ty)?;
             if needs_drop {
                 check_drop_glue_tree(tcx, typing_env, dropped_ty, &mut Vec::new())?;
+                // A live `Terminator::Drop` executes Lean's `tyNeedsDropV2` /
+                // `dropGlueV2` on `model_ty`, so `model_ty.needs_drop_v2()`
+                // must agree with `rustc`.
+                if !model_ty.needs_drop_v2() {
+                    return Err(format!(
+                        "Drop of {dropped_ty:?}: rustc `needs_drop` is true, but the \
+                         model's drop-glue predicate disagrees"
+                    ));
+                }
             } else {
-                check_no_manually_drop_ty(tcx, typing_env, dropped_ty, &mut Vec::new())?;
                 if !matches!(
                     ty::Instance::resolve_drop_glue(tcx, dropped_ty).def,
                     ty::InstanceKind::DropGlue(_, None)
@@ -549,16 +560,17 @@ pub(super) fn terminator<'tcx>(
                         "Drop of {dropped_ty:?}: `needs_drop` is false but drop glue is not empty"
                     ));
                 }
-            }
-            // The model decides whether to run drop glue from the type
-            // (`Trusted.MirSemantics.tyNeedsDropV2`, mirrored by
-            // `ir::Ty::needs_drop_v2`), so it must agree with `rustc`.
-            let model_ty = ty(tcx, dropped_ty)?;
-            if model_ty.needs_drop_v2() != needs_drop {
-                return Err(format!(
-                    "Drop of {dropped_ty:?}: rustc `needs_drop` is {needs_drop}, but the \
-                     model's drop-glue predicate disagrees"
-                ));
+                if model_needs_drop_ignoring_manually_drop(
+                    tcx,
+                    typing_env,
+                    dropped_ty,
+                    &mut Vec::new(),
+                )? {
+                    return Err(format!(
+                        "Drop of {dropped_ty:?}: rustc `needs_drop` is false, but the \
+                         model's drop-glue predicate disagrees"
+                    ));
+                }
             }
             let place_ir = place(tcx, dropped)?;
             RawTerminator::Resolved(lower_validated_drop_terminator(

@@ -494,6 +494,8 @@ mod const_generic_adt_probes;
 mod drop_cleanup_abort_probes;
 #[path = "differential_oracle/float_scalar_probes.rs"]
 mod float_scalar_probes;
+#[path = "differential_oracle/manually_drop_probes.rs"]
+mod manually_drop_probes;
 #[path = "differential_oracle/mem_swap_cmp_probes.rs"]
 mod mem_swap_cmp_probes;
 #[path = "differential_oracle/non_null_probes.rs"]
@@ -524,6 +526,8 @@ mod ref_int_ord_cmp_probes;
 mod runtime_checks_and_noop_stmts_probes;
 #[path = "differential_oracle/rvalues_v2_widening_litmus.rs"]
 mod rvalues_v2_widening_litmus;
+#[path = "differential_oracle/slice_raw_parts_tb_probes.rs"]
+mod slice_raw_parts_tb_probes;
 #[path = "differential_oracle/stage2_auth_probe.rs"]
 mod stage2_auth_probe;
 #[path = "differential_oracle/stage2_shrinker.rs"]
@@ -536,3 +540,5 @@ mod transmute_probes;
 mod unreachable_unchecked_probes;
 #[path = "differential_oracle/unsafe_callee_probes.rs"]
 mod unsafe_callee_probes;
+#[path = "differential_oracle/unsafe_cell_probes.rs"]
+mod unsafe_cell_probes;

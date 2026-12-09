@@ -13,13 +13,11 @@ use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
 use crate::extract::Result;
-use crate::extract::types::{ty, ty_in};
+use crate::extract::types::{current_aliasing_mode, ty, ty_in, ty_nested};
 use crate::ir::{self, IntTy, IntWidth};
 
 use super::{
-    core_or_alloc_def_path, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op,
-    parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, try_verify_sysroot_default_call,
-    try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call,
+    core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call,
 };
 
 /// Verify that `rustc`'s computed layout for `raw_ty` is sized and agrees in
@@ -82,6 +80,120 @@ fn verify_pointee_v2_layout<'tcx>(
     Ok(ty_ir)
 }
 
+/// Classify sysroot `core::mem::ManuallyDrop::<T>::{new, into_inner}` and
+/// `<core::mem::ManuallyDrop<T> as Deref/DerefMut>::{deref, deref_mut}` calls
+/// into [`ir::CoreCallOp`], failing closed on unsupported payloads or other
+/// `ManuallyDrop` methods (such as `ManuallyDrop::drop` and `take`).
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/mem/manually_drop.rs#L165-L295
+fn try_manually_drop_core_call_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    // 1. Trait-level `<ManuallyDrop<T> as Deref/DerefMut>::{deref, deref_mut}`.
+    if let Some(mutability) = match core_def_path(tcx, def_id).as_deref() {
+        Some("core::ops::deref::Deref::deref" | "core::ops::Deref::deref") => {
+            Some(ir::Mutability::Shared)
+        }
+        Some("core::ops::deref::DerefMut::deref_mut" | "core::ops::DerefMut::deref_mut") => {
+            Some(ir::Mutability::Mut)
+        }
+        _ => None,
+    } && let Some(self_raw) = fn_args.first().and_then(|a| a.as_type())
+        && let ty::Adt(adt, adt_args) = *self_raw.kind()
+        && adt_args.len() == 1
+        && is_core_manually_drop_adt(tcx, adt)
+    {
+        let Ok(Some(inst)) = ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args) else {
+            return Err(format!(
+                "failed to resolve ManuallyDrop Deref impl for `{}`",
+                tcx.def_path_str(def_id)
+            ));
+        };
+        if inst.def_id().is_local() || Some(inst.def_id().krate) != sysroot_core_crate(tcx) {
+            return Err(format!(
+                "ManuallyDrop Deref resolved outside sysroot core: `{}`",
+                tcx.def_path_str(inst.def_id())
+            ));
+        }
+        let inner_raw = adt_args[0]
+            .as_type()
+            .ok_or_else(|| "missing ManuallyDrop inner type in Deref".to_string())?;
+        let inner_raw = tcx
+            .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(inner_raw))
+            .map_err(|_| format!("unnormalizable ManuallyDrop Deref inner type {inner_raw:?}"))?;
+        let inner_ty = ty_nested(tcx, inner_raw)?;
+        if !inner_ty.is_sized() || !inner_ty.is_owned_data() {
+            return Err(format!(
+                "unsupported ManuallyDrop Deref inner type {inner_ty:?}"
+            ));
+        }
+        verify_v2_layout_matches(
+            tcx,
+            typing_env,
+            "ManuallyDrop::deref",
+            inner_raw,
+            &inner_ty,
+            "inner",
+        )?;
+        return Ok(Some(ir::CoreCallOp::ManuallyDropDeref {
+            mutability,
+            ty: inner_ty,
+        }));
+    }
+
+    // 2. Inherent `core::mem::ManuallyDrop::<T>::{new, into_inner}`.
+    if !def_id.is_local()
+        && Some(def_id.krate) == sysroot_core_crate(tcx)
+        && tcx.trait_of_assoc(def_id).is_none()
+        && let Some(impl_did) = tcx.impl_of_assoc(def_id)
+        && tcx
+            .type_of(impl_did)
+            .instantiate_identity()
+            .skip_norm_wip()
+            .ty_adt_def()
+            .is_some_and(|adt| is_core_manually_drop_adt(tcx, adt))
+    {
+        let name = tcx.item_name(def_id);
+        let is_new = match name.as_str() {
+            "new" => true,
+            "into_inner" => false,
+            _ => return Ok(None),
+        };
+        let inner_raw = fn_args
+            .first()
+            .and_then(|a| a.as_type())
+            .ok_or_else(|| format!("missing ManuallyDrop inner type in `{name}`"))?;
+        let inner_raw = tcx
+            .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(inner_raw))
+            .map_err(|_| format!("unnormalizable ManuallyDrop inner type {inner_raw:?}"))?;
+        let inner_ty = ty_nested(tcx, inner_raw)?;
+        if !inner_ty.is_sized()
+            || (!inner_ty.is_owned_data() && !inner_ty.is_ptr_or_ref_struct_field_v2())
+        {
+            return Err(format!(
+                "unsupported ManuallyDrop::{name} inner type {inner_ty:?}"
+            ));
+        }
+        verify_v2_layout_matches(
+            tcx,
+            typing_env,
+            "ManuallyDrop",
+            inner_raw,
+            &inner_ty,
+            "inner",
+        )?;
+        return Ok(Some(if is_new {
+            ir::CoreCallOp::ManuallyDropNew { ty: inner_ty }
+        } else {
+            ir::CoreCallOp::ManuallyDropIntoInner { ty: inner_ty }
+        }));
+    }
+
+    Ok(None)
+}
+
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
 /// closed [`ir::CoreCallOp`] table, refusing every other callee.
 ///
@@ -92,12 +204,12 @@ fn verify_pointee_v2_layout<'tcx>(
 /// definition; `ir::Body::try_new` checks argument and destination types,
 /// and `Trusted.MirSemantics` states the operational semantics:
 ///
-/// - `<[T]>::{len, is_empty, split_at, split_at_mut}` and
+/// - `<[T]>::{len, is_empty, split_at, split_at_mut, as_ptr, as_mut_ptr}`,
+///   `core::slice::{from_raw_parts, from_raw_parts_mut}`, and
 ///   `core::ops::index::{Index::index, IndexMut::index_mut}` on `[T]` and
-///   `[T; N]` for `Range<usize>` and `RangeFrom<usize>`
-///   (`< [T] >::as_ptr` / `as_mut_ptr` and `core::slice::from_raw_parts` /
-///   `from_raw_parts_mut` remain refused fail-closed until a pointer aliasing
-///   model lands);
+///   `[T; N]` for `Range<usize>` and `RangeFrom<usize>` (mixing reference and
+///   raw-pointer locals remains refused fail-closed under Profile v2
+///   `NoAliasingV2` and is admitted under opt-in Profile v3 `TreeBorrowsV3`);
 /// - `<[T]>::get_unchecked::<I>`
 ///   (`get_unchecked<I>(&self, index: I) -> &I::Output`), admitted for
 ///   `I = Range<usize>`, `RangeTo<usize>`, `RangeFrom<usize>` (over integer
@@ -194,6 +306,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_ord_cmp_call(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = try_manually_drop_core_call_op(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
     // `Index`/`IndexMut` on slices, `PartialEq::eq` on arrays, and every
@@ -335,6 +450,36 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             Ok(ir::CoreCallOp::SliceSplitAt {
                 mutability: ir::Mutability::Mut,
                 elem: ty(tcx, elem_ty)?,
+            })
+        }
+        "core::slice::<impl [T]>::as_ptr" | "core::slice::<impl [T]>::as_mut_ptr" => {
+            let elem_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing slice element type in {path}"))?;
+            let elem = verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?;
+            Ok(if path.ends_with("::as_mut_ptr") {
+                ir::CoreCallOp::SliceAsMutPtr { elem }
+            } else {
+                ir::CoreCallOp::SliceAsPtr { elem }
+            })
+        }
+        "core::slice::raw::from_raw_parts"
+        | "core::slice::from_raw_parts"
+        | "core::slice::raw::from_raw_parts_mut"
+        | "core::slice::from_raw_parts_mut" => {
+            let mut type_args = fn_args.types();
+            let elem_ty = type_args
+                .next()
+                .ok_or_else(|| format!("missing slice element type in {path}"))?;
+            if type_args.next().is_some() {
+                return Err(format!("unexpected extra type arguments in {path}"));
+            }
+            let elem = verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?;
+            Ok(if path.ends_with("_mut") {
+                ir::CoreCallOp::SliceFromRawPartsMut { elem }
+            } else {
+                ir::CoreCallOp::SliceFromRawParts { elem }
             })
         }
         "core::ops::index::Index::index" | "core::ops::index::IndexMut::index_mut" => {
@@ -995,6 +1140,50 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
             Ok(ir::CoreCallOp::BoxDerefMut)
         }
+        "<core::mem::manually_drop::ManuallyDrop<T> as core::ops::deref::Deref>::deref"
+        | "<core::mem::ManuallyDrop<T> as core::ops::deref::Deref>::deref"
+        | "<core::mem::manually_drop::ManuallyDrop<T> as core::ops::Deref>::deref"
+        | "<core::mem::ManuallyDrop<T> as core::ops::Deref>::deref" => {
+            let inner_raw = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing ManuallyDrop inner type in {path}"))?;
+            let inner_raw = tcx
+                .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(inner_raw))
+                .map_err(|_| format!("unnormalizable ManuallyDrop Deref inner type {inner_raw:?}"))?;
+            let inner_ty = ty_nested(tcx, inner_raw)?;
+            if !inner_ty.is_sized() || !inner_ty.is_owned_data() {
+                return Err(format!("unsupported {path} inner type {inner_ty:?}"));
+            }
+            verify_v2_layout_matches(tcx, typing_env, &path, inner_raw, &inner_ty, "inner")?;
+            Ok(ir::CoreCallOp::ManuallyDropDeref {
+                mutability: ir::Mutability::Shared,
+                ty: inner_ty,
+            })
+        }
+        "<core::mem::manually_drop::ManuallyDrop<T> as core::ops::deref::DerefMut>::deref_mut"
+        | "<core::mem::ManuallyDrop<T> as core::ops::deref::DerefMut>::deref_mut"
+        | "<core::mem::manually_drop::ManuallyDrop<T> as core::ops::DerefMut>::deref_mut"
+        | "<core::mem::ManuallyDrop<T> as core::ops::DerefMut>::deref_mut" => {
+            let inner_raw = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing ManuallyDrop inner type in {path}"))?;
+            let inner_raw = tcx
+                .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(inner_raw))
+                .map_err(|_| {
+                    format!("unnormalizable ManuallyDrop DerefMut inner type {inner_raw:?}")
+                })?;
+            let inner_ty = ty_nested(tcx, inner_raw)?;
+            if !inner_ty.is_sized() || !inner_ty.is_owned_data() {
+                return Err(format!("unsupported {path} inner type {inner_ty:?}"));
+            }
+            verify_v2_layout_matches(tcx, typing_env, &path, inner_raw, &inner_ty, "inner")?;
+            Ok(ir::CoreCallOp::ManuallyDropDeref {
+                mutability: ir::Mutability::Mut,
+                ty: inner_ty,
+            })
+        }
         "<alloc::boxed::Box<T, A> as core::clone::Clone>::clone"
         | "<alloc::boxed::Box<[T], A> as core::clone::Clone>::clone" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
@@ -1102,6 +1291,88 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 Ok(ir::CoreCallOp::ScalarClone { ty: self_ty })
             } else {
                 Err(format!("unsupported core::clone::Clone::clone type {self_ty:?}"))
+            }
+        }
+        "core::cell::UnsafeCell::<T>::new"
+        | "core::cell::UnsafeCell::<T>::get"
+        | "core::cell::UnsafeCell::<T>::raw_get"
+        | "core::cell::UnsafeCell::<T>::get_mut"
+        | "core::cell::UnsafeCell::<T>::into_inner"
+        | "core::cell::Cell::<T>::new"
+        | "core::cell::Cell::<T>::as_ptr"
+        | "core::cell::Cell::<T>::get"
+        | "core::cell::Cell::<T>::set"
+        | "core::cell::Cell::<T>::replace"
+        | "core::cell::Cell::<T>::get_mut"
+        | "core::cell::Cell::<T>::into_inner" => {
+            if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+                return Err(format!(
+                    "`{path}` requires experimental Profile v3 Tree Borrows \
+                     (--experimental-tree-borrows)"
+                ));
+            }
+            let inner_raw = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing inner type argument in {path}"))?;
+            let inner = ty(tcx, inner_raw)?;
+            if !inner.is_sized() {
+                return Err(format!("unsized inner type in `{path}` is unsupported: {inner_raw:?}"));
+            }
+            verify_v2_layout_matches(tcx, typing_env, &path, inner_raw, &inner, "inner")?;
+            match path.as_str() {
+                "core::cell::UnsafeCell::<T>::new" => Ok(ir::CoreCallOp::UnsafeCellNew { inner }),
+                "core::cell::UnsafeCell::<T>::get" => Ok(ir::CoreCallOp::UnsafeCellGet { inner }),
+                "core::cell::UnsafeCell::<T>::raw_get" => {
+                    Ok(ir::CoreCallOp::UnsafeCellRawGet { inner })
+                }
+                "core::cell::UnsafeCell::<T>::get_mut" => {
+                    Ok(ir::CoreCallOp::UnsafeCellGetMut { inner })
+                }
+                "core::cell::UnsafeCell::<T>::into_inner" => {
+                    Ok(ir::CoreCallOp::UnsafeCellIntoInner { inner })
+                }
+                "core::cell::Cell::<T>::new" => Ok(ir::CoreCallOp::CellNew { inner }),
+                "core::cell::Cell::<T>::as_ptr" => Ok(ir::CoreCallOp::CellAsPtr { inner }),
+                "core::cell::Cell::<T>::get_mut" => Ok(ir::CoreCallOp::CellGetMut { inner }),
+                "core::cell::Cell::<T>::into_inner" => Ok(ir::CoreCallOp::CellIntoInner { inner }),
+                "core::cell::Cell::<T>::get" => {
+                    if inner_raw.needs_drop(tcx, typing_env)
+                        || inner.has_ref_v2()
+                        || inner.has_heap_handle_v2()
+                    {
+                        return Err(format!(
+                            "unsupported `{path}` inner type {inner_raw:?} (must be ref-free, \
+                             heap-handle-free, and drop-free)"
+                        ));
+                    }
+                    Ok(ir::CoreCallOp::CellGet { inner })
+                }
+                "core::cell::Cell::<T>::set" => {
+                    if inner_raw.needs_drop(tcx, typing_env)
+                        || inner.has_ref_v2()
+                        || inner.has_heap_handle_v2()
+                    {
+                        return Err(format!(
+                            "unsupported `{path}` inner type {inner_raw:?} (must be ref-free, \
+                             heap-handle-free, and drop-free)"
+                        ));
+                    }
+                    Ok(ir::CoreCallOp::CellSet { inner })
+                }
+                "core::cell::Cell::<T>::replace" => {
+                    if inner_raw.needs_drop(tcx, typing_env)
+                        || inner.has_ref_v2()
+                        || inner.has_heap_handle_v2()
+                    {
+                        return Err(format!(
+                            "unsupported `{path}` inner type {inner_raw:?} (must be ref-free, \
+                             heap-handle-free, and drop-free)"
+                        ));
+                    }
+                    Ok(ir::CoreCallOp::CellReplace { inner })
+                }
+                _ => unreachable!(),
             }
         }
         _ => Err(format!("unsupported core/alloc call `{path}`")),
