@@ -782,7 +782,7 @@ theorem evalRvalueBy_eq (tyEq : MirTy → MirTy → Bool)
         cases evalUnOp op v <;> rfl
   | cast ck opnd castTy =>
     cases ck with
-    | ptrToPtr | intToPtr | unsize | boxAsRef | transmute | unsupported => rfl
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => rfl
     | intToInt =>
       dsimp only [evalRvalueBy, evalRvalue]
       rw [evalOperandToSlotComp_eq bodyLocals locals mem isIntLikeTyComp isIntLikeTy
@@ -1992,7 +1992,7 @@ theorem castTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | aggregateStruct _ _ => rfl
     | cast ck _ castTy =>
       cases ck with
-      | ptrToPtr | intToPtr | unsize | boxAsRef | transmute | unsupported => rfl
+      | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => rfl
       | intToInt =>
         dsimp only
         cases dst.projection.isEmpty with

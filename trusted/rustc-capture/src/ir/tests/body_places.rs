@@ -278,6 +278,32 @@ fn ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut() {
             check_cast_types(CastKind::PtrToPtr, &reference, &const_u8, &const_u8).unwrap_err();
         assert!(err.contains("PtrToPtr cast from reference"), "{err}");
     }
+    // `PtrToInt` (`PointerExposeProvenance`) and `IntToPtr`
+    // (`PointerWithExposedProvenance`) admit thin raw pointers to/from any
+    // integer type and refuse unsized pointees or reference sources.
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let i64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: true });
+    let i8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: true });
+    check_cast_types(CastKind::PtrToInt, &const_u8, &usize_ty, &usize_ty).unwrap();
+    check_cast_types(CastKind::PtrToInt, &mut_u8, &i64_ty, &i64_ty).unwrap();
+    check_cast_types(CastKind::PtrToInt, &const_u8, &i8_ty, &i8_ty).unwrap();
+    assert!(
+        check_cast_types(CastKind::PtrToInt, &slice(Mutability::Shared), &usize_ty, &usize_ty)
+            .is_err()
+    );
+    assert!(check_cast_types(CastKind::PtrToInt, &const_u8, &Ty::Bool, &Ty::Bool).is_err());
+    check_cast_types(CastKind::IntToPtr, &usize_ty, &const_u8, &const_u8).unwrap();
+    check_cast_types(CastKind::IntToPtr, &i64_ty, &mut_u8, &mut_u8).unwrap();
+    assert!(
+        check_cast_types(
+            CastKind::IntToPtr,
+            &usize_ty,
+            &slice(Mutability::Shared),
+            &slice(Mutability::Shared),
+        )
+        .is_err()
+    );
+    assert!(check_cast_types(CastKind::IntToPtr, &Ty::Bool, &const_u8, &const_u8).is_err());
 }
 
 #[test]

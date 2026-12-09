@@ -849,7 +849,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 }
             }
             K::PointerWithExposedProvenance => {
-                if src_ty != self.tcx.types.usize
+                if !src_ty.is_integral()
                     || !to_ty.builtin_deref(true).is_some_and(|pt| self.sized(pt))
                 {
                     self.blk("cast_transmute_and_box_as_raw_ptr");
@@ -857,7 +857,13 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 self.uop(UnsafeTransmute, "cast_pointer_with_exposed_provenance", sp);
             }
             K::PointerExposeProvenance => {
-                self.fail(UnsafeTransmute, "cast_pointer_expose_provenance", sp)
+                if !src_ty.is_raw_ptr()
+                    || !src_ty.builtin_deref(true).is_some_and(|pt| self.sized(pt))
+                    || !to_ty.is_integral()
+                {
+                    self.blk("cast_transmute_and_box_as_raw_ptr");
+                }
+                self.uop(UnsafeTransmute, "cast_pointer_expose_provenance", sp);
             }
             K::Transmute => {
                 if self.transmute_ok(src_ty, to_ty) {

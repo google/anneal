@@ -376,7 +376,7 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
           | some castTy =>
             rw [h_op, h_ct] at h_rv; injection h_rv with h_eq; subst h_eq
             cases k with
-            | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef | transmute =>
+            | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute =>
               exact ⟨_, _, h_copy_for_deref_err, rfl⟩
             | intToInt =>
               have h_dst_eq : dstTy = castTy :=

@@ -1225,4 +1225,84 @@ theorem refute_step_v2_unsize_raw_dyn_to_dyn_vtable :
       [vtRvaluesDesc 1 false] = .error .undefined :=
   ⟨rfl, rfl⟩
 
+/-- Guard `step_v2_ptr_to_int_exposes_live_only`: `evalPtrToIntCastV2` does not
+record a dead allocation in `MemoryState.exposedAllocs`. -/
+theorem refute_step_v2_ptr_to_int_exposes_live_only :
+    let deadAlloc : Allocation := {
+      allocId := 2
+      alignLog2 := 0
+      mutability := .mut
+      bytes := [.init 7 none]
+      live := false
+    }
+    let mem : MemoryState := { nextAllocId := 3, allocations := [deadAlloc] }
+    (match evalPtrToIntCastV2 mem (.rawPtr .shared (.int .i8 false))
+        (.ptr ⟨some 2, 0, .isize⟩) (.int .isize false) with
+     | .ok (_, mem') =>
+       match mem'.exposedAllocs with
+       | [] => True
+       | _ :: _ => False
+     | .error _ => False) :=
+  trivial
+
+/-- Guard `step_v2_int_to_ptr_no_const_to_mut_upgrade`: `.cast .intToPtr` in
+Profile v2 fails closed with `.error .unsupported` when reconstituting a `*mut`
+pointer from an allocation exposed only as `*const`. -/
+theorem refute_step_v2_int_to_ptr_no_const_to_mut_upgrade :
+    let liveAlloc : Allocation := {
+      allocId := 2
+      alignLog2 := 0
+      mutability := .mut
+      bytes := [.init 7 none]
+      live := true
+    }
+    let mem : MemoryState := {
+      nextAllocId := 3
+      allocations := [liveAlloc]
+      exposedAllocs := [(2, .shared)]
+    }
+    let addrSv : ScalarVal := ⟨.isize, false, BitVec.ofNat 128 (allocBaseAddr 2)⟩
+    (match evalRvalueV2 [.rawPtr .mut (.int .i8 false), .int .isize false]
+        [.immediate none, .immediate (some (.scalar addrSv))] mem
+        (.rawPtr .mut (.int .i8 false))
+        (.cast .intToPtr (.copy ⟨1, []⟩) (.rawPtr .mut (.int .i8 false))) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `tb_ptr_expose_restores_tag`: `evalRvalueTb` `.cast .intToPtr`
+restores the exposed Tree Borrows tag recorded in `StateTb.exposedTags`. -/
+theorem refute_tb_ptr_expose_restores_tag :
+    let liveAlloc : Allocation := {
+      allocId := 2
+      alignLog2 := 0
+      mutability := .mut
+      bytes := [.init 7 none]
+      live := true
+    }
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 1
+      nextTag := 8
+      tbState := { frames := [], allocTrees := [] }
+      memTags := []
+      allocRootTags := [(2, 7)]
+      callerMem := ⟨[]⟩
+      mem := {
+        nextAllocId := 3
+        allocations := [liveAlloc]
+        exposedAllocs := [(2, .shared)]
+      }
+      exposedTags := [(2, 7)]
+    }
+    let addrSv : ScalarVal := ⟨.isize, false, BitVec.ofNat 128 (allocBaseAddr 2)⟩
+    (match evalRvalueTb { localFacts := [] } Option.none
+        [.rawPtr .shared (.int .i8 false), .int .isize false]
+        [.immediate none, .immediate (some (.scalar addrSv))]
+        [.none, .none] st (.rawPtr .shared (.int .i8 false))
+        (.cast .intToPtr (.copy ⟨1, []⟩) (.rawPtr .shared (.int .i8 false))) with
+     | .ok (.ptr ⟨Option.some 2, _, _⟩, .ptrTag (Option.some 7), _, _, _) => True
+     | _ => False) :=
+  trivial
+
 end GuardMutation

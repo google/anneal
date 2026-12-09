@@ -2121,7 +2121,7 @@ private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
               subst h_rv_eq
               let ⟨h_did, h_demp⟩ := decodePlace_inv h_d
               cases k with
-              | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef | transmute => rfl
+              | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute => rfl
               | intToInt =>
                 dsimp only [refCastStmtOk, castStmtOk]
                 rw [h_demp, h_did, h_t]

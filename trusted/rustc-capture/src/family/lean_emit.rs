@@ -1136,6 +1136,7 @@ fn cast_kind_name(kind: CastKind) -> Result<&'static str, String> {
         CastKind::IntToInt => "intToInt",
         CastKind::PtrToPtr => "ptrToPtr",
         CastKind::IntToPtr => "intToPtr",
+        CastKind::PtrToInt => "ptrToInt",
         CastKind::Unsize => "unsize",
         CastKind::BoxAsRawPtr => "unsupported",
         CastKind::BoxAsRef => "boxAsRef",

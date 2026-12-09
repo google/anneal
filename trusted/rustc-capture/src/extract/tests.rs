@@ -363,9 +363,9 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
         cast_kind(mir::CastKind::PointerWithExposedProvenance).unwrap(),
         ir::CastKind::IntToPtr
     );
+    assert_eq!(cast_kind(mir::CastKind::PointerExposeProvenance).unwrap(), ir::CastKind::PtrToInt);
     assert_eq!(cast_kind(mir::CastKind::Transmute).unwrap(), ir::CastKind::Transmute);
     for refused_cast in [
-        mir::CastKind::PointerExposeProvenance,
         mir::CastKind::FloatToInt,
         mir::CastKind::FloatToFloat,
         mir::CastKind::IntToFloat,

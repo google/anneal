@@ -139,8 +139,21 @@ end BinOp
   > "An address-to-pointer cast that picks up an exposed provenance.
   > See the docs on `with_exposed_provenance` for more details."
 
-  Profile v2 executes it only from `usize`, and the result has no provenance
-  (see the `.cast .intToPtr` arm of `evalRvalueV2`).
+  Profile v2/v3 executes it from any integer type to a thin raw pointer,
+  resolving live exposed provenance when `addr` falls within an exposed
+  allocation's closed `[base, base + size]` footprint and yielding `none`
+  provenance otherwise (see `.cast .intToPtr` in `evalRvalueV2` /
+  `evalRvalueTb`).
+- `.ptrToInt` corresponds to `CastKind::PointerExposeProvenance`
+  (`compiler/rustc_middle/src/mir/syntax.rs:1491-1495`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+  > "An exposing pointer-to-address cast. A cast between a pointer and an
+  > integer type, or between a function pointer and an integer type."
+
+  Profile v2/v3 executes it on thin raw pointers targeting any integer type,
+  marking a live allocation's `AllocId` exposed in `MemoryState.exposedAllocs`
+  and returning the truncated integer address (see `evalPtrToIntCastV2`).
 - `.unsize` corresponds to
   `CastKind::PointerCoercion(PointerCoercion::Unsize, _)` (Profile v2;
   `compiler/rustc_middle/src/ty/adjustment.rs`, `rust-lang/rust`
@@ -170,6 +183,7 @@ inductive CastKind where
   | intToInt
   | ptrToPtr
   | intToPtr
+  | ptrToInt
   | unsize
   | boxAsRef
   | transmute

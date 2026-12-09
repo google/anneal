@@ -53,9 +53,9 @@ private theorem ownedHeapBufValidInMem_allocations_eq {m1 m2 : MemoryState}
     ownedHeapBufValidInMem m1 isMut elem p cap len =
       ownedHeapBufValidInMem m2 isMut elem p cap len := by
   cases m1 with
-  | mk n1 a1 =>
+  | mk n1 a1 _ =>
     cases m2 with
-    | mk n2 a2 =>
+    | mk n2 a2 _ =>
       dsimp only at hEq
       subst hEq
       rfl
@@ -299,9 +299,9 @@ private theorem sliceRefRawCheck_allocations_eq {m1 m2 : MemoryState}
     sliceRefRawCheck m1 isMut sz al p len =
       sliceRefRawCheck m2 isMut sz al p len := by
   cases m1 with
-  | mk n1 a1 =>
+  | mk n1 a1 _ =>
     cases m2 with
-    | mk n2 a2 =>
+    | mk n2 a2 _ =>
       dsimp only at hEq
       subst hEq
       rfl
@@ -312,9 +312,9 @@ private theorem sliceFromRawPartsCheck_allocations_eq {m1 m2 : MemoryState}
     sliceFromRawPartsCheck m1 isMut sz al p len =
       sliceFromRawPartsCheck m2 isMut sz al p len := by
   cases m1 with
-  | mk n1 a1 =>
+  | mk n1 a1 _ =>
     cases m2 with
-    | mk n2 a2 =>
+    | mk n2 a2 _ =>
       dsimp only at hEq
       subst hEq
       rfl
@@ -325,9 +325,9 @@ private theorem sharedIntRefValidInMem_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (w : IntWidth) (sg : Bool) :
     sharedIntRefValidInMem m1 w sg = sharedIntRefValidInMem m2 w sg := by
   cases m1 with
-  | mk n1 a1 =>
+  | mk n1 a1 _ =>
     cases m2 with
-    | mk n2 a2 =>
+    | mk n2 a2 _ =>
       dsimp only at hEq
       subst hEq
       rfl

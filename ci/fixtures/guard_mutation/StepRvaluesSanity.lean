@@ -256,4 +256,41 @@ theorem positive_step_v2_transmute_raw_ptr_and_shared_ref :
         (.ref .shared .str) = .ok (.slicePtr rvBufPtr 2) :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Positive round-trip witness for `CastKind.ptrToInt` and `CastKind.intToPtr`
+exposing a live mutable allocation, reconstituting its provenance at an
+in-bounds offset, and returning provenance-less pointers for unexposed
+addresses. -/
+theorem positive_step_v2_ptr_expose_and_reconstitute :
+    let liveAlloc : Allocation := {
+      allocId := 2
+      alignLog2 := 0
+      mutability := .mut
+      bytes := [.init 7 none, .init 9 none]
+      live := true
+    }
+    let mem0 : MemoryState := { nextAllocId := 3, allocations := [liveAlloc] }
+    let memExp : MemoryState := {
+      nextAllocId := 3
+      allocations := [liveAlloc]
+      exposedAllocs := [(2, .mut)]
+    }
+    let addrSv : ScalarVal := ⟨.isize, false, BitVec.ofNat 128 (allocBaseAddr 2 + 1)⟩
+    let unexpSv : ScalarVal := ⟨.isize, false, BitVec.ofNat 128 8⟩
+    evalPtrToIntCastV2 mem0 (.rawPtr .mut (.int .i8 false))
+        (.ptr ⟨some 2, 0, .isize⟩) (.int .isize false) =
+      .ok (.scalar ⟨.isize, false, BitVec.ofNat 128 (allocBaseAddr 2)⟩, memExp) ∧
+    (match evalRvalueV2 [.rawPtr .mut (.int .i8 false), .int .isize false]
+        [.immediate none, .immediate (some (.scalar addrSv))] memExp
+        (.rawPtr .mut (.int .i8 false))
+        (.cast .intToPtr (.copy ⟨1, []⟩) (.rawPtr .mut (.int .i8 false))) with
+     | .ok (.ptr ⟨some 2, 1, .isize⟩, _, _) => True
+     | _ => False) ∧
+    (match evalRvalueV2 [.rawPtr .shared (.int .i8 false), .int .isize false]
+        [.immediate none, .immediate (some (.scalar unexpSv))] mem0
+        (.rawPtr .shared (.int .i8 false))
+        (.cast .intToPtr (.copy ⟨1, []⟩) (.rawPtr .shared (.int .i8 false))) with
+     | .ok (.ptr ⟨none, 8, .isize⟩, _, _) => True
+     | _ => False) :=
+  ⟨rfl, trivial, trivial⟩
+
 end GuardMutation

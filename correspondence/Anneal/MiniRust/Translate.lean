@@ -831,7 +831,7 @@ theorem rvalueAdmitted_of_exact (bodyLocals : List MirTy) (dstTy : MirTy)
         exact h
   | cast kind opnd castTy =>
     cases kind with
-    | ptrToPtr | intToPtr | unsize | boxAsRef | transmute | unsupported => cases h
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => cases h
     | intToInt =>
       dsimp only [rvalueAdmitted] at h; dsimp only [rvalueAdmitted]
       cases ho : operandAdmitted true bodyLocals opnd with
@@ -1560,7 +1560,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
             exact hlw
   | cast kind opnd castTy =>
     cases kind with
-    | ptrToPtr | intToPtr | unsize | boxAsRef | transmute | unsupported => cases hadm
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => cases hadm
     | intToInt =>
       dsimp only [rvalueAdmitted] at hadm
       cases hoa : operandAdmitted false bodyLocals opnd with

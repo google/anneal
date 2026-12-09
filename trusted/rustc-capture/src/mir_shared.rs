@@ -1485,13 +1485,15 @@ pub(crate) fn un_op(op: mir::UnOp) -> Result<ir::UnOp> {
 /// Extract MIR cast kinds: `IntToInt`, `PtrToPtr` (raw-to-raw pointer casts;
 /// `ir::Body::try_new` refuses reference sources),
 /// `PointerWithExposedProvenance` ("An address-to-pointer cast that picks up
-/// an exposed provenance", rendered as `ir::CastKind::IntToPtr`), and
+/// an exposed provenance", rendered as `ir::CastKind::IntToPtr`),
+/// `PointerExposeProvenance` (thin raw pointer to integer exposing provenance,
+/// rendered as `ir::CastKind::PtrToInt`), and
 /// `PointerCoercion::Unsize` (rendered as `ir::CastKind::Unsize`;
 /// `ir::Body::try_new` admits only array-to-slice pointer/reference unsizing).
 /// `Transmute` is rendered as `ir::CastKind::Transmute`, which
 /// `ir::Body::try_new` admits across equal-size plain data types, same-width
 /// raw pointers (excluding `*const` to `*mut`), and same-extent shared
-/// references. Pointer-expose, numeric float, and subtype casts stay refused
+/// references. Numeric float, fn-ptr, and subtype casts stay refused
 /// exhaustively.
 ///
 /// Every other `PointerCoercion` is refused outright rather than normalized.
@@ -1512,13 +1514,13 @@ pub(crate) fn cast_kind(kind: mir::CastKind) -> Result<ir::CastKind> {
         mir::CastKind::IntToInt => Ok(ir::CastKind::IntToInt),
         mir::CastKind::PtrToPtr => Ok(ir::CastKind::PtrToPtr),
         mir::CastKind::PointerWithExposedProvenance => Ok(ir::CastKind::IntToPtr),
+        mir::CastKind::PointerExposeProvenance => Ok(ir::CastKind::PtrToInt),
         mir::CastKind::PointerCoercion(
             rustc_middle::ty::adjustment::PointerCoercion::Unsize,
             _,
         ) => Ok(ir::CastKind::Unsize),
         mir::CastKind::Transmute => Ok(ir::CastKind::Transmute),
-        mir::CastKind::PointerExposeProvenance
-        | mir::CastKind::PointerCoercion(..)
+        mir::CastKind::PointerCoercion(..)
         | mir::CastKind::FloatToInt
         | mir::CastKind::FloatToFloat
         | mir::CastKind::IntToFloat

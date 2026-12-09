@@ -3753,6 +3753,7 @@ fn translate_cast_kind(kind: mir::CastKind) -> Result<ir::CastKind, String> {
         mir::CastKind::IntToInt => Ok(ir::CastKind::IntToInt),
         mir::CastKind::PtrToPtr => Ok(ir::CastKind::PtrToPtr),
         mir::CastKind::PointerWithExposedProvenance => Ok(ir::CastKind::IntToPtr),
+        mir::CastKind::PointerExposeProvenance => Ok(ir::CastKind::PtrToInt),
         mir::CastKind::PointerCoercion(
             rustc_middle::ty::adjustment::PointerCoercion::Unsize,
             _,

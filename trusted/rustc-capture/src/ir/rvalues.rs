@@ -112,9 +112,9 @@ pub enum UnOp {
     PtrMetadata,
 }
 
-/// Admitted MIR cast kinds (`rustc_middle::mir::CastKind::{IntToInt,
-/// PtrToPtr}` and `PointerWithExposedProvenance`, "An address-to-pointer cast
-/// that picks up an exposed provenance", as `IntToPtr`), matching
+/// Admitted MIR cast kinds (`rustc_middle::mir::CastKind::IntToInt`,
+/// `PtrToPtr`, `PointerWithExposedProvenance` as `IntToPtr`, and
+/// `PointerExposeProvenance` as `PtrToInt`), matching
 /// `Trusted.MirAst.CastKind`.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1491-L1532
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -123,6 +123,10 @@ pub enum CastKind {
     IntToInt,
     PtrToPtr,
     IntToPtr,
+    /// `CastKind::PointerExposeProvenance` ("Cast a pointer to an integer,
+    /// exposing its provenance."). [`check_cast_types_for_mode`] admits thin
+    /// raw pointers (`*const T` / `*mut T` with sized `T`) to any integer type.
+    PtrToInt,
     Unsize,
     /// The `*const P` that `ElaborateBoxDerefs` builds for a `*b` dereference
     /// (`extract::try_peel_box_raw_ptr_transmute`). Internal to capture:
@@ -536,9 +540,11 @@ pub enum AliasingMode {
 /// `&raw mut/const *r`, i.e., they are not actually casts", and such a body
 /// would mix reference and non-fake raw-pointer locals, which
 /// [`super::validate_local_tys_with_exemptions`] refuses. `IntToPtr`
-/// (`PointerWithExposedProvenance`) admits only a `usize` source and a sized
+/// (`PointerWithExposedProvenance`) admits any integer source and a sized
 /// raw-pointer target, matching `pointer_with_exposed_provenance_cast`
-/// ("First cast to usize.").
+/// ("First cast to usize."). `PtrToInt` (`PointerExposeProvenance`) admits a
+/// sized raw-pointer source and any integer target, matching
+/// `pointer_expose_provenance_cast`.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/cast.rs#L189-L218
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/cast.rs#L240-L256
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1499-L1500
@@ -621,12 +627,14 @@ pub(super) fn check_cast_types_for_mode(
         },
         (
             CastKind::IntToPtr,
-            Ty::Int(IntTy {
-                width: IntWidth::Isize,
-                signed: false,
-            }),
+            Ty::Int(_),
             Ty::RawPtr { pointee, .. },
-        ) if pointee.is_sized() => Ok(()),
+        ) if pointee.is_sized() => refuse_overflow_pair_pointee(pointee, "IntToPtr cast"),
+        (
+            CastKind::PtrToInt,
+            Ty::RawPtr { pointee, .. },
+            Ty::Int(_),
+        ) if pointee.is_sized() => refuse_overflow_pair_pointee(pointee, "PtrToInt cast"),
         (CastKind::Unsize, src_ptr, dst_ptr) => match (src_ptr, dst_ptr) {
             (
                 Ty::Ref {

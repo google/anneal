@@ -926,6 +926,61 @@ noncomputable def evalTransmuteV2 (mem : MemoryState) (srcTy : MirTy)
   else
     evalBitsTransmuteV2 srcTy srcVal castTy
 
+/-- Evaluate `CastKind.ptrToInt` (`CastKind::PointerExposeProvenance`) on a
+thin raw pointer `srcVal : srcTy` targeting integer type `castTy`:
+- When `p.allocId = some aid`:
+  - If `aid` resolves to a live allocation `a` in `mem`, require
+    `allocAddrRepresentable a` (failing closed with `.unsupported` otherwise),
+    mark `(aid, srcMut)` exposed in `mem.exposedAllocs`, and compute
+    `rawAddr = allocBaseAddr aid + p.offsetBytes.toNat`.
+  - If `aid` refers to a dead allocation or is missing from `mem` (dangling
+    provenance), do not expose any allocation; require `0 < aid < 2^32` (and
+    `allocAddrRepresentable a` when present) and compute
+    `rawAddr = allocBaseAddr aid + p.offsetBytes.toNat`.
+- When `p.allocId = none` (provenance-less integer pointer), do not expose any
+  allocation and use `rawAddr = p.offsetBytes.toNat`.
+The 64-bit unsigned pointer address is truncated to `(w, s)`, matching
+`cast_from_int_like` (`ty::RawPtr => scalar.to_uint(ptr_size)` then
+`size.truncate(v)`). -/
+noncomputable def evalPtrToIntCastV2 (mem : MemoryState) (srcTy : MirTy)
+    (srcVal : Val) (castTy : MirTy) :
+    Except FaultKind (Val × MemoryState) :=
+  match srcTy, srcVal, castTy with
+  | .rawPtr srcMut pt, .ptr p, .int w s =>
+    if isUnsizedTy pt then
+      .error .unsupported
+    else
+      match p.allocId with
+      | none =>
+        let addr64 :=
+          (truncateBits .isize (BitVec.ofNat 128 p.offsetBytes.toNat)).toNat
+        .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 addr64)⟩, mem)
+      | some aid =>
+        match findAllocation aid mem.allocations with
+        | some a =>
+          if !allocAddrRepresentable a then
+            .error .unsupported
+          else
+            let rawAddr := allocBaseAddr aid + p.offsetBytes.toNat
+            let addr64 :=
+              (truncateBits .isize (BitVec.ofNat 128 rawAddr)).toNat
+            let mem' :=
+              if a.live then
+                { mem with
+                  exposedAllocs := markAllocExposed aid srcMut mem.exposedAllocs }
+              else
+                mem
+            .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 addr64)⟩, mem')
+        | none =>
+          if Nat.beq aid 0 || !Nat.blt aid allocBaseAddrStride then
+            .error .unsupported
+          else
+            let rawAddr := allocBaseAddr aid + p.offsetBytes.toNat
+            let addr64 :=
+              (truncateBits .isize (BitVec.ofNat 128 rawAddr)).toNat
+            .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 addr64)⟩, mem)
+  | _, _, _ => .error .unsupported
+
 /-- Evaluate `CastKind.boxAsRef`: the shared dereference `&*b` of a
 `Box<pt>` value, checking `refValidInMem mem .shared pt` of the result. -/
 noncomputable def evalCastKindV2 (mem : MemoryState) (dstTy srcTy : MirTy)
@@ -1037,20 +1092,18 @@ The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
   types, same-width raw pointers (excluding `*const` to `*mut`), or
   same-extent shared references (see `evalBitsTransmuteV2` and
   `evalTransmuteV2`).
-- `.cast .intToPtr` is `CastKind::PointerWithExposedProvenance` from `usize`.
-  The result has no provenance, exactly as in the CTFE machine
-  (`compiler/rustc_const_eval/src/interpret/machine.rs:743-746`):
-
-  > "// Allow these casts, but make the pointer not dereferenceable.
-  > // (I.e., they behave like transmutation.)
-  > // This is correct because no pointers can ever be exposed in
-  > // compile-time evaluation.
-  > interp_ok(Pointer::without_provenance(addr))"
-
-  At runtime the cast is "An address-to-pointer cast that picks up an exposed
-  provenance" (`compiler/rustc_middle/src/mir/syntax.rs:1496`). Dropping
-  provenance is therefore conservative: the pointer can be used only for
-  zero-sized accesses.
+- `.cast .intToPtr` is `CastKind::PointerWithExposedProvenance` from any
+  integer type to a thin raw pointer. The integer is first cast to `usize`
+  (`cast_from_int_like`), then `findExposedAllocAt` checks live exposed
+  allocations whose closed `[base, base + size]` footprint contains `addr`.
+  When no exposed allocation matches (including whenever `exposedAllocs = []`),
+  the result has `none` provenance (`Pointer::without_provenance(addr)`).
+  In Profile v2 (which has no borrow tracker), reconstituting a `*mut` pointer
+  from an allocation exposed only as `*const` fails closed with `.unsupported`
+  so an immutable binding cannot be mutated through an expose/reconstitute
+  round-trip.
+- `.cast .ptrToInt` is `CastKind::PointerExposeProvenance` from a thin raw
+  pointer to any integer type (see `evalPtrToIntCastV2`).
 - `.ref`, `.addressOf`, and `.fakeAddressOf` are `Rvalue::Ref` and
   `Rvalue::RawPtr` (see `evalRefRvalueV2`, `evalAddressOfRvalueV2`, and
   `evalFakeAddressOfRvalueV2`).
@@ -1243,17 +1296,48 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
       .error .unsupported
     else
       match castTy with
-      | .rawPtr _ pt =>
+      | .rawPtr castMut pt =>
         if isUnsizedTy pt then
           .error .unsupported
         else
           match evalOperandToSlotV2 bodyLocals locals mem opnd with
           | .error k => .error k
           | .ok (.int .isize false, some (.scalar sv), locals1, mem1) =>
-            .ok (.ptr ⟨none, UInt64.ofNat sv.bits.toNat, .isize⟩, locals1, mem1)
+            match findExposedAllocAt mem1 sv.bits.toNat with
+            | none =>
+              .ok (.ptr ⟨none, UInt64.ofNat sv.bits.toNat, .isize⟩, locals1, mem1)
+            | some (aid, off, expMut) =>
+              if Mutability.beq castMut .mut && Mutability.beq expMut .shared then
+                .error .unsupported
+              else
+                .ok (.ptr ⟨some aid, UInt64.ofNat off, .isize⟩, locals1, mem1)
+          | .ok (.int _ _, some (.scalar sv), locals1, mem1) =>
+            match evalIntToIntCast (.scalar sv) (.int .isize false) with
+            | .error k => .error k
+            | .ok (.scalar usv) =>
+              match findExposedAllocAt mem1 usv.bits.toNat with
+              | none =>
+                .ok (.ptr ⟨none, UInt64.ofNat usv.bits.toNat, .isize⟩, locals1, mem1)
+              | some (aid, off, expMut) =>
+                if Mutability.beq castMut .mut && Mutability.beq expMut .shared then
+                  .error .unsupported
+                else
+                  .ok (.ptr ⟨some aid, UInt64.ofNat off, .isize⟩, locals1, mem1)
+            | .ok _ => .error .unsupported
           | .ok (_, none, _, _) => .error .undefined
           | .ok (_, _, _, _) => .error .unsupported
       | _ => .error .unsupported
+  | .cast .ptrToInt opnd castTy =>
+    if !MirTy.beq dstTy castTy then
+      .error .unsupported
+    else
+      match evalOperandToSlotV2 bodyLocals locals mem opnd with
+      | .error k => .error k
+      | .ok (_, none, _, _) => .error .undefined
+      | .ok (srcTy, some v, locals1, mem1) =>
+        match evalPtrToIntCastV2 mem1 srcTy v castTy with
+        | .error k => .error k
+        | .ok (res, mem2) => .ok (res, locals1, mem2)
   | .cast .unsize opnd castTy =>
     if !MirTy.beq dstTy castTy then
       .error .unsupported
@@ -2164,11 +2248,42 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
     match castTy with
     | .rawPtr _ pt =>
       if !MirTy.beq dstTy castTy || isUnsizedTy pt then .error .unsupported
-      else andThen (evalSomeOp opnd) fun res => match res with
-        | (.int .isize false, .scalar sv, _, ls1, ts1, st1) =>
-          .ok (.ptr ⟨Option.none, UInt64.ofNat sv.bits.toNat, .isize⟩, .none, ls1, ts1, st1)
-        | _ => .error .unsupported
+      else andThen (evalSomeOp opnd) fun res =>
+        let addrRes : Except FaultKind (Nat × List LocalSlot × List TbTagVal × StateTb) :=
+          match res with
+          | (.int .isize false, .scalar sv, _, ls1, ts1, st1) =>
+            .ok (sv.bits.toNat, ls1, ts1, st1)
+          | (.int _ _, .scalar sv, _, ls1, ts1, st1) =>
+            match evalIntToIntCast (.scalar sv) (.int .isize false) with
+            | .error k => .error k
+            | .ok (.scalar usv) => .ok (usv.bits.toNat, ls1, ts1, st1)
+            | .ok _ => .error .unsupported
+          | _ => .error .unsupported
+        andThen addrRes fun (addr, ls1, ts1, st1) =>
+          match findExposedAllocAt st1.mem addr with
+          | Option.none =>
+            .ok (.ptr ⟨Option.none, UInt64.ofNat addr, .isize⟩, .none, ls1, ts1, st1)
+          | Option.some (aid, off, _) =>
+            .ok (.ptr ⟨Option.some aid, UInt64.ofNat off, .isize⟩,
+              .ptrTag (tbLookupExposedTag aid st1.exposedTags), ls1, ts1, st1)
     | _ => .error .unsupported
+  | .cast .ptrToInt opnd castTy =>
+    if !MirTy.beq dstTy castTy then .error .unsupported
+    else andThen (evalSomeOp opnd) fun (srcTy, val, tval, ls1, ts1, st1) =>
+      andThen (evalPtrToIntCastV2 st1.mem srcTy val castTy) fun (res, mem2) =>
+        let expTags' :=
+          match val, tbExtractPtrTag? tval with
+          | .ptr p, Option.some tag =>
+            match p.allocId with
+            | Option.some aid =>
+              match findAllocation aid st1.mem.allocations with
+              | Option.some a =>
+                if a.live then tbRecordExposedTag aid tag st1.exposedTags
+                else st1.exposedTags
+              | Option.none => st1.exposedTags
+            | Option.none => st1.exposedTags
+          | _, _ => st1.exposedTags
+        .ok (res, .none, ls1, ts1, { st1 with mem := mem2, exposedTags := expTags' })
   | .cast .unsize opnd castTy =>
     if !MirTy.beq dstTy castTy then .error .unsupported
     else andThen (evalSomeOp opnd) fun (srcTy, v, tval, ls1, ts1, st1) =>

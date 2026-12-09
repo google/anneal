@@ -410,7 +410,6 @@ fn captures_profile_v2_slice_and_raw_pointer_bodies_while_keeping_v1_scalar_unch
 #[test]
 fn profile_v2_refuses_unsupported_pointer_casts_and_unsized_types() {
     for (name, source) in [
-        ("expose-provenance-cast", "pub fn selected(p: *const u8) -> usize { p as usize }\n"),
         (
             "ptr-transmute",
             "pub unsafe fn selected(p: *const u8) -> usize {\n\
@@ -1533,4 +1532,44 @@ pub unsafe fn ptr_copy_and_swap_all(
         assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
         bad.assert_no_capture_artifacts();
     }
+}
+
+#[test]
+fn pointer_expose_and_with_exposed_provenance_casts_capture() {
+    // Thin raw pointers cast to integer types (`PointerExposeProvenance` ->
+    // `CastKind::PtrToInt`) and integer types cast to thin raw pointers
+    // (`PointerWithExposedProvenance` -> `CastKind::IntToPtr`) capture cleanly
+    // in Profile v2, including zerocopy's `AsAddress::addr`-style `p as usize`.
+    let ok_src = b"pub fn as_addr_const(p: *const u8) -> usize { p as usize }\n\
+        pub fn as_addr_mut(p: *mut u32) -> usize { p as usize }\n\
+        pub fn as_addr_i64(p: *const u32) -> i64 { p as i64 }\n\
+        pub fn as_addr_u8(p: *const u8) -> u8 { p as u8 }\n\
+        pub fn from_usize_const(a: usize) -> *const u8 { a as *const u8 }\n\
+        pub fn from_i64_mut(a: i64) -> *mut u32 { a as *mut u32 }\n\
+        pub fn roundtrip_read(x: u32) -> u32 {\n\
+            let p: *const u32 = &raw const x;\n\
+            let a: usize = p as usize;\n\
+            let q: *const u32 = a as *const u32;\n\
+            unsafe { *q }\n\
+        }\n";
+    let ok_fixture = Capture::new(ok_src);
+    let ok_out = ok_fixture
+        .command()
+        .args([
+            "--select=as_addr_const",
+            "--select=as_addr_mut",
+            "--select=as_addr_i64",
+            "--select=as_addr_u8",
+            "--select=from_usize_const",
+            "--select=from_i64_mut",
+            "--select=roundtrip_read",
+        ])
+        .output()
+        .unwrap();
+    assert!(ok_out.status.success(), "{ok_out:?}");
+    assert_eq!(ok_fixture.manifest()["program"]["mir_profile_version"], 2);
+    let ok_lean = ok_fixture.lean_source();
+    assert!(ok_lean.contains("CastKind.ptrToInt"), "{ok_lean}");
+    assert!(ok_lean.contains("CastKind.intToPtr"), "{ok_lean}");
+    compile_captured_lean_if_trusted_sources_present(&ok_fixture.output.join("Captured.lean"));
 }

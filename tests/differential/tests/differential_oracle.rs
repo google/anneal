@@ -512,6 +512,8 @@ mod panic_fmt_abort_probes;
 mod prov_scalar_and_ptr_splice_probes;
 #[path = "differential_oracle/ptr_arith_probes.rs"]
 mod ptr_arith_probes;
+#[path = "differential_oracle/ptr_expose_provenance_probes.rs"]
+mod ptr_expose_provenance_probes;
 #[path = "differential_oracle/ptr_null_and_slice_from_raw_parts_probes.rs"]
 mod ptr_null_and_slice_from_raw_parts_probes;
 #[path = "differential_oracle/ptr_or_ref_struct_probes.rs"]

@@ -175,7 +175,7 @@ and index locals differ from `dstLid`. -/
   | .cast kind _ _ =>
     match kind with
     | .intToInt | .ptrToPtr => true
-    | .intToPtr | .unsize | .boxAsRef | .transmute | .unsupported => false
+    | .intToPtr | .ptrToInt | .unsize | .boxAsRef | .transmute | .unsupported => false
   | .discriminant p => p.projection.isEmpty || isSingleDerefProj p.projection
   | .aggregateTuple fields =>
     isZstCopyReprV2 (copyReprOfTyV2 dstTy) ||

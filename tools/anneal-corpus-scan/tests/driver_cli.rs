@@ -637,8 +637,8 @@ pub fn ok_walk(mut o: Option<u8>, br: &mut Box<u8>, r: &mut [u8; 2], mut a: [u8;
     *br = Box::new(9); let _wb = WrapBox(Box::new(1)); let _p = Pair { a: 1, b: 2 };
     let _sl: &[u8] = r; let [_, _y] = a; a[0] = 3; if let Some(v) = o.take() { v as usize } else { 0 }
 }
-pub unsafe fn ok_ptr_ops(p: *const u8, addr: usize) -> (u8, *const u16, *const u8) {
-    let v = unsafe { *p }; let r = &raw const addr; let _ = r; (v, p as *const u16, addr as *const u8)
+pub unsafe fn ok_ptr_ops(p: *const u8, addr: usize) -> (u8, *const u16, *const u8, usize) {
+    let v = unsafe { *p }; let r = &raw const addr; let _ = r; (v, p as *const u16, addr as *const u8, p as usize)
 }
 pub fn bad_drop_impl(_w: WrapDrop) {} pub fn bad_drop_enum(_e: DropEnum) {} pub fn bad_md_drop(_m: WrapMd) {}
 pub fn bad_rec_drop(_n: Option<Box<Node>>) {} pub fn bad_proj_drop(mut t: (Box<u8>, u8)) { t.0 = Box::new(2); }
@@ -647,8 +647,8 @@ pub trait Lending<'a> { type Item; }
 pub fn bad_drop_lending<'a>(x: <u8 as Lending<'a>>::Item) -> bool where u8: Lending<'a> { { let _y = x; } 1.0_f64 < 2.0_f64 }
 pub fn bad_float_cmp(a: f64, b: f64) -> bool { a < b } pub fn bad_float_lit(x: f64) -> f64 { x + 1.0 }
 pub fn bad_float_const_cmp() -> bool { 1.0_f64 < 2.0_f64 } pub fn bad_float_cast(x: u32) -> f32 { x as f32 }
-pub unsafe fn bad_ptr_upgrade(p: *const u8) -> *mut u8 { p as *mut u8 } pub unsafe fn bad_isize_ptr(x: isize) -> *const u8 { x as *const u8 }
-pub unsafe fn bad_expose(p: *const u8) -> usize { p as usize } pub unsafe fn bad_transmute(p: *const u8) -> usize { unsafe { transmute(p) } }
+pub unsafe fn bad_ptr_upgrade(p: *const u8) -> *mut u8 { p as *mut u8 } pub unsafe fn ok_isize_ptr(x: isize) -> *const u8 { x as *const u8 }
+pub unsafe fn ok_expose(p: *const u8) -> usize { p as usize } pub unsafe fn bad_transmute(p: *const u8) -> usize { unsafe { transmute(p) } }
 pub fn bad_ptr_eq(p: *const u8, q: *const u8) -> bool { p == q } pub fn bad_subslice(s: &[u8]) -> usize { match s { [_, m @ .., _] => m.len(), _ => 0 } }
 pub fn ok_place_mention(r: &u8) { let _ = *r; } pub fn bad_place_mention_slice(s: &[u8]) { match *s { _ => () } }
 pub fn helper() {} pub fn bad_fn_cast() -> *const () { helper as *const () }
@@ -676,6 +676,8 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         "ok_md_ops",
         "ok_md_box_drop",
         "ok_md_live_copy",
+        "ok_isize_ptr",
+        "ok_expose",
     ]
     .into_iter()
     .for_each(ok);
@@ -692,7 +694,7 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
             && has(&get("bad_ptr_read_volatile").direct_blockers, "core_ptr_ops_unmodeled")
     );
     let ops = &get("ok_ptr_ops").unsafe_ops;
-    let exp = "ty_raw_ptr_single_level rvalue_raw_ptr_address_of_and_fake_meta cast_ptr_to_ptr cast_pointer_with_exposed_provenance";
+    let exp = "ty_raw_ptr_single_level rvalue_raw_ptr_address_of_and_fake_meta cast_ptr_to_ptr cast_pointer_with_exposed_provenance cast_pointer_expose_provenance";
     assert!(exp.split_whitespace().all(|c| ops.iter().any(|o| o.construct_id == c)), "{ops:?}");
     let db = "term_drop_user_impl_manually_drop_async";
     let cb = "operand_const_static_fn_vtable_typeid_prov";
@@ -702,9 +704,8 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         (db, "bad_proj_drop bad_drop_pay bad_drop_range bad_drop_zarr bad_drop_lending"),
         ("ty_floats", "bad_float_cmp bad_float_lit bad_float_const_cmp"),
         (cb, "bad_static_const bad_tuple_const bad_indirect_ref"),
-        ("cast_transmute_and_box_as_raw_ptr", "bad_ptr_upgrade bad_transmute bad_isize_ptr"),
+        ("cast_transmute_and_box_as_raw_ptr", "bad_ptr_upgrade bad_transmute"),
         ("cast_fnptr_and_coercions", "bad_fn_cast bad_unsize_wrap"),
-        ("cast_pointer_expose_provenance", "bad_expose"),
         ("cast_float_numeric", "bad_float_cast"),
         (
             pb,

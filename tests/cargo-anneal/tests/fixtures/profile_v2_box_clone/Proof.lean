@@ -302,7 +302,7 @@ private theorem findAllocation_in_valid_prefix {ext : List Allocation} :
 private theorem extractCallerMemory_append_eq {cm : CallerMemory}
     {nid' : Nat} {ext : List Allocation}
     (hCM : validCallerMemory cm = true) :
-    extractCallerMemory cm ⟨nid', cm.allocations ++ ext⟩ = cm := by
+    extractCallerMemory cm ⟨nid', cm.allocations ++ ext, []⟩ = cm := by
   cases cm with
   | mk allocs =>
     have hFind := findAllocation_in_valid_prefix (ext := ext) [] allocs
@@ -425,7 +425,7 @@ followed by the live callee allocations in `ext`. -/
 private theorem extractReturnMemoryV2_append {cm : CallerMemory}
     {nid' : Nat} {ext : List Allocation} {locals : List LocalSlot}
     (hCM : validCallerMemory cm = true) :
-    extractReturnMemoryV2 cm ⟨nid', cm.allocations ++ ext⟩ locals =
+    extractReturnMemoryV2 cm ⟨nid', cm.allocations ++ ext, []⟩ locals =
       ⟨cm.allocations ++ calleeLiveAllocations (allocIdsOf cm.allocations)
         (frameLocalAllocIds locals) ext⟩ := by
   unfold extractReturnMemoryV2
@@ -1822,8 +1822,8 @@ private theorem dup_correct (q : Query)
   let A0 : Allocation := ⟨nid, 2, .mut, List.replicate 4 .uninit, true⟩
   let A1 : Allocation := ⟨nid, 2, .mut,
     [.init x0 none, .init x1 none, .init x2 none, .init x3 none], true⟩
-  let m2 : MemoryState := ⟨nid + 1, cm.allocations ++ [A0]⟩
-  let m3 : MemoryState := ⟨nid + 1, cm.allocations ++ [A1]⟩
+  let m2 : MemoryState := ⟨nid + 1, cm.allocations ++ [A0], []⟩
+  let m3 : MemoryState := ⟨nid + 1, cm.allocations ++ [A1], []⟩
   let pr := entryProgForBody Captured.program 1
   let L1 : List LocalSlot :=
     [.immediate none, .immediate (some (.ptr r)), .immediate none]
@@ -1893,11 +1893,11 @@ private theorem dup_correct (q : Query)
     show (Except.ok (⟨nid + 1, replaceAllocation
       ⟨nid, 2, .mut,
         [.init x0 none, .init x1 none, .init x2 none, .init x3 none], true⟩
-      (cm.allocations ++ [A0])⟩ : MemoryState) : Except FaultKind MemoryState) =
+      (cm.allocations ++ [A0]), []⟩ : MemoryState) : Except FaultKind MemoryState) =
       _
     rw [replaceAllocation_append_of_lt (fun a ha => mem_lt_entryNextAllocId cm a ha)]
     change (Except.ok (⟨nid + 1, cm.allocations ++
-      (if Nat.beq nid nid = true then [A1] else A0 :: [])⟩ : MemoryState) :
+      (if Nat.beq nid nid = true then [A1] else A0 :: []), []⟩ : MemoryState) :
       Except FaultKind MemoryState) = _
     rw [Nat.beq_refl]; rfl
   have s8 : evalStepV2 pr

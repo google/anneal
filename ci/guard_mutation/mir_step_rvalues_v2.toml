@@ -1208,3 +1208,71 @@ fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_unsize_raw_dyn_to_dyn_vtable"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_ptr_to_int_exposes_live_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalPtrToIntCastV2 marks an allocation exposed only when it is live"
+anchor = '''
+            let mem' :=
+              if a.live then
+                { mem with
+                  exposedAllocs := markAllocExposed aid srcMut mem.exposedAllocs }
+              else
+                mem'''
+replacement = '''
+            let mem' :=
+              if true then
+                { mem with
+                  exposedAllocs := markAllocExposed aid srcMut mem.exposedAllocs }
+              else
+                mem'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ptr_to_int_exposes_live_only"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_int_to_ptr_no_const_to_mut_upgrade"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .cast .intToPtr refuses upgrading a shared-only exposed allocation to *mut in Profile v2"
+anchor = '''
+          | .ok (.int .isize false, some (.scalar sv), locals1, mem1) =>
+            match findExposedAllocAt mem1 sv.bits.toNat with
+            | none =>
+              .ok (.ptr ⟨none, UInt64.ofNat sv.bits.toNat, .isize⟩, locals1, mem1)
+            | some (aid, off, expMut) =>
+              if Mutability.beq castMut .mut && Mutability.beq expMut .shared then
+                .error .unsupported'''
+replacement = '''
+          | .ok (.int .isize false, some (.scalar sv), locals1, mem1) =>
+            match findExposedAllocAt mem1 sv.bits.toNat with
+            | none =>
+              .ok (.ptr ⟨none, UInt64.ofNat sv.bits.toNat, .isize⟩, locals1, mem1)
+            | some (aid, off, expMut) =>
+              if false then
+                .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_int_to_ptr_no_const_to_mut_upgrade"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_ptr_expose_restores_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueTb .cast .intToPtr restores the exposed Tree Borrows tag for a matching live exposed allocation"
+anchor = '''
+          | Option.some (aid, off, _) =>
+            .ok (.ptr ⟨Option.some aid, UInt64.ofNat off, .isize⟩,
+              .ptrTag (tbLookupExposedTag aid st1.exposedTags), ls1, ts1, st1)'''
+replacement = '''
+          | Option.some (aid, off, _) =>
+            .ok (.ptr ⟨Option.some aid, UInt64.ofNat off, .isize⟩,
+              .ptrTag Option.none, ls1, ts1, st1)'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_tb_ptr_expose_restores_tag"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false

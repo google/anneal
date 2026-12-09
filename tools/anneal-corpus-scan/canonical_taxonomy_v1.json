@@ -6,8 +6,8 @@
   "lean_toolchain": "leanprover/lean4:v4.35.0",
   "total_constructs": 105,
   "status_counts": {
-    "SUPPORTED_END_TO_END": 58,
-    "FAIL_CLOSED_REFUSED": 42,
+    "SUPPORTED_END_TO_END": 59,
+    "FAIL_CLOSED_REFUSED": 41,
     "CAPTURED_ONLY_NO_SEMANTICS": 2,
     "UNMODELED_OUT_OF_SCOPE": 3
   },
@@ -20,8 +20,8 @@
   "correspondence_tier_counts": {
     "PROFILE_V1_UNIVERSAL_LOCKED": 20,
     "PROFILE_V2_CANARY_ONLY": 17,
-    "NO_CORRESPONDENCE_PROOF": 21,
-    "NOT_APPLICABLE": 47
+    "NO_CORRESPONDENCE_PROOF": 22,
+    "NOT_APPLICABLE": 46
   },
   "categories": {
     "scalars_control_flow": "Scalar primitives (bool, char, fixed/pointer ints, Ordering, OverflowPair, ()), arithmetic/bitwise/shift/comparison/cast operations, basic control flow (Goto, SwitchInt, Return, Unreachable, Assert), safe direct calls, and sysroot checked/wrapping arithmetic.",
@@ -1239,7 +1239,7 @@
     {
       "id": "cast_pointer_with_exposed_provenance",
       "mir_family": "CastKind",
-      "variant": "PointerWithExposedProvenance (usize as *const/*mut T -> IntToPtr)",
+      "variant": "PointerWithExposedProvenance (int as *const/*mut T -> IntToPtr)",
       "primary_category": "unsafe_ops",
       "secondary_categories": [],
       "status": "SUPPORTED_END_TO_END",
@@ -1248,8 +1248,8 @@
       "unsafe_class": "transmute_ptr_int_cast",
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "PROFILE_V2_CANARY_ONLY",
-      "rustc_capture_ref": "trusted/rustc-capture/src/mir_shared.rs#cast_kind",
-      "lean_semantics_ref": "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean#evalCastKindV2",
+      "rustc_capture_ref": "trusted/rustc-capture/src/mir_shared.rs#cast_kind; trusted/rustc-capture/src/ir/rvalues.rs#check_cast_types_for_mode",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean#evalRvalueV2; trusted/lean/Trusted/MirSemantics/Memory.lean#findExposedAllocAt",
       "atomic_subcodes": [],
       "source_variants": [
         "ir:CastKind::IntToPtr",
@@ -1340,19 +1340,22 @@
     {
       "id": "cast_pointer_expose_provenance",
       "mir_family": "CastKind",
-      "variant": "PointerExposeProvenance (ptr as usize)",
+      "variant": "PointerExposeProvenance (ptr as int -> PtrToInt)",
       "primary_category": "unsafe_ops",
       "secondary_categories": [],
-      "status": "FAIL_CLOSED_REFUSED",
-      "admissible_for_coverage": false,
+      "status": "SUPPORTED_END_TO_END",
+      "admissible_for_coverage": true,
       "capture_lean_mismatch": false,
       "unsafe_class": "transmute_ptr_int_cast",
       "oracle_coverage": "RUSTC_AND_MIRI",
-      "correspondence_tier": "NOT_APPLICABLE",
-      "rustc_capture_ref": "trusted/rustc-capture/src/mir_shared.rs#cast_kind",
-      "lean_semantics_ref": "none",
+      "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
+      "rustc_capture_ref": "trusted/rustc-capture/src/mir_shared.rs#cast_kind; trusted/rustc-capture/src/ir/rvalues.rs#check_cast_types_for_mode",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean#evalPtrToIntCastV2,evalRvalueV2; trusted/lean/Trusted/MirSemantics/Memory.lean#markAllocExposed",
       "atomic_subcodes": [],
-      "source_variants": []
+      "source_variants": [
+        "ir:CastKind::PtrToInt",
+        "lean:CastKind::ptrToInt"
+      ]
     },
     {
       "id": "cast_float_fnptr_coercions_subtype",
@@ -2591,11 +2594,11 @@
     "exempt_variants_rationale": {
       "ir:Rvalue::Binary": "Dispatcher container wrapping gated ir:BinOp enum (all 26 BinOp variants individually mapped).",
       "ir:Rvalue::Unary": "Dispatcher container wrapping gated ir:UnOp enum (all 3 UnOp variants individually mapped).",
-      "ir:Rvalue::Cast": "Dispatcher container wrapping gated ir:CastKind enum (all 7 CastKind variants individually mapped).",
+      "ir:Rvalue::Cast": "Dispatcher container wrapping gated ir:CastKind enum (all 8 CastKind variants individually mapped).",
       "ir:Terminator::CoreCall": "Dispatcher container wrapping gated ir:CoreCallOp enum (all 136 CoreCallOp variants individually mapped).",
       "lean:Rvalue::binaryOp": "Dispatcher container wrapping gated lean:BinOp inductive (all 26 BinOp constructors individually mapped).",
       "lean:Rvalue::unaryOp": "Dispatcher container wrapping gated lean:UnOp inductive (all 3 UnOp constructors individually mapped).",
-      "lean:Rvalue::cast": "Dispatcher container wrapping gated lean:CastKind inductive (all 7 CastKind constructors individually mapped).",
+      "lean:Rvalue::cast": "Dispatcher container wrapping gated lean:CastKind inductive (all 8 CastKind constructors individually mapped).",
       "lean:TerminatorKind::coreCall": "Dispatcher container wrapping gated lean:CoreCallOp inductive (all 136 CoreCallOp constructors individually mapped).",
       "lean:CastKind::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
       "lean:Rvalue::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
@@ -2604,7 +2607,7 @@
     },
     "enum_counts": {
       "ir:BinOp": 26,
-      "ir:CastKind": 7,
+      "ir:CastKind": 8,
       "ir:CoreCallOp": 136,
       "ir:Rvalue": 19,
       "ir:Statement": 7,
@@ -2613,7 +2616,7 @@
       "ir:Ty": 28,
       "ir:UnOp": 3,
       "lean:BinOp": 26,
-      "lean:CastKind": 7,
+      "lean:CastKind": 8,
       "lean:CoreCallOp": 136,
       "lean:MirTy": 28,
       "lean:Rvalue": 20,
@@ -2622,8 +2625,8 @@
       "lean:TerminatorKind": 14,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 491,
-    "mapped_to_construct_count": 479,
+    "gated_variant_count": 493,
+    "mapped_to_construct_count": 481,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -2657,6 +2660,7 @@
     "ir:CastKind::BoxAsRef": "cast_box_as_ref",
     "ir:CastKind::IntToInt": "cast_int_to_int",
     "ir:CastKind::IntToPtr": "cast_pointer_with_exposed_provenance",
+    "ir:CastKind::PtrToInt": "cast_pointer_expose_provenance",
     "ir:CastKind::PtrToPtr": "cast_ptr_to_ptr",
     "ir:CastKind::Transmute": "cast_transmute_int_float_bits_v2",
     "ir:CastKind::Unsize": "cast_unsize_array_to_slice",
@@ -2901,6 +2905,7 @@
     "lean:CastKind::boxAsRef": "cast_box_as_ref",
     "lean:CastKind::intToInt": "cast_int_to_int",
     "lean:CastKind::intToPtr": "cast_pointer_with_exposed_provenance",
+    "lean:CastKind::ptrToInt": "cast_pointer_expose_provenance",
     "lean:CastKind::ptrToPtr": "cast_ptr_to_ptr",
     "lean:CastKind::transmute": "cast_transmute_int_float_bits_v2",
     "lean:CastKind::unsize": "cast_unsize_array_to_slice",

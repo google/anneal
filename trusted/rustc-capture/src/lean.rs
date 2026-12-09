@@ -495,6 +495,7 @@ fn cast_kind(kind: CastKind) -> &'static str {
         CastKind::IntToInt => "intToInt",
         CastKind::PtrToPtr => "ptrToPtr",
         CastKind::IntToPtr => "intToPtr",
+        CastKind::PtrToInt => "ptrToInt",
         CastKind::Unsize => "unsize",
         CastKind::BoxAsRawPtr => unreachable!("refused by ir::check_cast_types"),
         CastKind::BoxAsRef => "boxAsRef",

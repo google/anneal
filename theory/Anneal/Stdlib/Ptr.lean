@@ -507,10 +507,10 @@ private theorem extractReturnMemoryV2_of_allocations_eq {cm : CallerMemory}
     fun _ ha => mem_allocIdsOf (hEq ▸ ha)
   rw [extractReturnMemoryV2_of_sub locals hSub]
   cases mem with
-  | mk nid allocs =>
+  | mk nid allocs exp =>
     dsimp only at hEq
     subst hEq
-    have hApp := extractCallerMemory_append (cm := cm) (n := nid) [] hCM
+    have hApp := extractCallerMemory_append (cm := cm) (n := nid) (exp := exp) [] hCM
     rw [List.append_nil] at hApp
     exact hApp
 
