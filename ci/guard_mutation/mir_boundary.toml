@@ -594,3 +594,58 @@ replacement = """
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_body_dyn_trait_ids_admitted"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_program_has_unsafe_call_detects_call"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "programHasUnsafeCallV2 detects intra-crate calls targeting unsafe fn callees"
+anchor = """
+noncomputable def programHasUnsafeCallV2 (p : Program) : Bool :=
+  bodiesCallUnsafeV2 p p.bodies"""
+replacement = """
+noncomputable def programHasUnsafeCallV2 (_p : Program) : Bool :=
+  false"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_program_has_unsafe_call_detects_call"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_unsafe_call_discharges_safety_pre"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "ProgramVerifiedV2 enforces CallSiteSafetyV2 when a program calls an intra-crate unsafe fn callee"
+anchor = """
+    ∀ q : Query,
+      ValidEntryArgsV2 body q →
+      (body.isUnsafe = true → specs.safety body.identity q) →
+      CallSiteSafetyV2 (entryProgForBody p defId) specs.safety q"""
+replacement = """
+    ∀ q : Query,
+      ValidEntryArgsV2 body q →
+      (body.isUnsafe = true → specs.safety body.identity q) →
+      True"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_unsafe_call_discharges_safety_pre"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_unsafe_call_discharges_safety_pre"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "CallSiteSafetyTbWith enforces callee safetyFn at every Profile v3 frame push to an unsafe fn callee"
+anchor = """
+        match extractImmediateArgs
+            ((calleeTb.frame.locals.drop 1).take calleeBody.argumentCount) with
+        | some argVals =>
+          safetyFn calleeBody.identity
+            { args := argVals, callerMem := ⟨s'.mem.allocations⟩ }
+        | none => False"""
+replacement = """
+        match extractImmediateArgs
+            ((calleeTb.frame.locals.drop 1).take calleeBody.argumentCount) with
+        | some _ => True
+        | none => False"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_unsafe_call_discharges_safety_pre"
+needs_wf_helper = false

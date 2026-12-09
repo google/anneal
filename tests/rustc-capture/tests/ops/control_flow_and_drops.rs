@@ -1825,3 +1825,38 @@ fn unreachable_unchecked_lowers_to_unreachable_under_either_panic_strategy() {
     );
     assert!(lean.contains("TerminatorKind.unsupported"), "{lean}");
 }
+
+#[test]
+fn captures_intra_crate_unsafe_fn_callee_as_profile_v2() {
+    let source = br#"
+pub unsafe fn unsafe_helper(x: u32) -> u32 {
+    x.wrapping_add(1)
+}
+
+pub fn call_unsafe_helper(x: u32) -> u32 {
+    unsafe { unsafe_helper(x) }
+}
+"#;
+    let cap = Capture::new(source);
+    let out = cap.command().arg("--select=call_unsafe_helper").output().unwrap();
+    assert!(
+        out.status.success(),
+        "capture of intra-crate unsafe fn callee should succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert!(
+        bodies.iter().any(|b| {
+            b["identity"].as_str().is_some_and(|s| s.ends_with("unsafe_helper"))
+                && b["is_unsafe"] == true
+        }),
+        "expected captured callee body with is_unsafe=true: {bodies:?}"
+    );
+    let lean = cap.lean_source();
+    assert!(lean.contains("mirProfileVersion := 2"), "{lean}");
+    assert!(lean.contains("isUnsafe := true"), "{lean}");
+    assert!(lean.contains("TerminatorKind.call\n"), "{lean}");
+}

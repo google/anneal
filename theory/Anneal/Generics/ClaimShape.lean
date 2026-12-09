@@ -154,7 +154,7 @@ theorem programVerifiedV2_of_wf
     (hWf : ProgramWfV2 p)
     (hBodies : ∀ (defId : DefId) (body : Body),
       Trusted.MirSemantics.getElem? p.bodies defId = some body →
-      BodyVerifiedV2 p defId body (specs.safety body.identity))
+      BodyVerifiedWithCallSafetyV2 p defId body specs)
     (hProp : specs.property p) :
     ProgramVerifiedV2 p specs :=
   ⟨hWf.1, hWf.2.1, hWf.2.2.1, hWf.2.2.2.1, hWf.2.2.2.2, hBodies, hProp⟩

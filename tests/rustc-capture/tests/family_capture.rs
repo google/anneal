@@ -2562,22 +2562,25 @@ theorem check_size_of_oversize_array_rejected :
   cases hSize
 
 -- Counterexample check: callee hypothesis requires
--- `bodyCallAdmittedV2 calleeBody = true`, rejecting `isUnsafe := true` callees.
-theorem check_unsafe_callee_rejected :
-    let unsafeCallee : Trusted.MirAst.Body := {
+-- `bodyCallAdmittedV2 calleeBody = true`, rejecting `isExternal := true`
+-- callees. An `isUnsafe := true` callee passes `bodyCallAdmittedV2` (with
+-- call-site `SpecsV2.safety` discharge enforced at the program/envelope
+-- boundary); family lowering still refuses `unsafe fn` callees itself.
+theorem check_external_callee_rejected :
+    let externalCallee : Trusted.MirAst.Body := {
       argumentCount := 0,
-      isUnsafe := true,
+      isUnsafe := false,
       locals := [.int .i32 false],
       basicBlocks := [{ statements := [], terminator := .return_, cleanup := false }],
       identity := "rust-path-v1::safe_helper",
-      isExternal := false,
+      isExternal := true,
       abi := .rust
     }
     let prog : Trusted.MirAst.Program := {
       scope := .unit,
       pointerWidthBits := 64,
       mirProfileVersion := 2,
-      bodies := [bodyOf_call_helper genArgs_call_helper_u32, unsafeCallee],
+      bodies := [bodyOf_call_helper genArgs_call_helper_u32, externalCallee],
       entryDefId := 0
     }
     ¬ hyp_call_helper prog genArgs_call_helper_u32 := by

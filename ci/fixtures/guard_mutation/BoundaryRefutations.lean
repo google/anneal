@@ -1325,4 +1325,224 @@ theorem refute_boundary_v2_body_dyn_trait_ids_admitted :
     BodyStaticAdmittedV2 missingTidMetaProg missingTidMetaBody = false :=
   ⟨fun hVer => Bool.noConfusion hVer.2.1, rfl, rfl⟩
 
+/-- Safe caller calling a UB-free `unsafe fn` callee with argument `0u8`. -/
+private noncomputable def unsafeCalleeSafetyCaller : Body := {
+  argumentCount := 0
+  isUnsafe := false
+  locals := [.int .i8 false]
+  basicBlocks := [
+    { statements := []
+      terminator := .call 1
+        [.constant ⟨.int .i8 false, .scalar (BitVec.ofNat 128 0)⟩]
+        { localId := 0, projection := [] } (some 1) .continue_ },
+    { statements := [], terminator := .return_ }]
+  identity := "guard_mutation::unsafe_call_safety_caller"
+}
+
+/-- UB-free `unsafe fn` callee returning its `u8` parameter unchanged. -/
+private noncomputable def unsafeCalleeSafetyCallee : Body := {
+  argumentCount := 1
+  isUnsafe := true
+  locals := [.int .i8 false, .int .i8 false]
+  basicBlocks := [{
+    statements := [
+      .assign { localId := 0, projection := [] }
+        (.use (.copy { localId := 1, projection := [] }))
+    ]
+    terminator := .return_
+  }]
+  identity := "guard_mutation::unsafe_call_safety_callee"
+}
+
+private noncomputable def progCallUnsafeSafetyV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  entryDefId := 0
+  bodies := [unsafeCalleeSafetyCaller, unsafeCalleeSafetyCallee]
+}
+
+private noncomputable def progCallUnsafeSafetyTb : Program := {
+  progCallUnsafeSafetyV2 with mirProfileVersion := 3
+}
+
+/-- Strict callee safety precondition requiring argument `1u8` (violated when
+`unsafeCalleeSafetyCaller` passes `0u8`, even though the callee executes zero
+modeled UB). -/
+private noncomputable def strictUnsafeCalleeSafety : String → Query → Prop :=
+  fun id q =>
+    if id == "guard_mutation::unsafe_call_safety_callee" then
+      q.args = [.scalar ⟨.i8, false, BitVec.ofNat 128 1⟩]
+    else True
+
+/-- Guard `boundary_v2_program_has_unsafe_call_detects_call`:
+`programHasUnsafeCallV2` returns `true` for a program with an intra-crate call
+to an `unsafe fn` callee. -/
+theorem refute_boundary_v2_program_has_unsafe_call_detects_call :
+    programHasUnsafeCallV2 progCallUnsafeSafetyV2 = true :=
+  rfl
+
+/-- Guard `boundary_v2_unsafe_call_discharges_safety_pre`: even when an
+`unsafe fn` callee executes zero modeled UB, `ProgramVerifiedV2` refutes a
+caller whose call site violates the callee's `SpecsV2.safety` precondition. -/
+theorem refute_boundary_v2_unsafe_call_discharges_safety_pre :
+    ¬ ProgramVerifiedV2 progCallUnsafeSafetyV2
+        { safety := strictUnsafeCalleeSafety, property := fun _ => True } := by
+  intro hProg
+  have hB0 := hProg.2.2.2.2.2.1 0 unsafeCalleeSafetyCaller rfl
+  have hCall : CallSiteSafetyV2 (entryProgForBody progCallUnsafeSafetyV2 0)
+      strictUnsafeCalleeSafety { args := [], callerMem := ⟨[]⟩ } :=
+    hB0.2 { args := [], callerMem := ⟨[]⟩ }
+      ⟨rfl, rfl, rfl, rfl, rfl⟩ (fun hU => Bool.noConfusion hU)
+  let s₀ : State := {
+    frames := [{ defId := 0, blockIdx := 0, stmtIdx := 0, locals := [.immediate none] }]
+    callerMem := ⟨[]⟩
+    mem := entryMemory
+  }
+  let calleeFrame : FrameState := {
+    defId := 1
+    blockIdx := 0
+    stmtIdx := 0
+    locals := [
+      .immediate none,
+      .immediate (some (.scalar ⟨.i8, false, BitVec.ofNat 128 0⟩))
+    ]
+    retDst? := some { localId := 0, projection := [] }
+    retTarget? := some 1
+  }
+  let s₁ : State := {
+    frames := [calleeFrame, { defId := 0, blockIdx := 0, stmtIdx := 0, locals := [.immediate none] }]
+    callerMem := ⟨[]⟩
+    mem := entryMemory
+  }
+  have hSafe := hCall s₀ s₀ s₁ rfl (ReachesV2.refl s₀) ⟨0, rfl, rfl⟩ rfl
+    calleeFrame [{ defId := 0, blockIdx := 0, stmtIdx := 0, locals := [.immediate none] }]
+    rfl unsafeCalleeSafetyCallee rfl rfl
+  cases hSafe
+
+/-- Guard `boundary_tb_unsafe_call_discharges_safety_pre`: Profile v3 Tree
+Borrows (`CallSiteSafetyTbWith`) refutes a caller whose call site violates the
+`unsafe fn` callee's `safetyFn` precondition. -/
+theorem refute_boundary_tb_unsafe_call_discharges_safety_pre :
+    ¬ CallSiteSafetyTbWith progCallUnsafeSafetyTb { bodyMeta := [] }
+        strictUnsafeCalleeSafety { args := [], callerMem := ⟨[]⟩ } := by
+  intro hCall
+  cases hS0 : initStateTbWith progCallUnsafeSafetyTb { bodyMeta := [] }
+      { args := [], callerMem := ⟨[]⟩ } with
+  | error _ => cases hS0
+  | ok s₀ =>
+    cases hStep : evalStepTbWith progCallUnsafeSafetyTb { bodyMeta := [] } 0 s₀ with
+    | done _ =>
+      have hStepOk :
+          (match initStateTbWith progCallUnsafeSafetyTb { bodyMeta := [] }
+              { args := [], callerMem := ⟨[]⟩ } with
+           | .ok s =>
+             match evalStepTbWith progCallUnsafeSafetyTb { bodyMeta := [] } 0 s with
+             | .step _ => true
+             | _ => false
+           | .error _ => false) = true := rfl
+      rw [hS0] at hStepOk; dsimp only at hStepOk
+      rw [hStep] at hStepOk
+      cases hStepOk
+    | fault _ =>
+      have hStepOk :
+          (match initStateTbWith progCallUnsafeSafetyTb { bodyMeta := [] }
+              { args := [], callerMem := ⟨[]⟩ } with
+           | .ok s =>
+             match evalStepTbWith progCallUnsafeSafetyTb { bodyMeta := [] } 0 s with
+             | .step _ => true
+             | _ => false
+           | .error _ => false) = true := rfl
+      rw [hS0] at hStepOk; dsimp only at hStepOk
+      rw [hStep] at hStepOk
+      cases hStepOk
+    | step s₁ =>
+      cases hFrames : s₁.frames with
+      | nil =>
+        have hNonEmpty :
+            (match initStateTbWith progCallUnsafeSafetyTb { bodyMeta := [] }
+                { args := [], callerMem := ⟨[]⟩ } with
+             | .ok s =>
+               match evalStepTbWith progCallUnsafeSafetyTb { bodyMeta := [] } 0 s with
+               | .step s' => !s'.frames.isEmpty
+               | _ => false
+             | .error _ => false) = true := rfl
+        rw [hS0] at hNonEmpty; dsimp only at hNonEmpty
+        rw [hStep] at hNonEmpty; dsimp only at hNonEmpty
+        rw [hFrames] at hNonEmpty
+        cases hNonEmpty
+      | cons calleeTb rest =>
+        have hLen : Nat.blt s₀.frames.length s₁.frames.length = true := by
+          have h :
+              (match initStateTbWith progCallUnsafeSafetyTb { bodyMeta := [] }
+                  { args := [], callerMem := ⟨[]⟩ } with
+               | .ok s =>
+                 match evalStepTbWith progCallUnsafeSafetyTb { bodyMeta := [] } 0 s with
+                 | .step s' => Nat.blt s.frames.length s'.frames.length
+                 | _ => false
+               | .error _ => false) = true := rfl
+          rw [hS0] at h; dsimp only at h
+          rw [hStep] at h; dsimp only at h
+          exact h
+        have hDef : Trusted.MirSemantics.getElem? progCallUnsafeSafetyTb.bodies
+            calleeTb.frame.defId = some unsafeCalleeSafetyCallee := by
+          have h :
+              (match initStateTbWith progCallUnsafeSafetyTb { bodyMeta := [] }
+                  { args := [], callerMem := ⟨[]⟩ } with
+               | .ok s =>
+                 match evalStepTbWith progCallUnsafeSafetyTb { bodyMeta := [] } 0 s with
+                 | .step s' =>
+                   match s'.frames with
+                   | f :: _ => Nat.beq f.frame.defId 1
+                   | [] => false
+                 | _ => false
+               | .error _ => false) = true := rfl
+          rw [hS0] at h; dsimp only at h
+          rw [hStep] at h; dsimp only at h
+          rw [hFrames] at h; dsimp only at h
+          have hEq1 : calleeTb.frame.defId = 1 := Nat.eq_of_beq_eq_true h
+          rw [hEq1]
+          rfl
+        have hSafe := hCall s₀ s₀ s₁ hS0 (ReachesTbWith.refl s₀)
+          ⟨0, rfl, hStep⟩ hLen calleeTb rest hFrames unsafeCalleeSafetyCallee hDef rfl
+        have hArgs :
+            extractImmediateArgs
+              ((calleeTb.frame.locals.drop 1).take unsafeCalleeSafetyCallee.argumentCount) =
+            some [.scalar ⟨.i8, false, BitVec.ofNat 128 0⟩] := by
+          cases hExt : extractImmediateArgs
+              ((calleeTb.frame.locals.drop 1).take unsafeCalleeSafetyCallee.argumentCount) with
+          | none =>
+            rw [hExt] at hSafe
+            cases hSafe
+          | some vs =>
+            have hCheck :
+                (match initStateTbWith progCallUnsafeSafetyTb { bodyMeta := [] }
+                    { args := [], callerMem := ⟨[]⟩ } with
+                 | .ok s =>
+                   match evalStepTbWith progCallUnsafeSafetyTb { bodyMeta := [] } 0 s with
+                   | .step s' =>
+                     match s'.frames with
+                     | f :: _ =>
+                       match extractImmediateArgs ((f.frame.locals.drop 1).take 1) with
+                       | some [.scalar ⟨.i8, false, v⟩] => v == BitVec.ofNat 128 0
+                       | _ => false
+                     | [] => false
+                   | _ => false
+                 | .error _ => false) = true := rfl
+            rw [hS0] at hCheck; dsimp only at hCheck
+            rw [hStep] at hCheck; dsimp only at hCheck
+            rw [hFrames] at hCheck; dsimp only at hCheck
+            change (match extractImmediateArgs
+                      ((calleeTb.frame.locals.drop 1).take unsafeCalleeSafetyCallee.argumentCount) with
+                    | some [.scalar ⟨.i8, false, v⟩] => v == BitVec.ofNat 128 0
+                    | _ => false) = true at hCheck
+            rw [hExt] at hCheck
+            match vs, hCheck with
+            | [.scalar ⟨.i8, false, v⟩], hV =>
+              have hEqV : v = BitVec.ofNat 128 0 := eq_of_beq hV
+              rw [hEqV]
+        rw [hArgs] at hSafe
+        dsimp only [strictUnsafeCalleeSafety] at hSafe
+        cases hSafe
+
 end GuardMutation

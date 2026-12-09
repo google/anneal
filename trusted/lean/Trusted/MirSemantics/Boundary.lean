@@ -835,8 +835,110 @@ structure CrateV2 where
   program : Program
   specs : SpecsV2 := ⟨fun _ _ => True, fun _ => True⟩
 
+/-- Return `true` when any vtable method in `ms` targets an `unsafe` body in
+`p`. -/
+noncomputable def vtableMethodsCallUnsafe (p : Program) :
+    List VTableMethodEntry → Bool
+  | [] => false
+  | m :: rest =>
+    (match getElem? p.bodies m.callee with
+     | some b => b.isUnsafe
+     | none => false) || vtableMethodsCallUnsafe p rest
+
+/-- Return `true` when any vtable descriptor in `vts` contains a method
+targeting an `unsafe` body in `p`. -/
+noncomputable def vtablesCallUnsafe (p : Program) : List VTableDesc → Bool
+  | [] => false
+  | vt :: rest =>
+    vtableMethodsCallUnsafe p vt.methods || vtablesCallUnsafe p rest
+
+/-- Return `true` when terminator `term` can invoke an intra-crate `unsafe fn`
+body in `p`. -/
+noncomputable def terminatorCallsUnsafeV2 (p : Program) : TerminatorKind → Bool
+  | .call callee _ _ _ _
+  | .callNe callee _ _ _ _
+  | .callVia _ callee _ _ _ _ =>
+    match getElem? p.bodies callee with
+    | some b => b.isUnsafe
+    | none => false
+  | .vtableCall _ _ _ _ _ _ => vtablesCallUnsafe p p.vtables
+  | _ => false
+
+/-- Return `true` when any basic block in `bbs` terminates with a call to an
+intra-crate `unsafe fn` body in `p`. -/
+noncomputable def bbsCallUnsafeV2 (p : Program) : List BasicBlock → Bool
+  | [] => false
+  | bb :: rest => terminatorCallsUnsafeV2 p bb.terminator || bbsCallUnsafeV2 p rest
+
+/-- Return `true` when any body in `bodies` contains a call to an intra-crate
+`unsafe fn` body in `p`. -/
+noncomputable def bodiesCallUnsafeV2 (p : Program) : List Body → Bool
+  | [] => false
+  | b :: rest => bbsCallUnsafeV2 p b.basicBlocks || bodiesCallUnsafeV2 p rest
+
+/-- Return `true` when `p` contains any intra-crate call terminator targeting
+an `unsafe fn` body in `p.bodies`. Reduces to `false` by `rfl` on programs
+without calls to `unsafe fn` callees. -/
+noncomputable def programHasUnsafeCallV2 (p : Program) : Bool :=
+  bodiesCallUnsafeV2 p p.bodies
+
+/-- Extract the immediate argument values from a freshly pushed callee frame's
+parameter slots (`locals[1 ..= argumentCount]`), returning `none` if any
+parameter slot is unexpectedly non-immediate or uninitialized. -/
+noncomputable def extractImmediateArgs : List LocalSlot → Option (List Val)
+  | [] => some []
+  | .immediate (some v) :: rest =>
+    match extractImmediateArgs rest with
+    | some vs => some (v :: vs)
+    | none => none
+  | _ :: _ => none
+
+/-- Call-site safety-precondition discharge obligation for Profile v2: whenever
+a reachable step `s → s'` from `(p, q)` pushes a new frame `calleeFrame` onto
+the call stack for an intra-crate `unsafe fn` body `calleeBody`, the evaluated
+call-site argument values and current memory (`⟨s'.mem.allocations⟩`) must
+satisfy `safetyFn calleeBody.identity callQ` (failing closed as `False` if
+parameter slots are unexpectedly non-immediate). -/
+noncomputable def CallSiteSafetyV2 (p : Program)
+    (safetyFn : String → Query → Prop) (q : Query) : Prop :=
+  ∀ s₀ s s' : State,
+    initStateV2 p q = .ok s₀ →
+    ReachesV2 p s₀ s →
+    StepV2 p s (.step s') →
+    Nat.blt s.frames.length s'.frames.length = true →
+    ∀ calleeFrame rest,
+      s'.frames = calleeFrame :: rest →
+      ∀ calleeBody,
+        getElem? p.bodies calleeFrame.defId = some calleeBody →
+        calleeBody.isUnsafe = true →
+        match extractImmediateArgs
+            ((calleeFrame.locals.drop 1).take calleeBody.argumentCount) with
+        | some argVals =>
+          safetyFn calleeBody.identity
+            { args := argVals, callerMem := ⟨s'.mem.allocations⟩ }
+        | none => False
+
+/-- Per-body Profile v2 verification obligation including call-site
+`specs.safety` discharge whenever `p` contains any intra-crate call to an
+`unsafe fn` (`programHasUnsafeCallV2 p = true`). Reduces definitionally (`rfl`)
+to `BodyVerifiedV2 p defId body (specs.safety body.identity)` on programs with
+no calls to `unsafe fn` callees (where `CallSiteSafetyV2` holds vacuously). -/
+@[reducible] noncomputable def BodyVerifiedWithCallSafetyV2 (p : Program)
+    (defId : DefId) (body : Body) (specs : SpecsV2) : Prop :=
+  match programHasUnsafeCallV2 p with
+  | false => BodyVerifiedV2 p defId body (specs.safety body.identity)
+  | true =>
+    BodyVerifiedV2 p defId body (specs.safety body.identity) ∧
+    ∀ q : Query,
+      ValidEntryArgsV2 body q →
+      (body.isUnsafe = true → specs.safety body.identity q) →
+      CallSiteSafetyV2 (entryProgForBody p defId) specs.safety q
+
 /-- Profile v2 program-wide verification judgment for `p`
-(`mirProfileVersion = 2`) and `specs : SpecsV2`. -/
+(`mirProfileVersion = 2`) and `specs : SpecsV2`. When `p` calls an intra-crate
+`unsafe fn` callee (`programHasUnsafeCallV2 p = true`), every verified body
+must additionally discharge the callee's `specs.safety` precondition at every
+reachable call site (`CallSiteSafetyV2`). -/
 noncomputable def ProgramVerifiedV2 (p : Program) (specs : SpecsV2) : Prop :=
   Nat.beq p.pointerWidthBits 64 = true ∧
   Nat.beq p.mirProfileVersion 2 = true ∧
@@ -845,7 +947,7 @@ noncomputable def ProgramVerifiedV2 (p : Program) (specs : SpecsV2) : Prop :=
   bodiesHaveUniqueIdentities p.bodies = true ∧
   (∀ (defId : DefId) (body : Body),
     getElem? p.bodies defId = some body →
-    BodyVerifiedV2 p defId body (specs.safety body.identity)) ∧
+    BodyVerifiedWithCallSafetyV2 p defId body specs) ∧
   specs.property p
 
 /-- Profile v2 top-level one-argument verification obligation for a whole-crate
@@ -1039,6 +1141,30 @@ noncomputable def ValidEntryArgsTbWith (entryMeta : TbTypeMeta)
 /-- Zero-meta entry domain predicate used by `MirProfileV3Tb`. -/
 noncomputable def ValidEntryArgsTb (body : Body) (q : Query) : Prop :=
   ValidEntryArgsTbWith { localFacts := [] } body q
+
+/-- Call-site safety-precondition discharge obligation for Profile v3 Tree
+Borrows (`MirProfileV3Tb`): whenever a reachable step `s → s'` from `(p, q)`
+pushes a new frame `calleeTb` for an intra-crate `unsafe fn` body `calleeBody`,
+the evaluated call-site arguments and current memory (`⟨s'.mem.allocations⟩`)
+must satisfy `safetyFn calleeBody.identity callQ`. -/
+noncomputable def CallSiteSafetyTbWith (p : Program) (progMeta : TbProgramMeta)
+    (safetyFn : String → Query → Prop) (q : Query) : Prop :=
+  ∀ s₀ s s' : StateTb,
+    initStateTbWith p progMeta q = .ok s₀ →
+    ReachesTbWith p progMeta s₀ s →
+    StepTbWith p progMeta s (.step s') →
+    Nat.blt s.frames.length s'.frames.length = true →
+    ∀ calleeTb rest,
+      s'.frames = calleeTb :: rest →
+      ∀ calleeBody,
+        getElem? p.bodies calleeTb.frame.defId = some calleeBody →
+        calleeBody.isUnsafe = true →
+        match extractImmediateArgs
+            ((calleeTb.frame.locals.drop 1).take calleeBody.argumentCount) with
+        | some argVals =>
+          safetyFn calleeBody.identity
+            { args := argVals, callerMem := ⟨s'.mem.allocations⟩ }
+        | none => False
 
 end Trusted.MirSemantics
 

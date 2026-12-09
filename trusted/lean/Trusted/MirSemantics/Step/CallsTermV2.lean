@@ -679,14 +679,16 @@ reference/raw-pointer separation, `.fakeAddressOf` discipline, and
 (`recTyWfV2`), so every frame on the stack satisfies the same static
 invariants as an entry body.
 
-The callee must also be safe (`isUnsafe = false`). An `unsafe` callee may
-assume a caller-supplied safety precondition (`Specs.safety`, see
-`Trusted.MirAst.Body`) that Profile v2 does not check at the call site, and
-that precondition can exclude behavior the model does not treat as UB (such
-as aliasing violations), so calls to `unsafe` callees fail closed. -/
+The callee may be either safe (`isUnsafe = false`) or `unsafe`
+(`isUnsafe = true`). Executing the callee's body inside the caller's run
+catches every modeled UB the callee reaches on the caller's arguments, while
+`Trusted.MirSemantics.ProgramVerifiedV2` and `Trusted.Framework.MirProfileV2`
+additionally enforce `Trusted.MirSemantics.CallSiteSafetyV2` at every reachable
+frame push to an `unsafe fn` callee so the caller must discharge the callee's
+declared `SpecsV2.safety` (or structured `VerifiedEntry.contract.safetyPre`)
+precondition on the evaluated call-site arguments and memory. -/
 noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
   !callee.isExternal &&
-    !callee.isUnsafe &&
     !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
     storageAnnotationsInBounds callee &&
@@ -1458,9 +1460,13 @@ noncomputable def tbExitFrameAndClean (st : StateTb) (frameId : Nat)
 
 /-- Static admission of a non-external callee for Tree Borrows calls
 (lifts `!bodyMixesRefsAndRawPtrsV2` while enforcing
-`!bodyMixesHeapHandleAndRawPtrTb`). -/
+`!bodyMixesHeapHandleAndRawPtrTb`). Both safe and `unsafe` intra-crate callees
+are admitted: `evalCallTb` enforces Tree Borrows retagging and protectors
+across the call, and `Trusted.Framework.MirProfileV3Tb` enforces
+`Trusted.MirSemantics.CallSiteSafetyTbWith` to discharge the callee's safety
+precondition at every reachable call site. -/
 noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
-  !callee.isExternal && !callee.isUnsafe && !callee.basicBlocks.isEmpty &&
+  !callee.isExternal && !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
     storageAnnotationsInBounds callee && discriminantTypesValidV2 callee &&
     castTypesValid callee && assertConditionTypesValid callee &&

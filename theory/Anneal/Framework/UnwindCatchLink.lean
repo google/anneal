@@ -222,7 +222,9 @@ with `MB0`'s own unbridged gap under `dedupGaps`. -/
         (fun m => TerminalOutcome.unwound m)
         (fun m => m)
     diverges         := MB0.diverges
-    faultsUB         := MB0.faultsUB }
+    faultsUB         := MB0.faultsUB
+    hasUnsafeCall    := MB0.hasUnsafeCall
+    callSafetyAt     := MB0.callSafetyAt }
 
 private theorem mem_append_left_uc {α : Type} {x : α} {ys : List α} :
     ∀ {xs : List α}, x ∈ xs → x ∈ xs ++ ys
@@ -491,9 +493,49 @@ theorem envelopeTheorem_modelWithUnwindCatch
     have ⟨defId, body, hAt, hSat⟩ := hEnv.2.2.2.1 e hE
     exact ⟨defId, body, hAt,
       bodySatisfiesEntry_modelWithUnwindCatch adapterId hSub hSat⟩
-  · intro defId body hAt
-    rw [map_caught_identities entries]
-    exact hEnv.2.2.2.2.2.2 defId body hAt
+  · have hLast := hEnv.2.2.2.2.2.2
+    have hSafetyEq :
+        entriesSafetyPre
+          (List.foldr (fun e acc => caughtVerifiedEntry e :: acc) [] entries) =
+        entriesSafetyPre entries := by
+      funext id q
+      apply propext
+      refine ⟨?_, ?_⟩
+      · intro ⟨e', hMem', hId', hPre'⟩
+        have ⟨e, hE, hEq⟩ := mem_caught_entries_inv hMem'
+        subst hEq
+        exact ⟨e, hE, hId', hPre'⟩
+      · intro ⟨e, hE, hId, hPre⟩
+        have hMemCaught : ∀ (xs : List (VerifiedEntry SigB QB RB MB_Mem)),
+            e ∈ xs →
+            caughtVerifiedEntry e ∈
+              List.foldr (fun x acc => caughtVerifiedEntry x :: acc) [] xs := by
+          intro xs hIn
+          induction xs with
+          | nil => cases hIn
+          | cons hd tl ih =>
+            cases hIn with
+            | head => exact List.Mem.head _
+            | tail _ hTl => exact List.Mem.tail _ (ih hTl)
+        exact ⟨caughtVerifiedEntry e, hMemCaught entries hE, hId, hPre⟩
+    dsimp only [modelWithUnwindCatch]
+    cases hU : MB0.hasUnsafeCall prog with
+    | false =>
+      rw [hU] at hLast
+      intro defId body hAt
+      rw [map_caught_identities entries]
+      exact hLast defId body hAt
+    | true =>
+      rw [hU] at hLast
+      refine ⟨?_, ?_⟩
+      · intro defId body hAt
+        rw [map_caught_identities entries]
+        exact hLast.1 defId body hAt
+      · intro e' hMem' defId body hAt hId q hDom hSafe
+        have ⟨e, hE, hEq⟩ := mem_caught_entries_inv hMem'
+        subst hEq
+        rw [hSafetyEq]
+        exact hLast.2 e hE defId body hAt hId q hDom hSafe
 
 /-- Direct identity, disjointness, grade-disclosure, and claim-shape licensing
 guards on the unwrapped base convention `base` and original callee model `MB0`

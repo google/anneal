@@ -713,9 +713,18 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
       dsimp only [MirProfileV2, mkMirExecutionModel, MirBodyAdmittedV2] at hM
       rw [hNotExt] at hM
       exact hM
-    refine ⟨hGet, hBodyAdm, ?_⟩
-    intro q hArgs hSafe
-    exact (hBodies defId body hGet).2.2 q hArgs hSafe
+    have hB := (hBodies defId body hGet).2.2
+    dsimp only [MirProfileV2, mkMirExecutionModel, BodyVerifiedWithCallSafetyV2] at hB
+    dsimp only [BodyVerifiedWithCallSafetyV2]
+    cases hU : programHasUnsafeCallV2 p with
+    | false =>
+      rw [hU] at hB
+      refine ⟨hGet, hBodyAdm, ?_⟩
+      intro q hArgs hSafe
+      exact hB q hArgs hSafe
+    | true =>
+      rw [hU] at hB
+      exact ⟨⟨hGet, hBodyAdm, hB.1⟩, hB.2⟩
   · intro hProg
     have hPtr := hProg.1
     have hProf := hProg.2.1
@@ -725,11 +734,24 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
     have hUniq := hProg.2.2.2.2.1
     have hBodies := hProg.2.2.2.2.2.1
     have hProp := hProg.2.2.2.2.2.2
+    have hBodyVerOf : ∀ defId body,
+        Trusted.MirSemantics.getElem? p.bodies defId = some body →
+        BodyVerifiedV2 p defId body (specs.safety body.identity) := by
+      intro defId body hGet
+      have hB := hBodies defId body hGet
+      dsimp only [BodyVerifiedWithCallSafetyV2] at hB
+      cases hU : programHasUnsafeCallV2 p with
+      | false =>
+        rw [hU] at hB
+        exact hB
+      | true =>
+        rw [hU] at hB
+        exact hB.1
     have hNotExtOf : ∀ defId body,
         Trusted.MirSemantics.getElem? p.bodies defId = some body →
         body.isExternal = false := by
       intro defId body hGet
-      have hSta := (hBodies defId body hGet).2.1
+      have hSta := (hBodyVerOf defId body hGet).2.1
       unfold BodyStaticAdmittedV2 at hSta
       cases hExt : body.isExternal
       · rfl
@@ -745,7 +767,7 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
              (fun defId body hGet => by
                dsimp only [MirProfileV2, mkMirExecutionModel, MirBodyAdmittedV2]
                rw [hNotExtOf defId body hGet]
-               exact (hBodies defId body hGet).2.1),
+               exact (hBodyVerOf defId body hGet).2.1),
              hUniq, hScope, ⟨rfl, hUnbridged⟩, ?_, hModelGaps⟩,
             hRaw, List.Mem.head _, ?_, hProp⟩
     · intro cs hMem
@@ -755,8 +777,16 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
     · intro defId body hGet
       refine ⟨hNotExtOf defId body hGet,
         hBodyGaps defId body hGet (hNotExtOf defId body hGet), ?_⟩
-      intro q hDom hSafe
-      exact (hBodies defId body hGet).2.2 q hDom hSafe
+      have hB := hBodies defId body hGet
+      dsimp only [BodyVerifiedWithCallSafetyV2] at hB
+      dsimp only [MirProfileV2, mkMirExecutionModel]
+      cases hU : programHasUnsafeCallV2 p with
+      | false =>
+        rw [hU] at hB
+        exact hB.2.2
+      | true =>
+        rw [hU] at hB
+        exact ⟨hB.1.2.2, hB.2⟩
 
 theorem profileV2_unbridged_mem (p : Program) :
     DisclosedGap.unbridgedSemantics "mir_profile_v2" ∈

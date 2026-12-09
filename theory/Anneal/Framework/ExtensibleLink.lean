@@ -2073,6 +2073,11 @@ structure EnvelopeModelRefines {Prog Body Sig Query Ret Mem : Type}
     .assumedExternalCallee id ∈ coreGaps
   panicAbs_sub : ∀ pid, .panicRuntimeAbstraction pid ∈ coreGaps →
     .panicRuntimeAbstraction pid ∈ extGaps
+  hasUnsafeCall_eq :
+    M_core.hasUnsafeCall prog = M_ext.hasUnsafeCall prog
+  callSafetyAt_imp : ∀ defId safetyFn q,
+    M_ext.callSafetyAt (M_ext.execForBody prog defId) safetyFn q →
+    M_core.callSafetyAt (M_core.execForBody prog defId) safetyFn q
 
 private theorem hasPanicRuntimeAbstractionGap_of_mem_local {pid : String} :
     ∀ {gaps : List DisclosedGap},
@@ -2217,10 +2222,29 @@ theorem graduate_envelope_zero_rewrite {Prog Body Sig Query Ret Mem : Type}
           hRef.faults_imp defId q hQ.2.2.2⟩
         rw [hCont.bodyIsUnsafe_eq body]
         exact hQ.2.1
-  · intro defId body hAtC
-    rw [hCont.bodyIdentity_eq body]
-    rw [hRef.bodyAt_eq defId] at hAtC
-    exact hEnv.2.2.2.2.2.2 defId body hAtC
+  · have hLast := hEnv.2.2.2.2.2.2
+    rw [hRef.hasUnsafeCall_eq]
+    cases hU : M_ext.hasUnsafeCall prog with
+    | false =>
+      rw [hU] at hLast
+      intro defId body hAtC
+      rw [hCont.bodyIdentity_eq body]
+      rw [hRef.bodyAt_eq defId] at hAtC
+      exact hLast defId body hAtC
+    | true =>
+      rw [hU] at hLast
+      refine ⟨?_, ?_⟩
+      · intro defId body hAtC
+        rw [hCont.bodyIdentity_eq body]
+        rw [hRef.bodyAt_eq defId] at hAtC
+        exact hLast.1 defId body hAtC
+      · intro e hMem defId body hAtC hIdC q hDomC hSafeC
+        rw [hRef.bodyAt_eq defId] at hAtC
+        rw [hCont.bodyIdentity_eq body] at hIdC
+        rw [hCont.bodyIsUnsafe_eq body] at hSafeC
+        exact hRef.callSafetyAt_imp defId (entriesSafetyPre entries) q
+          (hLast.2 e hMem defId body hAtC hIdC q
+            ((hCont.entryDom_iff body q).1 hDomC) hSafeC)
 
 end Anneal.Framework.ExtensibleLink
 

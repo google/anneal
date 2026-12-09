@@ -526,3 +526,5 @@ mod static_closure_probes;
 mod transmute_probes;
 #[path = "differential_oracle/unreachable_unchecked_probes.rs"]
 mod unreachable_unchecked_probes;
+#[path = "differential_oracle/unsafe_callee_probes.rs"]
+mod unsafe_callee_probes;

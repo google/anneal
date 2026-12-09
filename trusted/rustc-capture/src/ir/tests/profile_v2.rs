@@ -2032,3 +2032,79 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
         );
     }
 }
+
+/// A `Call` to an `unsafe fn` callee selects Profile v2 even when every body
+/// is otherwise within Profile v1: Profile v1 (`callsAdmitted`) refuses the
+/// call, while Profile v2 (`bodyCallAdmittedV2` + `CallSiteSafetyV2`) and
+/// Profile v3 (`bodyCallAdmittedTb` + `CallSiteSafetyTbWith`) admit it.
+#[test]
+fn call_to_unsafe_callee_selects_profile_v2() {
+    let u64_ty = Ty::Int(IntTy {
+        width: IntWidth::I64,
+        signed: false,
+    });
+    let callee = |is_unsafe: bool| {
+        Body::try_new(
+            1,
+            is_unsafe,
+            vec![u64_ty.clone(), u64_ty.clone()],
+            vec![Block {
+                statements: vec![Statement::Assign {
+                    local: 0,
+                    value: Rvalue::Use {
+                        operand: Operand::Copy { local: 1 },
+                        with_retag: false,
+                    },
+                }],
+                terminator: Terminator::Ret,
+            }],
+            "rust-path-v1::callee".into(),
+        )
+        .unwrap()
+    };
+    let caller = Body::try_new(
+        1,
+        false,
+        vec![u64_ty.clone(), u64_ty.clone()],
+        vec![
+            Block {
+                statements: vec![],
+                terminator: Terminator::Call {
+                    callee: 0,
+                    args: vec![Operand::Copy { local: 1 }],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+            },
+            Block {
+                statements: vec![],
+                terminator: Terminator::Ret,
+            },
+        ],
+        "rust-path-v1::caller".into(),
+    )
+    .unwrap();
+    assert_eq!(caller.profile_v2_trigger(), None);
+    assert_eq!(callee(true).profile_v2_trigger(), None);
+
+    let scope = || Scope::Crate { excluded_traits: BTreeSet::new() };
+    let safe = Program::try_new(scope(), vec![callee(false), caller.clone()]).unwrap();
+    assert_eq!(safe.mir_profile_version(), 1);
+    let unsafe_callee = Program::try_new(scope(), vec![callee(true), caller.clone()]).unwrap();
+    assert_eq!(unsafe_callee.mir_profile_version(), 2);
+    // An `unsafe fn` body that no body calls does not select Profile v2.
+    let uncalled = Program::try_new(scope(), vec![callee(true)]).unwrap();
+    assert_eq!(uncalled.mir_profile_version(), 1);
+    // Explicit Tree Borrows Profile v3 remains version 3 with an unsafe callee.
+    let tb_unsafe = Program::try_new_with_aliasing_mode(
+        scope(),
+        false,
+        PanicStrategy::Unwind,
+        false,
+        AliasingMode::TreeBorrowsV3,
+        vec![callee(true), caller],
+    )
+    .unwrap();
+    assert_eq!(tb_unsafe.mir_profile_version(), 3);
+}

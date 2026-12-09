@@ -149,7 +149,10 @@ envelope definitions. -/
     (wellFormedFn : Program → Query → Prop)
     (behaviorFn : Program → Query → TerminalOut → Prop)
     (divergesFn : Program → Query → Prop)
-    (faultsUBFn : Program → Query → Prop) :
+    (faultsUBFn : Program → Query → Prop)
+    (hasUnsafeCallFn : Program → Bool := fun _ => false)
+    (callSafetyAtFn : Program → (String → Query → Prop) → Query → Prop :=
+      fun _ _ _ => True) :
     ExecutionModel Program Body MirSignature Query Val CallerMemory :=
   { profileId := profileId
     oracleGrade := oracleGrade
@@ -172,7 +175,9 @@ envelope definitions. -/
     wellFormed := wellFormedFn
     produces := MirProduces behaviorFn
     diverges := divergesFn
-    faultsUB := faultsUBFn }
+    faultsUB := faultsUBFn
+    hasUnsafeCall := hasUnsafeCallFn
+    callSafetyAt := callSafetyAtFn }
 
 /-- Claim-shape gaps required by Profile v1: `Operand.move` deinitialization is
 a conservative over-approximation of upstream `rustc_const_eval`
@@ -328,6 +333,8 @@ unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. -/
     BehaviorV2
     DivergesV2
     (fun p q => ReachesResultV2 p q (.fault .undefined))
+    programHasUnsafeCallV2
+    CallSiteSafetyV2
 
 /-- Check that a returned Profile v3 `(ret, mem)` matches `body.locals[0]`,
 satisfies `validCallerMemory`, caller-memory reference confinement
@@ -418,6 +425,8 @@ Callers with non-empty `TbProgramMeta` / `TbTypeMeta` use
     (fun p q out => BehaviorTbWith p { bodyMeta := [] } q out)
     (fun p q => DivergesTbWith p { bodyMeta := [] } q)
     (fun p q => ReachesResultTbWith p { bodyMeta := [] } q (.fault .undefined))
+    programHasUnsafeCallV2
+    (fun p safetyFn q => CallSiteSafetyTbWith p { bodyMeta := [] } safetyFn q)
 
 /-- Unified MIR verified contract entry alias used by
 `MirEnvelopeTheoremV1`/`MirEnvelopeTheoremV2`. -/

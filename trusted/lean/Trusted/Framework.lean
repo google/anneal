@@ -132,6 +132,16 @@ structure ExecutionModel (Prog Body Sig Query Ret Mem : Type) where
   produces         : Prog → Query → TerminalOutcome Ret Mem → Prop
   diverges         : Prog → Query → Prop
   faultsUB         : Prog → Query → Prop
+  /-- Whether `prog` contains any call site targeting an intra-crate `unsafe fn`
+  whose safety precondition must be discharged at the call site. Defaults to
+  `false` for models that refuse calls to `unsafe fn` callees at step time. -/
+  hasUnsafeCall    : Prog → Bool := fun _ => false
+  /-- Call-site safety-precondition discharge obligation for an execution
+  starting at `(prog, q)`: every reachable intra-crate call to an `unsafe fn`
+  callee must satisfy `safetyFn calleeIdentity callQuery`. Defaults to `True`
+  for models that refuse calls to `unsafe fn` callees at step time. -/
+  callSafetyAt     : Prog → (String → Query → Prop) → Query → Prop :=
+    fun _ _ _ => True
 
 /-- Constructive parameter-domain non-vacuity: either a valid entry `q`
 satisfies `pre q`, or `entryDom` is structurally uninhabited (such as `!`).
@@ -295,9 +305,21 @@ def BodyRefutesUB {Prog Body Sig Query Ret Mem : Type}
     r.witnessPre q ∧
     M.faultsUB (M.execForBody prog defId) q
 
+/-- Extract the declared `safetyPre` for function `id` from `entries`: there
+must exist a matching `VerifiedEntry` `e ∈ entries` with `e.identity = id`
+whose `e.contract.safetyPre q` holds. Defaults fail-closed (`False`) when `id`
+is absent from `entries`. -/
+def entriesSafetyPre {Sig Query Ret Mem : Type}
+    (entries : List (VerifiedEntry Sig Query Ret Mem))
+    (id : String) (q : Query) : Prop :=
+  ∃ e, e ∈ entries ∧ e.identity = id ∧ e.contract.safetyPre q
+
 /-- Per-body legacy `Specs` safety wrapper judgment, permitted only for
 non-external captured bodies when `DisclosedGap.rawLegacySpec` is recorded in
-`gaps`. -/
+`gaps`. When `M.hasUnsafeCall prog = true`, additionally requires
+`M.callSafetyAt` at every reachable intra-crate call to an `unsafe fn` callee;
+when `M.hasUnsafeCall prog = false`, reduces definitionally (`rfl`) to the
+existing `M.wellFormed` obligation. -/
 @[reducible] def LegacyBodySatisfied
     {Prog Body Sig Query Ret Mem : Type}
     (M : ExecutionModel Prog Body Sig Query Ret Mem)
@@ -305,10 +327,21 @@ non-external captured bodies when `DisclosedGap.rawLegacySpec` is recorded in
     (safetyFn : String → Query → Prop) (body : Body) : Prop :=
   M.bodyIsExternal body = false ∧
   (∀ g, g ∈ M.requiredGaps body → g ∈ gaps) ∧
-  ∀ q : Query,
-    M.entryDom body q →
-    (M.bodyIsUnsafe body = true → safetyFn (M.bodyIdentity body) q) →
-    M.wellFormed (M.execForBody prog defId) q
+  match M.hasUnsafeCall prog with
+  | false =>
+    ∀ q : Query,
+      M.entryDom body q →
+      (M.bodyIsUnsafe body = true → safetyFn (M.bodyIdentity body) q) →
+      M.wellFormed (M.execForBody prog defId) q
+  | true =>
+    (∀ q : Query,
+      M.entryDom body q →
+      (M.bodyIsUnsafe body = true → safetyFn (M.bodyIdentity body) q) →
+      M.wellFormed (M.execForBody prog defId) q) ∧
+    (∀ q : Query,
+      M.entryDom body q →
+      (M.bodyIsUnsafe body = true → safetyFn (M.bodyIdentity body) q) →
+      M.callSafetyAt (M.execForBody prog defId) safetyFn q)
 
 /-- Closed two-constructor verification envelope ensuring every obligation is
 either a structured contract envelope (`structured`, built via `mkEnvelope`) or
@@ -439,9 +472,23 @@ rather than letting specification or proof modules choose an arbitrary model.
       ∃ (defId : Nat) (body : Body),
         M.bodyAt program defId = some body ∧
         BodyRefutesUB M program defId gaps body r) ∧
-    (∀ (defId : Nat) (body : Body),
-      M.bodyAt program defId = some body →
-      M.bodyIdentity body ∈ allDeclaredIds)
+    (match M.hasUnsafeCall program with
+     | false =>
+       ∀ (defId : Nat) (body : Body),
+         M.bodyAt program defId = some body →
+         M.bodyIdentity body ∈ allDeclaredIds
+     | true =>
+       (∀ (defId : Nat) (body : Body),
+         M.bodyAt program defId = some body →
+         M.bodyIdentity body ∈ allDeclaredIds) ∧
+       (∀ e, e ∈ entries →
+         ∀ (defId : Nat) (body : Body),
+           M.bodyAt program defId = some body →
+           M.bodyIdentity body = e.identity →
+           ∀ q, M.entryDom body q →
+             e.contract.effectiveSafetyPre (M.bodyIsUnsafe body) q →
+             M.callSafetyAt (M.execForBody program defId)
+               (entriesSafetyPre entries) q))
   | .legacy M program safetyFn propertyFn claimShapes gaps =>
     EnvelopeCommonValid M program claimShapes gaps ∧
     DisclosedGap.rawLegacySpec ∈ gaps ∧

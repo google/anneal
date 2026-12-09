@@ -236,23 +236,6 @@ theorem_name = "refute_step_v2_call_dead_destination"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "step_v2_call_unsafe_callee"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
-target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedV2 refuses intra-crate calls to unsafe callees"
-anchor = '''
-noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  !callee.isExternal &&
-    !callee.isUnsafe &&'''
-replacement = '''
-noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  !callee.isExternal &&
-    true &&'''
-fixture_module = "StepCallsTermRefutations"
-theorem_name = "refute_step_v2_call_unsafe_callee"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "step_v2_call_moves_disjoint"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"

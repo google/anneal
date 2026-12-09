@@ -1856,7 +1856,9 @@ theorem zcAddScaledMetadata_envelope_graduation_canary :
       panicAbs_sub := fun _ h =>
         False.elim
           (not_mem_cons (fun h1 => by cases h1)
-            (not_mem_cons (fun h2 => by cases h2) (fun h3 => by cases h3)) h) }
+            (not_mem_cons (fun h2 => by cases h2) (fun h3 => by cases h3)) h)
+      hasUnsafeCall_eq := rfl
+      callSafetyAt_imp := fun _ _ _ h => h }
   apply graduate_envelope_zero_rewrite hRef
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · refine ⟨str_nonEmpty_of_beq_false rfl, rfl, (fun _ _ _ => rfl), rfl,

@@ -2334,6 +2334,283 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
         Trusted.MirSemantics.getElem?] at hGet
       cases hGet
 
+/-! ## Intra-Crate `unsafe fn` Callee Call-Site Safety Canaries (`T2-05`)
+
+Verifies the Option A soundness contract for intra-crate `unsafe fn` callees
+on both `MirProfileV2` and `MirProfileV3Tb`:
+1. **Negative (`MirProfileV2` structured envelope):** a safe caller calling a
+   UB-free `unsafe fn` callee with argument `0u8` is **refuted** when the
+   callee's `VerifiedEntry.contract.safetyPre` requires `1u8`.
+2. **Negative (`MirProfileV3Tb` structured envelope):** the same caller/callee
+   pair is **refuted** under Tree Borrows Profile v3 (`MirProfileV3Tb`). -/
+
+@[expose] noncomputable def t205UnsafeCalleeBody : Body :=
+  { argumentCount := 1
+    isUnsafe := true
+    locals := [.int .i8 false, .int .i8 false]
+    basicBlocks := [{
+      statements := [
+        .assign ⟨0, []⟩ (.use (.copy ⟨1, []⟩))
+      ]
+      terminator := .return_
+    }]
+    identity := "canary::t205_unsafe_callee" }
+
+@[expose] noncomputable def t205CallerBody (argByte : Nat) : Body :=
+  { argumentCount := 0
+    isUnsafe := false
+    locals := [.int .i8 false]
+    basicBlocks := [
+      { statements := []
+        terminator := .call 1
+          [.constant ⟨.int .i8 false, .scalar (BitVec.ofNat 128 argByte)⟩]
+          ⟨0, []⟩ (some 1) .continue_ },
+      { statements := []
+        terminator := .return_ }
+    ]
+    identity := "canary::t205_caller" }
+
+@[expose] noncomputable def t205ProgV2 (argByte : Nat) : Program :=
+  { scope := .unit
+    pointerWidthBits := 64
+    mirProfileVersion := 2
+    entryDefId := 0
+    bodies := [t205CallerBody argByte, t205UnsafeCalleeBody] }
+
+@[expose] noncomputable def t205ProgV3 (argByte : Nat) : Program :=
+  { t205ProgV2 argByte with mirProfileVersion := 3 }
+
+@[expose] noncomputable def t205CallerEntry : MirVerifiedEntry :=
+  { identity := "canary::t205_caller"
+    sig := { abi := .rust, isUnsafe := false, params := [], ret := .int .i8 false }
+    contract := {
+      effects := { terminates := false, noUnwind := false, noAbort := false }
+    } }
+
+@[expose] noncomputable def t205CalleeEntry : MirVerifiedEntry :=
+  { identity := "canary::t205_unsafe_callee"
+    sig := { abi := .rust, isUnsafe := true, params := [.int .i8 false], ret := .int .i8 false }
+    contract := {
+      safetyPre := fun q => q.args = [.scalar ⟨.i8, false, BitVec.ofNat 128 1⟩]
+      effects := { terminates := false, noUnwind := false, noAbort := false }
+    } }
+
+/-- Structured `EnvelopeTheorem` refutation for `MirProfileV2`: even when the
+`unsafe fn` callee executes zero modeled UB, passing `0u8` violates the
+callee's `VerifiedEntry.contract.safetyPre` (`1u8`) and refutes
+`EnvelopeTheorem`. -/
+theorem canary_t205_envelope_v2_refutes_violated_callee_safety
+    (gaps : List DisclosedGap) :
+    ¬ EnvelopeTheorem
+        (mkEnvelope MirProfileV2 (t205ProgV2 0)
+          [t205CallerEntry, t205CalleeEntry] [] [] [.forallSafety] gaps) := by
+  intro hEnv
+  have hCall := hEnv.2.2.2.2.2.2.2 t205CallerEntry (List.Mem.head _)
+    0 (t205CallerBody 0) rfl rfl
+    { args := [], callerMem := ⟨[]⟩ }
+    ⟨rfl, rfl, rfl, rfl, rfl⟩ (fun hU => Bool.noConfusion hU)
+  let s₀ : State := {
+    frames := [{ defId := 0, blockIdx := 0, stmtIdx := 0, locals := [.immediate none] }]
+    callerMem := ⟨[]⟩
+    mem := entryMemory
+  }
+  let calleeFrame : FrameState := {
+    defId := 1
+    blockIdx := 0
+    stmtIdx := 0
+    locals := [
+      .immediate none,
+      .immediate (some (.scalar ⟨.i8, false, BitVec.ofNat 128 0⟩))
+    ]
+    retDst? := some ⟨0, []⟩
+    retTarget? := some 1
+  }
+  let s₁ : State := {
+    frames := [calleeFrame, { defId := 0, blockIdx := 0, stmtIdx := 0, locals := [.immediate none] }]
+    callerMem := ⟨[]⟩
+    mem := entryMemory
+  }
+  have hSafe := hCall s₀ s₀ s₁ rfl (ReachesV2.refl s₀) ⟨0, rfl, rfl⟩ rfl
+    calleeFrame [{ defId := 0, blockIdx := 0, stmtIdx := 0, locals := [.immediate none] }]
+    rfl t205UnsafeCalleeBody rfl rfl
+  have ⟨e, hMem, hId, hPre⟩ := hSafe
+  cases hMem with
+  | head =>
+    have hEq : ("canary::t205_caller" == "canary::t205_caller") =
+        ("canary::t205_unsafe_callee" == "canary::t205_caller") :=
+      congrArg (fun s => s == "canary::t205_caller") hId
+    exact Bool.noConfusion hEq
+  | tail _ hTail =>
+    cases hTail with
+    | head => cases hPre
+    | tail _ hNil => cases hNil
+
+/-- Structured `EnvelopeTheorem` refutation for `MirProfileV3Tb`: even when the
+`unsafe fn` callee executes zero modeled UB and obeys Tree Borrows, passing
+`0u8` violates the callee's `VerifiedEntry.contract.safetyPre` (`1u8`) and
+refutes `EnvelopeTheorem`. -/
+theorem canary_t205_envelope_v3_refutes_violated_callee_safety
+    (gaps : List DisclosedGap) :
+    ¬ EnvelopeTheorem
+        (mkEnvelope MirProfileV3Tb (t205ProgV3 0)
+          [t205CallerEntry, t205CalleeEntry] [] [] [.forallSafety] gaps) := by
+  intro hEnv
+  have hCall := hEnv.2.2.2.2.2.2.2 t205CallerEntry (List.Mem.head _)
+    0 (t205CallerBody 0) rfl rfl
+    { args := [], callerMem := ⟨[]⟩ }
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ (fun hU => Bool.noConfusion hU)
+  cases hS0 : initStateTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] }
+      { args := [], callerMem := ⟨[]⟩ } with
+  | error _ => cases hS0
+  | ok s₀ =>
+    cases hStep : evalStepTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] } 0 s₀ with
+    | done _ =>
+      have hStepOk :
+          (match initStateTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] }
+              { args := [], callerMem := ⟨[]⟩ } with
+           | .ok s =>
+             match evalStepTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] } 0 s with
+             | .step _ => true
+             | _ => false
+           | .error _ => false) = true := rfl
+      rw [hS0] at hStepOk; dsimp only at hStepOk
+      rw [hStep] at hStepOk
+      cases hStepOk
+    | fault _ =>
+      have hStepOk :
+          (match initStateTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] }
+              { args := [], callerMem := ⟨[]⟩ } with
+           | .ok s =>
+             match evalStepTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] } 0 s with
+             | .step _ => true
+             | _ => false
+           | .error _ => false) = true := rfl
+      rw [hS0] at hStepOk; dsimp only at hStepOk
+      rw [hStep] at hStepOk
+      cases hStepOk
+    | step s₁ =>
+      cases hFrames : s₁.frames with
+      | nil =>
+        have hNonEmpty :
+            (match initStateTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] }
+                { args := [], callerMem := ⟨[]⟩ } with
+             | .ok s =>
+               match evalStepTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] } 0 s with
+               | .step s' => !s'.frames.isEmpty
+               | _ => false
+             | .error _ => false) = true := rfl
+        rw [hS0] at hNonEmpty; dsimp only at hNonEmpty
+        rw [hStep] at hNonEmpty; dsimp only at hNonEmpty
+        rw [hFrames] at hNonEmpty
+        cases hNonEmpty
+      | cons calleeTb rest =>
+        have hLen : Nat.blt s₀.frames.length s₁.frames.length = true := by
+          have h :
+              (match initStateTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] }
+                  { args := [], callerMem := ⟨[]⟩ } with
+               | .ok s =>
+                 match evalStepTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] } 0 s with
+                 | .step s' => Nat.blt s.frames.length s'.frames.length
+                 | _ => false
+               | .error _ => false) = true := rfl
+          rw [hS0] at h; dsimp only at h
+          rw [hStep] at h; dsimp only at h
+          exact h
+        have hDef : Trusted.MirSemantics.getElem? (entryProgForBody (t205ProgV3 0) 0).bodies
+            calleeTb.frame.defId = some t205UnsafeCalleeBody := by
+          have h :
+              (match initStateTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] }
+                  { args := [], callerMem := ⟨[]⟩ } with
+               | .ok s =>
+                 match evalStepTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] } 0 s with
+                 | .step s' =>
+                   match s'.frames with
+                   | f :: _ => Nat.beq f.frame.defId 1
+                   | [] => false
+                 | _ => false
+               | .error _ => false) = true := rfl
+          rw [hS0] at h; dsimp only at h
+          rw [hStep] at h; dsimp only at h
+          rw [hFrames] at h; dsimp only at h
+          have hEq1 : calleeTb.frame.defId = 1 := Nat.eq_of_beq_eq_true h
+          rw [hEq1]
+          rfl
+        have hSafe := hCall s₀ s₀ s₁ hS0 (ReachesTbWith.refl s₀)
+          ⟨0, rfl, hStep⟩ hLen calleeTb rest hFrames t205UnsafeCalleeBody hDef rfl
+        cases hExt : extractImmediateArgs
+            ((calleeTb.frame.locals.drop 1).take t205UnsafeCalleeBody.argumentCount) with
+        | none =>
+          rw [hExt] at hSafe
+          cases hSafe
+        | some vs =>
+          have hCheck :
+              (match initStateTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] }
+                  { args := [], callerMem := ⟨[]⟩ } with
+               | .ok s =>
+                 match evalStepTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] } 0 s with
+                 | .step s' =>
+                   match s'.frames with
+                   | f :: _ =>
+                     match extractImmediateArgs
+                         ((f.frame.locals.drop 1).take t205UnsafeCalleeBody.argumentCount) with
+                     | some [v] =>
+                       match v with
+                       | .scalar ⟨.i8, false, b⟩ => b == BitVec.ofNat 128 0
+                       | _ => false
+                     | _ => false
+                   | [] => false
+                 | _ => false
+               | .error _ => false) = true := rfl
+          rw [hS0] at hCheck; dsimp only at hCheck
+          rw [hStep] at hCheck; dsimp only at hCheck
+          rw [hFrames] at hCheck; dsimp only at hCheck
+          rw [hExt] at hCheck
+          rw [hExt] at hSafe
+          cases vs with
+          | nil =>
+            dsimp only at hCheck
+            cases hCheck
+          | cons v0 restV =>
+            cases restV with
+            | cons _ _ =>
+              dsimp only at hCheck
+              cases hCheck
+            | nil =>
+              cases v0 with
+              | scalar sv =>
+                cases sv with
+                | mk w sgn bits =>
+                  cases w with
+                  | i8 =>
+                    cases sgn with
+                    | true =>
+                      dsimp only at hCheck
+                      cases hCheck
+                    | false =>
+                      dsimp only at hCheck
+                      have hEqV : bits = BitVec.ofNat 128 0 := eq_of_beq hCheck
+                      rw [hEqV] at hSafe
+                      have ⟨e, hMem, hId, hPre⟩ := hSafe
+                      cases hMem with
+                      | head =>
+                        have hEq : ("canary::t205_caller" == "canary::t205_caller") =
+                            ("canary::t205_unsafe_callee" == "canary::t205_caller") :=
+                          congrArg (fun s => s == "canary::t205_caller") hId
+                        exact Bool.noConfusion hEq
+                      | tail _ hTail =>
+                        cases hTail with
+                        | head => cases hPre
+                        | tail _ hNil => cases hNil
+                  | i16 | i32 | i64 | i128 | isize =>
+                    dsimp only at hCheck
+                    cases hCheck
+              | bool _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
+              | dynPtr _ _ | dynMeta _ | rangeTo _ | rangeFrom _ | bytes _ | array _
+              | ordering _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _
+              | adtVal _ _ =>
+                dsimp only at hCheck
+                cases hCheck
+
 end Anneal.Framework.Canaries
 
 end

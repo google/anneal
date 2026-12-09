@@ -3149,7 +3149,11 @@ impl Body {
                     return Some(format!("bb{bb} terminator: `Drop` of {place:?}"));
                 }
                 // Intra-crate calls and `core::num` sysroot calls are admitted
-                // in both profiles.
+                // in both profiles. A `Call` whose callee is an `unsafe fn`
+                // selects Profile v2 in
+                // `Program::try_new_with_options_mode_and_vtables`, where the
+                // callee body executes and call-site safety preconditions are
+                // discharged.
                 Terminator::Call { .. }
                 | Terminator::SysrootCall { .. }
                 | Terminator::Goto { .. }

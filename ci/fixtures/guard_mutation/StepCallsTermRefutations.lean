@@ -636,7 +636,8 @@ theorem refute_step_v2_call_arg_copy_indirect :
      | _ => False) :=
   trivial
 
-/-- Profile v2 program whose safe caller calls an `unsafe` callee. -/
+/-- Profile v2 program whose safe caller calls an `unsafe` callee that returns
+`42u8`. -/
 noncomputable def progCallUnsafeCalleeV2 : Program := {
   scope := .unit
   pointerWidthBits := 64
@@ -654,27 +655,77 @@ noncomputable def progCallUnsafeCalleeV2 : Program := {
   }, {
     argumentCount := 0
     locals := [.int .i8 false]
-    basicBlocks := [{ statements := [], terminator := .return_ }]
+    basicBlocks := [{
+      statements := [
+        .assign { localId := 0, projection := [] }
+          (.use (.constant ⟨.int .i8 false, .scalar (BitVec.ofNat 128 42)⟩))
+      ]
+      terminator := .return_
+    }]
     isUnsafe := true
     identity := "guard_mutation::call_unsafe_callee"
   }]
 }
 
-/-- Guard `step_v2_call_unsafe_callee`: an intra-crate call to an `unsafe`
-callee, whose safety precondition Profile v2 does not check at the call site,
-faults with `.unsupported` instead of pushing the callee frame. -/
-theorem refute_step_v2_call_unsafe_callee :
-    (match evalStepV2 progCallUnsafeCalleeV2 {
-        frames := [{
-          defId := 0
-          blockIdx := 0
-          stmtIdx := 0
-          locals := [.immediate none]
-        }]
-        mem := emptyMemory
-      } with
-     | .fault .unsupported => True
-     | _ => False) :=
+/-- Profile v2 program whose safe caller calls an `unsafe` callee that returns
+with an uninitialized `_0`, triggering `.fault .undefined` inside the callee. -/
+noncomputable def progCallUnsafeCalleeUbV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 0
+    locals := [.int .i8 false]
+    basicBlocks := [
+      { statements := []
+        terminator := .call 1 [] { localId := 0, projection := [] } (some 1)
+          .continue_ },
+      { statements := []
+        terminator := .return_ }]
+    identity := "guard_mutation::call_unsafe_callee_ub_main"
+  }, {
+    argumentCount := 0
+    locals := [.int .i8 false]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    isUnsafe := true
+    identity := "guard_mutation::call_unsafe_callee_ub"
+  }]
+}
+
+/-- Positive canary: Profile v2 admits an intra-crate call to an `unsafe fn`
+callee, executes its body, and returns its result (call-site `SpecsV2.safety`
+discharge is enforced at the verification boundary in `BoundaryRefutations`). -/
+theorem positive_step_v2_call_unsafe_callee_returns :
+    (match initStateV2 progCallUnsafeCalleeV2 { args := [], callerMem := ⟨[]⟩ } with
+     | .ok s0 =>
+       match evalStepV2 progCallUnsafeCalleeV2 s0 with
+       | .step s1 =>
+         match evalStepV2 progCallUnsafeCalleeV2 s1 with
+         | .step s2 =>
+           match evalStepV2 progCallUnsafeCalleeV2 s2 with
+           | .step s3 =>
+             match evalStepV2 progCallUnsafeCalleeV2 s3 with
+             | .done (.returned out) =>
+               out.ret = .scalar ⟨.i8, false, BitVec.ofNat 128 42⟩
+             | _ => False
+           | _ => False
+         | _ => False
+       | _ => False
+     | .error _ => False) :=
+  rfl
+
+/-- Soundness canary: UB reached inside an `unsafe fn` callee faults the
+caller's execution with `.fault .undefined`. -/
+theorem positive_step_v2_call_unsafe_callee_ub :
+    (match initStateV2 progCallUnsafeCalleeUbV2 { args := [], callerMem := ⟨[]⟩ } with
+     | .ok s0 =>
+       match evalStepV2 progCallUnsafeCalleeUbV2 s0 with
+       | .step s1 =>
+         match evalStepV2 progCallUnsafeCalleeUbV2 s1 with
+         | .fault .undefined => True
+         | _ => False
+       | _ => False
+     | .error _ => False) :=
   trivial
 
 /-- Guard `step_v2_sysroot_call_target_admitted`: `evalTerminatorV2` for

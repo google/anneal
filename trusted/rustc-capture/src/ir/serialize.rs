@@ -529,8 +529,24 @@ impl Program {
                 }
             }
         }
-        let uses_profile_v2 =
-            !vtables.is_empty() || bodies.iter().any(|body| body.profile_v2_trigger().is_some());
+        // Profile v1 (`callsAdmitted`) refuses every `Call` whose callee is an
+        // `unsafe fn`, while Profile v2 (`bodyCallAdmittedV2` + call-site
+        // `CallSiteSafetyV2` discharge in `ProgramVerifiedV2`/`MirProfileV2`)
+        // and Profile v3 (`bodyCallAdmittedTb` + `CallSiteSafetyTbWith`) admit
+        // them. Route any program containing such a call to Profile v2 when
+        // Tree Borrows Profile v3 is not already selected.
+        let calls_unsafe_callee = bodies.iter().any(|body| {
+            body.blocks.iter().any(|block| {
+                matches!(
+                    &block.terminator,
+                    Terminator::Call { callee, .. }
+                        if bodies.get(*callee).is_some_and(|c| c.is_unsafe)
+                )
+            })
+        });
+        let uses_profile_v2 = !vtables.is_empty()
+            || calls_unsafe_callee
+            || bodies.iter().any(|body| body.profile_v2_trigger().is_some());
         let mir_profile_version = if aliasing_mode == AliasingMode::TreeBorrowsV3 {
             3
         } else if uses_profile_v2 {
