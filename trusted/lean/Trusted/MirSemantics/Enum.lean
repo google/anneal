@@ -939,7 +939,7 @@ mutual
     | .box (.slice elem) => isOwnedDataTyV2 elem
     | .box pt => isOwnedDataTyV2 pt
     | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
-    | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem
+    | .rawPtr _ (.slice elem) => isSupportedV2PointeeTy elem
     | .ref .shared .str => true
     | .ref _ (.dynTrait _) => true
     | .rawPtr _ (.dynTrait _) => true

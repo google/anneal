@@ -954,7 +954,7 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
   let b := ptrSliceAsPtrBody srcMut dstMut elem dstPt
   have hLocs : b.locals.all isSupportedV2LocalTy = true := by
     change isSupportedV2LocalTy (.rawPtr dstMut dstPt) &&
-      (isSizedNoRefV2Ty elem && true) = true
+      ((isSizedNoRefV2Ty elem || isSupportedV2DataTy elem) && true) = true
     rw [hDstSupp, hElem]
     rfl
   have hArgs : checkArgsMatchV2 [.slicePtr p len]
@@ -969,7 +969,7 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
   have hDstNot : (!MirTy.beq (.rawPtr dstMut dstPt) (.rawPtr dstMut dstPt)) = false := by
     rw [mirTy_beq_refl (.rawPtr dstMut dstPt)]; rfl
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr srcMut (.slice elem))) = false := by
-    change (!isSizedNoRefV2Ty elem) = false
+    change (!(isSizedNoRefV2Ty elem || isSupportedV2DataTy elem)) = false
     rw [hElem]
     rfl
   have hChkOut : checkValV2 (.ptr p) (.rawPtr dstMut dstPt) = true := by
@@ -1032,7 +1032,7 @@ theorem ptrSliceLen_exec (cm : CallerMemory) (ptrMut : Mutability)
       (.scalar (mkUint .isize len.toNat)) := by
   let b := ptrSliceLenBody ptrMut elem
   have hLocs : b.locals.all isSupportedV2LocalTy = true := by
-    change true && (isSizedNoRefV2Ty elem && true) = true
+    change true && ((isSizedNoRefV2Ty elem || isSupportedV2DataTy elem) && true) = true
     rw [hElem]
     rfl
   have hArgs : checkArgsMatchV2 [.slicePtr p len]
@@ -1045,7 +1045,7 @@ theorem ptrSliceLen_exec (cm : CallerMemory) (ptrMut : Mutability)
     (by change (tyHasDynV2 elem || false) = false
         rw [tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem]; rfl)
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr ptrMut (.slice elem))) = false := by
-    change (!isSizedNoRefV2Ty elem) = false
+    change (!(isSizedNoRefV2Ty elem || isSupportedV2DataTy elem)) = false
     rw [hElem]
     rfl
   have hRv : evalRvalueV2 b.locals [.immediate none, .immediate (some (.slicePtr p len))]

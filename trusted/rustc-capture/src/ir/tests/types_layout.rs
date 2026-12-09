@@ -1524,7 +1524,33 @@ fn struct_ty_try_new_mirrors_struct_layout_valid() {
     // (`align_log2 = 1`) cap each field's required alignment at `align_log2`,
     // while still enforcing alignment modulo
     // `2^(min(field_align, struct_align))`.
-    assert!(StructTy::try_new(1, 5, 0, vec![0, 1], vec![u8_ty(), u32_ty()]).is_ok());
+    let packed1 =
+        Ty::Struct(StructTy::try_new(1, 5, 0, vec![0, 1], vec![u8_ty(), u32_ty()]).unwrap());
+    assert!(
+        Ty::RawPtr {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice { elem: Box::new(packed1.clone()) }),
+        }
+        .is_supported_v2_local()
+    );
+    assert!(
+        !Ty::RawPtr {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice {
+                elem: Box::new(Ty::Vec { elem: Box::new(u8_ty()) }),
+            }),
+        }
+        .is_supported_v2_local()
+    );
+    assert!(
+        !Ty::RawPtr {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice {
+                elem: Box::new(Ty::Tuple { fields: vec![u8_ty(), Ty::Bool] }),
+            }),
+        }
+        .is_supported_v2_local()
+    );
     assert!(StructTy::try_new(1, 6, 1, vec![0, 2], vec![u8_ty(), u32_ty()]).is_ok());
     assert!(
         err(StructTy::try_new(1, 6, 1, vec![0, 1], vec![u8_ty(), u32_ty()]))

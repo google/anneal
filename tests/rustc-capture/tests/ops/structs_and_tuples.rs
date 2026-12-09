@@ -295,6 +295,10 @@ fn profile_v2_admits_packed_structs() {
               let v = unsafe { core::ptr::read_unaligned(b_ptr) };\n\
               unsafe { core::ptr::write_unaligned(b_ptr, v.wrapping_add(1)) };\n\
               unsafe { (*p).b }\n\
+          }\n\
+          pub fn mut_packed_slice(s: &mut [PackedC], idx: usize) -> u32 {\n\
+              s[idx].b = s[idx].b.wrapping_add(s[idx].a as u32);\n\
+              s[idx].b\n\
           }\n",
     );
     let output = fixture.command().arg("--scope=crate").output().unwrap();
@@ -324,6 +328,10 @@ fn profile_v2_admits_packed_structs() {
     assert!(
         bodies.iter().any(|b| b["identity"] == "rust-path-v1::raw_packed"),
         "missing raw_packed body: {manifest}"
+    );
+    assert!(
+        bodies.iter().any(|b| b["identity"] == "rust-path-v1::mut_packed_slice"),
+        "missing mut_packed_slice body: {manifest}"
     );
     let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
     assert!(lean.contains("Trusted.MirAst.MirTy.struct_"), "{lean}");

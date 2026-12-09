@@ -1810,7 +1810,7 @@ impl Ty {
                 other => other.is_supported_v2_pointee() || other.is_owned_data(),
             },
             Self::RawPtr { pointee, .. } => match &**pointee {
-                Self::Slice { elem } => elem.is_sized_no_ref(),
+                Self::Slice { elem } => elem.is_supported_v2_pointee(),
                 // A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)`
                 // pointer with no validity invariant on its target, so both
                 // mutabilities are admitted
