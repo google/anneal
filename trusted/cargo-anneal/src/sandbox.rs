@@ -493,7 +493,7 @@ fn validate_pt_interp_logical_dir(
 /// sibling `libc.so.6`/`libm.so.6` alongside `PT_INTERP`; this validates every
 /// `PT_INTERP` path for absoluteness and normalization, rejects ancestor
 /// symlinks traversing `stage_root`, and validates both each logical parent
-/// directory and its canonical target through [`validate_pt_interp_dir`] so
+/// directory and its canonical target through `validate_pt_interp_dir` so
 /// broad host prefixes (`/`, `/usr`, `/tmp`, `/home`, `$HOME`, `cwd`,
 /// `stage_root`) and reserved child roots (`/work`, `/toolchain`, `/dev`,
 /// `/proc`, `/etc`) are refused fail-closed while legitimate dedicated sysroot
