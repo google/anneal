@@ -502,6 +502,8 @@ mod float_scalar_probes;
 mod fmt_write_str_probes;
 #[path = "differential_oracle/generic_call_probes.rs"]
 mod generic_call_probes;
+#[path = "differential_oracle/fndef_fnptr_probes.rs"]
+mod fndef_fnptr_probes;
 #[path = "differential_oracle/manually_drop_probes.rs"]
 mod manually_drop_probes;
 #[path = "differential_oracle/mem_swap_cmp_probes.rs"]
@@ -556,6 +558,8 @@ mod subslice_probes;
 mod track_caller_probes;
 #[path = "differential_oracle/transmute_probes.rs"]
 mod transmute_probes;
+#[path = "differential_oracle/union_and_rawptr_probes.rs"]
+mod union_and_rawptr_probes;
 #[path = "differential_oracle/unreachable_unchecked_probes.rs"]
 mod unreachable_unchecked_probes;
 #[path = "differential_oracle/unsafe_callee_probes.rs"]

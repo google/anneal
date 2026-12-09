@@ -4,23 +4,23 @@
   "anneal_repo": "google/anneal",
   "rust_toolchain": "1.98.0-nightly (f8a08b688 2026-05-30) [rustc commit f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1]",
   "lean_toolchain": "leanprover/lean4:v4.35.0",
-  "total_constructs": 108,
+  "total_constructs": 110,
   "status_counts": {
-    "SUPPORTED_END_TO_END": 64,
+    "SUPPORTED_END_TO_END": 66,
     "FAIL_CLOSED_REFUSED": 39,
     "CAPTURED_ONLY_NO_SEMANTICS": 2,
     "UNMODELED_OUT_OF_SCOPE": 3
   },
   "oracle_coverage_counts": {
-    "RUSTC_AND_MIRI": 78,
+    "RUSTC_AND_MIRI": 80,
     "RUSTC_ONLY": 10,
     "ANNEAL_MODEL_ONLY": 16,
     "NONE": 4
   },
   "correspondence_tier_counts": {
     "PROFILE_V1_UNIVERSAL_LOCKED": 20,
-    "PROFILE_V2_CANARY_ONLY": 17,
-    "NO_CORRESPONDENCE_PROOF": 27,
+    "PROFILE_V2_CANARY_ONLY": 18,
+    "NO_CORRESPONDENCE_PROOF": 28,
     "NOT_APPLICABLE": 44
   },
   "categories": {
@@ -1163,7 +1163,7 @@
     {
       "id": "rvalue_aggregate_supported",
       "mir_family": "Rvalue",
-      "variant": "Aggregate(Tuple | Array | Range/RangeTo/RangeFrom<usize> | Option<T> | Ordering | CrateLocalStruct | CrateLocalEnum/Result | StaticClosure) & Repeat",
+      "variant": "Aggregate(Tuple | Array | Range/RangeTo/RangeFrom<usize> | Option<T> | Ordering | CrateLocalStruct | CrateLocalUnion | RawPtr | CrateLocalEnum/Result | StaticClosure) & Repeat",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [
         "enums_unions_layout"
@@ -1185,8 +1185,10 @@
         "ir:Rvalue::AggregateRange",
         "ir:Rvalue::AggregateRangeFrom",
         "ir:Rvalue::AggregateRangeTo",
+        "ir:Rvalue::AggregateRawPtr",
         "ir:Rvalue::AggregateStruct",
         "ir:Rvalue::AggregateTuple",
+        "ir:Rvalue::AggregateUnion",
         "ir:Rvalue::Repeat",
         "lean:Rvalue::aggregateAdtEnum",
         "lean:Rvalue::aggregateArray",
@@ -1195,15 +1197,17 @@
         "lean:Rvalue::aggregateRange",
         "lean:Rvalue::aggregateRangeFrom",
         "lean:Rvalue::aggregateRangeTo",
+        "lean:Rvalue::aggregateRawPtr",
         "lean:Rvalue::aggregateStruct",
         "lean:Rvalue::aggregateTuple",
+        "lean:Rvalue::aggregateUnion",
         "lean:Rvalue::repeat_"
       ]
     },
     {
       "id": "rvalue_aggregate_closure_coroutine_rawptr_union_enum",
       "mir_family": "Rvalue",
-      "variant": "Aggregate(unmodeled Closure | Coroutine | CoroutineClosure | RawPtr | Union | unmodeled Enum)",
+      "variant": "Aggregate(unmodeled Closure | Coroutine | CoroutineClosure | unmodeled RawPtr | unmodeled Union | unmodeled Enum)",
       "primary_category": "enums_unions_layout",
       "secondary_categories": [
         "async_await",
@@ -1342,7 +1346,7 @@
     {
       "id": "cast_transmute_int_float_bits_v2",
       "mir_family": "CastKind",
-      "variant": "Transmute across equal-size layout-verified plain data types (primitives, floats, NonZero, char, Ordering, enums, addressable Option, arrays, structs), same-width raw pointers (excluding *const -> *mut), same-extent shared references, and CoerceShared struct reborrows",
+      "variant": "Transmute across equal-size layout-verified plain data types (primitives, floats, NonZero, FnDef, FnPtr, char, Ordering, enums, addressable Option, arrays, structs), same-width raw pointers (excluding *const -> *mut), same-extent shared references, and CoerceShared struct reborrows",
       "primary_category": "scalars_control_flow",
       "secondary_categories": [
         "unsafe_ops"
@@ -1890,7 +1894,7 @@
     {
       "id": "ty_union",
       "mir_family": "TyKind",
-      "variant": "Adt(Union: Rust/C #[repr] unions & MaybeUninit<T>)",
+      "variant": "Adt(Union: packed/simd/Drop/unsafe-field/pointer-bearing/external unions & MaybeUninit<T>)",
       "primary_category": "enums_unions_layout",
       "secondary_categories": [
         "unsafe_ops"
@@ -1902,7 +1906,7 @@
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "NOT_APPLICABLE",
       "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#ty_in",
-      "lean_semantics_ref": "none; trusted/rustc-capture/src/capture/scope.rs#whole_crate_item rejects union owners",
+      "lean_semantics_ref": "none; crate-local pointer-free unions are admitted via ty_union_v2_data",
       "atomic_subcodes": [],
       "source_variants": []
     },
@@ -2088,7 +2092,7 @@
     {
       "id": "ty_fnptr_fndef_closure_dyn_trait_coroutine_foreign",
       "mir_family": "TyKind",
-      "variant": "FnDef | FnPtr | unmodeled/escaping Closure | Coroutine | CoroutineWitness | Dynamic (dyn Trait) | Foreign (extern type) | Bound | Placeholder (static local closures admitted in closure_static_fn_call_v2)",
+      "variant": "unmodeled/escaping Closure | Coroutine | CoroutineWitness | Dynamic (dyn Trait) | Foreign (extern type) | Bound | Placeholder (concrete FnDef/FnPtr admitted in ty_fndef_fnptr_v2; static local closures admitted in closure_static_fn_call_v2)",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [
         "scalars_control_flow",
@@ -2109,7 +2113,7 @@
           "category": "scalars_control_flow",
           "unsafe_class": "none",
           "oracle_coverage": "RUSTC_AND_MIRI",
-          "desc": "Unmodeled/escaping closure, FnDef, or FnPtr type in local_decls"
+          "desc": "Unmodeled/escaping closure or non-concrete FnDef/FnPtr type in local_decls"
         },
         {
           "sub_id": "ty_coroutine_witness",
@@ -2595,6 +2599,53 @@
       "source_variants": []
     },
     {
+      "id": "ty_fndef_fnptr_v2",
+      "mir_family": "TyKind",
+      "variant": "Concrete FnDef (1-aligned ZST) and non-null 64-bit FnPtr (moves, copies, memory, Option<FnPtr> niche, transmutes, and equal-typed comparisons; indirect calls and coercions stay refused)",
+      "primary_category": "scalars_control_flow",
+      "secondary_categories": [
+        "enums_unions_layout"
+      ],
+      "status": "SUPPORTED_END_TO_END",
+      "admissible_for_coverage": true,
+      "capture_lean_mismatch": false,
+      "unsafe_class": "none",
+      "oracle_coverage": "RUSTC_AND_MIRI",
+      "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#fn_def_ty,fn_ptr_ty",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Types.lean#MirTy; trusted/lean/Trusted/MirSemantics/Bytes.lean#evalConstLitV2",
+      "atomic_subcodes": [],
+      "source_variants": [
+        "ir:Ty::FnDef",
+        "ir:Ty::FnPtr",
+        "lean:MirTy::fnDef",
+        "lean:MirTy::fnPtr"
+      ]
+    },
+    {
+      "id": "ty_union_v2_data",
+      "mir_family": "TyKind",
+      "variant": "Adt(crate-local pointer-free Union: !Drop, !packed, !simd, !scalable, Freeze, !unsafe_fields, non-empty Profile v2 data fields)",
+      "primary_category": "enums_unions_layout",
+      "secondary_categories": [
+        "memory_refs_slices",
+        "unsafe_ops"
+      ],
+      "status": "SUPPORTED_END_TO_END",
+      "admissible_for_coverage": true,
+      "capture_lean_mismatch": false,
+      "unsafe_class": "union_field_access",
+      "oracle_coverage": "RUSTC_AND_MIRI",
+      "correspondence_tier": "PROFILE_V2_CANARY_ONLY",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#union_ty_with_args,ty_in",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Types.lean#MirTy; trusted/lean/Trusted/MirSemantics/Layout.lean#layoutOfTyV2; trusted/lean/Trusted/MirSemantics/Enum.lean#unionBytesNoProv",
+      "atomic_subcodes": [],
+      "source_variants": [
+        "ir:Ty::Union",
+        "lean:MirTy::union_"
+      ]
+    },
+    {
       "id": "closure_static_fn_call_v2",
       "mir_family": "TerminatorKind",
       "variant": "Static non-escaping closures (Fn/FnMut/FnOnce direct calls, Fn-via-FnMut reborrow, drop-free ClosureOnceShim, owned upvars and FnOnce ptr/ref upvars, and monomorphized crate-local generic closure passing)",
@@ -2682,24 +2733,24 @@
       "ir:BinOp": 26,
       "ir:CastKind": 8,
       "ir:CoreCallOp": 140,
-      "ir:Rvalue": 19,
+      "ir:Rvalue": 21,
       "ir:Statement": 9,
       "ir:SysrootNumKind": 6,
       "ir:Terminator": 13,
-      "ir:Ty": 30,
+      "ir:Ty": 33,
       "ir:UnOp": 3,
       "lean:BinOp": 26,
       "lean:CastKind": 8,
       "lean:CoreCallOp": 140,
-      "lean:MirTy": 30,
-      "lean:Rvalue": 20,
+      "lean:MirTy": 33,
+      "lean:Rvalue": 22,
       "lean:StatementKind": 8,
       "lean:SysrootNumKind": 6,
       "lean:TerminatorKind": 14,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 509,
-    "mapped_to_construct_count": 497,
+    "gated_variant_count": 519,
+    "mapped_to_construct_count": 507,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -3211,6 +3262,16 @@
     "lean:TerminatorKind::vtableCall": "trait_objects_and_vtables",
     "lean:UnOp::neg": "unop_not_neg",
     "lean:UnOp::not": "unop_not_neg",
-    "lean:UnOp::ptrMetadata": "unop_ptrmeta"
+    "lean:UnOp::ptrMetadata": "unop_ptrmeta",
+    "ir:Rvalue::AggregateRawPtr": "rvalue_aggregate_supported",
+    "ir:Rvalue::AggregateUnion": "rvalue_aggregate_supported",
+    "ir:Ty::FnDef": "ty_fndef_fnptr_v2",
+    "ir:Ty::FnPtr": "ty_fndef_fnptr_v2",
+    "ir:Ty::Union": "ty_union_v2_data",
+    "lean:MirTy::fnDef": "ty_fndef_fnptr_v2",
+    "lean:MirTy::fnPtr": "ty_fndef_fnptr_v2",
+    "lean:MirTy::union_": "ty_union_v2_data",
+    "lean:Rvalue::aggregateRawPtr": "rvalue_aggregate_supported",
+    "lean:Rvalue::aggregateUnion": "rvalue_aggregate_supported"
   }
 }

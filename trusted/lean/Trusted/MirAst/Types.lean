@@ -559,8 +559,31 @@ Constructor correspondence:
   `compiler/rustc_ty_utils/src/layout.rs`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Scalable vectors and
   non-packed SIMD structs with trailing padding remain refused.
+- `.fnDef id` corresponds to a concrete zero-sized function-item type
+  `TyKind::FnDef(def, args)` (Profile v2), keyed by its nominal `id`
+  (derived from its canonical definition path and concrete region-erased
+  generic arguments). It has size `0`, alignment `1`, and a single
+  inhabited zero-sized value (`Val.unit`); direct calls to `FnDef` resolve
+  statically, while function-pointer coercions (`ReifyFnPointer`) and
+  closure/trait-call shims stay fail-closed.
+- `.fnPtr id` corresponds to a concrete function-pointer type
+  `TyKind::FnPtr(sig_tys, hdr)` (Profile v2), keyed by its nominal `id`
+  (derived from its canonical region-erased signature and header). It has
+  pointer size and alignment (`8` bytes, alignment `8` on 64-bit targets)
+  and represents an opaque non-null address (`Val.scalar` of unsigned
+  `isize` width with `bits ≠ 0`); a null (`0`) bit pattern is immediate UB,
+  matching `rustc`'s `1..=usize::MAX` scalar validity range and enabling
+  `Option<fn(...)>` null-pointer niche encoding. Indirect function-pointer
+  calls stay fail-closed.
+- `.union_ layout fields` corresponds to a concrete pointer-free
+  `TyKind::Adt(def, args)` with `def.is_union()`, carrying its `rustc`
+  `FieldsShape::Union` layout (all field offsets `0`) and its field types in
+  source definition order (Profile v2). Runtime values are raw `Val.bytes`
+  byte buffers of length `layout.size` without provenance, so constructing a
+  union from a narrow field preserves uninitialized tail bytes and reading a
+  field decodes the prefix at that field's type.
 - `.unsupported` represents all other `TyKind` variants (`f16`, `f128`,
-  other `Adt`, `Foreign`, `Pat`, `FnDef`, `FnPtr`, unmodeled `Dynamic`,
+  other `Adt`, `Foreign`, `Pat`, unmodeled `Dynamic`,
   `Closure`, `CoroutineClosure`, `Coroutine`, etc.), causing
   $M_{\text{anneal}}$ to fail closed with `FaultKind.unsupported`. -/
 inductive MirTy where
@@ -584,6 +607,7 @@ inductive MirTy where
   | range (elem : MirTy)
   | option (elem : MirTy)
   | struct_ (layout : StructLayout) (fields : List MirTy)
+  | union_ (layout : StructLayout) (fields : List MirTy)
   | recAdt (id : Nat) (defn : MirTy)
   | recSelf (id : Nat)
   | adtEnum (layout : AdtEnumLayout) (variants : List MirTy)
@@ -593,6 +617,8 @@ inductive MirTy where
   | dynMetadata (traitId : Nat)
   | fmtFormatter
   | simd (elem : SimdElemTy) (lanes : Nat) (alignLog2 : Nat)
+  | fnDef (id : Nat)
+  | fnPtr (id : Nat)
   | unsupported
 
 /-- Return `true` when `ty` is an unsized dynamically-sized MIR type
@@ -702,6 +728,8 @@ mutual
     | .option e₁, .option e₂ => MirTy.beq e₁ e₂
     | .struct_ l₁ fs₁, .struct_ l₂ fs₂ =>
       StructLayout.beq l₁ l₂ && MirTy.beqList fs₁ fs₂
+    | .union_ l₁ fs₁, .union_ l₂ fs₂ =>
+      StructLayout.beq l₁ l₂ && MirTy.beqList fs₁ fs₂
     | .recAdt i₁ d₁, .recAdt i₂ d₂ => Nat.beq i₁ i₂ && MirTy.beq d₁ d₂
     | .recSelf i₁, .recSelf i₂ => Nat.beq i₁ i₂
     | .adtEnum l₁ vs₁, .adtEnum l₂ vs₂ =>
@@ -713,6 +741,8 @@ mutual
     | .fmtFormatter, .fmtFormatter => true
     | .simd e₁ n₁ a₁, .simd e₂ n₂ a₂ =>
       SimdElemTy.beq e₁ e₂ && Nat.beq n₁ n₂ && Nat.beq a₁ a₂
+    | .fnDef i₁, .fnDef i₂ => Nat.beq i₁ i₂
+    | .fnPtr i₁, .fnPtr i₂ => Nat.beq i₁ i₂
     | .unsupported, .unsupported => true
     | _, _ => false
 

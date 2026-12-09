@@ -194,6 +194,17 @@ theorem evalOperandToSlotV2_const_scalar {bl : List MirTy}
         rw [hC] at h
         cases h
         exact ⟨v, rfl, rfl, rfl, rfl, rfl⟩
+    | fnPtr id =>
+      unfold evalOperandToSlotV2 at h
+      dsimp only at h
+      cases hC : evalConstLitV2 (.fnPtr id) (.scalar bits) with
+      | error e =>
+        rw [hC] at h
+        cases h
+      | ok v =>
+        rw [hC] at h
+        cases h
+        exact ⟨v, rfl, rfl, rfl, rfl, rfl⟩
     | _ =>
       unfold evalOperandToSlotV2 at h
       dsimp only at h
@@ -591,8 +602,80 @@ theorem evalFloatBinOpRvalueV2_slot_inv {bl : List MirTy}
                                   cases h
                                   exact ⟨ta, lw, va, la, ma, tb, vb, hFL, rfl, hB⟩
 
-/-- A successful non-`offset` binary operation (primitive or float comparison)
-evaluates both operands as initialized slots left to right. -/
+/-- A successful function-pointer comparison evaluates both operands as
+initialized `MirTy.fnPtr` slots left to right and applies `evalBinOp`. -/
+theorem evalFnPtrCmpRvalueV2_inv {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {ty : MirTy} {op : BinOp}
+    {a b : Operand} {v : Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : evalFnPtrCmpRvalueV2 bl l m ty op a b = .ok (v, l1, m1)) :
+    ∃ lid va la ma rid vb,
+      evalOperandToSlotV2 bl l m a = .ok (.fnPtr lid, some va, la, ma) ∧
+      evalOperandToSlotV2 bl la ma b = .ok (.fnPtr rid, some vb, l1, m1) ∧
+      evalBinOp op va vb = .ok v := by
+  unfold evalFnPtrCmpRvalueV2 at h
+  cases hChk : (!isFnPtrCmpOpV2 op || !MirTy.beq ty .bool) with
+  | true => rw [hChk, ite_bool_true rfl] at h; cases h
+  | false =>
+    rw [hChk, ite_bool_false rfl] at h
+    cases hA' : evalOperandToSlotV2 bl l m a with
+    | error e => rw [hA'] at h; cases h
+    | ok ra =>
+      rw [hA'] at h
+      cases ra with
+      | mk tya r1 =>
+        cases r1 with
+        | mk optL r2 =>
+          cases r2 with
+          | mk la ma =>
+            cases tya with
+            | fnPtr lid =>
+              cases optL with
+              | none => cases h
+              | some va =>
+                dsimp only at h
+                cases hB' : evalOperandToSlotV2 bl la ma b with
+                | error e => rw [hB'] at h; cases h
+                | ok rb =>
+                  rw [hB'] at h
+                  cases rb with
+                  | mk tyb r3 =>
+                    cases r3 with
+                    | mk optR r4 =>
+                      cases r4 with
+                      | mk lb mb =>
+                        cases tyb with
+                        | fnPtr rid =>
+                          cases optR with
+                          | none => cases h
+                          | some vb =>
+                            dsimp only at h
+                            cases hId : !Nat.beq lid rid with
+                            | true => rw [hId, ite_bool_true rfl] at h; cases h
+                            | false =>
+                              rw [hId, ite_bool_false rfl] at h
+                              cases hC : evalBinOp op va vb with
+                              | error e => rw [hC] at h; cases h
+                              | ok r =>
+                                rw [hC] at h
+                                cases h
+                                exact ⟨lid, va, la, ma, rid, vb, rfl, hB', hC⟩
+                        | _ => cases h
+            | _ => cases h
+
+/-- `evalRvalueV2` on a non-`offset` binary operation is
+`evalBinaryOpNonOffsetV2`. -/
+theorem evalRvalueV2_binaryOp_eq {bl : List MirTy} {l : List LocalSlot}
+    {m : MemoryState} {ty : MirTy} {op : BinOp} {a b : Operand}
+    (hop : op ≠ .offset) :
+    evalRvalueV2 bl l m ty (.binaryOp op a b) =
+      evalBinaryOpNonOffsetV2 bl l m ty op a b := by
+  cases op <;> first
+    | exact absurd rfl hop
+    | rfl
+
+/-- A successful non-`offset` binary operation (primitive, float comparison, or
+function-pointer comparison) evaluates both operands as initialized slots left
+to right. -/
 theorem evalRvalueV2_binaryOp_slot_inv {bl : List MirTy} {l : List LocalSlot}
     {m : MemoryState} {ty : MirTy} {op : BinOp} {a b : Operand} {v : Val}
     {l1 : List LocalSlot} {m1 : MemoryState} (hop : op ≠ .offset)
@@ -600,22 +683,8 @@ theorem evalRvalueV2_binaryOp_slot_inv {bl : List MirTy} {l : List LocalSlot}
     ∃ ta va la ma tb vb,
       evalOperandToSlotV2 bl l m a = .ok (ta, some va, la, ma) ∧
       evalOperandToSlotV2 bl la ma b = .ok (tb, some vb, l1, m1) := by
-  have hEq : evalRvalueV2 bl l m ty (.binaryOp op a b) =
-      (match evalPrimitiveOperandV2 bl l m a with
-       | .ok (lVal, locals1, mem1) =>
-         match evalPrimitiveOperandV2 bl locals1 mem1 b with
-         | .error k => .error k
-         | .ok (rVal, locals2, mem2) =>
-           match evalBinOp op lVal rVal with
-           | .error k => .error k
-           | .ok res => .ok (res, locals2, mem2)
-       | .error .unsupported =>
-         evalFloatBinOpRvalueV2 bl l m ty op a b
-       | .error k => .error k) := by
-    cases op <;> first
-      | exact absurd rfl hop
-      | rfl
-  rw [hEq] at h
+  rw [evalRvalueV2_binaryOp_eq hop] at h
+  unfold evalBinaryOpNonOffsetV2 at h
   cases hA : evalPrimitiveOperandV2 bl l m a with
   | error k =>
     cases k with
@@ -624,9 +693,26 @@ theorem evalRvalueV2_binaryOp_slot_inv {bl : List MirTy} {l : List LocalSlot}
       cases h
     | unsupported =>
       rw [hA] at h
-      let ⟨ta, _, va, la, ma, tb, vb, _, hSA, hSB⟩ :=
-        evalFloatBinOpRvalueV2_slot_inv h
-      exact ⟨ta, va, la, ma, tb, vb, hSA, hSB⟩
+      dsimp only at h
+      cases hF : evalFloatBinOpRvalueV2 bl l m ty op a b with
+      | ok r =>
+        rw [hF] at h
+        dsimp only at h
+        cases h
+        let ⟨ta, _, va, la, ma, tb, vb, _, hSA, hSB⟩ :=
+          evalFloatBinOpRvalueV2_slot_inv hF
+        exact ⟨ta, va, la, ma, tb, vb, hSA, hSB⟩
+      | error k' =>
+        cases k' with
+        | undefined =>
+          rw [hF] at h
+          cases h
+        | unsupported =>
+          rw [hF] at h
+          dsimp only at h
+          let ⟨lid, va, la, ma, rid, vb, hSA, hSB, _⟩ :=
+            evalFnPtrCmpRvalueV2_inv h
+          exact ⟨.fnPtr lid, va, la, ma, .fnPtr rid, vb, hSA, hSB⟩
   | ok ra =>
     rw [hA] at h
     cases ra with
@@ -657,7 +743,8 @@ theorem evalRvalueV2_binaryOp_slot_inv {bl : List MirTy} {l : List LocalSlot}
                 exact ⟨ta, va, la, ma, tb, vb, hSA, hSB⟩
 
 /-- A successful non-`offset` non-float binary operation evaluates both
-operands as primitives, left to right, and applies `evalBinOp`. -/
+operands as initialized slots, left to right, and applies `evalBinOp` (on
+primitive or function-pointer operands). -/
 theorem evalRvalueV2_binaryOp_inv {bl : List MirTy} {l : List LocalSlot}
     {m : MemoryState} {ty : MirTy} {op : BinOp} {a b : Operand} {v : Val}
     {l1 : List LocalSlot} {m1 : MemoryState} (hop : op ≠ .offset)
@@ -665,26 +752,12 @@ theorem evalRvalueV2_binaryOp_inv {bl : List MirTy} {l : List LocalSlot}
       evalOperandToSlotV2 bl l m a = .ok (ta, ov, la, ma) →
       floatWidthOfTy? ta = none)
     (h : evalRvalueV2 bl l m ty (.binaryOp op a b) = .ok (v, l1, m1)) :
-    ∃ va la ma vb,
-      evalPrimitiveOperandV2 bl l m a = .ok (va, la, ma) ∧
-      evalPrimitiveOperandV2 bl la ma b = .ok (vb, l1, m1) ∧
+    ∃ tya va la ma tyb vb,
+      evalOperandToSlotV2 bl l m a = .ok (tya, some va, la, ma) ∧
+      evalOperandToSlotV2 bl la ma b = .ok (tyb, some vb, l1, m1) ∧
       evalBinOp op va vb = .ok v := by
-  have hEq : evalRvalueV2 bl l m ty (.binaryOp op a b) =
-      (match evalPrimitiveOperandV2 bl l m a with
-       | .ok (lVal, locals1, mem1) =>
-         match evalPrimitiveOperandV2 bl locals1 mem1 b with
-         | .error k => .error k
-         | .ok (rVal, locals2, mem2) =>
-           match evalBinOp op lVal rVal with
-           | .error k => .error k
-           | .ok res => .ok (res, locals2, mem2)
-       | .error .unsupported =>
-         evalFloatBinOpRvalueV2 bl l m ty op a b
-       | .error k => .error k) := by
-    cases op <;> first
-      | exact absurd rfl hop
-      | rfl
-  rw [hEq] at h
+  rw [evalRvalueV2_binaryOp_eq hop] at h
+  unfold evalBinaryOpNonOffsetV2 at h
   cases hA : evalPrimitiveOperandV2 bl l m a with
   | error k =>
     cases k with
@@ -693,10 +766,24 @@ theorem evalRvalueV2_binaryOp_inv {bl : List MirTy} {l : List LocalSlot}
       cases h
     | unsupported =>
       rw [hA] at h
-      let ⟨ta, _, va, la, ma, _, _, hFL, hSA, _⟩ :=
-        evalFloatBinOpRvalueV2_slot_inv h
-      rw [hNonFloat ta (some va) la ma hSA] at hFL
-      cases hFL
+      dsimp only at h
+      cases hF : evalFloatBinOpRvalueV2 bl l m ty op a b with
+      | ok r =>
+        let ⟨ta, _, va, la, ma, _, _, hFL, hSA, _⟩ :=
+          evalFloatBinOpRvalueV2_slot_inv hF
+        rw [hNonFloat ta (some va) la ma hSA] at hFL
+        cases hFL
+      | error k' =>
+        cases k' with
+        | undefined =>
+          rw [hF] at h
+          cases h
+        | unsupported =>
+          rw [hF] at h
+          dsimp only at h
+          let ⟨lid, va, la, ma, rid, vb, hSA, hSB, hC⟩ :=
+            evalFnPtrCmpRvalueV2_inv h
+          exact ⟨.fnPtr lid, va, la, ma, .fnPtr rid, vb, hSA, hSB, hC⟩
   | ok ra =>
     rw [hA] at h
     cases ra with
@@ -722,7 +809,9 @@ theorem evalRvalueV2_binaryOp_inv {bl : List MirTy} {l : List LocalSlot}
               | ok r =>
                 rw [hC] at h
                 cases h
-                exact ⟨va, la, ma, vb, rfl, hB, hC⟩
+                let ⟨tya, hA'⟩ := evalPrimitiveOperandV2_inv hA
+                let ⟨tyb, hB'⟩ := evalPrimitiveOperandV2_inv hB
+                exact ⟨tya, va, la, ma, tyb, vb, hA', hB', hC⟩
 
 /-- `binaryOp op (move _a) (move _b)` on non-float immediate locals
 `_a ≠ _b`. -/
@@ -751,14 +840,15 @@ theorem evalRvalueV2_binaryOp_move_move {bl : List MirTy}
     rw [hTyA] at hT
     cases hT
     exact hNotFloat
-  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop hNF h
-  let ⟨hva, hla, hma⟩ := evalPrimitiveOperandV2_move_imm hTyA hA hEA
-  subst hva hma
+  let ⟨ta, va, la, ma, tb, vb, hEA, hEB, hC⟩ :=
+    evalRvalueV2_binaryOp_inv hop hNF h
+  let ⟨hTa, hOa, hla, hma⟩ := evalOperandToSlotV2_move_imm hA hEA
+  rw [hTyA] at hTa; cases hTa; cases hOa; subst hma
   have hB' : Trusted.MirSemantics.getElem? la kb =
       some (.immediate (some xb)) :=
     getElem?_setElem?_ne hNe hla hB
-  let ⟨hvb, hlb, hmb⟩ := evalPrimitiveOperandV2_move_imm hTyB hB' hEB
-  subst hvb hmb
+  let ⟨hTb, hOb, hlb, hmb⟩ := evalOperandToSlotV2_move_imm hB' hEB
+  rw [hTyB] at hTb; cases hTb; cases hOb; subst hmb
   exact ⟨hC, rfl, la, hla, hlb⟩
 
 /-- `binaryOp op (copy _a) (const c)` on a non-float immediate local and a
@@ -784,10 +874,12 @@ theorem evalRvalueV2_binaryOp_copy_const {bl : List MirTy}
     rw [hTyA] at hT
     cases hT
     exact hNotFloat
-  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop hNF h
-  let ⟨hva, hla, hma⟩ := evalPrimitiveOperandV2_copy_imm hA hEA
-  subst hva hla hma
-  let ⟨hK, hlb, hmb⟩ := evalPrimitiveOperandV2_const_scalar hLit hEB
+  let ⟨_, va, la, ma, _, vb, hEA, hEB, hC⟩ :=
+    evalRvalueV2_binaryOp_inv hop hNF h
+  let ⟨_, hOa, hla, hma⟩ := evalOperandToSlotV2_copy_imm hA hEA
+  cases hOa; subst hla hma
+  let ⟨vb', hK, _, hOb, hlb, hmb⟩ := evalOperandToSlotV2_const_scalar hLit hEB
+  cases hOb
   exact ⟨vb, hK, hC, hlb, hmb⟩
 
 /-- `binaryOp op (move _a) (const c)` on a non-float immediate local and a
@@ -814,11 +906,12 @@ theorem evalRvalueV2_binaryOp_move_const {bl : List MirTy}
     rw [hTyA] at hT
     cases hT
     exact hNotFloat
-  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop hNF h
-  let ⟨hva, hla, hma⟩ := evalPrimitiveOperandV2_move_imm hTyA hA hEA
-  subst hva hma
-  let ⟨hK, hlb, hmb⟩ := evalPrimitiveOperandV2_const_scalar hLit hEB
-  subst hlb hmb
+  let ⟨_, va, la, ma, _, vb, hEA, hEB, hC⟩ :=
+    evalRvalueV2_binaryOp_inv hop hNF h
+  let ⟨hTa, hOa, hla, hma⟩ := evalOperandToSlotV2_move_imm hA hEA
+  rw [hTyA] at hTa; cases hTa; cases hOa; subst hma
+  let ⟨vb', hK, _, hOb, hlb, hmb⟩ := evalOperandToSlotV2_const_scalar hLit hEB
+  cases hOb; subst hlb hmb
   exact ⟨vb, hK, hC, hla, rfl⟩
 
 /-- `binaryOp op (copy _a) (move _b)` on non-float immediate locals. -/
@@ -844,11 +937,12 @@ theorem evalRvalueV2_binaryOp_copy_move {bl : List MirTy}
     rw [hTyA] at hT
     cases hT
     exact hNotFloat
-  let ⟨va, la, ma, vb, hEA, hEB, hC⟩ := evalRvalueV2_binaryOp_inv hop hNF h
-  let ⟨hva, hla, hma⟩ := evalPrimitiveOperandV2_copy_imm hA hEA
-  subst hva hla hma
-  let ⟨hvb, hlb, hmb⟩ := evalPrimitiveOperandV2_move_imm hTyB hB hEB
-  subst hvb hmb
+  let ⟨_, va, la, ma, _, vb, hEA, hEB, hC⟩ :=
+    evalRvalueV2_binaryOp_inv hop hNF h
+  let ⟨_, hOa, hla, hma⟩ := evalOperandToSlotV2_copy_imm hA hEA
+  cases hOa; subst hla hma
+  let ⟨hTb, hOb, hlb, hmb⟩ := evalOperandToSlotV2_move_imm hB hEB
+  rw [hTyB] at hTb; cases hTb; cases hOb; subst hmb
   exact ⟨hC, hlb, rfl⟩
 
 /-! ## Argument Lists -/

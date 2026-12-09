@@ -295,6 +295,16 @@ theorem constKeep {bl : List MirTy} {l : List LocalSlot} {m : MemoryState}
         cases od with
         | none => nomatch h
         | some _ => exact ok4_inv h
+    | union_ sl fs =>
+      rw [hT] at h
+      dsimp only at h
+      cases hD : decodeValV2 profileV2TargetEndian (.union_ sl fs) [] with
+      | error _ => rw [hD] at h; nomatch h
+      | ok od =>
+        rw [hD] at h
+        cases od with
+        | none => nomatch h
+        | some _ => exact ok4_inv h
     | adtEnum al vs =>
       rw [hT] at h
       dsimp only at h
@@ -305,6 +315,12 @@ theorem constKeep {bl : List MirTy} {l : List LocalSlot} {m : MemoryState}
         cases od with
         | none => nomatch h
         | some _ => exact ok4_inv h
+    | fnDef id =>
+      rw [hT] at h
+      dsimp only at h
+      cases hE : evalConstLitV2 (.fnDef id) ConstLit.zeroSized with
+      | error _ => rw [hE] at h; nomatch h
+      | ok _ => rw [hE] at h; exact ok4_inv h
     | _ =>
       rw [hT] at h
       dsimp only at h

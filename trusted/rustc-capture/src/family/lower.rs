@@ -2958,6 +2958,11 @@ fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'
                 ));
             }
         },
+        ir::Ty::FnDef { .. } | ir::Ty::FnPtr { .. } => {
+            return Err(
+                "fn item and fn pointer types cannot be reconstructed in generic families".into(),
+            );
+        }
         ir::Ty::OverflowPair(ity) => {
             ty::Ty::new_tup(tcx, &[int_ty_to_rustc(tcx, *ity)?, tcx.types.bool])
         }
@@ -3587,6 +3592,11 @@ fn collect_synthetic_structs_in_ty<'a>(
                 collect_synthetic_structs_in_ty(field, out)?;
             }
         }
+        ir::Ty::Union(uty) => {
+            for field in uty.fields() {
+                collect_synthetic_structs_in_ty(field, out)?;
+            }
+        }
         ir::Ty::Ref { pointee, .. } | ir::Ty::RawPtr { pointee, .. } | ir::Ty::Box { pointee } => {
             collect_synthetic_structs_in_ty(pointee, out)?;
         }
@@ -3622,6 +3632,8 @@ fn collect_synthetic_structs_in_ty<'a>(
         | ir::Ty::NonZero(_)
         | ir::Ty::Float { .. }
         | ir::Ty::Simd { .. }
+        | ir::Ty::FnDef { .. }
+        | ir::Ty::FnPtr { .. }
         | ir::Ty::Str
         | ir::Ty::FmtFormatter
         | ir::Ty::RecSelf { .. }
@@ -4289,6 +4301,8 @@ fn validate_generic_drop_type<'tcx>(
         | ty::Int(_)
         | ty::Uint(_)
         | ty::Float(_)
+        | ty::FnDef(..)
+        | ty::FnPtr(..)
         | ty::Never
         | ty::Ref(..)
         | ty::RawPtr(..)
@@ -4523,11 +4537,11 @@ fn decode_closed_const_lit<'tcx>(
     ty_ir: &ir::Ty,
 ) -> Result<ConstLit, String> {
     match ty_ir {
-        ir::Ty::Unit => {
+        ir::Ty::Unit | ir::Ty::FnDef { .. } => {
             if matches!(const_val, mir::ConstValue::ZeroSized) {
                 Ok(ConstLit::ZeroSized)
             } else {
-                Err("unit constant lacks ZeroSized representation".into())
+                Err("zero-sized constant lacks ZeroSized representation".into())
             }
         }
         ir::Ty::Bool
@@ -4535,12 +4549,14 @@ fn decode_closed_const_lit<'tcx>(
         | ir::Ty::Char
         | ir::Ty::Int(_)
         | ir::Ty::NonZero(_)
-        | ir::Ty::Float { .. } => {
+        | ir::Ty::Float { .. }
+        | ir::Ty::FnPtr { .. } => {
             let width = match ty_ir {
                 ir::Ty::Bool | ir::Ty::Ordering => 8,
                 ir::Ty::Char => 32,
                 ir::Ty::Int(ity) | ir::Ty::NonZero(ity) => ity.width.bits(),
                 ir::Ty::Float { width } => width.bits_width().bits(),
+                ir::Ty::FnPtr { .. } => ir::IntWidth::Isize.bits(),
                 other => {
                     return Err(format!(
                         "unexpected scalar constant type `{other:?}` in family capture"

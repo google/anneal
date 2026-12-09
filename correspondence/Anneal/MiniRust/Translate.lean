@@ -779,7 +779,7 @@ theorem constAdmitted_of_exact (c : ConstOperand)
     | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
     | option _ | tuple _ | vec _ | box _ | unsupported | struct_ _ _
     | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _
-    | dynMetadata _ | fmtFormatter | simd _ _ _ =>
+    | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ =>
       cases lit <;> exact h
 
 /-- Every exact-admitted operand is forward-admitted. -/
@@ -860,6 +860,7 @@ theorem rvalueAdmitted_of_exact (bodyLocals : List MirTy) (dstTy : MirTy)
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateOption _ _ _ | unsupported | aggregateStruct _ _
+  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
   | aggregateOrdering _ | aggregateAdtEnum _ _ _ =>
     cases h
 
@@ -1483,7 +1484,7 @@ theorem translateConst_variantWF (c : ConstOperand)
     | never | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _
     | rangeFrom _ | option _ | tuple _ | vec _ | box _ | unsupported
     | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _
-    | dynTrait _ | dynMetadata _ | fmtFormatter | simd _ _ _ =>
+    | dynTrait _ | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ =>
       cases lit <;> cases hadm
 
 theorem translateOperand_variantWF (bodyLocals : List MirTy) (opnd : Operand)
@@ -1526,7 +1527,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | option _ | tuple _ | vec _ | box _ | unsupported
           | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
           | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter
-          | simd _ _ _ => exact hw
+          | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ => exact hw
       | neg =>
         cases operandTy? bodyLocals opnd with
         | none => exact hw
@@ -1538,7 +1539,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | option _ | tuple _ | vec _ | box _ | unsupported
           | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
           | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter
-          | simd _ _ _ => exact hw
+          | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ => exact hw
   | binaryOp op lhs rhs =>
     dsimp only [rvalueAdmitted] at hadm
     cases hl : operandAdmitted false bodyLocals lhs with
@@ -1564,7 +1565,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _ | option _
           | tuple _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
           | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _
-          | dynMetadata _ | fmtFormatter | simd _ _ _ =>
+          | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ =>
             exact hlw
   | cast kind opnd castTy =>
     cases kind with
@@ -1590,7 +1591,8 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
   | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | unsupported =>
+  | aggregateOption _ _ _ | aggregateAdtEnum _ _ _
+  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | unsupported =>
     cases hadm
 
 theorem translateStmt_wf (body : Body) (stmt : StatementKind)
@@ -1946,7 +1948,7 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
                                     | unsupported | struct_ _ _ | recAdt _ _
                                     | recSelf _ | adtEnum _ _ | nonZero _ _ | float _
                                     | dynTrait _ | dynMetadata _ | fmtFormatter
-                                    | simd _ _ _ =>
+                                    | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ =>
                                       cases hbb
                             | unwindResume => rw [htm] at hbb; cases hbb
                             | assert _ _ _ _ _ => rw [htm] at hbb; cases hbb

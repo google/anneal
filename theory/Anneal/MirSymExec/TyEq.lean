@@ -139,6 +139,7 @@ match (zero `_sparseCasesOn` helpers). -/
   | .vec e => { tag := 17, kind := .sub1, sub1 := some e }
   | .box e => { tag := 18, kind := .sub1, sub1 := some e }
   | .struct_ l fs => { tag := 19, kind := .struct_, sl := some l, subs := fs }
+  | .union_ _ _ => { tag := 30, kind := .opaqueComposite }
   | .recAdt i d => { tag := 20, kind := .natSub1, n := i, sub1 := some d }
   | .recSelf i => { tag := 21, kind := .natId, n := i }
   | .adtEnum _ _ => { tag := 22, kind := .opaqueComposite }
@@ -147,8 +148,10 @@ match (zero `_sparseCasesOn` helpers). -/
   | .dynTrait t => { tag := 25, kind := .natId, n := t }
   | .dynMetadata t => { tag := 26, kind := .natId, n := t }
   | .fmtFormatter => { tag := 27, kind := .leaf }
-  | .simd _ _ _ => { tag := 28, kind := .opaqueComposite }
-  | .unsupported => { tag := 29, kind := .leaf }
+  | .fnDef i => { tag := 28, kind := .natId, n := i }
+  | .fnPtr i => { tag := 29, kind := .natId, n := i }
+  | .simd _ _ _ => { tag := 31, kind := .opaqueComposite }
+  | .unsupported => { tag := 32, kind := .leaf }
 
 /-- Kernel-reducible structural equality on `MirTy` via `@Nat.rec` returning
 `none` only if `.tuple`, `.ref`, or `.rawPtr` nesting exceeds `fuel`. -/
@@ -325,7 +328,7 @@ theorem mirTyEqExact_eq :
         | false => rw [hi] at h; cases h; rfl
         | true => rw [hi] at h; exact mirTyEqExact_eq fuel d1 d2 r h
       | _ => cases h; rfl
-    | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ =>
+    | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | union_ _ _ =>
       cases b <;> first | (cases h; rfl) | (change none = some r at h; cases h)
     | fmtFormatter =>
       cases b <;> (cases h; rfl)
@@ -334,6 +337,10 @@ theorem mirTyEqExact_eq :
     | dynTrait _ =>
       cases b <;> (cases h; rfl)
     | dynMetadata _ =>
+      cases b <;> (cases h; rfl)
+    | fnDef _ =>
+      cases b <;> (cases h; rfl)
+    | fnPtr _ =>
       cases b <;> (cases h; rfl)
     | unsupported =>
       cases b <;> (cases h; rfl)

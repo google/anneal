@@ -315,6 +315,16 @@ theorem mirTy_eq_of_beq : ∀ {a b : MirTy}, MirTy.beq a b = true → a = b
         rw [hl] at h
         rw [structLayout_eq_of_beq hl, mirTyList_eq_of_beq h]
     | _ => cases h
+  | .union_ l1 fs1, b, h => by
+    cases b with
+    | union_ l2 fs2 =>
+      dsimp only [MirTy.beq] at h
+      cases hl : StructLayout.beq l1 l2 with
+      | false => rw [hl] at h; cases h
+      | true =>
+        rw [hl] at h
+        rw [structLayout_eq_of_beq hl, mirTyList_eq_of_beq h]
+    | _ => cases h
   | .recAdt i1 d1, b, h => by
     cases b with
     | recAdt i2 d2 =>
@@ -403,6 +413,18 @@ theorem mirTy_eq_of_beq : ∀ {a b : MirTy}, MirTy.beq a b = true → a = b
                 cases w1 <;> cases w2 <;> first | rfl | cases he
               | int _ _ => cases he
           rw [heEq, Nat.eq_of_beq_eq_true hn, Nat.eq_of_beq_eq_true h]
+    | _ => cases h
+  | .fnDef i1, b, h => by
+    cases b with
+    | fnDef i2 =>
+      dsimp only [MirTy.beq] at h
+      rw [Nat.eq_of_beq_eq_true h]
+    | _ => cases h
+  | .fnPtr i1, b, h => by
+    cases b with
+    | fnPtr i2 =>
+      dsimp only [MirTy.beq] at h
+      rw [Nat.eq_of_beq_eq_true h]
     | _ => cases h
   | .unsupported, b, h => by cases b <;> first | rfl | cases h
 
@@ -1950,7 +1972,7 @@ theorem mrDecode_replicate_uninit_none (ty : MirTy)
   | unit => cases hnonZst
   | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
   | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter
-  | simd _ _ _ => cases hty
+  | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ => cases hty
   | enum ety =>
     dsimp only [isSupportedScalarOrUnitTy] at hty
     dsimp only [isInhabitedZstTy, isZstEnumTy] at hnonZst
@@ -2060,7 +2082,7 @@ theorem translateTy_validSize_and_alignPos (ty : MirTy)
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
   | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _
-  | fmtFormatter | simd _ _ _ =>
+  | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ =>
     cases hty
 
 /-! ## State Relation (`StateRel`) and Memory Invariants -/
@@ -2547,7 +2569,7 @@ theorem liveUninitSlot_isImmediate (ty : MirTy) :
   | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | struct_ _ _ | recAdt _ _
   | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _
-  | fmtFormatter | simd _ _ _ => exact ⟨none, rfl⟩
+  | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ => exact ⟨none, rfl⟩
   | tuple _ => exact ⟨none, rfl⟩
   | unsupported => exact ⟨none, rfl⟩
 
@@ -2649,7 +2671,7 @@ theorem liveUninitSlot_slotRel (exact : Bool) (mem : MrMemory) (ty : MirTy)
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
   | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _
-  | fmtFormatter | simd _ _ _ =>
+  | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ =>
     cases hty
 
 theorem localMapRemove_of_none (k : LocalName) (m : LocalMap)
