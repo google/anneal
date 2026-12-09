@@ -1072,7 +1072,9 @@ private theorem rv_copy_deref_proj {bodyLocals : List MirTy}
       (!true && Nat.blt 0 leafLay.size && !a.live) ||
       !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64)) = false)
     (hLoad : loadIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ =
-      .ok (some resVal)) :
+      .ok (some resVal))
+    (hNoUnder : underAlignedPlaceAlignV2 (.rawPtr .shared pt)
+      (.deref :: projs) = none := by rfl) :
     evalRvalueV2 bodyLocals locals mem leafTy
       (.use (.copy ⟨ptrLid, .deref :: projs⟩)) = .ok (resVal, locals, mem) := by
   unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2; dsimp only
@@ -1085,7 +1087,9 @@ private theorem rv_copy_deref_proj {bodyLocals : List MirTy}
   rw [hLeafLay]; dsimp only
   rw [hAid]; dsimp only
   rw [hFind]; dsimp only
-  rw [ib_false _ hChk, hLoad]; dsimp only
+  rw [ib_false _ hChk]
+  unfold loadPlaceLeafAtV2; rw [hNoUnder]; dsimp only
+  rw [hLoad]; dsimp only
   rw [ib_false (!leafTy.beq leafTy) (by rw [hLeafBeq]; rfl)]
 
 private theorem rv_agg (x0 x1 x2 x3 : UInt8) (pv : PtrVal) (mem : MemoryState) :

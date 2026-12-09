@@ -1631,7 +1631,10 @@ private theorem digest_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Capture
           Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
           resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2,
           evalRefRvalueV2, placeAddrV2]
-      -- A shared borrow passes the `&mut`-through-downcast refusal.
+      -- A non-packed, non-subslice shared borrow passes the alignment,
+      -- subslice, and `&mut`-through-downcast guards of `evalRefRvalueV2`.
+      rw [ite_bool_false]; rotate_left; rfl
+      rw [ite_bool_false]; rotate_left; rfl
       rw [ite_shared_mut_guard]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
@@ -1661,7 +1664,10 @@ private theorem digest_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Capture
           Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
           resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2,
           evalRefRvalueV2, placeAddrV2]
-      -- A shared borrow passes the `&mut`-through-downcast refusal.
+      -- A non-packed, non-subslice shared borrow passes the alignment,
+      -- subslice, and `&mut`-through-downcast guards of `evalRefRvalueV2`.
+      rw [ite_bool_false]; rotate_left; rfl
+      rw [ite_bool_false]; rotate_left; rfl
       rw [ite_shared_mut_guard]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
@@ -2306,7 +2312,10 @@ private theorem digests_same_correct (q : Query)
           Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
           resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2,
           evalRefRvalueV2, placeAddrV2]
-      -- A shared borrow passes the `&mut`-through-downcast refusal.
+      -- A non-packed, non-subslice shared borrow passes the alignment,
+      -- subslice, and `&mut`-through-downcast guards of `evalRefRvalueV2`.
+      rw [ite_bool_false]; rotate_left; rfl
+      rw [ite_bool_false]; rotate_left; rfl
       rw [ite_shared_mut_guard]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
@@ -2336,7 +2345,10 @@ private theorem digests_same_correct (q : Query)
           Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
           resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2,
           evalRefRvalueV2, placeAddrV2]
-      -- A shared borrow passes the `&mut`-through-downcast refusal.
+      -- A non-packed, non-subslice shared borrow passes the alignment,
+      -- subslice, and `&mut`-through-downcast guards of `evalRefRvalueV2`.
+      rw [ite_bool_false]; rotate_left; rfl
+      rw [ite_bool_false]; rotate_left; rfl
       rw [ite_shared_mut_guard]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]

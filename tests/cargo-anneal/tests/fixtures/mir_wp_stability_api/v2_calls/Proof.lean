@@ -474,6 +474,10 @@ private theorem readDerefWrapField0 {locals : List LocalSlot} {m : MemoryState}
       !Nat.blt (pv.offsetBytes.toNat + 0) (Nat.pow 2 64)) = false := by
     rw [hAl, hLive, hBnd, hLt64]; rfl
   rw [ite_bool_false hG]
+  unfold loadPlaceLeafAtV2
+  rw [show underAlignedPlaceAlignV2 (.rawPtr .shared wrapTy)
+      [.deref, .field 0 u32Ty] = none from rfl]
+  dsimp only
   rw [Nat.add_zero, hLoad]
 
 private theorem readPlaceV2_deref_wrap_field0 {bodyLocals : List MirTy}

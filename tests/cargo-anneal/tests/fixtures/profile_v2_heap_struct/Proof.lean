@@ -1537,7 +1537,9 @@ private theorem evalStepV2_assign_copy_deref_proj {p : Program}
       .ok (locals2, mem))
     {dstOld : Option Val}
     (hDstSlot : Trusted.MirSemantics.getElem? frame.locals dst =
-      some (.immediate dstOld)) :
+      some (.immediate dstOld))
+    (hNoUnder : underAlignedPlaceAlignV2 (.rawPtr .shared pt)
+      (.deref :: projs) = none := by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .step ⟨[{ frame with stmtIdx := frame.stmtIdx + 1, locals := locals2 }],
         cm, mem⟩ := by
@@ -1568,7 +1570,9 @@ private theorem evalStepV2_assign_copy_deref_proj {p : Program}
   rw [hLeafLay]; dsimp only
   rw [hAid]; dsimp only
   rw [hFind]; dsimp only
-  rw [ib_false _ hChk, hLoad]; dsimp only
+  rw [ib_false _ hChk]
+  unfold loadPlaceLeafAtV2; rw [hNoUnder]; dsimp only
+  rw [hLoad]; dsimp only
   rw [ib_false (!leafTy.beq leafTy) (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
   dsimp only; rw [hWp]; dsimp only; rw [hHaz]
 
@@ -1736,6 +1740,9 @@ private theorem evalStepV2_assign_ref_box_field {p : Program}
   unfold resolvePlaceDestV2; dsimp only [resolveIndexProjsV2, consResolvedProjV2]
   unfold evalRvalueV2 evalRefRvalueV2 refValidInMemWithVTables; dsimp only
   dsimp only [resolveIndexProjsV2, consResolvedProjV2]
+  rw [hSrcTy]; dsimp only [Option.getD]
+  rw [ib_false (pathIsUnderAlignedV2 (.ref .shared verT) [.deref, .field 0 boxT]) rfl]
+  rw [ib_false false rfl]
   rw [ite_mut_guard_shared]
   unfold placeAddrV2; dsimp only
   rw [hSrcTy, hSlot]; dsimp only
