@@ -113,10 +113,10 @@ fn verify_pointee_v2_layout<'tcx>(
 ///   wrapping_byte_sub, cast, is_null, is_aligned, read, read_unaligned,
 ///   write, write_unaligned, copy_to, copy_to_nonoverlapping, copy_from,
 ///   copy_from_nonoverlapping, swap}`, `core::ptr::{null, null_mut}`,
-///   `core::ptr::{slice_from_raw_parts, slice_from_raw_parts_mut}`, and
-///   `core::ptr::{read, read_unaligned, write, write_unaligned, copy,
-///   copy_nonoverlapping, swap}` (element-stride arithmetic and
-///   `null`/`null_mut` require `T: Sized`, with matching Profile v2 layout
+///   `core::ptr::{slice_from_raw_parts, slice_from_raw_parts_mut}`,
+///   `core::ptr::{read, read_unaligned, write, write_unaligned}`, and
+///   `core::ptr::{copy, copy_nonoverlapping, swap}` (element-stride arithmetic
+///   and `null`/`null_mut` require `T: Sized`, with matching Profile v2 layout
 ///   for arithmetic; byte-stride arithmetic admits sized and unsized `[T]` /
 ///   `str` pointees while preserving wide metadata;
 ///   `slice_from_raw_parts{,_mut}` constructs `*const [T]` / `*mut [T]`

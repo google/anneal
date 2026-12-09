@@ -1358,14 +1358,14 @@ fn profile_v2_refuses_unsupported_mem_swap_and_ord_min_max_clamp() {
             b"pub fn selected<'a>(x: &mut &'a u8, y: &mut &'a u8) {\n\
                   core::mem::swap(x, y);\n\
               }\n",
-            "invalid CoreCall MemSwap",
+            "outside the Profile v2 type fragment",
         ),
         (
             "mem_swap_raw_ptr",
             b"pub fn selected(x: &mut *const u8, y: &mut *const u8) {\n\
                   core::mem::swap(x, y);\n\
               }\n",
-            "invalid CoreCall MemSwap",
+            "outside the Profile v2 type fragment",
         ),
         (
             "char_ord_min",

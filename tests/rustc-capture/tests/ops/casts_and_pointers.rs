@@ -419,9 +419,9 @@ fn profile_v2_refuses_unsupported_pointer_casts_and_unsized_types() {
         ),
         ("str-slice", "pub fn selected(s: &str) -> usize { s.len() }\n"),
         (
-            "signed-ptr-offset",
-            "pub unsafe fn selected(p: *const u8, off: isize) -> *const u8 {\n\
-                 unsafe { p.offset(off) }\n\
+            "ptr-offset-from",
+            "pub unsafe fn selected(p: *const u8, q: *const u8) -> isize {\n\
+                 unsafe { p.offset_from(q) }\n\
              }\n",
         ),
         ("nested-ref", "pub fn selected<'a>(r: &'a &'a u8) -> u8 { **r }\n"),

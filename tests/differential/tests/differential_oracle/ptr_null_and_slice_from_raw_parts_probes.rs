@@ -83,11 +83,13 @@ pub fn slice_from_raw_parts_no_ub_on_null_or_unaligned() -> u32 {
     x + y
 }
 
+#[allow(invalid_null_arguments)]
 pub fn null_const_deref_ub() -> u32 {
     let p: *const u32 = core::ptr::null();
     unsafe { core::ptr::read_unaligned(p) }
 }
 
+#[allow(invalid_null_arguments)]
 pub fn null_mut_write_ub(v: u32) -> u32 {
     let p: *mut u32 = core::ptr::null_mut();
     unsafe { core::ptr::write_unaligned(p, v) };
@@ -99,10 +101,16 @@ pub fn null_slice_from_raw_parts_deref_ub() -> u32 {
     unsafe { core::ptr::read_unaligned(s.cast::<u32>()) }
 }
 
+#[allow(invalid_null_arguments)]
 pub fn null_zst_deref_ub() -> u32 {
     let p: *const () = core::ptr::null();
     let () = unsafe { core::ptr::read_unaligned(p) };
     1
+}
+
+pub fn null_raw_deref_ub() -> u32 {
+    let p: *const u8 = core::ptr::null();
+    unsafe { *p as u32 }
 }
 "#;
 
@@ -153,12 +161,14 @@ fn slice_from_raw_parts_no_ub_on_null_or_unaligned() -> u32 {
 }
 
 #[inline(never)]
+#[allow(invalid_null_arguments)]
 fn null_const_deref_ub() -> u32 {
     let p: *const u32 = core::ptr::null();
     unsafe { core::ptr::read_unaligned(p) }
 }
 
 #[inline(never)]
+#[allow(invalid_null_arguments)]
 fn null_mut_write_ub(v: u32) -> u32 {
     let p: *mut u32 = core::ptr::null_mut();
     unsafe { core::ptr::write_unaligned(p, v) };
@@ -172,10 +182,9 @@ fn null_slice_from_raw_parts_deref_ub() -> u32 {
 }
 
 #[inline(never)]
-fn null_zst_deref_ub() -> u32 {
-    let p: *const () = core::ptr::null();
-    let () = unsafe { core::ptr::read_unaligned(p) };
-    1
+fn null_raw_deref_ub() -> u32 {
+    let p: *const u8 = core::ptr::null();
+    unsafe { *p as u32 }
 }
 
 pub fn miri_null_checks_ok() -> u32 {
@@ -215,8 +224,8 @@ pub fn miri_null_slice_deref_ub() -> u32 {
     null_slice_from_raw_parts_deref_ub()
 }
 
-pub fn miri_null_zst_deref_ub() -> u32 {
-    null_zst_deref_ub()
+pub fn miri_null_raw_deref_ub() -> u32 {
+    null_raw_deref_ub()
 }
 "#;
 
@@ -258,6 +267,7 @@ fn ptr_null_and_slice_from_raw_parts_differential_probes_pass_live() {
         "null_mut_write_ub",
         "null_slice_from_raw_parts_deref_ub",
         "null_zst_deref_ub",
+        "null_raw_deref_ub",
     ];
     let compiled = env.capture_and_compile_v2(&cap_dir, "ptr_ctors_v2", &src_path, &selected);
 
@@ -295,6 +305,7 @@ fn ptr_null_and_slice_from_raw_parts_differential_probes_pass_live() {
     assert_eq!(count_op("null_slice_from_raw_parts_deref_ub", "ptr_null"), 1);
     assert_eq!(count_op("null_slice_from_raw_parts_deref_ub", "ptr_slice_from_raw_parts"), 1);
     assert_eq!(count_op("null_zst_deref_ub", "ptr_null"), 1);
+    assert_eq!(count_op("null_raw_deref_ub", "ptr_null"), 1);
 
     let q0 = || LeanQuery { args: vec![], caller_mem: vec![] };
     let probes: [(&str, &str, LeanQuery, ProbeKind); 8] = [
@@ -325,10 +336,17 @@ fn ptr_null_and_slice_from_raw_parts_differential_probes_pass_live() {
             ProbeKind::Ub,
         ),
         ("null_slice_deref_ub", "null_slice_from_raw_parts_deref_ub", q0(), ProbeKind::Ub),
-        ("null_zst_deref_ub", "null_zst_deref_ub", q0(), ProbeKind::Ub),
+        ("null_raw_deref_ub", "null_raw_deref_ub", q0(), ProbeKind::Ub),
     ];
 
     let mut batch_lean = format!("{BATCH_LEAN_PREAMBLE}\n");
+    // Lean enforces the `core::ptr::read_unaligned::<()>` non-null ZST safety
+    // precondition unconditionally (even though the Miri harness compiles with
+    // `-C debug-assertions=no`, where stdlib `ub_checks` are disabled).
+    let q0_lit = render_lean_query_literal(&q0());
+    batch_lean.push_str(&format!(
+        "theorem case_null_zst_deref_ub : isUb (runCase prog_null_zst_deref_ub {q0_lit}) = true := by decide +kernel\n",
+    ));
     for (id, func, query, kind) in &probes {
         let q_lit = render_lean_query_literal(query);
         let check = match *kind {

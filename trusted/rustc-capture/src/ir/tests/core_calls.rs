@@ -1890,15 +1890,20 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
             vec![raw_const(u32_ty()), u32_ty()],
             CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Shared, elem: u32_ty() },
         ),
-        (
-            "ptr_slice_from_raw_parts_non_sized_no_ref_array_elem",
-            raw_const(Ty::Slice { elem: Box::new(u8_arr2.clone()) }),
-            vec![raw_const(u8_arr2.clone()), usize_ty],
-            CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Shared, elem: u8_arr2 },
-        ),
     ] {
         assert_invalid_call(label, dst_ty, args, op);
     }
+    let arr_slice_err = call_body(
+        raw_const(Ty::Slice { elem: Box::new(u8_arr2.clone()) }),
+        vec![raw_const(u8_arr2.clone()), usize_ty],
+        CoreCallOp::PtrSliceFromRawParts { mutability: Mutability::Shared, elem: u8_arr2 },
+    )
+    .expect_err("ptr_slice_from_raw_parts_non_sized_no_ref_array_elem: expected rejection");
+    assert!(
+        arr_slice_err.contains("outside the Profile v2 type fragment")
+            || arr_slice_err.contains("invalid CoreCall"),
+        "ptr_slice_from_raw_parts_non_sized_no_ref_array_elem: unexpected error `{arr_slice_err}`"
+    );
 
     // Raw-pointer arithmetic (`offset`, `sub`, `wrapping_*`, `byte_*`).
     let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
@@ -2084,15 +2089,20 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
             vec![mut_ref(i32_ty.clone()), mut_ref(i32_ty.clone())],
             CoreCallOp::MemSwap { ty: i32_ty },
         ),
-        (
-            "mem_swap_ref_ty_unsupported",
-            Ty::Unit,
-            vec![mut_ref(ref_u8.clone()), mut_ref(ref_u8.clone())],
-            CoreCallOp::MemSwap { ty: ref_u8 },
-        ),
     ] {
         assert_invalid_call(label, dst_ty, args, op);
     }
+    let mem_swap_ref_err = call_body(
+        Ty::Unit,
+        vec![mut_ref(ref_u8.clone()), mut_ref(ref_u8.clone())],
+        CoreCallOp::MemSwap { ty: ref_u8 },
+    )
+    .expect_err("mem_swap_ref_ty_unsupported: expected rejection");
+    assert!(
+        mem_swap_ref_err.contains("outside the Profile v2 type fragment")
+            || mem_swap_ref_err.contains("invalid CoreCall"),
+        "mem_swap_ref_ty_unsupported: unexpected error `{mem_swap_ref_err}`"
+    );
 }
 
 #[test]
@@ -2300,6 +2310,7 @@ fn ptr_read_write_copy_swap_ir_validation_and_move_disjoint() {
     let mk_body = |local_tys: Vec<Ty>, op: CoreCallOp, args: Vec<Operand>| {
         Body::try_new(
             local_tys.len() - 1,
+            false,
             local_tys,
             vec![
                 Block {

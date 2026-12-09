@@ -102,12 +102,12 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
-  | .ptrRead _ _ | .ptrWrite _ | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _ =>
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId
+  | .ptrRead _ _ | .ptrWrite _ | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _
   | .ptrOffset _ _ | .ptrSub _ _ | .ptrWrappingOffset _ _ | .ptrWrappingAdd _ _
   | .ptrWrappingSub _ _ | .ptrByteOffset _ _ | .ptrByteAdd _ _
   | .ptrByteSub _ _ | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _

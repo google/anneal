@@ -1466,22 +1466,34 @@ sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "core_mem_swap_ty"
+guard_id = "core_mem_swap_endpoints_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
-description = "`mem::swap` admits only plain sized data or owned data, refusing references"
+description = "`mem::swap` validates both `&mut T` endpoints (including owned heap buffers) before swapping"
 anchor = """
-noncomputable def execMemSwap (m : MemoryState) (ty : MirTy)
-    (p1 p2 : PtrVal) : Except FaultKind (Val × MemoryState) :=
-  if !(isSizedNoRefV2Ty ty || isOwnedDataTyV2 ty) then
-    .error .unsupported"""
+    match refValidInMem m .mut ty (.ptr p1),
+        refValidInMem m .mut ty (.ptr p2) with"""
 replacement = """
-noncomputable def execMemSwap (m : MemoryState) (ty : MirTy)
-    (p1 p2 : PtrVal) : Except FaultKind (Val × MemoryState) :=
-  if false then
-    .error .unsupported"""
+    match (Except.ok () : Except FaultKind Unit),
+        (Except.ok () : Except FaultKind Unit) with"""
 fixture_module = "CoreContractsRefutations"
-theorem_name = "refute_core_mem_swap_ty"
+theorem_name = "refute_core_mem_swap_endpoints_valid"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_mem_swap_ty_match"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`CoreCallOp.memSwap` checks operand pointee types and unit destination type"
+anchor = """
+  | .memSwap ty, [(.ref .mut pt1, .ptr p1), (.ref .mut pt2, .ptr p2)] =>
+    if !MirTy.beq ty pt1 || !MirTy.beq ty pt2 || !MirTy.beq dstTy .unit then"""
+replacement = """
+  | .memSwap ty, [(.ref .mut pt1, .ptr p1), (.ref .mut pt2, .ptr p2)] =>
+    if false then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_mem_swap_ty_match"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 

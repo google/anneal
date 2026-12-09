@@ -634,6 +634,10 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | tryBranchOption _ | fromResidualResult _ _ | fromResidualOption _
   | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
   | unitPartialEq _ | scalarClone _
+  | ptrOffset _ _ | ptrSub _ _ | ptrWrappingOffset _ _ | ptrWrappingAdd _ _
+  | ptrWrappingSub _ _ | ptrByteOffset _ _ | ptrByteAdd _ _ | ptrByteSub _ _
+  | ptrWrappingByteOffset _ _ | ptrWrappingByteAdd _ _
+  | ptrWrappingByteSub _ _
   | ptrIsNull _ _ | ptrNull _ _ | ptrSliceFromRawParts _ _
   | ptrIsAligned _ _ | ptrReadUnaligned _ _
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _

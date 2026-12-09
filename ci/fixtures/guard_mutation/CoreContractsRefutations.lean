@@ -1107,11 +1107,52 @@ theorem refute_core_contracts_num_endian_bits :
       .ok (.scalar ⟨.i16, false, BitVec.ofNat 128 0x1234⟩, MemoryState.empty) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Guard `core_mem_swap_ty`: `mem::swap` of a reference type is `.unsupported`
-before its pointers are validated. -/
-theorem refute_core_mem_swap_ty :
+/-- Guard `core_mem_swap_endpoints_valid`: `mem::swap` validates both `&mut T`
+endpoints (including owned heap buffers) before swapping, so swapping a
+`Box<u8>` whose buffer dangles faults `.undefined`, while swapping a reference
+type remains `.unsupported`. -/
+theorem refute_core_mem_swap_endpoints_valid :
+    let liveBoxBytes : List AllocByte :=
+      match encodeValV2 profileV2TargetEndian (.box u8Ty)
+          (.boxPtr ⟨some 3, 0, .isize⟩ none) with
+      | .ok bs => bs
+      | .error _ => []
+    let deadBoxBytes : List AllocByte :=
+      match encodeValV2 profileV2TargetEndian (.box u8Ty)
+          (.boxPtr ⟨some 4, 0, .isize⟩ none) with
+      | .ok bs => bs
+      | .error _ => []
+    let danglingSwapMem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 3, mutability := .mut,
+              bytes := liveBoxBytes, live := true },
+            { allocId := 2, alignLog2 := 3, mutability := .mut,
+              bytes := deadBoxBytes, live := true },
+            { allocId := 3, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 7 none], live := true },
+            { allocId := 4, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 8 none], live := false } ],
+        nextAllocId := 5 }
+    execMemSwap danglingSwapMem (.box u8Ty)
+        ⟨some 1, 0, .isize⟩ ⟨some 2, 0, .isize⟩ = .error .undefined ∧
     execMemSwap MemoryState.empty (.ref .shared u8Ty)
         ⟨some 9, 0, .isize⟩ ⟨some 10, 0, .isize⟩ = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `core_mem_swap_ty_match`: `CoreCallOp.memSwap` refuses mismatched
+operand pointee types or non-unit destinations with `.error .unsupported`. -/
+theorem refute_core_mem_swap_ty_match :
+    let u8PairMem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 10 none], live := true },
+            { allocId := 2, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 20 none], live := true } ],
+        nextAllocId := 3 }
+    execCoreContractOpInfallible u8PairMem (.memSwap u8Ty)
+        [(.ref .mut u8Ty, .ptr ⟨some 1, 0, .isize⟩),
+         (.ref .mut u8Ty, .ptr ⟨some 2, 0, .isize⟩)] .bool =
+      .error .unsupported :=
   rfl
 
 /-- Guard `core_mem_swap_spans_disjoint`: `mem::swap` faults `.undefined` on

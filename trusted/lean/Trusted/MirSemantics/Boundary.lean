@@ -626,12 +626,18 @@ noncomputable def stmtDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CoreCallOp → Bool
   | .sliceIndexRange _ ty | .sliceIndexRangeFrom _ ty | .sliceIsEmpty ty
-  | .sliceSplitAt _ ty | .memReplace ty | .memSizeOf ty | .memZeroed ty
-  | .memSizeOfVal ty | .memAlignOfVal ty | .optionIsSome ty | .optionIsNone ty
-  | .optionTake ty | .optionUnwrap ty | .tryBranchOption ty
-  | .fromResidualOption ty | .defaultVal ty | .ptrAdd _ ty | .ptrIsNull _ ty
-  | .ptrIsAligned _ ty | .ptrReadUnaligned _ ty | .ptrWriteUnaligned ty
-  | .ptrCopyNonoverlapping _ ty | .ptrCopyFromNonoverlapping ty
+  | .sliceSplitAt _ ty | .memReplace ty | .memSwap ty | .memSizeOf ty
+  | .memZeroed ty | .memSizeOfVal ty | .memAlignOfVal ty | .optionIsSome ty
+  | .optionIsNone ty | .optionTake ty | .optionUnwrap ty | .tryBranchOption ty
+  | .fromResidualOption ty | .defaultVal ty | .ptrAdd _ ty | .ptrOffset _ ty
+  | .ptrSub _ ty | .ptrWrappingOffset _ ty | .ptrWrappingAdd _ ty
+  | .ptrWrappingSub _ ty | .ptrByteOffset _ ty | .ptrByteAdd _ ty
+  | .ptrByteSub _ ty | .ptrWrappingByteOffset _ ty | .ptrWrappingByteAdd _ ty
+  | .ptrWrappingByteSub _ ty | .ptrIsNull _ ty | .ptrNull _ ty
+  | .ptrSliceFromRawParts _ ty | .ptrIsAligned _ ty | .ptrReadUnaligned _ ty
+  | .ptrWriteUnaligned ty | .ptrCopyNonoverlapping _ ty
+  | .ptrCopyFromNonoverlapping ty | .ptrRead _ ty | .ptrWrite ty
+  | .ptrCopy _ ty | .ptrCopyFrom ty | .ptrSwap ty
   | .nonNullNewUnchecked ty
   | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .boxNew ty
   | .partialEqNe ty | .scalarClone ty =>
@@ -651,7 +657,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .numFromBe _ _ | .numNextPowerOfTwo _ _ | .numIsPowerOfTwo _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
-  | .cmpMin _ _ | .cmpMax _ _ | .strAsBytes | .ptrCast _
+  | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .strAsBytes | .ptrCast _
   | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
   | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _
