@@ -272,6 +272,28 @@ impl InspectArgs {
     }
 }
 
+fn hint_for_inspect_error(err: &InspectParseError) -> Option<String> {
+    let InspectParseError::Operational(msg) = err else {
+        return None;
+    };
+    let is_schema_skew = msg.contains("legacy receipt schema:")
+        || msg.contains("specification_manifest_version")
+        || msg.contains("missing required field ")
+        || msg.contains("unsupported schema_version ")
+        || msg.contains("unsupported correspondence_provenance.schema_version ")
+        || msg.contains("unsupported shards.schema_version ");
+    if !is_schema_skew {
+        return None;
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    Some(format!(
+        "This Receipt v3 JSON does not match the schema expected by `cargo-anneal` {version} \
+         (likely version skew between the `cargo-anneal` that produced the receipt and this \
+         inspector). Re-run `cargo anneal verify` with `cargo-anneal` {version} to regenerate \
+         the receipt."
+    ))
+}
+
 /// Execute `cargo anneal inspect`.
 pub fn main(
     args: InspectArgs,
@@ -283,6 +305,9 @@ pub fn main(
         Ok(code) => code,
         Err(err) => {
             eprintln!("error: {}", SanitizedInline(err.message()));
+            if !quiet && let Some(hint) = hint_for_inspect_error(&err) {
+                eprintln!("Hint: {hint}");
+            }
             ExitCode::from(err.exit_code() as u8)
         }
     }
@@ -2499,5 +2524,36 @@ mod color_tests {
         assert!(!probe_artifact_under_dir(clean.path(), "capture/ffi_exports.json").unwrap());
         fs::write(clean.path().join("capture/ffi_exports.json"), b"{}").unwrap();
         assert!(probe_artifact_under_dir(clean.path(), "capture/ffi_exports.json").unwrap());
+    }
+
+    #[test]
+    fn hint_for_inspect_error_detects_receipt_v3_schema_skew() {
+        use super::{InspectParseError, hint_for_inspect_error};
+
+        for msg in [
+            "legacy receipt schema: missing `specification_manifest_version` (expected 2)",
+            "unsupported `specification_manifest_version` 1 (expected 2)",
+            "missing required field `/audit/specificationEnvelope`",
+            "unsupported schema_version 2 (expected 3)",
+            "unsupported correspondence_provenance.schema_version 2 (expected 1 or 3)",
+            "unsupported shards.schema_version 1 (expected 2)",
+        ] {
+            let hint = hint_for_inspect_error(&InspectParseError::Operational(msg.into()))
+                .unwrap_or_else(|| panic!("expected skew hint for {msg:?}"));
+            assert!(hint.contains("version skew"), "{msg}: {hint}");
+            assert!(hint.contains("cargo anneal verify"), "{msg}: {hint}");
+            assert!(hint.contains(env!("CARGO_PKG_VERSION")), "{msg}: {hint}");
+        }
+
+        for unrelated in [
+            InspectParseError::Operational("duplicate key `schema_version`".into()),
+            InspectParseError::Operational("JSON nesting depth exceeds 64".into()),
+            InspectParseError::Operational(
+                "unrecognized field(s) rejected by --unknown-fields=deny: /foo".into(),
+            ),
+            InspectParseError::Policy("rendered ledger differs".into()),
+        ] {
+            assert_eq!(hint_for_inspect_error(&unrelated), None, "{unrelated:?}");
+        }
     }
 }
