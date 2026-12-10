@@ -2297,8 +2297,10 @@ def operandHasDeref : Operand → Bool
 def rvalueHasDeref : Rvalue → Bool
   | .use op | .unaryOp _ op | .cast _ op _ | .useRetag op
   | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op
   | .repeat_ op _ _ => operandHasDeref op
   | .aggregateRange _ startOp endOp => operandHasDeref startOp || operandHasDeref endOp
+  | .aggregateRawPtr _ _ dataOp metaOp => operandHasDeref dataOp || operandHasDeref metaOp
   | .aggregateOption _ _ (some op) => operandHasDeref op
   | .aggregateOption _ _ none => false
   | .binaryOp _ l r => operandHasDeref l || operandHasDeref r
