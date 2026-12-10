@@ -676,8 +676,21 @@ impl<'tcx> LoweringCtx<'tcx> {
                 mir::ProjectionElem::Index(local) => {
                     projection.push(FamilyPlaceElem::Index { local: local.as_u32() })
                 }
-                other => {
-                    return Err(format!("unsupported place projection `{other:?}` in `{place:?}`"));
+                mir::ProjectionElem::OpaqueCast(target) => {
+                    return Err(format!(
+                        "unsupported place projection `OpaqueCast({target:?})` in `{place:?}`"
+                    ));
+                }
+                mir::ProjectionElem::UnwrapUnsafeBinder(inner) => {
+                    return Err(format!(
+                        "unsupported place projection `UnwrapUnsafeBinder({inner:?})` in \
+                         `{place:?}`"
+                    ));
+                }
+                mir::ProjectionElem::Subslice { .. } => {
+                    return Err(format!(
+                        "unsupported place projection `Subslice` in family capture `{place:?}`"
+                    ));
                 }
             }
         }

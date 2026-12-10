@@ -250,13 +250,19 @@ fn op_local(o: &mir::Operand<'_>, lid: mir::Local) -> bool {
 fn rvalue_mentions_local(rv: &mir::Rvalue<'_>, lid: mir::Local) -> bool {
     use mir::Rvalue as R;
     match rv {
-        R::Use(o, _) | R::Repeat(o, _) | R::Cast(_, o, _) | R::UnaryOp(_, o) => op_local(o, lid),
+        R::Use(o, _)
+        | R::Repeat(o, _)
+        | R::Cast(_, o, _)
+        | R::UnaryOp(_, o)
+        | R::WrapUnsafeBinder(o, _) => op_local(o, lid),
         R::BinaryOp(_, ops) => op_local(&ops.0, lid) || op_local(&ops.1, lid),
         R::Aggregate(_, ops) => ops.iter().any(|o| op_local(o, lid)),
-        R::Ref(_, _, p) | R::RawPtr(_, p) | R::Discriminant(p) | R::CopyForDeref(p) => {
-            p.local == lid
-        }
-        _ => true,
+        R::Ref(_, _, p)
+        | R::RawPtr(_, p)
+        | R::Discriminant(p)
+        | R::CopyForDeref(p)
+        | R::Reborrow(_, _, p) => p.local == lid,
+        R::ThreadLocalRef(_) => false,
     }
 }
 
@@ -295,16 +301,19 @@ fn rvalue_ok_for_promoted_box(rv: &mir::Rvalue<'_>, lid: mir::Local) -> bool {
                 || (matches!(bk, mir::BorrowKind::Shared)
                     && matches!(p.projection.as_slice(), [mir::ProjectionElem::Deref]))
         }
-        R::RawPtr(_, p) | R::Discriminant(p) | R::CopyForDeref(p) => p.local != lid,
-        R::Use(o, _) | R::Repeat(o, _) | R::Cast(_, o, _) | R::UnaryOp(_, o) => {
-            op_only_shared_deref_reads(o, lid)
+        R::RawPtr(_, p) | R::Discriminant(p) | R::CopyForDeref(p) | R::Reborrow(_, _, p) => {
+            p.local != lid
         }
+        R::Use(o, _)
+        | R::Repeat(o, _)
+        | R::Cast(_, o, _)
+        | R::UnaryOp(_, o)
+        | R::WrapUnsafeBinder(o, _) => op_only_shared_deref_reads(o, lid),
         R::BinaryOp(_, ops) => {
             op_only_shared_deref_reads(&ops.0, lid) && op_only_shared_deref_reads(&ops.1, lid)
         }
         R::Aggregate(_, ops) => ops.iter().all(|o| op_only_shared_deref_reads(o, lid)),
         R::ThreadLocalRef(_) => true,
-        _ => false,
     }
 }
 

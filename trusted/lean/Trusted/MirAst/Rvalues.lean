@@ -174,9 +174,12 @@ end BinOp
 
   Profile v2 executes it across equal-size layout-verified plain data types
   (`isTransmuteDataTyV2`), same-width raw pointers (excluding `*const` to
-  `*mut`), and same-extent shared references (re-validating the target
-  reference with `refValidInMem`; see `evalTransmuteV2`); every other transmute
-  fails closed with `FaultKind.unsupported`.
+  `*mut`), same-extent shared references (`isSharedRefTransmutePairV2`,
+  re-validating the target reference with `refValidInMem`), and matching-layout
+  `CoerceShared` struct reference-downgrade pairs
+  (`isCoerceSharedStructPairV2`, validating both source and target references;
+  see `evalTransmuteV2`); every other transmute fails closed with
+  `FaultKind.unsupported`.
 - `.unsupported` represents every other `CastKind` variant, causing
   $M_{\text{anneal}}$ to fail closed with `FaultKind.unsupported`. -/
 inductive CastKind where
@@ -321,11 +324,13 @@ Constructor correspondence:
   where `tagBits` is the `#[repr(i8)]` discriminant bit pattern (`255`, `0`, or
   `1`, matching `Trusted.MirSemantics.orderingTagBits`; Profile v2).
 - `.useRetag op` corresponds to a retagging `Use(op, WithRetag::Yes)` of a
-  type that is not retag-free.
+  type that is not retag-free, an exclusive `Rvalue::Reborrow(_, Mut, place)`
+  (or same-type shared `Reborrow`) on a reference-bearing struct, or a
+  same-lowered-type equal-layout `CastKind::Subtype` on a reference-bearing
+  type.
 - `.unsupported` represents all other `Rvalue` variants (`ThreadLocalRef`,
-  other `Aggregate`s not listed above, `CopyForDeref`, `WrapUnsafeBinder`, and
-  `Reborrow`).
--/
+  other `Aggregate`s not listed above, pre-runtime `CopyForDeref`, and
+  incomplete `WrapUnsafeBinder`). -/
 inductive Rvalue where
   | use (op : Operand)
   | binaryOp (op : BinOp) (lhs rhs : Operand)

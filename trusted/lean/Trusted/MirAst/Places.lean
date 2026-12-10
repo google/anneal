@@ -62,7 +62,10 @@ Constructor correspondence:
   `ProjectionElem::Subslice { from, to, from_end }` (Profile v2), projecting a
   sub-array `[T; N]` or sub-slice `[T]` inside slice/array pattern matching.
 - `.unsupported` represents all other `ProjectionElem` variants
-  (`OpaqueCast`, `UnwrapUnsafeBinder`, and `PhantomDeref`). -/
+  (`OpaqueCast`, which `PostAnalysisNormalize` removes before
+  `Runtime(PostCleanup)`, and `UnwrapUnsafeBinder`, gated behind incomplete
+  `#![feature(unsafe_binders)]`; `PhantomDeref` was removed upstream before
+  `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
 inductive ProjectionElem where
   | deref
   | field (fieldIdx : FieldIdx) (ty : MirTy)

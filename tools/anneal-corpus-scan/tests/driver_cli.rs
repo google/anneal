@@ -1259,3 +1259,93 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let uw = x.lib("pub fn p(x: u8) -> u8 { assert!(x != 0); x }\n", &[]);
     assert!(has(&uw.functions[0].direct_blockers, "term_call_diverging_other_unsupported"));
 }
+
+#[test]
+fn reborrow_opaque_cast_and_unsafe_binder_classification() {
+    let x = Ctx::new("reborrow_binder");
+    let reb_src = r#"
+#![feature(reborrow)]
+use core::marker::{CoerceShared, Reborrow};
+pub struct MutWrap<'a>(pub &'a mut u32);
+#[derive(Copy, Clone)]
+pub struct ShrWrap<'a>(pub &'a u32);
+impl Reborrow for MutWrap<'_> {}
+impl<'a> CoerceShared<ShrWrap<'a>> for MutWrap<'a> {}
+pub struct MutSlice<'a>(pub &'a mut [u8]);
+#[derive(Copy, Clone)]
+pub struct ShrSlice<'a>(pub &'a [u8]);
+impl Reborrow for MutSlice<'_> {}
+impl<'a> CoerceShared<ShrSlice<'a>> for MutSlice<'a> {}
+pub fn direct_reborrow(mut x: u32) -> u32 {
+    let m = MutWrap(&mut x);
+    let m2: MutWrap<'_> = m;
+    *m2.0 = 7;
+    let s: ShrWrap<'_> = m;
+    *s.0
+}
+pub fn reborrow_slice(s: &mut [u8]) -> usize {
+    let m = MutSlice(s);
+    let a: ShrSlice<'_> = m;
+    let b: ShrSlice<'_> = m;
+    a.0.len() + b.0.len()
+}
+"#;
+    let (rep, rc) = x.scan(reb_src, true, &[LIB, "-Cpanic=abort"], &[]);
+    assert_eq!(rc, 0);
+    let rep = rep.unwrap();
+    for name in ["direct_reborrow", "reborrow_slice"] {
+        let f = rep
+            .functions
+            .iter()
+            .find(|f| f.def_path == name || f.def_path.ends_with(&format!("::{name}")))
+            .unwrap_or_else(|| panic!("missing fn {name}"));
+        assert!(f.direct_blockers.is_empty(), "{name}: {:?}", f.direct_blockers);
+    }
+
+    // TAIT `OpaqueCast` projections are eliminated by `PostAnalysisNormalize`
+    // before runtime MIR, so the normalized body carries no projection blocker.
+    let tait_src = r#"
+#![feature(type_alias_impl_trait)]
+pub type MyOpaque = impl Copy;
+#[define_opaque(MyOpaque)]
+pub fn tait_erased(x: u32) -> u32 {
+    let v: MyOpaque = (x, 1u32);
+    let (a, b): (u32, u32) = v;
+    a + b
+}
+"#;
+    let (rep, rc) = x.scan(tait_src, true, &[LIB, "-Cpanic=abort"], &[]);
+    assert_eq!(rc, 0);
+    let rep = rep.unwrap();
+    let f = rep.functions.iter().find(|f| f.def_path.ends_with("tait_erased")).unwrap();
+    assert!(
+        !has(&f.direct_blockers, "proj_subslice_opaquecast_subtype_unwrap_binder"),
+        "tait_erased unexpectedly hit projection blocker: {:?}",
+        f.direct_blockers
+    );
+
+    // `#![feature(unsafe_binders)]` (`WrapUnsafeBinder` / `UnwrapUnsafeBinder`)
+    // remains fail-closed under both the rvalue and projection blockers.
+    let ub_src = r#"
+#![feature(unsafe_binders)]
+use core::unsafe_binder::{unwrap_binder, wrap_binder};
+pub fn binder_roundtrip(x: u32) -> u32 {
+    let b: unsafe<'a> u32 = unsafe { wrap_binder!(x) };
+    unsafe { unwrap_binder!(b) }
+}
+"#;
+    let (rep, rc) = x.scan(ub_src, true, &[LIB, "-Cpanic=abort"], &[]);
+    assert_eq!(rc, 0);
+    let rep = rep.unwrap();
+    let f = rep.functions.iter().find(|f| f.def_path.ends_with("binder_roundtrip")).unwrap();
+    assert!(
+        has(&f.direct_blockers, "rvalue_len_copy_for_deref_wrap_binder_reborrow_shallow_box"),
+        "binder_roundtrip missing rvalue blocker: {:?}",
+        f.direct_blockers
+    );
+    assert!(
+        has(&f.direct_blockers, "proj_subslice_opaquecast_subtype_unwrap_binder"),
+        "binder_roundtrip missing projection blocker: {:?}",
+        f.direct_blockers
+    );
+}

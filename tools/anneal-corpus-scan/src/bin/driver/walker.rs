@@ -357,7 +357,128 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 _ => false,
             };
         }
-        false
+        self.coerce_shared_struct_pair_ok(src, dst)
+    }
+
+    fn coerce_shared_field_pair_ok(
+        &self,
+        src: Ty<'tcx>,
+        dst: Ty<'tcx>,
+        depth: u32,
+    ) -> Option<bool> {
+        if depth > MAX_WALK_DEPTH {
+            return None;
+        }
+        match (*src.kind(), *dst.kind()) {
+            (ty::Ref(_, sp, sm), ty::Ref(_, dp, Mutability::Not)) => {
+                if self.tcx.erase_and_anonymize_regions(sp)
+                    != self.tcx.erase_and_anonymize_regions(dp)
+                {
+                    return None;
+                }
+                let pt_ok = match *sp.kind() {
+                    ty::Str => sm == Mutability::Not,
+                    ty::Ref(..) | ty::RawPtr(..) | ty::Dynamic(..) => false,
+                    _ => true,
+                };
+                pt_ok.then_some(true)
+            }
+            (ty::Adt(sa, sargs), ty::Adt(da, dargs))
+                if sa.did().is_local()
+                    && da.did().is_local()
+                    && sa.is_struct()
+                    && da.is_struct() =>
+            {
+                if sa.has_dtor(self.tcx)
+                    || da.has_dtor(self.tcx)
+                    || !classify::local_struct_generics_ok(self.tcx, src, sa, sargs)
+                    || !classify::local_struct_generics_ok(self.tcx, dst, da, dargs)
+                {
+                    return None;
+                }
+                let sl = self.layout(self.tcx.erase_and_anonymize_regions(src))?;
+                let dl = self.layout(self.tcx.erase_and_anonymize_regions(dst))?;
+                let s_fields = &sa.non_enum_variant().fields;
+                let d_fields = &da.non_enum_variant().fields;
+                if sl.is_unsized()
+                    || dl.is_unsized()
+                    || sl.is_uninhabited()
+                    || dl.is_uninhabited()
+                    || sl.size != dl.size
+                    || sl.align.abi != dl.align.abi
+                    || s_fields.len() != d_fields.len()
+                {
+                    return None;
+                }
+                let (
+                    FieldsShape::Arbitrary { offsets: so, .. },
+                    FieldsShape::Arbitrary { offsets: do_, .. },
+                ) = (&sl.fields, &dl.fields)
+                else {
+                    return None;
+                };
+                if so.len() != s_fields.len() || !so.iter().eq(do_.iter()) {
+                    return None;
+                }
+                let mut saw_ref = false;
+                for (sf, df) in s_fields.iter().zip(d_fields.iter()) {
+                    let sft = self
+                        .tcx
+                        .try_normalize_erasing_regions(self.tenv, sf.ty(self.tcx, sargs))
+                        .ok()?;
+                    let dft = self
+                        .tcx
+                        .try_normalize_erasing_regions(self.tenv, df.ty(self.tcx, dargs))
+                        .ok()?;
+                    saw_ref |= self.coerce_shared_field_pair_ok(sft, dft, depth + 1)?;
+                }
+                Some(saw_ref)
+            }
+            _ => {
+                let same = self.tcx.erase_and_anonymize_regions(src)
+                    == self.tcx.erase_and_anonymize_regions(dst);
+                (same && transmute_data_ty_ok(self.tcx, self.tenv, src, &mut Vec::new(), 0))
+                    .then_some(false)
+            }
+        }
+    }
+
+    fn coerce_shared_struct_pair_ok(&self, src: Ty<'tcx>, dst: Ty<'tcx>) -> bool {
+        let is_local_struct =
+            |t: Ty<'tcx>| matches!(t.kind(), ty::Adt(a, _) if a.did().is_local() && a.is_struct());
+        is_local_struct(src)
+            && is_local_struct(dst)
+            && self.coerce_shared_field_pair_ok(src, dst, 0) == Some(true)
+    }
+
+    fn reborrow_ok(&self, src: Ty<'tcx>, dst: Ty<'tcx>, mutability: Mutability) -> bool {
+        let is_local_struct =
+            |t: Ty<'tcx>| matches!(t.kind(), ty::Adt(a, _) if a.did().is_local() && a.is_struct());
+        if !is_local_struct(src) || !is_local_struct(dst) {
+            return false;
+        }
+        let src_erased = self.tcx.erase_and_anonymize_regions(src);
+        let dst_erased = self.tcx.erase_and_anonymize_regions(dst);
+        let same_layout = matches!(
+            (self.layout(src_erased), self.layout(dst_erased)),
+            (Some(sl), Some(dl))
+                if !sl.is_unsized()
+                    && !dl.is_unsized()
+                    && sl.size == dl.size
+                    && sl.align.abi == dl.align.abi
+        );
+        if !same_layout {
+            return false;
+        }
+        match mutability {
+            Mutability::Mut => src_erased == dst_erased,
+            Mutability::Not => {
+                src_erased == dst_erased
+                    || (transmute_data_ty_ok(self.tcx, self.tenv, src, &mut Vec::new(), 0)
+                        && transmute_data_ty_ok(self.tcx, self.tenv, dst, &mut Vec::new(), 0))
+                    || self.coerce_shared_struct_pair_ok(src, dst)
+            }
+        }
     }
 
     fn ptr_to_ptr_ok(&self, src: Ty<'tcx>, dst: Ty<'tcx>) -> bool {
@@ -534,6 +655,8 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                     }
                     saw_dc = true;
                 }
+                PE::OpaqueCast(_) | PE::UnwrapUnsafeBinder(_) => self.blk(PLACE_B),
+                #[allow(unreachable_patterns)]
                 _ => self.blk(PLACE_B),
             }
             cur = mir::PlaceTy::from_ty(cur).projection_ty(self.tcx, e).ty;
@@ -910,7 +1033,22 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 PC::ReifyFnPointer(_) | PC::UnsafeFnPointer | PC::ClosureFnPointer(..),
                 _,
             ) => self.fail(UnsafeTransmute, "cast_fnptr_and_coercions", sp),
-            K::PointerCoercion(..) | K::Subtype => self.blk("cast_fnptr_and_coercions"),
+            K::Subtype => {
+                let src_erased = self.tcx.erase_and_anonymize_regions(src_ty);
+                let dst_erased = self.tcx.erase_and_anonymize_regions(to_ty);
+                let same_layout = matches!(
+                    (self.layout(src_erased), self.layout(dst_erased)),
+                    (Some(sl), Some(dl))
+                        if !sl.is_unsized()
+                            && !dl.is_unsized()
+                            && sl.size == dl.size
+                            && sl.align.abi == dl.align.abi
+                );
+                if src_erased != dst_erased || !same_layout {
+                    self.blk("cast_fnptr_and_coercions");
+                }
+            }
+            K::PointerCoercion(..) => self.blk("cast_fnptr_and_coercions"),
             #[allow(unreachable_patterns)]
             _ => self.blk("cast_fnptr_and_coercions"),
         }
@@ -1015,6 +1153,22 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                     _ => self.blk(AGG_B),
                 }
             }
+            RV::Reborrow(target_ty, mutability, p) => {
+                self.place(p, sp, Role::Read);
+                let src_ty = p.ty(&self.body.local_decls, self.tcx).ty;
+                if !self.reborrow_ok(src_ty, *target_ty, *mutability) {
+                    self.blk("rvalue_len_copy_for_deref_wrap_binder_reborrow_shallow_box");
+                }
+            }
+            RV::CopyForDeref(p) => {
+                self.place(p, sp, Role::Read);
+                self.blk("rvalue_len_copy_for_deref_wrap_binder_reborrow_shallow_box");
+            }
+            RV::WrapUnsafeBinder(op, _) => {
+                self.operand(op, sp);
+                self.blk("rvalue_len_copy_for_deref_wrap_binder_reborrow_shallow_box");
+            }
+            #[allow(unreachable_patterns)]
             _ => self.blk("rvalue_len_copy_for_deref_wrap_binder_reborrow_shallow_box"),
         }
     }

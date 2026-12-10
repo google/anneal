@@ -962,6 +962,60 @@ noncomputable def isSharedRefTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
     | _, _ => false
   | _, _ => false
 
+mutual
+  /-- Return `true` when `srcField` may be coerced to `dstField` inside a
+  `CoerceShared` struct reborrow: downgrading `.ref .mut pt` to
+  `.ref .shared pt` (identical pointee), preserving `.ref .shared pt`,
+  recursing on matching-layout structs, or keeping an identical plain-data
+  `isTransmuteDataTyV2` field. -/
+  noncomputable def isCoerceSharedFieldPairV2 : MirTy → MirTy → Bool
+    | .ref .mut sPt, .ref .shared dPt =>
+      MirTy.beq sPt dPt &&
+        isPtrOrRefStructFieldTyV2 (.ref .mut sPt) &&
+        isPtrOrRefStructFieldTyV2 (.ref .shared dPt)
+    | .ref .shared sPt, .ref .shared dPt =>
+      MirTy.beq sPt dPt && isPtrOrRefStructFieldTyV2 (.ref .shared sPt)
+    | .struct_ sLay sFs, .struct_ dLay dFs =>
+      Nat.beq sLay.size dLay.size &&
+      Nat.beq sLay.alignLog2 dLay.alignLog2 &&
+      Nat.beq sLay.fieldOffsets.length sFs.length &&
+      natListBeq sLay.fieldOffsets dLay.fieldOffsets &&
+      Nat.beq sFs.length dFs.length &&
+      isCoerceSharedFieldPairsV2 sFs dFs
+    | s, d => MirTy.beq s d && isTransmuteDataTyV2 s
+
+  noncomputable def isCoerceSharedFieldPairsV2 :
+      List MirTy → List MirTy → Bool
+    | [], [] => true
+    | s :: ss, d :: ds =>
+      isCoerceSharedFieldPairV2 s d && isCoerceSharedFieldPairsV2 ss ds
+    | _, _ => false
+end
+
+/-- Return `true` when `srcTy` and `castTy` are matching-layout
+reference-bearing structs related by `core::marker::CoerceShared`: each field
+either downgrades `.ref .mut pt` to `.ref .shared pt` with an identical
+pointee, preserves `.ref .shared pt`, recurses on a matching-layout struct, or
+keeps an identical `isTransmuteDataTyV2` field at the exact same byte offset.
+Never upgrades `.shared` to `.mut`, alters pointees, or admits raw pointers or
+heap handles. -/
+noncomputable def isCoerceSharedStructPairV2 (srcTy castTy : MirTy) : Bool :=
+  match srcTy, castTy with
+  | .struct_ sLay sFs, .struct_ dLay dFs =>
+    tyHasRefV2 srcTy &&
+    tyHasRefV2 castTy &&
+    !tyHasRawPtrV2 srcTy &&
+    !tyHasRawPtrV2 castTy &&
+    !tyHasHeapHandleV2 srcTy &&
+    !tyHasHeapHandleV2 castTy &&
+    Nat.beq sLay.size dLay.size &&
+    Nat.beq sLay.alignLog2 dLay.alignLog2 &&
+    Nat.beq sLay.fieldOffsets.length sFs.length &&
+    natListBeq sLay.fieldOffsets dLay.fieldOffsets &&
+    Nat.beq sFs.length dFs.length &&
+    isCoerceSharedFieldPairsV2 sFs dFs
+  | _, _ => false
+
 /-- Return `true` when `CastKind::Transmute` from `srcTy` to `castTy` is a
 memory-independent byte reinterpretation that Profile v2 executes directly via
 `encodeValV2` / `decodeValV2`: equal-size `isTransmuteDataTyV2` plain data
@@ -1005,8 +1059,12 @@ noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
 /-- Evaluate `CastKind::Transmute` in Profile v2 against memory `mem`:
 same-extent shared-reference transmutes (`isSharedRefTransmutePairV2`)
 round-trip the pointer/metadata bytes and re-validate the target reference
-with `refValidInMem mem .shared dstPt`; all other admitted pairs delegate to
-`evalBitsTransmuteV2`. -/
+with `refValidInMem mem .shared dstPt`; `CoerceShared` struct reborrows
+(`isCoerceSharedStructPairV2`) validate both `srcTy` and `castTy` references
+with `refsValidInMem` (matching Miri's two-sided validation in
+`copy_op_inner`, `compiler/rustc_const_eval/src/interpret/place.rs:861-872`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) around the byte
+round-trip; all other admitted pairs delegate to `evalBitsTransmuteV2`. -/
 noncomputable def evalTransmuteV2 (mem : MemoryState) (srcTy : MirTy)
     (srcVal : Val) (castTy : MirTy) : Except FaultKind Val :=
   if isSharedRefTransmutePairV2 srcTy castTy then
@@ -1023,6 +1081,21 @@ noncomputable def evalTransmuteV2 (mem : MemoryState) (srcTy : MirTy)
           | .error k => .error k
           | .ok () => .ok v
     | _ => .error .unsupported
+  else if isCoerceSharedStructPairV2 srcTy castTy then
+    if !refsValidInMem mem srcTy srcVal then
+      .error .undefined
+    else
+      match encodeValV2 profileV2TargetEndian srcTy srcVal with
+      | .error k => .error k
+      | .ok bytes =>
+        match decodeValV2 profileV2TargetEndian castTy bytes with
+        | .error k => .error k
+        | .ok none => .error .undefined
+        | .ok (some v) =>
+          if refsValidInMem mem castTy v then
+            .ok v
+          else
+            .error .undefined
   else
     evalBitsTransmuteV2 srcTy srcVal castTy
 
@@ -1189,9 +1262,9 @@ The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
 - `.cast .boxAsRef` is the shared dereference `&*b` of a `Box` (see
   `evalCastKindV2`).
 - `.cast .transmute` is `CastKind::Transmute` across equal-size plain data
-  types, same-width raw pointers (excluding `*const` to `*mut`), or
-  same-extent shared references (see `evalBitsTransmuteV2` and
-  `evalTransmuteV2`).
+  types, same-width raw pointers (excluding `*const` to `*mut`), same-extent
+  shared references, or `CoerceShared` struct reborrows (see
+  `evalBitsTransmuteV2` and `evalTransmuteV2`).
 - `.cast .intToPtr` is `CastKind::PointerWithExposedProvenance` from any
   integer type to a thin raw pointer. The integer is first cast to `usize`
   (`cast_from_int_like`), then `findExposedAllocAt` checks live exposed
@@ -2498,9 +2571,15 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
   | .cast .transmute opnd castTy =>
     if !MirTy.beq dstTy castTy then .error .unsupported
     else andThen (evalSomeOp opnd) fun (srcTy, val, tval, ls1, ts1, st1) =>
-      andThen (evalBitsTransmuteV2 srcTy val castTy) fun res =>
-        let resTag := if isRawPtrTransmutePairV2 srcTy castTy then tval else .none
-        .ok (res, resTag, ls1, ts1, st1)
+      if isCoerceSharedStructPairV2 srcTy castTy then
+        andThen (evalTransmuteV2 st1.mem srcTy val castTy) fun res =>
+          andThen (tbReborrowVal st1 Option.none .default_ false castTy res tval
+              dstFacts dstPtSizeOpt vtables)
+            fun (st2, tv') => .ok (res, tv', ls1, ts1, st2)
+      else
+        andThen (evalBitsTransmuteV2 srcTy val castTy) fun res =>
+          let resTag := if isRawPtrTransmutePairV2 srcTy castTy then tval else .none
+          .ok (res, resTag, ls1, ts1, st1)
   | .cast .boxAsRef opnd castTy =>
     andThen (evalSomeOp opnd) fun (srcTy, val, tval, ls1, ts1, st1) =>
       andThen (evalCastKindV2 st1.mem dstTy srcTy val castTy) fun res =>

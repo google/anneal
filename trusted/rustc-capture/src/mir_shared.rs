@@ -1492,9 +1492,11 @@ pub(crate) fn un_op(op: mir::UnOp) -> Result<ir::UnOp> {
 /// `ir::Body::try_new` admits only array-to-slice pointer/reference unsizing).
 /// `Transmute` is rendered as `ir::CastKind::Transmute`, which
 /// `ir::Body::try_new` admits across equal-size plain data types, same-width
-/// raw pointers (excluding `*const` to `*mut`), and same-extent shared
-/// references. Numeric float, fn-ptr, and subtype casts stay refused
-/// exhaustively.
+/// raw pointers (excluding `*const` to `*mut`), same-extent shared references,
+/// and matching-layout `CoerceShared` struct reference-downgrade pairs.
+/// Numeric float, fn-ptr, and subtype casts stay refused exhaustively here
+/// (`extract::rvalues::rvalue` handles same-lowered-type equal-layout
+/// `CastKind::Subtype` directly before falling back to `cast_kind`).
 ///
 /// Every other `PointerCoercion` is refused outright rather than normalized.
 /// Upstream says `ArrayToPointer` and `MutToConstPointer` "are allowed in

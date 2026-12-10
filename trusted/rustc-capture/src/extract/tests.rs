@@ -1261,3 +1261,190 @@ pub fn probe_types(
         assert!(local_box_clone(tcx, tenv, clone_fn, bad_box_args).is_err());
     });
 }
+
+#[test]
+fn projection_extractors_refuse_opaque_cast_and_unwrap_unsafe_binder() {
+    crate::family::lower::tests::run_unit_tcx("proj_refuse", "pub fn f() {}", |tcx| {
+        let base = mir::Place::from(mir::Local::from_u32(1));
+        let opaque = base.project_deeper(&[mir::ProjectionElem::OpaqueCast(tcx.types.u32)], tcx);
+        let err = super::places::place(tcx, &opaque)
+            .expect_err("OpaqueCast projection must fail closed");
+        assert!(err.contains("unsupported place projection"), "{err}");
+        assert!(err.contains("OpaqueCast"), "{err}");
+
+        let unwrap = base.project_deeper(
+            &[mir::ProjectionElem::UnwrapUnsafeBinder(tcx.types.u32)],
+            tcx,
+        );
+        let err = super::places::place(tcx, &unwrap)
+            .expect_err("UnwrapUnsafeBinder projection must fail closed");
+        assert!(err.contains("unsupported place projection"), "{err}");
+        assert!(err.contains("UnwrapUnsafeBinder"), "{err}");
+    });
+}
+
+#[test]
+fn rvalue_extractors_handle_reborrow_subtype_and_refuse_copy_for_deref_and_wrap_binder() {
+    let src = r#"
+pub struct MutWrap<'a>(pub &'a mut u32);
+pub struct ShrWrap<'a>(pub &'a u32);
+pub struct BadWrap<'a>(pub &'a u64);
+pub struct PlainA(pub u32);
+pub struct PlainB(pub u32);
+"#;
+    crate::family::lower::tests::run_unit_tcx("rvalue_reborrow_subtype", src, |tcx| {
+        use rustc_index::IndexVec;
+        use rustc_middle::ty::{self, TypingEnv};
+        use rustc_span::DUMMY_SP;
+
+        let find_adt = |name: &str| {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .unwrap_or_else(|| panic!("find {name}"));
+            tcx.adt_def(def.to_def_id())
+        };
+        let re = tcx.lifetimes.re_erased;
+        let mut_wrap_ty = ty::Ty::new_adt(tcx, find_adt("MutWrap"), tcx.mk_args(&[re.into()]));
+        let shr_wrap_ty = ty::Ty::new_adt(tcx, find_adt("ShrWrap"), tcx.mk_args(&[re.into()]));
+        let bad_wrap_ty = ty::Ty::new_adt(tcx, find_adt("BadWrap"), tcx.mk_args(&[re.into()]));
+        let plain_a_ty = ty::Ty::new_adt(tcx, find_adt("PlainA"), ty::List::empty());
+        let plain_b_ty = ty::Ty::new_adt(tcx, find_adt("PlainB"), ty::List::empty());
+        let ref_u32_ty = ty::Ty::new_imm_ref(tcx, re, tcx.types.u32);
+
+        let mut local_decls: IndexVec<mir::Local, mir::LocalDecl<'_>> = IndexVec::new();
+        let l_ret = local_decls.push(mir::LocalDecl::new(tcx.types.u32, DUMMY_SP));
+        let l_mut_wrap = local_decls.push(mir::LocalDecl::new(mut_wrap_ty, DUMMY_SP));
+        let l_shr_wrap = local_decls.push(mir::LocalDecl::new(shr_wrap_ty, DUMMY_SP));
+        let l_plain_a = local_decls.push(mir::LocalDecl::new(plain_a_ty, DUMMY_SP));
+        let l_ref_u32 = local_decls.push(mir::LocalDecl::new(ref_u32_ty, DUMMY_SP));
+
+        let tenv = TypingEnv::fully_monomorphized();
+
+        // Pre-runtime `CopyForDeref` and incomplete `WrapUnsafeBinder` fail
+        // closed explicitly.
+        let copy_deref = mir::Rvalue::CopyForDeref(mir::Place::from(l_ret));
+        let err = rvalue(tcx, tenv, &local_decls, &copy_deref)
+            .expect_err("CopyForDeref must fail closed");
+        assert!(err.contains("unsupported rvalue") && err.contains("CopyForDeref"), "{err}");
+
+        let wrap_binder = mir::Rvalue::WrapUnsafeBinder(
+            mir::Operand::Copy(mir::Place::from(l_ret)),
+            tcx.types.u32,
+        );
+        let err = rvalue(tcx, tenv, &local_decls, &wrap_binder)
+            .expect_err("WrapUnsafeBinder must fail closed");
+        assert!(
+            err.contains("unsupported rvalue") && err.contains("WrapUnsafeBinder"),
+            "{err}"
+        );
+
+        // Exclusive `Reborrow` lowers to `UseRetag` on ref-bearing structs and
+        // `Use { with_retag: true }` on plain-data structs.
+        let reborrow_mut =
+            mir::Rvalue::Reborrow(mut_wrap_ty, Mutability::Mut, mir::Place::from(l_mut_wrap));
+        assert!(matches!(
+            rvalue(tcx, tenv, &local_decls, &reborrow_mut).unwrap(),
+            ir::Rvalue::UseRetag {
+                operand: ir::Operand::Copy { local }
+            } if local == l_mut_wrap.as_u32()
+        ));
+
+        let reborrow_plain =
+            mir::Rvalue::Reborrow(plain_a_ty, Mutability::Mut, mir::Place::from(l_plain_a));
+        assert!(matches!(
+            rvalue(tcx, tenv, &local_decls, &reborrow_plain).unwrap(),
+            ir::Rvalue::Use {
+                operand: ir::Operand::Copy { local },
+                with_retag: true,
+            } if local == l_plain_a.as_u32()
+        ));
+
+        // Shared `Reborrow` (`CoerceShared`) lowers `&mut -> &` struct pairs
+        // and equal-size plain-data struct pairs to `CastKind::Transmute`.
+        let coerce_ref =
+            mir::Rvalue::Reborrow(shr_wrap_ty, Mutability::Not, mir::Place::from(l_mut_wrap));
+        assert!(matches!(
+            rvalue(tcx, tenv, &local_decls, &coerce_ref).unwrap(),
+            ir::Rvalue::Cast {
+                cast_kind: ir::CastKind::Transmute,
+                operand: ir::Operand::Copy { local },
+                ..
+            } if local == l_mut_wrap.as_u32()
+        ));
+
+        let coerce_plain =
+            mir::Rvalue::Reborrow(plain_b_ty, Mutability::Not, mir::Place::from(l_plain_a));
+        assert!(matches!(
+            rvalue(tcx, tenv, &local_decls, &coerce_plain).unwrap(),
+            ir::Rvalue::Cast {
+                cast_kind: ir::CastKind::Transmute,
+                operand: ir::Operand::Copy { local },
+                ..
+            } if local == l_plain_a.as_u32()
+        ));
+
+        // Negative `Reborrow` guards: mutability upgrade, pointee mismatch,
+        // exclusive type mismatch, and non-struct source all fail closed.
+        let bad_upgrade =
+            mir::Rvalue::Reborrow(mut_wrap_ty, Mutability::Not, mir::Place::from(l_shr_wrap));
+        let err = rvalue(tcx, tenv, &local_decls, &bad_upgrade)
+            .expect_err("shared -> mut Reborrow upgrade must fail closed");
+        assert!(err.contains("unsupported shared Reborrow"), "{err}");
+
+        let bad_pointee =
+            mir::Rvalue::Reborrow(bad_wrap_ty, Mutability::Not, mir::Place::from(l_mut_wrap));
+        let err = rvalue(tcx, tenv, &local_decls, &bad_pointee)
+            .expect_err("pointee-mismatched CoerceShared must fail closed");
+        assert!(err.contains("unsupported shared Reborrow"), "{err}");
+
+        let bad_excl_mismatch =
+            mir::Rvalue::Reborrow(shr_wrap_ty, Mutability::Mut, mir::Place::from(l_mut_wrap));
+        let err = rvalue(tcx, tenv, &local_decls, &bad_excl_mismatch)
+            .expect_err("mismatched exclusive Reborrow must fail closed");
+        assert!(err.contains("mismatched types"), "{err}");
+
+        let bad_non_struct =
+            mir::Rvalue::Reborrow(tcx.types.u32, Mutability::Mut, mir::Place::from(l_ret));
+        let err = rvalue(tcx, tenv, &local_decls, &bad_non_struct)
+            .expect_err("non-struct Reborrow must fail closed");
+        assert!(err.contains("non-struct"), "{err}");
+
+        // Same-lowered-type equal-layout `CastKind::Subtype` lowers to
+        // `Use`/`UseRetag`; distinct lowered types fail closed.
+        let sub_u32 = mir::Rvalue::Cast(
+            mir::CastKind::Subtype,
+            mir::Operand::Move(mir::Place::from(l_ret)),
+            tcx.types.u32,
+        );
+        assert!(matches!(
+            rvalue(tcx, tenv, &local_decls, &sub_u32).unwrap(),
+            ir::Rvalue::Use {
+                operand: ir::Operand::Move { local },
+                with_retag: true,
+            } if local == l_ret.as_u32()
+        ));
+
+        let sub_ref = mir::Rvalue::Cast(
+            mir::CastKind::Subtype,
+            mir::Operand::Move(mir::Place::from(l_ref_u32)),
+            ref_u32_ty,
+        );
+        assert!(matches!(
+            rvalue(tcx, tenv, &local_decls, &sub_ref).unwrap(),
+            ir::Rvalue::UseRetag {
+                operand: ir::Operand::Move { local },
+            } if local == l_ref_u32.as_u32()
+        ));
+
+        let bad_sub = mir::Rvalue::Cast(
+            mir::CastKind::Subtype,
+            mir::Operand::Move(mir::Place::from(l_ret)),
+            tcx.types.i32,
+        );
+        let err = rvalue(tcx, tenv, &local_decls, &bad_sub)
+            .expect_err("distinct-type CastKind::Subtype must fail closed");
+        assert!(err.contains("distinct lowered types"), "{err}");
+    });
+}

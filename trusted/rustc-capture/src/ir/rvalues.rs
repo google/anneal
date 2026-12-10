@@ -147,9 +147,11 @@ pub enum CastKind {
     /// `CastKind::Transmute` ("Reinterpret the bits of the input as a
     /// different type."). [`check_cast_types`] admits equal-size plain data
     /// types (`Ty::is_transmute_data_v2`), same-width raw pointers (excluding
-    /// `*const` to `*mut`), and same-extent shared references, matching
-    /// `Trusted.MirSemantics.isBitsTransmutePairV2` and
-    /// `Trusted.MirSemantics.isSharedRefTransmutePairV2`.
+    /// `*const` to `*mut`), same-extent shared references, and `CoerceShared`
+    /// struct reborrows (`is_coerce_shared_struct_pair_v2`), matching
+    /// `Trusted.MirSemantics.isBitsTransmutePairV2`,
+    /// `Trusted.MirSemantics.isSharedRefTransmutePairV2`, and
+    /// `Trusted.MirSemantics.isCoerceSharedStructPairV2`.
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1515-L1519
     Transmute,
 }
@@ -548,6 +550,80 @@ pub enum AliasingMode {
     TreeBorrowsV3,
 }
 
+/// Return `true` when `src_field` may be coerced to `dst_field` inside a
+/// `CoerceShared` struct reborrow
+/// (`Trusted.MirSemantics.isCoerceSharedFieldPairV2`): downgrading `&mut T`
+/// to `&T` with identical pointee `T`, keeping `&T` identical, recursing on
+/// matching-layout structs, or keeping an identical `is_transmute_data_v2`
+/// field. Never upgrades `&T` to `&mut T` or changes pointees.
+fn is_coerce_shared_field_pair_v2(src_field: &Ty, dst_field: &Ty) -> bool {
+    match (src_field, dst_field) {
+        (
+            Ty::Ref {
+                mutability: Mutability::Mut,
+                pointee: sp,
+            },
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: dp,
+            },
+        ) => {
+            sp == dp
+                && src_field.is_ptr_or_ref_struct_field_v2()
+                && dst_field.is_ptr_or_ref_struct_field_v2()
+        }
+        (
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: sp,
+            },
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: dp,
+            },
+        ) => sp == dp && src_field.is_ptr_or_ref_struct_field_v2(),
+        (Ty::Struct(s), Ty::Struct(d)) => {
+            s.layout().size() == d.layout().size()
+                && s.layout().align_log2() == d.layout().align_log2()
+                && s.layout().field_offsets().len() == s.fields().len()
+                && s.layout().field_offsets() == d.layout().field_offsets()
+                && s.fields().len() == d.fields().len()
+                && s.fields()
+                    .iter()
+                    .zip(d.fields().iter())
+                    .all(|(sf, df)| is_coerce_shared_field_pair_v2(sf, df))
+        }
+        (s, d) => s == d && s.is_transmute_data_v2(),
+    }
+}
+
+/// Return `true` when `src` and `dst` are matching-layout reference-bearing
+/// structs related by `core::marker::CoerceShared`
+/// (`Trusted.MirSemantics.isCoerceSharedStructPairV2`): each field downgrades
+/// `&mut T` to `&T` (identical pointee `T`), preserves `&T`, recurses on a
+/// matching-layout struct, or keeps an identical plain-data field at the exact
+/// same byte offset. Excludes raw pointers and heap handles.
+pub(crate) fn is_coerce_shared_struct_pair_v2(src: &Ty, dst: &Ty) -> bool {
+    let (Ty::Struct(s), Ty::Struct(d)) = (src, dst) else {
+        return false;
+    };
+    src.has_ref_v2()
+        && dst.has_ref_v2()
+        && !src.has_raw_ptr_v2()
+        && !dst.has_raw_ptr_v2()
+        && !src.has_heap_handle_v2()
+        && !dst.has_heap_handle_v2()
+        && s.layout().size() == d.layout().size()
+        && s.layout().align_log2() == d.layout().align_log2()
+        && s.layout().field_offsets().len() == s.fields().len()
+        && s.layout().field_offsets() == d.layout().field_offsets()
+        && s.fields().len() == d.fields().len()
+        && s.fields()
+            .iter()
+            .zip(d.fields().iter())
+            .all(|(sf, df)| is_coerce_shared_field_pair_v2(sf, df))
+}
+
 /// Check static source, target, and destination typing for [`Rvalue::Cast`].
 ///
 /// `IntToInt` matches `cast_from_int_like` ("can take 'int-like' input type
@@ -814,6 +890,10 @@ pub(super) fn check_cast_types_for_mode(
                 )),
             }
         }
+        // `CoerceShared` struct reborrows downgrade matching-layout structs
+        // holding `&mut T` fields to `&T` with identical pointees and offsets
+        // (`Trusted.MirSemantics.isCoerceSharedStructPairV2`).
+        (CastKind::Transmute, s, d) if is_coerce_shared_struct_pair_v2(s, d) => Ok(()),
         _ => Err(format!(
             "unsupported cast {kind:?} from {src_ty:?} to {cast_ty:?}"
         )),

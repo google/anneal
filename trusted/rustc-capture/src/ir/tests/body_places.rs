@@ -161,6 +161,119 @@ fn transmute_casts_admit_plain_data_raw_ptrs_and_same_extent_shared_refs_and_ref
 }
 
 #[test]
+fn coerce_shared_struct_transmutes_admit_mut_to_shared_and_refuse_upgrades_or_mismatches() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let u16_ty = Ty::Int(IntTy { width: IntWidth::I16, signed: false });
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let u8_slice = Ty::Slice { elem: Box::new(u8_ty.clone()) };
+    let rref = |mutability, pointee: &Ty| Ty::Ref {
+        mutability,
+        pointee: Box::new(pointee.clone()),
+    };
+    let raw = |mutability, pointee: &Ty| Ty::RawPtr {
+        mutability,
+        pointee: Box::new(pointee.clone()),
+    };
+
+    let mut_u32_wrap = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(101, 8, 3, vec![0], vec![rref(Mutability::Mut, &u32_ty)])
+            .unwrap(),
+    );
+    let shr_u32_wrap = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(102, 8, 3, vec![0], vec![rref(Mutability::Shared, &u32_ty)])
+            .unwrap(),
+    );
+    let shr_u16_wrap = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(103, 8, 3, vec![0], vec![rref(Mutability::Shared, &u16_ty)])
+            .unwrap(),
+    );
+    let mut_slice_wrap = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(104, 16, 3, vec![0], vec![rref(Mutability::Mut, &u8_slice)])
+            .unwrap(),
+    );
+    let shr_slice_wrap = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(
+            105,
+            16,
+            3,
+            vec![0],
+            vec![rref(Mutability::Shared, &u8_slice)],
+        )
+        .unwrap(),
+    );
+    let outer_mut = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(106, 8, 3, vec![0], vec![mut_u32_wrap.clone()]).unwrap(),
+    );
+    let outer_shr = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(107, 8, 3, vec![0], vec![shr_u32_wrap.clone()]).unwrap(),
+    );
+    let pair_mut = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(
+            108,
+            16,
+            3,
+            vec![0, 8],
+            vec![rref(Mutability::Mut, &u32_ty), u32_ty.clone()],
+        )
+        .unwrap(),
+    );
+    let pair_shr = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(
+            109,
+            16,
+            3,
+            vec![0, 8],
+            vec![rref(Mutability::Shared, &u32_ty), u32_ty.clone()],
+        )
+        .unwrap(),
+    );
+    let pair_shr_swapped = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(
+            110,
+            16,
+            3,
+            vec![8, 0],
+            vec![rref(Mutability::Shared, &u32_ty), u32_ty.clone()],
+        )
+        .unwrap(),
+    );
+    let raw_mut_wrap = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(111, 8, 3, vec![0], vec![raw(Mutability::Mut, &u32_ty)])
+            .unwrap(),
+    );
+
+    // Admitted `CoerceShared` struct reference-downgrade pairs.
+    for (src, dst) in [
+        (&mut_u32_wrap, &shr_u32_wrap),
+        (&mut_slice_wrap, &shr_slice_wrap),
+        (&outer_mut, &outer_shr),
+        (&pair_mut, &pair_shr),
+    ] {
+        check_cast_types(CastKind::Transmute, src, dst, dst)
+            .unwrap_or_else(|e| panic!("expected CoerceShared {src:?} -> {dst:?} admitted: {e}"));
+    }
+
+    // Refused: `& -> &mut` upgrade, pointee mismatch, swapped field offsets,
+    // raw-pointer struct, and `&mut -> &mut` distinct struct transmute.
+    let mut_u32_wrap_b = Ty::Struct(
+        StructTy::try_new_ptr_or_ref(112, 8, 3, vec![0], vec![rref(Mutability::Mut, &u32_ty)])
+            .unwrap(),
+    );
+    for (src, dst) in [
+        (&shr_u32_wrap, &mut_u32_wrap),
+        (&mut_u32_wrap, &shr_u16_wrap),
+        (&pair_mut, &pair_shr_swapped),
+        (&raw_mut_wrap, &shr_u32_wrap),
+        (&mut_u32_wrap, &mut_u32_wrap_b),
+    ] {
+        assert!(
+            check_cast_types(CastKind::Transmute, src, dst, dst).is_err(),
+            "expected CoerceShared {src:?} -> {dst:?} to fail closed"
+        );
+    }
+}
+
+#[test]
 fn ptr_to_ptr_casts_admit_raw_sources_and_refuse_reference_and_const_to_mut() {
     let u8_ty = Ty::Int(IntTy {
         width: IntWidth::I8,

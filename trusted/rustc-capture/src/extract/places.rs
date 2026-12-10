@@ -80,9 +80,33 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
             mir::ProjectionElem::Index(local) => {
                 projection.push(ir::PlaceElem::Index { local: local.as_u32() })
             }
-            other => {
+            // `OpaqueCast` is analysis-only: `PostAnalysisNormalize` removes
+            // it before `MirPhase::Runtime(RuntimePhase::Initial)`, MIR
+            // validation rejects it in runtime MIR, and Miri/const-eval ICEs
+            // on it ("OpaqueCast({ty}) encountered after borrowck").
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/post_analysis_normalize.rs#L42-L57
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/validate.rs#L864-L871
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/projection.rs#L411-L413
+            mir::ProjectionElem::OpaqueCast(target) => {
                 return Err(format!(
-                    "unsupported place projection `{other:?}` in `{place:?}`"
+                    "unsupported place projection `OpaqueCast({target:?})` in `{place:?}`: \
+                     analysis-only projection removed by PostAnalysisNormalize before \
+                     Runtime(PostCleanup)"
+                ));
+            }
+            // `UnwrapUnsafeBinder` requires `#![feature(unsafe_binders)]`
+            // (marked `incomplete` upstream) and operates on
+            // `ty::UnsafeBinder`, whose validity invariant is unimplemented
+            // in `rustc_const_eval` (`ty::UnsafeBinder(_)` hits an
+            // unimplemented panic at `validity.rs:994`).
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1276-L1278
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_feature/src/unstable.rs#L753-L754
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/validity.rs#L994
+            mir::ProjectionElem::UnwrapUnsafeBinder(inner) => {
+                return Err(format!(
+                    "unsupported place projection `UnwrapUnsafeBinder({inner:?})` in \
+                     `{place:?}`: #![feature(unsafe_binders)] is incomplete and unvalidated \
+                     in rustc_const_eval"
                 ));
             }
         }

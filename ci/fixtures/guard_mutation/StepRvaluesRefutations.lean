@@ -1328,4 +1328,27 @@ theorem refute_step_v2_ref_packed_underaligned :
       .error .unsupported :=
   ⟨rfl, rfl⟩
 
+/-- Guard `step_v2_coerce_shared_struct_pointee_eq`:
+`isCoerceSharedStructPairV2` refuses pointee-mismatched `&mut u8 -> &u32`
+struct coercions and refuses `&u8 -> &mut u8` mutability upgrades. -/
+theorem refute_step_v2_coerce_shared_struct_pointee_eq :
+    let mutU8Wrap : MirTy := .struct_ ⟨101, 8, 3, [0]⟩ [.ref .mut rvU8Ty]
+    let shrU8Wrap : MirTy := .struct_ ⟨102, 8, 3, [0]⟩ [.ref .shared rvU8Ty]
+    let shrU32Wrap : MirTy := .struct_ ⟨103, 8, 3, [0]⟩ [.ref .shared rvU32Ty]
+    isCoerceSharedStructPairV2 mutU8Wrap shrU32Wrap = false ∧
+    isCoerceSharedStructPairV2 shrU8Wrap mutU8Wrap = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_coerce_shared_src_ref_valid`: `evalTransmuteV2` validates
+the source `&mut T` wrapper struct against memory before coercing to `&T`,
+faulting `.undefined` when the source points at a read-only allocation even
+though the target `&T` would otherwise be valid. -/
+theorem refute_step_v2_coerce_shared_src_ref_valid :
+    let mutU8Wrap : MirTy := .struct_ ⟨101, 8, 3, [0]⟩ [.ref .mut rvU8Ty]
+    let shrU8Wrap : MirTy := .struct_ ⟨102, 8, 3, [0]⟩ [.ref .shared rvU8Ty]
+    let roAlloc : Allocation := { rvBuf [rvB 7] with mutability := .shared }
+    evalTransmuteV2 (rvMem [roAlloc]) mutU8Wrap (.tuple [.ptr rvBufPtr])
+        shrU8Wrap = .error .undefined :=
+  rfl
+
 end GuardMutation

@@ -26,6 +26,7 @@ pub(crate) use body::{
 pub use rvalues::{
     AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
 };
+pub(crate) use rvalues::is_coerce_shared_struct_pair_v2;
 pub use serialize::{
     CensusItem, Compiler, Configuration, CrateType, DriverIdentity, DriverLinkage, ExcludedTrait,
     Instantiation, Manifest, PanicStrategy, Program, Scope, SelectedBody, SourceFile, StdlibCrate,

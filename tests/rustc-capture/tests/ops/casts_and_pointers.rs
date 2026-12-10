@@ -1651,3 +1651,83 @@ fn captures_statement_intrinsic_assume_and_copy_nonoverlapping_under_stdlib_core
     );
     cno_fix.assert_no_capture_artifacts();
 }
+
+#[test]
+fn profile_v2_captures_reborrow_and_coerce_shared() {
+    let src = br#"
+#![feature(reborrow)]
+use core::marker::{CoerceShared, Reborrow};
+
+pub struct MutWrap<'a>(pub &'a mut u32);
+#[derive(Copy, Clone)]
+pub struct ShrWrap<'a>(pub &'a u32);
+
+impl Reborrow for MutWrap<'_> {}
+impl<'a> CoerceShared<ShrWrap<'a>> for MutWrap<'a> {}
+
+pub struct MutSlice<'a>(pub &'a mut [u8]);
+#[derive(Copy, Clone)]
+pub struct ShrSlice<'a>(pub &'a [u8]);
+
+impl Reborrow for MutSlice<'_> {}
+impl<'a> CoerceShared<ShrSlice<'a>> for MutSlice<'a> {}
+
+pub fn direct_reborrow(mut x: u32) -> u32 {
+    let m = MutWrap(&mut x);
+    let m2: MutWrap<'_> = m;
+    *m2.0 = 7;
+    let s: ShrWrap<'_> = m;
+    *s.0
+}
+
+pub fn reborrow_slice(s: &mut [u8]) -> usize {
+    let m = MutSlice(s);
+    let a: ShrSlice<'_> = m;
+    let b: ShrSlice<'_> = m;
+    a.0.len() + b.0.len()
+}
+"#;
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args([
+            "--panic=abort",
+            "--allow-unstable-feature=reborrow",
+            "--select=direct_reborrow",
+            "--select=reborrow_slice",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "capture failed:\n{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let lean_path = cap.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    for needle in ["Trusted.MirAst.Rvalue.useRetag", "Trusted.MirAst.CastKind.transmute"] {
+        assert!(lean.contains(needle), "missing {needle} in:\n{lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+}
+
+#[test]
+fn profile_v2_refuses_unsafe_binders_wrap_and_unwrap() {
+    let src = br#"
+#![feature(unsafe_binders)]
+use core::unsafe_binder::{unwrap_binder, wrap_binder};
+
+pub fn selected(x: u32) -> u32 {
+    let b: unsafe<'a> u32 = unsafe { wrap_binder!(x) };
+    unsafe { unwrap_binder!(b) }
+}
+"#;
+    let cap = Capture::new(src);
+    let out = cap
+        .selected_command()
+        .args(["--panic=abort", "--allow-unstable-feature=unsafe_binders"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let fail = status(&out);
+    assert_eq!(fail["status"], "unsupported", "{fail}");
+    cap.assert_no_capture_artifacts();
+}

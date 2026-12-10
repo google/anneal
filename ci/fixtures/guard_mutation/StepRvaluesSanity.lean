@@ -309,4 +309,14 @@ theorem positive_step_v2_ref_packed_aligned_field :
       | _ => False) :=
   trivial
 
+/-- Anti-overreach canary for `CoerceShared` struct reborrows: coercing a
+`&mut u8` wrapper struct pointing at a writable allocation to a `&u8` wrapper
+struct preserves the pointer cleanly. -/
+theorem positive_step_v2_coerce_shared_struct :
+    let mutWrap : MirTy := .struct_ ⟨101, 8, 3, [0]⟩ [.ref .mut rvU8Ty]
+    let shrWrap : MirTy := .struct_ ⟨102, 8, 3, [0]⟩ [.ref .shared rvU8Ty]
+    evalTransmuteV2 (rvMem [rvBuf [rvB 7]]) mutWrap (.tuple [.ptr rvBufPtr])
+        shrWrap = .ok (.tuple [.ptr rvBufPtr]) :=
+  rfl
+
 end GuardMutation

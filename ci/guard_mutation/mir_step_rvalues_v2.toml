@@ -1294,3 +1294,40 @@ fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_ref_packed_underaligned"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_coerce_shared_struct_pointee_eq"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "isCoerceSharedFieldPairV2 requires identical pointees when downgrading &mut T to &T"
+anchor = '''
+    | .ref .mut sPt, .ref .shared dPt =>
+      MirTy.beq sPt dPt &&
+        isPtrOrRefStructFieldTyV2 (.ref .mut sPt) &&
+        isPtrOrRefStructFieldTyV2 (.ref .shared dPt)'''
+replacement = '''
+    | .ref .mut sPt, .ref .shared dPt =>
+      isPtrOrRefStructFieldTyV2 (.ref .mut sPt) &&
+        isPtrOrRefStructFieldTyV2 (.ref .shared dPt)'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_coerce_shared_struct_pointee_eq"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_coerce_shared_src_ref_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalTransmuteV2 validates source references with refsValidInMem before CoerceShared struct reborrow"
+anchor = '''
+  else if isCoerceSharedStructPairV2 srcTy castTy then
+    if !refsValidInMem mem srcTy srcVal then
+      .error .undefined'''
+replacement = '''
+  else if isCoerceSharedStructPairV2 srcTy castTy then
+    if false then
+      .error .undefined'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_coerce_shared_src_ref_valid"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
