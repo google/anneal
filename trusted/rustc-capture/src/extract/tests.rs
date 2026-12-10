@@ -1864,3 +1864,170 @@ pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
         },
     );
 }
+
+#[test]
+fn sysroot_cell_map_split_lowers_and_refuses_fail_closed() {
+    let src = r#"
+use std::cell::{Ref, RefMut};
+pub fn f_ref<'a>(r: Ref<'a, [u8]>, mid: usize) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    Ref::map_split(r, |s| s.split_at(mid))
+}
+pub fn f_mut<'a>(r: RefMut<'a, [u8]>, mid: usize) -> (RefMut<'a, [u8]>, RefMut<'a, [u8]>) {
+    RefMut::map_split(r, |s| s.split_at_mut(mid))
+}
+fn split_fn(s: &[u8]) -> (&[u8], &[u8]) {
+    s.split_at(0)
+}
+pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    Ref::map_split(r, split_fn)
+}
+"#;
+    crate::family::lower::tests::run_unit_tcx_with(
+        "sysroot_cell_map_split",
+        src,
+        |opts| {
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            let find_call = |name: &str| {
+                let def = tcx
+                    .hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                    .unwrap();
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                let call_term = mir_body
+                    .basic_blocks
+                    .iter()
+                    .filter(|b| !b.is_cleanup)
+                    .filter_map(|b| b.terminator.as_ref())
+                    .find(|t| matches!(t.kind, mir::TerminatorKind::Call { .. }))
+                    .expect("find map_split call")
+                    .kind
+                    .clone();
+                (def, mir_body, call_term)
+            };
+
+            // Under Profile v2 (NoAliasingV2), map_split fails closed.
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::NoAliasingV2, || {
+                let (_, mir_body, call_term) = find_call("f_ref");
+                let mut instances = Vec::new();
+                let mut temps = super::closures::ClosureTemps::new(
+                    mir_body.local_decls.len(),
+                    mir_body.basic_blocks.len(),
+                );
+                let err = terminator(
+                    tcx,
+                    rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                    &mir_body,
+                    &call_term,
+                    &mut instances,
+                    None,
+                    &mut temps,
+                )
+                .expect_err("Ref::map_split must fail closed in Profile v2");
+                assert!(err.contains("--experimental-tree-borrows"), "unexpected error: {err}");
+            });
+
+            // Under TreeBorrowsV3 + -Cpanic=abort, Ref/RefMut map_split lower
+            // cleanly.
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                for (name, expect_entry_call) in
+                    [("f_ref", true), ("f_mut", false), ("f_ref_fndef", true)]
+                {
+                    let (def, mir_body, call_term) = find_call(name);
+                    let erased = validate_dead_cleanup_blocks(&mir_body.basic_blocks).unwrap();
+                    let mut instances = Vec::new();
+                    let mut temps = super::closures::ClosureTemps::new(
+                        mir_body.local_decls.len(),
+                        mir_body.basic_blocks.len(),
+                    );
+                    let lowered = terminator(
+                        tcx,
+                        rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                        &mir_body,
+                        &call_term,
+                        &mut instances,
+                        Some(&erased),
+                        &mut temps,
+                    )
+                    .unwrap_or_else(|err| panic!("{name}: {err}"));
+                    if expect_entry_call {
+                        assert!(
+                            matches!(lowered, super::RawTerminator::LocalCall { .. }),
+                            "{name}: expected LocalCall entry"
+                        );
+                    } else {
+                        assert!(
+                            matches!(
+                                lowered,
+                                super::RawTerminator::Resolved(ir::Terminator::CoreCall {
+                                    op: ir::CoreCallOp::CellGet { .. },
+                                    ..
+                                })
+                            ),
+                            "{name}: expected CellGet entry"
+                        );
+                    }
+                    // Full body extraction also succeeds (checks closure escape
+                    // + tb_meta + IR).
+                    let _extracted = super::extract_body_with_aliasing(
+                        tcx,
+                        def,
+                        &mir_body,
+                        crate::capture::FeaturePolicy::Normal(&[]),
+                        false,
+                        crate::ir::AliasingMode::TreeBorrowsV3,
+                    )
+                    .unwrap_or_else(|err| panic!("{name} body extract failed: {err}"));
+                }
+            });
+        },
+    );
+
+    // Under `-Cpanic=unwind`, `lower_cell_map_split_call` also fails closed.
+    crate::family::lower::tests::run_unit_tcx_with(
+        "sysroot_cell_map_split_unwind",
+        src,
+        |opts| {
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Unwind);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                let def = tcx
+                    .hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == "f_ref")
+                    .unwrap();
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                let call_term = mir_body
+                    .basic_blocks
+                    .iter()
+                    .filter(|b| !b.is_cleanup)
+                    .filter_map(|b| b.terminator.as_ref())
+                    .find(|t| matches!(t.kind, mir::TerminatorKind::Call { .. }))
+                    .expect("find map_split call");
+                let mut instances = Vec::new();
+                let mut temps = super::closures::ClosureTemps::new(
+                    mir_body.local_decls.len(),
+                    mir_body.basic_blocks.len(),
+                );
+                let err = terminator(
+                    tcx,
+                    rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                    &mir_body,
+                    &call_term.kind,
+                    &mut instances,
+                    None,
+                    &mut temps,
+                )
+                .expect_err("Ref::map_split must fail closed under -Cpanic=unwind");
+                assert!(err.contains("-Cpanic=abort"), "unexpected error: {err}");
+            });
+        },
+    );
+}

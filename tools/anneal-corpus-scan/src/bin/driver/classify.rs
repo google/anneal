@@ -1303,6 +1303,55 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
         if is_admitted_packed_simd_ty(self.tcx, t, adt, args) {
             return;
         }
+        if adt.is_struct()
+            && !adt.did().is_local()
+            && Some(adt.did().krate) == ctfe::sysroot_core_crate(self.tcx)
+            && let Some(path) = ctfe::core_or_alloc_def_path(self.tcx, adt.did())
+            && matches!(
+                path.as_str(),
+                "core::cell::BorrowRef"
+                    | "core::cell::BorrowRefMut"
+                    | "core::cell::Ref"
+                    | "core::cell::RefMut"
+            )
+        {
+            let is_guard =
+                matches!(path.as_str(), "core::cell::BorrowRef" | "core::cell::BorrowRefMut");
+            let mono = TypingEnv::fully_monomorphized();
+            let layout_ok = self
+                .tcx
+                .layout_of(mono.as_query_input(t))
+                .is_ok_and(|l| !l.is_uninhabited() && !l.is_unsized());
+            if ctx != TyCtx::Local || !layout_ok || !t.is_unpin(self.tcx, mono) {
+                blk(self.rec, B_STRUCT);
+                return;
+            }
+            if is_guard {
+                if args.len() != 1 || args[0].as_region().is_none() {
+                    blk(self.rec, B_STRUCT);
+                }
+            } else {
+                self.has_raw_ptr = true;
+                if args.len() != 2 || args[0].as_region().is_none() {
+                    blk(self.rec, B_STRUCT);
+                    return;
+                }
+                if let Some(pt) = args[1].as_type() {
+                    match *pt.kind() {
+                        ty::Str => {}
+                        ty::Slice(e) => self.check(e, TyCtx::SliceElem { raw: true }, false, next),
+                        ty::Ref(..) | ty::RawPtr(..) => {
+                            blk(self.rec, B_STRUCT);
+                            self.check(pt, TyCtx::RawPtr, false, next);
+                        }
+                        _ => self.check(pt, TyCtx::RawPtr, false, next),
+                    }
+                } else {
+                    blk(self.rec, B_STRUCT);
+                }
+            }
+            return;
+        }
         if !adt.did().is_local() {
             blk(self.rec, if adt.is_enum() { B_ENUM } else { B_STRUCT });
             return;

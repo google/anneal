@@ -1071,6 +1071,49 @@ pub(super) fn walk_call<'tcx>(
     } else {
         (did, gargs)
     };
+    // Sysroot `core::cell::{Ref, RefMut}::map_split` lowers under
+    // `--experimental-tree-borrows` and `-Cpanic=abort` for static local
+    // closures and crate-local `FnDef` callbacks
+    // (`extract/calls/cell_map_split.rs`).
+    if matches!(
+        ctfe::core_or_alloc_def_path(tcx, did).as_deref(),
+        Some("core::cell::Ref::<'b, T>::map_split" | "core::cell::RefMut::<'b, T>::map_split")
+    ) && tcx.sess.panic_strategy() == PanicStrategy::Abort
+        && gargs.len() == 5
+        && args.len() == 2
+        && !classify::mentions_closure(dest.ty(&body.local_decls, tcx).ty)
+        && let Some(f_ty) = gargs[4].as_type()
+    {
+        let mono = TypingEnv::fully_monomorphized();
+        let f_norm =
+            tcx.try_normalize_erasing_regions(mono, ty::Unnormalized::new(f_ty)).unwrap_or(f_ty);
+        match *f_norm.kind() {
+            ty::Closure(closure_def, closure_args) => {
+                let ckind = closure_args.as_closure().kind_ty().to_opt_closure_kind();
+                let has_ptr_or_ref =
+                    classify::ty_has_ptr_or_ref_leaf(tcx, f_norm, &mut Vec::new(), 0);
+                let ok = classify::is_static_closure_def(tcx, closure_def)
+                    && !f_norm.has_non_region_param()
+                    && !f_norm.has_non_region_infer()
+                    && !f_norm.references_error()
+                    && !f_norm.needs_drop(tcx, mono)
+                    && f_norm.is_freeze(tcx, mono)
+                    && f_norm.is_unpin(tcx, mono)
+                    && !(has_ptr_or_ref && ckind != Some(ty::ClosureKind::FnOnce));
+                if ok && let Some(local_def) = closure_def.as_local() {
+                    if dest_proj {
+                        blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
+                    }
+                    rec.callees.insert(local_def.local_def_index.as_u32());
+                    return;
+                }
+            }
+            ty::FnDef(fn_did, fn_args) if fn_did.is_local() => {
+                return record_local_callee(tcx, rec, fn_did, true, fn_args, dest_proj, sp);
+            }
+            _ => {}
+        }
+    }
     if sysroot_special_call(tcx, tenv, did, gargs) {
         if dest_proj {
             blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");

@@ -780,3 +780,155 @@ pub fn selected(
         bad.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn cell_ref_and_ref_mut_map_split_capture_and_fail_closed() {
+    // Verbatim `zerocopy` `SplitByteSlice` pattern on `core::cell::Ref` and
+    // `core::cell::RefMut`, plus `Ref<'_, str>`, `Fn` move-closure adapter, and
+    // crate-local `FnDef` callback — all under `--experimental-tree-borrows`
+    // and `--panic=abort`.
+    let src = br#"
+use core::cell::{Ref, RefMut};
+
+pub unsafe trait SplitByteSlice: Sized {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self);
+}
+
+unsafe impl SplitByteSlice for &[u8] {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        let ptr = self.as_ptr();
+        let len = self.len();
+        unsafe {
+            (
+                core::slice::from_raw_parts(ptr, mid),
+                core::slice::from_raw_parts(ptr.add(mid), len - mid),
+            )
+        }
+    }
+}
+
+unsafe impl SplitByteSlice for &mut [u8] {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        let ptr = self.as_mut_ptr();
+        let len = self.len();
+        unsafe {
+            (
+                core::slice::from_raw_parts_mut(ptr, mid),
+                core::slice::from_raw_parts_mut(ptr.add(mid), len - mid),
+            )
+        }
+    }
+}
+
+unsafe impl SplitByteSlice for Ref<'_, [u8]> {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        Ref::map_split(self, |slice| unsafe { SplitByteSlice::split_at_unchecked(slice, mid) })
+    }
+}
+
+unsafe impl SplitByteSlice for RefMut<'_, [u8]> {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        RefMut::map_split(self, |slice| unsafe { SplitByteSlice::split_at_unchecked(slice, mid) })
+    }
+}
+
+pub fn split_str<'a>(r: Ref<'a, str>) -> (Ref<'a, str>, Ref<'a, str>) {
+    Ref::map_split(r, |s| (s, s))
+}
+
+fn split_via_fn<'a, F: Fn(&[u8]) -> (&[u8], &[u8])>(
+    r: Ref<'a, [u8]>,
+    f: F,
+) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    Ref::map_split(r, f)
+}
+
+pub fn split_fn_move_closure<'a>(r: Ref<'a, [u8]>, mid: usize) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    split_via_fn(r, move |s| s.split_at(mid))
+}
+
+fn split_at_one(s: &[u8]) -> (&[u8], &[u8]) {
+    s.split_at(1)
+}
+
+pub fn split_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    Ref::map_split(r, split_at_one)
+}
+"#;
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .arg("--experimental-tree-borrows")
+        .arg("--panic=abort")
+        .arg("--select=<core::cell::Ref<'_, [u8]> as SplitByteSlice>::split_at_unchecked")
+        .arg("--select=<core::cell::RefMut<'_, [u8]> as SplitByteSlice>::split_at_unchecked")
+        .arg("--select=split_str")
+        .arg("--select=split_fn_move_closure")
+        .arg("--select=split_fndef")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "map_split capture failed:\n{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 3);
+    let bodies = manifest["program"]["bodies"].as_array().expect("bodies");
+    assert!(
+        bodies.iter().any(|b| {
+            b["identity"].as_str().unwrap_or("").contains("split_at_unchecked::{closure#0}")
+        }),
+        "expected closure body in manifest: {manifest}"
+    );
+    let lean = cap.lean_source();
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.cellGet"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.cellReplace"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.panicAbort"), "{lean}");
+
+    // Fail-closed controls:
+    // 1. Default Profile v2 (without --experimental-tree-borrows) refuses.
+    let v2_cap = Capture::new(src);
+    let v2_out = v2_cap.command().arg("--panic=abort").arg("--select=split_str").output().unwrap();
+    assert_eq!(v2_out.status.code(), Some(1), "Profile v2 must refuse Ref::map_split");
+    assert_eq!(status(&v2_out)["status"], "unsupported");
+    v2_cap.assert_no_capture_artifacts();
+
+    // 2. `-Cpanic=unwind` under Tree Borrows refuses.
+    let unwind_cap = Capture::new(src);
+    let unwind_out = unwind_cap
+        .command()
+        .arg("--experimental-tree-borrows")
+        .arg("--panic=unwind")
+        .arg("--select=split_str")
+        .output()
+        .unwrap();
+    assert_eq!(unwind_out.status.code(), Some(1), "-Cpanic=unwind must refuse Ref::map_split");
+    assert_eq!(status(&unwind_out)["status"], "unsupported");
+    assert!(
+        status(&unwind_out).to_string().contains("cleanup block")
+            || status(&unwind_out).to_string().contains("-Cpanic=abort"),
+        "expected unwind/cleanup refusal diagnostic: {}",
+        status(&unwind_out)
+    );
+    unwind_cap.assert_no_capture_artifacts();
+
+    // 3. Passing a closure to an unmodeled sysroot `Ref` combinator
+    // (`Ref::map`) still fails closed as a closure escape.
+    let escape_src = br#"
+use core::cell::Ref;
+pub fn selected<'a>(r: Ref<'a, [u8]>, mid: usize) -> Ref<'a, [u8]> {
+    Ref::map(r, |s| &s[..mid])
+}
+"#;
+    let esc_cap = Capture::new(escape_src);
+    let esc_out = esc_cap
+        .selected_command()
+        .arg("--experimental-tree-borrows")
+        .arg("--panic=abort")
+        .output()
+        .unwrap();
+    assert_eq!(esc_out.status.code(), Some(1), "Ref::map closure must fail closed");
+    assert!(
+        status(&esc_out).to_string().contains("closure value escapes into a call"),
+        "expected closure escape diagnostic: {}",
+        status(&esc_out)
+    );
+    esc_cap.assert_no_capture_artifacts();
+}

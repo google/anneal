@@ -8,6 +8,7 @@
 
 mod box_clone;
 mod callees;
+mod cell_map_split;
 mod core_ops;
 mod core_paths;
 mod non_null;
@@ -43,6 +44,7 @@ use super::{CalleeRef, RawTerminator, Result};
 
 pub(super) use self::box_clone::*;
 pub(super) use self::callees::*;
+pub(super) use self::cell_map_split::*;
 pub(super) use self::core_ops::*;
 pub(crate) use self::core_paths::*;
 pub(crate) use self::non_null::check_non_null_rvalue;
@@ -401,6 +403,25 @@ pub(super) fn terminator<'tcx>(
                 prelude.extend(drop_stmts);
                 closure_temps.push_prelude_stmts(prelude);
                 return Ok(drop_term);
+            }
+            // Sysroot `core::cell::{Ref, RefMut}::map_split` lowers under
+            // `--experimental-tree-borrows` and `-Cpanic=abort` after
+            // verifying `tcx.instance_mir`.
+            if let Some(map_split_term) = lower_cell_map_split_call(
+                tcx,
+                typing_env,
+                body,
+                callee_did,
+                generic_args,
+                args,
+                *destination,
+                target_bb.as_u32(),
+                *unwind,
+                call_erased_cleanup,
+                instances,
+                closure_temps,
+            )? {
+                return Ok(map_split_term);
             }
             let args = args
                 .iter()

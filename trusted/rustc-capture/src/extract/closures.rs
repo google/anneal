@@ -665,7 +665,7 @@ pub(super) fn closure_call<'tcx>(
     Ok(Some(ClosureCall { callee: local, args: lowered }))
 }
 
-fn erase<'tcx>(
+pub(super) fn erase<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     t: ty::Ty<'tcx>,
@@ -814,7 +814,7 @@ pub(super) fn closure_body_signature<'tcx>(
 /// If `t` is a plain closure value `C`, `&C`, or `&mut C`, return the inner
 /// closure `DefId`. Any type that embeds a closure inside another wrapper
 /// (tuple, struct, array, `Option`, raw pointer, nested ref) returns `None`.
-fn plain_closure_def(t: ty::Ty<'_>) -> Option<DefId> {
+pub(super) fn plain_closure_def(t: ty::Ty<'_>) -> Option<DefId> {
     match *t.kind() {
         ty::Closure(def, _) => Some(def),
         ty::Ref(_, pointee, _) => match *pointee.kind() {
@@ -1000,6 +1000,17 @@ pub(super) fn check_closure_escapes<'tcx>(
                 if target.is_some()
                     && !dest_mentions
                     && is_admitted_generic_closure_call(tcx, local_decls, func, args)
+                {
+                    continue;
+                }
+                if target.is_some()
+                    && !dest_mentions
+                    && super::calls::is_admitted_cell_map_split_closure_call(
+                        tcx,
+                        local_decls,
+                        func,
+                        args,
+                    )
                 {
                     continue;
                 }

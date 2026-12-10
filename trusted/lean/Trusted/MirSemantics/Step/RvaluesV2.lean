@@ -2459,6 +2459,7 @@ noncomputable def evalPtrToPtrCastTb (srcTy : MirTy) (srcVal : Val)
     if isUnsizedTy srcPt || isUnsizedTy castPt then .error .unsupported else .ok (.ptr p)
   | .rawPtr _ (.slice castElem), .rawPtr _ (.slice srcElem), .slicePtr p len =>
     if MirTy.beq srcElem castElem then .ok (.slicePtr p len) else .error .unsupported
+  | .rawPtr _ .str, .rawPtr _ .str, .slicePtr p len => .ok (.slicePtr p len)
   | .rawPtr _ castPt, .rawPtr _ (.slice _), .slicePtr p _ =>
     if isUnsizedTy castPt then .error .unsupported else .ok (.ptr p)
   | .rawPtr _ (.dynTrait castTid), .rawPtr _ (.dynTrait srcTid), .dynPtr p vtId =>

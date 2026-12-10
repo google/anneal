@@ -489,6 +489,33 @@ fn collect_struct_field_facts<'tcx>(
         }
         return Ok(());
     }
+    if let (ty::Tuple(elems), Ty::Tuple { fields: ir_elems }) = (*t.kind(), ir_ty)
+        && elems.len() == ir_elems.len()
+    {
+        for (elem, ir_elem) in elems.iter().zip(ir_elems) {
+            collect_struct_field_facts(
+                tcx,
+                typing_env,
+                elem,
+                ir_elem,
+                depth - 1,
+                struct_facts,
+                context,
+            )?;
+        }
+        return Ok(());
+    }
+    if let (ty::Array(elem, _), Ty::Array { elem: ir_elem, .. }) = (*t.kind(), ir_ty) {
+        return collect_struct_field_facts(
+            tcx,
+            typing_env,
+            elem,
+            ir_elem,
+            depth - 1,
+            struct_facts,
+            context,
+        );
+    }
     if contains_ref_or_box_to_non_freeze(tcx, typing_env, t, depth)? {
         return Err(format!(
             "composite {context} contains a reference or Box to a `!Freeze` pointee, \

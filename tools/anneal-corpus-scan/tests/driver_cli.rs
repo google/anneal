@@ -1488,3 +1488,40 @@ pub fn binder_roundtrip(x: u32) -> u32 {
         f.direct_blockers
     );
 }
+
+#[test]
+fn cell_ref_and_ref_mut_map_split_admitted_under_abort() {
+    let x = Ctx::new("cell_map_split");
+    let src = r#"
+use core::cell::{Ref, RefMut};
+pub fn ok_ref_split<'a>(r: Ref<'a, [u8]>, mid: usize) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    Ref::map_split(r, |s| s.split_at(mid))
+}
+pub fn ok_ref_mut_split<'a>(
+    r: RefMut<'a, [u8]>,
+    mid: usize,
+) -> (RefMut<'a, [u8]>, RefMut<'a, [u8]>) {
+    RefMut::map_split(r, |s| s.split_at_mut(mid))
+}
+pub fn bad_ref_map<'a>(r: Ref<'a, [u8]>, mid: usize) -> Ref<'a, [u8]> {
+    Ref::map(r, |s| &s[..mid])
+}
+"#;
+    let (rep, rc) = x.scan(src, true, &[LIB, "-Cpanic=abort"], &[]);
+    assert_eq!(rc, 0);
+    let rep = rep.unwrap();
+    for name in ["ok_ref_split", "ok_ref_mut_split"] {
+        let f = rep
+            .functions
+            .iter()
+            .find(|f| f.def_path == name || f.def_path.ends_with(&format!("::{name}")))
+            .unwrap_or_else(|| panic!("missing fn {name}"));
+        assert!(f.direct_blockers.is_empty(), "{name}: {:?}", f.direct_blockers);
+    }
+    let bad = rep.functions.iter().find(|f| f.def_path.ends_with("bad_ref_map")).unwrap();
+    assert!(
+        has(&bad.direct_blockers, "term_call_external_crate"),
+        "bad_ref_map must stay blocked: {:?}",
+        bad.direct_blockers
+    );
+}

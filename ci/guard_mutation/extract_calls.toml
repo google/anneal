@@ -187,3 +187,25 @@ expected_baseline_diagnostic = "PartialEq::ne between"
 expected_fallback_diagnostic = "invalid PartialEq::ne call"
 allow_downstream_fallback = true
 panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_cell_map_split_requires_tree_borrows"
+target_file = "trusted/rustc-capture/src/extract/calls/cell_map_split.rs"
+mode = "unit"
+description = "lower_cell_map_split_call refuses core::cell::{Ref,RefMut}::map_split outside TreeBorrowsV3"
+anchor = """
+    if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {"""
+replacement = """
+    if false && current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {"""
+unit_test_name = "extract::tests::sysroot_cell_map_split_lowers_and_refuses_fail_closed"
+
+[[guards]]
+guard_id = "extract_cell_map_split_requires_panic_abort"
+target_file = "trusted/rustc-capture/src/extract/calls/cell_map_split.rs"
+mode = "unit"
+description = "lower_cell_map_split_call refuses core::cell::{Ref,RefMut}::map_split under -Cpanic=unwind"
+anchor = """
+    if tcx.sess.panic_strategy() != PanicStrategy::Abort || !admit_core_panicking_abort(tcx) {"""
+replacement = """
+    if false && (tcx.sess.panic_strategy() != PanicStrategy::Abort || !admit_core_panicking_abort(tcx)) {"""
+unit_test_name = "extract::tests::sysroot_cell_map_split_lowers_and_refuses_fail_closed"
