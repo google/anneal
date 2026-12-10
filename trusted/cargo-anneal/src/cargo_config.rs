@@ -117,10 +117,11 @@ pub fn check_config_file(path: &Path, policy: CargoConfigPolicy) -> Result<(), S
 /// that change compilation semantics beyond what the Cargo shortcut reproduces.
 ///
 /// Fails closed on symlinks, non-regular files, oversized or non-UTF-8 files,
-/// unparseable TOML, and manifests defining `[profile.*]`, `[patch.*]`,
-/// `[replace]`, `[lints]`, or `[workspace.lints]` in any TOML spelling
+/// unparseable TOML, active `[profile.dev.*]` overrides, `[patch.*]`,
+/// `[replace]`, and target-selection overrides in any TOML spelling
 /// (standard tables, array-of-tables headers, quoted/escaped keys, dotted keys,
-/// or inline tables).
+/// or inline tables). Lint configuration and profiles not used by this
+/// shortcut do not affect the explicit compilation request it constructs.
 pub fn check_cargo_manifest_file(path: &Path) -> Result<(), String> {
     let text = read_regular_utf8_no_follow(path, MAX_MANIFEST_BYTES)?;
     check_cargo_manifest_text(&text)
@@ -367,10 +368,8 @@ fn scan_array<'a>(mut s: &'a str, expect_element: &mut bool) -> Result<ArrayScan
     }
 }
 
-/// Check `Cargo.toml` manifest `text` for unsupported compilation-affecting
-/// sections and keys (`[profile.*]`, `[patch.*]`, `[replace]`, `[lints]`,
-/// `[workspace.lints]`, `cargo-features`, `package.forced-target`, and
-/// `package.default-target`) using a fail-closed TOML parser.
+/// Check `Cargo.toml` manifest `text` for active compilation overrides and
+/// unsupported sections and keys using a fail-closed TOML parser.
 pub fn check_cargo_manifest_text(text: &str) -> Result<(), String> {
     if text.starts_with('\u{feff}') {
         return Err("byte-order mark".to_owned());
@@ -380,13 +379,11 @@ pub fn check_cargo_manifest_text(text: &str) -> Result<(), String> {
 
 fn forbidden_manifest_section(path: &[String]) -> Option<&'static str> {
     match path.first().map(String::as_str) {
-        Some("profile") => Some("table [profile]"),
+        Some("profile") if path.get(1).map(String::as_str) == Some("dev") => {
+            Some("table [profile.dev]")
+        }
         Some("patch") => Some("table [patch]"),
         Some("replace") => Some("table [replace]"),
-        Some("lints") => Some("table [lints]"),
-        Some("workspace") if path.get(1).map(String::as_str) == Some("lints") => {
-            Some("table [workspace.lints]")
-        }
         Some("cargo-features") => Some("key cargo-features"),
         Some("package" | "project") if path.get(1).map(String::as_str) == Some("forced-target") => {
             Some("key package.forced-target")
@@ -1229,28 +1226,19 @@ mod tests {
                { file = \"CHANGELOG.md\", search = \"x\", replace = \"y\", \
                  profile = \"dev\", patch = \"p\", lints = \"l\" },\n\
              ]\n",
+            "[profile.release]\nlto = true\ncodegen-units = 1\n\
+             [workspace.lints.rust]\nunsafe_code = \"forbid\"\n\
+             [lints.rust]\nunexpected_cfgs = \"allow\"\n",
         ] {
             assert_eq!(check_cargo_manifest_text(text), Ok(()), "{text:?}");
         }
 
         for (text, expected) in [
-            ("[package]\nname = \"x\"\n[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
-            ("[profile.release]\noverflow-checks = true\n", "table [profile]"),
-            ("profile.dev.panic = \"abort\"\n", "table [profile]"),
-            ("[\"\\u0070rofile\".dev]\npanic = \"abort\"\n", "table [profile]"),
+            ("[package]\nname = \"x\"\n[profile.dev]\npanic = \"abort\"\n", "table [profile.dev]"),
+            ("profile.dev.panic = \"abort\"\n", "table [profile.dev]"),
+            ("[\"\\u0070rofile\".dev]\npanic = \"abort\"\n", "table [profile.dev]"),
             ("[patch.crates-io]\nfoo = { path = \"../foo\" }\n", "table [patch]"),
             ("[replace]\n\"foo:0.1.0\" = { path = \"../foo\" }\n", "table [replace]"),
-            ("[lints.rust]\nunexpected_cfgs = \"allow\"\n", "table [lints]"),
-            ("lints.workspace = true\n", "table [lints]"),
-            ("[workspace.lints.rust]\nwarnings = \"deny\"\n", "table [workspace.lints]"),
-            (
-                "[workspace]\nmembers = [\"a\"]\nlints.rust.warnings = \"deny\"\n",
-                "table [workspace.lints]",
-            ),
-            (
-                "workspace = { members = [\"a\"], lints = { rust = { warnings = \"deny\" } } }\n",
-                "table [workspace.lints]",
-            ),
             ("cargo-features = [\"per-package-target\"]\n[package]\nname = \"x\"\n", "key cargo-features"),
             ("\"cargo-features\" = [\"edition2024\"]\n", "key cargo-features"),
             (
