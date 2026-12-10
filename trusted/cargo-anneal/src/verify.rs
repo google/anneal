@@ -1444,7 +1444,7 @@ pub struct VerifyArgs {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     lean_memory_mb: Option<u32>,
-    /// Maximum Lean inspector `result.json` output size in bytes (`64 MiB` by
+    /// Maximum Lean inspector `result.json` output size in bytes (`128 MiB` by
     /// default, up to `1 GiB`; also raises child `RLIMIT_FSIZE` when above
     /// `256 MiB`).
     #[arg(

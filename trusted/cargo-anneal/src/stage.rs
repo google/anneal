@@ -1594,7 +1594,8 @@ impl Checker {
     }
 
     /// Configure the maximum Door 1 inspector `result.json` output size in
-    /// bytes (`None` resets to [`DEFAULT_MAX_INSPECTOR_RESULT_BYTES`], 64 MiB).
+    /// bytes (`None` resets to [`DEFAULT_MAX_INSPECTOR_RESULT_BYTES`],
+    /// 128 MiB).
     ///
     /// Rejects `0` and values above
     /// [`crate::sandbox::MAX_CONFIGURABLE_INSPECTOR_RESULT_BYTES`] (`1 GiB`).

@@ -491,7 +491,7 @@ fn hint_for_audit(detail: &str) -> Option<String> {
             || detail.contains(&format!(" {max_cap}-byte limit"));
         if !at_ceiling {
             return Some(
-                "Inspector output `result.json` exceeded the output size cap (default 64 MiB). \
+                "Inspector output `result.json` exceeded the output size cap (default 128 MiB). \
                  Pass `--max-inspector-output-bytes <BYTES>` (up to 1 GiB) to raise the limit for \
                  large crate exports."
                     .into(),
