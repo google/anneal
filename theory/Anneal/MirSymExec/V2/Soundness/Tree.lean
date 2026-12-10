@@ -463,6 +463,7 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
             | callNe _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | callVia _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | vtableCall _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
+            | callIndirect _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | drop _ _ _ => rw [hT0] at hEx; cases hEx
             | unsupported => rw [hT0] at hEx; cases hEx
 
@@ -739,6 +740,7 @@ private theorem symExecTreeV2WithTrees_ret_noDyn {body : Body}
             | callNe _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | callVia _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | vtableCall _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
+            | callIndirect _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | drop _ _ _ => rw [hT0] at hEx; cases hEx
             | unsupported => rw [hT0] at hEx; cases hEx
 
@@ -1318,7 +1320,7 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                                                             wpUntilV2_step_eq hStepOk
                                                               hTail⟩
             | unreachable | unwindResume | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _
             | unsupported =>
               rw [hTerm] at hExec; cases hExec
 

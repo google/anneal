@@ -145,6 +145,10 @@ pub enum CastKind {
     /// `Trusted.MirSemantics.isCoerceSharedStructPairV2`.
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1515-L1519
     Transmute,
+    /// `PointerCoercion::UnsafeFnPointer`: widens a safe `fn(...) -> ...`
+    /// pointer into an `unsafe fn(...) -> ...` pointer with identical runtime
+    /// value and provenance.
+    UnsafeFnPointer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -273,6 +277,14 @@ pub enum Rvalue {
         variant_idx: usize,
         fields: Vec<Operand>,
     },
+    /// `PointerCoercion::ReifyFnPointer`: reifies a crate-local `FnDef`
+    /// operand into a callable non-null `FnPtr` carrying reserved symbolic
+    /// provenance for `Program::bodies[callee]`.
+    ReifyFnPtr {
+        callee: usize,
+        operand: Operand,
+        ty: Ty,
+    },
 }
 
 impl Rvalue {
@@ -317,6 +329,157 @@ impl Rvalue {
             Self::AggregateAdtEnum { ty, fields, .. } => {
                 1 + ty.ast_nodes() + fields.iter().map(Operand::ast_nodes).sum::<usize>()
             }
+            Self::ReifyFnPtr { operand, ty, .. } => 1 + operand.ast_nodes() + ty.ast_nodes(),
+        }
+    }
+
+    pub(crate) fn try_visit_fn_ptr_callees_mut<E>(
+        &mut self,
+        f: &mut impl FnMut(&mut usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Self::Use { operand, .. }
+            | Self::UseRetag { operand }
+            | Self::Unary { operand, .. }
+            | Self::Cast { operand, .. }
+            | Self::Repeat { operand, .. }
+            | Self::AggregateRangeTo { end: operand, .. }
+            | Self::AggregateRangeFrom { start: operand, .. }
+            | Self::AggregateUnion { val: operand, .. } => {
+                operand.try_visit_fn_ptr_callees_mut(f)
+            }
+            Self::ReifyFnPtr { callee, operand, .. } => {
+                f(callee)?;
+                operand.try_visit_fn_ptr_callees_mut(f)
+            }
+            Self::Binary { left, right, .. }
+            | Self::AggregateRange { start: left, end: right, .. }
+            | Self::AggregateRawPtr { data_ptr: left, meta: right, .. } => {
+                left.try_visit_fn_ptr_callees_mut(f)?;
+                right.try_visit_fn_ptr_callees_mut(f)
+            }
+            Self::AggregateTuple { fields: ops }
+            | Self::AggregateArray { elems: ops, .. }
+            | Self::AggregateStruct { fields: ops, .. }
+            | Self::AggregateAdtEnum { fields: ops, .. } => {
+                for op in ops {
+                    op.try_visit_fn_ptr_callees_mut(f)?;
+                }
+                Ok(())
+            }
+            Self::AggregateOption { payload, .. } => {
+                if let Some(op) = payload {
+                    op.try_visit_fn_ptr_callees_mut(f)?;
+                }
+                Ok(())
+            }
+            Self::Discriminant { .. }
+            | Self::Ref { .. }
+            | Self::AddressOf { .. }
+            | Self::FakeAddressOf { .. }
+            | Self::AggregateOrdering { .. } => Ok(()),
+        }
+    }
+
+    pub(crate) fn for_each_fn_ptr_callee(&self, f: &mut impl FnMut(usize)) {
+        match self {
+            Self::Use { operand, .. }
+            | Self::UseRetag { operand }
+            | Self::Unary { operand, .. }
+            | Self::Cast { operand, .. }
+            | Self::Repeat { operand, .. }
+            | Self::AggregateRangeTo { end: operand, .. }
+            | Self::AggregateRangeFrom { start: operand, .. }
+            | Self::AggregateUnion { val: operand, .. } => operand.for_each_fn_ptr_callee(f),
+            Self::ReifyFnPtr { callee, operand, .. } => {
+                f(*callee);
+                operand.for_each_fn_ptr_callee(f);
+            }
+            Self::Binary { left, right, .. }
+            | Self::AggregateRange { start: left, end: right, .. }
+            | Self::AggregateRawPtr { data_ptr: left, meta: right, .. } => {
+                left.for_each_fn_ptr_callee(f);
+                right.for_each_fn_ptr_callee(f);
+            }
+            Self::AggregateTuple { fields: ops }
+            | Self::AggregateArray { elems: ops, .. }
+            | Self::AggregateStruct { fields: ops, .. }
+            | Self::AggregateAdtEnum { fields: ops, .. } => {
+                for op in ops {
+                    op.for_each_fn_ptr_callee(f);
+                }
+            }
+            Self::AggregateOption { payload, .. } => {
+                if let Some(op) = payload {
+                    op.for_each_fn_ptr_callee(f);
+                }
+            }
+            Self::Discriminant { .. }
+            | Self::Ref { .. }
+            | Self::AddressOf { .. }
+            | Self::FakeAddressOf { .. }
+            | Self::AggregateOrdering { .. } => {}
+        }
+    }
+}
+
+impl Operand {
+    pub(crate) fn try_visit_fn_ptr_callees_mut<E>(
+        &mut self,
+        f: &mut impl FnMut(&mut usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if let Self::Constant { lit: ConstLit::FnPtr { callee }, .. } = self {
+            f(callee)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn for_each_fn_ptr_callee(&self, f: &mut impl FnMut(usize)) {
+        if let Self::Constant { lit: ConstLit::FnPtr { callee }, .. } = self {
+            f(*callee);
+        }
+    }
+}
+
+impl Statement {
+    pub(crate) fn try_visit_fn_ptr_callees_mut<E>(
+        &mut self,
+        f: &mut impl FnMut(&mut usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Self::Assign { value, .. } | Self::AssignPlace { value, .. } => {
+                value.try_visit_fn_ptr_callees_mut(f)
+            }
+            Self::IntrinsicAssume { cond } => cond.try_visit_fn_ptr_callees_mut(f),
+            Self::IntrinsicCopyNonoverlapping { src, dst, count, .. } => {
+                src.try_visit_fn_ptr_callees_mut(f)?;
+                dst.try_visit_fn_ptr_callees_mut(f)?;
+                count.try_visit_fn_ptr_callees_mut(f)
+            }
+            Self::StorageLive { .. }
+            | Self::StorageDead { .. }
+            | Self::PlaceMention { .. }
+            | Self::PlaceMentionPlace { .. }
+            | Self::Nop => Ok(()),
+        }
+    }
+
+    pub(crate) fn for_each_fn_ptr_callee(&self, f: &mut impl FnMut(usize)) {
+        match self {
+            Self::Assign { value, .. } | Self::AssignPlace { value, .. } => {
+                value.for_each_fn_ptr_callee(f);
+            }
+            Self::IntrinsicAssume { cond } => cond.for_each_fn_ptr_callee(f),
+            Self::IntrinsicCopyNonoverlapping { src, dst, count, .. } => {
+                src.for_each_fn_ptr_callee(f);
+                dst.for_each_fn_ptr_callee(f);
+                count.for_each_fn_ptr_callee(f);
+            }
+            Self::StorageLive { .. }
+            | Self::StorageDead { .. }
+            | Self::PlaceMention { .. }
+            | Self::PlaceMentionPlace { .. }
+            | Self::Nop => {}
         }
     }
 }
@@ -787,6 +950,7 @@ pub(super) fn check_cast_types_for_mode(
             Ty::Box { pointee: src_pt },
             Ty::Ref { mutability: Mutability::Shared, pointee: dst_pt },
         ) if src_pt == dst_pt => Ok(()),
+        (CastKind::UnsafeFnPointer, Ty::FnPtr { .. }, Ty::FnPtr { .. }) => Ok(()),
         // Plain data-to-data transmutes of equal layout size execute via
         // `encodeValV2` / `decodeValV2`, which preserves padding as uninit and
         // faults `.undefined` on invalid target bit patterns (matching

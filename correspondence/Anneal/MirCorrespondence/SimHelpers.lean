@@ -786,7 +786,7 @@ theorem evalConstLit_checkVal {ty : MirTy} {lit : ConstLit} {v : Val}
     cases lit with
     | zeroSized =>
       injection h with hv; subst hv; rfl
-    | scalar _ | rodataBytes _ | rodataRef _ _ _ _ => cases h
+    | scalar _ | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
   | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
   | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
   | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _
@@ -794,7 +794,7 @@ theorem evalConstLit_checkVal {ty : MirTy} {lit : ConstLit} {v : Val}
     cases lit <;> cases h
   | int w s =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => cases h
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
     | scalar bits =>
       dsimp only [evalConstLit] at h
       cases h_tr : (truncateBits w bits != bits) with
@@ -828,7 +828,7 @@ theorem evalConstLit_checkVal {ty : MirTy} {lit : ConstLit} {v : Val}
           cases h_tr
   | bool =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => cases h
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
     | scalar bits =>
       dsimp only [evalConstLit] at h
       cases h_tr : (truncateBits .i8 bits != bits) with
@@ -846,7 +846,7 @@ theorem evalConstLit_checkVal {ty : MirTy} {lit : ConstLit} {v : Val}
           | false => rw [h1] at h; cases h
   | char =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => cases h
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
     | scalar bits =>
       dsimp only [evalConstLit] at h
       cases h_tr : (truncateBits .i32 bits != bits) with
@@ -858,7 +858,7 @@ theorem evalConstLit_checkVal {ty : MirTy} {lit : ConstLit} {v : Val}
         | true => rw [h_u] at h; injection h with hv; subst hv; rfl
   | ordering =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => cases h
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
     | scalar bits =>
       dsimp only [evalConstLit] at h
       cases h_tr : (truncateBits .i8 bits != bits) with
@@ -870,7 +870,7 @@ theorem evalConstLit_checkVal {ty : MirTy} {lit : ConstLit} {v : Val}
         | some o => rw [h_o] at h; injection h with hv; subst hv; rfl
   | enum ety =>
     cases lit with
-    | rodataBytes _ | rodataRef _ _ _ _ => cases h
+    | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
     | zeroSized =>
       dsimp only [evalConstLit] at h
       cases h_zst : isZstEnumTy ety with

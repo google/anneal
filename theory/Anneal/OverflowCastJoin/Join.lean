@@ -736,7 +736,7 @@ theorem evalStep_bodyProg_block_term {body : Body} {bt : BlockTree BasicBlock}
     cases hNoCall
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
   | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _
   | unsupported => rfl
 
 /-- Single-step `evalStep (bodyProg body) 0` transition for

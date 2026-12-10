@@ -782,7 +782,7 @@ theorem evalRvalueBy_eq (tyEq : MirTy → MirTy → Bool)
         cases evalUnOp op v <;> rfl
   | cast ck opnd castTy =>
     cases ck with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => rfl
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => rfl
     | intToInt =>
       dsimp only [evalRvalueBy, evalRvalue]
       rw [evalOperandToSlotComp_eq bodyLocals locals mem isIntLikeTyComp isIntLikeTy
@@ -851,7 +851,7 @@ theorem evalRvalueBy_eq (tyEq : MirTy → MirTy → Bool)
   | aggregateArray _ _ | repeat_ _ _ _ | aggregateRangeTo _
   | aggregateRangeFrom _ | aggregateRange _ _ _ | aggregateOption _ _ _
   | aggregateOrdering _
-  | unsupported | aggregateStruct _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ => rfl
+  | unsupported | aggregateStruct _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.writePlace` parameterized by
 `tyEq`. -/
@@ -1230,7 +1230,7 @@ theorem evalAssertFailureComp_eq (msg : AssertKind)
       | _ => .fault .unsupported
   | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
   | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _
-  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .drop _ _ _
+  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ | .drop _ _ _
   | .unsupported =>
     .fault .unsupported
 
@@ -1247,7 +1247,7 @@ theorem evalTerminatorComp_eq (body : Body) (bb : BasicBlock)
   cases bb.terminator with
   | goto _ | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ => rfl
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ => rfl
   | assert cond expected _ _ _ =>
     dsimp only
     rw [evalPrimitiveOperandComp_eq]
@@ -1564,7 +1564,7 @@ theorem callsAdmittedBy_eq (tyEq : MirTy → MirTy → Bool)
   cases bb.terminator with
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
   | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _
   | unsupported => rfl
   | call callee args dst target unwind =>
     dsimp only
@@ -1926,7 +1926,7 @@ theorem discriminantTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
     | aggregateRange _ _ _ | aggregateOption _ _ _ | unsupported
     | aggregateOrdering _
-    | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+    | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
     | aggregateStruct _ _ => rfl
     | discriminant src =>
       dsimp only
@@ -1992,11 +1992,11 @@ theorem castTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
     | aggregateRange _ _ _ | aggregateOption _ _ _ | unsupported
     | aggregateOrdering _
-    | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+    | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
     | aggregateStruct _ _ => rfl
     | cast ck _ castTy =>
       cases ck with
-      | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => rfl
+      | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => rfl
       | intToInt =>
         dsimp only
         cases dst.projection.isEmpty with
@@ -2148,7 +2148,7 @@ theorem assignTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
         | aggregateRangeFrom _ _ | aggregateArray _ _ | repeat_ _ _ _
         | aggregateOption _ _ _ | aggregateRange _ _ _
         | aggregateOrdering _
-        | aggregateStruct _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ => rfl
+        | aggregateStruct _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _ => rfl
         | use opnd => exact localOperandMatchesTyBy_eq tyEq hTyEq body.locals opnd dstTy
         | binaryOp op lhs rhs =>
           dsimp only
@@ -2204,7 +2204,7 @@ theorem assertConditionTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | constant c => exact hTyEq c.ty .bool
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
   | call _ _ _ _ _ | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.checkArgsMatch` parameterized by
 `tyEq`. -/
@@ -2665,7 +2665,7 @@ theorem evalMirStepBy_eq (tyEq : MirTy → MirTy → Bool)
                   rest s.mem s.callerMem
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _
             | drop _ _ _ | unsupported =>
               dsimp only
               rw [attachCallersComp_eq,

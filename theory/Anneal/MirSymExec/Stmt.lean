@@ -782,10 +782,10 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
   | aggregateArray _ _
   | repeat_ _ _ _ | useRetag _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | unsupported | aggregateOption _ _ _ | aggregateRange _ _ _
-  | aggregateStruct _ _ | aggregateOrdering _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ => cases h
+  | aggregateStruct _ _ | aggregateOrdering _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _ => cases h
   | cast ck a castTy =>
     cases ck with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | unsupported | boxAsRef | transmute => cases h
+    | ptrToPtr | intToPtr | ptrToInt | unsize | unsupported | boxAsRef | transmute | unsafeFnPointer => cases h
     | intToInt =>
       dsimp only [symRvalue] at h
       cases ho : symOperand tys ls a with

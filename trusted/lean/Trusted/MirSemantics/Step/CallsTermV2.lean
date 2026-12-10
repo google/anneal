@@ -683,7 +683,8 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
         | _ => .fault .unsupported
   | .coreCall _ _ _ none _ | .sysrootCall _ _ _ none _
   | .unwindResume | .call _ _ _ _ _ | .callNe _ _ _ _ _
-  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .unsupported =>
+  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+  | .callIndirect _ _ _ _ _ | .unsupported =>
     .fault .unsupported
 
 /-- Static admission of a callee body for a Profile v2 intra-crate call:
@@ -857,6 +858,144 @@ noncomputable def findVTableMethodSlotV2 (slotIdx : Nat) :
 noncomputable def argTypes : List (MirTy × Val) → List MirTy
   | [] => []
   | (t, _) :: rest => t :: argTypes rest
+
+/-- Whether two Profile v2 types have equal computed `(size, alignLog2)`
+layouts (returning `none` if either type lacks a layout). Used by
+`fnPtrSigCheckV2` to distinguish guaranteed-UB ABI size/alignment mismatches
+(`.undefined`) from same-layout cross-type punning (`.unsupported`). -/
+noncomputable def layoutEqV2 (t₁ t₂ : MirTy) : Option Bool :=
+  match layoutOfTyV2 t₁, layoutOfTyV2 t₂ with
+  | some l₁, some l₂ =>
+    some (Nat.beq l₁.size l₂.size && Nat.beq l₁.alignLog2 l₂.alignLog2)
+  | _, _ => none
+
+/-- Check elementwise layout agreement between call arguments `typedArgs` and
+callee parameter types `paramTys`, returning `some false` on any arity or
+size/alignment mismatch, `some true` when all layouts match, and `none` when a
+layout cannot be computed. -/
+noncomputable def argLayoutsMatchV2 :
+    List (MirTy × Val) → List MirTy → Option Bool
+  | [], [] => some true
+  | (argTy, _) :: restArgs, paramTy :: restParams =>
+    match layoutEqV2 argTy paramTy, argLayoutsMatchV2 restArgs restParams with
+    | some false, _ | _, some false => some false
+    | some true, some true => some true
+    | _, _ => none
+  | _, _ => some false
+
+/-- Signature compatibility check for indirect function-pointer calls
+(`TerminatorKind.callIndirect`):
+- Exact `MirTy` match on return type and all arguments: `.ok ()`.
+- Arity mismatch or provable size/alignment layout mismatch between caller and
+  callee return/parameter types: `.error .undefined` (matching Miri's
+  `AbiMismatch` UB).
+- Equal arity and matching layouts with distinct `MirTy`s (e.g. `u32` vs
+  `i32`, where Miri may allow ABI-compatible punning): fail closed with
+  `.error .unsupported`. -/
+noncomputable def fnPtrSigCheckV2 (retTy dstTy : MirTy)
+    (typedArgs : List (MirTy × Val)) (paramTys : List MirTy) :
+    Except FaultKind Unit :=
+  if MirTy.beq retTy dstTy && typedArgsMatchV2 typedArgs paramTys then
+    .ok ()
+  else
+    match layoutEqV2 retTy dstTy, argLayoutsMatchV2 typedArgs paramTys with
+    | some false, _ | _, some false => .error .undefined
+    | _, _ => .error .unsupported
+
+/-- Evaluate an indirect function-pointer call `TerminatorKind.callIndirect`
+in Profile v2. Evaluates `func` first, then `args` left to right (matching
+`rustc_const_eval`'s `eval_callee_and_args`), verifies `dst` is live, resolves
+`funcVal` against `p.bodies` (faulting `.undefined` on forged provenance-free
+integer scalars, null pointers, or data-allocation pointers with `aid ≥ 1`;
+failing closed with `.unsupported` on out-of-range body ids or unadmitted
+callees), enforces `AbiKind.rust` and signature compatibility
+(`fnPtrSigCheckV2`), validates reference arguments and borrow disjointness,
+and pushes the callee frame. -/
+noncomputable def evalCallIndirectV2 (p : Program) (body : Body)
+    (frame : FrameState) (callers : List FrameState) (mem : MemoryState)
+    (callerMem : CallerMemory) (func : Operand) (args : List Operand)
+    (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction) :
+    StepResult State TerminalOut :=
+  match target, unwind with
+  | none, _ | some _, .cleanup _ => .fault .unsupported
+  | some _, _ =>
+    if !dst.projection.isEmpty ||
+        !moveDefinitelyDisjoint (func :: args) dst ||
+        callInPlaceArgsV2 frame.locals (func :: args) ||
+        localIsIndirectV2 frame.locals dst.localId then
+      .fault .unsupported
+    else
+      match getElem? body.locals dst.localId with
+      | none => .fault .unsupported
+      | some dstTy =>
+        match evalOperandToSlotV2 body.locals frame.locals mem func with
+        | .error k => .fault k
+        | .ok (_, none, _, _) => .fault .undefined
+        | .ok (.fnPtr _, some funcVal, locals0, mem0) =>
+          match evalArgOperandsV2 body.locals locals0 mem0 args with
+          | .error k => .fault k
+          | .ok (typedArgs, locals1, mem1) =>
+            match getElem? locals1 dst.localId with
+            | none => .fault .unsupported
+            | some .dead => .fault .undefined
+            | some _ =>
+              match funcVal with
+              | .scalar _ => .fault .undefined
+              | .ptr fp =>
+                match fp.allocId with
+                | none => .fault .undefined
+                | some 0 =>
+                  match fp.offsetBytes.toNat with
+                  | 0 => .fault .undefined
+                  | callee + 1 =>
+                    match getElem? p.bodies callee with
+                    | none => .fault .unsupported
+                    | some calleeBody =>
+                      if !bodyCallAdmittedWithProgramV2 p calleeBody then
+                        .fault .unsupported
+                      else if !AbiKind.beq calleeBody.abi .rust then
+                        .fault .undefined
+                      else
+                        let paramTys :=
+                          (calleeBody.locals.drop 1).take calleeBody.argumentCount
+                        match getElem? calleeBody.locals 0 with
+                        | none => .fault .unsupported
+                        | some retTy =>
+                          match fnPtrSigCheckV2 retTy dstTy typedArgs paramTys with
+                          | .error k => .fault k
+                          | .ok () =>
+                            let argVals := argValues typedArgs
+                            if !checkArgsMatchV2 argVals paramTys then
+                              .fault .unsupported
+                            else if !(if !tyListHasDynV2 paramTys then
+                                        refsValidInMemList mem1 paramTys argVals
+                                      else
+                                        refsValidInMemListWithVTables p.vtables mem1 paramTys argVals) ||
+                                !spansPairwiseDisjoint
+                                  (if !tyListHasDynV2 paramTys then
+                                    valueAccessSpansList mem1 paramTys argVals
+                                   else
+                                    valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
+                              .fault .undefined
+                            else
+                              let calleeFrame : FrameState := {
+                                defId := callee
+                                blockIdx := 0
+                                stmtIdx := 0
+                                locals :=
+                                  initLocalsLoop calleeBody argVals 0 calleeBody.locals
+                                retDst? := some dst
+                                retTarget? := target
+                              }
+                              .step {
+                                frames :=
+                                  calleeFrame :: { frame with locals := locals1 } :: callers
+                                callerMem
+                                mem := mem1
+                              }
+                | some _ => .fault .undefined
+              | _ => .fault .unsupported
+        | .ok (_, some _, _, _) => .fault .unsupported
 
 /-- Evaluate a virtual trait-object method dispatch `TerminatorKind.vtableCall`
 in Profile v2 against `p.vtables`. Validates the caller `&dyn`/`&mut dyn`
@@ -1366,6 +1505,7 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
                     match callerBb.terminator, retVal with
                     | .call _ _ _ _ _, _ => .ok retVal
                     | .vtableCall _ _ _ _ _ _, _ => .ok retVal
+                    | .callIndirect _ _ _ _ _, _ => .ok retVal
                     | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
                     | .callVia (.refPartialEq negate) _ _ _ _ _, .bool b =>
                       .ok (.bool (if negate then !b else b))
@@ -1436,6 +1576,9 @@ noncomputable def evalStepV2 (p : Program) (s : State) :
             | .vtableCall traitId slotIdx args dst target unwind =>
               evalVtableCallV2 p body frame callers s.mem s.callerMem
                 traitId slotIdx args dst target unwind
+            | .callIndirect func args dst target unwind =>
+              evalCallIndirectV2 p body frame callers s.mem s.callerMem
+                func args dst target unwind
             | .return_ =>
               match callers with
               | [] =>
@@ -1789,6 +1932,118 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                 | _ => .fault .undefined
             | _, _ => .fault .unsupported
 
+/-- Evaluate an indirect function-pointer call `TerminatorKind.callIndirect`
+under Tree Borrows (`MirProfileV3Tb`), evaluating `func` then `args`, faulting
+`.undefined` on forged integer or data pointers and ABI/layout mismatches,
+pushing a fresh `FnEntry` protector frame `calleeFid`, and retagging all
+callee parameters under `calleeFid`. -/
+noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
+    (callerBody : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (func : Operand) (args : List Operand) (dst : Place)
+    (target : Option BasicBlockId) (unwind : UnwindAction) :
+    StepResult StateTb TerminalOut :=
+  match target, unwind with
+  | Option.none, _ | Option.some _, .cleanup _ => .fault .unsupported
+  | Option.some _, _ =>
+    if !dst.projection.isEmpty ||
+        !moveDefinitelyDisjoint (func :: args) dst ||
+        callInPlaceArgsV2 f.frame.locals (func :: args) ||
+        localIsIndirectV2 f.frame.locals dst.localId then
+      .fault .unsupported
+    else
+      match getElem? callerBody.locals dst.localId with
+      | Option.none => .fault .unsupported
+      | Option.some dstTy =>
+        match evalOperandToSlotTb callerBody.locals f.frame.locals f.localTags st func with
+        | .error k => .fault k
+        | .ok (_, Option.none, _, _, _, _) => .fault .undefined
+        | .ok (.fnPtr _, Option.some funcVal, _, locals0, lTags0, st0) =>
+          match evalArgOperandsTb callerBody.locals locals0 lTags0 st0 args with
+          | .error k => .fault k
+          | .ok (typedArgs, argTags, locals1, lTags1, st1) =>
+            match getElem? locals1 dst.localId with
+            | Option.none => .fault .unsupported
+            | Option.some .dead => .fault .undefined
+            | Option.some _ =>
+              match funcVal with
+              | .scalar _ => .fault .undefined
+              | .ptr fp =>
+                match fp.allocId with
+                | Option.none => .fault .undefined
+                | Option.some 0 =>
+                  match fp.offsetBytes.toNat with
+                  | 0 => .fault .undefined
+                  | callee + 1 =>
+                    match getElem? p.bodies callee with
+                    | Option.none => .fault .unsupported
+                    | Option.some calleeBody =>
+                      if !bodyCallAdmittedTb calleeBody ||
+                          (bodyHasRawPtrLocalTb calleeBody &&
+                            (f :: rest).any (fun fr =>
+                              match getElem? p.bodies fr.frame.defId with
+                              | Option.some b => b.locals.any tyHasHeapHandleTb
+                              | Option.none => true)) ||
+                          !((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
+                            vtableDescListBeq calleeBody.vtables p.vtables) ||
+                          (bodyHasRawPtrLocalTb calleeBody && vtablesHaveHeapHandleTb p.vtables) ||
+                          (calleeBody.locals.any tyHasHeapHandleTb &&
+                            (f :: rest).any (fun fr =>
+                              match getElem? p.bodies fr.frame.defId with
+                              | Option.some b => bodyHasRawPtrLocalTb b
+                              | Option.none => true)) then
+                        .fault .unsupported
+                      else if !AbiKind.beq calleeBody.abi .rust then
+                        .fault .undefined
+                      else
+                        let paramTys :=
+                          (calleeBody.locals.drop 1).take calleeBody.argumentCount
+                        match getElem? calleeBody.locals 0 with
+                        | Option.none => .fault .unsupported
+                        | Option.some retTy =>
+                          match fnPtrSigCheckV2 retTy dstTy typedArgs paramTys with
+                          | .error k => .fault k
+                          | .ok () =>
+                            let argVals := argValues typedArgs
+                            let calleeMeta := lookupBodyTbMeta callee progMeta.bodyMeta
+                            if !checkArgsMatchV2 argVals paramTys then
+                              .fault .unsupported
+                            else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals p.vtables ||
+                                ((calleeMeta.implicitWrites ||
+                                    paramTys.any (fun t =>
+                                      tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+                                    (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
+                                  !spansPairwiseDisjoint
+                                    (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals p.vtables)) then
+                              .fault .undefined
+                            else
+                              let calleeFid := st1.nextFrameId
+                              match miriBeginFrame st1.tbState calleeFid with
+                              | .err _ _ => .fault .undefined
+                              | .ok tbBegin =>
+                                let st2 := { st1 with nextFrameId := calleeFid + 1, tbState := tbBegin }
+                                match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
+                                    1 paramTys argVals argTags p.vtables with
+                                | .error k => .fault k
+                                | .ok (st3, retaggedArgTags) =>
+                                  let calleeTb : FrameTb := {
+                                    frameId := calleeFid
+                                    frame := {
+                                      defId := callee, blockIdx := 0, stmtIdx := 0
+                                      locals := initLocalsLoop calleeBody argVals 0 calleeBody.locals
+                                      retDst? := Option.some dst, retTarget? := target
+                                    }
+                                    localTags := tbInitCallLocalTags calleeBody.argumentCount
+                                      retaggedArgTags 0 calleeBody.locals
+                                  }
+                                  .step { st3 with
+                                    frames := calleeTb ::
+                                      { f with
+                                        frame := { f.frame with locals := locals1 }
+                                        localTags := lTags1 } :: rest }
+                | Option.some _ => .fault .undefined
+              | _ => .fault .unsupported
+        | .ok (_, Option.some _, _, _, _, _) => .fault .unsupported
+
 /-- Read local 0 (`_0`) for function return under Tree Borrows. -/
 noncomputable def tbReadRetLocal (st : StateTb) (retTy : MirTy) (f : FrameTb) :
     Except FaultKind (Val × TbTagVal × StateTb) :=
@@ -1842,6 +2097,7 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
                     | .call _ _ _ _ _, _ => .ok retVal
                     | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
                     | .vtableCall _ _ _ _ _ _, _ => .ok retVal
+                    | .callIndirect _ _ _ _ _, _ => .ok retVal
                     | _, _ => .error .unsupported
                   match resRes with
                   | .error k => .fault k
@@ -2019,6 +2275,7 @@ noncomputable def evalTerminatorTb (tmeta : TbTypeMeta) (body : Body)
       | .error k => .fault k
       | .ok (_, _, _, lTags1, st1) => liftV2Step st1 lTags1 (Option.some dst.localId)
   | .drop _ _ _ | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+  | .callIndirect _ _ _ _ _
   | .coreCall _ _ _ Option.none _
   | .sysrootCall _ _ _ Option.none _ | .call _ _ _ _ _ | .callNe _ _ _ _ _
   | .unsupported => .fault .unsupported

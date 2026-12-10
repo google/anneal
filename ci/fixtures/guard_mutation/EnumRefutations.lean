@@ -56,6 +56,26 @@ theorem positive_enum_v2_overflow_pair_local :
     isSupportedV2LocalTy (.ref .shared .bool) = true :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `enum_v2_union_rejects_fn_ptr_field`: a union with a function-pointer
+field is not a Profile v2 data type, either directly or nested in a struct
+field, so a reified function pointer written to one field cannot be read back
+as an integer through another. -/
+theorem refute_enum_v2_union_rejects_fn_ptr_field :
+    isSupportedV2DataTy
+      (.union_ ⟨0, 8, 3, [0, 0]⟩ [.fnPtr 0, .int .isize false]) = false ∧
+    isSupportedV2DataTy
+      (.union_ ⟨0, 8, 3, [0, 0]⟩
+        [.struct_ ⟨1, 8, 3, [0]⟩ [.fnPtr 0], .int .isize false]) = false :=
+  ⟨rfl, rfl⟩
+
+/-- Anti-overreach canary: unions without function-pointer fields, and structs
+with function-pointer fields, remain Profile v2 data types. -/
+theorem positive_enum_v2_union_int_fields :
+    isSupportedV2DataTy
+      (.union_ ⟨0, 8, 3, [0, 0]⟩ [.int .i32 false, .int .isize false]) = true ∧
+    isSupportedV2DataTy (.struct_ ⟨1, 8, 3, [0]⟩ [.fnPtr 0]) = true :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `enum_v2_overflow_pair_vec_elem`: a `Vec`'s elements are
 addressable, so no Profile v2 local may be a `Vec` of overflow pairs. -/
 theorem refute_enum_v2_overflow_pair_vec_elem :

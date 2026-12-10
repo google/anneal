@@ -37,7 +37,6 @@ use super::{
         canonical_def_path_with_args, check_shadowed_def_id,
         find_shadowed_local_def_in_args_visited,
     },
-    rvalues::operand,
     tb_meta::{is_sysroot_cell, is_sysroot_unsafe_cell},
 };
 use crate::{
@@ -1941,6 +1940,7 @@ pub(super) fn adt_enum_aggregate<'tcx>(
     enum_raw: ty::Ty<'tcx>,
     variant: rustc_abi::VariantIdx,
     ops: &[mir::Operand<'tcx>],
+    mut fn_ptrs: Option<&mut super::FnPtrCollector<'_, 'tcx>>,
 ) -> Result<ir::Rvalue> {
     let enum_ir = ty(tcx, enum_raw)?;
     if enum_ir.as_adt_enum().is_none() {
@@ -1948,7 +1948,12 @@ pub(super) fn adt_enum_aggregate<'tcx>(
     }
     let mut fields = Vec::with_capacity(ops.len());
     for op in ops.iter() {
-        fields.push(operand(tcx, typing_env, op)?);
+        fields.push(super::rvalues::operand_with_fn_ptrs(
+            tcx,
+            typing_env,
+            op,
+            fn_ptrs.as_deref_mut(),
+        )?);
     }
     Ok(ir::Rvalue::AggregateAdtEnum { ty: enum_ir, variant_idx: variant.as_usize(), fields })
 }

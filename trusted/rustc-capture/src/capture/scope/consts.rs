@@ -44,6 +44,11 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
 ) -> extract::Result<()> {
     match *ty.kind() {
         ty::Bool | ty::Char | ty::Never | ty::Int(_) | ty::Uint(_) => Ok(()),
+        ty::FnPtr(_, hdr)
+            if hdr.abi() == rustc_abi::ExternAbi::Rust && !hdr.c_variadic() =>
+        {
+            extract::ty(tcx, ty).map(|_| ())
+        }
         ty::Tuple(elems) => {
             for elem in elems {
                 const_ty_is_pure_value(tcx, elem, context)?;
@@ -204,6 +209,17 @@ pub(in crate::capture) fn check_const_value_pure<'tcx>(
         }
         mir::ConstValue::Scalar(scalar) => {
             if scalar.try_to_scalar_int().is_ok() {
+                Ok(())
+            } else if let mir::interpret::Scalar::Ptr(ptr, _) = scalar
+                && matches!(ty.kind(), ty::FnPtr(..))
+                && let (prov, offset) = ptr.prov_and_relative_offset()
+                && offset == Size::ZERO
+                && let GlobalAlloc::Function { instance } =
+                    tcx.global_alloc(prov.alloc_id())
+                && matches!(instance.def, ty::InstanceKind::Item(_))
+                && instance.def_id().is_local()
+                && !tcx.is_foreign_item(instance.def_id())
+            {
                 Ok(())
             } else {
                 Err(format!("{context}: provenance-bearing scalar constant is unsupported"))

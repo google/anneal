@@ -809,7 +809,7 @@ noncomputable def toMiriOperand (types : List MirTy) :
       match c.lit with
       | .scalar bits => .Scalar (.Int bits.toNat 16)
       | .zeroSized => .ZeroSized
-      | .rodataBytes _ | .rodataRef _ _ _ _ => .Indirect 0 0
+      | .rodataBytes _ | .rodataRef _ _ _ _ | .fnPtr _ => .Indirect 0 0
     .Constant ⟨⟨0⟩, none, .Val cv (canonicalTyId types c.ty)⟩
 
 /-- Map `RefRvalue` to `Miri.MIR.Rvalue`. `.cast .intToInt` maps to
@@ -832,6 +832,7 @@ noncomputable def toMiriRvalue (types : List MirTy) :
   | .cast .ptrToPtr _ _ | .cast .intToPtr _ _ | .cast .ptrToInt _ _
   | .cast .unsize _ _
   | .cast .boxAsRef _ _ | .cast .transmute _ _
+  | .cast .unsafeFnPointer _ _
   | .cast .unsupported _ _
   | .useRetag _ | .ref _ _ | .addressOf _ _ | .fakeAddressOf _
   | .aggregateTuple _
@@ -839,6 +840,7 @@ noncomputable def toMiriRvalue (types : List MirTy) :
   | .aggregateRangeTo _ _ | .aggregateRangeFrom _ _
   | .aggregateRange _ _ _ | .aggregateOption _ _ _ | .aggregateStruct _ _
   | .aggregateUnion _ _ _ | .aggregateRawPtr _ _ _ _ | .aggregateOrdering _
+  | .reifyFnPtr _ _ _
   -- Payload enums are Profile v2 only: no `lean-miri` correspondence.
   | .aggregateAdtEnum _ _ _
   | .unsupported =>
@@ -1048,7 +1050,8 @@ noncomputable def toMiriTerminator (types : List MirTy) :
       kind := .Assert (toMiriOperand types cond) expected
         (toMiriAssertKind types msg) target (toMiriUnwindAction unwind) }
   | .unwindResume | .coreCall _ _ _ _ _ | .callNe _ _ _ _ _
-  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .drop _ _ _
+  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _
+  | .drop _ _ _
   | .unsupported =>
     { sourceInfo := ⟨⟨0⟩, 0⟩, kind := .CoroutineDrop }
 
@@ -1100,7 +1103,7 @@ noncomputable def refEnumVariantOfVal? : MirTy → Val → Option Nat
 `read_discriminant` in `compiler/rustc_const_eval/src/interpret/discriminant.rs`
 (`rust-lang/rust` `8144389c895da997dbdecaa635e41d6a50be6ffd`). -/
 noncomputable def evalRefConstLit : MirTy → ConstLit → Except FaultKind Val
-  | _, .rodataBytes _ | _, .rodataRef _ _ _ _ => .error .unsupported
+  | _, .rodataBytes _ | _, .rodataRef _ _ _ _ | _, .fnPtr _ => .error .unsupported
   | .int w s, .scalar bits =>
     match Miri.Memory.ScalarInt.tryFromUInt bits (toMiriSize w) with
     | .ok (some sc) => .ok (.scalar ⟨w, s, sc.data⟩)

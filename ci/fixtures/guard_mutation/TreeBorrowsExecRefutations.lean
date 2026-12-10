@@ -621,4 +621,73 @@ theorem refute_tb_core_recv_facts_rejects_projected_ref :
       .error .unsupported :=
   rfl
 
+/-- Guards `tb_call_indirect_forged_scalar_ub` and
+`tb_call_indirect_protects_params`: `evalCallIndirectTb` faults `.undefined`
+on a forged integer fn pointer and retags reference parameters under the fresh
+callee `FnEntry` protector (advancing `nextTag` from `2` to `3`). -/
+theorem refute_tb_call_indirect_guards :
+    let u32Ty : MirTy := .int .i32 false
+    let refMutU32 : MirTy := .ref .mut u32Ty
+    let callee : Body := {
+      argumentCount := 1
+      locals := [u32Ty, refMutU32]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::tb_indirect_callee"
+    }
+    let caller : Body := {
+      argumentCount := 2
+      locals := [u32Ty, .fnPtr 1, refMutU32]
+      basicBlocks := [{
+        statements := []
+        terminator :=
+          .callIndirect (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_
+      }]
+      identity := "guard_mutation::tb_indirect_caller"
+    }
+    let prog : Program := {
+      bodies := [callee, caller]
+      entryDefId := 1
+      pointerWidthBits := 64
+      mirProfileVersion := 3
+      scope := .crate
+    }
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 2
+      nextTag := 2
+      tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 4
+      memTags := []
+      allocRootTags := [(1, 1)]
+      callerMem := ⟨[tbDynSmallAlloc]⟩
+      mem := { allocations := [tbDynSmallAlloc], nextAllocId := 2 }
+    }
+    let frForged : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 1, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none,
+                   .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩)),
+                   .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+      }
+      localTags := [.none, .none, .ptrTag (some 1)]
+    }
+    let frOk : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 1, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none,
+                   .immediate (some (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩)),
+                   .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+      }
+      localTags := [.none, .none, .ptrTag (some 1)]
+    }
+    evalCallIndirectTb { bodyMeta := [] } prog caller frForged [] st
+      (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    match evalCallIndirectTb { bodyMeta := [] } prog caller frOk [] st
+        (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ with
+    | .step st' => st'.nextTag = 3
+    | _ => False :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

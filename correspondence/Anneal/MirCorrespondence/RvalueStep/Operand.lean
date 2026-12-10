@@ -828,7 +828,7 @@ theorem operandMachine_evalOperandAt_eq (rp : RefProg) (c : Choice)
           cases evalConstLit ty .zeroSized with
           | error k => cases k <;> exact ⟨_, _, rfl, rfl⟩
           | ok v => rfl
-        | rodataBytes _ | rodataRef _ _ _ _ =>
+        | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ =>
           have h_step :
               res =
                 refEvalConstOperand rp.types

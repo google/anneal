@@ -192,7 +192,7 @@ and index locals differ from `dstLid`. -/
   | .cast kind _ _ =>
     match kind with
     | .intToInt | .ptrToPtr => true
-    | .intToPtr | .ptrToInt | .unsize | .boxAsRef | .transmute | .unsupported => false
+    | .intToPtr | .ptrToInt | .unsize | .boxAsRef | .transmute | .unsafeFnPointer | .unsupported => false
   | .discriminant p => p.projection.isEmpty || isSingleDerefProj p.projection
   | .aggregateTuple fields =>
     isZstCopyReprV2 (copyReprOfTyV2 dstTy) ||
@@ -212,6 +212,7 @@ and index locals differ from `dstLid`. -/
   | .aggregateAdtEnum _ _ _ => false
   | .aggregateUnion _ _ _ => false
   | .aggregateRawPtr _ _ _ _ => false
+  | .reifyFnPtr _ _ _ => false
   | .aggregateOrdering _ => false
   | .unsupported => false
 
@@ -262,7 +263,7 @@ fail-closed. -/
     else none
   | .repeat_ _ _ _ | .aggregateRangeTo _ _ | .aggregateRangeFrom _ _
   | .aggregateRange _ _ _ | .aggregateOption _ _ _ | .aggregateAdtEnum _ _ _
-  | .aggregateUnion _ _ _ | .aggregateRawPtr _ _ _ _
+  | .aggregateUnion _ _ _ | .aggregateRawPtr _ _ _ _ | .reifyFnPtr _ _ _
   | .aggregateOrdering _ | .unsupported => none
 
 end Anneal.MirSymExec.V2

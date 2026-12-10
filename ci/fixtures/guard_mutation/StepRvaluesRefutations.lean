@@ -1500,4 +1500,29 @@ theorem refute_step_v2_aggregate_raw_ptr_no_const_to_mut :
         (.copy { localId := 2, projection := [] })) =
       .ok (.slicePtr p 12, locals, MemoryState.empty) :=
   ⟨rfl, rfl⟩
+
+/-- Guards `step_v2_reify_fn_ptr_dst_ty`, `step_v2_unsafe_fn_ptr_check_val`, and
+`step_v2_transmute_rejects_zero_prov`: `Rvalue.reifyFnPtr` refuses destination
+type mismatches and overflowing callee indices while producing
+`Val.ptr ⟨some 0, callee + 1, .isize⟩`, `CastKind.unsafeFnPointer` faults
+`.undefined` on null function pointers, and `evalBitsTransmuteV2` fails closed
+`.unsupported` when transmuting reserved symbolic provenance (`some 0`) into an
+integer. -/
+theorem refute_step_v2_reify_and_unsafe_fn_ptr :
+    let tys : List MirTy := [.fnPtr 1, .fnDef 10, .fnPtr 2]
+    let locals : List LocalSlot :=
+      [.immediate none, .immediate (some .unit),
+       .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 0⟩))]
+    evalRvalueV2 tys locals MemoryState.empty (.fnPtr 2)
+      (.reifyFnPtr 0 (.copy { localId := 1, projection := [] }) (.fnPtr 1)) =
+      .error .unsupported ∧
+    evalRvalueV2 tys locals MemoryState.empty (.fnPtr 1)
+      (.reifyFnPtr 0 (.copy { localId := 1, projection := [] }) (.fnPtr 1)) =
+      .ok (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩, locals, MemoryState.empty) ∧
+    evalRvalueV2 tys locals MemoryState.empty (.fnPtr 1)
+      (.cast .unsafeFnPointer (.copy { localId := 2, projection := [] }) (.fnPtr 1)) =
+      .error .undefined ∧
+    evalBitsTransmuteV2 (.fnPtr 1) (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩)
+      (.int .isize false) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
 end GuardMutation

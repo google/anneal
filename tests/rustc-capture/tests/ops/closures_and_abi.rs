@@ -694,9 +694,8 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
 /// 64-bit `FnPtr` values: parameters, returns, struct/array/tuple fields,
 /// `Option<fn(...)>` null-niche payloads (including `fn(&u8)` / `fn(*const u8)`
 /// signatures), 64-bit bit-reinterpreting transmutes, and equal-typed
-/// comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`). Indirect calls, function
-/// pointer coercions (`ReifyFnPointer`, `FnPtrToPtr`), and unsupported casts
-/// stay refused fail-closed.
+/// comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), while unsupported casts
+/// (`FnPtrToPtr`, raw-ptr/fn-ptr transmutes) stay refused fail-closed.
 #[test]
 fn profile_v2_captures_fndef_and_fnptr() {
     let source = b"
@@ -738,16 +737,6 @@ pub fn selected(
 
     for (name, bad_src, needle) in [
         (
-            "indirect_fn_ptr_call",
-            "pub fn selected(f: fn()) { f() }\n",
-            "indirect",
-        ),
-        (
-            "reify_fn_pointer",
-            "fn target() {}\npub fn selected() -> fn() { target as fn() }\n",
-            "ReifyFnPointer",
-        ),
-        (
             "fn_ptr_to_raw_ptr",
             "pub fn selected(f: fn()) -> *const () { f as *const () }\n",
             "FnPtrToPtr",
@@ -762,10 +751,120 @@ pub fn selected(
             "pub fn selected(f: fn()) -> *const u8 { unsafe { core::mem::transmute(f) } }\n",
             "unsupported cast Transmute",
         ),
+    ] {
+        let bad = Capture::new(bad_src.as_bytes());
+        let bad_out = bad.selected_command().output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(
+            fail.to_string().to_lowercase().contains(&needle.to_lowercase()),
+            "{name}: expected {needle:?} in {fail}"
+        );
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+/// Profile v2 captures crate-local Rust-ABI function-pointer reification
+/// (`ReifyFnPointer`), `UnsafeFnPointer` widening, pure `const F: fn(...) = f;`
+/// constants (`ConstLit::FnPtr`), generic and local trait-impl reification, and
+/// indirect `CallIndirect` terminators, while refusing non-Rust ABIs,
+/// `#[track_caller]`, `ClosureFnPointer`, external-function reification, and
+/// foreign-function reification fail-closed.
+#[test]
+fn profile_v2_captures_reified_and_indirect_fn_ptr_calls() {
+    let source = b"
+fn inc(x: u32) -> u32 { x.wrapping_add(1) }
+fn dbl(x: u32) -> u32 { x.wrapping_mul(2) }
+fn id<T>(x: T) -> T { x }
+
+pub trait Op {
+    fn step(x: u32) -> u32;
+}
+pub struct PlusTwo;
+impl Op for PlusTwo {
+    fn step(x: u32) -> u32 { x.wrapping_add(2) }
+}
+
+pub const CONST_INC: fn(u32) -> u32 = inc;
+
+pub struct Wrapper {
+    pub f: fn(u32) -> u32,
+}
+
+fn apply(f: fn(u32) -> u32, x: u32) -> u32 {
+    f(x)
+}
+
+pub fn selected(flag: bool, x: u32) -> u32 {
+    let f: fn(u32) -> u32 = if flag { inc } else { dbl };
+    let w = Wrapper { f };
+    let a = (w.f)(x);
+    let g: fn(u32) -> u32 = id::<u32>;
+    let h: fn(u32) -> u32 = PlusTwo::step;
+    let uf: unsafe fn(u32) -> u32 = f;
+    let b = unsafe { uf(a) };
+    let c = apply(g, b);
+    let d = CONST_INC(c);
+    h(d)
+}
+";
+    let fixture = Capture::new(source);
+    let out = fixture.selected_command().output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(status(&out)["status"], "captured");
+    let lean = fixture.lean_source();
+    assert!(lean.contains("Trusted.MirAst.Rvalue.reifyFnPtr"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CastKind.unsafeFnPointer"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.ConstLit.fnPtr"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.TerminatorKind.callIndirect"), "{lean}");
+
+    // Diverging indirect call (`fn() -> !`) lowers cleanly to `Unsupported`
+    // (same conservative diverging-call rule as direct diverging calls).
+    let div_fix = Capture::new(b"pub fn selected(f: fn() -> !) -> ! { f() }\n");
+    let div_out = div_fix.selected_command().output().unwrap();
+    assert_eq!(div_out.status.code(), Some(0), "{div_out:?}");
+    assert!(div_fix.lean_source().contains("Trusted.MirAst.TerminatorKind.unsupported"));
+
+    for (name, bad_src, needle) in [
         (
-            "fnptr_const_reify_ptr",
-            "fn target() {}\npub const F: fn() = target;\npub fn selected() -> fn() { F }\n",
-            "only integer and indirect scalar constants are modeled",
+            "non_rust_abi_indirect_call",
+            "pub fn selected(f: extern \"C\" fn(u32) -> u32, x: u32) -> u32 { f(x) }\n",
+            "non-Rust or variadic ABI",
+        ),
+        (
+            "reify_extern_c_fn",
+            "extern \"C\" fn cf(x: u32) -> u32 { x }\n\
+             pub fn selected() -> extern \"C\" fn(u32) -> u32 { cf as extern \"C\" fn(u32) -> u32 }\n",
+            "non-Rust or variadic ABI",
+        ),
+        (
+            "reify_foreign_fn",
+            "unsafe extern \"C\" { fn c_ext(x: u32) -> u32; }\n\
+             pub fn selected() -> unsafe extern \"C\" fn(u32) -> u32 { c_ext }\n",
+            "non-Rust or variadic ABI",
+        ),
+        (
+            "reify_track_caller_fn",
+            "#[track_caller] fn tc(x: u32) -> u32 { x }\n\
+             pub fn selected() -> fn(u32) -> u32 { tc }\n",
+            "#[track_caller]",
+        ),
+        (
+            "reify_external_core_fn",
+            "pub fn selected() -> fn(u32) { core::mem::drop::<u32> }\n",
+            "reifying external function",
+        ),
+        (
+            "closure_fn_pointer_coercion",
+            "pub fn selected() -> fn(u32) -> u32 { let c = |x: u32| x; c as fn(u32) -> u32 }\n",
+            "closure value escapes",
+        ),
+        (
+            "const_fn_ptr_external",
+            "pub const EXT: fn(u32) = core::mem::drop::<u32>;\n\
+             pub fn selected() -> fn(u32) { EXT }\n",
+            "unsupported",
         ),
     ] {
         let bad = Capture::new(bad_src.as_bytes());

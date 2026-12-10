@@ -412,6 +412,33 @@ private theorem decodeTerminator_vtableCall_inv {types : List MirTy}
       injection h with h_eq
       exact ⟨args, dst, rfl, rfl, h_eq.symm⟩
 
+private theorem decodeTerminator_callIndirect_inv {types : List MirTy}
+    {rfunc : RefOperand}
+    {rargs : List RefOperand} {rdst : RefPlace}
+    {tgt : Option BasicBlockId} {unwind : UnwindAction} {t : TerminatorKind}
+    (h : decodeTerminator types
+      (.callIndirect rfunc rargs rdst tgt unwind) = some t) :
+    ∃ func args dst,
+      decodeOperand types rfunc = some func ∧
+      mapOption (decodeOperand types) rargs = some args ∧
+      decodePlace types rdst = some dst ∧
+      t = .callIndirect func args dst tgt unwind := by
+  dsimp only [decodeTerminator] at h
+  cases h_f : decodeOperand types rfunc with
+  | none => rw [h_f] at h; cases h
+  | some func =>
+    rw [h_f] at h
+    cases h_a : mapOption (decodeOperand types) rargs with
+    | none => rw [h_a] at h; cases h
+    | some args =>
+      rw [h_a] at h
+      cases h_d : decodePlace types rdst with
+      | none => rw [h_d] at h; cases h
+      | some dst =>
+        rw [h_d] at h
+        injection h with h_eq
+        exact ⟨func, args, dst, rfl, rfl, rfl, h_eq.symm⟩
+
 private theorem decodeTerminator_drop_inv {types : List MirTy}
     {rplace : RefPlace} {tgt : BasicBlockId} {unwind : UnwindAction}
     {t : TerminatorKind}
@@ -712,6 +739,10 @@ private theorem refCallsAdmitted_eq {rp : RefProg} {p : Program}
     rw [h_rt] at h_term
     let ⟨_, _, _, _, h_bt⟩ := decodeTerminator_vtableCall_inv h_term
     rw [h_bt]
+  | callIndirect rfunc rargs rdst tgt uw =>
+    rw [h_rt] at h_term
+    let ⟨_, _, _, _, _, _, h_bt⟩ := decodeTerminator_callIndirect_inv h_term
+    rw [h_bt]
   | drop rplace tgt uw =>
     rw [h_rt] at h_term
     let ⟨_, _, h_bt⟩ := decodeTerminator_drop_inv h_term
@@ -762,6 +793,10 @@ private theorem refBodyHasAnyCall_eq {ts : List MirTy} {rbody : RefBody}
   | vtableCall tid slot rargs rdst tgt uw =>
     rw [h_rt] at h_term
     let ⟨_, _, _, _, h_bt⟩ := decodeTerminator_vtableCall_inv h_term
+    rw [h_bt]
+  | callIndirect rfunc rargs rdst tgt uw =>
+    rw [h_rt] at h_term
+    let ⟨_, _, _, _, _, _, h_bt⟩ := decodeTerminator_callIndirect_inv h_term
     rw [h_bt]
   | drop rplace tgt uw =>
     rw [h_rt] at h_term
@@ -1238,7 +1273,7 @@ private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
     · cases h
   | unreachable | unwindResume | call _ _ _ _ _ | sysrootCall _ _ _ _ _
   | coreCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ => cases h
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ => cases h
   | assert cond expected _ _ _ =>
     dsimp only [evalTerminator] at h
     cases h_c : evalPrimitiveOperand body.locals f.locals amem cond with
@@ -3249,7 +3284,7 @@ theorem evalStep_step_preserves {rp : RefProg} {p : Program} {c : Choice}
             exact evalNonRootReturn_step_preserves h_dec h_sim hs h_body h_rbody h_es'
         | goto _ | unreachable | unwindResume | switchInt _ _
         | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-        | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported =>
           rw [h_bt] at h_es'; dsimp only at h_es'
           cases h_evt : evalTerminator body bb f s.mem s.callerMem
               p.panicStrategy p.hasLocalPanicHandler with

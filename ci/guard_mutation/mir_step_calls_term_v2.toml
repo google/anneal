@@ -1457,3 +1457,73 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_ptr_slice_from_raw_parts_operand_guards"
 sanity_module = "PositiveSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_indirect_forged_scalar_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectV2 faults .undefined when invoked through a forged provenance-free integer scalar"
+anchor = """
+              match funcVal with
+              | .scalar _ => .fault .undefined
+              | .ptr fp =>
+                match fp.allocId with
+                | none => .fault .undefined"""
+replacement = """
+              match funcVal with
+              | .scalar _ => .fault .unsupported
+              | .ptr fp =>
+                match fp.allocId with
+                | none => .fault .undefined"""
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_indirect_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_indirect_sig_layout_mismatch_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "fnPtrSigCheckV2 faults .undefined on arity/layout mismatches and .unsupported on same-layout distinct MirTys"
+anchor = """
+noncomputable def fnPtrSigCheckV2 (retTy dstTy : MirTy)
+    (typedArgs : List (MirTy × Val)) (paramTys : List MirTy) :
+    Except FaultKind Unit :=
+  if MirTy.beq retTy dstTy && typedArgsMatchV2 typedArgs paramTys then
+    .ok ()
+  else
+    match layoutEqV2 retTy dstTy, argLayoutsMatchV2 typedArgs paramTys with
+    | some false, _ | _, some false => .error .undefined
+    | _, _ => .error .unsupported"""
+replacement = """
+noncomputable def fnPtrSigCheckV2 (retTy dstTy : MirTy)
+    (typedArgs : List (MirTy × Val)) (paramTys : List MirTy) :
+    Except FaultKind Unit :=
+  if MirTy.beq retTy dstTy && typedArgsMatchV2 typedArgs paramTys then
+    .ok ()
+  else
+    .error .unsupported"""
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_indirect_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_indirect_non_rust_abi_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectV2 faults .undefined when calleeBody.abi is not .rust"
+anchor = """
+                      if !bodyCallAdmittedWithProgramV2 p calleeBody then
+                        .fault .unsupported
+                      else if !AbiKind.beq calleeBody.abi .rust then
+                        .fault .undefined"""
+replacement = """
+                      if !bodyCallAdmittedWithProgramV2 p calleeBody then
+                        .fault .unsupported
+                      else if false then
+                        .fault .undefined"""
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_indirect_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false

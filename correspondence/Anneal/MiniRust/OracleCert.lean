@@ -592,7 +592,7 @@ private theorem evalConst_mrWF (c : ConstOperand) (frame : StackFrame)
       | _ => cases hadm
     | enum ety =>
       cases lit with
-      | rodataBytes _ | rodataRef _ _ _ _ => cases hadm
+      | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases hadm
       | zeroSized =>
         dsimp only [constAdmitted, isZstEnumTy] at hadm
         cases hrepr : ety.tagRepr with
@@ -1155,7 +1155,7 @@ private theorem evalRvalue_mrWF (bodyLocals : List MirTy) (dstTy : MirTy)
               | _ => cases hbr
   | cast kind opnd castTy =>
     cases kind with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => cases hadm
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => cases hadm
     | intToInt =>
       dsimp only [rvalueAdmitted] at hadm
       cases hoa : operandAdmitted false bodyLocals opnd with
@@ -1397,7 +1397,7 @@ private theorem evalRvalue_mrWF (bodyLocals : List MirTy) (dstTy : MirTy)
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateOption _ _ _ | unsupported | aggregateStruct _ _
-  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | aggregateAdtEnum _ _ _ => cases hadm
 
 private theorem storageDeadFrame_mrWF (frame : StackFrame) (mem : MrMemory)
@@ -1933,7 +1933,7 @@ private theorem mrMachineWF_step (body : Body) (retMirTy : MirTy) (m : Machine)
                     cases hterm : bb.terminator with
                     | unwindResume | assert _ _ _ _ _ | call _ _ _ _ _ | coreCall _ _ _ _ _
                     | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _
-                    | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
+                    | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ =>
                       rw [hterm] at htermAdm; cases htermAdm
                     | unreachable => exact stepWF_of_ub rfl
                     | goto target =>

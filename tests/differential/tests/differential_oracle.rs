@@ -506,6 +506,8 @@ mod fmt_write_str_probes;
 mod generic_call_probes;
 #[path = "differential_oracle/fndef_fnptr_probes.rs"]
 mod fndef_fnptr_probes;
+#[path = "differential_oracle/fnptr_indirect_call_probes.rs"]
+mod fnptr_indirect_call_probes;
 #[path = "differential_oracle/manually_drop_probes.rs"]
 mod manually_drop_probes;
 #[path = "differential_oracle/mem_swap_cmp_probes.rs"]

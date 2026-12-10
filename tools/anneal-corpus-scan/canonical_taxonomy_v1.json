@@ -816,7 +816,7 @@
     {
       "id": "term_call_indirect_dyn_closure_generic_external_ffi",
       "mir_family": "TerminatorKind",
-      "variant": "Call(indirect fn ptr / dyn Trait / dynamic or unmodeled Fn closure / generic callee / external crate / extern FFI / #[track_caller])",
+      "variant": "Call(non-Rust indirect fn ptr / dyn Trait / dynamic or unmodeled Fn closure / generic callee / external crate / extern FFI / #[track_caller])",
       "primary_category": "unsafe_ops",
       "secondary_categories": [
         "scalars_control_flow",
@@ -857,7 +857,7 @@
           "category": "scalars_control_flow",
           "unsafe_class": "none",
           "oracle_coverage": "RUSTC_AND_MIRI",
-          "desc": "Indirect fn-pointer or dynamic/unmodeled closure call (static local Fn/FnMut/FnOnce closures admitted in closure_static_fn_call_v2)"
+          "desc": "Non-Rust/variadic indirect fn-pointer or dynamic/unmodeled closure call (Rust-ABI indirect fn-pointer calls admitted in ty_fndef_fnptr_v2; static local Fn/FnMut/FnOnce closures admitted in closure_static_fn_call_v2)"
         },
         {
           "sub_id": "term_call_dyn_trait",
@@ -1388,7 +1388,7 @@
     {
       "id": "cast_float_fnptr_coercions_subtype",
       "mir_family": "CastKind",
-      "variant": "FloatToInt / FloatToFloat / IntToFloat / FnPtrToPtr / ReifyFnPointer / UnsafeFnPointer / ClosureFnPointer / MutToConstPointer / ArrayToPointer / distinct-type Subtype (same-IR-type equal-layout Subtype lowers to UseRetag/Use)",
+      "variant": "FloatToInt / FloatToFloat / IntToFloat / FnPtrToPtr / non-Rust ReifyFnPointer / non-Rust UnsafeFnPointer / ClosureFnPointer / MutToConstPointer / ArrayToPointer / distinct-type Subtype (same-IR-type equal-layout Subtype lowers to UseRetag/Use)",
       "primary_category": "unsafe_ops",
       "secondary_categories": [
         "scalars_control_flow"
@@ -1414,7 +1414,7 @@
           "category": "unsafe_ops",
           "unsafe_class": "transmute_ptr_int_cast",
           "oracle_coverage": "RUSTC_AND_MIRI",
-          "desc": "FnPtrToPtr / ReifyFnPointer / UnsafeFnPointer / ClosureFnPointer / MutToConstPointer / ArrayToPointer / unsupported Unsize / distinct-type Subtype"
+          "desc": "FnPtrToPtr / non-Rust or external ReifyFnPointer / non-Rust UnsafeFnPointer / ClosureFnPointer / MutToConstPointer / ArrayToPointer / unsupported Unsize / distinct-type Subtype"
         }
       ],
       "source_variants": []
@@ -2601,7 +2601,7 @@
     {
       "id": "ty_fndef_fnptr_v2",
       "mir_family": "TyKind",
-      "variant": "Concrete FnDef (1-aligned ZST) and non-null 64-bit FnPtr (moves, copies, memory, Option<FnPtr> niche, transmutes, and equal-typed comparisons; indirect calls and coercions stay refused)",
+      "variant": "Concrete FnDef (1-aligned ZST) and non-null 64-bit FnPtr (moves, copies, memory, Option<FnPtr> niche, transmutes, equal-typed comparisons, ReifyFnPointer, UnsafeFnPointer, ConstLit::FnPtr, and Rust-ABI CallIndirect)",
       "primary_category": "scalars_control_flow",
       "secondary_categories": [
         "enums_unions_layout"
@@ -2612,14 +2612,20 @@
       "unsafe_class": "none",
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
-      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#fn_def_ty,fn_ptr_ty",
-      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Types.lean#MirTy; trusted/lean/Trusted/MirSemantics/Bytes.lean#evalConstLitV2",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#fn_def_ty,fn_ptr_ty; trusted/rustc-capture/src/extract/calls.rs#resolve_reifiable_fn_callee,terminator; trusted/rustc-capture/src/extract/rvalues.rs#rvalue_with_fn_ptrs",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Types.lean#MirTy; trusted/lean/Trusted/MirSemantics/Bytes.lean#evalConstLitV2; trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean#evalCallIndirectV2,evalCallIndirectTb; trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean#evalRvalueV2",
       "atomic_subcodes": [],
       "source_variants": [
+        "ir:CastKind::UnsafeFnPointer",
+        "ir:Rvalue::ReifyFnPtr",
+        "ir:Terminator::CallIndirect",
         "ir:Ty::FnDef",
         "ir:Ty::FnPtr",
+        "lean:CastKind::unsafeFnPointer",
         "lean:MirTy::fnDef",
-        "lean:MirTy::fnPtr"
+        "lean:MirTy::fnPtr",
+        "lean:Rvalue::reifyFnPtr",
+        "lean:TerminatorKind::callIndirect"
       ]
     },
     {
@@ -2718,11 +2724,11 @@
     "exempt_variants_rationale": {
       "ir:Rvalue::Binary": "Dispatcher container wrapping gated ir:BinOp enum (all 26 BinOp variants individually mapped).",
       "ir:Rvalue::Unary": "Dispatcher container wrapping gated ir:UnOp enum (all 3 UnOp variants individually mapped).",
-      "ir:Rvalue::Cast": "Dispatcher container wrapping gated ir:CastKind enum (all 8 CastKind variants individually mapped).",
+      "ir:Rvalue::Cast": "Dispatcher container wrapping gated ir:CastKind enum (all 9 CastKind variants individually mapped).",
       "ir:Terminator::CoreCall": "Dispatcher container wrapping gated ir:CoreCallOp enum (all 140 CoreCallOp variants individually mapped).",
       "lean:Rvalue::binaryOp": "Dispatcher container wrapping gated lean:BinOp inductive (all 26 BinOp constructors individually mapped).",
       "lean:Rvalue::unaryOp": "Dispatcher container wrapping gated lean:UnOp inductive (all 3 UnOp constructors individually mapped).",
-      "lean:Rvalue::cast": "Dispatcher container wrapping gated lean:CastKind inductive (all 8 CastKind constructors individually mapped).",
+      "lean:Rvalue::cast": "Dispatcher container wrapping gated lean:CastKind inductive (all 9 CastKind constructors individually mapped).",
       "lean:TerminatorKind::coreCall": "Dispatcher container wrapping gated lean:CoreCallOp inductive (all 140 CoreCallOp constructors individually mapped).",
       "lean:CastKind::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
       "lean:Rvalue::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
@@ -2731,26 +2737,26 @@
     },
     "enum_counts": {
       "ir:BinOp": 26,
-      "ir:CastKind": 8,
+      "ir:CastKind": 9,
       "ir:CoreCallOp": 140,
-      "ir:Rvalue": 21,
+      "ir:Rvalue": 22,
       "ir:Statement": 9,
       "ir:SysrootNumKind": 6,
-      "ir:Terminator": 13,
+      "ir:Terminator": 14,
       "ir:Ty": 33,
       "ir:UnOp": 3,
       "lean:BinOp": 26,
-      "lean:CastKind": 8,
+      "lean:CastKind": 9,
       "lean:CoreCallOp": 140,
       "lean:MirTy": 33,
-      "lean:Rvalue": 22,
+      "lean:Rvalue": 23,
       "lean:StatementKind": 8,
       "lean:SysrootNumKind": 6,
-      "lean:TerminatorKind": 14,
+      "lean:TerminatorKind": 15,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 519,
-    "mapped_to_construct_count": 507,
+    "gated_variant_count": 525,
+    "mapped_to_construct_count": 513,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -2787,6 +2793,7 @@
     "ir:CastKind::PtrToInt": "cast_pointer_expose_provenance",
     "ir:CastKind::PtrToPtr": "cast_ptr_to_ptr",
     "ir:CastKind::Transmute": "cast_transmute_int_float_bits_v2",
+    "ir:CastKind::UnsafeFnPointer": "ty_fndef_fnptr_v2",
     "ir:CastKind::Unsize": "cast_unsize_array_to_slice",
     "ir:CoreCallOp::ArrayEq": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::BoxClone": "term_call_alloc_vec_box",
@@ -2964,6 +2971,7 @@
     "ir:SysrootNumKind::WrappingSub": "term_call_sysroot_core_num",
     "ir:Terminator::Assert": "term_assert_v1_msgs",
     "ir:Terminator::Call": "term_call_intra_safe_direct_and_local_trait",
+    "ir:Terminator::CallIndirect": "ty_fndef_fnptr_v2",
     "ir:Terminator::CallNe": "term_call_intra_safe_direct_and_local_trait",
     "ir:Terminator::CallVia": "term_call_intra_safe_direct_and_local_trait",
     "ir:Terminator::CoreCall": "INTENTIONALLY_EXEMPT_META",
@@ -3040,6 +3048,7 @@
     "lean:CastKind::ptrToInt": "cast_pointer_expose_provenance",
     "lean:CastKind::ptrToPtr": "cast_ptr_to_ptr",
     "lean:CastKind::transmute": "cast_transmute_int_float_bits_v2",
+    "lean:CastKind::unsafeFnPointer": "ty_fndef_fnptr_v2",
     "lean:CastKind::unsize": "cast_unsize_array_to_slice",
     "lean:CastKind::unsupported": "INTENTIONALLY_EXEMPT_META",
     "lean:CoreCallOp::arrayEq": "term_call_core_scalar_cmp_mem_option",
@@ -3227,6 +3236,7 @@
     "lean:Rvalue::discriminant": "rvalue_discriminant",
     "lean:Rvalue::fakeAddressOf": "rvalue_raw_ptr_address_of_and_fake_meta",
     "lean:Rvalue::ref": "rvalue_ref_shared_mut",
+    "lean:Rvalue::reifyFnPtr": "ty_fndef_fnptr_v2",
     "lean:Rvalue::repeat_": "rvalue_aggregate_supported",
     "lean:Rvalue::unaryOp": "INTENTIONALLY_EXEMPT_META",
     "lean:Rvalue::unsupported": "INTENTIONALLY_EXEMPT_META",
@@ -3248,6 +3258,7 @@
     "lean:SysrootNumKind::wrappingSub": "term_call_sysroot_core_num",
     "lean:TerminatorKind::assert": "term_assert_v1_msgs",
     "lean:TerminatorKind::call": "term_call_intra_safe_direct_and_local_trait",
+    "lean:TerminatorKind::callIndirect": "ty_fndef_fnptr_v2",
     "lean:TerminatorKind::callNe": "term_call_intra_safe_direct_and_local_trait",
     "lean:TerminatorKind::callVia": "term_call_intra_safe_direct_and_local_trait",
     "lean:TerminatorKind::coreCall": "INTENTIONALLY_EXEMPT_META",
@@ -3265,6 +3276,7 @@
     "lean:UnOp::ptrMetadata": "unop_ptrmeta",
     "ir:Rvalue::AggregateRawPtr": "rvalue_aggregate_supported",
     "ir:Rvalue::AggregateUnion": "rvalue_aggregate_supported",
+    "ir:Rvalue::ReifyFnPtr": "ty_fndef_fnptr_v2",
     "ir:Ty::FnDef": "ty_fndef_fnptr_v2",
     "ir:Ty::FnPtr": "ty_fndef_fnptr_v2",
     "ir:Ty::Union": "ty_union_v2_data",

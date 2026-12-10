@@ -646,6 +646,15 @@ pub enum Terminator {
         target: Option<u32>,
         unwind: UnwindAction,
     },
+    /// Indirect call through a `Ty::FnPtr` operand
+    /// (`Trusted.MirAst.TerminatorKind.callIndirect`).
+    CallIndirect {
+        func: Operand,
+        args: Vec<Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
     /// `Drop` of an unprojected local or `*r` dereference (`r: &mut Vec<T>` or
     /// `&mut Box<P>`) whose drop glue is admitted in Profile v2.
     Drop {
@@ -933,7 +942,71 @@ impl Terminator {
             Self::CallVia { args, .. } | Self::VtableCall { args, .. } => {
                 3 + args.iter().map(Operand::ast_nodes).sum::<usize>()
             }
+            Self::CallIndirect { func, args, .. } => {
+                2 + func.ast_nodes() + args.iter().map(Operand::ast_nodes).sum::<usize>()
+            }
             Self::Drop { place, .. } => 2 + place.ast_nodes(),
+        }
+    }
+
+    pub(crate) fn try_visit_fn_ptr_callees_mut<E>(
+        &mut self,
+        f: &mut impl FnMut(&mut usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Self::SwitchInt { operand, .. } => operand.try_visit_fn_ptr_callees_mut(f),
+            Self::Assert { cond, .. } => cond.try_visit_fn_ptr_callees_mut(f),
+            Self::CoreCall { args, .. }
+            | Self::Call { args, .. }
+            | Self::SysrootCall { args, .. }
+            | Self::CallNe { args, .. }
+            | Self::CallVia { args, .. }
+            | Self::VtableCall { args, .. } => {
+                for a in args {
+                    a.try_visit_fn_ptr_callees_mut(f)?;
+                }
+                Ok(())
+            }
+            Self::CallIndirect { func, args, .. } => {
+                func.try_visit_fn_ptr_callees_mut(f)?;
+                for a in args {
+                    a.try_visit_fn_ptr_callees_mut(f)?;
+                }
+                Ok(())
+            }
+            Self::Goto { .. }
+            | Self::Drop { .. }
+            | Self::Ret
+            | Self::Unreachable
+            | Self::Unsupported => Ok(()),
+        }
+    }
+
+    pub(crate) fn for_each_fn_ptr_callee(&self, f: &mut impl FnMut(usize)) {
+        match self {
+            Self::SwitchInt { operand, .. } => operand.for_each_fn_ptr_callee(f),
+            Self::Assert { cond, .. } => cond.for_each_fn_ptr_callee(f),
+            Self::CoreCall { args, .. }
+            | Self::Call { args, .. }
+            | Self::SysrootCall { args, .. }
+            | Self::CallNe { args, .. }
+            | Self::CallVia { args, .. }
+            | Self::VtableCall { args, .. } => {
+                for a in args {
+                    a.for_each_fn_ptr_callee(f);
+                }
+            }
+            Self::CallIndirect { func, args, .. } => {
+                func.for_each_fn_ptr_callee(f);
+                for a in args {
+                    a.for_each_fn_ptr_callee(f);
+                }
+            }
+            Self::Goto { .. }
+            | Self::Drop { .. }
+            | Self::Ret
+            | Self::Unreachable
+            | Self::Unsupported => {}
         }
     }
 }

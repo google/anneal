@@ -6,10 +6,11 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-use rustc_abi::{Endian, HasDataLayout};
+use rustc_abi::{Endian, ExternAbi, HasDataLayout, Size};
 use rustc_middle::mir;
-use rustc_middle::mir::interpret::GlobalAlloc;
+use rustc_middle::mir::interpret::{GlobalAlloc, Scalar};
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
+use rustc_middle::ty::adjustment::PointerCoercion;
 
 use crate::ctfe;
 use crate::ir::{self, ConstLit, IntTy, IntWidth};
@@ -18,12 +19,12 @@ pub(super) use crate::mir_shared::{
     un_op,
 };
 
-use super::Result;
+use super::{FnPtrCollector, Result};
 use super::atomic::mentions_core_atomic;
 use super::calls::{
     CoreRange, check_non_null_rvalue, core_def_path, core_or_alloc_def_path, core_range,
     is_core_option, is_global_allocator, is_nonnull_ptr_ty, is_unique_ptr_ty,
-    verify_pointee_v2_layout,
+    resolve_reifiable_fn_callee, verify_pointee_v2_layout,
 };
 use super::places::place;
 use super::types::{adt_enum_aggregate, int_ty, ty};
@@ -78,6 +79,15 @@ pub(super) fn operand<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     op: &mir::Operand<'tcx>,
+) -> Result<ir::Operand> {
+    operand_with_fn_ptrs(tcx, typing_env, op, None)
+}
+
+pub(super) fn operand_with_fn_ptrs<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    op: &mir::Operand<'tcx>,
+    fn_ptrs: Option<&mut FnPtrCollector<'_, 'tcx>>,
 ) -> Result<ir::Operand> {
     match op {
         mir::Operand::Copy(p) => {
@@ -219,7 +229,49 @@ pub(super) fn operand<'tcx>(
                 }
                 ir::Ty::Int(ity) | ir::Ty::NonZero(ity) => ity.width.bits(),
                 ir::Ty::Float { width } => width.bits_width().bits(),
-                ir::Ty::FnPtr { .. } => ir::IntWidth::Isize.bits(),
+                ir::Ty::FnPtr { .. } => {
+                    if let mir::ConstValue::Scalar(Scalar::Ptr(ptr, _)) = const_val {
+                        let (prov, offset) = ptr.prov_and_relative_offset();
+                        if offset != Size::ZERO {
+                            return Err(format!(
+                                "non-zero offset fn pointer constant ({:?}) is unsupported",
+                                offset
+                            ));
+                        }
+                        match tcx.global_alloc(prov.alloc_id()) {
+                            GlobalAlloc::Function { instance } => {
+                                if !matches!(instance.def, ty::InstanceKind::Item(_)) {
+                                    return Err(format!(
+                                        "fn pointer constant pointing to shim `{instance:?}` is unsupported"
+                                    ));
+                                }
+                                let Some(collector) = fn_ptrs else {
+                                    return Err(
+                                        "reified fn pointer constant requires callee resolution context"
+                                            .into(),
+                                    );
+                                };
+                                let callee_ref = resolve_reifiable_fn_callee(
+                                    tcx,
+                                    typing_env,
+                                    instance.def_id(),
+                                    instance.args,
+                                    collector.instances,
+                                )?;
+                                let slot = collector.push_callee(callee_ref);
+                                let lit = ConstLit::FnPtr { callee: slot };
+                                ir::validate_constant(&t, &lit)?;
+                                return Ok(ir::Operand::Constant { ty: t, lit });
+                            }
+                            other => {
+                                return Err(format!(
+                                    "fn pointer constant with non-function provenance ({other:?}) is unsupported"
+                                ));
+                            }
+                        }
+                    }
+                    ir::IntWidth::Isize.bits()
+                }
                 ir::Ty::Enum(ety) => match ety.tag_repr() {
                     ir::EnumTagRepr::ZeroSized => {
                         if matches!(const_val, mir::ConstValue::ZeroSized) {
@@ -317,17 +369,28 @@ pub(super) fn decode_rodata_bytes_lit<'tcx>(
 /// for shifts; no casts are inserted.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1363-L1365
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1403-L1443
+#[cfg(test)]
 pub(super) fn rvalue<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     local_decls: &mir::LocalDecls<'tcx>,
     value: &mir::Rvalue<'tcx>,
 ) -> Result<ir::Rvalue> {
+    rvalue_with_fn_ptrs(tcx, typing_env, local_decls, value, None)
+}
+
+pub(super) fn rvalue_with_fn_ptrs<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    local_decls: &mir::LocalDecls<'tcx>,
+    value: &mir::Rvalue<'tcx>,
+    mut fn_ptrs: Option<&mut FnPtrCollector<'_, 'tcx>>,
+) -> Result<ir::Rvalue> {
     check_non_null_rvalue(tcx, value)?;
     Ok(match value {
         mir::Rvalue::Use(op, with_retag) => {
             let op_ty = ty(tcx, op.ty(local_decls, tcx))?;
-            let operand_ir = operand(tcx, typing_env, op)?;
+            let operand_ir = operand_with_fn_ptrs(tcx, typing_env, op, fn_ptrs.as_deref_mut())?;
             if with_retag.yes() && !op_ty.is_retag_noop() {
                 ir::Rvalue::UseRetag { operand: operand_ir }
             } else {
@@ -336,12 +399,13 @@ pub(super) fn rvalue<'tcx>(
         }
         mir::Rvalue::BinaryOp(op, values) => ir::Rvalue::Binary {
             op: bin_op(*op)?,
-            left: operand(tcx, typing_env, &values.0)?,
-            right: operand(tcx, typing_env, &values.1)?,
+            left: operand_with_fn_ptrs(tcx, typing_env, &values.0, fn_ptrs.as_deref_mut())?,
+            right: operand_with_fn_ptrs(tcx, typing_env, &values.1, fn_ptrs.as_deref_mut())?,
         },
-        mir::Rvalue::UnaryOp(op, value) => {
-            ir::Rvalue::Unary { op: un_op(*op)?, operand: operand(tcx, typing_env, value)? }
-        }
+        mir::Rvalue::UnaryOp(op, value) => ir::Rvalue::Unary {
+            op: un_op(*op)?,
+            operand: operand_with_fn_ptrs(tcx, typing_env, value, fn_ptrs.as_deref_mut())?,
+        },
         mir::Rvalue::Cast(mir::CastKind::Transmute, value, target_ty) => {
             if let Some(opnd) =
                 try_peel_box_raw_ptr_transmute(tcx, typing_env, local_decls, value, *target_ty)?
@@ -354,7 +418,7 @@ pub(super) fn rvalue<'tcx>(
             } else {
                 ir::Rvalue::Cast {
                     cast_kind: cast_kind(mir::CastKind::Transmute)?,
-                    operand: operand(tcx, typing_env, value)?,
+                    operand: operand_with_fn_ptrs(tcx, typing_env, value, fn_ptrs.as_deref_mut())?,
                     ty: ty(tcx, *target_ty)?,
                 }
             }
@@ -395,7 +459,7 @@ pub(super) fn rvalue<'tcx>(
                     "unsupported CastKind::Subtype layout mismatch: {src_raw:?} -> {target_ty:?}"
                 ));
             }
-            let operand_ir = operand(tcx, typing_env, value)?;
+            let operand_ir = operand_with_fn_ptrs(tcx, typing_env, value, fn_ptrs.as_deref_mut())?;
             if !dst_ir.is_retag_noop() {
                 ir::Rvalue::UseRetag {
                     operand: operand_ir,
@@ -407,9 +471,92 @@ pub(super) fn rvalue<'tcx>(
                 }
             }
         }
+        mir::Rvalue::Cast(
+            mir::CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_), _),
+            value,
+            target_ty,
+        ) => {
+            let src_raw = value.ty(local_decls, tcx);
+            let src_norm = tcx
+                .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(src_raw))
+                .unwrap_or(src_raw);
+            let ty::FnDef(callee_did, generic_args) = *src_norm.kind() else {
+                return Err(format!(
+                    "ReifyFnPointer source type must be FnDef, got {src_norm:?}"
+                ));
+            };
+            let dst_norm = tcx
+                .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(*target_ty))
+                .unwrap_or(*target_ty);
+            let ty::FnPtr(_, dst_hdr) = *dst_norm.kind() else {
+                return Err(format!(
+                    "ReifyFnPointer target type must be FnPtr, got {dst_norm:?}"
+                ));
+            };
+            if dst_hdr.abi() != ExternAbi::Rust || dst_hdr.c_variadic() {
+                return Err(format!(
+                    "ReifyFnPointer to non-Rust or variadic ABI fn pointer is unsupported: {dst_norm:?}"
+                ));
+            }
+            let Some(collector) = fn_ptrs.as_deref_mut() else {
+                return Err("ReifyFnPointer requires callee resolution context".into());
+            };
+            let callee_ref = resolve_reifiable_fn_callee(
+                tcx,
+                typing_env,
+                callee_did,
+                generic_args,
+                collector.instances,
+            )?;
+            let slot = collector.push_callee(callee_ref);
+            let operand_ir = operand_with_fn_ptrs(tcx, typing_env, value, None)?;
+            ir::Rvalue::ReifyFnPtr {
+                callee: slot,
+                operand: operand_ir,
+                ty: ty(tcx, *target_ty)?,
+            }
+        }
+        mir::Rvalue::Cast(
+            mir::CastKind::PointerCoercion(PointerCoercion::UnsafeFnPointer, _),
+            value,
+            target_ty,
+        ) => {
+            let src_raw = value.ty(local_decls, tcx);
+            let src_norm = tcx
+                .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(src_raw))
+                .unwrap_or(src_raw);
+            let dst_norm = tcx
+                .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(*target_ty))
+                .unwrap_or(*target_ty);
+            let (ty::FnPtr(src_sig, src_hdr), ty::FnPtr(dst_sig, dst_hdr)) =
+                (*src_norm.kind(), *dst_norm.kind())
+            else {
+                return Err(format!(
+                    "UnsafeFnPointer requires FnPtr source and target, got {src_norm:?} -> {dst_norm:?}"
+                ));
+            };
+            if src_hdr.abi() != ExternAbi::Rust
+                || dst_hdr.abi() != ExternAbi::Rust
+                || src_hdr.c_variadic()
+                || dst_hdr.c_variadic()
+                || !src_hdr.safety().is_safe()
+                || !dst_hdr.safety().is_unsafe()
+                || tcx.erase_and_anonymize_regions(src_sig)
+                    != tcx.erase_and_anonymize_regions(dst_sig)
+            {
+                return Err(format!(
+                    "unsupported UnsafeFnPointer coercion from {src_norm:?} to {dst_norm:?}"
+                ));
+            }
+            ir::Rvalue::Cast {
+                cast_kind: ir::CastKind::UnsafeFnPointer,
+                operand: operand_with_fn_ptrs(tcx, typing_env, value, fn_ptrs.as_deref_mut())?,
+                ty: ty(tcx, *target_ty)?,
+            }
+        }
         mir::Rvalue::Cast(kind, value, target_ty) => ir::Rvalue::Cast {
             cast_kind: cast_kind(*kind)?,
-            operand: operand(tcx, typing_env, value)?,
+            operand: operand_with_fn_ptrs(tcx, typing_env, value, fn_ptrs.as_deref_mut())?,
             ty: ty(tcx, *target_ty)?,
         },
         mir::Rvalue::Discriminant(p) => ir::Rvalue::Discriminant { place: place(tcx, p)? },
@@ -459,7 +606,7 @@ pub(super) fn rvalue<'tcx>(
             }
         },
         mir::Rvalue::Repeat(op, count) => {
-            let op_ir = operand(tcx, typing_env, op)?;
+            let op_ir = operand_with_fn_ptrs(tcx, typing_env, op, fn_ptrs.as_deref_mut())?;
             let elem_ty = ty(tcx, op.ty(local_decls, tcx))?;
             let count_u64 = count
                 .try_to_target_usize(tcx)
@@ -492,14 +639,14 @@ pub(super) fn rvalue<'tcx>(
                 let elem_ir = ty(tcx, *elem_ty)?;
                 let mut elems = Vec::with_capacity(ops.len());
                 for op in ops.iter() {
-                    elems.push(operand(tcx, typing_env, op)?);
+                    elems.push(operand_with_fn_ptrs(tcx, typing_env, op, fn_ptrs.as_deref_mut())?);
                 }
                 ir::Rvalue::AggregateArray { elem_ty: elem_ir, elems }
             }
             mir::AggregateKind::Tuple => {
                 let mut fields = Vec::with_capacity(ops.len());
                 for op in ops.iter() {
-                    fields.push(operand(tcx, typing_env, op)?);
+                    fields.push(operand_with_fn_ptrs(tcx, typing_env, op, fn_ptrs.as_deref_mut())?);
                 }
                 // A tuple lowered to a struct ([`tuple_ty`]) is built as that
                 // struct, from the same operands in the same order.
@@ -534,7 +681,14 @@ pub(super) fn rvalue<'tcx>(
                             == Some("core::result::Result")) =>
             {
                 let enum_raw = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
-                adt_enum_aggregate(tcx, typing_env, enum_raw, *variant, &ops.raw)?
+                adt_enum_aggregate(
+                    tcx,
+                    typing_env,
+                    enum_raw,
+                    *variant,
+                    &ops.raw,
+                    fn_ptrs.as_deref_mut(),
+                )?
             }
             // A variant of a crate-local fieldless enum (`ty` lowers it to
             // `ir::Ty::Enum` when its layout matches its tag, or to
@@ -561,7 +715,12 @@ pub(super) fn rvalue<'tcx>(
                 }
                 let union_raw = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
                 let union_ty = ty(tcx, union_raw)?;
-                let val = operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(0)])?;
+                let val = operand_with_fn_ptrs(
+                    tcx,
+                    typing_env,
+                    &ops[rustc_abi::FieldIdx::from_u32(0)],
+                    fn_ptrs.as_deref_mut(),
+                )?;
                 ir::Rvalue::AggregateUnion { union_ty, field_idx: active_field.as_usize(), val }
             }
             mir::AggregateKind::RawPtr(pointee_ty, mutability) => {
@@ -576,8 +735,18 @@ pub(super) fn rvalue<'tcx>(
                         "raw-ptr aggregate type did not lower to RawPtr: {value:?}"
                     ));
                 };
-                let data_ptr = operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(0)])?;
-                let meta = operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(1)])?;
+                let data_ptr = operand_with_fn_ptrs(
+                    tcx,
+                    typing_env,
+                    &ops[rustc_abi::FieldIdx::from_u32(0)],
+                    fn_ptrs.as_deref_mut(),
+                )?;
+                let meta = operand_with_fn_ptrs(
+                    tcx,
+                    typing_env,
+                    &ops[rustc_abi::FieldIdx::from_u32(1)],
+                    fn_ptrs.as_deref_mut(),
+                )?;
                 ir::Rvalue::AggregateRawPtr {
                     pointee_ty: *ir_pointee,
                     mutability: ir_mut,
@@ -595,7 +764,7 @@ pub(super) fn rvalue<'tcx>(
                 let struct_ir = ty(tcx, struct_raw)?;
                 let mut fields = Vec::with_capacity(ops.len());
                 for op in ops.iter() {
-                    fields.push(operand(tcx, typing_env, op)?);
+                    fields.push(operand_with_fn_ptrs(tcx, typing_env, op, fn_ptrs.as_deref_mut())?);
                 }
                 ir::Rvalue::AggregateStruct { ty: struct_ir, fields }
             }
@@ -612,17 +781,32 @@ pub(super) fn rvalue<'tcx>(
                     match (ty(tcx, range_raw)?, range, ops.len()) {
                         (ir::Ty::RangeTo { elem }, CoreRange::To, 1) => {
                             let op =
-                                operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(0)])?;
+                                operand_with_fn_ptrs(
+                                    tcx,
+                                    typing_env,
+                                    &ops[rustc_abi::FieldIdx::from_u32(0)],
+                                    fn_ptrs.as_deref_mut(),
+                                )?;
                             ir::Rvalue::AggregateRangeTo { elem_ty: *elem, end: op }
                         }
                         (ir::Ty::RangeFrom { elem }, CoreRange::From, 1) => {
                             let op =
-                                operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(0)])?;
+                                operand_with_fn_ptrs(
+                                    tcx,
+                                    typing_env,
+                                    &ops[rustc_abi::FieldIdx::from_u32(0)],
+                                    fn_ptrs.as_deref_mut(),
+                                )?;
                             ir::Rvalue::AggregateRangeFrom { elem_ty: *elem, start: op }
                         }
                         (ir::Ty::Range { elem }, CoreRange::Range, 2) => {
                             let start =
-                                operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(0)])?;
+                                operand_with_fn_ptrs(
+                                    tcx,
+                                    typing_env,
+                                    &ops[rustc_abi::FieldIdx::from_u32(0)],
+                                    fn_ptrs.as_deref_mut(),
+                                )?;
                             let end =
                                 operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(1)])?;
                             ir::Rvalue::AggregateRange { elem_ty: *elem, start, end }
@@ -651,7 +835,14 @@ pub(super) fn rvalue<'tcx>(
                     // An `Option<T>` without a `MirTy.option` layout is a
                     // payload enum (`ty_in`).
                     let enum_raw = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
-                    adt_enum_aggregate(tcx, typing_env, enum_raw, *variant, &ops.raw)?
+                    adt_enum_aggregate(
+                    tcx,
+                    typing_env,
+                    enum_raw,
+                    *variant,
+                    &ops.raw,
+                    fn_ptrs.as_deref_mut(),
+                )?
                 } else if is_core_option(tcx, *adt_did) {
                     let elem_ty = ty(tcx, arg_ty)?;
                     match (variant.as_usize(), ops.len()) {
@@ -662,7 +853,12 @@ pub(super) fn rvalue<'tcx>(
                         },
                         (1, 1) => {
                             let op =
-                                operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(0)])?;
+                                operand_with_fn_ptrs(
+                                    tcx,
+                                    typing_env,
+                                    &ops[rustc_abi::FieldIdx::from_u32(0)],
+                                    fn_ptrs.as_deref_mut(),
+                                )?;
                             ir::Rvalue::AggregateOption {
                                 variant_idx: 1,
                                 inner_ty: elem_ty,
@@ -725,9 +921,14 @@ pub(super) fn rvalue<'tcx>(
                 }
                 ir::Rvalue::AggregateOrdering { tag_bits }
             }
-            mir::AggregateKind::Closure(def, args) => {
-                super::closures::closure_aggregate(tcx, typing_env, *def, args, &ops.raw)?
-            }
+            mir::AggregateKind::Closure(def, args) => super::closures::closure_aggregate(
+                tcx,
+                typing_env,
+                *def,
+                args,
+                &ops.raw,
+                fn_ptrs.as_deref_mut(),
+            )?,
             _ => return Err(format!("unsupported rvalue aggregate: {value:?}")),
         },
         // `Rvalue::Reborrow(target_ty, mutability, place)`
@@ -871,16 +1072,27 @@ pub(super) fn rvalue<'tcx>(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L364-L456
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/step.rs#L110-L148
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/statement.rs#L97-L103
+#[cfg(test)]
 pub(super) fn statement<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     local_decls: &mir::LocalDecls<'tcx>,
     stmt: &mir::StatementKind<'tcx>,
 ) -> Result<ir::Statement> {
+    statement_with_fn_ptrs(tcx, typing_env, local_decls, stmt, None)
+}
+
+pub(super) fn statement_with_fn_ptrs<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    local_decls: &mir::LocalDecls<'tcx>,
+    stmt: &mir::StatementKind<'tcx>,
+    fn_ptrs: Option<&mut FnPtrCollector<'_, 'tcx>>,
+) -> Result<ir::Statement> {
     Ok(match stmt {
         mir::StatementKind::Assign(value) => {
             let p = place(tcx, &value.0)?;
-            let rv = rvalue(tcx, typing_env, local_decls, &value.1)?;
+            let rv = rvalue_with_fn_ptrs(tcx, typing_env, local_decls, &value.1, fn_ptrs)?;
             if p.projection.is_empty() {
                 ir::Statement::Assign { local: p.local, value: rv }
             } else {

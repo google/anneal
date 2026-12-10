@@ -383,6 +383,16 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
             | some _ =>
               rw [h_ty, h_d, h_m] at h_rv; injection h_rv with h_eq; subst h_eq
               exact ⟨_, _, h_copy_for_deref_err, rfl⟩
+      | reifyFnPtr _ rop tyId =>
+        dsimp only [decodeRvalue] at h_rv
+        cases h_o : decodeOperand rp.types rop with
+        | none => rw [h_o] at h_rv; cases h_rv
+        | some _ =>
+          cases h_ty : MirSemantics.getElem? rp.types tyId with
+          | none => rw [h_o, h_ty] at h_rv; cases h_rv
+          | some _ =>
+            rw [h_o, h_ty] at h_rv; injection h_rv with h_eq; subst h_eq
+            exact ⟨_, _, h_copy_for_deref_err, rfl⟩
       | aggregateOrdering _ =>
         injection h_rv with h_eq; subst h_eq
         exact ⟨_, _, h_copy_for_deref_err, rfl⟩
@@ -399,7 +409,7 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
           | some castTy =>
             rw [h_op, h_ct] at h_rv; injection h_rv with h_eq; subst h_eq
             cases k with
-            | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute =>
+            | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer =>
               exact ⟨_, _, h_copy_for_deref_err, rfl⟩
             | intToInt =>
               have h_dst_eq : dstTy = castTy :=

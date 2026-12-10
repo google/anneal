@@ -971,6 +971,7 @@ fn render_const_lit(lit: &ConstLit) -> Result<String, String> {
                 render_rodata_bytes(bytes)?
             )
         }
+        ConstLit::FnPtr { callee } => format!("(Trusted.MirAst.ConstLit.fnPtr {callee})"),
         #[allow(unreachable_patterns)]
         other => {
             return Err(format!("unsupported ConstLit `{other:?}` in family Lean emission"));
@@ -1544,6 +1545,7 @@ fn cast_kind_name(kind: CastKind) -> Result<&'static str, String> {
         CastKind::BoxAsRawPtr => "unsupported",
         CastKind::BoxAsRef => "boxAsRef",
         CastKind::Transmute => "transmute",
+        CastKind::UnsafeFnPointer => "unsafeFnPointer",
         #[allow(unreachable_patterns)]
         other => {
             return Err(format!("unsupported CastKind `{other:?}` in family Lean emission"));

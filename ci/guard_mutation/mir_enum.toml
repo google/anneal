@@ -329,7 +329,8 @@ anchor = '''
     | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
-    | .union_ _ fs => !fs.isEmpty && isSupportedV2DataTyList fs
+    | .union_ _ fs =>
+      !fs.isEmpty && isSupportedV2DataTyList fs && !tyListHasFnPtrV2 fs
     | .adtEnum _ vs => isSupportedV2DataTyList vs
     | ty => !isOverflowPairTy ty && isSupportedScalarOrUnitTy ty'''
 replacement = '''
@@ -338,11 +339,26 @@ replacement = '''
     | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
-    | .union_ _ fs => !fs.isEmpty && isSupportedV2DataTyList fs
+    | .union_ _ fs =>
+      !fs.isEmpty && isSupportedV2DataTyList fs && !tyListHasFnPtrV2 fs
     | .adtEnum _ vs => isSupportedV2DataTyList vs
     | ty => true && isSupportedScalarOrUnitTy ty'''
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_overflow_pair_pointee"
+
+[[guards]]
+guard_id = "enum_v2_union_rejects_fn_ptr_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2DataTy rejects unions with a function-pointer field"
+anchor = '''
+    | .union_ _ fs =>
+      !fs.isEmpty && isSupportedV2DataTyList fs && !tyListHasFnPtrV2 fs'''
+replacement = '''
+    | .union_ _ fs =>
+      !fs.isEmpty && isSupportedV2DataTyList fs && true'''
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_union_rejects_fn_ptr_field"
 
 [[guards]]
 guard_id = "enum_v2_sized_no_ref_tuple_pointee"

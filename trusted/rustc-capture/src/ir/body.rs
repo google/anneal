@@ -122,6 +122,7 @@ pub(super) fn rvalue_mentions_local_v2(rv: &Rvalue, lid: u32) -> bool {
         Rvalue::AggregateRawPtr { data_ptr, meta, .. } => {
             operand_mentions_local_v2(data_ptr, lid) || operand_mentions_local_v2(meta, lid)
         }
+        Rvalue::ReifyFnPtr { operand, .. } => operand_mentions_local_v2(operand, lid),
     }
 }
 
@@ -143,6 +144,11 @@ pub(super) fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool 
         | Terminator::CallVia { args, dst, .. }
         | Terminator::VtableCall { args, dst, .. } => {
             args.iter().any(|op| operand_mentions_local_v2(op, lid)) || *dst == lid
+        }
+        Terminator::CallIndirect { func, args, dst, .. } => {
+            operand_mentions_local_v2(func, lid)
+                || args.iter().any(|op| operand_mentions_local_v2(op, lid))
+                || *dst == lid
         }
         Terminator::Drop { place, .. } => place_mentions_local_v2(place, lid),
     }
@@ -818,6 +824,7 @@ impl Body {
                 record_move_operand(data_ptr, promoted);
                 record_move_operand(meta, promoted);
             }
+            Rvalue::ReifyFnPtr { operand, .. } => record_move_operand(operand, promoted),
             Rvalue::AggregateOption { payload, .. } => {
                 if let Some(op) = payload {
                     record_move_operand(op, promoted);
@@ -845,6 +852,12 @@ impl Body {
                 | Terminator::CallNe { args, .. }
                 | Terminator::CallVia { args, .. }
                 | Terminator::VtableCall { args, .. } => {
+                    for op in args {
+                        record_move_operand(op, &mut promoted_locals);
+                    }
+                }
+                Terminator::CallIndirect { func, args, .. } => {
+                    record_move_operand(func, &mut promoted_locals);
                     for op in args {
                         record_move_operand(op, &mut promoted_locals);
                     }
@@ -1679,6 +1692,24 @@ impl Body {
                                 "AggregateRawPtr unsized pointee {other:?} is unsupported"
                             ));
                         }
+                    }
+                }
+                Rvalue::ReifyFnPtr { callee: _, operand, ty } => {
+                    if !matches!(ty, Ty::FnPtr { .. }) {
+                        return Err(format!(
+                            "ReifyFnPtr target type must be FnPtr, got {ty:?}"
+                        ));
+                    }
+                    if dst_ty != ty {
+                        return Err(format!(
+                            "ReifyFnPtr target type {ty:?} disagrees with destination {dst_ty:?}"
+                        ));
+                    }
+                    let src_ty = check_operand(local_tys, operand)?;
+                    if !matches!(src_ty, Ty::FnDef { .. }) {
+                        return Err(format!(
+                            "ReifyFnPtr operand must be FnDef, got {src_ty:?}"
+                        ));
                     }
                 }
                 Rvalue::Repeat { operand, elem_ty, count } => {
@@ -3182,6 +3213,28 @@ impl Body {
                     };
                     check_block(*target_block)?;
                 }
+                Terminator::CallIndirect { func, args, dst, target, .. } => {
+                    let func_ty = check_operand(&local_tys, func)?;
+                    if !matches!(func_ty, Ty::FnPtr { .. }) {
+                        return Err(format!(
+                            "CallIndirect callee must have FnPtr type, got {func_ty:?}"
+                        ));
+                    }
+                    for op in args {
+                        check_operand(&local_tys, op)?;
+                    }
+                    check_local(&local_tys, *dst, "indirect call destination")?;
+                    let mut all_ops = Vec::with_capacity(1 + args.len());
+                    all_ops.push(func.clone());
+                    all_ops.extend(args.iter().cloned());
+                    check_move_disjoint(&all_ops, *dst)?;
+                    let Some(target_block) = target else {
+                        return Err(
+                            "diverging CallIndirect without return target is unsupported".into(),
+                        );
+                    };
+                    check_block(*target_block)?;
+                }
                 Terminator::CallVia { via, args, dst, target, .. } => {
                     let arg_tys = args
                         .iter()
@@ -3607,6 +3660,7 @@ impl Body {
                         | Rvalue::AggregateStruct { .. }
                         | Rvalue::AggregateUnion { .. }
                         | Rvalue::AggregateRawPtr { .. }
+                        | Rvalue::ReifyFnPtr { .. }
                         | Rvalue::Repeat { .. }
                         | Rvalue::AggregateRangeTo { .. }
                         | Rvalue::AggregateRangeFrom { .. }
@@ -3664,6 +3718,9 @@ impl Body {
                     return Some(format!(
                         "bb{bb} terminator: virtual call on trait {trait_id} slot {slot_idx}"
                     ));
+                }
+                Terminator::CallIndirect { .. } => {
+                    return Some(format!("bb{bb} terminator: indirect fn-pointer call"));
                 }
                 Terminator::Drop { place, .. } => {
                     return Some(format!("bb{bb} terminator: `Drop` of {place:?}"));
@@ -3831,6 +3888,10 @@ impl Body {
                             f(pointee_ty);
                             data_ptr.for_each_ty(f);
                             meta.for_each_ty(f);
+                        }
+                        Rvalue::ReifyFnPtr { operand, ty, .. } => {
+                            f(ty);
+                            operand.for_each_ty(f);
                         }
                         Rvalue::Repeat { operand, elem_ty, .. }
                         | Rvalue::AggregateRangeTo { elem_ty, end: operand }
@@ -4011,6 +4072,12 @@ impl Body {
                 | Terminator::CallNe { args, .. }
                 | Terminator::SysrootCall { args, .. }
                 | Terminator::VtableCall { args, .. } => {
+                    for a in args {
+                        a.for_each_ty(f);
+                    }
+                }
+                Terminator::CallIndirect { func, args, .. } => {
+                    func.for_each_ty(f);
                     for a in args {
                         a.for_each_ty(f);
                     }

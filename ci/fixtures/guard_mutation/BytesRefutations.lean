@@ -2474,4 +2474,20 @@ theorem refute_bytes_v2_eval_const_lit_fnptr_null :
     evalConstLitV2 (.fnDef 11) .zeroSized = .ok .unit :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guards `bytes_v2_eval_const_lit_fnptr_overflow` and
+`bytes_v2_decode_fnptr_zero_prov_null`: `ConstLit.fnPtr` refuses 64-bit
+overflowing body ids, and decoding zero bytes with reserved symbolic provenance
+`some 0` as `.fnPtr` faults `.undefined`. -/
+theorem refute_bytes_v2_fnptr_zero_prov_guards :
+    let zeroProvZero8 : List AllocByte := List.replicate 8 (.init 0 (some 0))
+    let zeroProvOne8 : List AllocByte :=
+      .init 1 (some 0) :: List.replicate 7 (.init 0 (some 0))
+    evalConstLitV2 (.fnPtr 7) (.fnPtr (Nat.pow 2 64)) = .error .unsupported ∧
+    evalConstLitV2 (.fnPtr 7) (.fnPtr 0) =
+      .ok (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩) ∧
+    decodeValV2 .little (.fnPtr 7) zeroProvZero8 = .error .undefined ∧
+    decodeValV2 .little (.fnPtr 7) zeroProvOne8 =
+      .ok (some (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩)) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

@@ -590,6 +590,7 @@ theorem encodeRvalue_binaryOp_iff_base : EncodeRvalueBinaryOpIffClaim := by
   | repeat_ _ _ _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
   | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+  | reifyFnPtr _ _ _
   | unsupported | aggregateStruct _ _ | aggregateOrdering _ =>
     constructor
     · intro h; cases h
@@ -620,6 +621,7 @@ theorem encodeRvalue_unaryOp_iff_base : EncodeRvalueUnaryOpIffClaim := by
   | repeat_ _ _ _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
   | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+  | reifyFnPtr _ _ _
   | unsupported | aggregateStruct _ _ | aggregateOrdering _ =>
     constructor
     · intro h; cases h
@@ -1322,6 +1324,13 @@ theorem collectRvalue_spec (acc : List MirTy) (rv : Rvalue) :
     rw [h_dec₂ ts h_s, h_dec₁ ts (SubTable.trans h_sub₂ h_s)]
     rfl
   | aggregateOrdering _ => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
+  | reifyFnPtr _ opnd ty =>
+    let ⟨h_sub₁, h_dec₁⟩ := collectOperand_spec acc opnd
+    let ⟨h_sub₂, h_dec₂⟩ := collectTy_spec (collectOperand acc opnd) ty
+    refine ⟨SubTable.trans h_sub₁ h_sub₂, fun ts h_s => ?_⟩
+    dsimp only [encodeRvalue, decodeRvalue]
+    rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
+    rfl
   | unsupported => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
 
 theorem collectStmt_spec (acc : List MirTy) (s : StatementKind) :
@@ -1443,6 +1452,16 @@ theorem collectTerminator_spec (acc : List MirTy) (term : TerminatorKind) :
     dsimp only [encodeTerminator, decodeTerminator]
     rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
     rfl
+  | callIndirect func args dst t u =>
+    let ⟨h_sub₀, h_dec₀⟩ := collectOperand_spec acc func
+    let ⟨h_sub₁, h_dec₁⟩ := foldl_collect_mapOption_spec collectOperand
+      encodeOperand decodeOperand collectOperand_spec (collectOperand acc func) args
+    let ⟨h_sub₂, h_dec₂⟩ :=
+      collectPlace_spec (args.foldl collectOperand (collectOperand acc func)) dst
+    refine ⟨SubTable.trans (SubTable.trans h_sub₀ h_sub₁) h_sub₂, fun ts h_s => ?_⟩
+    dsimp only [encodeTerminator, decodeTerminator]
+    rw [h_dec₀ ts (SubTable.trans h_sub₁ (SubTable.trans h_sub₂ h_s)),
+      h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
   | drop place t u =>
     let ⟨h_sub, h_dec⟩ := collectPlace_spec acc place
     refine ⟨h_sub, fun ts h_s => ?_⟩
@@ -1735,6 +1754,9 @@ theorem collectRvalue_canonical (acc : List MirTy) (rv : Rvalue)
       (collectOperand_canonical (collectOperand acc dataPtr) metadata
         (collectOperand_canonical acc dataPtr h))
   | aggregateOrdering _ => exact h
+  | reifyFnPtr _ opnd ty =>
+    exact collectTy_canonical (collectOperand acc opnd) ty
+      (collectOperand_canonical acc opnd h)
   | unsupported => exact h
 
 theorem collectStmt_canonical (acc : List MirTy) (s : StatementKind)
@@ -1765,6 +1787,10 @@ theorem collectTerminator_canonical (acc : List MirTy) (term : TerminatorKind)
     exact collectPlace_canonical (args.foldl collectOperand acc) dst
       (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
         collectOperand_canonical args h)
+  | callIndirect func args dst _ _ =>
+    exact collectPlace_canonical (args.foldl collectOperand (collectOperand acc func)) dst
+      (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
+        collectOperand_canonical args (collectOperand_canonical acc func h))
   | sysrootCall op args dst _ _ =>
     exact collectPlace_canonical
       (args.foldl collectOperand (collectTy acc (.int op.width op.signed))) dst

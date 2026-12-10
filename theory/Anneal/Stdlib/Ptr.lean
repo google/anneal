@@ -544,7 +544,11 @@ mutual
       unfold isSupportedV2DataTy at h
       exact tyListHasDynV2_false_of_isSupportedV2DataTyList fs
         (by cases hne : !fs.isEmpty with
-            | true => rw [hne] at h; exact h
+            | true =>
+              rw [hne] at h
+              cases hL : isSupportedV2DataTyList fs with
+              | true => rfl
+              | false => rw [hL] at h; cases h
             | false => rw [hne] at h; cases h)
     | .adtEnum _ vs, h => tyListHasDynV2_false_of_isSupportedV2DataTyList vs h
     | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .simd _ _ _, _ | .fnDef _, _ | .fnPtr _, _ | .char, _

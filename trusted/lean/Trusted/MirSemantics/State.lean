@@ -811,6 +811,7 @@ noncomputable def operandListMentionsLocalV2 (lid : LocalId) :
 /-- Return `true` when `rv` mentions local `lid` in any operand or place. -/
 noncomputable def rvalueMentionsLocalV2 (lid : LocalId) : Rvalue → Bool
   | .use op | .useRetag op | .unaryOp _ op | .cast _ op _
+  | .reifyFnPtr _ op _
   | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
   | .aggregateUnion _ _ op =>
     operandMentionsLocalV2 lid op
@@ -840,6 +841,10 @@ noncomputable def terminatorMentionsLocalV2 (lid : LocalId) :
   | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _
   | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _ =>
     operandListMentionsLocalV2 lid args || placeMentionsLocalV2 lid dst
+  | .callIndirect func args dst _ _ =>
+    operandMentionsLocalV2 lid func ||
+      operandListMentionsLocalV2 lid args ||
+      placeMentionsLocalV2 lid dst
   | .drop place _ _ => placeMentionsLocalV2 lid place
 
 /-- Check static well-typedness of `.fakeAddressOf src` into unprojected local
@@ -982,6 +987,78 @@ local (including raw pointers nested inside tuples or arrays). -/
 noncomputable def bodyHasRawPtrLocalV2 (body : Body) : Bool :=
   bodyHasRawPtrLocalLoopV2 body 0 body.locals
 
+/-- Return `true` when `op` is a constant function pointer (`ConstLit.fnPtr`),
+which evaluates to a reified pointer with reserved symbolic provenance
+`some 0`. -/
+noncomputable def operandIsFnPtrConstV2 : Operand → Bool
+  | .constant ⟨_, .fnPtr _⟩ => true
+  | _ => false
+
+/-- Return `true` when evaluating `rv` can produce a function pointer that
+carries provenance: `Rvalue.reifyFnPtr`, a constant function pointer operand,
+or a `transmute` into a type containing `MirTy.fnPtr` (decoding copies the
+source bytes' provenance into the function pointer). Every other way of
+obtaining a function pointer value copies one that already exists. -/
+noncomputable def rvalueHasFnPtrProvSourceV2 : Rvalue → Bool
+  | .reifyFnPtr _ _ _ => true
+  | .cast .transmute op ty => tyHasFnPtrV2 ty || operandIsFnPtrConstV2 op
+  | .use op | .useRetag op | .unaryOp _ op | .cast _ op _
+  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op =>
+    operandIsFnPtrConstV2 op
+  | .binaryOp _ lhs rhs =>
+    operandIsFnPtrConstV2 lhs || operandIsFnPtrConstV2 rhs
+  | .aggregateRange _ startOp endOp =>
+    operandIsFnPtrConstV2 startOp || operandIsFnPtrConstV2 endOp
+  | .aggregateRawPtr _ _ dataOp metaOp =>
+    operandIsFnPtrConstV2 dataOp || operandIsFnPtrConstV2 metaOp
+  | .aggregateOption _ _ (some op) => operandIsFnPtrConstV2 op
+  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops
+  | .aggregateAdtEnum _ _ ops =>
+    ops.any operandIsFnPtrConstV2
+  | .discriminant _ | .ref _ _ | .addressOf _ _ | .fakeAddressOf _
+  | .aggregateOption _ _ none | .aggregateOrdering _ | .unsupported => false
+
+/-- Return `true` when a call writing its result to `dst` may store a
+provenance-carrying function pointer: the type of `dst`'s base local, or of
+that local's pointee when `dst` writes through it, contains `MirTy.fnPtr`. -/
+noncomputable def callDstHasFnPtrV2 (locals : List MirTy) (dst : Place) : Bool :=
+  match getElem? locals dst.localId with
+  | some (.rawPtr _ pt) | some (.ref _ pt) => tyHasFnPtrV2 pt
+  | some ty => tyHasFnPtrV2 ty
+  | none => false
+
+/-- Return `true` when `term` can introduce a provenance-carrying function
+pointer into the body: a constant function pointer operand, or a call whose
+destination may hold a function pointer (`callDstHasFnPtrV2`). -/
+noncomputable def terminatorHasFnPtrProvSourceV2 (locals : List MirTy) :
+    TerminatorKind → Bool
+  | .call _ args dst _ _ | .coreCall _ args dst _ _
+  | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _
+  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _ =>
+    args.any operandIsFnPtrConstV2 || callDstHasFnPtrV2 locals dst
+  | .callIndirect func args dst _ _ =>
+    operandIsFnPtrConstV2 func || args.any operandIsFnPtrConstV2 ||
+      callDstHasFnPtrV2 locals dst
+  | .switchInt discr _ => operandIsFnPtrConstV2 discr
+  | .assert cond _ _ _ _ => operandIsFnPtrConstV2 cond
+  | .goto _ | .return_ | .unreachable | .unwindResume | .drop _ _ _
+  | .unsupported => false
+
+/-- Return `true` when `body` can obtain a function pointer carrying
+provenance (a reified pointer with reserved symbolic provenance `some 0`, or a
+data pointer transmuted to a function pointer): from a parameter whose type
+contains `MirTy.fnPtr`, from an rvalue (`rvalueHasFnPtrProvSourceV2`), or from a
+terminator (`terminatorHasFnPtrProvSourceV2`). -/
+noncomputable def bodyHasFnPtrProvSourceV2 (body : Body) : Bool :=
+  ((body.locals.drop 1).take body.argumentCount).any tyHasFnPtrV2 ||
+    body.basicBlocks.any (fun bb =>
+      bb.statements.any (fun stmt =>
+        match stmt with
+        | .assign _ rv => rvalueHasFnPtrProvSourceV2 rv
+        | _ => false) ||
+      terminatorHasFnPtrProvSourceV2 body.locals bb.terminator)
+
 /-- Return `true` when `body` has both reference-typed and non-fake
 raw-pointer-typed locals.
 
@@ -1028,9 +1105,21 @@ This does not cover the aliasing permission of raw-pointer arguments: a
 raw-pointer-only body that writes through a `*mut` argument the caller derived
 from a live `&T` is undefined behavior that Profile v2 does not detect. Callers
 must pass raw pointers whose provenance permits the accesses the body makes,
-which receipts record as an assumption. -/
+which receipts record as an assumption.
+
+A source of provenance-carrying function pointers (`bodyHasFnPtrProvSourceV2`)
+counts as a reference too. Raw-addressing a function-pointer local, or
+dereferencing a raw pointer to a function pointer, is otherwise admitted
+(`tyHasPtrOrRefLeafV2` excludes `MirTy.fnPtr`), so integer bits can round-trip
+through a function pointer. If the body could also obtain a reified pointer
+(reserved symbolic provenance `some 0`, offset `callee + 1`), it could store
+that pointer in raw-addressable memory and read the bytes back as an integer,
+observing the symbolic body index instead of the address Miri reports. With
+no such source, every function pointer a raw-pointer body stores comes from
+provenance-free bits. -/
 noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
-  tyListHasRefV2 body.locals && bodyHasRawPtrLocalV2 body
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
+    bodyHasRawPtrLocalV2 body
 
 /-- Return `true` when the return place (`_0`) or any parameter local
 (`_1..=argumentCount`) of `body` is or contains a two-level `&&T` reference.
@@ -1989,7 +2078,7 @@ mutual
   capacity/length, and fat-pointer length bytes must carry no provenance. -/
   noncomputable def tbValBytesProvOk (bytes : List AllocByte) (val : Val)
       (ty : MirTy) : Bool :=
-    if !tyHasRefV2 ty && !tyHasRawPtrTb ty && !tyHasDynV2 ty then
+    if !tyHasRefV2 ty && !tyHasRawPtrTb ty && !tyHasDynV2 ty && !tyHasFnPtrV2 ty then
       tbBytesHaveNoProv bytes
     else
       match val, ty with
@@ -1999,8 +2088,10 @@ mutual
       | .dynPtr _ _, .ref _ (.dynTrait _) | .dynPtr _ _, .rawPtr _ (.dynTrait _)
       | .dynMeta _, .dynMetadata _ =>
         true
-      | .ptr _, .ref _ _ | .ptr _, .rawPtr _ _ | .boxPtr _ Option.none, .box _ =>
+      | .ptr _, .ref _ _ | .ptr _, .rawPtr _ _ | .ptr _, .fnPtr _
+      | .boxPtr _ Option.none, .box _ =>
         true
+      | .tuple vs, .tuple fs => tbTupleBytesProvOk bytes 0 vs fs
       | .vec _ _ _, .vec _ =>
         tbBytesHaveNoProv (bytes.take 8) && tbBytesHaveNoProv ((bytes.drop vecLenOffsetV2).take 8)
       | .tuple vs, .struct_ l fs => tbFieldBytesProvOk bytes vs fs l.fieldOffsets
@@ -2061,6 +2152,21 @@ mutual
       tbValBytesProvOk ((bytes.drop off).take elemSize) v elem &&
         tbArrayBytesProvOk bytes (off + elemSize) elem elemSize vs
     | [] => true
+
+  noncomputable def tbTupleBytesProvOk (bytes : List AllocByte) (off : Nat) :
+      List Val → List MirTy → Bool
+    | v :: vs, f :: fs =>
+      match layoutOfTyV2 f with
+      | Option.some lay =>
+        let align := Nat.pow 2 lay.alignLog2
+        let alignedOff :=
+          if Nat.beq align 0 then off
+          else Nat.mul (Nat.div (off + align - 1) align) align
+        tbValBytesProvOk ((bytes.drop alignedOff).take lay.size) v f &&
+          tbTupleBytesProvOk bytes (alignedOff + lay.size) vs fs
+      | Option.none => false
+    | [], [] => true
+    | _, _ => false
 end
 
 /-- Verify CTFE `OFFSET_IS_ADDR = false` provenance discipline on memory bytes

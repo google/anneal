@@ -278,6 +278,7 @@ pub(super) fn promote_box_as_ref(
                 operand_only_shared_deref_reads(data_ptr, lid)
                     && operand_only_shared_deref_reads(meta, lid)
             }
+            ir::Rvalue::ReifyFnPtr { operand, .. } => operand_only_shared_deref_reads(operand, lid),
             ir::Rvalue::AggregateOrdering { .. } => true,
         }
     }
@@ -377,6 +378,11 @@ pub(super) fn promote_box_as_ref(
                     | ir::Terminator::SysrootCall { args, dst, .. }
                     | ir::Terminator::VtableCall { args, dst, .. } => {
                         *dst != lid && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
+                    }
+                    ir::Terminator::CallIndirect { func, args, dst, .. } => {
+                        *dst != lid
+                            && operand_only_shared_deref_reads(func, lid)
+                            && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
                     }
                     ir::Terminator::Drop { place, .. } => place.local != lid,
                     ir::Terminator::Goto { .. }

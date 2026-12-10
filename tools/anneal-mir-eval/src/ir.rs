@@ -682,6 +682,11 @@ pub enum ConstLit {
         offset_bytes: u64,
         slice_len: Option<u64>,
     },
+    /// Constant function pointer (`GlobalAlloc::Function`); captured, but not
+    /// yet evaluated.
+    FnPtr {
+        callee: usize,
+    },
 }
 
 /// Operand in MIR rvalues and terminators.
@@ -747,6 +752,8 @@ pub enum CastKind {
     BoxAsRef,
     /// `CastKind::Transmute`; captured, but not yet evaluated.
     Transmute,
+    /// `PointerCoercion::UnsafeFnPointer`; captured, but not yet evaluated.
+    UnsafeFnPointer,
     Unsupported,
 }
 
@@ -904,6 +911,12 @@ pub enum Rvalue {
     },
     FakeAddressOf {
         place: Place,
+    },
+    /// `PointerCoercion::ReifyFnPointer`; captured, but not yet evaluated.
+    ReifyFnPtr {
+        callee: usize,
+        operand: Operand,
+        ty: Ty,
     },
     Unsupported,
 }
@@ -1434,6 +1447,17 @@ pub enum Terminator {
     CallVia {
         via: CallVia,
         callee: u32,
+        args: Vec<Operand>,
+        #[serde(rename = "dst", alias = "dst_local")]
+        dst_local: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dst_projection: Vec<ProjectionElem>,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    /// Indirect function-pointer call; captured, but not yet evaluated.
+    CallIndirect {
+        func: Operand,
         args: Vec<Operand>,
         #[serde(rename = "dst", alias = "dst_local")]
         dst_local: u32,

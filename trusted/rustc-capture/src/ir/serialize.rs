@@ -474,6 +474,34 @@ impl Program {
                     })?;
                     check_call_via_callee(&body.local_tys, via, args, *dst, callee_body)?;
                 }
+                for stmt in &block.statements {
+                    let mut out_of_bounds = None;
+                    stmt.for_each_fn_ptr_callee(&mut |callee| {
+                        if callee >= bodies.len() && out_of_bounds.is_none() {
+                            out_of_bounds = Some(callee);
+                        }
+                    });
+                    if let Some(callee) = out_of_bounds {
+                        return Err(format!(
+                            "fn pointer callee body index {callee} out of bounds for {} bodies",
+                            bodies.len()
+                        ));
+                    }
+                }
+                {
+                    let mut out_of_bounds = None;
+                    block.terminator.for_each_fn_ptr_callee(&mut |callee| {
+                        if callee >= bodies.len() && out_of_bounds.is_none() {
+                            out_of_bounds = Some(callee);
+                        }
+                    });
+                    if let Some(callee) = out_of_bounds {
+                        return Err(format!(
+                            "fn pointer callee body index {callee} out of bounds for {} bodies",
+                            bodies.len()
+                        ));
+                    }
+                }
                 if let Terminator::Call {
                     callee, args, dst, ..
                 }
@@ -802,6 +830,26 @@ impl Manifest {
             // to the exact same `Body` after sharding. The match is exhaustive
             // so that a new terminator with a body index cannot be missed.
             for block in &mut body.blocks {
+                for stmt in &mut block.statements {
+                    stmt.try_visit_fn_ptr_callees_mut(&mut |callee| {
+                        *callee = old_to_new
+                            .get(*callee)
+                            .and_then(|opt| *opt)
+                            .ok_or_else(|| {
+                                format!("fn pointer callee index {} out of bounds", *callee)
+                            })?;
+                        Ok::<(), String>(())
+                    })?;
+                }
+                block.terminator.try_visit_fn_ptr_callees_mut(&mut |callee| {
+                    *callee = old_to_new
+                        .get(*callee)
+                        .and_then(|opt| *opt)
+                        .ok_or_else(|| {
+                            format!("fn pointer callee index {} out of bounds", *callee)
+                        })?;
+                    Ok::<(), String>(())
+                })?;
                 let callee = match &mut block.terminator {
                     Terminator::Call { callee, .. }
                     | Terminator::CallNe {
@@ -814,6 +862,7 @@ impl Manifest {
                     | Terminator::CoreCall { .. }
                     | Terminator::SysrootCall { .. }
                     | Terminator::VtableCall { .. }
+                    | Terminator::CallIndirect { .. }
                     | Terminator::Drop { .. }
                     | Terminator::Ret
                     | Terminator::Unreachable

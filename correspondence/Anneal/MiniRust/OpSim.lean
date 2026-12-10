@@ -2260,7 +2260,7 @@ theorem evalConstLit_sim (exact : Bool) (c : ConstOperand)
       | _ => cases hadm
     | enum ety =>
       cases lit with
-      | rodataBytes _ | rodataRef _ _ _ _ => cases hadm
+      | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases hadm
       | zeroSized =>
         dsimp only [constAdmitted] at hadm
         dsimp only [evalConstLit]; rw [hadm, if_true_eq_true]
@@ -3061,7 +3061,7 @@ theorem evalRvalue_sim (exact : Bool) (bodyLocals : List MirTy)
                         | intro ov1 hov1 => exact hrs.2.2.2.2.1 i ov1 hov1
   | cast kind opnd castTy =>
     cases kind with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => cases hadm
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => cases hadm
     | intToInt =>
       dsimp only [rvalueAdmitted] at hadm
       cases hoa : operandAdmitted exact bodyLocals opnd with
@@ -3434,7 +3434,7 @@ theorem evalRvalue_sim (exact : Bool) (bodyLocals : List MirTy)
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateOption _ _ _ | unsupported | aggregateStruct _ _
-  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | aggregateAdtEnum _ _ _ => cases hadm
 
 end Anneal.MiniRust

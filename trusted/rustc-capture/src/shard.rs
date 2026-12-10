@@ -672,6 +672,14 @@ struct CoarsenedBucket {
 fn terminator_callee_indices(body: &ir::Body) -> BTreeSet<usize> {
     let mut out = BTreeSet::new();
     for block in body.blocks() {
+        for stmt in &block.statements {
+            stmt.for_each_fn_ptr_callee(&mut |callee| {
+                out.insert(callee);
+            });
+        }
+        block.terminator.for_each_fn_ptr_callee(&mut |callee| {
+            out.insert(callee);
+        });
         match &block.terminator {
             ir::Terminator::Call { callee, .. } => {
                 out.insert(*callee);

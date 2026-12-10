@@ -642,8 +642,12 @@ Constructor correspondence:
   `TerminatorKind::Call` resolved to `rustc_middle::ty::InstanceKind::Virtual`
   at vtable slot `slotIdx` from `TyCtxt::vtable_entries`
   (`Trusted.MirSemantics.evalVtableCallV2`).
+- `.callIndirect func args dst target unwind` is an indirect call through a
+  `MirTy.fnPtr _` operand `func`, corresponding to `TerminatorKind::Call`
+  whose callee operand has type `TyKind::FnPtr` with `ExternAbi::Rust`
+  (`Trusted.MirSemantics.evalCallIndirectV2`, `evalCallIndirectTb`).
 - `.unsupported` represents all other `TerminatorKind` variants
-  (`UnwindTerminate`, other `Drop`s, non-vtable indirect or unverified external
+  (`UnwindTerminate`, other `Drop`s, non-Rust indirect or unverified external
   `Call`, `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`, `FalseUnwind`, and
   `InlineAsm`). -/
 inductive TerminatorKind where
@@ -666,6 +670,8 @@ inductive TerminatorKind where
       (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
   | vtableCall (traitId : Nat) (slotIdx : Nat) (args : List Operand)
       (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
+  | callIndirect (func : Operand) (args : List Operand) (dst : Place)
+      (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : Place) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported
 

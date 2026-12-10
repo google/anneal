@@ -449,7 +449,7 @@ private theorem isCopy1To0Stmt_eq {st : StatementKind}
           | aggregateRange _ _ _ => cases h
           | aggregateOption _ _ => cases h
           | aggregateStruct _ _ | aggregateAdtEnum _ _ _
-          | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ => cases h
+          | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _ => cases h
           | aggregateOrdering _ => cases h
           | unsupported => cases h
           | use op =>

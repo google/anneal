@@ -834,7 +834,7 @@ theorem rvalueAdmitted_of_exact (bodyLocals : List MirTy) (dstTy : MirTy)
         exact h
   | cast kind opnd castTy =>
     cases kind with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => cases h
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => cases h
     | intToInt =>
       dsimp only [rvalueAdmitted] at h; dsimp only [rvalueAdmitted]
       cases ho : operandAdmitted true bodyLocals opnd with
@@ -860,7 +860,7 @@ theorem rvalueAdmitted_of_exact (bodyLocals : List MirTy) (dstTy : MirTy)
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateOption _ _ _ | unsupported | aggregateStruct _ _
-  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | aggregateAdtEnum _ _ _ =>
     cases h
 
@@ -947,6 +947,7 @@ theorem blockAdmitted_of_exact (argCount : Nat) (bodyLocals : List MirTy)
       | callNe _ _ _ _ _ => rw [ht] at h; cases h
       | callVia _ _ _ _ _ _ => rw [ht] at h; cases h
       | vtableCall _ _ _ _ _ _ => rw [ht] at h; cases h
+      | callIndirect _ _ _ _ _ => rw [ht] at h; cases h
       | drop _ _ _ => rw [ht] at h; cases h
       | unsupported => rw [ht] at h; cases h
 
@@ -1437,7 +1438,7 @@ theorem translateConst_variantWF (c : ConstOperand)
       | _ => cases hadm
     | enum ety =>
       cases lit with
-      | rodataBytes _ | rodataRef _ _ _ _ => cases hadm
+      | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases hadm
       | zeroSized =>
         dsimp only [constAdmitted, isZstEnumTy] at hadm
         cases hrepr : ety.tagRepr with
@@ -1569,7 +1570,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
             exact hlw
   | cast kind opnd castTy =>
     cases kind with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => cases hadm
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => cases hadm
     | intToInt =>
       dsimp only [rvalueAdmitted] at hadm
       cases hoa : operandAdmitted false bodyLocals opnd with
@@ -1592,7 +1593,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateOption _ _ _ | aggregateAdtEnum _ _ _
-  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | unsupported =>
+  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _ | unsupported =>
     cases hadm
 
 theorem translateStmt_wf (body : Body) (stmt : StatementKind)
@@ -1848,7 +1849,7 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
                             cases htm : bb.terminator with
                             | return_ => rfl
                             | unreachable | callNe _ _ _ | callVia _ _ _ _ _ _
-                            | vtableCall _ _ _ _ _ _ | drop _ _ _ => rfl
+                            | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ => rfl
                             | goto target =>
                               rw [htm] at hbb
                               dsimp only [translateTerm, mrTermWellFormed]

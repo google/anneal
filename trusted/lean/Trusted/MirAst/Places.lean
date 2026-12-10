@@ -121,13 +121,18 @@ inductive RodataByte where
   `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
   > "The alloc ID points to memory."
   > "The allocation storing the slice contents.
-  > This always points to the beginning of the allocation." -/
+  > This always points to the beginning of the allocation."
+- `.fnPtr callee` corresponds to a constant function pointer
+  (`ConstValue::Scalar(Scalar::Ptr)` pointing to `GlobalAlloc::Function` at
+  offset `0`, Profile v2), resolving to captured body
+  `Program.bodies[callee]`. -/
 inductive ConstLit where
   | scalar (bits : BitVec 128)
   | zeroSized
   | rodataBytes (bytes : List RodataByte)
   | rodataRef (bytes : List RodataByte) (alignLog2 : Nat)
       (offsetBytes : Nat) (sliceLen : Option Nat)
+  | fnPtr (callee : DefId)
 
 /-- Typed constant operand carrying `ty : MirTy` and `lit : ConstLit` directly
 by value, corresponding to `rustc_middle::mir::ConstOperand` in

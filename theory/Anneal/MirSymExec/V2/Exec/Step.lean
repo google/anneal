@@ -375,6 +375,8 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
     .error (.unsupportedTerm (.callVia via c args dst tgt uw))
   | .vtableCall tid slot args dst tgt uw =>
     .error (.unsupportedTerm (.vtableCall tid slot args dst tgt uw))
+  | .callIndirect func args dst tgt uw =>
+    .error (.unsupportedTerm (.callIndirect func args dst tgt uw))
   | .drop p tgt uw => .error (.unsupportedTerm (.drop p tgt uw))
   | .unsupported => .error (.unsupportedTerm .unsupported)
 

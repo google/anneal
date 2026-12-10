@@ -183,6 +183,102 @@ theorem refute_boundary_v2_rejects_mixed_refs_and_raw_ptrs :
     ¬ BodyVerifiedV2 mixedRefRawProgV2 0 mixedRefRawBodyV2 (fun _ => False) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
+/-- Profile v2 program wrapping a single body. -/
+noncomputable def singleBodyProgV2 (body : Body) : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [body]
+}
+
+/-- Profile v2 body with a function-pointer parameter (which may hold a reified
+pointer with reserved symbolic provenance `some 0`) and a raw-pointer parameter,
+but no reference locals. -/
+noncomputable def fnPtrArgRawBodyV2 : Body := {
+  argumentCount := 2
+  locals := [.unit, .fnPtr 0, .rawPtr .shared (.int .i8 false)]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  isUnsafe := true
+  identity := "guard_mutation::fn_ptr_arg_raw_v2"
+}
+
+/-- Guard `boundary_v2_rejects_fn_ptr_prov_and_raw_ptrs`: a raw-pointer body
+that can obtain a provenance-carrying function pointer (here, from a parameter)
+must refute `BodyVerifiedV2`, since it could store a reified pointer in
+raw-addressable memory and read its bytes back as an integer. -/
+theorem refute_boundary_v2_rejects_fn_ptr_prov_and_raw_ptrs :
+    ¬ BodyVerifiedV2 (singleBodyProgV2 fnPtrArgRawBodyV2) 0 fnPtrArgRawBodyV2
+      (fun _ => False) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
+/-- Profile v2 raw-pointer body that reifies function item `0` into a
+function-pointer local. -/
+noncomputable def reifyRawBodyV2 : Body := {
+  argumentCount := 1
+  locals := [.unit, .rawPtr .shared (.int .i8 false), .fnPtr 0]
+  basicBlocks := [{
+    statements := [
+      .assign ⟨2, []⟩ (.reifyFnPtr 0 (.constant ⟨.fnDef 0, .zeroSized⟩) (.fnPtr 0))
+    ]
+    terminator := .return_
+  }]
+  isUnsafe := true
+  identity := "guard_mutation::reify_raw_v2"
+}
+
+/-- Guard `boundary_v2_reify_fn_ptr_is_prov_source`: `Rvalue.reifyFnPtr`
+produces a pointer with reserved symbolic provenance `some 0`, so a raw-pointer
+body containing it must refute `BodyVerifiedV2`. -/
+theorem refute_boundary_v2_reify_fn_ptr_is_prov_source :
+    ¬ BodyVerifiedV2 (singleBodyProgV2 reifyRawBodyV2) 0 reifyRawBodyV2
+      (fun _ => False) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
+/-- Profile v2 raw-pointer body that transmutes its raw-pointer parameter into
+a function pointer, which would carry the parameter's data provenance. -/
+noncomputable def transmuteToFnRawBodyV2 : Body := {
+  argumentCount := 1
+  locals := [.unit, .rawPtr .shared (.int .i8 false), .fnPtr 0]
+  basicBlocks := [{
+    statements := [
+      .assign ⟨2, []⟩ (.cast .transmute (.copy ⟨1, []⟩) (.fnPtr 0))
+    ]
+    terminator := .return_
+  }]
+  isUnsafe := true
+  identity := "guard_mutation::transmute_to_fn_raw_v2"
+}
+
+/-- Guard `boundary_v2_transmute_to_fn_ptr_is_prov_source`: a `transmute` into
+a type containing a function pointer copies the source bytes' provenance into
+the function pointer, so a raw-pointer body containing it must refute
+`BodyVerifiedV2`. -/
+theorem refute_boundary_v2_transmute_to_fn_ptr_is_prov_source :
+    ¬ BodyVerifiedV2 (singleBodyProgV2 transmuteToFnRawBodyV2) 0
+      transmuteToFnRawBodyV2 (fun _ => False) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
+/-- Anti-overreach canary: a raw-pointer body whose function pointers can only
+come from integer bits (an integer parameter, a raw pointer to a function
+pointer, and a function-pointer local, with no reification, function-pointer
+constant, function-pointer parameter, call, or transmute) stays admitted. -/
+theorem positive_boundary_v2_raw_fn_ptr_bits_body_admitted :
+    BodyStaticAdmittedV2
+      (singleBodyProgV2 {
+        argumentCount := 1
+        locals := [.int .isize false, .int .isize false,
+          .rawPtr .mut (.fnPtr 0), .fnPtr 0]
+        basicBlocks := [{ statements := [], terminator := .return_ }]
+        isUnsafe := true
+        identity := "guard_mutation::raw_fn_ptr_bits_v2" })
+      { argumentCount := 1
+        locals := [.int .isize false, .int .isize false,
+          .rawPtr .mut (.fnPtr 0), .fnPtr 0]
+        basicBlocks := [{ statements := [], terminator := .return_ }]
+        isUnsafe := true
+        identity := "guard_mutation::raw_fn_ptr_bits_v2" } = true :=
+  rfl
+
 /-- Profile v2 safe body under `--panic abort` that aborts unconditionally via
 a failing `.divByZero` assert. -/
 noncomputable def abortSafeBodyV2 : Body := {
@@ -1544,5 +1640,34 @@ theorem refute_boundary_tb_unsafe_call_discharges_safety_pre :
         rw [hArgs] at hSafe
         dsimp only [strictUnsafeCalleeSafety] at hSafe
         cases hSafe
+
+/-- Guard `boundary_v2_terminator_calls_unsafe_indirect`:
+`terminatorCallsUnsafeV2` returns `true` for `.callIndirect` when the program
+contains an `unsafe fn` body, and `false` when all bodies are safe. -/
+theorem refute_boundary_v2_terminator_calls_unsafe_indirect :
+    let safeBody : Body := {
+      argumentCount := 0
+      locals := [.unit]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::safe_target"
+      isUnsafe := false
+    }
+    let unsafeBody : Body := { safeBody with
+      identity := "guard_mutation::unsafe_target"
+      isUnsafe := true
+    }
+    let term : TerminatorKind :=
+      .callIndirect (.copy ⟨1, []⟩) [] ⟨0, []⟩ (some 0) .continue_
+    let progUnsafe : Program := {
+      bodies := [safeBody, unsafeBody]
+      entryDefId := 0
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      scope := .crate
+    }
+    let progSafe : Program := { progUnsafe with bodies := [safeBody] }
+    terminatorCallsUnsafeV2 progUnsafe term = true ∧
+    terminatorCallsUnsafeV2 progSafe term = false :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

@@ -2112,3 +2112,47 @@ replacement = """
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_eval_const_lit_fnptr_null"
 sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_v2_eval_const_lit_fnptr_overflow"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "evalConstLitV2 rejects ConstLit.fnPtr callee indices whose 1-based offset overflows 64 bits"
+anchor = """
+  | .fnPtr _, .fnPtr callee =>
+    if Nat.blt (callee + 1) (Nat.pow 2 64) then
+      .ok (.ptr ⟨some 0, UInt64.ofNat (callee + 1), .isize⟩)
+    else
+      .error .unsupported"""
+replacement = """
+  | .fnPtr _, .fnPtr callee =>
+    if true then
+      .ok (.ptr ⟨some 0, UInt64.ofNat (callee + 1), .isize⟩)
+    else
+      .error .unsupported"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_fnptr_zero_prov_guards"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_v2_decode_fnptr_zero_prov_null"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "decodeValV2 faults .undefined when reserved symbolic provenance (some 0) fnPtr bytes decode to 0"
+anchor = """
+        | some raw, some (some 0) =>
+          let v := decodeUInt endian raw
+          if Nat.beq v 0 then
+            .error .undefined
+          else
+            .ok (some (.ptr ⟨some 0, UInt64.ofNat v, .isize⟩))"""
+replacement = """
+        | some raw, some (some 0) =>
+          let v := decodeUInt endian raw
+          if false then
+            .error .undefined
+          else
+            .ok (some (.ptr ⟨some 0, UInt64.ofNat v, .isize⟩))"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_fnptr_zero_prov_guards"
+sanity_module = "PositiveSanity"

@@ -1026,7 +1026,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                           rw [hPrimL]; dsimp only; rw [hPrimR]; dsimp only; rw [hBin]
   | cast kind opnd castTy =>
     cases kind with
-    | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => cases hRv
+    | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => cases hRv
     | intToInt =>
       dsimp only [symEvalRvalueWithTreesV2] at hRv
       cases hCond : (symMirTyEq dstTy castTy && isIntCastTargetTy castTy) with
@@ -1397,7 +1397,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     | adtEnum _ _ | unsupported =>
       dsimp only [asArrayTy?] at hRv; cases hRv
   | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | unsupported => cases hRv
 
 /-! ## 7. Ergonomic Codec & Projection Proof Helpers -/

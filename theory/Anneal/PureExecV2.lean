@@ -1895,6 +1895,9 @@ theorem ret_next {p : Program} {S : List Nat} {body : Body}
                         | vtableCall _ _ _ _ _ _ =>
                           rw [hTm] at hCT
                           cases hCT
+                        | callIndirect _ _ _ _ _ =>
+                          rw [hTm] at hCT
+                          cases hCT
                         | _ => exact True.intro
 
 /-- The active frame sits at a `return` terminator. -/

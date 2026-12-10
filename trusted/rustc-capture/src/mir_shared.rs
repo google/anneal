@@ -1575,6 +1575,10 @@ pub(crate) fn cast_kind(kind: mir::CastKind) -> Result<ir::CastKind> {
             rustc_middle::ty::adjustment::PointerCoercion::Unsize,
             _,
         ) => Ok(ir::CastKind::Unsize),
+        mir::CastKind::PointerCoercion(
+            rustc_middle::ty::adjustment::PointerCoercion::UnsafeFnPointer,
+            _,
+        ) => Ok(ir::CastKind::UnsafeFnPointer),
         mir::CastKind::Transmute => Ok(ir::CastKind::Transmute),
         mir::CastKind::PointerCoercion(..)
         | mir::CastKind::FloatToInt

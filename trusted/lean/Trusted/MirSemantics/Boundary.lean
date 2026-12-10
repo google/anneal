@@ -631,6 +631,9 @@ noncomputable def rvalueDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     tyDynTraitIdsAdmittedV2 vtables pointeeTy &&
       operandDynTraitIdsAdmittedV2 vtables dataOp &&
       operandDynTraitIdsAdmittedV2 vtables metaOp
+  | .reifyFnPtr _ opnd ty =>
+    operandDynTraitIdsAdmittedV2 vtables opnd &&
+      tyDynTraitIdsAdmittedV2 vtables ty
   | .aggregateOrdering _ | .unsupported => true
 
 /-- Check `tyDynTraitIdsAdmittedV2` on `stmt`. -/
@@ -760,6 +763,10 @@ noncomputable def terminatorDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
       placeDynTraitIdsAdmittedV2 vtables dst
   | .vtableCall traitId _ args dst _ _ =>
     hasVTableForTraitId traitId vtables &&
+      operandListDynTraitIdsAdmittedV2 vtables args &&
+      placeDynTraitIdsAdmittedV2 vtables dst
+  | .callIndirect func args dst _ _ =>
+    operandDynTraitIdsAdmittedV2 vtables func &&
       operandListDynTraitIdsAdmittedV2 vtables args &&
       placeDynTraitIdsAdmittedV2 vtables dst
   | .drop place _ _ => placeDynTraitIdsAdmittedV2 vtables place
@@ -934,6 +941,7 @@ noncomputable def terminatorCallsUnsafeV2 (p : Program) : TerminatorKind → Boo
     | some b => b.isUnsafe
     | none => false
   | .vtableCall _ _ _ _ _ _ => vtablesCallUnsafe p p.vtables
+  | .callIndirect _ _ _ _ _ => p.bodies.any (fun b => b.isUnsafe)
   | _ => false
 
 /-- Return `true` when any basic block in `bbs` terminates with a call to an

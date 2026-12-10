@@ -1700,7 +1700,7 @@ private theorem callsAdmitted_of_noCall (p : Program) (body : Body)
         nomatch hAny
       | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
       | assert _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-      | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+      | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _
       | drop _ _ _ =>
         rw [hTerm] at hAny
         exact ih hAny

@@ -1465,3 +1465,67 @@ fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_aggregate_raw_ptr_no_const_to_mut"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_reify_fn_ptr_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .reifyFnPtr requires destination type to match castTy and callee+1 < 2^64"
+anchor = '''
+  | .reifyFnPtr callee opnd castTy =>
+    match castTy with
+    | .fnPtr _ =>
+      if !MirTy.beq dstTy castTy || !Nat.blt (callee + 1) (Nat.pow 2 64) then
+        .error .unsupported
+      else
+        match evalOperandToSlotV2 bodyLocals locals mem opnd with'''
+replacement = '''
+  | .reifyFnPtr callee opnd castTy =>
+    match castTy with
+    | .fnPtr _ =>
+      if false then
+        .error .unsupported
+      else
+        match evalOperandToSlotV2 bodyLocals locals mem opnd with'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_reify_and_unsafe_fn_ptr"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_unsafe_fn_ptr_check_val"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 .cast .unsafeFnPointer validates non-null fnPtr operand via checkValV2"
+anchor = '''
+        | .ok (.fnPtr _, some val, locals1, mem1) =>
+          if checkValV2 val castTy then
+            .ok (val, locals1, mem1)
+          else
+            .error .undefined'''
+replacement = '''
+        | .ok (.fnPtr _, some val, locals1, mem1) =>
+          if true then
+            .ok (val, locals1, mem1)
+          else
+            .error .undefined'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_reify_and_unsafe_fn_ptr"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_transmute_rejects_zero_prov"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalBitsTransmuteV2 fails closed .unsupported when transmuting reserved symbolic provenance (some 0) into a non-fnPtr/non-dyn type"
+anchor = '''
+      if anyByteHasZeroProv bytes && !tyHasFnPtrV2 castTy && !tyHasDynV2 castTy then
+        .error .unsupported'''
+replacement = '''
+      if false then
+        .error .unsupported'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_reify_and_unsafe_fn_ptr"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false

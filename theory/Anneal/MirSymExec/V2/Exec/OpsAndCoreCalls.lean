@@ -481,6 +481,7 @@ matching `projectValFieldV2`. -/
       | .ok (some v) => some v
       | .ok none | .error _ => none
   | .rodataRef _ _ _ _ => none
+  | .fnPtr _ => none
 
 end Anneal.MirSymExec.V2
 

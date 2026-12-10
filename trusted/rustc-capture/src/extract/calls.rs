@@ -38,9 +38,9 @@ use super::generics::{
     is_uninstantiated_callable, item_identity,
 };
 use super::places::{local, place};
-use super::rvalues::{bin_op, operand};
+use super::rvalues::{bin_op, operand, operand_with_fn_ptrs};
 use super::types::ty;
-use super::{CalleeRef, RawTerminator, Result};
+use super::{CalleeRef, FnPtrCollector, RawTerminator, Result};
 
 pub(super) use self::box_clone::*;
 pub(super) use self::callees::*;
@@ -181,12 +181,97 @@ pub(super) fn is_unreachable_unchecked_call<'tcx>(
 /// first.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L692-L740
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L800-L821
+/// Resolve a `FnDef` or `GlobalAlloc::Function` target being reified into a
+/// callable function pointer (`Rvalue::ReifyFnPtr` or `ConstLit::FnPtr`).
+///
+/// Admits only crate-local `Fn`/`AssocFn` items (or monomorphic instances /
+/// local trait impl methods) with non-variadic `extern "Rust"` ABI, no
+/// `#[track_caller]` attribute, and direct `InstanceKind::Item` resolution
+/// (refusing shims, foreign items, constructors, and external functions).
+pub(super) fn resolve_reifiable_fn_callee<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    callee_did: DefId,
+    generic_args: ty::GenericArgsRef<'tcx>,
+    instances: &mut Vec<ty::Instance<'tcx>>,
+) -> Result<CalleeRef> {
+    let check_item = |def_id: DefId, args: ty::GenericArgsRef<'tcx>| -> Result<()> {
+        let path = canonical_def_path(tcx, def_id);
+        if tcx.is_foreign_item(def_id) {
+            return Err(format!(
+                "reifying foreign function `{path}` into a fn pointer is unsupported"
+            ));
+        }
+        if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
+            return Err(format!(
+                "reifying non-function item `{path}` ({:?}) into a fn pointer is unsupported",
+                tcx.def_kind(def_id)
+            ));
+        }
+        if tcx.codegen_fn_attrs(def_id).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+            return Err(format!(
+                "reifying #[track_caller] function `{path}` into a fn pointer is unsupported"
+            ));
+        }
+        let bound_sig = tcx.fn_sig(def_id).instantiate(tcx, args);
+        let norm_sig = tcx
+            .try_normalize_erasing_regions(typing_env, bound_sig)
+            .map_err(|_| format!("failed to normalize reified function signature for `{path}`"))?;
+        let sig = tcx.instantiate_bound_regions_with_erased(norm_sig);
+        if sig.abi() != ExternAbi::Rust || sig.c_variadic() {
+            return Err(format!(
+                "reifying non-Rust or variadic ABI function `{path}` ({:?}) into a fn pointer is unsupported",
+                sig.abi()
+            ));
+        }
+        Ok(())
+    };
+
+    if let Some(callee) = local_trait_impl_callee(tcx, typing_env, callee_did, generic_args)? {
+        return match callee {
+            LocalCallTarget::Def(local_callee) => {
+                check_item(local_callee.to_def_id(), ty::GenericArgs::identity_for_item(tcx, local_callee.to_def_id()))?;
+                Ok(CalleeRef::Local(local_callee))
+            }
+            LocalCallTarget::Instance(instance) => {
+                if !matches!(instance.def, ty::InstanceKind::Item(_)) {
+                    return Err(format!(
+                        "reifying shim instance `{instance:?}` into a fn pointer is unsupported"
+                    ));
+                }
+                check_item(instance.def_id(), instance.args)?;
+                Ok(CalleeRef::Instance(instance_slot(instances, instance)))
+            }
+        };
+    }
+
+    let path = canonical_def_path(tcx, callee_did);
+    let Some(local_callee) = callee_did.as_local() else {
+        return Err(format!(
+            "reifying external function `{path}` into a fn pointer is unsupported"
+        ));
+    };
+    if !is_uninstantiated_callable(tcx, callee_did) {
+        let instance = generic_call_instance(tcx, callee_did, generic_args, &path)?;
+        if !matches!(instance.def, ty::InstanceKind::Item(_)) {
+            return Err(format!(
+                "reifying shim instance `{instance:?}` into a fn pointer is unsupported"
+            ));
+        }
+        check_item(instance.def_id(), instance.args)?;
+        return Ok(CalleeRef::Instance(instance_slot(instances, instance)));
+    }
+    check_item(callee_did, ty::GenericArgs::identity_for_item(tcx, callee_did))?;
+    Ok(CalleeRef::Local(local_callee))
+}
+
 pub(super) fn terminator<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     body: &mir::Body<'tcx>,
     term: &mir::TerminatorKind<'tcx>,
     instances: &mut Vec<ty::Instance<'tcx>>,
+    fn_ptr_refs: &mut Vec<CalleeRef>,
     erased_cleanup_blocks: Option<&[bool]>,
     closure_temps: &mut ClosureTemps<'tcx>,
 ) -> Result<RawTerminator> {
@@ -290,6 +375,32 @@ pub(super) fn terminator<'tcx>(
                 }
                 return Ok(RawTerminator::Resolved(ir::Terminator::Unsupported));
             };
+            let func_raw_ty = func.ty(body, tcx);
+            let func_norm_ty = tcx
+                .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(func_raw_ty))
+                .unwrap_or(func_raw_ty);
+            if let ty::FnPtr(_sig_tys, hdr) = *func_norm_ty.kind() {
+                if hdr.abi() != ExternAbi::Rust || hdr.c_variadic() {
+                    return Err(format!(
+                        "indirect calls with non-Rust or variadic ABI are unsupported: {func_norm_ty:?}"
+                    ));
+                }
+                let mut fn_ptrs = FnPtrCollector { instances, fn_ptr_refs };
+                let func_ir = operand_with_fn_ptrs(tcx, typing_env, func, Some(&mut fn_ptrs))?;
+                let args_ir = args
+                    .iter()
+                    .map(|spanned| {
+                        operand_with_fn_ptrs(tcx, typing_env, &spanned.node, Some(&mut fn_ptrs))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                return Ok(RawTerminator::Resolved(ir::Terminator::CallIndirect {
+                    func: func_ir,
+                    args: args_ir,
+                    dst: local(destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "indirect call", erased_cleanup_blocks)?,
+                }));
+            }
             let mir::Operand::Constant(const_op) = func else {
                 return Err(format!("indirect calls are unsupported: {func:?}"));
             };
@@ -370,7 +481,10 @@ pub(super) fn terminator<'tcx>(
                     ));
                 }
                 let model_ty = ty(tcx, dropped_ty)?;
-                let arg_ir = operand(tcx, typing_env, &args[0].node)?;
+                let arg_ir = {
+                    let mut fn_ptrs = FnPtrCollector { instances, fn_ptr_refs };
+                    operand_with_fn_ptrs(tcx, typing_env, &args[0].node, Some(&mut fn_ptrs))?
+                };
                 let tmp = closure_temps.push_uninit_with_raw(model_ty, Some(dropped_ty))?;
                 let mut prelude = vec![
                     ir::Statement::Assign {
@@ -423,10 +537,14 @@ pub(super) fn terminator<'tcx>(
             )? {
                 return Ok(map_split_term);
             }
-            let args = args
-                .iter()
-                .map(|spanned| operand(tcx, typing_env, &spanned.node))
-                .collect::<Result<Vec<_>>>()?;
+            let args = {
+                let mut fn_ptrs = FnPtrCollector { instances, fn_ptr_refs };
+                args.iter()
+                    .map(|spanned| {
+                        operand_with_fn_ptrs(tcx, typing_env, &spanned.node, Some(&mut fn_ptrs))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
             if let Some(callee) =
                 local_trait_impl_callee(tcx, typing_env, callee_did, generic_args)?
             {

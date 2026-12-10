@@ -2395,3 +2395,210 @@ fn tree_borrows_v3_admits_intrinsics_in_mixed_ref_and_raw_ptr_body() {
     .unwrap();
     assert_eq!(prog.mir_profile_version(), 3);
 }
+
+#[test]
+fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
+    let u32_ty = Ty::Int(IntTy {
+        width: IntWidth::I32,
+        signed: false,
+    });
+    let fn_def_ty = Ty::FnDef { id: 11 };
+    let fn_ptr_ty = Ty::FnPtr { id: 22 };
+    let unsafe_fn_ptr_ty = Ty::FnPtr { id: 23 };
+
+    let callee = Body::try_new(
+        1,
+        false,
+        vec![u32_ty.clone(), u32_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::Copy { local: 1 },
+                    with_retag: false,
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::indirect_callee".into(),
+    )
+    .unwrap();
+
+    // Valid body exercising ReifyFnPtr, CastKind::UnsafeFnPointer,
+    // ConstLit::FnPtr, and Terminator::CallIndirect.
+    let valid_caller = Body::try_new(
+        1,
+        false,
+        vec![
+            u32_ty.clone(),
+            u32_ty.clone(),
+            fn_def_ty.clone(),
+            fn_ptr_ty.clone(),
+            unsafe_fn_ptr_ty.clone(),
+            fn_ptr_ty.clone(),
+        ],
+        vec![
+            Block {
+                statements: vec![
+                    Statement::Assign {
+                        local: 2,
+                        value: Rvalue::Use {
+                            operand: Operand::Constant {
+                                ty: fn_def_ty.clone(),
+                                lit: ConstLit::ZeroSized,
+                            },
+                            with_retag: false,
+                        },
+                    },
+                    Statement::Assign {
+                        local: 3,
+                        value: Rvalue::ReifyFnPtr {
+                            callee: 0,
+                            operand: Operand::Copy { local: 2 },
+                            ty: fn_ptr_ty.clone(),
+                        },
+                    },
+                    Statement::Assign {
+                        local: 4,
+                        value: Rvalue::Cast {
+                            cast_kind: CastKind::UnsafeFnPointer,
+                            operand: Operand::Copy { local: 3 },
+                            ty: unsafe_fn_ptr_ty.clone(),
+                        },
+                    },
+                    Statement::Assign {
+                        local: 5,
+                        value: Rvalue::Use {
+                            operand: Operand::Constant {
+                                ty: fn_ptr_ty.clone(),
+                                lit: ConstLit::FnPtr { callee: 0 },
+                            },
+                            with_retag: false,
+                        },
+                    },
+                ],
+                terminator: Terminator::CallIndirect {
+                    func: Operand::Copy { local: 4 },
+                    args: vec![Operand::Copy { local: 1 }],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+            },
+            Block {
+                statements: vec![],
+                terminator: Terminator::Ret,
+            },
+        ],
+        "rust-path-v1::indirect_caller".into(),
+    )
+    .unwrap();
+
+    let prog = Program::try_new(
+        Scope::Crate {
+            excluded_traits: BTreeSet::new(),
+        },
+        vec![callee.clone(), valid_caller],
+    )
+    .unwrap();
+    assert_eq!(prog.mir_profile_version(), 2);
+
+    // Invalid: ReifyFnPtr with out-of-bounds callee fails Program::try_new.
+    let oob_reify_caller = Body::try_new(
+        0,
+        false,
+        vec![fn_ptr_ty.clone(), fn_def_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::ReifyFnPtr {
+                    callee: 99,
+                    operand: Operand::Copy { local: 1 },
+                    ty: fn_ptr_ty.clone(),
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::oob_reify".into(),
+    )
+    .unwrap();
+    let err = Program::try_new(
+        Scope::Crate {
+            excluded_traits: BTreeSet::new(),
+        },
+        vec![callee.clone(), oob_reify_caller],
+    )
+    .unwrap_err();
+    assert!(err.contains("out of bounds"), "{err}");
+
+    // Invalid: ConstLit::FnPtr with non-FnPtr constant type fails
+    // Body::try_new.
+    let bad_const_ty = Body::try_new(
+        0,
+        false,
+        vec![u32_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::Constant {
+                        ty: u32_ty.clone(),
+                        lit: ConstLit::FnPtr { callee: 0 },
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::bad_const_fnptr".into(),
+    )
+    .unwrap_err();
+    assert!(bad_const_ty.contains("Scalar"), "{bad_const_ty}");
+
+    // Invalid: CallIndirect with non-FnPtr callee operand fails Body::try_new.
+    let bad_call_callee = Body::try_new(
+        1,
+        false,
+        vec![u32_ty.clone(), u32_ty.clone()],
+        vec![
+            Block {
+                statements: vec![],
+                terminator: Terminator::CallIndirect {
+                    func: Operand::Copy { local: 1 },
+                    args: vec![],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+            },
+            Block {
+                statements: vec![],
+                terminator: Terminator::Ret,
+            },
+        ],
+        "rust-path-v1::bad_call_indirect_callee".into(),
+    )
+    .unwrap_err();
+    assert!(bad_call_callee.contains("FnPtr"), "{bad_call_callee}");
+
+    // Invalid: UnsafeFnPointer cast from non-FnPtr fails Body::try_new.
+    let bad_unsafe_cast = Body::try_new(
+        1,
+        false,
+        vec![unsafe_fn_ptr_ty.clone(), u32_ty],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Cast {
+                    cast_kind: CastKind::UnsafeFnPointer,
+                    operand: Operand::Copy { local: 1 },
+                    ty: unsafe_fn_ptr_ty,
+                },
+            }],
+            terminator: Terminator::Ret,
+        }],
+        "rust-path-v1::bad_unsafe_fn_ptr_cast".into(),
+    )
+    .unwrap_err();
+    assert!(bad_unsafe_cast.contains("FnPtr"), "{bad_unsafe_cast}");
+}

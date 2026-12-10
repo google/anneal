@@ -59,7 +59,7 @@ pub use types::ty;
 use calls::{collect_block_callees, terminator};
 use generics::instance_identity;
 use places::{collect_mir_fake_ptr_metadata_locals, mentioned_locals, promote_box_as_ref};
-use rvalues::{eval_required_consts, statement};
+use rvalues::{eval_required_consts, statement_with_fn_ptrs};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -71,6 +71,19 @@ pub type Result<T> = std::result::Result<T, String>;
 pub(crate) enum CalleeRef {
     Local(LocalDefId),
     Instance(usize),
+}
+
+pub(super) struct FnPtrCollector<'a, 'tcx> {
+    pub(super) instances: &'a mut Vec<ty::Instance<'tcx>>,
+    pub(super) fn_ptr_refs: &'a mut Vec<CalleeRef>,
+}
+
+impl<'a, 'tcx> FnPtrCollector<'a, 'tcx> {
+    pub(super) fn push_callee(&mut self, callee: CalleeRef) -> usize {
+        let slot = self.fn_ptr_refs.len();
+        self.fn_ptr_refs.push(callee);
+        slot
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +141,10 @@ pub(crate) struct ExtractedBody<'tcx> {
     /// The distinct generic-function instances this body calls, indexed by
     /// [`RawTerminator::InstanceCall::slot`] and [`CalleeRef::Instance`].
     instances: Vec<ty::Instance<'tcx>>,
+    /// Function-pointer callees referenced by `Rvalue::ReifyFnPtr` or
+    /// `ConstLit::FnPtr`, indexed by their placeholder `callee` slot before
+    /// resolution in [`Self::resolve_with_vtables`].
+    fn_ptr_refs: Vec<CalleeRef>,
     callees: BTreeSet<String>,
     ffi_export: Option<crate::ffi_exports::ExtractedFfiExport>,
     aliasing_mode: ir::AliasingMode,
@@ -183,11 +200,24 @@ impl<'tcx> ExtractedBody<'tcx> {
             )
             .map(|body| (body, None));
         }
+        let fn_ptr_body_indices = self
+            .fn_ptr_refs
+            .iter()
+            .map(|&callee_ref| resolve_callee_ref(callee_ref, body_indices, instance_indices))
+            .collect::<Result<Vec<_>>>()?;
         let blocks = self
             .blocks
             .into_iter()
-            .map(|(statements, terminator)| {
-                let terminator = match terminator {
+            .map(|(mut statements, terminator)| {
+                for stmt in &mut statements {
+                    stmt.try_visit_fn_ptr_callees_mut(&mut |slot| {
+                        *slot = *fn_ptr_body_indices.get(*slot).ok_or_else(|| {
+                            format!("resolved body index missing for fn-ptr slot {}", *slot)
+                        })?;
+                        Ok::<(), String>(())
+                    })?;
+                }
+                let mut terminator = match terminator {
                     RawTerminator::Resolved(term) => term,
                     RawTerminator::LocalCall {
                         callee,
@@ -269,6 +299,12 @@ impl<'tcx> ExtractedBody<'tcx> {
                         }
                     }
                 };
+                terminator.try_visit_fn_ptr_callees_mut(&mut |slot| {
+                    *slot = *fn_ptr_body_indices.get(*slot).ok_or_else(|| {
+                        format!("resolved body index missing for fn-ptr slot {}", *slot)
+                    })?;
+                    Ok::<(), String>(())
+                })?;
                 Ok(ir::Block {
                     statements,
                     terminator,
@@ -439,6 +475,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         abi,
         local_callees: Vec::new(),
         instances: Vec::new(),
+        fn_ptr_refs: Vec::new(),
         callees: BTreeSet::new(),
         ffi_export: None,
         aliasing_mode,
@@ -833,6 +870,7 @@ fn body_inner_in_mode<'tcx>(
     // RUSTC-WORKAROUND(#4367): `Box` deref temporaries are promoted after
     // lowering, so only the unpromotable locals are checked here.
     let mut instances = Vec::new();
+    let mut fn_ptr_refs = Vec::new();
     let unpromotable_tys: Vec<ir::Ty> = local_tys
         .iter()
         .enumerate()
@@ -866,8 +904,18 @@ fn body_inner_in_mode<'tcx>(
                     if panic_erasure.is_erased_storage_stmt(&stmt.kind) {
                         return Ok(ir::Statement::Nop);
                     }
-                    statement(tcx, typing_env, &body.local_decls, &stmt.kind)
-                        .map_err(|error| format!("{id:?} statement {index}: {error}"))
+                    let mut fn_ptrs = FnPtrCollector {
+                        instances: &mut instances,
+                        fn_ptr_refs: &mut fn_ptr_refs,
+                    };
+                    statement_with_fn_ptrs(
+                        tcx,
+                        typing_env,
+                        &body.local_decls,
+                        &stmt.kind,
+                        Some(&mut fn_ptrs),
+                    )
+                    .map_err(|error| format!("{id:?} statement {index}: {error}"))
                 })
                 .collect::<Result<Vec<_>>>()?;
             // The terminator "should generally ONLY be `None` during
@@ -880,6 +928,7 @@ fn body_inner_in_mode<'tcx>(
                 body,
                 &term.kind,
                 &mut instances,
+                &mut fn_ptr_refs,
                 erased_cleanup_slice,
                 &mut closure_temps,
             )
@@ -954,6 +1003,14 @@ fn body_inner_in_mode<'tcx>(
     } else {
         None
     };
+    for &callee_ref in &fn_ptr_refs {
+        if let CalleeRef::Local(callee) = callee_ref
+            && seen_callees.insert(callee.local_def_index.as_u32())
+        {
+            local_callees.push(callee);
+            callees.insert(item_identity(tcx, callee.to_def_id()));
+        }
+    }
     // A generic callee is recorded under its instance identity
     // (`collect_local_callee_identities`), the identity its captured body
     // gets, so sharding sees the edge.
@@ -970,6 +1027,7 @@ fn body_inner_in_mode<'tcx>(
         abi,
         local_callees,
         instances,
+        fn_ptr_refs,
         callees,
         ffi_export,
         aliasing_mode,

@@ -564,17 +564,22 @@ Constructor correspondence:
   (derived from its canonical definition path and concrete region-erased
   generic arguments). It has size `0`, alignment `1`, and a single
   inhabited zero-sized value (`Val.unit`); direct calls to `FnDef` resolve
-  statically, while function-pointer coercions (`ReifyFnPointer`) and
-  closure/trait-call shims stay fail-closed.
+  statically, and crate-local `extern "Rust"` items reify via
+  `Rvalue.reifyFnPtr`, while `ClosureFnPointer` and `FnPtrToPtr` stay
+  fail-closed.
 - `.fnPtr id` corresponds to a concrete function-pointer type
   `TyKind::FnPtr(sig_tys, hdr)` (Profile v2), keyed by its nominal `id`
   (derived from its canonical region-erased signature and header). It has
   pointer size and alignment (`8` bytes, alignment `8` on 64-bit targets)
-  and represents an opaque non-null address (`Val.scalar` of unsigned
-  `isize` width with `bits ≠ 0`); a null (`0`) bit pattern is immediate UB,
-  matching `rustc`'s `1..=usize::MAX` scalar validity range and enabling
-  `Option<fn(...)>` null-pointer niche encoding. Indirect function-pointer
-  calls stay fail-closed.
+  and represents either an opaque non-null address (`Val.scalar` of unsigned
+  `isize` width with `bits ≠ 0`) or a provenance-bearing function pointer
+  (`Val.ptr` carrying reserved symbolic provenance `some 0` and 1-based body
+  index `callee + 1`, or data provenance `some aid` with `aid ≥ 1`); a null
+  (`0`) bit pattern is immediate UB, matching `rustc`'s `1..=usize::MAX`
+  scalar validity range and enabling `Option<fn(...)>` null-pointer niche
+  encoding. Indirect calls (`TerminatorKind.callIndirect`) dispatch
+  provenance-backed `some 0` pointers to `Program.bodies[callee]` and fault
+  `.undefined` on forged integer or data pointers.
 - `.union_ layout fields` corresponds to a concrete pointer-free
   `TyKind::Adt(def, args)` with `def.is_union()`, carrying its `rustc`
   `FieldsShape::Union` layout (all field offsets `0`) and its field types in

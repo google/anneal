@@ -523,19 +523,42 @@ noncomputable def checkSimdLaneVal : SimdElemTy → Val → Bool
   | _, _ => false
 
 mutual
+  /-- Whether `ty` contains a `MirTy.fnPtr` anywhere in its runtime value
+  representation (so its encoded bytes may carry reserved symbolic provenance
+  `some 0` or data provenance under `tbValBytesProvOk`). -/
+  noncomputable def tyHasFnPtrV2 : MirTy → Bool
+    | .fnPtr _ => true
+    | .array e _ | .option e | .recAdt _ e => tyHasFnPtrV2 e
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
+      tyListHasFnPtrV2 fs
+    | _ => false
+
+  noncomputable def tyListHasFnPtrV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasFnPtrV2 t || tyListHasFnPtrV2 ts
+end
+
+mutual
   /-- Return `true` when `ty` is a fixed-size data type (without nested
   references or raw pointers) whose memory layout and byte representation are
   modeled in Profile v2: Profile v1 scalar types other than overflow pairs,
   admitted fieldless enums, admitted packed SIMD vectors, fixed-size arrays,
   structs, and payload enums whose fields/variants are all data types. (A
   struct or payload enum must also have a valid layout, `layoutOfTyV2`, before
-  any memory access at its type.) -/
+  any memory access at its type.)
+
+  A union must not have a field containing a function pointer
+  (`tyListHasFnPtrV2`). Writing a reified function pointer (reserved symbolic
+  provenance `some 0`, offset `callee + 1`) into one field and reading another
+  field as an integer would observe the symbolic body index rather than the
+  address Miri reports. -/
   noncomputable def isSupportedV2DataTy : MirTy → Bool
     | .nonZero _ _ | .float _ | .fnDef _ | .fnPtr _ => true
     | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
-    | .union_ _ fs => !fs.isEmpty && isSupportedV2DataTyList fs
+    | .union_ _ fs =>
+      !fs.isEmpty && isSupportedV2DataTyList fs && !tyListHasFnPtrV2 fs
     | .adtEnum _ vs => isSupportedV2DataTyList vs
     | ty => !isOverflowPairTy ty && isSupportedScalarOrUnitTy ty
 
@@ -846,7 +869,7 @@ noncomputable def isRefEnumTyV2 : MirTy → Bool
 
 mutual
   noncomputable def tyHasPtrOrRefLeafV2 : MirTy → Bool
-    | .ref _ _ | .rawPtr _ _ => true
+    | .ref _ _ | .rawPtr _ _ | .dynTrait _ | .dynMetadata _ => true
     | .array elem _ => tyHasPtrOrRefLeafV2 elem
     | .option elem | .rangeTo elem | .rangeFrom elem | .range elem =>
       tyHasPtrOrRefLeafV2 elem
@@ -1356,9 +1379,19 @@ mutual
     -- of the same width (`FloatWidth.bitsWidth`).
     | .scalar sv, .float w => checkVal (.scalar sv) (.int w.bitsWidth false)
     | .unit, .fnDef _ => true
-    -- A function pointer is an opaque non-null pointer-sized address.
+    -- A function pointer is either an opaque non-null pointer-sized address
+    -- (`Val.scalar`, provenance-free) or a provenance-bearing pointer
+    -- (`Val.ptr` with reserved symbolic provenance `some 0` and non-zero
+    -- 1-based body index `callee + 1`, or non-null data provenance `some aid`
+    -- with `aid ≥ 1`).
     | .scalar sv, .fnPtr _ =>
       checkVal (.scalar sv) (.int .isize false) && !Nat.beq sv.bits.toNat 0
+    | .ptr p, .fnPtr _ =>
+      IntWidth.beq p.width .isize &&
+      match p.allocId with
+      | some 0 => !Nat.beq p.offsetBytes.toNat 0
+      | some _ => true
+      | none => false
     | .bool b, .bool => checkVal (.bool b) .bool
     | .char c, .char => checkVal (.char c) .char
     | .ordering ord, .ordering => checkVal (.ordering ord) .ordering

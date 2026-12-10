@@ -1661,6 +1661,24 @@ theorem evalTerminator_ref_eq (rp : RefProg) (c : Choice)
         dsimp only [evalTerminator]
         rw [← h_eq]
         exact ⟨_, _, rfl, rfl⟩
+  | callIndirect rfunc rargs rdst _ _ =>
+    intro res
+    rw [h_rt] at h_term_dec
+    dsimp only [decodeTerminator] at h_term_dec
+    cases h_f : decodeOperand rp.types rfunc with
+    | none => rw [h_f] at h_term_dec; cases h_term_dec
+    | some _ =>
+      cases h_a : mapOption (decodeOperand rp.types) rargs with
+      | none => rw [h_f, h_a] at h_term_dec; cases h_term_dec
+      | some _ =>
+        cases h_d : decodePlace rp.types rdst with
+        | none => rw [h_f, h_a, h_d] at h_term_dec; cases h_term_dec
+        | some _ =>
+          rw [h_f, h_a, h_d] at h_term_dec
+          injection h_term_dec with h_eq
+          dsimp only [evalTerminator]
+          rw [← h_eq]
+          exact ⟨_, _, rfl, rfl⟩
   | drop rplace _ _ =>
     intro res
     rw [h_rt] at h_term_dec

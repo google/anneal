@@ -3165,6 +3165,11 @@ pub enum ConstLit {
         offset_bytes: usize,
         slice_len: Option<usize>,
     },
+    /// Constant function pointer (`GlobalAlloc::Function` at offset `0`)
+    /// resolving to captured body `Program::bodies[callee]`.
+    FnPtr {
+        callee: usize,
+    },
 }
 
 /// Validate that `with_retag` is admitted for destination type `dst_ty`.
@@ -3421,7 +3426,10 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
         (Ty::Unit, ConstLit::ZeroSized) => Ok(()),
         (
             Ty::Unit,
-            ConstLit::Scalar { .. } | ConstLit::RodataBytes { .. } | ConstLit::RodataRef { .. },
+            ConstLit::Scalar { .. }
+            | ConstLit::RodataBytes { .. }
+            | ConstLit::RodataRef { .. }
+            | ConstLit::FnPtr { .. },
         ) => Err("zero-sized constant must use ZeroSized literal".into()),
         (Ty::Never, ConstLit::ZeroSized) => {
             Err("ZeroSized constant requires unit or zero-sized enum type".into())
@@ -3524,7 +3532,10 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             }
             Ok(())
         }
-        (Ty::FnPtr { .. }, _) => Err("fn pointer constant must use Scalar literal".into()),
+        (Ty::FnPtr { .. }, ConstLit::FnPtr { .. }) => Ok(()),
+        (Ty::FnPtr { .. }, _) => {
+            Err("fn pointer constant must use Scalar or FnPtr literal".into())
+        }
         // A zero-sized struct value is the compiler's `ZeroSized` constant
         // ("Only for ZSTs."), and every other struct constant is a by-value
         // byte image of its full layout size, padding included.

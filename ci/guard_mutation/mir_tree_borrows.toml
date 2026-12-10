@@ -495,3 +495,38 @@ replacement = """
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_core_recv_facts_rejects_projected_ref"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_indirect_forged_scalar_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectTb faults .undefined on forged provenance-free integer fn pointers"
+anchor = """
+              match funcVal with
+              | .scalar _ => .fault .undefined
+              | .ptr fp =>
+                match fp.allocId with
+                | Option.none => .fault .undefined"""
+replacement = """
+              match funcVal with
+              | .scalar _ => .fault .unsupported
+              | .ptr fp =>
+                match fp.allocId with
+                | Option.none => .fault .undefined"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_indirect_guards"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_indirect_protects_params"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectTb retags callee parameters under fresh calleeFid FnEntry protector"
+anchor = """
+                                match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
+                                    1 paramTys argVals argTags p.vtables with"""
+replacement = """
+                                match (.ok (st2, argTags) : Except FaultKind (StateTb × List TbTagVal)) with"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_indirect_guards"
+needs_wf_helper = false

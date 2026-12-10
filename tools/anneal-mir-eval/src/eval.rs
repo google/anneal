@@ -310,6 +310,7 @@ fn rvalue_mentions_local_v2(rv: &Rvalue, lid: u32) -> bool {
         | Rvalue::UseRetag { operand }
         | Rvalue::Unary { operand, .. }
         | Rvalue::Cast { operand, .. }
+        | Rvalue::ReifyFnPtr { operand, .. }
         | Rvalue::Repeat { operand, .. }
         | Rvalue::AggregateRangeTo { end: operand, .. }
         | Rvalue::AggregateRangeFrom { start: operand, .. } => {
@@ -357,6 +358,11 @@ fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool {
         | Terminator::CallNe { args, dst_local, dst_projection, .. }
         | Terminator::CallVia { args, dst_local, dst_projection, .. } => {
             args.iter().any(|op| operand_mentions_local_v2(op, lid))
+                || place_parts_mention_local_v2(*dst_local, dst_projection, lid)
+        }
+        Terminator::CallIndirect { func, args, dst_local, dst_projection, .. } => {
+            operand_mentions_local_v2(func, lid)
+                || args.iter().any(|op| operand_mentions_local_v2(op, lid))
                 || place_parts_mention_local_v2(*dst_local, dst_projection, lid)
         }
         Terminator::Drop { place, .. } => place_mentions_local_v2(place, lid),
@@ -1101,6 +1107,7 @@ impl MachineState {
             | Terminator::Assert { .. }
             | Terminator::CallNe { .. }
             | Terminator::CallVia { .. }
+            | Terminator::CallIndirect { .. }
             | Terminator::Drop { .. }
             | Terminator::UnwindResume
             | Terminator::Unsupported => {
@@ -1749,6 +1756,7 @@ impl MachineState {
             | Terminator::SysrootCall { .. }
             | Terminator::CallNe { .. }
             | Terminator::CallVia { .. }
+            | Terminator::CallIndirect { .. }
             | Terminator::Drop { .. }
             | Terminator::Unsupported => {
                 StepOutcome::Fault(FaultDetail::unsupported("unmodeled Profile v2 MIR terminator"))
@@ -4492,6 +4500,7 @@ fn check_assign_copy_hazard_v2(
         | Rvalue::Ref { .. }
         | Rvalue::AddressOf { .. }
         | Rvalue::FakeAddressOf { .. }
+        | Rvalue::ReifyFnPtr { .. }
         | Rvalue::Unsupported => Ok(()),
     }
 }
@@ -6393,9 +6402,11 @@ fn eval_rvalue_v2(
                 | CastKind::BoxAsRawPtr
                 | CastKind::BoxAsRef
                 | CastKind::Transmute
+                | CastKind::UnsafeFnPointer
                 | CastKind::Unsupported,
             ..
         }
+        | Rvalue::ReifyFnPtr { .. }
         | Rvalue::Aggregate { .. }
         | Rvalue::AggregateStruct { .. }
         | Rvalue::AggregateOrdering { .. }

@@ -95,6 +95,10 @@ noncomputable def evalOperandToSlotV2 (bodyLocals : List MirTy)
         | .error k => .error k
     | .rodataRef bytes alignLog2 offsetBytes sliceLen =>
       evalRodataRefConstV2 c.ty bytes alignLog2 offsetBytes sliceLen locals mem
+    | .fnPtr _ =>
+      match evalConstLitV2 c.ty c.lit with
+      | .ok v => .ok (c.ty, some v, locals, mem)
+      | .error k => .error k
 
 /-- Stage 2 of Profile v2 operand evaluation for primitive values. -/
 noncomputable def evalPrimitiveOperandV2 (bodyLocals : List MirTy)
@@ -1070,10 +1074,13 @@ noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
     match encodeValV2 profileV2TargetEndian srcTy srcVal with
     | .error k => .error k
     | .ok bytes =>
-      match decodeValV2 profileV2TargetEndian castTy bytes with
-      | .error k => .error k
-      | .ok none => .error .undefined
-      | .ok (some v) => .ok v
+      if anyByteHasZeroProv bytes && !tyHasFnPtrV2 castTy && !tyHasDynV2 castTy then
+        .error .unsupported
+      else
+        match decodeValV2 profileV2TargetEndian castTy bytes with
+        | .error k => .error k
+        | .ok none => .error .undefined
+        | .ok (some v) => .ok v
 
 /-- Evaluate `CastKind::Transmute` in Profile v2 against memory `mem`:
 same-extent shared-reference transmutes (`isSharedRefTransmutePairV2`)
@@ -1782,6 +1789,35 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
       match evalCastKindV2 mem1 dstTy srcTy val castTy with
       | .error k => .error k
       | .ok res => .ok (res, locals1, mem1)
+  | .cast .unsafeFnPointer opnd castTy =>
+    match castTy with
+    | .fnPtr _ =>
+      if !MirTy.beq dstTy castTy then
+        .error .unsupported
+      else
+        match evalOperandToSlotV2 bodyLocals locals mem opnd with
+        | .error k => .error k
+        | .ok (_, none, _, _) => .error .undefined
+        | .ok (.fnPtr _, some val, locals1, mem1) =>
+          if checkValV2 val castTy then
+            .ok (val, locals1, mem1)
+          else
+            .error .undefined
+        | .ok (_, some _, _, _) => .error .unsupported
+    | _ => .error .unsupported
+  | .reifyFnPtr callee opnd castTy =>
+    match castTy with
+    | .fnPtr _ =>
+      if !MirTy.beq dstTy castTy || !Nat.blt (callee + 1) (Nat.pow 2 64) then
+        .error .unsupported
+      else
+        match evalOperandToSlotV2 bodyLocals locals mem opnd with
+        | .error k => .error k
+        | .ok (_, none, _, _) => .error .undefined
+        | .ok (.fnDef _, some .unit, locals1, mem1) =>
+          .ok (.ptr ⟨some 0, UInt64.ofNat (callee + 1), .isize⟩, locals1, mem1)
+        | .ok (_, some _, _, _) => .error .unsupported
+    | _ => .error .unsupported
   | .discriminant place =>
     if !place.projection.isEmpty then
       match readPlaceV2 bodyLocals locals mem false place with
@@ -2916,6 +2952,28 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
       andThen (evalCastKindV2 st1.mem dstTy srcTy val castTy) fun res =>
         andThen (tbReborrowVal st1 Option.none .default_ false dstTy res tval dstFacts dstPtSizeOpt)
           fun (st2, tv') => .ok (res, tv', ls1, ts1, st2)
+  | .cast .unsafeFnPointer opnd castTy =>
+    match castTy with
+    | .fnPtr _ =>
+      if !MirTy.beq dstTy castTy then .error .unsupported
+      else andThen (evalSomeOp opnd) fun (srcTy, val, _, ls1, ts1, st1) =>
+        match srcTy with
+        | .fnPtr _ =>
+          if checkValV2 val castTy then .ok (val, .none, ls1, ts1, st1)
+          else .error .undefined
+        | _ => .error .unsupported
+    | _ => .error .unsupported
+  | .reifyFnPtr callee opnd castTy =>
+    match castTy with
+    | .fnPtr _ =>
+      if !MirTy.beq dstTy castTy || !Nat.blt (callee + 1) (Nat.pow 2 64) then
+        .error .unsupported
+      else andThen (evalSomeOp opnd) fun (srcTy, val, _, ls1, ts1, st1) =>
+        match srcTy, val with
+        | .fnDef _, .unit =>
+          .ok (.ptr ⟨some 0, UInt64.ofNat (callee + 1), .isize⟩, .none, ls1, ts1, st1)
+        | _, _ => .error .unsupported
+    | _ => .error .unsupported
   | .cast .unsupported _ _ => .error .unsupported
   | .discriminant place =>
     match getElem? bodyLocals place.localId, getElem? locals place.localId with

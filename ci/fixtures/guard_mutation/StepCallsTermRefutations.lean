@@ -2878,4 +2878,68 @@ theorem refute_step_v2_ptr_slice_from_raw_parts_operand_guards :
       [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ = false :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guards `step_v2_call_indirect_forged_scalar_ub`,
+`step_v2_call_indirect_sig_layout_mismatch_ub`, and
+`step_v2_call_indirect_non_rust_abi_ub`: `evalCallIndirectV2` faults
+`.undefined` on forged integer fn pointers, on ABI/layout signature mismatches,
+and on non-Rust ABI callees, while failing closed `.unsupported` on
+same-layout distinct-type punning (`u32` vs `i32`). -/
+theorem refute_step_v2_call_indirect_guards :
+    let u32Ty : MirTy := .int .i32 false
+    let i32Ty : MirTy := .int .i32 true
+    let u64Ty : MirTy := .int .i64 false
+    let rustCallee : Body := {
+      argumentCount := 1
+      locals := [u32Ty, u32Ty]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::indirect_callee_rust"
+    }
+    let cCallee : Body := {
+      argumentCount := 1
+      locals := [u32Ty, u32Ty]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::indirect_callee_c"
+      abi := .c false
+    }
+    let caller : Body := {
+      argumentCount := 2
+      locals := [u32Ty, .fnPtr 1, u32Ty]
+      basicBlocks := [{
+        statements := []
+        terminator :=
+          .callIndirect (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_
+      }]
+      identity := "guard_mutation::indirect_caller"
+    }
+    let prog : Program := {
+      bodies := [rustCallee, cCallee, caller]
+      entryDefId := 2
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      scope := .crate
+    }
+    let frameForged : FrameState := {
+      defId := 2, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate none,
+                 .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩)),
+                 .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 7⟩))]
+    }
+    let frameCAbi : FrameState := {
+      defId := 2, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate none,
+                 .immediate (some (.ptr ⟨some 0, UInt64.ofNat 2, .isize⟩)),
+                 .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 7⟩))]
+    }
+    evalCallIndirectV2 prog caller frameForged [] MemoryState.empty ⟨[]⟩
+      (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    evalCallIndirectV2 prog caller frameCAbi [] MemoryState.empty ⟨[]⟩
+      (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    fnPtrSigCheckV2 u32Ty u64Ty [(u32Ty, .scalar ⟨.i32, false, BitVec.ofNat 128 1⟩)] [u32Ty] =
+      .error .undefined ∧
+    fnPtrSigCheckV2 u32Ty i32Ty [(u32Ty, .scalar ⟨.i32, false, BitVec.ofNat 128 1⟩)] [u32Ty] =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

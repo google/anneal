@@ -394,10 +394,17 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
         .unwrap(),
         ir::CastKind::Unsize
     );
+    assert_eq!(
+        cast_kind(mir::CastKind::PointerCoercion(
+            PointerCoercion::UnsafeFnPointer,
+            mir::CoercionSource::Implicit,
+        ))
+        .unwrap(),
+        ir::CastKind::UnsafeFnPointer
+    );
     for coercion in [
         PointerCoercion::MutToConstPointer,
         PointerCoercion::ArrayToPointer,
-        PointerCoercion::UnsafeFnPointer,
     ] {
         let err = cast_kind(mir::CastKind::PointerCoercion(
             coercion,
@@ -913,6 +920,7 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
             let bb1 = mir::BasicBlock::from_u32(1);
             let bb2 = mir::BasicBlock::from_u32(2);
             let mut instances = Vec::new();
+            let mut fn_ptr_refs = Vec::new();
             let mut closure_temps =
                 ClosureTemps::new(mir_body.local_decls.len(), mir_body.basic_blocks.len());
             let false_edge = mir::TerminatorKind::FalseEdge {
@@ -926,6 +934,7 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                 &mir_body,
                 &false_edge,
                 &mut instances,
+                &mut fn_ptr_refs,
                 None,
                 &mut closure_temps,
             )
@@ -951,6 +960,7 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                     &mir_body,
                     &false_unwind,
                     &mut instances,
+                    &mut fn_ptr_refs,
                     None,
                     &mut closure_temps,
                 )
@@ -972,6 +982,7 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                 &mir_body,
                 &tail_call,
                 &mut instances,
+                &mut fn_ptr_refs,
                 None,
                 &mut closure_temps,
             )
@@ -1547,6 +1558,7 @@ fn lower_first_drop<'tcx>(
     let locals = mir_body.local_decls.len();
     let blocks = mir_body.basic_blocks.len();
     let mut instances = Vec::new();
+    let mut fn_ptr_refs = Vec::new();
     let mut temps = super::closures::ClosureTemps::new(locals, blocks);
     let lowered = terminator(
         tcx,
@@ -1554,6 +1566,7 @@ fn lower_first_drop<'tcx>(
         &mir_body,
         &term.kind,
         &mut instances,
+        &mut fn_ptr_refs,
         erased.as_deref(),
         &mut temps,
     );
@@ -1724,6 +1737,7 @@ fn user_drop_glue_fails_closed_under_panic_unwind_and_on_cleanup_edges() {
             async_fut: None,
         };
         let mut holder_instances = Vec::new();
+        let mut holder_fn_ptr_refs = Vec::new();
         let mut holder_temps = super::closures::ClosureTemps::new(
             holder_body.local_decls.len(),
             holder_body.basic_blocks.len(),
@@ -1734,6 +1748,7 @@ fn user_drop_glue_fails_closed_under_panic_unwind_and_on_cleanup_edges() {
             &holder_body,
             &holder_drop,
             &mut holder_instances,
+            &mut holder_fn_ptr_refs,
             None,
             &mut holder_temps,
         )
@@ -1760,6 +1775,7 @@ fn user_drop_glue_fails_closed_under_panic_unwind_and_on_cleanup_edges() {
             async_fut: None,
         };
         let mut instances = Vec::new();
+        let mut fn_ptr_refs = Vec::new();
         let mut temps = super::closures::ClosureTemps::new(
             mir_body.local_decls.len(),
             mir_body.basic_blocks.len(),
@@ -1770,6 +1786,7 @@ fn user_drop_glue_fails_closed_under_panic_unwind_and_on_cleanup_edges() {
             &mir_body,
             &cleanup_drop,
             &mut instances,
+            &mut fn_ptr_refs,
             None,
             &mut temps,
         )
@@ -1839,6 +1856,7 @@ pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
                     .expect("find core::mem::drop call");
                 let erased = validate_dead_cleanup_blocks(&mir_body.basic_blocks).unwrap();
                 let mut instances = Vec::new();
+                let mut fn_ptr_refs = Vec::new();
                 let mut temps = super::closures::ClosureTemps::new(
                     mir_body.local_decls.len(),
                     mir_body.basic_blocks.len(),
@@ -1849,6 +1867,7 @@ pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
                     &mir_body,
                     &call_term.kind,
                     &mut instances,
+                    &mut fn_ptr_refs,
                     Some(&erased),
                     &mut temps,
                 )
@@ -1914,6 +1933,7 @@ pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
             super::types::with_aliasing_mode(crate::ir::AliasingMode::NoAliasingV2, || {
                 let (_, mir_body, call_term) = find_call("f_ref");
                 let mut instances = Vec::new();
+                let mut fn_ptr_refs = Vec::new();
                 let mut temps = super::closures::ClosureTemps::new(
                     mir_body.local_decls.len(),
                     mir_body.basic_blocks.len(),
@@ -1924,6 +1944,7 @@ pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
                     &mir_body,
                     &call_term,
                     &mut instances,
+                    &mut fn_ptr_refs,
                     None,
                     &mut temps,
                 )
@@ -1940,6 +1961,7 @@ pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
                     let (def, mir_body, call_term) = find_call(name);
                     let erased = validate_dead_cleanup_blocks(&mir_body.basic_blocks).unwrap();
                     let mut instances = Vec::new();
+                    let mut fn_ptr_refs = Vec::new();
                     let mut temps = super::closures::ClosureTemps::new(
                         mir_body.local_decls.len(),
                         mir_body.basic_blocks.len(),
@@ -1950,6 +1972,7 @@ pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
                         &mir_body,
                         &call_term,
                         &mut instances,
+                        &mut fn_ptr_refs,
                         Some(&erased),
                         &mut temps,
                     )
@@ -2012,6 +2035,7 @@ pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
                     .find(|t| matches!(t.kind, mir::TerminatorKind::Call { .. }))
                     .expect("find map_split call");
                 let mut instances = Vec::new();
+                let mut fn_ptr_refs = Vec::new();
                 let mut temps = super::closures::ClosureTemps::new(
                     mir_body.local_decls.len(),
                     mir_body.basic_blocks.len(),
@@ -2022,6 +2046,7 @@ pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
                     &mir_body,
                     &call_term.kind,
                     &mut instances,
+                    &mut fn_ptr_refs,
                     None,
                     &mut temps,
                 )

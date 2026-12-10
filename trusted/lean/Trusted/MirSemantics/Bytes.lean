@@ -94,7 +94,7 @@ For fieldless enums (`.enum ety`), constant decoding matches `op_to_const`
 `decodeVal` reuses `evalConstLit` to interpret the bytes read from memory, so
 constant operands and memory reads apply the same validity checks. -/
 noncomputable def evalConstLit : MirTy → ConstLit → Except FaultKind Val
-  | _, .rodataBytes _ | _, .rodataRef _ _ _ _ => .error .unsupported
+  | _, .rodataBytes _ | _, .rodataRef _ _ _ _ | _, .fnPtr _ => .error .unsupported
   | .int w s, .scalar bits =>
     if truncateBits w bits != bits then
       .error .unsupported
@@ -419,6 +419,11 @@ noncomputable def evalConstLitV2 (ty : MirTy) (lit : ConstLit) :
     else
       .ok (.scalar ⟨w.bitsWidth, false, truncateBits w.bitsWidth bits⟩)
   | .fnDef _, .zeroSized => .ok .unit
+  | .fnPtr _, .fnPtr callee =>
+    if Nat.blt (callee + 1) (Nat.pow 2 64) then
+      .ok (.ptr ⟨some 0, UInt64.ofNat (callee + 1), .isize⟩)
+    else
+      .error .unsupported
   | .fnPtr _, .scalar bits =>
     if truncateBits .isize bits != bits then
       .error .unsupported
@@ -583,6 +588,15 @@ noncomputable def anyByteHasProv : List AllocByte → Bool
   | [] => false
   | .init _ (some _) :: _ => true
   | _ :: rest => anyByteHasProv rest
+
+/-- Whether any byte of `bytes` carries reserved symbolic provenance `some 0`
+(used for non-forged `DynMetadata` handles and reified callable `FnPtr` values,
+which must never be observed as concrete integer bit patterns under CTFE
+`OFFSET_IS_ADDR = false`). -/
+noncomputable def anyByteHasZeroProv : List AllocByte → Bool
+  | [] => false
+  | .init _ (some 0) :: _ => true
+  | _ :: rest => anyByteHasZeroProv rest
 
 /-- The variant that the bytes of a payload enum with layout `l` hold, read
 from its tag as `read_discriminant` does
@@ -945,6 +959,9 @@ mutual
       | .fnPtr _, .scalar sv =>
         .ok ((encodeUInt endian 8 sv.bits.toNat).map
           (fun b => AllocByte.init b none))
+      | .fnPtr _, .ptr p =>
+        .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
+          (fun b => AllocByte.init b p.allocId))
       -- A payload enum encodes its variant's payload struct, then its tag
       -- (`adtFinishEncodeV2`).
       | .adtEnum l vs, .adtVal i p =>
@@ -1266,13 +1283,22 @@ mutual
       if !Nat.beq bytes.length 8 then
         .error .unsupported
       else
-        match initBytes? bytes with
-        | none => .ok none
-        | some raw =>
+        match initBytes? bytes, readPtrProv? bytes with
+        | none, _ => .ok none
+        | some raw, some (some 0) =>
+          let v := decodeUInt endian raw
+          if Nat.beq v 0 then
+            .error .undefined
+          else
+            .ok (some (.ptr ⟨some 0, UInt64.ofNat v, .isize⟩))
+        | some raw, some (some aid) =>
+          .ok (some (.ptr ⟨some aid, UInt64.ofNat (decodeUInt endian raw), .isize⟩))
+        | some raw, some none =>
           match evalConstLitV2 (.fnPtr id)
               (.scalar (BitVec.ofNat 128 (decodeUInt endian raw))) with
           | .ok v => .ok (some v)
           | .error k => .error k
+        | some _, none => .ok none
     | .recAdt _ defn, bytes => decodeValV2 endian defn bytes
     | .recSelf _, _ => .error .unsupported
     -- A payload enum reads its variant from its tag (`adtDecodeVariantV2`),

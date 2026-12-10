@@ -674,7 +674,7 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
     cases lit <;> rfl
   | char =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => rfl
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => rfl
     | scalar bits =>
       dsimp only [evalRefConstLit, evalConstLit]
       rw [tryFromUInt_i32_eq]
@@ -692,7 +692,7 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
         cases isUnicodeScalar bits.toNat <;> rfl
   | ordering =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => rfl
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => rfl
     | scalar bits =>
       have h_adm : (!refEnumAdmitted refOrderingEnumTy) = false := by
         rw [refEnumAdmitted_eq]
@@ -715,14 +715,14 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
         exact refOrderingVariantLookup_eq bits
   | int w s =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => rfl
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => rfl
     | scalar bits =>
       dsimp only [evalRefConstLit, evalConstLit]
       exact @match_tryFromUInt_eq (Except FaultKind Val) w bits
         (fun d => .ok (.scalar ⟨w, s, d⟩)) (.error .unsupported)
   | bool =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => rfl
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => rfl
     | scalar bits =>
       dsimp only [evalRefConstLit, evalConstLit]
       exact @match_tryFromUInt_tryToBool_eq (Except FaultKind Val) bits
@@ -733,7 +733,7 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
       dsimp only [evalRefConstLit, evalConstLit, refAsEnumTy?,
         refValOfEnumVariant?]
       rw [refIsZstEnumTy_eq]
-    | rodataBytes _ | rodataRef _ _ _ _ => rfl
+    | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => rfl
     | scalar bits =>
       dsimp only [evalRefConstLit, evalConstLit, refAsEnumTy?,
         refValOfEnumVariant?]
@@ -2112,6 +2112,15 @@ private theorem refDiscrStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
               | none => rw [h_t, h_d, h_m] at h_rv; cases h_rv
               | some _ =>
                 rw [h_t, h_d, h_m] at h_rv; injection h_rv with h; subst h; rfl
+        | reifyFnPtr _ rop rty =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_o : decodeOperand ts rop with
+          | none => rw [h_o] at h_rv; cases h_rv
+          | some _ =>
+            cases h_t : MirSemantics.getElem? ts rty with
+            | none => rw [h_o, h_t] at h_rv; cases h_rv
+            | some _ =>
+              rw [h_o, h_t] at h_rv; injection h_rv with h; subst h; rfl
         | aggregateOrdering _ => injection h_rv with h; subst h; rfl
         | unsupported => injection h_rv with h; subst h; rfl
 
@@ -2181,7 +2190,7 @@ private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
               subst h_rv_eq
               let ⟨h_did, h_demp⟩ := decodePlace_inv h_d
               cases k with
-              | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute => rfl
+              | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer => rfl
               | intToInt =>
                 dsimp only [refCastStmtOk, castStmtOk]
                 rw [h_demp, h_did, h_t]
@@ -2322,6 +2331,15 @@ private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
               | none => rw [h_t, h_d, h_m] at h_rv; cases h_rv
               | some _ =>
                 rw [h_t, h_d, h_m] at h_rv; injection h_rv with h; subst h; rfl
+        | reifyFnPtr _ rop rty =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_o : decodeOperand ts rop with
+          | none => rw [h_o] at h_rv; cases h_rv
+          | some _ =>
+            cases h_t : MirSemantics.getElem? ts rty with
+            | none => rw [h_o, h_t] at h_rv; cases h_rv
+            | some _ =>
+              rw [h_o, h_t] at h_rv; injection h_rv with h; subst h; rfl
         | aggregateOrdering _ => injection h_rv with h; subst h; rfl
         | unsupported => injection h_rv with h; subst h; rfl
 
@@ -2690,6 +2708,16 @@ private theorem refAssignStmtOk_eq {ts localTys : List MirTy}
               | some _ =>
                 rw [h_t, h_d, h_m] at h_rv; injection h_rv with h; subst h
                 dsimp only [refAssignStmtOk, assignStmtOk]; rw [h_demp, h_did]
+        | reifyFnPtr _ rop rty =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_o : decodeOperand ts rop with
+          | none => rw [h_o] at h_rv; cases h_rv
+          | some _ =>
+            cases h_t : MirSemantics.getElem? ts rty with
+            | none => rw [h_o, h_t] at h_rv; cases h_rv
+            | some _ =>
+              rw [h_o, h_t] at h_rv; injection h_rv with h; subst h
+              dsimp only [refAssignStmtOk, assignStmtOk]; rw [h_demp, h_did]
         | unsupported =>
           injection h_rv with h; subst h
           dsimp only [refAssignStmtOk, assignStmtOk]; rw [h_demp, h_did]
@@ -2857,6 +2885,20 @@ private theorem refAssertBbOk_eq {ts localTys : List MirTy}
       | some _ =>
         rw [h_a, h_d] at h_term_dec; injection h_term_dec with h
         dsimp only [refAssertBbOk, assertBbOk]; rw [h_rt, ← h]
+  | callIndirect rfunc rargs rdst _ _ =>
+    rw [h_rt] at h_term_dec
+    dsimp only [decodeTerminator] at h_term_dec
+    cases h_f : decodeOperand ts rfunc with
+    | none => rw [h_f] at h_term_dec; cases h_term_dec
+    | some _ =>
+      cases h_a : mapOption (decodeOperand ts) rargs with
+      | none => rw [h_f, h_a] at h_term_dec; cases h_term_dec
+      | some _ =>
+        cases h_d : decodePlace ts rdst with
+        | none => rw [h_f, h_a, h_d] at h_term_dec; cases h_term_dec
+        | some _ =>
+          rw [h_f, h_a, h_d] at h_term_dec; injection h_term_dec with h
+          dsimp only [refAssertBbOk, assertBbOk]; rw [h_rt, ← h]
   | drop rp _ _ =>
     rw [h_rt] at h_term_dec
     dsimp only [decodeTerminator, optMap] at h_term_dec

@@ -269,6 +269,7 @@ pub(super) fn closure_aggregate<'tcx>(
     def: DefId,
     args: ty::GenericArgsRef<'tcx>,
     ops: &[mir::Operand<'tcx>],
+    mut fn_ptrs: Option<&mut super::FnPtrCollector<'_, 'tcx>>,
 ) -> Result<ir::Rvalue> {
     let closure_raw = ty::Ty::new_closure(tcx, def, args);
     let struct_ir = super::types::ty(tcx, closure_raw)?;
@@ -280,7 +281,15 @@ pub(super) fn closure_aggregate<'tcx>(
     }
     // `closure_ty` has refused upvar types that mention a closure, so no
     // operand here holds one.
-    let fields = ops.iter().map(|op| operand(tcx, typing_env, op)).collect::<Result<Vec<_>>>()?;
+    let mut fields = Vec::with_capacity(ops.len());
+    for op in ops {
+        fields.push(super::rvalues::operand_with_fn_ptrs(
+            tcx,
+            typing_env,
+            op,
+            fn_ptrs.as_deref_mut(),
+        )?);
+    }
     Ok(ir::Rvalue::AggregateStruct { ty: struct_ir, fields })
 }
 

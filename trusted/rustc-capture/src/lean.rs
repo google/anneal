@@ -432,6 +432,7 @@ fn const_lit_at(lit: &ConstLit, indent: usize) -> String {
                 rodata_bytes_at(bytes, indent + 2)
             )
         }
+        ConstLit::FnPtr { callee } => format!("(Trusted.MirAst.ConstLit.fnPtr {callee})"),
     }
 }
 
@@ -505,6 +506,7 @@ fn cast_kind(kind: CastKind) -> &'static str {
         CastKind::BoxAsRawPtr => unreachable!("refused by ir::check_cast_types"),
         CastKind::BoxAsRef => "boxAsRef",
         CastKind::Transmute => "transmute",
+        CastKind::UnsafeFnPointer => "unsafeFnPointer",
     }
 }
 
@@ -612,6 +614,11 @@ fn rvalue_at(tys: &TyDefs, value: &Rvalue, indent: usize) -> String {
             "(Trusted.MirAst.Rvalue.aggregateAdtEnum {} {variant_idx} {})",
             ty_at(tys, ty, indent),
             list_pretty(fields, indent, |v, i| operand_at(tys, v, i))
+        ),
+        Rvalue::ReifyFnPtr { callee, operand, ty } => format!(
+            "(Trusted.MirAst.Rvalue.reifyFnPtr {callee} {} {})",
+            operand_at(tys, operand, indent),
+            ty_at(tys, ty, indent)
         ),
         Rvalue::Repeat { operand, elem_ty, count } => format!(
             "(Trusted.MirAst.Rvalue.repeat_ {} {} {count})",
@@ -1370,6 +1377,21 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
                  {child_pad}Trusted.MirAst.UnwindAction.{})",
+                list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
+                block_target_opt(*target),
+                unwind.lean_name(),
+            )
+        }
+        Terminator::CallIndirect { func, args, dst, target, unwind } => {
+            let child_pad = " ".repeat(indent + 2);
+            format!(
+                "(Trusted.MirAst.TerminatorKind.callIndirect\n\
+                 {child_pad}{}\n\
+                 {child_pad}{}\n\
+                 {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
+                 {child_pad}{}\n\
+                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                operand_at(tys, func, indent + 2),
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
                 unwind.lean_name(),

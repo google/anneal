@@ -454,7 +454,7 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
   | aggregateArray _ _ | repeat_ _ _ _ | useRetag _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | unsupported | aggregateOption _ _ _
   | aggregateRange _ _ _ | aggregateStruct _ _
-  | aggregateOrdering _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ => intro h; cases h
+  | aggregateOrdering _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _ => intro h; cases h
   | use opnd =>
     dsimp only [evalRvalue]
     cases hOp : evalOperandToSlot tys ls entryMemory
@@ -517,7 +517,7 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
           | ok _ => intro h; cases h; exact hSub
   | cast ck opnd castTy =>
     cases ck with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | unsupported | boxAsRef | transmute => intro h; cases h
+    | ptrToPtr | intToPtr | ptrToInt | unsize | unsupported | boxAsRef | transmute | unsafeFnPointer => intro h; cases h
     | intToInt =>
       dsimp only [evalRvalue]
       cases hOp : evalOperandToSlot tys ls entryMemory isIntLikeTy opnd with
@@ -857,7 +857,7 @@ private theorem evalTerminator_meta_same (m : FrameMeta) (body : Body)
           | rangeFrom _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             rfl
   | goto _ | switchInt _ _ | unreachable | unwindResume | call _ _ _ _ _
-  | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+  | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _
   | unsupported =>
     exact evalTerminator_meta m body bb f mem cm ps hl ps hl
       (fun c e msg t u hA => by rw [hT] at hA; cases hA) hNotRet
@@ -947,7 +947,7 @@ private theorem evalTerminator_step_shape {body : Body} {bb : BasicBlock}
           | rangeFrom _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             intro hTerm; cases hTerm
   | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
-  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported =>
     intro hTerm; cases hTerm
 
 private theorem evalCallTerminator_step_shape {callerBody : Body}
@@ -1276,7 +1276,7 @@ theorem evalStep_stackOnto_step {p : Program} {callee : DefId} {c : Choice}
                       exact False.elim (getElem?_not_indirect hNoF h0 mp rfl)
                     | immediate ov => cases ov <;> cases hEv
               | goto _ | switchInt _ _ | unreachable | unwindResume
-              | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+              | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _
               | drop _ _ _ | unsupported =>
                 have hNotRet : bb.terminator ≠ .return_ := by
                   rw [hT]; intro h; cases h
@@ -1438,7 +1438,7 @@ theorem evalStep_stackOnto_step {p : Program} {callee : DefId} {c : Choice}
                     dsimp only
                     rw [retagBottom_cons_cons, List.cons_append]
               | goto _ | switchInt _ _ | unreachable | unwindResume
-              | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+              | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _
               | drop _ _ _ | unsupported =>
                 have hNotRet : bb.terminator ≠ .return_ := by
                   rw [hT]; intro h; cases h
@@ -1588,7 +1588,7 @@ private theorem evalTerminator_ne_returned {body : Body} {bb : BasicBlock}
           | rangeTo _ | rangeFrom _ | optionVal _ | range _ _
           | boxPtr _ _ | vec _ _ _ => intro hC; cases hC
   | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
-  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _
   | unsupported => intro hC; cases hC
 
 private theorem evalCallTerminator_ne_done {cB : Body} {bb : BasicBlock}
@@ -1779,7 +1779,7 @@ theorem evalStep_stackOnto_returned {p : Program} {callee : DefId} {c : Choice}
               rw [hT] at hEv
               exact False.elim (evalCallTerminator_ne_done hEv)
             | goto _ | switchInt _ _ | unreachable | unwindResume
-            | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+            | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _
             | drop _ _ _ | unsupported =>
               have hNR : bb.terminator ≠ .return_ := by
                 rw [hT]; intro h; cases h
@@ -2020,7 +2020,7 @@ destination `dst`, writes `retVal` into `dst`, and jumps to `target`. -/
             | .goto _ | .return_ | .switchInt _ _ | .unreachable
             | .unwindResume | .assert _ _ _ _ _ | .coreCall _ _ _ _ _
             | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
-            | .vtableCall _ _ _ _ _ _ | .drop _ _ _
+            | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ | .drop _ _ _
             | .unsupported => none
           else none
 
@@ -2318,7 +2318,7 @@ theorem symProgStepSummary_exec {p : Program} {retVal : SymVal}
             cases hT : bb.terminator with
             | goto _ | return_ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _
-            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported =>
               rw [hT] at hSum; cases hSum
             | call cId args dst target unwind =>
               rw [hT] at hSum; dsimp only at hSum
@@ -2574,7 +2574,7 @@ theorem symProgStepSummary_exec {p : Program} {retVal : SymVal}
                     | none => none
             | .unreachable | .unwindResume | .coreCall _ _ _ _ _
             | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
-            | .vtableCall _ _ _ _ _ _ | .drop _ _ _ | .unsupported => none
+            | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ | .drop _ _ _ | .unsupported => none
           else none
 
 /-- Fuel-bounded multi-frame symbolic path-tree constructor (`@Nat.rec`, `0`
@@ -3399,7 +3399,7 @@ private theorem symProgExecTree_sound_aux {p : Program}
                           rw [attachCallers_single]
                           exact hExecSub
               | unreachable | unwindResume | coreCall _ _ _ _ _
-              | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+              | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported =>
                 rw [hT] at h; cases h
 
 /-- Master soundness theorem for `symProgExecTree`. -/

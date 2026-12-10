@@ -389,7 +389,7 @@ theorem checkAssignCopyHazardV2_of_safe {bodyLocals : List MirTy}
       | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
       | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ => cases hRv
   | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | unsupported => cases hSafe
 
 private theorem derefPlace_exact_srcPlaceCopySpanV2 {bodyLocals : List MirTy}
@@ -832,7 +832,7 @@ theorem checkAssignCopyHazardV2_of_derefSafe {bodyLocals : List MirTy}
           [] (List.replicate elems.length elemTy) elems
           (hRep elems.length elemTy) (fun _ h => by cases h) hAllImm
   | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | unsupported => cases hHaz
 
 /-! ## 5. Statement Soundness (`symStepStmtWithTreesV2_sound`) -/

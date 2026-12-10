@@ -1334,7 +1334,7 @@ noncomputable def checkAssignCopyHazardV2 (bodyLocals : List MirTy)
   | .binaryOp _ _ _ | .unaryOp _ _ | .cast _ _ _ | .discriminant _
   | .ref _ _ | .addressOf _ _ | .fakeAddressOf _ | .aggregateRangeTo _ _
   | .aggregateRangeFrom _ _ | .aggregateOrdering _
-  | .aggregateRawPtr _ _ _ _ | .unsupported => .ok ()
+  | .aggregateRawPtr _ _ _ _ | .reifyFnPtr _ _ _ | .unsupported => .ok ()
   | .aggregateUnion _ _ (.constant _) => .ok ()
   | .aggregateUnion unionTy fieldIdx (.copy src)
   | .aggregateUnion unionTy fieldIdx (.move src) =>

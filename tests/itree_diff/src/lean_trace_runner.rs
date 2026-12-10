@@ -2301,6 +2301,7 @@ def rvalueHasDeref : Rvalue → Bool
   | .repeat_ op _ _ => operandHasDeref op
   | .aggregateRange _ startOp endOp => operandHasDeref startOp || operandHasDeref endOp
   | .aggregateRawPtr _ _ dataOp metaOp => operandHasDeref dataOp || operandHasDeref metaOp
+  | .reifyFnPtr _ op _ => operandHasDeref op
   | .aggregateOption _ _ (some op) => operandHasDeref op
   | .aggregateOption _ _ none => false
   | .binaryOp _ l r => operandHasDeref l || operandHasDeref r
@@ -2434,6 +2435,15 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
           | .error _ =>
             "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
+        | .callIndirect funcOp argOps dstPlace _ _ =>
+          match evalCallArgs body.locals (funcOp :: argOps) frame.locals mem with
+          | .ok _ =>
+            if isDeadSlotOpt (compGetElem? frame.locals dstPlace.localId) then
+              "dead local write undefined: Trusted.MirSemantics.FaultKind.undefined"
+            else
+              "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
+          | .error _ =>
+            "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
         | .drop place _ _ =>
           if placeHasDeref place then
             "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
@@ -2548,6 +2558,10 @@ def inspectStrictPreAction (prog : Program) (extCallees : List String) (st : Sta
             -- vtable, which the call-event bookkeeping does not model.
             | .vtableCall _ _ _ _ _ _ =>
               .unsupportedTerminator "vtableCall unsupported in StrictVerbatim"
+            -- Fail closed: `callIndirect` dispatches dynamically through a
+            -- function pointer, which the call-event bookkeeping does not model.
+            | .callIndirect _ _ _ _ _ =>
+              .unsupportedTerminator "callIndirect unsupported in StrictVerbatim"
             | .return_ =>
               if callers.isEmpty then
                 .none
@@ -3214,6 +3228,12 @@ partial def compositionalLoop (prog : Program) (extCallees : List String) (origF
           | .vtableCall _ _ _ _ _ _ =>
             finishJson "fault_unsupported" "null"
               "vtableCall unsupported in CompositionalITree"
+              origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
+          -- Fail closed: `callIndirect` dispatches dynamically through a
+          -- function pointer, which `PendingCall` bookkeeping does not model.
+          | .callIndirect _ _ _ _ _ =>
+            finishJson "fault_unsupported" "null"
+              "callIndirect unsupported in CompositionalITree"
               origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
 
 end

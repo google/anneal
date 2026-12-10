@@ -2939,7 +2939,7 @@ theorem block_terminator_not_call_or_assert (exact : Bool) (argCount : Nat)
       | sysrootCall _ _ _ _ _ => rw [ht] at hbb; cases hbb
       | goto _ | return_ | unreachable | switchInt _ _ | unwindResume
       | coreCall _ _ _ _ _ | unsupported | callNe _ _ _ | callVia _ _ _ _ _ _
-      | vtableCall _ _ _ _ _ _ | drop _ _ _ => rfl
+      | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ => rfl
 
 theorem block_terminator_not_call (exact : Bool) (argCount : Nat)
     (bodyLocals : List MirTy) (numBlocks : Nat) (bb : BasicBlock)
