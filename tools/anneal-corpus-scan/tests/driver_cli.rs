@@ -520,6 +520,9 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "ok_closure_fnmut",
         "ok_closure_fnonce_borrow",
         "ok_float_neg",
+        "bad_drop",
+        "bad_drop_enum",
+        "bad_wrap_drop_enum",
     ] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
     }
@@ -528,12 +531,11 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         ("ty_union", &["bad_union"]),
         (
             "ty_enum_with_payload_or_uninhabited_or_overaligned",
-            &["bad_drop_zero_enum", "bad_opt_opt", "bad_drop_enum", "bad_wrap_drop_enum"],
+            &["bad_drop_zero_enum", "bad_opt_opt"],
         ),
         (
             "ty_struct_packed_simd_unsafecell_ref_fields_drop",
             &[
-                "bad_drop",
                 "bad_cell",
                 "bad_nested_ref_field",
                 "bad_raw_ptr_ptr_field",
@@ -669,7 +671,9 @@ pub fn ok_walk(mut o: Option<u8>, br: &mut Box<u8>, r: &mut [u8; 2], mut a: [u8;
 pub unsafe fn ok_ptr_ops(p: *const u8, addr: usize) -> (u8, *const u16, *const u8, usize) {
     let v = unsafe { *p }; let r = &raw const addr; let _ = r; (v, p as *const u16, addr as *const u8, p as usize)
 }
-pub fn bad_drop_impl(_w: WrapDrop) {} pub fn bad_drop_enum(_e: DropEnum) {} pub fn bad_md_drop(_m: WrapMd) {}
+pub fn ok_drop_impl(_w: WrapDrop) {} pub fn ok_drop_enum(_e: DropEnum) {} pub fn ok_md_drop(_m: WrapMd) {}
+pub fn ok_mem_drop_user(w: WithDrop) { core::mem::drop(w); }
+pub fn bad_box_drop(_b: Box<WithDrop>) {} pub fn bad_vec_md_drop(_v: Vec<ManuallyDrop<Box<u8>>>) {}
 pub fn bad_rec_drop(_n: Option<Box<Node>>) {} pub fn bad_proj_drop(mut t: (Box<u8>, u8)) { t.0 = Box::new(2); }
 pub fn bad_drop_pay(_b: Box<DropPay>) {} pub fn bad_drop_range(_r: Box<core::ops::Range<WithDrop>>) {} pub fn bad_drop_zarr(_a: Box<[ManuallyDrop<Box<u8>>; 0]>) {}
 pub trait Lending<'a> { type Item; }
@@ -714,6 +718,10 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         "ok_clo_agg",
         "ok_float_cmp",
         "ok_float_const_cmp",
+        "ok_drop_impl",
+        "ok_drop_enum",
+        "ok_md_drop",
+        "ok_mem_drop_user",
     ]
     .into_iter()
     .for_each(ok);
@@ -736,7 +744,7 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     let cb = "operand_const_static_fn_vtable_typeid_prov";
     let pb = "proj_subslice_opaquecast_subtype_unwrap_binder";
     for (b, ns) in [
-        (db, "bad_drop_impl bad_drop_enum bad_md_drop bad_rec_drop"),
+        (db, "bad_box_drop bad_vec_md_drop bad_rec_drop"),
         (db, "bad_proj_drop bad_drop_pay bad_drop_range bad_drop_zarr bad_drop_lending"),
         ("ty_floats", "bad_float_lit bad_float_const_add"),
         (cb, "bad_static_const bad_tuple_const bad_indirect_ref"),
@@ -763,6 +771,13 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     assert!(has(&get("bad_drop_lending").direct_blockers, "ty_floats"));
     let uw = x.lib("pub fn bad_unwind(b: Box<u8>) -> u8 { *b }\n", &[]);
     assert!(has(&uw.functions[0].direct_blockers, "term_unwind_and_cleanup_blocks"));
+    let uw_drop = x.lib(
+        "pub struct G(u8); impl Drop for G { fn drop(&mut self) {} } pub fn bad_drop_uw(_g: G) {}\n",
+        &[],
+    );
+    let uw_drop_fn =
+        uw_drop.functions.iter().find(|f| f.def_path.ends_with("bad_drop_uw")).unwrap();
+    assert!(has(&uw_drop_fn.direct_blockers, db), "{:?}", uw_drop_fn.direct_blockers);
     let intr = "#![feature(core_intrinsics)]\n\
         pub unsafe fn off(p: *const u8) -> *const u8 { unsafe { core::intrinsics::offset(p, 1isize) } }\n\
         pub unsafe fn off_u(p: *const u8) -> *const u8 { unsafe { core::intrinsics::offset(p, 1usize) } }\n\
@@ -934,7 +949,9 @@ pub fn bad_drop_enum_ptr() -> *const u8 { P_DROP_ENUM as *const u8 }
 "#;
     let rep = Ctx::new("rodata").lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in ["ok_rodata", "ok_dangling_zst", "ok_packed_ptr", "ok_over_enum_ptr"] {
+    for n in
+        ["ok_rodata", "ok_dangling_zst", "ok_packed_ptr", "ok_over_enum_ptr", "bad_drop_enum_ptr"]
+    {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     const B: &str = "operand_const_static_fn_vtable_typeid_prov";
@@ -952,7 +969,6 @@ pub fn bad_drop_enum_ptr() -> *const u8 { P_DROP_ENUM as *const u8 }
         "bad_indir_utf8",
         "bad_prov_arr",
         "bad_prov_offset",
-        "bad_drop_enum_ptr",
     ] {
         assert!(has(&get(n).direct_blockers, B), "{n}: {:?}", get(n).direct_blockers);
     }

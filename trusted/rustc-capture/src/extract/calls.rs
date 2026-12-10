@@ -29,8 +29,8 @@ use crate::ir;
 use super::atomic::check_core_call;
 use super::closures::{ClosureTemps, closure_call};
 use super::drops::{
-    check_drop_glue_tree, lower_validated_drop_terminator, model_needs_drop_ignoring_manually_drop,
-    unwind_action,
+    check_drop_glue_tree, elaborate_drop, lower_validated_drop_terminator,
+    model_needs_drop_ignoring_manually_drop, unwind_action, verify_sysroot_mem_drop_mir,
 };
 use super::generics::{
     LocalCallTarget, canonical_def_path, generic_call_instance, instance_slot,
@@ -153,7 +153,10 @@ pub(super) fn is_unreachable_unchecked_call<'tcx>(
 /// dereferences (`r: &mut Vec<T>` or `&mut Box<P>`) whose drop glue contains
 /// only `Vec`, `Box` (`Global` allocator), structs/tuples/arrays, and `Option`
 /// over admitted owned data, with no user `Drop` impls, `ManuallyDrop`, or
-/// self-recursive structs ([`check_drop_glue_tree`]).
+/// self-recursive structs ([`check_drop_glue_tree`]). Under `-Cpanic=abort`, a
+/// `Drop` of a struct whose whole drop glue is its crate-local `Drop::drop`
+/// instead lowers to the call of that function
+/// ([`direct_user_drop_callee`]).
 /// `FalseEdge { real_target, .. }` and `FalseUnwind { real_target, .. }` are
 /// operationally unconditional jumps to `real_target` ("At runtime this is
 /// semantically just a goto"; `CleanupPostBorrowck` lowers both to `Goto`), so
@@ -183,7 +186,7 @@ pub(super) fn terminator<'tcx>(
     term: &mir::TerminatorKind<'tcx>,
     instances: &mut Vec<ty::Instance<'tcx>>,
     erased_cleanup_blocks: Option<&[bool]>,
-    closure_temps: &mut ClosureTemps,
+    closure_temps: &mut ClosureTemps<'tcx>,
 ) -> Result<RawTerminator> {
     let local_decls = &body.local_decls;
     Ok(match term {
@@ -333,6 +336,71 @@ pub(super) fn terminator<'tcx>(
                     target: Some(target_bb.as_u32()),
                     unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
                 });
+            }
+            // Sysroot `core::mem::drop::<T>(x)` moves `x` into a fresh local
+            // and runs `T`'s drop glue (`bb0: drop(_1) -> bb1; bb1: return`),
+            // verified against `tcx.instance_mir`.
+            if core_def_path(tcx, callee_did).as_deref() == Some("core::mem::drop")
+                && generic_args.len() == 1
+                && args.len() == 1
+                && let Some(arg_raw_ty) = generic_args[0].as_type()
+            {
+                verify_sysroot_mem_drop_mir(tcx, callee_did)?;
+                let unwind_ir = unwind_action(*unwind, "call", call_erased_cleanup)?;
+                let dst_local = local(destination)?;
+                let dst_ty = ty(tcx, body.local_decls[destination.local].ty)?;
+                if dst_ty != ir::Ty::Unit {
+                    return Err(format!(
+                        "core::mem::drop destination type {dst_ty:?} must be ()"
+                    ));
+                }
+                let dropped_ty = tcx
+                    .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(arg_raw_ty))
+                    .map_err(|_| {
+                        format!("core::mem::drop of unnormalizable type {arg_raw_ty:?} is unsupported")
+                    })?;
+                if dropped_ty.has_non_region_param()
+                    || dropped_ty.has_non_region_infer()
+                    || dropped_ty.references_error()
+                {
+                    return Err(format!(
+                        "core::mem::drop of generic type {dropped_ty:?} is unsupported"
+                    ));
+                }
+                let model_ty = ty(tcx, dropped_ty)?;
+                let arg_ir = operand(tcx, typing_env, &args[0].node)?;
+                let tmp = closure_temps.push_uninit_with_raw(model_ty, Some(dropped_ty))?;
+                let mut prelude = vec![
+                    ir::Statement::Assign {
+                        local: tmp,
+                        value: ir::Rvalue::Use { operand: arg_ir, with_retag: false },
+                    },
+                    ir::Statement::Assign {
+                        local: dst_local,
+                        value: ir::Rvalue::Use {
+                            operand: ir::Operand::Constant {
+                                ty: ir::Ty::Unit,
+                                lit: ir::ConstLit::ZeroSized,
+                            },
+                            with_retag: false,
+                        },
+                    },
+                ];
+                let (drop_stmts, drop_term) = elaborate_drop(
+                    tcx,
+                    typing_env,
+                    body,
+                    ir::Place { local: tmp, projection: Vec::new() },
+                    dropped_ty,
+                    target_bb.as_u32(),
+                    unwind_ir,
+                    instances,
+                    closure_temps,
+                    0,
+                )?;
+                prelude.extend(drop_stmts);
+                closure_temps.push_prelude_stmts(prelude);
+                return Ok(drop_term);
             }
             let args = args
                 .iter()
@@ -536,16 +604,42 @@ pub(super) fn terminator<'tcx>(
             let needs_drop = dropped_ty.needs_drop(tcx, typing_env);
             let model_ty = ty(tcx, dropped_ty)?;
             if needs_drop {
-                check_drop_glue_tree(tcx, typing_env, dropped_ty, &mut Vec::new())?;
-                // A live `Terminator::Drop` executes Lean's `tyNeedsDropV2` /
-                // `dropGlueV2` on `model_ty`, so `model_ty.needs_drop_v2()`
-                // must agree with `rustc`.
-                if !model_ty.needs_drop_v2() {
-                    return Err(format!(
-                        "Drop of {dropped_ty:?}: rustc `needs_drop` is true, but the \
-                         model's drop-glue predicate disagrees"
-                    ));
+                // Fast path: pure modeled drop glue (`Vec`/`Box`/composites
+                // with no user `Drop` and no `ManuallyDrop<drop-bearing>`).
+                if check_drop_glue_tree(tcx, typing_env, dropped_ty, &mut Vec::new()).is_ok() {
+                    // A live `Terminator::Drop` runs Lean's `tyNeedsDropV2` /
+                    // `dropGlueV2` on `model_ty`, so `needs_drop_v2()` must
+                    // must agree with `rustc`.
+                    if !model_ty.needs_drop_v2() {
+                        return Err(format!(
+                            "Drop of {dropped_ty:?}: rustc `needs_drop` is true, but the \
+                             model's drop-glue predicate disagrees"
+                        ));
+                    }
+                    let place_ir = place(tcx, dropped)?;
+                    return Ok(RawTerminator::Resolved(lower_validated_drop_terminator(
+                        true, place_ir, *target, unwind_ir,
+                    )));
                 }
+                // Elaborate user `Drop::drop` impls (crate-local or sysroot
+                // `core::cell::{BorrowRef, BorrowRefMut}`), recursive/field
+                // glue (structs, tuples, arrays, enums), and composite
+                // `ManuallyDrop<drop-bearing>` beside live siblings.
+                let place_ir = place(tcx, dropped)?;
+                let (drop_stmts, drop_term) = elaborate_drop(
+                    tcx,
+                    typing_env,
+                    body,
+                    place_ir,
+                    dropped_ty,
+                    target.as_u32(),
+                    unwind_ir,
+                    instances,
+                    closure_temps,
+                    0,
+                )?;
+                closure_temps.push_prelude_stmts(drop_stmts);
+                return Ok(drop_term);
             } else {
                 if !matches!(
                     ty::Instance::resolve_drop_glue(tcx, dropped_ty).def,

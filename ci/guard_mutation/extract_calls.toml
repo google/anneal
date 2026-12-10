@@ -66,13 +66,14 @@ anchor = """
 replacement = """
             let needs_drop = false;"""
 negative_source = """
+extern crate alloc;
 pub enum E { A }
 impl Drop for E {
     fn drop(&mut self) {}
 }
-pub fn selected(_e: E) {}
+pub fn selected(_e: alloc::boxed::Box<E>) {}
 """
-expected_baseline_diagnostic = "Drop of a type with a Drop impl"
+expected_baseline_diagnostic = "Drop of Vec/Box with user Drop impl"
 expected_fallback_diagnostic = "`needs_drop` is false but drop glue is not empty"
 allow_downstream_fallback = true
 panic_strategy = "abort"

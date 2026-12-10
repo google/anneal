@@ -1826,7 +1826,7 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
         else
           match tbReborrowVal st2 Option.none .default_ false retTy retVal retTag
               (lookupLocalFacts 0 retMeta.localFacts) (lookupPointeeSize 0 retMeta.pointeeSizes)
-              p.vtables with
+              p.vtables retMeta.structFieldFacts with
           | .error k => .fault k
           | .ok (st2', retTag') =>
             match f.frame.retDst?, f.frame.retTarget?, activeFrameBody p caller.frame with
@@ -1917,7 +1917,7 @@ noncomputable def evalTerminatorTb (tmeta : TbTypeMeta) (body : Body)
             else
               match tbReborrowVal st2 Option.none .default_ false retTy retVal
                   retTag (lookupLocalFacts 0 tmeta.localFacts)
-                  (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables with
+                  (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables tmeta.structFieldFacts with
               | .error k => .fault k
               | .ok _ =>
                 .done (.returned

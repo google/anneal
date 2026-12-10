@@ -4613,6 +4613,17 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn run_unit_tcx(name: &str, src: &str, f: impl FnOnce(TyCtxt<'_>) + Send) {
+        run_unit_tcx_with(name, src, |_| {}, f)
+    }
+
+    /// [`run_unit_tcx`] with `configure` applied to the session options (for
+    /// example to select `-Cpanic=abort`).
+    pub(crate) fn run_unit_tcx_with(
+        name: &str,
+        src: &str,
+        configure: impl FnOnce(&mut rustc_session::config::Options),
+        f: impl FnOnce(TyCtxt<'_>) + Send,
+    ) {
         let _guard = TEST_COMPILER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         static USING_INTERNAL_FEATURES: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
@@ -4620,6 +4631,7 @@ pub(crate) mod tests {
         let mut opts = rustc_session::config::Options::default();
         opts.sysroot.explicit = Some(sysroot.clone());
         opts.sysroot.default = sysroot;
+        configure(&mut opts);
         let config = rustc_interface::Config {
             opts,
             crate_cfg: Vec::new(),

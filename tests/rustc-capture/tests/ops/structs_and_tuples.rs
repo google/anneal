@@ -225,10 +225,10 @@ fn profile_v2_captures_structs_index_projections_and_intra_crate_calls() {
 fn profile_v2_refuses_unsupported_structs_and_calls() {
     for (name, source, expected) in [
         (
-            "drop-struct",
+            "drop-struct-under-unwind",
             "pub struct G(pub u8);\nimpl Drop for G { fn drop(&mut self) {} }\n\
-             pub fn selected(g: &G) -> u8 { g.0 }\n",
-            "structs with a Drop impl are unsupported",
+             pub fn selected(_g: G) {}\n",
+            "cleanup block",
         ),
         (
             "generic-struct-nested-ref-field",

@@ -578,8 +578,7 @@ pub(super) fn adt_enum_layout_ok<'tcx>(
     adt: ty::AdtDef<'tcx>,
 ) -> bool {
     let mono = TypingEnv::fully_monomorphized();
-    if adt.has_dtor(tcx) || adt.repr().packed() || t.has_unsafe_fields() || !t.is_freeze(tcx, mono)
-    {
+    if adt.repr().packed() || t.has_unsafe_fields() || !t.is_freeze(tcx, mono) {
         return false;
     }
     let Ok(layout) = tcx.layout_of(mono.as_query_input(t)) else {
@@ -596,8 +595,9 @@ pub(super) fn adt_enum_layout_ok<'tcx>(
     }
     let n = adt.variants().len();
     if layout.is_uninhabited() {
-        return matches!(layout.variants, Variants::Empty)
-            || matches!(layout.variants, Variants::Single { index } if index.as_usize() < n);
+        return !adt.has_dtor(tcx)
+            && (matches!(layout.variants, Variants::Empty)
+                || matches!(layout.variants, Variants::Single { index } if index.as_usize() < n));
     }
     match &layout.variants {
         Variants::Single { index } => {
@@ -1370,7 +1370,6 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
         let r = adt.repr();
         if r.simd()
             || r.scalable()
-            || adt.has_dtor(self.tcx)
             || t.has_unsafe_fields()
             || !t.is_freeze(self.tcx, mono)
             || !self.tcx.layout_of(mono.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited())

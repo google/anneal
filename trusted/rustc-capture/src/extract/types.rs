@@ -776,6 +776,28 @@ pub(super) fn ty_in<'tcx>(
                 visiting,
             )
         }
+        // `core::cell::{BorrowRef, BorrowRefMut, Ref, RefMut}` are admitted
+        // under `AliasingMode::TreeBorrowsV3` as `tcx.layout_of`-verified
+        // synthetic structs carrying `&Cell<isize>` (with per-struct-field
+        // Tree Borrows freeze facts in `extract::tb_meta`) and (for `Ref` /
+        // `RefMut`) a private `NonNull<T>` pointer field. Their `Drop::drop`
+        // impls (`BorrowRef::drop` / `BorrowRefMut::drop`) are verified against
+        // `tcx.instance_mir` and lowered in `extract::drops`.
+        ty::Adt(adt, args)
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && adt.is_struct()
+                && matches!(
+                    core_def_path(tcx, adt.did()).as_deref(),
+                    Some(
+                        "core::cell::BorrowRef"
+                            | "core::cell::BorrowRefMut"
+                            | "core::cell::Ref"
+                            | "core::cell::RefMut"
+                    )
+                ) =>
+        {
+            sysroot_cell_ref_ty(tcx, t, adt, args, visiting)
+        }
         // `core::ops::range::RangeTo<Idx>` (`#[lang = "RangeTo"]`, one field
         // `pub end: Idx`), `RangeFrom<Idx>` (`#[lang = "RangeFrom"]`, one
         // field `pub start: Idx`), and `Range<Idx>` (`#[lang = "Range"]`, two
@@ -1537,18 +1559,14 @@ fn local_instance_ty<'tcx>(
     } else if adt.variants().is_empty() {
         empty_enum_ty(tcx, t, adt)
     } else if adt.variants().iter().all(|variant| variant.fields.is_empty()) {
-        if adt.has_dtor(tcx) {
-            Err(format!("enums with a Drop impl are unsupported: {t:?}"))
-        } else {
-            let id = ir::synthetic_struct_id(&key);
-            let def = enum_id(tcx, adt.did());
-            fieldless_enum_ty(tcx, t, adt, id)
-                .and_then(|ety| {
-                    ety.with_instance_key(key, def)
-                        .map_err(|reason| format!("{reason}: {t:?}"))
-                })
-                .map(ir::Ty::Enum)
-        }
+        let id = ir::synthetic_struct_id(&key);
+        let def = enum_id(tcx, adt.did());
+        fieldless_enum_ty(tcx, t, adt, id)
+            .and_then(|ety| {
+                ety.with_instance_key(key, def)
+                    .map_err(|reason| format!("{reason}: {t:?}"))
+            })
+            .map(ir::Ty::Enum)
     } else {
         let id = ir::synthetic_struct_id(&key);
         let def = enum_id(tcx, adt.did());
@@ -2069,9 +2087,6 @@ pub(super) fn adt_enum_ty<'tcx>(
     visiting: &mut Vec<RecVisit>,
 ) -> Result<ir::Ty> {
     let typing_env = TypingEnv::fully_monomorphized();
-    if adt.has_dtor(tcx) {
-        return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
-    }
     if t.has_unsafe_fields()
         || (current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3
             && !t.is_freeze(tcx, typing_env))
@@ -2089,6 +2104,9 @@ pub(super) fn adt_enum_ty<'tcx>(
         .map_err(|err| format!("failed to compute enum layout for {t:?}: {err}"))?;
     let n = adt.variants().len();
     let uninhabited_enum = layout.is_uninhabited();
+    if uninhabited_enum && adt.has_dtor(tcx) {
+        return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
+    }
     let all_fieldless = adt.variants().iter().all(|v| v.fields.is_empty());
     let int_tag = |prim: Primitive| -> Result<IntTy> {
         match prim {
@@ -2611,9 +2629,10 @@ pub(super) fn struct_ty_with_args<'tcx>(
     visiting: &mut Vec<RecVisit>,
 ) -> Result<ir::Ty> {
     let typing_env = TypingEnv::fully_monomorphized();
-    if adt.has_dtor(tcx) {
-        return Err(format!("structs with a Drop impl are unsupported: {t:?}"));
-    }
+    // A `Drop` impl does not change a struct's layout or values; it matters
+    // only where a value is dropped (`drops::elaborate_drop` handles user
+    // `Drop::drop` impls under `-Cpanic=abort` and refuses them under
+    // `-Cpanic=unwind`).
     if t.has_unsafe_fields()
         || (current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3
             && !t.is_freeze(tcx, typing_env))
@@ -2738,6 +2757,108 @@ pub(super) fn struct_ty_with_args<'tcx>(
     }
     .map_err(|reason| format!("{reason}: {t:?}"))?;
     Ok(ir::Ty::Struct(sty))
+}
+
+/// Lower authenticated sysroot `core::cell::{BorrowRef, BorrowRefMut, Ref,`
+/// `RefMut}` under `AliasingMode::TreeBorrowsV3` into a layout-verified
+/// `MirTy.struct_` (`StructTy::try_new_synthetic_ptr_or_ref`), checking every
+/// field's layout against `tcx.layout_of`.
+fn sysroot_cell_ref_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
+    let typing_env = TypingEnv::fully_monomorphized();
+    let Some(path) = core_def_path(tcx, adt.did()) else {
+        return Err(format!("non-sysroot cell ref type is unsupported: {t:?}"));
+    };
+    let is_borrow_guard = matches!(path.as_str(), "core::cell::BorrowRef" | "core::cell::BorrowRefMut");
+    if is_borrow_guard {
+        if args.len() != 1 || args[0].as_region().is_none() {
+            return Err(format!("unexpected BorrowRef generic args: {t:?}"));
+        }
+    } else if args.len() != 2 || args[0].as_region().is_none() || args[1].as_type().is_none() {
+        return Err(format!("unexpected Ref/RefMut generic args: {t:?}"));
+    }
+    if t.has_unsafe_fields() || !t.is_unpin(tcx, typing_env) {
+        return Err(format!("unsupported cell ref attributes/markers: {t:?}"));
+    }
+    let layout = tcx
+        .layout_of(typing_env.as_query_input(t))
+        .map_err(|err| format!("failed to compute layout for {t:?}: {err}"))?;
+    if layout.is_uninhabited() || layout.is_unsized() {
+        return Err(format!("uninhabited or unsized cell ref type is unsupported: {t:?}"));
+    }
+    if !matches!(layout.variants, Variants::Single { index } if index.as_usize() == 0) {
+        return Err(format!("unexpected cell ref variant layout: {t:?}"));
+    }
+    let FieldsShape::Arbitrary { offsets, .. } = &layout.fields else {
+        return Err(format!("unexpected cell ref field layout: {t:?}"));
+    };
+    let variant = adt.non_enum_variant();
+    if offsets.len() != variant.fields.len() {
+        return Err(format!("cell ref layout field count disagrees with {t:?}"));
+    }
+    let mut fields = Vec::with_capacity(offsets.len());
+    let mut field_offsets = Vec::with_capacity(offsets.len());
+    for (index, field) in variant.fields.iter_enumerated() {
+        let field_raw = tcx
+            .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+            .map_err(|_| format!("unnormalizable field {index:?} in {t:?}"))?;
+        let field_layout = tcx
+            .layout_of(typing_env.as_query_input(field_raw))
+            .map_err(|err| format!("failed to compute layout for {field_raw:?}: {err}"))?;
+        let field_ty = if !is_borrow_guard
+            && let Some(nn_res) = super::calls::top_level_non_null_ty(tcx, field_raw)
+        {
+            nn_res?
+        } else if !is_borrow_guard
+            && matches!(field_raw.kind(), ty::Adt(fadt, _) if fadt.is_phantom_data())
+        {
+            if !field_layout.is_zst() || field_layout.align.abi.bytes() != 1 {
+                return Err(format!("unexpected PhantomData layout in {t:?}"));
+            }
+            ir::Ty::Unit
+        } else {
+            ty_in(tcx, field_raw, visiting)?
+        };
+        if !field_ty.rec_ty_wf(None) {
+            return Err(format!("recursive occurrence inside {t:?} is unsupported"));
+        }
+        let (field_size, field_align_log2) = field_ty
+            .v2_layout()
+            .ok_or_else(|| format!("cell ref field {index:?} in {t:?} lacks layout"))?;
+        if field_layout.size.bytes() != field_size as u64
+            || field_layout.align.abi.bytes().trailing_zeros() != field_align_log2
+        {
+            return Err(format!(
+                "cell ref field {index:?} model layout disagrees with rustc in {t:?}"
+            ));
+        }
+        let offset = usize::try_from(offsets[index].bytes())
+            .map_err(|_| format!("cell ref field offset overflows usize in {t:?}"))?;
+        fields.push(field_ty);
+        field_offsets.push(offset);
+    }
+    let size = usize::try_from(layout.size.bytes())
+        .map_err(|_| format!("cell ref size overflows usize in {t:?}"))?;
+    let align_log2 = layout.align.abi.bytes().trailing_zeros();
+    let key = std_adt_key(tcx.erase_and_anonymize_regions(t));
+    let sty = ir::StructTy::try_new_synthetic_ptr_or_ref(
+        key,
+        size,
+        align_log2,
+        field_offsets,
+        fields,
+    )
+    .map_err(|reason| format!("{reason}: {t:?}"))?;
+    let struct_ty = ir::Ty::Struct(sty);
+    if !struct_ty.is_ptr_or_ref_struct_v2() {
+        return Err(format!("cell ref type {t:?} is outside Profile v3 struct fragment"));
+    }
+    Ok(struct_ty)
 }
 
 pub use crate::mir_shared::{enum_id, struct_id};

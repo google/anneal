@@ -28,18 +28,20 @@ anchor = '''
         }'''
 replacement = "        let _ = &body.basic_blocks;"
 negative_source = """
-pub struct Guard;
+pub union Guard {
+    _x: u8,
+}
 impl Drop for Guard {
     fn drop(&mut self) {}
 }
 pub fn callee() {}
 pub fn selected() {
-    let _guard = Guard;
+    let _guard = Guard { _x: 0 };
     callee();
 }
 """
 expected_baseline_diagnostic = "cleanup block bb"
-expected_fallback_diagnostic = "structs with a Drop impl are unsupported: Guard"
+expected_fallback_diagnostic = "with a Drop impl are unsupported: Guard"
 allow_downstream_fallback = true
 
 [[guards]]

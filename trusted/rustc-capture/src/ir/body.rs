@@ -463,6 +463,12 @@ pub struct Body {
     /// `capture.json` when empty so Profile v1/v2 captures stay byte-identical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) tb_local_facts: Vec<(usize, TbLocalFacts)>,
+    /// Per-struct-field Tree Borrows facts keyed by `(struct_id, field_idx)`,
+    /// populated only under `AliasingMode::TreeBorrowsV3` for structs carrying
+    /// a direct reference or `Box` field to a `!Freeze` pointee (such as
+    /// `core::cell::BorrowRef`). Omitted from `capture.json` when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) tb_struct_field_facts: Vec<((u32, usize), TbLocalFacts)>,
 }
 
 impl Body {
@@ -617,6 +623,7 @@ impl Body {
             callees: BTreeSet::new(),
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
+            tb_struct_field_facts: Vec::new(),
         })
     }
     #[cfg(test)]
@@ -3399,6 +3406,7 @@ impl Body {
             callees,
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
+            tb_struct_field_facts: Vec::new(),
         })
     }
 
@@ -3434,6 +3442,34 @@ impl Body {
 
     pub fn tb_local_facts(&self) -> &[(usize, TbLocalFacts)] {
         &self.tb_local_facts
+    }
+
+    pub fn with_tb_struct_field_facts(
+        mut self,
+        facts: Vec<((u32, usize), TbLocalFacts)>,
+    ) -> Result<Self, String> {
+        if facts.is_empty() {
+            self.tb_struct_field_facts = facts;
+            return Ok(self);
+        }
+        if self.aliasing_mode != AliasingMode::TreeBorrowsV3 {
+            return Err(
+                "TbProgramMeta struct field facts are only valid under AliasingMode::TreeBorrowsV3"
+                    .into(),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for (key, _) in &facts {
+            if !seen.insert(*key) {
+                return Err(format!("duplicate TbLocalFacts entry for struct field {key:?}"));
+            }
+        }
+        self.tb_struct_field_facts = facts;
+        Ok(self)
+    }
+
+    pub fn tb_struct_field_facts(&self) -> &[((u32, usize), TbLocalFacts)] {
+        &self.tb_struct_field_facts
     }
 
     pub fn arg_count(&self) -> usize {

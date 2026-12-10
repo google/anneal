@@ -333,11 +333,11 @@ fn refuses_unmodeled_generic_local_adts() {
             "enum instantiations with non-concrete arguments are unsupported",
         ),
         (
-            "fieldless-enum-drop",
+            "empty-generic-enum-drop",
             "--select=selected",
-            "pub enum Flag<const N: usize> { A, B }\n\
-             impl<const N: usize> Drop for Flag<N> { fn drop(&mut self) {} }\n\
-             pub fn selected(f: &Flag<1>) -> u8 { match f { Flag::A => 1, Flag::B => 0 } }\n",
+            "pub enum EmptyFlag<const N: usize> {}\n\
+             impl<const N: usize> Drop for EmptyFlag<N> { fn drop(&mut self) {} }\n\
+             pub fn selected(f: EmptyFlag<1>) -> ! { match f {} }\n",
             "enums with a Drop impl are unsupported",
         ),
         (
@@ -357,18 +357,12 @@ fn refuses_unmodeled_generic_local_adts() {
             "enum identity collision",
         ),
         (
-            "enum-drop",
+            "box-struct-drop",
             "--select=selected",
-            "pub enum D<T> { A(T), N }\nimpl<T> Drop for D<T> { fn drop(&mut self) {} }\n\
-             pub fn selected(d: &D<u8>) -> u8 { match d { D::A(x) => *x, D::N => 0 } }\n",
-            "enums with a Drop impl are unsupported",
-        ),
-        (
-            "struct-drop",
-            "--select=selected",
-            "pub struct W<T>(pub T);\nimpl<T> Drop for W<T> { fn drop(&mut self) {} }\n\
-             pub fn selected(w: &W<u8>) -> u8 { w.0 }\n",
-            "structs with a Drop impl are unsupported",
+            "extern crate alloc;\n\
+             pub struct W<T>(pub T);\nimpl<T> Drop for W<T> { fn drop(&mut self) {} }\n\
+             pub fn selected(_b: alloc::boxed::Box<W<u8>>) {}\n",
+            "Drop of Vec/Box with user Drop impl",
         ),
         (
             "recursive",

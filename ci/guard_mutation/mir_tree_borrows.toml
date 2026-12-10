@@ -176,7 +176,7 @@ description = "evalTerminatorTb root return retags returned references/boxes und
 anchor = """
               match tbReborrowVal st2 Option.none .default_ false retTy retVal
                   retTag (lookupLocalFacts 0 tmeta.localFacts)
-                  (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables with
+                  (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables tmeta.structFieldFacts with
               | .error k => .fault k
               | .ok _ =>"""
 replacement = """

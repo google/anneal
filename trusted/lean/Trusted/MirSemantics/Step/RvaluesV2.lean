@@ -2593,12 +2593,13 @@ for reference- or `Box`-bearing aggregate rvalues (matching Miri
 `!tyHasRefV2 ty`. -/
 noncomputable def tbValidateAndRetagAggregate (st : StateTb) (ty : MirTy)
     (val : Val) (tval : TbTagVal) (facts : MiriTypeFacts) (ptSizeOpt : Option Nat)
-    (vtables : List VTableDesc := []) :
+    (vtables : List VTableDesc := [])
+    (sff : List ((Nat × Nat) × MiriTypeFacts) := []) :
     Except FaultKind (TbTagVal × StateTb) :=
   if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok (tval, st)
-  else match refsValidInMemTb st.mem ty val facts ptSizeOpt vtables with
+  else match refsValidInMemTb st.mem ty val facts ptSizeOpt vtables sff with
     | .error k => .error k
-    | .ok () => match tbReborrowVal st Option.none .default_ false ty val tval facts ptSizeOpt vtables with
+    | .ok () => match tbReborrowVal st Option.none .default_ false ty val tval facts ptSizeOpt vtables sff with
       | .error k => .error k | .ok (st', tv') => .ok (tv', st')
 
 /-- Evaluate an IEEE 754 binary comparison on same-width `MirTy.float` operands
@@ -2699,7 +2700,7 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
     | Option.some id => lookupPointeeSize id tmeta.pointeeSizes | Option.none => Option.none
   let evalAggOps (ops : List Operand) := evalArgOperandsTb bodyLocals locals lTags st ops
   let finishAgg (st1 : StateTb) (resVal : Val) (tv : TbTagVal) (ls : List LocalSlot) (ts : List TbTagVal) :=
-    andThen (tbValidateAndRetagAggregate st1 dstTy resVal tv dstFacts dstPtSizeOpt vtables) fun (tv', st2) =>
+    andThen (tbValidateAndRetagAggregate st1 dstTy resVal tv dstFacts dstPtSizeOpt vtables tmeta.structFieldFacts) fun (tv', st2) =>
       .ok (resVal, tv', ls, ts, st2)
   let evalUsizeOp (ls : List LocalSlot) (ts : List TbTagVal) (s : StateTb) (op : Operand) :
       Except FaultKind (UInt64 × List LocalSlot × List TbTagVal × StateTb) :=
@@ -2720,9 +2721,9 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
     let doRetag := match rv with | .useRetag _ => tmeta.retagSafeUse | _ => false
     andThen (evalSomeOp opnd) fun (srcTy, v, tval, locals1, lTags1, st1) =>
       if !MirTy.beq srcTy dstTy then .error .unsupported
-      else andThen (refsValidInMemTb st1.mem srcTy v dstFacts dstPtSizeOpt vtables) fun () =>
+      else andThen (refsValidInMemTb st1.mem srcTy v dstFacts dstPtSizeOpt vtables tmeta.structFieldFacts) fun () =>
         if !doRetag then .ok (v, tval, locals1, lTags1, st1)
-        else andThen (tbReborrowVal st1 Option.none .default_ false dstTy v tval dstFacts dstPtSizeOpt vtables)
+        else andThen (tbReborrowVal st1 Option.none .default_ false dstTy v tval dstFacts dstPtSizeOpt vtables tmeta.structFieldFacts)
           fun (st2, tval') => .ok (v, tval', locals1, lTags1, st2)
   | .binaryOp .offset lhs rhs =>
     andThen (evalSomeOp lhs) fun res => match res with

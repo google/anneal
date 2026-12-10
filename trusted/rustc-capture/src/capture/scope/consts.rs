@@ -33,8 +33,10 @@ use crate::{extract, ir, tripwires};
 /// immutable value data (scalars, `Ordering`, tuples, arrays, local plain
 /// structs, non-`usize` pure-value `core::ops::{Range, RangeTo, RangeFrom}<I>`
 /// lowered to synthetic structs, or local/`core::result::Result` enums without
-/// `Drop`, `UnsafeCell`, unsafe fields, heap handles, or unmodeled
-/// representations/attributes).
+/// `UnsafeCell`, unsafe fields, heap handles, or unmodeled
+/// representations/attributes). A `Drop` impl does not affect compile-time
+/// constant value representation; any runtime drop is checked on the using
+/// body's MIR `Drop` terminator.
 pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
     tcx: TyCtxt<'tcx>,
     ty: ty::Ty<'tcx>,
@@ -74,9 +76,6 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
                         && extract::core_def_path(tcx, adt.did()).as_deref()
                             == Some("core::result::Result"))) =>
         {
-            if adt.has_dtor(tcx) {
-                return Err(format!("{context}: Drop enum constant type {ty:?} is unsupported"));
-            }
             let typing_env = TypingEnv::fully_monomorphized();
             if ty.has_unsafe_fields() || !ty.is_freeze(tcx, typing_env) {
                 return Err(format!(
@@ -137,9 +136,6 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
                             Some(extract::CoreRange::Full)
                         ))) =>
         {
-            if adt.has_dtor(tcx) {
-                return Err(format!("{context}: Drop struct constant type {ty:?} is unsupported"));
-            }
             if ty.has_unsafe_fields() || !ty.is_freeze(tcx, TypingEnv::fully_monomorphized()) {
                 return Err(format!(
                     "{context}: interior-mutable or unsafe-field constant type {ty:?} is unsupported"

@@ -145,8 +145,9 @@ pub(crate) fn verifies_profile_v2_vec_and_box_contracts_and_rejects_missing_cap_
 /// buffer with `with_capacity(1)`, pushes into it, and drops it, so it returns
 /// `1` with the caller's memory unchanged (the dropped buffer is freed and no
 /// longer caller-visible). Negative cases reject a spec claiming the buffer
-/// stays live after the drop, and capture refuses dropping a struct with a
-/// user `Drop` impl (only compiler drop glue is modeled).
+/// stays live after the drop, and capture refuses dropping a `Vec` whose
+/// element type has a user `Drop` impl (`Vec` drop glue does not run
+/// per-element user `Drop::drop`).
 pub(crate) fn verifies_profile_v2_vec_drop_glue_and_rejects_live_buffer() {
     let dir = TempDir::new().unwrap();
     let rust_dir = dir.path().join("rust");
@@ -190,13 +191,14 @@ pub(crate) fn verifies_profile_v2_vec_drop_glue_and_rejects_live_buffer() {
     run_request(dir.path(), "drop-glue-live-buffer", &request).expect_proof_failed();
     fs::write(lean_dir.join("Spec.lean"), DROP_GLUE_SPEC).unwrap();
 
-    // Negative 2: dropping a struct with a user `Drop` impl is refused in
-    // capture (only compiler drop glue is modeled).
+    // Negative 2: dropping a `Vec` whose element type has a user `Drop` impl
+    // is refused in capture (`Vec` drop glue does not run per-element user
+    // `Drop::drop`).
     fs::write(
         rust_dir.join("lib.rs"),
-        "pub struct S { pub v: Vec<u8> }\n\
+        "pub struct S(pub u8);\n\
          impl Drop for S { fn drop(&mut self) {} }\n\
-         pub fn drop_s(_s: S) -> usize {\n    0\n}\n",
+         pub fn drop_vec_s(_v: Vec<S>) -> usize {\n    0\n}\n",
     )
     .unwrap();
     run_request(dir.path(), "drop-glue-drop-impl-refused", &request)

@@ -500,28 +500,40 @@ fn over_aligned_enums_capture_as_adt_enum_with_exact_layout_and_drop_fails_close
     assert_eq!(ty["kind"], "enum", "{ty}");
     assert_eq!(ty["tag_repr"]["width"], "i8", "{ty}");
 
-    // Overaligned enums with a custom `Drop` impl remain refused fail-closed.
-    for (name, bad_src) in [
-        (
-            "drop-overaligned-fieldless",
-            "#[repr(u8, align(4))]\npub enum DropA4 { X = 0, Y = 1 }\n\
-             impl Drop for DropA4 { fn drop(&mut self) {} }\n\
-             pub fn selected(x: DropA4) -> u8 { match x { DropA4::X => 0, DropA4::Y => 1 } }\n",
-        ),
-        (
-            "drop-overaligned-empty",
-            "pub enum Empty {}\n\
-             #[repr(align(16))]\npub struct Align16Zst;\n\
-             pub enum DropEmpty { A(Align16Zst, Empty) }\n\
-             impl Drop for DropEmpty { fn drop(&mut self) {} }\n\
-             pub fn selected(x: DropEmpty) -> u8 { match x { DropEmpty::A(_, ref e) => match *e {} } }\n",
-        ),
-    ] {
-        let fixture = Capture::new(bad_src.as_bytes());
-        let output = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert_eq!(status(&output)["status"], "unsupported", "{name}: {output:?}");
-        assert_refused(name, &fixture, &output, "enums with a Drop impl are unsupported");
-    }
+    // Inhabited overaligned enums with a custom `Drop` impl are admitted under
+    // `--panic=abort` (and refused under `-Cpanic=unwind`), while uninhabited
+    // enums with a custom `Drop` impl stay refused fail-closed.
+    let drop_a4_src = b"#[repr(u8, align(4))]\npub enum DropA4 { X = 0, Y = 1 }\n\
+        impl Drop for DropA4 { fn drop(&mut self) {} }\n\
+        pub fn selected(x: DropA4) -> u8 { match x { DropA4::X => 0, DropA4::Y => 1 } }\n";
+    let drop_a4_abort = Capture::new(drop_a4_src);
+    let out_abort = drop_a4_abort.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(out_abort.status.success(), "drop-overaligned-fieldless abort: {out_abort:?}");
+    let drop_a4_unwind = Capture::new(drop_a4_src);
+    let out_unwind = drop_a4_unwind.selected_command().output().unwrap();
+    assert_eq!(status(&out_unwind)["status"], "unsupported", "{out_unwind:?}");
+    assert_refused(
+        "drop-overaligned-fieldless-unwind",
+        &drop_a4_unwind,
+        &out_unwind,
+        "cleanup block",
+    );
+
+    let bad_empty = Capture::new(
+        b"pub enum Empty {}\n\
+          #[repr(align(16))]\npub struct Align16Zst;\n\
+          pub enum DropEmpty { A(Align16Zst, Empty) }\n\
+          impl Drop for DropEmpty { fn drop(&mut self) {} }\n\
+          pub fn selected(x: DropEmpty) -> u8 { match x { DropEmpty::A(_, ref e) => match *e {} } }\n",
+    );
+    let out_empty = bad_empty.selected_command().arg("--panic=abort").output().unwrap();
+    assert_eq!(status(&out_empty)["status"], "unsupported", "{out_empty:?}");
+    assert_refused(
+        "drop-overaligned-empty",
+        &bad_empty,
+        &out_empty,
+        "enums with a Drop impl are unsupported",
+    );
 }
 
 /// A payload enum whose fields are shared references or heap-free owned

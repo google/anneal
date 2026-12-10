@@ -662,17 +662,22 @@ fn profile_v2_captures_no_drop_glue_drop_terminators_in_instantiations() {
     assert!(lean_vec.contains("1 Trusted.MirAst.UnwindAction.unreachable)"), "{lean_vec}");
     assert!(!lean_vec.contains("Trusted.MirAst.UnwindAction.continue_"), "{lean_vec}");
 
-    // A body that drops a value with a custom `Drop` impl is refused.
+    // A body that drops a `Box` whose pointee has a custom `Drop` impl is
+    // refused fail-closed (`Vec`/`Box` drop glue cannot invoke user `Drop`).
     let bad = Capture::new(
-        b"pub struct Guard(pub u8);\n\
+        b"extern crate alloc;\n\
+          pub struct Guard(pub u8);\n\
           impl Drop for Guard { fn drop(&mut self) {} }\n\
-          pub fn selected(g: Guard) -> u8 { g.0 }\n",
+          pub fn selected(_b: alloc::boxed::Box<Guard>) {}\n",
     );
     let out = bad.selected_command().arg("--panic=abort").output().unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let failure = status(&out);
     assert_eq!(failure["status"], "unsupported", "{failure}");
-    assert!(failure.to_string().contains("structs with a Drop impl"), "{failure}");
+    assert!(
+        failure.to_string().contains("Drop of Vec/Box with user Drop impl"),
+        "{failure}"
+    );
     bad.assert_no_capture_artifacts();
 }
 
@@ -985,36 +990,58 @@ fn profile_v2_captures_struct_partial_moves() {
     assert!(lean.contains(needle), "missing {needle}:\n{lean}");
 }
 
-/// Drop glue the model does not run is refused: a `Drop` impl on a type that
-/// the type fragment otherwise admits (a fieldless enum), alone or in a
-/// tuple, or on a struct owning a `Vec`.
+/// Drop glue the model does not run is refused fail-closed: `Box`/`Vec`
+/// carrying user `Drop` or drop-bearing `ManuallyDrop` payloads, zero-variant
+/// `Drop` enums, and user `Drop` under `-Cpanic=unwind`.
 #[test]
 fn profile_v2_refuses_unmodeled_drop_glue() {
-    for (name, source, needle) in [
+    for (name, source, extra_args, needle) in [
         (
-            "enum-drop-impl",
-            "pub enum E { A }\n\
-             impl Drop for E { fn drop(&mut self) {} }\n\
-             pub fn selected(_e: E) {}\n",
-            "Drop of a type with a Drop impl",
+            "box-user-drop",
+            "extern crate alloc;\n\
+             pub struct G(pub u8);\n\
+             impl Drop for G { fn drop(&mut self) {} }\n\
+             pub fn selected(_b: alloc::boxed::Box<G>) {}\n",
+            &["--panic=abort"][..],
+            "Drop of Vec/Box with user Drop impl",
         ),
         (
-            "tuple-enum-drop-impl",
-            "pub enum E { A }\n\
-             impl Drop for E { fn drop(&mut self) {} }\n\
-             pub fn selected(t: (E, u8)) -> u8 { t.1 }\n",
-            "Drop of a type with a Drop impl",
+            "vec-user-drop",
+            "extern crate alloc;\n\
+             pub struct G(pub u8);\n\
+             impl Drop for G { fn drop(&mut self) {} }\n\
+             pub fn selected(_v: alloc::vec::Vec<G>) {}\n",
+            &["--panic=abort"][..],
+            "Drop of Vec/Box with user Drop impl",
         ),
         (
-            "heap-struct-drop-impl",
-            "pub struct S { pub v: Vec<u8> }\n\
-             impl Drop for S { fn drop(&mut self) {} }\n\
-             pub fn selected(_s: S) {}\n",
-            "structs with a Drop impl are unsupported",
+            "vec-manually-drop-box",
+            "extern crate alloc;\n\
+             pub fn selected(_v: alloc::vec::Vec<core::mem::ManuallyDrop<alloc::boxed::Box<u8>>>) {}\n",
+            &["--panic=abort"][..],
+            "Drop of Vec/Box with user Drop impl or ManuallyDrop payload",
+        ),
+        (
+            "zero-variant-drop-enum",
+            "pub enum Empty {}\n\
+             impl Drop for Empty { fn drop(&mut self) {} }\n\
+             pub fn selected(e: Empty) -> ! { match e {} }\n",
+            &["--panic=abort"][..],
+            "enums with a Drop impl are unsupported",
+        ),
+        (
+            "user-drop-under-panic-unwind",
+            "pub struct G(pub u8);\n\
+             impl Drop for G { fn drop(&mut self) {} }\n\
+             pub fn selected(_g: G) {}\n",
+            &[][..],
+            "cleanup block",
         ),
     ] {
         let fixture = Capture::new(source.as_bytes());
-        let output = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        let mut cmd = fixture.selected_command();
+        cmd.args(extra_args);
+        let output = cmd.output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
         let failure = status(&output);
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
@@ -1447,16 +1474,17 @@ fn panic_abort_elides_dead_cleanup_blocks_for_rust_abi_and_fails_closed_otherwis
             "marker-only trait objects without a principal trait are unsupported",
         ),
         (
-            "custom-drop-impl-under-abort",
-            &b"pub struct Guard(pub u32);\n\
+            "box-custom-drop-impl-under-abort",
+            &b"extern crate alloc;\n\
+               pub struct Guard(pub u32);\n\
                impl Drop for Guard { fn drop(&mut self) {} }\n\
                unsafe extern \"C-unwind\" { fn foreign_may_unwind() -> !; }\n\
                pub fn selected(flag: bool, x: u32) -> u32 {\n\
-                   let _g = Guard(x);\n\
+                   let _g = alloc::boxed::Box::new(Guard(x));\n\
                    if flag { unsafe { foreign_may_unwind() } }\n\
                    x\n\
                }\n"[..],
-            "structs with a Drop impl are unsupported",
+            "Drop of Vec/Box with user Drop impl",
         ),
     ] {
         let bad = Capture::new(bad_src);
@@ -1598,35 +1626,31 @@ fn no_drop_glue_drop_elides_to_goto_and_refuses_drop_manually_drop_and_wrappers(
         );
     }
 
-    // Negative cases: custom `Drop`, drop-bearing `ManuallyDrop` inside a live
-    // composite drop, `ManuallyDrop::drop`, `PhantomData`, `Wrapping`,
+    // Negative cases: `Box`/`Vec` carrying user `Drop` or drop-bearing
+    // `ManuallyDrop` payloads, `ManuallyDrop::drop`, `PhantomData`, `Wrapping`,
     // `Saturating`, and `async fn` / coroutines stay strictly refused.
     for (name, bad_src, inst_opt, expected_needle) in [
         (
-            "custom-drop-generic",
-            &b"pub struct Guard(pub u8);\n\
+            "box-custom-drop-generic",
+            &b"extern crate alloc;\n\
+               pub struct Inner(pub u8);\n\
+               impl Drop for Inner { fn drop(&mut self) {} }\n\
+               pub struct Guard(pub Inner);\n\
                impl Drop for Guard { fn drop(&mut self) {} }\n\
+               pub struct BoxGuard(pub alloc::boxed::Box<Guard>);\n\
                pub fn drop_val<T>(_x: T) {}\n"[..],
-            Some(r#"{"path":"drop_val","args":["Guard"]}"#),
-            "structs with a Drop impl are unsupported",
+            Some(r#"{"path":"drop_val","args":["BoxGuard"]}"#),
+            "Drop of Vec/Box with user Drop impl",
         ),
         (
-            "manually-drop-custom-drop-payload",
-            &b"pub struct Guard(pub u8);\n\
-               impl Drop for Guard { fn drop(&mut self) {} }\n\
-               pub fn drop_val<T>(_x: T) {}\n"[..],
-            Some(r#"{"path":"drop_val","args":["core::mem::ManuallyDrop<Guard>"]}"#),
-            "structs with a Drop impl are unsupported",
-        ),
-        (
-            "manually-drop-live-composite-drop",
+            "vec-manually-drop-live-drop",
             &b"extern crate alloc;\n\
                use alloc::boxed::Box;\n\
+               use alloc::vec::Vec;\n\
                use core::mem::ManuallyDrop;\n\
-               pub struct WrapMd(pub Box<u8>, pub ManuallyDrop<Box<u8>>);\n\
-               pub fn selected(_w: WrapMd) {}\n"[..],
+               pub fn selected(_v: Vec<ManuallyDrop<Box<u8>>>) {}\n"[..],
             None,
-            "ManuallyDrop",
+            "Drop of Vec/Box with user Drop impl or ManuallyDrop payload",
         ),
         (
             "manually-drop-explicit-drop-call",
@@ -1896,4 +1920,120 @@ pub fn call_unsafe_helper(x: u32) -> u32 {
     assert!(lean.contains("mirProfileVersion := 2"), "{lean}");
     assert!(lean.contains("isUnsafe := true"), "{lean}");
     assert!(lean.contains("TerminatorKind.call\n"), "{lean}");
+}
+
+/// Under `--panic=abort`, recursive/field user `Drop::drop` glue (structs,
+/// tuples, arrays, enums, `Option`, composite `ManuallyDrop` beside live
+/// siblings, and `core::mem::drop`) plus sysroot `core::cell::Ref`/`RefMut`
+/// drops under `--experimental-tree-borrows` elaborate and compile cleanly in
+/// Lean.
+#[test]
+fn captures_elaborated_user_drops_composite_manually_drop_and_cell_ref_under_abort() {
+    let source = br#"
+extern crate alloc;
+use alloc::boxed::Box;
+use core::mem::ManuallyDrop;
+
+pub struct Leaf {
+    pub tag: u32,
+}
+impl Drop for Leaf {
+    fn drop(&mut self) {
+        self.tag = self.tag.wrapping_add(1);
+    }
+}
+
+pub struct Outer {
+    pub first: Leaf,
+    pub skipped: ManuallyDrop<Box<u8>>,
+    pub live_box: Box<u8>,
+}
+impl Drop for Outer {
+    fn drop(&mut self) {
+        self.first.tag = self.first.tag.wrapping_mul(2);
+    }
+}
+
+pub enum Choice {
+    Empty,
+    One(Leaf),
+}
+impl Drop for Choice {
+    fn drop(&mut self) {
+        if let Choice::One(l) = self {
+            l.tag = l.tag.wrapping_add(7);
+        }
+    }
+}
+
+pub fn drop_struct_and_mem_drop(x: u32) -> u32 {
+    let o = Outer {
+        first: Leaf { tag: x },
+        skipped: ManuallyDrop::new(Box::new(1)),
+        live_box: Box::new(2),
+    };
+    core::mem::drop(o);
+    x
+}
+
+pub fn drop_tuple_array_option_enum(x: u32, flag: bool) -> u32 {
+    let _tup = (Leaf { tag: x }, 42u8);
+    let _arr = [Leaf { tag: 1 }, Leaf { tag: 2 }];
+    let _opt = if flag { Some(Leaf { tag: 4 }) } else { None };
+    let _ch = if flag { Choice::One(Leaf { tag: 5 }) } else { Choice::Empty };
+    x
+}
+"#;
+    let cap = Capture::new(source);
+    let out = cap
+        .command()
+        .args([
+            "--panic=abort",
+            "--select=drop_struct_and_mem_drop",
+            "--select=drop_tuple_array_option_enum",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "elaborated user drops should capture cleanly:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = cap.lean_source();
+    assert!(lean.contains("TerminatorKind.call"), "{lean}");
+    compile_captured_lean_if_trusted_sources_present(&cap.output.join("Captured.lean"));
+
+    // Sysroot `core::cell::Ref` / `RefMut` drops under Tree Borrows + abort.
+    let cell_src = br#"
+use core::cell::{Ref, RefMut};
+
+pub fn drop_cell_ref<'a>(r: Ref<'a, [u8]>) {
+    core::mem::drop(r);
+}
+
+pub fn drop_cell_ref_mut<'a>(_r: RefMut<'a, [u8]>) {}
+"#;
+    let cell_cap = Capture::new(cell_src);
+    let cell_out = cell_cap
+        .command()
+        .args([
+            "--panic=abort",
+            "--experimental-tree-borrows",
+            "--select=drop_cell_ref",
+            "--select=drop_cell_ref_mut",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cell_out.status.success(),
+        "sysroot cell::Ref/RefMut drops should capture cleanly:\n{}\n{}",
+        stdout(&cell_out),
+        stderr(&cell_out)
+    );
+    let cell_lean = cell_cap.lean_source();
+    assert!(cell_lean.contains("CoreCallOp.cellGet"), "{cell_lean}");
+    assert!(cell_lean.contains("CoreCallOp.cellReplace"), "{cell_lean}");
+    assert!(cell_lean.contains("structFieldFacts"), "{cell_lean}");
+    compile_captured_lean_if_trusted_sources_present(&cell_cap.output.join("Captured.lean"));
 }

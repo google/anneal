@@ -132,6 +132,7 @@ pub(crate) struct ExtractedBody<'tcx> {
     ffi_export: Option<crate::ffi_exports::ExtractedFfiExport>,
     aliasing_mode: ir::AliasingMode,
     tb_local_facts: Vec<(usize, ir::TbLocalFacts)>,
+    tb_struct_field_facts: Vec<((u32, usize), ir::TbLocalFacts)>,
 }
 
 impl<'tcx> ExtractedBody<'tcx> {
@@ -285,7 +286,8 @@ impl<'tcx> ExtractedBody<'tcx> {
             self.aliasing_mode,
             vtables,
         )?
-        .with_tb_local_facts(self.tb_local_facts)?;
+        .with_tb_local_facts(self.tb_local_facts)?
+        .with_tb_struct_field_facts(self.tb_struct_field_facts)?;
         Ok((body, self.ffi_export))
     }
 }
@@ -441,6 +443,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         ffi_export: None,
         aliasing_mode,
         tb_local_facts: Vec::new(),
+        tb_struct_field_facts: Vec::new(),
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     let mut dyn_info = BodyDynInfo::default();
@@ -842,7 +845,7 @@ fn body_inner_in_mode<'tcx>(
         })
         .collect();
     ir::validate_local_tys_for_mode(&unpromotable_tys, &fake_meta_locals, aliasing_mode)?;
-    let mut closure_temps = closures::ClosureTemps::new(local_tys.len());
+    let mut closure_temps = closures::ClosureTemps::new(local_tys.len(), body.basic_blocks.len());
     let mut blocks = body
         .basic_blocks
         .iter_enumerated()
@@ -881,42 +884,46 @@ fn body_inner_in_mode<'tcx>(
                 &mut closure_temps,
             )
             .map_err(|error| format!("{id:?} terminator: {error}"))?;
-            // Untupled closure arguments are moved into their appended locals
-            // just before the call ([`closures::ClosureTemps`]).
+            // Untupled closure arguments and elaborated drop preludes are
+            // emitted before the lowered terminator (`ClosureTemps`).
             statements.extend(closure_temps.take_prelude());
-            if let RawTerminator::LocalCall { callee, .. }
-            | RawTerminator::LocalCallNe {
-                eq_callee: CalleeRef::Local(callee),
-                ..
-            }
-            | RawTerminator::LocalCallVia {
-                callee: CalleeRef::Local(callee),
-                ..
-            } = &terminator
-                && seen_callees.insert(callee.local_def_index.as_u32())
-            {
-                local_callees.push(*callee);
-                // A `CallNe` or `CallVia` callee is reached through a sysroot
-                // method that `collect_block_callees` does not see through,
-                // so record its identity here too: sharding orders bodies
-                // and computes callee shards from `callees`. An
-                // uninstantiated callee's identity is `item_identity`, as
-                // for a `Body`; monomorphic `CalleeRef::Instance` targets
-                // are recorded from `instances` below.
-                callees.insert(item_identity(tcx, callee.to_def_id()));
-            }
             Ok((statements, terminator))
         })
         .collect::<Result<Vec<_>>>()?;
-    local_tys.extend(closure_temps.into_tys());
+    let (extra_tys, extra_raw_tys, extra_blocks) = closure_temps.into_parts();
+    blocks.extend(extra_blocks);
+    for (_, term) in &blocks {
+        if let RawTerminator::LocalCall { callee, .. }
+        | RawTerminator::LocalCallNe {
+            eq_callee: CalleeRef::Local(callee),
+            ..
+        }
+        | RawTerminator::LocalCallVia {
+            callee: CalleeRef::Local(callee),
+            ..
+        } = term
+            && seen_callees.insert(callee.local_def_index.as_u32())
+        {
+            local_callees.push(*callee);
+            // A `CallNe`, `CallVia`, or synthesized user `Drop::drop` callee is
+            // reached through a path that `collect_block_callees` does not see,
+            // so record its identity here too: sharding orders bodies and
+            // computes callee shards from `callees`. An uninstantiated callee's
+            // identity is `item_identity`, as for a `Body`; monomorphic
+            // `CalleeRef::Instance` targets come from `instances` below.
+            callees.insert(item_identity(tcx, callee.to_def_id()));
+        }
+    }
+    local_tys.extend(extra_tys);
     promote_box_as_ref(body.arg_count, &mut local_tys, &mut blocks);
-    let tb_local_facts = tb_meta::extract_body_tb_local_facts(
+    let (tb_local_facts, tb_struct_field_facts) = tb_meta::extract_body_tb_local_facts(
         tcx,
         typing_env,
         body,
         &panic_erasure.erased_locals,
         &panic_erasure.never_locals,
         &local_tys,
+        &extra_raw_tys,
         aliasing_mode,
     )?;
     // fn_sig lowers ordinary declarations with "sig.header.safety()";
@@ -967,6 +974,7 @@ fn body_inner_in_mode<'tcx>(
         ffi_export,
         aliasing_mode,
         tb_local_facts,
+        tb_struct_field_facts,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body

@@ -259,7 +259,22 @@ fn whole_crate_admits_safe_traits_impls_consts_and_refuses_unsafe_or_extern_obli
         stderr(&sc_out)
     );
 
-    // Generic, `Drop`, and unmodeled-field structs stay refused.
+    // A non-generic struct with a `Drop` impl captures cleanly under
+    // `--scope=crate --panic=abort`.
+    let drop_struct_crate = b"\
+        pub struct G(pub u8);\n\
+        impl Drop for G { fn drop(&mut self) {} }\n\
+        pub fn ok() -> u8 { 0 }\n";
+    let ds_fixture = Capture::new(drop_struct_crate);
+    let ds_out = ds_fixture.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert!(
+        ds_out.status.success(),
+        "expected Drop struct crate to capture under --panic=abort:\n{}\n{}",
+        stdout(&ds_out),
+        stderr(&ds_out)
+    );
+
+    // Generic, recursive-ref, and interior-mutable structs stay refused.
     for (name, source, path) in [
         ("generic_struct", "pub struct W<T>(pub T);\npub fn ok() -> u8 { 0 }\n", "W"),
         (
@@ -268,10 +283,9 @@ fn whole_crate_admits_safe_traits_impls_consts_and_refuses_unsafe_or_extern_obli
             "L",
         ),
         (
-            "drop_struct",
-            "pub struct G(pub u8);\nimpl Drop for G { fn drop(&mut self) {} }\n\
-             pub fn ok() -> u8 { 0 }\n",
-            "G",
+            "unsafecell_struct",
+            "pub struct C(pub core::cell::UnsafeCell<u8>);\npub fn ok() -> u8 { 0 }\n",
+            "C",
         ),
     ] {
         let fixture = Capture::new(source.as_bytes());

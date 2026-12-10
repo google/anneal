@@ -92,7 +92,7 @@ pub(super) fn is_const_plain_data<'tcx>(
         }
         ty::Adt(adt, args) if classify::is_admitted_packed_simd_ty(tcx, t, adt, args) => true,
         ty::Adt(adt, args) if adt.did().is_local() && args.is_empty() => {
-            if adt.has_dtor(tcx) || visiting.contains(&adt.did()) {
+            if visiting.contains(&adt.did()) {
                 return false;
             }
             if adt.is_enum() {
@@ -159,9 +159,13 @@ fn const_ty_supported<'tcx>(tcx: TyCtxt<'tcx>, raw_ty: Ty<'tcx>) -> bool {
 // Unified drop-glue predicate returning `Some(needs_drop_v2)` iff supported.
 // When `live_drop` is false (the dropped root has `needs_drop == false` and
 // elides to `Goto`), sysroot `ManuallyDrop<T>` suppresses drop glue after
-// verifying `T` has no type blockers; inside a live composite drop
-// (`live_drop == true`), `ManuallyDrop<T>` is admitted only when `T` itself
-// has no drop glue.
+// verifying `T` has no type blockers. Inside a live drop (`live_drop == true`):
+// - Outside `Vec`/`Box` (`inside_heap == false`), `ManuallyDrop<T>` fields are
+//   skipped by elaborated drop glue, and crate-local user `Drop` impls on
+//   structs and inhabited enums are admitted under `-Cpanic=abort`.
+// - Inside `Vec`/`Box` (`inside_heap == true`), `Drop` impls and drop-bearing
+//   `ManuallyDrop<T>` remain refused fail-closed.
+#[allow(clippy::too_many_arguments)]
 fn check_drop_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     tenv: TypingEnv<'tcx>,
@@ -169,6 +173,8 @@ fn check_drop_ty<'tcx>(
     visiting: &mut Vec<DefId>,
     depth: u32,
     live_drop: bool,
+    inside_heap: bool,
+    panic_abort: bool,
 ) -> Option<bool> {
     if depth > MAX_WALK_DEPTH {
         return None;
@@ -179,13 +185,26 @@ fn check_drop_ty<'tcx>(
         ty::Float(f) if matches!(f.bit_width(), 32 | 64) => false,
         ty::FnDef(..) | ty::FnPtr(..) => false,
         ty::Ref(..) | ty::RawPtr(..) => false,
-        ty::Slice(e) => check_drop_ty(tcx, tenv, e, visiting, next, live_drop)?,
+        ty::Slice(e) => {
+            check_drop_ty(tcx, tenv, e, visiting, next, live_drop, inside_heap, panic_abort)?
+        }
         ty::Array(e, len) => {
-            check_drop_ty(tcx, tenv, e, visiting, next, live_drop)?
+            check_drop_ty(tcx, tenv, e, visiting, next, live_drop, inside_heap, panic_abort)?
                 && len.try_to_target_usize(tcx)? != 0
         }
         ty::Tuple(ts) => ts.iter().try_fold(false, |a, e| {
-            Some(a | check_drop_ty(tcx, tenv, e, visiting, next, live_drop)?)
+            Some(
+                a | check_drop_ty(
+                    tcx,
+                    tenv,
+                    e,
+                    visiting,
+                    next,
+                    live_drop,
+                    inside_heap,
+                    panic_abort,
+                )?,
+            )
         })?,
         ty::Adt(adt, args) => {
             if adt.is_manually_drop() {
@@ -199,8 +218,9 @@ fn check_drop_ty<'tcx>(
                 let inner = tcx
                     .try_normalize_erasing_regions(tenv, ty::Unnormalized::new(args[0].as_type()?))
                     .ok()?;
-                if live_drop {
-                    let inner_needs = check_drop_ty(tcx, tenv, inner, visiting, next, true)?;
+                if live_drop && inside_heap {
+                    let inner_needs =
+                        check_drop_ty(tcx, tenv, inner, visiting, next, true, true, panic_abort)?;
                     if inner.needs_drop(tcx, tenv) || inner_needs {
                         return None;
                     }
@@ -209,11 +229,44 @@ fn check_drop_ty<'tcx>(
             }
             if let Some(inner) = classify::is_box_ty(tcx, t).or_else(|| classify::is_vec_ty(tcx, t))
             {
-                let _ = check_drop_ty(tcx, tenv, inner, visiting, next, live_drop)?;
+                let _ =
+                    check_drop_ty(tcx, tenv, inner, visiting, next, live_drop, true, panic_abort)?;
                 return Some(true);
             }
             if args.len() == 1 && adt.is_enum() && classify::is_core_opt(tcx, adt.did()) {
-                return check_drop_ty(tcx, tenv, args[0].as_type()?, visiting, next, live_drop);
+                return check_drop_ty(
+                    tcx,
+                    tenv,
+                    args[0].as_type()?,
+                    visiting,
+                    next,
+                    live_drop,
+                    inside_heap,
+                    panic_abort,
+                );
+            }
+            if args.len() == 2 && adt.is_enum() && classify::is_core_result_or_cf(tcx, adt.did()) {
+                let a = check_drop_ty(
+                    tcx,
+                    tenv,
+                    args[0].as_type()?,
+                    visiting,
+                    next,
+                    live_drop,
+                    inside_heap,
+                    panic_abort,
+                )?;
+                let b = check_drop_ty(
+                    tcx,
+                    tenv,
+                    args[1].as_type()?,
+                    visiting,
+                    next,
+                    live_drop,
+                    inside_heap,
+                    panic_abort,
+                )?;
+                return Some(a | b);
             }
             if adt.is_struct() {
                 if let Some(rk) = classify::core_range_kind(tcx, adt.did()) {
@@ -222,38 +275,106 @@ fn check_drop_ty<'tcx>(
                     }
                     return (args.len() == 1)
                         .then(|| {
-                            check_drop_ty(tcx, tenv, args[0].as_type()?, visiting, next, live_drop)
+                            check_drop_ty(
+                                tcx,
+                                tenv,
+                                args[0].as_type()?,
+                                visiting,
+                                next,
+                                live_drop,
+                                inside_heap,
+                                panic_abort,
+                            )
                         })
                         .flatten();
                 }
             }
-            if is_ordering_enum(tcx, adt, args)
-                || (adt.did().is_local()
-                    && adt.is_enum()
-                    && args.is_empty()
-                    && !adt.has_dtor(tcx)
-                    && adt.variants().iter().all(|v| v.fields.is_empty()))
-            {
+            if is_ordering_enum(tcx, adt, args) {
                 return Some(false);
+            }
+            if adt.is_union() {
+                return (!adt.has_dtor(tcx) && !classify::has_ty_blockers(tcx, t)).then_some(false);
+            }
+            if adt.did().is_local() && adt.is_enum() {
+                if !args.is_empty()
+                    || adt.variants().is_empty()
+                    || visiting.contains(&adt.did())
+                    || !classify::adt_enum_layout_ok(tcx, t, adt)
+                {
+                    return None;
+                }
+                let has_dtor = adt.has_dtor(tcx);
+                if has_dtor && (inside_heap || !panic_abort) {
+                    return None;
+                }
+                if adt.variants().iter().all(|v| v.fields.is_empty()) {
+                    return Some(has_dtor);
+                }
+                visiting.push(adt.did());
+                let any = adt.all_fields().try_fold(has_dtor, |a, f| {
+                    let ft = tcx.try_normalize_erasing_regions(tenv, f.ty(tcx, args)).ok()?;
+                    Some(
+                        a | check_drop_ty(
+                            tcx,
+                            tenv,
+                            ft,
+                            visiting,
+                            next,
+                            live_drop,
+                            inside_heap,
+                            panic_abort,
+                        )?,
+                    )
+                })?;
+                visiting.pop();
+                return Some(any);
             }
             if !adt.did().is_local()
                 || !adt.is_struct()
-                || adt.has_dtor(tcx)
                 || !classify::local_struct_generics_ok(tcx, t, adt, args)
                 || visiting.contains(&adt.did())
             {
                 return None;
             }
+            let has_dtor = adt.has_dtor(tcx);
+            if has_dtor && (inside_heap || !panic_abort) {
+                return None;
+            }
             visiting.push(adt.did());
-            let any = adt.all_fields().try_fold(false, |a, f| {
+            let any = adt.all_fields().try_fold(has_dtor, |a, f| {
                 let ft = tcx.try_normalize_erasing_regions(tenv, f.ty(tcx, args)).ok()?;
-                Some(a | check_drop_ty(tcx, tenv, ft, visiting, next, live_drop)?)
+                Some(
+                    a | check_drop_ty(
+                        tcx,
+                        tenv,
+                        ft,
+                        visiting,
+                        next,
+                        live_drop,
+                        inside_heap,
+                        panic_abort,
+                    )?,
+                )
             })?;
             visiting.pop();
             any
         }
         _ => return None,
     })
+}
+
+pub(super) fn drop_ty_ok<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, dt: Ty<'tcx>) -> bool {
+    if dt.has_non_region_param() || dt.has_aliases() || dt.references_error() {
+        return false;
+    }
+    let needs = dt.needs_drop(tcx, tenv);
+    let panic_abort = tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;
+    check_drop_ty(tcx, tenv, dt, &mut Vec::new(), 0, needs, false, panic_abort) == Some(needs)
+        && (needs
+            || matches!(
+                ty::Instance::resolve_drop_glue(tcx, dt).def,
+                ty::InstanceKind::DropGlue(_, None)
+            ))
 }
 
 fn unsize_ok<'a>(src: Ty<'a>, dst: Ty<'a>) -> bool {
@@ -403,9 +524,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                     && sa.is_struct()
                     && da.is_struct() =>
             {
-                if sa.has_dtor(self.tcx)
-                    || da.has_dtor(self.tcx)
-                    || !classify::local_struct_generics_ok(self.tcx, src, sa, sargs)
+                if !classify::local_struct_generics_ok(self.tcx, src, sa, sargs)
                     || !classify::local_struct_generics_ok(self.tcx, dst, da, dargs)
                 {
                     return None;
@@ -523,16 +642,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             _ => false,
         };
         let dt = dropped.ty(&self.body.local_decls, self.tcx).ty;
-        if !place_ok || dt.has_non_region_param() || dt.has_aliases() || dt.references_error() {
-            return false;
-        }
-        let needs = dt.needs_drop(self.tcx, self.tenv);
-        check_drop_ty(self.tcx, self.tenv, dt, &mut Vec::new(), 0, needs) == Some(needs)
-            && (needs
-                || matches!(
-                    ty::Instance::resolve_drop_glue(self.tcx, dt).def,
-                    ty::InstanceKind::DropGlue(_, None)
-                ))
+        place_ok && drop_ty_ok(self.tcx, self.tenv, dt)
     }
 
     fn opt_downcast_inner(&self, cur: Ty<'tcx>, var: usize) -> Option<Ty<'tcx>> {
@@ -1217,7 +1327,6 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                             || (did.is_local()
                                 && adt.is_enum()
                                 && args.is_empty()
-                                && !adt.has_dtor(self.tcx)
                                 && adt
                                     .variants()
                                     .get(*var)
@@ -1545,14 +1654,13 @@ fn transmute_data_ty_ok<'tcx>(
             if !adt.did().is_local()
                 || !args.is_empty()
                 || adt.is_union()
-                || adt.has_dtor(tcx)
                 || visiting.contains(&adt.did())
             {
                 return false;
             }
             if adt.is_enum() {
                 if adt.variants().is_empty() {
-                    return classify::enum_layout_ok(tcx, t, 0);
+                    return !adt.has_dtor(tcx) && classify::enum_layout_ok(tcx, t, 0);
                 }
                 if adt.variants().iter().all(|v| v.fields.is_empty()) {
                     return classify::enum_layout_ok(tcx, t, adt.variants().len());
@@ -1761,13 +1869,15 @@ pub(super) fn owned_data_info<'tcx>(
             if !adt.did().is_local()
                 || !args.is_empty()
                 || adt.is_union()
-                || adt.has_dtor(tcx)
                 || visiting.contains(&adt.did())
             {
                 return (false, false);
             }
             if adt.is_enum() {
                 if adt.variants().is_empty() {
+                    if adt.has_dtor(tcx) {
+                        return (false, false);
+                    }
                     if classify::enum_layout_ok(tcx, t, 0) {
                         return (true, false);
                     }

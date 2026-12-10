@@ -913,7 +913,8 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
             let bb1 = mir::BasicBlock::from_u32(1);
             let bb2 = mir::BasicBlock::from_u32(2);
             let mut instances = Vec::new();
-            let mut closure_temps = ClosureTemps::new(mir_body.local_decls.len());
+            let mut closure_temps =
+                ClosureTemps::new(mir_body.local_decls.len(), mir_body.basic_blocks.len());
             let false_edge = mir::TerminatorKind::FalseEdge {
                 real_target: bb2,
                 imaginary_target: bb1,
@@ -1481,4 +1482,385 @@ pub fn selected(y: u32) -> u32 {
             "unexpected error: {err}"
         );
     });
+}
+
+/// Source shared by the user `Drop::drop` glue tests: `Counter` and `Quiet`
+/// have a crate-local `Drop` impl and no field glue (`Quiet` wraps a
+/// drop-bearing payload in `ManuallyDrop`), `Loud` has a `Drop` impl and a
+/// field with glue, and `Holder`, `Mixed`, and `Shielded` have no `Drop` impl
+/// of their own.
+#[cfg(test)]
+const USER_DROP_SRC: &str = r#"
+extern crate core;
+pub struct Counter { pub hits: u32 }
+impl Drop for Counter {
+    fn drop(&mut self) { self.hits = self.hits.wrapping_add(1); }
+}
+pub struct Quiet { pub kept: core::mem::ManuallyDrop<Counter>, pub n: u32 }
+impl Drop for Quiet {
+    fn drop(&mut self) { self.n = 0; }
+}
+pub struct Loud { pub inner: Counter }
+impl Drop for Loud {
+    fn drop(&mut self) {}
+}
+pub struct Holder { pub inner: Counter, pub n: u32 }
+pub struct Mixed { pub kept: core::mem::ManuallyDrop<Counter>, pub live: Counter }
+pub struct Shielded { pub kept: core::mem::ManuallyDrop<Counter>, pub n: u32 }
+pub struct Plain { pub n: u32 }
+pub fn drop_counter(_c: Counter) {}
+pub fn drop_quiet(_q: Quiet) {}
+pub fn drop_loud(_l: Loud) {}
+pub fn drop_holder(_h: Holder) {}
+pub fn drop_mixed(_m: Mixed) {}
+"#;
+
+/// Lower the first MIR `Drop` terminator of the function `name`, returning the
+/// lowered terminator, the appended prelude statements and local types, and
+/// the number of locals of the MIR body.
+#[cfg(test)]
+fn lower_first_drop<'tcx>(
+    tcx: rustc_middle::ty::TyCtxt<'tcx>,
+    name: &str,
+    abort: bool,
+) -> (
+    super::Result<super::RawTerminator>,
+    Vec<ir::Statement>,
+    Vec<ir::Ty>,
+    Vec<(Vec<ir::Statement>, super::RawTerminator)>,
+    usize,
+) {
+    let def = tcx
+        .hir_crate_items(())
+        .definitions()
+        .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+        .unwrap_or_else(|| panic!("find {name}"));
+    let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+    let term = mir_body
+        .basic_blocks
+        .iter()
+        .filter(|block| !block.is_cleanup)
+        .filter_map(|block| block.terminator.as_ref())
+        .find(|term| matches!(term.kind, mir::TerminatorKind::Drop { .. }))
+        .unwrap_or_else(|| panic!("find Drop terminator in {name}"));
+    let erased = abort.then(|| validate_dead_cleanup_blocks(&mir_body.basic_blocks).unwrap());
+    let locals = mir_body.local_decls.len();
+    let blocks = mir_body.basic_blocks.len();
+    let mut instances = Vec::new();
+    let mut temps = super::closures::ClosureTemps::new(locals, blocks);
+    let lowered = terminator(
+        tcx,
+        rustc_middle::ty::TypingEnv::fully_monomorphized(),
+        &mir_body,
+        &term.kind,
+        &mut instances,
+        erased.as_deref(),
+        &mut temps,
+    );
+    let prelude = temps.take_prelude();
+    let (tys, _raw_tys, extra_blocks) = temps.into_parts();
+    (lowered, prelude, tys, extra_blocks, locals)
+}
+
+#[test]
+fn user_drop_glue_lowers_to_the_drop_call_under_panic_abort() {
+    use super::RawTerminator;
+
+    crate::family::lower::tests::run_unit_tcx_with(
+        "user_drop_glue_abort",
+        USER_DROP_SRC,
+        |opts| opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort),
+        |tcx| {
+            // A struct whose whole glue is its crate-local `Drop::drop`
+            // (including one whose only drop-bearing field is wrapped in
+            // `ManuallyDrop`) lowers to `_ref = &mut place;` and
+            // `_unit = drop(move _ref)` with zero extra blocks.
+            for name in ["drop_counter", "drop_quiet"] {
+                let (lowered, prelude, tys, extra_blocks, locals) =
+                    lower_first_drop(tcx, name, true);
+                assert!(extra_blocks.is_empty(), "{name}: expected no extra blocks");
+                let receiver = u32::try_from(locals).unwrap();
+                let RawTerminator::LocalCall { callee, args, dst, target, .. } =
+                    lowered.unwrap_or_else(|err| panic!("{name}: {err}"))
+                else {
+                    panic!("{name}: expected a LocalCall");
+                };
+                assert!(
+                    tcx.def_path_str(callee.to_def_id()).ends_with("::drop"),
+                    "{name}: unexpected callee {callee:?}"
+                );
+                assert!(
+                    matches!(args.as_slice(), [ir::Operand::Move { local }] if *local == receiver),
+                    "{name}: unexpected args {args:?}"
+                );
+                assert_eq!(dst, receiver + 1, "{name}");
+                assert!(target.is_some(), "{name}");
+                assert!(
+                    matches!(
+                        prelude.as_slice(),
+                        [ir::Statement::Assign {
+                            local,
+                            value: ir::Rvalue::Ref { mutability: ir::Mutability::Mut, place },
+                        }] if *local == receiver && place.local == 1 && place.projection.is_empty()
+                    ),
+                    "{name}: unexpected prelude {prelude:?}"
+                );
+                assert!(
+                    matches!(
+                        tys.as_slice(),
+                        [ir::Ty::Ref { mutability: ir::Mutability::Mut, .. }, ir::Ty::Unit]
+                    ),
+                    "{name}: unexpected appended locals {tys:?}"
+                );
+            }
+
+            // A `Drop` impl whose field ALSO has drop glue (`Loud`), a struct
+            // with a drop-bearing field (`Holder`), and a struct with
+            // `ManuallyDrop<Counter>` beside a live `Counter` (`Mixed`) now
+            // elaborate cleanly into synthesized call / field-drop blocks!
+            {
+                let (lowered, _prelude, _tys, extra_blocks, _) =
+                    lower_first_drop(tcx, "drop_loud", true);
+                let RawTerminator::LocalCall { callee, target, .. } =
+                    lowered.expect("Drop impl with field glue should elaborate")
+                else {
+                    panic!("drop_loud: expected LocalCall for Loud::drop");
+                };
+                assert!(tcx.def_path_str(callee.to_def_id()).contains("Loud"), "{callee:?}");
+                assert_eq!(extra_blocks.len(), 1, "Loud field drop should synthesize 1 block");
+                assert!(target.is_some());
+                assert!(matches!(extra_blocks[0].1, RawTerminator::LocalCall { .. }));
+            }
+            for name in ["drop_holder", "drop_mixed"] {
+                let (lowered, prelude, _tys, extra_blocks, _) = lower_first_drop(tcx, name, true);
+                assert!(extra_blocks.is_empty(), "{name}: single live field needs 0 extra blocks");
+                let RawTerminator::LocalCall { callee, .. } =
+                    lowered.unwrap_or_else(|err| panic!("{name}: {err}"))
+                else {
+                    panic!("{name}: expected LocalCall for Counter::drop");
+                };
+                assert!(tcx.def_path_str(callee.to_def_id()).contains("Counter"), "{callee:?}");
+                assert!(
+                    matches!(
+                        prelude.as_slice(),
+                        [ir::Statement::Assign {
+                            value: ir::Rvalue::Ref { mutability: ir::Mutability::Mut, place },
+                            ..
+                        }] if place.local == 1 && !place.projection.is_empty()
+                    ),
+                    "{name}: expected mutable borrow of live Counter field: {prelude:?}"
+                );
+            }
+
+            let find_ty = |name: &str| {
+                let def = tcx
+                    .hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                    .unwrap_or_else(|| panic!("find {name}"));
+                rustc_middle::ty::Ty::new_adt(tcx, tcx.adt_def(def.to_def_id()), tcx.mk_args(&[]))
+            };
+            let env = rustc_middle::ty::TypingEnv::fully_monomorphized();
+            // `ManuallyDrop` suppresses the glue of its drop-bearing payload.
+            assert_eq!(
+                model_needs_drop_ignoring_manually_drop(
+                    tcx,
+                    env,
+                    find_ty("Shielded"),
+                    &mut Vec::new()
+                ),
+                Ok(false)
+            );
+            for (name, expected) in
+                [("Counter", true), ("Holder", true), ("Shielded", true), ("Plain", false)]
+            {
+                assert_eq!(
+                    mentions_user_dtor(tcx, env, find_ty(name), &mut Vec::new()),
+                    expected,
+                    "{name}"
+                );
+            }
+            let pair = rustc_middle::ty::Ty::new_tup(tcx, &[find_ty("Counter"), tcx.types.u32]);
+            assert!(mentions_user_dtor(tcx, env, pair, &mut Vec::new()));
+            assert!(!mentions_user_dtor(tcx, env, tcx.types.u32, &mut Vec::new()));
+            // Tree Borrows capture also admits Drop structs as types.
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                super::ty(tcx, find_ty("Counter"))
+            })
+            .expect("Drop struct should be admitted under TreeBorrowsV3");
+        },
+    );
+}
+
+#[test]
+fn user_drop_glue_fails_closed_under_panic_unwind_and_on_cleanup_edges() {
+    crate::family::lower::tests::run_unit_tcx("user_drop_glue_unwind", USER_DROP_SRC, |tcx| {
+        // Under `-Cpanic=unwind` (the default), `Drop::drop` may unwind.
+        let (lowered, prelude, tys, extra_blocks, _) = lower_first_drop(tcx, "drop_counter", false);
+        let err = lowered.expect_err("user Drop glue must fail closed under -Cpanic=unwind");
+        assert!(
+            err.contains("-Cpanic=unwind") || err.contains("cleanup unwinds on drop"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            prelude.is_empty() && tys.is_empty() && extra_blocks.is_empty(),
+            "refusal must not append locals or blocks"
+        );
+        // Dropping a nested user-Drop struct (`Holder(Counter)`) with a
+        // non-cleanup unwind action must fail closed at `elaborate_drop`'s
+        // top-level `-Cpanic=unwind` guard before descending into `Counter`.
+        let holder_def = tcx
+            .hir_crate_items(())
+            .definitions()
+            .find(|d| tcx.def_path_str(d.to_def_id()) == "drop_holder")
+            .expect("find drop_holder");
+        let holder_body = tcx.mir_drops_elaborated_and_const_checked(holder_def).borrow();
+        let holder_drop = mir::TerminatorKind::Drop {
+            place: mir::Place::from(mir::Local::from_u32(1)),
+            target: mir::START_BLOCK,
+            unwind: mir::UnwindAction::Continue,
+            replace: false,
+            drop: None,
+            async_fut: None,
+        };
+        let mut holder_instances = Vec::new();
+        let mut holder_temps = super::closures::ClosureTemps::new(
+            holder_body.local_decls.len(),
+            holder_body.basic_blocks.len(),
+        );
+        let holder_err = terminator(
+            tcx,
+            rustc_middle::ty::TypingEnv::fully_monomorphized(),
+            &holder_body,
+            &holder_drop,
+            &mut holder_instances,
+            None,
+            &mut holder_temps,
+        )
+        .expect_err("nested user Drop glue must fail closed under -Cpanic=unwind");
+        assert!(
+            holder_err.contains("(Holder)") && holder_err.contains("-Cpanic=unwind"),
+            "expected outer Holder refusal under -Cpanic=unwind, got: {holder_err}"
+        );
+
+        // A live `UnwindAction::Cleanup` edge stays refused before any drop
+        // glue is considered.
+        let def = tcx
+            .hir_crate_items(())
+            .definitions()
+            .find(|d| tcx.def_path_str(d.to_def_id()) == "drop_counter")
+            .expect("find drop_counter");
+        let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+        let cleanup_drop = mir::TerminatorKind::Drop {
+            place: mir::Place::from(mir::Local::from_u32(1)),
+            target: mir::START_BLOCK,
+            unwind: mir::UnwindAction::Cleanup(mir::START_BLOCK),
+            replace: false,
+            drop: None,
+            async_fut: None,
+        };
+        let mut instances = Vec::new();
+        let mut temps = super::closures::ClosureTemps::new(
+            mir_body.local_decls.len(),
+            mir_body.basic_blocks.len(),
+        );
+        let err = terminator(
+            tcx,
+            rustc_middle::ty::TypingEnv::fully_monomorphized(),
+            &mir_body,
+            &cleanup_drop,
+            &mut instances,
+            None,
+            &mut temps,
+        )
+        .expect_err("Cleanup unwind edge on a user Drop must fail closed");
+        assert!(err.contains("cleanup unwinds on drop are unsupported"), "unexpected error: {err}");
+    });
+}
+
+#[test]
+fn sysroot_borrow_ref_and_mem_drop_lower_under_tree_borrows_and_panic_abort() {
+    let src = r#"
+use std::cell::{Ref, RefMut};
+pub fn drop_ref<'a>(_r: Ref<'a, [u8]>) {}
+pub fn drop_ref_mut<'a>(_rm: RefMut<'a, [u8]>) {}
+pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
+"#;
+    crate::family::lower::tests::run_unit_tcx_with(
+        "sysroot_borrow_ref_drop",
+        src,
+        |opts| opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort),
+        |tcx| {
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                for (name, expected_op) in [
+                    ("drop_ref", ir::BinOp::Sub),
+                    ("drop_ref_mut", ir::BinOp::Add),
+                ] {
+                    let (lowered, prelude, _tys, extra_blocks, _) =
+                        lower_first_drop(tcx, name, true);
+                    let super::RawTerminator::Resolved(ir::Terminator::CoreCall {
+                        op: ir::CoreCallOp::CellGet { .. },
+                        ..
+                    }) = lowered.unwrap_or_else(|err| panic!("{name}: {err}"))
+                    else {
+                        panic!("{name}: expected CellGet entry terminator");
+                    };
+                    assert_eq!(prelude.len(), 1, "{name}: expected CopyPlace prelude");
+                    assert_eq!(extra_blocks.len(), 1, "{name}: expected 1 arith/replace block");
+                    assert!(matches!(
+                        extra_blocks[0].0.as_slice(),
+                        [ir::Statement::Assign {
+                            value: ir::Rvalue::Binary { op, .. },
+                            ..
+                        }] if *op == expected_op
+                    ));
+                    assert!(matches!(
+                        extra_blocks[0].1,
+                        super::RawTerminator::Resolved(ir::Terminator::CoreCall {
+                            op: ir::CoreCallOp::CellReplace { .. },
+                            ..
+                        })
+                    ));
+                }
+
+                // Explicit `core::mem::drop(r)` lowers via the same path.
+                let def = tcx
+                    .hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == "explicit_drop_ref")
+                    .unwrap();
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                let call_term = mir_body
+                    .basic_blocks
+                    .iter()
+                    .filter(|b| !b.is_cleanup)
+                    .filter_map(|b| b.terminator.as_ref())
+                    .find(|t| matches!(t.kind, mir::TerminatorKind::Call { .. }))
+                    .expect("find core::mem::drop call");
+                let erased = validate_dead_cleanup_blocks(&mir_body.basic_blocks).unwrap();
+                let mut instances = Vec::new();
+                let mut temps = super::closures::ClosureTemps::new(
+                    mir_body.local_decls.len(),
+                    mir_body.basic_blocks.len(),
+                );
+                let lowered = terminator(
+                    tcx,
+                    rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                    &mir_body,
+                    &call_term.kind,
+                    &mut instances,
+                    Some(&erased),
+                    &mut temps,
+                )
+                .expect("explicit core::mem::drop(Ref) should lower");
+                assert!(matches!(
+                    lowered,
+                    super::RawTerminator::Resolved(ir::Terminator::CoreCall {
+                        op: ir::CoreCallOp::CellGet { .. },
+                        ..
+                    })
+                ));
+            });
+        },
+    );
 }

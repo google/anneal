@@ -77,16 +77,17 @@ pub(crate) fn rejects_profile_v2_structs_inverted_ne() {
     run_request(dir.path(), "structs-inverted-ne", &request).expect_proof_failed();
 }
 
-/// Capture refuses a struct with a custom `Drop` impl and a generic struct in
-/// crate scope.
+/// Capture refuses dropping a struct with a custom `Drop` impl under
+/// `-Cpanic=unwind` and refuses a generic struct in crate scope.
 pub(crate) fn refuses_profile_v2_structs_custom_drop_and_generic() {
     let (dir, request) = stage_structs_case(
         "pub struct Guard(pub u8);\n\
-         impl Drop for Guard {\n    fn drop(&mut self) {}\n}\n",
+         impl Drop for Guard {\n    fn drop(&mut self) {}\n}\n\
+         pub fn drop_guard(_g: Guard) {}\n",
         STRUCTS_SPEC,
     );
     run_request(dir.path(), "structs-custom-drop-refused", &request)
-        .expect_capture_refused("Guard");
+        .expect_capture_refused("cleanup block");
 
     fs::write(dir.path().join("rust/lib.rs"), "pub struct Wrap<T>(pub T);\n").unwrap();
     run_request(dir.path(), "structs-generic-refused", &request).expect_capture_refused("Wrap");

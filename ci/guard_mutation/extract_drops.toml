@@ -83,3 +83,58 @@ replacement = """
         }
     } else {"""
 unit_test_name = "extract::tests::lower_validated_drop_terminator_preserves_needs_drop_and_elides_noop"
+
+[[guards]]
+guard_id = "extract_drop_user_dtor_requires_panic_abort"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "unit"
+description = "elaborate_drop refuses live user Drop glue under -Cpanic=unwind before descending into fields"
+anchor = """
+    // Any live user `Drop` impl requires `-Cpanic=abort` (`T2-20c`: unwind).
+    if drop_tree_has_user_dtor(tcx, typing_env, t, &mut Vec::new())?
+        && tcx.sess.panic_strategy() != rustc_target::spec::PanicStrategy::Abort
+    {
+        return Err(format!(
+            "Drop of a type with a Drop impl ({t:?}) is unsupported under -Cpanic=unwind"
+        ));
+    }"""
+replacement = """
+    // Any live user `Drop` impl requires `-Cpanic=abort` (`T2-20c`: unwind).
+    if false
+        && drop_tree_has_user_dtor(tcx, typing_env, t, &mut Vec::new())?
+        && tcx.sess.panic_strategy() != rustc_target::spec::PanicStrategy::Abort
+    {
+        return Err(format!(
+            "Drop of a type with a Drop impl ({t:?}) is unsupported under -Cpanic=unwind"
+        ));
+    }"""
+unit_test_name = "extract::tests::user_drop_glue_fails_closed_under_panic_unwind_and_on_cleanup_edges"
+
+[[guards]]
+guard_id = "extract_drop_reject_vec_box_with_user_dtor"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "capture"
+description = "elaborate_drop refuses Vec/Box drops whose payload carries user Drop or drop-bearing ManuallyDrop"
+anchor = '''
+            if matches!(model, ir::Ty::Vec { .. } | ir::Ty::Box { .. }) {
+                return Err(format!(
+                    "Drop of Vec/Box with user Drop impl or ManuallyDrop payload ({t:?}) is \
+                     unsupported"
+                ));
+            }'''
+replacement = '''
+            if false && matches!(model, ir::Ty::Vec { .. } | ir::Ty::Box { .. }) {
+                return Err(format!(
+                    "Drop of Vec/Box with user Drop impl or ManuallyDrop payload ({t:?}) is \
+                     unsupported"
+                ));
+            }'''
+negative_source = """
+extern crate alloc;
+use core::mem::ManuallyDrop;
+pub fn selected(_b: alloc::boxed::Box<ManuallyDrop<alloc::boxed::Box<u8>>>) {}
+"""
+expected_baseline_diagnostic = "Drop of Vec/Box with user Drop impl or ManuallyDrop payload"
+expected_fallback_diagnostic = "unsupported type: std::ptr::Unique"
+allow_downstream_fallback = true
+panic_strategy = "abort"

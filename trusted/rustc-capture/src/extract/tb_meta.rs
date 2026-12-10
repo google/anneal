@@ -11,6 +11,8 @@
 //! `visit_freeze_sensitive`
 //! (`vendor/lean-miri/Miri/TreeBorrows/FreezeVisitor.lean`).
 
+use std::collections::BTreeMap;
+
 use rustc_abi::{FieldIdx, FieldsShape, Variants};
 use rustc_hir::LangItem;
 use rustc_middle::{
@@ -405,14 +407,106 @@ fn contains_ref_or_box_to_non_freeze<'tcx>(
     }
 }
 
-/// Extract per-local Tree Borrows `TbLocalFacts` (`TbProgramMeta`) for all
-/// locals in `body` under `aliasing_mode`.
+/// Collect per-struct-field `TbLocalFacts` for any struct reachable through
+/// `raw_ty` (aligned with the lowered `ir_ty`), returning `Err` if a
+/// non-struct composite (tuple, array, enum, or closure) or a nested ref/Box
+/// pointee embeds a reference or `Box` to a `!Freeze` pointee.
+fn collect_struct_field_facts<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    raw_ty: ty::Ty<'tcx>,
+    ir_ty: &Ty,
+    depth: usize,
+    struct_facts: &mut BTreeMap<(u32, usize), TbLocalFacts>,
+    context: &str,
+) -> Result<()> {
+    if depth == 0 {
+        return Err(format!("nested !Freeze ref scan depth exhausted on {raw_ty:?}"));
+    }
+    let t = tcx.erase_and_anonymize_regions(raw_ty);
+    if let (ty::Adt(adt, args), Ty::Struct(sty)) = (*t.kind(), ir_ty)
+        && adt.is_struct()
+        && !adt.is_manually_drop()
+        && adt.non_enum_variant().fields.len() == sty.fields().len()
+    {
+        let sid = sty.layout().id();
+        for (idx, (field, ir_field)) in
+            adt.non_enum_variant().fields.iter().zip(sty.fields()).enumerate()
+        {
+            let fty = tcx
+                .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+                .map_err(|_| {
+                    format!("failed to normalize field in nested !Freeze scan: {t:?}")
+                })?;
+            let fty = tcx.erase_and_anonymize_regions(fty);
+            if let ty::Ref(_, pointee, _) = *fty.kind() {
+                if let Some(facts) = compute_pointee_facts(tcx, typing_env, pointee)? {
+                    if let Some(existing) = struct_facts.get(&(sid, idx))
+                        && existing != &facts
+                    {
+                        return Err(format!(
+                            "{context}: conflicting Tree Borrows field facts for struct \
+                             id {sid} field {idx}: {t:?}"
+                        ));
+                    }
+                    struct_facts.insert((sid, idx), facts);
+                }
+                if contains_ref_or_box_to_non_freeze(tcx, typing_env, pointee, depth - 1)? {
+                    return Err(format!(
+                        "{context} has nested reference/Box to `!Freeze` pointee, which is \
+                         unsupported until per-field TbTypeMeta lands: {raw_ty:?}"
+                    ));
+                }
+            } else if let Some(pointee) = owned_box_pointee(tcx, fty) {
+                if let Some(facts) = compute_pointee_facts(tcx, typing_env, pointee)? {
+                    if let Some(existing) = struct_facts.get(&(sid, idx))
+                        && existing != &facts
+                    {
+                        return Err(format!(
+                            "{context}: conflicting Tree Borrows field facts for struct \
+                             id {sid} field {idx}: {t:?}"
+                        ));
+                    }
+                    struct_facts.insert((sid, idx), facts);
+                }
+                if contains_ref_or_box_to_non_freeze(tcx, typing_env, pointee, depth - 1)? {
+                    return Err(format!(
+                        "{context} has nested reference/Box to `!Freeze` pointee, which is \
+                         unsupported until per-field TbTypeMeta lands: {raw_ty:?}"
+                    ));
+                }
+            } else {
+                collect_struct_field_facts(
+                    tcx,
+                    typing_env,
+                    fty,
+                    ir_field,
+                    depth - 1,
+                    struct_facts,
+                    context,
+                )?;
+            }
+        }
+        return Ok(());
+    }
+    if contains_ref_or_box_to_non_freeze(tcx, typing_env, t, depth)? {
+        return Err(format!(
+            "composite {context} contains a reference or Box to a `!Freeze` pointee, \
+             which is unsupported until per-field TbTypeMeta lands: {raw_ty:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Extract per-local and per-struct-field Tree Borrows `TbLocalFacts`
+/// (`TbProgramMeta`) for all locals in `body` (plus any appended locals whose
+/// `rustc` types are recorded in `extra_local_raw_tys`) under `aliasing_mode`.
 ///
-/// Under `NoAliasingV2`, always returns an empty vector. Under
-/// `TreeBorrowsV3`, populates exact per-byte freeze maps for every direct
-/// `&P`, `&mut P`, or `Box<P>` local whose pointee `P` is `!Freeze`, and fails
-/// closed if any composite local embeds a reference or `Box` to a `!Freeze`
-/// pointee (until per-field `TbTypeMeta` lands).
+/// Under `NoAliasingV2`, always returns empty vectors. Under `TreeBorrowsV3`,
+/// populates exact per-byte freeze maps for every direct `&P`, `&mut P`, or
+/// `Box<P>` local (and struct field) whose pointee `P` is `!Freeze`, and fails
+/// closed if any non-struct composite local embeds a reference or `Box` to a
+/// `!Freeze` pointee.
 pub(crate) fn extract_body_tb_local_facts<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -420,24 +514,17 @@ pub(crate) fn extract_body_tb_local_facts<'tcx>(
     erased_locals: &[bool],
     never_locals: &[bool],
     local_tys: &[Ty],
+    extra_local_raw_tys: &[Option<ty::Ty<'tcx>>],
     aliasing_mode: AliasingMode,
-) -> Result<Vec<(usize, TbLocalFacts)>> {
+) -> Result<(Vec<(usize, TbLocalFacts)>, Vec<((u32, usize), TbLocalFacts)>)> {
     if aliasing_mode != AliasingMode::TreeBorrowsV3 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let mut out = Vec::new();
-    for (local, decl) in body.local_decls.iter_enumerated() {
-        let idx = local.as_usize();
-        if erased_locals.get(idx).copied().unwrap_or(false)
-            || never_locals.get(idx).copied().unwrap_or(false)
-        {
-            continue;
-        }
-        // Dead unmentioned locals replaced with `()` carry no reference.
-        if local_tys.get(idx) == Some(&Ty::Unit) && !decl.ty.is_unit() {
-            continue;
-        }
-        let raw_ty = tcx.erase_and_anonymize_regions(decl.ty);
+    let mut struct_facts: BTreeMap<(u32, usize), TbLocalFacts> = BTreeMap::new();
+    let mut inspect_local = |idx: usize, raw: ty::Ty<'tcx>| -> Result<()> {
+        let raw_ty = tcx.erase_and_anonymize_regions(raw);
+        let ir_ty = local_tys.get(idx);
         if let ty::Ref(_, pointee, _) = *raw_ty.kind() {
             if let Some(facts) = compute_pointee_facts(tcx, typing_env, pointee)? {
                 out.push((idx, facts));
@@ -450,7 +537,7 @@ pub(crate) fn extract_body_tb_local_facts<'tcx>(
                 ));
             }
         } else if let ty::RawPtr(pointee, _) = *raw_ty.kind()
-            && matches!(local_tys.get(idx), Some(Ty::Ref { .. }))
+            && matches!(ir_ty, Some(Ty::Ref { .. }))
         {
             // Promoted `BoxAsRef` temporary (`promote_box_as_ref` retyped a
             // `*const P` temporary to `&P`): attach `P`'s freeze facts.
@@ -468,17 +555,38 @@ pub(crate) fn extract_body_tb_local_facts<'tcx>(
                      unsupported until per-field TbTypeMeta lands: {raw_ty:?}"
                 ));
             }
-        } else if contains_ref_or_box_to_non_freeze(
-            tcx,
-            typing_env,
-            raw_ty,
-            MAX_FREEZE_VISIT_DEPTH,
-        )? {
-            return Err(format!(
-                "composite local _{idx} contains a reference or Box to a `!Freeze` pointee, \
-                 which is unsupported until per-field TbTypeMeta lands: {raw_ty:?}"
-            ));
+        } else if let Some(ir_ty) = ir_ty {
+            let ctx = format!("local _{idx}");
+            collect_struct_field_facts(
+                tcx,
+                typing_env,
+                raw_ty,
+                ir_ty,
+                MAX_FREEZE_VISIT_DEPTH,
+                &mut struct_facts,
+                &ctx,
+            )?;
+        }
+        Ok(())
+    };
+    for (local, decl) in body.local_decls.iter_enumerated() {
+        let idx = local.as_usize();
+        if erased_locals.get(idx).copied().unwrap_or(false)
+            || never_locals.get(idx).copied().unwrap_or(false)
+        {
+            continue;
+        }
+        // Dead unmentioned locals replaced with `()` carry no reference.
+        if local_tys.get(idx) == Some(&Ty::Unit) && !decl.ty.is_unit() {
+            continue;
+        }
+        inspect_local(idx, decl.ty)?;
+    }
+    let orig_len = body.local_decls.len();
+    for (offset, opt_raw) in extra_local_raw_tys.iter().enumerate() {
+        if let Some(raw_ty) = *opt_raw {
+            inspect_local(orig_len + offset, raw_ty)?;
         }
     }
-    Ok(out)
+    Ok((out, struct_facts.into_iter().collect()))
 }

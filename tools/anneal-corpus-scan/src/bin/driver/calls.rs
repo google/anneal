@@ -70,7 +70,7 @@ fn is_sized_no_ref<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         ty::Tuple(ts) => ts.is_empty(),
         ty::Adt(adt, args) if is_ordering_enum(tcx, adt, args) => true,
         ty::Adt(adt, args) if adt.did().is_local() && args.is_empty() && adt.is_enum() => {
-            !adt.has_dtor(tcx)
+            (!adt.variants().is_empty() || !adt.has_dtor(tcx))
                 && adt.variants().iter().all(|v| v.fields.is_empty())
                 && classify::enum_layout_ok(tcx, t, adt.variants().len())
         }
@@ -356,6 +356,10 @@ fn core_call_supported<'tcx>(
                     ty::Ref(_, pt, Mutability::Not) if pt.is_str()
                 ))
             .then_some((SC, false))
+        }
+        "core::mem::drop" => {
+            let ty = ta(0)?;
+            walker::drop_ty_ok(tcx, tenv, ty).then_some((SC, false))
         }
         "core::mem::replace" | "core::mem::swap" => {
             let ty = ta(0)?;

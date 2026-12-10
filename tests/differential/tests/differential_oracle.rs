@@ -566,3 +566,5 @@ mod unreachable_unchecked_probes;
 mod unsafe_callee_probes;
 #[path = "differential_oracle/unsafe_cell_probes.rs"]
 mod unsafe_cell_probes;
+#[path = "differential_oracle/user_drop_elaboration_probes.rs"]
+mod user_drop_elaboration_probes;
