@@ -25,10 +25,6 @@ One cartridge in `trusted/locks/cartridges.lock.json` carries
   boundary and the language-agnostic linking judgment used for cross-language
   stub discharge.
 
-(The experimental C11/C++20 AST and operational-semantics prototype formerly
-tracked under `candidate:refinement` now lives in the isolated
-`experimental/anneal-cpp/` incubator.)
-
 A receipt whose proof reaches any of these modules lists `refinement` in
 `candidate_features` and in `observed_anneal_unstable_features[]`
 (`source: "cartridge"`). Receipts for envelope canonical roots always reach

@@ -3,8 +3,6 @@
 Exocrate is a manager for Rust crate dependencies that are not managed by Cargo
 itself, such as external toolchains and large binary archives.
 
-<img src="docs/images/diagram2.png" width="100%">
-
 ## Capabilities
 
 Exocrate supports:

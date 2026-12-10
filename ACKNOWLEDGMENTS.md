@@ -90,9 +90,8 @@ exhaustive.
   Sterbenz stability certificates (`Anneal.Float.JuryStein`).
 - The LLVM and Clang contributors' [language reference][llvm-linkage] guided
   Anneal's treatment of Rust's linkage attributes, and Clang's
-  [LibTooling][clang-libtooling] and `clang::Sema` frontend power Anneal's C11
-  and C++20 AST capture and experimental lowering tools
-  (`tools/anneal-clang-dump/` and the `anneal-cpp` incubator).
+  [LibTooling][clang-libtooling] and `clang::Sema` frontend informed Anneal's
+  experimental C11 and C++20 AST capture and lowering prototypes.
 - Ori Lahav, Viktor Vafeiadis, Jeehoon Kang, Chung-Kil Hur, and Derek Dreyer's
   [RC11 memory model][rc11-paper], WG21 [P0668R5][p0668r5] and
   [P0982R1][p0982r1] (by Hans-J. Boehm, Olivier Giroux, and Viktor Vafeiadis),

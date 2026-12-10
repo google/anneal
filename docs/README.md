@@ -96,7 +96,6 @@ incrementally.
 
 | Directory | Audience | Contents |
 | :--- | :--- | :--- |
-| [`guide/`](guide/README.md) | Rust engineers adopting Anneal | Alpha usage ([`alpha.md`](alpha.md)), trust overview, and CLI skill workflows. |
 | [`trust/`](trust/README.md) | Security architects & TCB auditors | [`trust-model.md`](trust-model.md), [workspace composition](workspace-composition.md), [elaborator containment](trust/elaborator-containment-design.md), [MIR correspondence](trust/mir-correspondence-design.md), [strategy](mir-correspondence-strategy.md), [semantics profile card](semantics/PROFILE_CARD.md), [`lean-miri` provenance](trust/lean-miri-provenance.md), and [NDJSON comparator](trust/auditing-and-comparator.md) (Target Architecture). |
 | [`extending/`](extending/README.md) | Out-of-tree spec & build integrators | [`extensibility-quickstart.md`](extensibility-quickstart.md), [build systems & Receipt v3](extending/build-systems-and-receipts.md) (Target Architecture), and [Anneal–Aeneas bridge](extending/aeneas-interop-bridge.md) (Planned Interop). |
 | [`architecture/`](architecture/README.md) | Core verifier & semantics designers | [`design.md`](design.md) (Target vision), [`architecture.md`](architecture.md) (Current + planned), and [Specification Core v2](architecture/spec-core-and-golden-closure.md) (Current + Target Architecture). |

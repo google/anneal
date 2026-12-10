@@ -526,10 +526,6 @@ without wrapping inner small-step execution rules:
   composition. Untrusted soundness lemmas and negative refutations live in
   `Anneal.Framework.Link` (with constructive positive and negative
   model-instantiation canaries in decoupled `Anneal.Framework.LinkCanaries`).
-- **Experimental C11 and C++20 prototype (not in `trusted/`):** The prototype
-  C11/C++20 AST, operational semantics, and companion lowering/differential
-  tooling live in the isolated `experimental/anneal-cpp/` incubator (outside
-  `trusted/lean/`, `theory/`, and the shipped `cargo-anneal` bundle).
 
 ### Staging TCB changes (`vetted` vs. `candidate:<feature>` modules)
 

@@ -688,9 +688,6 @@ MIR-specific semantics:
   convention gap disclosure, safety/postcondition transfer, stub realizability,
   and negative refutations for `Trusted/Framework/Link.lean` (with decoupled
   instantiation canaries in **`theory/Anneal/Framework/LinkCanaries.lean`**).
-  The experimental C11/C++20 semantics and proof-theory prototypes live in the
-  isolated `experimental/anneal-cpp/` incubator rather than `trusted/lean/` or
-  `theory/`.
 
 ## Compiler integration and extraction lifecycle
 
